@@ -734,3 +734,35 @@ fn receive_counts_are_kept_and_said_when_it_stops_receiving_and_at_stop() {
         )
     );
 }
+
+#[test]
+fn a_stop_folded_into_the_rate_limit_is_said_by_a_tick_once_its_time_is_up() {
+    let d = Dir::new("folded-stop");
+    let s = stream("Stream A");
+    let mut c = open(&d);
+    c.add(0, 1_000, sub(1, "Stream A", &[(1, 1)], Some(&s)))
+        .unwrap();
+    let mut packets = 0;
+    let mut run = |c: &mut Core, at: u64| {
+        c.sample(at, 1_000 + at, 1, &counted(packets));
+        c.report(at, 1_000 + at, 1, heard(1));
+        packets += 1_000;
+        c.sample(at + 1_000, 2_000 + at, 1, &counted(packets));
+        c.report(at + 1_000, 2_000 + at, 1, heard(1));
+        c.set_enabled(at + 1_100, 2_100 + at, 1, false).unwrap();
+        c.set_enabled(at + 1_200, 2_200 + at, 1, true).unwrap();
+    };
+    run(&mut c, 100);
+    run(&mut c, 2_000);
+    let stops = |c: &Core| {
+        said(c, 1)
+            .iter()
+            .filter(|l| l.starts_with("stopped receiving"))
+            .count()
+    };
+    assert_eq!(stops(&c), 1);
+    c.tick(9_000, 10_000);
+    assert_eq!(stops(&c), 1);
+    c.tick(12_000, 13_000);
+    assert_eq!(stops(&c), 2, "{:?}", said(&c, 1));
+}

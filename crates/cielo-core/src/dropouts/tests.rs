@@ -425,25 +425,31 @@ fn a_resync_in_a_gap_takes_its_length_from_the_playout_alone() {
 }
 
 #[test]
-fn more_loss_than_the_time_the_gap_took_could_hold_is_a_jump_not_a_dropout() {
+fn far_more_loss_than_the_time_the_gap_took_could_hold_is_a_jump_not_a_dropout() {
     let mut sim = sim();
     sim.play(1_000);
-    // 120 packets counted lost in one pass of 50 ms, with packets on either side: the 100 ms
-    // from the pass before the gap to the one that ended it cannot have lost 120 ms of audio.
+    // 2,000 packets counted lost in one pass of 50 ms, with packets on either side: the 100 ms
+    // from the pass before the gap to the one that ended it cannot have lost 2 s of audio.
+    sim.pass(|s| {
+        s.lost += 2_000;
+        s.packets += PASS;
+    });
+    sim.play(50);
+    assert!(sim.dropouts().is_empty(), "{:?}", sim.said);
+    // Loss a little beyond the time is loss, said as no longer than the time could hold.
+    sim.play(20_000);
     sim.pass(|s| {
         s.lost += 120;
         s.packets += PASS;
     });
     sim.play(50);
-    assert!(sim.dropouts().is_empty(), "{:?}", sim.said);
-    // A loss that fits in the time is one.
-    sim.play(20_000);
-    sim.pass(|s| {
-        s.lost += 90;
-        s.packets += PASS;
-    });
-    sim.play(50);
-    assert_eq!(sim.dropouts().len(), 1, "{:?}", sim.said);
+    let lines = sim.dropouts();
+    assert_eq!(lines.len(), 1, "{:?}", sim.said);
+    assert!(
+        lines[0].starts_with("dropout: 120 ms without audio from ")
+            && lines[0].ends_with(", 120 packets lost"),
+        "{lines:?}"
+    );
 }
 
 #[test]
@@ -469,10 +475,7 @@ fn packets_too_late_to_be_kept_are_said_as_such() {
     sim.play(50);
     assert_eq!(
         sim.dropouts(),
-        [
-            "dropout: 25 ms without audio from 2026-12-13T14:00:01.050Z, 0 packets lost, \
-          25 too late to play"
-        ]
+        ["dropout: 25 ms without audio from 2026-12-13T14:00:01.050Z, 25 too late to play"]
     );
 }
 
@@ -556,66 +559,104 @@ fn a_flapping_stream_says_it_stopped_receiving_at_most_every_ten_seconds() {
     );
 }
 
-/// A card playing `block`-frame blocks against a stream of 1 ms packets, `offset` frames
-/// behind it, the packets of `outage_ms` from 1 s on never arriving: the samples an engine
-/// pass would take, every 50 ms, for 3 s. Returns the lines said.
-fn card(block: u64, offset: u64, outage_ms: u64) -> Vec<String> {
+/// What goes wrong with the stream, from 1 s in.
+#[derive(Clone, Copy, Debug)]
+enum Trouble {
+    /// The packets of this many ms never arrive.
+    Gone(u64),
+    /// The packets of this many ms all arrive at its end, in order: late, but kept.
+    Stall(u64),
+    /// The sender restarts: its packets stop for `gone` ms, and its sequence numbers come back
+    /// `by` on.
+    Restart { gone: u64, by: u64 },
+}
+
+/// A card playing `block`-frame blocks against a stream of 1 ms packets, `offset_ms` behind
+/// it, with `trouble` from 1 s in; the engine samples it every `pass_ms`, give or take a few ms
+/// (never on a block), for `run_ms`. Returns the lines said and the counts.
+fn card(
+    block: u64,
+    offset_ms: u64,
+    pass_ms: u64,
+    trouble: Trouble,
+    run_ms: u64,
+) -> (Vec<String>, Counters) {
+    const FROM: u64 = 1_000;
+    let offset = offset_ms * 48;
+    // When packet n (frames 48n to 48n + 47) arrives, if it does: as its last frame is due.
+    let arrives = |n: u64| -> Option<u64> {
+        let due = (n + 1) * 48;
+        match trouble {
+            Trouble::Gone(ms) | Trouble::Restart { gone: ms, .. }
+                if (FROM..FROM + ms).contains(&n) =>
+            {
+                None
+            }
+            Trouble::Stall(ms) if (FROM..FROM + ms).contains(&n) => Some((FROM + ms) * 48),
+            _ => Some(due),
+        }
+    };
     let mut d = Dropouts::new();
-    let gone = 1_000..1_000 + outage_ms;
-    // Packet n carries frames 48n to 48n + 47 and arrives as its last frame is due.
-    let arrived = |n: u64, t: u64| (n + 1) * 48 <= t && !gone.contains(&n);
     let mut s = Sample {
         session: 1,
         feed: 1,
         reach_frames: REACH,
         rate: RATE,
         packet_frames: 48,
+        offset_ms: Some(offset_ms as f64),
         ..Sample::default()
     };
     d.state(0, BASE, 1, Fine::Receiving);
     let mut lines = Vec::new();
     let mut margin: Option<f64> = None;
-    let mut expected = 0;
-    let mut next_pass = 2_400;
+    let jitter = [0, 3, 7, 1, 5, 2, 9, 4];
+    let mut pass = 0;
+    let pass_at = |i: usize| ((i as u64 + 1) * pass_ms + jitter[i % jitter.len()]) * 48 + 5;
     let mut t = offset + block;
-    while t < 3 * 48_000 {
-        // A block rendered at t plays up to t - offset, reading 31 frames before and 33 past.
-        // The newest frame received: one past the last packet that came.
-        let newest = (0..t / 48)
-            .rev()
-            .find(|n| arrived(*n, t))
-            .map_or(0, |n| (n + 1) * 48);
-        let end = t - offset;
-        let first = end.saturating_sub(block + 31);
-        s.underrun_frames += (first..end + 33).filter(|f| *f >= newest).count() as u64;
-        let m = (newest as f64 - (end + 32) as f64) / 48.0;
-        margin = Some(margin.map_or(m, |x: f64| x.min(m)));
-        if t >= next_pass {
-            let now = next_pass / 48;
-            // Sequence numbers count those skipped when a later packet comes.
-            let newest_n = newest / 48;
-            while expected < newest_n {
-                if gone.contains(&expected) {
-                    s.lost += 1;
-                } else {
-                    s.packets += 1;
+    let end = run_ms * 48;
+    while t < end || pass_at(pass) < end {
+        if t <= pass_at(pass) {
+            // A block rendered at t plays up to t - offset, reading 31 frames before and 33
+            // past, from what has arrived: the newest frame is one past the newest packet.
+            let newest = (0..=t / 48)
+                .rev()
+                .find(|n| arrives(*n).is_some_and(|a| a <= t))
+                .map_or(0, |n| (n + 1) * 48);
+            let played = t - offset;
+            let first = played.saturating_sub(block + 31);
+            s.underrun_frames += (first..played + 33).filter(|f| *f >= newest).count() as u64;
+            let m = (newest as f64 - (played + 32) as f64) / 48.0;
+            margin = Some(margin.map_or(m, |x: f64| x.min(m)));
+            t += block;
+        } else {
+            let at = pass_at(pass);
+            let came: Vec<u64> = (0..=at / 48)
+                .filter(|n| arrives(*n).is_some_and(|a| a <= at))
+                .collect();
+            let newest = came.last().copied().unwrap_or(0);
+            s.packets = came.len() as u64;
+            // Sequence numbers: those skipped are counted when a later packet comes.
+            s.lost = newest + 1 - s.packets;
+            if let Trouble::Restart { gone, by } = trouble {
+                // Its packets after the restart are not lost ones: their numbers start afresh.
+                if newest >= FROM + gone {
+                    s.lost = s.lost - gone + by;
                 }
-                expected += 1;
             }
             s.margin_ms = margin.take();
+            let now = at / 48;
             lines.extend(d.sample(now, BASE + now, 1, &s));
-            next_pass += 2_400;
+            pass += 1;
         }
-        t += block;
     }
-    lines
+    (lines, d.counters(1).unwrap())
 }
 
 #[test]
 fn the_threshold_holds_at_every_block_size() {
     for block in [64, 128, 512] {
-        for offset in [96, 480] {
-            let at = |ms| card(block, offset, ms);
+        for offset in [2, 10] {
+            let at = |ms| card(block, offset, 50, Trouble::Gone(ms), 3_000).0;
             for ms in [14, 19] {
                 assert!(at(ms).is_empty(), "{block}/{offset}: {ms} ms: {:?}", at(ms));
             }
@@ -630,6 +671,148 @@ fn the_threshold_holds_at_every_block_size() {
                     lines[0].ends_with(&format!(", {ms} packets lost")),
                     "{block}/{offset}: {ms} ms: {lines:?}"
                 );
+            }
+        }
+    }
+}
+
+#[test]
+fn an_outage_is_an_outage_whatever_the_link_offset() {
+    for offset in [10, 30, 70, 120, 500] {
+        for pass in [20, 50] {
+            let (lines, _) = card(512, offset, pass, Trouble::Gone(1_300), 4_000);
+            assert_eq!(
+                lines.len(),
+                1,
+                "offset {offset} ms, pass {pass} ms: {lines:?}"
+            );
+            assert!(
+                lines[0].starts_with("dropout: 1.30 s without audio from ")
+                    && lines[0].ends_with(", 1300 packets lost"),
+                "offset {offset} ms, pass {pass} ms: {lines:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_sequence_jump_is_a_restart_whatever_the_link_offset() {
+    for offset in [10, 30, 70, 120, 500] {
+        for pass in [20, 50] {
+            // No gap in time: nothing to say.
+            let restart = Trouble::Restart {
+                gone: 0,
+                by: 20_000,
+            };
+            let (lines, counted) = card(512, offset, pass, restart, 4_000);
+            assert!(
+                lines.is_empty(),
+                "offset {offset} ms, pass {pass} ms: {lines:?}"
+            );
+            assert_eq!(counted.since_start.dropouts, 0);
+            // Paradiso's count is passed on as it is.
+            assert_eq!(counted.since_start.lost, 20_000);
+            // Silent for 600 ms first: a dropout, said as a restart.
+            let restart = Trouble::Restart {
+                gone: 600,
+                by: 20_000,
+            };
+            let (lines, _) = card(512, offset, pass, restart, 4_000);
+            assert_eq!(
+                lines.len(),
+                1,
+                "offset {offset} ms, pass {pass} ms: {lines:?}"
+            );
+            assert!(
+                lines[0].ends_with(", the sender restarted (its packet numbers jumped)"),
+                "offset {offset} ms, pass {pass} ms: {lines:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_silence_with_no_loss_says_no_loss() {
+    let mut sim = sim();
+    sim.play(1_000);
+    sim.outage(100);
+    sim.play(1_000);
+    assert_eq!(
+        sim.dropouts(),
+        ["dropout: 100 ms without audio from 2026-12-13T14:00:01.000Z"]
+    );
+}
+
+#[test]
+fn a_stop_not_said_is_said_when_its_ten_seconds_are_up_if_it_did_not_come_back() {
+    let mut sim = sim();
+    sim.play(1_000);
+    sim.state(Fine::Missing);
+    sim.play(100);
+    sim.state(Fine::Receiving);
+    sim.play(2_000);
+    // Stops within 10 s of the first line, and stays stopped.
+    sim.state(Fine::Missing);
+    let stops = |sim: &Sim| {
+        sim.said
+            .iter()
+            .filter(|(_, l)| l.starts_with("stopped receiving"))
+            .count()
+    };
+    assert_eq!(stops(&sim), 1);
+    sim.play(7_000);
+    let early = sim.d.tick(sim.now, BASE + sim.now);
+    assert!(early.is_empty(), "{early:?}");
+    sim.play(1_000);
+    let due = sim.d.tick(sim.now, BASE + sim.now);
+    assert_eq!(
+        due,
+        [(
+            1,
+            "stopped receiving after 2 s: 2000 packets received, 0 lost, 0 late, 0 reordered, \
+             0 resyncs; no dropouts"
+                .to_string()
+        )]
+    );
+    assert!(sim
+        .d
+        .tick(sim.now + 20_000, BASE + sim.now + 20_000)
+        .is_empty());
+}
+
+/// Packets late but kept: the player is silent for as long as they were later than the link
+/// offset, and what is said is pinned here, by block size, for silences of 14, 19, 23, 26, 30
+/// and 300 ms (stalls of that plus the offset), at offsets of 2, 10 and 70 ms and passes of 20
+/// and 50 ms, jittered. It reads short by up to a block, never long; docs/aes70.md says so.
+#[test]
+fn a_silence_with_no_loss_reads_short_by_up_to_a_block_never_long() {
+    let silences = [14, 19, 23, 26, 30, 300];
+    let said: [(u64, [u64; 6]); 3] = [
+        (64, [0, 0, 23, 25, 29, 299]),
+        (128, [0, 0, 21, 24, 29, 299]),
+        (512, [0, 0, 0, 24, 24, 291]),
+    ];
+    for (block, expected) in said {
+        for offset in [2, 10, 70] {
+            for pass in [20, 50] {
+                for (silent, ms) in silences.into_iter().zip(expected) {
+                    let at = format!("{block} frames, offset {offset}, pass {pass}: {silent} ms");
+                    let stall = Trouble::Stall(silent + offset);
+                    let (lines, counted) = card(block, offset, pass, stall, 3_000);
+                    let c = counted.since_start;
+                    assert_eq!((c.lost, c.late), (0, 0), "{at}");
+                    assert_eq!(c.dropout_ms, ms, "{at}: {lines:?}");
+                    if ms == 0 {
+                        assert!(lines.is_empty(), "{at}: {lines:?}");
+                    } else {
+                        assert_eq!(lines.len(), 1, "{at}: {lines:?}");
+                        assert!(
+                            lines[0].starts_with(&format!("dropout: {ms} ms without audio from "))
+                                && !lines[0].contains("lost"),
+                            "{at}: {lines:?}"
+                        );
+                    }
+                }
             }
         }
     }

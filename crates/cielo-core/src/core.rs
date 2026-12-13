@@ -516,6 +516,10 @@ impl Core {
     pub fn tick(&mut self, now_ms: u64, unix_ms: u64) {
         let acts = self.resolver.tick(now_ms);
         self.apply(now_ms, unix_ms, acts);
+        // A stop the rate limit held back is said once its time is up.
+        for (id, line) in self.dropouts.tick(now_ms, unix_ms) {
+            self.say(unix_ms, id, line);
+        }
     }
 
     pub fn device(&mut self, now_ms: u64, unix_ms: u64, present: bool) {

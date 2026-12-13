@@ -223,16 +223,19 @@ manager's ruling of 2026-12-13; it may change):
   stream comes back. For example:
 
   ```
-  dropout: 1.30 s without audio from 2026-12-13T14:47:00.000Z, 1284 packets lost
+  dropout: 1.30 s without audio from 2026-12-13T14:47:00.000Z, 1300 packets lost
   dropout: 1.95 s without audio from 2026-12-13T14:47:00.000Z, until it stopped receiving
-  dropout: 25 ms without audio from 2026-12-13T14:47:00.000Z, 0 packets lost, 25 too late to play
+  dropout: 24 ms without audio from 2026-12-13T14:47:00.000Z
+  dropout: 25 ms without audio from 2026-12-13T14:47:00.000Z, 25 too late to play
   dropout: 100 ms without audio from 2026-12-13T14:47:00.000Z, the sender restarted (its packet numbers jumped)
   dropout: 100 ms without audio from 2026-12-13T14:47:00.000Z, the playout jumped to the stream (a resync)
   ```
 
-  The time is when the silence began (UTC). Packets lost "until it stopped receiving" are
-  counted when the stream returns, in the counts but not in the line. When the packet counts
-  cannot be trusted for a gap (below), the line says why instead of a loss count.
+  The time is when the silence began (UTC). A line with no loss count is silence with no
+  packet lost or too late (packets that came after their audio was due but were kept). Packets
+  lost "until it stopped receiving" are counted when the stream returns, in the counts but not
+  in the line. When the packet counts cannot be trusted for a gap (below), the line says why
+  instead of a loss count.
 - **At most one dropout line per subscription every 10 s** (a gap ending 10 s or more after
   the last line is said). A dropout that ends sooner is counted (Dropouts, Dropout time) and
   folded into the next line said for the subscription, which then ends `; 9 more dropouts since
@@ -247,7 +250,9 @@ manager's ruling of 2026-12-13; it may change):
 
   These too are at most one per subscription every 10 s, so a stream that comes and goes
   cannot turn the history over: the next one said ends `; 4 more times since the last such
-  line`. Removal is always said. A subscription removed while not receiving says its counts
+  line`. A stop held back this way whose subscription has not received again since is said on
+  its own once the 10 s are up, so its run's counts are not left to removal or the engine's
+  stop. Removal is always said. A subscription removed while not receiving says its counts
   since the engine started (`removed: since the engine started, ...`), if it counted anything.
   When the engine stops, each subscription gets one line of its counts since the engine
   started: `the engine is stopping: since it started, ...` in the same form, ending `(it
@@ -269,25 +274,53 @@ length is the larger of two measures, and it is a dropout when that is at least 
    The margin is taken at the end of each block, so this measure can read **short by up to one
    device block** (at 512 frames, 10.7 ms; at 128, 2.7 ms), never long.
 2. **The audio of the packets lost or too late to be kept**, for holes played as faded silence:
-   their number times the audio in a packet, capped by the time from the sample before the gap
-   to the sample that ended it. When the stream comes back after packets stopped, the packets
-   it lost are counted, so a gap that ends in lost packets is measured by this exactly, at any
-   block size.
+   their number times the audio in a packet, capped by what the gap could hold: the time from
+   the sample before the gap to the sample that ended it, plus the link offset the player plays
+   at (`PlayerStats::offset`) and the longest time between two of the gap's samples. The
+   offset is in the cap because the player plays the lost frames as silence an offset after
+   they were due, after the packets that end the gap have come and shown no underrun, so the
+   samples see the gap close up to an offset early. When the stream comes back after packets
+   stopped, the packets it lost are counted, so a gap that ends in lost packets is measured by
+   this exactly, at any block size and offset.
 
-So the threshold is exactly 20 ms of audio for a gap that ends in lost or too-late packets, and
-20 ms measured at block ends (up to one device block more in fact) for silence with no loss
-counted (a stream that stops, or packets kept after their audio had been played). It was
-simulated with 64-, 128- and 512-frame blocks and link offsets of 2 and 10 ms: gaps of 14 and
-19 ms are never dropouts, gaps of 20, 25 and 300 ms are each one line with the right length and
-loss.
+So the threshold is exactly 20 ms of audio for a gap that ends in lost or too-late packets. For
+silence with no loss counted (a stream that stops, or packets kept after their audio had been
+played), it is 20 ms measured at block ends, which reads **short by up to one device block,
+never long**. Simulated (`dropouts/tests.rs`, a card model with passes of 20 and 50 ms,
+jittered, never on a block):
+
+- Lost packets, at 64-, 128- and 512-frame blocks and offsets of 2 and 10 ms: gaps of 14 and
+  19 ms are never dropouts, and gaps of 20, 25 and 300 ms are each one line with the exact
+  length and loss. A 1.3 s outage at 512-frame blocks, offsets of 10, 30, 70, 120 and 500 ms,
+  reads `1.30 s ... 1300 packets lost` at each.
+- Silence with no loss (packets kept but late by the silence plus the offset), at offsets of 2,
+  10 and 70 ms (the same at each, and at either pass interval):
+
+  | Silence played | 64 frames | 128 frames | 512 frames |
+  |----------------|-----------|------------|------------|
+  | 14 ms          | none      | none       | none       |
+  | 19 ms          | none      | none       | none       |
+  | 23 ms          | 23 ms     | 21 ms      | none       |
+  | 26 ms          | 25 ms     | 24 ms      | 24 ms      |
+  | 30 ms          | 29 ms     | 29 ms      | 24 ms      |
+  | 300 ms         | 299 ms    | 299 ms     | 291 ms     |
+
+  At 512 frames a silence goes unreported up to 24 ms, reads 24 ms from 25 to 34 ms and 35 ms
+  from 35 ms (steps of one block, 10.7 ms). A stall of packets shorter than the link offset
+  plays no silence and is not a dropout at all.
 
 The other limits:
 
 - **The packet counts can jump.** Paradiso counts lost packets as the difference of 16-bit
   sequence numbers, so a sender that restarts with a new sequence base reads as up to 32,767
-  lost (in the counts as Paradiso gives them). A gap whose loss is more than the time it spanned
-  could hold is taken as such a jump: its length comes from measure 1 alone (no line if that is
-  under 20 ms), and its line says "the sender restarted (its packet numbers jumped)". A gap in
+  lost (in the counts as Paradiso gives them). A gap whose loss is more than 1 s beyond what it
+  could hold (measure 2's cap: its span, plus the link offset, plus a pass) is taken as such a
+  jump: its length comes from measure 1 alone (no line if that is under 20 ms), and its line
+  says "the sender restarted (its packet numbers jumped)". The margin is wide because calling a
+  real outage a restart is the worse error: a jump of up to about 1 s of packets beyond what
+  the gap could hold reads as loss instead. A jump with no silence (a new base, packets
+  continuous) writes no line. Simulated at offsets of 10 to 500 ms: a jump of 20,000 with no
+  gap writes nothing, and one after 600 ms without packets reads as a restart. A gap in
   which the playout resynced is treated the same way ("the playout jumped to the stream (a
   resync)"). A smaller jump cannot be told from a loss.
 - **A duplicate packet cancels a lost one.** Paradiso counts a packet that comes again as
@@ -297,7 +330,8 @@ The other limits:
   arrived after its audio had been played, but in time to be kept, is not counted as late: it
   shows only as silence played (measure 1).
 - **When a gap began** is known to within a sample: from measure 1, the first sample showing it
-  less the silence it showed. A gap of loss alone is dated by the sample that first counted the
+  less the silence it showed; since the margin is taken at block ends, the start of a silence
+  with no loss can be dated up to one device block early. A gap of loss alone is dated by the sample that first counted the
   loss; the loss was counted when the packet after it arrived, up to one sample (about 50 ms)
   before, and its silence was played about the delay the subscription plays at (34.5 ms wired,
   about 311 ms on Wi-Fi in the bench runs) after its packets were due: the time given can be off

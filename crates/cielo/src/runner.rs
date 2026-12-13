@@ -273,6 +273,7 @@ fn report(held: &mut Held, ptp: Option<&PtpService>, now_ns: i64) -> (Report, Sa
         reach_frames: (TAPS / 2) as u32,
         rate: held.stream.sample_rate,
         packet_frames: held.stream.frames_per_packet,
+        offset_ms: player.and_then(|p| p.offset()).map(|(ms, _)| ms),
     };
     let report = Report {
         joined: session.is_some(),

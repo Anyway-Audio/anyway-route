@@ -360,7 +360,9 @@ impl Pass {
             }
         }
         // The last counts, read without starting anything, then the final ones said, before
-        // the sessions stop.
+        // the sessions stop. This last read feeds no core.report(): a change of the resolver's
+        // state that only it would have shown (receiving to missing, say) goes unseen, and
+        // the subscription's final counts are said as of the state seen last.
         let last = catch_unwind(AssertUnwindSafe(|| {
             let samples = self.runner.samples();
             let (now, unix) = (self.now_ms(), unix_ms());
