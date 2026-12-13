@@ -182,8 +182,8 @@ fn source_opener(first: Option<DeviceSource>, device: Option<String>) -> SourceO
 }
 
 /// The name of the default send: the computer's name. On macOS the name the user gave it
-/// (`scutil --get ComputerName`); on Linux the host name, up to its first dot; otherwise, or
-/// when neither says, "Cielo".
+/// (`scutil --get ComputerName`), whole; on Linux the host name, up to its first dot;
+/// otherwise, or when neither says, "Cielo".
 fn send_name() -> String {
     #[cfg(target_os = "macos")]
     let name = std::process::Command::new("scutil")
@@ -192,22 +192,35 @@ fn send_name() -> String {
         .ok()
         .filter(|o| o.status.success())
         .and_then(|o| String::from_utf8(o.stdout).ok());
+    #[cfg(target_os = "macos")]
+    let kind = NameKind::Computer;
     #[cfg(target_os = "linux")]
     let name = std::fs::read_to_string("/proc/sys/kernel/hostname").ok();
+    #[cfg(not(target_os = "macos"))]
+    let kind = NameKind::Host;
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let name: Option<String> = None;
-    computer_name(name.as_deref())
+    computer_name(name.as_deref(), kind)
 }
 
-/// The computer's name as a send's name: up to the first dot, trimmed; "Cielo" when empty.
-fn computer_name(said: Option<&str>) -> String {
-    let name = said
-        .unwrap_or("")
-        .trim()
-        .split('.')
-        .next()
-        .unwrap_or("")
-        .trim();
+/// What a system calls the computer. Each system's build makes one of the two.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(test), allow(dead_code))]
+enum NameKind {
+    /// A name a person gave it, which may hold dots ("Studio 2.0"): kept whole.
+    Computer,
+    /// A host name, perhaps with its domain: cut at the first dot.
+    Host,
+}
+
+/// The computer's name as a send's name, trimmed (a host name up to its first dot); "Cielo"
+/// when empty.
+fn computer_name(said: Option<&str>, kind: NameKind) -> String {
+    let said = said.unwrap_or("").trim();
+    let name = match kind {
+        NameKind::Computer => said,
+        NameKind::Host => said.split('.').next().unwrap_or("").trim(),
+    };
     if name.is_empty() {
         "Cielo".to_string()
     } else {
@@ -617,17 +630,22 @@ mod tests {
     }
 
     #[test]
-    fn the_send_name_is_the_computers_up_to_the_first_dot() {
+    fn the_send_name_is_the_computers_and_a_host_name_up_to_its_first_dot() {
+        let host = NameKind::Host;
+        let computer = NameKind::Computer;
         assert_eq!(
-            computer_name(Some("example-host.example.com\n")),
+            computer_name(Some("example-host.example.com\n"), host),
             "example-host"
         );
+        // A name a person gave a Mac keeps its dots.
+        assert_eq!(computer_name(Some("Studio 2.0\n"), computer), "Studio 2.0");
         assert_eq!(
-            computer_name(Some("Example Studio Mac\n")),
+            computer_name(Some("Example Studio Mac\n"), computer),
             "Example Studio Mac"
         );
-        assert_eq!(computer_name(Some("  \n")), "Cielo");
-        assert_eq!(computer_name(None), "Cielo");
+        assert_eq!(computer_name(Some("  \n"), computer), "Cielo");
+        assert_eq!(computer_name(Some(".example.com"), host), "Cielo");
+        assert_eq!(computer_name(None, host), "Cielo");
         assert!(!send_name().is_empty());
         assert_eq!(input_names(2), ["In 1", "In 2"]);
     }
