@@ -9,23 +9,33 @@
 //! Each numbered rule of the design is marked `Rule N` where it is applied. Rules added after
 //! the design are stated here, where their tests look for them:
 //!
-//! - **Rule 7, moving while missing.** A missing streak runs from the moment a subscription last
-//!   had audio until it has audio again. Within one streak, a session is moved to an address it
-//!   left less than [`REJOIN_MISSING_MS`] ago only once that time has passed; the first move of a
-//!   streak is made at once. A move is remembered (the patch's description changed) only once
-//!   packets arrive at the new address; until then the stored description stays what it was (a
-//!   change of identity or name found with the move is stored at once, with the old
-//!   description). "moved to" is said at most once per address per streak; going back to an
-//!   address already moved to in the streak keeps the state Missing and says once that the
-//!   addresses are tried in turn. So two silent announcers of one name are tried in turn at most
-//!   once every 30 s, and nothing is written to the patch until one of them sends.
-//! - **Rule 17, a sender restarted under a new session id.** A SAP sighting under a key not held
-//!   replaces every SAP source with the same announcer (the key's host) and the same stream name
-//!   under another key (another session id): a live announcer repeats, a dead one does not, so
-//!   the one just heard is the live one. A session that followed a replaced source follows the
-//!   new key. A replaced key heard again means both are live (one host announcing two sessions
-//!   of one name): it is added beside the other and both are kept, as two sources (rule 6).
-//!   Sources from different announcers are never replaced so.
+//! - **Rule 7, moving while missing.** A missing streak runs from the moment a subscription first
+//!   falls silent after audio (or after a join that brought none) until it has audio again; it
+//!   also ends when the subscription is left for any other reason (disabled, no device, no
+//!   outputs, a conflict, a format mismatch) or removed, or renamed. Within one streak, every
+//!   change of the session's address, whatever rule asks for it, waits until
+//!   [`REJOIN_MISSING_MS`] have passed since the session last left that address; the first move
+//!   to an address is made at once. A move is remembered (the patch's description changed) only
+//!   once packets arrive at the new address; until then the stored description stays what it
+//!   was (a change of identity or name found with the move is stored at once, with the old
+//!   description), and wherever the rules ask for the stored description (rule 6, and which
+//!   source stands for a stream) the description it moved to stands in for it, so a session
+//!   that has just moved stays where it is until it falls silent there. "moved to" is said at
+//!   most once per address per streak; going back to an address already moved to in the streak
+//!   keeps the state Missing and says once that the addresses are tried in turn. So two silent
+//!   announcers of one name are tried in turn at most once every 30 s, and nothing is written
+//!   to the patch until one of them sends.
+//! - **Rule 17, a sender restarted under a new session id.** Paradiso's SAP directory reports a
+//!   session once, and again only for a new version; it does not pass on repeats. Among the SAP
+//!   sources of one announcer (the key's host) and one stream name, the most recent sighting
+//!   replaces each older one when that is safe: the older one is at the same address and port
+//!   (the new description stands there, and rule 2 restarts the session for a new format), or no
+//!   subscription is receiving audio from it now. A session that followed a replaced source
+//!   follows the newest. When a subscription is receiving from the older one and the newer is
+//!   at another address, both are kept and rule 6 applies (conflict flag, audio kept); once that
+//!   subscription falls silent, the older one is replaced then, and the ordinary rule 7 move
+//!   follows the newer (within rule 7's 30 s limit). Sources from different announcers, and
+//!   RAVENNA sources, are never replaced so.
 
 use std::collections::BTreeMap;
 
@@ -442,6 +452,15 @@ impl Sub {
         }
     }
 
+    /// Rule 7: whether the session may go to this stream now: always when it stays at its address
+    /// or has no session; else as [`Sub::may_try`] says.
+    fn may_move_to(&self, stream: &StreamInfo, now: u64) -> bool {
+        match &self.joined {
+            Some(j) if !same_address(&j.stream, stream) => self.may_try(stream, now),
+            _ => true,
+        }
+    }
+
     /// Rule 7: whether a move to this address may be made now.
     fn may_try(&self, stream: &StreamInfo, now: u64) -> bool {
         let to = address(stream);
@@ -450,6 +469,21 @@ impl Sub {
                 .iter()
                 .all(|(a, t)| *a != to || now.saturating_sub(*t) >= REJOIN_MISSING_MS)
         })
+    }
+
+    /// Rule 7: the description that stands for the stored one: while a move waits for its first
+    /// packets, the one it moved to; else the stored one.
+    fn stored_now(&self) -> Option<&StreamInfo> {
+        self.joined
+            .as_ref()
+            .and_then(|j| j.pending.as_ref().map(|(_, s)| s))
+            .or(self.stored.as_ref())
+    }
+
+    /// Leaves for a reason other than silence: the missing streak, if any, ends with it.
+    fn drop_out(&mut self, acts: &mut Vec<Action>) {
+        self.leave(acts);
+        self.streak = None;
     }
 
     /// Joins the same stream again (the runner fades); the state shown carries on.
@@ -617,7 +651,7 @@ enum Target<'a> {
 /// whose description is the stored one, else the announcement the session follows, else the
 /// newest. So a second announcer cannot change the format of a stream being received.
 fn best<'a>(sub: &Sub, group: &[&'a Source]) -> &'a Source {
-    let stored = sub.stored.as_ref();
+    let stored = sub.stored_now();
     let followed = sub.joined.as_ref().and_then(|j| j.key.as_deref());
     group
         .iter()
@@ -636,7 +670,7 @@ fn best<'a>(sub: &Sub, group: &[&'a Source]) -> &'a Source {
 }
 
 /// Rules 2 to 7: which sighted source a subscription follows.
-fn choose<'a>(sub: &Sub, sources: &'a [Source], now: u64) -> Target<'a> {
+fn choose<'a>(sub: &Sub, sources: &'a [Source]) -> Target<'a> {
     let named: Vec<&Source> = sources
         .iter()
         .filter(|s| s.stream.name == sub.name)
@@ -694,16 +728,13 @@ fn choose<'a>(sub: &Sub, sources: &'a [Source], now: u64) -> Target<'a> {
                         .filter(|g| !same_address(&g[0].stream, &j.stream))
                         .collect();
                     if let [one] = others.as_slice() {
-                        // Within one streak, not back to an address left under 30 s ago.
-                        if !sub.may_try(&one[0].stream, now) {
-                            return Target::Wait;
-                        }
                         return follow(one);
                     }
                 }
             }
-            // Rule 6: stay with the one matching the stored description.
-            match sub.stored.as_ref().and_then(at) {
+            // Rule 6: stay with the one matching the stored description (rule 7: the one it
+            // moved to, while that move waits for its first packets).
+            match sub.stored_now().and_then(at) {
                 Some(g) => follow(g),
                 None => Target::Conflict,
             }
@@ -753,27 +784,29 @@ fn holds_against(sub: &Sub, source: &Source, why: Why) -> bool {
 fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mut Vec<Action>) {
     // Rule 13.
     if !device {
-        sub.leave(acts);
+        sub.drop_out(acts);
         sub.set_conflict(false);
         return sub.set_fine(Fine::NoOutputDevice, "no output device");
     }
     if !sub.enabled {
-        sub.leave(acts);
+        sub.drop_out(acts);
         sub.set_conflict(false);
         return sub.set_fine(Fine::Disabled, "disabled");
     }
     if sub.map.is_empty() {
-        sub.leave(acts);
+        sub.drop_out(acts);
         sub.set_conflict(false);
         return sub.set_fine(Fine::NoOutputs, "no outputs");
     }
-    let target = match choose(sub, sources, now) {
+    let target = match choose(sub, sources) {
         Target::Follow(source, why) if holds_against(sub, source, why) => Target::Stay,
+        // Rule 7: within a streak, every change of address waits its 30 s.
+        Target::Follow(source, _) if !sub.may_move_to(&source.stream, now) => Target::Wait,
         other => other,
     };
     match target {
         Target::Conflict => {
-            sub.leave(acts);
+            sub.drop_out(acts);
             sub.set_conflict(false);
             sub.set_fine(Fine::Conflict, "conflict: two sources have this name");
         }
@@ -798,7 +831,7 @@ fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mu
                         .clone()
                         .or_else(|| misfit(&sub.map, &stored))
                     {
-                        sub.leave(acts);
+                        sub.drop_out(acts);
                         return sub.set_fine(Fine::FormatMismatch, why);
                     }
                     if sub
@@ -806,6 +839,9 @@ fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mu
                         .as_ref()
                         .is_some_and(|j| same_address(&j.stream, &stored))
                     {
+                        return;
+                    }
+                    if !sub.may_move_to(&stored, now) {
                         return;
                     }
                     sub.note_left(now);
@@ -825,7 +861,7 @@ fn follow(sub: &mut Sub, source: &Source, why: Why, now: u64, acts: &mut Vec<Act
     // Rule 8: a stream that does not fit is not played, and not remembered.
     if let Some(line) = misfit(&sub.map, &stream) {
         sub.misfit_seen = Some(line.clone());
-        sub.leave(acts);
+        sub.drop_out(acts);
         return sub.set_fine(Fine::FormatMismatch, line);
     }
     sub.misfit_seen = None;
@@ -980,9 +1016,6 @@ pub struct Resolver {
     sightings: u64,
     /// Rule 16: that sources were turned away has been said.
     full_said: bool,
-    /// Rule 17: keys replaced by a newer session of their announcer, newest last (at most
-    /// MAX_SOURCES): one heard again is live.
-    replaced: Vec<String>,
 }
 
 impl Resolver {
@@ -998,7 +1031,6 @@ impl Resolver {
             device_present,
             sightings: 0,
             full_said: false,
-            replaced: Vec::new(),
         };
         let acts = r.evaluate_all(now_ms, Vec::new());
         (r, acts)
@@ -1015,9 +1047,7 @@ impl Resolver {
         } = sighting;
         self.sightings += 1;
         let seen = self.sightings;
-        if !self.sources.iter().any(|s| s.key == key) {
-            self.replace_older_sessions(&key, &stream.name);
-        }
+        let name = stream.name.clone();
         let full = self.sources.len() >= MAX_SOURCES;
         match self.sources.iter_mut().find(|s| s.key == key) {
             Some(s) => {
@@ -1044,47 +1074,59 @@ impl Resolver {
                 seen,
             }),
         }
+        self.retire(&name);
         self.evaluate_all(now_ms, Vec::new())
     }
 
-    /// Rule 17: a new SAP key replaces the sources its announcer holds under other keys for the
-    /// same name, unless it was itself replaced before (then both are live). A session that
-    /// followed a replaced source follows the new key.
-    fn replace_older_sessions(&mut self, key: &str, name: &str) {
-        let Some(announcer) = sap_announcer(key) else {
-            return;
+    /// Rule 17: among the SAP sources of one announcer and this name, the newest sighting
+    /// replaces each older one that is at its address, or that no subscription is receiving
+    /// audio from. A session that followed a replaced source follows the newest. Returns
+    /// whether any was replaced.
+    fn retire(&mut self, name: &str) -> bool {
+        let receiving_from = |sub: &Sub, s: &Source| {
+            sub.state.fine == Fine::Receiving
+                && sub.joined.as_ref().is_some_and(|j| match &j.key {
+                    Some(k) => *k == s.key,
+                    None => same_address(&j.stream, &s.stream),
+                })
         };
-        if let Some(at) = self.replaced.iter().position(|k| k == key) {
-            self.replaced.remove(at);
-            return;
+        let mut gone: Vec<(String, String)> = Vec::new();
+        for s in self.sources.iter().filter(|s| s.stream.name == name) {
+            let Some(announcer) = sap_announcer(&s.key) else {
+                continue;
+            };
+            let newest = self
+                .sources
+                .iter()
+                .filter(|t| t.stream.name == name && sap_announcer(&t.key) == Some(announcer))
+                .max_by_key(|t| t.seen)
+                .expect("s is among them");
+            if newest.key == s.key {
+                continue;
+            }
+            let safe = same_address(&s.stream, &newest.stream)
+                || !self.subs.values().any(|sub| receiving_from(sub, s));
+            if safe {
+                gone.push((s.key.clone(), newest.key.clone()));
+            }
         }
-        let old: Vec<String> = self
-            .sources
-            .iter()
-            .filter(|s| {
-                s.key != key && s.stream.name == name && sap_announcer(&s.key) == Some(announcer)
-            })
-            .map(|s| s.key.clone())
-            .collect();
-        if old.is_empty() {
-            return;
+        if gone.is_empty() {
+            return false;
         }
-        self.sources.retain(|s| !old.contains(&s.key));
+        self.sources
+            .retain(|s| !gone.iter().any(|(old, _)| *old == s.key));
         for sub in self.subs.values_mut() {
             if let Some(j) = sub.joined.as_mut() {
-                if j.key.as_ref().is_some_and(|k| old.contains(k)) {
-                    j.key = Some(key.to_string());
+                if let Some((_, new)) = gone.iter().find(|(old, _)| j.key.as_ref() == Some(old)) {
+                    j.key = Some(new.clone());
                 }
             }
         }
-        self.replaced.extend(old);
-        let over = self.replaced.len().saturating_sub(MAX_SOURCES);
-        self.replaced.drain(..over);
+        true
     }
 
     /// The announcement with this key went.
     pub fn lost(&mut self, now_ms: u64, key: &str) -> Vec<Action> {
-        self.replaced.retain(|k| k != key);
         let before = self.sources.len();
         self.sources.retain(|s| s.key != key);
         if self.sources.len() == before {
@@ -1164,9 +1206,11 @@ impl Resolver {
         }
         sub.check_missing(now_ms);
         // Rule 7: fallen silent, it may follow a stream that moved while it played.
-        if !was_missing && sub.state.fine == Fine::Missing {
+        let went_missing = !was_missing && sub.state.fine == Fine::Missing;
+        if went_missing {
             evaluate(sub, &self.sources, self.device_present, now_ms, &mut acts);
         }
+        let name = sub.name.clone();
 
         // Rule 12.
         if let Some(by_ptp) = report.ptp {
@@ -1211,20 +1255,40 @@ impl Resolver {
             sub.set_flag(|f| &mut f.clock_changed, true, "clock changed");
         }
         sub.check_timers(&mut acts, now_ms);
+        if went_missing {
+            self.retire_and_evaluate(&name, now_ms, &mut acts);
+        }
         self.finish(acts)
+    }
+
+    /// Rule 17, once a subscription has fallen silent: an older session it held on to may now be
+    /// retired, and what follows from that is evaluated.
+    fn retire_and_evaluate(&mut self, name: &str, now_ms: u64, acts: &mut Vec<Action>) {
+        if self.retire(name) {
+            for sub in self.subs.values_mut() {
+                evaluate(sub, &self.sources, self.device_present, now_ms, acts);
+            }
+        }
     }
 
     pub fn tick(&mut self, now_ms: u64) -> Vec<Action> {
         let mut acts = Vec::new();
+        let mut went_missing = Vec::new();
         for sub in self.subs.values_mut() {
             let was_missing = sub.state.fine == Fine::Missing;
             sub.check_missing(now_ms);
+            if !was_missing && sub.state.fine == Fine::Missing {
+                went_missing.push(sub.name.clone());
+            }
             // Rule 7: while missing, a move held back for 30 s may be due.
             let moves_due = was_missing && sub.joined.is_some() && sub.streak.is_some();
             if sub.state.fine == Fine::Missing && (!was_missing || moves_due) {
                 evaluate(sub, &self.sources, self.device_present, now_ms, &mut acts);
             }
             sub.check_timers(&mut acts, now_ms);
+        }
+        for name in went_missing {
+            self.retire_and_evaluate(&name, now_ms, &mut acts);
         }
         self.finish(acts)
     }
