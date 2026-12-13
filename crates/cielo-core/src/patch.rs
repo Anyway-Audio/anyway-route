@@ -42,6 +42,12 @@ pub struct Patch {
     /// send's `sources` count these from 1.
     #[serde(default)]
     pub inputs: Vec<String>,
+    /// Whether the default send has been settled: made, or found impossible because the input
+    /// device has no input. False only in a store made for the first time, until then; once
+    /// true it never becomes false, so a deleted default send is not made again. A file that
+    /// lacks it (version 1, migrated) has it true: it gets no default send.
+    #[serde(default = "decided_by_default")]
+    pub default_send_decided: bool,
     /// The highest endpoint ID ever present in the file; subscriptions and sends share it.
     #[serde(default)]
     pub last_id: u32,
@@ -49,6 +55,10 @@ pub struct Patch {
     pub subscriptions: Vec<Subscription>,
     #[serde(default, rename = "send")]
     pub sends: Vec<SendStream>,
+}
+
+fn decided_by_default() -> bool {
+    true
 }
 
 /// A stream the engine sends: what it is, where it goes and which inputs it carries.
@@ -157,6 +167,10 @@ pub enum PatchError {
     DuplicateSendName,
     /// The inputs are already set, and are fixed.
     InputsFixed,
+    /// A send's group is not an IPv4 multicast address.
+    BadGroup(Ipv4Addr),
+    /// A send's port is 0.
+    BadPort,
 }
 
 impl std::fmt::Display for PatchError {
@@ -183,6 +197,8 @@ impl std::fmt::Display for PatchError {
             PatchError::BadSources => write!(f, "a send takes 1 to {MAX_SEND_CHANNELS} sources"),
             PatchError::DuplicateSendName => write!(f, "another send has this name"),
             PatchError::InputsFixed => write!(f, "the inputs are already set"),
+            PatchError::BadGroup(g) => write!(f, "{g} is not a multicast group"),
+            PatchError::BadPort => write!(f, "the port is 0"),
         }
     }
 }
@@ -206,14 +222,21 @@ impl Subscription {
 }
 
 impl SendStream {
-    /// Checks its name against the limits: not empty, MAX_TEXT characters at most, and no
-    /// control characters.
+    /// Checks its name against the limits (not empty, MAX_TEXT characters at most, no control
+    /// characters), its group (multicast) and its port (not 0).
     pub fn check(&self) -> Result<(), PatchError> {
         if self.name.is_empty() {
             return Err(PatchError::EmptyName);
         }
         check_text("name", &self.name)?;
-        check_text("encoding", &self.format.encoding)
+        check_text("encoding", &self.format.encoding)?;
+        if !self.group.is_multicast() {
+            return Err(PatchError::BadGroup(self.group));
+        }
+        if self.port == 0 {
+            return Err(PatchError::BadPort);
+        }
+        Ok(())
     }
 }
 
@@ -249,6 +272,7 @@ impl Patch {
                 .collect(),
             input_device: None,
             inputs: Vec::new(),
+            default_send_decided: false,
             last_id: 0,
             subscriptions: Vec::new(),
             sends: Vec::new(),
@@ -1071,5 +1095,47 @@ mod tests {
         p.add_send(s.clone()).unwrap();
         assert_eq!(p.validate(), Ok(()));
         assert_eq!(p.send(1).unwrap().format, s.format);
+    }
+
+    #[test]
+    fn a_send_needs_a_multicast_group_and_a_port() {
+        let mut p = with_inputs(2);
+        let mut s = send(1, "a", UID_A, 7, 1);
+        s.group = Ipv4Addr::new(192, 0, 2, 1);
+        assert_eq!(
+            p.add_send(s.clone()),
+            Err(PatchError::BadGroup(Ipv4Addr::new(192, 0, 2, 1)))
+        );
+        s.group = Ipv4Addr::new(239, 69, 0, 1);
+        s.port = 0;
+        assert_eq!(p.add_send(s.clone()), Err(PatchError::BadPort));
+        s.port = SEND_PORT;
+        p.add_send(s).unwrap();
+        let mut q = p.clone();
+        q.sends[0].group = Ipv4Addr::new(10, 0, 0, 1);
+        assert!(q.validate().unwrap_err().contains("group"));
+        let mut q = p.clone();
+        q.sends[0].port = 0;
+        assert!(q.validate().unwrap_err().contains("port"));
+        assert_eq!(p.validate(), Ok(()));
+    }
+
+    #[test]
+    fn a_new_patch_has_not_decided_its_default_send_and_a_file_without_the_field_has() {
+        assert!(!patch().default_send_decided);
+        let mut p = patch();
+        p.default_send_decided = true;
+        let text = toml::to_string(&p).unwrap();
+        assert!(text.contains("default_send_decided = true"), "{text}");
+        let without: String = text
+            .lines()
+            .filter(|l| !l.starts_with("default_send_decided"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        assert!(
+            toml::from_str::<Patch>(&without)
+                .unwrap()
+                .default_send_decided
+        );
     }
 }

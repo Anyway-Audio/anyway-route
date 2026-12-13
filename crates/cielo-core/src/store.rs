@@ -14,6 +14,8 @@ pub struct Store {
     unreadable: bool,
     /// The version of the file the last load() read, when that was older than PATCH_VERSION.
     migrated: Option<u32>,
+    /// The bytes of the version 1 file the last load() migrated, until a save has kept them.
+    v1_bytes: std::cell::RefCell<Option<Vec<u8>>>,
 }
 
 pub enum Loaded {
@@ -62,6 +64,7 @@ impl Store {
             path,
             unreadable: false,
             migrated: None,
+            v1_bytes: Default::default(),
         }
     }
 
@@ -78,6 +81,7 @@ impl Store {
 
     pub fn load(&mut self) -> Loaded {
         self.migrated = None;
+        *self.v1_bytes.get_mut() = None;
         let text = match std::fs::read_to_string(&self.path) {
             Ok(t) => t,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Loaded::Absent,
@@ -98,6 +102,9 @@ impl Store {
             Ok(mut p) => match p.validate() {
                 Ok(()) => {
                     self.migrated = p.migrate();
+                    if self.migrated == Some(1) {
+                        *self.v1_bytes.get_mut() = Some(text.into_bytes());
+                    }
                     Loaded::Patch(p)
                 }
                 Err(why) => {
@@ -132,12 +139,23 @@ impl Store {
             f.write_all(text.as_bytes())?;
             f.sync_all()?;
         }
+        // The first save after a migration keeps the version 1 bytes, once, for good: an
+        // existing copy is never touched. A failure fails the save like a failed previous copy.
+        if let Some(bytes) = self.v1_bytes.borrow().as_ref() {
+            let v1 = with_suffix(&self.path, ".v1");
+            if v1.symlink_metadata().is_err() {
+                std::fs::write(&v1, bytes)?;
+            }
+        }
         // Copy, not rename: the patch file must exist at every moment once it has existed.
         // If the copy fails, the patch file is untouched (the temporary is left behind).
         if self.path.exists() {
             std::fs::copy(&self.path, with_suffix(&self.path, ".previous"))?;
         }
-        std::fs::rename(&tmp, &self.path)
+        std::fs::rename(&tmp, &self.path)?;
+        // Kept now; a later save does not write it again, even if the copy was removed.
+        *self.v1_bytes.borrow_mut() = None;
+        Ok(())
     }
 }
 
@@ -412,6 +430,85 @@ endpoint = 3
         };
         assert_eq!((p.version, p.sends.len(), p.subscriptions.len()), (2, 1, 2));
         assert_eq!(p.sends[0].sources, vec![1, 2]);
+    }
+
+    #[test]
+    fn a_send_in_the_file_with_a_group_that_is_not_multicast_or_port_0_is_unreadable() {
+        let d = Dir::new("badgroup");
+        let mut p = sample();
+        p.inputs = vec!["In 1".into()];
+        p.sends.push(SendStream {
+            id: 2,
+            uid: format!("{:032x}", 1),
+            session_id: 1,
+            name: "s".into(),
+            enabled: true,
+            group: "239.69.0.1".parse().unwrap(),
+            port: SEND_PORT,
+            sources: vec![1],
+            format: Format::default(),
+        });
+        let good = toml::to_string(&p).unwrap();
+        assert!(matches!(load_text(&d, &good), Loaded::Patch(_)));
+        let reason = unreadable_reason(load_text(&d, &good.replace("239.69.0.1", "192.0.2.1")));
+        assert!(reason.contains("group"), "{reason}");
+        let reason = unreadable_reason(load_text(&d, &good.replace("port = 5004", "port = 0")));
+        assert!(reason.contains("port"), "{reason}");
+    }
+
+    #[test]
+    fn a_version_1_file_loads_decided_and_so_does_a_version_2_file_without_the_field() {
+        let d = Dir::new("decided");
+        match load_text(&d, VERSION_1) {
+            Loaded::Patch(p) => assert!(p.default_send_decided),
+            _ => panic!("not loaded"),
+        }
+        let text = toml::to_string(&sample())
+            .unwrap()
+            .replace("default_send_decided = false\n", "");
+        assert!(!text.contains("default_send_decided"));
+        match load_text(&d, &text) {
+            Loaded::Patch(p) => assert!(p.default_send_decided),
+            _ => panic!("not loaded"),
+        }
+    }
+
+    #[test]
+    fn the_first_save_after_a_migration_keeps_the_version_1_bytes_once() {
+        let d = Dir::new("v1copy");
+        let v1 = d.0.join("patch.toml.v1");
+        fs::write(d.file(), VERSION_1).unwrap();
+        let mut s = Store::at(d.file());
+        let Loaded::Patch(p) = s.load() else {
+            panic!("not loaded");
+        };
+        assert!(!v1.exists(), "nothing is written by loading");
+        s.save(&p).unwrap();
+        assert_eq!(fs::read(&v1).unwrap(), VERSION_1.as_bytes());
+        // A later save, and a second migration, leave the copy alone.
+        fs::write(&v1, b"kept").unwrap();
+        s.save(&p).unwrap();
+        assert_eq!(fs::read(&v1).unwrap(), b"kept");
+        fs::write(d.file(), VERSION_1.replace("Example Engine", "Other")).unwrap();
+        let mut s2 = Store::at(d.file());
+        let Loaded::Patch(q) = s2.load() else {
+            panic!("not loaded");
+        };
+        s2.save(&q).unwrap();
+        assert_eq!(fs::read(&v1).unwrap(), b"kept");
+    }
+
+    #[test]
+    fn a_file_that_was_never_version_1_leaves_no_copy() {
+        let d = Dir::new("nov1copy");
+        let s = Store::at(d.file());
+        s.save(&sample()).unwrap();
+        let mut s = Store::at(d.file());
+        let Loaded::Patch(p) = s.load() else {
+            panic!("not loaded");
+        };
+        s.save(&p).unwrap();
+        assert!(!d.0.join("patch.toml.v1").exists());
     }
 
     #[test]

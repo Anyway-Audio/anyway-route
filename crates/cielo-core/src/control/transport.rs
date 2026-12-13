@@ -180,7 +180,9 @@ pub(super) fn refused(e: Refused) -> OcaStatus {
             | PatchError::DuplicateOutputInMap(_)
             | PatchError::BadChannel(_)
             | PatchError::UnknownSource(_)
-            | PatchError::BadSources,
+            | PatchError::BadSources
+            | PatchError::BadGroup(_)
+            | PatchError::BadPort,
         ) => OcaStatus::ParameterOutOfRange,
     }
 }

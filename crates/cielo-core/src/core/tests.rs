@@ -1040,3 +1040,131 @@ fn open_sends_path(d: &Dir) -> PathBuf {
     drop(open_sends(d, 2));
     d.file()
 }
+
+fn named_without_inputs(send_name: &str) -> NewPatch {
+    NewPatch {
+        input_device: None,
+        inputs: Vec::new(),
+        send_name: send_name.into(),
+        ..new_patch(0)
+    }
+}
+
+fn open_new(d: &Dir, new: NewPatch) -> Core {
+    Core::open_with(Store::at(d.file()), None, new, true, 0, 1_000)
+}
+
+fn says_about_inputs(c: &Core) -> usize {
+    c.history()
+        .since(0)
+        .iter()
+        .filter(|e| e.line.contains("input"))
+        .count()
+}
+
+#[test]
+fn a_new_store_opened_with_no_inputs_gets_no_send_says_nothing_and_stays_undecided() {
+    let d = Dir::new("undecided");
+    let c = open(&d);
+    assert!(c.patch().sends.is_empty());
+    assert!(!c.patch().default_send_decided);
+    assert_eq!(says_about_inputs(&c), 0);
+    assert!(fs::read_to_string(d.file())
+        .unwrap()
+        .contains("default_send_decided = false"));
+    drop(c);
+    let c = open(&d);
+    assert!(!c.patch().default_send_decided);
+    assert!(!saved(&d).default_send_decided);
+    assert_eq!(says_about_inputs(&c), 0);
+}
+
+#[test]
+fn the_default_send_appears_when_inputs_are_set_later_exactly_once() {
+    let d = Dir::new("later");
+    let mut c = open_new(&d, named_without_inputs("example-host"));
+    assert!(c.patch().sends.is_empty() && !c.patch().default_send_decided);
+    c.take_notices();
+    c.set_inputs(1_000, vec!["In 1".into(), "In 2".into(), "In 3".into()])
+        .unwrap();
+    assert_eq!(c.patch().sends.len(), 1);
+    let s = c.patch().sends[0].clone();
+    assert_eq!(
+        (s.name.as_str(), s.sources.clone(), s.id),
+        ("example-host", vec![1, 2], 1)
+    );
+    assert!(c.patch().default_send_decided);
+    assert!(c.take_notices().contains(&Notice::Sends));
+    assert_eq!(saved(&d), *c.patch());
+    // Again, and after a reload, there is still one.
+    c.set_inputs(1_000, vec!["In 1".into(), "In 2".into(), "In 3".into()])
+        .unwrap();
+    drop(c);
+    let c = open_new(&d, named_without_inputs("example-host"));
+    assert_eq!(c.patch().sends, vec![s]);
+}
+
+#[test]
+fn a_store_made_without_inputs_gets_its_default_send_when_a_later_open_knows_them() {
+    let d = Dir::new("laterstart");
+    drop(open(&d));
+    let c = open_sends(&d, 2);
+    assert_eq!(c.patch().sends.len(), 1);
+    assert_eq!(c.patch().sends[0].sources, vec![1, 2]);
+    assert_eq!(c.patch().inputs, vec!["In 1", "In 2"]);
+    assert_eq!(c.patch().input_device.as_deref(), Some("Example Input"));
+    assert!(saved(&d).default_send_decided);
+    assert_eq!(saved(&d).sends.len(), 1);
+}
+
+#[test]
+fn a_deleted_default_send_stays_deleted_when_inputs_arrive_later_and_across_reloads() {
+    let d = Dir::new("deletedlater");
+    let mut c = open_new(&d, named_without_inputs("example-host"));
+    c.set_inputs(1_000, vec!["In 1".into(), "In 2".into()])
+        .unwrap();
+    c.remove_send(1, 1_000, 1).unwrap();
+    drop(c);
+    let mut c = open_sends(&d, 2);
+    assert!(c.patch().sends.is_empty());
+    assert!(c.patch().default_send_decided);
+    c.set_inputs(1_000, vec!["In 1".into(), "In 2".into()])
+        .unwrap();
+    assert!(c.patch().sends.is_empty());
+    drop(c);
+    assert!(open_sends(&d, 2).patch().sends.is_empty());
+}
+
+#[test]
+fn a_migrated_store_never_gets_a_default_send() {
+    let d = Dir::new("migratednever");
+    fs::write(d.file(), VERSION_1_FILE).unwrap();
+    let mut c = open_sends(&d, 2);
+    assert!(c.patch().default_send_decided);
+    c.set_label(1, 1_000, 1, "Desk 2".into()).unwrap();
+    assert!(saved(&d).default_send_decided);
+    drop(c);
+    let c = open_sends(&d, 2);
+    assert!(c.patch().sends.is_empty());
+    assert!(d.0.join("patch.toml.v1").exists());
+}
+
+#[test]
+fn inputs_known_but_empty_decide_with_one_history_line() {
+    let d = Dir::new("knownempty");
+    let c = open_sends(&d, 0);
+    assert!(c.patch().default_send_decided);
+    assert_eq!(says_about_inputs(&c), 1);
+    assert!(saved(&d).default_send_decided);
+    drop(c);
+    assert_eq!(says_about_inputs(&open_sends(&d, 0)), 0);
+
+    // Told later, with the same effect, once.
+    let d = Dir::new("knownemptylater");
+    let mut c = open_new(&d, named_without_inputs("example-host"));
+    c.set_inputs(1_000, vec![]).unwrap();
+    c.set_inputs(1_000, vec![]).unwrap();
+    assert!(c.patch().default_send_decided && c.patch().sends.is_empty());
+    assert_eq!(says_about_inputs(&c), 1);
+    assert!(saved(&d).default_send_decided);
+}

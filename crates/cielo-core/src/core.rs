@@ -70,7 +70,8 @@ pub struct NewPatch {
     pub input_device: Option<String>,
     /// One name per input of the input device.
     pub inputs: Vec<String>,
-    /// The name of the default send: the computer's name.
+    /// The name of the default send: the computer's name. Empty = not known, so no default
+    /// send is made (the core keeps it, for a default send made when inputs arrive later).
     pub send_name: String,
 }
 
@@ -85,6 +86,8 @@ pub struct NewSend {
 
 pub struct Core {
     patch: Patch,
+    /// The name the default send will take (see NewPatch::send_name); empty = not known.
+    send_name: String,
     resolver: Resolver,
     history: History,
     store: Store,
@@ -169,63 +172,48 @@ impl Core {
                 .collect();
             p
         };
+        // Inputs are known when the caller named an input device or listed inputs; an empty
+        // list with the default device is "not asked for", and says nothing.
+        let inputs_known = new.input_device.is_some() || !new.inputs.is_empty();
+        let send_name = clean_send_name(&new.send_name);
         let patch = match store.load() {
-            Loaded::Patch(p) => {
+            Loaded::Patch(mut p) => {
                 if let Some(v) = store.migrated_from() {
                     say(
                         &mut history,
                         format!(
-                            "the patch file is version {v}; read as version {}, with no sends, and written so with the next save (the old file is kept as patch.toml.previous)",
+                            "the patch file is version {v}; read as version {}, with no sends, and written so with the next save (the old file is kept as patch.toml.previous and, once, as patch.toml.v1)",
                             p.version
                         ),
                     );
+                }
+                // A store made without inputs known takes them when a later start knows them.
+                if !p.default_send_decided && inputs_known {
+                    let before = p.clone();
+                    if p.inputs.is_empty() {
+                        p.inputs = fresh(&new).inputs;
+                    }
+                    if p.input_device.is_none() {
+                        p.input_device = new.input_device.clone();
+                    }
+                    for line in settle_default_send(&mut p, &send_name, true) {
+                        say(&mut history, line);
+                    }
+                    if p != before {
+                        if let Err(e) = store.save(&p) {
+                            say(
+                                &mut history,
+                                format!("the default send could not be saved: {e}"),
+                            );
+                        }
+                    }
                 }
                 p
             }
             Loaded::Absent => {
                 let mut p = fresh(&new);
-                let sources: Vec<u16> = (1..=p.inputs.len().min(2) as u16).collect();
-                if sources.is_empty() {
-                    say(
-                        &mut history,
-                        "the sound input device has no input, so there is no send".to_string(),
-                    );
-                } else {
-                    let name: String = new
-                        .send_name
-                        .chars()
-                        .filter(|c| !c.is_control())
-                        .take(MAX_TEXT)
-                        .collect();
-                    let name = if name.is_empty() {
-                        "Cielo".to_string()
-                    } else {
-                        name
-                    };
-                    let send = make_send(
-                        &p,
-                        NewSend {
-                            name,
-                            sources,
-                            enabled: true,
-                        },
-                    );
-                    match p.add_send(send) {
-                        Ok(()) => {
-                            let s = &p.sends[0];
-                            say(
-                                &mut history,
-                                format!(
-                                    "made the default send \"{}\" of inputs {:?} to {}:{}",
-                                    s.name, s.sources, s.group, s.port
-                                ),
-                            );
-                        }
-                        Err(e) => say(
-                            &mut history,
-                            format!("the default send could not be made: {e}"),
-                        ),
-                    }
+                for line in settle_default_send(&mut p, &send_name, inputs_known) {
+                    say(&mut history, line);
                 }
                 if let Err(e) = store.save(&p) {
                     say(
@@ -242,12 +230,16 @@ impl Core {
                         "the patch file could not be read ({why}); starting with an empty patch and leaving the file alone"
                     ),
                 );
-                fresh(&new)
+                let mut p = fresh(&new);
+                // Nothing is saved, so nothing is decided.
+                p.default_send_decided = true;
+                p
             }
         };
         let (resolver, acts) = Resolver::new(&patch.subscriptions, device_present, now_ms);
         let mut core = Core {
             patch,
+            send_name,
             resolver,
             history,
             store,
@@ -648,26 +640,39 @@ impl Core {
 
     /// The names of the sound input device's inputs, set once: only while the patch has none (a
     /// send's sources count them, so they are not changed under it). The same names again
-    /// change nothing. Saved, with a history line.
+    /// change nothing. Saved, with a history line. In a store whose default send is not yet
+    /// decided, this is the moment it is: made (from the name given at open) or, with no input
+    /// at all, decided against, said once.
     pub fn set_inputs(&mut self, unix_ms: u64, names: Vec<String>) -> Result<(), Refused> {
-        if names == self.patch.inputs {
-            return Ok(());
-        }
-        if !self.patch.inputs.is_empty() {
+        if names != self.patch.inputs && !self.patch.inputs.is_empty() {
             return Err(PatchError::InputsFixed.into());
         }
         for n in &names {
             check_text("input", n)?;
         }
         let mut copy = self.patch.clone();
+        let count = names.len();
         copy.inputs = names;
-        let count = copy.inputs.len();
+        let lines = settle_default_send(&mut copy, &self.send_name, true);
+        if copy == self.patch {
+            return Ok(());
+        }
+        let made = copy.sends.len() != self.patch.sends.len();
+        let set = copy.inputs != self.patch.inputs;
         self.commit(unix_ms, copy)?;
-        self.say(
-            unix_ms,
-            0,
-            format!("the sound input device has {count} inputs; saved"),
-        );
+        if set && count > 0 {
+            self.say(
+                unix_ms,
+                0,
+                format!("the sound input device has {count} inputs; saved"),
+            );
+        }
+        for line in lines {
+            self.say(unix_ms, 0, line);
+        }
+        if made {
+            self.notices.push(Notice::Sends);
+        }
         Ok(())
     }
 
@@ -743,6 +748,50 @@ impl Core {
 
     pub fn take_notices(&mut self) -> Vec<Notice> {
         std::mem::take(&mut self.notices)
+    }
+}
+
+/// The computer's name as a send's name: no control characters, at most MAX_TEXT characters.
+fn clean_send_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_TEXT)
+        .collect()
+}
+
+/// Settles the default send of a patch that has not: with inputs known and none, decides
+/// against it; with inputs and a name, makes it (inputs 1 and 2, or 1 alone); otherwise waits.
+/// Returns the history lines. A patch that is decided is left as it is, for good.
+fn settle_default_send(p: &mut Patch, name: &str, inputs_known: bool) -> Vec<String> {
+    if p.default_send_decided || !inputs_known {
+        return Vec::new();
+    }
+    if p.inputs.is_empty() {
+        p.default_send_decided = true;
+        return vec!["the sound input device has no input, so there is no send".to_string()];
+    }
+    if name.is_empty() {
+        return Vec::new();
+    }
+    let sources: Vec<u16> = (1..=p.inputs.len().min(2) as u16).collect();
+    let send = make_send(
+        p,
+        NewSend {
+            name: name.to_string(),
+            sources,
+            enabled: true,
+        },
+    );
+    p.default_send_decided = true;
+    match p.add_send(send) {
+        Ok(()) => {
+            let s = &p.sends[0];
+            vec![format!(
+                "made the default send \"{}\" of inputs {:?} to {}:{}",
+                s.name, s.sources, s.group, s.port
+            )]
+        }
+        Err(e) => vec![format!("the default send could not be made: {e}")],
     }
 }
 
