@@ -533,6 +533,45 @@ fn its_own_announcement_is_not_a_conflict() {
     assert_eq!(sim.fine(1), SendFine::Sending);
 }
 
+/// One announcement of several streams: each its own entry under the one key.
+fn streams(n: u8, groups: &[Ipv4Addr]) -> Vec<Announced> {
+    groups
+        .iter()
+        .map(|&group| other(n, group, SEND_PORT))
+        .collect()
+}
+
+#[test]
+fn a_conflict_is_seen_on_any_stream_of_an_announcement() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.sending(1);
+    let first = Ipv4Addr::new(239, 69, 9, 9);
+    let ours = Ipv4Addr::new(239, 69, 0, 1);
+    let acts =
+        sim.call(|m, now| m.announced_streams(now, "sap 192.0.2.8 77", streams(8, &[first, ours])));
+    assert_eq!(sim.fine(1), SendFine::Conflict);
+    assert_eq!(closes(&acts), vec![(1, Close::Withdraw)]);
+    assert_eq!(
+        sim.m.announced_groups(),
+        [first, ours].into_iter().collect()
+    );
+    // The same streams again: nothing.
+    quiet(
+        &sim.call(|m, now| {
+            m.announced_streams(now, "sap 192.0.2.8 77", streams(8, &[first, ours]))
+        }),
+    );
+    // A new version with the second stream gone: every stream of the key is replaced.
+    let acts =
+        sim.call(|m, now| m.announced_streams(now, "sap 192.0.2.8 77", streams(8, &[first])));
+    assert_eq!(sim.fine(1), SendFine::Opening);
+    assert_eq!(opens(&acts).len(), 1);
+    assert_eq!(sim.m.announced_groups(), [first].into_iter().collect());
+    // Withdrawn: all its streams go.
+    sim.withdrawn("sap 192.0.2.8 77");
+    assert!(sim.m.announced_groups().is_empty());
+}
+
 #[test]
 fn a_conflict_ends_when_the_other_announcement_is_withdrawn() {
     let mut sim = sim(&[send(1, "Desk")]);

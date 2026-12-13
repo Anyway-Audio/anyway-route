@@ -806,31 +806,48 @@ impl SendMachine {
         self.finish(acts)
     }
 
-    /// S4: an announcement seen, or seen again; it replaces the one under its key.
+    /// S4: an announcement of one stream seen, or seen again; it replaces what is held under
+    /// its key.
     pub fn announced(&mut self, now_ms: u64, a: Announced) -> Vec<SendAction> {
+        let key = a.key.clone();
+        self.announced_streams(now_ms, &key, vec![a])
+    }
+
+    /// S4: every stream of one announcement, all under `key`; they replace whatever was held
+    /// under it, so a clash is seen on any of its streams, and a stream dropped from a new
+    /// version of it is let go.
+    pub fn announced_streams(
+        &mut self,
+        now_ms: u64,
+        key: &str,
+        streams: Vec<Announced>,
+    ) -> Vec<SendAction> {
+        let streams: Vec<Announced> = streams.into_iter().filter(|a| a.key == key).collect();
+        let list = &mut self.world.announced;
+        let held: Vec<&Announced> = list.iter().filter(|x| x.key == key).collect();
+        if held.len() == streams.len() && held.iter().zip(&streams).all(|(x, a)| *x == a) {
+            return Vec::new();
+        }
         let addresses: Vec<(Ipv4Addr, u16)> = self
             .sends
             .values()
             .map(|s| (s.stream.group, s.stream.port))
             .collect();
         let at_a_send = |x: &Announced| addresses.contains(&(x.group, x.port));
-        let list = &mut self.world.announced;
-        match list.iter().position(|x| x.key == a.key) {
-            Some(i) if list[i] == a => return Vec::new(),
-            Some(i) => list[i] = a,
+        list.retain(|x| x.key != key);
+        for a in streams {
+            if list.len() < MAX_ANNOUNCED {
+                list.push(a);
+                continue;
+            }
             // Full: one at a send's address takes the place of the oldest at no send's
             // address, so a real conflict is never missed for the bound; others are not held.
-            None if list.len() >= MAX_ANNOUNCED => {
-                let room = list.iter().position(|x| !at_a_send(x));
-                match room {
-                    Some(i) if at_a_send(&a) => {
-                        list.remove(i);
-                        list.push(a);
-                    }
-                    _ => return Vec::new(),
+            if at_a_send(&a) {
+                if let Some(i) = list.iter().position(|x| !at_a_send(x)) {
+                    list.remove(i);
+                    list.push(a);
                 }
             }
-            None => list.push(a),
         }
         self.evaluate_all(now_ms, Vec::new())
     }

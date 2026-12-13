@@ -894,6 +894,23 @@ impl Core {
         self.apply_sends(unix_ms, acts);
     }
 
+    /// Every stream of one announcement, under `key`: they replace what was held under it.
+    pub fn send_announced_streams(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        key: &str,
+        streams: Vec<Announced>,
+    ) {
+        let acts = self.sends.announced_streams(now_ms, key, streams);
+        self.apply_sends(unix_ms, acts);
+    }
+
+    /// The groups of every stream announced on the network that the send machine holds.
+    pub fn send_announced_groups(&self) -> std::collections::BTreeSet<std::net::Ipv4Addr> {
+        self.sends.announced_groups()
+    }
+
     /// The announcement under this key was withdrawn or timed out.
     pub fn send_withdrawn(&mut self, now_ms: u64, unix_ms: u64, key: &str) {
         let acts = self.sends.withdrawn(now_ms, key);

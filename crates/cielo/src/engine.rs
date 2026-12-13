@@ -133,46 +133,53 @@ fn action_id(action: &Action) -> u32 {
 
 /// Gives the core what discovery found, keyed by announcement (see Sighting), for the resolver
 /// and for the send machine (whose sends' addresses another origin may announce). The streams
-/// of one announcement come one after another: only the first is taken, since only a first path
-/// is run and the others (a redundant second path, say) are not rivals for its name. Every
+/// of one announcement come one after another, all under its key. The resolver takes only the
+/// first, since only a first path is run and the others (a redundant second path, say) are not
+/// rivals for its name; the send machine is given all of them at once, since another origin's
+/// stream at a send's address is a clash whichever stream of its announcement it is. Every
 /// Lost, a time-out included, is a withdrawal to the send machine.
 pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<StreamEvent>) {
-    let mut last_found: Option<String> = None;
+    let mut streams: Vec<Announced> = Vec::new();
+    let flush = |core: &mut Core, streams: &mut Vec<Announced>| {
+        if let Some(key) = streams.first().map(|a| a.key.clone()) {
+            core.send_announced_streams(now_ms, unix_ms, &key, std::mem::take(streams));
+        }
+    };
     for event in events.drain(..) {
         let key = event.key().to_string();
+        if streams.first().is_some_and(|a| a.key != key)
+            || matches!(event, StreamEvent::Lost { .. })
+        {
+            flush(core, &mut streams);
+        }
         match event {
             StreamEvent::Found { stream, .. } => {
-                if last_found.as_deref() == Some(key.as_str()) {
-                    continue;
+                let first = streams.is_empty();
+                streams.push(Announced {
+                    key: key.clone(),
+                    session_id: stream.session_id,
+                    group: stream.destination,
+                    port: stream.port,
+                });
+                if first {
+                    core.found(
+                        now_ms,
+                        unix_ms,
+                        Sighting {
+                            stream,
+                            key,
+                            identity: None,
+                        },
+                    );
                 }
-                last_found = Some(key.clone());
-                core.send_announced(
-                    now_ms,
-                    unix_ms,
-                    Announced {
-                        key: key.clone(),
-                        session_id: stream.session_id,
-                        group: stream.destination,
-                        port: stream.port,
-                    },
-                );
-                core.found(
-                    now_ms,
-                    unix_ms,
-                    Sighting {
-                        stream,
-                        key,
-                        identity: None,
-                    },
-                );
             }
             StreamEvent::Lost { .. } => {
-                last_found = None;
                 core.send_withdrawn(now_ms, unix_ms, &key);
                 core.lost(now_ms, unix_ms, &key);
             }
         }
     }
+    flush(core, &mut streams);
 }
 
 /// A resolver action, with the feed map of the subscription it is for.
@@ -1349,6 +1356,31 @@ mod tests {
         take_events(&mut lock(&fake.pass.core), 30, 1_030, &mut events);
         fake.pass();
         assert_eq!(fake.calls(), ["open 1 g2"]);
+    }
+
+    #[test]
+    fn a_sends_address_on_the_second_stream_of_an_announcement_is_a_conflict() {
+        let mut fake = Fake::new("second-stream", own_clock(), Some(2));
+        fake.pass();
+        assert_eq!(fake.calls(), ["open 1 g1"]);
+        let group = lock(&fake.pass.core).patch().sends[0].group;
+        let elsewhere = Ipv4Addr::new(239, 69, 77, 1);
+        let text = format!(
+            "v=0\r\no=- 992 1 IN IP4 {ORIGIN}\r\ns=Other Two\r\nt=0 0\r\n\
+             m=audio 5004 RTP/AVP 97\r\nc=IN IP4 {elsewhere}/32\r\na=rtpmap:97 L24/48000/2\r\na=ptime:1\r\n\
+             m=audio 5004 RTP/AVP 97\r\nc=IN IP4 {group}/32\r\na=rtpmap:97 L24/48000/2\r\na=ptime:1\r\n"
+        );
+        let packet = sap::write(false, sap::id_hash(&text), ORIGIN, &text);
+        let mut directory = Directory::new();
+        let mut events: Vec<StreamEvent> = directory
+            .handle_packet(&packet, 0)
+            .map(StreamEvent::from_sap)
+            .unwrap_or_default();
+        assert_eq!(events.len(), 2, "{events:?}");
+        take_events(&mut lock(&fake.pass.core), 10, 1_010, &mut events);
+        assert_eq!(fake.fine(), SendFine::Conflict);
+        let groups = lock(&fake.pass.core).send_announced_groups();
+        assert_eq!(groups, [group, elsewhere].into_iter().collect());
     }
 
     #[test]
