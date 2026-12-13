@@ -327,6 +327,7 @@ mod tests {
         let mut history = cielo::core::history::History::new(None);
         let e = history
             .add(0, 1, "renamed to x\n00:00:00 [engine] forged\x1b[2J")
+            .unwrap()
             .clone();
         let printed = format_line(e.unix_ms, e.subscription, &e.line);
         assert!(!printed.chars().any(char::is_control), "{printed:?}");

@@ -2,8 +2,7 @@
 //! the patch passes through here, so a change is saved before it takes effect and every
 //! consequence (a state shown, a line of history, a session to start or stop) is recorded.
 
-use std::collections::BTreeMap;
-use std::net::IpAddr;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -61,7 +60,16 @@ pub struct Core {
     actions: Vec<Action>,
     /// A save of remembered values failed and none has worked since; said once per streak.
     save_failing: bool,
+    /// When each subscription's remembered values were last saved (now_ms).
+    remember_saved: BTreeMap<u32, u64>,
+    /// Subscriptions whose remembered values wait for a save, and when it is due.
+    remember_waiting: BTreeSet<u32>,
+    remember_due_ms: Option<u64>,
 }
+
+/// Remembered values (descriptions, identities, the clock) of one subscription are saved at most
+/// this often; the newest wait in memory, and are saved when it is up.
+pub const REMEMBER_SAVE_MS: u64 = 1_000;
 
 pub type Shared = Arc<Mutex<Core>>;
 
@@ -87,7 +95,9 @@ impl Core {
         let mut history = History::new(log);
         let mut notices = Vec::new();
         let mut say = |history: &mut History, line: String| {
-            notices.push(Notice::History(history.add(unix_ms, 0, line).seq));
+            if let Some(e) = history.add(unix_ms, 0, line) {
+                notices.push(Notice::History(e.seq));
+            }
         };
         let patch = match store.load() {
             Loaded::Patch(p) => p,
@@ -122,8 +132,11 @@ impl Core {
             notices,
             actions: Vec::new(),
             save_failing: false,
+            remember_saved: BTreeMap::new(),
+            remember_waiting: BTreeSet::new(),
+            remember_due_ms: None,
         };
-        core.apply(unix_ms, acts);
+        core.apply(now_ms, unix_ms, acts);
         core
     }
 
@@ -146,6 +159,9 @@ impl Core {
             .save(&copy)
             .map_err(|e| Refused::NotSaved(e.to_string()))?;
         self.patch = copy;
+        // The file now holds whatever was waiting too.
+        self.remember_waiting.clear();
+        self.remember_due_ms = None;
         self.note_saved(unix_ms);
         Ok(())
     }
@@ -164,12 +180,12 @@ impl Core {
             return;
         };
         let acts = self.resolver.upsert(now_ms, &sub);
-        self.apply(unix_ms, acts);
+        self.apply(now_ms, unix_ms, acts);
     }
 
     /// Takes what the resolver said: remembers, notes the changes, keeps Join, Leave and Refeed.
-    fn apply(&mut self, unix_ms: u64, acts: Vec<Action>) {
-        let mut remembered = false;
+    fn apply(&mut self, now_ms: u64, unix_ms: u64, acts: Vec<Action>) {
+        let mut remembered = Vec::new();
         for act in acts {
             match act {
                 Action::Remember {
@@ -199,7 +215,7 @@ impl Core {
                         if let Some(p) = last_ptp {
                             s.last_ptp = p;
                         }
-                        remembered = true;
+                        remembered.push(id);
                     }
                 }
                 Action::Changed { id, .. } => self.notices.push(Notice::Status(id)),
@@ -207,19 +223,37 @@ impl Core {
                 for_runner => self.actions.push(for_runner),
             }
         }
-        // The in-memory patch has the values whether or not the file does: audio does not wait for it.
-        if remembered {
-            match self.store.save(&self.patch) {
-                Ok(()) => self.note_saved(unix_ms),
-                // Said once per streak of failures, not on every remembered value.
-                Err(e) if !self.save_failing => {
-                    self.save_failing = true;
-                    self.say(unix_ms, 0, format!("the patch could not be saved: {e}"));
-                }
-                Err(_) => {}
-            }
+        // The in-memory patch has the values whether or not the file does: audio does not wait
+        // for it. Each subscription's are saved at most once every REMEMBER_SAVE_MS.
+        for id in remembered {
+            let due = self
+                .remember_saved
+                .get(&id)
+                .map_or(0, |t| t + REMEMBER_SAVE_MS);
+            self.remember_waiting.insert(id);
+            self.remember_due_ms = Some(self.remember_due_ms.map_or(due, |d| d.min(due)));
+        }
+        if self.remember_due_ms.is_some_and(|due| now_ms >= due) {
+            self.save_remembered(now_ms, unix_ms);
         }
         self.refresh();
+    }
+
+    /// Saves the patch for the remembered values waiting.
+    fn save_remembered(&mut self, now_ms: u64, unix_ms: u64) {
+        for id in std::mem::take(&mut self.remember_waiting) {
+            self.remember_saved.insert(id, now_ms);
+        }
+        self.remember_due_ms = None;
+        match self.store.save(&self.patch) {
+            Ok(()) => self.note_saved(unix_ms),
+            // Said once per streak of failures, not on every remembered value.
+            Err(e) if !self.save_failing => {
+                self.save_failing = true;
+                self.say(unix_ms, 0, format!("the patch could not be saved: {e}"));
+            }
+            Err(_) => {}
+        }
     }
 
     /// Copies the resolver's states, adding when each was last heard.
@@ -257,7 +291,8 @@ impl Core {
         self.commit(unix_ms, copy)?;
         let acts = self.resolver.remove(now_ms, id);
         self.heard.remove(&id);
-        self.apply(unix_ms, acts);
+        self.remember_saved.remove(&id);
+        self.apply(now_ms, unix_ms, acts);
         self.notices.push(Notice::Endpoints);
         Ok(())
     }
@@ -362,24 +397,48 @@ impl Core {
             return Err(PatchError::EmptyName.into());
         }
         self.edit(now_ms, unix_ms, id, true, |s| {
-            if s.name != name {
+            let same = s.name == name;
+            if !same {
                 s.identity = None;
             }
             s.name = name;
-            if let Some(p) = s.paths.first_mut() {
+            // The same name with no description keeps the one stored.
+            if let Some(p) = s.paths.first_mut().filter(|_| sdp.is_some() || !same) {
                 p.sdp = sdp;
             }
         })
     }
 
-    pub fn found(&mut self, now_ms: u64, unix_ms: u64, sighting: Sighting) {
-        let acts = self.resolver.found(now_ms, sighting);
-        self.apply(unix_ms, acts);
+    /// The sound device the program was told to use, when it is not the one the patch names: it
+    /// is saved, with a history line. Refused, changing nothing, when the patch cannot hold it
+    /// or the save fails.
+    pub fn set_device(&mut self, unix_ms: u64, device: Option<String>) -> Result<(), Refused> {
+        if device == self.patch.device {
+            return Ok(());
+        }
+        if let Some(d) = &device {
+            check_text("device", d)?;
+        }
+        let mut copy = self.patch.clone();
+        copy.device = device.clone();
+        self.commit(unix_ms, copy)?;
+        let line = match device {
+            Some(d) => format!("the sound device is now \"{d}\", as the program was told; saved"),
+            None => "the sound device is now the default output; saved".to_string(),
+        };
+        self.say(unix_ms, 0, line);
+        Ok(())
     }
 
-    pub fn lost(&mut self, now_ms: u64, unix_ms: u64, name: &str, from: IpAddr) {
-        let acts = self.resolver.lost(now_ms, name, from);
-        self.apply(unix_ms, acts);
+    pub fn found(&mut self, now_ms: u64, unix_ms: u64, sighting: Sighting) {
+        let acts = self.resolver.found(now_ms, sighting);
+        self.apply(now_ms, unix_ms, acts);
+    }
+
+    /// The announcement with this key (see Sighting) went.
+    pub fn lost(&mut self, now_ms: u64, unix_ms: u64, key: &str) {
+        let acts = self.resolver.lost(now_ms, key);
+        self.apply(now_ms, unix_ms, acts);
     }
 
     pub fn report(&mut self, now_ms: u64, unix_ms: u64, id: u32, report: Report) {
@@ -389,23 +448,24 @@ impl Core {
             }
         }
         let acts = self.resolver.report(now_ms, id, report);
-        self.apply(unix_ms, acts);
+        self.apply(now_ms, unix_ms, acts);
     }
 
     pub fn tick(&mut self, now_ms: u64, unix_ms: u64) {
         let acts = self.resolver.tick(now_ms);
-        self.apply(unix_ms, acts);
+        self.apply(now_ms, unix_ms, acts);
     }
 
     pub fn device(&mut self, now_ms: u64, unix_ms: u64, present: bool) {
         let acts = self.resolver.device(now_ms, present);
-        self.apply(unix_ms, acts);
+        self.apply(now_ms, unix_ms, acts);
     }
 
     /// A history line; 0 is the engine.
     pub fn say(&mut self, unix_ms: u64, id: u32, line: impl Into<String>) {
-        let seq = self.history.add(unix_ms, id, line).seq;
-        self.notices.push(Notice::History(seq));
+        if let Some(e) = self.history.add(unix_ms, id, line) {
+            self.notices.push(Notice::History(e.seq));
+        }
     }
 
     /// The Join, Leave and Refeed actions for the runner, oldest first.

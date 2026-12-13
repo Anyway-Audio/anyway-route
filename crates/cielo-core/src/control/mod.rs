@@ -58,6 +58,7 @@ pub fn build(core: Shared, clock: Clock) -> Face {
         ..DeviceInfo::default()
     };
     let mut device = Device::new(info, Limits::default());
+    hold_device_name(&mut device);
     let root = device.root();
     let transport = device
         .add(root, transport::ROLE, Transport::new(core.clone(), clock))
@@ -70,6 +71,36 @@ pub fn build(core: Shared, clock: Clock) -> Face {
         transport,
         extension,
     }
+}
+
+/// The device name is the patch's name, and the library's device manager would change it in
+/// memory only, answering OK: saved nowhere. It offers no way to route SetDeviceName through
+/// the core, so an internal session (one of the device's sessions) holds the device manager
+/// locked against writing: SetDeviceName answers Locked, and every Get still answers.
+fn hold_device_name(device: &mut Device) {
+    use aes70_device::model::object_numbers::DEVICE_MANAGER;
+    use aes70_device::model::oca_root::SET_LOCK_NO_WRITE;
+    use aes70_device::ocp1::{encode_pdu, Command, Pdu};
+    device.set_lockable(DEVICE_MANAGER, true);
+    let session = device
+        .connect(0)
+        .expect("a new device has room for a session");
+    let mut buf = Vec::new();
+    let mut pdu = Vec::new();
+    let command = Command::with_params(1, DEVICE_MANAGER, SET_LOCK_NO_WRITE, &(), &mut buf)
+        .expect("a command without parameters encodes");
+    encode_pdu(
+        &Pdu::Commands {
+            response_required: true,
+            messages: vec![command],
+        },
+        &mut pdu,
+    )
+    .expect("one command encodes");
+    device.receive(session, &pdu, 0);
+    // The answer is not read; nothing else is ever queued for this session.
+    let mut answer = Vec::new();
+    device.transmit(session, &mut answer);
 }
 
 /// Tells subscribed controllers what the notices say (property changes on the transport object

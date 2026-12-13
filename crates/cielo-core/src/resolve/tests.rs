@@ -1,7 +1,7 @@
 //! Simulation tests: one or more per numbered rule of the resolver. Every call made through
 //! `Sim` also checks rule 15 (one Changed and one Say per changed subscription, nothing else).
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::Ipv4Addr;
 
 use paradiso_proto::pcm::Encoding;
 use paradiso_proto::ptp::ClockIdentity;
@@ -68,8 +68,9 @@ fn with_identity(mut s: Subscription, identity: &str) -> Subscription {
     s
 }
 
-fn from(n: u8) -> IpAddr {
-    IpAddr::V4(Ipv4Addr::new(192, 0, 2, n))
+/// The key of an announcement by host `n` of a session with this id.
+fn key(n: u8, session_id: u64) -> String {
+    format!("sap 192.0.2.{n} {session_id}")
 }
 
 /// Audio flowing and heard, timed by a locked PTP clock.
@@ -80,6 +81,8 @@ fn playing() -> Report {
         playing: true,
         ptp: Some(true),
         ptp_locked: true,
+        ptp_usable: true,
+        stream_clock_why: None,
         grandmaster_changed: false,
         failed: None,
         delay_ms: Some(2.0),
@@ -170,16 +173,24 @@ impl Sim {
         self.now = ms;
         self.call(|r, now| r.tick(now))
     }
+    /// Announced by host `from_host`, under the key of its session there.
     fn found(&mut self, s: &StreamInfo, from_host: u8, identity: Option<&str>) -> Vec<Action> {
+        self.found_as(s, &key(from_host, s.session_id), identity)
+    }
+    fn found_as(&mut self, s: &StreamInfo, key: &str, identity: Option<&str>) -> Vec<Action> {
         let sighting = Sighting {
             stream: s.clone(),
-            from: from(from_host),
+            key: key.to_string(),
             identity: identity.map(str::to_string),
         };
         self.call(|r, now| r.found(now, sighting))
     }
-    fn lost(&mut self, name: &str, from_host: u8) -> Vec<Action> {
-        self.call(|r, now| r.lost(now, name, from(from_host)))
+    /// Host `from_host` withdraws its session 1.
+    fn lost(&mut self, from_host: u8) -> Vec<Action> {
+        self.lost_as(&key(from_host, 1))
+    }
+    fn lost_as(&mut self, key: &str) -> Vec<Action> {
+        self.call(|r, now| r.lost(now, key))
     }
     fn report(&mut self, id: u32, rep: Report) -> Vec<Action> {
         self.call(|r, now| r.report(now, id, rep))
@@ -352,7 +363,7 @@ fn the_same_stream_from_sap_then_ravenna_joins_once_and_says_nothing() {
     assert!(said(&acts, 1).is_none());
     // Losing it from one of them, with packets flowing, changes nothing either (rule 10).
     sim.report(1, playing());
-    assert!(sim.lost("Desk Mix", 10).is_empty());
+    assert!(sim.lost(10).is_empty());
 }
 
 #[test]
@@ -456,16 +467,19 @@ fn when_the_old_unit_is_renamed_and_another_has_the_name_the_name_is_followed() 
     sim.found(&s, 10, Some("unit-a"));
     sim.report(1, playing());
 
-    // A second unit takes the name: it stays with the unit it knows.
+    // A second unit takes the name: it stays with the unit it knows, and says so.
     let other = stream("Desk Mix", "239.10.0.2", 5004);
-    assert!(sim.found(&other, 20, Some("unit-b")).is_empty());
+    let acts = sim.found(&other, 20, Some("unit-b"));
+    assert!(joins(&acts).is_empty() && leaves(&acts) == 0, "{acts:?}");
+    assert!(sim.flags(1).name_conflict);
     // The old unit is renamed (seen under its new name first, then its old name goes).
     let old_renamed = StreamInfo {
         name: "Spare Desk".into(),
+        session_id: 2,
         ..s.clone()
     };
     assert!(sim.found(&old_renamed, 10, Some("unit-a")).is_empty());
-    let acts = sim.lost("Desk Mix", 10);
+    let acts = sim.lost(10);
     assert_eq!(leaves(&acts), 1);
     assert_eq!(joins(&acts), vec![&other]);
     assert!(sim.flags(1).renamed);
@@ -492,8 +506,16 @@ fn two_claimants_stay_with_the_one_matching_the_stored_description() {
     sim.found(&s, 10, None);
     sim.report(1, playing());
     let other = stream("Desk Mix", "239.10.0.2", 5004);
-    assert!(sim.found(&other, 20, None).is_empty());
+    let acts = sim.found(&other, 20, None);
+    assert!(joins(&acts).is_empty() && leaves(&acts) == 0, "{acts:?}");
     assert_eq!(sim.fine(1), Fine::Receiving);
+    // Said, and flagged, once.
+    assert!(sim.flags(1).name_conflict);
+    assert!(said(&acts, 1).unwrap().starts_with("conflict"));
+    // When the other goes, the flag does.
+    let acts = sim.lost(20);
+    assert!(!sim.flags(1).name_conflict);
+    assert!(joins(&acts).is_empty());
 }
 
 #[test]
@@ -504,17 +526,22 @@ fn two_claimants_and_neither_matches_is_silence_and_conflict() {
     let mut sim = sim(&[sub(1, "Desk Mix", Some(&s))]);
     sim.found(&s, 10, None);
     sim.report(1, playing());
-    assert!(sim.found(&a, 20, None).is_empty());
-    assert!(sim.found(&b, 30, None).is_empty());
+    sim.found(&a, 20, None);
+    sim.found(&b, 30, None);
 
-    // The one it knew goes; two others claim the name and neither is the stored one.
-    let acts = sim.lost("Desk Mix", 10);
-    assert_eq!(acts[0], Action::Leave { id: 1 });
+    // The one it knew is withdrawn while its packets still arrive: it stays (rule 10).
+    let acts = sim.lost(10);
+    assert!(joins(&acts).is_empty() && leaves(&acts) == 0, "{acts:?}");
+    assert_eq!(sim.fine(1), Fine::Receiving);
+    // Then it falls silent: two others claim the name and neither is the stored one.
+    sim.now = 3_000;
+    let acts = sim.report(1, silent_for(2_999));
+    assert_eq!(leaves(&acts), 1, "{acts:?}");
     assert!(joins(&acts).is_empty());
     assert_eq!(sim.fine(1), Fine::Conflict);
-    assert_eq!(said(&acts, 1), Some("conflict: two sources have this name"));
+    assert!(!sim.flags(1).name_conflict, "the fine state says it");
 
-    let acts = sim.lost("Desk Mix", 20);
+    let acts = sim.lost(20);
     assert_eq!(joins(&acts), vec![&b], "the survivor is joined");
     assert_eq!(remembers(&acts).len(), 1);
     assert_eq!(sim.fine(1), Fine::Found);
@@ -532,22 +559,133 @@ fn a_new_subscription_to_a_name_two_sources_claim_is_a_conflict() {
     assert_eq!(sim.fine(1), Fine::Conflict);
 }
 
-// Rule 7
+#[test]
+fn a_lone_claimant_elsewhere_while_packets_arrive_is_a_conflict_not_a_move() {
+    // Joined from the stored description, audio flowing; nobody has announced it.
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let mut sim = sim(&[sub(1, "Desk Mix", Some(&s))]);
+    sim.report(1, playing());
+    let elsewhere = stream("Desk Mix", "239.10.0.66", 5004);
+    let acts = sim.found(&elsewhere, 66, None);
+    assert!(
+        joins(&acts).is_empty() && leaves(&acts) == 0,
+        "stolen: {acts:?}"
+    );
+    assert!(remembers(&acts).is_empty(), "{acts:?}");
+    assert_eq!(sim.fine(1), Fine::Receiving);
+    assert!(sim.flags(1).name_conflict);
+    assert!(said(&acts, 1).unwrap().starts_with("conflict"));
+}
 
 #[test]
-fn a_stream_that_moved_is_left_and_joined_at_its_new_address() {
+fn a_second_announcer_cannot_change_the_format_of_a_stream_received() {
     let s = stream("Desk Mix", "239.10.0.1", 5004);
     let mut sim = sim(&[sub(1, "Desk Mix", Some(&s))]);
     sim.found(&s, 10, None);
     sim.report(1, playing());
-    sim.lost("Desk Mix", 10);
-    let moved = stream("Desk Mix", "239.10.0.9", 5006);
+    // Another host announces the same name, address and port at 44.1 kHz.
+    let slow = StreamInfo {
+        sample_rate: 44_100,
+        ..s.clone()
+    };
+    let acts = sim.found(&slow, 66, None);
+    assert_eq!(leaves(&acts), 0, "silenced: {acts:?}");
+    assert!(
+        joins(&acts).is_empty() && remembers(&acts).is_empty(),
+        "{acts:?}"
+    );
+    assert_eq!(sim.fine(1), Fine::Receiving);
+    // Even once the real announcement is withdrawn while its packets still come.
+    let acts = sim.lost(10);
+    assert_eq!(leaves(&acts), 0, "silenced: {acts:?}");
+    assert_eq!(sim.fine(1), Fine::Receiving);
+}
+
+#[test]
+fn a_claimant_while_the_stream_is_silent_is_followed() {
+    // Said in the README: with the sender silent, someone else taking the name looks like a move.
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let mut sim = sim(&[sub(1, "Desk Mix", Some(&s))]);
+    sim.found(&s, 10, None);
+    sim.report(1, playing());
+    sim.now = 3_000;
+    sim.report(1, silent_for(2_999));
+    assert_eq!(sim.fine(1), Fine::Missing);
+    let elsewhere = stream("Desk Mix", "239.10.0.66", 5004);
+    let acts = sim.found(&elsewhere, 66, None);
+    assert_eq!(joins(&acts), vec![&elsewhere], "{acts:?}");
+}
+
+// Rule 7
+
+#[test]
+fn a_stream_announced_again_at_a_new_address_is_left_and_joined_there() {
+    // The announcer's new version replaces its old one: no withdrawal comes first.
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let mut sim = sim(&[sub(1, "Desk Mix", Some(&s))]);
+    sim.found(&s, 10, None);
+    sim.report(1, playing());
+    let moved = StreamInfo {
+        session_version: 2,
+        ..stream("Desk Mix", "239.10.0.9", 5006)
+    };
     let acts = sim.found(&moved, 10, None);
     assert!(matches!(acts[0], Action::Leave { id: 1 }), "{acts:?}");
     assert_eq!(joins(&acts), vec![&moved]);
     assert_eq!(remembers(&acts).len(), 1);
     assert_eq!(sim.fine(1), Fine::Found);
     assert!(said(&acts, 1).unwrap().contains("239.10.0.9:5006"));
+    assert!(!sim.flags(1).name_conflict);
+}
+
+#[test]
+fn a_sender_back_from_a_new_address_is_followed_once_the_old_session_is_silent() {
+    // It comes back with a new origin, so a new key, with no withdrawal of the old one.
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let mut sim = sim(&[sub(1, "Desk Mix", Some(&s))]);
+    sim.found(&s, 10, None);
+    sim.report(1, playing());
+    let back = stream("Desk Mix", "239.10.0.9", 5004);
+    let acts = sim.found(&back, 11, None);
+    assert!(joins(&acts).is_empty(), "moved while receiving: {acts:?}");
+    sim.now = 3_000;
+    let acts = sim.report(1, silent_for(2_999));
+    assert_eq!(joins(&acts), vec![&back], "{acts:?}");
+    assert_eq!(leaves(&acts), 1);
+}
+
+#[test]
+fn lost_removes_the_announcement_by_its_key_whatever_its_name() {
+    // A RAVENNA device lists the session under a name its description does not use.
+    let mut sim = sim(&[]);
+    let a = stream("Channel One", "239.10.0.2", 5004);
+    let b = stream("Channel One", "239.10.0.3", 5004);
+    sim.found_as(&a, "ravenna 192.0.2.9 Studio Mix", None);
+    sim.found(&b, 30, None);
+    sim.upsert(&sub(1, "Channel One", None));
+    assert_eq!(sim.fine(1), Fine::Conflict);
+    let acts = sim.lost_as("ravenna 192.0.2.9 Studio Mix");
+    assert_eq!(joins(&acts), vec![&b]);
+    assert!(sim.lost_as("ravenna 192.0.2.9 Nothing").is_empty());
+}
+
+// Rule 16
+
+#[test]
+fn sources_past_the_most_held_are_not_looked_at_and_said_once() {
+    let mut sim = sim(&[sub(1, "Desk Mix", None)]);
+    for n in 0..MAX_SOURCES {
+        let other = stream(&format!("Flood {n}"), "239.10.0.5", 5004);
+        sim.found_as(&other, &format!("flood {n}"), None);
+    }
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let acts = sim.found(&s, 10, None);
+    assert!(joins(&acts).is_empty(), "{acts:?}");
+    assert!(matches!(&acts[..], [Action::Say { id: 0, line }] if line.contains("1024")));
+    assert!(sim.found(&s, 11, None).is_empty(), "said once");
+    // A source already held is still taken; one that goes makes room.
+    sim.lost_as("flood 3");
+    assert_eq!(joins(&sim.found(&s, 10, None)), vec![&s]);
 }
 
 // Rule 8
@@ -662,7 +800,7 @@ fn losing_the_announcement_while_audio_flows_changes_nothing() {
     let mut sim = sim(&[sub(1, "Desk Mix", Some(&s))]);
     sim.found(&s, 10, None);
     sim.report(1, playing());
-    assert!(sim.lost("Desk Mix", 10).is_empty());
+    assert!(sim.lost(10).is_empty());
     sim.now = 30_000;
     assert!(sim.report(1, playing()).is_empty());
     assert_eq!(sim.fine(1), Fine::Receiving);
@@ -713,6 +851,8 @@ fn a_lock_arriving_on_the_stream_clock_rejoins_on_ptp() {
     let on_own_clock = Report {
         ptp: Some(false),
         ptp_locked: false,
+        ptp_usable: false,
+        stream_clock_why: Some(StreamClockWhy::NoLock),
         ..playing()
     };
     let acts = sim.report(1, on_own_clock.clone());
@@ -724,15 +864,22 @@ fn a_lock_arriving_on_the_stream_clock_rejoins_on_ptp() {
         1,
         Report {
             ptp_locked: true,
+            ptp_usable: true,
             ..on_own_clock.clone()
         },
     );
     assert!(acts.contains(&Action::Join {
         id: 1,
         stream: s.clone(),
-        wait_for_ptp_ms: PTP_WAIT_MS,
+        wait_for_ptp_ms: 0,
         stream_clock: false,
     }));
+    // Not stored on hope: only once a session runs on PTP.
+    assert!(remembers(&acts).is_empty(), "{acts:?}");
+    // The new session is on PTP, and that is stored.
+    sim.now = 4_100;
+    let acts = sim.report(1, playing());
+    assert!(!sim.flags(1).stream_clock);
     assert!(acts.contains(&Action::Remember {
         id: 1,
         sdp: s.to_sdp(),
@@ -740,10 +887,38 @@ fn a_lock_arriving_on_the_stream_clock_rejoins_on_ptp() {
         name: None,
         last_ptp: Some(true),
     }));
-    // The new session is on PTP.
-    sim.now = 4_100;
-    sim.report(1, playing());
-    assert!(!sim.flags(1).stream_clock);
+}
+
+#[test]
+fn a_lock_too_noisy_to_use_neither_restarts_nor_is_stored() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let mut stored = sub(1, "Desk Mix", Some(&s));
+    stored.last_ptp = false;
+    let mut sim = sim(&[stored]);
+    // Over Wi-Fi: locked, but too noisy, so the session runs on the stream's clock.
+    let noisy = Report {
+        ptp: Some(false),
+        ptp_locked: true,
+        ptp_usable: false,
+        stream_clock_why: Some(StreamClockWhy::NoisyLock),
+        ..playing()
+    };
+    for ms in (0..20_000).step_by(1_000) {
+        sim.now = ms;
+        let acts = sim.report(1, noisy.clone());
+        assert!(joins(&acts).is_empty(), "restarted at {ms}: {acts:?}");
+        assert!(remembers(&acts).is_empty(), "stored at {ms}: {acts:?}");
+    }
+    // Started without a lock, then a lock comes that is too noisy: no restart either.
+    let mut sim2 = self::sim(&[sub(2, "Desk Mix", Some(&s))]);
+    let without = Report {
+        ptp_locked: false,
+        stream_clock_why: Some(StreamClockWhy::NoLock),
+        ..noisy.clone()
+    };
+    sim2.report(2, without);
+    let acts = sim2.report(2, noisy);
+    assert!(joins(&acts).is_empty(), "{acts:?}");
 }
 
 #[test]
@@ -762,10 +937,15 @@ fn a_lost_lock_is_holdover_and_after_a_minute_the_stream_clock() {
     assert!(joins(&acts).is_empty());
     assert_eq!(sim.fine(1), Fine::Receiving, "keeps playing");
 
-    sim.now = 30_000;
-    assert!(sim.report(1, unlocked.clone()).is_empty());
-    assert!(joins(&sim.at(1_000 + 60_000 - 1)).is_empty());
-    let acts = sim.at(1_000 + 60_000);
+    // Packets keep coming (a report each second), with the clock still unlocked.
+    for ms in (2_000..=60_000).step_by(1_000) {
+        sim.now = ms;
+        assert!(sim.report(1, unlocked.clone()).is_empty(), "at {ms}");
+    }
+    sim.now = 1_000 + 60_000 - 1;
+    assert!(joins(&sim.report(1, unlocked.clone())).is_empty());
+    sim.now = 1_000 + 60_000;
+    let acts = sim.report(1, unlocked.clone());
     assert!(acts.contains(&Action::Join {
         id: 1,
         stream: s.clone(),
@@ -798,7 +978,10 @@ fn a_lock_that_returns_ends_holdover() {
     let acts = sim.report(1, playing());
     assert!(!sim.flags(1).clock_holdover);
     assert!(said(&acts, 1).is_some());
-    assert!(joins(&sim.at(120_000)).is_empty());
+    for ms in (6_000..=120_000).step_by(1_000) {
+        sim.now = ms;
+        assert!(joins(&sim.report(1, playing())).is_empty(), "at {ms}");
+    }
 }
 
 #[test]
@@ -921,7 +1104,7 @@ fn a_call_that_changes_nothing_returns_nothing() {
     assert!(sim.found(&s, 10, None).is_empty());
     assert!(sim.upsert(&stored).is_empty());
     assert!(sim.device(true).is_empty());
-    assert!(sim.lost("Nobody", 99).is_empty());
+    assert!(sim.lost(99).is_empty());
     assert!(sim.report(9, playing()).is_empty());
     // Counters and delay are read through state(), not announced.
     let acts = sim.report(
@@ -995,7 +1178,7 @@ fn a_new_session_whose_first_report_has_the_lock_rejoins_on_ptp() {
     let mut sim = sim(&[sub(1, "Desk Mix", Some(&s))]);
     sim.found(&s, 10, None);
     sim.report(1, playing());
-    sim.lost("Desk Mix", 10);
+    sim.lost(10);
     let moved = stream("Desk Mix", "239.10.0.9", 5006);
     assert_eq!(joins(&sim.found(&moved, 10, None)), vec![&moved]);
     sim.now = 6_000;
@@ -1004,6 +1187,8 @@ fn a_new_session_whose_first_report_has_the_lock_rejoins_on_ptp() {
         Report {
             ptp: Some(false),
             ptp_locked: true,
+            ptp_usable: true,
+            stream_clock_why: Some(StreamClockWhy::NoLock),
             ..playing()
         },
     );
@@ -1030,7 +1215,7 @@ fn losing_a_misfit_sighting_keeps_the_format_mismatch() {
     };
     sim.found(&slow, 10, None);
     assert_eq!(sim.fine(1), Fine::FormatMismatch);
-    let acts = sim.lost("Desk Mix", 10);
+    let acts = sim.lost(10);
     assert!(joins(&acts).is_empty(), "{acts:?}");
     assert_eq!(sim.fine(1), Fine::FormatMismatch);
     assert!(sim.at(30_000).is_empty());
@@ -1118,6 +1303,8 @@ fn a_join_held_for_ptp_stays_found_until_its_session_starts() {
         playing: false,
         ptp: None,
         ptp_locked: false,
+        ptp_usable: false,
+        stream_clock_why: None,
         grandmaster_changed: false,
         failed: None,
         delay_ms: None,
@@ -1210,4 +1397,67 @@ fn a_remap_of_a_subscription_not_joined_only_evaluates_it() {
     assert!(joins(&acts).is_empty(), "{acts:?}");
     assert!(refeeds(&acts).is_empty(), "{acts:?}");
     assert_eq!(sim.fine(1), Fine::Missing);
+}
+
+// Rule 8, with the engine's limits
+
+#[test]
+fn a_stream_of_more_channels_than_received_is_a_format_mismatch_and_never_joined() {
+    let wide = StreamInfo {
+        channels: 65_535,
+        ..stream("Desk Mix", "239.10.0.1", 5004)
+    };
+    let mut sim = sim(&[sub(1, "Desk Mix", None)]);
+    let acts = sim.found(&wide, 10, None);
+    assert!(joins(&acts).is_empty(), "{acts:?}");
+    assert_eq!(sim.fine(1), Fine::FormatMismatch);
+    assert!(said(&acts, 1).unwrap().contains("65535 channels"));
+    // Stored, it is not joined at start either.
+    let sim = self::sim(&[sub(2, "Desk Mix", Some(&wide))]);
+    assert!(joins(&sim.start).is_empty(), "{:?}", sim.start);
+    // 64 is received.
+    let most = StreamInfo {
+        channels: 64,
+        ..wide.clone()
+    };
+    let sim = self::sim(&[sub(3, "Desk Mix", Some(&most))]);
+    assert_eq!(joins(&sim.start), vec![&most]);
+}
+
+// Rule 9, for an interface that went and came back
+
+#[test]
+fn missing_for_thirty_seconds_is_joined_again_every_thirty_seconds_said_once() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let mut sim = sim(&[sub(1, "Desk Mix", Some(&s))]);
+    sim.now = 1_000;
+    sim.report(1, playing());
+    // The last packet came at 1 s; reports go on, with nothing new.
+    let mut rejoined = Vec::new();
+    let mut lines = Vec::new();
+    for ms in (2_000..=95_000).step_by(500) {
+        sim.now = ms;
+        let acts = sim.report(1, silent_for(ms - 1_000));
+        if !joins(&acts).is_empty() {
+            rejoined.push(ms);
+            assert_eq!(leaves(&acts), 0, "a Join restarts it with a fade: {acts:?}");
+        }
+        lines.extend(said(&acts, 1).map(str::to_string));
+    }
+    assert_eq!(rejoined, [31_000, 61_000, 91_000]);
+    let again: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.contains("joining again"))
+        .collect();
+    assert_eq!(again.len(), 1, "{lines:?}");
+    // Back: receiving, and a later loss is said again.
+    sim.now = 96_000;
+    let acts = sim.report(1, playing());
+    assert_eq!(sim.fine(1), Fine::Receiving, "{acts:?}");
+    sim.now = 98_001;
+    sim.report(1, silent_for(2_001));
+    sim.now = 126_001;
+    let acts = sim.report(1, silent_for(30_001));
+    assert_eq!(joins(&acts).len(), 1);
+    assert!(said(&acts, 1).unwrap().contains("joining again"));
 }

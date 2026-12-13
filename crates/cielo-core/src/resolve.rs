@@ -5,11 +5,10 @@
 //! Each numbered rule of the design is marked `Rule N` where it is applied.
 
 use std::collections::BTreeMap;
-use std::net::IpAddr;
 
 use paradiso_proto::sdp::{RefClock, Sdp, StreamInfo};
 
-use crate::patch::{MapEntry, Subscription};
+use crate::patch::{MapEntry, Subscription, MAX_CHANNELS};
 
 /// Rule 9: this long without a packet is "missing".
 pub const MISSING_AFTER_MS: u64 = 2_000;
@@ -23,6 +22,11 @@ pub const ENGINE_RATE: u32 = 48_000;
 const HOLDOVER_MS: u64 = 60_000;
 /// Rule 12: how long "clock changed" stays up after a new grandmaster.
 const CLOCK_CHANGED_MS: u64 = 10_000;
+/// Rule 9: how long a joined session is missing before it is left and joined again (and again
+/// as often while it stays missing), for an interface that went and came back.
+pub const REJOIN_MISSING_MS: u64 = 30_000;
+/// Rule 16: the most sources held; a new one past this is not looked at.
+pub const MAX_SOURCES: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fine {
@@ -44,6 +48,8 @@ pub struct Flags {
     pub clock_changed: bool,
     pub stream_clock: bool,
     pub second_path_unsupported: bool,
+    /// Rule 6: another source has the name, and the stream being received is kept.
+    pub name_conflict: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -56,12 +62,27 @@ pub struct State {
     pub counters: [u64; 4],
 }
 
-/// A stream as discovery reports it. One source = one (name, destination, port); SAP and RAVENNA sightings of it merge.
+/// A stream as discovery reports it. One source per announcement: `key` names the announcement
+/// (for SAP, the announcing host and the description's session id; for RAVENNA, the device and
+/// the name it lists the session under), and a new sighting under a known key replaces that
+/// announcer's earlier one, whatever its address. Sources of one name at one address (SAP and
+/// RAVENNA sightings of one stream) are one stream.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sighting {
     pub stream: StreamInfo,
-    pub from: IpAddr,
+    pub key: String,
     pub identity: Option<String>,
+}
+
+/// Why a session is timed by the stream's own clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamClockWhy {
+    /// The PTP clock it names had no lock when it started.
+    NoLock,
+    /// The lock was too noisy to time it by (Wi-Fi, say).
+    NoisyLock,
+    /// It was asked for, or the stream names no PTP clock.
+    Other,
 }
 
 /// What the runner observed about a subscription's session since the last report.
@@ -77,6 +98,10 @@ pub struct Report {
     pub ptp: Option<bool>,
     /// The PTP service this stream names is locked.
     pub ptp_locked: bool,
+    /// It is locked well enough to time a stream by (its jitter is a wire's).
+    pub ptp_usable: bool,
+    /// Why the session is timed by the stream's clock, when it is.
+    pub stream_clock_why: Option<StreamClockWhy>,
     pub grandmaster_changed: bool,
     /// Health::Failing's error, or "stopped".
     pub failed: Option<String>,
@@ -122,11 +147,13 @@ pub enum Action {
     },
 }
 
-/// One source on the network: a (name, destination, port), as sighted by one or more hosts.
+/// One announcement on the network, with its own description.
 struct Source {
+    key: String,
     stream: StreamInfo,
     identity: Option<String>,
-    from: Vec<IpAddr>,
+    /// When it was last sighted, in sightings: a higher number is newer.
+    seen: u64,
 }
 
 /// The session the runner holds for a subscription.
@@ -134,6 +161,8 @@ struct Joined {
     stream: StreamInfo,
     /// The unit it came from, when known.
     identity: Option<String>,
+    /// The announcement it follows; None when joined from the stored description alone.
+    key: Option<String>,
     /// When it was (re)started.
     at_ms: u64,
     last_packet_ms: Option<u64>,
@@ -143,6 +172,8 @@ struct Joined {
     retry_at_ms: Option<u64>,
     /// Rule 12: since when the PTP clock it is timed by has been unlocked.
     unlocked_since_ms: Option<u64>,
+    /// Rule 9: when to leave and join again while missing.
+    rejoin_at_ms: Option<u64>,
 }
 
 /// Per subscription: the stored facts, the current state and its timers.
@@ -158,8 +189,11 @@ struct Sub {
     stored_sdp: Option<String>,
     stored: Option<StreamInfo>,
     joined: Option<Joined>,
-    /// Rule 12: ptp_locked in the last report, to see it become true.
+    /// Rule 12: ptp_locked and ptp_usable in the last report, to see them become true.
     ptp_locked: bool,
+    ptp_usable: bool,
+    /// Rule 9: "joining again" has been said in this streak of missing.
+    rejoin_said: bool,
     clock_changed_until_ms: Option<u64>,
     /// Rule 8: the last sighting did not fit, so the stored description is known to be out of date.
     misfit_seen: Option<String>,
@@ -197,6 +231,8 @@ impl Sub {
             stored: None,
             joined: None,
             ptp_locked: false,
+            ptp_usable: false,
+            rejoin_said: false,
             clock_changed_until_ms: None,
             misfit_seen: None,
             state: State {
@@ -265,6 +301,19 @@ impl Sub {
         }
     }
 
+    /// Rule 6: the name-conflict flag, said when it changes.
+    fn set_conflict(&mut self, on: bool) {
+        self.set_flag(
+            |f| &mut f.name_conflict,
+            on,
+            if on {
+                "conflict: another source has this name; staying with the stream received"
+            } else {
+                "no other source has this name"
+            },
+        );
+    }
+
     fn set_flag(&mut self, pick: fn(&mut Flags) -> &mut bool, on: bool, line: &str) {
         let flag = pick(&mut self.state.flags);
         if *flag != on {
@@ -283,6 +332,7 @@ impl Sub {
     /// Rule 12's clock state belongs to one session: it ends with a Leave and starts afresh with a join.
     fn end_session_clock(&mut self) {
         self.ptp_locked = false;
+        self.ptp_usable = false;
         self.clock_changed_until_ms = None;
         self.set_flag(|f| &mut f.clock_holdover, false, "clock holdover ended");
         self.set_flag(|f| &mut f.stream_clock, false, "off the stream's clock");
@@ -308,6 +358,7 @@ impl Sub {
         acts: &mut Vec<Action>,
         stream: StreamInfo,
         identity: Option<String>,
+        key: Option<String>,
         now: u64,
     ) {
         acts.push(self.join_action(stream.clone(), false));
@@ -315,11 +366,13 @@ impl Sub {
         self.joined = Some(Joined {
             stream,
             identity,
+            key,
             at_ms: now,
             last_packet_ms: None,
             missing_since_ms: now,
             retry_at_ms: None,
             unlocked_since_ms: None,
+            rejoin_at_ms: None,
         });
     }
 
@@ -362,6 +415,7 @@ impl Sub {
         let since = j.last_packet_ms.unwrap_or(0).max(j.at_ms);
         if now.saturating_sub(since) > MISSING_AFTER_MS {
             j.missing_since_ms = since;
+            j.rejoin_at_ms = Some(since + REJOIN_MISSING_MS);
             self.set_fine(Fine::Missing, "missing");
         }
     }
@@ -394,11 +448,39 @@ impl Sub {
             self.clock_changed_until_ms = None;
             self.set_flag(|f| &mut f.clock_changed, false, "clock settled");
         }
+        // Rule 9: missing that long, the session is left and joined again (the interface may
+        // have gone and come back), and again as often while it stays missing.
+        let rejoin = self.state.fine == Fine::Missing
+            && self
+                .joined
+                .as_ref()
+                .and_then(|j| j.rejoin_at_ms)
+                .is_some_and(|t| now >= t);
+        if rejoin {
+            self.restart(acts, now, false);
+            if let Some(j) = self.joined.as_mut() {
+                j.rejoin_at_ms = Some(now + REJOIN_MISSING_MS);
+            }
+            if !self.rejoin_said {
+                self.rejoin_said = true;
+                self.say(format!(
+                    "missing for {} s: joining again, and every {} s while it stays missing",
+                    REJOIN_MISSING_MS / 1000,
+                    REJOIN_MISSING_MS / 1000
+                ));
+            }
+        }
     }
 }
 
 /// Rule 8: why a stream cannot be played through this subscription's map.
 fn misfit(map: &[MapEntry], stream: &StreamInfo) -> Option<String> {
+    if stream.channels > MAX_CHANNELS {
+        return Some(format!(
+            "format mismatch: {} channels, at most {MAX_CHANNELS} are received",
+            stream.channels
+        ));
+    }
     if stream.sample_rate != ENGINE_RATE {
         return Some(format!("format mismatch: {} Hz", stream.sample_rate));
     }
@@ -439,8 +521,32 @@ enum Why {
 
 enum Target<'a> {
     Follow(&'a Source, Why),
+    /// Rule 6: keep the session as it is; another source has the name.
+    Stay,
     Conflict,
     Nothing,
+}
+
+/// Rule 6: which of the sources of one stream (one name at one address) stands for it: the one
+/// whose description is the stored one, else the announcement the session follows, else the
+/// newest. So a second announcer cannot change the format of a stream being received.
+fn best<'a>(sub: &Sub, group: &[&'a Source]) -> &'a Source {
+    let stored = sub.stored.as_ref();
+    let followed = sub.joined.as_ref().and_then(|j| j.key.as_deref());
+    group
+        .iter()
+        .copied()
+        .find(|s| {
+            stored.is_some_and(|st| same_address(st, &s.stream) && same_format(st, &s.stream))
+        })
+        .or_else(|| {
+            group
+                .iter()
+                .copied()
+                .find(|s| Some(s.key.as_str()) == followed)
+        })
+        .or_else(|| group.iter().copied().max_by_key(|s| s.seen))
+        .expect("a group is never empty")
 }
 
 /// Rules 2 to 7: which sighted source a subscription follows.
@@ -467,21 +573,90 @@ fn choose<'a>(sub: &Sub, sources: &'a [Source]) -> Target<'a> {
         (Some(a), Some(b)) if a != b => Why::Replaced,
         _ => Why::Same,
     };
-    match named.as_slice() {
+    // The streams with the name, one per address.
+    let mut streams: Vec<Vec<&Source>> = Vec::new();
+    for s in named {
+        match streams
+            .iter_mut()
+            .find(|g| same_address(&g[0].stream, &s.stream))
+        {
+            Some(g) => g.push(s),
+            None => streams.push(vec![s]),
+        }
+    }
+    let at = |stream: &StreamInfo| streams.iter().find(|g| same_address(&g[0].stream, stream));
+    let follow = |g: &Vec<&'a Source>| {
+        let s = best(sub, g);
+        Target::Follow(s, why(s))
+    };
+    match streams.as_slice() {
         [] => Target::Nothing,
-        [one] => Target::Follow(one, why(one)), // Rules 2, 3, 5, 7
-        many => {
+        [one] => follow(one), // Rules 2, 3, 5, 7
+        _ => {
+            if let Some(j) = &sub.joined {
+                // Rule 6: packets still arrive: the stream received stays, whoever else
+                // claims the name.
+                if sub.state.fine == Fine::Receiving {
+                    return at(&j.stream).map_or(Target::Stay, follow);
+                }
+                // Rule 7: silent where it was joined, and one other address has the name:
+                // it moved (or someone else took the name while it was silent; the two
+                // cannot be told apart).
+                if sub.state.fine == Fine::Missing {
+                    let others: Vec<&Vec<&Source>> = streams
+                        .iter()
+                        .filter(|g| !same_address(&g[0].stream, &j.stream))
+                        .collect();
+                    if let [one] = others.as_slice() {
+                        return follow(one);
+                    }
+                }
+            }
             // Rule 6: stay with the one matching the stored description.
-            let stored = sub.stored.as_ref();
-            match many
-                .iter()
-                .find(|s| stored.is_some_and(|st| same_address(st, &s.stream)))
-            {
-                Some(s) => Target::Follow(s, why(s)),
+            match sub.stored.as_ref().and_then(at) {
+                Some(g) => follow(g),
                 None => Target::Conflict,
             }
         }
     }
+}
+
+/// How many addresses carry a stream of this name.
+fn addresses_named(name: &str, sources: &[Source]) -> usize {
+    let mut seen: Vec<&StreamInfo> = Vec::new();
+    for s in sources.iter().filter(|s| s.stream.name == name) {
+        if !seen.iter().any(|x| same_address(x, &s.stream)) {
+            seen.push(&s.stream);
+        }
+    }
+    seen.len()
+}
+
+/// Rule 6: while packets arrive on the joined session, a source from another announcement that
+/// would move it or change its format is a claim on the name, not the stream: it is not
+/// followed. Only the announcement the session follows, or the unit it knows by identity, moves
+/// it then.
+fn holds_against(sub: &Sub, source: &Source, why: Why) -> bool {
+    let Some(j) = sub.joined.as_ref() else {
+        return false;
+    };
+    // Rule 5: the unit it knows is known to carry another name now.
+    if why == Why::RenamedFollow {
+        return false;
+    }
+    if sub.state.fine != Fine::Receiving {
+        return false;
+    }
+    // Joined from the stored description alone, the first announcement at its address is the
+    // one it follows.
+    let followed = match j.key.as_deref() {
+        Some(k) => k == source.key,
+        None => same_address(&j.stream, &source.stream),
+    };
+    let same_unit = sub.identity.is_some() && source.identity == sub.identity;
+    let changes =
+        !same_address(&j.stream, &source.stream) || !same_format(&j.stream, &source.stream);
+    changes && !followed && !same_unit
 }
 
 /// Decides what one subscription should do now, from the sources sighted and the device.
@@ -489,51 +664,66 @@ fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mu
     // Rule 13.
     if !device {
         sub.leave(acts);
+        sub.set_conflict(false);
         return sub.set_fine(Fine::NoOutputDevice, "no output device");
     }
     if !sub.enabled {
         sub.leave(acts);
+        sub.set_conflict(false);
         return sub.set_fine(Fine::Disabled, "disabled");
     }
     if sub.map.is_empty() {
         sub.leave(acts);
+        sub.set_conflict(false);
         return sub.set_fine(Fine::NoOutputs, "no outputs");
     }
-    match choose(sub, sources) {
+    let target = match choose(sub, sources) {
+        Target::Follow(source, why) if holds_against(sub, source, why) => Target::Stay,
+        other => other,
+    };
+    match target {
         Target::Conflict => {
             sub.leave(acts);
+            sub.set_conflict(false);
             sub.set_fine(Fine::Conflict, "conflict: two sources have this name");
         }
-        Target::Follow(source, why) => follow(sub, source, why, now, acts),
+        Target::Stay => sub.set_conflict(true),
+        Target::Follow(source, why) => {
+            sub.set_conflict(addresses_named(&sub.name, sources) > 1);
+            follow(sub, source, why, now, acts);
+        }
         // Rules 1, 9 and 10: nothing sighted; the last description stays joined.
-        Target::Nothing => match sub.stored.clone() {
-            None => {
-                sub.leave(acts);
-                sub.set_fine(Fine::Missing, "missing");
-            }
-            Some(stored) => {
-                // Rule 8: only a sighting that fits clears a mismatch seen on the network.
-                if let Some(why) = sub
-                    .misfit_seen
-                    .clone()
-                    .or_else(|| misfit(&sub.map, &stored))
-                {
+        Target::Nothing => {
+            sub.set_conflict(false);
+            match sub.stored.clone() {
+                None => {
                     sub.leave(acts);
-                    return sub.set_fine(Fine::FormatMismatch, why);
+                    sub.set_fine(Fine::Missing, "missing");
                 }
-                if sub
-                    .joined
-                    .as_ref()
-                    .is_some_and(|j| same_address(&j.stream, &stored))
-                {
-                    return;
+                Some(stored) => {
+                    // Rule 8: only a sighting that fits clears a mismatch seen on the network.
+                    if let Some(why) = sub
+                        .misfit_seen
+                        .clone()
+                        .or_else(|| misfit(&sub.map, &stored))
+                    {
+                        sub.leave(acts);
+                        return sub.set_fine(Fine::FormatMismatch, why);
+                    }
+                    if sub
+                        .joined
+                        .as_ref()
+                        .is_some_and(|j| same_address(&j.stream, &stored))
+                    {
+                        return;
+                    }
+                    sub.leave(acts);
+                    let identity = sub.identity.clone();
+                    sub.join(acts, stored, identity, None, now);
+                    sub.set_fine(Fine::Found, "joining the last known description");
                 }
-                sub.leave(acts);
-                let identity = sub.identity.clone();
-                sub.join(acts, stored, identity, now);
-                sub.set_fine(Fine::Found, "joining the last known description");
             }
-        },
+        }
     }
 }
 
@@ -600,16 +790,17 @@ fn follow(sub: &mut Sub, source: &Source, why: Why, now: u64, acts: &mut Vec<Act
     }
 
     let other_unit = matches!(why, Why::Replaced | Why::RenamedFollow);
+    let key = Some(source.key.clone());
     match sub.joined.as_mut() {
         None => {
-            sub.join(acts, stream, source.identity.clone(), now);
+            sub.join(acts, stream, source.identity.clone(), key, now);
             sub.set_fine(Fine::Found, "found");
         }
         // Rule 7: it moved.
         Some(j) if !same_address(&j.stream, &stream) => {
             let line = format!("moved to {}:{}", stream.destination, stream.port);
             sub.leave(acts);
-            sub.join(acts, stream, source.identity.clone(), now);
+            sub.join(acts, stream, source.identity.clone(), key, now);
             if sub.state.fine == Fine::Found {
                 sub.say(line);
             } else {
@@ -623,19 +814,27 @@ fn follow(sub: &mut Sub, source: &Source, why: Why, now: u64, acts: &mut Vec<Act
         {
             j.stream = stream;
             j.identity = source.identity.clone();
+            j.key = key;
             sub.restart(acts, now, false);
         }
         // Rule 2: the same stream; a new version restarts nothing.
-        Some(j) => j.stream = stream,
+        Some(j) => {
+            j.stream = stream;
+            j.key = key;
+        }
     }
     acts.extend(remember);
 }
 
 pub struct Resolver {
     subs: BTreeMap<u32, Sub>,
-    /// Every source sighted, by (name, destination, port).
+    /// Every source sighted, one per announcement (key).
     sources: Vec<Source>,
     device_present: bool,
+    /// Sightings so far, to tell which source is newest.
+    sightings: u64,
+    /// Rule 16: that sources were turned away has been said.
+    full_said: bool,
 }
 
 impl Resolver {
@@ -649,44 +848,60 @@ impl Resolver {
             subs: subs.iter().map(|s| (s.id, Sub::new(s))).collect(),
             sources: Vec::new(),
             device_present,
+            sightings: 0,
+            full_said: false,
         };
         let acts = r.evaluate_all(now_ms, Vec::new());
         (r, acts)
     }
 
+    /// A sighting replaces the earlier one under its key, wherever that was sent; each
+    /// announcement keeps its own description. Rule 16: past MAX_SOURCES a new key is turned
+    /// away (said once, at the first), and nothing is evaluated for it.
     pub fn found(&mut self, now_ms: u64, sighting: Sighting) -> Vec<Action> {
         let Sighting {
             stream,
-            from,
+            key,
             identity,
         } = sighting;
-        match self
-            .sources
-            .iter_mut()
-            .find(|s| s.stream.name == stream.name && same_address(&s.stream, &stream))
-        {
-            // SAP and RAVENNA sightings of one source merge; the latest description stands.
+        self.sightings += 1;
+        let seen = self.sightings;
+        let full = self.sources.len() >= MAX_SOURCES;
+        match self.sources.iter_mut().find(|s| s.key == key) {
             Some(s) => {
                 s.stream = stream;
                 s.identity = identity;
-                if !s.from.contains(&from) {
-                    s.from.push(from);
+                s.seen = seen;
+            }
+            None if full => {
+                if self.full_said {
+                    return Vec::new();
                 }
+                self.full_said = true;
+                return vec![Action::Say {
+                    id: 0,
+                    line: format!(
+                        "{MAX_SOURCES} announcements are held: new ones are not looked at until some go"
+                    ),
+                }];
             }
             None => self.sources.push(Source {
+                key,
                 stream,
                 identity,
-                from: vec![from],
+                seen,
             }),
         }
         self.evaluate_all(now_ms, Vec::new())
     }
 
-    pub fn lost(&mut self, now_ms: u64, name: &str, from: IpAddr) -> Vec<Action> {
-        for s in self.sources.iter_mut().filter(|s| s.stream.name == name) {
-            s.from.retain(|f| *f != from);
+    /// The announcement with this key went.
+    pub fn lost(&mut self, now_ms: u64, key: &str) -> Vec<Action> {
+        let before = self.sources.len();
+        self.sources.retain(|s| s.key != key);
+        if self.sources.len() == before {
+            return Vec::new();
         }
-        self.sources.retain(|s| !s.from.is_empty());
         self.evaluate_all(now_ms, Vec::new())
     }
 
@@ -727,7 +942,12 @@ impl Resolver {
         }
         let missing_since = j.missing_since_ms;
         let fresh = report.packet_age_ms.is_some_and(|a| a <= MISSING_AFTER_MS);
+        let was_missing = sub.state.fine == Fine::Missing;
         if report.playing && fresh {
+            if let Some(j) = sub.joined.as_mut() {
+                j.rejoin_at_ms = None;
+            }
+            sub.rejoin_said = false;
             match sub.state.fine {
                 Fine::Found => sub.set_fine(Fine::Receiving, "receiving"),
                 Fine::Missing => {
@@ -738,6 +958,10 @@ impl Resolver {
             }
         }
         sub.check_missing(now_ms);
+        // Rule 7: fallen silent, it may follow a stream that moved while it played.
+        if !was_missing && sub.state.fine == Fine::Missing {
+            evaluate(sub, &self.sources, self.device_present, now_ms, &mut acts);
+        }
 
         // Rule 12.
         if let Some(by_ptp) = report.ptp {
@@ -750,9 +974,12 @@ impl Resolver {
                     "timed by the stream's clock"
                 },
             );
-            let lock_arrived = report.ptp_locked && !sub.ptp_locked;
-            if !by_ptp && lock_arrived && names_ptp {
-                sub.remember_clock(&mut acts, true);
+            // Rejoined for PTP only when it started without a lock and a usable one has come
+            // since; a lock too noisy to use would start it on the stream's clock again. That
+            // it was timed by PTP is stored once a session is (below), not on hope.
+            let usable_arrived = report.ptp_usable && !sub.ptp_usable;
+            let without_lock = report.stream_clock_why == Some(StreamClockWhy::NoLock);
+            if !by_ptp && usable_arrived && without_lock && names_ptp {
                 sub.restart(&mut acts, now_ms, false);
             }
             if by_ptp {
@@ -772,6 +999,7 @@ impl Resolver {
                 }
             }
             sub.ptp_locked = report.ptp_locked;
+            sub.ptp_usable = report.ptp_usable;
         }
         if report.grandmaster_changed {
             sub.clock_changed_until_ms = Some(now_ms + CLOCK_CHANGED_MS);
@@ -784,7 +1012,11 @@ impl Resolver {
     pub fn tick(&mut self, now_ms: u64) -> Vec<Action> {
         let mut acts = Vec::new();
         for sub in self.subs.values_mut() {
+            let was_missing = sub.state.fine == Fine::Missing;
             sub.check_missing(now_ms);
+            if !was_missing && sub.state.fine == Fine::Missing {
+                evaluate(sub, &self.sources, self.device_present, now_ms, &mut acts);
+            }
             sub.check_timers(&mut acts, now_ms);
         }
         self.finish(acts)

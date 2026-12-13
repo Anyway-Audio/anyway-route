@@ -19,8 +19,10 @@ pub trait Sink: Send {
     fn remove(&mut self, id: FeedId);
     /// Drops the feeds the mixer is done with; never blocks.
     fn collect(&mut self);
-    /// The device's last error, such as its being unplugged; `None` while it is healthy.
+    /// The device's last fatal error, such as its being unplugged; `None` while it plays.
     fn failed(&self) -> Option<String>;
+    /// Feeds added and not yet retired (fading ones included), as of the last collect.
+    fn feeds(&self) -> usize;
 }
 
 /// A sound device, through Paradiso's [`Output`].
@@ -57,6 +59,9 @@ impl Sink for DeviceSink {
     }
     fn failed(&self) -> Option<String> {
         self.0.failed()
+    }
+    fn feeds(&self) -> usize {
+        self.0.feeds()
     }
 }
 
@@ -195,6 +200,10 @@ impl Sink for TestSink {
 
     fn failed(&self) -> Option<String> {
         self.inner().failed.clone()
+    }
+
+    fn feeds(&self) -> usize {
+        self.inner().held.len()
     }
 }
 

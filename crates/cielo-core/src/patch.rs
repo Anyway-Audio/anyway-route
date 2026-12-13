@@ -8,6 +8,10 @@ pub const MAX_SUBSCRIPTIONS: usize = 32;
 pub const MAX_TEXT: usize = 255;
 /// The most bytes in a path's stored description.
 pub const MAX_SDP: usize = 4096;
+/// The most channels a stream may have: an endpoint's map names channels 1 to this, and a
+/// stream with more is a format the engine does not play (AES67 streams carry 1 to 8; this
+/// covers a MADI-sized stream). Paradiso's receiver has the same limit.
+pub const MAX_CHANNELS: u16 = 64;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Patch {

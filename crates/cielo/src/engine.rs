@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use cielo_core::core::{lock, Shared};
+use cielo_core::core::{lock, Core, Shared};
 use cielo_core::resolve::{Action, Sighting, RETRY_MS};
 use paradiso::browse::{Browser, Lookup, StreamEvent};
 use paradiso::net::local_now_ns;
@@ -97,6 +97,37 @@ fn action_id(action: &Action) -> u32 {
     }
 }
 
+/// Gives the core what discovery found, keyed by announcement (see Sighting). The streams of
+/// one announcement come one after another: only the first is taken, since only a first path
+/// is run and the others (a redundant second path, say) are not rivals for its name.
+pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<StreamEvent>) {
+    let mut last_found: Option<String> = None;
+    for event in events.drain(..) {
+        let key = event.key().to_string();
+        match event {
+            StreamEvent::Found { stream, .. } => {
+                if last_found.as_deref() == Some(key.as_str()) {
+                    continue;
+                }
+                last_found = Some(key.clone());
+                core.found(
+                    now_ms,
+                    unix_ms,
+                    Sighting {
+                        stream,
+                        key,
+                        identity: None,
+                    },
+                );
+            }
+            StreamEvent::Lost { .. } => {
+                last_found = None;
+                core.lost(now_ms, unix_ms, &key);
+            }
+        }
+    }
+}
+
 /// The engine thread's own state.
 struct Pass {
     core: Shared,
@@ -112,6 +143,10 @@ struct Pass {
     device_at_ms: u64,
     /// The last device error said.
     device_said: Option<String>,
+    /// The device was lost and has not been opened since: its opening is said as "again".
+    device_lost: bool,
+    /// The SAP directory's cap was said.
+    sap_full_said: bool,
     /// The last error said for each subscription's join.
     join_said: BTreeMap<u32, String>,
     events: Vec<StreamEvent>,
@@ -173,25 +208,49 @@ impl Pass {
         if let Err(e) = polled {
             self.say_browse(format!("discovery: {e}"));
         }
+        let dropped = self.browser.as_ref().map_or(0, Browser::sap_dropped);
+        if dropped > 0 && !self.sap_full_said {
+            self.sap_full_said = true;
+            self.say(format!(
+                "{} SAP sessions are held: new ones are not looked at until some go",
+                paradiso::discovery::MAX_SESSIONS
+            ));
+        }
     }
 
-    /// Looks at the sound device every RETRY_MS: a failed one is dropped, a missing one opened.
+    /// A failed sound device is dropped on the pass that sees it, and said; a missing one is
+    /// opened every RETRY_MS.
     fn check_device(&mut self) {
         let now = self.now_ms();
+        if let Some(why) = self.runner.drop_failed() {
+            self.device_lost = true;
+            let line = format!("output device lost: {why}");
+            self.device_said = Some(line.clone());
+            let mut core = lock(&self.core);
+            core.say(unix_ms(), 0, line);
+            core.device(now, unix_ms(), false);
+        }
         if now < self.device_at_ms {
             return;
         }
         self.device_at_ms = now + RETRY_MS;
-        let changed = self.runner.check_device();
-        let present = self.runner.device_present();
-        let line = match (changed, present, self.runner.device_error()) {
-            (true, true, _) => Some(match self.runner.outputs() {
-                Some(n) => format!("output device opened: {n} outputs"),
-                None => "output device opened".to_string(),
-            }),
-            (_, false, Some(why)) => Some(format!("no output device: {why}")),
-            _ => None,
-        };
+        let mut changed = false;
+        let mut line = None;
+        if self.runner.open_if_missing() {
+            changed = true;
+            let again = if self.device_lost { " again" } else { "" };
+            self.device_lost = false;
+            line = Some(match self.runner.outputs() {
+                Some(n) => format!("output device opened{again}: {n} outputs"),
+                None => format!("output device opened{again}"),
+            });
+        } else if let Some(why) = self
+            .runner
+            .device_error()
+            .filter(|_| !self.runner.device_present())
+        {
+            line = Some(format!("no output device: {why}"));
+        }
         if let Some(line) = line.filter(|l| self.device_said.as_ref() != Some(l)) {
             self.device_said = Some(line.clone());
             let mut core = lock(&self.core);
@@ -199,7 +258,7 @@ impl Pass {
         }
         if changed {
             let now = self.now_ms();
-            lock(&self.core).device(now, unix_ms(), present);
+            lock(&self.core).device(now, unix_ms(), true);
         }
     }
 
@@ -209,20 +268,7 @@ impl Pass {
         let (now, unix) = (self.now_ms(), unix_ms());
         let actions: Vec<(Action, Option<Vec<Option<u16>>>)> = {
             let mut core = lock(&self.core);
-            for event in self.events.drain(..) {
-                match event {
-                    StreamEvent::Found { stream, from, .. } => core.found(
-                        now,
-                        unix,
-                        Sighting {
-                            stream,
-                            from,
-                            identity: None,
-                        },
-                    ),
-                    StreamEvent::Lost { name, from, .. } => core.lost(now, unix, &name, from),
-                }
-            }
+            take_events(&mut core, now, unix, &mut self.events);
             core.tick(now, unix);
             core.take_actions()
                 .into_iter()
@@ -324,6 +370,8 @@ impl Engine {
             browse_said: None,
             device_at_ms: RETRY_MS,
             device_said: None,
+            device_lost: false,
+            sap_full_said: false,
             join_said: BTreeMap::new(),
             events: Vec::new(),
         };
@@ -353,5 +401,197 @@ impl Drop for Engine {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+    use std::path::PathBuf;
+
+    use cielo_core::core::Core;
+    use cielo_core::patch::{MapEntry, PathEntry, Subscription};
+    use cielo_core::resolve::{Fine, Report};
+    use cielo_core::store::Store;
+    use paradiso::browse::StreamEvent;
+    use paradiso::discovery::Directory;
+    use paradiso::proto::sap;
+    use paradiso::proto::sdp::StreamInfo;
+    use paradiso::ravenna::RavennaSession;
+
+    use super::*;
+
+    struct Dir(PathBuf);
+    impl Dir {
+        fn new(tag: &str) -> Dir {
+            let d = std::env::temp_dir().join(format!("cielo-pass-{}-{tag}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            Dir(d)
+        }
+        fn core(&self, subs: &[Subscription]) -> Core {
+            let mut core = Core::open(
+                Store::at(self.0.join("patch.toml")),
+                None,
+                "Cielo test",
+                None,
+                (1..=2).map(|n| format!("Out {n}")).collect(),
+                true,
+                0,
+                1_000,
+            );
+            for s in subs {
+                core.add(0, 1_000, s.clone()).unwrap();
+            }
+            core.take_actions();
+            core
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn sub(name: &str) -> Subscription {
+        Subscription {
+            id: 1,
+            label: "Desk".into(),
+            name: name.into(),
+            identity: None,
+            enabled: true,
+            last_ptp: false,
+            redundant_set: 0,
+            map: vec![MapEntry {
+                output: 1,
+                channel: 1,
+            }],
+            paths: vec![PathEntry {
+                endpoint: 1,
+                sdp: None,
+            }],
+        }
+    }
+
+    const ORIGIN: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 5);
+
+    /// A SAP announcement of session 77, version `version`, its streams sent to `groups`.
+    fn announce(name: &str, version: u32, groups: &[&str]) -> Vec<u8> {
+        let mut text = format!("v=0\r\no=- 77 {version} IN IP4 {ORIGIN}\r\ns={name}\r\nt=0 0\r\n");
+        for g in groups {
+            text.push_str(&format!(
+                "m=audio 5004 RTP/AVP 97\r\nc=IN IP4 {g}/32\r\na=rtpmap:97 L24/48000/2\r\na=ptime:1\r\n"
+            ));
+        }
+        sap::write(false, sap::id_hash(&text), ORIGIN, &text)
+    }
+
+    fn joined(core: &mut Core) -> Vec<Ipv4Addr> {
+        core.take_actions()
+            .into_iter()
+            .filter_map(|a| match a {
+                Action::Join { stream, .. } => Some(stream.destination),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn playing() -> Report {
+        Report {
+            joined: true,
+            packet_age_ms: Some(1),
+            playing: true,
+            ptp: Some(false),
+            ptp_locked: false,
+            ptp_usable: false,
+            stream_clock_why: Some(cielo_core::resolve::StreamClockWhy::Other),
+            grandmaster_changed: false,
+            failed: None,
+            delay_ms: Some(2.0),
+            counters: [0; 4],
+        }
+    }
+
+    #[test]
+    fn a_session_announced_again_at_a_new_group_is_followed_with_no_lost_event() {
+        let d = Dir::new("moved");
+        let mut core = d.core(&[sub("Stage")]);
+        let mut directory = Directory::new();
+        let mut events: Vec<StreamEvent> = directory
+            .handle_packet(&announce("Stage", 1, &["239.69.7.1"]), 0)
+            .map(StreamEvent::from_sap)
+            .unwrap_or_default();
+        take_events(&mut core, 100, 1_100, &mut events);
+        assert_eq!(joined(&mut core), [Ipv4Addr::new(239, 69, 7, 1)]);
+        core.report(200, 1_200, 1, playing());
+        assert_eq!(core.state(1).unwrap().fine, Fine::Receiving);
+
+        let mut events: Vec<StreamEvent> = directory
+            .handle_packet(&announce("Stage", 2, &["239.69.7.2"]), 300)
+            .map(StreamEvent::from_sap)
+            .unwrap_or_default();
+        assert!(
+            events
+                .iter()
+                .all(|e| matches!(e, StreamEvent::Found { .. })),
+            "{events:?}"
+        );
+        take_events(&mut core, 300, 1_300, &mut events);
+        assert_eq!(joined(&mut core), [Ipv4Addr::new(239, 69, 7, 2)]);
+        assert!(!core.state(1).unwrap().flags.name_conflict);
+    }
+
+    #[test]
+    fn a_ravenna_session_listed_under_another_name_is_lost_by_its_key() {
+        let d = Dir::new("ravenna");
+        let mut core = d.core(&[]);
+        let device = Ipv4Addr::new(192, 0, 2, 9);
+        let mut directory = Directory::new();
+        let sap_stream = directory
+            .handle_packet(&announce("Channel One", 1, &["239.69.7.3"]), 0)
+            .expect("added");
+        let listed = RavennaSession {
+            name: "Studio Mix".into(),
+            address: device,
+            port: 554,
+            sdp: String::new(),
+            streams: vec![StreamInfo {
+                destination: Ipv4Addr::new(239, 69, 7, 4),
+                ..sap_stream_info(&sap_stream)
+            }],
+        };
+        let mut events = StreamEvent::from_ravenna(&listed);
+        events.extend(StreamEvent::from_sap(sap_stream));
+        take_events(&mut core, 0, 1_000, &mut events);
+        core.add(10, 1_010, sub("Channel One")).unwrap();
+        assert!(joined(&mut core).is_empty());
+        assert_eq!(core.state(1).unwrap().fine, Fine::Conflict);
+
+        let mut events = vec![StreamEvent::ravenna_lost("Studio Mix", device)];
+        take_events(&mut core, 20, 1_020, &mut events);
+        assert_eq!(joined(&mut core), [Ipv4Addr::new(239, 69, 7, 3)]);
+    }
+
+    fn sap_stream_info(event: &paradiso::discovery::Event) -> StreamInfo {
+        match event {
+            paradiso::discovery::Event::Added(s) | paradiso::discovery::Event::Removed(s) => {
+                s.streams[0].clone()
+            }
+        }
+    }
+
+    #[test]
+    fn the_second_stream_of_one_announcement_is_not_a_rival() {
+        let d = Dir::new("two-paths");
+        let mut core = d.core(&[sub("Stage")]);
+        let mut directory = Directory::new();
+        let mut events: Vec<StreamEvent> = directory
+            .handle_packet(&announce("Stage", 1, &["239.69.7.5", "239.69.8.5"]), 0)
+            .map(StreamEvent::from_sap)
+            .unwrap_or_default();
+        assert_eq!(events.len(), 2);
+        take_events(&mut core, 0, 1_000, &mut events);
+        assert_eq!(joined(&mut core), [Ipv4Addr::new(239, 69, 7, 5)]);
+        assert!(events.is_empty(), "taken");
     }
 }

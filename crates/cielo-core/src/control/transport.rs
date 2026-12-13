@@ -22,8 +22,8 @@ use crate::resolve::{Fine, State};
 
 /// The transport object's role and label.
 pub const ROLE: &str = "Streams";
-/// The most stream channels an endpoint's map may name.
-pub const MAX_CHANNELS: u16 = 64;
+/// The most stream channels an endpoint's map may name, and a stream may have.
+pub use crate::patch::MAX_CHANNELS;
 /// The roles of an endpoint's counters, IDs 1 to 4, in the order of State::counters.
 pub const COUNTER_ROLES: [&str; 4] = ["Lost packets", "Late packets", "Gaps played", "Resyncs"];
 /// ErrorHalt's error code for a name conflict.
@@ -194,6 +194,19 @@ fn to_map(map: &OcaMultiMap<u16, OcaPortID>, outputs: usize) -> Result<Vec<MapEn
             })
         })
         .collect()
+}
+
+/// A description of a stream with more than MAX_CHANNELS channels: ParameterOutOfRange. Such a
+/// stream is never joined; it is refused here rather than stored.
+fn check_channels(sdp: Option<&str>) -> Result<(), OcaStatus> {
+    let wide = sdp
+        .and_then(|t| Sdp::parse(t).ok())
+        .is_some_and(|s| s.streams().iter().any(|s| s.channels > MAX_CHANNELS));
+    if wide {
+        Err(OcaStatus::ParameterOutOfRange)
+    } else {
+        Ok(())
+    }
 }
 
 fn subscription_of(core: &Core, endpoint: u32) -> Result<u32, OcaStatus> {
@@ -382,6 +395,7 @@ impl OcaMediaTransportApplication for Transport {
         }
         let a =
             adaptation::parse(&endpoint.adaptation_data).map_err(|_| OcaStatus::ParameterError)?;
+        check_channels(a.sdp.as_deref())?;
         let identity = match a.identity {
             Some(id) => Some(id),
             None if endpoint.id_external.is_empty() => None,
@@ -500,6 +514,7 @@ impl OcaMediaTransportApplication for Transport {
         data: Vec<u8>,
     ) -> Result<(), OcaStatus> {
         let a = adaptation::parse(&data).map_err(|_| OcaStatus::ParameterError)?;
+        check_channels(a.sdp.as_deref())?;
         self.edit(cx, |core, now_ms, unix_ms| {
             if core.patch().get(endpoint_id).is_none() {
                 return Err(OcaStatus::ParameterOutOfRange);

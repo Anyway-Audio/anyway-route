@@ -1,5 +1,5 @@
 use std::fs;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 
 use paradiso_proto::pcm::Encoding;
@@ -95,7 +95,7 @@ fn saved(d: &Dir) -> Patch {
 fn sighting(name: &str) -> Sighting {
     Sighting {
         stream: stream(name),
-        from: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)),
+        key: "sap 192.0.2.10 1".to_string(),
         identity: None,
     }
 }
@@ -107,6 +107,8 @@ fn heard(age: u64) -> Report {
         playing: true,
         ptp: Some(true),
         ptp_locked: true,
+        ptp_usable: true,
+        stream_clock_why: None,
         grandmaster_changed: false,
         failed: None,
         delay_ms: Some(2.0),
@@ -202,10 +204,9 @@ fn a_failed_save_changes_nothing_for_every_edit() {
     }
 }
 
-/// The stream goes and comes back on another port: it moved.
+/// The stream is announced again on another port by its announcer: it moved.
 fn move_to(c: &mut Core, now: u64, unix: u64, port: u16) {
     let mut s = sighting("Stream A");
-    c.lost(now, unix, "Stream A", s.from);
     s.stream.port = port;
     c.found(now, unix, s);
 }
@@ -244,7 +245,7 @@ fn a_remember_that_cannot_be_saved_is_kept_in_memory_and_said_once() {
     assert!(matches!(c.take_actions()[0], Action::Join { id: 1, .. }));
     assert_eq!(unsaved_lines(&c), 1);
     // The stream moves: another Remember, another failed save, no second line.
-    move_to(&mut c, 3, 1_002, 5006);
+    move_to(&mut c, 1_002, 1_002, 5006);
     assert_eq!(
         c.patch().get(1).unwrap().paths[0].sdp,
         Some({
@@ -266,7 +267,7 @@ fn saving_again_is_said_and_a_new_failure_is_said_again() {
     c.found(2, 1_001, sighting("Stream A"));
     assert_eq!(unsaved_lines(&c), 1);
     mend_folder(&d);
-    move_to(&mut c, 3, 1_002, 5006);
+    move_to(&mut c, 1_002, 1_002, 5006);
     let again = |c: &Core| {
         c.history()
             .since(0)
@@ -277,7 +278,7 @@ fn saving_again_is_said_and_a_new_failure_is_said_again() {
     assert_eq!(again(&c), 1);
     assert_eq!(saved(&d), *c.patch());
     break_folder(&d);
-    move_to(&mut c, 4, 1_003, 5008);
+    move_to(&mut c, 2_003, 1_003, 5008);
     assert_eq!(unsaved_lines(&c), 2);
 }
 
@@ -601,4 +602,69 @@ fn edits_past_the_text_limits_are_refused_and_remembered_text_that_does_not_fit_
     assert_eq!(c.patch().subscriptions[0].identity, None);
     let mut file = saved(&d);
     assert!(file.validate().is_ok());
+}
+
+#[test]
+fn a_source_set_again_without_a_description_keeps_the_stored_one() {
+    let d = Dir::new("same-source");
+    let mut c = open(&d);
+    let st = stream("Stream A");
+    c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], Some(&st)))
+        .unwrap();
+    c.set_source(2, 1_001, 1, "Stream A".into(), None).unwrap();
+    assert_eq!(c.patch().get(1).unwrap().paths[0].sdp, Some(st.to_sdp()));
+    assert_eq!(saved(&d).get(1).unwrap().paths[0].sdp, Some(st.to_sdp()));
+    // A new name without one does forget it.
+    c.set_source(3, 1_002, 1, "Stream B".into(), None).unwrap();
+    assert_eq!(c.patch().get(1).unwrap().paths[0].sdp, None);
+}
+
+#[test]
+fn remembered_values_of_one_subscription_are_saved_at_most_once_a_second() {
+    let d = Dir::new("remember-rate");
+    let mut c = open(&d);
+    c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None))
+        .unwrap();
+    let version = |v: u64| {
+        let mut s = sighting("Stream A");
+        s.stream.session_version = v;
+        s
+    };
+    let in_file = |d: &Dir| saved(d).get(1).unwrap().paths[0].sdp.clone();
+    let sdp = |v: u64| Some(version(v).stream.to_sdp());
+    c.found(1_000, 2_000, version(1));
+    assert_eq!(in_file(&d), sdp(1), "the first is saved at once");
+    // A flood of new versions: memory has the newest, the file waits.
+    for v in 2..=9 {
+        c.found(1_000 + v * 50, 2_000, version(v));
+        c.tick(1_000 + v * 50, 2_000);
+    }
+    assert_eq!(c.patch().get(1).unwrap().paths[0].sdp, sdp(9));
+    assert_eq!(in_file(&d), sdp(1));
+    c.tick(1_999, 2_000);
+    assert_eq!(in_file(&d), sdp(1));
+    // A second after the last save, the newest is saved.
+    c.tick(2_000, 2_000);
+    assert_eq!(in_file(&d), sdp(9));
+    assert_eq!(saved(&d), *c.patch());
+}
+
+#[test]
+fn a_device_given_is_saved_with_a_history_line_and_the_same_one_changes_nothing() {
+    let d = Dir::new("device");
+    let mut c = open(&d);
+    assert_eq!(c.patch().device, None);
+    c.set_device(1_000, Some("Example Interface".into()))
+        .unwrap();
+    assert_eq!(saved(&d).device.as_deref(), Some("Example Interface"));
+    let newest = c.history().newest(1);
+    assert!(newest[0].line.contains("Example Interface"), "{newest:?}");
+    let lines = c.history().since(0).len();
+    c.set_device(1_001, Some("Example Interface".into()))
+        .unwrap();
+    assert_eq!(c.history().since(0).len(), lines);
+    // Text it cannot hold is refused, and nothing changes.
+    let refused = c.set_device(1_002, Some("bad\nname".into()));
+    assert!(matches!(refused, Err(Refused::Patch(_))), "{refused:?}");
+    assert_eq!(saved(&d).device.as_deref(), Some("Example Interface"));
 }

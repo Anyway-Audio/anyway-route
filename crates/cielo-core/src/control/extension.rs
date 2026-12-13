@@ -26,6 +26,10 @@ pub const GET_STATES: MethodId = MethodId { level: 3, index: 1 };
 pub const GET_HISTORY: MethodId = MethodId { level: 3, index: 2 };
 pub const PROP_STATES: PropertyId = PropertyId { level: 3, index: 1 };
 pub const EVENT_HISTORY_ADDED: EventId = EventId { level: 3, index: 1 };
+/// OcaRoot's SetLabel, refused: the extension's label is its role.
+const SET_LABEL: MethodId = MethodId { level: 2, index: 2 };
+/// The most one GetHistory answer carries, encoded: the newest lines that fit.
+pub const HISTORY_ANSWER_MAX: usize = 256 * 1024;
 
 /// OcaAgent's class ID fields, then the proprietary fields: a 65535 sentinel, then the reserved
 /// byte (0) and the three organisation ID bytes packed into two 16-bit fields (the layout of
@@ -132,11 +136,19 @@ pub static CIELO_SUBSCRIPTIONS: ClassInfo = ClassInfo {
         MethodInfo {
             name: "GetHistory",
             id: GET_HISTORY,
-            inputs: &[ParamInfo {
-                name: "Count",
-                type_name: "u16",
-                ty: TypeDesc::U16,
-            }],
+            // Before is optional: without it, the newest lines.
+            inputs: &[
+                ParamInfo {
+                    name: "Count",
+                    type_name: "u16",
+                    ty: TypeDesc::U16,
+                },
+                ParamInfo {
+                    name: "Before",
+                    type_name: "u64",
+                    ty: TypeDesc::U64,
+                },
+            ],
             outputs: &[ParamInfo {
                 name: "Lines",
                 type_name: "Vec<CieloHistoryLine>",
@@ -164,7 +176,7 @@ pub struct StateEntry {
     /// NoOutputDevice 6, NoOutputs 7.
     pub fine: u8,
     /// unit_replaced 1, renamed 2, clock_holdover 4, clock_changed 8, stream_clock 16,
-    /// second_path_unsupported 32.
+    /// second_path_unsupported 32, name_conflict 64.
     pub flags: u16,
     pub name: String,
     /// Empty when not known.
@@ -253,6 +265,7 @@ fn flag_bits(f: &Flags) -> u16 {
         f.clock_changed,
         f.stream_clock,
         f.second_path_unsupported,
+        f.name_conflict,
     ]
     .iter()
     .enumerate()
@@ -278,6 +291,24 @@ pub(super) fn states(core: &Core) -> Vec<StateEntry> {
         .subscriptions
         .iter()
         .map(|s| state_entry(s, core.state(s.id)))
+        .collect()
+}
+
+/// Up to `count` lines older than sequence number `before`, newest first, as many as fit in
+/// HISTORY_ANSWER_MAX encoded; a caller pages back with the oldest one's sequence number.
+fn history_page(core: &Core, count: u16, before: u64) -> Vec<HistoryEntry> {
+    // The list's count, then each line: sequence, time, endpoint, and the text with its length.
+    let mut size = 2;
+    core.history()
+        .newest(usize::MAX)
+        .iter()
+        .filter(|e| e.seq < before)
+        .take(usize::from(count))
+        .map(history_entry)
+        .take_while(|e| {
+            size += 8 + 8 + 4 + 2 + e.line.len();
+            size <= HISTORY_ANSWER_MAX
+        })
         .collect()
 }
 
@@ -368,16 +399,16 @@ impl Object for Extension {
                 output(out, &states)
             }
             GET_HISTORY => {
-                let (count,) = <(u16,) as Params>::decode_params(param_count, params)
-                    .map_err(|_| OcaStatus::ParameterError)?;
-                let lines: Vec<HistoryEntry> = lock(&self.core)
-                    .history()
-                    .newest(usize::from(count))
-                    .iter()
-                    .map(history_entry)
-                    .collect();
+                let (count, before) = match param_count {
+                    2 => <(u16, u64) as Params>::decode_params(param_count, params),
+                    _ => <(u16,) as Params>::decode_params(param_count, params)
+                        .map(|(count,)| (count, u64::MAX)),
+                }
+                .map_err(|_| OcaStatus::ParameterError)?;
+                let lines = history_page(&lock(&self.core), count, before);
                 output(out, &lines)
             }
+            SET_LABEL => Err(OcaStatus::NotImplemented),
             _ if method.level == 3 => Err(OcaStatus::BadMethod),
             _ => dispatch_oca_agent(self, cx, method, param_count, params, out),
         }

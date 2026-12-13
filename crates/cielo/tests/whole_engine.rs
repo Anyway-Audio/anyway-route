@@ -707,6 +707,9 @@ impl Sink for PanickySink {
     fn failed(&self) -> Option<String> {
         self.sink.failed()
     }
+    fn feeds(&self) -> usize {
+        self.sink.feeds()
+    }
 }
 
 #[test]
@@ -839,4 +842,75 @@ fn an_output_given_to_another_subscription_falls_silent_at_once() {
 
     engine.stop();
     sender.stop();
+}
+
+fn engine_lines(core: &Shared) -> Vec<String> {
+    lock(core)
+        .history()
+        .since(0)
+        .into_iter()
+        .filter(|e| e.subscription == 0)
+        .map(|e| e.line)
+        .collect()
+}
+
+#[test]
+fn a_device_that_fails_is_said_lost_at_once_and_said_opened_again() {
+    let Some(interface) = interface() else { return };
+    let dir = Dir::new("device-lost");
+    let core = dir.core(true);
+    let nobody = "cielo engine nobody";
+    let sdp = format!(
+        "v=0\r\no=- 1 1 IN IP4 {interface}\r\ns={nobody}\r\nc=IN IP4 239.69.252.9/32\r\nt=0 0\r\n\
+         m=audio 5129 RTP/AVP 97\r\na=rtpmap:97 L24/48000/2\r\na=ptime:1\r\n"
+    );
+    lock(&core)
+        .add(0, unix_ms(), sub(nobody, Some(sdp)))
+        .unwrap();
+    let first = TestSink::new(OUTPUTS, RATE);
+    let second = TestSink::new(OUTPUTS, RATE);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let opener: SinkOpener = {
+        let (first, second, calls) = (first.clone(), second.clone(), calls.clone());
+        Box::new(move || match calls.fetch_add(1, Ordering::Relaxed) {
+            0 => Ok(Box::new(first.clone()) as Box<dyn Sink>),
+            _ => Ok(Box::new(second.clone()) as Box<dyn Sink>),
+        })
+    };
+    let (_dns, lookup) = silent_dns();
+    let engine = Engine::start(
+        core.clone(),
+        Runner::new(interface, opener),
+        options(interface, lookup),
+        Box::new(|| {}),
+    )
+    .expect("the engine starts");
+    let began = Instant::now();
+    while fine(&core) == Some(Fine::NoOutputDevice) || fine(&core).is_none() {
+        assert!(began.elapsed() < DEADLINE, "never joined");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    first.fail("unplugged");
+    let failed = Instant::now();
+    while fine(&core) != Some(Fine::NoOutputDevice) {
+        assert!(
+            failed.elapsed() < Duration::from_millis(1_000),
+            "a dead device shown alive: {:?}",
+            fine(&core)
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let said = engine_lines(&core);
+    assert!(
+        said.iter()
+            .any(|l| l.contains("lost") && l.contains("unplugged")),
+        "{said:?}"
+    );
+    while fine(&core) == Some(Fine::NoOutputDevice) {
+        assert!(failed.elapsed() < DEADLINE, "never opened again");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let said = engine_lines(&core);
+    assert!(said.iter().any(|l| l.contains("opened again")), "{said:?}");
+    engine.stop();
 }

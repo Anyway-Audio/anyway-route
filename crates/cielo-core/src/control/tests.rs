@@ -2,7 +2,7 @@
 //! on a patch file in a temporary folder.
 
 use std::fs;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -747,6 +747,8 @@ fn report(counters: [u64; 4]) -> Report {
         playing: false,
         ptp: None,
         ptp_locked: false,
+        ptp_usable: false,
+        stream_clock_why: None,
         grandmaster_changed: false,
         failed: None,
         delay_ms: None,
@@ -880,7 +882,7 @@ fn subscribers_are_told_of_endpoints_statuses_and_history() {
         2_000,
         Sighting {
             stream: stream("Stream A"),
-            from: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)),
+            key: "sap 192.0.2.10 1".to_string(),
             identity: None,
         },
     );
@@ -1290,4 +1292,143 @@ fn the_largest_patch_answers_get_endpoints_under_a_mebibyte() {
     // Generous for the maps: as if every endpoint had all 64 outputs.
     let worst = bytes + 2 * MAX_SUBSCRIPTIONS * 64 * 5;
     assert!(worst < 640 * 1024, "{worst} bytes");
+}
+
+#[test]
+fn an_endpoint_whose_stream_has_too_many_channels_is_refused_and_not_stored() {
+    let d = Dir::new("wide");
+    let core = open(&d);
+    let (mut dev, t, _, mut p, _) = face(&core);
+    let wide = StreamInfo {
+        channels: transport::MAX_CHANNELS + 1,
+        ..stream("Stream W")
+    };
+    let mut ep = endpoint("Stream W", &[(1, 1)], 0);
+    ep.adaptation_data = adaptation::write(&Adaptation {
+        name: "Stream W".into(),
+        identity: None,
+        sdp: Some(wide.to_sdp()),
+    });
+    let got = add(&mut p, &mut dev, t, &ep, EpState::Ready);
+    assert_eq!(got.err(), Some(OcaStatus::ParameterOutOfRange));
+    assert!(saved(&d).subscriptions.is_empty());
+    // Nor can an endpoint be pointed at one.
+    let ep = add(
+        &mut p,
+        &mut dev,
+        t,
+        &endpoint("Stream A", &[(1, 1)], 0),
+        EpState::Ready,
+    )
+    .unwrap();
+    let data = adaptation::write(&Adaptation {
+        name: "Stream W".into(),
+        identity: None,
+        sdp: Some(wide.to_sdp()),
+    });
+    let got: Result<(), _> = p.call(
+        &mut dev,
+        t,
+        mta::SET_ENDPOINT_ADAPTATION_DATA,
+        &(ep.id_internal, data),
+    );
+    assert_eq!(got, Err(OcaStatus::ParameterOutOfRange));
+    assert_eq!(saved(&d).get(ep.id_internal).unwrap().name, "Stream A");
+    // At the most, it is taken.
+    let most = StreamInfo {
+        channels: transport::MAX_CHANNELS,
+        ..stream("Stream M")
+    };
+    let mut ep = endpoint("Stream M", &[(1, 2)], 0);
+    ep.adaptation_data = adaptation::write(&Adaptation {
+        name: "Stream M".into(),
+        identity: None,
+        sdp: Some(most.to_sdp()),
+    });
+    assert!(add(&mut p, &mut dev, t, &ep, EpState::Ready).is_ok());
+}
+
+#[test]
+fn the_device_name_is_the_patchs_and_cannot_be_set_over_aes70() {
+    use aes70_device::model::object_numbers::DEVICE_MANAGER;
+    let d = Dir::new("device-name");
+    let core = open(&d);
+    let (mut dev, _, _, mut p, _) = face(&core);
+    let get = MethodId { level: 3, index: 4 };
+    let set = MethodId { level: 3, index: 5 };
+    let (name,): (String,) = p.call(&mut dev, DEVICE_MANAGER, get, &()).unwrap();
+    assert_eq!(name, "Cielo test");
+    let refused: Result<(), _> = p.call(&mut dev, DEVICE_MANAGER, set, &("Renamed".to_string(),));
+    assert_eq!(refused, Err(OcaStatus::Locked), "answered OK and not saved");
+    let (name,): (String,) = p.call(&mut dev, DEVICE_MANAGER, get, &()).unwrap();
+    assert_eq!(name, "Cielo test");
+    assert_eq!(saved(&d).name, "Cielo test");
+}
+
+#[test]
+fn the_extensions_label_cannot_be_set() {
+    let d = Dir::new("ext-label");
+    let core = open(&d);
+    let (mut dev, _, x, mut p, _) = face(&core);
+    let set = MethodId { level: 2, index: 2 };
+    let refused: Result<(), _> = p.call(&mut dev, x, set, &("Other".to_string(),));
+    assert_eq!(refused, Err(OcaStatus::NotImplemented));
+    let (label,): (String,) = p
+        .call(&mut dev, x, MethodId { level: 2, index: 1 }, &())
+        .unwrap();
+    assert_eq!(label, "Cielo");
+}
+
+#[test]
+fn get_history_answers_at_most_256_kib_and_pages_back_by_sequence() {
+    let d = Dir::new("history-pages");
+    let core = open(&d);
+    {
+        let mut c = lock(&core);
+        for i in 0..1000u32 {
+            c.say(
+                10_000 + u64::from(i),
+                i % 5,
+                format!("{i:04} {}", "z".repeat(2_000)),
+            );
+        }
+    }
+    let (mut dev, _, x, mut p, _) = face(&core);
+    let (first,): (Vec<HistoryEntry>,) = p
+        .call(&mut dev, x, extension::GET_HISTORY, &(u16::MAX,))
+        .unwrap();
+    let size = to_bytes(&first).unwrap().len();
+    assert!(size <= 256 * 1024, "{size}");
+    assert!(first.len() > 100 && first.len() < 1000, "{}", first.len());
+    assert!(first[0].line.starts_with("0999 "), "newest first");
+    // Page back: lines older than the oldest one answered.
+    let before = first.last().unwrap().seq;
+    let (next,): (Vec<HistoryEntry>,) = p
+        .call(&mut dev, x, extension::GET_HISTORY, &(u16::MAX, before))
+        .unwrap();
+    assert_eq!(next[0].seq, before - 1);
+    assert!(to_bytes(&next).unwrap().len() <= 256 * 1024);
+    let (two,): (Vec<HistoryEntry>,) = p
+        .call(&mut dev, x, extension::GET_HISTORY, &(2u16, before))
+        .unwrap();
+    assert_eq!(
+        two.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        [before - 1, before - 2]
+    );
+}
+
+#[test]
+fn a_name_conflict_is_flag_64() {
+    let s = sub(1, "Stream A", &[(1, 1)], None);
+    let state = crate::resolve::State {
+        fine: crate::resolve::Fine::Receiving,
+        flags: crate::resolve::Flags {
+            name_conflict: true,
+            ..Default::default()
+        },
+        last_heard_unix_ms: None,
+        delay_ms: None,
+        counters: [0; 4],
+    };
+    assert_eq!(extension::state_entry(&s, Some(&state)).flags, 64);
 }
