@@ -2,14 +2,22 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The adaptation data of an endpoint: the stream it names, as UTF-8 text.
+//! The adaptation data of an endpoint, as UTF-8 text.
 //!
-//! Line 1 is "cielo-stream 1"; then "name: " and the stream's session name (SDP s=), matched
-//! exactly; optionally "identity: " and the unit's identity; optionally a blank line followed by
-//! the stream's last known SDP description, kept as it is. Header lines may end in CRLF.
+//! An input endpoint (a subscription) names the stream it receives: line 1 is "cielo-stream 1";
+//! then "name: " and the stream's session name (SDP s=), matched exactly; optionally
+//! "identity: " and the unit's identity; optionally a blank line followed by the stream's last
+//! known SDP description, kept as it is. Header lines may end in CRLF.
+//!
+//! An output endpoint (a send) says what the engine sends, and is only read: line 1 is
+//! "cielo-send 1"; then "name: " and the session name, "identity: " and the send's uid,
+//! "group: " and the address it is sent to, "a.b.c.d:port"; then, while it is open, a blank line
+//! and the description announced.
 
 /// The first line, which names the format and its version.
 pub const FIRST_LINE: &str = "cielo-stream 1";
+/// The first line of a send's adaptation data.
+pub const SEND_FIRST_LINE: &str = "cielo-send 1";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Adaptation {
@@ -65,6 +73,17 @@ pub fn write(a: &Adaptation) -> Vec<u8> {
         text.push_str(&format!("identity: {id}\n"));
     }
     if let Some(sdp) = &a.sdp {
+        text.push('\n');
+        text.push_str(sdp);
+    }
+    text.into_bytes()
+}
+
+/// A send's adaptation data: its name, uid and address, and the description while it is open.
+pub fn write_send(name: &str, uid: &str, destination: &str, sdp: Option<&str>) -> Vec<u8> {
+    let mut text =
+        format!("{SEND_FIRST_LINE}\nname: {name}\nidentity: {uid}\ngroup: {destination}\n");
+    if let Some(sdp) = sdp {
         text.push('\n');
         text.push_str(sdp);
     }

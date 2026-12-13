@@ -3,7 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The transport object: the engine's subscriptions as the input endpoints of the standard
-//! class OcaMediaTransportApplication, and the sound device's outputs as its ports.
+//! class OcaMediaTransportApplication and its sends as the output endpoints; the sound device's
+//! outputs as its output ports and the input device's inputs as its input ports.
 
 use std::collections::BTreeMap;
 
@@ -20,9 +21,13 @@ use paradiso_proto::sdp::Sdp;
 
 use super::adaptation::{self, Adaptation};
 use super::Clock;
-use crate::core::{lock, Core, Refused, Shared};
-use crate::patch::{MapEntry, PatchError, PathEntry, Subscription, MAX_SUBSCRIPTIONS};
+use crate::core::{lock, Core, NewSend, Refused, Shared};
+use crate::patch::{
+    MapEntry, PatchError, PathEntry, SendStream, Subscription, MAX_SENDS, MAX_SEND_CHANNELS,
+    MAX_SUBSCRIPTIONS,
+};
 use crate::resolve::{Fine, State};
+use crate::send_state::{SendFine, SendState};
 
 /// The transport object's role and label.
 pub const ROLE: &str = "Streams";
@@ -30,10 +35,17 @@ pub const ROLE: &str = "Streams";
 pub use crate::patch::MAX_CHANNELS;
 /// The roles of an endpoint's counters, IDs 1 to 4, in the order of State::counters.
 pub const COUNTER_ROLES: [&str; 4] = ["Lost packets", "Late packets", "Gaps played", "Resyncs"];
+/// The roles of a send's counters, IDs 1 to 4, in the order of SendState::counters.
+pub const SEND_COUNTER_ROLES: [&str; 4] =
+    ["Sent packets", "Failed packets", "Resyncs", "Source gaps"];
 /// ErrorHalt's error code for a name conflict.
 pub const ERROR_CONFLICT: u16 = 1;
 /// ErrorHalt's error code for a stream whose format cannot be played.
 pub const ERROR_FORMAT: u16 = 2;
+/// ErrorHalt's error code for a send whose stored format the engine cannot send.
+pub const ERROR_SEND_FORMAT: u16 = 3;
+/// ErrorHalt's error code for a send whose address another origin announces.
+pub const ERROR_SEND_CONFLICT: u16 = 4;
 
 pub struct Transport {
     core: Shared,
@@ -79,6 +91,61 @@ fn port(index: u16) -> OcaPortID {
     }
 }
 
+fn input_port(index: u16) -> OcaPortID {
+    OcaPortID {
+        direction: OcaIODirection::Input,
+        index,
+    }
+}
+
+/// Where a send goes, as "a.b.c.d:port".
+pub(super) fn destination(s: &SendStream) -> String {
+    format!("{}:{}", s.group, s.port)
+}
+
+/// A send's stream mode: its stored format and its channel count.
+fn send_stream_mode(s: &SendStream) -> OcaMediaStreamMode {
+    let f = &s.format;
+    let packet_time = match f.sample_rate {
+        0 => 0.0,
+        rate => (f64::from(f.frames_per_packet) / f64::from(rate)) as f32,
+    };
+    OcaMediaStreamMode {
+        frame_format: OcaMediaFrameFormat::RTP,
+        encoding_type: f.encoding.clone(),
+        sampling_rate: f.sample_rate as f32,
+        channel_count: s.sources.len() as u16,
+        packet_time,
+    }
+}
+
+/// The output endpoint of a send; the description is in its adaptation data while it is open.
+fn send_endpoint_of(s: &SendStream, state: Option<&SendState>) -> OcaMediaStreamEndpoint {
+    let map = (1..).zip(&s.sources).map(|(k, &n)| (k, input_port(n)));
+    OcaMediaStreamEndpoint {
+        id_internal: s.id,
+        id_external: s.uid.clone().into_bytes(),
+        direction: OcaIODirection::Output,
+        user_label: s.name.clone(),
+        network_assignment_i_ds: Vec::new(),
+        stream_mode_capability_i_ds: Vec::new(),
+        clock_o_no: 0,
+        channel_map_dynamic: true,
+        channel_map: OcaMultiMap(map.collect()),
+        alignment_level: 0.0,
+        current_stream_mode: send_stream_mode(s),
+        security_type: OcaSecurityType::None,
+        stream_cast_mode: OcaMediaStreamCastMode::Multicast,
+        adaptation_data: adaptation::write_send(
+            &s.name,
+            &s.uid,
+            &destination(s),
+            state.and_then(|st| st.sdp.as_deref()),
+        ),
+        redundant_set_id: 0,
+    }
+}
+
 /// The endpoint for path `path` (0 or 1) of a subscription.
 fn endpoint_of(s: &Subscription, path: usize) -> OcaMediaStreamEndpoint {
     let p = &s.paths[path];
@@ -118,13 +185,20 @@ fn find(core: &Core, endpoint: u32) -> Option<(&Subscription, usize)> {
     })
 }
 
-/// Every stored path, as endpoints, in the patch's order.
+/// Every stored path, as input endpoints, then every send, as output endpoints, in the patch's
+/// order.
 pub(super) fn endpoints(core: &Core) -> Vec<OcaMediaStreamEndpoint> {
-    core.patch()
+    let inputs = core
+        .patch()
         .subscriptions
         .iter()
-        .flat_map(|s| (0..s.paths.len()).map(move |i| endpoint_of(s, i)))
-        .collect()
+        .flat_map(|s| (0..s.paths.len()).map(move |i| endpoint_of(s, i)));
+    let outputs = core
+        .patch()
+        .sends
+        .iter()
+        .map(|s| send_endpoint_of(s, core.send_state(s.id)));
+    inputs.chain(outputs).collect()
 }
 
 /// The standard state for a fine state; a subscription with no state yet reads as Missing.
@@ -149,19 +223,36 @@ fn status_of(core: &Core, s: &Subscription, path: usize) -> OcaMediaStreamEndpoi
     }
 }
 
+/// The standard state for a send's state; a send with no state yet reads as Ready.
+fn send_status_for(fine: Option<SendFine>) -> OcaMediaStreamEndpointStatus {
+    let (state, error_code) = match fine {
+        Some(SendFine::Disabled) => (EpState::NotReady, 0),
+        Some(SendFine::Opening) => (EpState::Connected, 0),
+        Some(SendFine::Sending) => (EpState::Running, 0),
+        Some(SendFine::Unsupported) => (EpState::ErrorHalt, ERROR_SEND_FORMAT),
+        Some(SendFine::Conflict) => (EpState::ErrorHalt, ERROR_SEND_CONFLICT),
+        _ => (EpState::Ready, 0),
+    };
+    OcaMediaStreamEndpointStatus { state, error_code }
+}
+
+fn send_status_of(core: &Core, id: u32) -> OcaMediaStreamEndpointStatus {
+    send_status_for(core.send_state(id).map(|st| st.fine))
+}
+
 pub(super) fn statuses(core: &Core) -> OcaMap<u32, OcaMediaStreamEndpointStatus> {
-    OcaMap(
-        core.patch()
-            .subscriptions
+    let inputs = core.patch().subscriptions.iter().flat_map(|s| {
+        s.paths
             .iter()
-            .flat_map(|s| {
-                s.paths
-                    .iter()
-                    .enumerate()
-                    .map(move |(i, p)| (p.endpoint, status_of(core, s, i)))
-            })
-            .collect(),
-    )
+            .enumerate()
+            .map(move |(i, p)| (p.endpoint, status_of(core, s, i)))
+    });
+    let outputs = core
+        .patch()
+        .sends
+        .iter()
+        .map(|s| (s.id, send_status_of(core, s.id)));
+    OcaMap(inputs.chain(outputs).collect())
 }
 
 /// What a refused edit answers.
@@ -219,10 +310,58 @@ fn check_channels(sdp: Option<&str>) -> Result<(), OcaStatus> {
     }
 }
 
+/// A send's channel map as its sources: channels 1 to n, each once, n at most
+/// MAX_SEND_CHANNELS, each port an input of the device; else ParameterOutOfRange.
+fn to_sources(map: &OcaMultiMap<u16, OcaPortID>, inputs: usize) -> Result<Vec<u16>, OcaStatus> {
+    let mut entries: Vec<(u16, OcaPortID)> = map.0.clone();
+    entries.sort_by_key(|(channel, _)| *channel);
+    let n = entries.len();
+    let covered = entries
+        .iter()
+        .zip(1u16..)
+        .all(|((channel, _), k)| *channel == k);
+    let known = entries.iter().all(|(_, p)| {
+        p.direction == OcaIODirection::Input && p.index >= 1 && usize::from(p.index) <= inputs
+    });
+    if n == 0 || n > MAX_SEND_CHANNELS || !covered || !known {
+        return Err(OcaStatus::ParameterOutOfRange);
+    }
+    Ok(entries.into_iter().map(|(_, p)| p.index).collect())
+}
+
 fn subscription_of(core: &Core, endpoint: u32) -> Result<u32, OcaStatus> {
     find(core, endpoint)
         .map(|(s, _)| s.id)
         .ok_or(OcaStatus::ParameterOutOfRange)
+}
+
+/// What an endpoint ID names.
+#[derive(Clone, Copy)]
+enum Target {
+    /// The subscription a path belongs to.
+    Subscription(u32),
+    Send(u32),
+}
+
+fn target(core: &Core, endpoint: u32) -> Result<Target, OcaStatus> {
+    if core.patch().send(endpoint).is_some() {
+        return Ok(Target::Send(endpoint));
+    }
+    subscription_of(core, endpoint).map(Target::Subscription)
+}
+
+/// An endpoint's counters as the engine counts them, and their roles.
+fn raw_counters(core: &Core, endpoint: u32) -> Result<([u64; 4], [&'static str; 4]), OcaStatus> {
+    if core.patch().send(endpoint).is_some() {
+        let raw = core.send_state(endpoint).map_or([0; 4], |st| st.counters);
+        return Ok((raw, SEND_COUNTER_ROLES));
+    }
+    let (s, path) = find(core, endpoint).ok_or(OcaStatus::ParameterOutOfRange)?;
+    let raw = match path {
+        0 => core.state(s.id).map_or([0; 4], |st: &State| st.counters),
+        _ => [0; 4],
+    };
+    Ok((raw, COUNTER_ROLES))
 }
 
 impl Transport {
@@ -253,6 +392,31 @@ impl Transport {
         Ok(result)
     }
 
+    /// AddEndpoint for an output endpoint: a send of the inputs its map picks, named by its
+    /// label. The engine makes its uid and address; the external ID and the adaptation data
+    /// given are not used.
+    fn add_send(
+        &mut self,
+        cx: &mut Context<'_>,
+        endpoint: OcaMediaStreamEndpoint,
+        initial_status: EpState,
+    ) -> Result<OcaMediaStreamEndpoint, OcaStatus> {
+        if endpoint.user_label.is_empty() {
+            return Err(OcaStatus::ParameterError);
+        }
+        self.edit(cx, |core, now_ms, unix_ms| {
+            let sources = to_sources(&endpoint.channel_map, core.patch().inputs.len())?;
+            let new = NewSend {
+                name: endpoint.user_label.clone(),
+                sources,
+                enabled: initial_status != EpState::NotReady,
+            };
+            let id = core.add_send(now_ms, unix_ms, new).map_err(refused)?;
+            let s = core.patch().send(id).ok_or(OcaStatus::DeviceError)?;
+            Ok(send_endpoint_of(s, core.send_state(id)))
+        })
+    }
+
     /// Raises what changed since it was last told: called by announce, outside the core's lock.
     pub(super) fn tell(
         &mut self,
@@ -271,18 +435,16 @@ impl Transport {
     }
 
     fn counter_set(&self, core: &Core, endpoint: u32) -> Result<OcaCounterSet, OcaStatus> {
-        let (s, path) = find(core, endpoint).ok_or(OcaStatus::ParameterOutOfRange)?;
-        let raw = match path {
-            0 => core.state(s.id).map_or([0; 4], |st: &State| st.counters),
-            _ => [0; 4],
-        };
+        let (raw, roles) = raw_counters(core, endpoint)?;
         let offset = self.offsets.get(&endpoint).copied().unwrap_or([0; 4]);
+        // A counter below its offset started again (a send's counters start from zero at each
+        // open): it reads as it is.
         let counters = (0..4)
             .map(|i| OcaCounter {
                 id: i as u16 + 1,
-                value: raw[i].saturating_sub(offset[i]),
+                value: raw[i].checked_sub(offset[i]).unwrap_or(raw[i]),
                 initial_value: 0,
-                role: COUNTER_ROLES[i].to_string(),
+                role: roles[i].to_string(),
                 notifiers: Vec::new(),
             })
             .collect();
@@ -323,14 +485,18 @@ impl OcaNetworkApplication for Transport {
 }
 
 impl OcaMediaTransportApplication for Transport {
+    /// The outputs, then the inputs.
     fn get_ports(&mut self, cx: &mut Context<'_>) -> Result<Vec<OcaPort>, OcaStatus> {
         let owner = cx.this();
         let core = lock(&self.core);
-        Ok((1..)
-            .zip(&core.patch().outputs)
-            .map(|(i, name)| OcaPort {
+        let p = core.patch();
+        let outputs = (1..).zip(&p.outputs).map(|(i, name)| (port(i), name));
+        let inputs = (1..).zip(&p.inputs).map(|(i, name)| (input_port(i), name));
+        Ok(outputs
+            .chain(inputs)
+            .map(|(id, name)| OcaPort {
                 owner,
-                id: port(i),
+                id,
                 role: name.clone(),
             })
             .collect())
@@ -338,18 +504,20 @@ impl OcaMediaTransportApplication for Transport {
 
     fn get_port_name(&mut self, _cx: &mut Context<'_>, id: OcaPortID) -> Result<String, OcaStatus> {
         let core = lock(&self.core);
-        let index = usize::from(id.index).checked_sub(1);
-        match (
-            id.direction,
-            index.and_then(|i| core.patch().outputs.get(i)),
-        ) {
-            (OcaIODirection::Output, Some(name)) => Ok(name.clone()),
-            _ => Err(OcaStatus::ParameterOutOfRange),
-        }
+        let names = match id.direction {
+            OcaIODirection::Output => &core.patch().outputs,
+            OcaIODirection::Input => &core.patch().inputs,
+        };
+        usize::from(id.index)
+            .checked_sub(1)
+            .and_then(|i| names.get(i))
+            .cloned()
+            .ok_or(OcaStatus::ParameterOutOfRange)
     }
 
+    /// The model's order: the most output endpoints (sends), then input endpoints.
     fn get_max_endpoint_counts(&mut self, _cx: &mut Context<'_>) -> Result<(u16, u16), OcaStatus> {
-        Ok((MAX_SUBSCRIPTIONS as u16, 0))
+        Ok((MAX_SENDS as u16, MAX_SUBSCRIPTIONS as u16))
     }
 
     fn get_max_ports_per_channel(&mut self, _cx: &mut Context<'_>) -> Result<u16, OcaStatus> {
@@ -373,6 +541,9 @@ impl OcaMediaTransportApplication for Transport {
         id: u32,
     ) -> Result<OcaMediaStreamEndpoint, OcaStatus> {
         let core = lock(&self.core);
+        if let Some(s) = core.patch().send(id) {
+            return Ok(send_endpoint_of(s, core.send_state(id)));
+        }
         let (s, path) = find(&core, id).ok_or(OcaStatus::ParameterOutOfRange)?;
         Ok(endpoint_of(s, path))
     }
@@ -390,6 +561,9 @@ impl OcaMediaTransportApplication for Transport {
         id: u32,
     ) -> Result<OcaMediaStreamEndpointStatus, OcaStatus> {
         let core = lock(&self.core);
+        if core.patch().send(id).is_some() {
+            return Ok(send_status_of(&core, id));
+        }
         let (s, path) = find(&core, id).ok_or(OcaStatus::ParameterOutOfRange)?;
         Ok(status_of(&core, s, path))
     }
@@ -400,8 +574,8 @@ impl OcaMediaTransportApplication for Transport {
         endpoint: OcaMediaStreamEndpoint,
         initial_status: EpState,
     ) -> Result<OcaMediaStreamEndpoint, OcaStatus> {
-        if endpoint.direction != OcaIODirection::Input {
-            return Err(OcaStatus::ParameterOutOfRange);
+        if endpoint.direction == OcaIODirection::Output {
+            return self.add_send(cx, endpoint, initial_status);
         }
         let a =
             adaptation::parse(&endpoint.adaptation_data).map_err(|_| OcaStatus::ParameterError)?;
@@ -458,9 +632,12 @@ impl OcaMediaTransportApplication for Transport {
 
     fn delete_endpoint(&mut self, cx: &mut Context<'_>, id: u32) -> Result<(), OcaStatus> {
         self.edit(cx, |core, now_ms, unix_ms| {
-            match core.patch().get(id) {
-                Some(_) => core.remove(now_ms, unix_ms, id),
-                None => core.remove_path(now_ms, unix_ms, id),
+            if core.patch().get(id).is_some() {
+                core.remove(now_ms, unix_ms, id)
+            } else if core.patch().send(id).is_some() {
+                core.remove_send(now_ms, unix_ms, id)
+            } else {
+                core.remove_path(now_ms, unix_ms, id)
             }
             .map_err(refused)
         })?;
@@ -480,14 +657,16 @@ impl OcaMediaTransportApplication for Transport {
             }
             Command::StopAndDisconnect | Command::Disconnect | Command::Stop => false,
             Command::None => {
-                subscription_of(&lock(&self.core), endpoint_id)?;
+                target(&lock(&self.core), endpoint_id)?;
                 return Ok(());
             }
         };
         self.edit(cx, |core, now_ms, unix_ms| {
-            let id = subscription_of(core, endpoint_id)?;
-            core.set_enabled(now_ms, unix_ms, id, enable)
-                .map_err(refused)
+            match target(core, endpoint_id)? {
+                Target::Subscription(id) => core.set_enabled(now_ms, unix_ms, id, enable),
+                Target::Send(id) => core.set_send_enabled(now_ms, unix_ms, id, enable),
+            }
+            .map_err(refused)
         })
     }
 
@@ -498,8 +677,12 @@ impl OcaMediaTransportApplication for Transport {
         label: String,
     ) -> Result<(), OcaStatus> {
         self.edit(cx, |core, now_ms, unix_ms| {
-            let id = subscription_of(core, endpoint_id)?;
-            core.set_label(now_ms, unix_ms, id, label).map_err(refused)
+            match target(core, endpoint_id)? {
+                Target::Subscription(id) => core.set_label(now_ms, unix_ms, id, label),
+                // A send's label is its name: the only edit that renames it.
+                Target::Send(id) => core.rename_send(now_ms, unix_ms, id, label),
+            }
+            .map_err(refused)
         })
     }
 
@@ -510,19 +693,31 @@ impl OcaMediaTransportApplication for Transport {
         channel_map: OcaMultiMap<u16, OcaPortID>,
     ) -> Result<(), OcaStatus> {
         self.edit(cx, |core, now_ms, unix_ms| {
-            let id = subscription_of(core, endpoint_id)?;
-            let map = to_map(&channel_map, core.patch().outputs.len())?;
-            core.set_map(now_ms, unix_ms, id, map).map_err(refused)
+            match target(core, endpoint_id)? {
+                Target::Subscription(id) => {
+                    let map = to_map(&channel_map, core.patch().outputs.len())?;
+                    core.set_map(now_ms, unix_ms, id, map).map_err(refused)
+                }
+                Target::Send(id) => {
+                    let sources = to_sources(&channel_map, core.patch().inputs.len())?;
+                    core.set_send_sources(now_ms, unix_ms, id, sources)
+                        .map_err(refused)
+                }
+            }
         })
     }
 
-    /// The stream a subscription names, through its first path's endpoint only.
+    /// The stream a subscription names, through its first path's endpoint only. A send's is
+    /// the engine's, and is refused.
     fn set_endpoint_adaptation_data(
         &mut self,
         cx: &mut Context<'_>,
         endpoint_id: u32,
         data: Vec<u8>,
     ) -> Result<(), OcaStatus> {
+        if lock(&self.core).patch().send(endpoint_id).is_some() {
+            return Err(OcaStatus::ParameterError);
+        }
         let a = adaptation::parse(&data).map_err(|_| OcaStatus::ParameterError)?;
         check_channels(a.sdp.as_deref())?;
         self.edit(cx, |core, now_ms, unix_ms| {
@@ -574,13 +769,7 @@ impl OcaMediaTransportApplication for Transport {
         endpoint_id: u32,
         _counter_id: u16,
     ) -> Result<(), OcaStatus> {
-        let core = lock(&self.core);
-        let (s, path) = find(&core, endpoint_id).ok_or(OcaStatus::ParameterOutOfRange)?;
-        let now = match path {
-            0 => core.state(s.id).map_or([0; 4], |st| st.counters),
-            _ => [0; 4],
-        };
-        drop(core);
+        let (now, _) = raw_counters(&lock(&self.core), endpoint_id)?;
         self.offsets.insert(endpoint_id, now);
         Ok(())
     }

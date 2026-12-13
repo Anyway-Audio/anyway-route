@@ -13,10 +13,11 @@ use std::sync::{Arc, Mutex};
 use aes70_device::model::{
     oca_media_transport_application as mta, oca_network_application as na,
     oca_subscription_manager as sm, EventId, MethodId, OcaClassID, OcaClassIdentification,
-    OcaCounter, OcaCounterSet, OcaEvent, OcaEventID, OcaIODirection, OcaMap,
+    OcaCounter, OcaCounterSet, OcaDeviceGenericState, OcaDeviceOperationalState, OcaEvent,
+    OcaEventID, OcaIODirection, OcaMap, OcaMediaFrameFormat, OcaMediaStreamCastMode,
     OcaMediaStreamEndpoint, OcaMediaStreamEndpointCommand as Command,
-    OcaMediaStreamEndpointState as EpState, OcaMediaStreamEndpointStatus, OcaMultiMap,
-    OcaNotificationDeliveryMode, OcaPort, OcaPortID, OcaStatus, PropertyId,
+    OcaMediaStreamEndpointState as EpState, OcaMediaStreamEndpointStatus, OcaMediaStreamMode,
+    OcaMultiMap, OcaNotificationDeliveryMode, OcaPort, OcaPortID, OcaStatus, PropertyId,
 };
 use aes70_device::ocp1::{decode_pdu, from_bytes, to_bytes, Pdu, PropertyChangedRaw};
 use aes70_device::testing::Peer;
@@ -26,12 +27,15 @@ use paradiso_proto::ptp::ClockIdentity;
 use paradiso_proto::sdp::{RefClock, StreamInfo};
 
 use super::adaptation::{self, Adaptation};
-use super::extension::{self, Extension, HistoryEntry, StateEntry};
+use super::extension::{
+    self, DeviceStateEntry, Extension, HistoryEntry, SendStateEntry, StateEntry,
+};
 use super::transport::{self, Transport};
 use super::*;
-use crate::core::{lock, Core, Shared};
-use crate::patch::{MapEntry, Patch, PathEntry, Subscription};
+use crate::core::{lock, Core, NewPatch, Shared};
+use crate::patch::{MapEntry, Patch, PathEntry, Subscription, SEND_PORT};
 use crate::resolve::{Report, Sighting};
+use crate::send_state::{Announced, LinkKind, PtpState, SendReport, SendRules};
 use crate::store::{Loaded, Store};
 
 struct Dir(PathBuf);
@@ -282,10 +286,6 @@ fn the_ports_are_the_patch_outputs() {
         let got: Result<(String,), _> = p.call(&mut dev, t, mta::GET_PORT_NAME, &(missing,));
         assert_eq!(got, Err(OcaStatus::ParameterOutOfRange));
     }
-    let counts: (u16, u16) = p
-        .call(&mut dev, t, mta::GET_MAX_ENDPOINT_COUNTS, &())
-        .unwrap();
-    assert_eq!(counts, (32, 0));
     let (per_channel,): (u16,) = p
         .call(&mut dev, t, mta::GET_MAX_PORTS_PER_CHANNEL, &())
         .unwrap();
@@ -416,7 +416,7 @@ fn an_endpoint_on_an_unknown_port_is_refused_and_not_stored() {
 }
 
 #[test]
-fn an_output_endpoint_is_refused() {
+fn an_output_endpoint_on_output_ports_is_refused() {
     let d = Dir::new("output");
     let core = open(&d);
     let (mut dev, t, _, mut p, _) = face(&core);
@@ -1086,7 +1086,7 @@ fn the_extension_has_a_proprietary_class_id_and_is_an_agent() {
             1
         ])
     );
-    assert_eq!(id.class_version, 1);
+    assert_eq!(id.class_version, 2);
     assert_eq!(dev.tree().role(x), Some("Cielo"));
     let (label,): (String,) = p
         .call(&mut dev, x, MethodId { level: 2, index: 1 }, &())
@@ -1502,4 +1502,944 @@ fn a_name_conflict_is_flag_64() {
         counters: [0; 4],
     };
     assert_eq!(extension::state_entry(&s, Some(&state)).flags, 64);
+}
+
+// The send side: sends as output endpoints, the inputs as input ports.
+
+/// A core on a new patch with four outputs and ten inputs, and no default send (no computer
+/// name is given).
+fn open_sending_with(d: &Dir, rules: SendRules) -> Shared {
+    Arc::new(Mutex::new(Core::open_with(
+        Store::at(d.file()),
+        None,
+        NewPatch {
+            name: "Cielo test".into(),
+            device: None,
+            outputs: (1..=4).map(|n| format!("Out {n}")).collect(),
+            input_device: Some("Example Input".into()),
+            inputs: (1..=10).map(|n| format!("In {n}")).collect(),
+            send_name: String::new(),
+        },
+        rules,
+        true,
+        0,
+        1_000,
+    )))
+}
+
+fn open_sending(d: &Dir) -> Shared {
+    open_sending_with(d, SendRules::default())
+}
+
+fn input(n: u16) -> OcaPortID {
+    OcaPortID {
+        direction: OcaIODirection::Input,
+        index: n,
+    }
+}
+
+/// An output endpoint, its map given as (stream channel, port).
+fn send_ep_map(name: &str, map: &[(u16, OcaPortID)]) -> OcaMediaStreamEndpoint {
+    OcaMediaStreamEndpoint {
+        direction: OcaIODirection::Output,
+        user_label: name.to_string(),
+        channel_map: OcaMultiMap(map.to_vec()),
+        adaptation_data: Vec::new(),
+        ..endpoint("unused", &[], 0)
+    }
+}
+
+/// An output endpoint carrying these inputs, in this order.
+fn send_ep(name: &str, sources: &[u16]) -> OcaMediaStreamEndpoint {
+    let map: Vec<(u16, OcaPortID)> = (1..).zip(sources).map(|(k, &s)| (k, input(s))).collect();
+    send_ep_map(name, &map)
+}
+
+fn send_states(p: &mut Peer, dev: &mut Device, x: u32) -> Vec<SendStateEntry> {
+    let (all,): (Vec<SendStateEntry>,) = p.call(dev, x, extension::GET_SEND_STATES, &()).unwrap();
+    all
+}
+
+fn device_states(p: &mut Peer, dev: &mut Device, x: u32) -> Vec<DeviceStateEntry> {
+    let (all,): (Vec<DeviceStateEntry>,) =
+        p.call(dev, x, extension::GET_DEVICE_STATES, &()).unwrap();
+    all
+}
+
+fn full_status(p: &mut Peer, dev: &mut Device, t: u32, id: u32) -> OcaMediaStreamEndpointStatus {
+    let (s,): (OcaMediaStreamEndpointStatus,) =
+        p.call(dev, t, mta::GET_ENDPOINT_STATUS, &(id,)).unwrap();
+    s
+}
+
+fn destination(core: &Shared, id: u32) -> String {
+    let c = lock(core);
+    let s = c.patch().send(id).unwrap();
+    format!("{}:{}", s.group, s.port)
+}
+
+/// What the runner reports of a send's open path.
+fn sent(packets: u64, generation: u64) -> SendReport {
+    SendReport {
+        open: true,
+        sent: packets,
+        failed: 0,
+        resyncs: 1,
+        source_gaps: 2,
+        sdp: Some("v=0\r\ns=Stage mix\r\n".into()),
+        died: None,
+        generation,
+    }
+}
+
+const DEVICE_MANAGER: u32 = aes70_device::model::object_numbers::DEVICE_MANAGER;
+const GET_OPERATIONAL_STATE: MethodId = MethodId {
+    level: 3,
+    index: 23,
+};
+
+fn operational_state(p: &mut Peer, dev: &mut Device) -> OcaDeviceOperationalState {
+    let (s,): (OcaDeviceOperationalState,) = p
+        .call(dev, DEVICE_MANAGER, GET_OPERATIONAL_STATE, &())
+        .unwrap();
+    s
+}
+
+#[test]
+fn ports_list_outputs_then_sources() {
+    let d = Dir::new("send-ports");
+    let core = open_sending(&d);
+    let (mut dev, t, _, mut p, _) = face(&core);
+    let (ports,): (Vec<OcaPort>,) = p.call(&mut dev, t, mta::GET_PORTS, &()).unwrap();
+    let outputs = (1..=4).map(|n| OcaPort {
+        owner: t,
+        id: out(n),
+        role: format!("Out {n}"),
+    });
+    let inputs = (1..=10).map(|n| OcaPort {
+        owner: t,
+        id: input(n),
+        role: format!("In {n}"),
+    });
+    assert_eq!(ports, outputs.chain(inputs).collect::<Vec<_>>());
+    let (name,): (String,) = p
+        .call(&mut dev, t, mta::GET_PORT_NAME, &(input(7),))
+        .unwrap();
+    assert_eq!(name, "In 7");
+    let (name,): (String,) = p.call(&mut dev, t, mta::GET_PORT_NAME, &(out(4),)).unwrap();
+    assert_eq!(name, "Out 4");
+    for missing in [input(0), input(11), out(5)] {
+        let got: Result<(String,), _> =
+            p.call(&mut dev, t, mta::GET_PORT_NAME, &(missing.clone(),));
+        assert_eq!(got, Err(OcaStatus::ParameterOutOfRange), "{missing:?}");
+    }
+}
+
+#[test]
+fn max_endpoint_counts_are_16_outputs_and_32_inputs() {
+    let d = Dir::new("send-counts");
+    let core = open_sending(&d);
+    let (mut dev, t, _, mut p, _) = face(&core);
+    // The model's order: MaxOutputCount, then MaxInputCount.
+    let counts: (u16, u16) = p
+        .call(&mut dev, t, mta::GET_MAX_ENDPOINT_COUNTS, &())
+        .unwrap();
+    assert_eq!(counts, (16, 32));
+}
+
+#[test]
+fn an_output_endpoint_is_added_with_its_pick_and_saved() {
+    let d = Dir::new("send-added");
+    let core = open_sending(&d);
+    let (mut dev, t, _, mut p, _) = face(&core);
+    let got = add(
+        &mut p,
+        &mut dev,
+        t,
+        &send_ep("Stage mix", &[3, 1, 7]),
+        EpState::Running,
+    )
+    .unwrap();
+    let file = saved(&d);
+    assert_eq!(file.sends.len(), 1);
+    let s = &file.sends[0];
+    assert_eq!(
+        (s.id, s.name.as_str(), s.sources.as_slice(), s.enabled),
+        (1, "Stage mix", &[3, 1, 7][..], true)
+    );
+    assert_eq!(s.port, SEND_PORT);
+    assert_eq!(got.id_internal, 1);
+    assert_eq!(got.id_external, s.uid.as_bytes().to_vec());
+    assert_eq!(got.direction, OcaIODirection::Output);
+    assert_eq!(got.user_label, "Stage mix");
+    assert!(got.channel_map_dynamic);
+    assert_eq!(
+        got.channel_map,
+        OcaMultiMap(vec![(1, input(3)), (2, input(1)), (3, input(7))])
+    );
+    assert_eq!(
+        got.current_stream_mode,
+        OcaMediaStreamMode {
+            frame_format: OcaMediaFrameFormat::RTP,
+            encoding_type: "L24".into(),
+            sampling_rate: 48_000.0,
+            channel_count: 3,
+            packet_time: 0.001,
+        }
+    );
+    assert_eq!(got.stream_cast_mode, OcaMediaStreamCastMode::Multicast);
+    assert_eq!(got.redundant_set_id, 0);
+    // Not open yet: no description.
+    assert_eq!(
+        String::from_utf8(got.adaptation_data.clone()).unwrap(),
+        format!(
+            "cielo-send 1\nname: Stage mix\nidentity: {}\ngroup: {}:{SEND_PORT}\n",
+            s.uid, s.group
+        )
+    );
+    assert_eq!(get_endpoints(&mut p, &mut dev, t), vec![got.clone()]);
+    let (one,): (OcaMediaStreamEndpoint,) =
+        p.call(&mut dev, t, mta::GET_ENDPOINT, &(1u32,)).unwrap();
+    assert_eq!(one, got);
+    // No network yet.
+    assert_eq!(
+        full_status(&mut p, &mut dev, t, 1),
+        OcaMediaStreamEndpointStatus {
+            state: EpState::Ready,
+            error_code: 0
+        }
+    );
+
+    // NotReady stores it disabled; a map given out of channel order is the same pick; an
+    // input may be carried twice.
+    let ep = send_ep_map("Desk", &[(2, input(5)), (1, input(4)), (3, input(4))]);
+    let b = add(&mut p, &mut dev, t, &ep, EpState::NotReady).unwrap();
+    assert_eq!(b.id_internal, 2);
+    let file = saved(&d);
+    assert_eq!(file.sends[1].sources, [4, 5, 4]);
+    assert!(!file.sends[1].enabled);
+    assert_eq!(status(&mut p, &mut dev, t, 2), EpState::NotReady);
+    // Its group is its own.
+    assert_ne!(file.sends[0].group, file.sends[1].group);
+}
+
+#[test]
+fn an_output_map_with_a_gap_a_repeat_or_nine_channels_is_refused() {
+    use crate::patch::MAX_TEXT;
+    let d = Dir::new("send-refused");
+    let core = open_sending(&d);
+    let (mut dev, t, _, mut p, _) = face(&core);
+    let nine: Vec<u16> = (1..=9).collect();
+    for (ep, want) in [
+        (
+            send_ep_map("A", &[(1, input(1)), (3, input(2))]),
+            OcaStatus::ParameterOutOfRange,
+        ),
+        (
+            send_ep_map("A", &[(1, input(1)), (1, input(2))]),
+            OcaStatus::ParameterOutOfRange,
+        ),
+        (send_ep("A", &nine), OcaStatus::ParameterOutOfRange),
+        (send_ep("A", &[]), OcaStatus::ParameterOutOfRange),
+        (
+            send_ep_map("A", &[(0, input(1))]),
+            OcaStatus::ParameterOutOfRange,
+        ),
+        (send_ep("A", &[11]), OcaStatus::ParameterOutOfRange),
+        (send_ep("A", &[0]), OcaStatus::ParameterOutOfRange),
+        (
+            send_ep_map("A", &[(1, out(1))]),
+            OcaStatus::ParameterOutOfRange,
+        ),
+        (send_ep("", &[1]), OcaStatus::ParameterError),
+        (send_ep("two\nlines", &[1]), OcaStatus::ParameterError),
+        (
+            send_ep(&"x".repeat(MAX_TEXT + 1), &[1]),
+            OcaStatus::ParameterOutOfRange,
+        ),
+    ] {
+        assert_eq!(
+            add(&mut p, &mut dev, t, &ep, EpState::Running),
+            Err(want),
+            "{:?} {:?}",
+            ep.user_label,
+            ep.channel_map
+        );
+    }
+    assert!(saved(&d).sends.is_empty());
+    assert!(get_endpoints(&mut p, &mut dev, t).is_empty());
+
+    // Eight channels is the most; a name another send has is refused.
+    let eight: Vec<u16> = (1..=8).collect();
+    add(
+        &mut p,
+        &mut dev,
+        t,
+        &send_ep("Send 1", &eight),
+        EpState::Running,
+    )
+    .unwrap();
+    assert_eq!(
+        add(
+            &mut p,
+            &mut dev,
+            t,
+            &send_ep("Send 1", &[2]),
+            EpState::Running
+        ),
+        Err(OcaStatus::ParameterError)
+    );
+    for n in 2..=16 {
+        add(
+            &mut p,
+            &mut dev,
+            t,
+            &send_ep(&format!("Send {n}"), &[1]),
+            EpState::Running,
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        add(
+            &mut p,
+            &mut dev,
+            t,
+            &send_ep("Send 17", &[1]),
+            EpState::Running
+        ),
+        Err(OcaStatus::BufferOverflow)
+    );
+    assert_eq!(saved(&d).sends.len(), 16);
+}
+
+#[test]
+fn a_send_renamed_by_its_label_is_saved() {
+    let d = Dir::new("send-renamed");
+    let core = open_sending(&d);
+    let (mut dev, t, _, mut p, _) = face(&core);
+    add(
+        &mut p,
+        &mut dev,
+        t,
+        &send_ep("Stage mix", &[1, 2]),
+        EpState::Running,
+    )
+    .unwrap();
+    add(
+        &mut p,
+        &mut dev,
+        t,
+        &send_ep("Desk", &[3]),
+        EpState::Running,
+    )
+    .unwrap();
+    let before = saved(&d).sends[0].clone();
+    let label = |p: &mut Peer, dev: &mut Device, name: &str| -> Result<(), OcaStatus> {
+        p.call(
+            dev,
+            t,
+            mta::SET_ENDPOINT_USER_LABEL,
+            &(1u32, name.to_string()),
+        )
+    };
+    label(&mut p, &mut dev, "Front of house").unwrap();
+    let after = saved(&d).sends[0].clone();
+    // Only the name changes: the address, uid and session stay.
+    assert_eq!(
+        after,
+        crate::patch::SendStream {
+            name: "Front of house".into(),
+            ..before.clone()
+        }
+    );
+    assert_eq!(
+        get_endpoints(&mut p, &mut dev, t)[0].user_label,
+        "Front of house"
+    );
+    assert_eq!(label(&mut p, &mut dev, ""), Err(OcaStatus::ParameterError));
+    assert_eq!(
+        label(&mut p, &mut dev, "Desk"),
+        Err(OcaStatus::ParameterError)
+    );
+    assert_eq!(saved(&d).sends[0].name, "Front of house");
+
+    // The map sets the pick.
+    let map = |p: &mut Peer, dev: &mut Device, m: Vec<(u16, OcaPortID)>| -> Result<(), OcaStatus> {
+        p.call(
+            dev,
+            t,
+            mta::SET_ENDPOINT_CHANNEL_MAP,
+            &(1u32, OcaMultiMap(m)),
+        )
+    };
+    map(
+        &mut p,
+        &mut dev,
+        vec![(1, input(9)), (2, input(2)), (3, input(4))],
+    )
+    .unwrap();
+    assert_eq!(saved(&d).sends[0].sources, [9, 2, 4]);
+    assert_eq!(
+        get_endpoints(&mut p, &mut dev, t)[0].channel_map,
+        OcaMultiMap(vec![(1, input(9)), (2, input(2)), (3, input(4))])
+    );
+    for bad in [
+        vec![(1, input(1)), (3, input(2))],
+        vec![],
+        (1..=9).map(|k| (k, input(k))).collect(),
+        vec![(1, input(11))],
+        vec![(1, out(1))],
+    ] {
+        assert_eq!(
+            map(&mut p, &mut dev, bad.clone()),
+            Err(OcaStatus::ParameterOutOfRange),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(saved(&d).sends[0].sources, [9, 2, 4]);
+
+    // The adaptation data of a send is the engine's.
+    let data: Result<(), _> = p.call(
+        &mut dev,
+        t,
+        mta::SET_ENDPOINT_ADAPTATION_DATA,
+        &(1u32, b"cielo-send 1\nname: X\n".to_vec()),
+    );
+    assert_eq!(data, Err(OcaStatus::ParameterError));
+
+    // Commands enable and disable it.
+    command(&mut p, &mut dev, t, 1, Command::StopAndDisconnect).unwrap();
+    assert!(!saved(&d).sends[0].enabled);
+    assert_eq!(status(&mut p, &mut dev, t, 1), EpState::NotReady);
+    command(&mut p, &mut dev, t, 1, Command::ConnectAndStart).unwrap();
+    assert!(saved(&d).sends[0].enabled);
+    command(&mut p, &mut dev, t, 1, Command::None).unwrap();
+    assert_eq!(
+        command(&mut p, &mut dev, t, 9, Command::None),
+        Err(OcaStatus::ParameterOutOfRange)
+    );
+    assert_eq!(
+        command(&mut p, &mut dev, t, 9, Command::Start),
+        Err(OcaStatus::ParameterOutOfRange)
+    );
+    let unknown: Result<(), _> = p.call(
+        &mut dev,
+        t,
+        mta::SET_ENDPOINT_USER_LABEL,
+        &(9u32, "X".to_string()),
+    );
+    assert_eq!(unknown, Err(OcaStatus::ParameterOutOfRange));
+
+    // Deleted, it is gone.
+    let () = p.call(&mut dev, t, mta::DELETE_ENDPOINT, &(1u32,)).unwrap();
+    assert_eq!(saved(&d).sends.len(), 1);
+    assert_eq!(get_endpoints(&mut p, &mut dev, t).len(), 1);
+    let again: Result<(), _> = p.call(&mut dev, t, mta::DELETE_ENDPOINT, &(1u32,));
+    assert_eq!(again, Err(OcaStatus::ParameterOutOfRange));
+}
+
+#[test]
+fn send_and_device_states_are_read_and_raised() {
+    let d = Dir::new("send-states");
+    let core = open_sending(&d);
+    let (mut dev, t, x, mut p, handles) = face(&core);
+    subscribe(&mut p, &mut dev, t, CHANGED);
+    subscribe(&mut p, &mut dev, x, CHANGED);
+    announce(&mut dev, handles, &core);
+    notified(&mut p, &mut dev);
+    assert!(send_states(&mut p, &mut dev, x).is_empty());
+    assert!(device_states(&mut p, &mut dev, x).is_empty());
+
+    add(
+        &mut p,
+        &mut dev,
+        t,
+        &send_ep("Stage mix", &[1, 2]),
+        EpState::Running,
+    )
+    .unwrap();
+    // The controller's own edit is raised at once; the states with announce.
+    assert_eq!(
+        changed(&notified(&mut p, &mut dev), t),
+        [mta::PROP_ENDPOINTS]
+    );
+    announce(&mut dev, handles, &core);
+    let all = notified(&mut p, &mut dev);
+    assert_eq!(changed(&all, t), [mta::PROP_ENDPOINT_STATUSES]);
+    assert_eq!(
+        changed(&all, x),
+        [extension::PROP_SEND_STATES, extension::PROP_DEVICE_STATES]
+    );
+    let uid = saved(&d).sends[0].uid.clone();
+    let at = destination(&core, 1);
+    let entry = |fine: u8, flags: u16, sent: u64| SendStateEntry {
+        endpoint: 1,
+        fine,
+        flags,
+        name: "Stage mix".into(),
+        uid: uid.clone(),
+        destination: at.clone(),
+        sent,
+    };
+    // No network yet (4), and no input device: device state 2.
+    assert_eq!(send_states(&mut p, &mut dev, x), [entry(4, 0, 0)]);
+    assert_eq!(
+        device_states(&mut p, &mut dev, x),
+        [DeviceStateEntry {
+            code: 2,
+            text: "no input device".into()
+        }]
+    );
+    // What was raised is what is read.
+    let raised: Vec<SendStateEntry> = all
+        .iter()
+        .filter(|(e, ev, _)| *e == x && *ev == CHANGED)
+        .map(|(_, _, data)| PropertyChangedRaw::parse(data).unwrap())
+        .find(|r| r.property == extension::PROP_SEND_STATES)
+        .map(|r| from_bytes(r.value).unwrap())
+        .unwrap();
+    assert_eq!(raised, [entry(4, 0, 0)]);
+    // The wire layouts.
+    #[rustfmt::skip]
+    let want: &[u8] = &[
+        0, 0, 0, 1,                          // endpoint 1
+        4,                                   // NoNetwork
+        0, 0,                                // no flags
+        0, 9, b'S', b't', b'a', b'g', b'e', b' ', b'm', b'i', b'x',
+    ];
+    let bytes = to_bytes(&entry(4, 0, 0)).unwrap();
+    assert_eq!(&bytes[..want.len()], want);
+    let mut tail = vec![0, 32];
+    tail.extend(uid.as_bytes());
+    tail.extend((at.len() as u16).to_be_bytes());
+    tail.extend(at.as_bytes());
+    tail.extend(0u64.to_be_bytes());
+    assert_eq!(&bytes[want.len()..], tail);
+    assert_eq!(
+        to_bytes(&DeviceStateEntry {
+            code: 2,
+            text: "ab".into()
+        })
+        .unwrap(),
+        [0, 2, 0, 2, b'a', b'b']
+    );
+
+    // A network, a clock the engine serves itself, an input device: opening, flagged 8.
+    {
+        let mut c = lock(&core);
+        c.send_link(1, 1_000, LinkKind::Wired);
+        c.send_clock(1, 1_000, PtpState::Serving);
+        c.send_source(1, 1_000, Some(10));
+    }
+    announce(&mut dev, handles, &core);
+    let all = notified(&mut p, &mut dev);
+    assert!(changed(&all, x).contains(&extension::PROP_SEND_STATES));
+    assert!(changed(&all, x).contains(&extension::PROP_DEVICE_STATES));
+    assert_eq!(send_states(&mut p, &mut dev, x), [entry(2, 8, 0)]);
+    assert!(device_states(&mut p, &mut dev, x).is_empty());
+    assert_eq!(status(&mut p, &mut dev, t, 1), EpState::Connected);
+
+    // Packets leave: sending (1), the count read; the description is in the adaptation data.
+    lock(&core).send_report(2, 2_000, 1, sent(5, 1));
+    announce(&mut dev, handles, &core);
+    assert_eq!(send_states(&mut p, &mut dev, x), [entry(1, 8, 5)]);
+    assert_eq!(status(&mut p, &mut dev, t, 1), EpState::Running);
+    let data = String::from_utf8(
+        get_endpoints(&mut p, &mut dev, t)[0]
+            .adaptation_data
+            .clone(),
+    )
+    .unwrap();
+    assert!(
+        data.ends_with(&format!("group: {at}\n\nv=0\r\ns=Stage mix\r\n")),
+        "{data:?}"
+    );
+
+    // Another origin announces at its address: conflict (10), ErrorHalt 4, nothing moves.
+    lock(&core).send_announced(
+        3,
+        3_000,
+        Announced {
+            key: "sap other".into(),
+            session_id: 4242,
+            group: saved(&d).sends[0].group,
+            port: SEND_PORT,
+        },
+    );
+    announce(&mut dev, handles, &core);
+    assert!(changed(&notified(&mut p, &mut dev), x).contains(&extension::PROP_SEND_STATES));
+    assert_eq!(send_states(&mut p, &mut dev, x), [entry(10, 0, 5)]);
+    assert_eq!(
+        full_status(&mut p, &mut dev, t, 1),
+        OcaMediaStreamEndpointStatus {
+            state: EpState::ErrorHalt,
+            error_code: transport::ERROR_SEND_CONFLICT,
+        }
+    );
+    assert_eq!(destination(&core, 1), at);
+
+    // The person re-picks: a new address, saved, raised, and the send opens there.
+    let (new,): (String,) = p
+        .call(&mut dev, x, extension::REPICK_SEND_GROUP, &(1u32,))
+        .unwrap();
+    assert_ne!(new, at);
+    assert_eq!(destination(&core, 1), new);
+    let s = &saved(&d).sends[0];
+    assert_eq!(format!("{}:{}", s.group, s.port), new);
+    let raised = notified(&mut p, &mut dev);
+    assert_eq!(changed(&raised, x), [extension::PROP_SEND_STATES]);
+    let states = send_states(&mut p, &mut dev, x);
+    assert_eq!(
+        (states[0].fine, states[0].destination.as_str()),
+        (2, new.as_str())
+    );
+    announce(&mut dev, handles, &core);
+    let after = notified(&mut p, &mut dev);
+    assert!(changed(&after, t).contains(&mta::PROP_ENDPOINTS));
+    assert!(changed(&after, t).contains(&mta::PROP_ENDPOINT_STATUSES));
+    assert_eq!(status(&mut p, &mut dev, t, 1), EpState::Connected);
+    // Only a send is re-picked.
+    let got: Result<(String,), _> = p.call(&mut dev, x, extension::REPICK_SEND_GROUP, &(9u32,));
+    assert_eq!(got, Err(OcaStatus::ParameterOutOfRange));
+    let got: Result<(String,), _> = p.call(&mut dev, x, extension::REPICK_SEND_GROUP, &());
+    assert_eq!(got, Err(OcaStatus::ParameterError));
+
+    // A network that is not wired, Wi-Fi not allowed: needs wired (3), device state 1.
+    lock(&core).send_link(4, 4_000, LinkKind::Wireless);
+    announce(&mut dev, handles, &core);
+    assert_eq!(send_states(&mut p, &mut dev, x)[0].fine, 3);
+    assert_eq!(
+        device_states(&mut p, &mut dev, x),
+        [DeviceStateEntry {
+            code: 1,
+            text: "needs a wired network".into()
+        }]
+    );
+    // Told once.
+    notified(&mut p, &mut dev);
+    announce(&mut dev, handles, &core);
+    assert!(notified(&mut p, &mut dev).is_empty());
+}
+
+#[test]
+fn a_send_on_a_network_that_is_not_wired_is_flagged_high_latency_when_allowed() {
+    let d = Dir::new("send-wifi");
+    let rules = SendRules {
+        allow_wifi: true,
+        ..SendRules::default()
+    };
+    let core = open_sending_with(&d, rules);
+    let (mut dev, t, x, mut p, _) = face(&core);
+    add(
+        &mut p,
+        &mut dev,
+        t,
+        &send_ep("Stage mix", &[1]),
+        EpState::Running,
+    )
+    .unwrap();
+    {
+        let mut c = lock(&core);
+        c.send_source(1, 1_000, Some(10));
+        c.send_link(1, 1_000, LinkKind::Wireless);
+    }
+    let s = &send_states(&mut p, &mut dev, x)[0];
+    // Opening, high latency (1) on its own clock (2).
+    assert_eq!((s.fine, s.flags), (2, 1 | 2));
+    assert!(device_states(&mut p, &mut dev, x).is_empty());
+    // Packets failing to leave: 4.
+    let mut r = sent(0, 1);
+    r.failed = 3;
+    lock(&core).send_report(2, 2_000, 1, r);
+    assert_eq!(send_states(&mut p, &mut dev, x)[0].flags, 1 | 2 | 4);
+}
+
+#[test]
+fn operational_state_follows_device_states() {
+    use aes70_device::model::oca_device_manager as dm;
+    let d = Dir::new("send-operational");
+    let core = open_sending(&d);
+    let (mut dev, t, _, mut p, handles) = face(&core);
+    subscribe(&mut p, &mut dev, DEVICE_MANAGER, CHANGED);
+    let normal = OcaDeviceOperationalState {
+        generic: OcaDeviceGenericState::NormalOperation,
+        details: Vec::new(),
+    };
+    assert_eq!(operational_state(&mut p, &mut dev), normal);
+
+    // An enabled send and no input device: Fault, code 2.
+    add(
+        &mut p,
+        &mut dev,
+        t,
+        &send_ep("Stage mix", &[1]),
+        EpState::Running,
+    )
+    .unwrap();
+    notified(&mut p, &mut dev);
+    announce(&mut dev, handles, &core);
+    assert_eq!(
+        changed(&notified(&mut p, &mut dev), DEVICE_MANAGER),
+        [dm::PROP_OPERATIONAL_STATE]
+    );
+    assert_eq!(
+        operational_state(&mut p, &mut dev),
+        OcaDeviceOperationalState {
+            generic: OcaDeviceGenericState::Fault,
+            details: vec![0, 2],
+        }
+    );
+    // Both at once, in code order.
+    lock(&core).send_link(1, 1_000, LinkKind::Wireless);
+    announce(&mut dev, handles, &core);
+    assert_eq!(
+        operational_state(&mut p, &mut dev).details,
+        vec![0, 1, 0, 2]
+    );
+    // None: normal again, raised.
+    {
+        let mut c = lock(&core);
+        c.send_link(2, 2_000, LinkKind::Wired);
+        c.send_source(2, 2_000, Some(10));
+    }
+    notified(&mut p, &mut dev);
+    announce(&mut dev, handles, &core);
+    assert_eq!(
+        changed(&notified(&mut p, &mut dev), DEVICE_MANAGER),
+        [dm::PROP_OPERATIONAL_STATE]
+    );
+    assert_eq!(operational_state(&mut p, &mut dev), normal);
+
+    // A device built on a core already in a device state shows it before any announce.
+    lock(&core).send_source(3, 3_000, None);
+    let (mut dev2, _, _, mut p2, _) = face(&core);
+    assert_eq!(
+        operational_state(&mut p2, &mut dev2),
+        OcaDeviceOperationalState {
+            generic: OcaDeviceGenericState::Fault,
+            details: vec![0, 2],
+        }
+    );
+}
+
+#[test]
+fn a_controllers_send_edits_survive_a_restart() {
+    let d = Dir::new("send-restart");
+    let core = open_sending(&d);
+    let (mut dev, t, _, mut p, _) = face(&core);
+    add(
+        &mut p,
+        &mut dev,
+        t,
+        &endpoint("Stream A", &[(1, 1)], 0),
+        EpState::Running,
+    )
+    .unwrap();
+    add(
+        &mut p,
+        &mut dev,
+        t,
+        &send_ep("Stage mix", &[1, 2]),
+        EpState::Running,
+    )
+    .unwrap();
+    add(
+        &mut p,
+        &mut dev,
+        t,
+        &send_ep("Desk", &[3]),
+        EpState::Running,
+    )
+    .unwrap();
+    let () = p
+        .call(
+            &mut dev,
+            t,
+            mta::SET_ENDPOINT_USER_LABEL,
+            &(2u32, "Front of house".to_string()),
+        )
+        .unwrap();
+    let () = p
+        .call(
+            &mut dev,
+            t,
+            mta::SET_ENDPOINT_CHANNEL_MAP,
+            &(2u32, OcaMultiMap(vec![(1u16, input(6)), (2, input(5))])),
+        )
+        .unwrap();
+    command(&mut p, &mut dev, t, 3, Command::Stop).unwrap();
+    let x = lock(&core).patch().clone();
+    let before = get_endpoints(&mut p, &mut dev, t);
+    // Subscriptions first, then sends.
+    let ids: Vec<(u32, OcaIODirection)> = before
+        .iter()
+        .map(|e| (e.id_internal, e.direction))
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            (1, OcaIODirection::Input),
+            (2, OcaIODirection::Output),
+            (3, OcaIODirection::Output)
+        ]
+    );
+    drop((dev, p, core));
+
+    let core = open(&d);
+    let (mut dev, t, _, mut p, _) = face(&core);
+    assert_eq!(get_endpoints(&mut p, &mut dev, t), before);
+    let after = lock(&core).patch().clone();
+    assert_eq!(after.sends, x.sends);
+    assert_eq!(after.sends[0].name, "Front of house");
+    assert_eq!(after.sends[0].sources, [6, 5]);
+    assert!(!after.sends[1].enabled);
+    assert_eq!(status(&mut p, &mut dev, t, 3), EpState::NotReady);
+}
+
+#[test]
+fn send_counters_are_sent_failed_resyncs_and_source_gaps() {
+    let d = Dir::new("send-counters");
+    let core = open_sending(&d);
+    let (mut dev, t, _, mut p, _) = face(&core);
+    add(
+        &mut p,
+        &mut dev,
+        t,
+        &send_ep("Stage mix", &[1]),
+        EpState::Running,
+    )
+    .unwrap();
+    {
+        let mut c = lock(&core);
+        c.send_link(1, 1_000, LinkKind::Wired);
+        c.send_clock(1, 1_000, PtpState::Following);
+        c.send_source(1, 1_000, Some(10));
+        let mut r = sent(7, 1);
+        r.failed = 1;
+        c.send_report(2, 2_000, 1, r);
+    }
+    let (set,): (OcaCounterSet,) = p
+        .call(&mut dev, t, mta::GET_ENDPOINT_COUNTER_SET, &(1u32,))
+        .unwrap();
+    assert_eq!(set.id, 1u32.to_be_bytes().to_vec());
+    let roles: Vec<&str> = set.counters.iter().map(|c| c.role.as_str()).collect();
+    assert_eq!(
+        roles,
+        ["Sent packets", "Failed packets", "Resyncs", "Source gaps"]
+    );
+    let values: Vec<u64> = set.counters.iter().map(|c| c.value).collect();
+    assert_eq!(values, [7, 1, 1, 2]);
+    let (c,): (OcaCounter,) = p
+        .call(&mut dev, t, mta::GET_ENDPOINT_COUNTER, &(1u32, 1u16))
+        .unwrap();
+    assert_eq!(c.value, 7);
+    let () = p
+        .call(&mut dev, t, mta::RESET_ENDPOINT_COUNTER_SET, &(1u32, 0u16))
+        .unwrap();
+    lock(&core).send_report(3, 3_000, 1, sent(10, 1));
+    let (sets,): (OcaMap<u32, OcaCounterSet>,) = p
+        .call(&mut dev, t, mta::GET_ENDPOINT_COUNTER_SETS, &())
+        .unwrap();
+    let values: Vec<u64> = sets.0[0].1.counters.iter().map(|c| c.value).collect();
+    assert_eq!(values, [3, 0, 0, 0]);
+    // A new open counts from zero again: a counter below its offset reads as it is.
+    lock(&core).send_report(
+        4,
+        4_000,
+        1,
+        SendReport {
+            died: Some("gone".into()),
+            ..sent(10, 1)
+        },
+    );
+    lock(&core).tick(10_000, 10_000);
+    lock(&core).send_report(10_001, 10_001, 1, sent(2, 2));
+    let (c,): (OcaCounter,) = p
+        .call(&mut dev, t, mta::GET_ENDPOINT_COUNTER, &(1u32, 1u16))
+        .unwrap();
+    assert_eq!(c.value, 2);
+}
+
+#[test]
+fn a_send_edit_that_cannot_be_saved_answers_device_error() {
+    let d = Dir::new("send-not-saved");
+    let core = open_sending(&d);
+    let (mut dev, t, x, mut p, _) = face(&core);
+    add(
+        &mut p,
+        &mut dev,
+        t,
+        &send_ep("Stage mix", &[1]),
+        EpState::Running,
+    )
+    .unwrap();
+    let before = lock(&core).patch().clone();
+    d.break_it();
+    assert_eq!(
+        add(
+            &mut p,
+            &mut dev,
+            t,
+            &send_ep("Desk", &[2]),
+            EpState::Running
+        ),
+        Err(OcaStatus::DeviceError)
+    );
+    assert_eq!(
+        command(&mut p, &mut dev, t, 1, Command::Stop),
+        Err(OcaStatus::DeviceError)
+    );
+    let label: Result<(), _> = p.call(
+        &mut dev,
+        t,
+        mta::SET_ENDPOINT_USER_LABEL,
+        &(1u32, "Other".to_string()),
+    );
+    assert_eq!(label, Err(OcaStatus::DeviceError));
+    let map: Result<(), _> = p.call(
+        &mut dev,
+        t,
+        mta::SET_ENDPOINT_CHANNEL_MAP,
+        &(1u32, OcaMultiMap(vec![(1u16, input(2))])),
+    );
+    assert_eq!(map, Err(OcaStatus::DeviceError));
+    let repick: Result<(String,), _> = p.call(&mut dev, x, extension::REPICK_SEND_GROUP, &(1u32,));
+    assert_eq!(repick, Err(OcaStatus::DeviceError));
+    let deleted: Result<(), _> = p.call(&mut dev, t, mta::DELETE_ENDPOINT, &(1u32,));
+    assert_eq!(deleted, Err(OcaStatus::DeviceError));
+    assert_eq!(*lock(&core).patch(), before);
+}
+
+#[test]
+fn renaming_the_device_leaves_the_send_name() {
+    let d = Dir::new("send-device-name");
+    let core = open_sending(&d);
+    let (mut dev, t, _, mut p, _) = face(&core);
+    add(
+        &mut p,
+        &mut dev,
+        t,
+        &send_ep("Stage mix", &[1]),
+        EpState::Running,
+    )
+    .unwrap();
+    let set = MethodId { level: 3, index: 5 };
+    let () = p
+        .call(&mut dev, DEVICE_MANAGER, set, &("Stage left".to_string(),))
+        .unwrap();
+    assert_eq!(saved(&d).name, "Stage left");
+    assert_eq!(saved(&d).sends[0].name, "Stage mix");
+    assert_eq!(
+        get_endpoints(&mut p, &mut dev, t)[0].user_label,
+        "Stage mix"
+    );
+}
+
+#[test]
+fn every_provisional_rule_is_listed_in_the_documentation() {
+    let doc = include_str!("../../../../docs/aes70.md");
+    let listed = &doc[doc.find("## Provisional").expect("a Provisional section")..];
+    for rule in PROVISIONAL {
+        assert!(listed.contains(&format!("- {rule}\n")), "{rule}");
+    }
 }
