@@ -1391,6 +1391,7 @@ fn the_default_send_opens_once_the_network_clock_and_inputs_are_there() {
             source_gaps: 0,
             sdp: None,
             died: None,
+            generation: 1,
         },
     );
     assert_eq!(c.send_state(1).unwrap().fine, SendFine::Sending);

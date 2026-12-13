@@ -6,6 +6,7 @@
 //! `Sim` also checks rule S9 (one Changed and one Say per changed send, nothing else; one Device
 //! and one engine line per change of the device states, none otherwise).
 
+use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 
 use super::*;
@@ -45,6 +46,7 @@ fn sent(sent: u64) -> SendReport {
         source_gaps: 0,
         sdp: Some("v=0 (an invented description)".to_string()),
         died: None,
+        generation: 0,
     }
 }
 
@@ -63,6 +65,14 @@ struct Sim {
     now: u64,
     /// What `SendMachine::new` returned.
     start: Vec<SendAction>,
+    /// The generation of each send's last Open, which `report` puts in its reports.
+    gens: BTreeMap<u32, u64>,
+}
+
+fn note_gens(gens: &mut BTreeMap<u32, u64>, acts: &[SendAction]) {
+    for spec in opens(acts) {
+        gens.insert(spec.id, spec.generation);
+    }
 }
 
 fn sim(sends: &[SendStream]) -> Sim {
@@ -75,7 +85,14 @@ fn sim_with(sends: &[SendStream], rules: SendRules) -> Sim {
     let after: Vec<Option<SendState>> = ids.iter().map(|&id| m.state(id).cloned()).collect();
     let before: Vec<Option<SendState>> = vec![None; ids.len()];
     check_rule_s9(&ids, &before, &after, &[], m.device_states(), &start);
-    Sim { m, now: 0, start }
+    let mut gens = BTreeMap::new();
+    note_gens(&mut gens, &start);
+    Sim {
+        m,
+        now: 0,
+        start,
+        gens,
+    }
 }
 
 /// Rule S9: a send whose fine state or flags changed gets exactly one Changed (carrying the new
@@ -158,6 +175,7 @@ impl Sim {
             self.m.device_states(),
             &acts,
         );
+        note_gens(&mut self.gens, &acts);
         acts
     }
     /// Moves the clock to `ms` and ticks.
@@ -183,7 +201,13 @@ impl Sim {
     fn source(&mut self, channels: Option<usize>) -> Vec<SendAction> {
         self.call(|m, now| m.source(now, channels))
     }
+    /// A report from the send's current open.
     fn report(&mut self, id: u32, r: SendReport) -> Vec<SendAction> {
+        let generation = self.gens.get(&id).copied().unwrap_or(0);
+        self.report_as(id, SendReport { generation, ..r })
+    }
+    /// A report as it is, whatever open it is from.
+    fn report_as(&mut self, id: u32, r: SendReport) -> Vec<SendAction> {
         self.call(|m, now| m.report(now, id, r))
     }
     fn announced(&mut self, a: Announced) -> Vec<SendAction> {
@@ -559,21 +583,53 @@ fn a_new_address_while_sending_withdraws_the_old_one_and_reopens() {
 }
 
 #[test]
-fn announcements_past_the_bound_are_not_held() {
+fn past_the_bound_only_announcements_at_a_sends_address_are_held() {
     let mut sim = sim(&[send(1, "Desk")]);
     sim.sending(1);
+    let far = Ipv4Addr::new(239, 69, 200, 1);
     for n in 0..MAX_ANNOUNCED {
         let a = Announced {
             key: format!("sap 192.0.2.1 {n}"),
             session_id: n as u64 + 5_000,
-            group: Ipv4Addr::new(239, 69, 200, 1),
+            group: far,
             port: SEND_PORT,
         };
         quiet(&sim.announced(a));
     }
-    // The next new key is turned away, so it raises no conflict.
-    quiet(&sim.announced(other(8, Ipv4Addr::new(239, 69, 0, 1), SEND_PORT)));
-    assert_eq!(sim.fine(1), SendFine::Sending);
+    // A new key at no send's address is turned away.
+    quiet(&sim.announced(other(9, Ipv4Addr::new(239, 69, 0, 9), SEND_PORT)));
+    // One at a send's address is held (in the place of another), so the conflict is seen.
+    let acts = sim.announced(other(8, Ipv4Addr::new(239, 69, 0, 1), SEND_PORT));
+    assert_eq!(sim.fine(1), SendFine::Conflict);
+    assert_eq!(closes(&acts), vec![(1, Close::Withdraw)]);
+    // The one turned away is not held: that address is free.
+    let mut s = send(1, "Desk");
+    s.group = Ipv4Addr::new(239, 69, 0, 9);
+    sim.upsert(&s);
+    assert_eq!(sim.fine(1), SendFine::Opening);
+    // The others are still held.
+    s.group = far;
+    sim.upsert(&s);
+    assert_eq!(sim.fine(1), SendFine::Conflict);
+}
+
+#[test]
+fn a_repick_into_another_conflict_says_the_new_one() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.sending(1);
+    let second = Ipv4Addr::new(239, 69, 4, 4);
+    sim.announced(other(8, Ipv4Addr::new(239, 69, 0, 1), SEND_PORT));
+    sim.announced(other(7, second, SEND_PORT));
+    let mut s = send(1, "Desk");
+    s.group = second;
+    let acts = sim.upsert(&s);
+    assert_eq!(sim.fine(1), SendFine::Conflict);
+    let line = said(&acts, 1).unwrap();
+    assert!(
+        line.contains("conflict") && line.contains("239.69.4.4:5004"),
+        "{line}"
+    );
+    assert!(opens(&acts).is_empty());
 }
 
 // Rule S5
@@ -879,6 +935,7 @@ fn a_send_added_later_opens_when_all_is_ready() {
             port: SEND_PORT,
             sources: vec![1, 2],
             clock: SendClock::Ptp { domain: DOMAIN },
+            generation: 1,
         }
     );
 }
@@ -934,4 +991,255 @@ fn allowed_on_wifi_the_device_does_not_need_a_wired_network() {
 fn device_state_codes_are_the_extension_codes() {
     assert_eq!(DeviceState::NeedsWiredNetwork.code(), 1);
     assert_eq!(DeviceState::NoInputDevice.code(), 2);
+}
+
+// Rule S6 and S7: a failed send waiting to try again still has its announcement up.
+
+/// Sending at 0, stalled at STALL_MS: Failed, closed leaving announced, retry due at
+/// STALL_MS + RETRY_MS.
+fn failed_and_waiting() -> Sim {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.sending(1);
+    let acts = sim.at(STALL_MS);
+    assert_eq!(closes(&acts), vec![(1, Close::LeaveAnnounced)]);
+    assert_eq!(sim.fine(1), SendFine::Failed);
+    sim.now = STALL_MS + 1_000;
+    sim
+}
+
+/// After the withdrawal, nothing is left to withdraw, and no retry comes.
+fn nothing_left(sim: &mut Sim) {
+    let acts = sim.link(LinkKind::Absent);
+    assert!(closes(&acts).is_empty(), "{acts:?}");
+    let acts = sim.at(STALL_MS + RETRY_MS);
+    assert!(opens(&acts).is_empty(), "{acts:?}");
+}
+
+#[test]
+fn a_failed_send_leaves_its_announcement_up_until_the_retry() {
+    let mut sim = failed_and_waiting();
+    quiet(&sim.at(STALL_MS + RETRY_MS - 1));
+    let acts = sim.at(STALL_MS + RETRY_MS);
+    // The retry opens on the same session and address.
+    let spec = opens(&acts)[0];
+    assert_eq!(
+        (spec.session_id, spec.group),
+        (1_001, Ipv4Addr::new(239, 69, 0, 1))
+    );
+}
+
+#[test]
+fn a_failed_send_waiting_to_retry_is_withdrawn_when_disabled() {
+    let mut sim = failed_and_waiting();
+    let mut off = send(1, "Desk");
+    off.enabled = false;
+    let acts = sim.upsert(&off);
+    assert_eq!(closes(&acts), vec![(1, Close::Withdraw)]);
+    assert_eq!(sim.fine(1), SendFine::Disabled);
+    nothing_left(&mut sim);
+}
+
+#[test]
+fn a_failed_send_waiting_to_retry_is_withdrawn_when_removed() {
+    let mut sim = failed_and_waiting();
+    let acts = sim.remove(1);
+    assert_eq!(closes(&acts), vec![(1, Close::Withdraw)]);
+    quiet(&sim.at(STALL_MS + RETRY_MS));
+}
+
+#[test]
+fn a_failed_send_waiting_to_retry_is_withdrawn_on_a_conflict() {
+    let mut sim = failed_and_waiting();
+    let acts = sim.announced(other(8, Ipv4Addr::new(239, 69, 0, 1), SEND_PORT));
+    assert_eq!(closes(&acts), vec![(1, Close::Withdraw)]);
+    assert_eq!(sim.fine(1), SendFine::Conflict);
+    nothing_left(&mut sim);
+}
+
+#[test]
+fn a_failed_send_waiting_to_retry_is_withdrawn_when_the_network_goes() {
+    let mut sim = failed_and_waiting();
+    let acts = sim.link(LinkKind::Absent);
+    assert_eq!(closes(&acts), vec![(1, Close::Withdraw)]);
+    assert_eq!(sim.fine(1), SendFine::NoNetwork);
+    nothing_left(&mut sim);
+}
+
+#[test]
+fn a_failed_send_waiting_to_retry_is_withdrawn_on_wifi() {
+    let mut sim = failed_and_waiting();
+    let acts = sim.link(LinkKind::Wireless);
+    assert_eq!(closes(&acts), vec![(1, Close::Withdraw)]);
+    assert_eq!(sim.fine(1), SendFine::NeedsWired);
+    nothing_left(&mut sim);
+}
+
+#[test]
+fn a_failed_send_waiting_to_retry_is_withdrawn_when_its_clock_is_lost() {
+    let mut sim = failed_and_waiting();
+    let acts = sim.clock(PtpState::Unlocked);
+    assert_eq!(closes(&acts), vec![(1, Close::Withdraw)]);
+    assert_eq!(sim.fine(1), SendFine::NoClock);
+    nothing_left(&mut sim);
+}
+
+#[test]
+fn a_failed_send_waiting_to_retry_is_withdrawn_when_its_input_device_goes() {
+    let mut sim = failed_and_waiting();
+    let acts = sim.source(None);
+    assert_eq!(closes(&acts), vec![(1, Close::Withdraw)]);
+    assert_eq!(sim.fine(1), SendFine::NoSource);
+    nothing_left(&mut sim);
+}
+
+#[test]
+fn a_failed_send_repicked_withdraws_the_old_address_before_the_retry_opens_the_new() {
+    let mut sim = failed_and_waiting();
+    let mut s = send(1, "Desk");
+    s.group = Ipv4Addr::new(239, 69, 3, 9);
+    let acts = sim.upsert(&s);
+    assert_eq!(closes(&acts), vec![(1, Close::Withdraw)]);
+    assert!(opens(&acts).is_empty());
+    assert_eq!(sim.fine(1), SendFine::Failed);
+    let acts = sim.at(STALL_MS + RETRY_MS);
+    assert!(closes(&acts).is_empty());
+    assert_eq!(opens(&acts)[0].group, Ipv4Addr::new(239, 69, 3, 9));
+    // A rename while waiting keeps the address: nothing is withdrawn.
+    let mut sim = failed_and_waiting();
+    let acts = sim.upsert(&send(1, "Lectern"));
+    assert!(closes(&acts).is_empty() && opens(&acts).is_empty());
+}
+
+// Reports belong to one open.
+
+#[test]
+fn a_late_report_from_an_earlier_open_is_ignored() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.sending(1);
+    let old = sim.gens[&1];
+    let acts = sim.upsert(&send(1, "Lectern"));
+    assert_eq!(opens(&acts)[0].generation, old + 1);
+    assert_eq!(sim.fine(1), SendFine::Opening);
+    quiet(&sim.report_as(
+        1,
+        SendReport {
+            generation: old,
+            ..sent(500)
+        },
+    ));
+    assert_eq!(sim.fine(1), SendFine::Opening);
+    assert_eq!(sim.m.state(1).unwrap().counters, [0; 4]);
+    sim.report(1, sent(1));
+    assert_eq!(sim.fine(1), SendFine::Sending);
+}
+
+#[test]
+fn a_report_with_no_path_open_fails_the_send() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.sending(1);
+    let acts = sim.report(
+        1,
+        SendReport {
+            open: false,
+            ..sent(10)
+        },
+    );
+    assert_eq!(sim.fine(1), SendFine::Failed);
+    assert_eq!(closes(&acts), vec![(1, Close::LeaveAnnounced)]);
+    assert!(said(&acts, 1).unwrap().contains("no open path"));
+}
+
+// Rule S3, asserted.
+
+#[test]
+fn a_slew_is_said_once_per_take_over() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.link(LinkKind::Wired);
+    sim.source(Some(2));
+    sim.clock(PtpState::Serving);
+    sim.report(1, sent(5));
+    sim.clock(PtpState::Following);
+    assert!(said(&sim.clock_changed(ClockChange::Slewed), 1).is_some());
+    for _ in 0..10 {
+        quiet(&sim.clock_changed(ClockChange::Slewed));
+    }
+    // The next take-over is said again.
+    sim.clock(PtpState::Serving);
+    sim.clock(PtpState::Following);
+    assert!(said(&sim.clock_changed(ClockChange::Slewed), 1).is_some());
+}
+
+#[test]
+fn a_step_while_opening_resynchronises_and_restarts_the_wait() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.ready(2);
+    assert_eq!(sim.fine(1), SendFine::Opening);
+    sim.now = 800;
+    let acts = sim.clock_changed(ClockChange::Stepped);
+    assert_eq!(resyncs(&acts), vec![1]);
+    assert_eq!(sim.fine(1), SendFine::Opening);
+    // The wait for packets runs from the step, not the open.
+    quiet(&sim.at(800 + STALL_MS - 1));
+    sim.at(800 + STALL_MS);
+    assert_eq!(sim.fine(1), SendFine::Failed);
+}
+
+#[test]
+fn a_sending_send_whose_source_goes_missing_withdraws() {
+    let mut s = send(1, "Desk");
+    s.sources = vec![1, 3];
+    let mut sim = sim(&[s]);
+    sim.ready(4);
+    sim.report(1, sent(5));
+    assert_eq!(sim.fine(1), SendFine::Sending);
+    let acts = sim.source(Some(2));
+    assert_eq!(closes(&acts), vec![(1, Close::Withdraw)]);
+    assert_eq!(sim.fine(1), SendFine::SourceMissing);
+    assert!(said(&acts, 1).unwrap().contains("input 3"));
+}
+
+#[test]
+fn the_serving_flag_holds_across_a_failed_retry() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.link(LinkKind::Wired);
+    sim.source(Some(2));
+    sim.clock(PtpState::Serving);
+    sim.report(1, sent(5));
+    sim.at(STALL_MS);
+    assert_eq!(sim.fine(1), SendFine::Failed);
+    assert!(sim.flags(1).serving_clock);
+    let acts = sim.at(STALL_MS + RETRY_MS);
+    assert_eq!(opens(&acts).len(), 1);
+    assert!(sim.flags(1).serving_clock);
+    sim.report(1, sent(1));
+    assert_eq!(sim.fine(1), SendFine::Sending);
+    assert!(sim.flags(1).serving_clock);
+}
+
+// Time.
+
+#[test]
+fn time_going_backwards_neither_stalls_nor_retries_early() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.now = 10_000;
+    sim.ready(2);
+    quiet(&sim.at(2_000));
+    assert_eq!(sim.fine(1), SendFine::Opening);
+    sim.at(10_000 + STALL_MS);
+    assert_eq!(sim.fine(1), SendFine::Failed);
+    quiet(&sim.at(3_000));
+    let acts = sim.at(10_000 + STALL_MS + RETRY_MS);
+    assert_eq!(opens(&acts).len(), 1);
+}
+
+#[test]
+fn a_failure_at_the_end_of_time_does_not_overflow() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.now = u64::MAX - STALL_MS;
+    sim.ready(2);
+    let acts = sim.at(u64::MAX);
+    assert_eq!(sim.fine(1), SendFine::Failed);
+    // The retry falls due at the end of time rather than past it, so it is made at once.
+    assert_eq!(closes(&acts), vec![(1, Close::LeaveAnnounced)]);
+    assert_eq!(opens(&acts).len(), 1);
 }

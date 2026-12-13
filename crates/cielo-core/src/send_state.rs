@@ -26,7 +26,8 @@
 //!   on the network (Following), or the engine serving as the master itself, there being no
 //!   other (Serving). Following and Serving both time a send; Serving is flagged
 //!   `serving_clock`, said when it starts and when a master takes over. The time a send is timed
-//!   by may change (a new grandmaster, the served time seeded): Slewed, it carries on (said);
+//!   by may change (a new grandmaster, the served time seeded): Slewed, it carries on (said
+//!   once until the clock service next says something new, so slews cannot flood the history);
 //!   Stepped, each open send is told to resynchronise (`Resync`, said) and its wait for packets
 //!   (rule S6) starts again. A send on its own clock hears none of this.
 //! - **S4, a conflict.** An announcement under another session id at the send's group and port
@@ -34,8 +35,11 @@
 //!   state only when that address is free again: every such announcement is withdrawn (a timed
 //!   out announcement is reported withdrawn by the browser, which holds the timers), or a person
 //!   picks another address. Nothing here ever changes the stored address. An announcement under
-//!   the send's own session id is its own (from whatever origin address the engine had). At
-//!   most [`MAX_ANNOUNCED`] announcements are held; a new key past that is not looked at.
+//!   the send's own session id is its own (from whatever origin address the engine had). A
+//!   person picking an address that is in conflict too is told of the new conflict (a Say: the
+//!   state shown is still Conflict). At most [`MAX_ANNOUNCED`] announcements are held; past
+//!   that, a new key at a send's group and port takes the place of the oldest at no send's
+//!   address, and any other new key is not looked at.
 //! - **S5, the source.** No input device is NoSource; a device with fewer inputs than a source
 //!   picked is SourceMissing.
 //! - **S6, opening, sending, failing.** An open send is Opening until the runner reports `sent`
@@ -44,11 +48,19 @@
 //!   description announced, and opened again every [`RETRY_MS`] while it stays failed. The
 //!   failure is said once per streak; the retries are silent and the state stays Failed until a
 //!   packet leaves ("sending again"). Packets reported failed with none leaving since are
-//!   flagged `packets_failing`, said when it starts and when it ends.
+//!   flagged `packets_failing`, said when it starts and when it ends. Each open has a
+//!   generation (1, 2, ... per send, in `SendSpec` and `SendReport`); a report from another
+//!   open is late and changes nothing, and a report of no open path (`open` false) is a death.
 //! - **S7, closing.** A rename, a new pick of sources, or a new clock (Wi-Fi allowed, a wired
 //!   link going or coming) closes with LeaveAnnounced and opens again on the same session and
 //!   group. A new group or port closes with Withdraw and opens at the new address. A disable, a
-//!   removal, and every other state in S1 before Failed close with Withdraw.
+//!   removal, and every other state in S1 before Failed close with Withdraw. The announcement
+//!   is up from an open until a Withdraw, path or no path: a failed send waiting to retry
+//!   still has it up, so each of those (and a new address picked while it waits) sends a
+//!   `Close { how: Withdraw }` though no path is open, and the runner then only withdraws.
+//!   Leaving it up while a retry waits is chosen over withdrawing at each failure: a stall is
+//!   most often brief, and receivers that see a silent announcement wait for its packets (the
+//!   resolver's Missing), where a withdrawal every 5 s would make them drop and rejoin.
 //! - **S8, the device.** NeedsWiredNetwork holds while the link is not wired (and not absent),
 //!   Wi-Fi is not allowed, and a send is enabled. NoInputDevice holds while a send is enabled
 //!   and there is no input device. Each change is one `Device` and one engine line (id 0).
@@ -169,6 +181,8 @@ pub struct SendSpec {
     pub port: u16,
     pub sources: Vec<u16>,
     pub clock: SendClock,
+    /// S6: which open of this send this is, counting from 1; the runner puts it in its reports.
+    pub generation: u64,
 }
 
 /// What the runner observed of a send since it was opened.
@@ -185,6 +199,8 @@ pub struct SendReport {
     pub sdp: Option<String>,
     /// The path died, and why.
     pub died: Option<String>,
+    /// The `SendSpec::generation` of the open this is about.
+    pub generation: u64,
 }
 
 /// How a send is closed.
@@ -280,6 +296,13 @@ struct Send {
     open: Option<Opened>,
     /// S6: within a failing streak, when to open again (None while a retry is open).
     failing: Option<Option<u64>>,
+    /// S7: the address whose announcement is up: from an open until a Withdraw, whether or
+    /// not a path is open (a failed send waiting to retry leaves it up).
+    announced: Option<(Ipv4Addr, u16)>,
+    /// S6: the generation of the last open; 0 before the first.
+    generation: u64,
+    /// S4: the address the Conflict shown is about.
+    conflict_at: Option<(Ipv4Addr, u16)>,
     state: SendState,
     /// The fine state and flags last announced with Changed; None = never announced.
     shown: Option<(SendFine, SendFlags)>,
@@ -307,6 +330,9 @@ impl Send {
             stream: stream.clone(),
             open: None,
             failing: None,
+            announced: None,
+            generation: 0,
+            conflict_at: None,
             state: SendState {
                 fine: SendFine::NoNetwork,
                 flags: SendFlags::default(),
@@ -341,15 +367,26 @@ impl Send {
         }
     }
 
+    /// S7: closes the path, if one is open; a Withdraw also takes down an announcement left up
+    /// without a path (the runner then only withdraws it).
     fn close(&mut self, acts: &mut Vec<SendAction>, how: Close) {
-        if self.open.take().is_some() {
+        let was_open = self.open.take().is_some();
+        let withdraw = how == Close::Withdraw && self.announced.is_some();
+        if was_open || withdraw {
             acts.push(SendAction::Close { id: self.id(), how });
+        }
+        if how == Close::Withdraw {
+            self.announced = None;
         }
         self.state.sdp = None;
         self.state.flags.packets_failing = false;
     }
 
-    fn open(&mut self, acts: &mut Vec<SendAction>, spec: SendSpec, now: u64) {
+    fn open(&mut self, acts: &mut Vec<SendAction>, mut spec: SendSpec, now: u64) {
+        self.generation += 1;
+        spec.generation = self.generation;
+        self.announced = Some((spec.group, spec.port));
+        self.state.counters = [0; 4];
         acts.push(SendAction::Open { spec: spec.clone() });
         self.open = Some(Opened {
             spec,
@@ -438,6 +475,7 @@ impl Send {
             port: s.port,
             sources: s.sources.clone(),
             clock,
+            generation: 0,
         }
     }
 
@@ -468,7 +506,7 @@ impl Send {
                 format!("failed: {why}; trying again every {} s", RETRY_MS / 1000),
             );
         }
-        self.failing = Some(Some(now + RETRY_MS));
+        self.failing = Some(Some(now.saturating_add(RETRY_MS)));
     }
 
     /// S6: no rise in `sent` for STALL_MS.
@@ -494,11 +532,30 @@ fn evaluate(send: &mut Send, world: &World, now: u64, acts: &mut Vec<SendAction>
         send.close(acts, Close::Withdraw);
         send.failing = None;
         send.state.flags = SendFlags::default();
+        // S4: a conflict at another address than the one shown is said too.
+        let at = (send.stream.group, send.stream.port);
+        if fine == SendFine::Conflict {
+            let again = send.state.fine == SendFine::Conflict
+                && send.shown.is_some()
+                && send.conflict_at != Some(at);
+            send.conflict_at = Some(at);
+            if again {
+                return send.say(line);
+            }
+        } else {
+            send.conflict_at = None;
+        }
         return send.set_fine(fine, line);
     }
+    send.conflict_at = None;
     let spec = send.spec(world);
     if let Some(o) = &send.open {
-        if o.spec == spec {
+        if o.spec
+            == (SendSpec {
+                generation: o.spec.generation,
+                ..spec.clone()
+            })
+        {
             return;
         }
         // S7: same session and group stays announced; a new address withdraws the old.
@@ -528,6 +585,14 @@ fn evaluate(send: &mut Send, world: &World, now: u64, acts: &mut Vec<SendAction>
         }
         return;
     }
+    // S7: an announcement left up at an address the send no longer has is withdrawn now, not
+    // at the retry.
+    if send
+        .announced
+        .is_some_and(|at| at != (spec.group, spec.port))
+    {
+        send.close(acts, Close::Withdraw);
+    }
     match send.failing {
         // S6: a retry is due: opened again, silently; the state stays Failed.
         Some(Some(at)) if now >= at => {
@@ -555,6 +620,8 @@ pub struct SendMachine {
     world: World,
     /// S8: the device states last announced.
     device: Vec<DeviceState>,
+    /// S3: a slew has been said since the clock service last changed what it says.
+    slew_said: bool,
 }
 
 impl SendMachine {
@@ -575,6 +642,7 @@ impl SendMachine {
                 announced: Vec::new(),
             },
             device: Vec::new(),
+            slew_said: false,
         };
         let acts = m.evaluate_all(now_ms, Vec::new());
         (m, acts)
@@ -619,6 +687,9 @@ impl SendMachine {
 
     /// S3: what the clock service says of PTP.
     pub fn clock(&mut self, now_ms: u64, ptp: PtpState) -> Vec<SendAction> {
+        if self.world.ptp != ptp {
+            self.slew_said = false;
+        }
         self.world.ptp = ptp;
         let mut acts = Vec::new();
         for send in self.sends.values_mut() {
@@ -634,6 +705,7 @@ impl SendMachine {
     /// S3: the time sends are timed by changed.
     pub fn clock_changed(&mut self, now_ms: u64, how: ClockChange) -> Vec<SendAction> {
         let mut acts = Vec::new();
+        let slew_said = self.slew_said;
         for send in self.sends.values_mut() {
             let Some(o) = send.open.as_mut() else {
                 continue;
@@ -642,7 +714,11 @@ impl SendMachine {
                 continue;
             }
             match how {
+                // Once per take-over (until the clock service says something new), so a
+                // stream of slews does not fill the history.
+                ClockChange::Slewed if slew_said => {}
                 ClockChange::Slewed => {
+                    self.slew_said = true;
                     send.say("the PTP clock changed and is followed gently: the send carries on")
                 }
                 ClockChange::Stepped => {
@@ -667,7 +743,12 @@ impl SendMachine {
         let Some(send) = self.sends.get_mut(&id) else {
             return acts;
         };
-        let Some(o) = send.open.as_mut() else {
+        // S6: only a report about the open now held counts; one from an earlier open is late.
+        let Some(o) = send
+            .open
+            .as_mut()
+            .filter(|o| o.spec.generation == report.generation)
+        else {
             return acts;
         };
         send.state.counters = [
@@ -677,7 +758,12 @@ impl SendMachine {
             report.source_gaps,
         ];
         send.state.sdp = report.sdp;
-        if let Some(why) = report.died {
+        let died = match report.died {
+            Some(why) => Some(why),
+            None if !report.open => Some("the runner holds no open path for it".to_string()),
+            None => None,
+        };
+        if let Some(why) = died {
             send.fail(&mut acts, now_ms, why);
             return self.finish(acts);
         }
@@ -715,11 +801,28 @@ impl SendMachine {
 
     /// S4: an announcement seen, or seen again; it replaces the one under its key.
     pub fn announced(&mut self, now_ms: u64, a: Announced) -> Vec<SendAction> {
+        let addresses: Vec<(Ipv4Addr, u16)> = self
+            .sends
+            .values()
+            .map(|s| (s.stream.group, s.stream.port))
+            .collect();
+        let at_a_send = |x: &Announced| addresses.contains(&(x.group, x.port));
         let list = &mut self.world.announced;
         match list.iter().position(|x| x.key == a.key) {
             Some(i) if list[i] == a => return Vec::new(),
             Some(i) => list[i] = a,
-            None if list.len() >= MAX_ANNOUNCED => return Vec::new(),
+            // Full: one at a send's address takes the place of the oldest at no send's
+            // address, so a real conflict is never missed for the bound; others are not held.
+            None if list.len() >= MAX_ANNOUNCED => {
+                let room = list.iter().position(|x| !at_a_send(x));
+                match room {
+                    Some(i) if at_a_send(&a) => {
+                        list.remove(i);
+                        list.push(a);
+                    }
+                    _ => return Vec::new(),
+                }
+            }
             None => list.push(a),
         }
         self.evaluate_all(now_ms, Vec::new())
