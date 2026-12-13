@@ -28,15 +28,14 @@ announce a stream and send one (see the README).
 The object numbers of the last two are those a new engine gives them; a controller should find
 them by role in the root block.
 
-**The device name cannot be set over AES70.** It is the patch's `name`, and the AES70 library
-Cielo is built on lets its device manager change the name only in memory, answering OK while
-nothing is saved; it has no way to send the change through the patch. So the engine holds the
-device manager locked against writing from its own internal session (one of the 16 sessions the
-server allows): SetDeviceName, and every other Set on object 1, answers **Locked**, every Get
-answers as usual, and the lock state reads LockNoWrite. Change the name in the patch file, with
-the engine stopped. The library holds at most 255 bytes of device name: a patch name longer than
-that in bytes (255 characters outside ASCII can be) reads cut, at a character boundary, over
-AES70; the patch file keeps it whole.
+**The device name is the patch's `name`, and SetDeviceName saves it.** A name set over AES70 is
+written to the patch file before it is answered, with a line in the history; subscribed
+controllers are told of the change. It is refused, and nothing changes, when it is empty or only
+spaces or holds a control character (**ParameterError**), when it is longer than 255 bytes
+(**ParameterOutOfRange**), or when the patch file cannot be written (**DeviceError**). The other
+Sets on object 1 (role, user inventory code, message and the rest) answer **NotImplemented**.
+A patch name longer than 255 bytes (255 characters outside ASCII can be) reads cut, at a
+character boundary, over AES70; the patch file keeps it whole.
 
 ## Streams: the standard class
 
@@ -186,7 +185,6 @@ settles them. They may change:
 - the extension's class ID is OcaAgent's (1.2), then 65535, then the reserved byte 0 and the three organisation ID bytes packed into two 16-bit fields, then the class index 1: the layout follows the model's OcaClassAuthorityID (sentinel, reserved, organisation ID); the sentinel value and the packing are not confirmed against the text of the standard
 - ORGANISATION_ID (FF FF FF) is a placeholder, not registered with the IEEE
 - the extension's member IDs (methods 3.1 and 3.2, property 3.1, event 3.1) and its wire layouts are Cielo's own
-- the device manager is held locked against writing (above) until the library lets a set device name be saved
 - the adaptation data format "cielo-stream 1" is Cielo's own, not taken from AES70's AES67 adaptation
 - the transport object answers GetOwner and GetPath as aes70-device's agents do: the block holding it (the root block, 100), and a path from the root block's member down that leaves the root block out
 - ErrorHalt's error codes are Cielo's own: 1 a name conflict, 2 a format the engine cannot play

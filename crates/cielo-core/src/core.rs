@@ -413,6 +413,25 @@ impl Core {
         })
     }
 
+    /// Renames the engine (the patch's name, which is the AES70 device name): saved, with a
+    /// history line. Refused, changing nothing, when the patch cannot hold the name or the save
+    /// fails. The name it already has changes nothing and says nothing.
+    pub fn set_name(&mut self, unix_ms: u64, name: String) -> Result<(), Refused> {
+        if name == self.patch.name {
+            return Ok(());
+        }
+        check_text("name", &name)?;
+        let mut copy = self.patch.clone();
+        let old = std::mem::replace(&mut copy.name, name.clone());
+        self.commit(unix_ms, copy)?;
+        self.say(
+            unix_ms,
+            0,
+            format!("the engine is now named \"{name}\" (was \"{old}\"); saved"),
+        );
+        Ok(())
+    }
+
     /// The sound device the program was told to use, when it is not the one the patch names: it
     /// is saved, with a history line. Refused, changing nothing, when the patch cannot hold it
     /// or the save fails.
