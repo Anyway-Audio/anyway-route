@@ -1,0 +1,85 @@
+# The patch file
+
+Cielo remembers what it receives and where it sends it in one TOML file, `patch.toml`.
+The engine reads the file once, when it starts. Changes made to the file while Cielo is
+running are not noticed, and the next save from Cielo replaces them. Edit it only with
+Cielo stopped. The previous copy is kept beside it as `patch.toml.previous`.
+
+Default places: macOS `~/Library/Application Support/Cielo/patch.toml`; Linux
+`$XDG_CONFIG_HOME/cielo/patch.toml` (or `~/.config/cielo/patch.toml`); Windows
+`%APPDATA%\Cielo\patch.toml`; elsewhere `patch.toml` in the current folder, unless the
+app gives its own path.
+
+If the file cannot be read (damaged, or written by a newer Cielo) Cielo starts empty,
+says why in its history, and never saves over it.
+
+**Channel and output numbers start at 1.**
+
+## Top level
+
+| Field | Meaning |
+|---|---|
+| `version` | File format version. This is 1. A larger number is refused. |
+| `name` | The engine's name, shown by the AES70 device manager. |
+| `device` | Part of the sound device's name. Left out means the default output. |
+| `outputs` | One name per output of the device, fixed when the device was first chosen. |
+| `last_id` | The highest endpoint ID ever used. New IDs start above it, so an ID is never reused. |
+
+## `[[subscription]]` (at most 32)
+
+| Field | Meaning |
+|---|---|
+| `id` | 1 and up. The AES70 endpoint ID of path 1. |
+| `label` | A name for people. |
+| `name` | The stream's session name (the SDP `s=` line), matched exactly. |
+| `identity` | Optional. Extra identity of the stream's sender. |
+| `enabled` | Whether the engine should receive it. |
+| `last_ptp` | Whether it was last timed by PTP. |
+| `redundant_set` | 0 = none; subscriptions sharing a number are one redundant stream. |
+| `[[subscription.map]]` | One `output` and `channel` per entry: stream channel `channel` is played on output `output`. An output appears in only one subscription, and once per map. |
+| `[[subscription.path]]` | One or two paths; the engine runs the first. `endpoint` is its AES70 endpoint ID (path 1's equals `id`); `sdp` is the last known description of the stream. |
+
+## Example
+
+```toml
+version = 1
+name = "Example Engine"
+device = "Example Interface"
+outputs = ["Out 1", "Out 2", "Out 3", "Out 4"]
+last_id = 2
+
+[[subscription]]
+id = 1
+label = "Stage left"
+name = "Example Stage"
+enabled = true
+last_ptp = true
+redundant_set = 0
+
+[[subscription.map]]
+output = 1
+channel = 1
+
+[[subscription.map]]
+output = 2
+channel = 2
+
+[[subscription.path]]
+endpoint = 1
+sdp = "v=0\r\ns=Example Stage\r\n"
+
+[[subscription]]
+id = 2
+label = "Talkback"
+name = "Example Talkback"
+enabled = true
+last_ptp = false
+redundant_set = 0
+
+[[subscription.map]]
+output = 4
+channel = 1
+
+[[subscription.path]]
+endpoint = 2
+```
