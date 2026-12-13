@@ -337,10 +337,28 @@ The other limits:
   writes no line and counts no dropout: simulated with jumps of 300, 1,000, 1,500 and 20,000
   at offsets of 10 and 500 ms and passes of 20 and 50 ms. A jump after packets stopped for
   600 ms says that outage, as a restart, at offsets of 10, 70 and 500 ms: 558 to 589 ms
-  (never longer than they stopped). A jump small enough to fit what the
-  gap could hold cannot be told from a loss and reads as one.
+  (never longer than they stopped).
+- **A small forward jump reads as a dropout that did not happen.** A forward jump with no gap
+  in time that is small enough to fit what the gap could hold cannot be told from a loss: it
+  is written, and counted, as a dropout. As the reviewer measured it with a general card model
+  at 512-frame blocks, that is about 20 to 60 packets' worth at 20 ms passes and 20 to 120 at
+  50 ms passes when no packets were held back (for example `dropout: 60 ms without audio from
+  ..., 60 packets lost`), and up to the time packets were held back plus two passes when they
+  were. It needs a sender that restarts with the same stream identifier and a new sequence
+  base within that distance of its old one.
 - **A resync** (the playout jumping its position to the stream's) during a gap changes
   nothing of the above; the line adds `, and the playout resynced`.
+- **A pause with nothing lost reads short at a large offset.** A sender that pauses with its
+  sequence numbers continuous (nothing lost), or whose numbers jump backward, leaves only
+  measure 1, the silence played past the newest frame, and at a large link offset that is
+  short by about the offset: 291 ms said of 800 ms heard at a 500 ms offset, in the reviewer's
+  model.
+- **Partial loss reads as the audio missing, not the time it was broken.** Under random
+  partial loss the length is the total audio missing, not the time during which the audio
+  was broken: 50% loss for 2 s reads `dropout: 1.00 s without audio from ..., 1000 packets
+  lost`.
+- **All of this is an estimate** from what the receive library (Paradiso 0.1.0-alpha.3)
+  reports today, to be replaced when the library reports the silence it played exactly.
 - **A duplicate packet cancels a lost one.** Paradiso counts a packet that comes again as
   reordered and takes one off lost, so duplicates can hide as many lost packets, and a dropout
   made of them.
