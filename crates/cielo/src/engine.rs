@@ -2,12 +2,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The engine thread: discovery, the core and the runner, in step. Each pass polls discovery,
-//! tells the core what it found and the time, carries out the core's Join and Leave on the
-//! runner, and tells the core what the runner sees. The core's lock is never held across a
-//! Paradiso call, a sink call or a sleep.
+//! The engine thread: discovery, the core, the runner and the sends, in step. Each pass polls
+//! discovery, tells the core what it found and the time, carries out the core's Join and Leave
+//! on the runner and its Open and Close on the send path, and tells the core what the runner and
+//! the sends see. On the send side it also tells the core the network link, the PTP clock of the
+//! send domain and the input device. The core's lock is never held across a Paradiso call, a
+//! sink call, a send path call or a sleep.
 
-use std::any::Any;
 use std::collections::BTreeMap;
 use std::io;
 use std::net::Ipv4Addr;
@@ -19,10 +20,18 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cielo_core::core::{lock, Core, Shared};
 use cielo_core::resolve::{Action, Sighting, RETRY_MS};
+use cielo_core::send_state::{
+    Announced, ClockChange, LinkKind, PtpState, SendAction, SendClock, SendReport, SendRules,
+    SendSpec,
+};
 use paradiso::browse::{Browser, Lookup, StreamEvent};
-use paradiso::net::local_now_ns;
+use paradiso::net::{self, local_now_ns};
+use paradiso::ordinary_clock::Role;
+use paradiso::proto::ptp::ClockIdentity;
+use paradiso::ptp_service::PtpService;
 
 use crate::runner::Runner;
+use crate::send_runner::{panic_text, SendPath};
 
 pub struct EngineOptions {
     pub interface: Ipv4Addr,
@@ -31,6 +40,36 @@ pub struct EngineOptions {
     pub tick_ms: u64,
     /// The time base the engine gives its core; share it with whatever else edits that core.
     pub clock: Clock,
+    /// The send machine's start options: the same as the core was opened with
+    /// (`Core::open_with`). The engine follows the PTP domain of `clock`.
+    pub sends: SendRules,
+}
+
+/// The link a send is on, as the send machine takes it: loopback is wired (Paradiso reads it as
+/// Unknown on macOS and Wired on Linux), and a kind Paradiso adds later is Unknown, which the
+/// machine treats as not wired.
+pub fn send_link(interface: Ipv4Addr, kind: net::LinkKind) -> LinkKind {
+    if interface.is_loopback() {
+        return LinkKind::Wired;
+    }
+    match kind {
+        net::LinkKind::Wired => LinkKind::Wired,
+        net::LinkKind::Wireless => LinkKind::Wireless,
+        net::LinkKind::Absent => LinkKind::Absent,
+        _ => LinkKind::Unknown,
+    }
+}
+
+/// What the clock service says of PTP, as the send machine takes it. The engine starts its
+/// service to follow only (`PtpOptions::follow`), so it is never Master here, and it reports
+/// only what that service can tell: no lock, or following. Serving as the master at the lowest
+/// priority, when no other is on a wired network, is one arm more here once Paradiso's service
+/// may serve (`Role::Master => PtpState::Serving`).
+pub fn send_ptp_state(role: Role, locked: bool) -> PtpState {
+    match role {
+        Role::Follower if locked => PtpState::Following,
+        Role::Follower | Role::Listening | Role::Master => PtpState::Unlocked,
+    }
 }
 
 /// The engine's time base: `now_ms` counts milliseconds from when the clock was made, `unix_ms`
@@ -80,15 +119,6 @@ fn unix_ms() -> u64 {
         .as_millis() as u64
 }
 
-/// What a caught panic said.
-fn panic_text(panic: &(dyn Any + Send)) -> String {
-    panic
-        .downcast_ref::<&str>()
-        .map(|s| s.to_string())
-        .or_else(|| panic.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "no message".to_string())
-}
-
 /// The id an action is for.
 fn action_id(action: &Action) -> u32 {
     match action {
@@ -101,9 +131,11 @@ fn action_id(action: &Action) -> u32 {
     }
 }
 
-/// Gives the core what discovery found, keyed by announcement (see Sighting). The streams of
-/// one announcement come one after another: only the first is taken, since only a first path
-/// is run and the others (a redundant second path, say) are not rivals for its name.
+/// Gives the core what discovery found, keyed by announcement (see Sighting), for the resolver
+/// and for the send machine (whose sends' addresses another origin may announce). The streams
+/// of one announcement come one after another: only the first is taken, since only a first path
+/// is run and the others (a redundant second path, say) are not rivals for its name. Every
+/// Lost, a time-out included, is a withdrawal to the send machine.
 pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<StreamEvent>) {
     let mut last_found: Option<String> = None;
     for event in events.drain(..) {
@@ -114,6 +146,16 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
                     continue;
                 }
                 last_found = Some(key.clone());
+                core.send_announced(
+                    now_ms,
+                    unix_ms,
+                    Announced {
+                        key: key.clone(),
+                        session_id: stream.session_id,
+                        group: stream.destination,
+                        port: stream.port,
+                    },
+                );
                 core.found(
                     now_ms,
                     unix_ms,
@@ -126,18 +168,42 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
             }
             StreamEvent::Lost { .. } => {
                 last_found = None;
+                core.send_withdrawn(now_ms, unix_ms, &key);
                 core.lost(now_ms, unix_ms, &key);
             }
         }
     }
 }
 
+/// A resolver action, with the feed map of the subscription it is for.
+type MappedAction = (Action, Option<Vec<Option<u16>>>);
+
+/// How the engine reads the send interface's link; Paradiso's `net::link_kind`, but for tests.
+type LinkOf = Box<dyn Fn(Ipv4Addr) -> net::LinkKind + Send>;
+
 /// The engine thread's own state.
 struct Pass {
     core: Shared,
     runner: Runner,
+    sends: Box<dyn SendPath>,
     options: EngineOptions,
     notify: Box<dyn Fn() + Send>,
+    link_of: LinkOf,
+    /// When to look at the link and open a missing input device next.
+    send_at_ms: u64,
+    /// What the core was last told of the link, the clock and the input device.
+    link_told: Option<LinkKind>,
+    ptp_told: Option<PtpState>,
+    source_told: Option<Option<usize>>,
+    /// The send domain's clock service, once started.
+    send_ptp: Option<Arc<PtpService>>,
+    /// The last grandmaster the sends followed, to tell a change.
+    grandmaster: Option<ClockIdentity>,
+    /// The last line said about the input device, and about the send domain's clock service.
+    source_said: Option<String>,
+    send_ptp_said: Option<String>,
+    /// The input device was lost and has not been opened since.
+    source_lost: bool,
     browser: Option<Browser>,
     /// When to try starting discovery again.
     browse_at_ms: u64,
@@ -266,15 +332,178 @@ impl Pass {
         }
     }
 
+    /// A send whose open did not go ahead: reported as a path that died, so the send machine
+    /// says why, keeps it Failed and opens it again.
+    fn send_died(&self, spec: &SendSpec, why: String) {
+        let report = SendReport {
+            open: false,
+            sent: 0,
+            failed: 0,
+            resyncs: 0,
+            source_gaps: 0,
+            sdp: None,
+            died: Some(why),
+            generation: spec.generation,
+        };
+        let (now, unix) = (self.now_ms(), unix_ms());
+        lock(&self.core).send_report(now, unix, spec.id, report);
+    }
+
+    /// The send machine's Open and Close, each under its own guard: a fault in one send's open
+    /// or close is said, and leaves the others alone. Resync is nothing to do: a Paradiso
+    /// session rejoins the present by itself when its clock steps, and counts it.
+    fn apply_sends(&mut self, actions: Vec<SendAction>) {
+        for action in actions {
+            match action {
+                SendAction::Open { spec } => {
+                    let ptp = match spec.clock {
+                        SendClock::Ptp { domain } => match self.runner.ptp_service(domain) {
+                            Ok(service) => Some(service),
+                            Err(why) => {
+                                self.send_died(&spec, why);
+                                continue;
+                            }
+                        },
+                        SendClock::Own => None,
+                    };
+                    let sends = &mut self.sends;
+                    let opened = catch_unwind(AssertUnwindSafe(|| sends.open(&spec, ptp)))
+                        .unwrap_or_else(|panic| {
+                            Err(format!(
+                                "the engine recovered from a fault: {}",
+                                panic_text(panic.as_ref())
+                            ))
+                        });
+                    if let Err(why) = opened {
+                        self.send_died(&spec, why);
+                    }
+                }
+                SendAction::Close { id, how } => {
+                    let sends = &mut self.sends;
+                    if let Err(panic) = catch_unwind(AssertUnwindSafe(|| sends.close(id, how))) {
+                        let line = format!(
+                            "the engine recovered from a fault while closing the send: {}",
+                            panic_text(panic.as_ref())
+                        );
+                        lock(&self.core).say(unix_ms(), id, line);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Says a line about the input device unless it was the last one said.
+    fn say_source(&mut self, line: String) {
+        if self.source_said.as_deref() != Some(line.as_str()) {
+            self.say(line.clone());
+            self.source_said = Some(line);
+        }
+    }
+
+    /// The send side's world, for the send machine: the input device (a failed one is dropped
+    /// on the pass that sees it; a missing one is opened every RETRY_MS), the link (every
+    /// RETRY_MS) and the send domain's clock (every pass). The core is told each only when it
+    /// changes. The engine does not wait for discovery: the first look is at the first pass.
+    fn check_sends(&mut self) {
+        let now = self.now_ms();
+        let due = now >= self.send_at_ms;
+        if due {
+            self.send_at_ms = now + RETRY_MS;
+        }
+        let check = self.sends.check_source(due);
+        if let Some(why) = &check.lost {
+            self.source_lost = true;
+            self.say_source(format!("input device lost: {why}"));
+            lock(&self.core).send_source(now, unix_ms(), None);
+            self.source_told = Some(None);
+        }
+        if check.opened {
+            let again = if self.source_lost { " again" } else { "" };
+            self.source_lost = false;
+            let n = check.channels.unwrap_or(0);
+            self.say_source(format!("input device opened{again}: {n} inputs"));
+            let mut core = lock(&self.core);
+            // A patch made with no input device takes the inputs of the first one opened.
+            if core.patch().inputs.is_empty() && n > 0 {
+                let names = (1..=n).map(|k| format!("In {k}")).collect();
+                if let Err(e) = core.set_inputs(now, unix_ms(), names) {
+                    core.say(unix_ms(), 0, format!("the inputs could not be saved: {e}"));
+                }
+            }
+        } else if let Some(why) = &check.error {
+            self.say_source(format!("no input device: {why}"));
+        }
+        if self.source_told != Some(check.channels) {
+            lock(&self.core).send_source(now, unix_ms(), check.channels);
+            self.source_told = Some(check.channels);
+        }
+        if due {
+            let interface = self.options.interface;
+            let kind = send_link(interface, (self.link_of)(interface));
+            if self.link_told != Some(kind) {
+                lock(&self.core).send_link(now, unix_ms(), kind);
+                self.link_told = Some(kind);
+            }
+        }
+        self.check_send_clock(due);
+    }
+
+    /// The clock of the send domain: its service is started once the patch holds a send (tried
+    /// again every RETRY_MS), and what it says goes to the core when it changes. A new
+    /// grandmaster followed is a slew to the sends.
+    fn check_send_clock(&mut self, due: bool) {
+        let SendClock::Ptp { domain } = self.options.sends.clock else {
+            return;
+        };
+        if self.send_ptp.is_none() && due && !lock(&self.core).patch().sends.is_empty() {
+            match self.runner.ptp_service(domain) {
+                Ok(service) => self.send_ptp = Some(service),
+                Err(why) => {
+                    if self.send_ptp_said.as_deref() != Some(why.as_str()) {
+                        self.say(format!("{why}; sends timed by PTP wait for it"));
+                        self.send_ptp_said = Some(why);
+                    }
+                }
+            }
+        }
+        let (state, grandmaster) = match &self.send_ptp {
+            Some(service) => {
+                let status = service.status();
+                let state = send_ptp_state(status.role, service.clock().is_some());
+                (state, status.grandmaster())
+            }
+            None => (PtpState::Unlocked, None),
+        };
+        let now = self.now_ms();
+        if self.ptp_told != Some(state) {
+            lock(&self.core).send_clock(now, unix_ms(), state);
+            self.ptp_told = Some(state);
+        }
+        if state == PtpState::Following {
+            if let (Some(was), Some(is)) = (self.grandmaster, grandmaster) {
+                if was != is {
+                    lock(&self.core).send_clock_changed(now, unix_ms(), ClockChange::Slewed);
+                }
+            }
+            if grandmaster.is_some() {
+                self.grandmaster = grandmaster;
+            }
+        }
+    }
+
     fn once(&mut self) {
         self.discover();
+        // What the sends' world is now, before the core is asked what to do.
+        self.check_sends();
 
         let (now, unix) = (self.now_ms(), unix_ms());
-        let actions: Vec<(Action, Option<Vec<Option<u16>>>)> = {
+        let (actions, send_actions): (Vec<MappedAction>, _) = {
             let mut core = lock(&self.core);
             take_events(&mut core, now, unix, &mut self.events);
             core.tick(now, unix);
-            core.take_actions()
+            let actions = core
+                .take_actions()
                 .into_iter()
                 .map(|action| {
                     let map = match &action {
@@ -285,7 +514,8 @@ impl Pass {
                     };
                     (action, map)
                 })
-                .collect()
+                .collect();
+            (actions, core.take_send_actions())
         };
 
         for (action, map) in actions {
@@ -311,12 +541,22 @@ impl Pass {
             }
         }
 
+        self.apply_sends(send_actions);
+
         let reports = self.runner.reports(local_now_ns());
         if !reports.is_empty() {
             let (now, unix) = (self.now_ms(), unix_ms());
             let mut core = lock(&self.core);
             for (id, report) in reports {
                 core.report(now, unix, id, report);
+            }
+        }
+        let reports = self.sends.reports();
+        if !reports.is_empty() {
+            let (now, unix) = (self.now_ms(), unix_ms());
+            let mut core = lock(&self.core);
+            for (id, report) in reports {
+                core.send_report(now, unix, id, report);
             }
         }
         // Lines from sessions started or feeds added in reports, said by the same rule.
@@ -349,26 +589,39 @@ impl Pass {
                 std::thread::sleep(Duration::from_millis(self.options.tick_ms));
             }
         }
+        // Every send is withdrawn, then the sound fades out.
+        if let Err(panic) = catch_unwind(AssertUnwindSafe(|| self.sends.stop_all())) {
+            self.say(format!(
+                "the engine recovered from a fault while withdrawing the sends: {}",
+                panic_text(panic.as_ref())
+            ));
+        }
         self.runner.stop_all();
     }
-}
 
-impl Engine {
-    /// Starts the engine thread (named cielo-engine). `notify` is called, outside the core's
-    /// lock, after each pass that leaves notices waiting in the core.
-    pub fn start(
+    fn new(
         core: Shared,
         runner: Runner,
+        sends: Box<dyn SendPath>,
         options: EngineOptions,
         notify: Box<dyn Fn() + Send>,
-    ) -> io::Result<Engine> {
-        let clock = options.clock;
-        let stop = Arc::new(AtomicBool::new(false));
-        let pass = Pass {
+    ) -> Pass {
+        Pass {
             core,
             runner,
+            sends,
             options,
             notify,
+            link_of: Box::new(net::link_kind),
+            send_at_ms: 0,
+            link_told: None,
+            ptp_told: None,
+            source_told: None,
+            send_ptp: None,
+            grandmaster: None,
+            source_said: None,
+            send_ptp_said: None,
+            source_lost: false,
             browser: None,
             browse_at_ms: 0,
             browse_said: None,
@@ -378,7 +631,24 @@ impl Engine {
             sap_full_said: false,
             join_said: BTreeMap::new(),
             events: Vec::new(),
-        };
+        }
+    }
+}
+
+impl Engine {
+    /// Starts the engine thread (named cielo-engine). `notify` is called, outside the core's
+    /// lock, after each pass that leaves notices waiting in the core. `sends` carries out the
+    /// send machine's actions; it is told to withdraw every send when the engine stops.
+    pub fn start(
+        core: Shared,
+        runner: Runner,
+        sends: Box<dyn SendPath>,
+        options: EngineOptions,
+        notify: Box<dyn Fn() + Send>,
+    ) -> io::Result<Engine> {
+        let clock = options.clock;
+        let stop = Arc::new(AtomicBool::new(false));
+        let pass = Pass::new(core, runner, sends, options, notify);
         let stopping = stop.clone();
         let thread = std::thread::Builder::new()
             .name("cielo-engine".into())
@@ -395,7 +665,7 @@ impl Engine {
         self.clock.now_ms()
     }
 
-    /// Fades out, joins the thread.
+    /// Withdraws the sends, fades out, joins the thread.
     pub fn stop(self) {}
 }
 
@@ -597,5 +867,429 @@ mod tests {
         take_events(&mut core, 0, 1_000, &mut events);
         assert_eq!(joined(&mut core), [Ipv4Addr::new(239, 69, 7, 5)]);
         assert!(events.is_empty(), "taken");
+    }
+
+    // The send side of a pass, in a fake world: a send path that records what it is told, a
+    // link the test sets, and the engine's own clock for sends (no PTP service is needed).
+
+    use std::sync::atomic::AtomicU8;
+    use std::sync::Mutex;
+
+    use cielo_core::core::NewPatch;
+    use cielo_core::send_state::{Close, SendFine};
+
+    use crate::runner::SinkOpener;
+    use crate::send_runner::SourceCheck;
+    use crate::sink::{Sink, TestSink};
+
+    #[derive(Default)]
+    struct World {
+        /// What the path was told: "open 1 g1", "close 1 Withdraw".
+        calls: Vec<String>,
+        /// The specs it opened.
+        opened: Vec<SendSpec>,
+        /// What the next opens answer, first first; then Ok.
+        open_results: Vec<Result<(), String>>,
+        /// The next open panics.
+        open_panics: bool,
+        /// Packets each open send has sent.
+        sent: u64,
+        channels: Option<usize>,
+        lost: Option<String>,
+    }
+
+    /// The send path's side of the fake world.
+    #[derive(Clone, Default)]
+    struct FakePath(Arc<Mutex<World>>);
+
+    impl FakePath {
+        fn world(&self) -> std::sync::MutexGuard<'_, World> {
+            self.0.lock().unwrap()
+        }
+    }
+
+    impl SendPath for FakePath {
+        fn open(&mut self, spec: &SendSpec, _: Option<Arc<PtpService>>) -> Result<(), String> {
+            let mut w = self.world();
+            w.calls
+                .push(format!("open {} g{}", spec.id, spec.generation));
+            if std::mem::take(&mut w.open_panics) {
+                drop(w);
+                panic!("a test fault in an open");
+            }
+            let result = if w.open_results.is_empty() {
+                Ok(())
+            } else {
+                w.open_results.remove(0)
+            };
+            if result.is_ok() {
+                w.opened.push(spec.clone());
+            }
+            result
+        }
+        fn close(&mut self, id: u32, how: Close) {
+            let mut w = self.world();
+            w.calls.push(format!("close {id} {how:?}"));
+            w.opened.retain(|s| s.id != id);
+        }
+        fn reports(&mut self) -> Vec<(u32, SendReport)> {
+            let w = self.world();
+            w.opened
+                .iter()
+                .map(|s| {
+                    let report = SendReport {
+                        open: true,
+                        sent: w.sent,
+                        failed: 0,
+                        resyncs: 0,
+                        source_gaps: 0,
+                        sdp: Some("v=0".to_string()),
+                        died: None,
+                        generation: s.generation,
+                    };
+                    (s.id, report)
+                })
+                .collect()
+        }
+        fn check_source(&mut self, _open: bool) -> SourceCheck {
+            let mut w = self.world();
+            let lost = w.lost.take();
+            SourceCheck {
+                channels: if lost.is_some() { None } else { w.channels },
+                lost,
+                ..SourceCheck::default()
+            }
+        }
+        fn stop_all(&mut self) {
+            let mut w = self.world();
+            let ids: Vec<u32> = w.opened.iter().map(|s| s.id).collect();
+            for id in ids {
+                w.calls.push(format!("close {id} Withdraw"));
+            }
+            w.opened.clear();
+        }
+    }
+
+    const EXAMPLE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 20);
+
+    /// The link the fake world shows, as Paradiso's LinkKind: 0 wired, 1 wireless, 2 unknown.
+    fn link_reader(link: Arc<AtomicU8>) -> LinkOf {
+        Box::new(move |_| match link.load(Ordering::Relaxed) {
+            0 => net::LinkKind::Wired,
+            1 => net::LinkKind::Wireless,
+            _ => net::LinkKind::Unknown,
+        })
+    }
+
+    struct Fake {
+        pass: Pass,
+        path: FakePath,
+        link: Arc<AtomicU8>,
+        _dir: Dir,
+    }
+
+    impl Fake {
+        /// A pass on a patch whose default send is "Example Send" of inputs 1 and 2, with an
+        /// input device of `channels`, on a wired link.
+        fn new(tag: &str, rules: SendRules, channels: Option<usize>) -> Fake {
+            let dir = Dir::new(tag);
+            let core = Core::open_with(
+                Store::at(dir.0.join("patch.toml")),
+                None,
+                NewPatch {
+                    name: "Cielo test".into(),
+                    device: None,
+                    outputs: vec!["Out 1".into(), "Out 2".into()],
+                    input_device: None,
+                    inputs: vec!["In 1".into(), "In 2".into()],
+                    send_name: "Example Send".into(),
+                },
+                rules,
+                true,
+                0,
+                1_000,
+            );
+            assert_eq!(core.patch().sends.len(), 1, "no default send");
+            let path = FakePath::default();
+            path.world().channels = channels;
+            let sink = TestSink::new(2, 48_000);
+            let opener: SinkOpener = Box::new(move || Ok(Box::new(sink.clone()) as Box<dyn Sink>));
+            let options = EngineOptions {
+                interface: EXAMPLE,
+                lookup: Lookup::Multicast,
+                tick_ms: 1,
+                clock: Clock::new(),
+                sends: rules,
+            };
+            let mut pass = Pass::new(
+                Arc::new(std::sync::Mutex::new(core)),
+                Runner::new(EXAMPLE, opener),
+                Box::new(path.clone()),
+                options,
+                Box::new(|| {}),
+            );
+            // No discovery in the fake world.
+            pass.browse_at_ms = u64::MAX;
+            let link = Arc::new(AtomicU8::new(0));
+            pass.link_of = link_reader(link.clone());
+            Fake {
+                pass,
+                path,
+                link,
+                _dir: dir,
+            }
+        }
+
+        /// One pass, with the link and the input device looked at now.
+        fn pass(&mut self) {
+            self.pass.send_at_ms = 0;
+            self.pass.once();
+        }
+
+        fn fine(&self) -> SendFine {
+            lock(&self.pass.core).send_state(1).expect("a send").fine
+        }
+
+        fn calls(&self) -> Vec<String> {
+            std::mem::take(&mut self.path.world().calls)
+        }
+
+        fn lines(&self) -> Vec<String> {
+            lock(&self.pass.core)
+                .history()
+                .since(0)
+                .into_iter()
+                .filter(|e| e.subscription == 1)
+                .map(|e| e.line)
+                .collect()
+        }
+    }
+
+    fn own_clock() -> SendRules {
+        SendRules {
+            allow_wifi: false,
+            clock: SendClock::Own,
+        }
+    }
+
+    #[test]
+    fn loopback_is_wired_and_a_link_of_no_known_kind_is_unknown() {
+        let lo = Ipv4Addr::LOCALHOST;
+        // macOS reads loopback as Unknown, Linux as Wired: both are wired here.
+        assert_eq!(send_link(lo, net::LinkKind::Unknown), LinkKind::Wired);
+        assert_eq!(send_link(lo, net::LinkKind::Wired), LinkKind::Wired);
+        assert_eq!(send_link(EXAMPLE, net::LinkKind::Wired), LinkKind::Wired);
+        assert_eq!(
+            send_link(EXAMPLE, net::LinkKind::Wireless),
+            LinkKind::Wireless
+        );
+        assert_eq!(send_link(EXAMPLE, net::LinkKind::Absent), LinkKind::Absent);
+        assert_eq!(
+            send_link(EXAMPLE, net::LinkKind::Unknown),
+            LinkKind::Unknown
+        );
+    }
+
+    #[test]
+    fn the_send_clock_follows_only_a_locked_follower() {
+        assert_eq!(send_ptp_state(Role::Follower, true), PtpState::Following);
+        assert_eq!(send_ptp_state(Role::Follower, false), PtpState::Unlocked);
+        assert_eq!(send_ptp_state(Role::Listening, false), PtpState::Unlocked);
+        // The engine's service follows only; serving is not reported until it may serve.
+        assert_eq!(send_ptp_state(Role::Master, true), PtpState::Unlocked);
+    }
+
+    #[test]
+    fn a_send_opens_at_the_first_pass_with_its_stored_session_and_address() {
+        let mut fake = Fake::new("first-pass", own_clock(), Some(2));
+        fake.pass();
+        assert_eq!(fake.calls(), ["open 1 g1"], "not opened at the first pass");
+        let spec = fake.path.world().opened[0].clone();
+        let stored = lock(&fake.pass.core).patch().sends[0].clone();
+        assert_eq!(
+            (spec.session_id, spec.group, spec.port),
+            (stored.session_id, stored.group, stored.port)
+        );
+        assert_eq!(spec.sources, [1, 2]);
+        assert_eq!(spec.clock, SendClock::Own);
+        assert_eq!(fake.fine(), SendFine::Opening);
+        fake.path.world().sent = 5;
+        fake.pass();
+        assert_eq!(fake.fine(), SendFine::Sending);
+        assert!(fake.calls().is_empty());
+    }
+
+    #[test]
+    fn a_send_on_wifi_waits_for_a_wired_link_and_opens_by_itself_when_one_returns() {
+        let mut fake = Fake::new("wifi", own_clock(), Some(2));
+        fake.link.store(1, Ordering::Relaxed);
+        fake.pass();
+        fake.pass();
+        assert_eq!(fake.fine(), SendFine::NeedsWired);
+        assert!(fake.calls().is_empty(), "sent on Wi-Fi");
+        let states = lock(&fake.pass.core).device_states().to_vec();
+        assert_eq!(
+            states,
+            [cielo_core::send_state::DeviceState::NeedsWiredNetwork]
+        );
+        // A link whose kind is not known is not wired either.
+        fake.link.store(2, Ordering::Relaxed);
+        fake.pass();
+        assert_eq!(fake.fine(), SendFine::NeedsWired);
+        assert!(fake.calls().is_empty());
+        fake.link.store(0, Ordering::Relaxed);
+        fake.pass();
+        fake.pass();
+        assert_eq!(fake.calls(), ["open 1 g1"]);
+        assert!(lock(&fake.pass.core).device_states().is_empty());
+        // And off a wired link again, it is withdrawn.
+        fake.link.store(1, Ordering::Relaxed);
+        fake.pass();
+        fake.pass();
+        assert_eq!(fake.calls(), ["close 1 Withdraw"]);
+    }
+
+    #[test]
+    fn a_send_allowed_on_wifi_is_sent_on_its_own_clock_marked_high_latency() {
+        let rules = SendRules {
+            allow_wifi: true,
+            clock: SendClock::Ptp { domain: 0 },
+        };
+        let mut fake = Fake::new("wifi-allowed", rules, Some(2));
+        fake.link.store(1, Ordering::Relaxed);
+        fake.pass();
+        assert_eq!(fake.calls(), ["open 1 g1"]);
+        assert_eq!(fake.path.world().opened[0].clock, SendClock::Own);
+        let state = lock(&fake.pass.core).send_state(1).unwrap().clone();
+        assert!(
+            state.flags.high_latency && state.flags.own_clock,
+            "{state:?}"
+        );
+    }
+
+    #[test]
+    fn an_open_that_fails_or_faults_is_a_failed_send_and_the_engine_carries_on() {
+        let mut fake = Fake::new("open-fails", own_clock(), Some(2));
+        fake.path.world().open_results = vec![Err("the network refused it".to_string())];
+        fake.pass();
+        // The failure comes back as a path that died: Failed, said, opened again later.
+        fake.pass();
+        assert_eq!(fake.fine(), SendFine::Failed);
+        let said = fake.lines();
+        assert!(
+            said.iter().any(|l| l.contains("the network refused it")),
+            "{said:?}"
+        );
+        let mut fake = Fake::new("open-faults", own_clock(), Some(2));
+        fake.path.world().open_panics = true;
+        fake.pass();
+        fake.pass();
+        assert_eq!(fake.fine(), SendFine::Failed);
+        let said = fake.lines();
+        assert!(
+            said.iter().any(|l| l.contains("a test fault in an open")),
+            "{said:?}"
+        );
+    }
+
+    #[test]
+    fn a_lost_input_device_withdraws_the_send_and_one_opened_again_reopens_it() {
+        let mut fake = Fake::new("source-lost", own_clock(), Some(2));
+        fake.pass();
+        assert_eq!(fake.calls(), ["open 1 g1"]);
+        fake.path.world().lost = Some("unplugged".to_string());
+        fake.pass();
+        fake.pass();
+        let calls = fake.calls();
+        assert_eq!(calls[0], "close 1 Withdraw", "{calls:?}");
+        // The same pass that saw it lost saw the device back: a new open, on the new device.
+        assert_eq!(calls[1..], ["open 1 g2"]);
+        let engine: Vec<String> = lock(&fake.pass.core)
+            .history()
+            .since(0)
+            .into_iter()
+            .filter(|e| e.subscription == 0)
+            .map(|e| e.line)
+            .collect();
+        assert!(
+            engine.iter().any(|l| l == "input device lost: unplugged"),
+            "{engine:?}"
+        );
+        // Too few inputs: the send waits, and says so.
+        fake.path.world().channels = Some(1);
+        fake.path.world().lost = Some("unplugged".to_string());
+        fake.pass();
+        fake.pass();
+        assert_eq!(fake.fine(), SendFine::SourceMissing);
+    }
+
+    #[test]
+    fn stopping_the_engine_withdraws_every_send() {
+        let mut fake = Fake::new("stop", own_clock(), Some(2));
+        fake.pass();
+        assert_eq!(fake.calls(), ["open 1 g1"]);
+        let stop = AtomicBool::new(true);
+        let path = fake.path.clone();
+        fake.pass.run(&stop);
+        assert_eq!(path.world().calls, ["close 1 Withdraw"]);
+    }
+
+    /// A SAP announcement from another origin at `group`, session `id`.
+    fn other(group: Ipv4Addr, id: u64, deleted: bool) -> Vec<u8> {
+        let text = format!(
+            "v=0\r\no=- {id} 1 IN IP4 {ORIGIN}\r\ns=Other\r\nt=0 0\r\nm=audio 5004 RTP/AVP 97\r\nc=IN IP4 {group}/32\r\na=rtpmap:97 L24/48000/2\r\na=ptime:1\r\n"
+        );
+        sap::write(deleted, sap::id_hash(&text), ORIGIN, &text)
+    }
+
+    #[test]
+    fn another_origin_announcing_a_sends_address_stops_it_until_that_announcement_goes() {
+        let mut fake = Fake::new("conflict", own_clock(), Some(2));
+        fake.pass();
+        assert_eq!(fake.calls(), ["open 1 g1"]);
+        let group = lock(&fake.pass.core).patch().sends[0].group;
+        let mut directory = Directory::new();
+        let mut events: Vec<StreamEvent> = directory
+            .handle_packet(&other(group, 991, false), 0)
+            .map(StreamEvent::from_sap)
+            .unwrap_or_default();
+        take_events(&mut lock(&fake.pass.core), 10, 1_010, &mut events);
+        assert_eq!(fake.fine(), SendFine::Conflict);
+        fake.pass();
+        assert_eq!(fake.calls(), ["close 1 Withdraw"]);
+        // The other origin withdraws (a time-out would be a Lost too): the send opens again.
+        let mut events: Vec<StreamEvent> = directory
+            .handle_packet(&other(group, 991, true), 20)
+            .map(StreamEvent::from_sap)
+            .unwrap_or_default();
+        assert!(
+            matches!(events[..], [StreamEvent::Lost { .. }]),
+            "{events:?}"
+        );
+        take_events(&mut lock(&fake.pass.core), 30, 1_030, &mut events);
+        fake.pass();
+        assert_eq!(fake.calls(), ["open 1 g2"]);
+    }
+
+    #[test]
+    fn the_sends_own_announcement_is_not_a_conflict() {
+        let mut fake = Fake::new("own", own_clock(), Some(2));
+        fake.pass();
+        let (group, id) = {
+            let core = lock(&fake.pass.core);
+            (
+                core.patch().sends[0].group,
+                core.patch().sends[0].session_id,
+            )
+        };
+        let mut directory = Directory::new();
+        let mut events: Vec<StreamEvent> = directory
+            .handle_packet(&other(group, id, false), 0)
+            .map(StreamEvent::from_sap)
+            .unwrap_or_default();
+        take_events(&mut lock(&fake.pass.core), 10, 1_010, &mut events);
+        assert_eq!(fake.fine(), SendFine::Opening);
+        fake.pass();
+        assert_eq!(fake.calls(), ["open 1 g1"]);
     }
 }

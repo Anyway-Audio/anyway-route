@@ -323,8 +323,9 @@ impl Runner {
         self.device_error.as_deref()
     }
 
-    /// The PTP service of a domain, started if this is the first join to name it.
-    fn ptp_service(&mut self, domain: u8) -> Result<Arc<PtpService>, String> {
+    /// The PTP service of a domain, started if this is the first join or send to name it. The
+    /// receive side and the send side share it.
+    pub fn ptp_service(&mut self, domain: u8) -> Result<Arc<PtpService>, String> {
         if let Some(service) = self.ptp.get(&domain) {
             return Ok(service.clone());
         }

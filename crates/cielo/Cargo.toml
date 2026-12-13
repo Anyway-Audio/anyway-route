@@ -1,6 +1,6 @@
 [package]
 name = "cielo"
-description = "Cielo's engine: receives the patched AES67 streams and plays them on one sound device"
+description = "Cielo's engine: receives the patched AES67 streams, plays them on one sound device, and sends its sends from one input device"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
