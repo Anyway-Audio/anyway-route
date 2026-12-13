@@ -7,7 +7,7 @@ This is the hand-over list from the first build of the engine (2026-12-13): ever
 - The engine is merged (pull requests 2, 3 and 4). Branch names and commit ids below are from before the merge.
 - Paradiso 0.1.0-alpha.3 is published and Cielo builds on it from crates.io, so the rulings and minors about the local Paradiso patch, the lock file and the README build steps are settled.
 - Cielo is on `aes70-device` 0.1.0-alpha.4. Its device-manager hook made the device name settable and saved (pull request 3), so the items about the device manager being held locked no longer apply.
-- A first hardware run is written up in [hardware-test-results.md](hardware-test-results.md). It includes one recovery after the engine's own interface lost its address, which the minor about reopening sockets after an interface is recreated had left to the bench; one run is not proof for every platform.
+- A first hardware run is written up in [hardware-test-results.md](hardware-test-results.md). It includes one recovery after the engine's own cable was pulled and its interface lost its address, which the minor about reopening sockets after an interface is recreated had left to the bench; one run is not proof for every platform.
 - Noticed in that run and not yet fixed: at start, "joining the last known description" is printed before the lines that name the device, the patch file and the AES70 address.
 
 
