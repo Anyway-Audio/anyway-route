@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The audio side of the engine: one receiving session per subscription, the PTP services they
 //! are timed by, and their feeds on the one sound device. It does what it is told (Join, Leave)
 //! and says what it sees (reports); it never decides to join again by itself.

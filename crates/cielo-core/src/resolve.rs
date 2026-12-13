@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The resolver: from what discovery reports (a stream appeared, changed, went), what the audio
 //! side observed and the passing of time, what each subscription should do and what state it is
 //! in. Pure: no I/O, no threads, no clock but the `now_ms` each call is given.

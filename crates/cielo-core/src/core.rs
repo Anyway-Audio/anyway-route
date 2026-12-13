@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The core: one patch, its resolver, its history and its file, held together. Every change to
 //! the patch passes through here, so a change is saved before it takes effect and every
 //! consequence (a state shown, a line of history, a session to start or stop) is recorded.

@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The engine thread: discovery, the core and the runner, in step. Each pass polls discovery,
 //! tells the core what it found and the time, carries out the core's Join and Leave on the
 //! runner, and tells the core what the runner sees. The core's lock is never held across a

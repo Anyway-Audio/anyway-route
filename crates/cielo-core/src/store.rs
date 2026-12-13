@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The patch file on disk: written safely, never overwritten when it cannot be read.
 
 use crate::patch::{Patch, PATCH_VERSION};

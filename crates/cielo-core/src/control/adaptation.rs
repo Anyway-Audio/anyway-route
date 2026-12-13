@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The adaptation data of an endpoint: the stream it names, as UTF-8 text.
 //!
 //! Line 1 is "cielo-stream 1"; then "name: " and the stream's session name (SDP s=), matched

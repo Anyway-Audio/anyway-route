@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The event history: the newest thousand events in memory, each also appended to a log file if
 //! there is one. The log is kept under LOG_LIMIT by starting it afresh, the full one renamed with
 //! a ".1" suffix (replacing an older one). A log that cannot be written is said once and left;

@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The extension object: what the standard class has no place for, the fine state of each
 //! subscription and the event history. A hand-written class derived from OcaAgent, with a
 //! proprietary class ID.

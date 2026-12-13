@@ -1,3 +1,7 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 //! The AES70 face of Cielo: the objects a controller talks to. The transport object holds the
 //! subscriptions as endpoints of the standard class OcaMediaTransportApplication; the extension
 //! object holds what the standard has no place for (fine states, the event history). Every
