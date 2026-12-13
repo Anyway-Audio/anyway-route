@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 pub struct Store {
     path: PathBuf,
     unreadable: bool,
+    /// The version of the file the last load() read, when that was older than PATCH_VERSION.
+    migrated: Option<u32>,
 }
 
 pub enum Loaded {
@@ -59,7 +61,15 @@ impl Store {
         Store {
             path,
             unreadable: false,
+            migrated: None,
         }
+    }
+
+    /// The version of the file the last load() read, when it was older than the current one
+    /// and the patch was brought up to date in memory; the file itself is rewritten by the
+    /// next save, which keeps the old file as `.previous`.
+    pub fn migrated_from(&self) -> Option<u32> {
+        self.migrated
     }
 
     pub fn path(&self) -> &Path {
@@ -67,6 +77,7 @@ impl Store {
     }
 
     pub fn load(&mut self) -> Loaded {
+        self.migrated = None;
         let text = match std::fs::read_to_string(&self.path) {
             Ok(t) => t,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Loaded::Absent,
@@ -85,7 +96,10 @@ impl Store {
                 ))
             }
             Ok(mut p) => match p.validate() {
-                Ok(()) => Loaded::Patch(p),
+                Ok(()) => {
+                    self.migrated = p.migrate();
+                    Loaded::Patch(p)
+                }
                 Err(why) => {
                     self.unreadable = true;
                     Loaded::Unreadable(format!("{} contradicts itself: {why}", self.path.display()))
@@ -130,7 +144,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::patch::{MapEntry, PathEntry, Subscription};
+    use crate::patch::{Format, MapEntry, PathEntry, SendStream, Subscription, SEND_PORT};
     use std::fs;
 
     struct Dir(PathBuf);
@@ -221,12 +235,167 @@ mod tests {
         let d = Dir::new("ver");
         let text = toml::to_string(&sample())
             .unwrap()
-            .replace("version = 1", "version = 2");
+            .replace("version = 2", "version = 3");
         fs::write(d.file(), &text).unwrap();
         let mut s = Store::at(d.file());
         assert!(matches!(s.load(), Loaded::Unreadable(_)));
         assert!(s.save(&sample()).is_err());
         assert_eq!(fs::read_to_string(d.file()).unwrap(), text);
+    }
+
+    /// A version 1 file as an old Cielo wrote it, by hand: no inputs, no sends.
+    const VERSION_1: &str = r#"version = 1
+name = "Example Engine"
+device = "Example Interface"
+outputs = ["Out 1", "Out 2"]
+last_id = 3
+
+[[subscription]]
+id = 1
+label = "Stage left"
+name = "Example Stage"
+identity = "abc"
+enabled = true
+last_ptp = true
+redundant_set = 0
+
+[[subscription.map]]
+output = 2
+channel = 1
+
+[[subscription.path]]
+endpoint = 1
+sdp = "v=0\r\ns=Example Stage\r\n"
+
+[[subscription.path]]
+endpoint = 3
+"#;
+
+    #[test]
+    fn a_version_1_file_is_read_and_saved_as_version_2() {
+        let d = Dir::new("v1");
+        fs::write(d.file(), VERSION_1).unwrap();
+        let mut s = Store::at(d.file());
+        let Loaded::Patch(p) = s.load() else {
+            panic!("a version 1 file must load");
+        };
+        assert_eq!(s.migrated_from(), Some(1));
+        assert_eq!(p.version, 2);
+        // What the file stored is what the patch holds.
+        assert_eq!(p.name, "Example Engine");
+        assert_eq!(p.device.as_deref(), Some("Example Interface"));
+        assert_eq!(p.outputs, vec!["Out 1", "Out 2"]);
+        assert_eq!(p.last_id, 3);
+        let sub = &p.subscriptions[0];
+        assert_eq!((sub.id, sub.label.as_str()), (1, "Stage left"));
+        assert_eq!(sub.name, "Example Stage");
+        assert_eq!(sub.identity.as_deref(), Some("abc"));
+        assert!(sub.enabled && sub.last_ptp);
+        assert_eq!(
+            sub.map,
+            vec![MapEntry {
+                output: 2,
+                channel: 1
+            }]
+        );
+        assert_eq!(sub.paths.len(), 2);
+        assert_eq!(
+            sub.paths[0].sdp.as_deref(),
+            Some("v=0\r\ns=Example Stage\r\n")
+        );
+        assert_eq!((sub.paths[1].endpoint, sub.paths[1].sdp.clone()), (3, None));
+        assert!(p.sends.is_empty() && p.inputs.is_empty() && p.input_device.is_none());
+        // The first save leaves the version 1 file as .previous and writes version 2.
+        s.save(&p).unwrap();
+        assert_eq!(
+            fs::read_to_string(d.0.join("patch.toml.previous")).unwrap(),
+            VERSION_1
+        );
+        let text = fs::read_to_string(d.file()).unwrap();
+        assert!(text.starts_with("version = 2\n"), "{text}");
+        let mut again = Store::at(d.file());
+        assert_eq!(again.migrated_from(), None);
+        match again.load() {
+            Loaded::Patch(q) => assert_eq!(q, p),
+            _ => panic!("not loaded"),
+        }
+        assert_eq!(again.migrated_from(), None);
+    }
+
+    #[test]
+    fn a_version_1_file_gets_no_default_send() {
+        let d = Dir::new("v1nosend");
+        fs::write(d.file(), VERSION_1).unwrap();
+        let mut s = Store::at(d.file());
+        let Loaded::Patch(p) = s.load() else {
+            panic!("a version 1 file must load");
+        };
+        assert!(p.sends.is_empty());
+        s.save(&p).unwrap();
+        let text = fs::read_to_string(d.file()).unwrap();
+        assert!(!text.contains("[[send]]"), "{text}");
+    }
+
+    #[test]
+    fn uid_session_and_group_survive_save_and_load() {
+        let d = Dir::new("ident");
+        let mut p = sample();
+        p.input_device = Some("Example Input".into());
+        p.inputs = vec!["In 1".into(), "In 2".into()];
+        let uid = crate::ident::new_uid();
+        let session_id = crate::ident::new_session_id(&[]);
+        let group = p.pick_group(&mut || 12_345);
+        p.add_send(SendStream {
+            id: p.next_id(),
+            uid: uid.clone(),
+            session_id,
+            name: "Example Send".into(),
+            enabled: false,
+            group,
+            port: SEND_PORT,
+            sources: vec![2, 1],
+            format: Format {
+                encoding: "L16".into(),
+                sample_rate: 44_100,
+                frames_per_packet: 44,
+            },
+        })
+        .unwrap();
+        let s = Store::at(d.file());
+        s.save(&p).unwrap();
+        let mut s2 = Store::at(d.file());
+        let Loaded::Patch(q) = s2.load() else {
+            panic!("not loaded");
+        };
+        assert_eq!(q, p);
+        let send = &q.sends[0];
+        assert_eq!(
+            (send.uid.as_str(), send.session_id, send.group),
+            (uid.as_str(), session_id, group)
+        );
+        assert_eq!(send.sources, vec![2, 1]);
+    }
+
+    #[test]
+    fn a_send_in_the_file_that_repeats_a_group_is_unreadable() {
+        let d = Dir::new("dupgroup");
+        let mut p = sample();
+        p.inputs = vec!["In 1".into()];
+        for n in 1..=2u32 {
+            p.sends.push(SendStream {
+                id: n + 1,
+                uid: format!("{n:032x}"),
+                session_id: u64::from(n),
+                name: format!("s{n}"),
+                enabled: true,
+                group: "239.69.0.1".parse().unwrap(),
+                port: SEND_PORT,
+                sources: vec![1],
+                format: Format::default(),
+            });
+        }
+        let reason = unreadable_reason(load_text(&d, &toml::to_string(&p).unwrap()));
+        assert!(reason.contains("group"), "{reason}");
     }
 
     #[test]

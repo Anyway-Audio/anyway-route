@@ -9,6 +9,7 @@
 pub mod control;
 pub mod core;
 pub mod history;
+pub mod ident;
 pub mod patch;
 pub mod resolve;
 pub mod store;

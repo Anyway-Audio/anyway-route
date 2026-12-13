@@ -168,15 +168,19 @@ pub(super) fn statuses(core: &Core) -> OcaMap<u32, OcaMediaStreamEndpointStatus>
 pub(super) fn refused(e: Refused) -> OcaStatus {
     match e {
         Refused::NotSaved(_) => OcaStatus::DeviceError,
-        Refused::Patch(PatchError::TooMany) => OcaStatus::BufferOverflow,
-        Refused::Patch(PatchError::EmptyName | PatchError::BadText(_)) => OcaStatus::ParameterError,
+        Refused::Patch(PatchError::TooMany | PatchError::TooManySends) => OcaStatus::BufferOverflow,
+        Refused::Patch(
+            PatchError::EmptyName | PatchError::BadText(_) | PatchError::DuplicateSendName,
+        ) => OcaStatus::ParameterError,
         Refused::Patch(PatchError::TooLong(_)) => OcaStatus::ParameterOutOfRange,
-        Refused::Patch(PatchError::BadId(_)) => OcaStatus::DeviceError,
+        Refused::Patch(PatchError::BadId(_) | PatchError::InputsFixed) => OcaStatus::DeviceError,
         Refused::Patch(
             PatchError::UnknownId(_)
             | PatchError::UnknownOutput(_)
             | PatchError::DuplicateOutputInMap(_)
-            | PatchError::BadChannel(_),
+            | PatchError::BadChannel(_)
+            | PatchError::UnknownSource(_)
+            | PatchError::BadSources,
         ) => OcaStatus::ParameterOutOfRange,
     }
 }

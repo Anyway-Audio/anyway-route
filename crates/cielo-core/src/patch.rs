@@ -5,9 +5,16 @@
 //! The patch: which streams the engine receives and which output each channel goes to.
 
 use serde::{Deserialize, Serialize};
+use std::net::Ipv4Addr;
 
-pub const PATCH_VERSION: u32 = 1;
+pub const PATCH_VERSION: u32 = 2;
 pub const MAX_SUBSCRIPTIONS: usize = 32;
+/// The most sends a patch may hold.
+pub const MAX_SENDS: usize = 16;
+/// The most sources one send may pick (Paradiso's sender takes 8 channels).
+pub const MAX_SEND_CHANNELS: usize = 8;
+/// The port a send's stream goes to.
+pub const SEND_PORT: u16 = 5004;
 /// The most characters in a subscription's name, label and identity, and in an output's name.
 pub const MAX_TEXT: usize = 255;
 /// The most bytes in a path's stored description.
@@ -28,11 +35,63 @@ pub struct Patch {
     pub device: Option<String>,
     /// One name per output of the device, fixed when the device was first chosen.
     pub outputs: Vec<String>,
-    /// The highest endpoint ID ever present in the file.
+    /// Part of the sound input device's name; None = the default input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_device: Option<String>,
+    /// One name per input of the input device, fixed when the device was first chosen; a
+    /// send's `sources` count these from 1.
+    #[serde(default)]
+    pub inputs: Vec<String>,
+    /// The highest endpoint ID ever present in the file; subscriptions and sends share it.
     #[serde(default)]
     pub last_id: u32,
     #[serde(default, rename = "subscription")]
     pub subscriptions: Vec<Subscription>,
+    #[serde(default, rename = "send")]
+    pub sends: Vec<SendStream>,
+}
+
+/// A stream the engine sends: what it is, where it goes and which inputs it carries.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SendStream {
+    /// 1 and up, from the same counter as subscriptions' ids, never reused while the file lives.
+    pub id: u32,
+    /// 32 hexadecimal digits, made once and never changed.
+    pub uid: String,
+    /// The SDP session id (o= line), 1 to u32::MAX, made once and never changed.
+    pub session_id: u64,
+    /// The stream's session name (SDP s=); only a rename changes it.
+    pub name: String,
+    pub enabled: bool,
+    /// The multicast group, picked once.
+    pub group: Ipv4Addr,
+    pub port: u16,
+    /// Inputs of the device, 1-based, in the order of the stream's channels; 1 to
+    /// MAX_SEND_CHANNELS of them.
+    pub sources: Vec<u16>,
+    #[serde(default)]
+    pub format: Format,
+}
+
+/// What a send puts on the wire. A format this engine cannot send is kept, not refused.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Format {
+    /// The SDP encoding name ("L24").
+    pub encoding: String,
+    pub sample_rate: u32,
+    /// Samples per channel in a packet (48 at 48 kHz is 1 ms).
+    pub frames_per_packet: u32,
+}
+
+impl Default for Format {
+    fn default() -> Format {
+        Format {
+            encoding: "L24".to_string(),
+            sample_rate: 48_000,
+            frames_per_packet: 48,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -81,12 +140,23 @@ pub enum PatchError {
     DuplicateOutputInMap(u16),
     /// A channel number of 0 (channels start at 1).
     BadChannel(u16),
-    /// The id is not above every id ever used, or path 1's endpoint is not the id.
+    /// The id is not above every id ever used, or path 1's endpoint is not the id; for a send,
+    /// also an id, uid, session id or group another send already has.
     BadId(u32),
     /// This field is longer than MAX_TEXT characters (MAX_SDP bytes for "sdp").
     TooLong(&'static str),
     /// This field holds a control character (a newline, a tab, ...).
     BadText(&'static str),
+    /// MAX_SENDS sends are already there.
+    TooManySends,
+    /// A send's source that is not an input of the device.
+    UnknownSource(u16),
+    /// A send picks no source, or more than MAX_SEND_CHANNELS.
+    BadSources,
+    /// Another send has this name.
+    DuplicateSendName,
+    /// The inputs are already set, and are fixed.
+    InputsFixed,
 }
 
 impl std::fmt::Display for PatchError {
@@ -96,7 +166,7 @@ impl std::fmt::Display for PatchError {
                 write!(f, "too many subscriptions (at most {MAX_SUBSCRIPTIONS})")
             }
             PatchError::UnknownOutput(o) => write!(f, "no output {o}"),
-            PatchError::UnknownId(i) => write!(f, "no subscription {i}"),
+            PatchError::UnknownId(i) => write!(f, "no subscription or send {i}"),
             PatchError::EmptyName => write!(f, "the stream name is empty"),
             PatchError::DuplicateOutputInMap(o) => write!(f, "output {o} appears twice in the map"),
             PatchError::BadChannel(c) => write!(f, "bad channel {c}"),
@@ -108,6 +178,11 @@ impl std::fmt::Display for PatchError {
                 write!(f, "the {field} is longer than {MAX_TEXT} characters")
             }
             PatchError::BadText(field) => write!(f, "the {field} holds a control character"),
+            PatchError::TooManySends => write!(f, "too many sends (at most {MAX_SENDS})"),
+            PatchError::UnknownSource(s) => write!(f, "no input {s}"),
+            PatchError::BadSources => write!(f, "a send takes 1 to {MAX_SEND_CHANNELS} sources"),
+            PatchError::DuplicateSendName => write!(f, "another send has this name"),
+            PatchError::InputsFixed => write!(f, "the inputs are already set"),
         }
     }
 }
@@ -127,6 +202,18 @@ impl Subscription {
             check_sdp(p.sdp.as_deref())?;
         }
         Ok(())
+    }
+}
+
+impl SendStream {
+    /// Checks its name against the limits: not empty, MAX_TEXT characters at most, and no
+    /// control characters.
+    pub fn check(&self) -> Result<(), PatchError> {
+        if self.name.is_empty() {
+            return Err(PatchError::EmptyName);
+        }
+        check_text("name", &self.name)?;
+        check_text("encoding", &self.format.encoding)
     }
 }
 
@@ -160,9 +247,24 @@ impl Patch {
                 .into_iter()
                 .map(|o| o.chars().take(MAX_TEXT).collect())
                 .collect(),
+            input_device: None,
+            inputs: Vec::new(),
             last_id: 0,
             subscriptions: Vec::new(),
+            sends: Vec::new(),
         }
+    }
+
+    /// Brings a patch read from an older file up to PATCH_VERSION. Returns the version it was,
+    /// or None when it already is current. Every field an older file has keeps its value; the
+    /// new ones take their defaults (no input device, no inputs, no sends).
+    pub fn migrate(&mut self) -> Option<u32> {
+        if self.version >= PATCH_VERSION {
+            return None;
+        }
+        let was = self.version;
+        self.version = PATCH_VERSION;
+        Some(was)
     }
 
     /// One more than the highest endpoint ID ever present in the file.
@@ -183,6 +285,20 @@ impl Patch {
             if o.chars().nth(MAX_TEXT).is_some() {
                 return Err(format!(
                     "output {}: the name is longer than {MAX_TEXT} characters",
+                    i + 1
+                ));
+            }
+        }
+        if self.sends.len() > MAX_SENDS {
+            return Err(format!(
+                "{} sends, at most {MAX_SENDS} are allowed",
+                self.sends.len()
+            ));
+        }
+        for (i, o) in self.inputs.iter().enumerate() {
+            if o.chars().nth(MAX_TEXT).is_some() {
+                return Err(format!(
+                    "input {}: the name is longer than {MAX_TEXT} characters",
                     i + 1
                 ));
             }
@@ -236,8 +352,119 @@ impl Patch {
                 outputs.push(m.output);
             }
         }
+        for (i, s) in self.sends.iter().enumerate() {
+            if s.id == 0 {
+                return Err("a send has id 0 (ids start at 1)".into());
+            }
+            if self.sends[..i].iter().any(|o| o.id == s.id) {
+                return Err(format!("send id {} is used twice", s.id));
+            }
+            if endpoints.contains(&s.id) {
+                return Err(format!("send id {} is also a subscription's", s.id));
+            }
+            if let Err(e) = s.check() {
+                return Err(format!("send {}: {e}", s.id));
+            }
+            if !is_uid(&s.uid) {
+                return Err(format!(
+                    "send {}: the uid is not 32 hexadecimal digits",
+                    s.id
+                ));
+            }
+            if s.session_id == 0 || s.session_id > u64::from(u32::MAX) {
+                return Err(format!("send {}: the session id is out of range", s.id));
+            }
+            if let Err(e) = self.check_sources(&s.sources) {
+                return Err(format!("send {}: {e}", s.id));
+            }
+            for o in &self.sends[..i] {
+                if o.uid == s.uid {
+                    return Err(format!("sends {} and {} have one uid", o.id, s.id));
+                }
+                if o.session_id == s.session_id {
+                    return Err(format!("sends {} and {} have one session id", o.id, s.id));
+                }
+                if o.group == s.group {
+                    return Err(format!("sends {} and {} have one group", o.id, s.id));
+                }
+                if o.name == s.name {
+                    return Err(format!("sends {} and {} have one name", o.id, s.id));
+                }
+            }
+            highest = highest.max(s.id);
+        }
         self.last_id = highest;
         Ok(())
+    }
+
+    /// Checks a pick of inputs for a send: 1 to MAX_SEND_CHANNELS of them, each an input of the
+    /// device (1-based). The order is the stream's channel order and is kept.
+    pub fn check_sources(&self, sources: &[u16]) -> Result<(), PatchError> {
+        if sources.is_empty() || sources.len() > MAX_SEND_CHANNELS {
+            return Err(PatchError::BadSources);
+        }
+        match sources
+            .iter()
+            .find(|&&s| s == 0 || usize::from(s) > self.inputs.len())
+        {
+            Some(&s) => Err(PatchError::UnknownSource(s)),
+            None => Ok(()),
+        }
+    }
+
+    /// A group in 239.69.0.1 to 239.69.255.254 that no send uses, counting on from a place
+    /// `random` chose, so it ends even when many are taken.
+    pub fn pick_group(&self, random: &mut dyn FnMut() -> u32) -> Ipv4Addr {
+        const SPAN: u32 = 256 * 254;
+        let start = random() % SPAN;
+        let group = |n: u32| Ipv4Addr::new(239, 69, (n / 254) as u8, (n % 254) as u8 + 1);
+        (0..SPAN)
+            .map(|k| group((start + k) % SPAN))
+            .find(|g| !self.sends.iter().any(|s| s.group == *g))
+            .unwrap_or_else(|| group(start))
+    }
+
+    /// Adds a send as it is: the id must be `next_id()`, and the uid, session id, group and name
+    /// must be ones no other send has.
+    pub fn add_send(&mut self, s: SendStream) -> Result<(), PatchError> {
+        s.check()?;
+        if self.sends.len() >= MAX_SENDS || self.last_id == u32::MAX {
+            return Err(PatchError::TooManySends);
+        }
+        let clash = self
+            .sends
+            .iter()
+            .any(|o| o.uid == s.uid || o.session_id == s.session_id || o.group == s.group);
+        if s.id <= self.last_id || !is_uid(&s.uid) || s.session_id == 0 || clash {
+            return Err(PatchError::BadId(s.id));
+        }
+        if s.session_id > u64::from(u32::MAX) {
+            return Err(PatchError::BadId(s.id));
+        }
+        self.check_sources(&s.sources)?;
+        if self.sends.iter().any(|o| o.name == s.name) {
+            return Err(PatchError::DuplicateSendName);
+        }
+        self.last_id = s.id;
+        self.sends.push(s);
+        Ok(())
+    }
+
+    pub fn remove_send(&mut self, id: u32) -> Result<SendStream, PatchError> {
+        let i = self
+            .sends
+            .iter()
+            .position(|s| s.id == id)
+            .ok_or(PatchError::UnknownId(id))?;
+        Ok(self.sends.remove(i))
+    }
+
+    pub fn send(&self, id: u32) -> Option<&SendStream> {
+        self.sends.iter().find(|s| s.id == id)
+    }
+
+    pub fn send_mut(&mut self, id: u32) -> Option<&mut SendStream> {
+        self.sends.iter_mut().find(|s| s.id == id)
     }
 
     fn check_map(&self, map: &[MapEntry]) -> Result<(), PatchError> {
@@ -355,6 +582,11 @@ impl Patch {
         }
         Some(out)
     }
+}
+
+/// 32 hexadecimal digits.
+fn is_uid(uid: &str) -> bool {
+    uid.len() == 32 && uid.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 #[cfg(test)]
@@ -637,5 +869,207 @@ mod tests {
         p.add(sub(1, "a", &[(3, 1), (4, 2)])).unwrap();
         assert_eq!(p.feed_map(1), Some(vec![None, None, Some(0), Some(1)]));
         assert_eq!(p.feed_map(2), None);
+    }
+
+    const UID_A: &str = "00112233445566778899aabbccddeeff";
+    const UID_B: &str = "ffeeddccbbaa99887766554433221100";
+
+    fn with_inputs(n: usize) -> Patch {
+        let mut p = patch();
+        p.inputs = (1..=n).map(|i| format!("In {i}")).collect();
+        p
+    }
+
+    fn send(id: u32, name: &str, uid: &str, session: u64, group_last: u8) -> SendStream {
+        SendStream {
+            id,
+            uid: uid.to_string(),
+            session_id: session,
+            name: name.to_string(),
+            enabled: true,
+            group: Ipv4Addr::new(239, 69, 0, group_last),
+            port: SEND_PORT,
+            sources: vec![1, 2],
+            format: Format::default(),
+        }
+    }
+
+    #[test]
+    fn a_version_1_patch_migrates_to_2_and_keeps_what_it_had() {
+        let mut p = patch();
+        p.version = 1;
+        p.add(sub(1, "a", &[(1, 1)])).unwrap();
+        let before = p.clone();
+        assert_eq!(p.migrate(), Some(1));
+        assert_eq!(p.version, 2);
+        assert_eq!(p.subscriptions, before.subscriptions);
+        assert_eq!(p.outputs, before.outputs);
+        assert_eq!(p.last_id, before.last_id);
+        assert!(p.sends.is_empty() && p.inputs.is_empty() && p.input_device.is_none());
+        assert_eq!(p.migrate(), None);
+    }
+
+    #[test]
+    fn the_default_format_is_l24_48k_1_ms() {
+        let f = Format::default();
+        assert_eq!(
+            (f.encoding.as_str(), f.sample_rate, f.frames_per_packet),
+            ("L24", 48_000, 48)
+        );
+    }
+
+    #[test]
+    fn sources_keep_their_order_and_nine_unknown_or_none_are_refused() {
+        let p = with_inputs(8);
+        assert_eq!(p.check_sources(&[3, 1, 2]), Ok(()));
+        assert_eq!(p.check_sources(&[1, 2, 3, 4, 5, 6, 7, 8]), Ok(()));
+        assert_eq!(
+            p.check_sources(&[1, 2, 3, 4, 5, 6, 7, 8, 1]),
+            Err(PatchError::BadSources)
+        );
+        assert_eq!(p.check_sources(&[]), Err(PatchError::BadSources));
+        assert_eq!(p.check_sources(&[1, 9]), Err(PatchError::UnknownSource(9)));
+        assert_eq!(p.check_sources(&[0]), Err(PatchError::UnknownSource(0)));
+        let mut q = with_inputs(4);
+        q.add_send(send(1, "s", UID_A, 7, 1)).unwrap();
+        let mut again = send(2, "t", UID_B, 8, 2);
+        again.sources = vec![4, 2, 3];
+        q.add_send(again).unwrap();
+        assert_eq!(q.send(2).unwrap().sources, vec![4, 2, 3]);
+    }
+
+    #[test]
+    fn a_seventeenth_send_is_refused() {
+        let mut p = with_inputs(2);
+        for n in 1..=16u32 {
+            let uid = format!("{n:032x}");
+            p.add_send(send(n, &format!("s{n}"), &uid, u64::from(n), n as u8))
+                .unwrap();
+        }
+        let uid = format!("{:032x}", 17);
+        assert_eq!(
+            p.add_send(send(17, "s17", &uid, 17, 17)),
+            Err(PatchError::TooManySends)
+        );
+        assert_eq!(p.sends.len(), 16);
+    }
+
+    #[test]
+    fn two_sends_never_share_a_group_session_or_name() {
+        let mut p = with_inputs(2);
+        p.add_send(send(1, "a", UID_A, 7, 1)).unwrap();
+        assert_eq!(
+            p.add_send(send(2, "a", UID_B, 8, 2)),
+            Err(PatchError::DuplicateSendName)
+        );
+        assert_eq!(
+            p.add_send(send(2, "b", UID_B, 7, 2)),
+            Err(PatchError::BadId(2))
+        );
+        assert_eq!(
+            p.add_send(send(2, "b", UID_B, 8, 1)),
+            Err(PatchError::BadId(2))
+        );
+        assert_eq!(
+            p.add_send(send(2, "b", UID_A, 8, 2)),
+            Err(PatchError::BadId(2))
+        );
+        assert_eq!(p.sends.len(), 1);
+        p.add_send(send(2, "b", UID_B, 8, 2)).unwrap();
+    }
+
+    #[test]
+    fn a_send_id_must_be_above_every_id_and_is_not_reused() {
+        let mut p = with_inputs(2);
+        p.add(sub(1, "a", &[])).unwrap();
+        assert_eq!(
+            p.add_send(send(1, "s", UID_A, 7, 1)),
+            Err(PatchError::BadId(1))
+        );
+        p.add_send(send(2, "s", UID_A, 7, 1)).unwrap();
+        assert_eq!(p.last_id, 2);
+        p.remove_send(2).unwrap();
+        assert_eq!(p.next_id(), 3);
+        assert_eq!(p.remove_send(2), Err(PatchError::UnknownId(2)));
+    }
+
+    #[test]
+    fn a_group_is_picked_in_the_range_and_not_one_in_use() {
+        let mut p = with_inputs(2);
+        let g = p.pick_group(&mut || 0);
+        assert_eq!(g, Ipv4Addr::new(239, 69, 0, 1));
+        p.add_send(SendStream {
+            group: g,
+            ..send(1, "a", UID_A, 7, 1)
+        })
+        .unwrap();
+        assert_eq!(p.pick_group(&mut || 0), Ipv4Addr::new(239, 69, 0, 2));
+        let last = p.pick_group(&mut || u32::MAX);
+        let o = last.octets();
+        assert_eq!((o[0], o[1]), (239, 69));
+        assert!(!(o[2] == 0 && o[3] == 0) && o[3] != 255, "{last}");
+        for r in [1u32, 12345, 65023, 65024, 65025, u32::MAX] {
+            let g = p.pick_group(&mut || r).octets();
+            assert!(g[3] >= 1 && g[3] <= 254, "{g:?}");
+        }
+    }
+
+    #[test]
+    fn validate_refuses_what_a_send_may_not_be() {
+        let good = {
+            let mut p = with_inputs(2);
+            p.add_send(send(1, "a", UID_A, 7, 1)).unwrap();
+            p.add_send(send(2, "b", UID_B, 8, 2)).unwrap();
+            p
+        };
+        let mut p = good.clone();
+        p.last_id = 0;
+        assert_eq!(p.validate(), Ok(()));
+        assert_eq!(p.last_id, 2);
+        let breaks: [fn(&mut Patch); 14] = [
+            |p| p.sends[1].id = 1,
+            |p| p.sends[1].uid = UID_A.into(),
+            |p| p.sends[1].session_id = 7,
+            |p| p.sends[1].group = Ipv4Addr::new(239, 69, 0, 1),
+            |p| p.sends[1].name = "a".into(),
+            |p| p.sends[1].sources = vec![3],
+            |p| p.sends[1].sources = vec![],
+            |p| p.sends[1].sources = vec![1; 9],
+            |p| p.sends[1].uid = "xyz".into(),
+            |p| p.sends[1].session_id = 0,
+            |p| p.sends[1].session_id = u64::from(u32::MAX) + 1,
+            |p| p.sends[1].name = String::new(),
+            |p| p.sends[1].id = 0,
+            (|p| {
+                p.add(sub(2, "x", &[])).unwrap_err();
+                p.subscriptions.push(sub(2, "x", &[]));
+            }),
+        ];
+        for (i, b) in breaks.iter().enumerate() {
+            let mut p = good.clone();
+            b(&mut p);
+            assert!(p.validate().is_err(), "break {i}");
+        }
+        let mut p = with_inputs(2);
+        for n in 1..=17u32 {
+            let uid = format!("{n:032x}");
+            p.sends
+                .push(send(n, &format!("s{n}"), &uid, u64::from(n), n as u8));
+        }
+        assert!(p.validate().is_err());
+    }
+
+    #[test]
+    fn an_unsupported_format_is_kept() {
+        let mut p = with_inputs(2);
+        let mut s = send(1, "a", UID_A, 7, 1);
+        s.format = Format {
+            encoding: "L16".into(),
+            sample_rate: 96_000,
+            frames_per_packet: 12,
+        };
+        p.add_send(s.clone()).unwrap();
+        assert_eq!(p.validate(), Ok(()));
+        assert_eq!(p.send(1).unwrap().format, s.format);
     }
 }
