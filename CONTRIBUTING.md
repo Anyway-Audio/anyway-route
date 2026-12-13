@@ -29,3 +29,16 @@ have the right to submit it under this project's licence.
 Do not copy code from closed or differently licensed patching and routing
 products, and do not paste text from the standards. Describe behaviour in
 your own words and say where you learned it.
+
+## Before you open a pull request
+
+CI runs these three commands on Linux (Fedora, with `alsa-lib-devel`
+installed) and on macOS; run them first:
+
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets -- -D warnings
+    cargo test --workspace
+
+Some tests send a stream to a multicast group and expect to hear it on the
+same network interface. They need a machine with a network interface that
+has an address, and they return without testing anything when there is none.
