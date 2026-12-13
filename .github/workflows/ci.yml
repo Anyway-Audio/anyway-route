@@ -63,7 +63,7 @@ jobs:
       - name: Lints
         run: cargo clippy --workspace --all-targets -- -D warnings
       # These tests send a stream or an announcement to a multicast group
-      # and expect to hear it on the same interface (fifteen in
+      # and expect to hear it on the same interface (sixteen in
       # crates/cielo/tests/whole_engine.rs, six of the runner's own and five
       # of the send runner's). GitHub's macOS runners do not deliver that, so
       # they are left out here; the Linux job runs them, and so does a Mac on
@@ -96,6 +96,7 @@ jobs:
           --skip a_send_is_heard_in_its_channel_order
           --skip a_restarted_engine_sends_with_the_same_session_and_group
           --skip a_disabled_send_is_withdrawn
+          --skip a_deleted_send_is_withdrawn
           --skip a_new_store_sends_the_default_stream_at_once
 
   sign-off:

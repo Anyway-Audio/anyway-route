@@ -1701,10 +1701,21 @@ fn a_restarted_engine_sends_with_the_same_session_and_group() {
 
 #[test]
 fn a_disabled_send_is_withdrawn() {
+    a_send_is_withdrawn_by("send-withdrawn", false);
+}
+
+#[test]
+fn a_deleted_send_is_withdrawn() {
+    a_send_is_withdrawn_by("send-deleted", true);
+}
+
+/// A send that is heard is disabled (Stop over AES70) or deleted (DeleteEndpoint): a SAP
+/// deletion goes out within 2 s, the receiver's directory drops it and the packets stop.
+fn a_send_is_withdrawn_by(tag: &str, delete: bool) {
     let lo = Ipv4Addr::LOCALHOST;
     let mut tap = SapTap::start(lo);
     let mut watcher = Watcher::start(lo);
-    let dir = Dir::new("send-withdrawn");
+    let dir = Dir::new(tag);
     let core = strict_core(&dir, "");
     let rt = runtime();
     let served = serve_sender(&rt, &core);
@@ -1724,10 +1735,13 @@ fn a_disabled_send_is_withdrawn() {
     std::thread::sleep(Duration::from_millis(100));
     assert_ne!(reader.head(), Some(moving), "no packets were arriving");
 
-    // Disabled over AES70.
-    let () = controller
-        .call(t, mta::APPLY_ENDPOINT_COMMAND, &(id, EpCommand::Stop))
-        .unwrap();
+    if delete {
+        let () = controller.call(t, mta::DELETE_ENDPOINT, &(id,)).unwrap();
+    } else {
+        let () = controller
+            .call(t, mta::APPLY_ENDPOINT_COMMAND, &(id, EpCommand::Stop))
+            .unwrap();
+    }
     let began = Instant::now();
     // A SAP deletion goes out, within 2 s, as the packets stop: not left to time out.
     while !tap.deleted(session_id) {
@@ -1740,8 +1754,12 @@ fn a_disabled_send_is_withdrawn() {
         tap.poll();
     }
     watcher.until("the receiver's directory drops it", |e| is_lost(e, &key));
-    assert_eq!(controller.status(t, id), EpState::NotReady);
-    assert_eq!(send_fine(&core, id), Some(SendFine::Disabled));
+    if delete {
+        assert!(lock(&core).patch().send(id).is_none() && send_fine(&core, id).is_none());
+    } else {
+        assert_eq!(controller.status(t, id), EpState::NotReady);
+        assert_eq!(send_fine(&core, id), Some(SendFine::Disabled));
+    }
     // The packets have stopped: the newest frame received stands still.
     std::thread::sleep(Duration::from_millis(300));
     let stopped = reader.head();
