@@ -30,6 +30,11 @@ bytes were not copied; if the copy cannot be written the save fails and `patch.t
 it was. A migrated file is not given a send: only a patch file made
 for the first time gets the default send. A file with a version above 2 is refused.
 
+**Going back to an older Cielo.** A Cielo that only knows version 1 cannot read a version 2
+file: it starts with an empty patch, says so, and does not overwrite the file. To return to it,
+stop Cielo and copy `patch.toml.v1` (the exact version 1 bytes, kept at the first save) over
+`patch.toml`; whatever was added since (every send, and any change to subscriptions) is lost.
+
 A field this Cielo does not know, in a version 2 file, is read past and dropped at the next
 save. That is why every field added to the format raises `version`.
 
@@ -90,6 +95,12 @@ One stream the engine sends from the input device.
 | `port` | The UDP port, 1 to 65535. Cielo makes it 5004. |
 | `sources` | The inputs the stream carries, 1-based, in the order of its channels: 1 to 8 of them, each an input in `inputs`. An input may be picked by more than one send, and the same input may appear more than once in one send. |
 | `[send.format]` | `encoding` (`"L24"`), `sample_rate` (48000) and `frames_per_packet` (48, which is 1 ms at 48 kHz). Any field left out takes that value. A format this Cielo cannot send is kept as it is, not refused. |
+
+**The default send's address** is picked when the store is made (or when its inputs are
+first known), before discovery has run, so the rule that a group be one no announced stream uses
+cannot apply to it: only the groups of the store's own sends are avoided. If another stream is
+announced at its address, it reads `conflict` (see [aes70.md](aes70.md)) and is given another
+with the re-pick, as any send is.
 
 **The default send.** One send is made for a store that has never had one, at the first moment
 both are known: the sound input device's inputs and the computer's name (the send's `name`).
