@@ -234,7 +234,7 @@ group: 239.69.12.34:5004
 ## Cielo: the extension
 
 What the standard class has no place for is in one extension class, **CieloSubscriptions**
-(class version 2: version 1 had only the subscription members, whose IDs are unchanged), derived
+(class version 2: version 1 held only GetStates, GetHistory, States and HistoryAdded, whose IDs are unchanged; the members for sends, device states and counters, marked version 2 below, came after it, and no release was tagged with a version 1 that had GetCounters), derived
 from OcaAgent (it also answers GetLabel "Cielo", GetOwner and GetPath). Its class ID is
 OcaAgent's, `1.2`, followed by the proprietary fields `65535`, the organisation ID in two
 fields, and `1` (see "Provisional", below). Values are in OCP.1's encoding: big-endian
@@ -516,7 +516,7 @@ settles them. They may change:
 - the extension's method 3.4 GetDeviceStates and property 3.3 DeviceStates (class version 2)
 - the extension's method 3.5 RepickSendGroup (class version 2)
 - the extension's method 3.6 GetCounters and property 3.4 Counters (class version 2)
-- the extension's class version is 2 for the members marked so; version 1 had the others, whose IDs are unchanged
+- the extension's class version is 2; the members marked version 2 here are the ones added after version 1 (GetStates, GetHistory, States and HistoryAdded), whose IDs are unchanged
 - the receive counts read by GetCounters, and the rule for a dropout (audio not played for 20 ms or more while receiving, at most one history line every 10 s), are Cielo's own
 - the adaptation data formats "cielo-stream 1" and "cielo-send 1" are Cielo's own, not taken from AES70's AES67 adaptation
 - a send's fine state numbers (SendFine's order, 0 disabled to 10 conflict) and flag bits (1 high latency, 2 own clock, 4 packets failing, 8 serving as the PTP master) are Cielo's own

@@ -31,7 +31,7 @@ Building needs the Rust toolchain.
 cargo build --release -p cielo-cli        # makes target/release/cielo
 
 cielo devices                             # the output and input devices
-cielo run --interface <interface address> [--device <part of its name>] [--input-device <part of its name>] [--patch <file>]
+cielo run --interface <interface address> [--device <part of its name>] [--input-device <part of its name>] [--send-on-wifi] [--send-own-clock] [--patch <file>]
 ```
 
 `cielo run` names the outputs of a new patch from the sound device ("Out 1", "Out 2", ...) and its inputs from the input device ("In 1", "In 2", ...), gives a new patch one send of inputs 1 and 2 named after the computer, says where its patch file is and where AES70 listens (port 65000 unless `--port` says otherwise), and prints each line of its history as it happens, until Ctrl-C. `--device` and `--input-device` are saved to the patch when they differ from it. `--send-on-wifi` and `--send-own-clock` are for this run only, never saved. At Ctrl-C every send is withdrawn, so receivers are told at once that it went. Add `--dns-server <ip:port> --dns-domain <domain>` to find streams without multicast. The patch file is described in [docs/patch-file.md](docs/patch-file.md).

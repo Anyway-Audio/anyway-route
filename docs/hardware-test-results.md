@@ -103,6 +103,12 @@ No test at all, on hardware or off it, covers:
 - the grandmaster-change path: a new grandmaster updating the description the engine reports
   (`StreamInfo::follow_grandmaster`) and the send machine's Slewed and Stepped handling in the
   engine (the machine's rules are tested alone, the engine's call of them is not);
+- the real PTP service of a send: the engine's lock-loss hold and what it holds back are tested
+  against a clock the test sets, and a service that cannot start is tested (the engine says so
+  and the send waits for a clock), but a `PtpService` that starts, locks and loses its lock is
+  not, since PTP binds ports 319 and 320, which needs a capability the tests do not assume; the
+  engine's reading of its status (`send_ptp_state` of its role and clock) is tested only as the
+  pure mapping;
 - the real link kind: the tests read the link through a fake; `net::link_kind` on a real wired,
   Wi-Fi or unknown interface is not tested, nor the change of one while the engine runs.
 

@@ -41,7 +41,7 @@ pub const PROVISIONAL: &[&str] = &[
     "the extension's method 3.4 GetDeviceStates and property 3.3 DeviceStates (class version 2)",
     "the extension's method 3.5 RepickSendGroup (class version 2)",
     "the extension's method 3.6 GetCounters and property 3.4 Counters (class version 2)",
-    "the extension's class version is 2 for the members marked so; version 1 had the others, whose IDs are unchanged",
+    "the extension's class version is 2; the members marked version 2 here are the ones added after version 1 (GetStates, GetHistory, States and HistoryAdded), whose IDs are unchanged",
     "the receive counts read by GetCounters, and the rule for a dropout (audio not played for 20 ms or more while receiving, at most one history line every 10 s), are Cielo's own",
     "the adaptation data formats \"cielo-stream 1\" and \"cielo-send 1\" are Cielo's own, not taken from AES70's AES67 adaptation",
     "a send's fine state numbers (SendFine's order, 0 disabled to 10 conflict) and flag bits (1 high latency, 2 own clock, 4 packets failing, 8 serving as the PTP master) are Cielo's own",
