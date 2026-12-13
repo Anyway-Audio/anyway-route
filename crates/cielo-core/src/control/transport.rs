@@ -588,10 +588,10 @@ impl OcaMediaTransportApplication for Transport {
         Ok(1)
     }
 
-    /// One number for both directions, so the smaller: a send's MAX_SEND_CHANNELS. A
-    /// subscription's map takes up to MAX_CHANNELS.
+    /// One number for both directions: what a subscription takes, MAX_CHANNELS. A send takes
+    /// at most MAX_SEND_CHANNELS, and a map past that is refused.
     fn get_max_channels_per_endpoint(&mut self, _cx: &mut Context<'_>) -> Result<u16, OcaStatus> {
-        Ok(MAX_SEND_CHANNELS as u16)
+        Ok(MAX_CHANNELS)
     }
 
     fn get_endpoints(

@@ -50,7 +50,7 @@ pub const PROVISIONAL: &[&str] = &[
     "the transport object answers GetOwner and GetPath as aes70-device's agents do: the block holding it (the root block, 100), and a path from the root block's member down that leaves the root block out",
     "ErrorHalt's error codes are Cielo's own: 1 a name conflict, 2 a format the engine cannot play, 3 a send's format the engine cannot send, 4 a send's address another origin announces",
     "a send's endpoint status: disabled reads NotReady, opening Connected, sending Running, an unsendable format ErrorHalt 3, a conflict ErrorHalt 4, and every other state (no network, needs a wired network, no PTP clock, no input device, an input beyond the device's, failed) Ready",
-    "GetMaxChannelsPerEndpoint answers one number for both directions, the smaller: a send's 8; a subscription's map takes up to 64 channels",
+    "GetMaxChannelsPerEndpoint answers one number for both directions, a subscription's 64; a send takes at most 8, and a ninth channel in a send's map is ParameterOutOfRange",
     "AddEndpoint does not use the stream mode it is given, in either direction: a subscription's comes from its description, a send's from its stored format",
     "a send has no second path: AddEndpoint of an output endpoint with a non-zero redundant set ID is ParameterOutOfRange",
     "a second path's endpoint reads NotReady: only the first path is run",

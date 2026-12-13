@@ -64,7 +64,7 @@ had it.
 | GetPorts, GetPortName | One port per output: direction Output, index = the output's number, name = the output's name; then one per input of the input device: direction Input, index = the input's number, name = the input's name. |
 | GetMaxEndpointCounts | 16 output endpoints (sends), 32 input endpoints (subscriptions), in the model's order: MaxOutputCount, then MaxInputCount. |
 | GetMaxPortsPerChannel | 1. |
-| GetMaxChannelsPerEndpoint | 8: one number for both directions, so the smaller, a send's. A subscription's map takes up to 64 stream channels. |
+| GetMaxChannelsPerEndpoint | 64, what a subscription takes: one number for both directions. A send takes at most 8 channels; a ninth channel in a send's map is refused with ParameterOutOfRange. |
 | GetEndpoints, GetEndpoint | One endpoint per stored path, then one per send (below). ID = the subscription's ID (or its second path's); external ID = the sender's identity as UTF-8 text, or empty; direction Input; user label; channel map (dynamic); adaptation data (below); redundant set ID; the stream mode holds the sample rate and channel count of the last known description, when there is one. Other fields are empty or zero. |
 | AddEndpoint | Adds a subscription and answers it as stored, with its new ID; an endpoint with direction Output adds a send (below). The adaptation data must name a stream (else ParameterError); a description in it must carry at most 64 channels (else ParameterOutOfRange: such a stream is never received); every port in the map must exist and every channel be 1 to 64 (else ParameterOutOfRange); the text must fit the limits below. An initial status of NotReady stores it disabled; any other, enabled. A non-zero redundant set ID that a subscription with one path already has adds that subscription's second path instead. |
 | DeleteEndpoint | Removes the subscription or the send, or, given a second path's ID, only that path. |
@@ -294,7 +294,7 @@ settles them. They may change:
 - the transport object answers GetOwner and GetPath as aes70-device's agents do: the block holding it (the root block, 100), and a path from the root block's member down that leaves the root block out
 - ErrorHalt's error codes are Cielo's own: 1 a name conflict, 2 a format the engine cannot play, 3 a send's format the engine cannot send, 4 a send's address another origin announces
 - a send's endpoint status: disabled reads NotReady, opening Connected, sending Running, an unsendable format ErrorHalt 3, a conflict ErrorHalt 4, and every other state (no network, needs a wired network, no PTP clock, no input device, an input beyond the device's, failed) Ready
-- GetMaxChannelsPerEndpoint answers one number for both directions, the smaller: a send's 8; a subscription's map takes up to 64 channels
+- GetMaxChannelsPerEndpoint answers one number for both directions, a subscription's 64; a send takes at most 8, and a ninth channel in a send's map is ParameterOutOfRange
 - AddEndpoint does not use the stream mode it is given, in either direction: a subscription's comes from its description, a send's from its stored format
 - a send has no second path: AddEndpoint of an output endpoint with a non-zero redundant set ID is ParameterOutOfRange
 - a second path's endpoint reads NotReady: only the first path is run

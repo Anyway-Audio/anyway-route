@@ -293,8 +293,8 @@ fn the_ports_are_the_patch_outputs() {
     let (channels,): (u16,) = p
         .call(&mut dev, t, mta::GET_MAX_CHANNELS_PER_ENDPOINT, &())
         .unwrap();
-    // One number for both directions: the smaller, a send's 8 (a subscription's map takes 64).
-    assert_eq!(channels, 8);
+    // One number for both directions: a subscription's 64 (a send takes 8).
+    assert_eq!(channels, 64);
 }
 
 #[test]
