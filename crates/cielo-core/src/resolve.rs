@@ -6,7 +6,19 @@
 //! side observed and the passing of time, what each subscription should do and what state it is
 //! in. Pure: no I/O, no threads, no clock but the `now_ms` each call is given.
 //!
-//! Each numbered rule of the design is marked `Rule N` where it is applied.
+//! Each numbered rule of the design is marked `Rule N` where it is applied. Rules added after
+//! the design are stated here, where their tests look for them:
+//!
+//! - **Rule 7, moving while missing.** A missing streak runs from the moment a subscription last
+//!   had audio until it has audio again. Within one streak, a session is moved to an address it
+//!   left less than [`REJOIN_MISSING_MS`] ago only once that time has passed; the first move of a
+//!   streak is made at once. A move is remembered (the patch's description changed) only once
+//!   packets arrive at the new address; until then the stored description stays what it was (a
+//!   change of identity or name found with the move is stored at once, with the old
+//!   description). "moved to" is said at most once per address per streak; going back to an
+//!   address already moved to in the streak keeps the state Missing and says once that the
+//!   addresses are tried in turn. So two silent announcers of one name are tried in turn at most
+//!   once every 30 s, and nothing is written to the patch until one of them sends.
 
 use std::collections::BTreeMap;
 
@@ -31,6 +43,25 @@ const CLOCK_CHANGED_MS: u64 = 10_000;
 pub const REJOIN_MISSING_MS: u64 = 30_000;
 /// Rule 16: the most sources held; a new one past this is not looked at.
 pub const MAX_SOURCES: usize = 1024;
+
+/// A stream's address: destination and port.
+type Address = (std::net::Ipv4Addr, u16);
+
+fn address(s: &StreamInfo) -> Address {
+    (s.destination, s.port)
+}
+
+/// Rule 7: one missing streak, from the last audio until audio again.
+struct Streak {
+    /// When the subscription last had audio (or was joined), as rule 9 counts it.
+    since_ms: u64,
+    /// Each address left in this streak, and when.
+    left: Vec<(Address, u64)>,
+    /// The addresses "moved to" has been said for.
+    moved_said: Vec<Address>,
+    /// That the addresses are tried in turn has been said.
+    turns_said: bool,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fine {
@@ -178,6 +209,8 @@ struct Joined {
     unlocked_since_ms: Option<u64>,
     /// Rule 9: when to leave and join again while missing.
     rejoin_at_ms: Option<u64>,
+    /// Rule 7: the description to remember once packets arrive here (it moved here).
+    pending: Option<(String, StreamInfo)>,
 }
 
 /// Per subscription: the stored facts, the current state and its timers.
@@ -198,6 +231,8 @@ struct Sub {
     ptp_usable: bool,
     /// Rule 9: "joining again" has been said in this streak of missing.
     rejoin_said: bool,
+    /// Rule 7: the current missing streak, if any.
+    streak: Option<Streak>,
     clock_changed_until_ms: Option<u64>,
     /// Rule 8: the last sighting did not fit, so the stored description is known to be out of date.
     misfit_seen: Option<String>,
@@ -237,6 +272,7 @@ impl Sub {
             ptp_locked: false,
             ptp_usable: false,
             rejoin_said: false,
+            streak: None,
             clock_changed_until_ms: None,
             misfit_seen: None,
             state: State {
@@ -268,6 +304,7 @@ impl Sub {
             let old = std::mem::replace(&mut self.name, s.name.clone());
             self.identity = None;
             self.misfit_seen = None;
+            self.streak = None;
             (self.stored_sdp, self.stored) = parse_stored(given, &s.name);
             self.state.flags.unit_replaced = false;
             self.state.flags.renamed = false;
@@ -377,7 +414,27 @@ impl Sub {
             retry_at_ms: None,
             unlocked_since_ms: None,
             rejoin_at_ms: None,
+            pending: None,
         });
+    }
+
+    /// Rule 7: within a streak, notes that the joined address is being left now.
+    fn note_left(&mut self, now: u64) {
+        if let (Some(streak), Some(j)) = (self.streak.as_mut(), self.joined.as_ref()) {
+            let at = address(&j.stream);
+            streak.left.retain(|(a, _)| *a != at);
+            streak.left.push((at, now));
+        }
+    }
+
+    /// Rule 7: whether a move to this address may be made now.
+    fn may_try(&self, stream: &StreamInfo, now: u64) -> bool {
+        let to = address(stream);
+        self.streak.as_ref().is_none_or(|s| {
+            s.left
+                .iter()
+                .all(|(a, t)| *a != to || now.saturating_sub(*t) >= REJOIN_MISSING_MS)
+        })
     }
 
     /// Joins the same stream again (the runner fades); the state shown carries on.
@@ -420,6 +477,13 @@ impl Sub {
         if now.saturating_sub(since) > MISSING_AFTER_MS {
             j.missing_since_ms = since;
             j.rejoin_at_ms = Some(since + REJOIN_MISSING_MS);
+            // Rule 7: a streak starts with the first silence since audio.
+            self.streak.get_or_insert(Streak {
+                since_ms: since,
+                left: Vec::new(),
+                moved_said: Vec::new(),
+                turns_said: false,
+            });
             self.set_fine(Fine::Missing, "missing");
         }
     }
@@ -527,6 +591,9 @@ enum Target<'a> {
     Follow(&'a Source, Why),
     /// Rule 6: keep the session as it is; another source has the name.
     Stay,
+    /// Rule 7: missing, and the one other address was left too recently: keep the session as it
+    /// is for now.
+    Wait,
     Conflict,
     Nothing,
 }
@@ -554,7 +621,7 @@ fn best<'a>(sub: &Sub, group: &[&'a Source]) -> &'a Source {
 }
 
 /// Rules 2 to 7: which sighted source a subscription follows.
-fn choose<'a>(sub: &Sub, sources: &'a [Source]) -> Target<'a> {
+fn choose<'a>(sub: &Sub, sources: &'a [Source], now: u64) -> Target<'a> {
     let named: Vec<&Source> = sources
         .iter()
         .filter(|s| s.stream.name == sub.name)
@@ -612,6 +679,10 @@ fn choose<'a>(sub: &Sub, sources: &'a [Source]) -> Target<'a> {
                         .filter(|g| !same_address(&g[0].stream, &j.stream))
                         .collect();
                     if let [one] = others.as_slice() {
+                        // Within one streak, not back to an address left under 30 s ago.
+                        if !sub.may_try(&one[0].stream, now) {
+                            return Target::Wait;
+                        }
                         return follow(one);
                     }
                 }
@@ -681,7 +752,7 @@ fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mu
         sub.set_conflict(false);
         return sub.set_fine(Fine::NoOutputs, "no outputs");
     }
-    let target = match choose(sub, sources) {
+    let target = match choose(sub, sources, now) {
         Target::Follow(source, why) if holds_against(sub, source, why) => Target::Stay,
         other => other,
     };
@@ -692,6 +763,7 @@ fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mu
             sub.set_fine(Fine::Conflict, "conflict: two sources have this name");
         }
         Target::Stay => sub.set_conflict(true),
+        Target::Wait => {}
         Target::Follow(source, why) => {
             sub.set_conflict(addresses_named(&sub.name, sources) > 1);
             follow(sub, source, why, now, acts);
@@ -721,6 +793,7 @@ fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mu
                     {
                         return;
                     }
+                    sub.note_left(now);
                     sub.leave(acts);
                     let identity = sub.identity.clone();
                     sub.join(acts, stored, identity, None, now);
@@ -781,17 +854,42 @@ fn follow(sub: &mut Sub, source: &Source, why: Why, now: u64, acts: &mut Vec<Act
         sub.name = n.clone();
         remember = true;
     }
-    let remember = remember.then(|| Action::Remember {
-        id: sub.id,
-        sdp: sdp.clone(),
-        identity,
-        name,
-        last_ptp: None,
-    });
-    if remember.is_some() {
-        sub.stored_sdp = Some(sdp);
-        sub.stored = Some(stream.clone());
-    }
+    // Rule 7: a move (or a new sighting where it moved to, before its packets came) is
+    // remembered once packets arrive there; an identity or a name found with it is stored now,
+    // with the description stored before.
+    let moving = sub
+        .joined
+        .as_ref()
+        .is_some_and(|j| !same_address(&j.stream, &stream) || j.pending.is_some());
+    let mut pending = None;
+    let remember = match &sub.stored_sdp {
+        Some(old) if moving => {
+            if old != &sdp {
+                pending = Some((sdp.clone(), stream.clone()));
+            }
+            (identity.is_some() || name.is_some()).then(|| Action::Remember {
+                id: sub.id,
+                sdp: old.clone(),
+                identity,
+                name,
+                last_ptp: None,
+            })
+        }
+        _ => {
+            let remember = remember.then(|| Action::Remember {
+                id: sub.id,
+                sdp: sdp.clone(),
+                identity,
+                name,
+                last_ptp: None,
+            });
+            if remember.is_some() {
+                sub.stored_sdp = Some(sdp);
+                sub.stored = Some(stream.clone());
+            }
+            remember
+        }
+    };
 
     let other_unit = matches!(why, Why::Replaced | Why::RenamedFollow);
     let key = Some(source.key.clone());
@@ -802,13 +900,36 @@ fn follow(sub: &mut Sub, source: &Source, why: Why, now: u64, acts: &mut Vec<Act
         }
         // Rule 7: it moved.
         Some(j) if !same_address(&j.stream, &stream) => {
+            let to = address(&stream);
             let line = format!("moved to {}:{}", stream.destination, stream.port);
+            sub.note_left(now);
             sub.leave(acts);
             sub.join(acts, stream, source.identity.clone(), key, now);
-            if sub.state.fine == Fine::Found {
-                sub.say(line);
-            } else {
-                sub.set_fine(Fine::Found, line);
+            match sub.streak.as_mut() {
+                // Back to an address already moved to in this streak: still missing.
+                Some(streak) if streak.moved_said.contains(&to) => {
+                    if let Some(j) = sub.joined.as_mut() {
+                        j.missing_since_ms = streak.since_ms;
+                        j.rejoin_at_ms = Some(now + REJOIN_MISSING_MS);
+                    }
+                    if !streak.turns_said {
+                        streak.turns_said = true;
+                        sub.lines.push(format!(
+                            "silent at every address with this name: trying each in turn, at most every {} s",
+                            REJOIN_MISSING_MS / 1000
+                        ));
+                    }
+                }
+                streak => {
+                    if let Some(streak) = streak {
+                        streak.moved_said.push(to);
+                    }
+                    if sub.state.fine == Fine::Found {
+                        sub.say(line);
+                    } else {
+                        sub.set_fine(Fine::Found, line);
+                    }
+                }
             }
         }
         // Rule 3 and 5: another unit at the same address; or a new format there.
@@ -825,6 +946,11 @@ fn follow(sub: &mut Sub, source: &Source, why: Why, now: u64, acts: &mut Vec<Act
         Some(j) => {
             j.stream = stream;
             j.key = key;
+        }
+    }
+    if moving {
+        if let Some(j) = sub.joined.as_mut() {
+            j.pending = pending;
         }
     }
     acts.extend(remember);
@@ -947,11 +1073,28 @@ impl Resolver {
         let missing_since = j.missing_since_ms;
         let fresh = report.packet_age_ms.is_some_and(|a| a <= MISSING_AFTER_MS);
         let was_missing = sub.state.fine == Fine::Missing;
+        // Rule 7: packets at the address it moved to: now it is remembered.
+        if fresh {
+            if let Some((sdp, stream)) = j.pending.take() {
+                if sub.stored_sdp.as_deref() != Some(sdp.as_str()) {
+                    acts.push(Action::Remember {
+                        id: sub.id,
+                        sdp: sdp.clone(),
+                        identity: None,
+                        name: None,
+                        last_ptp: None,
+                    });
+                }
+                sub.stored_sdp = Some(sdp);
+                sub.stored = Some(stream);
+            }
+        }
         if report.playing && fresh {
             if let Some(j) = sub.joined.as_mut() {
                 j.rejoin_at_ms = None;
             }
             sub.rejoin_said = false;
+            sub.streak = None;
             match sub.state.fine {
                 Fine::Found => sub.set_fine(Fine::Receiving, "receiving"),
                 Fine::Missing => {
@@ -1018,7 +1161,9 @@ impl Resolver {
         for sub in self.subs.values_mut() {
             let was_missing = sub.state.fine == Fine::Missing;
             sub.check_missing(now_ms);
-            if !was_missing && sub.state.fine == Fine::Missing {
+            // Rule 7: while missing, a move held back for 30 s may be due.
+            let moves_due = was_missing && sub.joined.is_some() && sub.streak.is_some();
+            if sub.state.fine == Fine::Missing && (!was_missing || moves_due) {
                 evaluate(sub, &self.sources, self.device_present, now_ms, &mut acts);
             }
             sub.check_timers(&mut acts, now_ms);

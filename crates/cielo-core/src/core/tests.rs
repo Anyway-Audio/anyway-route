@@ -209,10 +209,13 @@ fn a_failed_save_changes_nothing_for_every_edit() {
 }
 
 /// The stream is announced again on another port by its announcer: it moved.
+/// The stream moves to another port, and its packets arrive there (resolver rule 7: a move is
+/// remembered once they do).
 fn move_to(c: &mut Core, now: u64, unix: u64, port: u16) {
     let mut s = sighting("Stream A");
     s.stream.port = port;
     c.found(now, unix, s);
+    c.report(now, unix, 1, heard(1));
 }
 
 fn unsaved_lines(c: &Core) -> usize {

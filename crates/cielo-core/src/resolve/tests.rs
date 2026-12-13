@@ -489,12 +489,24 @@ fn when_the_old_unit_is_renamed_and_another_has_the_name_the_name_is_followed() 
     assert!(sim.flags(1).renamed);
     assert!(!sim.flags(1).unit_replaced);
     assert!(said(&acts, 1).unwrap().contains("renamed"));
+    // Rule 7: the identity is stored at once; the new description once packets arrive.
+    assert_eq!(
+        remembers(&acts),
+        vec![&Action::Remember {
+            id: 1,
+            sdp: s.to_sdp(),
+            identity: Some("unit-b".into()),
+            name: None,
+            last_ptp: None,
+        }]
+    );
+    let acts = sim.report(1, playing());
     assert_eq!(
         remembers(&acts),
         vec![&Action::Remember {
             id: 1,
             sdp: other.to_sdp(),
-            identity: Some("unit-b".into()),
+            identity: None,
             name: None,
             last_ptp: None,
         }]
@@ -636,10 +648,13 @@ fn a_stream_announced_again_at_a_new_address_is_left_and_joined_there() {
     let acts = sim.found(&moved, 10, None);
     assert!(matches!(acts[0], Action::Leave { id: 1 }), "{acts:?}");
     assert_eq!(joins(&acts), vec![&moved]);
-    assert_eq!(remembers(&acts).len(), 1);
+    // Remembered once packets arrive at the new address, not before.
+    assert!(remembers(&acts).is_empty(), "{acts:?}");
     assert_eq!(sim.fine(1), Fine::Found);
     assert!(said(&acts, 1).unwrap().contains("239.10.0.9:5006"));
     assert!(!sim.flags(1).name_conflict);
+    let acts = sim.report(1, playing());
+    assert_eq!(remembers(&acts).len(), 1, "{acts:?}");
 }
 
 #[test]
@@ -656,6 +671,89 @@ fn a_sender_back_from_a_new_address_is_followed_once_the_old_session_is_silent()
     let acts = sim.report(1, silent_for(2_999));
     assert_eq!(joins(&acts), vec![&back], "{acts:?}");
     assert_eq!(leaves(&acts), 1);
+}
+
+/// A session joined and running, with no packet heard yet.
+fn never_heard() -> Report {
+    Report {
+        packet_age_ms: None,
+        playing: false,
+        ..playing()
+    }
+}
+
+#[test]
+fn two_silent_announcers_are_tried_in_turn_at_most_every_thirty_seconds_and_nothing_is_saved() {
+    // A main and a spare both announce the name before a show; neither sends.
+    let a = stream("Desk Mix", "239.10.0.1", 5004);
+    let b = stream("Desk Mix", "239.10.0.2", 5004);
+    let mut sim = sim(&[sub(1, "Desk Mix", Some(&a))]);
+    sim.found(&a, 10, None);
+    sim.found(&b, 20, None);
+    let mut join_times = Vec::new();
+    let mut remembered = 0;
+    let mut lines = Vec::new();
+    for ms in (500..=300_000).step_by(500) {
+        let mut acts = sim.at(ms);
+        acts.extend(sim.report(1, never_heard()));
+        if ms % 30_000 == 0 {
+            // Both repeat their announcements.
+            acts.extend(sim.found(&a, 10, None));
+            acts.extend(sim.found(&b, 20, None));
+        }
+        join_times.extend(std::iter::repeat_n(ms, joins(&acts).len()));
+        remembered += remembers(&acts).len();
+        lines.extend(said(&acts, 1).map(str::to_string));
+    }
+    assert_eq!(remembered, 0, "nothing written to the patch: {lines:?}");
+    assert!(join_times.len() >= 3, "it does try both: {join_times:?}");
+    assert!(join_times.len() <= 11, "{join_times:?}");
+    // The first move is at once; after it, at most one every 30 s.
+    assert!(join_times[0] < 3_000, "{join_times:?}");
+    for pair in join_times.windows(2) {
+        assert!(pair[1] - pair[0] >= REJOIN_MISSING_MS, "{join_times:?}");
+    }
+    for address in ["239.10.0.1:5004", "239.10.0.2:5004"] {
+        let moved = lines
+            .iter()
+            .filter(|l| l.contains(&format!("moved to {address}")))
+            .count();
+        assert!(moved <= 1, "{address}: {lines:?}");
+    }
+    assert!(lines.len() <= 8, "{lines:?}");
+    assert_eq!(sim.fine(1), Fine::Missing);
+}
+
+#[test]
+fn a_move_to_a_sending_address_is_followed_at_once_and_remembered_when_audio_arrives() {
+    let a = stream("Desk Mix", "239.10.0.1", 5004);
+    let b = stream("Desk Mix", "239.10.0.2", 5004);
+    let mut sim = sim(&[sub(1, "Desk Mix", Some(&a))]);
+    sim.found(&a, 10, None);
+    sim.report(1, playing());
+    sim.found(&b, 20, None);
+    // A falls silent: B is joined at once, and nothing is stored yet.
+    sim.now = 3_000;
+    let acts = sim.report(1, silent_for(2_999));
+    assert_eq!(joins(&acts), vec![&b], "{acts:?}");
+    assert!(remembers(&acts).is_empty(), "{acts:?}");
+    assert!(said(&acts, 1).unwrap().contains("moved to 239.10.0.2:5004"));
+    // B's packets arrive: it is remembered, once.
+    sim.now = 3_500;
+    let acts = sim.report(1, playing());
+    assert_eq!(
+        remembers(&acts),
+        vec![&Action::Remember {
+            id: 1,
+            sdp: b.to_sdp(),
+            identity: None,
+            name: None,
+            last_ptp: None,
+        }]
+    );
+    assert_eq!(sim.fine(1), Fine::Receiving);
+    sim.now = 4_000;
+    assert!(remembers(&sim.report(1, playing())).is_empty());
 }
 
 #[test]
