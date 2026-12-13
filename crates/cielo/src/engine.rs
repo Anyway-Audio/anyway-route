@@ -54,6 +54,7 @@ fn action_id(action: &Action) -> u32 {
     match action {
         Action::Join { id, .. }
         | Action::Leave { id }
+        | Action::Refeed { id }
         | Action::Remember { id, .. }
         | Action::Changed { id, .. }
         | Action::Say { id, .. } => *id,
@@ -183,7 +184,9 @@ impl Pass {
                 .into_iter()
                 .map(|action| {
                     let map = match &action {
-                        Action::Join { id, .. } => core.patch().feed_map(*id),
+                        Action::Join { id, .. } | Action::Refeed { id } => {
+                            core.patch().feed_map(*id)
+                        }
                         _ => None,
                     };
                     (action, map)
@@ -193,7 +196,20 @@ impl Pass {
 
         for (action, map) in actions {
             let id = action_id(&action);
-            match self.runner.apply(&action, map) {
+            let runner = &mut self.runner;
+            let applied = match catch_unwind(AssertUnwindSafe(|| runner.apply(&action, map))) {
+                Ok(applied) => applied,
+                Err(panic) => {
+                    let why = format!(
+                        "the engine recovered from a fault: {}",
+                        panic_text(panic.as_ref())
+                    );
+                    // Leaves nothing the resolver cannot mend: a failed join is joined again.
+                    runner.abandon(&action, why.clone());
+                    Err(why)
+                }
+            };
+            match applied {
                 Ok(()) => {
                     self.join_said.remove(&id);
                 }

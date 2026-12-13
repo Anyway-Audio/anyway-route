@@ -442,7 +442,7 @@ fn has_notices_says_whether_any_wait_without_taking_them() {
 }
 
 #[test]
-fn a_new_map_for_a_joined_subscription_joins_it_again() {
+fn a_new_map_for_a_joined_subscription_refeeds_it() {
     let d = Dir::new("remap-join");
     let mut c = open(&d);
     let st = stream("Stream A");
@@ -465,15 +465,11 @@ fn a_new_map_for_a_joined_subscription_joins_it_again() {
         ],
     )
     .unwrap();
-    let acts = c.take_actions();
-    assert!(
-        matches!(acts.as_slice(), [Action::Join { id: 1, .. }]),
-        "{acts:?}"
-    );
+    assert_eq!(c.take_actions(), vec![Action::Refeed { id: 1 }]);
 }
 
 #[test]
-fn losing_an_output_to_another_subscription_does_not_join_again() {
+fn losing_an_output_to_another_subscription_refeeds_it() {
     let d = Dir::new("remap-lose");
     let mut c = open(&d);
     c.add(
@@ -491,7 +487,38 @@ fn losing_an_output_to_another_subscription_does_not_join_again() {
     .unwrap();
     let acts = c.take_actions();
     assert!(
-        matches!(acts.as_slice(), [Action::Join { id: 2, .. }]),
-        "the mixer hands output 2 over; subscription 1 plays on: {acts:?}"
+        matches!(
+            acts.as_slice(),
+            [Action::Join { id: 2, .. }, Action::Refeed { id: 1 }]
+        ),
+        "output 2 leaves subscription 1's feed at once: {acts:?}"
     );
+}
+
+#[test]
+fn losing_every_output_to_another_subscription_leaves() {
+    let d = Dir::new("remap-lose-all");
+    let mut c = open(&d);
+    c.add(
+        1,
+        1_000,
+        sub(1, "Stream A", &[(2, 2)], Some(&stream("Stream A"))),
+    )
+    .unwrap();
+    c.take_actions();
+    c.add(
+        2,
+        2_000,
+        sub(2, "Stream B", &[(2, 1)], Some(&stream("Stream B"))),
+    )
+    .unwrap();
+    let acts = c.take_actions();
+    assert!(
+        matches!(
+            acts.as_slice(),
+            [Action::Join { id: 2, .. }, Action::Leave { id: 1 }]
+        ),
+        "{acts:?}"
+    );
+    assert_eq!(c.state(1).unwrap().fine, Fine::NoOutputs);
 }

@@ -97,6 +97,11 @@ pub enum Action {
     Leave {
         id: u32,
     },
+    /// The subscription's map changed while it has a session: replace its feed with one from the
+    /// same running session and the current map. Changes no state and says nothing.
+    Refeed {
+        id: u32,
+    },
     /// Store in the patch. `sdp` is always the description to keep; a None field is unchanged.
     Remember {
         id: u32,
@@ -785,9 +790,11 @@ impl Resolver {
         self.finish(acts)
     }
 
-    /// Added, re-enabled, disabled, remapped, lost every output.
+    /// Added, re-enabled, disabled, remapped, lost some or every output. A map that changed while
+    /// the subscription stays joined is a Refeed: the patch says who owns an output at once.
     pub fn upsert(&mut self, now_ms: u64, sub: &Subscription) -> Vec<Action> {
         let mut acts = Vec::new();
+        let before = self.subs.get(&sub.id).map(|s| s.map.clone());
         match self.subs.get_mut(&sub.id) {
             Some(s) => {
                 if s.update(sub) {
@@ -800,27 +807,14 @@ impl Resolver {
         }
         if let Some(s) = self.subs.get_mut(&sub.id) {
             evaluate(s, &self.sources, self.device_present, now_ms, &mut acts);
-        }
-        self.finish(acts)
-    }
-
-    /// A person gave the subscription a new map. As upsert; and a subscription that stays joined is
-    /// joined again (the runner fades), since a feed's map is fixed when it is added. (One that
-    /// only lost outputs to another subscription is upserted instead: the mixer hands those over.)
-    pub fn remap(&mut self, now_ms: u64, sub: &Subscription) -> Vec<Action> {
-        let before = self.subs.get(&sub.id).map(|s| s.map.clone());
-        let mut acts = self.upsert(now_ms, sub);
-        let rejoined = acts
-            .iter()
-            .any(|a| matches!(a, Action::Join { id, .. } | Action::Leave { id } if *id == sub.id));
-        if let Some(s) = self.subs.get_mut(&sub.id) {
-            if before.is_some_and(|m| m != s.map) && !rejoined && s.joined.is_some() {
-                let mut more = Vec::new();
-                s.restart(&mut more, now_ms, false);
-                acts.extend(more);
+            let joined_or_left = acts.iter().any(
+                |a| matches!(a, Action::Join { id, .. } | Action::Leave { id } if *id == sub.id),
+            );
+            if before.is_some_and(|m| m != s.map) && !joined_or_left && s.joined.is_some() {
+                acts.push(Action::Refeed { id: sub.id });
             }
         }
-        acts
+        self.finish(acts)
     }
 
     pub fn remove(&mut self, _now_ms: u64, id: u32) -> Vec<Action> {

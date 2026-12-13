@@ -29,7 +29,7 @@ const FADE_WAIT: Duration = Duration::from_millis(30);
 /// One subscription's join.
 struct Held {
     stream: StreamInfo,
-    /// By output channel; fitted to the device's channels when the feed is added.
+    /// By the patch's outputs; fitted to the device's channels when the feed is added.
     map: Vec<Option<u16>>,
     /// The PTP domain the stream names.
     domain: Option<u8>,
@@ -90,11 +90,66 @@ fn start(
     add_feed(sink, held)
 }
 
-/// Adds the feed of a held session, as `paradiso receive --play` builds it. A busy sink is
-/// tried again on the next report; a refusal stops the session.
+/// "output 5 is not on this device, which has 2", for the 1-based outputs given.
+fn not_on_device(outputs: &[usize], channels: usize) -> String {
+    let names: Vec<String> = outputs.iter().map(usize::to_string).collect();
+    match names.as_slice() {
+        [one] => format!("output {one} is not on this device, which has {channels}"),
+        [rest @ .., last] => format!(
+            "outputs {} and {last} are not on this device, which has {channels}",
+            rest.join(", ")
+        ),
+        [] => format!("no outputs are mapped on this device, which has {channels}"),
+    }
+}
+
+/// Fits a map made for the patch's outputs to a device of `channels`: the outputs it has, and
+/// what to say about those it lacks. None of them on the device is an error.
+fn fit_map(
+    map: &[Option<u16>],
+    channels: usize,
+) -> Result<(Vec<Option<u16>>, Option<String>), String> {
+    let beyond: Vec<usize> = map
+        .iter()
+        .enumerate()
+        .skip(channels)
+        .filter(|(_, entry)| entry.is_some())
+        .map(|(index, _)| index + 1)
+        .collect();
+    let mut fitted: Vec<Option<u16>> = map.iter().take(channels).copied().collect();
+    fitted.resize(channels, None);
+    let note = (!beyond.is_empty()).then(|| not_on_device(&beyond, channels));
+    if fitted.iter().all(Option::is_none) {
+        return Err(note.unwrap_or_else(|| not_on_device(&[], channels)));
+    }
+    Ok((fitted, note))
+}
+
+/// Puts what was said together: the first error, then the notes.
+fn combine(results: impl IntoIterator<Item = Result<(), String>>) -> Result<(), String> {
+    let lines: Vec<String> = results.into_iter().filter_map(Result::err).collect();
+    if lines.is_empty() {
+        Ok(())
+    } else {
+        Err(lines.join("; "))
+    }
+}
+
+/// Adds the feed of a held session, as `paradiso receive --play` builds it, on the outputs the
+/// device has (an Err with nothing failed says which it lacks). A busy sink is tried again on
+/// the next report; a refusal, or a map with no output on the device, stops the session.
 fn add_feed(sink: &mut dyn Sink, held: &mut Held) -> Result<(), String> {
     let Some(session) = held.session.as_ref() else {
         return Ok(());
+    };
+    let (map, note) = match fit_map(&held.map, sink.channels()) {
+        Ok(fitted) => fitted,
+        Err(why) => {
+            held.add_pending = false;
+            held.session = None;
+            held.failed = Some(why.clone());
+            return Err(why);
+        }
     };
     let rate = held.stream.sample_rate;
     let ms_to_frames = |ms: f64| (ms * rate as f64 / 1000.0).round() as u32;
@@ -103,8 +158,6 @@ fn add_feed(sink: &mut dyn Sink, held: &mut Held) -> Result<(), String> {
     } else {
         LinkOffset::automatic(rate, ms_to_frames(NETWORK_ALLOWANCE_MS))
     };
-    let mut map = held.map.clone();
-    map.resize(sink.channels(), None);
     let config = FeedConfig {
         reader: session.reader(),
         clock: session.clock(),
@@ -118,11 +171,11 @@ fn add_feed(sink: &mut dyn Sink, held: &mut Held) -> Result<(), String> {
         Ok(feed) => {
             held.feed = Some(feed);
             held.add_pending = false;
-            Ok(())
+            note.map_or(Ok(()), Err)
         }
         Err(AddError::Busy) => {
             held.add_pending = true;
-            Ok(())
+            note.map_or(Ok(()), Err)
         }
         Err(e) => {
             held.add_pending = false;
@@ -170,6 +223,31 @@ fn report(held: &mut Held, ptp: Option<&PtpService>, now_ns: i64) -> Report {
             player.map_or(0, |p| p.gaps()),
             player.map_or(0, |p| p.read().2),
         ],
+    }
+}
+
+impl Held {
+    fn new(stream: &StreamInfo, map: Vec<Option<u16>>, stream_clock: bool) -> Held {
+        Held {
+            stream: stream.clone(),
+            map,
+            domain: ptp_domain(stream),
+            stream_clock,
+            wait_until_ns: None,
+            session: None,
+            feed: None,
+            add_pending: false,
+            failed: None,
+            grandmaster: None,
+        }
+    }
+
+    /// A join that cannot go ahead: reported as failed, so the resolver joins it again.
+    fn failed(stream: &StreamInfo, why: &str) -> Held {
+        Held {
+            failed: Some(why.to_string()),
+            ..Held::new(stream, Vec::new(), false)
+        }
     }
 }
 
@@ -234,8 +312,11 @@ impl Runner {
     }
 
     /// Join: stop any session this id has (removing its feed, which fades), start a new one, add
-    /// its feed with feed_map. An error is something to say; whether the join went ahead (on the
-    /// stream's clock, say) shows in the reports.
+    /// its feed with feed_map. Refeed: replace a running session's feed with one on the current
+    /// map; nothing for a join still held for PTP or without a session. An error is something to
+    /// say; whether the join went ahead (on the stream's clock, say) shows in the reports. A Join
+    /// that cannot go ahead is kept as failed, so the resolver joins it again; an action for a
+    /// subscription gone from the patch (no feed_map) leaves nothing of it.
     pub fn apply(
         &mut self,
         action: &Action,
@@ -252,33 +333,30 @@ impl Runner {
                 self.leave(*id);
                 return Ok(());
             }
+            Action::Refeed { id } => return self.refeed(*id, feed_map),
             _ => return Ok(()),
         };
         self.leave(id);
-        if self.sink.is_none() {
-            return Err("no output device".to_string());
+        let Some(map) = feed_map else {
+            return Ok(());
+        };
+        let Some(channels) = self.outputs() else {
+            let why = "no output device";
+            self.held.insert(id, Held::failed(stream, why));
+            return Err(why.to_string());
+        };
+        if let Err(why) = fit_map(&map, channels) {
+            self.held.insert(id, Held::failed(stream, &why));
+            return Err(why);
         }
-        let map = feed_map.ok_or_else(|| format!("subscription {id} is not in the patch"))?;
-        let domain = ptp_domain(stream);
-        let (ptp, ptp_error) = match domain.map(|d| self.ptp_service(d)) {
+        let mut held = Held::new(stream, map, stream_clock);
+        let (ptp, ptp_error) = match held.domain.map(|d| self.ptp_service(d)) {
             Some(Ok(service)) => (Some(service), None),
             Some(Err(e)) => (None, Some(format!("{e}; timed by the stream's clock"))),
             None => (None, None),
         };
         let locked = ptp.as_ref().is_some_and(|p| p.clock().is_some());
         let hold = !stream_clock && ptp.is_some() && !locked && wait_for_ptp_ms > 0;
-        let mut held = Held {
-            stream: stream.clone(),
-            map,
-            domain,
-            stream_clock,
-            wait_until_ns: None,
-            session: None,
-            feed: None,
-            add_pending: false,
-            failed: None,
-            grandmaster: None,
-        };
         let started = if hold {
             let wait_ns =
                 i64::try_from(wait_for_ptp_ms.saturating_mul(1_000_000)).unwrap_or(i64::MAX);
@@ -289,7 +367,51 @@ impl Runner {
             start(self.interface, sink, ptp, &mut held)
         };
         self.held.insert(id, held);
-        started.and(ptp_error.map_or(Ok(()), Err))
+        combine([started, ptp_error.map_or(Ok(()), Err)])
+    }
+
+    /// A new feed from the same running session on the current map.
+    fn refeed(&mut self, id: u32, feed_map: Option<Vec<Option<u16>>>) -> Result<(), String> {
+        let Some(map) = feed_map else {
+            self.leave(id);
+            return Ok(());
+        };
+        let Some(held) = self.held.get_mut(&id) else {
+            return Ok(());
+        };
+        // A join held for PTP, or failed, reads the map when its session starts.
+        held.map = map;
+        let (Some(sink), true) = (self.sink.as_deref_mut(), held.session.is_some()) else {
+            return Ok(());
+        };
+        if let Some((feed, _)) = held.feed.take() {
+            sink.remove(feed);
+        }
+        add_feed(sink, held)
+    }
+
+    /// After `apply` panicked on this action: leaves nothing the resolver cannot mend. A Join or
+    /// Refeed becomes a failed join (reported, so the resolver joins it again); a Leave leaves.
+    pub fn abandon(&mut self, action: &Action, why: String) {
+        match action {
+            Action::Join { id, stream, .. } => {
+                self.leave(*id);
+                self.held.insert(*id, Held::failed(stream, &why));
+            }
+            Action::Leave { id } => self.leave(*id),
+            Action::Refeed { id } => {
+                if let Some(held) = self.held.get_mut(id) {
+                    if let (Some(sink), Some((feed, _))) = (self.sink.as_mut(), held.feed.take()) {
+                        sink.remove(feed);
+                    }
+                    held.session = None;
+                    held.wait_until_ns = None;
+                    held.add_pending = false;
+                    held.failed = Some(why);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// One Report per subscription the runner holds a join for: with a session, held for a PTP
@@ -664,7 +786,10 @@ mod tests {
         };
         let refused = runner.apply(&join(&stream), Some(vec![Some(0)]));
         assert_eq!(refused, Err("no output device".to_string()));
-        assert!(runner.reports(net::local_now_ns()).is_empty());
+        // Kept as failed, so the resolver joins it again until it hears the device is gone.
+        let failed = report(&mut runner);
+        assert_eq!(failed.failed.as_deref(), Some("no output device"));
+        assert!(!failed.joined && !failed.playing);
 
         assert!(runner.check_device(), "not reopened");
         assert!(runner.device_present());
@@ -798,5 +923,212 @@ mod tests {
         assert_eq!(started.ptp, Some(false), "not on the stream's clock");
         assert_eq!(started.failed, None);
         runner.stop_all();
+    }
+
+    /// A stream nobody sends.
+    fn unsent(interface: Ipv4Addr, name: &str, last: u8, port: u16) -> StreamInfo {
+        StreamInfo {
+            name: name.to_string(),
+            origin: interface,
+            session_id: 1,
+            session_version: 1,
+            destination: Ipv4Addr::new(239, 69, 251, last),
+            port,
+            ttl: 32,
+            payload_type: 97,
+            encoding: paradiso::proto::pcm::Encoding::L24,
+            sample_rate: RATE,
+            channels: 2,
+            frames_per_packet: 48,
+            ref_clock: RefClock::Local,
+            media_clock_offset: Some(0),
+            source: None,
+        }
+    }
+
+    fn packets(runner: &Runner, id: u32) -> u64 {
+        runner.held[&id]
+            .session
+            .as_ref()
+            .expect("a session")
+            .stats()
+            .packets
+    }
+
+    #[test]
+    fn a_refeed_moves_an_output_away_without_restarting_the_session() {
+        let Some(interface) = interface() else { return };
+        let mut sender = Sender::start(
+            interface,
+            "cielo runner refeed",
+            Ipv4Addr::new(239, 69, 251, 6),
+            5116,
+        );
+        let sink = TestSink::new(4, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        runner
+            .apply(
+                &join(&sender.stream),
+                Some(vec![None, Some(0), Some(0), None]),
+            )
+            .unwrap();
+        let mut card = Card::new(&sink, 4);
+        until_playing(&mut runner, &mut card);
+        let both = card.run_blocks(20).to_vec();
+        assert!(peak(&Card::channel(&both, 1, 4)) > 0.05);
+        assert!(peak(&Card::channel(&both, 2, 4)) > 0.05);
+        let before = packets(&runner, 1);
+
+        // Output 3 goes to another subscription, whose stream never comes.
+        let other = Action::Join {
+            id: 2,
+            stream: unsent(interface, "cielo runner nobody", 7, 5117),
+            wait_for_ptp_ms: 0,
+            stream_clock: true,
+        };
+        runner
+            .apply(&other, Some(vec![None, None, Some(0), None]))
+            .unwrap();
+        runner
+            .apply(
+                &Action::Refeed { id: 1 },
+                Some(vec![None, Some(0), None, None]),
+            )
+            .unwrap();
+        let began = Instant::now();
+        loop {
+            assert!(began.elapsed() < DEADLINE, "output 3 never went silent");
+            let block = Card::channel(card.run_blocks(1), 2, 4);
+            if block.iter().all(|s| *s == 0.0) {
+                break;
+            }
+        }
+        let began = Instant::now();
+        let playing = |runner: &mut Runner| {
+            runner
+                .reports(net::local_now_ns())
+                .iter()
+                .any(|(id, r)| *id == 1 && r.playing)
+        };
+        while !playing(&mut runner) {
+            assert!(began.elapsed() < DEADLINE, "the new feed never played");
+            card.run();
+        }
+        let after = card.run_blocks(30).to_vec();
+        assert!(
+            Card::channel(&after, 2, 4).iter().all(|s| *s == 0.0),
+            "output 3 still sounds"
+        );
+        let last = Card::channel(&after[20 * BLOCK * 4..], 1, 4);
+        let level = 20.0 * f64::from(peak(&last)).log10();
+        assert!(
+            (level - LEVEL_DB).abs() < 1.0,
+            "output 2 at {level:.2} dBFS"
+        );
+        // The same session: its count went on from where it was.
+        assert!(packets(&runner, 1) > before, "the session was restarted");
+        runner.stop_all();
+        sender.stop();
+    }
+
+    #[test]
+    fn a_refeed_without_a_session_does_nothing() {
+        let Some(interface) = interface() else { return };
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        let refeed = Action::Refeed { id: 1 };
+        assert_eq!(runner.apply(&refeed, Some(vec![Some(0), None])), Ok(()));
+        assert!(runner.reports(net::local_now_ns()).is_empty());
+    }
+
+    #[test]
+    fn a_map_partly_beyond_the_device_plays_what_it_has_and_says_so() {
+        let Some(interface) = interface() else { return };
+        let mut sender = Sender::start(
+            interface,
+            "cielo runner partly",
+            Ipv4Addr::new(239, 69, 251, 8),
+            5118,
+        );
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        let said = runner.apply(
+            &join(&sender.stream),
+            Some(vec![Some(0), None, None, Some(0), Some(0)]),
+        );
+        assert_eq!(
+            said,
+            Err("outputs 4 and 5 are not on this device, which has 2".to_string())
+        );
+        assert_eq!(report(&mut runner).failed, None);
+        let mut card = Card::new(&sink, 2);
+        until_playing(&mut runner, &mut card);
+        let out = card.run_blocks(20).to_vec();
+        assert!(peak(&Card::channel(&out[10 * BLOCK * 2..], 0, 2)) > 0.05);
+        runner.stop_all();
+        sender.stop();
+    }
+
+    #[test]
+    fn a_map_wholly_beyond_the_device_fails_and_never_plays() {
+        let Some(interface) = interface() else { return };
+        let mut sender = Sender::start(
+            interface,
+            "cielo runner beyond",
+            Ipv4Addr::new(239, 69, 251, 9),
+            5119,
+        );
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        let why = "output 3 is not on this device, which has 2".to_string();
+        let said = runner.apply(&join(&sender.stream), Some(vec![None, None, Some(0)]));
+        assert_eq!(said, Err(why.clone()));
+        let mut card = Card::new(&sink, 2);
+        card.run_blocks(50);
+        let shown = report(&mut runner);
+        assert_eq!(shown.failed, Some(why));
+        assert!(!shown.joined && !shown.playing, "{shown:?}");
+        assert!(card.out.iter().all(|s| *s == 0.0));
+        runner.stop_all();
+        sender.stop();
+    }
+
+    #[test]
+    fn a_join_for_a_subscription_gone_from_the_patch_leaves_nothing() {
+        let Some(interface) = interface() else { return };
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        let stream = unsent(interface, "cielo runner gone", 10, 5120);
+        runner
+            .apply(&join(&stream), Some(vec![Some(0), None]))
+            .unwrap();
+        assert_eq!(runner.apply(&join(&stream), None), Ok(()));
+        assert!(runner.reports(net::local_now_ns()).is_empty());
+    }
+
+    #[test]
+    fn an_abandoned_action_leaves_a_state_the_resolver_can_mend() {
+        let Some(interface) = interface() else { return };
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        let stream = unsent(interface, "cielo runner abandoned", 11, 5121);
+        // A Join that faulted is a failed join: reported, so rule 11 joins it again.
+        runner.abandon(&join(&stream), "a fault".to_string());
+        let shown = report(&mut runner);
+        assert_eq!(shown.failed.as_deref(), Some("a fault"));
+        // A Leave that faulted still leaves.
+        runner
+            .apply(&join(&stream), Some(vec![Some(0), None]))
+            .unwrap();
+        runner.abandon(&Action::Leave { id: 1 }, "a fault".to_string());
+        assert!(runner.reports(net::local_now_ns()).is_empty());
+        // A Refeed that faulted ends the session as failed.
+        runner
+            .apply(&join(&stream), Some(vec![Some(0), None]))
+            .unwrap();
+        runner.abandon(&Action::Refeed { id: 1 }, "a fault".to_string());
+        let shown = report(&mut runner);
+        assert_eq!(shown.failed.as_deref(), Some("a fault"));
+        assert!(!shown.joined);
     }
 }

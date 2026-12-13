@@ -167,7 +167,7 @@ impl Core {
         self.apply(unix_ms, acts);
     }
 
-    /// Takes what the resolver said: remembers, notes the changes, keeps Join and Leave.
+    /// Takes what the resolver said: remembers, notes the changes, keeps Join, Leave and Refeed.
     fn apply(&mut self, unix_ms: u64, acts: Vec<Action>) {
         let mut remembered = false;
         for act in acts {
@@ -197,7 +197,7 @@ impl Core {
                 }
                 Action::Changed { id, .. } => self.notices.push(Notice::Status(id)),
                 Action::Say { id, line } => self.say(unix_ms, id, line),
-                join_or_leave => self.actions.push(join_or_leave),
+                for_runner => self.actions.push(for_runner),
             }
         }
         // The in-memory patch has the values whether or not the file does: audio does not wait for it.
@@ -265,10 +265,7 @@ impl Core {
         let mut copy = self.patch.clone();
         let lost = copy.set_map(id, map)?;
         self.commit(unix_ms, copy)?;
-        if let Some(sub) = self.patch.get(id).cloned() {
-            let acts = self.resolver.remap(now_ms, &sub);
-            self.apply(unix_ms, acts);
-        }
+        self.upsert(now_ms, unix_ms, id);
         for l in lost {
             self.upsert(now_ms, unix_ms, l);
         }
@@ -375,7 +372,7 @@ impl Core {
         self.notices.push(Notice::History(seq));
     }
 
-    /// The Join and Leave actions for the runner, oldest first.
+    /// The Join, Leave and Refeed actions for the runner, oldest first.
     pub fn take_actions(&mut self) -> Vec<Action> {
         std::mem::take(&mut self.actions)
     }

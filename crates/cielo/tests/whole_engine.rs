@@ -509,20 +509,94 @@ fn a_fault_in_a_pass_is_said_and_the_engine_carries_on() {
             .history()
             .newest(1000)
             .iter()
-            .any(|e| e.subscription == 0 && e.line.contains("a test fault"))
+            .any(|e| e.subscription == 1 && e.line.contains("a test fault"))
     };
     card.until(DEADLINE, "the fault said", fault_said);
 
-    // The engine still runs: switching the subscription off and on joins it again.
-    {
-        let mut c = lock(&core);
-        c.set_enabled(engine.now_ms(), unix_ms(), 1, false).unwrap();
-        c.set_enabled(engine.now_ms(), unix_ms(), 1, true).unwrap();
-    }
+    // The join that faulted is a failed join: the resolver joins it again, with no help.
     card.until(DEADLINE, "receiving after the fault", || {
         fine(&core) == Some(Fine::Receiving)
     });
     card.assert_heard_on_output_3();
+
+    engine.stop();
+    sender.stop();
+}
+
+#[test]
+fn an_output_given_to_another_subscription_falls_silent_at_once() {
+    let Some(interface) = interface() else { return };
+    let dir = Dir::new("refeed");
+    let name = "cielo engine refeed";
+    let mut sender = Sender::start(interface, name, Ipv4Addr::new(239, 69, 252, 6), 5126);
+    let core = dir.core(true);
+    let sink = TestSink::new(OUTPUTS, RATE);
+    let (_dns, lookup) = silent_dns();
+    let engine = Engine::start(
+        core.clone(),
+        Runner::new(interface, opener(&sink)),
+        options(interface, lookup),
+        Box::new(|| {}),
+    )
+    .expect("the engine starts");
+    let mut x = sub(name, Some(sender.stream.to_sdp()));
+    x.map.insert(
+        0,
+        MapEntry {
+            output: 2,
+            channel: 1,
+        },
+    );
+    lock(&core).add(engine.now_ms(), unix_ms(), x).unwrap();
+    let mut card = Card::new(&sink);
+    card.until(DEADLINE, "receiving", || {
+        fine(&core) == Some(Fine::Receiving)
+    });
+
+    // Output 3 goes to a subscription whose stream does not exist.
+    let mut y = sub("cielo engine nobody", None);
+    y.id = 2;
+    y.paths[0].endpoint = 2;
+    lock(&core).add(engine.now_ms(), unix_ms(), y).unwrap();
+    let output = |samples: &[f32], n: usize| -> Vec<f32> {
+        samples
+            .iter()
+            .skip(n - 1)
+            .step_by(OUTPUTS)
+            .copied()
+            .collect()
+    };
+    let began = Instant::now();
+    let mut from = card.out.len();
+    loop {
+        assert!(began.elapsed() < DEADLINE, "output 3 never fell silent");
+        card.run();
+        let new = &card.out[from..];
+        if new.len() >= BLOCK * OUTPUTS {
+            if output(new, 3).iter().all(|s| *s == 0.0) {
+                break;
+            }
+            from = card.out.len();
+        }
+    }
+    let start = card.out.len();
+    while card.out.len() < start + 50 * BLOCK * OUTPUTS {
+        card.run();
+    }
+    let after = &card.out[start..];
+    assert!(
+        output(after, 3).iter().all(|s| *s == 0.0),
+        "output 3 sounds"
+    );
+    let last = output(&after[40 * BLOCK * OUTPUTS..], 2);
+    let peak = last.iter().fold(0.0f32, |p, s| p.max(s.abs()));
+    let level = 20.0 * f64::from(peak).log10();
+    assert!(
+        (level - LEVEL_DB).abs() < 1.0,
+        "output 2 at {level:.2} dBFS"
+    );
+    assert_eq!(fine(&core), Some(Fine::Receiving));
+    assert_eq!(lock(&core).state(2).map(|s| s.fine), Some(Fine::Missing));
 
     engine.stop();
     sender.stop();

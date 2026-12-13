@@ -1155,8 +1155,17 @@ fn a_join_with_no_wait_is_missing_after_the_usual_time() {
     assert_eq!(sim.fine(1), Fine::Missing);
 }
 
+fn refeeds(acts: &[Action]) -> Vec<u32> {
+    acts.iter()
+        .filter_map(|a| match a {
+            Action::Refeed { id } => Some(*id),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
-fn a_remap_of_a_joined_subscription_joins_it_again() {
+fn a_new_map_for_a_joined_subscription_refeeds_it() {
     let s = stream("Desk Mix", "239.10.0.1", 5004);
     let mut sim = sim(&[sub(1, "Desk Mix", Some(&s))]);
     sim.report(1, playing());
@@ -1165,13 +1174,31 @@ fn a_remap_of_a_joined_subscription_joins_it_again() {
         output: 3,
         channel: 1,
     });
-    let acts = sim.call(|r, now| r.remap(now, &remapped));
-    assert_eq!(joins(&acts), vec![&s], "{acts:?}");
+    let acts = sim.upsert(&remapped);
+    assert_eq!(refeeds(&acts), vec![1], "{acts:?}");
+    assert!(
+        joins(&acts).is_empty(),
+        "the session is not restarted: {acts:?}"
+    );
     assert_eq!(leaves(&acts), 0);
+    assert_eq!(acts.len(), 1, "a refeed changes and says nothing: {acts:?}");
     assert_eq!(sim.fine(1), Fine::Receiving);
     // The same map again is no change.
-    let acts = sim.call(|r, now| r.remap(now, &remapped));
-    assert!(joins(&acts).is_empty(), "{acts:?}");
+    let acts = sim.upsert(&remapped);
+    assert!(refeeds(&acts).is_empty(), "{acts:?}");
+}
+
+#[test]
+fn a_subscription_left_with_no_outputs_leaves_rather_than_refeeds() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let mut sim = sim(&[sub(1, "Desk Mix", Some(&s))]);
+    sim.report(1, playing());
+    let mut emptied = sub(1, "Desk Mix", Some(&s));
+    emptied.map.clear();
+    let acts = sim.upsert(&emptied);
+    assert!(refeeds(&acts).is_empty(), "{acts:?}");
+    assert_eq!(leaves(&acts), 1);
+    assert_eq!(sim.fine(1), Fine::NoOutputs);
 }
 
 #[test]
@@ -1179,7 +1206,8 @@ fn a_remap_of_a_subscription_not_joined_only_evaluates_it() {
     let mut sim = sim(&[sub(1, "Desk Mix", None)]);
     let mut remapped = sub(1, "Desk Mix", None);
     remapped.map.pop();
-    let acts = sim.call(|r, now| r.remap(now, &remapped));
+    let acts = sim.upsert(&remapped);
     assert!(joins(&acts).is_empty(), "{acts:?}");
+    assert!(refeeds(&acts).is_empty(), "{acts:?}");
     assert_eq!(sim.fine(1), Fine::Missing);
 }
