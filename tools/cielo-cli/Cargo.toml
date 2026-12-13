@@ -14,8 +14,8 @@ path = "src/main.rs"
 
 [dependencies]
 cielo = { path = "../../crates/cielo" }
-paradiso = "=0.1.0-alpha.3"
-paradiso-audio = "=0.1.0-alpha.3"
+paradiso = "=0.1.0-alpha.4"
+paradiso-audio = "=0.1.0-alpha.4"
 clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3", features = ["termination"] }
 tokio = { version = "1", features = ["rt", "time", "macros"] }
