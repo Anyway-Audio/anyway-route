@@ -104,7 +104,66 @@ impl Patch {
 
     /// One more than the highest endpoint ID ever present in the file.
     pub fn next_id(&self) -> u32 {
-        self.last_id + 1
+        self.last_id.saturating_add(1)
+    }
+
+    /// Checks a patch that came from a file, which may have been edited by hand, and raises
+    /// `last_id` to the highest id and endpoint present. Returns the first contradiction found.
+    pub fn validate(&mut self) -> Result<(), String> {
+        if self.subscriptions.len() > MAX_SUBSCRIPTIONS {
+            return Err(format!(
+                "{} subscriptions, at most {MAX_SUBSCRIPTIONS} are allowed",
+                self.subscriptions.len()
+            ));
+        }
+        let mut highest = self.last_id;
+        let mut endpoints: Vec<u32> = Vec::new();
+        let mut outputs: Vec<u16> = Vec::new();
+        for (i, s) in self.subscriptions.iter().enumerate() {
+            if s.id == 0 {
+                return Err("a subscription has id 0 (ids start at 1)".into());
+            }
+            if self.subscriptions[..i].iter().any(|o| o.id == s.id) {
+                return Err(format!("subscription id {} is used twice", s.id));
+            }
+            if s.name.is_empty() {
+                return Err(format!("subscription {} has an empty name", s.id));
+            }
+            if s.paths.is_empty() || s.paths.len() > 2 {
+                return Err(format!(
+                    "subscription {} has {} paths (1 or 2 are allowed)",
+                    s.id,
+                    s.paths.len()
+                ));
+            }
+            if s.paths[0].endpoint != s.id {
+                return Err(format!(
+                    "subscription {}: path 1 has endpoint {}, not {}",
+                    s.id, s.paths[0].endpoint, s.id
+                ));
+            }
+            for p in &s.paths {
+                if endpoints.contains(&p.endpoint) {
+                    return Err(format!("endpoint {} is used twice", p.endpoint));
+                }
+                endpoints.push(p.endpoint);
+                highest = highest.max(p.endpoint);
+            }
+            if let Err(e) = self.check_map(&s.map) {
+                return Err(format!("subscription {}: {e}", s.id));
+            }
+            for m in &s.map {
+                if outputs.contains(&m.output) {
+                    return Err(format!(
+                        "output {} is mapped by more than one subscription",
+                        m.output
+                    ));
+                }
+                outputs.push(m.output);
+            }
+        }
+        self.last_id = highest;
+        Ok(())
     }
 
     fn check_map(&self, map: &[MapEntry]) -> Result<(), PatchError> {
@@ -140,7 +199,7 @@ impl Patch {
         if sub.name.is_empty() {
             return Err(PatchError::EmptyName);
         }
-        if self.subscriptions.len() >= MAX_SUBSCRIPTIONS {
+        if self.subscriptions.len() >= MAX_SUBSCRIPTIONS || self.last_id == u32::MAX {
             return Err(PatchError::TooMany);
         }
         let first_ok = sub.paths.first().is_some_and(|p| p.endpoint == sub.id);
@@ -351,6 +410,39 @@ mod tests {
         });
         p.add(s).unwrap();
         assert_eq!(p.next_id(), 3);
+    }
+
+    #[test]
+    fn next_id_at_the_top_refuses() {
+        let mut p = patch();
+        p.last_id = u32::MAX;
+        assert_eq!(p.next_id(), u32::MAX);
+        assert_eq!(p.add(sub(u32::MAX, "a", &[])), Err(PatchError::TooMany));
+        assert!(p.subscriptions.is_empty());
+    }
+
+    #[test]
+    fn validate_raises_last_id_and_names_contradictions() {
+        let mut p = patch();
+        p.subscriptions.push(sub(5, "a", &[(1, 1)]));
+        p.validate().unwrap();
+        assert_eq!(p.last_id, 5);
+        p.subscriptions[0].paths.push(PathEntry {
+            endpoint: 9,
+            sdp: None,
+        });
+        p.validate().unwrap();
+        assert_eq!(p.last_id, 9);
+        p.subscriptions.push(sub(6, "b", &[(1, 1)]));
+        assert!(p.validate().unwrap_err().contains("output 1"));
+        p.subscriptions[1] = sub(9, "b", &[]);
+        assert!(p.validate().unwrap_err().contains("endpoint 9"));
+        p.subscriptions[1] = sub(6, "b", &[]);
+        p.subscriptions[0].paths.push(PathEntry {
+            endpoint: 10,
+            sdp: None,
+        });
+        assert!(p.validate().is_err());
     }
 
     #[test]

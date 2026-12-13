@@ -3,14 +3,16 @@
 Cielo remembers what it receives and where it sends it in one TOML file, `patch.toml`.
 The engine reads the file once, when it starts. Changes made to the file while Cielo is
 running are not noticed, and the next save from Cielo replaces them. Edit it only with
-Cielo stopped. The previous copy is kept beside it as `patch.toml.previous`.
+Cielo stopped. Each save writes a temporary file, copies the current file to `patch.toml.previous`, and
+then renames the temporary over `patch.toml`, so `patch.toml` is never missing.
 
 Default places: macOS `~/Library/Application Support/Cielo/patch.toml`; Linux
 `$XDG_CONFIG_HOME/cielo/patch.toml` (or `~/.config/cielo/patch.toml`); Windows
 `%APPDATA%\Cielo\patch.toml`; elsewhere `patch.toml` in the current folder, unless the
 app gives its own path.
 
-If the file cannot be read (damaged, or written by a newer Cielo) Cielo starts empty,
+If the file cannot be read (damaged, written by a newer Cielo, or contradicting itself, for
+example two subscriptions on one output, a repeated id, or a channel of 0) Cielo starts empty,
 says why in its history, and never saves over it.
 
 **Channel and output numbers start at 1.**
@@ -23,7 +25,7 @@ says why in its history, and never saves over it.
 | `name` | The engine's name, shown by the AES70 device manager. |
 | `device` | Part of the sound device's name. Left out means the default output. |
 | `outputs` | One name per output of the device, fixed when the device was first chosen. |
-| `last_id` | The highest endpoint ID ever used. New IDs start above it, so an ID is never reused. |
+| `last_id` | The highest endpoint ID ever used. New IDs start above it, so an ID is never reused. If it is missing or too low, Cielo raises it to the highest ID in the file. |
 
 ## `[[subscription]]` (at most 32)
 
