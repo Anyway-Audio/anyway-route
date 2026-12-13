@@ -273,6 +273,33 @@ impl Core {
         Ok(())
     }
 
+    /// Gives subscription `id` a second path (its endpoint is `patch().next_id()`), with the
+    /// path's description if one is known. Returns the new endpoint.
+    pub fn add_path(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        id: u32,
+        sdp: Option<String>,
+    ) -> Result<u32, Refused> {
+        let mut copy = self.patch.clone();
+        let endpoint = copy.add_path(id, sdp)?;
+        self.commit(unix_ms, copy)?;
+        self.upsert(now_ms, unix_ms, id);
+        self.notices.push(Notice::Endpoints);
+        Ok(endpoint)
+    }
+
+    /// Removes the second path whose endpoint this is; the subscription stays.
+    pub fn remove_path(&mut self, now_ms: u64, unix_ms: u64, endpoint: u32) -> Result<(), Refused> {
+        let mut copy = self.patch.clone();
+        let id = copy.remove_path(endpoint)?;
+        self.commit(unix_ms, copy)?;
+        self.upsert(now_ms, unix_ms, id);
+        self.notices.push(Notice::Endpoints);
+        Ok(())
+    }
+
     /// Edits one subscription in a copy of the patch, saves, and tells the resolver if asked.
     fn edit(
         &mut self,

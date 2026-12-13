@@ -3,6 +3,32 @@
 version = 4
 
 [[package]]
+name = "aes70-device"
+version = "0.1.0-alpha.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b84903e15d6607a6e07e0f25e794f42f5a543dfecf1fa7bd43253ba39065ae70"
+dependencies = [
+ "aes70-model",
+ "aes70-ocp1",
+ "tokio",
+]
+
+[[package]]
+name = "aes70-model"
+version = "0.1.0-alpha.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "892541933aec34a432298e2a2253eb5cd1dfa5795de0c962ab54b03ab177e61e"
+
+[[package]]
+name = "aes70-ocp1"
+version = "0.1.0-alpha.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1603b2f5f1cc6738eaee6be7eb21da6e529f95a6c75c7dbe0412ecf16e50b43c"
+dependencies = [
+ "aes70-model",
+]
+
+[[package]]
 name = "alsa"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -76,8 +102,10 @@ dependencies = [
 name = "cielo-core"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "aes70-device",
  "paradiso-proto",
  "serde",
+ "tokio",
  "toml",
 ]
 
@@ -301,6 +329,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
+name = "mio"
+version = "1.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2cdc282e00476816b4c0672d24e3cbf09caf9fef4916d8910fd9ffcefaebdc0b"
+dependencies = [
+ "libc",
+ "wasi",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "ndk"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -468,7 +507,7 @@ dependencies = [
  "if-addrs",
  "libc",
  "paradiso-proto",
- "socket2",
+ "socket2 0.5.10",
 ]
 
 [[package]]
@@ -623,6 +662,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "socket2"
+version = "0.6.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -682,6 +731,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "tokio"
+version = "1.54.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312"
+dependencies = [
+ "libc",
+ "mio",
+ "pin-project-lite",
+ "socket2 0.6.7",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -750,6 +812,12 @@ dependencies = [
  "same-file",
  "winapi-util",
 ]
+
+[[package]]
+name = "wasi"
+version = "0.11.1+wasi-snapshot-preview1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
 
 [[package]]
 name = "wasm-bindgen"

@@ -145,9 +145,9 @@ fn a_failed_save_changes_nothing() {
 #[test]
 fn a_failed_save_changes_nothing_for_every_edit() {
     type Edit = fn(&mut Core) -> Result<(), Refused>;
-    let edits: [(&str, Edit); 6] = [
+    let edits: [(&str, Edit); 8] = [
         ("add", |c| {
-            c.add(9, 9_000, sub(3, "Stream C", &[(1, 1)], None))
+            c.add(9, 9_000, sub(4, "Stream C", &[(1, 1)], None))
                 .map(|_| ())
         }),
         ("remove", |c| c.remove(9, 9_000, 1)),
@@ -167,6 +167,8 @@ fn a_failed_save_changes_nothing_for_every_edit() {
         ("set_source", |c| {
             c.set_source(9, 9_000, 1, "Stream Z".into(), None)
         }),
+        ("add_path", |c| c.add_path(9, 9_000, 1, None).map(|_| ())),
+        ("remove_path", |c| c.remove_path(9, 9_000, 3)),
     ];
     for (name, edit) in edits {
         let d = Dir::new(&format!("every-{name}"));
@@ -183,6 +185,8 @@ fn a_failed_save_changes_nothing_for_every_edit() {
             sub(2, "Stream B", &[(2, 1)], Some(&stream("Stream B"))),
         )
         .unwrap();
+        // Endpoint 3: a second path of subscription 2, for remove_path.
+        c.add_path(1, 1_000, 2, None).unwrap();
         c.take_actions();
         c.take_notices();
         let patch = c.patch().clone();
@@ -521,4 +525,33 @@ fn losing_every_output_to_another_subscription_leaves() {
         "{acts:?}"
     );
     assert_eq!(c.state(1).unwrap().fine, Fine::NoOutputs);
+}
+
+#[test]
+fn a_second_path_is_saved_flagged_and_removed() {
+    let d = Dir::new("path");
+    let mut c = open(&d);
+    c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None))
+        .unwrap();
+    c.take_notices();
+    let sdp = stream("Stream A").to_sdp();
+    assert_eq!(c.add_path(2, 2_000, 1, Some(sdp.clone())), Ok(2));
+    assert_eq!(saved(&d), *c.patch());
+    assert_eq!(saved(&d).subscriptions[0].paths[1].sdp, Some(sdp));
+    assert!(c.state(1).unwrap().flags.second_path_unsupported);
+    assert!(c.take_notices().contains(&Notice::Endpoints));
+    assert_eq!(
+        c.add_path(3, 3_000, 7, None),
+        Err(Refused::Patch(PatchError::UnknownId(7)))
+    );
+
+    c.remove_path(4, 4_000, 2).unwrap();
+    assert_eq!(saved(&d).subscriptions[0].paths.len(), 1);
+    assert!(!c.state(1).unwrap().flags.second_path_unsupported);
+    assert!(c.take_notices().contains(&Notice::Endpoints));
+    assert_eq!(
+        c.remove_path(5, 5_000, 2),
+        Err(Refused::Patch(PatchError::UnknownId(2)))
+    );
+    assert_eq!(c.patch().next_id(), 3);
 }

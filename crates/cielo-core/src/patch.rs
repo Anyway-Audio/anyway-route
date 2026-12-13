@@ -232,6 +232,31 @@ impl Patch {
         Ok(lost)
     }
 
+    /// Gives subscription `id` a second path, whose endpoint is `next_id()`, with this
+    /// description. Returns the new endpoint.
+    pub fn add_path(&mut self, id: u32, sdp: Option<String>) -> Result<u32, PatchError> {
+        let endpoint = self.next_id();
+        let top = self.last_id == u32::MAX;
+        let s = self.get_mut(id).ok_or(PatchError::UnknownId(id))?;
+        if s.paths.len() >= 2 || top {
+            return Err(PatchError::TooMany);
+        }
+        s.paths.push(PathEntry { endpoint, sdp });
+        self.last_id = endpoint;
+        Ok(endpoint)
+    }
+
+    /// Removes the second path whose endpoint this is. Returns its subscription's id.
+    pub fn remove_path(&mut self, endpoint: u32) -> Result<u32, PatchError> {
+        let s = self
+            .subscriptions
+            .iter_mut()
+            .find(|s| s.paths.get(1).is_some_and(|p| p.endpoint == endpoint))
+            .ok_or(PatchError::UnknownId(endpoint))?;
+        s.paths.truncate(1);
+        Ok(s.id)
+    }
+
     pub fn get(&self, id: u32) -> Option<&Subscription> {
         self.subscriptions.iter().find(|s| s.id == id)
     }
@@ -443,6 +468,28 @@ mod tests {
             sdp: None,
         });
         assert!(p.validate().is_err());
+    }
+
+    #[test]
+    fn a_second_path_takes_the_next_id_and_can_be_removed() {
+        let mut p = patch();
+        p.add(sub(1, "a", &[])).unwrap();
+        p.add(sub(2, "b", &[])).unwrap();
+        assert_eq!(p.add_path(1, Some("v=0".into())), Ok(3));
+        assert_eq!(p.get(1).unwrap().paths[1].endpoint, 3);
+        assert_eq!(p.get(1).unwrap().paths[1].sdp.as_deref(), Some("v=0"));
+        assert_eq!(p.next_id(), 4);
+        // A third path, or a path for a subscription that does not exist, is refused.
+        assert_eq!(p.add_path(1, None), Err(PatchError::TooMany));
+        assert_eq!(p.add_path(9, None), Err(PatchError::UnknownId(9)));
+        // Path 1's endpoint is not a second path.
+        assert_eq!(p.remove_path(1), Err(PatchError::UnknownId(1)));
+        assert_eq!(p.remove_path(3), Ok(1));
+        assert_eq!(p.get(1).unwrap().paths.len(), 1);
+        assert_eq!(p.remove_path(3), Err(PatchError::UnknownId(3)));
+        // The endpoint id is not reused.
+        assert_eq!(p.add_path(2, None), Ok(4));
+        p.validate().unwrap();
     }
 
     #[test]
