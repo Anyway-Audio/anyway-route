@@ -1,0 +1,141 @@
+# Engine (receive): decisions taken and open items
+
+This is the hand-over list from the first build of the engine (2026-12-13): every decision taken without asking while it was built ("rulings", each with what it costs if it is wrong), and every small finding from review that was put off ("deferred minors"). It is here so that whoever works on the engine next can see what was decided and what is still open. It is a working list, not documentation of behaviour: for that, see [aes70.md](aes70.md), [patch-file.md](patch-file.md) and the rule list at the top of `crates/cielo-core/src/resolve.rs`.
+
+## Changed since the list was written
+
+- The engine is merged (pull requests 2, 3 and 4). Branch names and commit ids below are from before the merge.
+- Paradiso 0.1.0-alpha.3 is published and Cielo builds on it from crates.io, so the rulings and minors about the local Paradiso patch, the lock file and the README build steps are settled.
+- Cielo is on `aes70-device` 0.1.0-alpha.4. Its device-manager hook made the device name settable and saved (pull request 3), so the items about the device manager being held locked no longer apply.
+- A first hardware run is written up in [hardware-test-results.md](hardware-test-results.md). It includes one recovery after the engine's own interface lost its address, which the minor about reopening sockets after an interface is recreated had left to the bench; one run is not proof for every platform.
+- Noticed in that run and not yet fixed: at start, "joining the last known description" is printed before the lines that name the device, the patch file and the AES70 address.
+
+
+## Rulings (27)
+
+- Ruling: Cielo's Cargo.toml names paradiso crates at "0.1.0-alpha.2" (not alpha.3) with the git-ignored [patch.crates-io] to ../paradiso; the requirement is raised to alpha.3 when that release exists and before Cielo is pushed — a path patch must match the version asked for — if wrong: a fresh clone builds against crates.io alpha.2 and fails on AddError until the bump.
+- Task 2 implementer agent: acf703c02eef0838f (sonnet). Ruling: a channel of 0 in a map is refused with a new PatchError::BadChannel(u16) (the plan's enum had no variant for it) — if wrong: one more variant to remove.
+- Task 2: Ruling: finding 2 against the plan's save order — the spec only says "written whole to a temporary file and renamed, with the previous copy kept"; new order: write temporary, sync, COPY current to .previous, rename temporary over the file (atomic) — if wrong: nothing lost, a copy instead of a rename.
+- Task 2: Ruling: a hand-edited file with a structural contradiction is Unreadable (engine starts empty, says so, never overwrites) rather than repaired silently — if wrong: a person must fix a file the engine could have fixed.
+- Task 3: Ruling: an upsert with a different name is an operator rename — Leave at once, forget stored description and identity, Missing until the new name is sighted, unless the upsert carries a description named for the new name — if wrong: a rename causes a gap that keeping the old stream would have avoided.
+- Task 4: Ruling: a Remember save failure is said once and again only after a successful save in between, with one line when saving resumes; a refused edit gets no history line (the caller gets the error) — if wrong: a refused edit is invisible to anyone reading the log.
+- Task 5: Ruling: the patch is the truth about an output at once — new Action::Refeed { id } replaces a feed from the same running session with the current map, issued for an own-map change and for each loser that keeps an output; no session restart — if wrong: a remap causes a short gap (about the link offset) on the loser's other outputs and silence on the moved output until the new owner plays, where the mixer's crossfade would have had none. This supersedes groundwork ruling 4 (crossfade on takeover) for remaps made through the patch.
+- Task 5: Ruling: a device with fewer outputs than the patch plays what exists and says which are missing once per join; a subscription with no output on the device does not join and is reported failed (rule 11) — if wrong: a retry every 5 s for a patch that cannot work until the device changes.
+- Task 5: Ruling: each action runs under its own catch_unwind; a failed or panicked Join keeps a failed entry so rule 11 retries; a panicked Leave still removes the entry — if wrong: none known.
+- Task 6: Ruling: limits live in the patch model — MAX_TEXT 255 characters (name, label, identity, output names), MAX_SDP 4096 bytes; control characters refused in name, label, identity; a file over the limits is Unreadable — if wrong: a real stream with a longer name or description cannot be subscribed until the limit is raised.
+- Task 6: Ruling: a second-path AddEndpoint naming a different stream is refused (ParameterError); a third endpoint in a full redundant set is refused (ParameterOutOfRange); a second path's own map, label and initial status are ignored and documented — if wrong: a controller that expects to set those per path gets silence about it.
+- Task 7 implementer agent: ac163a024b2f4ecef (sonnet). Ruling: a new patch with no openable device refuses to start (outputs cannot be known) — if wrong: a machine whose device appears later needs a hand-made patch first. Told: live check at -80 dBFS, scratch patch, stop only own processes, mask addresses in report.
+- Task 7: Ruling: control characters are replaced with U+FFFD in History::add, so memory, log file, AES70 history and terminal all get the cleaned line — if wrong: a legitimately odd name is shown altered in the history.
+- Task 7: Ruling: when the AES70 server stops by itself the engine is stopped with a fade and the program exits non-zero — if wrong: audio stops when only the control face died, where it could have kept playing; a supervisor restart brings both back.
+- Final: Ruling: REVERSED the Task 7 ruling on a stopped AES70 server — audio keeps playing, a history line says so, serving is retried every 5 s — the plan's constraint (an AES70 failure is never a stopped stream) outranks a clean exit code — if wrong: a supervisor cannot see the control face died from the exit status.
+- Final: Ruling: I7 in part — a subscription that has been Missing on a joined session is rejoined every 30 s; reopening the SAP and PTP sockets when an interface is recreated is deferred to the bench — if wrong: after a USB adapter replug, discovery and PTP stay dead until restart (stored descriptions still rejoin).
+- Final: Ruling: I2 — a same-name stream at a new address while packets still arrive at the joined one is a conflict, not a move; one description per announcer, the one matching the stored description preferred; an impostor while the real sender is silent is indistinguishable from a move and is followed — if wrong: on an untrusted network a stream can still be redirected while its sender is off.
+- Final: Ruling: I6 — SetDeviceName is saved through Core as the patch name (255 limit); the extension object's SetLabel is refused — if wrong: a controller that labels the extension object gets an error.
+- Final: Ruling: I10 Cargo.lock and README build steps wait for Paradiso alpha.3 (they are resolved by publishing, at push time, with the maintainer's go-ahead) — if wrong: nothing until the branch is pushed.
+- Final: Ruling: PARKED — two silent addresses announcing one name make a subscription bounce between them every ~2 s with a patch save each time (resolve.rs Missing rule follows "the one other address") — the code stands until the maintainer decides; fix is small: follow a move only to an address not tried in this missing streak, or hold for 30 s — if left: a main and a spare both announcing before a show cause flapping and constant file writes.
+- Final: Ruling: PARKED — a sender whose SDP session id changes at each restart leaves its old announcement as a dead rival for up to 300 s (false conflict flag; at the same group with a new format the old description is preferred) — fix: drop a SAP source from the same origin and name when a newer session id appears — if left: wrong flag or wrong format for up to 5 minutes after such a sender restarts.
+- Final: Ruling: PARKED — Paradiso's new 64-channel receive limit conflicts with the Mac sound card branch (benched at 256 channels) — must be settled (raise to 256 or let the caller pass it) before engine-needs and mac-card-fixes both reach main.
+- Post-final (the maintainer, 2026-12-13: "do the fixes, pull alpha 3"): Ruling: "pull alpha 3" read as raising aes70-device to 0.1.0-alpha.3 (the only alpha.3 that exists; Paradiso is still alpha.2) — if wrong: one dependency line to revert. Also merging origin/main (MPL-2.0) into both branches and adding MPL notices. Agent a36b6619cfbc646bc (opus); bases cielo 978efbf, paradiso 27a4fba; report parked-fix-report.md
+- Post-final: Ruling: a pending move stands in for the stored description; all address changes in a missing streak go through the 30 s rule — if wrong: none known.
+- Post-final: Ruling: a newer session from the same host and name replaces the older only at the same address and port, or when no subscription is receiving from the older; otherwise both stay and it is a conflict with audio kept — if wrong: a sender restarted at a new group while its old group still carries audio shows a conflict until the old one stops.
+- Post-final: Ruling: a pending move no longer announced is dropped and the stored description decides; the pending announcer moving again is followed at once; sessions ranked by first sighting — if wrong: none known.
+- Post-final: Ruling: a source a subscription is joined to or has stored is retired for a newer same-host session at another address only once that subscription is Missing — if wrong: a restarted sender is followed ~2 s later than it could be.
+
+## Deferred minors (96)
+
+- Task 1: minor (deferred): new browse test does not cover Removed with two same-named sessions
+- Task 1: minor (deferred): 50 ms sleep on SAP error untested
+- Task 1: minor (deferred): Control::add maps next_id overflow to AddError::Full
+- Task 1: minor (deferred): no_alloc test uses an empty ring, so underrun/fade path with real data is not counted
+- Task 1: minor (deferred): new tests use 192.0.2.x documentation addresses rather than 239.x/127.0.0.1
+- Task 1: minor (deferred): address change emits Lost(old) before Found(new) with no dedicated test
+- Task 1: minor (deferred): RAVENNA entries keyed by packet source (multi-homed device shows twice); hosts table keyed by host name
+- Task 1: minor (deferred): behind a DNS server every entry has the server's address, so two devices with one name still collapse in DNS mode
+- Task 2: minor (deferred): save only refuses after load() was called on that Store
+- Task 2: minor (deferred): add() does not enforce 1-2 paths or check extra-path endpoints
+- Task 2: minor (deferred): set_map error cases untested
+- Task 2: minor (deferred): a future-version file with a different schema reports "cannot parse" not "newer version"; version 0 accepted
+- Task 2: minor (deferred): XDG_CONFIG_HOME not required to be absolute
+- Task 2: minor (deferred): a history line containing a newline breaks the one-line log format
+- Task 2: minor (deferred): Cargo.lock holds [[patch.unused]] entries from the git-ignored local config
+- Task 2: minor (deferred): docs/patch-file.md example not parsed by a test
+- Task 2: minor (deferred): parent directory not synced after the rename
+- Task 2: minor (deferred): tools/.gitkeep reason not commented
+- Task 2: minor (deferred): the .previous copy is not synced
+- Task 2: minor (deferred): the read-only .previous test would fail if run as root
+- Task 3: minor (deferred): differing SAP and RAVENNA descriptions make Remember (a file save) alternate; compare address, format and clock only
+- Task 3: minor (deferred): a sighting with no identity overwrites a known identity
+- Task 3: minor (deferred): a session that comes up healthy then fails says its error every 5 s for ever
+- Task 3: minor (deferred): rule 11 restarts reset the holdover timer, so the 60 s fall-back may never fire during retries
+- Task 3: minor (deferred): Receiving survives a report with fresh packets and playing false
+- Task 3: minor (deferred): the generic rule-15 check in tests allows a Say on unchanged subscriptions
+- Task 3: minor (deferred): untested sequences — disabled while Missing, conflict with a stored identity, stream moving while Missing
+- Task 3: minor (deferred): a Join for a stream naming no PTP clock still carries the 5 s wait when last_ptp is true
+- Task 3: minor (deferred): lost() cannot say whether SAP or RAVENNA lost a stream both list, so a conflict can clear early (implementer concern 1)
+- Task 3: minor (deferred): Remember uses None for unchanged so it cannot clear a stored identity (implementer concern 3)
+- Task 3: minor (deferred): rename detection depends on Core applying Remember before its next upsert (contract line)
+- Task 3: minor (deferred): misfit_seen stays set across a remap that would now fit, until a sighting arrives
+- Task 3: minor (deferred): a rename while already Missing gives a Say with no Changed
+- Task 4: minor (deferred): refresh clones every State on every apply including every tick
+- Task 4: minor (deferred): History's own "log file cannot be written" line gets no Notice::History
+- Task 4: minor (deferred): notices and actions are unbounded Vecs if nothing drains them
+- Task 4: minor (deferred): a_new_source_forgets_the_unit does not assert the resolver was told
+- Task 4: minor (deferred): set_source clears the stored description when the name is unchanged and sdp is None
+- Task 4: minor (deferred): a failed first save in open does not set save_failing, so no "saved again" line follows
+- Task 5: minor (deferred): "playing" is a proxy (packets + PlayerStats::offset) not the mixer's first-audio flag; needs a public PlayerStats::started() in Paradiso
+- Task 5: minor (deferred): a dead device is noticed only at the 5 s check; failed() could be read every pass
+- Task 5: minor (deferred): dropping a session blocks the engine thread up to 50 ms each
+- Task 5: minor (deferred): a deterministic panic writes a history line every pass
+- Task 5: minor (deferred): Engine::now_ms restarts at 0 per engine (a reused Core would see time go back)
+- Task 5: minor (deferred): TestSink's clock starts at new(), not first render
+- Task 5: minor (deferred): no_device_then_a_device uses about 5.5 s of its 10 s deadline
+- Task 5: minor (deferred): the pass rate follows Browser::poll, not exactly the 50 ms tick
+- Task 5: minor (deferred): a first failure is said twice (engine and resolver)
+- Task 5: minor (deferred): PtpService threads are not joined on drop (Paradiso)
+- Task 5: minor (deferred): StreamEvent carries no unit identity (Paradiso); TestSink copies about 30 lines of private feed bookkeeping
+- Task 5: minor (deferred): each new failed entry is said twice (engine line, then the resolver's "failed: ..." line)
+- Task 5: minor (deferred): the missing-outputs note is said once per streak, not once per join
+- Task 5: minor (deferred): packets > before does not by itself prove the session was not restarted in the refeed test
+- Task 5: minor (deferred): a panic inside sink.remove during leave would leak the feed in the mixer
+- Task 5: minor (deferred): the fault test relies on RETRY_MS (5 s) plus join and play inside its 10 s deadline
+- Task 5: minor (deferred): no whole-engine test follows a runner note through to the history
+- Task 5: minor (deferred): join_said entries are not cleared for subscriptions removed from the patch
+- Task 6: minor (deferred): notices pile up in Core once the AES70 server has stopped; the announce task can stay parked holding a Core clone
+- Task 6: minor (deferred): SetEndpointAdaptationData accepts and drops an identity line
+- Task 6: minor (deferred): counter offsets undercount after the runner restarts its counts; a second path's offset is left behind on delete
+- Task 6: minor (deferred): untested — BufferOverflow for the 33rd subscription; commands on a second path's id; no PROP_ENDPOINTS after a refused save; AddEndpoint carrying an SDP
+- Task 6: minor (deferred): docs/aes70.md says the port can be changed at start (true only after Task 7); does not say SetEndpointAdaptationData drops the identity
+- Task 6: minor (deferred): two types named Clock (control::Clock and engine::Clock)
+- Task 6: minor (deferred): a stream whose description is over 4096 bytes (or name over 255 chars) plays but is not stored, so it cannot restart from a stored description; not said in docs or history
+- Task 6: minor (deferred): when a new description is dropped as too long the old stored one stays, so a restart could use a stale description
+- Task 6: minor (deferred): SetEndpointAdaptationData can rename path 1's stream while a second path exists
+- Task 6: minor (deferred): output names with control characters are served through GetPortName
+- Task 7: minor (deferred): no SIGTERM/SIGHUP handling (ctrlc without the termination feature), so a service stop skips the fade
+- Task 7: minor (deferred): engine.stop() blocks the runtime, so the AES70 server is silent during the fade
+- Task 7: minor (deferred): println! panics on a closed pipe
+- Task 7: minor (deferred): open_core (new-patch output names, no-device refusal) is untested; arg/format tests had no red run
+- Task 7: minor (deferred): the unreadable-patch line is routed to stderr by matching its text prefix
+- Task 7: minor (deferred): bench.py — only "receiving" is upper-cased; parse_map called twice; a truncated or non-UTF-8 reply gives a traceback; unreachable host may show only as a 5 s timeout
+- Task 7: minor (deferred): "new patch could not be saved" goes to stdout not stderr
+- Task 7: minor (deferred): scripts/__pycache__/bench.cpython-313.pyc was committed; remove it and ignore __pycache__ (goes into the final fix wave: public repo hygiene)
+- Task 7: minor (deferred): describe() prints s.name raw (only a hand-edited patch could carry control characters); device description printed raw
+- Task 7: minor (deferred): server-stops-by-itself path not exercised end to end; bench.py clean() checked offline only
+- Final: minor (deferred): history dedupe hides an identical failure recurring later with no line in between
+- Final: minor (deferred): a remembered description pending under the 1 s limit is not flushed at shutdown
+- Final: minor (deferred): a device failing after each reopen, or a server ending after each start, writes two lines every 5 s
+- Final: minor (deferred): an old announce task can outlive its server; notices grow while no server runs
+- Final: minor (deferred): paradiso-cli no longer reports passing device errors (only counted)
+- Final: minor (deferred): GetHistory clones all events under the Core lock per call
+- Final: minor (deferred): no test for terminal close/SIGTERM; engine/runner/program fix tests had only compile-failure red runs; caps untested at engine level
+- Final: minor (deferred): Windows cannot rename an open log file (rotation would stop logging there); ALSA backend errors never classed fatal
+- Post-final: minor (deferred): a spoofed SAP packet using the real sender's origin field can now hide the real announcement for up to 300 s (forged origins were already trusted)
+- Post-final: minor (deferred): streak bookkeeping not pruned within a very long streak
+- Post-final: minor (deferred): a rename found together with a move is stored with the old description, so nothing is joined at restart until sighted
+- Post-final: minor (deferred): a live sender with a silent rival: a gap over 2 s now costs ~32 s (moves to the rival, waits out 30 s) — consequence of the 30 s rule
+- Post-final: minor (deferred, predates): real sender moves address while a rival host has the name -> Conflict and no audio once the old address is silent; only the first stream of a multi-stream SAP session is taken
+- Post-final: minor (deferred): by design, a live sender with a silent rival loses up to ~32 s after a gap over 2 s; a withdrawn just-moved-to address waits up to 30 s
+- Post-final: minor (deferred): a faulty announcer re-announcing its key at many addresses causes one join per address (existed before for a single source)
+- Post-final: minor (deferred): a session key lost and sighted again counts as first sighted now, so it can retire a same-host sibling that is not being received
+- Post-final: minor (deferred): a sub Found on the stored source whose sender restarted at a new group follows 2 s later (up to ~7 s with the PTP hold), conflict flag shown meanwhile
+- Post-final: minor (deferred): a live session with a gap of 2 s or more beside a stale same-host session is retired with no way back until re-announced
+- Post-final: minor (deferred): retire is not re-run when a subscription leaves Found/Receiving through a device return, re-enable or a map edit, so a kept same-host pair can leave it in Conflict until a new announcement (not a regression)
