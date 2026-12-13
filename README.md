@@ -51,6 +51,8 @@ Cielo is built on two libraries:
 - [Paradiso](https://github.com/TheChaseFiore/paradiso): AES67 in Rust (PTP, RTP, discovery, sound devices).
 - [Primo Mobile](https://github.com/TheChaseFiore/primo-mobile): AES70 in Rust.
 
+The designs the project is built from are in [docs/design](docs/design): the whole (engine, controller, written definition) and the engine's first build. What that build decided and left open is in [docs/engine-receive-open-items.md](docs/engine-receive-open-items.md).
+
 ## What it will and will not do
 
 - It will route audio between endpoints that run the engine, and receive from any AES67 sender, Dante devices in AES67 mode included.
