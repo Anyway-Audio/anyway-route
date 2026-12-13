@@ -96,7 +96,8 @@ struct Running {
     generation: u64,
     shared: Arc<Shared>,
     thread: JoinHandle<Ended>,
-    /// The stream as it is announced, kept here so the thread never builds a description.
+    /// The stream as it is announced, kept here so that the description Cielo reports is
+    /// built on the engine thread, not the send thread.
     stream: StreamInfo,
     sdp: String,
     grandmaster_changes: u64,
@@ -342,7 +343,8 @@ impl SendPath for SessionSends {
                 continue;
             }
             // The session announces a new version when the grandmaster changes; the
-            // description kept here follows it, so the thread never builds one.
+            // description reported follows it here, on the engine thread (Paradiso builds its
+            // own on the send thread).
             let changes = s.grandmaster_changes.load(Ordering::Relaxed);
             if changes != r.grandmaster_changes {
                 r.grandmaster_changes = changes;

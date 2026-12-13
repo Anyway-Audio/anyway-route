@@ -175,7 +175,15 @@ it first; disabling it, deleting it, a new address and anything else that stops 
 announcement at once, and so does stopping the engine. After a restart it is the same session at
 the same address to receivers (a new machine address makes it a new session to them, as SAP
 knows a session by its origin). "Serving as the PTP master" (flag 8) is never set yet: the
-engine follows a PTP master and does not serve as one.
+engine follows a PTP master and does not serve as one. Another origin's announcement is a clash
+when any of its streams is at a send's group and port, not only its first.
+
+Two known limits. An input device that stops delivering audio without reporting a failure is
+not seen as lost: the send goes on sending silence, shown as Sending, with its source gaps
+rising (a gap is counted for each packet the capture had too little audio for). And a rename
+made twice within one second can announce the second name with the same SDP version as the
+first (Paradiso numbers a session's versions by the second), so a receiver may keep the first
+name until the next change; that is Paradiso's to fix.
 
 ## Adaptation data
 
@@ -272,7 +280,7 @@ A device state:
 
 | Field | Type | Meaning |
 |---|---|---|
-| Code | u16 | 1 needs a wired network (a send is enabled, the network is not wired and the engine was not started to allow that), 2 no input device (a send is enabled and there is none); 16 to 19 are kept for the sound card |
+| Code | u16 | 1 needs a wired network (a send is enabled, the network is not wired and the engine was not started to allow that), 2 no input device (a send is enabled and there is none); 16 to 19 are kept for the sound card, and are defined when sending from it is added |
 | Text | string | "needs a wired network", "no input device" |
 
 A history line:

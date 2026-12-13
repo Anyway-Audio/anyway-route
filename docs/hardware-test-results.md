@@ -92,3 +92,41 @@ test tone for a source and a second engine receiving on the same machine. Not ye
 - the Wi-Fi refusal on a real Wi-Fi interface, and the recovery when a cable is plugged in;
 - an input device unplugged and plugged in while sending;
 - several sends at once for an hour, and the real-time scheduling of the send threads.
+
+No test at all, on hardware or off it, covers:
+
+- the real input device and its gap counter: every test sends a tone, so `DeviceSource`, the
+  capture delay and the count of source gaps (a packet the capture margin fell below zero for, or
+  of the wrong size) have never run;
+- the grandmaster-change path: a new grandmaster updating the description the engine reports
+  (`StreamInfo::follow_grandmaster`) and the send machine's Slewed and Stepped handling in the
+  engine (the machine's rules are tested alone, the engine's call of them is not);
+- the real link kind: the tests read the link through a fake; `net::link_kind` on a real wired,
+  Wi-Fi or unknown interface is not tested, nor the change of one while the engine runs.
+
+### What the send thread does that Cielo does not control
+
+Cielo's own code on a send thread allocates nothing, takes no lock and prints nothing, except
+at a caught panic (the reason is stored under a lock). The thread calls Paradiso
+0.1.0-alpha.4's `SendSession::send_next`, which does allocate and lock:
+
+- it builds each SAP announcement in a new buffer (`sap::write` returns a `Vec`): at 1, 2, 4,
+  8 and 16 s after the session opens, then every 30 s;
+- on a send timed by PTP it locks the PTP service's status once a second (`PtpService::status()`,
+  a `Mutex`), to see the grandmaster;
+- when the grandmaster changes it builds a new description (`to_sdp()`) for the next
+  announcement;
+- its first wait (`sleep_until`) reads the system's sleep-state limits from sysfs once per
+  process, through a `OnceLock`;
+- the first packet grows its packet buffer (a `Vec`) to its size.
+
+These are Paradiso's to remove; until then a send thread can wait on the allocator or on the
+PTP service's lock at those moments.
+
+### Known limits
+
+- An input device that stops delivering audio without reporting a failure is not seen as lost:
+  the send goes on sending silence, shown as Sending, with its source gaps rising.
+- A rename made twice within one second can announce the second name with the same SDP version
+  as the first (Paradiso numbers versions by the second), so a receiver may keep the first name
+  until the next change. Paradiso's to fix; Cielo does not work round it.
