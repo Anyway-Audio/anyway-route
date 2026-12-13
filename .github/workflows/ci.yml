@@ -62,7 +62,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       # These tests send a stream or an announcement to a multicast group
       # and expect to hear it on the same interface (eleven in
-      # crates/cielo/tests/whole_engine.rs, six of the runner's own and two
+      # crates/cielo/tests/whole_engine.rs, six of the runner's own and five
       # of the send runner's). GitHub's macOS runners do not deliver that, so
       # they are left out here; the Linux job runs them, and so does a Mac on
       # a real network.
@@ -88,6 +88,9 @@ jobs:
           --skip a_restarted_engine_sends_the_same_session_to_the_same_address
           --skip close_withdraws_and_reopen_leaves_announced
           --skip a_withdraw_after_a_leave_announced_takes_the_parked_announcement_down
+          --skip a_withdraw_right_after_a_reopen_takes_down_the_announcement_that_is_up
+          --skip a_reopen_that_dies_before_announcing_leaves_the_old_announcement_to_withdraw
+          --skip a_rename_lets_the_old_announcement_go_only_once_the_new_one_is_up
 
   sign-off:
     name: Commits are signed off
