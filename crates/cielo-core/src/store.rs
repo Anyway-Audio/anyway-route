@@ -59,6 +59,78 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// Why a store could not be locked.
+#[derive(Debug)]
+pub enum LockError {
+    /// Another engine holds it.
+    Held(PathBuf),
+    /// The lock file could not be made or locked, for another reason.
+    Failed(PathBuf, String),
+}
+
+impl std::fmt::Display for LockError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LockError::Held(store) => write!(
+                f,
+                "another Cielo engine is already running on the patch file {}; stop it first (two engines on one store would send the same sessions to the same addresses)",
+                store.display()
+            ),
+            LockError::Failed(store, why) => {
+                write!(f, "the patch file {} could not be locked: {why}", store.display())
+            }
+        }
+    }
+}
+
+/// An engine's claim on a store, held for its life: an advisory lock (`flock`) on a file beside
+/// the patch file (its name with `.lock` added). The system drops it when the process ends,
+/// however it ends, so a crash leaves nothing to clear. On a system without `flock` (not Unix)
+/// there is no lock yet and a store is never refused.
+pub struct StoreLock {
+    #[cfg(unix)]
+    _file: std::fs::File,
+}
+
+impl StoreLock {
+    /// Takes the lock for the store at `patch`, or says why not. It does not wait.
+    pub fn take(patch: &Path) -> Result<StoreLock, LockError> {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let mut name = patch.as_os_str().to_owned();
+            name.push(".lock");
+            let lock = PathBuf::from(name);
+            let failed = |e: io::Error| LockError::Failed(patch.to_path_buf(), e.to_string());
+            if let Some(dir) = lock.parent().filter(|d| !d.as_os_str().is_empty()) {
+                std::fs::create_dir_all(dir).map_err(failed)?;
+            }
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(&lock)
+                .map_err(failed)?;
+            // SAFETY: flock on a file descriptor this value owns; it takes no pointers.
+            let taken = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if taken != 0 {
+                let e = io::Error::last_os_error();
+                return Err(if e.kind() == io::ErrorKind::WouldBlock {
+                    LockError::Held(patch.to_path_buf())
+                } else {
+                    failed(e)
+                });
+            }
+            Ok(StoreLock { _file: file })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = patch;
+            Ok(StoreLock {})
+        }
+    }
+}
+
 impl Store {
     pub fn at(path: PathBuf) -> Store {
         Store {

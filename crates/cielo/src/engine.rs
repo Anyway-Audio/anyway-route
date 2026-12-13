@@ -24,6 +24,7 @@ use cielo_core::send_state::{
     Announced, ClockChange, Close, LinkKind, PtpState, SendAction, SendClock, SendReport,
     SendRules, SendSpec,
 };
+use cielo_core::store::{LockError, StoreLock};
 use paradiso::browse::{Browser, Lookup, StreamEvent};
 use paradiso::net::{self, local_now_ns};
 use paradiso::ordinary_clock::Role;
@@ -108,6 +109,8 @@ impl Default for Clock {
 
 pub struct Engine {
     thread: Option<JoinHandle<()>>,
+    /// The claim on the store, released (after the thread is joined) when the engine is dropped.
+    _store: Option<StoreLock>,
     stop: Arc<AtomicBool>,
     clock: Clock,
 }
@@ -818,6 +821,19 @@ impl Engine {
         notify: Box<dyn Fn() + Send>,
     ) -> io::Result<Engine> {
         let clock = options.clock;
+        // One engine to a store: a second would send the same sessions to the same addresses,
+        // and a send's own session id is never a clash.
+        let store = lock(&core).store_path().to_path_buf();
+        let (claim, claim_said) = match StoreLock::take(&store) {
+            Ok(claim) => (Some(claim), None),
+            Err(e @ LockError::Held(_)) => {
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, e.to_string()))
+            }
+            Err(e) => (None, Some(e.to_string())),
+        };
+        if let Some(said) = claim_said {
+            lock(&core).say(unix_ms(), 0, said);
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let pass = Pass::new(core, runner, sends, options, notify);
         let stopping = stop.clone();
@@ -825,6 +841,7 @@ impl Engine {
             .name("cielo-engine".into())
             .spawn(move || pass.run(&stopping))?;
         Ok(Engine {
+            _store: claim,
             thread: Some(thread),
             stop,
             clock,

@@ -10,6 +10,10 @@ publish = false
 
 [dependencies]
 paradiso-proto = "=0.1.0-alpha.3"
+
+# Already in the lock file (through other crates); here for flock on a Unix system.
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.191"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 aes70-device = "=0.1.0-alpha.5"

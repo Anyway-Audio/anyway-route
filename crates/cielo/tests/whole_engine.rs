@@ -1859,3 +1859,42 @@ fn a_new_store_sends_the_default_stream_at_once() {
         "{saved}"
     );
 }
+
+/// Starts an engine on a core, sending from a tone source on loopback.
+fn start_on(core: &Shared) -> io::Result<Engine> {
+    let lo = Ipv4Addr::LOCALHOST;
+    Engine::start(
+        core.clone(),
+        Runner::new(lo, opener(&TestSink::new(OUTPUTS, RATE))),
+        tone_sends(lo),
+        EngineOptions {
+            sends: STRICT,
+            ..options(lo, Lookup::Multicast)
+        },
+        Box::new(|| {}),
+    )
+}
+
+#[test]
+fn a_second_engine_on_one_store_is_refused() {
+    let dir = Dir::new("send-two-engines");
+    let store = dir.0.join("patch.toml");
+    let first = start_on(&strict_core(&dir, "cielo engine twice")).expect("the first starts");
+    let first = BoundedEngine::new(first);
+    // The same store, in the same process: two engines would send one session id to one group
+    // and never see it as a clash.
+    let refused = match start_on(&strict_core(&dir, "cielo engine twice")) {
+        Ok(_) => panic!("a second engine started on the store"),
+        Err(e) => e.to_string(),
+    };
+    assert!(
+        refused.contains(store.to_str().unwrap()) && refused.contains("already"),
+        "{refused}"
+    );
+    // Another store is free, and this one is free again once the first has stopped.
+    let other = Dir::new("send-two-engines-other");
+    BoundedEngine::new(start_on(&strict_core(&other, "")).expect("another store starts")).stop();
+    first.stop();
+    BoundedEngine::new(start_on(&strict_core(&dir, "cielo engine twice")).expect("free again"))
+        .stop();
+}

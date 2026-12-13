@@ -326,6 +326,11 @@ impl Core {
         self.random = random;
     }
 
+    /// Where the patch file is.
+    pub fn store_path(&self) -> &Path {
+        self.store.path()
+    }
+
     pub fn patch(&self) -> &Patch {
         &self.patch
     }

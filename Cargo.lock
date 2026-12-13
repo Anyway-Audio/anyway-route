@@ -183,6 +183,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "aes70-device",
  "aes70-net",
+ "libc",
  "paradiso-proto",
  "serde",
  "tokio",

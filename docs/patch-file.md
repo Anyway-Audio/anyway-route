@@ -6,6 +6,11 @@ running are not noticed, and the next save from Cielo replaces them. Edit it onl
 Cielo stopped. Each save writes a temporary file, copies the current file to `patch.toml.previous`, and
 then renames the temporary over `patch.toml`, so `patch.toml` is never missing.
 
+**One engine to a store.** The engine locks the store when it starts (an advisory lock on
+`patch.toml.lock`, beside the file) and keeps the lock until it stops; the system lets it go if
+the engine crashes. A second engine on the same patch file refuses to start and says which file.
+The lock file is left behind and may be deleted when no engine runs. (Not yet on Windows.)
+
 Default places: macOS `~/Library/Application Support/Cielo/patch.toml`; Linux
 `$XDG_CONFIG_HOME/cielo/patch.toml` (or `~/.config/cielo/patch.toml`); Windows
 `%APPDATA%\Cielo\patch.toml`; elsewhere `patch.toml` in the current folder, unless the
