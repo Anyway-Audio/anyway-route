@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The extension object: what the standard class has no place for, the fine state of each
-//! subscription and the event history. A hand-written class derived from OcaAgent, with a
+//! subscription, its receive counts and the event history. A hand-written class derived from OcaAgent, with a
 //! proprietary class ID.
 
 use aes70_device::generated::{dispatch_oca_agent, OcaRoot};
@@ -15,6 +15,7 @@ use aes70_device::ocp1::{Decode, DecodeError, Encode, EncodeError, Params, Reade
 use aes70_device::{impl_agent, AgentBase, Context, Object};
 
 use crate::core::{lock, Core, Shared};
+use crate::dropouts::Counts;
 use crate::history::Event;
 use crate::patch::Subscription;
 use crate::resolve::{Fine, Flags, State};
@@ -28,7 +29,12 @@ pub const ROLE: &str = "Cielo";
 
 pub const GET_STATES: MethodId = MethodId { level: 3, index: 1 };
 pub const GET_HISTORY: MethodId = MethodId { level: 3, index: 2 };
+/// 3.3 to 3.5 are the send side's (GetSendStates, GetDeviceStates, RepickSendGroup).
+pub const GET_COUNTERS: MethodId = MethodId { level: 3, index: 6 };
 pub const PROP_STATES: PropertyId = PropertyId { level: 3, index: 1 };
+/// Read by GetCounters; never raised as PropertyChanged (it changes with every packet). 3.2 and
+/// 3.3 are the send side's (SendStates, DeviceStates).
+pub const PROP_COUNTERS: PropertyId = PropertyId { level: 3, index: 4 };
 pub const EVENT_HISTORY_ADDED: EventId = EventId { level: 3, index: 1 };
 /// OcaRoot's SetLabel, refused: the extension's label is its role.
 const SET_LABEL: MethodId = MethodId { level: 2, index: 2 };
@@ -86,6 +92,45 @@ static STATE: StructDesc = StructDesc {
     ],
 };
 
+const fn u64_field(name: &'static str) -> FieldDesc {
+    FieldDesc {
+        name,
+        ty: TypeDesc::U64,
+    }
+}
+
+static COUNTS: StructDesc = StructDesc {
+    name: "CieloCounts",
+    fields: &[
+        u64_field("Received"),
+        u64_field("Lost"),
+        u64_field("Late"),
+        u64_field("Reordered"),
+        u64_field("Resyncs"),
+        u64_field("Dropouts"),
+        u64_field("DropoutTime"),
+    ],
+};
+
+static COUNTERS: StructDesc = StructDesc {
+    name: "CieloCounters",
+    fields: &[
+        FieldDesc {
+            name: "EndpointID",
+            ty: TypeDesc::U32,
+        },
+        u64_field("ReceivingSince"),
+        FieldDesc {
+            name: "SinceReceiving",
+            ty: TypeDesc::Struct(&COUNTS),
+        },
+        FieldDesc {
+            name: "SinceStart",
+            ty: TypeDesc::Struct(&COUNTS),
+        },
+    ],
+};
+
 static HISTORY_LINE: StructDesc = StructDesc {
     name: "CieloHistoryLine",
     fields: &[
@@ -116,22 +161,40 @@ pub static CIELO_SUBSCRIPTIONS: ClassInfo = ClassInfo {
     parent: Some(&OCA_AGENT),
     is_abstract: false,
     deprecated: false,
-    properties: &[PropertyInfo {
-        name: "States",
-        id: PROP_STATES,
-        type_name: "Vec<CieloState>",
-        ty: TypeDesc::List(&TypeDesc::Struct(&STATE)),
-        deprecated: false,
-        alias_of: None,
-        // Read by GetStates (its one output); no method sets it.
-        getter: Some(Getter {
-            method: GET_STATES,
-            value: 0,
-            min: None,
-            max: None,
-        }),
-        setter: None,
-    }],
+    properties: &[
+        PropertyInfo {
+            name: "States",
+            id: PROP_STATES,
+            type_name: "Vec<CieloState>",
+            ty: TypeDesc::List(&TypeDesc::Struct(&STATE)),
+            deprecated: false,
+            alias_of: None,
+            // Read by GetStates (its one output); no method sets it.
+            getter: Some(Getter {
+                method: GET_STATES,
+                value: 0,
+                min: None,
+                max: None,
+            }),
+            setter: None,
+        },
+        PropertyInfo {
+            name: "Counters",
+            id: PROP_COUNTERS,
+            type_name: "Vec<CieloCounters>",
+            ty: TypeDesc::List(&TypeDesc::Struct(&COUNTERS)),
+            deprecated: false,
+            alias_of: None,
+            // Read by GetCounters; no method sets it, and it is not raised.
+            getter: Some(Getter {
+                method: GET_COUNTERS,
+                value: 0,
+                min: None,
+                max: None,
+            }),
+            setter: None,
+        },
+    ],
     methods: &[
         MethodInfo {
             name: "GetStates",
@@ -169,6 +232,18 @@ pub static CIELO_SUBSCRIPTIONS: ClassInfo = ClassInfo {
             deprecated: false,
             alias_of: None,
         },
+        MethodInfo {
+            name: "GetCounters",
+            id: GET_COUNTERS,
+            inputs: &[],
+            outputs: &[ParamInfo {
+                name: "Counters",
+                type_name: "Vec<CieloCounters>",
+                ty: TypeDesc::List(&TypeDesc::Struct(&COUNTERS)),
+            }],
+            deprecated: false,
+            alias_of: None,
+        },
     ],
     events: &[EventInfo {
         name: "HistoryAdded",
@@ -197,6 +272,18 @@ pub struct StateEntry {
     pub last_heard_unix_ms: u64,
     /// The delay it plays at, in milliseconds; 0 = not known.
     pub delay_ms: f32,
+}
+
+/// One subscription's receive counts, as GetCounters carries them. Read-only.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CounterEntry {
+    pub endpoint: u32,
+    /// When it last began receiving, in milliseconds since 1970; 0 = never.
+    pub receiving_since_unix_ms: u64,
+    /// Since then, to when it stopped if it is not receiving now.
+    pub since_receiving: Counts,
+    /// Since the engine started.
+    pub since_start: Counts,
 }
 
 /// One history line, as GetHistory and the HistoryAdded event carry it.
@@ -232,6 +319,54 @@ impl Decode for StateEntry {
             identity: Decode::decode(r)?,
             last_heard_unix_ms: Decode::decode(r)?,
             delay_ms: Decode::decode(r)?,
+        })
+    }
+}
+
+/// Received, lost, late, reordered, resyncs, dropouts, dropout time (ms): seven u64.
+fn encode_counts(c: &Counts, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+    for value in [
+        c.received,
+        c.lost,
+        c.late,
+        c.reordered,
+        c.resyncs,
+        c.dropouts,
+        c.dropout_ms,
+    ] {
+        value.encode(out)?;
+    }
+    Ok(())
+}
+
+fn decode_counts(r: &mut Reader<'_>) -> Result<Counts, DecodeError> {
+    Ok(Counts {
+        received: Decode::decode(r)?,
+        lost: Decode::decode(r)?,
+        late: Decode::decode(r)?,
+        reordered: Decode::decode(r)?,
+        resyncs: Decode::decode(r)?,
+        dropouts: Decode::decode(r)?,
+        dropout_ms: Decode::decode(r)?,
+    })
+}
+
+impl Encode for CounterEntry {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.endpoint.encode(out)?;
+        self.receiving_since_unix_ms.encode(out)?;
+        encode_counts(&self.since_receiving, out)?;
+        encode_counts(&self.since_start, out)
+    }
+}
+
+impl Decode for CounterEntry {
+    fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(CounterEntry {
+            endpoint: Decode::decode(r)?,
+            receiving_since_unix_ms: Decode::decode(r)?,
+            since_receiving: decode_counts(r)?,
+            since_start: decode_counts(r)?,
         })
     }
 }
@@ -303,6 +438,23 @@ pub(super) fn states(core: &Core) -> Vec<StateEntry> {
         .subscriptions
         .iter()
         .map(|s| state_entry(s, core.state(s.id)))
+        .collect()
+}
+
+/// Every subscription's counts; one never counted reads all zero.
+fn counters(core: &Core) -> Vec<CounterEntry> {
+    core.patch()
+        .subscriptions
+        .iter()
+        .map(|s| {
+            let c = core.counters(s.id).unwrap_or_default();
+            CounterEntry {
+                endpoint: s.id,
+                receiving_since_unix_ms: c.receiving_since_unix_ms.unwrap_or(0),
+                since_receiving: c.since_receiving,
+                since_start: c.since_start,
+            }
+        })
         .collect()
 }
 
@@ -419,6 +571,12 @@ impl Object for Extension {
                 .map_err(|_| OcaStatus::ParameterError)?;
                 let lines = history_page(&lock(&self.core), count, before);
                 output(out, &lines)
+            }
+            GET_COUNTERS => {
+                <() as Params>::decode_params(param_count, params)
+                    .map_err(|_| OcaStatus::ParameterError)?;
+                let counters = counters(&lock(&self.core));
+                output(out, &counters)
             }
             SET_LABEL => Err(OcaStatus::NotImplemented),
             _ if method.level == 3 => Err(OcaStatus::BadMethod),

@@ -31,7 +31,8 @@ pub const DEFAULT_PORT: u16 = 65000;
 pub const PROVISIONAL: &[&str] = &[
     "the extension's class ID is OcaAgent's (1.2), then 65535, then the reserved byte 0 and the three organisation ID bytes packed into two 16-bit fields, then the class index 1: the layout follows the model's OcaClassAuthorityID (sentinel, reserved, organisation ID); the sentinel value and the packing are not confirmed against the text of the standard",
     "ORGANISATION_ID (FF FF FF) is a placeholder, not registered with the IEEE",
-    "the extension's member IDs (methods 3.1 and 3.2, property 3.1, event 3.1) and its wire layouts are Cielo's own",
+    "the extension's member IDs (methods 3.1, 3.2 and 3.6, properties 3.1 and 3.4, event 3.1) and its wire layouts are Cielo's own",
+    "the receive counts read by GetCounters, and the rule for a dropout (audio not played for 20 ms or more while receiving, at most one history line every 10 s), are Cielo's own",
     "the adaptation data format \"cielo-stream 1\" is Cielo's own, not taken from AES70's AES67 adaptation",
     "the transport object answers GetOwner and GetPath as aes70-device's agents do: the block holding it (the root block, 100), and a path from the root block's member down that leaves the root block out",
     "ErrorHalt's error codes are Cielo's own: 1 a name conflict, 2 a format the engine cannot play",

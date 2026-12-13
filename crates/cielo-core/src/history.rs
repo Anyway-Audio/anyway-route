@@ -38,7 +38,7 @@ pub struct History {
 }
 
 /// "YYYY-MM-DDTHH:MM:SS.mmmZ" from unix milliseconds.
-fn rfc3339(unix_ms: u64) -> String {
+pub(crate) fn rfc3339(unix_ms: u64) -> String {
     let ms = unix_ms % 1000;
     let secs = unix_ms / 1000;
     let days = (secs / 86_400) as i64;
