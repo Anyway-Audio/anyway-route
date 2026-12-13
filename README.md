@@ -18,7 +18,7 @@ Control is [AES70](https://www.aes.org/standards/) throughout, using the standar
 - A subscription can store a second (redundant) path, but only the first is played.
 - It runs on macOS and Linux (its core builds on Windows, iOS and Android too, but the program has not been run there).
 - Some AES70 details are Cielo's own choices and may change (see [docs/aes70.md](docs/aes70.md), "Provisional").
-- Its author has run it against one hardware sender on a small network, for minutes at a time ([docs/hardware-test-results.md](docs/hardware-test-results.md)), not yet on a larger network or for long.
+- Its author has run it against one hardware sender on a small network, for an hour at the longest ([docs/hardware-test-results.md](docs/hardware-test-results.md)), not yet on a larger network or for long.
 
 **Trust: nothing on the network is checked.** There is no login, so anyone on the network can patch the engine over AES70. Announcements and audio are not checked either: anyone on the network can announce a stream and send one. The engine does not move a stream it is receiving to a second source that announces the same name (it says there is a conflict), but while the real sender is silent, a source announcing its name is followed. Run it only on a network you trust.
 
