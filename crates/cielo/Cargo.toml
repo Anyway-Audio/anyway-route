@@ -14,5 +14,5 @@ paradiso = "=0.1.0-alpha.3"
 paradiso-audio = "=0.1.0-alpha.3"
 
 [dev-dependencies]
-aes70-device = "=0.1.0-alpha.4"
+aes70-device = "=0.1.0-alpha.5"
 tokio = { version = "1", features = ["rt-multi-thread"] }
