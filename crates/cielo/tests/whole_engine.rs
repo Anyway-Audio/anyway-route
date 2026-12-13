@@ -1,0 +1,529 @@
+//! The engine without hardware: a test sink rendered by the test, a patch file in a temporary
+//! folder, real streams sent on the first network interface, and Core edits made directly.
+
+use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use cielo::core::core::{lock, Core, Shared};
+use cielo::core::patch::{MapEntry, PathEntry, Subscription};
+use cielo::core::resolve::Fine;
+use cielo::core::store::Store;
+use cielo::engine::{Engine, EngineOptions};
+use cielo::runner::{Runner, SinkOpener};
+use cielo::sink::{Sink, TestSink};
+use paradiso::browse::Lookup;
+use paradiso::clock::ClockModel;
+use paradiso::net;
+use paradiso::proto::sdp::StreamInfo;
+use paradiso::send_session::{SendConfig, SendSession, Tone};
+use paradiso_audio::{AddError, FeedConfig, FeedId, PlayerStats};
+
+const RATE: u32 = 48_000;
+/// 10 ms.
+const BLOCK: usize = 480;
+const OUTPUTS: usize = 4;
+const LEVEL_DB: f64 = -20.0;
+const DEADLINE: Duration = Duration::from_secs(10);
+
+/// The first interface with an address, or none on a machine without one.
+fn interface() -> Option<Ipv4Addr> {
+    let found = net::interfaces()
+        .into_iter()
+        .next()
+        .map(|(_, address)| address);
+    if found.is_none() {
+        eprintln!("no network interface: skipped");
+    }
+    found
+}
+
+fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(tag: &str) -> Dir {
+        let d = std::env::temp_dir().join(format!("cielo-engine-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        Dir(d)
+    }
+
+    fn core(&self, device_present: bool) -> Shared {
+        Arc::new(Mutex::new(Core::open(
+            Store::at(self.0.join("patch.toml")),
+            None,
+            "Cielo test",
+            None,
+            (1..=OUTPUTS).map(|n| format!("Out {n}")).collect(),
+            device_present,
+            0,
+            unix_ms(),
+        )))
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Subscription 1 to `name`, output 3 from stream channel 1.
+fn sub(name: &str, sdp: Option<String>) -> Subscription {
+    Subscription {
+        id: 1,
+        label: "Desk".to_string(),
+        name: name.to_string(),
+        identity: None,
+        enabled: true,
+        last_ptp: false,
+        redundant_set: 0,
+        map: vec![MapEntry {
+            output: 3,
+            channel: 1,
+        }],
+        paths: vec![PathEntry { endpoint: 1, sdp }],
+    }
+}
+
+/// A tone on both channels of a stream, sent from its own thread until stopped.
+struct Sender {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+    stream: StreamInfo,
+}
+
+impl Sender {
+    fn start(interface: Ipv4Addr, name: &str, group: Ipv4Addr, port: u16) -> Sender {
+        let (tx, rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let config = SendConfig {
+            name: name.to_string(),
+            destination: Some(group),
+            port,
+            channels: 2,
+            domain: 0,
+        };
+        let thread = std::thread::spawn(move || {
+            let model = ClockModel::fixed(net::local_now_ns(), net::system_tai_ns());
+            let mut session =
+                SendSession::open(interface, config, None, model).expect("the sender opens");
+            tx.send(session.stream().clone()).unwrap();
+            let mut tone = Tone::new(1000.0, LEVEL_DB, RATE, 2);
+            while !stopping.load(Ordering::Relaxed) {
+                session.send_next(&mut tone);
+            }
+        });
+        let stream = rx.recv().expect("the sender started");
+        Sender {
+            stop,
+            thread: Some(thread),
+            stream,
+        }
+    }
+
+    /// Stops sending; the announcement is withdrawn as the session drops.
+    fn stop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for Sender {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Renders a sink as a card would: a block for each 10 ms of real time.
+struct Card {
+    sink: TestSink,
+    began: Instant,
+    blocks: u64,
+    out: Vec<f32>,
+}
+
+impl Card {
+    fn new(sink: &TestSink) -> Card {
+        Card {
+            sink: sink.clone(),
+            began: Instant::now(),
+            blocks: 0,
+            out: Vec::new(),
+        }
+    }
+
+    /// Renders the blocks now due, waiting a moment if none is.
+    fn run(&mut self) {
+        let due = self.began.elapsed().as_millis() as u64 / 10;
+        if due <= self.blocks {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        while self.blocks < due {
+            let block = self.sink.render(BLOCK);
+            self.out.extend(block);
+            self.blocks += 1;
+        }
+    }
+
+    /// Renders until `what` holds, for at most `limit`.
+    fn until(&mut self, limit: Duration, what: &str, mut done: impl FnMut() -> bool) {
+        let began = Instant::now();
+        while !done() {
+            assert!(began.elapsed() < limit, "{what}: not within {limit:?}");
+            self.run();
+        }
+    }
+
+    /// Renders 200 ms more, and checks that output 3 plays the tone and the others nothing.
+    fn assert_heard_on_output_3(&mut self) {
+        let start = self.out.len();
+        while self.out.len() < start + 20 * BLOCK * OUTPUTS {
+            self.run();
+        }
+        let last = &self.out[start + 10 * BLOCK * OUTPUTS..];
+        let peak = |channel: usize, samples: &[f32]| {
+            samples
+                .iter()
+                .skip(channel)
+                .step_by(OUTPUTS)
+                .fold(0.0f32, |p, s| p.max(s.abs()))
+        };
+        let level = 20.0 * f64::from(peak(2, last)).log10();
+        assert!(
+            (level - LEVEL_DB).abs() < 1.0,
+            "output 3 at {level:.2} dBFS"
+        );
+        for silent in [0, 1, 3] {
+            assert_eq!(peak(silent, &self.out), 0.0, "output {}", silent + 1);
+        }
+    }
+}
+
+fn opener(sink: &TestSink) -> SinkOpener {
+    let sink = sink.clone();
+    Box::new(move || Ok(Box::new(sink.clone()) as Box<dyn Sink>))
+}
+
+fn fine(core: &Shared) -> Option<Fine> {
+    lock(core).state(1).map(|s| s.fine)
+}
+
+fn lines(core: &Shared) -> Vec<String> {
+    lock(core)
+        .history()
+        .newest(1000)
+        .into_iter()
+        .filter(|e| e.subscription == 1)
+        .map(|e| e.line)
+        .collect()
+}
+
+fn options(interface: Ipv4Addr, lookup: Lookup) -> EngineOptions {
+    EngineOptions {
+        interface,
+        lookup,
+        tick_ms: 50,
+    }
+}
+
+/// A DNS server address on this machine where nothing answers: discovery finds nothing.
+fn silent_dns() -> (UdpSocket, Lookup) {
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = socket.local_addr().unwrap().port();
+    let lookup = Lookup::Dns {
+        server: SocketAddrV4::new(Ipv4Addr::LOCALHOST, port),
+        domain: "cielo.test".to_string(),
+    };
+    (socket, lookup)
+}
+
+#[test]
+fn a_subscription_added_while_running_is_heard() {
+    let Some(interface) = interface() else { return };
+    let dir = Dir::new("added");
+    let core = dir.core(true);
+    let sink = TestSink::new(OUTPUTS, RATE);
+    let notified = Arc::new(AtomicUsize::new(0));
+    let count = notified.clone();
+    let engine = Engine::start(
+        core.clone(),
+        Runner::new(interface, opener(&sink)),
+        options(interface, Lookup::Multicast),
+        Box::new(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        }),
+    )
+    .expect("the engine starts");
+    let name = "cielo engine added";
+    let mut sender = Sender::start(interface, name, Ipv4Addr::new(239, 69, 252, 1), 5121);
+
+    lock(&core)
+        .add(engine.now_ms(), unix_ms(), sub(name, None))
+        .unwrap();
+    let mut card = Card::new(&sink);
+    card.until(DEADLINE, "receiving", || {
+        fine(&core) == Some(Fine::Receiving)
+    });
+    card.assert_heard_on_output_3();
+    assert!(
+        notified.load(Ordering::Relaxed) > 0,
+        "notify was never called"
+    );
+    // The description found was remembered.
+    assert!(lock(&core).patch().subscriptions[0].paths[0].sdp.is_some());
+
+    engine.stop();
+    sender.stop();
+}
+
+#[test]
+fn the_sender_stopping_is_missing_and_starting_again_is_heard() {
+    let Some(interface) = interface() else { return };
+    let dir = Dir::new("missing");
+    let core = dir.core(true);
+    let name = "cielo engine missing";
+    let (group, port) = (Ipv4Addr::new(239, 69, 252, 2), 5122);
+    lock(&core).add(0, unix_ms(), sub(name, None)).unwrap();
+    let sink = TestSink::new(OUTPUTS, RATE);
+    let engine = Engine::start(
+        core.clone(),
+        Runner::new(interface, opener(&sink)),
+        options(interface, Lookup::Multicast),
+        Box::new(|| {}),
+    )
+    .expect("the engine starts");
+    let mut sender = Sender::start(interface, name, group, port);
+    let mut card = Card::new(&sink);
+    card.until(DEADLINE, "receiving", || {
+        fine(&core) == Some(Fine::Receiving)
+    });
+
+    sender.stop();
+    card.until(Duration::from_secs(4), "missing", || {
+        fine(&core) == Some(Fine::Missing)
+    });
+
+    let mut sender = Sender::start(interface, name, group, port);
+    card.until(DEADLINE, "receiving again", || {
+        fine(&core) == Some(Fine::Receiving)
+    });
+    card.assert_heard_on_output_3();
+    let said = lines(&core);
+    assert!(said.iter().any(|l| l.contains("missing")), "{said:?}");
+    assert!(
+        said.iter().any(|l| l.contains("receiving again")),
+        "{said:?}"
+    );
+
+    engine.stop();
+    sender.stop();
+}
+
+#[test]
+fn a_restarted_engine_plays_before_discovery_speaks() {
+    let Some(interface) = interface() else { return };
+    let dir = Dir::new("restart");
+    let name = "cielo engine restart";
+    let mut sender = Sender::start(interface, name, Ipv4Addr::new(239, 69, 252, 3), 5123);
+    {
+        let core = dir.core(true);
+        lock(&core).add(0, unix_ms(), sub(name, None)).unwrap();
+        let sink = TestSink::new(OUTPUTS, RATE);
+        let engine = Engine::start(
+            core.clone(),
+            Runner::new(interface, opener(&sink)),
+            options(interface, Lookup::Multicast),
+            Box::new(|| {}),
+        )
+        .expect("the engine starts");
+        let mut card = Card::new(&sink);
+        card.until(DEADLINE, "receiving", || {
+            fine(&core) == Some(Fine::Receiving)
+        });
+        engine.stop();
+        assert!(lock(&core).patch().subscriptions[0].paths[0].sdp.is_some());
+    }
+
+    // A new engine on the same file, where discovery finds nothing.
+    let core = dir.core(true);
+    let (_dns, lookup) = silent_dns();
+    let sink = TestSink::new(OUTPUTS, RATE);
+    let engine = Engine::start(
+        core.clone(),
+        Runner::new(interface, opener(&sink)),
+        options(interface, lookup),
+        Box::new(|| {}),
+    )
+    .expect("the engine starts");
+    let mut card = Card::new(&sink);
+    card.until(DEADLINE, "receiving from the stored description", || {
+        fine(&core) == Some(Fine::Receiving)
+    });
+    card.assert_heard_on_output_3();
+    let said = lines(&core);
+    assert!(
+        said.iter()
+            .any(|l| l.contains("joining the last known description")),
+        "{said:?}"
+    );
+
+    engine.stop();
+    sender.stop();
+}
+
+#[test]
+fn no_device_then_a_device() {
+    let Some(interface) = interface() else { return };
+    let dir = Dir::new("no-device");
+    let name = "cielo engine device";
+    let mut sender = Sender::start(interface, name, Ipv4Addr::new(239, 69, 252, 4), 5124);
+    let core = dir.core(false);
+    lock(&core)
+        .add(0, unix_ms(), sub(name, Some(sender.stream.to_sdp())))
+        .unwrap();
+    let sink = TestSink::new(OUTPUTS, RATE);
+    let there = Arc::new(AtomicBool::new(false));
+    let opener: SinkOpener = {
+        let (sink, there) = (sink.clone(), there.clone());
+        Box::new(move || match there.load(Ordering::Relaxed) {
+            true => Ok(Box::new(sink.clone()) as Box<dyn Sink>),
+            false => Err("no such device".to_string()),
+        })
+    };
+    let (_dns, lookup) = silent_dns();
+    let engine = Engine::start(
+        core.clone(),
+        Runner::new(interface, opener),
+        options(interface, lookup),
+        Box::new(|| {}),
+    )
+    .expect("the engine starts");
+    let mut card = Card::new(&sink);
+    card.until(DEADLINE, "no output device", || {
+        fine(&core) == Some(Fine::NoOutputDevice)
+    });
+
+    there.store(true, Ordering::Relaxed);
+    card.until(DEADLINE, "receiving once the device is there", || {
+        fine(&core) == Some(Fine::Receiving)
+    });
+    card.assert_heard_on_output_3();
+    let said = lines(&core);
+    assert!(said.iter().any(|l| l == "no output device"), "{said:?}");
+    let engine_said: Vec<String> = lock(&core)
+        .history()
+        .newest(1000)
+        .into_iter()
+        .filter(|e| e.subscription == 0)
+        .map(|e| e.line)
+        .collect();
+    assert!(
+        engine_said.iter().any(|l| l.contains("no such device")),
+        "{engine_said:?}"
+    );
+
+    engine.stop();
+    sender.stop();
+}
+
+/// A test sink whose first add panics.
+struct PanickySink {
+    sink: TestSink,
+    armed: Arc<AtomicBool>,
+}
+
+impl Sink for PanickySink {
+    fn channels(&self) -> usize {
+        self.sink.channels()
+    }
+    fn rate(&self) -> u32 {
+        self.sink.rate()
+    }
+    fn add(&mut self, config: FeedConfig) -> Result<(FeedId, Arc<PlayerStats>), AddError> {
+        if self.armed.swap(false, Ordering::Relaxed) {
+            panic!("a test fault");
+        }
+        self.sink.add(config)
+    }
+    fn remove(&mut self, id: FeedId) {
+        self.sink.remove(id)
+    }
+    fn collect(&mut self) {
+        self.sink.collect()
+    }
+    fn failed(&self) -> Option<String> {
+        self.sink.failed()
+    }
+}
+
+#[test]
+fn a_fault_in_a_pass_is_said_and_the_engine_carries_on() {
+    let Some(interface) = interface() else { return };
+    let dir = Dir::new("fault");
+    let name = "cielo engine fault";
+    let mut sender = Sender::start(interface, name, Ipv4Addr::new(239, 69, 252, 5), 5125);
+    let core = dir.core(true);
+    let sink = TestSink::new(OUTPUTS, RATE);
+    let armed = Arc::new(AtomicBool::new(true));
+    let opener: SinkOpener = {
+        let (sink, armed) = (sink.clone(), armed.clone());
+        Box::new(move || {
+            Ok(Box::new(PanickySink {
+                sink: sink.clone(),
+                armed: armed.clone(),
+            }) as Box<dyn Sink>)
+        })
+    };
+    let (_dns, lookup) = silent_dns();
+    let engine = Engine::start(
+        core.clone(),
+        Runner::new(interface, opener),
+        options(interface, lookup),
+        Box::new(|| {}),
+    )
+    .expect("the engine starts");
+    lock(&core)
+        .add(
+            engine.now_ms(),
+            unix_ms(),
+            sub(name, Some(sender.stream.to_sdp())),
+        )
+        .unwrap();
+    let mut card = Card::new(&sink);
+    let fault_said = || {
+        lock(&core)
+            .history()
+            .newest(1000)
+            .iter()
+            .any(|e| e.subscription == 0 && e.line.contains("a test fault"))
+    };
+    card.until(DEADLINE, "the fault said", fault_said);
+
+    // The engine still runs: switching the subscription off and on joins it again.
+    {
+        let mut c = lock(&core);
+        c.set_enabled(engine.now_ms(), unix_ms(), 1, false).unwrap();
+        c.set_enabled(engine.now_ms(), unix_ms(), 1, true).unwrap();
+    }
+    card.until(DEADLINE, "receiving after the fault", || {
+        fine(&core) == Some(Fine::Receiving)
+    });
+    card.assert_heard_on_output_3();
+
+    engine.stop();
+    sender.stop();
+}

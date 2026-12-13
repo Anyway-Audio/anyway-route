@@ -3,5 +3,6 @@
 
 pub use cielo_core as core;
 
+pub mod engine;
 pub mod runner;
 pub mod sink;

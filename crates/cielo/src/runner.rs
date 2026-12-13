@@ -372,6 +372,7 @@ mod tests {
 
     use paradiso::clock::ClockModel;
     use paradiso::net;
+    use paradiso::proto::ptp::ClockIdentity;
     use paradiso::send_session::{SendConfig, SendSession, Tone};
 
     use super::*;
@@ -671,6 +672,131 @@ mod tests {
         assert_eq!(runner.device_error(), None);
         assert!(!runner.check_device());
         assert_eq!(calls.load(Ordering::Relaxed), 3);
+        runner.stop_all();
+    }
+
+    /// A sink that is busy for its first `busy` adds.
+    struct BusySink {
+        sink: TestSink,
+        busy: Arc<AtomicUsize>,
+    }
+
+    impl Sink for BusySink {
+        fn channels(&self) -> usize {
+            self.sink.channels()
+        }
+        fn rate(&self) -> u32 {
+            self.sink.rate()
+        }
+        fn add(&mut self, config: FeedConfig) -> Result<(FeedId, Arc<PlayerStats>), AddError> {
+            if self.busy.load(Ordering::Relaxed) > 0 {
+                self.busy.fetch_sub(1, Ordering::Relaxed);
+                return Err(AddError::Busy);
+            }
+            self.sink.add(config)
+        }
+        fn remove(&mut self, id: FeedId) {
+            self.sink.remove(id)
+        }
+        fn collect(&mut self) {
+            self.sink.collect()
+        }
+        fn failed(&self) -> Option<String> {
+            self.sink.failed()
+        }
+    }
+
+    #[test]
+    fn a_busy_sink_takes_the_feed_on_a_later_report() {
+        let Some(interface) = interface() else { return };
+        let mut sender = Sender::start(
+            interface,
+            "cielo runner busy",
+            Ipv4Addr::new(239, 69, 251, 4),
+            5114,
+        );
+        let sink = TestSink::new(2, RATE);
+        let busy = Arc::new(AtomicUsize::new(2));
+        let opener: SinkOpener = {
+            let (sink, busy) = (sink.clone(), busy.clone());
+            Box::new(move || {
+                Ok(Box::new(BusySink {
+                    sink: sink.clone(),
+                    busy: busy.clone(),
+                }) as Box<dyn Sink>)
+            })
+        };
+        let mut runner = Runner::new(interface, opener);
+        runner
+            .apply(&join(&sender.stream), Some(vec![Some(0), None]))
+            .unwrap();
+        assert_eq!(
+            busy.load(Ordering::Relaxed),
+            1,
+            "the first add was not tried"
+        );
+        assert_eq!(report(&mut runner).failed, None, "busy is not a failure");
+        assert_eq!(busy.load(Ordering::Relaxed), 0, "not tried again");
+        let mut card = Card::new(&sink, 2);
+        until_playing(&mut runner, &mut card);
+        runner.stop_all();
+        sender.stop();
+    }
+
+    #[test]
+    fn a_join_waits_for_a_ptp_lock_then_takes_the_streams_clock() {
+        let Some(interface) = interface() else { return };
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        let stream = StreamInfo {
+            name: "cielo runner ptp".to_string(),
+            origin: interface,
+            session_id: 1,
+            session_version: 1,
+            destination: Ipv4Addr::new(239, 69, 251, 5),
+            port: 5115,
+            ttl: 32,
+            payload_type: 97,
+            encoding: paradiso::proto::pcm::Encoding::L24,
+            sample_rate: RATE,
+            channels: 2,
+            frames_per_packet: 48,
+            // A domain no clock on a test network serves.
+            ref_clock: RefClock::Ptp {
+                grandmaster: ClockIdentity([0x02, 0, 0, 0xff, 0xfe, 0, 0, 0x01]),
+                domain: 123,
+            },
+            media_clock_offset: Some(0),
+            source: None,
+        };
+        let wait = Action::Join {
+            id: 1,
+            stream,
+            wait_for_ptp_ms: 300,
+            stream_clock: false,
+        };
+        if let Err(e) = runner.apply(&wait, Some(vec![Some(0), None])) {
+            eprintln!("{e}: skipped");
+            runner.stop_all();
+            return;
+        }
+        let began = Instant::now();
+        let held = report(&mut runner);
+        assert!(!held.joined && held.failed.is_none(), "{held:?}");
+        assert!(!held.ptp_locked);
+        assert_eq!(held.ptp, None);
+        let mut started = held;
+        while !started.joined {
+            assert!(began.elapsed() < DEADLINE, "never started");
+            std::thread::sleep(Duration::from_millis(10));
+            started = report(&mut runner);
+        }
+        assert!(
+            began.elapsed() >= Duration::from_millis(250),
+            "did not wait"
+        );
+        assert_eq!(started.ptp, Some(false), "not on the stream's clock");
+        assert_eq!(started.failed, None);
         runner.stop_all();
     }
 }
