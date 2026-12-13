@@ -8,8 +8,20 @@
 //!
 //! An announcement outlives the path it was made by. A send closed with `LeaveAnnounced` keeps
 //! its session, not sending (parked), so that a later `Withdraw` can still take its
-//! announcement back, and the next open of the send lets it go without a withdrawal once the
-//! new session is announced in its place. A `Withdraw` for a send with neither is nothing.
+//! announcement back. The next open of the send keeps the parked session until the new one has
+//! announced itself (its first announcement goes with its first packet), and only then lets
+//! it go without a withdrawal. Until then the parked session's announcement is the one up: a
+//! `Withdraw`, a stop, or a new path that dies before announcing leaves it the one to withdraw.
+//! The old session is never withdrawn after the new one, of the same origin and session id,
+//! has announced. A `Withdraw` for a send with neither is nothing.
+//!
+//! On a send thread, Cielo's own code allocates nothing, takes no lock and prints nothing,
+//! except at a caught panic. Paradiso 0.1.0-alpha.4's `SendSession::send_next`, which it calls,
+//! does: it builds each SAP announcement in a new buffer (at 1, 2, 4, 8 and 16 s, then every
+//! 30 s), locks the PTP service once a second on a send timed by PTP (`status()`, for the
+//! grandmaster) and builds a new description when the grandmaster changes, reads the system's
+//! sleep states once per process at its first wait, and grows its packet buffer at the first
+//! packet. Those are Paradiso's to remove.
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
@@ -62,10 +74,12 @@ pub trait SendPath: Send {
 }
 
 /// What a send thread and the engine share. The thread writes the counters after each packet;
-/// nothing on it locks but at a panic.
+/// Cielo's side of it locks nothing but at a panic.
 #[derive(Default)]
 struct Shared {
     stop: AtomicBool,
+    /// A packet went out with its announcement due: the session has announced itself.
+    announced: AtomicBool,
     sent: AtomicU64,
     failed: AtomicU64,
     resyncs: AtomicU64,
@@ -87,6 +101,24 @@ struct Running {
     sdp: String,
     grandmaster_changes: u64,
     ptp: Option<Arc<PtpService>>,
+    /// The session this one replaces, parked with its announcement up, until this one has
+    /// announced itself.
+    predecessor: Option<SendSession>,
+}
+
+impl Running {
+    fn has_announced(&self) -> bool {
+        self.shared.announced.load(Ordering::Acquire)
+    }
+
+    /// Lets the predecessor go, without a withdrawal, once this one has announced.
+    fn settle(&mut self) {
+        if self.has_announced() {
+            if let Some(mut old) = self.predecessor.take() {
+                old.leave_announced();
+            }
+        }
+    }
 }
 
 /// What a caught panic said.
@@ -114,6 +146,11 @@ fn run(mut session: SendSession, mut feed: Box<dyn SendFeed>, shared: Arc<Shared
                 }
                 if sent.grandmaster_changed {
                     shared.grandmaster_changes.fetch_add(1, Ordering::Relaxed);
+                }
+                // A packet that was not a resync is followed in send_next by its first
+                // announcement, when one is due.
+                if !sent.resynced {
+                    shared.announced.store(true, Ordering::Release);
                 }
                 shared.sent.store(session.sent(), Ordering::Relaxed);
                 shared.gaps.store(feed.source_gaps(), Ordering::Relaxed);
@@ -155,11 +192,30 @@ impl SessionSends {
         }
     }
 
-    /// Stops a send's thread and takes its session back; None if it ended at a fault outside the
-    /// packet loop (its session was dropped then, which withdrew it).
+    /// Stops a send's thread; returns what is announced of it: its session once it has
+    /// announced itself (the predecessor let go without a withdrawal), else the predecessor
+    /// whose announcement is still the one up. None if neither: a session that ended at a fault
+    /// outside the packet loop was dropped then, which withdrew it.
     fn stop(running: Running) -> Option<SendSession> {
-        running.shared.stop.store(true, Ordering::Relaxed);
-        running.thread.join().ok()
+        let Running {
+            shared,
+            thread,
+            predecessor,
+            ..
+        } = running;
+        shared.stop.store(true, Ordering::Relaxed);
+        let session = thread.join().ok();
+        // Joined: whether it announced is final.
+        if shared.announced.load(Ordering::Acquire) {
+            if let Some(mut old) = predecessor {
+                old.leave_announced();
+            }
+            session
+        } else {
+            // Never announced: dropping it withdraws nothing.
+            drop(session);
+            predecessor
+        }
     }
 
     /// Puts a session aside with its announcement up; one already there is let go without a
@@ -175,9 +231,14 @@ impl SessionSends {
         self.running.contains_key(&id)
     }
 
-    /// Whether a send's announcement is left up with no path (for tests).
+    /// Whether a send's announcement is left up by a session that sends nothing: parked, or
+    /// held until the session replacing it announces (for tests).
     pub fn is_parked(&self, id: u32) -> bool {
         self.parked.contains_key(&id)
+            || self
+                .running
+                .get(&id)
+                .is_some_and(|r| r.predecessor.is_some())
     }
 }
 
@@ -220,10 +281,8 @@ impl SendPath for SessionSends {
                 .spawn(move || run(session, feed, shared))
                 .map_err(|e| format!("the send thread could not start: {e}"))?
         };
-        // The new session announces itself; the parked one is let go without a withdrawal.
-        if let Some(mut older) = self.parked.remove(&spec.id) {
-            older.leave_announced();
-        }
+        // The parked one is held until the new session has announced itself (see settle).
+        let predecessor = self.parked.remove(&spec.id);
         self.running.insert(
             spec.id,
             Running {
@@ -234,6 +293,7 @@ impl SendPath for SessionSends {
                 sdp,
                 grandmaster_changes: 0,
                 ptp,
+                predecessor,
             },
         );
         Ok(())
@@ -258,6 +318,7 @@ impl SendPath for SessionSends {
     fn reports(&mut self) -> Vec<(u32, SendReport)> {
         let mut reports = Vec::with_capacity(self.running.len());
         for (id, r) in self.running.iter_mut() {
+            r.settle();
             let s = &r.shared;
             if r.thread.is_finished() {
                 let died = s
@@ -336,7 +397,7 @@ impl SendPath for SessionSends {
         }
         let running = std::mem::take(&mut self.running);
         for (_, r) in running {
-            if let Ok(mut session) = r.thread.join() {
+            if let Some(mut session) = SessionSends::stop(r) {
                 session.withdraw();
             }
         }
@@ -486,9 +547,11 @@ mod tests {
         let mut renamed = spec(1, 4_000_002, 2, 2);
         renamed.name = "cielo send runner renamed".to_string();
         sends.open(&renamed, None).unwrap();
-        assert!(sends.is_open(1) && !sends.is_parked(1));
+        assert!(sends.is_open(1));
         let r = until_sent(&mut sends, 1);
         assert_eq!(r.generation, 2);
+        // Announced, reported: the old session is let go.
+        assert!(!sends.is_parked(1));
         let (_, lost) = watch(&mut browser, &key, Duration::from_millis(1_500));
         assert_eq!(lost, 0, "the reopen withdrew the session");
 
@@ -666,5 +729,211 @@ mod tests {
         let back = sends.check_source(true);
         assert!(back.opened && back.channels == Some(6) && back.error.is_none());
         assert_eq!(calls.load(Ordering::Relaxed), 3);
+    }
+
+    /// Every SAP packet of one session on the interface: (deletion, hash), in arrival order.
+    struct SapLog {
+        socket: std::net::UdpSocket,
+        session_id: u64,
+        seen: Vec<(bool, u16)>,
+    }
+
+    impl SapLog {
+        fn listen(interface: Ipv4Addr, session_id: u64) -> SapLog {
+            use paradiso::proto::sap;
+            SapLog {
+                socket: net::open_receiver(sap::MULTICAST, sap::PORT, interface, true).unwrap(),
+                session_id,
+                seen: Vec::new(),
+            }
+        }
+
+        fn during(&mut self, wait: Duration) {
+            use paradiso::proto::sap::SapPacket;
+            let began = Instant::now();
+            let mut buf = [0u8; 4096];
+            while began.elapsed() < wait {
+                let Ok(n) = self.socket.recv(&mut buf) else {
+                    continue;
+                };
+                let Ok(p) = SapPacket::parse(&buf[..n]) else {
+                    continue;
+                };
+                let id = p
+                    .payload
+                    .lines()
+                    .find_map(|l| l.strip_prefix("o=- "))
+                    .and_then(|l| l.split_whitespace().next())
+                    .and_then(|id| id.parse::<u64>().ok());
+                if id == Some(self.session_id) {
+                    self.seen.push((p.deletion, p.id_hash));
+                }
+            }
+        }
+
+        /// The hashes announced, in the order first seen.
+        fn announced(&self) -> Vec<u16> {
+            let mut hashes = Vec::new();
+            for &(deletion, hash) in &self.seen {
+                if !deletion && !hashes.contains(&hash) {
+                    hashes.push(hash);
+                }
+            }
+            hashes
+        }
+
+        /// Whether a deletion of `hash` arrived after the first announcement of `after`.
+        fn deleted_after(&self, hash: u16, after: u16) -> bool {
+            let Some(first) = self.seen.iter().position(|&(d, h)| !d && h == after) else {
+                return false;
+            };
+            self.seen[first..].iter().any(|&(d, h)| d && h == hash)
+        }
+
+        fn deleted(&self, hash: u16) -> bool {
+            self.seen.iter().any(|&(d, h)| d && h == hash)
+        }
+    }
+
+    fn sap_or_skip(interface: Ipv4Addr) -> Option<Browser> {
+        match Browser::start(interface, &Lookup::Multicast) {
+            Ok(b) => Some(b),
+            Err(e) => {
+                eprintln!("no SAP: {e}: skipped");
+                None
+            }
+        }
+    }
+
+    #[test]
+    fn a_withdraw_right_after_a_reopen_takes_down_the_announcement_that_is_up() {
+        let Some(interface) = interface() else { return };
+        let Some(mut browser) = sap_or_skip(interface) else {
+            return;
+        };
+        let mut sends = SessionSends::new(interface, tone(2));
+        sends.check_source(true);
+        let key = SessionKey::Sap {
+            origin: interface.into(),
+            session_id: 4_000_006,
+        };
+        sends.open(&spec(1, 4_000_006, 6, 1), None).unwrap();
+        until_sent(&mut sends, 1);
+        let (found, _) = watch(&mut browser, &key, Duration::from_millis(1_000));
+        assert!(found >= 1);
+        // A rename and a disable in one pass: the reopen has not announced yet.
+        sends.close(1, Close::LeaveAnnounced);
+        let mut renamed = spec(1, 4_000_006, 6, 2);
+        renamed.name = "cielo send runner renamed at once".to_string();
+        sends.open(&renamed, None).unwrap();
+        sends.close(1, Close::Withdraw);
+        assert!(!sends.is_open(1) && !sends.is_parked(1));
+        let (_, lost) = watch(&mut browser, &key, Duration::from_millis(1_000));
+        assert_eq!(lost, 1, "the announcement that was up was left up");
+    }
+
+    /// A source whose feeds of input 2 panic at their first packet.
+    struct PanicFirst;
+
+    struct PanicFirstFeed(bool);
+
+    impl PacketSource for PanicFirstFeed {
+        fn fill(&mut self, frame: i64, _: &ClockModel, _: &MediaClock, s: &mut [f32]) -> i64 {
+            if self.0 {
+                panic!("a test fault at the first packet");
+            }
+            s.fill(0.0);
+            frame
+        }
+    }
+
+    impl SendFeed for PanicFirstFeed {}
+
+    impl SoundSource for PanicFirst {
+        fn channels(&self) -> usize {
+            2
+        }
+        fn failed(&self) -> Option<String> {
+            None
+        }
+        fn packet_source(&mut self, pick: &[u16]) -> Result<Box<dyn SendFeed>, String> {
+            Ok(Box::new(PanicFirstFeed(pick[0] == 1)))
+        }
+    }
+
+    #[test]
+    fn a_reopen_that_dies_before_announcing_leaves_the_old_announcement_to_withdraw() {
+        let Some(interface) = interface() else { return };
+        let Some(mut browser) = sap_or_skip(interface) else {
+            return;
+        };
+        let mut sends = SessionSends::new(
+            interface,
+            Box::new(|| Ok(Box::new(PanicFirst) as Box<dyn SoundSource>)),
+        );
+        sends.check_source(true);
+        let key = SessionKey::Sap {
+            origin: interface.into(),
+            session_id: 4_000_007,
+        };
+        let mut first = spec(1, 4_000_007, 7, 1);
+        first.sources = vec![1];
+        sends.open(&first, None).unwrap();
+        until_sent(&mut sends, 1);
+        sends.close(1, Close::LeaveAnnounced);
+        let mut repicked = spec(1, 4_000_007, 7, 2);
+        repicked.sources = vec![2];
+        sends.open(&repicked, None).unwrap();
+        let began = Instant::now();
+        while report(&mut sends, 1).open {
+            assert!(began.elapsed() < DEADLINE, "never died");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // The machine closes the dead path leaving it announced: the old announcement is the
+        // one up, and is kept to be withdrawn.
+        sends.close(1, Close::LeaveAnnounced);
+        assert!(sends.is_parked(1));
+        let (found, lost) = watch(&mut browser, &key, Duration::from_millis(1_000));
+        assert!(found >= 1 && lost == 0, "found {found}, lost {lost}");
+        sends.close(1, Close::Withdraw);
+        let (_, lost) = watch(&mut browser, &key, Duration::from_millis(1_000));
+        assert_eq!(lost, 1, "the old announcement was left up");
+    }
+
+    #[test]
+    fn a_rename_lets_the_old_announcement_go_only_once_the_new_one_is_up() {
+        let Some(interface) = interface() else { return };
+        let mut log = SapLog::listen(interface, 4_000_008);
+        let mut sends = SessionSends::new(interface, tone(2));
+        sends.check_source(true);
+        sends.open(&spec(1, 4_000_008, 8, 1), None).unwrap();
+        until_sent(&mut sends, 1);
+        log.during(Duration::from_millis(300));
+        sends.close(1, Close::LeaveAnnounced);
+        let mut renamed = spec(1, 4_000_008, 8, 2);
+        renamed.name = "cielo send runner renamed later".to_string();
+        sends.open(&renamed, None).unwrap();
+        // Held while the new session has not announced.
+        assert!(sends.is_parked(1), "let go before the new one announced");
+        until_sent(&mut sends, 1);
+        log.during(Duration::from_millis(500));
+        sends.reports();
+        assert!(!sends.is_parked(1), "kept after the new one announced");
+        sends.close(1, Close::Withdraw);
+        log.during(Duration::from_millis(500));
+        let hashes = log.announced();
+        assert_eq!(hashes.len(), 2, "{:?}", log.seen);
+        let (old, new) = (hashes[0], hashes[1]);
+        assert!(
+            !log.deleted_after(old, new),
+            "the old one was withdrawn after the new one announced: {:?}",
+            log.seen
+        );
+        assert!(!log.deleted(old), "{:?}", log.seen);
+        assert!(
+            log.deleted(new),
+            "the new one was not withdrawn: {:?}",
+            log.seen
+        );
     }
 }
