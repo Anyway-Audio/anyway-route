@@ -17,6 +17,10 @@ use crate::patch::{
     SEND_PORT,
 };
 use crate::resolve::{Action, Report, Resolver, Sighting, State};
+use crate::send_state::{
+    Announced, ClockChange, DeviceState, LinkKind, PtpState, SendAction, SendMachine, SendReport,
+    SendRules, SendState,
+};
 use crate::store::{Loaded, Store};
 
 /// Why an edit was not made.
@@ -53,6 +57,10 @@ pub enum Notice {
     Sends,
     /// The state of this subscription changed.
     Status(u32),
+    /// The state of this send changed.
+    SendStatus(u32),
+    /// The device states (see `Core::device_states`) changed.
+    Device,
     /// A history line with this sequence number was added.
     History(u64),
 }
@@ -89,6 +97,8 @@ pub struct Core {
     /// The name the default send will take (see NewPatch::send_name); empty = not known.
     send_name: String,
     resolver: Resolver,
+    /// What each send should do and what state it is in.
+    sends: SendMachine,
     history: History,
     store: Store,
     /// The resolver's state for each subscription, with last heard filled in.
@@ -97,6 +107,8 @@ pub struct Core {
     heard: BTreeMap<u32, u64>,
     notices: Vec<Notice>,
     actions: Vec<Action>,
+    /// The send machine's Open, Close and Resync, for the runner.
+    send_actions: Vec<SendAction>,
     /// A save of remembered values failed and none has worked since; said once per streak.
     save_failing: bool,
     /// When each subscription's remembered values were last saved (now_ms).
@@ -139,7 +151,15 @@ impl Core {
             inputs: Vec::new(),
             send_name: String::new(),
         };
-        Core::open_with(store, log, new, device_present, now_ms, unix_ms)
+        Core::open_with(
+            store,
+            log,
+            new,
+            SendRules::default(),
+            device_present,
+            now_ms,
+            unix_ms,
+        )
     }
 
     /// Loads the patch. Absent: a new patch from `new`, saved; it gets the default send (see
@@ -148,11 +168,12 @@ impl Core {
     /// gives the inputs and the name, unless it already holds a send; one that has decided
     /// never does, so a send deleted stays deleted and a file from version 1 is not given
     /// one. What is changed here is kept in memory only once it is saved. Unreadable: an empty patch in memory, a loud history
-    /// line, and no saving.
+    /// line, and no saving. `rules` are the send machine's start options: never stored.
     pub fn open_with(
         mut store: Store,
         log: Option<&Path>,
         new: NewPatch,
+        rules: SendRules,
         device_present: bool,
         now_ms: u64,
         unix_ms: u64,
@@ -256,22 +277,26 @@ impl Core {
             }
         };
         let (resolver, acts) = Resolver::new(&patch.subscriptions, device_present, now_ms);
+        let (sends, send_acts) = SendMachine::new(&patch.sends, rules, now_ms);
         let mut core = Core {
             patch,
             send_name,
             resolver,
+            sends,
             history,
             store,
             states: BTreeMap::new(),
             heard: BTreeMap::new(),
             notices,
             actions: Vec::new(),
+            send_actions: Vec::new(),
             save_failing: false,
             remember_saved: BTreeMap::new(),
             remember_waiting: BTreeSet::new(),
             remember_due_ms: None,
         };
         core.apply(now_ms, unix_ms, acts);
+        core.apply_sends(unix_ms, send_acts);
         core
     }
 
@@ -286,6 +311,37 @@ impl Core {
 
     pub fn history(&self) -> &History {
         &self.history
+    }
+
+    /// The send machine's state for a send.
+    pub fn send_state(&self, id: u32) -> Option<&SendState> {
+        self.sends.state(id)
+    }
+
+    /// The device states the send machine holds (extension codes, `DeviceState::code`).
+    pub fn device_states(&self) -> &[DeviceState] {
+        self.sends.device_states()
+    }
+
+    /// Takes what the send machine said: notes the changes, keeps Open, Close and Resync.
+    fn apply_sends(&mut self, unix_ms: u64, acts: Vec<SendAction>) {
+        for act in acts {
+            match act {
+                SendAction::Changed { id, .. } => self.notices.push(Notice::SendStatus(id)),
+                SendAction::Say { id, line } => self.say(unix_ms, id, line),
+                SendAction::Device { .. } => self.notices.push(Notice::Device),
+                for_runner => self.send_actions.push(for_runner),
+            }
+        }
+    }
+
+    /// Tells the send machine of a send as the patch now holds it.
+    fn upsert_send(&mut self, now_ms: u64, unix_ms: u64, id: u32) {
+        let Some(s) = self.patch.send(id).cloned() else {
+            return;
+        };
+        let acts = self.sends.upsert(now_ms, &s);
+        self.apply_sends(unix_ms, acts);
     }
 
     /// Saves a changed copy of the patch; only if that works does it replace the patch.
@@ -479,20 +535,23 @@ impl Core {
 
     /// Adds a send: its id comes from `patch().next_id()`, and its uid, session id and group
     /// are made here, once, and never change. Returns the id.
-    pub fn add_send(&mut self, _now_ms: u64, unix_ms: u64, s: NewSend) -> Result<u32, Refused> {
+    pub fn add_send(&mut self, now_ms: u64, unix_ms: u64, s: NewSend) -> Result<u32, Refused> {
         let mut copy = self.patch.clone();
         let send = make_send(&copy, s);
         let id = send.id;
         copy.add_send(send)?;
         self.commit(unix_ms, copy)?;
+        self.upsert_send(now_ms, unix_ms, id);
         self.notices.push(Notice::Sends);
         Ok(id)
     }
 
-    pub fn remove_send(&mut self, _now_ms: u64, unix_ms: u64, id: u32) -> Result<(), Refused> {
+    pub fn remove_send(&mut self, now_ms: u64, unix_ms: u64, id: u32) -> Result<(), Refused> {
         let mut copy = self.patch.clone();
         copy.remove_send(id)?;
         self.commit(unix_ms, copy)?;
+        let acts = self.sends.remove(now_ms, id);
+        self.apply_sends(unix_ms, acts);
         self.notices.push(Notice::Sends);
         Ok(())
     }
@@ -501,6 +560,7 @@ impl Core {
     /// the sources are checked against the inputs.
     fn edit_send(
         &mut self,
+        now_ms: u64,
         unix_ms: u64,
         id: u32,
         change: impl FnOnce(&mut SendStream),
@@ -515,39 +575,40 @@ impl Core {
             return Err(PatchError::DuplicateSendName.into());
         }
         self.commit(unix_ms, copy)?;
+        self.upsert_send(now_ms, unix_ms, id);
         self.notices.push(Notice::Sends);
         Ok(())
     }
 
     pub fn set_send_enabled(
         &mut self,
-        _now_ms: u64,
+        now_ms: u64,
         unix_ms: u64,
         id: u32,
         on: bool,
     ) -> Result<(), Refused> {
-        self.edit_send(unix_ms, id, |s| s.enabled = on)
+        self.edit_send(now_ms, unix_ms, id, |s| s.enabled = on)
     }
 
     /// The only edit that changes a send's name.
     pub fn rename_send(
         &mut self,
-        _now_ms: u64,
+        now_ms: u64,
         unix_ms: u64,
         id: u32,
         name: String,
     ) -> Result<(), Refused> {
-        self.edit_send(unix_ms, id, |s| s.name = name)
+        self.edit_send(now_ms, unix_ms, id, |s| s.name = name)
     }
 
     pub fn set_send_sources(
         &mut self,
-        _now_ms: u64,
+        now_ms: u64,
         unix_ms: u64,
         id: u32,
         sources: Vec<u16>,
     ) -> Result<(), Refused> {
-        self.edit_send(unix_ms, id, |s| s.sources = sources)
+        self.edit_send(now_ms, unix_ms, id, |s| s.sources = sources)
     }
 
     /// Edits one subscription in a copy of the patch, saves, and tells the resolver if asked.
@@ -662,7 +723,12 @@ impl Core {
     /// change nothing. Saved, with a history line. In a store whose default send is not yet
     /// decided, this is the moment it is: made (from the name given at open) or, with no input
     /// at all, decided against, said once.
-    pub fn set_inputs(&mut self, unix_ms: u64, names: Vec<String>) -> Result<(), Refused> {
+    pub fn set_inputs(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        names: Vec<String>,
+    ) -> Result<(), Refused> {
         if names != self.patch.inputs && !self.patch.inputs.is_empty() {
             return Err(PatchError::InputsFixed.into());
         }
@@ -690,6 +756,10 @@ impl Core {
             self.say(unix_ms, 0, line);
         }
         if made {
+            let ids: Vec<u32> = self.patch.sends.iter().map(|s| s.id).collect();
+            for id in ids {
+                self.upsert_send(now_ms, unix_ms, id);
+            }
             self.notices.push(Notice::Sends);
         }
         Ok(())
@@ -741,6 +811,50 @@ impl Core {
     pub fn tick(&mut self, now_ms: u64, unix_ms: u64) {
         let acts = self.resolver.tick(now_ms);
         self.apply(now_ms, unix_ms, acts);
+        let acts = self.sends.tick(now_ms);
+        self.apply_sends(unix_ms, acts);
+    }
+
+    /// The send interface's link (see `LinkKind`).
+    pub fn send_link(&mut self, now_ms: u64, unix_ms: u64, kind: LinkKind) {
+        let acts = self.sends.link(now_ms, kind);
+        self.apply_sends(unix_ms, acts);
+    }
+
+    /// What the clock service says of PTP.
+    pub fn send_clock(&mut self, now_ms: u64, unix_ms: u64, ptp: PtpState) {
+        let acts = self.sends.clock(now_ms, ptp);
+        self.apply_sends(unix_ms, acts);
+    }
+
+    /// The time sends are timed by slewed or stepped.
+    pub fn send_clock_changed(&mut self, now_ms: u64, unix_ms: u64, how: ClockChange) {
+        let acts = self.sends.clock_changed(now_ms, how);
+        self.apply_sends(unix_ms, acts);
+    }
+
+    /// The input device's inputs; None = no input device.
+    pub fn send_source(&mut self, now_ms: u64, unix_ms: u64, channels: Option<usize>) {
+        let acts = self.sends.source(now_ms, channels);
+        self.apply_sends(unix_ms, acts);
+    }
+
+    /// What the runner observed of an open send.
+    pub fn send_report(&mut self, now_ms: u64, unix_ms: u64, id: u32, report: SendReport) {
+        let acts = self.sends.report(now_ms, id, report);
+        self.apply_sends(unix_ms, acts);
+    }
+
+    /// A stream announced on the network, as the browser sees it (a send's clash is found so).
+    pub fn send_announced(&mut self, now_ms: u64, unix_ms: u64, a: Announced) {
+        let acts = self.sends.announced(now_ms, a);
+        self.apply_sends(unix_ms, acts);
+    }
+
+    /// The announcement under this key was withdrawn or timed out.
+    pub fn send_withdrawn(&mut self, now_ms: u64, unix_ms: u64, key: &str) {
+        let acts = self.sends.withdrawn(now_ms, key);
+        self.apply_sends(unix_ms, acts);
     }
 
     pub fn device(&mut self, now_ms: u64, unix_ms: u64, present: bool) {
@@ -758,6 +872,11 @@ impl Core {
     /// The Join, Leave and Refeed actions for the runner, oldest first.
     pub fn take_actions(&mut self) -> Vec<Action> {
         std::mem::take(&mut self.actions)
+    }
+
+    /// The send machine's Open, Close and Resync actions for the runner, oldest first.
+    pub fn take_send_actions(&mut self) -> Vec<SendAction> {
+        std::mem::take(&mut self.send_actions)
     }
 
     /// Whether notices are waiting, without taking them.

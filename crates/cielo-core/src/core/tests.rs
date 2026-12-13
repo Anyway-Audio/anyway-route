@@ -13,6 +13,7 @@ use paradiso_proto::sdp::{RefClock, StreamInfo};
 use super::*;
 use crate::patch::{Format, PathEntry, SEND_PORT};
 use crate::resolve::Fine;
+use crate::send_state::{Close, SendClock, SendFine, RETRY_MS, STALL_MS};
 
 struct Dir(PathBuf);
 impl Dir {
@@ -708,7 +709,15 @@ fn new_patch(inputs: usize) -> NewPatch {
 }
 
 fn open_sends(d: &Dir, inputs: usize) -> Core {
-    Core::open_with(Store::at(d.file()), None, new_patch(inputs), true, 0, 1_000)
+    Core::open_with(
+        Store::at(d.file()),
+        None,
+        new_patch(inputs),
+        SendRules::default(),
+        true,
+        0,
+        1_000,
+    )
 }
 
 fn new_send(name: &str, sources: &[u16]) -> NewSend {
@@ -956,7 +965,7 @@ fn a_failed_save_changes_nothing_for_every_send_edit() {
         ("rename", |c| c.rename_send(9, 9_000, 1, "New".into())),
         ("sources", |c| c.set_send_sources(9, 9_000, 1, vec![2])),
         ("input_device", |c| c.set_input_device(9_000, None)),
-        ("inputs", |c| c.set_inputs(9_000, vec!["x".into()])),
+        ("inputs", |c| c.set_inputs(0, 9_000, vec!["x".into()])),
     ];
     for (name, edit) in edits {
         let d = Dir::new(&format!("sendfail-{name}"));
@@ -1000,17 +1009,17 @@ fn a_send_edit_is_a_notice_and_the_unknown_send_is_refused() {
 fn inputs_are_set_only_while_empty_and_the_input_device_is_saved() {
     let d = Dir::new("inputs");
     let mut c = open_sends(&d, 0);
-    assert_eq!(c.set_inputs(1_000, vec![]), Ok(()));
-    c.set_inputs(1_000, vec!["In 1".into(), "In 2".into()])
+    assert_eq!(c.set_inputs(0, 1_000, vec![]), Ok(()));
+    c.set_inputs(0, 1_000, vec!["In 1".into(), "In 2".into()])
         .unwrap();
     assert_eq!(saved(&d).inputs, vec!["In 1", "In 2"]);
     assert_eq!(
-        c.set_inputs(1_000, vec!["Other".into()]),
+        c.set_inputs(0, 1_000, vec!["Other".into()]),
         Err(PatchError::InputsFixed.into())
     );
     // The same names again change nothing.
     assert_eq!(
-        c.set_inputs(1_000, vec!["In 1".into(), "In 2".into()]),
+        c.set_inputs(0, 1_000, vec!["In 1".into(), "In 2".into()]),
         Ok(())
     );
     assert_eq!(c.set_input_device(1_000, Some("Mic".into())), Ok(()));
@@ -1019,7 +1028,7 @@ fn inputs_are_set_only_while_empty_and_the_input_device_is_saved() {
     assert_eq!(c.set_input_device(1_000, Some("Mic".into())), Ok(()));
     assert_eq!(c.history().since(0).len(), seen);
     assert!(c.set_input_device(1_000, Some("a\nb".into())).is_err());
-    assert!(c.set_inputs(1_000, vec![]).is_err());
+    assert!(c.set_inputs(0, 1_000, vec![]).is_err());
 }
 
 #[test]
@@ -1051,7 +1060,15 @@ fn named_without_inputs(send_name: &str) -> NewPatch {
 }
 
 fn open_new(d: &Dir, new: NewPatch) -> Core {
-    Core::open_with(Store::at(d.file()), None, new, true, 0, 1_000)
+    Core::open_with(
+        Store::at(d.file()),
+        None,
+        new,
+        SendRules::default(),
+        true,
+        0,
+        1_000,
+    )
 }
 
 fn says_about_inputs(c: &Core) -> usize {
@@ -1085,7 +1102,7 @@ fn the_default_send_appears_when_inputs_are_set_later_exactly_once() {
     let mut c = open_new(&d, named_without_inputs("example-host"));
     assert!(c.patch().sends.is_empty() && !c.patch().default_send_decided);
     c.take_notices();
-    c.set_inputs(1_000, vec!["In 1".into(), "In 2".into(), "In 3".into()])
+    c.set_inputs(0, 1_000, vec!["In 1".into(), "In 2".into(), "In 3".into()])
         .unwrap();
     assert_eq!(c.patch().sends.len(), 1);
     let s = c.patch().sends[0].clone();
@@ -1097,7 +1114,7 @@ fn the_default_send_appears_when_inputs_are_set_later_exactly_once() {
     assert!(c.take_notices().contains(&Notice::Sends));
     assert_eq!(saved(&d), *c.patch());
     // Again, and after a reload, there is still one.
-    c.set_inputs(1_000, vec!["In 1".into(), "In 2".into(), "In 3".into()])
+    c.set_inputs(0, 1_000, vec!["In 1".into(), "In 2".into(), "In 3".into()])
         .unwrap();
     drop(c);
     let c = open_new(&d, named_without_inputs("example-host"));
@@ -1121,14 +1138,14 @@ fn a_store_made_without_inputs_gets_its_default_send_when_a_later_open_knows_the
 fn a_deleted_default_send_stays_deleted_when_inputs_arrive_later_and_across_reloads() {
     let d = Dir::new("deletedlater");
     let mut c = open_new(&d, named_without_inputs("example-host"));
-    c.set_inputs(1_000, vec!["In 1".into(), "In 2".into()])
+    c.set_inputs(0, 1_000, vec!["In 1".into(), "In 2".into()])
         .unwrap();
     c.remove_send(1, 1_000, 1).unwrap();
     drop(c);
     let mut c = open_sends(&d, 2);
     assert!(c.patch().sends.is_empty());
     assert!(c.patch().default_send_decided);
-    c.set_inputs(1_000, vec!["In 1".into(), "In 2".into()])
+    c.set_inputs(0, 1_000, vec!["In 1".into(), "In 2".into()])
         .unwrap();
     assert!(c.patch().sends.is_empty());
     drop(c);
@@ -1162,8 +1179,8 @@ fn inputs_known_but_empty_decide_with_one_history_line() {
     // Told later, with the same effect, once.
     let d = Dir::new("knownemptylater");
     let mut c = open_new(&d, named_without_inputs("example-host"));
-    c.set_inputs(1_000, vec![]).unwrap();
-    c.set_inputs(1_000, vec![]).unwrap();
+    c.set_inputs(0, 1_000, vec![]).unwrap();
+    c.set_inputs(0, 1_000, vec![]).unwrap();
     assert!(c.patch().default_send_decided && c.patch().sends.is_empty());
     assert_eq!(says_about_inputs(&c), 1);
     assert!(saved(&d).default_send_decided);
@@ -1196,7 +1213,7 @@ fn a_send_added_by_a_person_before_the_name_is_known_means_no_default_send() {
             ..named_without_inputs("")
         },
     );
-    c.set_inputs(1_000, vec!["In 1".into(), "In 2".into()])
+    c.set_inputs(0, 1_000, vec!["In 1".into(), "In 2".into()])
         .unwrap();
     assert!(c.patch().sends.is_empty() && !c.patch().default_send_decided);
     c.add_send(1, 1_000, new_send("Mine", &[2])).unwrap();
@@ -1320,4 +1337,189 @@ fn a_version_1_file_whose_copy_path_is_taken_says_so() {
     );
     c.set_label(1, 1_000, 1, "x".into()).unwrap();
     assert_eq!(fs::read(d.0.join("patch.toml.v1")).unwrap(), b"not ours");
+}
+
+// The send machine, held by the core.
+
+/// A wired network, a PTP master followed, and an input device of two inputs.
+fn ready_to_send(c: &mut Core, now_ms: u64) {
+    c.send_link(now_ms, 1_000, LinkKind::Wired);
+    c.send_clock(now_ms, 1_000, PtpState::Following);
+    c.send_source(now_ms, 1_000, Some(2));
+}
+
+fn send_opens(acts: &[SendAction]) -> Vec<u32> {
+    acts.iter()
+        .filter_map(|a| match a {
+            SendAction::Open { spec } => Some(spec.id),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_default_send_opens_once_the_network_clock_and_inputs_are_there() {
+    let d = Dir::new("sendopens");
+    let mut c = open_sends(&d, 2);
+    assert_eq!(c.send_state(1).unwrap().fine, SendFine::NoNetwork);
+    assert!(c.take_send_actions().is_empty());
+    c.take_notices();
+    ready_to_send(&mut c, 10);
+    let acts = c.take_send_actions();
+    assert_eq!(send_opens(&acts), vec![1]);
+    let SendAction::Open { spec } = &acts[0] else {
+        panic!("{acts:?}");
+    };
+    let s = &c.patch().sends[0];
+    assert_eq!(
+        (spec.session_id, spec.group, spec.port, &spec.name),
+        (s.session_id, s.group, s.port, &s.name)
+    );
+    assert_eq!(c.send_state(1).unwrap().fine, SendFine::Opening);
+    let notices = c.take_notices();
+    assert!(notices.contains(&Notice::SendStatus(1)));
+    assert!(history_lines(&c).iter().any(|l| l.contains("opening to")));
+    c.send_report(
+        20,
+        1_000,
+        1,
+        SendReport {
+            open: true,
+            sent: 3,
+            failed: 0,
+            resyncs: 0,
+            source_gaps: 0,
+            sdp: None,
+            died: None,
+        },
+    );
+    assert_eq!(c.send_state(1).unwrap().fine, SendFine::Sending);
+}
+
+#[test]
+fn send_edits_reach_the_send_machine_and_only_open_close_and_resync_reach_the_runner() {
+    let d = Dir::new("sendedits");
+    let mut c = open_sends(&d, 2);
+    ready_to_send(&mut c, 0);
+    c.take_send_actions();
+    c.rename_send(1, 1_000, 1, "Lectern".into()).unwrap();
+    let acts = c.take_send_actions();
+    assert_eq!(
+        acts[0],
+        SendAction::Close {
+            id: 1,
+            how: Close::LeaveAnnounced
+        }
+    );
+    assert_eq!(send_opens(&acts), vec![1]);
+    c.set_send_enabled(2, 1_000, 1, false).unwrap();
+    assert_eq!(
+        c.take_send_actions(),
+        vec![SendAction::Close {
+            id: 1,
+            how: Close::Withdraw
+        }]
+    );
+    assert_eq!(c.send_state(1).unwrap().fine, SendFine::Disabled);
+    let id = c.add_send(3, 1_000, new_send("Booth", &[2])).unwrap();
+    assert_eq!(send_opens(&c.take_send_actions()), vec![id]);
+    c.set_send_sources(4, 1_000, id, vec![1]).unwrap();
+    assert_eq!(send_opens(&c.take_send_actions()), vec![id]);
+    c.send_clock_changed(5, 1_000, ClockChange::Stepped);
+    assert_eq!(c.take_send_actions(), vec![SendAction::Resync { id }]);
+    c.remove_send(6, 1_000, id).unwrap();
+    assert_eq!(
+        c.take_send_actions(),
+        vec![SendAction::Close {
+            id,
+            how: Close::Withdraw
+        }]
+    );
+    assert!(c.send_state(id).is_none());
+    // A refused edit tells the machine nothing.
+    assert!(c.rename_send(7, 1_000, 1, String::new()).is_err());
+    assert!(c.take_send_actions().is_empty());
+}
+
+#[test]
+fn the_device_states_are_a_notice_and_a_line() {
+    let d = Dir::new("senddevice");
+    let mut c = open_sends(&d, 2);
+    // At start the machine knows no input device, and a send is enabled.
+    assert_eq!(c.device_states(), &[DeviceState::NoInputDevice]);
+    assert!(c.take_notices().contains(&Notice::Device));
+    c.send_source(0, 1_000, Some(2));
+    assert!(c.device_states().is_empty());
+    assert!(c.take_notices().contains(&Notice::Device));
+    c.send_link(0, 1_000, LinkKind::Wireless);
+    assert_eq!(c.device_states(), &[DeviceState::NeedsWiredNetwork]);
+    assert!(c.take_notices().contains(&Notice::Device));
+    assert!(history_lines(&c)
+        .iter()
+        .any(|l| l.contains("needs a wired network to send")));
+    // Told again, nothing.
+    c.send_link(0, 1_000, LinkKind::Wireless);
+    assert!(c.take_notices().is_empty());
+}
+
+#[test]
+fn the_core_tick_drives_the_send_stall_and_retry() {
+    let d = Dir::new("sendtick");
+    let mut c = open_sends(&d, 2);
+    ready_to_send(&mut c, 0);
+    c.take_send_actions();
+    c.tick(STALL_MS, 1_000);
+    assert_eq!(
+        c.take_send_actions(),
+        vec![SendAction::Close {
+            id: 1,
+            how: Close::LeaveAnnounced
+        }]
+    );
+    assert_eq!(c.send_state(1).unwrap().fine, SendFine::Failed);
+    c.tick(STALL_MS + RETRY_MS, 1_000);
+    assert_eq!(send_opens(&c.take_send_actions()), vec![1]);
+}
+
+#[test]
+fn the_send_rules_are_start_options_never_stored() {
+    let d = Dir::new("sendrules");
+    drop(open_sends(&d, 2));
+    let before = fs::read(d.file()).unwrap();
+    let rules = SendRules {
+        allow_wifi: true,
+        ..SendRules::default()
+    };
+    let mut c = Core::open_with(
+        Store::at(d.file()),
+        None,
+        new_patch(2),
+        rules,
+        true,
+        0,
+        1_000,
+    );
+    c.send_source(0, 1_000, Some(2));
+    c.send_link(0, 1_000, LinkKind::Wireless);
+    let acts = c.take_send_actions();
+    let SendAction::Open { spec } = &acts[0] else {
+        panic!("{acts:?}");
+    };
+    assert_eq!(spec.clock, SendClock::Own);
+    assert!(c.send_state(1).unwrap().flags.high_latency);
+    drop(c);
+    assert_eq!(fs::read(d.file()).unwrap(), before);
+}
+
+#[test]
+fn a_default_send_made_when_inputs_arrive_is_told_to_the_send_machine() {
+    let d = Dir::new("sendlate");
+    let mut c = open_new(&d, named_without_inputs("example-host"));
+    assert!(c.patch().sends.is_empty());
+    ready_to_send(&mut c, 0);
+    c.set_inputs(0, 1_000, vec!["In 1".into(), "In 2".into()])
+        .unwrap();
+    let id = c.patch().sends[0].id;
+    assert_eq!(c.send_state(id).unwrap().fine, SendFine::Opening);
+    assert_eq!(send_opens(&c.take_send_actions()), vec![id]);
 }
