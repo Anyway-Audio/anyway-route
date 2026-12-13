@@ -156,6 +156,8 @@ struct Sub {
     /// Rule 12: ptp_locked in the last report, to see it become true.
     ptp_locked: bool,
     clock_changed_until_ms: Option<u64>,
+    /// Rule 8: the last sighting did not fit, so the stored description is known to be out of date.
+    misfit_seen: Option<String>,
     state: State,
     /// The fine state and flags last announced with Changed; None = never announced.
     shown: Option<(Fine, Flags)>,
@@ -163,10 +165,13 @@ struct Sub {
     lines: Vec<String>,
 }
 
-fn parse_stored(sdp: Option<&str>) -> (Option<String>, Option<StreamInfo>) {
+/// A stored description counts only if it parses and is for the subscription's name: one for
+/// another name is left over from before a person renamed the subscription.
+fn parse_stored(sdp: Option<&str>, name: &str) -> (Option<String>, Option<StreamInfo>) {
     let stream = sdp
         .and_then(|t| Sdp::parse(t).ok())
-        .and_then(|s| s.streams().into_iter().next());
+        .and_then(|s| s.streams().into_iter().next())
+        .filter(|s| s.name == name);
     match stream {
         Some(s) => (sdp.map(str::to_string), Some(s)),
         None => (None, None),
@@ -188,6 +193,7 @@ impl Sub {
             joined: None,
             ptp_locked: false,
             clock_changed_until_ms: None,
+            misfit_seen: None,
             state: State {
                 fine: Fine::Missing,
                 flags: Flags::default(),
@@ -202,16 +208,33 @@ impl Sub {
         sub
     }
 
-    fn update(&mut self, s: &Subscription) {
-        self.name = s.name.clone();
-        self.identity = s.identity.clone();
+    /// Takes the patch's facts. Returns true for a rename made by a person (the resolver's own
+    /// renames, rule 4, already hold the new name): the old stream must be left.
+    fn update(&mut self, s: &Subscription) -> bool {
+        let renamed = !self.name.is_empty() && s.name != self.name;
         self.enabled = s.enabled;
         self.last_ptp = s.last_ptp;
         self.map = s.map.clone();
         self.two_paths = s.paths.len() == 2;
         let given = s.paths.first().and_then(|p| p.sdp.as_deref());
-        if given != self.stored_sdp.as_deref() {
-            (self.stored_sdp, self.stored) = parse_stored(given);
+        if renamed {
+            // A new source: what was known about the old one no longer applies. A description
+            // given with the rename is used only if it is for the new name.
+            let old = std::mem::replace(&mut self.name, s.name.clone());
+            self.identity = None;
+            self.misfit_seen = None;
+            (self.stored_sdp, self.stored) = parse_stored(given, &s.name);
+            self.state.flags.unit_replaced = false;
+            self.state.flags.renamed = false;
+            self.say(format!("now subscribed to {} (was {old})", s.name));
+        } else {
+            self.name = s.name.clone();
+            self.identity = s.identity.clone();
+            let (sdp, stream) = parse_stored(given, &s.name);
+            if sdp != self.stored_sdp {
+                (self.stored_sdp, self.stored) = (sdp, stream);
+                self.misfit_seen = None;
+            }
         }
         // Rule 14: only the first path is run.
         self.set_flag(
@@ -223,6 +246,7 @@ impl Sub {
                 "second path removed"
             },
         );
+        renamed
     }
 
     fn say(&mut self, line: impl Into<String>) {
@@ -247,7 +271,17 @@ impl Sub {
     fn leave(&mut self, acts: &mut Vec<Action>) {
         if self.joined.take().is_some() {
             acts.push(Action::Leave { id: self.id });
+            self.end_session_clock();
         }
+    }
+
+    /// Rule 12's clock state belongs to one session: it ends with a Leave and starts afresh with a join.
+    fn end_session_clock(&mut self) {
+        self.ptp_locked = false;
+        self.clock_changed_until_ms = None;
+        self.set_flag(|f| &mut f.clock_holdover, false, "clock holdover ended");
+        self.set_flag(|f| &mut f.stream_clock, false, "off the stream's clock");
+        self.set_flag(|f| &mut f.clock_changed, false, "clock settled");
     }
 
     fn join_action(&self, stream: StreamInfo, force_stream_clock: bool) -> Action {
@@ -272,6 +306,7 @@ impl Sub {
         now: u64,
     ) {
         acts.push(self.join_action(stream.clone(), false));
+        self.end_session_clock();
         self.joined = Some(Joined {
             stream,
             identity,
@@ -472,7 +507,12 @@ fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mu
                 sub.set_fine(Fine::Missing, "missing");
             }
             Some(stored) => {
-                if let Some(why) = misfit(&sub.map, &stored) {
+                // Rule 8: only a sighting that fits clears a mismatch seen on the network.
+                if let Some(why) = sub
+                    .misfit_seen
+                    .clone()
+                    .or_else(|| misfit(&sub.map, &stored))
+                {
                     sub.leave(acts);
                     return sub.set_fine(Fine::FormatMismatch, why);
                 }
@@ -497,9 +537,11 @@ fn follow(sub: &mut Sub, source: &Source, why: Why, now: u64, acts: &mut Vec<Act
     let stream = source.stream.clone();
     // Rule 8: a stream that does not fit is not played, and not remembered.
     if let Some(line) = misfit(&sub.map, &stream) {
+        sub.misfit_seen = Some(line.clone());
         sub.leave(acts);
         return sub.set_fine(Fine::FormatMismatch, line);
     }
+    sub.misfit_seen = None;
     let sdp = stream.to_sdp();
     let mut remember = sub.stored_sdp.as_deref() != Some(sdp.as_str());
     let mut identity = None;
@@ -740,13 +782,17 @@ impl Resolver {
 
     /// Added, re-enabled, disabled, remapped, lost every output.
     pub fn upsert(&mut self, now_ms: u64, sub: &Subscription) -> Vec<Action> {
+        let mut acts = Vec::new();
         match self.subs.get_mut(&sub.id) {
-            Some(s) => s.update(sub),
+            Some(s) => {
+                if s.update(sub) {
+                    s.leave(&mut acts);
+                }
+            }
             None => {
                 self.subs.insert(sub.id, Sub::new(sub));
             }
         }
-        let mut acts = Vec::new();
         if let Some(s) = self.subs.get_mut(&sub.id) {
             evaluate(s, &self.sources, self.device_present, now_ms, &mut acts);
         }

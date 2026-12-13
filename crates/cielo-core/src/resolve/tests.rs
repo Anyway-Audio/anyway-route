@@ -952,3 +952,148 @@ fn a_change_of_state_and_flag_together_is_one_changed_and_one_say() {
         "{line}"
     );
 }
+
+// Fix round 1: clock state belongs to one session.
+
+#[test]
+fn holdover_does_not_survive_a_new_session() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let mut sim = sim(&[sub(1, "Desk Mix", Some(&s))]);
+    sim.report(1, playing());
+    sim.now = 1_000;
+    sim.report(
+        1,
+        Report {
+            ptp_locked: false,
+            ..playing()
+        },
+    );
+    assert!(sim.flags(1).clock_holdover);
+    sim.now = 2_000;
+    let acts = sim.device(false);
+    assert_eq!(leaves(&acts), 1);
+    assert!(!sim.flags(1).clock_holdover, "no session, no holdover");
+    sim.now = 3_000;
+    assert_eq!(joins(&sim.device(true)).len(), 1);
+    // The new session fell back to the stream's clock: that is not holdover.
+    sim.now = 9_000;
+    sim.report(
+        1,
+        Report {
+            ptp: Some(false),
+            ptp_locked: false,
+            ..playing()
+        },
+    );
+    assert!(sim.flags(1).stream_clock);
+    assert!(!sim.flags(1).clock_holdover);
+}
+
+#[test]
+fn a_new_session_whose_first_report_has_the_lock_rejoins_on_ptp() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let mut sim = sim(&[sub(1, "Desk Mix", Some(&s))]);
+    sim.found(&s, 10, None);
+    sim.report(1, playing());
+    sim.lost("Desk Mix", 10);
+    let moved = stream("Desk Mix", "239.10.0.9", 5006);
+    assert_eq!(joins(&sim.found(&moved, 10, None)), vec![&moved]);
+    sim.now = 6_000;
+    let acts = sim.report(
+        1,
+        Report {
+            ptp: Some(false),
+            ptp_locked: true,
+            ..playing()
+        },
+    );
+    assert!(
+        acts.contains(&Action::Join {
+            id: 1,
+            stream: moved.clone(),
+            wait_for_ptp_ms: PTP_WAIT_MS,
+            stream_clock: false,
+        }),
+        "{acts:?}"
+    );
+}
+
+// Fix round 1: a misfit sighting that goes does not bring back the stale description.
+
+#[test]
+fn losing_a_misfit_sighting_keeps_the_format_mismatch() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let mut sim = sim(&[sub(1, "Desk Mix", Some(&s))]);
+    let slow = StreamInfo {
+        sample_rate: 44_100,
+        ..s.clone()
+    };
+    sim.found(&slow, 10, None);
+    assert_eq!(sim.fine(1), Fine::FormatMismatch);
+    let acts = sim.lost("Desk Mix", 10);
+    assert!(joins(&acts).is_empty(), "{acts:?}");
+    assert_eq!(sim.fine(1), Fine::FormatMismatch);
+    assert!(sim.at(30_000).is_empty());
+    // Only a sighting that fits clears it.
+    assert_eq!(joins(&sim.found(&s, 10, None)), vec![&s]);
+    assert_eq!(sim.fine(1), Fine::Found);
+}
+
+// Fix round 1: an operator rename is a new source.
+
+#[test]
+fn an_operator_rename_leaves_the_old_stream_and_waits_for_the_new_name() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let stored = sub(1, "Desk Mix", Some(&s));
+    let mut sim = sim(std::slice::from_ref(&stored));
+    sim.found(&s, 10, None);
+    sim.report(1, playing());
+    let renamed = Subscription {
+        name: "Stage Mix".into(),
+        ..stored
+    };
+    let acts = sim.upsert(&renamed);
+    assert_eq!(acts[0], Action::Leave { id: 1 });
+    assert!(joins(&acts).is_empty());
+    assert!(remembers(&acts).is_empty());
+    assert_eq!(sim.fine(1), Fine::Missing);
+    assert!(said(&acts, 1).unwrap().contains("Stage Mix"));
+    assert!(
+        sim.found(&s, 10, None).is_empty(),
+        "the old stream is not heard"
+    );
+    assert!(sim.upsert(&renamed).is_empty());
+    let stage = stream("Stage Mix", "239.10.0.2", 5004);
+    assert_eq!(joins(&sim.found(&stage, 20, None)), vec![&stage]);
+    assert_eq!(sim.fine(1), Fine::Found);
+}
+
+#[test]
+fn an_operator_rename_is_not_undone_by_the_old_unit() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let stored = with_identity(sub(1, "Desk Mix", Some(&s)), "unit-a");
+    let mut sim = sim(std::slice::from_ref(&stored));
+    sim.found(&s, 10, Some("unit-a"));
+    sim.report(1, playing());
+    let acts = sim.upsert(&Subscription {
+        name: "Stage Mix".into(),
+        ..stored
+    });
+    assert_eq!(leaves(&acts), 1);
+    assert!(remembers(&acts).is_empty(), "{acts:?}");
+    assert_eq!(sim.fine(1), Fine::Missing);
+    assert!(!sim.flags(1).renamed);
+}
+
+#[test]
+fn an_operator_rename_with_a_description_joins_it() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let stored = sub(1, "Desk Mix", Some(&s));
+    let mut sim = sim(&[stored]);
+    sim.report(1, playing());
+    let stage = stream("Stage Mix", "239.10.0.2", 5004);
+    let acts = sim.upsert(&sub(1, "Stage Mix", Some(&stage)));
+    assert_eq!(acts[0], Action::Leave { id: 1 });
+    assert_eq!(joins(&acts), vec![&stage]);
+    assert_eq!(sim.fine(1), Fine::Found);
+}
