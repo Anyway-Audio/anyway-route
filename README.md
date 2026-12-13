@@ -4,7 +4,7 @@ An open way to patch audio between AES67 devices and have the patch stay put.
 
 AES67 says how audio is carried over a network. It does not say how a receiver is told what to listen to, or that it should remember. In practice that part comes from a closed product. Cielo is the open version of it:
 
-- **An engine** that runs in every endpoint. It holds that endpoint's subscriptions, stores them, and gets each stream back by itself after a power cut, a pulled cable, a readdressed network or a replaced unit, with no controller running.
+- **An engine** that runs in every endpoint. It holds that endpoint's subscriptions, stores them, and gets each stream back by itself after a power cut, a pulled cable or a readdressed network, with no controller running. Following a stream to a replaced unit, by the sender's identity, is designed but not yet live: today the engine follows a stream by its name, and a replacement that announces the same name is taken.
 - **A controller app** (working name Limoncielo) that shows the streams and devices on a network and edits subscriptions.
 - **A written definition of the behaviour, with a conformance test,** so that hardware from anyone could implement it.
 
@@ -20,7 +20,7 @@ Control is [AES70](https://www.aes.org/standards/) throughout, using the standar
 - Some AES70 details are Cielo's own choices and may change (see [docs/aes70.md](docs/aes70.md), "Provisional").
 - Its author has run it on one machine with a test stream, not yet on hardware or on a larger network.
 
-**No login: anyone on the network can patch.** Run it only on a network you trust.
+**Trust: nothing on the network is checked.** There is no login, so anyone on the network can patch the engine over AES70. Announcements and audio are not checked either: anyone on the network can announce a stream and send one. The engine does not move a stream it is receiving to a second source that announces the same name (it says there is a conflict), but while the real sender is silent, a source announcing its name is followed. Run it only on a network you trust.
 
 ### Try it
 

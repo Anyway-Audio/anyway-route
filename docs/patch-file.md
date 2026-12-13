@@ -11,6 +11,11 @@ Default places: macOS `~/Library/Application Support/Cielo/patch.toml`; Linux
 `%APPDATA%\Cielo\patch.toml`; elsewhere `patch.toml` in the current folder, unless the
 app gives its own path.
 
+**The history log.** `cielo run` also writes its history, one line per event, to the patch's
+path with the extension `log` (`patch.log` beside `patch.toml`). Past 1 MiB the file is renamed
+with `.1` added (`patch.log.1`, replacing an older one) and a new one is started. A log that
+cannot be written is said once in the history; the engine carries on without it.
+
 If the file cannot be read (damaged, written by a newer Cielo, or contradicting itself, for
 example two subscriptions on one output, a repeated id, or a channel of 0) Cielo starts empty,
 says why in its history, and never saves over it.
@@ -29,7 +34,7 @@ patch is first made.
 |---|---|
 | `version` | File format version. This is 1. A larger number is refused. |
 | `name` | The engine's name, shown by the AES70 device manager. |
-| `device` | Part of the sound device's name. Left out means the default output. |
+| `device` | Part of the sound device's name. Left out means the default output. `cielo run` without `--device` opens this one; with a `--device` that differs, it opens that one and saves it here, with a history line. |
 | `outputs` | One name per output of the device, fixed when the device was first chosen. |
 | `last_id` | The highest endpoint ID ever used. New IDs start above it, so an ID is never reused. If it is missing or too low, Cielo raises it to the highest ID in the file. |
 
