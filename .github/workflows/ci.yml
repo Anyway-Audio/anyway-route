@@ -67,7 +67,9 @@ jobs:
       # crates/cielo/tests/whole_engine.rs, six of the runner's own and five
       # of the send runner's). GitHub's macOS runners do not deliver that, so
       # they are left out here; the Linux job runs them, and so does a Mac on
-      # a real network.
+      # a real network. Two more of the send runner's tests need a packet to
+      # a multicast group to leave at all, which those runners also refuse
+      # (every send fails there), so they are left out too.
       - name: Tests
         run: >
           cargo test --workspace --no-fail-fast --
@@ -93,6 +95,8 @@ jobs:
           --skip a_withdraw_right_after_a_reopen_takes_down_the_announcement_that_is_up
           --skip a_reopen_that_dies_before_announcing_leaves_the_old_announcement_to_withdraw
           --skip a_rename_lets_the_old_announcement_go_only_once_the_new_one_is_up
+          --skip a_send_carries_its_spec_and_reports_its_packets
+          --skip a_panicking_send_thread_is_reported_died
           --skip a_send_is_heard_in_its_channel_order
           --skip a_restarted_engine_sends_with_the_same_session_and_group
           --skip a_disabled_send_is_withdrawn
