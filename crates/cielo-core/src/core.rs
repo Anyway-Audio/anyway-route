@@ -11,7 +11,11 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::history::History;
-use crate::patch::{check_sdp, check_text, MapEntry, Patch, PatchError, Subscription};
+use crate::ident::{new_session_id, new_uid, random_u64};
+use crate::patch::{
+    check_sdp, check_text, Format, MapEntry, Patch, PatchError, SendStream, Subscription, MAX_TEXT,
+    SEND_PORT,
+};
 use crate::resolve::{Action, Report, Resolver, Sighting, State};
 use crate::store::{Loaded, Store};
 
@@ -45,10 +49,38 @@ impl From<PatchError> for Refused {
 pub enum Notice {
     /// The set of subscriptions, or something a controller shows about one, was edited.
     Endpoints,
+    /// The set of sends, or something a controller shows about one, was edited.
+    Sends,
     /// The state of this subscription changed.
     Status(u32),
     /// A history line with this sequence number was added.
     History(u64),
+}
+
+/// What a new patch is made of when there is no patch file yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewPatch {
+    /// The engine's name.
+    pub name: String,
+    /// Part of the sound output device's name; None = the default output.
+    pub device: Option<String>,
+    /// One name per output of the device.
+    pub outputs: Vec<String>,
+    /// Part of the sound input device's name; None = the default input.
+    pub input_device: Option<String>,
+    /// One name per input of the input device.
+    pub inputs: Vec<String>,
+    /// The name of the default send: the computer's name.
+    pub send_name: String,
+}
+
+/// What a controller gives to make a send; the core makes the rest (id, uid, session id, group).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewSend {
+    pub name: String,
+    /// Inputs, 1-based, in channel order.
+    pub sources: Vec<u16>,
+    pub enabled: bool,
 }
 
 pub struct Core {
@@ -84,14 +116,38 @@ pub fn lock(shared: &Shared) -> MutexGuard<'_, Core> {
 
 impl Core {
     /// Loads the patch. Absent: a new patch from the arguments, saved. Unreadable: an empty
-    /// patch in memory, a loud history line, and no saving.
+    /// patch in memory, a loud history line, and no saving. A patch with no inputs.
     #[allow(clippy::too_many_arguments)]
     pub fn open(
-        mut store: Store,
+        store: Store,
         log: Option<&Path>,
         name: &str,
         device: Option<&str>,
         outputs: Vec<String>,
+        device_present: bool,
+        now_ms: u64,
+        unix_ms: u64,
+    ) -> Core {
+        let new = NewPatch {
+            name: name.to_string(),
+            device: device.map(str::to_string),
+            outputs,
+            input_device: None,
+            inputs: Vec::new(),
+            send_name: String::new(),
+        };
+        Core::open_with(store, log, new, device_present, now_ms, unix_ms)
+    }
+
+    /// Loads the patch. Absent: a new patch from `new`, with one default send (inputs 1 and 2,
+    /// or 1 alone with one input, or none with no inputs) named `send_name`, saved; a patch
+    /// file that exists never gets one, so a send deleted stays deleted and a file from
+    /// version 1 is not given a send. Unreadable: an empty patch in memory, a loud history
+    /// line, and no saving.
+    pub fn open_with(
+        mut store: Store,
+        log: Option<&Path>,
+        new: NewPatch,
         device_present: bool,
         now_ms: u64,
         unix_ms: u64,
@@ -103,10 +159,74 @@ impl Core {
                 notices.push(Notice::History(e.seq));
             }
         };
+        let fresh = |new: &NewPatch| {
+            let mut p = Patch::new(&new.name, new.device.as_deref(), new.outputs.clone());
+            p.input_device = new.input_device.clone();
+            p.inputs = new
+                .inputs
+                .iter()
+                .map(|i| i.chars().take(MAX_TEXT).collect())
+                .collect();
+            p
+        };
         let patch = match store.load() {
-            Loaded::Patch(p) => p,
+            Loaded::Patch(p) => {
+                if let Some(v) = store.migrated_from() {
+                    say(
+                        &mut history,
+                        format!(
+                            "the patch file is version {v}; read as version {}, with no sends, and written so with the next save (the old file is kept as patch.toml.previous)",
+                            p.version
+                        ),
+                    );
+                }
+                p
+            }
             Loaded::Absent => {
-                let p = Patch::new(name, device, outputs);
+                let mut p = fresh(&new);
+                let sources: Vec<u16> = (1..=p.inputs.len().min(2) as u16).collect();
+                if sources.is_empty() {
+                    say(
+                        &mut history,
+                        "the sound input device has no input, so there is no send".to_string(),
+                    );
+                } else {
+                    let name: String = new
+                        .send_name
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(MAX_TEXT)
+                        .collect();
+                    let name = if name.is_empty() {
+                        "Cielo".to_string()
+                    } else {
+                        name
+                    };
+                    let send = make_send(
+                        &p,
+                        NewSend {
+                            name,
+                            sources,
+                            enabled: true,
+                        },
+                    );
+                    match p.add_send(send) {
+                        Ok(()) => {
+                            let s = &p.sends[0];
+                            say(
+                                &mut history,
+                                format!(
+                                    "made the default send \"{}\" of inputs {:?} to {}:{}",
+                                    s.name, s.sources, s.group, s.port
+                                ),
+                            );
+                        }
+                        Err(e) => say(
+                            &mut history,
+                            format!("the default send could not be made: {e}"),
+                        ),
+                    }
+                }
                 if let Err(e) = store.save(&p) {
                     say(
                         &mut history,
@@ -122,7 +242,7 @@ impl Core {
                         "the patch file could not be read ({why}); starting with an empty patch and leaving the file alone"
                     ),
                 );
-                Patch::new(name, device, outputs)
+                fresh(&new)
             }
         };
         let (resolver, acts) = Resolver::new(&patch.subscriptions, device_present, now_ms);
@@ -346,6 +466,79 @@ impl Core {
         Ok(())
     }
 
+    /// Adds a send: its id comes from `patch().next_id()`, and its uid, session id and group
+    /// are made here, once, and never change. Returns the id.
+    pub fn add_send(&mut self, _now_ms: u64, unix_ms: u64, s: NewSend) -> Result<u32, Refused> {
+        let mut copy = self.patch.clone();
+        let send = make_send(&copy, s);
+        let id = send.id;
+        copy.add_send(send)?;
+        self.commit(unix_ms, copy)?;
+        self.notices.push(Notice::Sends);
+        Ok(id)
+    }
+
+    pub fn remove_send(&mut self, _now_ms: u64, unix_ms: u64, id: u32) -> Result<(), Refused> {
+        let mut copy = self.patch.clone();
+        copy.remove_send(id)?;
+        self.commit(unix_ms, copy)?;
+        self.notices.push(Notice::Sends);
+        Ok(())
+    }
+
+    /// Edits one send in a copy of the patch and saves. The name it checks is the send's own;
+    /// the sources are checked against the inputs.
+    fn edit_send(
+        &mut self,
+        unix_ms: u64,
+        id: u32,
+        change: impl FnOnce(&mut SendStream),
+    ) -> Result<(), Refused> {
+        let mut copy = self.patch.clone();
+        let send = copy.send_mut(id).ok_or(PatchError::UnknownId(id))?;
+        change(send);
+        let send = send.clone();
+        send.check()?;
+        copy.check_sources(&send.sources)?;
+        if copy.sends.iter().any(|o| o.id != id && o.name == send.name) {
+            return Err(PatchError::DuplicateSendName.into());
+        }
+        self.commit(unix_ms, copy)?;
+        self.notices.push(Notice::Sends);
+        Ok(())
+    }
+
+    pub fn set_send_enabled(
+        &mut self,
+        _now_ms: u64,
+        unix_ms: u64,
+        id: u32,
+        on: bool,
+    ) -> Result<(), Refused> {
+        self.edit_send(unix_ms, id, |s| s.enabled = on)
+    }
+
+    /// The only edit that changes a send's name.
+    pub fn rename_send(
+        &mut self,
+        _now_ms: u64,
+        unix_ms: u64,
+        id: u32,
+        name: String,
+    ) -> Result<(), Refused> {
+        self.edit_send(unix_ms, id, |s| s.name = name)
+    }
+
+    pub fn set_send_sources(
+        &mut self,
+        _now_ms: u64,
+        unix_ms: u64,
+        id: u32,
+        sources: Vec<u16>,
+    ) -> Result<(), Refused> {
+        self.edit_send(unix_ms, id, |s| s.sources = sources)
+    }
+
     /// Edits one subscription in a copy of the patch, saves, and tells the resolver if asked.
     fn edit(
         &mut self,
@@ -453,6 +646,53 @@ impl Core {
         Ok(())
     }
 
+    /// The names of the sound input device's inputs, set once: only while the patch has none (a
+    /// send's sources count them, so they are not changed under it). The same names again
+    /// change nothing. Saved, with a history line.
+    pub fn set_inputs(&mut self, unix_ms: u64, names: Vec<String>) -> Result<(), Refused> {
+        if names == self.patch.inputs {
+            return Ok(());
+        }
+        if !self.patch.inputs.is_empty() {
+            return Err(PatchError::InputsFixed.into());
+        }
+        for n in &names {
+            check_text("input", n)?;
+        }
+        let mut copy = self.patch.clone();
+        copy.inputs = names;
+        let count = copy.inputs.len();
+        self.commit(unix_ms, copy)?;
+        self.say(
+            unix_ms,
+            0,
+            format!("the sound input device has {count} inputs; saved"),
+        );
+        Ok(())
+    }
+
+    /// The sound input device the program was told to use, when it is not the one the patch
+    /// names: saved, with a history line.
+    pub fn set_input_device(&mut self, unix_ms: u64, d: Option<String>) -> Result<(), Refused> {
+        if d == self.patch.input_device {
+            return Ok(());
+        }
+        if let Some(d) = &d {
+            check_text("input device", d)?;
+        }
+        let mut copy = self.patch.clone();
+        copy.input_device = d.clone();
+        self.commit(unix_ms, copy)?;
+        let line = match d {
+            Some(d) => {
+                format!("the sound input device is now \"{d}\", as the program was told; saved")
+            }
+            None => "the sound input device is now the default input; saved".to_string(),
+        };
+        self.say(unix_ms, 0, line);
+        Ok(())
+    }
+
     pub fn found(&mut self, now_ms: u64, unix_ms: u64, sighting: Sighting) {
         let acts = self.resolver.found(now_ms, sighting);
         self.apply(now_ms, unix_ms, acts);
@@ -503,6 +743,23 @@ impl Core {
 
     pub fn take_notices(&mut self) -> Vec<Notice> {
         std::mem::take(&mut self.notices)
+    }
+}
+
+/// A send made from what a controller gave: the next id, and a uid, session id and group no
+/// other send has.
+fn make_send(patch: &Patch, s: NewSend) -> SendStream {
+    let taken: Vec<u64> = patch.sends.iter().map(|o| o.session_id).collect();
+    SendStream {
+        id: patch.next_id(),
+        uid: new_uid(),
+        session_id: new_session_id(&taken),
+        name: s.name,
+        enabled: s.enabled,
+        group: patch.pick_group(&mut || random_u64() as u32),
+        port: SEND_PORT,
+        sources: s.sources,
+        format: Format::default(),
     }
 }
 

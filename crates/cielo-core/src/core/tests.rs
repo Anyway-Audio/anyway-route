@@ -11,7 +11,7 @@ use paradiso_proto::ptp::ClockIdentity;
 use paradiso_proto::sdp::{RefClock, StreamInfo};
 
 use super::*;
-use crate::patch::PathEntry;
+use crate::patch::{Format, PathEntry, SEND_PORT};
 use crate::resolve::Fine;
 
 struct Dir(PathBuf);
@@ -134,6 +134,7 @@ fn an_add_is_in_the_file_before_it_returns() {
 fn a_failed_save_changes_nothing() {
     let d = Dir::new("fail");
     let mut c = open(&d);
+    c.take_notices();
     let before = c.patch().clone();
     // The folder goes, and a file takes its place, so the patch file cannot be made.
     fs::remove_dir_all(&d.0).unwrap();
@@ -674,4 +675,368 @@ fn a_device_given_is_saved_with_a_history_line_and_the_same_one_changes_nothing(
     let refused = c.set_device(1_002, Some("bad\nname".into()));
     assert!(matches!(refused, Err(Refused::Patch(_))), "{refused:?}");
     assert_eq!(saved(&d).device.as_deref(), Some("Example Interface"));
+}
+
+// Sends.
+
+const VERSION_1_FILE: &str = r#"version = 1
+name = "Example Engine"
+outputs = ["Out 1", "Out 2"]
+last_id = 1
+
+[[subscription]]
+id = 1
+label = "Desk"
+name = "Example Stream"
+enabled = true
+last_ptp = false
+redundant_set = 0
+
+[[subscription.path]]
+endpoint = 1
+"#;
+
+fn new_patch(inputs: usize) -> NewPatch {
+    NewPatch {
+        name: "Cielo test".into(),
+        device: None,
+        outputs: (1..=4).map(|n| format!("Out {n}")).collect(),
+        input_device: Some("Example Input".into()),
+        inputs: (1..=inputs).map(|n| format!("In {n}")).collect(),
+        send_name: "example-host".into(),
+    }
+}
+
+fn open_sends(d: &Dir, inputs: usize) -> Core {
+    Core::open_with(Store::at(d.file()), None, new_patch(inputs), true, 0, 1_000)
+}
+
+fn new_send(name: &str, sources: &[u16]) -> NewSend {
+    NewSend {
+        name: name.into(),
+        sources: sources.to_vec(),
+        enabled: true,
+    }
+}
+
+#[test]
+fn a_new_store_gets_one_default_send_of_inputs_1_and_2() {
+    let d = Dir::new("default2");
+    let c = open_sends(&d, 4);
+    let p = c.patch();
+    assert_eq!(p.version, 2);
+    assert_eq!(p.input_device.as_deref(), Some("Example Input"));
+    assert_eq!(p.inputs, vec!["In 1", "In 2", "In 3", "In 4"]);
+    assert_eq!(p.sends.len(), 1);
+    let s = &p.sends[0];
+    assert_eq!(
+        (s.id, s.name.as_str(), s.sources.clone()),
+        (1, "example-host", vec![1, 2])
+    );
+    assert!(s.enabled);
+    assert_eq!(s.port, SEND_PORT);
+    assert_eq!(s.format, Format::default());
+    assert_eq!(s.uid.len(), 32);
+    assert!((1..=u64::from(u32::MAX)).contains(&s.session_id));
+    assert!(s.group.octets()[..2] == [239, 69]);
+    assert_eq!(p.last_id, 1);
+    assert_eq!(saved(&d), *p);
+    assert!(c
+        .history()
+        .since(0)
+        .iter()
+        .any(|e| e.line.contains("default send")));
+}
+
+#[test]
+fn a_new_store_with_one_input_sends_input_1_and_with_none_makes_no_send() {
+    let d = Dir::new("default1");
+    let c = open_sends(&d, 1);
+    assert_eq!(c.patch().sends.len(), 1);
+    assert_eq!(c.patch().sends[0].sources, vec![1]);
+
+    let d = Dir::new("default0");
+    let c = open_sends(&d, 0);
+    assert!(c.patch().sends.is_empty());
+    assert_eq!(c.patch().last_id, 0);
+    assert!(c
+        .history()
+        .since(0)
+        .iter()
+        .any(|e| e.line.contains("no input") && e.line.contains("no send")));
+    assert!(saved(&d).sends.is_empty());
+}
+
+#[test]
+fn a_version_1_file_gets_no_default_send() {
+    let d = Dir::new("v1core");
+    fs::write(d.file(), VERSION_1_FILE).unwrap();
+    let mut c = open_sends(&d, 2);
+    assert!(c.patch().sends.is_empty());
+    assert_eq!(c.patch().version, 2);
+    assert_eq!(c.patch().subscriptions.len(), 1);
+    assert!(c.patch().inputs.is_empty());
+    assert!(c
+        .history()
+        .since(0)
+        .iter()
+        .any(|e| e.line.contains("version 1")));
+    // The file is still version 1 until something is saved.
+    assert_eq!(fs::read_to_string(d.file()).unwrap(), VERSION_1_FILE);
+    c.set_label(1, 1_000, 1, "Desk 2".into()).unwrap();
+    assert_eq!(saved(&d).version, 2);
+    assert_eq!(
+        fs::read_to_string(d.0.join("patch.toml.previous")).unwrap(),
+        VERSION_1_FILE
+    );
+    assert!(saved(&d).sends.is_empty());
+}
+
+#[test]
+fn a_deleted_default_send_is_not_made_again() {
+    let d = Dir::new("nodefaultagain");
+    let mut c = open_sends(&d, 2);
+    c.remove_send(1, 1_000, 1).unwrap();
+    assert!(c.patch().sends.is_empty());
+    drop(c);
+    let mut c = open_sends(&d, 2);
+    assert!(c.patch().sends.is_empty());
+    // And the id is not given again.
+    assert_eq!(c.add_send(2, 2_000, new_send("Again", &[1])), Ok(2));
+}
+
+#[test]
+fn uid_session_and_group_survive_a_restart_and_every_edit_but_a_rename_leaves_the_name() {
+    let d = Dir::new("survive");
+    let c = open_sends(&d, 4);
+    let first = c.patch().sends[0].clone();
+    drop(c);
+    let mut c = open_sends(&d, 4);
+    assert_eq!(c.patch().sends[0], first);
+    c.set_send_enabled(1, 1_000, 1, false).unwrap();
+    c.set_send_sources(2, 1_000, 1, vec![4, 3]).unwrap();
+    let s = &saved(&d).sends[0];
+    assert_eq!((s.enabled, s.sources.clone()), (false, vec![4, 3]));
+    assert_eq!(
+        (&s.uid, s.session_id, s.group, &s.name),
+        (&first.uid, first.session_id, first.group, &first.name)
+    );
+    c.rename_send(3, 1_000, 1, "Renamed".into()).unwrap();
+    let s = &saved(&d).sends[0];
+    assert_eq!(
+        (&s.uid, s.session_id, s.group),
+        (&first.uid, first.session_id, first.group)
+    );
+    assert_eq!(s.name, "Renamed");
+}
+
+#[test]
+fn renaming_the_engine_leaves_send_names_alone() {
+    let d = Dir::new("renameengine");
+    let mut c = open_sends(&d, 2);
+    c.set_name(1_000, "Another engine".into()).unwrap();
+    assert_eq!(c.patch().name, "Another engine");
+    assert_eq!(c.patch().sends[0].name, "example-host");
+    assert_eq!(saved(&d).sends[0].name, "example-host");
+}
+
+#[test]
+fn a_seventeenth_send_is_refused() {
+    let d = Dir::new("seventeen");
+    let mut c = open_sends(&d, 2);
+    for n in 2..=16u32 {
+        assert_eq!(
+            c.add_send(1, 1_000, new_send(&format!("s{n}"), &[1])),
+            Ok(n)
+        );
+    }
+    let before = c.patch().clone();
+    assert_eq!(
+        c.add_send(1, 1_000, new_send("s17", &[1])),
+        Err(Refused::Patch(PatchError::TooManySends))
+    );
+    assert_eq!(*c.patch(), before);
+    assert_eq!(saved(&d), before);
+}
+
+#[test]
+fn sources_keep_their_order_and_nine_unknown_or_none_are_refused() {
+    let d = Dir::new("sources");
+    let mut c = open_sends(&d, 12);
+    let id = c
+        .add_send(1, 1_000, new_send("Ordered", &[3, 1, 2]))
+        .unwrap();
+    assert_eq!(c.patch().send(id).unwrap().sources, vec![3, 1, 2]);
+    assert_eq!(saved(&d).send(id).unwrap().sources, vec![3, 1, 2]);
+    let before = c.patch().clone();
+    let nine: Vec<u16> = (1..=9).collect();
+    assert_eq!(
+        c.set_send_sources(1, 1_000, id, nine.clone()),
+        Err(PatchError::BadSources.into())
+    );
+    assert_eq!(
+        c.set_send_sources(1, 1_000, id, vec![]),
+        Err(PatchError::BadSources.into())
+    );
+    assert_eq!(
+        c.set_send_sources(1, 1_000, id, vec![1, 13]),
+        Err(PatchError::UnknownSource(13).into())
+    );
+    assert_eq!(
+        c.add_send(1, 1_000, new_send("Nine", &nine)),
+        Err(PatchError::BadSources.into())
+    );
+    assert_eq!(
+        c.add_send(1, 1_000, new_send("None", &[])),
+        Err(PatchError::BadSources.into())
+    );
+    assert_eq!(
+        c.add_send(1, 1_000, new_send("Zero", &[0])),
+        Err(PatchError::UnknownSource(0).into())
+    );
+    assert_eq!(*c.patch(), before);
+}
+
+#[test]
+fn two_sends_never_share_a_group_session_or_name() {
+    let d = Dir::new("distinct");
+    let mut c = open_sends(&d, 2);
+    for n in 0..14 {
+        c.add_send(1, 1_000, new_send(&format!("s{n}"), &[1]))
+            .unwrap();
+    }
+    let sends = &c.patch().sends;
+    for (i, a) in sends.iter().enumerate() {
+        for b in &sends[..i] {
+            assert_ne!(a.uid, b.uid);
+            assert_ne!(a.session_id, b.session_id);
+            assert_ne!(a.group, b.group);
+            assert_ne!(a.name, b.name);
+        }
+    }
+    assert_eq!(
+        c.add_send(1, 1_000, new_send("example-host", &[1])),
+        Err(Refused::Patch(PatchError::DuplicateSendName))
+    );
+    c.remove_send(1, 1_000, 2).unwrap();
+    assert_eq!(
+        c.rename_send(1, 1_000, 3, "example-host".into()),
+        Err(Refused::Patch(PatchError::DuplicateSendName))
+    );
+    // The name it already has changes nothing.
+    assert_eq!(c.rename_send(1, 1_000, 3, "s1".into()), Ok(()));
+}
+
+#[test]
+fn send_and_subscription_ids_never_meet() {
+    let d = Dir::new("ids");
+    let mut c = open_sends(&d, 2);
+    assert_eq!(c.patch().sends[0].id, 1);
+    let id = c.patch().next_id();
+    assert_eq!(c.add(1, 1_000, sub(id, "Stream A", &[], None)), Ok(2));
+    assert_eq!(c.add_send(1, 1_000, new_send("Second", &[1])), Ok(3));
+    let id = c.patch().next_id();
+    assert_eq!(c.add(1, 1_000, sub(id, "Stream B", &[], None)), Ok(4));
+    c.remove_send(1, 1_000, 3).unwrap();
+    c.remove(1, 1_000, 4).unwrap();
+    assert_eq!(c.add_send(1, 1_000, new_send("Third", &[1])), Ok(5));
+    // A subscription cannot be added on a send's id.
+    assert!(c.add(1, 1_000, sub(5, "Stream C", &[], None)).is_err());
+}
+
+#[test]
+fn a_failed_save_changes_nothing_for_every_send_edit() {
+    type Edit = fn(&mut Core) -> Result<(), Refused>;
+    let edits: [(&str, Edit); 7] = [
+        ("add_send", |c| {
+            c.add_send(9, 9_000, new_send("New", &[1])).map(|_| ())
+        }),
+        ("remove_send", |c| c.remove_send(9, 9_000, 1)),
+        ("enable", |c| c.set_send_enabled(9, 9_000, 1, false)),
+        ("rename", |c| c.rename_send(9, 9_000, 1, "New".into())),
+        ("sources", |c| c.set_send_sources(9, 9_000, 1, vec![2])),
+        ("input_device", |c| c.set_input_device(9_000, None)),
+        ("inputs", |c| c.set_inputs(9_000, vec!["x".into()])),
+    ];
+    for (name, edit) in edits {
+        let d = Dir::new(&format!("sendfail-{name}"));
+        let mut c = open_sends(&d, 2);
+        if name == "inputs" {
+            c.patch.inputs.clear();
+            c.patch.sends.clear();
+        }
+        c.take_notices();
+        let patch = c.patch().clone();
+        fs::remove_dir_all(&d.0).unwrap();
+        fs::write(&d.0, b"in the way").unwrap();
+        let got = edit(&mut c);
+        assert!(matches!(got, Err(Refused::NotSaved(_))), "{name}: {got:?}");
+        assert_eq!(*c.patch(), patch, "{name}");
+        assert!(c.take_notices().is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn a_send_edit_is_a_notice_and_the_unknown_send_is_refused() {
+    let d = Dir::new("sendnotice");
+    let mut c = open_sends(&d, 2);
+    c.take_notices();
+    c.set_send_enabled(1, 1_000, 1, false).unwrap();
+    assert!(c.take_notices().contains(&Notice::Sends));
+    assert_eq!(
+        c.set_send_enabled(1, 1_000, 99, true),
+        Err(PatchError::UnknownId(99).into())
+    );
+    assert_eq!(
+        c.remove_send(1, 1_000, 99),
+        Err(PatchError::UnknownId(99).into())
+    );
+    assert!(c.take_notices().is_empty());
+    assert!(c.rename_send(1, 1_000, 1, String::new()).is_err());
+    assert!(c.rename_send(1, 1_000, 1, "tab\there".into()).is_err());
+}
+
+#[test]
+fn inputs_are_set_only_while_empty_and_the_input_device_is_saved() {
+    let d = Dir::new("inputs");
+    let mut c = open_sends(&d, 0);
+    assert_eq!(c.set_inputs(1_000, vec![]), Ok(()));
+    c.set_inputs(1_000, vec!["In 1".into(), "In 2".into()])
+        .unwrap();
+    assert_eq!(saved(&d).inputs, vec!["In 1", "In 2"]);
+    assert_eq!(
+        c.set_inputs(1_000, vec!["Other".into()]),
+        Err(PatchError::InputsFixed.into())
+    );
+    // The same names again change nothing.
+    assert_eq!(
+        c.set_inputs(1_000, vec!["In 1".into(), "In 2".into()]),
+        Ok(())
+    );
+    assert_eq!(c.set_input_device(1_000, Some("Mic".into())), Ok(()));
+    assert_eq!(saved(&d).input_device.as_deref(), Some("Mic"));
+    let seen = c.history().since(0).len();
+    assert_eq!(c.set_input_device(1_000, Some("Mic".into())), Ok(()));
+    assert_eq!(c.history().since(0).len(), seen);
+    assert!(c.set_input_device(1_000, Some("a\nb".into())).is_err());
+    assert!(c.set_inputs(1_000, vec![]).is_err());
+}
+
+#[test]
+fn a_newer_version_is_unreadable() {
+    let d = Dir::new("v3");
+    let text = fs::read_to_string(open_sends_path(&d))
+        .unwrap()
+        .replace("version = 2", "version = 3");
+    fs::write(d.file(), &text).unwrap();
+    let mut c = open_sends(&d, 2);
+    assert!(c.patch().sends.is_empty());
+    assert!(c.history().newest(1)[0].line.contains("could not be read"));
+    assert!(c.set_send_enabled(1, 1_000, 1, false).is_err());
+    assert_eq!(fs::read_to_string(d.file()).unwrap(), text);
+}
+
+fn open_sends_path(d: &Dir) -> PathBuf {
+    drop(open_sends(d, 2));
+    d.file()
 }
