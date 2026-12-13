@@ -21,8 +21,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use cielo_core::core::{lock, Core, Shared};
 use cielo_core::resolve::{Action, Sighting, RETRY_MS};
 use cielo_core::send_state::{
-    Announced, ClockChange, LinkKind, PtpState, SendAction, SendClock, SendReport, SendRules,
-    SendSpec,
+    Announced, ClockChange, Close, LinkKind, PtpState, SendAction, SendClock, SendReport,
+    SendRules, SendSpec,
 };
 use paradiso::browse::{Browser, Lookup, StreamEvent};
 use paradiso::net::{self, local_now_ns};
@@ -349,47 +349,61 @@ impl Pass {
         lock(&self.core).send_report(now, unix, spec.id, report);
     }
 
-    /// The send machine's Open and Close, each under its own guard: a fault in one send's open
-    /// or close is said, and leaves the others alone. Resync is nothing to do: a Paradiso
-    /// session rejoins the present by itself when its clock steps, and counts it.
+    /// The send machine's Open and Close, each handled whole under its own guard, so that no
+    /// action is dropped: a fault in one is mended (below) and the next is carried out. Resync
+    /// is nothing to do: a Paradiso session rejoins the present by itself when its clock steps,
+    /// and counts it.
     fn apply_sends(&mut self, actions: Vec<SendAction>) {
         for action in actions {
-            match action {
-                SendAction::Open { spec } => {
-                    let ptp = match spec.clock {
-                        SendClock::Ptp { domain } => match self.runner.ptp_service(domain) {
-                            Ok(service) => Some(service),
-                            Err(why) => {
-                                self.send_died(&spec, why);
-                                continue;
-                            }
-                        },
-                        SendClock::Own => None,
-                    };
-                    let sends = &mut self.sends;
-                    let opened = catch_unwind(AssertUnwindSafe(|| sends.open(&spec, ptp)))
-                        .unwrap_or_else(|panic| {
-                            Err(format!(
-                                "the engine recovered from a fault: {}",
-                                panic_text(panic.as_ref())
-                            ))
-                        });
-                    if let Err(why) = opened {
-                        self.send_died(&spec, why);
-                    }
+            let fault = match catch_unwind(AssertUnwindSafe(|| self.apply_send(&action))) {
+                Ok(()) => continue,
+                Err(panic) => panic_text(panic.as_ref()),
+            };
+            self.mend(&action, fault);
+        }
+    }
+
+    fn apply_send(&mut self, action: &SendAction) {
+        match action {
+            SendAction::Open { spec } => {
+                let ptp = match spec.clock {
+                    SendClock::Ptp { domain } => match self.runner.ptp_service(domain) {
+                        Ok(service) => Some(service),
+                        Err(why) => return self.send_died(spec, why),
+                    },
+                    SendClock::Own => None,
+                };
+                if let Err(why) = self.sends.open(spec, ptp) {
+                    self.send_died(spec, why);
                 }
-                SendAction::Close { id, how } => {
-                    let sends = &mut self.sends;
-                    if let Err(panic) = catch_unwind(AssertUnwindSafe(|| sends.close(id, how))) {
-                        let line = format!(
-                            "the engine recovered from a fault while closing the send: {}",
-                            panic_text(panic.as_ref())
-                        );
-                        lock(&self.core).say(unix_ms(), id, line);
-                    }
-                }
-                _ => {}
             }
+            SendAction::Close { id, how } => self.sends.close(*id, *how),
+            _ => {}
+        }
+    }
+
+    /// After handling an action faulted: an Open is a path that died (the machine retries it);
+    /// a Close is tried again as a withdrawal, the safe way down whatever the path holds now,
+    /// and said. The machine already holds it closed, so nothing of it is left running unsaid.
+    fn mend(&mut self, action: &SendAction, fault: String) {
+        let why = format!("the engine recovered from a fault: {fault}");
+        match action {
+            SendAction::Open { spec } => {
+                let _ = catch_unwind(AssertUnwindSafe(|| self.send_died(spec, why)));
+            }
+            SendAction::Close { id, .. } => {
+                let sends = &mut self.sends;
+                let again = catch_unwind(AssertUnwindSafe(|| sends.close(*id, Close::Withdraw)));
+                let line = match again {
+                    Ok(()) => format!("{why}, while closing the send; it was withdrawn"),
+                    Err(panic) => format!(
+                        "{why}, while closing the send, and again withdrawing it: {}",
+                        panic_text(panic.as_ref())
+                    ),
+                };
+                lock(&self.core).say(unix_ms(), *id, line);
+            }
+            _ => {}
         }
     }
 
@@ -892,6 +906,8 @@ mod tests {
         open_results: Vec<Result<(), String>>,
         /// The next open panics.
         open_panics: bool,
+        /// Calls that panic, once each, after they are recorded.
+        panic_once: Vec<String>,
         /// Packets each open send has sent.
         sent: u64,
         channels: Option<usize>,
@@ -911,8 +927,13 @@ mod tests {
     impl SendPath for FakePath {
         fn open(&mut self, spec: &SendSpec, _: Option<Arc<PtpService>>) -> Result<(), String> {
             let mut w = self.world();
-            w.calls
-                .push(format!("open {} g{}", spec.id, spec.generation));
+            let call = format!("open {} g{}", spec.id, spec.generation);
+            w.calls.push(call.clone());
+            if let Some(i) = w.panic_once.iter().position(|c| *c == call) {
+                w.panic_once.remove(i);
+                drop(w);
+                panic!("a test fault at {call}");
+            }
             if std::mem::take(&mut w.open_panics) {
                 drop(w);
                 panic!("a test fault in an open");
@@ -929,7 +950,13 @@ mod tests {
         }
         fn close(&mut self, id: u32, how: Close) {
             let mut w = self.world();
-            w.calls.push(format!("close {id} {how:?}"));
+            let call = format!("close {id} {how:?}");
+            w.calls.push(call.clone());
+            if let Some(i) = w.panic_once.iter().position(|c| *c == call) {
+                w.panic_once.remove(i);
+                drop(w);
+                panic!("a test fault at {call}");
+            }
             w.opened.retain(|s| s.id != id);
         }
         fn reports(&mut self) -> Vec<(u32, SendReport)> {
@@ -1291,5 +1318,62 @@ mod tests {
         assert_eq!(fake.fine(), SendFine::Opening);
         fake.pass();
         assert_eq!(fake.calls(), ["open 1 g1"]);
+    }
+
+    #[test]
+    fn a_fault_in_one_send_action_of_three_is_mended_and_the_others_are_carried_out() {
+        let mut fake = Fake::new("three", own_clock(), Some(2));
+        for name in ["Example Two", "Example Three"] {
+            let now = fake.pass.now_ms();
+            lock(&fake.pass.core)
+                .add_send(
+                    now,
+                    1_000,
+                    cielo_core::core::NewSend {
+                        name: name.into(),
+                        sources: vec![1],
+                        enabled: true,
+                    },
+                )
+                .unwrap();
+        }
+        let ids: Vec<u32> = lock(&fake.pass.core)
+            .patch()
+            .sends
+            .iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(ids.len(), 3);
+        let (a, b, c) = (ids[0], ids[1], ids[2]);
+        fake.path.world().panic_once = vec![format!("open {b} g1")];
+        fake.pass();
+        fake.pass();
+        let calls = fake.calls();
+        for id in [a, b, c] {
+            assert!(calls.contains(&format!("open {id} g1")), "{calls:?}");
+        }
+        let fine = |id| lock(&fake.pass.core).send_state(id).unwrap().fine;
+        // The open that faulted is a path that died: Failed, opened again later.
+        assert_eq!(fine(b), SendFine::Failed);
+        assert_eq!(fine(a), SendFine::Opening);
+        assert_eq!(fine(c), SendFine::Opening);
+
+        // A close that faults is tried again as a withdrawal; the next close still happens.
+        fake.path.world().panic_once = vec![format!("close {a} Withdraw")];
+        for id in [a, c] {
+            let now = fake.pass.now_ms();
+            lock(&fake.pass.core)
+                .set_send_enabled(now, 1_000, id, false)
+                .unwrap();
+        }
+        fake.pass();
+        let calls = fake.calls();
+        let closes_of_a = calls
+            .iter()
+            .filter(|c| **c == format!("close {a} Withdraw"))
+            .count();
+        assert_eq!(closes_of_a, 2, "not tried again: {calls:?}");
+        assert!(calls.contains(&format!("close {c} Withdraw")), "{calls:?}");
+        assert!(fake.path.world().opened.iter().all(|s| s.id != a));
     }
 }
