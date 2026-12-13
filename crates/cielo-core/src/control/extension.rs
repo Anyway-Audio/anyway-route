@@ -29,10 +29,12 @@ pub const ROLE: &str = "Cielo";
 
 pub const GET_STATES: MethodId = MethodId { level: 3, index: 1 };
 pub const GET_HISTORY: MethodId = MethodId { level: 3, index: 2 };
-pub const GET_COUNTERS: MethodId = MethodId { level: 3, index: 3 };
+/// 3.3 to 3.5 are the send side's (GetSendStates, GetDeviceStates, RepickSendGroup).
+pub const GET_COUNTERS: MethodId = MethodId { level: 3, index: 6 };
 pub const PROP_STATES: PropertyId = PropertyId { level: 3, index: 1 };
-/// Read by GetCounters; never raised as PropertyChanged (it changes with every packet).
-pub const PROP_COUNTERS: PropertyId = PropertyId { level: 3, index: 2 };
+/// Read by GetCounters; never raised as PropertyChanged (it changes with every packet). 3.2 and
+/// 3.3 are the send side's (SendStates, DeviceStates).
+pub const PROP_COUNTERS: PropertyId = PropertyId { level: 3, index: 4 };
 pub const EVENT_HISTORY_ADDED: EventId = EventId { level: 3, index: 1 };
 /// OcaRoot's SetLabel, refused: the extension's label is its role.
 const SET_LABEL: MethodId = MethodId { level: 2, index: 2 };

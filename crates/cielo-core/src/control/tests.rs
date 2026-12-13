@@ -1538,6 +1538,9 @@ fn get_counters_answers_each_subscriptions_counts_since_receiving_and_since_star
         c.report(2, 2_000, 1, heard);
         c.sample(3, 3_000, 1, &sample(110, 4));
     }
+    // After the send side's members (methods 3.3 to 3.5, properties 3.2 and 3.3).
+    assert_eq!(extension::GET_COUNTERS, MethodId { level: 3, index: 6 });
+    assert_eq!(extension::PROP_COUNTERS, PropertyId { level: 3, index: 4 });
     let (entries,): (Vec<extension::CounterEntry>,) =
         p.call(&mut dev, x, extension::GET_COUNTERS, &()).unwrap();
     assert_eq!(entries.len(), 2);
