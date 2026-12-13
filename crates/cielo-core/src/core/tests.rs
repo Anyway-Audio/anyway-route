@@ -137,7 +137,144 @@ fn a_failed_save_changes_nothing() {
     assert!(matches!(got, Err(Refused::NotSaved(_))), "{got:?}");
     assert_eq!(*c.patch(), before);
     assert!(c.take_actions().is_empty());
+    assert!(c.take_notices().is_empty());
     assert!(c.state(1).is_none());
+}
+
+/// Every edit shares one path through the save; each is refused whole when the save fails.
+#[test]
+fn a_failed_save_changes_nothing_for_every_edit() {
+    type Edit = fn(&mut Core) -> Result<(), Refused>;
+    let edits: [(&str, Edit); 6] = [
+        ("add", |c| {
+            c.add(9, 9_000, sub(3, "Stream C", &[(1, 1)], None))
+                .map(|_| ())
+        }),
+        ("remove", |c| c.remove(9, 9_000, 1)),
+        ("set_map", |c| {
+            c.set_map(
+                9,
+                9_000,
+                2,
+                vec![MapEntry {
+                    output: 1,
+                    channel: 1,
+                }],
+            )
+        }),
+        ("set_enabled", |c| c.set_enabled(9, 9_000, 1, false)),
+        ("set_label", |c| c.set_label(9, 9_000, 1, "Desk".into())),
+        ("set_source", |c| {
+            c.set_source(9, 9_000, 1, "Stream Z".into(), None)
+        }),
+    ];
+    for (name, edit) in edits {
+        let d = Dir::new(&format!("every-{name}"));
+        let mut c = open(&d);
+        c.add(
+            1,
+            1_000,
+            sub(1, "Stream A", &[(1, 1)], Some(&stream("Stream A"))),
+        )
+        .unwrap();
+        c.add(
+            1,
+            1_000,
+            sub(2, "Stream B", &[(2, 1)], Some(&stream("Stream B"))),
+        )
+        .unwrap();
+        c.take_actions();
+        c.take_notices();
+        let patch = c.patch().clone();
+        let states = (c.state(1).cloned(), c.state(2).cloned());
+        fs::remove_dir_all(&d.0).unwrap();
+        fs::write(&d.0, b"in the way").unwrap();
+        let got = edit(&mut c);
+        assert!(matches!(got, Err(Refused::NotSaved(_))), "{name}: {got:?}");
+        assert_eq!(*c.patch(), patch, "{name}");
+        assert!(c.take_actions().is_empty(), "{name}");
+        assert!(c.take_notices().is_empty(), "{name}");
+        assert_eq!((c.state(1).cloned(), c.state(2).cloned()), states, "{name}");
+    }
+}
+
+/// The stream goes and comes back on another port: it moved.
+fn move_to(c: &mut Core, now: u64, unix: u64, port: u16) {
+    let mut s = sighting("Stream A");
+    c.lost(now, unix, "Stream A", s.from);
+    s.stream.port = port;
+    c.found(now, unix, s);
+}
+
+fn unsaved_lines(c: &Core) -> usize {
+    c.history()
+        .since(0)
+        .iter()
+        .filter(|e| e.line.contains("could not be saved"))
+        .count()
+}
+
+fn break_folder(d: &Dir) {
+    let _ = fs::remove_dir_all(&d.0);
+    fs::write(&d.0, b"in the way").unwrap();
+}
+
+fn mend_folder(d: &Dir) {
+    fs::remove_file(&d.0).unwrap();
+    fs::create_dir_all(&d.0).unwrap();
+}
+
+#[test]
+fn a_remember_that_cannot_be_saved_is_kept_in_memory_and_said_once() {
+    let d = Dir::new("remember-fail");
+    let mut c = open(&d);
+    c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None))
+        .unwrap();
+    c.take_actions();
+    break_folder(&d);
+    c.found(2, 1_001, sighting("Stream A"));
+    assert_eq!(
+        c.patch().get(1).unwrap().paths[0].sdp,
+        Some(stream("Stream A").to_sdp())
+    );
+    assert!(matches!(c.take_actions()[0], Action::Join { id: 1, .. }));
+    assert_eq!(unsaved_lines(&c), 1);
+    // The stream moves: another Remember, another failed save, no second line.
+    move_to(&mut c, 3, 1_002, 5006);
+    assert_eq!(
+        c.patch().get(1).unwrap().paths[0].sdp,
+        Some({
+            let mut s = stream("Stream A");
+            s.port = 5006;
+            s.to_sdp()
+        })
+    );
+    assert_eq!(unsaved_lines(&c), 1);
+}
+
+#[test]
+fn saving_again_is_said_and_a_new_failure_is_said_again() {
+    let d = Dir::new("remember-recover");
+    let mut c = open(&d);
+    c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None))
+        .unwrap();
+    break_folder(&d);
+    c.found(2, 1_001, sighting("Stream A"));
+    assert_eq!(unsaved_lines(&c), 1);
+    mend_folder(&d);
+    move_to(&mut c, 3, 1_002, 5006);
+    let again = |c: &Core| {
+        c.history()
+            .since(0)
+            .iter()
+            .filter(|e| e.line.contains("being saved again"))
+            .count()
+    };
+    assert_eq!(again(&c), 1);
+    assert_eq!(saved(&d), *c.patch());
+    break_folder(&d);
+    move_to(&mut c, 4, 1_003, 5008);
+    assert_eq!(unsaved_lines(&c), 2);
 }
 
 #[test]

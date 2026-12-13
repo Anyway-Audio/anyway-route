@@ -59,6 +59,8 @@ pub struct Core {
     heard: BTreeMap<u32, u64>,
     notices: Vec<Notice>,
     actions: Vec<Action>,
+    /// A save of remembered values failed and none has worked since; said once per streak.
+    save_failing: bool,
 }
 
 pub type Shared = Arc<Mutex<Core>>;
@@ -119,6 +121,7 @@ impl Core {
             heard: BTreeMap::new(),
             notices,
             actions: Vec::new(),
+            save_failing: false,
         };
         core.apply(unix_ms, acts);
         core
@@ -138,12 +141,21 @@ impl Core {
     }
 
     /// Saves a changed copy of the patch; only if that works does it replace the patch.
-    fn commit(&mut self, copy: Patch) -> Result<(), Refused> {
+    fn commit(&mut self, unix_ms: u64, copy: Patch) -> Result<(), Refused> {
         self.store
             .save(&copy)
             .map_err(|e| Refused::NotSaved(e.to_string()))?;
         self.patch = copy;
+        self.note_saved(unix_ms);
         Ok(())
+    }
+
+    /// A save worked: if the last ones had failed, say the file is being written again.
+    fn note_saved(&mut self, unix_ms: u64) {
+        if self.save_failing {
+            self.save_failing = false;
+            self.say(unix_ms, 0, "the patch file is being saved again");
+        }
     }
 
     /// Tells the resolver of a changed subscription, applying what it answers.
@@ -190,8 +202,14 @@ impl Core {
         }
         // The in-memory patch has the values whether or not the file does: audio does not wait for it.
         if remembered {
-            if let Err(e) = self.store.save(&self.patch) {
-                self.say(unix_ms, 0, format!("the patch could not be saved: {e}"));
+            match self.store.save(&self.patch) {
+                Ok(()) => self.note_saved(unix_ms),
+                // Said once per streak of failures, not on every remembered value.
+                Err(e) if !self.save_failing => {
+                    self.save_failing = true;
+                    self.say(unix_ms, 0, format!("the patch could not be saved: {e}"));
+                }
+                Err(_) => {}
             }
         }
         self.refresh();
@@ -217,7 +235,7 @@ impl Core {
         let id = sub.id;
         let mut copy = self.patch.clone();
         let lost = copy.add(sub)?;
-        self.commit(copy)?;
+        self.commit(unix_ms, copy)?;
         self.upsert(now_ms, unix_ms, id);
         for l in lost {
             self.upsert(now_ms, unix_ms, l);
@@ -229,7 +247,7 @@ impl Core {
     pub fn remove(&mut self, now_ms: u64, unix_ms: u64, id: u32) -> Result<(), Refused> {
         let mut copy = self.patch.clone();
         copy.remove(id)?;
-        self.commit(copy)?;
+        self.commit(unix_ms, copy)?;
         let acts = self.resolver.remove(now_ms, id);
         self.heard.remove(&id);
         self.apply(unix_ms, acts);
@@ -246,7 +264,7 @@ impl Core {
     ) -> Result<(), Refused> {
         let mut copy = self.patch.clone();
         let lost = copy.set_map(id, map)?;
-        self.commit(copy)?;
+        self.commit(unix_ms, copy)?;
         self.upsert(now_ms, unix_ms, id);
         for l in lost {
             self.upsert(now_ms, unix_ms, l);
@@ -266,7 +284,7 @@ impl Core {
     ) -> Result<(), Refused> {
         let mut copy = self.patch.clone();
         change(copy.get_mut(id).ok_or(PatchError::UnknownId(id))?);
-        self.commit(copy)?;
+        self.commit(unix_ms, copy)?;
         if resolve {
             self.upsert(now_ms, unix_ms, id);
         }
