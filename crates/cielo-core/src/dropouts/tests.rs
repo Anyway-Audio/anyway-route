@@ -862,30 +862,70 @@ fn a_resync_in_an_outage_keeps_its_length_and_loss() {
     }
 }
 
-/// The price of not taking a forward jump for a loss: an outage that ends before the player
-/// has played past the newest frame (shorter than the link offset) and is longer than the time
-/// the samples around it could hold cannot be told from one, and is not said.
+/// Packets stopping for a pass or more is an outage, whatever the offset and whether or not
+/// the player has yet played past the newest frame: it is said in full.
 #[test]
-fn an_outage_shorter_than_the_offset_and_longer_than_a_pass_or_two_is_not_said() {
-    for pass in [20, 50] {
-        for ms in [200, 300, 450] {
-            let (lines, counted) = card(512, 500, pass, Trouble::Gone(ms), 4_000);
-            assert!(lines.is_empty(), "{ms} ms, pass {pass}: {lines:?}");
-            assert_eq!(counted.since_start.dropouts, 0);
-            assert_eq!(counted.since_start.lost, ms);
+fn an_outage_is_said_in_full_at_any_offset_once_packets_stop_for_a_pass() {
+    for ms in [30, 60, 200, 300, 450, 600, 1_300] {
+        for offset in [10, 70, 500] {
+            for pass in [20, 50] {
+                let at = format!("{ms} ms, offset {offset} ms, pass {pass} ms");
+                let (lines, counted) = card(512, offset, pass, Trouble::Gone(ms), 4_000);
+                assert_eq!(lines.len(), 1, "{at}: {lines:?}");
+                assert!(
+                    lines[0].starts_with(&format!("dropout: {} without audio from ", length(ms)))
+                        && lines[0].ends_with(&format!(", {ms} packets lost")),
+                    "{at}: {lines:?}"
+                );
+                assert_eq!(counted.since_start.dropouts, 1, "{at}");
+                assert_eq!(counted.since_start.dropout_ms, ms, "{at}");
+            }
         }
-        // Within a pass or so, or with silence played, it is said in full.
-        for (ms, offset) in [(30, 500), (60, 500), (300, 70), (600, 500)] {
-            let (lines, _) = card(512, offset, pass, Trouble::Gone(ms), 4_000);
-            assert_eq!(
-                lines.len(),
-                1,
-                "{ms} ms, offset {offset}, pass {pass}: {lines:?}"
-            );
+    }
+}
+
+/// Outages shorter than a pass may stop no pass of packets: those are measured as before
+/// (the packets lost, if they fit the time the samples around them span, and a pass), and
+/// every one from 20 to 50 ms is said in full at passes of 20 and 50 ms and any offset.
+#[test]
+fn outages_of_20_to_50_ms_are_said_in_full() {
+    for ms in 20..=50 {
+        for offset in [10, 70, 500] {
+            for pass in [20, 50] {
+                let at = format!("{ms} ms, offset {offset} ms, pass {pass} ms");
+                let (lines, _) = card(512, offset, pass, Trouble::Gone(ms), 3_000);
+                assert_eq!(lines.len(), 1, "{at}: {lines:?}");
+                assert!(
+                    lines[0].starts_with(&format!("dropout: {ms} ms without audio from "))
+                        && lines[0].ends_with(&format!(", {ms} packets lost")),
+                    "{at}: {lines:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A sender that restarts after its packets stopped for 600 ms: the stop is the outage, said
+/// no longer than the packets were seen to have stopped, never longer than it was.
+#[test]
+fn a_jump_after_packets_stopped_says_the_outage() {
+    for offset in [10, 70, 500] {
+        for pass in [20, 50] {
+            let at = format!("offset {offset} ms, pass {pass} ms");
+            let restart = Trouble::Restart {
+                gone: 600,
+                by: 20_000,
+            };
+            let (lines, counted) = card(512, offset, pass, restart, 4_000);
+            assert_eq!(lines.len(), 1, "{at}: {lines:?}");
             assert!(
-                lines[0].starts_with(&format!("dropout: {ms} ms without audio from "))
-                    && lines[0].ends_with(&format!(", {ms} packets lost")),
-                "{ms} ms, offset {offset}, pass {pass}: {lines:?}"
+                lines[0].ends_with(", the sender restarted (its packet numbers jumped)"),
+                "{at}: {lines:?}"
+            );
+            let ms = counted.since_start.dropout_ms;
+            assert!(
+                (600 - 2 * pass..=600).contains(&ms),
+                "{at}: {ms} ms: {lines:?}"
             );
         }
     }

@@ -21,10 +21,12 @@
 //!   count of frames read before they came, no more than its deepest margin less the
 //!   resampler's reach, nor than the time from the sample before the gap to the last that
 //!   showed it; and (2) the audio of the packets lost or too late, if it fits what the gap
-//!   could hold: the time from the sample before it to the one that ended it, plus the
-//!   longest time between its samples, plus the link offset if (1) is a dropout's worth (lost
-//!   frames are played as silence an offset after they were due, after the samples saw the gap
-//!   end). A loss that does not fit is not said as loss and (1) alone counts: within
+//!   could hold: as long as packets can have stopped, when the count received stopped rising
+//!   for a sample or more; or the time from the sample before it to the one that ended it,
+//!   plus the longest time between its samples, plus the link offset if (1) is a dropout's
+//!   worth (lost frames are played as silence an offset after they were due, after the
+//!   samples saw the gap end). A loss that does not fit is not said as loss, and (1) or the
+//!   least time packets were seen to have stopped counts instead: within
 //!   [`JUMP_MARGIN_MS`] of fitting the line says the packets were not received, beyond it that
 //!   the sender restarted. A resync only adds a note to the line. Its start is the first such
 //!   sample less the silence it showed. Two gaps less than a pass apart are one.
@@ -179,6 +181,10 @@ struct Gap {
     /// The longest time between two of its samples, and the largest link offset seen.
     pass_ms: u64,
     offset_ms: f64,
+    /// Runs of samples in which no packet came, in the gap or ending in it: at least and at
+    /// most how long packets stopped, in all.
+    stall_least_ms: u64,
+    stall_most_ms: u64,
 }
 
 /// What a gap's packet counts say.
@@ -209,13 +215,15 @@ impl Gap {
     /// lost frames are played as silence an offset after they were due, so the samples see
     /// such a gap end up to an offset early. Without, the offset is left out, so that packet
     /// numbers jumping forward with no gap in time are not taken for a loss.
+    /// Or, if packets stopped coming for a pass or more, as long as they can have stopped:
+    /// direct evidence of an outage, at any offset.
     fn loss_can_hold_ms(&self, end_ms: u64) -> f64 {
         let offset = if self.silence_seen() {
             self.offset_ms
         } else {
             0.0
         };
-        self.span_ms(end_ms) + offset + self.pass_ms as f64
+        (self.span_ms(end_ms) + offset + self.pass_ms as f64).max(self.stall_most_ms as f64)
     }
 
     fn counted(&self, end_ms: u64) -> Counted {
@@ -252,11 +260,12 @@ impl Gap {
     }
 
     /// The time played past the newest frame, or the audio of the packets not kept when they
-    /// fit the time the gap could hold, whichever is longer; the first alone when they do not.
+    /// fit the time the gap could hold, whichever is longer; when they do not, the first or
+    /// the least time packets were seen to have stopped.
     fn length_ms(&self, end_ms: u64) -> u64 {
         let packets = match self.counted(end_ms) {
             Counted::Loss => self.not_kept() as f64 * self.packet_ms,
-            Counted::Unsure | Counted::Jump => 0.0,
+            Counted::Unsure | Counted::Jump => self.stall_least_ms as f64,
         };
         self.read_past().max(packets).round() as u64
     }
@@ -299,6 +308,10 @@ struct Watch {
     stops_folded: u64,
     /// The latest stop not said: how long that run was (s) and what it counted.
     stop_pending: Option<(u64, Counts)>,
+    /// The last two samples, of this session, between which packets came, and the last since
+    /// by which none had, if any.
+    came_ms: Option<(u64, u64)>,
+    none_since_ms: Option<u64>,
 }
 
 /// Whether a line said at `last` leaves another due at `now`.
@@ -478,9 +491,25 @@ impl Watch {
         let (Some(last), true, true) = (last, self.receiving, comparable) else {
             // Counts from another session or feed are not compared: a gap across a restart
             // (which fades) is not measured.
+            self.came_ms = None;
+            self.none_since_ms = None;
             return self.end_gap(now_ms, End::Audio);
         };
         let before = &last.sample;
+        // Packets that stopped for a pass or more and came again: the last before came between
+        // two samples, none came from then to the last that saw none, and some came by this
+        // one. So they stopped for at least the time from the later of those two samples to
+        // the last that saw none, and at most from the earlier to this one.
+        let (came_after, came_by) = *self.came_ms.get_or_insert((last.now_ms, last.now_ms));
+        let stall = if s.packets > before.packets {
+            self.came_ms = Some((last.now_ms, now_ms));
+            self.none_since_ms
+                .take()
+                .map(|none| (none - came_by, now_ms - came_after))
+        } else {
+            self.none_since_ms = Some(now_ms);
+            None
+        };
         // What the gap has seen so far, this sample included: a loss that has gone again (a
         // packet overtaken, then come in time) counts for nothing when it ends.
         let elapsed_ms = now_ms.saturating_sub(last.now_ms);
@@ -490,6 +519,10 @@ impl Watch {
             gap.resyncs = s.resyncs;
             gap.pass_ms = gap.pass_ms.max(elapsed_ms);
             gap.offset_ms = gap.offset_ms.max(s.offset_ms.unwrap_or(0.0));
+            if let Some((least, most)) = stall {
+                gap.stall_least_ms += least;
+                gap.stall_most_ms += most;
+            }
         }
         let rate = f64::from(s.rate.max(1));
         // Read past the newest frame by more than the resampler's reach: frames played were
@@ -531,6 +564,8 @@ impl Watch {
             packet_ms: f64::from(s.packet_frames) * 1_000.0 / rate,
             pass_ms: elapsed_ms,
             offset_ms: s.offset_ms.unwrap_or(0.0),
+            stall_least_ms: stall.map_or(0, |(least, _)| least),
+            stall_most_ms: stall.map_or(0, |(_, most)| most),
         });
         gap.silent_ms += silent_ms;
         if silent_ms > 0.0 {
