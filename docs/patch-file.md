@@ -18,9 +18,13 @@ cannot be written is said once in the history; the engine carries on without it.
 
 **Versions.** This is version 2. A version 1 file (receiving only) is read as it is, with every
 field it had unchanged and no inputs and no sends, and the next save writes it as version 2;
-that save keeps the version 1 file as `patch.toml.previous` (a later save replaces it, so keep
-a copy if you want the old one). A migrated file is not given a send: only a patch file made
+that save keeps the version 1 file as `patch.toml.previous` (a later save replaces it) and,
+once, writes its exact bytes to `patch.toml.v1` beside it. An existing `patch.toml.v1` is never
+overwritten, and if it cannot be written the save fails and `patch.toml` is left as it was. A migrated file is not given a send: only a patch file made
 for the first time gets the default send. A file with a version above 2 is refused.
+
+A field this Cielo does not know, in a version 2 file, is read past and dropped at the next
+save. That is why every field added to the format raises `version`.
 
 If the file cannot be read (damaged, written by a newer Cielo, or contradicting itself, for
 example two subscriptions on one output, a repeated id, a channel of 0, two sends with one
@@ -47,6 +51,7 @@ patch is first made.
 | `outputs` | One name per output of the device, fixed when the device was first chosen. |
 | `input_device` | Part of the sound input device's name. Left out means the default input. |
 | `inputs` | One name per input of the input device, fixed when the device was first chosen. A send's `sources` count these from 1. Empty when the file came from version 1 and no input device has been chosen since. |
+| `default_send_decided` | Whether the default send has been settled (see The default send). A file without it reads as `true`. |
 | `last_id` | The highest ID ever used, by a subscription's endpoint or by a send. New IDs start above it, so an ID is never reused, and a send's `id` is never a subscription's. If it is missing or too low, Cielo raises it to the highest ID in the file. |
 
 ## `[[subscription]]` (at most 32)
@@ -74,15 +79,22 @@ One stream the engine sends from the input device.
 | `session_id` | The SDP session id (the number in the `o=` line), 1 to 4294967295, made once and never changed. Two sends never have one. |
 | `name` | The stream's session name (the SDP `s=` line). Only a rename changes it; renaming the engine does not. Two sends never have one name. |
 | `enabled` | Whether the engine should send it. |
-| `group` | The multicast group, picked once from 239.69.0.1 to 239.69.255.254 so that no other send has it, and never changed. Two sends never have one. |
-| `port` | The UDP port. Cielo makes it 5004. |
-| `sources` | The inputs the stream carries, 1-based, in the order of its channels: 1 to 8 of them, each an input in `inputs`. An input may be picked by more than one send. |
+| `group` | The IPv4 multicast group (a file with any other address cannot be read), picked once from 239.69.0.1 to 239.69.255.254 so that no other send has it, and never changed. Two sends never have one. |
+| `port` | The UDP port, 1 to 65535. Cielo makes it 5004. |
+| `sources` | The inputs the stream carries, 1-based, in the order of its channels: 1 to 8 of them, each an input in `inputs`. An input may be picked by more than one send, and the same input may appear more than once in one send. |
 | `[send.format]` | `encoding` (`"L24"`), `sample_rate` (48000) and `frames_per_packet` (48, which is 1 ms at 48 kHz). Any field left out takes that value. A format this Cielo cannot send is kept as it is, not refused. |
 
-**The default send.** A patch file made for the first time, while the sound input device is
-known, gets one send: `sources = [1, 2]` (`[1]` if the device has one input; none, said in the
-history, if it has none), `name` the computer's name, `enabled = true`. It is made only then.
-Delete it and it is not made again; a file from version 1 is not given one.
+**The default send.** One send is made for a store that has never had one, at the first moment
+both are known: the sound input device's inputs and the computer's name (the send's `name`).
+That is when the store is made, if the program gives both then; otherwise when a later start
+gives them, or when the inputs are set later by the program. It takes `sources = [1, 2]`
+(`[1]` if the device has one input) and `enabled = true`. If the inputs are known and there
+are none, no send is made and that is said once in the history. A store made while the inputs
+are not known (for example by a program that does not know them) has none, and
+`default_send_decided = false`, until then. `default_send_decided` is the top-level field that
+records this: false only in such a store, and once true it never becomes false, so a default
+send that was deleted is not made again. A file without the field (from version 1, or version 2
+without it) reads as true: a migrated file is never given a send.
 
 ## Example
 
@@ -93,6 +105,7 @@ device = "Example Interface"
 outputs = ["Out 1", "Out 2", "Out 3", "Out 4"]
 input_device = "Example Interface"
 inputs = ["In 1", "In 2"]
+default_send_decided = true
 last_id = 3
 
 [[subscription]]
