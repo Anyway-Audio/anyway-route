@@ -10,8 +10,8 @@ publish = false
 
 [dependencies]
 cielo-core = { path = "../cielo-core" }
-paradiso = "0.1.0-alpha.2"
-paradiso-audio = "0.1.0-alpha.2"
+paradiso = "0.1.0-alpha.3"
+paradiso-audio = "0.1.0-alpha.3"
 
 [dev-dependencies]
 aes70-device = "0.1.0-alpha.3"

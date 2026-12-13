@@ -24,7 +24,7 @@ Control is [AES70](https://www.aes.org/standards/) throughout, using the standar
 
 ### Try it
 
-Building needs the Rust toolchain and, until Paradiso's next release, a local checkout of Paradiso beside this repository (the Cargo patch that points at it is not committed).
+Building needs the Rust toolchain.
 
 ```sh
 cargo build --release -p cielo-cli        # makes target/release/cielo

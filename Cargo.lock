@@ -661,7 +661,9 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "paradiso"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e8281288365db7672e01dd5d1387529bc15103f302bbfc4cb69205c130c96911"
 dependencies = [
  "if-addrs",
  "libc",
@@ -671,7 +673,9 @@ dependencies = [
 
 [[package]]
 name = "paradiso-audio"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4d2e033539b4fdf3b7f1734ddc1dcd214b29ca3525c4f67b75ed269e41cd139"
 dependencies = [
  "cpal",
  "paradiso",
@@ -679,7 +683,9 @@ dependencies = [
 
 [[package]]
 name = "paradiso-proto"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d815d78cfcb91f4e892e95cdc84faee74471385b78606bc0b60740530773f37"
 
 [[package]]
 name = "pin-project-lite"
