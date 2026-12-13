@@ -547,7 +547,14 @@ impl Controller {
         .unwrap();
         self.stream.write_all(&pdu).unwrap();
         let mut bytes = [0u8; 4096];
+        let asked = Instant::now();
         loop {
+            assert!(
+                asked.elapsed() < DEADLINE,
+                "the face did not answer method {}.{} within {DEADLINE:?}",
+                method.level,
+                method.index
+            );
             while let Some(pdu) = self.framer.next_pdu().unwrap() {
                 let responses = match decode_pdu(&pdu).unwrap().pdu {
                     Pdu::Responses(responses) => responses,
@@ -600,9 +607,41 @@ impl Controller {
     }
 }
 
+/// An engine that is stopped within DEADLINE or the test fails, saying so: stopping joins the
+/// engine's thread, which waits for its sends to be withdrawn. It stops the engine when dropped
+/// too, so a test that fails does not wait on it for ever either.
+struct BoundedEngine(Option<Engine>);
+
+impl BoundedEngine {
+    fn new(engine: Engine) -> BoundedEngine {
+        BoundedEngine(Some(engine))
+    }
+
+    fn stop(self) {}
+}
+
+impl Drop for BoundedEngine {
+    fn drop(&mut self) {
+        let Some(engine) = self.0.take() else { return };
+        let (done, stopped) = mpsc::channel();
+        std::thread::spawn(move || {
+            drop(engine);
+            let _ = done.send(());
+        });
+        if stopped.recv_timeout(DEADLINE).is_err() {
+            let said = format!("the engine did not stop within {DEADLINE:?}");
+            if std::thread::panicking() {
+                eprintln!("{said}");
+            } else {
+                panic!("{said}");
+            }
+        }
+    }
+}
+
 /// The face served on 127.0.0.1 and the engine, sharing a clock, on one core.
 struct Served {
-    engine: Engine,
+    engine: BoundedEngine,
     server: tokio::task::JoinHandle<io::Result<()>>,
     addr: SocketAddr,
     transport: u32,
@@ -655,7 +694,7 @@ fn serve_with(
     )
     .expect("the engine starts");
     Served {
-        engine,
+        engine: BoundedEngine::new(engine),
         server,
         addr,
         transport,
@@ -1536,10 +1575,15 @@ impl SapTap {
         }
     }
 
-    /// Reads what has arrived (the socket waits 50 ms for more).
+    /// Reads what has arrived: until the socket has nothing more (it waits 50 ms for it), or
+    /// for 100 ms, so that a steady stream of other announcements cannot keep it here.
     fn poll(&mut self) {
         let mut buf = [0u8; 2048];
-        while let Ok((n, _)) = self.socket.recv_from(&mut buf) {
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_millis(100) {
+            let Ok((n, _)) = self.socket.recv_from(&mut buf) else {
+                break;
+            };
             let Ok(packet) = SapPacket::parse(&buf[..n]) else {
                 continue;
             };
@@ -1749,17 +1793,19 @@ fn a_new_store_sends_the_default_stream_at_once() {
     // At start, the engine opens it and announces it, without a command, within 2 s (its own
     // clock needs nothing to lock to).
     let began = Instant::now();
-    let engine = Engine::start(
-        core.clone(),
-        Runner::new(lo, opener(&TestSink::new(OUTPUTS, RATE))),
-        tone_sends(lo),
-        EngineOptions {
-            sends: STRICT,
-            ..options(lo, Lookup::Multicast)
-        },
-        Box::new(|| {}),
-    )
-    .expect("the engine starts");
+    let engine = BoundedEngine::new(
+        Engine::start(
+            core.clone(),
+            Runner::new(lo, opener(&TestSink::new(OUTPUTS, RATE))),
+            tone_sends(lo),
+            EngineOptions {
+                sends: STRICT,
+                ..options(lo, Lookup::Multicast)
+            },
+            Box::new(|| {}),
+        )
+        .expect("the engine starts"),
+    );
     let key = key_of(lo, session_id);
     let event = watcher.until("announced", |e| found_at(e, &key).is_some());
     wait(DEADLINE, "sending", || {
@@ -1786,17 +1832,19 @@ fn a_new_store_sends_the_default_stream_at_once() {
     std::fs::write(old.0.join("patch.toml"), VERSION_1_FILE).unwrap();
     let migrated = strict_core(&old, name);
     assert!(lock(&migrated).patch().sends.is_empty());
-    let engine = Engine::start(
-        migrated.clone(),
-        Runner::new(lo, opener(&TestSink::new(OUTPUTS, RATE))),
-        tone_sends(lo),
-        EngineOptions {
-            sends: STRICT,
-            ..options(lo, Lookup::Multicast)
-        },
-        Box::new(|| {}),
-    )
-    .expect("the engine starts");
+    let engine = BoundedEngine::new(
+        Engine::start(
+            migrated.clone(),
+            Runner::new(lo, opener(&TestSink::new(OUTPUTS, RATE))),
+            tone_sends(lo),
+            EngineOptions {
+                sends: STRICT,
+                ..options(lo, Lookup::Multicast)
+            },
+            Box::new(|| {}),
+        )
+        .expect("the engine starts"),
+    );
     std::thread::sleep(Duration::from_millis(2_500));
     {
         let core = lock(&migrated);
