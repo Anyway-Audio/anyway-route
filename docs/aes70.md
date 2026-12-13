@@ -44,7 +44,7 @@ had it.
 | GetMaxPortsPerChannel | 1. |
 | GetMaxChannelsPerEndpoint | 64. |
 | GetEndpoints, GetEndpoint | One endpoint per stored path. ID = the subscription's ID (or its second path's); external ID = the sender's identity as UTF-8 text, or empty; direction Input; user label; channel map (dynamic); adaptation data (below); redundant set ID; the stream mode holds the sample rate and channel count of the last known description, when there is one. Other fields are empty or zero. |
-| AddEndpoint | Adds a subscription and answers it as stored, with its new ID. The direction must be Input (else ParameterOutOfRange); the adaptation data must name a stream (else ParameterError); every port in the map must exist and every channel be 1 to 64 (else ParameterOutOfRange). An initial status of NotReady stores it disabled; any other, enabled. A non-zero redundant set ID that a subscription with one path already has adds that subscription's second path instead. |
+| AddEndpoint | Adds a subscription and answers it as stored, with its new ID. The direction must be Input (else ParameterOutOfRange); the adaptation data must name a stream (else ParameterError); every port in the map must exist and every channel be 1 to 64 (else ParameterOutOfRange); the text must fit the limits below. An initial status of NotReady stores it disabled; any other, enabled. A non-zero redundant set ID that a subscription with one path already has adds that subscription's second path instead. |
 | DeleteEndpoint | Removes the subscription, or, given a second path's ID, only that path. |
 | ApplyEndpointCommand | ConnectAndStart, Connect, Start, SetReady: enable. StopAndDisconnect, Disconnect, Stop: disable (the subscription is kept). None: nothing. |
 | SetEndpointUserLabel | Changes the label. |
@@ -63,8 +63,8 @@ A refused change leaves the patch as it was:
 
 | Answer | Why |
 |---|---|
-| ParameterOutOfRange | No such endpoint, port or channel; an output named twice in one map; an output endpoint. |
-| ParameterError | The adaptation data does not name a stream, or the external ID is not UTF-8 text. |
+| ParameterOutOfRange | No such endpoint, port or channel; an output named twice in one map; an output endpoint; text past its limit; a third endpoint in a redundant set. |
+| ParameterError | The adaptation data does not name a stream; the external ID is not UTF-8 text; a name, label or identity holds a control character (a newline, a tab); a second path names another stream than its set's. |
 | BufferOverflow | Already 32 subscriptions. |
 | DeviceError | The patch file could not be saved (a full disk, a folder removed). Nothing changed, and the audio carries on. |
 
@@ -72,8 +72,17 @@ A refused change leaves the patch as it was:
 
 Two endpoints with the same non-zero redundant set ID are the two paths of one subscription.
 Both are stored, but the engine plays only the first for now: the second reads NotReady, and the
-extension's flags say "second path not yet supported". A third endpoint in a set whose two paths
-are taken becomes a subscription of its own.
+extension's flags say "second path not yet supported". The second endpoint must name the same
+stream as the first (else ParameterError); its description is stored, and its own channel map,
+label and initial status are ignored: the subscription's stand. A third endpoint in a set whose
+two paths are taken is refused (ParameterOutOfRange). Nothing is stored when it is refused.
+
+### Limits
+
+A stream name, a label and an identity hold at most 255 characters and no control characters;
+a stored description holds at most 4096 bytes. Longer text is refused with ParameterOutOfRange,
+text with a control character with ParameterError, and nothing is stored. With 32 subscriptions
+of two paths each at these limits, GetEndpoints answers about 550 KB.
 
 ### The state
 

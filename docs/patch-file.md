@@ -17,6 +17,12 @@ says why in its history, and never saves over it.
 
 **Channel and output numbers start at 1.**
 
+**Limits:** a subscription's `name`, `label` and `identity`, and each name in `outputs`, hold
+at most 255 characters; `name`, `label` and `identity` hold no control characters (no newlines
+or tabs); a path's `sdp` holds at most 4096 bytes. A file past these limits cannot be read (see
+above). Output names longer than 255 characters, as a sound device reports them, are cut when a
+patch is first made.
+
 ## Top level
 
 | Field | Meaning |

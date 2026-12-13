@@ -4,6 +4,10 @@ use serde::{Deserialize, Serialize};
 
 pub const PATCH_VERSION: u32 = 1;
 pub const MAX_SUBSCRIPTIONS: usize = 32;
+/// The most characters in a subscription's name, label and identity, and in an output's name.
+pub const MAX_TEXT: usize = 255;
+/// The most bytes in a path's stored description.
+pub const MAX_SDP: usize = 4096;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Patch {
@@ -70,6 +74,10 @@ pub enum PatchError {
     BadChannel(u16),
     /// The id is not above every id ever used, or path 1's endpoint is not the id.
     BadId(u32),
+    /// This field is longer than MAX_TEXT characters (MAX_SDP bytes for "sdp").
+    TooLong(&'static str),
+    /// This field holds a control character (a newline, a tab, ...).
+    BadText(&'static str),
 }
 
 impl std::fmt::Display for PatchError {
@@ -84,11 +92,53 @@ impl std::fmt::Display for PatchError {
             PatchError::DuplicateOutputInMap(o) => write!(f, "output {o} appears twice in the map"),
             PatchError::BadChannel(c) => write!(f, "bad channel {c}"),
             PatchError::BadId(i) => write!(f, "bad id {i}"),
+            PatchError::TooLong("sdp") => {
+                write!(f, "the description is longer than {MAX_SDP} bytes")
+            }
+            PatchError::TooLong(field) => {
+                write!(f, "the {field} is longer than {MAX_TEXT} characters")
+            }
+            PatchError::BadText(field) => write!(f, "the {field} holds a control character"),
         }
     }
 }
 
 impl std::error::Error for PatchError {}
+
+impl Subscription {
+    /// Checks its text against the limits: MAX_TEXT characters and no control characters in
+    /// the name, label and identity, MAX_SDP bytes in each path's description.
+    pub fn check(&self) -> Result<(), PatchError> {
+        check_text("name", &self.name)?;
+        check_text("label", &self.label)?;
+        if let Some(id) = &self.identity {
+            check_text("identity", id)?;
+        }
+        for p in &self.paths {
+            check_sdp(p.sdp.as_deref())?;
+        }
+        Ok(())
+    }
+}
+
+/// MAX_TEXT characters at most, and no control characters.
+pub fn check_text(field: &'static str, text: &str) -> Result<(), PatchError> {
+    if text.chars().nth(MAX_TEXT).is_some() {
+        return Err(PatchError::TooLong(field));
+    }
+    if text.chars().any(char::is_control) {
+        return Err(PatchError::BadText(field));
+    }
+    Ok(())
+}
+
+/// MAX_SDP bytes at most.
+pub fn check_sdp(sdp: Option<&str>) -> Result<(), PatchError> {
+    match sdp {
+        Some(s) if s.len() > MAX_SDP => Err(PatchError::TooLong("sdp")),
+        _ => Ok(()),
+    }
+}
 
 impl Patch {
     pub fn new(name: &str, device: Option<&str>, outputs: Vec<String>) -> Patch {
@@ -96,7 +146,11 @@ impl Patch {
             version: PATCH_VERSION,
             name: name.to_string(),
             device: device.map(str::to_string),
-            outputs,
+            // A device's output names are cut to the limit, so the file can always be read.
+            outputs: outputs
+                .into_iter()
+                .map(|o| o.chars().take(MAX_TEXT).collect())
+                .collect(),
             last_id: 0,
             subscriptions: Vec::new(),
         }
@@ -116,6 +170,14 @@ impl Patch {
                 self.subscriptions.len()
             ));
         }
+        for (i, o) in self.outputs.iter().enumerate() {
+            if o.chars().nth(MAX_TEXT).is_some() {
+                return Err(format!(
+                    "output {}: the name is longer than {MAX_TEXT} characters",
+                    i + 1
+                ));
+            }
+        }
         let mut highest = self.last_id;
         let mut endpoints: Vec<u32> = Vec::new();
         let mut outputs: Vec<u16> = Vec::new();
@@ -128,6 +190,9 @@ impl Patch {
             }
             if s.name.is_empty() {
                 return Err(format!("subscription {} has an empty name", s.id));
+            }
+            if let Err(e) = s.check() {
+                return Err(format!("subscription {}: {e}", s.id));
             }
             if s.paths.is_empty() || s.paths.len() > 2 {
                 return Err(format!(
@@ -199,6 +264,7 @@ impl Patch {
         if sub.name.is_empty() {
             return Err(PatchError::EmptyName);
         }
+        sub.check()?;
         if self.subscriptions.len() >= MAX_SUBSCRIPTIONS || self.last_id == u32::MAX {
             return Err(PatchError::TooMany);
         }
@@ -235,6 +301,7 @@ impl Patch {
     /// Gives subscription `id` a second path, whose endpoint is `next_id()`, with this
     /// description. Returns the new endpoint.
     pub fn add_path(&mut self, id: u32, sdp: Option<String>) -> Result<u32, PatchError> {
+        check_sdp(sdp.as_deref())?;
         let endpoint = self.next_id();
         let top = self.last_id == u32::MAX;
         let s = self.get_mut(id).ok_or(PatchError::UnknownId(id))?;
@@ -490,6 +557,69 @@ mod tests {
         // The endpoint id is not reused.
         assert_eq!(p.add_path(2, None), Ok(4));
         p.validate().unwrap();
+    }
+
+    #[test]
+    fn text_past_the_limits_or_with_control_characters_is_refused() {
+        let long = "x".repeat(MAX_TEXT + 1);
+        let most = "\u{e9}".repeat(MAX_TEXT);
+        let mut p = patch();
+        type Set = fn(&mut Subscription, &str);
+        let cases: [(Set, PatchError, PatchError); 3] = [
+            (
+                |s, t| s.name = t.into(),
+                PatchError::TooLong("name"),
+                PatchError::BadText("name"),
+            ),
+            (
+                |s, t| s.label = t.into(),
+                PatchError::TooLong("label"),
+                PatchError::BadText("label"),
+            ),
+            (
+                |s, t| s.identity = Some(t.into()),
+                PatchError::TooLong("identity"),
+                PatchError::BadText("identity"),
+            ),
+        ];
+        for (set, too_long, bad) in cases {
+            let mut s = sub(1, "a", &[]);
+            set(&mut s, &long);
+            assert_eq!(p.add(s), Err(too_long));
+            let mut s = sub(1, "a", &[]);
+            set(&mut s, "a\nb");
+            assert_eq!(p.add(s), Err(bad));
+            let mut s = sub(1, "a", &[]);
+            set(&mut s, &most);
+            assert_eq!(s.check(), Ok(()));
+        }
+        let mut s = sub(1, "a", &[]);
+        s.paths[0].sdp = Some("v".repeat(MAX_SDP + 1));
+        assert_eq!(p.add(s), Err(PatchError::TooLong("sdp")));
+        assert!(p.subscriptions.is_empty());
+        p.add(sub(1, "a", &[])).unwrap();
+        assert_eq!(
+            p.add_path(1, Some("v".repeat(MAX_SDP + 1))),
+            Err(PatchError::TooLong("sdp"))
+        );
+        assert_eq!(p.add_path(1, Some("v".repeat(MAX_SDP))), Ok(2));
+    }
+
+    #[test]
+    fn validate_refuses_text_past_the_limits() {
+        let mut p = patch();
+        p.subscriptions.push(sub(1, &"x".repeat(MAX_TEXT + 1), &[]));
+        assert!(p.validate().unwrap_err().contains("name"));
+        let mut p = patch();
+        p.subscriptions.push(sub(1, "a", &[]));
+        p.subscriptions[0].label = "a\u{7}b".into();
+        assert!(p.validate().unwrap_err().contains("label"));
+        let mut p = patch();
+        p.outputs[1] = "x".repeat(MAX_TEXT + 1);
+        assert!(p.validate().unwrap_err().contains("output 2"));
+        // A device's long output names are cut when a patch is made.
+        let p = Patch::new("a", None, vec!["x".repeat(MAX_TEXT + 9)]);
+        assert_eq!(p.outputs[0].chars().count(), MAX_TEXT);
     }
 
     #[test]

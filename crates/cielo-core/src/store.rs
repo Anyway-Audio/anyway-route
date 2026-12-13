@@ -294,6 +294,15 @@ mod tests {
     }
 
     #[test]
+    fn an_over_long_name_in_the_file_is_unreadable() {
+        let d = Dir::new("longname");
+        let mut p = sample();
+        p.subscriptions[0].name = "x".repeat(crate::patch::MAX_TEXT + 1);
+        let reason = unreadable_reason(load_text(&d, &toml::to_string(&p).unwrap()));
+        assert!(reason.contains("name"), "{reason}");
+    }
+
+    #[test]
     fn a_channel_of_zero_in_the_file_is_unreadable() {
         let d = Dir::new("chan0");
         let mut p = sample();

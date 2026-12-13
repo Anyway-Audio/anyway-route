@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::history::History;
-use crate::patch::{MapEntry, Patch, PatchError, Subscription};
+use crate::patch::{check_sdp, check_text, MapEntry, Patch, PatchError, Subscription};
 use crate::resolve::{Action, Report, Resolver, Sighting, State};
 use crate::store::{Loaded, Store};
 
@@ -180,13 +180,20 @@ impl Core {
                     last_ptp,
                 } => {
                     if let Some(s) = self.patch.get_mut(id) {
-                        if let Some(p) = s.paths.first_mut() {
+                        // What the file could not hold is not kept: the file must stay readable.
+                        if let Some(p) = s
+                            .paths
+                            .first_mut()
+                            .filter(|_| check_sdp(Some(&sdp)).is_ok())
+                        {
                             p.sdp = Some(sdp);
                         }
-                        if identity.is_some() {
-                            s.identity = identity;
+                        if let Some(i) = identity.filter(|i| check_text("identity", i).is_ok()) {
+                            s.identity = Some(i);
                         }
-                        if let Some(n) = name {
+                        if let Some(n) =
+                            name.filter(|n| !n.is_empty() && check_text("name", n).is_ok())
+                        {
                             s.name = n;
                         }
                         if let Some(p) = last_ptp {
@@ -310,7 +317,9 @@ impl Core {
         change: impl FnOnce(&mut Subscription),
     ) -> Result<(), Refused> {
         let mut copy = self.patch.clone();
-        change(copy.get_mut(id).ok_or(PatchError::UnknownId(id))?);
+        let sub = copy.get_mut(id).ok_or(PatchError::UnknownId(id))?;
+        change(sub);
+        sub.check()?;
         self.commit(unix_ms, copy)?;
         if resolve {
             self.upsert(now_ms, unix_ms, id);

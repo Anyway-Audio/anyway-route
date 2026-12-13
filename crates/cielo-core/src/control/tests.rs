@@ -466,13 +466,18 @@ fn a_second_endpoint_in_a_redundant_set_is_a_second_path() {
     .unwrap();
     assert_eq!((first.id_internal, first.redundant_set_id), (1, 7));
     let sdp_b = stream("Stream A").to_sdp();
-    let mut second = endpoint("Stream A", &[(1, 1)], 7);
+    // Its own map, label and initial status are not used: the subscription's stand.
+    let mut second = endpoint("Stream A", &[(2, 3)], 7);
+    second.user_label = "Other label".into();
     second.adaptation_data = adaptation::write(&Adaptation {
         name: "Stream A".into(),
         identity: None,
         sdp: Some(sdp_b.clone()),
     });
-    let got = add(&mut p, &mut dev, t, &second, EpState::Running).unwrap();
+    let got = add(&mut p, &mut dev, t, &second, EpState::NotReady).unwrap();
+    assert_eq!(got.user_label, "Stream A label");
+    assert!(saved(&d).subscriptions[0].enabled);
+    assert_eq!(map_of(&saved(&d), 1), [(1, 1)]);
     assert_eq!((got.id_internal, got.redundant_set_id), (2, 7));
     assert_eq!(got.channel_map, OcaMultiMap(vec![(1, out(1))]));
     assert_eq!(got.adaptation_data, second.adaptation_data);
@@ -497,28 +502,57 @@ fn a_second_endpoint_in_a_redundant_set_is_a_second_path() {
     let states: Vec<(u32, EpState)> = statuses.0.iter().map(|(id, s)| (*id, s.state)).collect();
     assert_eq!(states, [(1, EpState::Ready), (2, EpState::NotReady)]);
 
-    // The set has both its paths: a third endpoint in it is a subscription of its own.
-    let third = add(
-        &mut p,
-        &mut dev,
-        t,
-        &endpoint("Stream C", &[(1, 2)], 7),
-        EpState::Running,
-    )
-    .unwrap();
-    assert_eq!(third.id_internal, 3);
-    assert_eq!(saved(&d).subscriptions.len(), 2);
+    // The set has both its paths: a third endpoint in it is refused, and nothing is stored.
+    let before = saved(&d);
+    assert_eq!(
+        add(
+            &mut p,
+            &mut dev,
+            t,
+            &endpoint("Stream A", &[(1, 2)], 7),
+            EpState::Running,
+        ),
+        Err(OcaStatus::ParameterOutOfRange)
+    );
+    assert_eq!(saved(&d), before);
 
     // Deleting the second path leaves the subscription with its first.
     let () = p.call(&mut dev, t, mta::DELETE_ENDPOINT, &(2u32,)).unwrap();
     let file = saved(&d);
     assert_eq!(file.subscriptions[0].paths.len(), 1);
-    assert_eq!(file.subscriptions.len(), 2);
+    assert_eq!(file.subscriptions.len(), 1);
     let ids: Vec<u32> = get_endpoints(&mut p, &mut dev, t)
         .iter()
         .map(|e| e.id_internal)
         .collect();
-    assert_eq!(ids, [1, 3]);
+    assert_eq!(ids, [1]);
+}
+
+#[test]
+fn a_second_path_naming_another_stream_is_refused() {
+    let d = Dir::new("second-other");
+    let core = open(&d);
+    let (mut dev, t, _, mut p, _) = face(&core);
+    add(
+        &mut p,
+        &mut dev,
+        t,
+        &endpoint("Stream A", &[(1, 1)], 7),
+        EpState::Running,
+    )
+    .unwrap();
+    let before = saved(&d);
+    assert_eq!(
+        add(
+            &mut p,
+            &mut dev,
+            t,
+            &endpoint("Stream B", &[(1, 1)], 7),
+            EpState::Running,
+        ),
+        Err(OcaStatus::ParameterError)
+    );
+    assert_eq!(saved(&d), before);
 }
 
 #[test]
@@ -1117,4 +1151,143 @@ fn adaptation_data_round_trips_and_rejects_other_text() {
             String::from_utf8_lossy(bad)
         );
     }
+}
+
+#[test]
+fn text_over_the_limits_is_refused_and_not_stored() {
+    use crate::patch::{MAX_SDP, MAX_TEXT};
+    let d = Dir::new("limits");
+    let core = open(&d);
+    let (mut dev, t, _, mut p, _) = face(&core);
+    let long = "x".repeat(MAX_TEXT + 1);
+    let data = |name: &str, identity: Option<&str>, sdp: Option<String>| {
+        adaptation::write(&Adaptation {
+            name: name.into(),
+            identity: identity.map(str::to_string),
+            sdp,
+        })
+    };
+    let ok = endpoint("Stream A", &[(1, 1)], 0);
+    let mut cases: Vec<(&str, OcaMediaStreamEndpoint, OcaStatus)> = Vec::new();
+    let mut e = ok.clone();
+    e.adaptation_data = data(&long, None, None);
+    cases.push(("name", e, OcaStatus::ParameterOutOfRange));
+    let mut e = ok.clone();
+    e.user_label = long.clone();
+    cases.push(("label", e, OcaStatus::ParameterOutOfRange));
+    let mut e = ok.clone();
+    e.adaptation_data = data("Stream A", Some(&long), None);
+    cases.push(("identity", e, OcaStatus::ParameterOutOfRange));
+    let mut e = ok.clone();
+    e.id_external = long.clone().into_bytes();
+    cases.push(("external id", e, OcaStatus::ParameterOutOfRange));
+    let mut e = ok.clone();
+    e.adaptation_data = data("Stream A", None, Some("v".repeat(MAX_SDP + 1)));
+    cases.push(("sdp", e, OcaStatus::ParameterOutOfRange));
+    let mut e = ok.clone();
+    e.adaptation_data = data("Stream\tA", None, None);
+    cases.push(("name with a tab", e, OcaStatus::ParameterError));
+    let mut e = ok.clone();
+    e.adaptation_data = data("Stream\rA", None, None);
+    cases.push(("name with a carriage return", e, OcaStatus::ParameterError));
+    let mut e = ok.clone();
+    e.user_label = "Two\nlines".into();
+    cases.push(("label with a newline", e, OcaStatus::ParameterError));
+    let mut e = ok.clone();
+    e.id_external = b"unit\n7".to_vec();
+    cases.push(("identity with a newline", e, OcaStatus::ParameterError));
+    for (what, e, want) in cases {
+        assert_eq!(
+            add(&mut p, &mut dev, t, &e, EpState::Running),
+            Err(want),
+            "{what}"
+        );
+        assert!(saved(&d).subscriptions.is_empty(), "{what}");
+    }
+
+    // At the limits it is taken; edits past them are refused and change nothing.
+    let mut e = ok.clone();
+    let most = "\u{1F3B5}".repeat(MAX_TEXT);
+    e.user_label = most.clone();
+    e.adaptation_data = data(&most, Some(&most), Some("v".repeat(MAX_SDP)));
+    add(&mut p, &mut dev, t, &e, EpState::Running).unwrap();
+    let before = saved(&d);
+    let label: Result<(), _> = p.call(
+        &mut dev,
+        t,
+        mta::SET_ENDPOINT_USER_LABEL,
+        &(1u32, long.clone()),
+    );
+    assert_eq!(label, Err(OcaStatus::ParameterOutOfRange));
+    let label: Result<(), _> = p.call(
+        &mut dev,
+        t,
+        mta::SET_ENDPOINT_USER_LABEL,
+        &(1u32, "a\nb".to_string()),
+    );
+    assert_eq!(label, Err(OcaStatus::ParameterError));
+    let source: Result<(), _> = p.call(
+        &mut dev,
+        t,
+        mta::SET_ENDPOINT_ADAPTATION_DATA,
+        &(1u32, data("Stream A", None, Some("v".repeat(MAX_SDP + 1)))),
+    );
+    assert_eq!(source, Err(OcaStatus::ParameterOutOfRange));
+    let source: Result<(), _> = p.call(
+        &mut dev,
+        t,
+        mta::SET_ENDPOINT_ADAPTATION_DATA,
+        &(1u32, data(&long, None, None)),
+    );
+    assert_eq!(source, Err(OcaStatus::ParameterOutOfRange));
+    assert_eq!(saved(&d), before);
+}
+
+/// The largest patch the limits allow: 32 subscriptions, each with two paths, every text at
+/// MAX_TEXT four-byte characters, every description MAX_SDP bytes, 64 outputs each fed. Per
+/// endpoint: label 1020 bytes, external ID 1020, adaptation data (name 1020, identity 1020,
+/// description 4096, about 40 of header), map 64 x 5, about 70 of fixed fields: about 8.6 KB;
+/// 64 endpoints: about 550 KB, well under aes70-device's 1 MiB queue and PDU limits.
+#[test]
+fn the_largest_patch_answers_get_endpoints_under_a_mebibyte() {
+    use crate::patch::{MAX_SDP, MAX_SUBSCRIPTIONS, MAX_TEXT};
+    let d = Dir::new("largest");
+    let most = "\u{1F3B5}".repeat(MAX_TEXT);
+    let core = Arc::new(Mutex::new(Core::open(
+        Store::at(d.file()),
+        None,
+        "Cielo test",
+        None,
+        (0..64).map(|_| most.clone()).collect(),
+        true,
+        0,
+        1_000,
+    )));
+    let (mut dev, t, _, mut p, _) = face(&core);
+    {
+        let mut c = lock(&core);
+        for n in 0..MAX_SUBSCRIPTIONS as u32 {
+            let id = c.patch().next_id();
+            let mut s = sub(id, &most, &[], Some("v".repeat(MAX_SDP)));
+            s.label = most.clone();
+            s.identity = Some(most.clone());
+            // Each fed from every output it can have: the last one added takes them all.
+            if n == MAX_SUBSCRIPTIONS as u32 - 1 {
+                s.map = (1..=64)
+                    .map(|o| MapEntry {
+                        output: o,
+                        channel: 1,
+                    })
+                    .collect();
+            }
+            c.add(1, 1_000, s).unwrap();
+            c.add_path(1, 1_000, id, Some("v".repeat(MAX_SDP))).unwrap();
+        }
+    }
+    let all = get_endpoints(&mut p, &mut dev, t);
+    assert_eq!(all.len(), 2 * MAX_SUBSCRIPTIONS);
+    let bytes = to_bytes(&all).unwrap().len();
+    // Generous for the maps: as if every endpoint had all 64 outputs.
+    let worst = bytes + 2 * MAX_SUBSCRIPTIONS * 64 * 5;
+    assert!(worst < 640 * 1024, "{worst} bytes");
 }

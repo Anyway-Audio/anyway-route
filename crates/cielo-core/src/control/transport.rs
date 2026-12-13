@@ -165,7 +165,8 @@ fn refused(e: Refused) -> OcaStatus {
     match e {
         Refused::NotSaved(_) => OcaStatus::DeviceError,
         Refused::Patch(PatchError::TooMany) => OcaStatus::BufferOverflow,
-        Refused::Patch(PatchError::EmptyName) => OcaStatus::ParameterError,
+        Refused::Patch(PatchError::EmptyName | PatchError::BadText(_)) => OcaStatus::ParameterError,
+        Refused::Patch(PatchError::TooLong(_)) => OcaStatus::ParameterOutOfRange,
         Refused::Patch(PatchError::BadId(_)) => OcaStatus::DeviceError,
         Refused::Patch(
             PatchError::UnknownId(_)
@@ -392,12 +393,19 @@ impl OcaMediaTransportApplication for Transport {
         self.edit(cx, |core, now_ms, unix_ms| {
             let map = to_map(&endpoint.channel_map, core.patch().outputs.len())?;
             let set = endpoint.redundant_set_id;
-            let pair = core
+            // A second path must name its set's stream; a set has two paths at most. Its own
+            // map, label and initial status are not used.
+            let pair = match core
                 .patch()
                 .subscriptions
                 .iter()
-                .find(|s| set != 0 && s.redundant_set == set && s.paths.len() == 1)
-                .map(|s| s.id);
+                .find(|s| set != 0 && s.redundant_set == set)
+            {
+                Some(s) if s.paths.len() >= 2 => return Err(OcaStatus::ParameterOutOfRange),
+                Some(s) if s.name != a.name => return Err(OcaStatus::ParameterError),
+                Some(s) => Some(s.id),
+                None => None,
+            };
             let id = match pair {
                 Some(id) => core.add_path(now_ms, unix_ms, id, a.sdp).map_err(refused)?,
                 None => {

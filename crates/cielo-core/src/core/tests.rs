@@ -555,3 +555,50 @@ fn a_second_path_is_saved_flagged_and_removed() {
     );
     assert_eq!(c.patch().next_id(), 3);
 }
+
+#[test]
+fn edits_past_the_text_limits_are_refused_and_remembered_text_that_does_not_fit_is_not_kept() {
+    use crate::patch::{MAX_SDP, MAX_TEXT};
+    let d = Dir::new("limits");
+    let mut c = open(&d);
+    c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None))
+        .unwrap();
+    let before = c.patch().clone();
+    assert_eq!(
+        c.set_label(2, 2_000, 1, "x".repeat(MAX_TEXT + 1)),
+        Err(Refused::Patch(PatchError::TooLong("label")))
+    );
+    assert_eq!(
+        c.set_label(2, 2_000, 1, "a\nb".into()),
+        Err(Refused::Patch(PatchError::BadText("label")))
+    );
+    assert_eq!(
+        c.set_source(2, 2_000, 1, "x".repeat(MAX_TEXT + 1), None),
+        Err(Refused::Patch(PatchError::TooLong("name")))
+    );
+    assert_eq!(
+        c.set_source(
+            2,
+            2_000,
+            1,
+            "Stream A".into(),
+            Some("v".repeat(MAX_SDP + 1))
+        ),
+        Err(Refused::Patch(PatchError::TooLong("sdp")))
+    );
+    assert_eq!(*c.patch(), before);
+    assert_eq!(saved(&d), before);
+
+    // An identity from the network that the file could not hold is not kept.
+    c.found(
+        3,
+        3_000,
+        Sighting {
+            identity: Some("unit\n7".into()),
+            ..sighting("Stream A")
+        },
+    );
+    assert_eq!(c.patch().subscriptions[0].identity, None);
+    let mut file = saved(&d);
+    assert!(file.validate().is_ok());
+}
