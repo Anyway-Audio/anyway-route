@@ -40,7 +40,12 @@ jobs:
       - name: Lints
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Tests
-        run: cargo test --workspace
+        # The container runs as root, which a read-only file does not stop:
+        # the one test that makes its previous copy unwritable is left out
+        # here; the macOS job runs it.
+        run: >
+          cargo test --workspace --no-fail-fast --
+          --skip a_failed_previous_copy_leaves_the_patch_file_alone
 
   macos:
     name: macOS
@@ -55,8 +60,9 @@ jobs:
         run: cargo fmt --all --check
       - name: Lints
         run: cargo clippy --workspace --all-targets -- -D warnings
-      # Seven tests in crates/cielo/tests/whole_engine.rs send a stream to a
-      # multicast group and expect to hear it on the same interface. GitHub's
+      # Seven tests in crates/cielo/tests/whole_engine.rs and six of the
+      # runner's own send a stream to a multicast group and expect to hear
+      # it on the same interface. GitHub's
       # macOS runners do not deliver that, so they are left out here; the
       # Linux job runs them, and so does a Mac on a real network.
       - name: Tests
@@ -69,6 +75,12 @@ jobs:
           --skip patched_over_tcp_and_heard
           --skip a_fault_in_a_pass_is_said_and_the_engine_carries_on
           --skip an_output_given_to_another_subscription_falls_silent_at_once
+          --skip a_busy_sink_takes_the_feed_on_a_later_report
+          --skip a_join_plays_the_tone_on_the_mapped_output_only
+          --skip a_leave_fades_to_silence
+          --skip a_map_partly_beyond_the_device_plays_what_it_has_and_says_so
+          --skip a_refeed_moves_an_output_away_without_restarting_the_session
+          --skip stopping_waits_for_the_fades_until_the_feeds_are_retired_and_no_longer
 
   sign-off:
     name: Commits are signed off
