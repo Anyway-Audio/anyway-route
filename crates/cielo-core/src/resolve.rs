@@ -712,6 +712,11 @@ impl Resolver {
 
         // Rule 9.
         let j = sub.joined.as_mut().expect("joined above");
+        // No session and no failure: the runner holds the join for a PTP lock (at most the
+        // join's wait). Nothing is expected until it starts, so the missing clock waits too.
+        if !report.joined && report.failed.is_none() {
+            j.at_ms = now_ms;
+        }
         if let Some(age) = report.packet_age_ms {
             j.last_packet_ms = Some(now_ms.saturating_sub(age));
         }
@@ -797,6 +802,25 @@ impl Resolver {
             evaluate(s, &self.sources, self.device_present, now_ms, &mut acts);
         }
         self.finish(acts)
+    }
+
+    /// A person gave the subscription a new map. As upsert; and a subscription that stays joined is
+    /// joined again (the runner fades), since a feed's map is fixed when it is added. (One that
+    /// only lost outputs to another subscription is upserted instead: the mixer hands those over.)
+    pub fn remap(&mut self, now_ms: u64, sub: &Subscription) -> Vec<Action> {
+        let before = self.subs.get(&sub.id).map(|s| s.map.clone());
+        let mut acts = self.upsert(now_ms, sub);
+        let rejoined = acts
+            .iter()
+            .any(|a| matches!(a, Action::Join { id, .. } | Action::Leave { id } if *id == sub.id));
+        if let Some(s) = self.subs.get_mut(&sub.id) {
+            if before.is_some_and(|m| m != s.map) && !rejoined && s.joined.is_some() {
+                let mut more = Vec::new();
+                s.restart(&mut more, now_ms, false);
+                acts.extend(more);
+            }
+        }
+        acts
     }
 
     pub fn remove(&mut self, _now_ms: u64, id: u32) -> Vec<Action> {

@@ -1,0 +1,676 @@
+//! The audio side of the engine: one receiving session per subscription, the PTP services they
+//! are timed by, and their feeds on the one sound device. It does what it is told (Join, Leave)
+//! and says what it sees (reports); it never decides to join again by itself.
+
+use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use cielo_core::resolve::{Action, Report};
+use paradiso::net::local_now_ns;
+use paradiso::playout::LinkOffset;
+use paradiso::proto::ptp::ClockIdentity;
+use paradiso::proto::sdp::{RefClock, StreamInfo};
+use paradiso::ptp_service::{PtpOptions, PtpService};
+use paradiso::receive_session::{
+    Health, ReceiveOptions, ReceiveSession, NETWORK_ALLOWANCE_MS, STREAM_ALLOWANCE_MS,
+};
+use paradiso_audio::{AddError, FeedConfig, FeedId, PlayerStats};
+
+use crate::sink::Sink;
+
+/// Opens the sound device; called at start and again while it is missing.
+pub type SinkOpener = Box<dyn FnMut() -> Result<Box<dyn Sink>, String> + Send>;
+
+/// How long stop_all leaves the feeds to fade before their sessions stop.
+const FADE_WAIT: Duration = Duration::from_millis(30);
+
+/// One subscription's join.
+struct Held {
+    stream: StreamInfo,
+    /// By output channel; fitted to the device's channels when the feed is added.
+    map: Vec<Option<u16>>,
+    /// The PTP domain the stream names.
+    domain: Option<u8>,
+    stream_clock: bool,
+    /// Held for a PTP lock until this local time; no session yet.
+    wait_until_ns: Option<i64>,
+    session: Option<ReceiveSession>,
+    feed: Option<(FeedId, Arc<PlayerStats>)>,
+    /// The sink was busy, or was replaced: the feed is added on the next report.
+    add_pending: bool,
+    /// Why the session could not be started or played.
+    failed: Option<String>,
+    /// The grandmaster last seen, to see it change.
+    grandmaster: Option<ClockIdentity>,
+}
+
+pub struct Runner {
+    interface: Ipv4Addr,
+    sink: Option<Box<dyn Sink>>,
+    open_sink: SinkOpener,
+    /// Why there is no sink.
+    device_error: Option<String>,
+    held: BTreeMap<u32, Held>,
+    /// One per domain, started by the first join that names it, kept while the runner lives.
+    ptp: BTreeMap<u8, Arc<PtpService>>,
+}
+
+/// The PTP domain a stream is timed in, if it names PTP.
+fn ptp_domain(stream: &StreamInfo) -> Option<u8> {
+    match stream.ref_clock {
+        RefClock::Ptp { domain, .. } => Some(domain),
+        RefClock::PtpTraceable => Some(0),
+        _ => None,
+    }
+}
+
+/// Starts a held join's session and adds its feed. Errors are kept in `held.failed` as well.
+fn start(
+    interface: Ipv4Addr,
+    sink: &mut dyn Sink,
+    ptp: Option<Arc<PtpService>>,
+    held: &mut Held,
+) -> Result<(), String> {
+    held.wait_until_ns = None;
+    let options = ReceiveOptions {
+        stream_clock: held.stream_clock,
+        hold_delay: false,
+        read_behind_frames: None,
+    };
+    match ReceiveSession::start(interface, &held.stream, ptp, options) {
+        Ok(session) => held.session = Some(session),
+        Err(e) => {
+            let why = format!("the stream could not be joined: {e}");
+            held.failed = Some(why.clone());
+            return Err(why);
+        }
+    }
+    add_feed(sink, held)
+}
+
+/// Adds the feed of a held session, as `paradiso receive --play` builds it. A busy sink is
+/// tried again on the next report; a refusal stops the session.
+fn add_feed(sink: &mut dyn Sink, held: &mut Held) -> Result<(), String> {
+    let Some(session) = held.session.as_ref() else {
+        return Ok(());
+    };
+    let rate = held.stream.sample_rate;
+    let ms_to_frames = |ms: f64| (ms * rate as f64 / 1000.0).round() as u32;
+    let link_offset = if session.stream_timed() {
+        LinkOffset::told(rate, ms_to_frames(STREAM_ALLOWANCE_MS))
+    } else {
+        LinkOffset::automatic(rate, ms_to_frames(NETWORK_ALLOWANCE_MS))
+    };
+    let mut map = held.map.clone();
+    map.resize(sink.channels(), None);
+    let config = FeedConfig {
+        reader: session.reader(),
+        clock: session.clock(),
+        running_late: session.running_late(),
+        media: session.media(),
+        link_offset,
+        stream_channels: usize::from(held.stream.channels),
+        map,
+    };
+    match sink.add(config) {
+        Ok(feed) => {
+            held.feed = Some(feed);
+            held.add_pending = false;
+            Ok(())
+        }
+        Err(AddError::Busy) => {
+            held.add_pending = true;
+            Ok(())
+        }
+        Err(e) => {
+            held.add_pending = false;
+            held.session = None;
+            let why = format!("the stream could not be played: {e}");
+            held.failed = Some(why.clone());
+            Err(why)
+        }
+    }
+}
+
+/// What a held join shows, at `now_ns` on Paradiso's local clock.
+fn report(held: &mut Held, ptp: Option<&PtpService>, now_ns: i64) -> Report {
+    let session = held.session.as_ref();
+    let player = held.feed.as_ref().map(|(_, stats)| stats);
+    let last_packet = session.and_then(ReceiveSession::last_packet_ns);
+    let packet_age_ms = last_packet.map(|t| (now_ns.saturating_sub(t).max(0) / 1_000_000) as u64);
+    // The link offset is set once the feed's first blocks have played from a clock; with packets
+    // taken, its audio is at the output.
+    let playing = last_packet.is_some() && player.is_some_and(|p| p.offset().is_some());
+    let grandmaster = ptp.and_then(|p| p.status().grandmaster());
+    let grandmaster_changed =
+        matches!((held.grandmaster, grandmaster), (Some(a), Some(b)) if a != b);
+    if grandmaster.is_some() {
+        held.grandmaster = grandmaster;
+    }
+    let failed = held.failed.clone().or_else(|| match session?.health() {
+        Health::Running => None,
+        Health::Failing { error } => Some(error),
+        Health::Stopped => Some("stopped".to_string()),
+    });
+    let stats = session.map(ReceiveSession::stats);
+    Report {
+        joined: session.is_some(),
+        packet_age_ms,
+        playing,
+        ptp: session.map(|s| !s.stream_timed()),
+        ptp_locked: ptp.is_some_and(|p| p.clock().is_some()),
+        grandmaster_changed,
+        failed,
+        delay_ms: player.and_then(|p| p.offset()).map(|(ms, _)| ms as f32),
+        counters: [
+            stats.as_ref().map_or(0, |s| s.lost),
+            stats.as_ref().map_or(0, |s| s.too_late),
+            player.map_or(0, |p| p.gaps()),
+            player.map_or(0, |p| p.read().2),
+        ],
+    }
+}
+
+impl Runner {
+    /// Opens the sink at once; a sink that cannot be opened is tried again by check_device.
+    pub fn new(interface: Ipv4Addr, open_sink: SinkOpener) -> Runner {
+        let mut runner = Runner {
+            interface,
+            sink: None,
+            open_sink,
+            device_error: None,
+            held: BTreeMap::new(),
+            ptp: BTreeMap::new(),
+        };
+        runner.open();
+        runner
+    }
+
+    fn open(&mut self) {
+        match (self.open_sink)() {
+            Ok(sink) => {
+                self.sink = Some(sink);
+                self.device_error = None;
+            }
+            Err(e) => self.device_error = Some(e),
+        }
+    }
+
+    pub fn device_present(&self) -> bool {
+        self.sink.is_some()
+    }
+
+    /// The sound device's output channels.
+    pub fn outputs(&self) -> Option<usize> {
+        self.sink.as_ref().map(|s| s.channels())
+    }
+
+    /// Why there is no sound device: its failure, or why it could not be opened.
+    pub fn device_error(&self) -> Option<&str> {
+        self.device_error.as_deref()
+    }
+
+    /// The PTP service of a domain, started if this is the first join to name it.
+    fn ptp_service(&mut self, domain: u8) -> Result<Arc<PtpService>, String> {
+        if let Some(service) = self.ptp.get(&domain) {
+            return Ok(service.clone());
+        }
+        let service = PtpService::start(self.interface, PtpOptions::follow(domain))
+            .map_err(|e| format!("PTP in domain {domain} could not start: {e}"))?;
+        let service = Arc::new(service);
+        self.ptp.insert(domain, service.clone());
+        Ok(service)
+    }
+
+    /// Stops a subscription's session, removing its feed, which fades.
+    fn leave(&mut self, id: u32) {
+        if let Some(mut held) = self.held.remove(&id) {
+            if let (Some(sink), Some((feed, _))) = (self.sink.as_mut(), held.feed.take()) {
+                sink.remove(feed);
+            }
+        }
+    }
+
+    /// Join: stop any session this id has (removing its feed, which fades), start a new one, add
+    /// its feed with feed_map. An error is something to say; whether the join went ahead (on the
+    /// stream's clock, say) shows in the reports.
+    pub fn apply(
+        &mut self,
+        action: &Action,
+        feed_map: Option<Vec<Option<u16>>>,
+    ) -> Result<(), String> {
+        let (id, stream, wait_for_ptp_ms, stream_clock) = match action {
+            Action::Join {
+                id,
+                stream,
+                wait_for_ptp_ms,
+                stream_clock,
+            } => (*id, stream, *wait_for_ptp_ms, *stream_clock),
+            Action::Leave { id } => {
+                self.leave(*id);
+                return Ok(());
+            }
+            _ => return Ok(()),
+        };
+        self.leave(id);
+        if self.sink.is_none() {
+            return Err("no output device".to_string());
+        }
+        let map = feed_map.ok_or_else(|| format!("subscription {id} is not in the patch"))?;
+        let domain = ptp_domain(stream);
+        let (ptp, ptp_error) = match domain.map(|d| self.ptp_service(d)) {
+            Some(Ok(service)) => (Some(service), None),
+            Some(Err(e)) => (None, Some(format!("{e}; timed by the stream's clock"))),
+            None => (None, None),
+        };
+        let locked = ptp.as_ref().is_some_and(|p| p.clock().is_some());
+        let hold = !stream_clock && ptp.is_some() && !locked && wait_for_ptp_ms > 0;
+        let mut held = Held {
+            stream: stream.clone(),
+            map,
+            domain,
+            stream_clock,
+            wait_until_ns: None,
+            session: None,
+            feed: None,
+            add_pending: false,
+            failed: None,
+            grandmaster: None,
+        };
+        let started = if hold {
+            let wait_ns =
+                i64::try_from(wait_for_ptp_ms.saturating_mul(1_000_000)).unwrap_or(i64::MAX);
+            held.wait_until_ns = Some(local_now_ns().saturating_add(wait_ns));
+            Ok(())
+        } else {
+            let sink = self.sink.as_deref_mut().expect("checked above");
+            start(self.interface, sink, ptp, &mut held)
+        };
+        self.held.insert(id, held);
+        started.and(ptp_error.map_or(Ok(()), Err))
+    }
+
+    /// One Report per subscription the runner holds a join for: with a session, held for a PTP
+    /// lock, or failed. A held join starts here once its clock locks or its wait is over, and a
+    /// feed the sink was too busy for is added again. `now_ns` is Paradiso's local clock
+    /// (`net::local_now_ns`), the one the sessions stamp packets with.
+    pub fn reports(&mut self, now_ns: i64) -> Vec<(u32, Report)> {
+        let mut reports = Vec::with_capacity(self.held.len());
+        for (id, held) in self.held.iter_mut() {
+            let ptp = held.domain.and_then(|d| self.ptp.get(&d)).cloned();
+            if let (Some(until), Some(sink)) = (held.wait_until_ns, self.sink.as_deref_mut()) {
+                let locked = ptp.as_ref().is_some_and(|p| p.clock().is_some());
+                if locked || now_ns >= until {
+                    // A failure is kept in held.failed and reported.
+                    let _ = start(self.interface, sink, ptp.clone(), held);
+                }
+            }
+            if let (true, Some(sink)) = (held.add_pending, self.sink.as_deref_mut()) {
+                let _ = add_feed(sink, held);
+            }
+            reports.push((*id, report(held, ptp.as_deref(), now_ns)));
+        }
+        reports
+    }
+
+    /// Drops a failed sink and opens one if there is none (the engine calls it every RETRY_MS);
+    /// true when the presence changed. Sessions outlive a sink: their feeds go onto the next.
+    pub fn check_device(&mut self) -> bool {
+        let before = self.sink.is_some();
+        let failure = self.sink.as_ref().and_then(|s| s.failed());
+        if let Some(failure) = &failure {
+            self.sink = None;
+            for held in self.held.values_mut() {
+                held.feed = None;
+                held.add_pending = held.session.is_some();
+            }
+            self.device_error = Some(failure.clone());
+        }
+        if self.sink.is_none() {
+            self.open();
+            if let (Some(failure), Some(open)) = (&failure, &self.device_error) {
+                if failure != open {
+                    self.device_error = Some(format!("{failure} (opening again: {open})"));
+                }
+            }
+        }
+        before != self.sink.is_some()
+    }
+
+    /// Lets go of the feeds the sink is done with.
+    pub fn collect(&mut self) {
+        if let Some(sink) = self.sink.as_mut() {
+            sink.collect();
+        }
+    }
+
+    /// Removes every feed, waits 30 ms for the fades, stops the sessions.
+    pub fn stop_all(&mut self) {
+        let mut faded = false;
+        for held in self.held.values_mut() {
+            if let (Some(sink), Some((feed, _))) = (self.sink.as_mut(), held.feed.take()) {
+                sink.remove(feed);
+                faded = true;
+            }
+        }
+        if faded {
+            std::thread::sleep(FADE_WAIT);
+        }
+        self.held.clear();
+        self.collect();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::mpsc;
+    use std::thread::JoinHandle;
+    use std::time::{Duration, Instant};
+
+    use paradiso::clock::ClockModel;
+    use paradiso::net;
+    use paradiso::send_session::{SendConfig, SendSession, Tone};
+
+    use super::*;
+    use crate::sink::TestSink;
+
+    const RATE: u32 = 48_000;
+    /// 10 ms.
+    const BLOCK: usize = 480;
+    const LEVEL_DB: f64 = -20.0;
+    const DEADLINE: Duration = Duration::from_secs(10);
+
+    /// The first interface with an address, or none on a machine without one.
+    fn interface() -> Option<Ipv4Addr> {
+        let found = net::interfaces()
+            .into_iter()
+            .next()
+            .map(|(_, address)| address);
+        if found.is_none() {
+            eprintln!("no network interface: skipped");
+        }
+        found
+    }
+
+    /// A tone on both channels of a stream, sent from its own thread until stopped.
+    struct Sender {
+        stop: Arc<AtomicBool>,
+        thread: Option<JoinHandle<()>>,
+        stream: StreamInfo,
+    }
+
+    impl Sender {
+        fn start(interface: Ipv4Addr, name: &str, group: Ipv4Addr, port: u16) -> Sender {
+            let (tx, rx) = mpsc::channel();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stopping = stop.clone();
+            let config = SendConfig {
+                name: name.to_string(),
+                destination: Some(group),
+                port,
+                channels: 2,
+                domain: 0,
+            };
+            let thread = std::thread::spawn(move || {
+                let model = ClockModel::fixed(net::local_now_ns(), net::system_tai_ns());
+                let mut session =
+                    SendSession::open(interface, config, None, model).expect("the sender opens");
+                tx.send(session.stream().clone()).unwrap();
+                let mut tone = Tone::new(1000.0, LEVEL_DB, RATE, 2);
+                while !stopping.load(Ordering::Relaxed) {
+                    session.send_next(&mut tone);
+                }
+            });
+            let stream = rx.recv().expect("the sender started");
+            Sender {
+                stop,
+                thread: Some(thread),
+                stream,
+            }
+        }
+
+        fn stop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    impl Drop for Sender {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+
+    /// Renders a sink as a card would: a block for each 10 ms of real time.
+    struct Card {
+        sink: TestSink,
+        began: Instant,
+        blocks: u64,
+        channels: usize,
+        /// Everything rendered, interleaved.
+        out: Vec<f32>,
+    }
+
+    impl Card {
+        fn new(sink: &TestSink, channels: usize) -> Card {
+            Card {
+                sink: sink.clone(),
+                began: Instant::now(),
+                blocks: 0,
+                channels,
+                out: Vec::new(),
+            }
+        }
+
+        /// Renders the blocks now due (waiting a moment if none is); returns how many samples came.
+        fn run(&mut self) -> usize {
+            let due = self.began.elapsed().as_millis() as u64 / 10;
+            if due <= self.blocks {
+                std::thread::sleep(Duration::from_millis(2));
+                return 0;
+            }
+            let before = self.out.len();
+            while self.blocks < due {
+                let block = self.sink.render(BLOCK);
+                self.out.extend(block);
+                self.blocks += 1;
+            }
+            self.out.len() - before
+        }
+
+        /// Renders until `blocks` more blocks have come.
+        fn run_blocks(&mut self, blocks: usize) -> &[f32] {
+            let start = self.out.len();
+            while self.out.len() < start + blocks * BLOCK * self.channels {
+                self.run();
+            }
+            &self.out[start..]
+        }
+
+        fn channel(samples: &[f32], channel: usize, channels: usize) -> Vec<f32> {
+            samples
+                .iter()
+                .skip(channel)
+                .step_by(channels)
+                .copied()
+                .collect()
+        }
+    }
+
+    fn peak(samples: &[f32]) -> f32 {
+        samples.iter().fold(0.0, |p, s| p.max(s.abs()))
+    }
+
+    fn opener(sink: &TestSink) -> SinkOpener {
+        let sink = sink.clone();
+        Box::new(move || Ok(Box::new(sink.clone()) as Box<dyn Sink>))
+    }
+
+    fn join(stream: &StreamInfo) -> Action {
+        Action::Join {
+            id: 1,
+            stream: stream.clone(),
+            wait_for_ptp_ms: 0,
+            stream_clock: true,
+        }
+    }
+
+    fn report(runner: &mut Runner) -> Report {
+        let reports = runner.reports(net::local_now_ns());
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        assert_eq!(reports[0].0, 1);
+        reports[0].1.clone()
+    }
+
+    /// Renders until the runner says subscription 1 plays.
+    fn until_playing(runner: &mut Runner, card: &mut Card) {
+        let began = Instant::now();
+        while !report(runner).playing {
+            assert!(began.elapsed() < DEADLINE, "never played");
+            card.run();
+        }
+    }
+
+    #[test]
+    fn a_join_plays_the_tone_on_the_mapped_output_only() {
+        let Some(interface) = interface() else { return };
+        let mut sender = Sender::start(
+            interface,
+            "cielo runner tone",
+            Ipv4Addr::new(239, 69, 251, 1),
+            5111,
+        );
+        let sink = TestSink::new(4, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        assert!(runner.device_present());
+        assert_eq!(runner.outputs(), Some(4));
+        runner
+            .apply(&join(&sender.stream), Some(vec![None, None, Some(0), None]))
+            .unwrap();
+        let first = report(&mut runner);
+        assert!(first.joined);
+        assert!(!first.playing, "playing before any render");
+        assert_eq!(first.ptp, Some(false));
+        assert_eq!(first.failed, None);
+
+        let mut card = Card::new(&sink, 4);
+        until_playing(&mut runner, &mut card);
+        // Playing means its audio is at the output: within a block or two, past the fade in.
+        let next = Card::channel(card.run_blocks(2), 2, 4);
+        assert!(peak(&next) > 0.05, "playing but silent: {}", peak(&next));
+        let heard = report(&mut runner);
+        assert!(heard.packet_age_ms.is_some_and(|a| a < 1_000), "{heard:?}");
+        assert!(heard.delay_ms.is_some_and(|d| d > 0.0), "{heard:?}");
+        let last = card.run_blocks(20)[10 * BLOCK * 4..].to_vec();
+        let level = 20.0 * f64::from(peak(&Card::channel(&last, 2, 4))).log10();
+        assert!(
+            (level - LEVEL_DB).abs() < 1.0,
+            "output 3 at {level:.2} dBFS"
+        );
+        for silent in [0, 1, 3] {
+            assert!(
+                Card::channel(&card.out, silent, 4)
+                    .iter()
+                    .all(|s| *s == 0.0),
+                "output {} is not silent",
+                silent + 1
+            );
+        }
+        runner.stop_all();
+        assert!(runner.reports(net::local_now_ns()).is_empty());
+        sender.stop();
+    }
+
+    #[test]
+    fn a_leave_fades_to_silence() {
+        let Some(interface) = interface() else { return };
+        let mut sender = Sender::start(
+            interface,
+            "cielo runner leave",
+            Ipv4Addr::new(239, 69, 251, 2),
+            5112,
+        );
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        runner
+            .apply(&join(&sender.stream), Some(vec![Some(0), None]))
+            .unwrap();
+        let mut card = Card::new(&sink, 2);
+        until_playing(&mut runner, &mut card);
+        let playing = Card::channel(card.run_blocks(20), 0, 2);
+        assert!(peak(&playing[playing.len() - BLOCK..]) > 0.05, "not heard");
+
+        runner.apply(&Action::Leave { id: 1 }, None).unwrap();
+        assert!(runner.reports(net::local_now_ns()).is_empty());
+        let after = Card::channel(card.run_blocks(3), 0, 2);
+        // The first block fades (10 ms) rather than stopping dead; then nothing.
+        assert!(peak(&after[..48]) > 0.05, "cut rather than faded");
+        assert!(peak(&after[BLOCK - 48..BLOCK]) < 0.02, "not fading");
+        assert!(
+            after[BLOCK..].iter().all(|s| *s == 0.0),
+            "sound after the fade"
+        );
+        runner.stop_all();
+        sender.stop();
+    }
+
+    #[test]
+    fn a_dead_sink_is_reported_and_reopened() {
+        let Some(interface) = interface() else { return };
+        let first = TestSink::new(2, RATE);
+        let second = TestSink::new(8, RATE);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let opener: SinkOpener = {
+            let (first, second, calls) = (first.clone(), second.clone(), calls.clone());
+            Box::new(move || match calls.fetch_add(1, Ordering::Relaxed) {
+                0 => Ok(Box::new(first.clone()) as Box<dyn Sink>),
+                1 => Err("no device yet".to_string()),
+                _ => Ok(Box::new(second.clone()) as Box<dyn Sink>),
+            })
+        };
+        let mut runner = Runner::new(interface, opener);
+        assert!(runner.device_present());
+        assert!(!runner.check_device(), "a healthy sink is kept");
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+        first.fail("unplugged");
+        assert!(runner.check_device(), "the dead sink was kept");
+        assert!(!runner.device_present());
+        assert_eq!(runner.outputs(), None);
+        let why = runner.device_error().unwrap_or_default().to_string();
+        assert!(why.contains("unplugged"), "{why}");
+        let stream = StreamInfo {
+            name: "cielo runner dead".to_string(),
+            origin: interface,
+            session_id: 1,
+            session_version: 1,
+            destination: Ipv4Addr::new(239, 69, 251, 3),
+            port: 5113,
+            ttl: 32,
+            payload_type: 97,
+            encoding: paradiso::proto::pcm::Encoding::L24,
+            sample_rate: RATE,
+            channels: 2,
+            frames_per_packet: 48,
+            ref_clock: RefClock::Local,
+            media_clock_offset: Some(0),
+            source: None,
+        };
+        let refused = runner.apply(&join(&stream), Some(vec![Some(0)]));
+        assert_eq!(refused, Err("no output device".to_string()));
+        assert!(runner.reports(net::local_now_ns()).is_empty());
+
+        assert!(runner.check_device(), "not reopened");
+        assert!(runner.device_present());
+        assert_eq!(runner.outputs(), Some(8));
+        assert_eq!(runner.device_error(), None);
+        assert!(!runner.check_device());
+        assert_eq!(calls.load(Ordering::Relaxed), 3);
+        runner.stop_all();
+    }
+}

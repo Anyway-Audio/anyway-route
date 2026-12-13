@@ -265,7 +265,10 @@ impl Core {
         let mut copy = self.patch.clone();
         let lost = copy.set_map(id, map)?;
         self.commit(unix_ms, copy)?;
-        self.upsert(now_ms, unix_ms, id);
+        if let Some(sub) = self.patch.get(id).cloned() {
+            let acts = self.resolver.remap(now_ms, &sub);
+            self.apply(unix_ms, acts);
+        }
         for l in lost {
             self.upsert(now_ms, unix_ms, l);
         }
@@ -375,6 +378,11 @@ impl Core {
     /// The Join and Leave actions for the runner, oldest first.
     pub fn take_actions(&mut self) -> Vec<Action> {
         std::mem::take(&mut self.actions)
+    }
+
+    /// Whether notices are waiting, without taking them.
+    pub fn has_notices(&self) -> bool {
+        !self.notices.is_empty()
     }
 
     pub fn take_notices(&mut self) -> Vec<Notice> {

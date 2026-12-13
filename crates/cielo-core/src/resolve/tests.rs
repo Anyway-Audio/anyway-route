@@ -1097,3 +1097,89 @@ fn an_operator_rename_with_a_description_joins_it() {
     assert_eq!(joins(&acts), vec![&stage]);
     assert_eq!(sim.fine(1), Fine::Found);
 }
+
+// Task 5: what the runner needs from the resolver
+
+#[test]
+fn a_join_held_for_ptp_stays_found_until_its_session_starts() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let mut sim = sim(&[sub(1, "Desk Mix", Some(&s))]);
+    assert!(matches!(
+        sim.start[0],
+        Action::Join {
+            wait_for_ptp_ms: PTP_WAIT_MS,
+            ..
+        }
+    ));
+    // The runner holds the join until a lock or the end of the wait: no session, no failure.
+    let held = Report {
+        joined: false,
+        packet_age_ms: None,
+        playing: false,
+        ptp: None,
+        ptp_locked: false,
+        grandmaster_changed: false,
+        failed: None,
+        delay_ms: None,
+        counters: [0; 4],
+    };
+    for ms in (0..=PTP_WAIT_MS).step_by(500) {
+        sim.now = ms;
+        sim.report(1, held.clone());
+        sim.at(ms);
+        assert_eq!(sim.fine(1), Fine::Found, "at {ms} ms");
+    }
+    // The session starts and nothing comes: missing the usual time after that.
+    sim.now = PTP_WAIT_MS + 100;
+    sim.report(
+        1,
+        Report {
+            joined: true,
+            ptp: Some(false),
+            ..held
+        },
+    );
+    sim.at(PTP_WAIT_MS + MISSING_AFTER_MS);
+    assert_eq!(sim.fine(1), Fine::Found);
+    sim.at(PTP_WAIT_MS + MISSING_AFTER_MS + 101);
+    assert_eq!(sim.fine(1), Fine::Missing);
+}
+
+#[test]
+fn a_join_with_no_wait_is_missing_after_the_usual_time() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let mut stored = sub(1, "Desk Mix", Some(&s));
+    stored.last_ptp = false;
+    let mut sim = sim(&[stored]);
+    sim.at(MISSING_AFTER_MS + 1);
+    assert_eq!(sim.fine(1), Fine::Missing);
+}
+
+#[test]
+fn a_remap_of_a_joined_subscription_joins_it_again() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let mut sim = sim(&[sub(1, "Desk Mix", Some(&s))]);
+    sim.report(1, playing());
+    let mut remapped = sub(1, "Desk Mix", Some(&s));
+    remapped.map.push(MapEntry {
+        output: 3,
+        channel: 1,
+    });
+    let acts = sim.call(|r, now| r.remap(now, &remapped));
+    assert_eq!(joins(&acts), vec![&s], "{acts:?}");
+    assert_eq!(leaves(&acts), 0);
+    assert_eq!(sim.fine(1), Fine::Receiving);
+    // The same map again is no change.
+    let acts = sim.call(|r, now| r.remap(now, &remapped));
+    assert!(joins(&acts).is_empty(), "{acts:?}");
+}
+
+#[test]
+fn a_remap_of_a_subscription_not_joined_only_evaluates_it() {
+    let mut sim = sim(&[sub(1, "Desk Mix", None)]);
+    let mut remapped = sub(1, "Desk Mix", None);
+    remapped.map.pop();
+    let acts = sim.call(|r, now| r.remap(now, &remapped));
+    assert!(joins(&acts).is_empty(), "{acts:?}");
+    assert_eq!(sim.fine(1), Fine::Missing);
+}

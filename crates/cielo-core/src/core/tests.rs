@@ -427,3 +427,71 @@ fn a_poisoned_lock_is_recovered() {
     .join();
     assert!(lock(&shared).patch().subscriptions.is_empty());
 }
+
+#[test]
+fn has_notices_says_whether_any_wait_without_taking_them() {
+    let d = Dir::new("has-notices");
+    let mut c = open(&d);
+    c.take_notices();
+    assert!(!c.has_notices());
+    c.say(1_000, 0, "a line");
+    assert!(c.has_notices());
+    assert!(c.has_notices());
+    assert_eq!(c.take_notices().len(), 1);
+    assert!(!c.has_notices());
+}
+
+#[test]
+fn a_new_map_for_a_joined_subscription_joins_it_again() {
+    let d = Dir::new("remap-join");
+    let mut c = open(&d);
+    let st = stream("Stream A");
+    c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], Some(&st)))
+        .unwrap();
+    assert_eq!(c.take_actions().len(), 1);
+    c.set_map(
+        2,
+        2_000,
+        1,
+        vec![
+            MapEntry {
+                output: 1,
+                channel: 1,
+            },
+            MapEntry {
+                output: 2,
+                channel: 2,
+            },
+        ],
+    )
+    .unwrap();
+    let acts = c.take_actions();
+    assert!(
+        matches!(acts.as_slice(), [Action::Join { id: 1, .. }]),
+        "{acts:?}"
+    );
+}
+
+#[test]
+fn losing_an_output_to_another_subscription_does_not_join_again() {
+    let d = Dir::new("remap-lose");
+    let mut c = open(&d);
+    c.add(
+        1,
+        1_000,
+        sub(1, "Stream A", &[(1, 1), (2, 2)], Some(&stream("Stream A"))),
+    )
+    .unwrap();
+    c.take_actions();
+    c.add(
+        2,
+        2_000,
+        sub(2, "Stream B", &[(2, 1)], Some(&stream("Stream B"))),
+    )
+    .unwrap();
+    let acts = c.take_actions();
+    assert!(
+        matches!(acts.as_slice(), [Action::Join { id: 2, .. }]),
+        "the mixer hands output 2 over; subscription 1 plays on: {acts:?}"
+    );
+}
