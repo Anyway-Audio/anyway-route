@@ -12,8 +12,9 @@ publish = false
 paradiso-proto = "=0.1.0-alpha.3"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
-aes70-device = { version = "=0.1.0-alpha.4", features = ["tokio"] }
+aes70-device = "=0.1.0-alpha.5"
+aes70-net = { version = "=0.1.0-alpha.5", features = ["device"] }
 tokio = { version = "1", features = ["rt", "sync"] }
 
 [dev-dependencies]
-aes70-device = { version = "=0.1.0-alpha.4", features = ["tokio", "test-support"] }
+aes70-device = { version = "=0.1.0-alpha.5", features = ["test-support"] }
