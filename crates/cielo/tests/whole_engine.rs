@@ -2,8 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The engine without hardware: a test sink rendered by the test, a patch file in a temporary
-//! folder, real streams sent on the first network interface, and Core edits made directly.
+//! The engine without hardware: a test sink rendered by the test, a tone source for its sends,
+//! a patch file in a temporary folder, real streams sent on the first network interface, and
+//! Core edits made directly.
 
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream, UdpSocket};
@@ -17,8 +18,9 @@ use aes70_device::model::object_numbers::SUBSCRIPTION_MANAGER;
 use aes70_device::model::{
     oca_media_transport_application as mta, oca_subscription_manager as sm, EventId, MethodId,
     OcaEvent, OcaEventID, OcaIODirection, OcaMediaStreamCastMode, OcaMediaStreamEndpoint,
-    OcaMediaStreamEndpointState as EpState, OcaMediaStreamEndpointStatus, OcaMultiMap,
-    OcaNotificationDeliveryMode, OcaPortID, OcaSecurityType, OcaStatus, PropertyId,
+    OcaMediaStreamEndpointCommand as EpCommand, OcaMediaStreamEndpointState as EpState,
+    OcaMediaStreamEndpointStatus, OcaMultiMap, OcaNotificationDeliveryMode, OcaPortID,
+    OcaSecurityType, OcaStatus, PropertyId,
 };
 use aes70_device::ocp1::{
     decode_pdu, encode_pdu, Command, Framer, Params, Pdu, PropertyChangedRaw,
@@ -26,16 +28,22 @@ use aes70_device::ocp1::{
 use cielo::core::control::adaptation::{self, Adaptation};
 use cielo::core::control::{self, transport};
 use cielo::core::core::{lock, Core, Shared};
+use cielo::core::core::{NewPatch, NewSend};
 use cielo::core::patch::{MapEntry, PathEntry, Subscription};
 use cielo::core::resolve::Fine;
+use cielo::core::send_state::{SendClock, SendFine, SendRules};
 use cielo::core::store::Store;
 use cielo::engine::{Clock, Engine, EngineOptions};
 use cielo::runner::{Runner, SinkOpener};
+use cielo::send_runner::{SendPath, SessionSends};
 use cielo::sink::{Sink, TestSink};
-use paradiso::browse::Lookup;
+use cielo::source::{tone_hz, tone_level_db, SoundSource, ToneSource};
+use paradiso::browse::{Browser, Lookup, SessionKey, StreamEvent};
 use paradiso::clock::ClockModel;
 use paradiso::net;
-use paradiso::proto::sdp::StreamInfo;
+use paradiso::proto::sap::{self, SapPacket};
+use paradiso::proto::sdp::{Sdp, StreamInfo};
+use paradiso::receive_session::{ReceiveOptions, ReceiveSession};
 use paradiso::send_session::{SendConfig, SendSession, Tone};
 use paradiso_audio::{AddError, FeedConfig, FeedId, PlayerStats};
 
@@ -125,13 +133,9 @@ impl Sender {
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
-        let config = SendConfig {
-            name: name.to_string(),
-            destination: Some(group),
-            port,
-            channels: 2,
-            domain: 0,
-        };
+        let mut config = SendConfig::new(name, 2);
+        config.destination = Some(group);
+        config.port = port;
         let thread = std::thread::spawn(move || {
             let model = ClockModel::fixed(net::local_now_ns(), net::system_tai_ns());
             let mut session =
@@ -256,7 +260,16 @@ fn options(interface: Ipv4Addr, lookup: Lookup) -> EngineOptions {
         lookup,
         tick_ms: 50,
         clock: Clock::new(),
+        sends: SendRules::default(),
     }
+}
+
+/// A send path with no input device, for an engine that only receives.
+fn no_sends(interface: Ipv4Addr) -> Box<dyn SendPath> {
+    Box::new(SessionSends::new(
+        interface,
+        Box::new(|| Err("no input device in this test".to_string())),
+    ))
 }
 
 /// A DNS server address on this machine where nothing answers: discovery finds nothing.
@@ -281,6 +294,7 @@ fn a_subscription_added_while_running_is_heard() {
     let engine = Engine::start(
         core.clone(),
         Runner::new(interface, opener(&sink)),
+        no_sends(interface),
         options(interface, Lookup::Multicast),
         Box::new(move || {
             count.fetch_add(1, Ordering::Relaxed);
@@ -321,6 +335,7 @@ fn the_sender_stopping_is_missing_and_starting_again_is_heard() {
     let engine = Engine::start(
         core.clone(),
         Runner::new(interface, opener(&sink)),
+        no_sends(interface),
         options(interface, Lookup::Multicast),
         Box::new(|| {}),
     )
@@ -389,6 +404,7 @@ fn a_restarted_engine_plays_before_discovery_speaks() {
         let engine = Engine::start(
             core.clone(),
             Runner::new(interface, opener(&sink)),
+            no_sends(interface),
             options(interface, Lookup::Multicast),
             Box::new(|| {}),
         )
@@ -408,6 +424,7 @@ fn a_restarted_engine_plays_before_discovery_speaks() {
     let engine = Engine::start(
         core.clone(),
         Runner::new(interface, opener(&sink)),
+        no_sends(interface),
         options(interface, lookup),
         Box::new(|| {}),
     )
@@ -451,6 +468,7 @@ fn no_device_then_a_device() {
     let engine = Engine::start(
         core.clone(),
         Runner::new(interface, opener),
+        no_sends(interface),
         options(interface, lookup),
         Box::new(|| {}),
     )
@@ -529,7 +547,14 @@ impl Controller {
         .unwrap();
         self.stream.write_all(&pdu).unwrap();
         let mut bytes = [0u8; 4096];
+        let asked = Instant::now();
         loop {
+            assert!(
+                asked.elapsed() < DEADLINE,
+                "the face did not answer method {}.{} within {DEADLINE:?}",
+                method.level,
+                method.index
+            );
             while let Some(pdu) = self.framer.next_pdu().unwrap() {
                 let responses = match decode_pdu(&pdu).unwrap().pdu {
                     Pdu::Responses(responses) => responses,
@@ -582,17 +607,70 @@ impl Controller {
     }
 }
 
+/// An engine that is stopped within DEADLINE or the test fails, saying so: stopping joins the
+/// engine's thread, which waits for its sends to be withdrawn. It stops the engine when dropped
+/// too, so a test that fails does not wait on it for ever either.
+struct BoundedEngine(Option<Engine>);
+
+impl BoundedEngine {
+    fn new(engine: Engine) -> BoundedEngine {
+        BoundedEngine(Some(engine))
+    }
+
+    fn stop(self) {}
+}
+
+impl Drop for BoundedEngine {
+    fn drop(&mut self) {
+        let Some(engine) = self.0.take() else { return };
+        let (done, stopped) = mpsc::channel();
+        std::thread::spawn(move || {
+            drop(engine);
+            let _ = done.send(());
+        });
+        if stopped.recv_timeout(DEADLINE).is_err() {
+            let said = format!("the engine did not stop within {DEADLINE:?}");
+            if std::thread::panicking() {
+                eprintln!("{said}");
+            } else {
+                panic!("{said}");
+            }
+        }
+    }
+}
+
 /// The face served on 127.0.0.1 and the engine, sharing a clock, on one core.
 struct Served {
-    engine: Engine,
+    engine: BoundedEngine,
     server: tokio::task::JoinHandle<io::Result<()>>,
     addr: SocketAddr,
     transport: u32,
     sink: TestSink,
-    _dns: UdpSocket,
+    _dns: Option<UdpSocket>,
 }
 
 fn serve(rt: &tokio::runtime::Runtime, core: &Shared, interface: Ipv4Addr) -> Served {
+    let (dns, lookup) = silent_dns();
+    let mut served = serve_with(
+        rt,
+        core,
+        interface,
+        no_sends(interface),
+        lookup,
+        SendRules::default(),
+    );
+    served._dns = Some(dns);
+    served
+}
+
+fn serve_with(
+    rt: &tokio::runtime::Runtime,
+    core: &Shared,
+    interface: Ipv4Addr,
+    sends: Box<dyn SendPath>,
+    lookup: Lookup,
+    rules: SendRules,
+) -> Served {
     let clock = Clock::new();
     let face = control::build(core.clone(), Arc::new(move || clock.now()));
     let transport = face.transport.ono();
@@ -603,24 +681,25 @@ fn serve(rt: &tokio::runtime::Runtime, core: &Shared, interface: Ipv4Addr) -> Se
     let addr = server.local_addr();
     let server = rt.spawn(server.run());
     let sink = TestSink::new(OUTPUTS, RATE);
-    let (dns, lookup) = silent_dns();
     let engine = Engine::start(
         core.clone(),
         Runner::new(interface, opener(&sink)),
+        sends,
         EngineOptions {
             clock,
+            sends: rules,
             ..options(interface, lookup)
         },
         notify,
     )
     .expect("the engine starts");
     Served {
-        engine,
+        engine: BoundedEngine::new(engine),
         server,
         addr,
         transport,
         sink,
-        _dns: dns,
+        _dns: None,
     }
 }
 
@@ -762,6 +841,7 @@ fn a_fault_in_a_pass_is_said_and_the_engine_carries_on() {
     let engine = Engine::start(
         core.clone(),
         Runner::new(interface, opener),
+        no_sends(interface),
         options(interface, lookup),
         Box::new(|| {}),
     )
@@ -805,6 +885,7 @@ fn an_output_given_to_another_subscription_falls_silent_at_once() {
     let engine = Engine::start(
         core.clone(),
         Runner::new(interface, opener(&sink)),
+        no_sends(interface),
         options(interface, lookup),
         Box::new(|| {}),
     )
@@ -909,6 +990,7 @@ fn a_device_that_fails_is_said_lost_at_once_and_said_opened_again() {
     let engine = Engine::start(
         core.clone(),
         Runner::new(interface, opener),
+        no_sends(interface),
         options(interface, lookup),
         Box::new(|| {}),
     )
@@ -941,4 +1023,896 @@ fn a_device_that_fails_is_said_lost_at_once_and_said_opened_again() {
     let said = engine_lines(&core);
     assert!(said.iter().any(|l| l.contains("opened again")), "{said:?}");
     engine.stop();
+}
+
+// The send side: an engine sending from a tone source of four inputs (input k at -6k dBFS), on
+// the first interface, with the start options that send on any link on the engine's own clock,
+// so that the tests need neither a wired network nor a PTP master.
+
+/// Sends on any link, timed by the engine's own clock.
+const ANY_LINK: SendRules = SendRules {
+    allow_wifi: true,
+    clock: SendClock::Own,
+};
+const INPUTS: usize = 4;
+
+/// A core whose patch has four inputs and no default send, opened with ANY_LINK.
+fn send_core(dir: &Dir) -> Shared {
+    Arc::new(Mutex::new(Core::open_with(
+        Store::at(dir.0.join("patch.toml")),
+        None,
+        NewPatch {
+            name: "Cielo send test".to_string(),
+            device: None,
+            outputs: (1..=OUTPUTS).map(|n| format!("Out {n}")).collect(),
+            input_device: None,
+            inputs: (1..=INPUTS).map(|n| format!("In {n}")).collect(),
+            send_name: String::new(),
+        },
+        ANY_LINK,
+        true,
+        0,
+        unix_ms(),
+    )))
+}
+
+fn tone_sends(interface: Ipv4Addr) -> Box<dyn SendPath> {
+    let tone = ToneSource::new(INPUTS);
+    Box::new(SessionSends::new(
+        interface,
+        Box::new(move || Ok(Box::new(tone.clone()) as Box<dyn SoundSource>)),
+    ))
+}
+
+/// An engine that sends, and looks for streams with multicast (to see conflicts).
+fn start_sender(core: &Shared, interface: Ipv4Addr) -> Engine {
+    let sink = TestSink::new(OUTPUTS, RATE);
+    Engine::start(
+        core.clone(),
+        Runner::new(interface, opener(&sink)),
+        tone_sends(interface),
+        EngineOptions {
+            sends: ANY_LINK,
+            ..options(interface, Lookup::Multicast)
+        },
+        Box::new(|| {}),
+    )
+    .expect("the engine starts")
+}
+
+fn send_fine(core: &Shared, id: u32) -> Option<SendFine> {
+    lock(core).send_state(id).map(|s| s.fine)
+}
+
+/// Waits, without a card to render, until `what` holds.
+fn wait(limit: Duration, what: &str, mut done: impl FnMut() -> bool) {
+    let began = Instant::now();
+    while !done() {
+        assert!(began.elapsed() < limit, "{what}: not within {limit:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// What SAP shows on the interface, as a receiver sees it.
+struct Watcher {
+    browser: Browser,
+    events: Vec<StreamEvent>,
+    /// Every event seen since the log was last cleared, taken or not.
+    log: Vec<StreamEvent>,
+}
+
+impl Watcher {
+    fn start(interface: Ipv4Addr) -> Watcher {
+        Watcher {
+            browser: Browser::start(interface, &Lookup::Multicast).expect("SAP"),
+            events: Vec::new(),
+            log: Vec::new(),
+        }
+    }
+
+    /// Polls until an event `matches`; returns it.
+    fn until(&mut self, what: &str, mut matches: impl FnMut(&StreamEvent) -> bool) -> StreamEvent {
+        let began = Instant::now();
+        loop {
+            if let Some(i) = self.events.iter().position(&mut matches) {
+                let found = self.events.remove(i);
+                self.events.drain(..i);
+                return found;
+            }
+            self.events.clear();
+            assert!(
+                began.elapsed() < DEADLINE,
+                "{what}: not within {DEADLINE:?}"
+            );
+            self.browser.poll(&mut self.events).unwrap();
+            self.log.extend(self.events.iter().cloned());
+        }
+    }
+
+    /// Everything seen in `wait`.
+    fn during(&mut self, wait: Duration) -> Vec<StreamEvent> {
+        let mut seen = std::mem::take(&mut self.events);
+        let began = Instant::now();
+        while began.elapsed() < wait {
+            let from = seen.len();
+            self.browser.poll(&mut seen).unwrap();
+            self.log.extend(seen[from..].iter().cloned());
+        }
+        seen
+    }
+}
+
+/// The key a receiver knows a send's session by.
+fn key_of(interface: Ipv4Addr, session_id: u64) -> SessionKey {
+    SessionKey::Sap {
+        origin: interface.into(),
+        session_id,
+    }
+}
+
+fn found_at(event: &StreamEvent, key: &SessionKey) -> Option<StreamInfo> {
+    match event {
+        StreamEvent::Found { stream, key: k, .. } if k == key => Some(stream.clone()),
+        _ => None,
+    }
+}
+
+fn is_lost(event: &StreamEvent, key: &SessionKey) -> bool {
+    matches!(event, StreamEvent::Lost { key: k, .. } if k == key)
+}
+
+/// Adds an enabled send of `sources` named `name`; returns (id, session id, group).
+fn add_send(core: &Shared, now_ms: u64, name: &str, sources: Vec<u16>) -> (u32, u64, Ipv4Addr) {
+    let mut core = lock(core);
+    let id = core
+        .add_send(
+            now_ms,
+            unix_ms(),
+            NewSend {
+                name: name.to_string(),
+                sources,
+                enabled: true,
+            },
+        )
+        .unwrap();
+    let s = core.patch().send(id).unwrap().clone();
+    (id, s.session_id, s.group)
+}
+
+/// The level of each output over the last 100 ms of 200 ms more rendered, in dBFS.
+fn output_levels(card: &mut Card) -> Vec<f64> {
+    let start = card.out.len();
+    while card.out.len() < start + 20 * BLOCK * OUTPUTS {
+        card.run();
+    }
+    let last = &card.out[start + 10 * BLOCK * OUTPUTS..];
+    (0..OUTPUTS)
+        .map(|c| {
+            let peak = last
+                .iter()
+                .skip(c)
+                .step_by(OUTPUTS)
+                .fold(0.0f32, |p, s| p.max(s.abs()));
+            20.0 * f64::from(peak).log10()
+        })
+        .collect()
+}
+
+#[test]
+fn a_send_is_announced_as_stored_and_a_second_engine_hears_its_inputs_in_the_order_picked() {
+    let Some(interface) = interface() else { return };
+    let mut watcher = Watcher::start(interface);
+    let dir = Dir::new("send-heard");
+    let core = send_core(&dir);
+    let sender = start_sender(&core, interface);
+    let name = "cielo engine send heard";
+    let (id, session_id, group) = add_send(&core, sender.now_ms(), name, vec![3, 1]);
+    wait(DEADLINE, "sending", || {
+        send_fine(&core, id) == Some(SendFine::Sending)
+    });
+    let key = key_of(interface, session_id);
+    let event = watcher.until("announced", |e| found_at(e, &key).is_some());
+    let stream = found_at(&event, &key).unwrap();
+    assert_eq!(stream.name, name);
+    assert_eq!(stream.session_id, session_id);
+    assert_eq!((stream.destination, stream.port), (group, 5004));
+    assert_eq!(stream.channels, 2);
+    assert!(lock(&core).send_state(id).unwrap().sdp.is_some());
+
+    // A second engine subscribes by name: stream channel 1 to output 1, channel 2 to output 2.
+    let other = Dir::new("send-hearer");
+    let hearer = other.core(true);
+    let sink = TestSink::new(OUTPUTS, RATE);
+    let receiving = Engine::start(
+        hearer.clone(),
+        Runner::new(interface, opener(&sink)),
+        no_sends(interface),
+        options(interface, Lookup::Multicast),
+        Box::new(|| {}),
+    )
+    .expect("the engine starts");
+    let mut both = sub(name, None);
+    both.map = vec![
+        MapEntry {
+            output: 1,
+            channel: 1,
+        },
+        MapEntry {
+            output: 2,
+            channel: 2,
+        },
+    ];
+    lock(&hearer)
+        .add(receiving.now_ms(), unix_ms(), both)
+        .unwrap();
+    let mut card = Card::new(&sink);
+    card.until(DEADLINE, "receiving the send", || {
+        fine(&hearer) == Some(Fine::Receiving)
+    });
+    let levels = output_levels(&mut card);
+    // Channel 1 carries input 3 (-18 dBFS), channel 2 input 1 (-6 dBFS).
+    assert!((levels[0] - tone_level_db(2)).abs() < 1.0, "{levels:?}");
+    assert!((levels[1] - tone_level_db(0)).abs() < 1.0, "{levels:?}");
+    assert!(levels[2] == f64::NEG_INFINITY && levels[3] == f64::NEG_INFINITY);
+
+    receiving.stop();
+    sender.stop();
+    // Stopping the engine withdraws the send.
+    watcher.until("withdrawn at the stop", |e| is_lost(e, &key));
+}
+
+#[test]
+fn a_rename_keeps_the_session_and_a_disable_withdraws_it() {
+    let Some(interface) = interface() else { return };
+    let mut watcher = Watcher::start(interface);
+    let dir = Dir::new("send-rename");
+    let core = send_core(&dir);
+    let engine = start_sender(&core, interface);
+    let (id, session_id, group) =
+        add_send(&core, engine.now_ms(), "cielo engine send name", vec![1, 2]);
+    let key = key_of(interface, session_id);
+    watcher.until("announced", |e| found_at(e, &key).is_some());
+
+    watcher.log.clear();
+    lock(&core)
+        .rename_send(
+            engine.now_ms(),
+            unix_ms(),
+            id,
+            "cielo engine send renamed".into(),
+        )
+        .unwrap();
+    let event = watcher.until("announced under the new name", |e| {
+        found_at(e, &key).is_some_and(|s| s.name == "cielo engine send renamed")
+    });
+    let stream = found_at(&event, &key).unwrap();
+    assert_eq!((stream.session_id, stream.destination), (session_id, group));
+    watcher.during(Duration::from_millis(1_500));
+    assert!(
+        !watcher.log.iter().any(|e| is_lost(e, &key)),
+        "the rename withdrew the session: {:?}",
+        watcher.log
+    );
+    wait(DEADLINE, "sending again", || {
+        send_fine(&core, id) == Some(SendFine::Sending)
+    });
+
+    lock(&core)
+        .set_send_enabled(engine.now_ms(), unix_ms(), id, false)
+        .unwrap();
+    // Withdrawn at once, not left to time out.
+    let began = Instant::now();
+    watcher.until("withdrawn", |e| is_lost(e, &key));
+    assert!(
+        began.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        began.elapsed()
+    );
+    assert_eq!(send_fine(&core, id), Some(SendFine::Disabled));
+    engine.stop();
+}
+
+#[test]
+fn another_origin_at_a_sends_address_stops_it_and_a_repick_sends_it_at_a_new_one() {
+    let Some(interface) = interface() else { return };
+    let mut watcher = Watcher::start(interface);
+    let dir = Dir::new("send-conflict");
+    let core = send_core(&dir);
+    let engine = start_sender(&core, interface);
+    let (id, session_id, group) =
+        add_send(&core, engine.now_ms(), "cielo engine send clash", vec![1]);
+    let key = key_of(interface, session_id);
+    watcher.until("announced", |e| found_at(e, &key).is_some());
+    wait(DEADLINE, "sending", || {
+        send_fine(&core, id) == Some(SendFine::Sending)
+    });
+
+    // Another stream, under another session id, at the send's group and port.
+    let mut rival = Sender::start(interface, "cielo engine send rival", group, 5004);
+    assert_ne!(rival.stream.session_id, session_id);
+    wait(DEADLINE, "in conflict", || {
+        send_fine(&core, id) == Some(SendFine::Conflict)
+    });
+    watcher.until("the send withdrawn", |e| is_lost(e, &key));
+    let said: Vec<String> = lock(&core)
+        .history()
+        .newest(1000)
+        .into_iter()
+        .filter(|e| e.subscription == id)
+        .map(|e| e.line)
+        .collect();
+    assert!(said.iter().any(|l| l.contains("conflict")), "{said:?}");
+
+    let moved = lock(&core)
+        .repick_send_group(engine.now_ms(), unix_ms(), id)
+        .unwrap();
+    assert_ne!(moved, group);
+    wait(DEADLINE, "sending at the new address", || {
+        send_fine(&core, id) == Some(SendFine::Sending)
+    });
+    let event = watcher.until("announced at the new address", |e| {
+        found_at(e, &key).is_some_and(|s| s.destination == moved)
+    });
+    assert_eq!(found_at(&event, &key).unwrap().session_id, session_id);
+    rival.stop();
+    engine.stop();
+}
+
+#[test]
+fn a_restarted_engine_sends_the_same_session_to_the_same_address() {
+    let Some(interface) = interface() else { return };
+    let mut watcher = Watcher::start(interface);
+    let dir = Dir::new("send-restart");
+    let (id, session_id, group) = {
+        let core = send_core(&dir);
+        let engine = start_sender(&core, interface);
+        let added = add_send(&core, engine.now_ms(), "cielo engine send again", vec![2]);
+        wait(DEADLINE, "sending", || {
+            send_fine(&core, added.0) == Some(SendFine::Sending)
+        });
+        engine.stop();
+        added
+    };
+    let key = key_of(interface, session_id);
+    watcher.until("withdrawn at the stop", |e| is_lost(e, &key));
+
+    // The engine again, on the same file, with no further command.
+    let core = send_core(&dir);
+    let engine = start_sender(&core, interface);
+    let event = watcher.until("announced again", |e| found_at(e, &key).is_some());
+    let stream = found_at(&event, &key).unwrap();
+    assert_eq!(
+        (stream.session_id, stream.destination, stream.port),
+        (session_id, group, 5004)
+    );
+    wait(DEADLINE, "sending", || {
+        send_fine(&core, id) == Some(SendFine::Sending)
+    });
+    engine.stop();
+}
+
+// A send heard end to end, as strictly as the engine is run for real: Wi-Fi not allowed and the
+// engine's own clock, controlled over AES70 and received by a Paradiso session that reads what
+// the engine sent.
+//
+// These four tests use the loopback interface (127.0.0.1) and not the machine's first interface:
+// with Wi-Fi not allowed, a machine whose first interface is Wi-Fi could not send at all. The
+// engine treats an address in 127.0.0.0/8 as wired by rule (macOS does not say what kind of link
+// loopback is), and multicast sent out of loopback is heard on it on Linux, which is where these
+// tests run. GitHub's macOS runners do not deliver multicast to the sender's own machine, so the
+// four are on the macOS skip list of .github/workflows/ci.yml, as the other tests that hear
+// their own multicast are. They do not skip themselves: if they cannot send or hear here they
+// fail, saying what was not heard.
+
+/// Wi-Fi not allowed, the engine's own clock (no PTP master is needed).
+const STRICT: SendRules = SendRules {
+    allow_wifi: false,
+    clock: SendClock::Own,
+};
+
+/// A core whose patch has four inputs, the send name given ("" makes no default send), opened
+/// with STRICT.
+fn strict_core(dir: &Dir, send_name: &str) -> Shared {
+    Arc::new(Mutex::new(Core::open_with(
+        Store::at(dir.0.join("patch.toml")),
+        None,
+        NewPatch {
+            name: "Cielo send test".to_string(),
+            device: None,
+            outputs: (1..=OUTPUTS).map(|n| format!("Out {n}")).collect(),
+            input_device: None,
+            inputs: (1..=INPUTS).map(|n| format!("In {n}")).collect(),
+            send_name: send_name.to_string(),
+        },
+        STRICT,
+        true,
+        0,
+        unix_ms(),
+    )))
+}
+
+/// The face and an engine that sends from a tone source on loopback.
+fn serve_sender(rt: &tokio::runtime::Runtime, core: &Shared) -> Served {
+    let lo = Ipv4Addr::LOCALHOST;
+    serve_with(rt, core, lo, tone_sends(lo), Lookup::Multicast, STRICT)
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+/// AddEndpoint of an output endpoint named `name` whose stream channel k carries input
+/// `sources[k]` (from 1), enabled. Returns the endpoint's ID.
+fn add_send_over_aes70(
+    controller: &mut Controller,
+    transport: u32,
+    name: &str,
+    sources: &[u16],
+) -> u32 {
+    let endpoint = OcaMediaStreamEndpoint {
+        id_internal: 0,
+        id_external: Vec::new(),
+        direction: OcaIODirection::Output,
+        user_label: name.to_string(),
+        network_assignment_i_ds: Vec::new(),
+        stream_mode_capability_i_ds: Vec::new(),
+        clock_o_no: 0,
+        channel_map_dynamic: true,
+        channel_map: OcaMultiMap(
+            sources
+                .iter()
+                .enumerate()
+                .map(|(k, &input)| {
+                    (
+                        k as u16 + 1,
+                        OcaPortID {
+                            direction: OcaIODirection::Input,
+                            index: input,
+                        },
+                    )
+                })
+                .collect(),
+        ),
+        alignment_level: 0.0,
+        current_stream_mode: transport::no_stream_mode(),
+        security_type: OcaSecurityType::None,
+        stream_cast_mode: OcaMediaStreamCastMode::Unknown,
+        adaptation_data: Vec::new(),
+        redundant_set_id: 0,
+    };
+    let (added,): (OcaMediaStreamEndpoint,) = controller
+        .call(transport, mta::ADD_ENDPOINT, &(endpoint, EpState::Running))
+        .unwrap();
+    added.id_internal
+}
+
+/// What GetEndpoint says a send announces: the description in its adaptation data, once open.
+fn endpoint_sdp(controller: &mut Controller, transport: u32, id: u32) -> Option<String> {
+    let (endpoint,): (OcaMediaStreamEndpoint,) = controller
+        .call(transport, mta::GET_ENDPOINT, &(id,))
+        .unwrap();
+    let text = String::from_utf8(endpoint.adaptation_data).unwrap();
+    assert!(text.starts_with("cielo-send 1\n"), "{text}");
+    text.split_once("\n\n").map(|(_, sdp)| sdp.to_string())
+}
+
+/// Waits until the send is Running as AES70 says, and returns its description.
+fn running_sdp(controller: &mut Controller, transport: u32, id: u32) -> String {
+    wait(DEADLINE, "the send running", || {
+        controller.status(transport, id) == EpState::Running
+    });
+    endpoint_sdp(controller, transport, id).expect("a running send has its description")
+}
+
+/// Joins a described stream the way a receiver does, on the stream's own timing.
+fn receive(sdp: &str) -> ReceiveSession {
+    let stream = Sdp::parse(sdp).expect("the SDP parses").streams().remove(0);
+    ReceiveSession::start(
+        Ipv4Addr::LOCALHOST,
+        &stream,
+        None,
+        ReceiveOptions {
+            stream_clock: true,
+            ..ReceiveOptions::default()
+        },
+    )
+    .expect("the stream is joined")
+}
+
+/// 200 ms of the received audio of `channels` channels, read 100 ms behind the newest frame once 1.5 s have arrived:
+/// each channel's level in dBFS (from its RMS, so that it does not depend on where the peaks
+/// fall) and its pitch in Hz (from its rising zero crossings).
+fn heard(session: &ReceiveSession, channels: usize) -> Vec<(f64, f64)> {
+    const FRAMES: usize = 9_600;
+    let mut reader = session.reader();
+    wait(DEADLINE, "audio arriving", || reader.head().is_some());
+    let first = reader.head().unwrap();
+    wait(DEADLINE, "1.5 s of audio", || {
+        reader
+            .head()
+            .is_some_and(|head| head.wrapping_sub(first) as i32 >= 72_000)
+    });
+    let head = reader.head().unwrap();
+    let mut audio = vec![0f32; FRAMES * channels];
+    reader.read(head.wrapping_sub(FRAMES as u32 + 4_800), &mut audio);
+    (0..channels)
+        .map(|c| {
+            let samples: Vec<f64> = audio
+                .iter()
+                .skip(c)
+                .step_by(channels)
+                .map(|s| f64::from(*s))
+                .collect();
+            let rms = (samples.iter().map(|s| s * s).sum::<f64>() / samples.len() as f64).sqrt();
+            let level = 20.0 * (rms * std::f64::consts::SQRT_2).log10();
+            let rising = samples
+                .windows(2)
+                .filter(|w| w[0] < 0.0 && w[1] >= 0.0)
+                .count();
+            (level, rising as f64 / (FRAMES as f64 / f64::from(RATE)))
+        })
+        .collect()
+}
+
+/// What SAP carries on the interface, read raw: whether a deletion went by, and for which
+/// session, not only whether a receiver's directory dropped it.
+struct SapTap {
+    socket: UdpSocket,
+    /// (deletion, session id) of each packet seen, in order.
+    seen: Vec<(bool, u64)>,
+}
+
+impl SapTap {
+    fn start(interface: Ipv4Addr) -> SapTap {
+        let socket = net::open_receiver(sap::MULTICAST, sap::PORT, interface, true).expect("SAP");
+        SapTap {
+            socket,
+            seen: Vec::new(),
+        }
+    }
+
+    /// Reads what has arrived: until the socket has nothing more (it waits 50 ms for it), or
+    /// for 100 ms, so that a steady stream of other announcements cannot keep it here.
+    fn poll(&mut self) {
+        let mut buf = [0u8; 2048];
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_millis(100) {
+            let Ok((n, _)) = self.socket.recv_from(&mut buf) else {
+                break;
+            };
+            let Ok(packet) = SapPacket::parse(&buf[..n]) else {
+                continue;
+            };
+            if let Ok(sdp) = Sdp::parse(packet.payload) {
+                self.seen.push((packet.deletion, sdp.origin.session_id));
+            }
+        }
+    }
+
+    fn deleted(&self, session_id: u64) -> bool {
+        self.seen.contains(&(true, session_id))
+    }
+
+    fn announced(&self, session_id: u64) -> bool {
+        self.seen.contains(&(false, session_id))
+    }
+}
+
+/// The checks of one received channel: its level (dBFS) and pitch (Hz) are those of input
+/// `port` (from 0) of the tone source, to within 0.5 dB and 10 Hz.
+fn assert_carries(channel: usize, got: (f64, f64), port: u16) {
+    let (level, hz) = got;
+    assert!(
+        (level - tone_level_db(port)).abs() <= 0.5 && (hz - tone_hz(port)).abs() <= 10.0,
+        "channel {} is {level:.2} dBFS at {hz:.0} Hz; input {} is {:.0} dBFS at {:.0} Hz",
+        channel + 1,
+        port + 1,
+        tone_level_db(port),
+        tone_hz(port)
+    );
+}
+
+#[test]
+fn a_send_is_heard_in_its_channel_order() {
+    let dir = Dir::new("send-order");
+    let core = strict_core(&dir, "");
+    let rt = runtime();
+    let served = serve_sender(&rt, &core);
+    let mut controller = Controller::connect(served.addr);
+    let t = served.transport;
+    // Stream channel 1 carries input 3 and channel 2 input 1 (inputs count from 1; the tone
+    // source's ports from 0, so these are its ports 2 and 0: -18 dBFS at 2000 Hz, and -6 dBFS
+    // at 1000 Hz, so that a swap or a duplicated input cannot pass).
+    let id = add_send_over_aes70(&mut controller, t, "cielo engine send in order", &[3, 1]);
+    let sdp = running_sdp(&mut controller, t, id);
+    assert_eq!(Sdp::parse(&sdp).unwrap().streams()[0].channels, 2);
+    let session = receive(&sdp);
+    let got = heard(&session, 2);
+    assert_carries(0, got[0], 2);
+    assert_carries(1, got[1], 0);
+    // Both the level and the pitch of the two inputs differ, so a swap shows in either.
+    assert!((tone_level_db(2) - tone_level_db(0)).abs() > 6.0);
+    assert!((tone_hz(2) - tone_hz(0)).abs() > 500.0);
+    drop(session);
+    served.engine.stop();
+    served.server.abort();
+}
+
+/// The origin's session id and version, and the group and port, of a description.
+fn identity_of(sdp: &str) -> (u64, u64, Ipv4Addr, u16) {
+    let parsed = Sdp::parse(sdp).expect("the SDP parses");
+    let stream = parsed.streams().remove(0);
+    (
+        parsed.origin.session_id,
+        parsed.origin.session_version,
+        stream.destination,
+        stream.port,
+    )
+}
+
+#[test]
+fn a_restarted_engine_sends_with_the_same_session_and_group() {
+    let dir = Dir::new("send-restart-strict");
+    let rt = runtime();
+    let name = "cielo engine send restarted";
+    let (before, stored) = {
+        let core = strict_core(&dir, "");
+        let served = serve_sender(&rt, &core);
+        let mut controller = Controller::connect(served.addr);
+        let t = served.transport;
+        let id = add_send_over_aes70(&mut controller, t, name, &[2, 4]);
+        let sdp = running_sdp(&mut controller, t, id);
+        let stored = lock(&core).patch().send(id).unwrap().clone();
+        served.engine.stop();
+        served.server.abort();
+        (identity_of(&sdp), (id, stored))
+    };
+    let (id, stored) = stored;
+    assert_eq!(before.0, stored.session_id);
+    assert_eq!((before.2, before.3), (stored.group, stored.port));
+
+    // The engine again, on the same file, with no command: it sends by itself.
+    let core = strict_core(&dir, "");
+    let served = serve_sender(&rt, &core);
+    let mut controller = Controller::connect(served.addr);
+    let t = served.transport;
+    let sdp = running_sdp(&mut controller, t, id);
+    let after = identity_of(&sdp);
+    // The SDP version may rise (it is the time of the open); the session and the address do not.
+    assert_eq!(
+        (after.0, after.2, after.3),
+        (before.0, before.2, before.3),
+        "{before:?} then {after:?}"
+    );
+    assert!(after.1 >= before.1, "{before:?} then {after:?}");
+    // And it is heard: input 2 on channel 1, input 4 on channel 2.
+    let session = receive(&sdp);
+    let got = heard(&session, 2);
+    assert_carries(0, got[0], 1);
+    assert_carries(1, got[1], 3);
+    drop(session);
+    served.engine.stop();
+    served.server.abort();
+}
+
+#[test]
+fn a_disabled_send_is_withdrawn() {
+    a_send_is_withdrawn_by("send-withdrawn", false);
+}
+
+#[test]
+fn a_deleted_send_is_withdrawn() {
+    a_send_is_withdrawn_by("send-deleted", true);
+}
+
+/// A send that is heard is disabled (Stop over AES70) or deleted (DeleteEndpoint): a SAP
+/// deletion goes out within 2 s, the receiver's directory drops it and the packets stop.
+fn a_send_is_withdrawn_by(tag: &str, delete: bool) {
+    let lo = Ipv4Addr::LOCALHOST;
+    let mut tap = SapTap::start(lo);
+    let mut watcher = Watcher::start(lo);
+    let dir = Dir::new(tag);
+    let core = strict_core(&dir, "");
+    let rt = runtime();
+    let served = serve_sender(&rt, &core);
+    let mut controller = Controller::connect(served.addr);
+    let t = served.transport;
+    let id = add_send_over_aes70(&mut controller, t, "cielo engine send withdrawn", &[1, 2]);
+    let sdp = running_sdp(&mut controller, t, id);
+    let (session_id, ..) = identity_of(&sdp);
+    let key = key_of(lo, session_id);
+    watcher.until("announced", |e| found_at(e, &key).is_some());
+    tap.poll();
+    assert!(tap.announced(session_id) && !tap.deleted(session_id));
+    let session = receive(&sdp);
+    heard(&session, 2);
+    let reader = session.reader();
+    let moving = reader.head().unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_ne!(reader.head(), Some(moving), "no packets were arriving");
+
+    if delete {
+        let () = controller.call(t, mta::DELETE_ENDPOINT, &(id,)).unwrap();
+    } else {
+        let () = controller
+            .call(t, mta::APPLY_ENDPOINT_COMMAND, &(id, EpCommand::Stop))
+            .unwrap();
+    }
+    let began = Instant::now();
+    // A SAP deletion goes out, within 2 s, as the packets stop: not left to time out.
+    while !tap.deleted(session_id) {
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "no SAP deletion for the session within {:?}; seen {:?}",
+            began.elapsed(),
+            tap.seen
+        );
+        tap.poll();
+    }
+    watcher.until("the receiver's directory drops it", |e| is_lost(e, &key));
+    if delete {
+        assert!(lock(&core).patch().send(id).is_none() && send_fine(&core, id).is_none());
+    } else {
+        assert_eq!(controller.status(t, id), EpState::NotReady);
+        assert_eq!(send_fine(&core, id), Some(SendFine::Disabled));
+    }
+    // The packets have stopped: the newest frame received stands still.
+    std::thread::sleep(Duration::from_millis(300));
+    let stopped = reader.head();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        reader.head(),
+        stopped,
+        "packets still arriving after the withdrawal"
+    );
+    drop(session);
+    served.engine.stop();
+    served.server.abort();
+}
+
+/// A version 1 patch file: receiving only.
+const VERSION_1_FILE: &str = r#"version = 1
+name = "Example Engine"
+outputs = ["Out 1", "Out 2"]
+last_id = 1
+
+[[subscription]]
+id = 1
+label = "Desk"
+name = "Example Stream"
+enabled = true
+last_ptp = false
+redundant_set = 0
+
+[[subscription.path]]
+endpoint = 1
+"#;
+
+#[test]
+fn a_new_store_sends_the_default_stream_at_once() {
+    let lo = Ipv4Addr::LOCALHOST;
+    let mut watcher = Watcher::start(lo);
+    let dir = Dir::new("send-default");
+    let name = "cielo engine default send";
+    // A store made for the first time, with the computer's name and the inputs known, holds one
+    // enabled send of inputs 1 and 2.
+    let core = strict_core(&dir, name);
+    let (id, session_id) = {
+        let core = lock(&core);
+        assert_eq!(core.patch().sends.len(), 1);
+        let send = &core.patch().sends[0];
+        assert!(send.enabled && send.sources == [1, 2] && send.name == name);
+        (send.id, send.session_id)
+    };
+    // At start, the engine opens it and announces it, without a command, within 2 s (its own
+    // clock needs nothing to lock to).
+    let began = Instant::now();
+    let engine = BoundedEngine::new(
+        Engine::start(
+            core.clone(),
+            Runner::new(lo, opener(&TestSink::new(OUTPUTS, RATE))),
+            tone_sends(lo),
+            EngineOptions {
+                sends: STRICT,
+                ..options(lo, Lookup::Multicast)
+            },
+            Box::new(|| {}),
+        )
+        .expect("the engine starts"),
+    );
+    let key = key_of(lo, session_id);
+    let event = watcher.until("announced", |e| found_at(e, &key).is_some());
+    wait(DEADLINE, "sending", || {
+        send_fine(&core, id) == Some(SendFine::Sending)
+    });
+    assert!(
+        began.elapsed() < Duration::from_secs(2),
+        "the default send took {:?}",
+        began.elapsed()
+    );
+    assert_eq!(found_at(&event, &key).unwrap().name, name);
+    // It carries inputs 1 and 2, in that order.
+    let sdp = lock(&core).send_state(id).unwrap().sdp.clone().unwrap();
+    let session = receive(&sdp);
+    let got = heard(&session, 2);
+    assert_carries(0, got[0], 0);
+    assert_carries(1, got[1], 1);
+    drop(session);
+    engine.stop();
+
+    // A store migrated from version 1 is not given one (the ruling on the first open item: an
+    // existing patch is not made to send by itself).
+    let old = Dir::new("send-migrated");
+    std::fs::write(old.0.join("patch.toml"), VERSION_1_FILE).unwrap();
+    let migrated = strict_core(&old, name);
+    assert!(lock(&migrated).patch().sends.is_empty());
+    let engine = BoundedEngine::new(
+        Engine::start(
+            migrated.clone(),
+            Runner::new(lo, opener(&TestSink::new(OUTPUTS, RATE))),
+            tone_sends(lo),
+            EngineOptions {
+                sends: STRICT,
+                ..options(lo, Lookup::Multicast)
+            },
+            Box::new(|| {}),
+        )
+        .expect("the engine starts"),
+    );
+    std::thread::sleep(Duration::from_millis(2_500));
+    {
+        let core = lock(&migrated);
+        assert!(core.patch().sends.is_empty(), "a send was made");
+        assert!(core.send_state(2).is_none() && core.send_state(1).is_none());
+        assert_eq!(core.patch().version, 2);
+    }
+    engine.stop();
+    let saved = std::fs::read_to_string(old.0.join("patch.toml")).unwrap();
+    assert!(
+        saved.contains("version = 2") && !saved.contains("[[send]]"),
+        "{saved}"
+    );
+}
+
+/// Starts an engine on a core, sending from a tone source on loopback.
+fn start_on(core: &Shared) -> io::Result<Engine> {
+    let lo = Ipv4Addr::LOCALHOST;
+    Engine::start(
+        core.clone(),
+        Runner::new(lo, opener(&TestSink::new(OUTPUTS, RATE))),
+        tone_sends(lo),
+        EngineOptions {
+            sends: STRICT,
+            ..options(lo, Lookup::Multicast)
+        },
+        Box::new(|| {}),
+    )
+}
+
+#[test]
+fn a_second_engine_on_one_store_is_refused() {
+    let dir = Dir::new("send-two-engines");
+    let store = dir.0.join("patch.toml");
+    let first = start_on(&strict_core(&dir, "cielo engine twice")).expect("the first starts");
+    let first = BoundedEngine::new(first);
+    // The same store, in the same process: two engines would send one session id to one group
+    // and never see it as a clash.
+    let refused = match start_on(&strict_core(&dir, "cielo engine twice")) {
+        Ok(_) => panic!("a second engine started on the store"),
+        Err(e) => e.to_string(),
+    };
+    assert!(
+        refused.contains(store.to_str().unwrap()) && refused.contains("already"),
+        "{refused}"
+    );
+    // Another store is free, and this one is free again once the first has stopped.
+    let other = Dir::new("send-two-engines-other");
+    BoundedEngine::new(start_on(&strict_core(&other, "")).expect("another store starts")).stop();
+    first.stop();
+    BoundedEngine::new(start_on(&strict_core(&dir, "cielo engine twice")).expect("free again"))
+        .stop();
 }

@@ -183,6 +183,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "aes70-device",
  "aes70-net",
+ "libc",
  "paradiso-proto",
  "serde",
  "tokio",
@@ -671,9 +672,9 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "paradiso"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8281288365db7672e01dd5d1387529bc15103f302bbfc4cb69205c130c96911"
+checksum = "11ad401aafee8a9aa6a068c7c239dc723cd333fd745118a72308b53ca6ccc4a0"
 dependencies = [
  "if-addrs",
  "libc",
@@ -683,9 +684,9 @@ dependencies = [
 
 [[package]]
 name = "paradiso-audio"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e4d2e033539b4fdf3b7f1734ddc1dcd214b29ca3525c4f67b75ed269e41cd139"
+checksum = "a9e664675099bafa64eb77f8e5406b338195cec8df99a69bc06f6737d9b16613"
 dependencies = [
  "cpal",
  "paradiso",

@@ -7,13 +7,22 @@
 //! consequence (a state shown, a line of history, a session to start or stop) is recorded.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::Ipv4Addr;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::dropouts::{Counters, Dropouts, Sample};
 use crate::history::History;
-use crate::patch::{check_sdp, check_text, MapEntry, Patch, PatchError, Subscription};
+use crate::ident::{new_session_id, new_uid, random_u64};
+use crate::patch::{
+    check_sdp, check_text, Format, MapEntry, Patch, PatchError, SendStream, Subscription, MAX_TEXT,
+    SEND_PORT,
+};
 use crate::resolve::{Action, Report, Resolver, Sighting, State};
+use crate::send_state::{
+    Announced, ClockChange, DeviceState, LinkKind, PtpState, SendAction, SendMachine, SendReport,
+    SendRules, SendState,
+};
 use crate::store::{Loaded, Store};
 
 /// Why an edit was not made.
@@ -46,15 +55,52 @@ impl From<PatchError> for Refused {
 pub enum Notice {
     /// The set of subscriptions, or something a controller shows about one, was edited.
     Endpoints,
+    /// The set of sends, or something a controller shows about one, was edited.
+    Sends,
     /// The state of this subscription changed.
     Status(u32),
+    /// The state of this send changed.
+    SendStatus(u32),
+    /// The device states (see `Core::device_states`) changed.
+    Device,
     /// A history line with this sequence number was added.
     History(u64),
 }
 
+/// What a new patch is made of when there is no patch file yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewPatch {
+    /// The engine's name.
+    pub name: String,
+    /// Part of the sound output device's name; None = the default output.
+    pub device: Option<String>,
+    /// One name per output of the device.
+    pub outputs: Vec<String>,
+    /// Part of the sound input device's name; None = the default input.
+    pub input_device: Option<String>,
+    /// One name per input of the input device.
+    pub inputs: Vec<String>,
+    /// The name of the default send: the computer's name. Empty = not known, so no default
+    /// send is made (the core keeps it, for a default send made when inputs arrive later).
+    pub send_name: String,
+}
+
+/// What a controller gives to make a send; the core makes the rest (id, uid, session id, group).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewSend {
+    pub name: String,
+    /// Inputs, 1-based, in channel order.
+    pub sources: Vec<u16>,
+    pub enabled: bool,
+}
+
 pub struct Core {
     patch: Patch,
+    /// The name the default send will take (see NewPatch::send_name); empty = not known.
+    send_name: String,
     resolver: Resolver,
+    /// What each send should do and what state it is in.
+    sends: SendMachine,
     history: History,
     store: Store,
     /// The resolver's state for each subscription, with last heard filled in.
@@ -63,6 +109,8 @@ pub struct Core {
     heard: BTreeMap<u32, u64>,
     notices: Vec<Notice>,
     actions: Vec<Action>,
+    /// The send machine's Open, Close and Resync, for the runner.
+    send_actions: Vec<SendAction>,
     /// A save of remembered values failed and none has worked since; said once per streak.
     save_failing: bool,
     /// When each subscription's remembered values were last saved (now_ms).
@@ -70,6 +118,8 @@ pub struct Core {
     /// Subscriptions whose remembered values wait for a save, and when it is due.
     remember_waiting: BTreeSet<u32>,
     remember_due_ms: Option<u64>,
+    /// Where a group pick starts (see `Patch::pick_group`); random but for tests.
+    random: fn() -> u32,
     /// Dropouts and receive counts.
     dropouts: Dropouts,
 }
@@ -87,14 +137,49 @@ pub fn lock(shared: &Shared) -> MutexGuard<'_, Core> {
 
 impl Core {
     /// Loads the patch. Absent: a new patch from the arguments, saved. Unreadable: an empty
-    /// patch in memory, a loud history line, and no saving.
+    /// patch in memory, a loud history line, and no saving. A patch with no inputs.
     #[allow(clippy::too_many_arguments)]
     pub fn open(
-        mut store: Store,
+        store: Store,
         log: Option<&Path>,
         name: &str,
         device: Option<&str>,
         outputs: Vec<String>,
+        device_present: bool,
+        now_ms: u64,
+        unix_ms: u64,
+    ) -> Core {
+        let new = NewPatch {
+            name: name.to_string(),
+            device: device.map(str::to_string),
+            outputs,
+            input_device: None,
+            inputs: Vec::new(),
+            send_name: String::new(),
+        };
+        Core::open_with(
+            store,
+            log,
+            new,
+            SendRules::default(),
+            device_present,
+            now_ms,
+            unix_ms,
+        )
+    }
+
+    /// Loads the patch. Absent: a new patch from `new`, saved; it gets the default send (see
+    /// `Patch::default_send_decided` for exactly when) if the inputs and the name are given
+    /// now. A patch file that exists and has not decided it gets it the first time a start
+    /// gives the inputs and the name, unless it already holds a send; one that has decided
+    /// never does, so a send deleted stays deleted and a file from version 1 is not given
+    /// one. What is changed here is kept in memory only once it is saved. Unreadable: an empty patch in memory, a loud history
+    /// line, and no saving. `rules` are the send machine's start options: never stored.
+    pub fn open_with(
+        mut store: Store,
+        log: Option<&Path>,
+        new: NewPatch,
+        rules: SendRules,
         device_present: bool,
         now_ms: u64,
         unix_ms: u64,
@@ -106,15 +191,93 @@ impl Core {
                 notices.push(Notice::History(e.seq));
             }
         };
+        let fresh = |new: &NewPatch| {
+            let mut p = Patch::new(&new.name, new.device.as_deref(), new.outputs.clone());
+            p.input_device = new.input_device.clone();
+            p.inputs = new
+                .inputs
+                .iter()
+                .map(|i| i.chars().take(MAX_TEXT).collect())
+                .collect();
+            p
+        };
+        // Inputs are known when the caller named an input device or listed inputs; an empty
+        // list with the default device is "not asked for", and says nothing.
+        let inputs_known = new.input_device.is_some() || !new.inputs.is_empty();
+        let send_name = clean_send_name(&new.send_name);
         let patch = match store.load() {
-            Loaded::Patch(p) => p,
-            Loaded::Absent => {
-                let p = Patch::new(name, device, outputs);
-                if let Err(e) = store.save(&p) {
+            Loaded::Patch(mut p) => {
+                if let Some(v) = store.migrated_from() {
+                    let v1 = if store.v1_copy_taken() {
+                        "something already exists at patch.toml.v1, so the version 1 bytes are not copied there"
+                    } else {
+                        "and with the first save the version 1 bytes are copied, once, to patch.toml.v1"
+                    };
                     say(
                         &mut history,
-                        format!("the new patch could not be saved: {e}"),
+                        format!(
+                            "the patch file is version {v}; read as version {}, with no sends, and written so with the next save (the old file is kept as patch.toml.previous; {v1})",
+                            p.version
+                        ),
                     );
+                }
+                // A store made without inputs known takes them when a later start knows them.
+                // Memory follows the disk: the settled patch replaces the loaded one only
+                // once it is saved, so a send that was not saved is never in use.
+                if !p.default_send_decided && inputs_known {
+                    let mut settled = p.clone();
+                    if settled.inputs.is_empty() {
+                        // The device and its inputs go together.
+                        settled.inputs = fresh(&new).inputs;
+                        settled.input_device = new.input_device.clone();
+                    }
+                    let lines = settle_default_send(
+                        &mut settled,
+                        &send_name,
+                        true,
+                        &BTreeSet::new(),
+                        pick_start,
+                    );
+                    if settled != p {
+                        match store.save(&settled) {
+                            Ok(()) => {
+                                p = settled;
+                                for line in lines {
+                                    say(&mut history, line);
+                                }
+                            }
+                            Err(e) => say(
+                                &mut history,
+                                format!("the default send could not be saved ({e}); it is made at the next start that can save"),
+                            ),
+                        }
+                    }
+                }
+                p
+            }
+            Loaded::Absent => {
+                let mut p = fresh(&new);
+                let mut settled = p.clone();
+                let lines = settle_default_send(
+                    &mut settled,
+                    &send_name,
+                    inputs_known,
+                    &BTreeSet::new(),
+                    pick_start,
+                );
+                match store.save(&settled) {
+                    Ok(()) => {
+                        p = settled;
+                        for line in lines {
+                            say(&mut history, line);
+                        }
+                    }
+                    // The new patch stays as it was made, without the send: it is made at
+                    // the next start that can save, never two different ones.
+                    Err(e) => say(
+                        &mut history,
+                        format!("the new patch could not be saved: {e}"),
+                    ),
                 }
                 p
             }
@@ -125,27 +288,47 @@ impl Core {
                         "the patch file could not be read ({why}); starting with an empty patch and leaving the file alone"
                     ),
                 );
-                Patch::new(name, device, outputs)
+                let mut p = fresh(&new);
+                // Nothing is saved, so nothing is decided.
+                p.default_send_decided = true;
+                p
             }
         };
         let (resolver, acts) = Resolver::new(&patch.subscriptions, device_present, now_ms);
+        let (sends, send_acts) = SendMachine::new(&patch.sends, rules, now_ms);
         let mut core = Core {
             patch,
+            send_name,
             resolver,
+            sends,
             history,
             store,
             states: BTreeMap::new(),
             heard: BTreeMap::new(),
             notices,
             actions: Vec::new(),
+            send_actions: Vec::new(),
             save_failing: false,
             remember_saved: BTreeMap::new(),
             remember_waiting: BTreeSet::new(),
             remember_due_ms: None,
+            random: pick_start,
             dropouts: Dropouts::new(),
         };
         core.apply(now_ms, unix_ms, acts);
+        core.apply_sends(unix_ms, send_acts);
         core
+    }
+
+    /// Fixes where group picks start, so that a test can tell what is picked.
+    #[cfg(test)]
+    pub(crate) fn set_random(&mut self, random: fn() -> u32) {
+        self.random = random;
+    }
+
+    /// Where the patch file is.
+    pub fn store_path(&self) -> &Path {
+        self.store.path()
     }
 
     pub fn patch(&self) -> &Patch {
@@ -159,6 +342,37 @@ impl Core {
 
     pub fn history(&self) -> &History {
         &self.history
+    }
+
+    /// The send machine's state for a send.
+    pub fn send_state(&self, id: u32) -> Option<&SendState> {
+        self.sends.state(id)
+    }
+
+    /// The device states the send machine holds (extension codes, `DeviceState::code`).
+    pub fn device_states(&self) -> &[DeviceState] {
+        self.sends.device_states()
+    }
+
+    /// Takes what the send machine said: notes the changes, keeps Open, Close and Resync.
+    fn apply_sends(&mut self, unix_ms: u64, acts: Vec<SendAction>) {
+        for act in acts {
+            match act {
+                SendAction::Changed { id, .. } => self.notices.push(Notice::SendStatus(id)),
+                SendAction::Say { id, line } => self.say(unix_ms, id, line),
+                SendAction::Device { .. } => self.notices.push(Notice::Device),
+                for_runner => self.send_actions.push(for_runner),
+            }
+        }
+    }
+
+    /// Tells the send machine of a send as the patch now holds it.
+    fn upsert_send(&mut self, now_ms: u64, unix_ms: u64, id: u32) {
+        let Some(s) = self.patch.send(id).cloned() else {
+            return;
+        };
+        let acts = self.sends.upsert(now_ms, &s);
+        self.apply_sends(unix_ms, acts);
     }
 
     /// Saves a changed copy of the patch; only if that works does it replace the patch.
@@ -362,6 +576,104 @@ impl Core {
         Ok(())
     }
 
+    /// Adds a send: its id comes from `patch().next_id()`, and its uid, session id and group
+    /// are made here, once, and never change. Returns the id.
+    /// The group is one no send uses and no stream announced on the network uses.
+    pub fn add_send(&mut self, now_ms: u64, unix_ms: u64, s: NewSend) -> Result<u32, Refused> {
+        let mut copy = self.patch.clone();
+        let announced = self.sends.announced_groups();
+        let send = make_send(&copy, s, &announced, &mut || (self.random)());
+        let id = send.id;
+        copy.add_send(send)?;
+        self.commit(unix_ms, copy)?;
+        self.upsert_send(now_ms, unix_ms, id);
+        self.notices.push(Notice::Sends);
+        Ok(id)
+    }
+
+    pub fn remove_send(&mut self, now_ms: u64, unix_ms: u64, id: u32) -> Result<(), Refused> {
+        let mut copy = self.patch.clone();
+        copy.remove_send(id)?;
+        self.commit(unix_ms, copy)?;
+        let acts = self.sends.remove(now_ms, id);
+        self.apply_sends(unix_ms, acts);
+        self.notices.push(Notice::Sends);
+        Ok(())
+    }
+
+    /// Edits one send in a copy of the patch and saves. The name it checks is the send's own;
+    /// the sources are checked against the inputs.
+    fn edit_send(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        id: u32,
+        change: impl FnOnce(&mut SendStream),
+    ) -> Result<(), Refused> {
+        let mut copy = self.patch.clone();
+        let send = copy.send_mut(id).ok_or(PatchError::UnknownId(id))?;
+        change(send);
+        let send = send.clone();
+        send.check()?;
+        copy.check_sources(&send.sources)?;
+        if copy.sends.iter().any(|o| o.id != id && o.name == send.name) {
+            return Err(PatchError::DuplicateSendName.into());
+        }
+        self.commit(unix_ms, copy)?;
+        self.upsert_send(now_ms, unix_ms, id);
+        self.notices.push(Notice::Sends);
+        Ok(())
+    }
+
+    pub fn set_send_enabled(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        id: u32,
+        on: bool,
+    ) -> Result<(), Refused> {
+        self.edit_send(now_ms, unix_ms, id, |s| s.enabled = on)
+    }
+
+    /// The only edit that changes a send's name.
+    pub fn rename_send(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        id: u32,
+        name: String,
+    ) -> Result<(), Refused> {
+        self.edit_send(now_ms, unix_ms, id, |s| s.name = name)
+    }
+
+    /// A person re-picks a send's group: a new one, picked as at creation (no send uses it, no
+    /// stream announced on the network uses it), saved; the only edit besides creation that
+    /// sets a group. The port, uid, session id and name stay. Returns the new group.
+    pub fn repick_send_group(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        id: u32,
+    ) -> Result<Ipv4Addr, Refused> {
+        if self.patch.send(id).is_none() {
+            return Err(PatchError::UnknownId(id).into());
+        }
+        let announced = self.sends.announced_groups();
+        let group = self.patch.pick_group(&announced, &mut || (self.random)());
+        self.edit_send(now_ms, unix_ms, id, |s| s.group = group)?;
+        Ok(group)
+    }
+
+    pub fn set_send_sources(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        id: u32,
+        sources: Vec<u16>,
+    ) -> Result<(), Refused> {
+        self.edit_send(now_ms, unix_ms, id, |s| s.sources = sources)
+    }
+
     /// Edits one subscription in a copy of the patch, saves, and tells the resolver if asked.
     fn edit(
         &mut self,
@@ -469,6 +781,76 @@ impl Core {
         Ok(())
     }
 
+    /// The names of the sound input device's inputs, set once: only while the patch has none (a
+    /// send's sources count them, so they are not changed under it). The same names again
+    /// change nothing. Saved, with a history line. In a store whose default send is not yet
+    /// decided, this is the moment it is: made (from the name given at open) or, with no input
+    /// at all, decided against, said once.
+    pub fn set_inputs(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        names: Vec<String>,
+    ) -> Result<(), Refused> {
+        if names != self.patch.inputs && !self.patch.inputs.is_empty() {
+            return Err(PatchError::InputsFixed.into());
+        }
+        for n in &names {
+            check_text("input", n)?;
+        }
+        let mut copy = self.patch.clone();
+        let count = names.len();
+        copy.inputs = names;
+        let announced = self.sends.announced_groups();
+        let lines = settle_default_send(&mut copy, &self.send_name, true, &announced, self.random);
+        if copy == self.patch {
+            return Ok(());
+        }
+        let made = copy.sends.len() != self.patch.sends.len();
+        let set = copy.inputs != self.patch.inputs;
+        self.commit(unix_ms, copy)?;
+        if set && count > 0 {
+            self.say(
+                unix_ms,
+                0,
+                format!("the sound input device has {count} inputs; saved"),
+            );
+        }
+        for line in lines {
+            self.say(unix_ms, 0, line);
+        }
+        if made {
+            let ids: Vec<u32> = self.patch.sends.iter().map(|s| s.id).collect();
+            for id in ids {
+                self.upsert_send(now_ms, unix_ms, id);
+            }
+            self.notices.push(Notice::Sends);
+        }
+        Ok(())
+    }
+
+    /// The sound input device the program was told to use, when it is not the one the patch
+    /// names: saved, with a history line.
+    pub fn set_input_device(&mut self, unix_ms: u64, d: Option<String>) -> Result<(), Refused> {
+        if d == self.patch.input_device {
+            return Ok(());
+        }
+        if let Some(d) = &d {
+            check_text("input device", d)?;
+        }
+        let mut copy = self.patch.clone();
+        copy.input_device = d.clone();
+        self.commit(unix_ms, copy)?;
+        let line = match d {
+            Some(d) => {
+                format!("the sound input device is now \"{d}\", as the program was told; saved")
+            }
+            None => "the sound input device is now the default input; saved".to_string(),
+        };
+        self.say(unix_ms, 0, line);
+        Ok(())
+    }
+
     pub fn found(&mut self, now_ms: u64, unix_ms: u64, sighting: Sighting) {
         let acts = self.resolver.found(now_ms, sighting);
         self.apply(now_ms, unix_ms, acts);
@@ -520,6 +902,73 @@ impl Core {
         for (id, line) in self.dropouts.tick(now_ms, unix_ms) {
             self.say(unix_ms, id, line);
         }
+        let acts = self.sends.tick(now_ms);
+        self.apply_sends(unix_ms, acts);
+    }
+
+    /// The send interface's link (see `LinkKind`).
+    pub fn send_link(&mut self, now_ms: u64, unix_ms: u64, kind: LinkKind) {
+        let acts = self.sends.link(now_ms, kind);
+        self.apply_sends(unix_ms, acts);
+    }
+
+    /// What the clock service says of PTP.
+    pub fn send_clock(&mut self, now_ms: u64, unix_ms: u64, ptp: PtpState) {
+        let acts = self.sends.clock(now_ms, ptp);
+        self.apply_sends(unix_ms, acts);
+    }
+
+    /// The time sends are timed by slewed or stepped.
+    pub fn send_clock_changed(&mut self, now_ms: u64, unix_ms: u64, how: ClockChange) {
+        let acts = self.sends.clock_changed(now_ms, how);
+        self.apply_sends(unix_ms, acts);
+    }
+
+    /// The input device's inputs; None = no input device.
+    pub fn send_source(&mut self, now_ms: u64, unix_ms: u64, channels: Option<usize>) {
+        let acts = self.sends.source(now_ms, channels);
+        self.apply_sends(unix_ms, acts);
+    }
+
+    /// The engine holds a send's open back for a moment (the clock's lock is lost and being
+    /// waited for): the send waits Opening and does not fail as a stall.
+    pub fn send_open_waits(&mut self, now_ms: u64, id: u32) {
+        self.sends.open_waits(now_ms, id);
+    }
+
+    /// What the runner observed of an open send.
+    pub fn send_report(&mut self, now_ms: u64, unix_ms: u64, id: u32, report: SendReport) {
+        let acts = self.sends.report(now_ms, id, report);
+        self.apply_sends(unix_ms, acts);
+    }
+
+    /// A stream announced on the network, as the browser sees it (a send's clash is found so).
+    pub fn send_announced(&mut self, now_ms: u64, unix_ms: u64, a: Announced) {
+        let acts = self.sends.announced(now_ms, a);
+        self.apply_sends(unix_ms, acts);
+    }
+
+    /// Every stream of one announcement, under `key`: they replace what was held under it.
+    pub fn send_announced_streams(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        key: &str,
+        streams: Vec<Announced>,
+    ) {
+        let acts = self.sends.announced_streams(now_ms, key, streams);
+        self.apply_sends(unix_ms, acts);
+    }
+
+    /// The groups of every stream announced on the network that the send machine holds.
+    pub fn send_announced_groups(&self) -> std::collections::BTreeSet<std::net::Ipv4Addr> {
+        self.sends.announced_groups()
+    }
+
+    /// The announcement under this key was withdrawn or timed out.
+    pub fn send_withdrawn(&mut self, now_ms: u64, unix_ms: u64, key: &str) {
+        let acts = self.sends.withdrawn(now_ms, key);
+        self.apply_sends(unix_ms, acts);
     }
 
     pub fn device(&mut self, now_ms: u64, unix_ms: u64, present: bool) {
@@ -539,6 +988,11 @@ impl Core {
         std::mem::take(&mut self.actions)
     }
 
+    /// The send machine's Open, Close and Resync actions for the runner, oldest first.
+    pub fn take_send_actions(&mut self) -> Vec<SendAction> {
+        std::mem::take(&mut self.send_actions)
+    }
+
     /// Whether notices are waiting, without taking them.
     pub fn has_notices(&self) -> bool {
         !self.notices.is_empty()
@@ -546,6 +1000,96 @@ impl Core {
 
     pub fn take_notices(&mut self) -> Vec<Notice> {
         std::mem::take(&mut self.notices)
+    }
+}
+
+/// The computer's name as a send's name: no control characters, at most MAX_TEXT characters.
+fn clean_send_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_TEXT)
+        .collect()
+}
+
+/// Settles the default send of a patch that has not decided it (its group not one in `announced`,
+/// which is empty at open: nothing has been heard yet) (see
+/// `Patch::default_send_decided`): with inputs known and none, decides against it (said); with
+/// inputs and a name, makes it (inputs 1 and 2, or 1 alone) unless the patch already holds a
+/// send, in which case it only decides, saying nothing; otherwise waits. Returns the history
+/// lines. A patch that is decided is left as it is, for good.
+fn settle_default_send(
+    p: &mut Patch,
+    name: &str,
+    inputs_known: bool,
+    announced: &BTreeSet<Ipv4Addr>,
+    random: fn() -> u32,
+) -> Vec<String> {
+    if p.default_send_decided || !inputs_known {
+        return Vec::new();
+    }
+    if p.inputs.is_empty() {
+        p.default_send_decided = true;
+        return vec!["the sound input device has no input, so there is no send".to_string()];
+    }
+    if name.is_empty() {
+        return Vec::new();
+    }
+    if !p.sends.is_empty() {
+        // A person made a send first: the endpoint is on air already.
+        p.default_send_decided = true;
+        return Vec::new();
+    }
+    let sources: Vec<u16> = (1..=p.inputs.len().min(2) as u16).collect();
+    let send = make_send(
+        p,
+        NewSend {
+            name: name.to_string(),
+            sources,
+            enabled: true,
+        },
+        announced,
+        &mut || random(),
+    );
+    let line = format!(
+        "made the default send \"{}\" of inputs {:?} to {}:{}",
+        send.name, send.sources, send.group, send.port
+    );
+    // With no send, the send limit and a name clash cannot arise, and the name is clean and
+    // not empty; only an id counter at its top could refuse, which no file or edit reaches in
+    // practice. If it happens the store stays undecided, so a later start can try again.
+    match p.add_send(send) {
+        Ok(()) => {
+            p.default_send_decided = true;
+            vec![line]
+        }
+        Err(e) => vec![format!("the default send could not be made: {e}")],
+    }
+}
+
+/// Where a group pick starts: random.
+fn pick_start() -> u32 {
+    random_u64() as u32
+}
+
+/// A send made from what a controller gave: the next id, and a uid, session id and group no
+/// other send has; the group is not one in `announced` either (see `Patch::pick_group`).
+fn make_send(
+    patch: &Patch,
+    s: NewSend,
+    announced: &BTreeSet<Ipv4Addr>,
+    random: &mut dyn FnMut() -> u32,
+) -> SendStream {
+    let taken: Vec<u64> = patch.sends.iter().map(|o| o.session_id).collect();
+    SendStream {
+        id: patch.next_id(),
+        uid: new_uid(),
+        session_id: new_session_id(&taken),
+        name: s.name,
+        enabled: s.enabled,
+        group: patch.pick_group(announced, random),
+        port: SEND_PORT,
+        sources: s.sources,
+        format: Format::default(),
     }
 }
 

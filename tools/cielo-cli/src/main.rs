@@ -14,12 +14,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cielo::core::control;
-use cielo::core::core::{lock, Core, Shared};
+use cielo::core::core::{lock, Core, NewPatch, Shared};
 use cielo::core::resolve::RETRY_MS;
+use cielo::core::send_state::{SendClock, SendRules};
 use cielo::core::store::{default_path, Loaded, Store};
 use cielo::engine::{Clock, Engine, EngineOptions};
 use cielo::runner::{Runner, SinkOpener};
+use cielo::send_runner::{SessionSends, SEND_DOMAIN};
 use cielo::sink::{DeviceSink, Sink};
+use cielo::source::{DeviceSource, SoundSource, SourceOpener};
 use clap::{Args, Parser, Subcommand};
 use paradiso::browse::Lookup;
 
@@ -27,7 +30,7 @@ use paradiso::browse::Lookup;
 #[command(
     name = "cielo",
     version,
-    about = "Receives AES67 streams as an AES70 controller patches them"
+    about = "Receives and sends AES67 streams as an AES70 controller patches them"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -38,7 +41,7 @@ struct Cli {
 enum Command {
     /// Runs the engine and its AES70 server until Ctrl-C
     Run(Run),
-    /// Lists the output devices
+    /// Lists the output and input devices
     Devices,
 }
 
@@ -51,6 +54,18 @@ struct Run {
     /// patch when it differs (the default output when neither names one)
     #[arg(long)]
     device: Option<String>,
+    /// Part of the sound input device's name, which the sends are fed from; the patch's input
+    /// device when not given, and saved to the patch when it differs (the default input when
+    /// neither names one)
+    #[arg(long)]
+    input_device: Option<String>,
+    /// Send on a network that is not wired (Wi-Fi, or a link whose kind is not known), on the
+    /// engine's own clock, marked high latency. Not saved: only for this run
+    #[arg(long)]
+    send_on_wifi: bool,
+    /// Time the sends by the engine's own clock, not by PTP. Not saved: only for this run
+    #[arg(long)]
+    send_own_clock: bool,
     /// The patch file (the default place for this system when not given)
     #[arg(long)]
     patch: Option<PathBuf>,
@@ -69,6 +84,20 @@ struct Run {
 }
 
 impl Run {
+    /// The send machine's start options.
+    fn send_rules(&self) -> SendRules {
+        SendRules {
+            allow_wifi: self.send_on_wifi,
+            clock: if self.send_own_clock {
+                SendClock::Own
+            } else {
+                SendClock::Ptp {
+                    domain: SEND_DOMAIN,
+                }
+            },
+        }
+    }
+
     fn lookup(&self) -> Lookup {
         match (self.dns_server, &self.dns_domain) {
             (Some(server), Some(domain)) => Lookup::Dns {
@@ -137,6 +166,73 @@ fn opener(first: Option<DeviceSink>, device: Option<String>) -> SinkOpener {
     })
 }
 
+/// Opens the input device, to learn its inputs. Handed on to the sends' first open, as the
+/// sound device is to the runner's.
+fn probe_input(device: Option<&str>) -> Result<DeviceSource, String> {
+    DeviceSource::open(device)
+}
+
+/// The sends' way of opening the input device: the probed one first, then fresh opens.
+fn source_opener(first: Option<DeviceSource>, device: Option<String>) -> SourceOpener {
+    let mut first = first;
+    Box::new(move || match first.take() {
+        Some(source) => Ok(Box::new(source) as Box<dyn SoundSource>),
+        None => DeviceSource::open(device.as_deref()).map(|s| Box::new(s) as Box<dyn SoundSource>),
+    })
+}
+
+/// The name of the default send: the computer's name. On macOS the name the user gave it
+/// (`scutil --get ComputerName`), whole; on Linux the host name, up to its first dot;
+/// otherwise, or when neither says, "Cielo".
+fn send_name() -> String {
+    #[cfg(target_os = "macos")]
+    let name = std::process::Command::new("scutil")
+        .args(["--get", "ComputerName"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok());
+    #[cfg(target_os = "macos")]
+    let kind = NameKind::Computer;
+    #[cfg(target_os = "linux")]
+    let name = std::fs::read_to_string("/proc/sys/kernel/hostname").ok();
+    #[cfg(not(target_os = "macos"))]
+    let kind = NameKind::Host;
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let name: Option<String> = None;
+    computer_name(name.as_deref(), kind)
+}
+
+/// What a system calls the computer. Each system's build makes one of the two.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(test), allow(dead_code))]
+enum NameKind {
+    /// A name a person gave it, which may hold dots ("Studio 2.0"): kept whole.
+    Computer,
+    /// A host name, perhaps with its domain: cut at the first dot.
+    Host,
+}
+
+/// The computer's name as a send's name, trimmed (a host name up to its first dot); "Cielo"
+/// when empty.
+fn computer_name(said: Option<&str>, kind: NameKind) -> String {
+    let said = said.unwrap_or("").trim();
+    let name = match kind {
+        NameKind::Computer => said,
+        NameKind::Host => said.split('.').next().unwrap_or("").trim(),
+    };
+    if name.is_empty() {
+        "Cielo".to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+/// "In 1" to "In n": the inputs of a new patch.
+fn input_names(channels: usize) -> Vec<String> {
+    (1..=channels).map(|n| format!("In {n}")).collect()
+}
+
 fn devices() -> ExitCode {
     match paradiso_audio::list_devices() {
         Ok(()) => ExitCode::SUCCESS,
@@ -147,12 +243,13 @@ fn devices() -> ExitCode {
     }
 }
 
-/// The core, opened on the patch file: a new patch names its outputs from the device.
+/// The core, opened on the patch file: a new patch names its outputs from the device and its
+/// inputs from the input device, and gets the default send.
 fn open_core(
     run: &Run,
-    device: Option<&str>,
+    (device, input_device): (Option<&str>, Option<&str>),
     store: Store,
-    sound: &Result<DeviceSink, String>,
+    (sound, input): (&Result<DeviceSink, String>, &Result<DeviceSource, String>),
     clock: Clock,
 ) -> Result<Shared, String> {
     let exists = store.path().exists();
@@ -167,12 +264,21 @@ fn open_core(
     };
     let (now_ms, unix_ms) = clock.now();
     let log = log_path(store.path());
-    Ok(Arc::new(Mutex::new(Core::open(
+    let new = NewPatch {
+        name: run.name.clone(),
+        device: device.map(str::to_string),
+        outputs,
+        input_device: input_device.map(str::to_string),
+        inputs: input
+            .as_ref()
+            .map_or(Vec::new(), |i| input_names(i.channels())),
+        send_name: send_name(),
+    };
+    Ok(Arc::new(Mutex::new(Core::open_with(
         store,
         Some(&log),
-        &run.name,
-        device,
-        outputs,
+        new,
+        run.send_rules(),
         sound.is_ok(),
         now_ms,
         unix_ms,
@@ -200,6 +306,17 @@ fn describe(core: &Shared, path: &std::path::Path, addr: SocketAddr) {
             } else {
                 format!("channel:output {}", map.join(" "))
             },
+            if s.enabled { "" } else { " (disabled)" }
+        );
+    }
+    for s in &core.patch().sends {
+        println!(
+            "send [{}] \"{}\" inputs {:?} to {}:{}{}",
+            s.id,
+            s.name,
+            s.sources,
+            s.group,
+            s.port,
             if s.enabled { "" } else { " (disabled)" }
         );
     }
@@ -231,6 +348,14 @@ fn stored_device(patch: &Path) -> Option<String> {
     }
 }
 
+/// The input device the patch file names, if it can be read and names one.
+fn stored_input_device(patch: &Path) -> Option<String> {
+    match Store::at(patch.to_path_buf()).load() {
+        Loaded::Patch(p) => p.input_device,
+        Loaded::Absent | Loaded::Unreadable(_) => None,
+    }
+}
+
 /// The device to open: the one given, else the one the patch names.
 fn device_to_open(given: Option<&str>, stored: Option<&str>) -> Option<String> {
     given.or(stored).map(str::to_string)
@@ -246,6 +371,21 @@ fn adopt_device(core: &Shared, given: Option<&str>, unix_ms: u64) {
                 unix_ms,
                 0,
                 format!("the sound device \"{given}\" is used but could not be saved: {e:?}"),
+            );
+        }
+    }
+}
+
+/// An input device given that is not the patch's is saved to it, with a history line.
+fn adopt_input_device(core: &Shared, given: Option<&str>, unix_ms: u64) {
+    let Some(given) = given else { return };
+    let mut core = lock(core);
+    if core.patch().input_device.as_deref() != Some(given) {
+        if let Err(e) = core.set_input_device(unix_ms, Some(given.to_string())) {
+            core.say(
+                unix_ms,
+                0,
+                format!("the sound input device \"{given}\" is used but could not be saved: {e:?}"),
             );
         }
     }
@@ -324,20 +464,30 @@ fn run(run: Run) -> Result<(), String> {
     let clock = Clock::new();
     let device = device_to_open(run.device.as_deref(), stored_device(&path).as_deref());
     let (sound, device_line) = probe(device.as_deref());
+    let input_device = device_to_open(
+        run.input_device.as_deref(),
+        stored_input_device(&path).as_deref(),
+    );
+    let input = probe_input(input_device.as_deref());
     let core = open_core(
         &run,
-        device.as_deref(),
+        (device.as_deref(), input_device.as_deref()),
         Store::at(path.clone()),
-        &sound,
+        (&sound, &input),
         clock,
     )?;
     adopt_device(&core, run.device.as_deref(), clock.now().1);
+    adopt_input_device(&core, run.input_device.as_deref(), clock.now().1);
     // A patch that could not be read is said first, on stderr.
     let mut seen = print_new(&core, 0);
     match (&sound, &device_line) {
         (Ok(_), Some(line)) => println!("{line}"),
         (Err(e), _) => println!("device: not available ({e}); trying again"),
         _ => {}
+    }
+    match &input {
+        Ok(source) => println!("input device: {}", source.description()),
+        Err(e) => println!("input device: not available ({e}); trying again"),
     }
     let stop = on_ctrl_c().map_err(|e| format!("cannot catch Ctrl-C: {e}"))?;
 
@@ -379,14 +529,17 @@ fn run(run: Run) -> Result<(), String> {
             ))
         };
         let first = sound.ok();
+        let sends = SessionSends::new(run.interface, source_opener(input.ok(), input_device));
         let engine = Engine::start(
             core.clone(),
             Runner::new(run.interface, opener(first, device.clone())),
+            Box::new(sends),
             EngineOptions {
                 interface: run.interface,
                 lookup: run.lookup(),
                 tick_ms: 50,
                 clock,
+                sends: run.send_rules(),
             },
             notify,
         )
@@ -396,7 +549,7 @@ fn run(run: Run) -> Result<(), String> {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         println!("stopping");
-        // The engine first: it fades the sound out.
+        // The engine first: it withdraws the sends and fades the sound out.
         engine.stop();
         print_new(&core, seen);
         serving.abort();
@@ -436,6 +589,92 @@ mod tests {
         assert_eq!(run.port, 65000);
         assert_eq!(run.name, "Cielo engine");
         assert!(run.patch.is_none() && run.device.is_none());
+        assert!(run.input_device.is_none());
+        assert_eq!(run.send_rules(), SendRules::default());
+    }
+
+    #[test]
+    fn run_takes_the_three_options() {
+        let cli = parse(&[
+            "run",
+            "--interface",
+            "192.0.2.10",
+            "--input-device",
+            "Example Mic",
+            "--send-on-wifi",
+            "--send-own-clock",
+        ])
+        .unwrap();
+        let Command::Run(run) = cli.command else {
+            panic!("not run")
+        };
+        assert_eq!(run.input_device.as_deref(), Some("Example Mic"));
+        assert_eq!(
+            run.send_rules(),
+            SendRules {
+                allow_wifi: true,
+                clock: SendClock::Own
+            }
+        );
+        let wifi_only = parse(&["run", "--interface", "192.0.2.10", "--send-on-wifi"]).unwrap();
+        let Command::Run(run) = wifi_only.command else {
+            panic!("not run")
+        };
+        assert_eq!(
+            run.send_rules(),
+            SendRules {
+                allow_wifi: true,
+                clock: SendClock::Ptp { domain: 0 }
+            }
+        );
+    }
+
+    #[test]
+    fn the_send_name_is_the_computers_and_a_host_name_up_to_its_first_dot() {
+        let host = NameKind::Host;
+        let computer = NameKind::Computer;
+        assert_eq!(
+            computer_name(Some("example-host.example.com\n"), host),
+            "example-host"
+        );
+        // A name a person gave a Mac keeps its dots.
+        assert_eq!(computer_name(Some("Studio 2.0\n"), computer), "Studio 2.0");
+        assert_eq!(
+            computer_name(Some("Example Studio Mac\n"), computer),
+            "Example Studio Mac"
+        );
+        assert_eq!(computer_name(Some("  \n"), computer), "Cielo");
+        assert_eq!(computer_name(Some(".example.com"), host), "Cielo");
+        assert_eq!(computer_name(None, host), "Cielo");
+        assert!(!send_name().is_empty());
+        assert_eq!(input_names(2), ["In 1", "In 2"]);
+    }
+
+    #[test]
+    fn an_input_device_given_that_differs_from_the_patch_is_saved_with_a_line() {
+        let d = dir("input-device");
+        let path = d.0.join("patch.toml");
+        let core: Shared = Arc::new(Mutex::new(Core::open(
+            Store::at(path.clone()),
+            None,
+            "Cielo test",
+            None,
+            vec!["Out 1".into()],
+            true,
+            0,
+            1_000,
+        )));
+        assert_eq!(stored_input_device(&path), None);
+        adopt_input_device(&core, None, 2_000);
+        assert_eq!(
+            stored_input_device(&path),
+            None,
+            "nothing given, nothing saved"
+        );
+        adopt_input_device(&core, Some("Example Mic"), 2_000);
+        assert_eq!(stored_input_device(&path).as_deref(), Some("Example Mic"));
+        let newest = lock(&core).history().newest(1);
+        assert!(newest[0].line.contains("Example Mic"), "{newest:?}");
     }
 
     #[test]

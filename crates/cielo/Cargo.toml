@@ -1,6 +1,6 @@
 [package]
 name = "cielo"
-description = "Cielo's engine: receives the patched AES67 streams and plays them on one sound device"
+description = "Cielo's engine: receives the patched AES67 streams, plays them on one sound device, and sends its sends from one input device"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,8 +10,8 @@ publish = false
 
 [dependencies]
 cielo-core = { path = "../cielo-core" }
-paradiso = "=0.1.0-alpha.3"
-paradiso-audio = "=0.1.0-alpha.3"
+paradiso = "=0.1.0-alpha.4"
+paradiso-audio = "=0.1.0-alpha.4"
 
 [dev-dependencies]
 aes70-device = "=0.1.0-alpha.5"

@@ -372,8 +372,9 @@ impl Runner {
         self.device_error.as_deref()
     }
 
-    /// The PTP service of a domain, started if this is the first join to name it.
-    fn ptp_service(&mut self, domain: u8) -> Result<Arc<PtpService>, String> {
+    /// The PTP service of a domain, started if this is the first join or send to name it. The
+    /// receive side and the send side share it.
+    pub fn ptp_service(&mut self, domain: u8) -> Result<Arc<PtpService>, String> {
         if let Some(service) = self.ptp.get(&domain) {
             return Ok(service.clone());
         }
@@ -665,13 +666,9 @@ mod tests {
             let (tx, rx) = mpsc::channel();
             let stop = Arc::new(AtomicBool::new(false));
             let stopping = stop.clone();
-            let config = SendConfig {
-                name: name.to_string(),
-                destination: Some(group),
-                port,
-                channels: 2,
-                domain: 0,
-            };
+            let mut config = SendConfig::new(name, 2);
+            config.destination = Some(group);
+            config.port = port;
             let thread = std::thread::spawn(move || {
                 let model = ClockModel::fixed(net::local_now_ns(), net::system_tai_ns());
                 let mut session =

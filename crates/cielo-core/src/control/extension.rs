@@ -3,8 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The extension object: what the standard class has no place for, the fine state of each
-//! subscription, its receive counts and the event history. A hand-written class derived from OcaAgent, with a
-//! proprietary class ID.
+//! subscription and each send, the device's states, the re-pick of a send's address, each
+//! subscription's receive counts and the event history. A hand-written class derived from OcaAgent, with a proprietary class ID.
 
 use aes70_device::generated::{dispatch_oca_agent, OcaRoot};
 use aes70_device::model::{
@@ -14,11 +14,16 @@ use aes70_device::model::{
 use aes70_device::ocp1::{Decode, DecodeError, Encode, EncodeError, Params, Reader};
 use aes70_device::{impl_agent, AgentBase, Context, Object};
 
+use std::sync::Arc;
+
+use super::transport::{destination, refused};
+use super::Clock;
 use crate::core::{lock, Core, Shared};
 use crate::dropouts::Counts;
 use crate::history::Event;
-use crate::patch::Subscription;
+use crate::patch::{SendStream, Subscription};
 use crate::resolve::{Fine, Flags, State};
+use crate::send_state::{DeviceState, SendFine, SendFlags, SendState};
 
 /// The organisation ID in the extension's class ID. A placeholder: not registered with the
 /// IEEE, and chosen so that it cannot be anyone's (its group bit is set).
@@ -29,11 +34,15 @@ pub const ROLE: &str = "Cielo";
 
 pub const GET_STATES: MethodId = MethodId { level: 3, index: 1 };
 pub const GET_HISTORY: MethodId = MethodId { level: 3, index: 2 };
-/// 3.3 to 3.5 are the send side's (GetSendStates, GetDeviceStates, RepickSendGroup).
-pub const GET_COUNTERS: MethodId = MethodId { level: 3, index: 6 };
+pub const GET_SEND_STATES: MethodId = MethodId { level: 3, index: 3 };
+pub const GET_DEVICE_STATES: MethodId = MethodId { level: 3, index: 4 };
+/// RepickSendGroup(endpoint): a person gives a send a new address. Provisional.
+pub const REPICK_SEND_GROUP: MethodId = MethodId { level: 3, index: 5 };
 pub const PROP_STATES: PropertyId = PropertyId { level: 3, index: 1 };
-/// Read by GetCounters; never raised as PropertyChanged (it changes with every packet). 3.2 and
-/// 3.3 are the send side's (SendStates, DeviceStates).
+pub const PROP_SEND_STATES: PropertyId = PropertyId { level: 3, index: 2 };
+pub const PROP_DEVICE_STATES: PropertyId = PropertyId { level: 3, index: 3 };
+pub const GET_COUNTERS: MethodId = MethodId { level: 3, index: 6 };
+/// Read by GetCounters; never raised as PropertyChanged (it changes with every packet).
 pub const PROP_COUNTERS: PropertyId = PropertyId { level: 3, index: 4 };
 pub const EVENT_HISTORY_ADDED: EventId = EventId { level: 3, index: 1 };
 /// OcaRoot's SetLabel, refused: the extension's label is its role.
@@ -88,6 +97,54 @@ static STATE: StructDesc = StructDesc {
         FieldDesc {
             name: "Delay",
             ty: TypeDesc::F32,
+        },
+    ],
+};
+
+static SEND_STATE: StructDesc = StructDesc {
+    name: "CieloSendState",
+    fields: &[
+        FieldDesc {
+            name: "EndpointID",
+            ty: TypeDesc::U32,
+        },
+        FieldDesc {
+            name: "FineState",
+            ty: TypeDesc::U8,
+        },
+        FieldDesc {
+            name: "Flags",
+            ty: TypeDesc::BitSet,
+        },
+        FieldDesc {
+            name: "StreamName",
+            ty: TypeDesc::String,
+        },
+        FieldDesc {
+            name: "Uid",
+            ty: TypeDesc::String,
+        },
+        FieldDesc {
+            name: "Destination",
+            ty: TypeDesc::String,
+        },
+        FieldDesc {
+            name: "Sent",
+            ty: TypeDesc::U64,
+        },
+    ],
+};
+
+static DEVICE_STATE: StructDesc = StructDesc {
+    name: "CieloDeviceState",
+    fields: &[
+        FieldDesc {
+            name: "Code",
+            ty: TypeDesc::U16,
+        },
+        FieldDesc {
+            name: "Text",
+            ty: TypeDesc::String,
         },
     ],
 };
@@ -157,7 +214,7 @@ static HISTORY_LINE: StructDesc = StructDesc {
 pub static CIELO_SUBSCRIPTIONS: ClassInfo = ClassInfo {
     name: "CieloSubscriptions",
     class_id: &CLASS_ID,
-    version: 1,
+    version: 2,
     parent: Some(&OCA_AGENT),
     is_abstract: false,
     deprecated: false,
@@ -172,6 +229,36 @@ pub static CIELO_SUBSCRIPTIONS: ClassInfo = ClassInfo {
             // Read by GetStates (its one output); no method sets it.
             getter: Some(Getter {
                 method: GET_STATES,
+                value: 0,
+                min: None,
+                max: None,
+            }),
+            setter: None,
+        },
+        PropertyInfo {
+            name: "SendStates",
+            id: PROP_SEND_STATES,
+            type_name: "Vec<CieloSendState>",
+            ty: TypeDesc::List(&TypeDesc::Struct(&SEND_STATE)),
+            deprecated: false,
+            alias_of: None,
+            getter: Some(Getter {
+                method: GET_SEND_STATES,
+                value: 0,
+                min: None,
+                max: None,
+            }),
+            setter: None,
+        },
+        PropertyInfo {
+            name: "DeviceStates",
+            id: PROP_DEVICE_STATES,
+            type_name: "Vec<CieloDeviceState>",
+            ty: TypeDesc::List(&TypeDesc::Struct(&DEVICE_STATE)),
+            deprecated: false,
+            alias_of: None,
+            getter: Some(Getter {
+                method: GET_DEVICE_STATES,
                 value: 0,
                 min: None,
                 max: None,
@@ -233,6 +320,46 @@ pub static CIELO_SUBSCRIPTIONS: ClassInfo = ClassInfo {
             alias_of: None,
         },
         MethodInfo {
+            name: "GetSendStates",
+            id: GET_SEND_STATES,
+            inputs: &[],
+            outputs: &[ParamInfo {
+                name: "SendStates",
+                type_name: "Vec<CieloSendState>",
+                ty: TypeDesc::List(&TypeDesc::Struct(&SEND_STATE)),
+            }],
+            deprecated: false,
+            alias_of: None,
+        },
+        MethodInfo {
+            name: "GetDeviceStates",
+            id: GET_DEVICE_STATES,
+            inputs: &[],
+            outputs: &[ParamInfo {
+                name: "DeviceStates",
+                type_name: "Vec<CieloDeviceState>",
+                ty: TypeDesc::List(&TypeDesc::Struct(&DEVICE_STATE)),
+            }],
+            deprecated: false,
+            alias_of: None,
+        },
+        MethodInfo {
+            name: "RepickSendGroup",
+            id: REPICK_SEND_GROUP,
+            inputs: &[ParamInfo {
+                name: "EndpointID",
+                type_name: "u32",
+                ty: TypeDesc::U32,
+            }],
+            outputs: &[ParamInfo {
+                name: "Destination",
+                type_name: "String",
+                ty: TypeDesc::String,
+            }],
+            deprecated: false,
+            alias_of: None,
+        },
+        MethodInfo {
             name: "GetCounters",
             id: GET_COUNTERS,
             inputs: &[],
@@ -272,6 +399,32 @@ pub struct StateEntry {
     pub last_heard_unix_ms: u64,
     /// The delay it plays at, in milliseconds; 0 = not known.
     pub delay_ms: f32,
+}
+
+/// One send's state, as GetSendStates and the SendStates property carry it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SendStateEntry {
+    pub endpoint: u32,
+    /// Disabled 0, Sending 1, Opening 2, NeedsWired 3, NoNetwork 4, NoClock 5, NoSource 6,
+    /// SourceMissing 7, Failed 8, Unsupported 9, Conflict 10 (the order of SendFine).
+    pub fine: u8,
+    /// high_latency 1, own_clock 2, packets_failing 4, serving_clock 8.
+    pub flags: u16,
+    pub name: String,
+    pub uid: String,
+    /// "a.b.c.d:port"; in Conflict, the address another origin announces.
+    pub destination: String,
+    /// Packets sent since the send was last opened.
+    pub sent: u64,
+}
+
+/// One state of the device as a whole, as GetDeviceStates and the DeviceStates property carry
+/// it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeviceStateEntry {
+    /// 1 needs a wired network, 2 no input device; 16 to 19 are kept for the card.
+    pub code: u16,
+    pub text: String,
 }
 
 /// One subscription's receive counts, as GetCounters carries them. Read-only.
@@ -319,6 +472,48 @@ impl Decode for StateEntry {
             identity: Decode::decode(r)?,
             last_heard_unix_ms: Decode::decode(r)?,
             delay_ms: Decode::decode(r)?,
+        })
+    }
+}
+
+impl Encode for SendStateEntry {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.endpoint.encode(out)?;
+        self.fine.encode(out)?;
+        self.flags.encode(out)?;
+        self.name.encode(out)?;
+        self.uid.encode(out)?;
+        self.destination.encode(out)?;
+        self.sent.encode(out)
+    }
+}
+
+impl Decode for SendStateEntry {
+    fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(SendStateEntry {
+            endpoint: Decode::decode(r)?,
+            fine: Decode::decode(r)?,
+            flags: Decode::decode(r)?,
+            name: Decode::decode(r)?,
+            uid: Decode::decode(r)?,
+            destination: Decode::decode(r)?,
+            sent: Decode::decode(r)?,
+        })
+    }
+}
+
+impl Encode for DeviceStateEntry {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.code.encode(out)?;
+        self.text.encode(out)
+    }
+}
+
+impl Decode for DeviceStateEntry {
+    fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(DeviceStateEntry {
+            code: Decode::decode(r)?,
+            text: Decode::decode(r)?,
         })
     }
 }
@@ -441,6 +636,74 @@ pub(super) fn states(core: &Core) -> Vec<StateEntry> {
         .collect()
 }
 
+fn send_fine_number(fine: SendFine) -> u8 {
+    match fine {
+        SendFine::Disabled => 0,
+        SendFine::Sending => 1,
+        SendFine::Opening => 2,
+        SendFine::NeedsWired => 3,
+        SendFine::NoNetwork => 4,
+        SendFine::NoClock => 5,
+        SendFine::NoSource => 6,
+        SendFine::SourceMissing => 7,
+        SendFine::Failed => 8,
+        SendFine::Unsupported => 9,
+        SendFine::Conflict => 10,
+    }
+}
+
+fn send_flag_bits(f: &SendFlags) -> u16 {
+    [
+        f.high_latency,
+        f.own_clock,
+        f.packets_failing,
+        f.serving_clock,
+    ]
+    .iter()
+    .enumerate()
+    .filter(|(_, on)| **on)
+    .fold(0, |bits, (i, _)| bits | 1 << i)
+}
+
+/// A send's entry; one with no state yet reads as NoNetwork, as the send machine starts.
+pub fn send_state_entry(s: &SendStream, state: Option<&SendState>) -> SendStateEntry {
+    SendStateEntry {
+        endpoint: s.id,
+        fine: send_fine_number(state.map_or(SendFine::NoNetwork, |st| st.fine)),
+        flags: state.map_or(0, |st| send_flag_bits(&st.flags)),
+        name: s.name.clone(),
+        uid: s.uid.clone(),
+        destination: destination(s),
+        sent: state.map_or(0, |st| st.counters[0]),
+    }
+}
+
+pub(super) fn send_states(core: &Core) -> Vec<SendStateEntry> {
+    core.patch()
+        .sends
+        .iter()
+        .map(|s| send_state_entry(s, core.send_state(s.id)))
+        .collect()
+}
+
+/// The text a device state is shown with.
+fn device_text(d: DeviceState) -> &'static str {
+    match d {
+        DeviceState::NeedsWiredNetwork => "needs a wired network",
+        DeviceState::NoInputDevice => "no input device",
+    }
+}
+
+pub(super) fn device_states(core: &Core) -> Vec<DeviceStateEntry> {
+    core.device_states()
+        .iter()
+        .map(|&d| DeviceStateEntry {
+            code: d.code(),
+            text: device_text(d).to_string(),
+        })
+        .collect()
+}
+
 /// Every subscription's counts; one never counted reads all zero.
 fn counters(core: &Core) -> Vec<CounterEntry> {
     core.patch()
@@ -485,23 +748,57 @@ pub(super) fn history_entry(e: &Event) -> HistoryEntry {
     }
 }
 
+/// What the extension shows that announce may raise: the subscriptions' states, the sends'
+/// and the device's. None is "unchanged, not looked at".
+#[derive(Default)]
+pub(super) struct Shown {
+    pub states: Option<Vec<StateEntry>>,
+    pub sends: Option<Vec<SendStateEntry>>,
+    pub device: Option<Vec<DeviceStateEntry>>,
+}
+
+impl Shown {
+    pub(super) fn of(core: &Core) -> Shown {
+        Shown {
+            states: Some(states(core)),
+            sends: Some(send_states(core)),
+            device: Some(device_states(core)),
+        }
+    }
+}
+
 pub struct Extension {
     base: AgentBase,
     core: Shared,
-    /// The states as last raised, so that a change already told is not told again.
-    told_states: Option<Vec<StateEntry>>,
+    clock: Clock,
+    /// The values as last raised (or as they were when the object was made, which a controller
+    /// reads), so that a change already told is not told again.
+    told: Shown,
     /// The sequence number of the last history line raised.
     told_seq: u64,
+    /// Asks for an announce at once (see `serve`); None until served.
+    wake: Option<Waker>,
 }
 
+/// Asks for `announce` to run.
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
+
 impl Extension {
-    pub(super) fn new(core: Shared) -> Extension {
+    pub(super) fn new(core: Shared, clock: Clock) -> Extension {
+        let told = Shown::of(&lock(&core));
         Extension {
             base: AgentBase::new(ROLE),
             core,
-            told_states: None,
+            clock,
+            told,
             told_seq: 0,
+            wake: None,
         }
+    }
+
+    /// What a re-pick calls to have the transport's endpoints raised at once.
+    pub fn set_wake(&mut self, wake: Waker) {
+        self.wake = Some(wake);
     }
 
     /// The sequence number of the last history line announced.
@@ -510,20 +807,60 @@ impl Extension {
     }
 
     /// Raises what changed since it was last told: called by announce, outside the core's lock.
-    pub(super) fn tell(
-        &mut self,
-        cx: &mut Context<'_>,
-        states: Option<Vec<StateEntry>>,
-        lines: Vec<HistoryEntry>,
-    ) {
-        if let Some(states) = states.filter(|s| self.told_states.as_ref() != Some(s)) {
+    pub(super) fn tell(&mut self, cx: &mut Context<'_>, shown: Shown, lines: Vec<HistoryEntry>) {
+        if let Some(states) = shown
+            .states
+            .filter(|s| self.told.states.as_ref() != Some(s))
+        {
             cx.property_changed(PROP_STATES, &states);
-            self.told_states = Some(states);
+            self.told.states = Some(states);
+        }
+        if let Some(sends) = shown.sends {
+            self.tell_sends(cx, sends);
+        }
+        if let Some(device) = shown
+            .device
+            .filter(|d| self.told.device.as_ref() != Some(d))
+        {
+            cx.property_changed(PROP_DEVICE_STATES, &device);
+            self.told.device = Some(device);
         }
         for line in lines {
             cx.event(EVENT_HISTORY_ADDED, &line);
             self.told_seq = self.told_seq.max(line.seq);
         }
+    }
+}
+
+impl Extension {
+    fn tell_sends(&mut self, cx: &mut Context<'_>, sends: Vec<SendStateEntry>) {
+        if self.told.sends.as_ref() != Some(&sends) {
+            cx.property_changed(PROP_SEND_STATES, &sends);
+            self.told.sends = Some(sends);
+        }
+    }
+
+    /// A person re-picks a send's group (Core::repick_send_group); answers the new destination.
+    /// The send states are raised at once; the transport's endpoints by the announce it wakes.
+    fn repick(&mut self, cx: &mut Context<'_>, endpoint: u32) -> Result<String, OcaStatus> {
+        let (now_ms, unix_ms) = (self.clock)();
+        let (at, sends) = {
+            let mut core = lock(&self.core);
+            if core.patch().send(endpoint).is_none() {
+                return Err(OcaStatus::ParameterOutOfRange);
+            }
+            core.repick_send_group(now_ms, unix_ms, endpoint)
+                .map_err(refused)?;
+            let s = core.patch().send(endpoint).ok_or(OcaStatus::DeviceError)?;
+            (destination(s), send_states(&core))
+        };
+        self.tell_sends(cx, sends);
+        // The endpoints are the transport's to raise, and an object raises only its own
+        // events: the announcer raises them as soon as this call is answered.
+        if let Some(wake) = &self.wake {
+            wake();
+        }
+        Ok(at)
     }
 }
 
@@ -571,6 +908,24 @@ impl Object for Extension {
                 .map_err(|_| OcaStatus::ParameterError)?;
                 let lines = history_page(&lock(&self.core), count, before);
                 output(out, &lines)
+            }
+            GET_SEND_STATES => {
+                <() as Params>::decode_params(param_count, params)
+                    .map_err(|_| OcaStatus::ParameterError)?;
+                let states = send_states(&lock(&self.core));
+                output(out, &states)
+            }
+            GET_DEVICE_STATES => {
+                <() as Params>::decode_params(param_count, params)
+                    .map_err(|_| OcaStatus::ParameterError)?;
+                let states = device_states(&lock(&self.core));
+                output(out, &states)
+            }
+            REPICK_SEND_GROUP => {
+                let (endpoint,) = <(u32,) as Params>::decode_params(param_count, params)
+                    .map_err(|_| OcaStatus::ParameterError)?;
+                let at = self.repick(cx, endpoint)?;
+                output(out, &at)
             }
             GET_COUNTERS => {
                 <() as Params>::decode_params(param_count, params)

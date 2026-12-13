@@ -3,9 +3,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The AES70 face of Cielo: the objects a controller talks to. The transport object holds the
-//! subscriptions as endpoints of the standard class OcaMediaTransportApplication; the extension
-//! object holds what the standard has no place for (fine states, the event history). Every
-//! edit goes through the core, which saves it before it is answered. See docs/aes70.md.
+//! subscriptions and the sends as endpoints of the standard class OcaMediaTransportApplication;
+//! the extension object holds what the standard has no place for (fine states, device states,
+//! the re-pick of a send's address, the event history); the device manager's operational state
+//! follows the device states. Every edit goes through the core, which saves it before it is
+//! answered. See docs/aes70.md.
 
 pub mod adaptation;
 pub mod extension;
@@ -15,11 +17,12 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use aes70_device::model::{OcaStatus, OcaString};
+use aes70_device::model::{OcaDeviceGenericState, OcaDeviceOperationalState, OcaStatus, OcaString};
 use aes70_device::{Device, DeviceInfo, DeviceManagerHook, Handle, Limits, SessionId};
 use aes70_net::device::{serve_tcp, Server};
 
 use crate::core::{lock, Notice, Shared};
+use crate::send_state::DeviceState;
 pub use extension::{Extension, ORGANISATION_ID};
 pub use transport::Transport;
 
@@ -31,13 +34,30 @@ pub const DEFAULT_PORT: u16 = 65000;
 pub const PROVISIONAL: &[&str] = &[
     "the extension's class ID is OcaAgent's (1.2), then 65535, then the reserved byte 0 and the three organisation ID bytes packed into two 16-bit fields, then the class index 1: the layout follows the model's OcaClassAuthorityID (sentinel, reserved, organisation ID); the sentinel value and the packing are not confirmed against the text of the standard",
     "ORGANISATION_ID (FF FF FF) is a placeholder, not registered with the IEEE",
-    "the extension's member IDs (methods 3.1, 3.2 and 3.6, properties 3.1 and 3.4, event 3.1) and its wire layouts are Cielo's own",
+    "the extension's member IDs and wire layouts are Cielo's own, one rule per member below; members added keep the IDs of those before them",
+    "the extension's method 3.1 GetStates and property 3.1 States",
+    "the extension's method 3.2 GetHistory and event 3.1 HistoryAdded",
+    "the extension's method 3.3 GetSendStates and property 3.2 SendStates (class version 2)",
+    "the extension's method 3.4 GetDeviceStates and property 3.3 DeviceStates (class version 2)",
+    "the extension's method 3.5 RepickSendGroup (class version 2)",
+    "the extension's method 3.6 GetCounters and property 3.4 Counters (class version 2)",
+    "the extension's class version is 2; the members marked version 2 here are the ones added after version 1 (GetStates, GetHistory, States and HistoryAdded), whose IDs are unchanged",
     "the receive counts read by GetCounters, and the rule for a dropout (audio not played for 20 ms or more while receiving, at most one history line every 10 s), are Cielo's own",
-    "the adaptation data format \"cielo-stream 1\" is Cielo's own, not taken from AES70's AES67 adaptation",
+    "the adaptation data formats \"cielo-stream 1\" and \"cielo-send 1\" are Cielo's own, not taken from AES70's AES67 adaptation",
+    "a send's fine state numbers (SendFine's order, 0 disabled to 10 conflict) and flag bits (1 high latency, 2 own clock, 4 packets failing, 8 serving as the PTP master) are Cielo's own",
+    "the device state codes (1 needs a wired network, 2 no input device; 16 to 19 kept for the card) and their texts are Cielo's own",
+    "the device manager's operational state is NormalOperation with no details when there is no device state, else Fault with the codes as big-endian 16-bit numbers, in code order, as its details",
+    "a send's re-pick is the extension's method RepickSendGroup (3.5), which gives it a group the engine picks, not one the controller names",
+    "an output endpoint's map is read as the send's sources: stream channels 1 to n, each once, n at most 8, each port an input port; its external ID and adaptation data given to AddEndpoint are not used",
     "the transport object answers GetOwner and GetPath as aes70-device's agents do: the block holding it (the root block, 100), and a path from the root block's member down that leaves the root block out",
-    "ErrorHalt's error codes are Cielo's own: 1 a name conflict, 2 a format the engine cannot play",
+    "ErrorHalt's error codes are Cielo's own: 1 a name conflict, 2 a format the engine cannot play, 3 a send's format the engine cannot send, 4 a send's address another origin announces",
+    "a send's endpoint status: disabled reads NotReady, opening Connected, sending Running, an unsendable format ErrorHalt 3, a conflict ErrorHalt 4, and every other state (no network, needs a wired network, no PTP clock, no input device, an input beyond the device's, failed) Ready",
+    "GetMaxChannelsPerEndpoint answers one number for both directions, a subscription's 64; a send takes at most 8, and a ninth channel in a send's map is ParameterOutOfRange",
+    "AddEndpoint does not use the stream mode it is given, in either direction: a subscription's comes from its description, a send's from its stored format",
+    "a send has no second path: AddEndpoint of an output endpoint with a non-zero redundant set ID is ParameterOutOfRange",
     "a second path's endpoint reads NotReady: only the first path is run",
     "an endpoint's counter set ID is its endpoint ID as four big-endian bytes; its counters have IDs 1 to 4",
+    "a reset's offset is dropped when the counters are of another open of the send (they start from zero at each), and for one counter when it reads below its offset: a counter falls only at a reset or a reopen",
     "ResetEndpointCounterSet resets the whole set and does not use its second input",
     "the controller port is 65000 by default, as Primo Mobile's virtual amp",
 ];
@@ -69,11 +89,18 @@ pub fn build(core: Shared, clock: Clock) -> Face {
     };
     device.with(manager, |m, _| m.set_hook(hook));
     let root = device.root();
+    let clock_for_extension = clock.clone();
     let transport = device
         .add(root, transport::ROLE, Transport::new(core.clone(), clock))
         .expect("a new device's root block takes members");
+    let initial = operational_state(lock(&core).device_states());
+    device.with(manager, |m, cx| m.set_operational_state(cx, initial));
     let extension = device
-        .add(root, extension::ROLE, Extension::new(core))
+        .add(
+            root,
+            extension::ROLE,
+            Extension::new(core, clock_for_extension),
+        )
         .expect("a new device's root block takes members");
     Face {
         device,
@@ -107,26 +134,54 @@ impl DeviceManagerHook for NameHook {
     }
 }
 
-/// Tells subscribed controllers what the notices say (property changes on the transport object
-/// and the extension, the history event). The core is locked only to take the notices and read
+/// The device manager's operational state for the device states: NormalOperation with no
+/// details when there are none, else Fault with their codes as big-endian u16s. Provisional.
+pub fn operational_state(states: &[DeviceState]) -> OcaDeviceOperationalState {
+    if states.is_empty() {
+        return OcaDeviceOperationalState {
+            generic: OcaDeviceGenericState::NormalOperation,
+            details: Vec::new(),
+        };
+    }
+    OcaDeviceOperationalState {
+        generic: OcaDeviceGenericState::Fault,
+        details: states.iter().flat_map(|d| d.code().to_be_bytes()).collect(),
+    }
+}
+
+/// Tells subscribed controllers what the notices say (property changes on the transport object,
+/// the extension and the device manager's operational state, the history event). The core is locked only to take the notices and read
 /// what they point at, never while the device is called. A value already raised, by a
 /// controller's own edit or an earlier announce, is not raised again.
-pub fn announce(device: &mut Device, face: (Handle<Transport>, Handle<Extension>), core: &Shared) {
+pub fn announce(dev: &mut Device, face: (Handle<Transport>, Handle<Extension>), core: &Shared) {
     let (transport, extension) = face;
-    let since = device.with(extension, |x, _| x.told_seq());
-    let (shown, lines) = {
+    let since = dev.with(extension, |x, _| x.told_seq());
+    let (shown, device, lines) = {
         let mut core = lock(core);
         let notices = core.take_notices();
-        let changed = notices
-            .iter()
-            .any(|n| matches!(n, Notice::Endpoints | Notice::Status(_)));
+        let changed = notices.iter().any(|n| {
+            matches!(
+                n,
+                Notice::Endpoints | Notice::Status(_) | Notice::Sends | Notice::SendStatus(_)
+            )
+        });
         let shown = changed.then(|| {
             (
                 transport::endpoints(&core),
                 transport::statuses(&core),
                 extension::states(&core),
+                extension::send_states(&core),
             )
         });
+        let device = notices
+            .iter()
+            .any(|n| matches!(n, Notice::Device))
+            .then(|| {
+                (
+                    extension::device_states(&core),
+                    operational_state(core.device_states()),
+                )
+            });
         let lines: Vec<_> = if notices.iter().any(|n| matches!(n, Notice::History(_))) {
             core.history()
                 .since(since)
@@ -136,17 +191,22 @@ pub fn announce(device: &mut Device, face: (Handle<Transport>, Handle<Extension>
         } else {
             Vec::new()
         };
-        (shown, lines)
+        (shown, device, lines)
     };
-    let states = match shown {
-        Some((endpoints, statuses, states)) => {
-            device.with(transport, |t, cx| t.tell(cx, endpoints, statuses));
-            Some(states)
-        }
-        None => None,
-    };
-    if states.is_some() || !lines.is_empty() {
-        device.with(extension, |x, cx| x.tell(cx, states, lines));
+    let mut told = extension::Shown::default();
+    if let Some((endpoints, statuses, states, sends)) = shown {
+        dev.with(transport, |t, cx| t.tell(cx, endpoints, statuses));
+        told.states = Some(states);
+        told.sends = Some(sends);
+    }
+    if let Some((states, operational)) = device {
+        let manager = dev.device_manager();
+        dev.with(manager, |m, cx| m.set_operational_state(cx, operational));
+        told.device = Some(states);
+    }
+    let any = told.states.is_some() || told.device.is_some();
+    if any || !lines.is_empty() {
+        dev.with(extension, |x, cx| x.tell(cx, told, lines));
     }
 }
 
@@ -159,12 +219,16 @@ pub async fn serve(
     addr: SocketAddr,
 ) -> io::Result<(Server, Box<dyn Fn() + Send>)> {
     let Face {
-        device,
+        mut device,
         transport,
         extension,
     } = face;
-    let (server, handle) = serve_tcp(device, addr).await?;
     let wake = Arc::new(tokio::sync::Notify::new());
+    let for_extension = wake.clone();
+    device.with(extension, |x, _| {
+        x.set_wake(Arc::new(move || for_extension.notify_one()))
+    });
+    let (server, handle) = serve_tcp(device, addr).await?;
     let woken = wake.clone();
     tokio::spawn(async move {
         loop {

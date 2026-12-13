@@ -12,9 +12,11 @@ Control is [AES70](https://www.aes.org/standards/) throughout, using the standar
 
 ## State
 
-**The engine runs; the controller app does not exist yet.** The program `cielo` receives AES67 streams, plays them on one sound device, is patched over AES70, remembers the patch in a file and gets each stream back by itself after a restart. What it does not do yet:
+**The engine runs; the controller app does not exist yet.** The program `cielo` receives AES67 streams and plays them on one sound device, sends streams from one sound input device, is patched over AES70, remembers the patch in a file and gets each stream back by itself after a restart. What it does not do yet:
 
-- It only receives. It does not send streams.
+- It sends only from a sound device's input; sending from the Mac sound card comes later. A send is refused on Wi-Fi, and on a link whose kind the system does not say, unless the engine is started with `--send-on-wifi` (then it is sent on the engine's own clock and marked high latency). On a wired link it is timed by PTP domain 0 and waits for a PTP master; the engine does not yet serve as the master itself when there is none (start it with `--send-own-clock` to send on its own clock instead).
+- Sending has not been run against hardware yet ([docs/hardware-test-results.md](docs/hardware-test-results.md), "Sending: not yet run on hardware"). In particular no test has used the real thing for the refusal on a real Wi-Fi link, a send timed by a real PTP lock, or a real sound input device.
+- A patch file saved by this version (version 2) cannot be read by a Cielo that only knows version 1; `patch.toml.v1`, kept at the first save, is the way back ([docs/patch-file.md](docs/patch-file.md)). One engine runs on a patch file at a time.
 - A subscription can store a second (redundant) path, but only the first is played.
 - It runs on macOS and Linux (its core builds on Windows, iOS and Android too, but the program has not been run there).
 - Some AES70 details are Cielo's own choices and may change (see [docs/aes70.md](docs/aes70.md), "Provisional").
@@ -29,11 +31,11 @@ Building needs the Rust toolchain.
 ```sh
 cargo build --release -p cielo-cli        # makes target/release/cielo
 
-cielo devices                             # the output devices
-cielo run --interface <interface address> [--device <part of its name>] [--patch <file>]
+cielo devices                             # the output and input devices
+cielo run --interface <interface address> [--device <part of its name>] [--input-device <part of its name>] [--send-on-wifi] [--send-own-clock] [--patch <file>]
 ```
 
-`cielo run` names the outputs of a new patch from the sound device ("Out 1", "Out 2", ...), says where its patch file is and where AES70 listens (port 65000 unless `--port` says otherwise), and prints each line of its history as it happens, until Ctrl-C. Add `--dns-server <ip:port> --dns-domain <domain>` to find streams without multicast. The patch file is described in [docs/patch-file.md](docs/patch-file.md).
+`cielo run` names the outputs of a new patch from the sound device ("Out 1", "Out 2", ...) and its inputs from the input device ("In 1", "In 2", ...), gives a new patch one send of inputs 1 and 2 named after the computer, says where its patch file is and where AES70 listens (port 65000 unless `--port` says otherwise), and prints each line of its history as it happens, until Ctrl-C. `--device` and `--input-device` are saved to the patch when they differ from it. `--send-on-wifi` and `--send-own-clock` are for this run only, never saved. At Ctrl-C every send is withdrawn, so receivers are told at once that it went. Add `--dns-server <ip:port> --dns-domain <domain>` to find streams without multicast. The patch file is described in [docs/patch-file.md](docs/patch-file.md).
 
 Any AES70 controller can patch it. `scripts/bench.py` does it from a terminal with AES70py, a Python AES70 controller library (Python 3.12 or newer; the `promise` package; `AES70PY` may name a source tree):
 
