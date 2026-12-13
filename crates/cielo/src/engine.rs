@@ -25,12 +25,48 @@ pub struct EngineOptions {
     pub lookup: Lookup,
     /// How long a pass waits when discovery is not running to wait for it (50).
     pub tick_ms: u64,
+    /// The time base the engine gives its core; share it with whatever else edits that core.
+    pub clock: Clock,
+}
+
+/// The engine's time base: `now_ms` counts milliseconds from when the clock was made, `unix_ms`
+/// is the wall clock. Copies share the base.
+#[derive(Clone, Copy, Debug)]
+pub struct Clock {
+    began: Instant,
+}
+
+impl Clock {
+    pub fn new() -> Clock {
+        Clock {
+            began: Instant::now(),
+        }
+    }
+
+    pub fn now_ms(&self) -> u64 {
+        self.began.elapsed().as_millis() as u64
+    }
+
+    pub fn unix_ms(&self) -> u64 {
+        unix_ms()
+    }
+
+    /// (now_ms, unix_ms), as Core's calls take them.
+    pub fn now(&self) -> (u64, u64) {
+        (self.now_ms(), unix_ms())
+    }
+}
+
+impl Default for Clock {
+    fn default() -> Clock {
+        Clock::new()
+    }
 }
 
 pub struct Engine {
     thread: Option<JoinHandle<()>>,
     stop: Arc<AtomicBool>,
-    began: Instant,
+    clock: Clock,
 }
 
 fn unix_ms() -> u64 {
@@ -67,7 +103,6 @@ struct Pass {
     runner: Runner,
     options: EngineOptions,
     notify: Box<dyn Fn() + Send>,
-    began: Instant,
     browser: Option<Browser>,
     /// When to try starting discovery again.
     browse_at_ms: u64,
@@ -84,7 +119,7 @@ struct Pass {
 
 impl Pass {
     fn now_ms(&self) -> u64 {
-        self.began.elapsed().as_millis() as u64
+        self.options.clock.now_ms()
     }
 
     /// An engine history line (subscription 0).
@@ -277,14 +312,13 @@ impl Engine {
         options: EngineOptions,
         notify: Box<dyn Fn() + Send>,
     ) -> io::Result<Engine> {
-        let began = Instant::now();
+        let clock = options.clock;
         let stop = Arc::new(AtomicBool::new(false));
         let pass = Pass {
             core,
             runner,
             options,
             notify,
-            began,
             browser: None,
             browse_at_ms: 0,
             browse_said: None,
@@ -300,13 +334,13 @@ impl Engine {
         Ok(Engine {
             thread: Some(thread),
             stop,
-            began,
+            clock,
         })
     }
 
-    /// The engine's clock, in milliseconds since it started: the `now_ms` its core is given.
+    /// The engine's clock (`EngineOptions::clock`): the `now_ms` its core is given.
     pub fn now_ms(&self) -> u64 {
-        self.began.elapsed().as_millis() as u64
+        self.clock.now_ms()
     }
 
     /// Fades out, joins the thread.

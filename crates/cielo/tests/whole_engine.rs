@@ -1,18 +1,31 @@
 //! The engine without hardware: a test sink rendered by the test, a patch file in a temporary
 //! folder, real streams sent on the first network interface, and Core edits made directly.
 
-use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
+use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use aes70_device::model::object_numbers::SUBSCRIPTION_MANAGER;
+use aes70_device::model::{
+    oca_media_transport_application as mta, oca_subscription_manager as sm, EventId, MethodId,
+    OcaEvent, OcaEventID, OcaIODirection, OcaMediaStreamCastMode, OcaMediaStreamEndpoint,
+    OcaMediaStreamEndpointState as EpState, OcaMediaStreamEndpointStatus, OcaMultiMap,
+    OcaNotificationDeliveryMode, OcaPortID, OcaSecurityType, OcaStatus, PropertyId,
+};
+use aes70_device::ocp1::{
+    decode_pdu, encode_pdu, Command, Framer, Params, Pdu, PropertyChangedRaw,
+};
+use cielo::core::control::adaptation::{self, Adaptation};
+use cielo::core::control::{self, transport};
 use cielo::core::core::{lock, Core, Shared};
 use cielo::core::patch::{MapEntry, PathEntry, Subscription};
 use cielo::core::resolve::Fine;
 use cielo::core::store::Store;
-use cielo::engine::{Engine, EngineOptions};
+use cielo::engine::{Clock, Engine, EngineOptions};
 use cielo::runner::{Runner, SinkOpener};
 use cielo::sink::{Sink, TestSink};
 use paradiso::browse::Lookup;
@@ -188,8 +201,9 @@ impl Card {
         }
     }
 
-    /// Renders 200 ms more, and checks that output 3 plays the tone and the others nothing.
-    fn assert_heard_on_output_3(&mut self) {
+    /// Renders 200 ms more, and checks that this output (1-based) plays the tone and the others
+    /// nothing.
+    fn assert_heard_on(&mut self, output: usize) {
         let start = self.out.len();
         while self.out.len() < start + 20 * BLOCK * OUTPUTS {
             self.run();
@@ -202,12 +216,12 @@ impl Card {
                 .step_by(OUTPUTS)
                 .fold(0.0f32, |p, s| p.max(s.abs()))
         };
-        let level = 20.0 * f64::from(peak(2, last)).log10();
+        let level = 20.0 * f64::from(peak(output - 1, last)).log10();
         assert!(
             (level - LEVEL_DB).abs() < 1.0,
-            "output 3 at {level:.2} dBFS"
+            "output {output} at {level:.2} dBFS"
         );
-        for silent in [0, 1, 3] {
+        for silent in (0..OUTPUTS).filter(|c| *c != output - 1) {
             assert_eq!(peak(silent, &self.out), 0.0, "output {}", silent + 1);
         }
     }
@@ -237,6 +251,7 @@ fn options(interface: Ipv4Addr, lookup: Lookup) -> EngineOptions {
         interface,
         lookup,
         tick_ms: 50,
+        clock: Clock::new(),
     }
 }
 
@@ -278,7 +293,7 @@ fn a_subscription_added_while_running_is_heard() {
     card.until(DEADLINE, "receiving", || {
         fine(&core) == Some(Fine::Receiving)
     });
-    card.assert_heard_on_output_3();
+    card.assert_heard_on(3);
     assert!(
         notified.load(Ordering::Relaxed) > 0,
         "notify was never called"
@@ -321,7 +336,7 @@ fn the_sender_stopping_is_missing_and_starting_again_is_heard() {
     card.until(DEADLINE, "receiving again", || {
         fine(&core) == Some(Fine::Receiving)
     });
-    card.assert_heard_on_output_3();
+    card.assert_heard_on(3);
     let said = lines(&core);
     assert!(said.iter().any(|l| l.contains("missing")), "{said:?}");
     assert!(
@@ -373,7 +388,7 @@ fn a_restarted_engine_plays_before_discovery_speaks() {
     card.until(DEADLINE, "receiving from the stored description", || {
         fine(&core) == Some(Fine::Receiving)
     });
-    card.assert_heard_on_output_3();
+    card.assert_heard_on(3);
     let said = lines(&core);
     assert!(
         said.iter()
@@ -421,7 +436,7 @@ fn no_device_then_a_device() {
     card.until(DEADLINE, "receiving once the device is there", || {
         fine(&core) == Some(Fine::Receiving)
     });
-    card.assert_heard_on_output_3();
+    card.assert_heard_on(3);
     let said = lines(&core);
     assert!(said.iter().any(|l| l == "no output device"), "{said:?}");
     let engine_said: Vec<String> = lock(&core)
@@ -437,6 +452,230 @@ fn no_device_then_a_device() {
     );
 
     engine.stop();
+    sender.stop();
+}
+
+const CHANGED: EventId = EventId { level: 1, index: 1 };
+
+/// A controller on a real TCP connection, writing and reading OCP.1 bytes.
+struct Controller {
+    stream: TcpStream,
+    framer: Framer,
+    next_handle: u32,
+    /// The properties whose change was notified, with the object that changed.
+    changes: Vec<(u32, PropertyId)>,
+}
+
+impl Controller {
+    fn connect(addr: SocketAddr) -> Controller {
+        let stream = TcpStream::connect(addr).expect("the face accepts");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        Controller {
+            stream,
+            framer: Framer::default(),
+            next_handle: 1,
+            changes: Vec::new(),
+        }
+    }
+
+    fn call<P: Params, R: Params>(
+        &mut self,
+        ono: u32,
+        method: MethodId,
+        params: &P,
+    ) -> Result<R, OcaStatus> {
+        let handle = self.next_handle;
+        self.next_handle += 1;
+        let mut buf = Vec::new();
+        let command = Command::with_params(handle, ono, method, params, &mut buf).unwrap();
+        let mut pdu = Vec::new();
+        encode_pdu(
+            &Pdu::Commands {
+                response_required: true,
+                messages: vec![command],
+            },
+            &mut pdu,
+        )
+        .unwrap();
+        self.stream.write_all(&pdu).unwrap();
+        let mut bytes = [0u8; 4096];
+        loop {
+            while let Some(pdu) = self.framer.next_pdu().unwrap() {
+                let responses = match decode_pdu(&pdu).unwrap().pdu {
+                    Pdu::Responses(responses) => responses,
+                    Pdu::Notifications2(ns) => {
+                        for n in ns.iter().filter(|n| n.event == CHANGED) {
+                            let raw = PropertyChangedRaw::parse(n.data).unwrap();
+                            self.changes.push((n.emitter, raw.property));
+                        }
+                        continue;
+                    }
+                    _ => continue,
+                };
+                if let Some(r) = responses.iter().find(|r| r.handle == handle) {
+                    let status = r.oca_status().unwrap();
+                    if status != OcaStatus::OK {
+                        return Err(status);
+                    }
+                    return Ok(r.params::<R>().unwrap());
+                }
+            }
+            let n = self.stream.read(&mut bytes).expect("the face answers");
+            assert!(n > 0, "the face closed the connection");
+            self.framer.push(&bytes[..n]);
+        }
+    }
+
+    /// Subscribes to an object's property changes.
+    fn subscribe(&mut self, ono: u32) {
+        let event = OcaEvent {
+            emitter_o_no: ono,
+            event_id: OcaEventID {
+                def_level: CHANGED.level,
+                event_index: CHANGED.index,
+            },
+        };
+        let () = self
+            .call(
+                SUBSCRIPTION_MANAGER,
+                sm::ADD_SUBSCRIPTION2,
+                &(event, OcaNotificationDeliveryMode::Normal, Vec::<u8>::new()),
+            )
+            .unwrap();
+    }
+
+    fn status(&mut self, transport: u32, id: u32) -> EpState {
+        let (s,): (OcaMediaStreamEndpointStatus,) = self
+            .call(transport, mta::GET_ENDPOINT_STATUS, &(id,))
+            .unwrap();
+        s.state
+    }
+}
+
+/// The face served on 127.0.0.1 and the engine, sharing a clock, on one core.
+struct Served {
+    engine: Engine,
+    server: tokio::task::JoinHandle<io::Result<()>>,
+    addr: SocketAddr,
+    transport: u32,
+    sink: TestSink,
+    _dns: UdpSocket,
+}
+
+fn serve(rt: &tokio::runtime::Runtime, core: &Shared, interface: Ipv4Addr) -> Served {
+    let clock = Clock::new();
+    let face = control::build(core.clone(), Arc::new(move || clock.now()));
+    let transport = face.transport.ono();
+    let local = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    let (server, notify) = rt
+        .block_on(control::serve(face, core.clone(), local))
+        .expect("the face binds");
+    let addr = server.local_addr();
+    let server = rt.spawn(server.run());
+    let sink = TestSink::new(OUTPUTS, RATE);
+    let (dns, lookup) = silent_dns();
+    let engine = Engine::start(
+        core.clone(),
+        Runner::new(interface, opener(&sink)),
+        EngineOptions {
+            clock,
+            ..options(interface, lookup)
+        },
+        notify,
+    )
+    .expect("the engine starts");
+    Served {
+        engine,
+        server,
+        addr,
+        transport,
+        sink,
+        _dns: dns,
+    }
+}
+
+#[test]
+fn patched_over_tcp_and_heard() {
+    let Some(interface) = interface() else { return };
+    let dir = Dir::new("tcp");
+    let name = "cielo engine tcp";
+    let mut sender = Sender::start(interface, name, Ipv4Addr::new(239, 69, 252, 7), 5127);
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let core = dir.core(true);
+    let served = serve(&rt, &core, interface);
+    let mut controller = Controller::connect(served.addr);
+    let t = served.transport;
+    controller.subscribe(t);
+    let endpoint = OcaMediaStreamEndpoint {
+        id_internal: 0,
+        id_external: Vec::new(),
+        direction: OcaIODirection::Input,
+        user_label: "Desk".to_string(),
+        network_assignment_i_ds: Vec::new(),
+        stream_mode_capability_i_ds: Vec::new(),
+        clock_o_no: 0,
+        channel_map_dynamic: true,
+        channel_map: OcaMultiMap(vec![(
+            1,
+            OcaPortID {
+                direction: OcaIODirection::Output,
+                index: 2,
+            },
+        )]),
+        alignment_level: 0.0,
+        current_stream_mode: transport::no_stream_mode(),
+        security_type: OcaSecurityType::None,
+        stream_cast_mode: OcaMediaStreamCastMode::Unknown,
+        adaptation_data: adaptation::write(&Adaptation {
+            name: name.to_string(),
+            identity: None,
+            sdp: Some(sender.stream.to_sdp()),
+        }),
+        redundant_set_id: 0,
+    };
+    let (added,): (OcaMediaStreamEndpoint,) = controller
+        .call(t, mta::ADD_ENDPOINT, &(endpoint, EpState::Running))
+        .unwrap();
+    assert_eq!(added.id_internal, 1);
+    let mut card = Card::new(&served.sink);
+    card.until(DEADLINE, "running, as AES70 says", || {
+        controller.status(t, 1) == EpState::Running
+    });
+    card.assert_heard_on(2);
+    // The engine's notify woke the face: the statuses were announced.
+    card.until(DEADLINE, "the statuses announced", || {
+        controller.status(t, 1);
+        controller
+            .changes
+            .contains(&(t, mta::PROP_ENDPOINT_STATUSES))
+    });
+    assert!(controller.changes.contains(&(t, mta::PROP_ENDPOINTS)));
+    served.engine.stop();
+    served.server.abort();
+    drop(controller);
+    drop(core);
+
+    // The engine and the face again, on the same file, with no further command.
+    let core = dir.core(true);
+    let served = serve(&rt, &core, interface);
+    let mut controller = Controller::connect(served.addr);
+    let t = served.transport;
+    let mut card = Card::new(&served.sink);
+    card.until(DEADLINE, "running again, as AES70 says", || {
+        controller.status(t, 1) == EpState::Running
+    });
+    card.assert_heard_on(2);
+    assert_eq!(fine(&core), Some(Fine::Receiving));
+
+    served.engine.stop();
+    served.server.abort();
     sender.stop();
 }
 
@@ -517,7 +756,7 @@ fn a_fault_in_a_pass_is_said_and_the_engine_carries_on() {
     card.until(DEADLINE, "receiving after the fault", || {
         fine(&core) == Some(Fine::Receiving)
     });
-    card.assert_heard_on_output_3();
+    card.assert_heard_on(3);
 
     engine.stop();
     sender.stop();
