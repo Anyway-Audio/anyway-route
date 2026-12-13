@@ -16,10 +16,11 @@
 //!   time), are counted in the loss counts but are not dropouts.
 //! - **A gap** is a run of samples (engine passes) each showing silence; it ends at the first
 //!   that shows none, or when the subscription stops receiving (it went missing, say),
-//!   whichever comes first. Its length is the larger of the time the player read past the
-//!   newest frame (at most the time between samples) and the audio of the packets not kept; its
-//!   start is the first such sample less the silence it showed. Two gaps less than a pass apart
-//!   are one.
+//!   whichever comes first; a sample in which no block was played neither ends nor extends it.
+//!   Its length is the larger of the time the player read past the newest frame (no more than
+//!   the time from the sample before the gap to the last that showed it) and the audio of the
+//!   packets not kept; its start is the first such sample less the silence it showed (no more
+//!   than the time since the sample before). Two gaps less than a pass apart are one.
 //! - **One history line** says a dropout when it ends; at most one per subscription every
 //!   [`LINE_EVERY_MS`]: those ending sooner are counted and folded, with their total length,
 //!   into the next line said for it (the next dropout line, or its final counts).
@@ -141,7 +142,10 @@ struct Seen {
 #[derive(Clone, Debug)]
 struct Gap {
     began_unix_ms: u64,
-    /// Time the player read past the newest frame.
+    /// The sample before it, and the last that showed the player reading past the newest frame.
+    before_ms: u64,
+    read_past_ms: u64,
+    /// Time the player read past the newest frame, as it counts it (its reads overlap).
     silent_ms: f64,
     /// Lost and late as they stood before it.
     lost_before: u64,
@@ -161,8 +165,13 @@ impl Gap {
         self.lost() + self.late.saturating_sub(self.late_before)
     }
 
+    /// The time read past the newest frame (no more than the time it took), or the audio of the
+    /// packets not kept, whichever is longer.
     fn length_ms(&self) -> u64 {
-        self.silent_ms
+        let read_past = self
+            .silent_ms
+            .min(self.read_past_ms.saturating_sub(self.before_ms) as f64);
+        read_past
             .max(self.not_kept() as f64 * self.packet_ms)
             .round() as u64
     }
@@ -350,24 +359,30 @@ impl Watch {
         };
         let before = &last.sample;
         let rate = f64::from(s.rate.max(1));
-        let elapsed_ms = now_ms.saturating_sub(last.now_ms) as f64;
         // Read past the newest frame by more than the resampler's reach: frames played were
-        // missing. Its reads overlap, so no more than the time between samples is counted.
+        // missing. Its reads overlap, so a gap counts no more than the time it took.
         let late = s
             .margin_ms
             .is_some_and(|m| m * rate / 1_000.0 < -f64::from(s.reach_frames));
         let underrun = s.underrun_frames.saturating_sub(before.underrun_frames);
         let silent_ms = if late {
-            (underrun as f64 * 1_000.0 / rate).min(elapsed_ms)
+            underrun as f64 * 1_000.0 / rate
         } else {
             0.0
         };
         let not_kept = s.lost + s.late > before.lost + before.late;
         if silent_ms <= 0.0 && !not_kept {
+            // No block played since the last sample: nothing is known, and a gap stays open.
+            if s.margin_ms.is_none() && underrun == 0 {
+                return None;
+            }
             return self.end_gap(now_ms, End::Audio);
         }
+        let elapsed_ms = now_ms.saturating_sub(last.now_ms);
         let gap = self.gap.get_or_insert_with(|| Gap {
-            began_unix_ms: unix_ms.saturating_sub(silent_ms.round() as u64),
+            began_unix_ms: unix_ms.saturating_sub((silent_ms.round() as u64).min(elapsed_ms)),
+            before_ms: last.now_ms,
+            read_past_ms: last.now_ms,
             silent_ms: 0.0,
             lost_before: before.lost,
             late_before: before.late,
@@ -376,6 +391,9 @@ impl Watch {
             packet_ms: f64::from(s.packet_frames) * 1_000.0 / rate,
         });
         gap.silent_ms += silent_ms;
+        if silent_ms > 0.0 {
+            gap.read_past_ms = now_ms;
+        }
         gap.lost = s.lost;
         gap.late = s.late;
         None

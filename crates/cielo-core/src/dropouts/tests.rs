@@ -325,3 +325,22 @@ fn a_subscription_removed_while_receiving_says_its_counts_and_is_forgotten() {
     );
     assert_eq!(sim.d.counters(1), None);
 }
+
+#[test]
+fn a_pass_in_which_no_block_was_played_neither_ends_nor_splits_a_gap() {
+    let mut sim = sim();
+    sim.play(1_000);
+    sim.outage(500);
+    // The card played nothing this pass, then two passes' worth at once.
+    sim.pass(|s| s.margin_ms = None);
+    sim.pass(|s| {
+        s.underrun_frames += 2 * (PASS * 48 + OVERLAP);
+        s.margin_ms = Some(-600.0);
+    });
+    sim.resume(600);
+    sim.play(1_000);
+    assert_eq!(
+        sim.dropouts(),
+        ["dropout: 600 ms without audio from 2026-12-13T14:00:01.000Z, 600 packets lost"]
+    );
+}
