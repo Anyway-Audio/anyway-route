@@ -37,10 +37,12 @@
 //!   that is safe: the older one is at the same address and port
 //!   (the new description stands there, and rule 2 restarts the session for a new format), or no
 //!   enabled subscription holds it: joined to it, or with it as its stored description (or the
-//!   one a pending move went to), and not Missing. So a subscription just joined, or waiting
-//!   for PTP, or receiving, keeps its source; once it is Missing, the older one is replaced. A session that followed a replaced source
-//!   follows the newest. When a subscription is receiving from the older one and the newer is
-//!   at another address, both are kept and rule 6 applies (conflict flag, audio kept); once that
+//!   one a pending move went to), while it is Found or Receiving. So a subscription just joined,
+//!   or waiting for PTP, or receiving, keeps its source; once it is Missing, or in any other
+//!   state (disabled, no outputs, no device, conflict, format mismatch), it holds nothing and the
+//!   older one is replaced. A session that followed a replaced source follows the newest. When
+//!   a subscription is receiving from the older one and the newer is at another address, both
+//!   are kept and rule 6 applies (conflict flag, audio kept); once that
 //!   subscription falls silent, the older one is replaced then, and the ordinary rule 7 move
 //!   follows the newer (within rule 7's 30 s limit). Sources from different announcers, and
 //!   RAVENNA sources, are never replaced so.
@@ -1124,7 +1126,8 @@ impl Resolver {
     /// Rule 17: among the SAP sources of one announcer and this name, ranked by when each key was
     /// first sighted (a new version changes nothing), the one first sighted last replaces each
     /// older one that is at its address, or that no enabled subscription holds: joined to it, or
-    /// with it as its stored description (or the one a pending move went to), and not Missing.
+    /// with it as its stored description (or the one a pending move went to), while it is Found
+    /// or Receiving.
     /// A session that followed a replaced source follows the newest. Returns whether any was
     /// replaced.
     fn retire(&mut self, name: &str) -> bool {
@@ -1136,7 +1139,9 @@ impl Resolver {
             let stored = sub
                 .stored_now()
                 .is_some_and(|st| st.name == s.stream.name && same_address(st, &s.stream));
-            sub.enabled && sub.state.fine != Fine::Missing && (joined || stored)
+            sub.enabled
+                && matches!(sub.state.fine, Fine::Found | Fine::Receiving)
+                && (joined || stored)
         };
         let mut gone: Vec<(String, String)> = Vec::new();
         for s in self.sources.iter().filter(|s| s.stream.name == name) {

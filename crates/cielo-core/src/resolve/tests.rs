@@ -1164,6 +1164,80 @@ fn a_stale_session_sighted_after_the_stored_one_is_followed_once_the_stored_one_
 }
 
 #[test]
+fn a_subscription_in_format_mismatch_does_not_hold_the_old_session() {
+    // A's map needs channel 8; host 10's S1 at X has 2 channels.
+    let s1 = stream("Desk Mix", "239.10.0.1", 5004);
+    let mut a = sub(1, "Desk Mix", Some(&s1));
+    a.map.push(MapEntry {
+        output: 3,
+        channel: 8,
+    });
+    let mut sim = sim(&[a]);
+    sim.found(&s1, 10, None);
+    assert_eq!(sim.fine(1), Fine::FormatMismatch);
+    // The sender is reconfigured and restarts as S2 at Y with 8 channels.
+    let s2 = StreamInfo {
+        session_id: 2,
+        channels: 8,
+        ..stream("Desk Mix", "239.10.0.9", 5004)
+    };
+    sim.now = 1_000;
+    let acts = sim.found(&s2, 10, None);
+    assert_eq!(joins(&acts), vec![&s2], "{acts:?}");
+    sim.now = 1_500;
+    sim.report(1, playing());
+    assert_eq!(sim.fine(1), Fine::Receiving);
+}
+
+#[test]
+fn a_subscription_with_no_outputs_does_not_hold_the_old_session() {
+    let s1 = stream("Desk Mix", "239.10.0.1", 5004);
+    let mut a = sub(1, "Desk Mix", Some(&s1));
+    a.map.clear();
+    let mut sim = sim(&[a]);
+    sim.found(&s1, 10, None);
+    assert_eq!(sim.fine(1), Fine::NoOutputs);
+    let s2 = StreamInfo {
+        session_id: 2,
+        ..stream("Desk Mix", "239.10.0.9", 5004)
+    };
+    sim.now = 1_000;
+    sim.found(&s2, 10, None);
+    // B, to the same name with nothing stored.
+    let acts = sim.upsert(&sub(2, "Desk Mix", None));
+    assert_eq!(joins(&acts), vec![&s2], "{acts:?}");
+    sim.now = 1_500;
+    sim.report(2, playing());
+    assert_eq!(sim.fine(2), Fine::Receiving);
+    assert!(!sim.flags(2).name_conflict);
+}
+
+#[test]
+fn a_new_subscription_joined_to_the_old_session_is_not_left_in_conflict_by_the_restart() {
+    // B joins S1 with nothing stored; before any audio, the sender restarts as S2 elsewhere.
+    let s1 = stream("Desk Mix", "239.10.0.1", 5004);
+    let mut sim = sim(&[sub(2, "Desk Mix", None)]);
+    sim.found(&s1, 10, None);
+    assert_eq!(sim.fine(2), Fine::Found);
+    let s2 = StreamInfo {
+        session_id: 2,
+        ..stream("Desk Mix", "239.10.0.9", 5004)
+    };
+    sim.now = 1_000;
+    sim.found(&s2, 10, None);
+    for ms in (1_500..=10_000).step_by(500) {
+        sim.at(ms);
+        let on_s2 = sim.r.subs[&2]
+            .joined
+            .as_ref()
+            .is_some_and(|j| same_address(&j.stream, &s2));
+        sim.report(2, if on_s2 { playing() } else { never_heard() });
+    }
+    assert_eq!(sim.fine(2), Fine::Receiving);
+    assert!(!sim.flags(2).name_conflict);
+}
+
+#[test]
 fn a_new_version_of_the_session_received_does_not_retire_the_other() {
     let (mut sim, s1, s2) = two_sessions_from_host_10();
     let s1v2 = StreamInfo {
