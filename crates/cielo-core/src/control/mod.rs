@@ -54,13 +54,11 @@ pub struct Face {
 /// "Cielo", version = the crate's.
 pub fn build(core: Shared, clock: Clock) -> Face {
     let name = lock(&core).patch().name.clone();
-    let info = DeviceInfo {
-        model: "Cielo engine".into(),
-        manufacturer: "Cielo".into(),
-        name,
-        version: env!("CARGO_PKG_VERSION").into(),
-        ..DeviceInfo::default()
-    };
+    let mut info = DeviceInfo::default();
+    info.model = "Cielo engine".into();
+    info.manufacturer = "Cielo".into();
+    info.name = name;
+    info.version = env!("CARGO_PKG_VERSION").into();
     let mut device = Device::new(info, Limits::default());
     hold_device_name(&mut device);
     let root = device.root();
