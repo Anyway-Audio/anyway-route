@@ -986,6 +986,197 @@ fn a_streak_ends_when_the_subscription_is_disabled() {
     assert!(said(&acts, 1).unwrap().contains("moved to"), "{acts:?}");
 }
 
+// Round 3: a pending move whose announcement moves or goes; first sightings rank sessions
+
+/// Runs 120 s of ticks with no discovery event and checks the subscription still has a session.
+fn stays_joined_for_two_minutes(sim: &mut Sim, id: u32) {
+    let start = sim.now;
+    for ms in (start + 500..=start + 120_000).step_by(500) {
+        sim.at(ms);
+    }
+    let sub = &sim.r.subs[&id];
+    assert!(
+        sub.joined.is_some(),
+        "left with no session in {:?}",
+        sub.state.fine
+    );
+}
+
+/// From now on only `sender` sends: within 60 s the subscription is receiving it.
+fn received_when_it_sends(sim: &mut Sim, sender: &StreamInfo) {
+    let start = sim.now;
+    for ms in (start + 500..=start + 60_000).step_by(500) {
+        sim.at(ms);
+        let at_sender = sim.r.subs[&1]
+            .joined
+            .as_ref()
+            .is_some_and(|j| same_address(&j.stream, sender));
+        sim.report(1, if at_sender { playing() } else { never_heard() });
+        if sim.fine(1) == Fine::Receiving {
+            assert!(at_sender);
+            return;
+        }
+    }
+    panic!("never received {sender:?}: {:?}", sim.fine(1));
+}
+
+/// The reviewer's sequence up to the move to B at 2.5 s; B is announced by host 20.
+fn moved_to_b() -> (Sim, StreamInfo, StreamInfo) {
+    let a = stream("Desk Mix", "239.10.0.1", 5004);
+    let b = stream("Desk Mix", "239.10.0.2", 5004);
+    let mut sim = sim(&[sub(1, "Desk Mix", Some(&a))]);
+    sim.found(&a, 10, None);
+    sim.report(1, playing());
+    sim.found(&b, 20, None);
+    sim.now = 2_500;
+    let acts = sim.report(1, silent_for(2_500));
+    assert_eq!(joins(&acts), vec![&b]);
+    (sim, a, b)
+}
+
+#[test]
+fn a_pending_move_follows_its_own_announcement_to_a_new_address_at_once() {
+    let (mut sim, _a, _b) = moved_to_b();
+    // At 3 s host 20 puts the same session at C (a new version, the same key).
+    let c = StreamInfo {
+        session_version: 2,
+        ..stream("Desk Mix", "239.10.0.3", 5004)
+    };
+    sim.now = 3_000;
+    let acts = sim.found(&c, 20, None);
+    assert_eq!(joins(&acts), vec![&c], "{acts:?}");
+    assert_ne!(sim.fine(1), Fine::Conflict);
+    // C sends: received there.
+    sim.now = 3_500;
+    let acts = sim.report(1, playing());
+    assert_eq!(sim.fine(1), Fine::Receiving);
+    assert!(acts
+        .iter()
+        .any(|a| matches!(a, Action::Remember { sdp, .. } if *sdp == c.to_sdp())));
+}
+
+#[test]
+fn a_pending_move_whose_announcement_moved_and_stays_silent_goes_back_to_a() {
+    let (mut sim, a, _b) = moved_to_b();
+    let c = StreamInfo {
+        session_version: 2,
+        ..stream("Desk Mix", "239.10.0.3", 5004)
+    };
+    sim.now = 3_000;
+    sim.found(&c, 20, None);
+    assert_ne!(sim.fine(1), Fine::Conflict);
+    stays_joined_for_two_minutes(&mut sim, 1);
+    // A sends: it is received there once its turn comes.
+    received_when_it_sends(&mut sim, &a);
+}
+
+#[test]
+fn a_pending_move_whose_announcement_is_withdrawn_beside_two_others_goes_back_to_a() {
+    let (mut sim, a, _b) = moved_to_b();
+    let d = stream("Desk Mix", "239.10.0.4", 5004);
+    sim.now = 3_000;
+    let acts = sim.found(&d, 30, None);
+    assert!(joins(&acts).is_empty(), "{acts:?}");
+    sim.now = 3_500;
+    let acts = sim.lost(20);
+    assert_eq!(leaves(&acts), 0, "{acts:?}");
+    assert_ne!(sim.fine(1), Fine::Conflict, "{acts:?}");
+    stays_joined_for_two_minutes(&mut sim, 1);
+    received_when_it_sends(&mut sim, &a);
+}
+
+#[test]
+fn a_pending_move_withdrawn_while_missing_goes_back_to_a() {
+    let (mut sim, a, _b) = moved_to_b();
+    let d = stream("Desk Mix", "239.10.0.4", 5004);
+    sim.found(&d, 30, None);
+    sim.now = 5_000;
+    sim.at(5_000);
+    assert_eq!(sim.fine(1), Fine::Missing);
+    let acts = sim.lost(20);
+    assert_eq!(leaves(&acts), 0, "{acts:?}");
+    stays_joined_for_two_minutes(&mut sim, 1);
+    received_when_it_sends(&mut sim, &a);
+}
+
+fn two_sessions_from_host_10() -> (Sim, StreamInfo, StreamInfo) {
+    let s1 = stream("Desk Mix", "239.10.0.1", 5004);
+    let mut sim = sim(&[sub(1, "Desk Mix", Some(&s1))]);
+    sim.found(&s1, 10, None);
+    sim.report(1, playing());
+    let s2 = StreamInfo {
+        session_id: 2,
+        ..stream("Desk Mix", "239.10.0.2", 5004)
+    };
+    sim.found(&s2, 10, None);
+    assert!(sim.flags(1).name_conflict);
+    (sim, s1, s2)
+}
+
+#[test]
+fn a_new_version_of_the_session_received_does_not_retire_the_other() {
+    let (mut sim, s1, s2) = two_sessions_from_host_10();
+    let s1v2 = StreamInfo {
+        session_version: 2,
+        ..s1.clone()
+    };
+    let acts = sim.found(&s1v2, 10, None);
+    assert!(joins(&acts).is_empty() && leaves(&acts) == 0, "{acts:?}");
+    sim.now = 2_500;
+    let acts = sim.report(1, silent_for(2_500));
+    assert_eq!(joins(&acts), vec![&s2], "{acts:?}");
+}
+
+#[test]
+fn a_new_version_of_the_other_session_restarts_nothing_and_it_is_followed_later() {
+    let (mut sim, _s1, s2) = two_sessions_from_host_10();
+    let s2v2 = StreamInfo {
+        session_version: 2,
+        ..s2.clone()
+    };
+    let acts = sim.found(&s2v2, 10, None);
+    assert!(joins(&acts).is_empty() && leaves(&acts) == 0, "{acts:?}");
+    assert_eq!(sim.fine(1), Fine::Receiving);
+    sim.now = 2_500;
+    let acts = sim.report(1, silent_for(2_500));
+    assert_eq!(joins(&acts), vec![&s2v2], "{acts:?}");
+}
+
+#[test]
+fn a_different_name_from_the_same_host_is_never_replaced() {
+    let s1 = stream("Desk Mix", "239.10.0.1", 5004);
+    let mut sim = sim(&[sub(1, "Desk Mix", None)]);
+    sim.found(&s1, 10, None);
+    assert_eq!(sim.fine(1), Fine::Found);
+    let spare = StreamInfo {
+        session_id: 3,
+        ..stream("Spare Mix", "239.10.0.3", 5004)
+    };
+    let acts = sim.found(&spare, 10, None);
+    assert!(leaves(&acts) == 0, "{acts:?}");
+    assert!(sim.r.sources.iter().any(|s| s.key == key(10, 1)));
+}
+
+#[test]
+fn a_session_from_another_host_never_replaces_a_silent_one() {
+    // A is announced by host 10 and silent; host 20 announces the name with another id.
+    let a = stream("Desk Mix", "239.10.0.1", 5004);
+    let mut sim = sim(&[sub(1, "Desk Mix", Some(&a))]);
+    sim.found(&a, 10, None);
+    sim.now = 2_500;
+    sim.at(2_500);
+    assert_eq!(sim.fine(1), Fine::Missing);
+    let b = StreamInfo {
+        session_id: 2,
+        ..stream("Desk Mix", "239.10.0.2", 5004)
+    };
+    sim.found(&b, 20, None);
+    assert!(
+        sim.r.sources.iter().any(|s| s.key == key(10, 1)),
+        "host 10's source was replaced by host 20's"
+    );
+}
+
 // Rule 16
 
 #[test]

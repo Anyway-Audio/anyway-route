@@ -20,15 +20,21 @@
 //!   was (a change of identity or name found with the move is stored at once, with the old
 //!   description), and wherever the rules ask for the stored description (rule 6, and which
 //!   source stands for a stream) the description it moved to stands in for it, so a session
-//!   that has just moved stays where it is until it falls silent there. "moved to" is said at
+//!   that has just moved stays where it is until it falls silent there. While a move waits, its
+//!   own announcement (the same key) moving to a new address is followed there at once; if its
+//!   description is announced nowhere any more and its key is gone, the pending move is dropped
+//!   and the stored description decides, as if the move had not been made (a return to the
+//!   stored address waits its 30 s like any other; a missing session is evaluated on every tick,
+//!   so it ends joined once the wait is over). "moved to" is said at
 //!   most once per address per streak; going back to an address already moved to in the streak
 //!   keeps the state Missing and says once that the addresses are tried in turn. So two silent
 //!   announcers of one name are tried in turn at most once every 30 s, and nothing is written
 //!   to the patch until one of them sends.
 //! - **Rule 17, a sender restarted under a new session id.** Paradiso's SAP directory reports a
 //!   session once, and again only for a new version; it does not pass on repeats. Among the SAP
-//!   sources of one announcer (the key's host) and one stream name, the most recent sighting
-//!   replaces each older one when that is safe: the older one is at the same address and port
+//!   sources of one announcer (the key's host) and one stream name, the one whose key was first
+//!   sighted last (a new version of a known key changes nothing) replaces each older one when
+//!   that is safe: the older one is at the same address and port
 //!   (the new description stands there, and rule 2 restarts the session for a new format), or no
 //!   subscription is receiving audio from it now. A session that followed a replaced source
 //!   follows the newest. When a subscription is receiving from the older one and the newer is
@@ -124,9 +130,10 @@ pub struct State {
 /// A stream as discovery reports it. One source per announcement: `key` names the announcement
 /// (for SAP, the announcing host and the description's session id; for RAVENNA, the device and
 /// the name it lists the session under), and a new sighting under a known key replaces that
-/// announcer's earlier one, whatever its address; a SAP sighting under a new key also replaces
-/// its announcer's sources of the same name under other session ids (rule 17). Sources of one
-/// name at one address (SAP and RAVENNA sightings of one stream) are one stream.
+/// announcer's earlier one, whatever its address. Rule 17: among SAP sources of one announcer and
+/// one name, the session first sighted last replaces an older one when that is safe (at the same
+/// address, or no subscription receiving from the older one). Sources of one name at one address
+/// (SAP and RAVENNA sightings of one stream) are one stream.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sighting {
     pub stream: StreamInfo,
@@ -214,6 +221,8 @@ struct Source {
     identity: Option<String>,
     /// When it was last sighted, in sightings: a higher number is newer.
     seen: u64,
+    /// Rule 17: when its key was first sighted; a new version does not change it.
+    first_seen: u64,
 }
 
 /// The session the runner holds for a subscription.
@@ -640,8 +649,9 @@ enum Target<'a> {
     Follow(&'a Source, Why),
     /// Rule 6: keep the session as it is; another source has the name.
     Stay,
-    /// Rule 7: missing, and the one other address was left too recently: keep the session as it
-    /// is for now.
+    /// Rule 7: the source chosen is at another address that the session left, within this missing
+    /// streak, less than 30 s ago: keep the session as it is for now (a missing session is
+    /// evaluated again on every tick, so the move is made once the 30 s are up).
     Wait,
     Conflict,
     Nothing,
@@ -714,6 +724,18 @@ fn choose<'a>(sub: &Sub, sources: &'a [Source]) -> Target<'a> {
         [one] => follow(one), // Rules 2, 3, 5, 7
         _ => {
             if let Some(j) = &sub.joined {
+                // Rule 7: a move waiting for its first packets follows its own announcement
+                // (the same key) to a new address at once: the same announcer moving.
+                if sub.state.fine != Fine::Receiving && j.pending.is_some() {
+                    let moved = sources.iter().find(|s| {
+                        Some(s.key.as_str()) == j.key.as_deref()
+                            && s.stream.name == sub.name
+                            && !same_address(&s.stream, &j.stream)
+                    });
+                    if let Some(g) = moved.and_then(|s| at(&s.stream)) {
+                        return follow(g);
+                    }
+                }
                 // Rule 6: packets still arrive: the stream received stays, whoever else
                 // claims the name.
                 if sub.state.fine == Fine::Receiving {
@@ -797,6 +819,24 @@ fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mu
         sub.drop_out(acts);
         sub.set_conflict(false);
         return sub.set_fine(Fine::NoOutputs, "no outputs");
+    }
+    // Rule 7: a move waiting for its first packets whose description is announced nowhere
+    // now (and whose announcement did not move) is dropped: the stored description decides.
+    if let Some(j) = sub.joined.as_mut() {
+        if let Some((_, to)) = &j.pending {
+            let named = |s: &&Source| s.stream.name == sub.name;
+            let announced = sources
+                .iter()
+                .filter(named)
+                .any(|s| same_address(&s.stream, to));
+            let key_held = sources
+                .iter()
+                .filter(named)
+                .any(|s| Some(s.key.as_str()) == j.key.as_deref());
+            if !announced && !key_held {
+                j.pending = None;
+            }
+        }
     }
     let target = match choose(sub, sources) {
         Target::Follow(source, why) if holds_against(sub, source, why) => Target::Stay,
@@ -1072,6 +1112,7 @@ impl Resolver {
                 stream,
                 identity,
                 seen,
+                first_seen: seen,
             }),
         }
         self.retire(&name);
@@ -1099,7 +1140,7 @@ impl Resolver {
                 .sources
                 .iter()
                 .filter(|t| t.stream.name == name && sap_announcer(&t.key) == Some(announcer))
-                .max_by_key(|t| t.seen)
+                .max_by_key(|t| t.first_seen)
                 .expect("s is among them");
             if newest.key == s.key {
                 continue;
