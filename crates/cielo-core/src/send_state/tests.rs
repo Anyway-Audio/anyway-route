@@ -182,12 +182,10 @@ impl Sim {
     /// reading the runner (every open send's count as last reported, so flat unless the test
     /// reported a rise) and then ticking.
     fn at(&mut self, ms: u64) -> Vec<SendAction> {
-        let mut all = Vec::new();
+        // The engine reads the runner more than once in a pass: at the start of this move too.
+        let mut all = self.pass();
         while self.now < ms {
             self.now = (self.now + 100).min(ms);
-            all.extend(self.pass());
-        }
-        if self.now == ms && all.is_empty() {
             all.extend(self.pass());
         }
         all
@@ -1375,12 +1373,13 @@ fn a_stall_is_judged_only_from_reports_that_show_no_rise() {
     assert_eq!(sim.fine(1), SendFine::Failed);
     assert_eq!(closes(&acts), vec![(1, Close::LeaveAnnounced)]);
 
-    // A real stall: flat reports a healthy pass apart, across STALL_MS.
+    // A real stall: flat reports a healthy pass apart, across STALL_MS from the first.
     let mut sim = sim_with(&[send(1, "Desk")], SendRules::default());
     sim.ready(2);
     sim.sending(1);
     let from = sim.now;
     let mut t = from;
+    quiet(&sim.report(1, sent(10)));
     while t + 100 < from + STALL_MS {
         t += 100;
         sim.now = t;
@@ -1389,4 +1388,85 @@ fn a_stall_is_judged_only_from_reports_that_show_no_rise() {
     sim.now = from + STALL_MS;
     sim.report(1, sent(10));
     assert_eq!(sim.fine(1), SendFine::Failed);
+}
+
+/// Sending, its count last risen at the present time, then flat reports `every` ms apart for
+/// `reports` of them (the first at once); the time of the report that failed it, if any.
+fn flat_reports_until_failed(every: u64, reports: u64) -> Option<u64> {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.sending(1);
+    let from = sim.now;
+    for n in 0..reports {
+        sim.now = from + n * every;
+        sim.report(1, sent(10));
+        if sim.fine(1) == SendFine::Failed {
+            return Some(sim.now - from);
+        }
+    }
+    None
+}
+
+#[test]
+fn a_stall_is_found_at_any_pass_rate() {
+    // 100 ms apart: STALL_MS after the first flat report.
+    assert_eq!(flat_reports_until_failed(100, 50), Some(STALL_MS));
+    // 600 ms apart: the third report, 1.2 s after the first (never moved on by the others).
+    assert_eq!(flat_reports_until_failed(600, 20), Some(1_200));
+    // 2 s apart: the second.
+    assert_eq!(flat_reports_until_failed(2_000, 5), Some(2_000));
+}
+
+#[test]
+fn a_count_that_keeps_rising_between_flat_reports_never_stalls() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.sending(1);
+    let from = sim.now;
+    // Rise, flat, rise, flat, ... 400 ms apart, for 10 s.
+    for n in 0..25u64 {
+        sim.now = from + n * 400;
+        sim.report(1, sent(10 + n / 2 * 5 + 5 * (n % 2)));
+        assert_ne!(sim.fine(1), SendFine::Failed, "at {} ms", n * 400);
+    }
+    assert_eq!(sim.fine(1), SendFine::Sending);
+}
+
+#[test]
+fn a_send_nothing_is_heard_of_fails_after_no_report_ms() {
+    // Opened, and never a report: failed as a path that died, with its own line.
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.ready(2);
+    sim.now = NO_REPORT_MS - 1;
+    quiet(&sim.call(|m, now| m.tick(now)));
+    assert_eq!(sim.fine(1), SendFine::Opening);
+    sim.now = NO_REPORT_MS;
+    let acts = sim.call(|m, now| m.tick(now));
+    assert_eq!(sim.fine(1), SendFine::Failed);
+    assert_eq!(closes(&acts), vec![(1, Close::LeaveAnnounced)]);
+    assert!(said(&acts, 1)
+        .unwrap()
+        .contains("no report from the send for 10 s"));
+
+    // An engine pass held for 1.2 s or 5 s between reports is not it, and a report of any kind
+    // starts the time again.
+    let mut sim = sim_with(&[send(1, "Desk")], SendRules::default());
+    sim.sending(1);
+    for (n, held) in [1_200u64, 5_000, 9_999].into_iter().enumerate() {
+        sim.now += held;
+        quiet(&sim.call(|m, now| m.tick(now)));
+        assert_eq!(sim.fine(1), SendFine::Sending);
+        sim.report(1, sent(20 + n as u64));
+    }
+
+    // Not counted while the engine says it holds the open back.
+    let mut sim = sim_with(&[send(1, "Desk")], SendRules::default());
+    sim.ready(2);
+    for _ in 0..5 {
+        sim.now += 5_000;
+        sim.call(|m, now| {
+            m.open_waits(now, 1);
+            Vec::new()
+        });
+        quiet(&sim.call(|m, now| m.tick(now)));
+    }
+    assert_eq!(sim.fine(1), SendFine::Opening);
 }

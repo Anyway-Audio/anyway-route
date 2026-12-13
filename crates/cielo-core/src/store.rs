@@ -93,7 +93,9 @@ pub struct StoreLock {
 }
 
 impl StoreLock {
-    /// Takes the lock for the store at `patch`, or says why not. It does not wait.
+    /// Takes the lock for the store at `patch`, or says why not. It does not wait, and makes no
+    /// folder: a store whose folder is not there yet has nothing another engine could share, and
+    /// is told (`Failed`) like one whose folder cannot be written.
     pub fn take(patch: &Path) -> Result<StoreLock, LockError> {
         #[cfg(unix)]
         {
@@ -102,9 +104,6 @@ impl StoreLock {
             name.push(".lock");
             let lock = PathBuf::from(name);
             let failed = |e: io::Error| LockError::Failed(patch.to_path_buf(), e.to_string());
-            if let Some(dir) = lock.parent().filter(|d| !d.as_os_str().is_empty()) {
-                std::fs::create_dir_all(dir).map_err(failed)?;
-            }
             let file = std::fs::OpenOptions::new()
                 .create(true)
                 .truncate(false)

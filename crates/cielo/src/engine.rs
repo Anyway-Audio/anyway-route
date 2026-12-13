@@ -640,8 +640,9 @@ impl Pass {
     fn once(&mut self) {
         self.discover();
         // What the sends' world is now, before the core is asked what to do. Their reports come
-        // first: a stall is judged from them, so that a pass held for a second while the send
-        // threads went on finds the count risen, and not a send with nothing to show for it.
+        // first, once to the pass: a stall is judged from them, so that a pass held for a second
+        // while the send threads went on finds the count risen, and not a send with nothing to
+        // show for it (a send opened in this pass reports at the next).
         self.check_sends();
         self.read_send_reports();
 
@@ -692,8 +693,6 @@ impl Pass {
         self.apply_sends(send_actions);
 
         self.report();
-        // Again, for the sends just opened.
-        self.read_send_reports();
         // Lines from sessions started or feeds added in reports, said by the same rule.
         for (id, line) in self.runner.take_notes() {
             self.say_for(id, line);

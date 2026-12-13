@@ -1470,7 +1470,7 @@ fn the_core_tick_drives_the_send_stall_and_retry() {
     ready_to_send(&mut c, 0);
     c.take_send_actions();
     // A stall is judged from the runner's reports: flat ones, a pass apart, over STALL_MS.
-    for t in (100..=STALL_MS).step_by(100) {
+    for t in (0..=STALL_MS).step_by(100) {
         c.tick(t, 1_000);
         c.send_report(
             t,
