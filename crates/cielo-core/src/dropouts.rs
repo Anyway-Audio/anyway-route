@@ -17,15 +17,22 @@
 //! - **A gap** is a run of samples (engine passes) each showing silence; it ends at the first
 //!   that shows none, or when the subscription stops receiving (it went missing, say),
 //!   whichever comes first; a sample in which no block was played neither ends nor extends it.
-//!   Its length is the larger of the time the player read past the newest frame (no more than
-//!   the time from the sample before the gap to the last that showed it) and the audio of the
-//!   packets not kept; its start is the first such sample less the silence it showed (no more
-//!   than the time since the sample before). Two gaps less than a pass apart are one.
+//!   Its length is the larger of (1) the time the player played past the newest frame: its
+//!   count of frames read before they came, no more than its deepest margin less the
+//!   resampler's reach, nor than the time from the sample before the gap to the last that
+//!   showed it; and (2) the audio of the packets lost or too late, no more than the time from
+//!   the sample before the gap to the one that ended it. When (2) would be more than that, or
+//!   the playout resynced, the packet counts jumped (a sender restarted with a new sequence
+//!   base, say) and (1) alone counts. Its start is the first such sample less the silence it
+//!   showed. Two gaps less than a pass apart are one.
 //! - **One history line** says a dropout when it ends; at most one per subscription every
 //!   [`LINE_EVERY_MS`]: those ending sooner are counted and folded, with their total length,
 //!   into the next line said for it (the next dropout line, or its final counts).
-//! - **Final counts** are said in one line when a subscription stops receiving (since it began)
-//!   and, for each subscription, when the engine stops (since the engine started).
+//! - **Final counts** are said in one line when a subscription stops receiving (since it began;
+//!   at most one such line every [`LINE_EVERY_MS`], the rest counted into the next, but a
+//!   removal is always said), when one is removed while not receiving (since the engine
+//!   started, if it counted anything) and, for each subscription, when the engine stops (since
+//!   the engine started).
 //!
 //! Counts outlive the sessions and feeds they come from: a sample from a new session (or feed)
 //! counts from zero, and what the old one had counted is kept.
@@ -147,16 +154,55 @@ struct Gap {
     read_past_ms: u64,
     /// Time the player read past the newest frame, as it counts it (its reads overlap).
     silent_ms: f64,
-    /// Lost and late as they stood before it.
+    /// How far, at most, the player had played past the newest frame: its deepest margin less
+    /// the resampler's reach.
+    depth_ms: f64,
+    /// Lost, late and resyncs as they stood before it, and now.
     lost_before: u64,
     late_before: u64,
+    resyncs_before: u64,
     lost: u64,
     late: u64,
+    resyncs: u64,
     /// The audio in one packet, in ms.
     packet_ms: f64,
 }
 
+/// Why a gap's packet counts cannot give its length.
+#[derive(Clone, Copy, PartialEq)]
+enum Jump {
+    /// More packets counted lost than the time the gap took could hold: the sequence numbers
+    /// jumped (a sender restarted with a new base, say).
+    Sequence,
+    /// The playout jumped its position to the stream's.
+    Resync,
+}
+
 impl Gap {
+    /// The time from the sample before the gap to `end_ms`.
+    fn span_ms(&self, end_ms: u64) -> f64 {
+        end_ms.saturating_sub(self.before_ms) as f64
+    }
+
+    fn jump(&self, end_ms: u64) -> Option<Jump> {
+        if self.resyncs > self.resyncs_before {
+            Some(Jump::Resync)
+        } else if self.not_kept() as f64 * self.packet_ms > self.span_ms(end_ms) {
+            Some(Jump::Sequence)
+        } else {
+            None
+        }
+    }
+
+    /// Time played past the newest frame: the player's count of frames read before they came,
+    /// no more than the deepest it played past (its reads overlap by the resampler's reach),
+    /// nor than the time from the sample before the gap to the last that showed it.
+    fn read_past(&self) -> f64 {
+        self.silent_ms
+            .min(self.depth_ms)
+            .min(self.read_past_ms.saturating_sub(self.before_ms) as f64)
+    }
+
     fn lost(&self) -> u64 {
         self.lost.saturating_sub(self.lost_before)
     }
@@ -165,15 +211,15 @@ impl Gap {
         self.lost() + self.late.saturating_sub(self.late_before)
     }
 
-    /// The time read past the newest frame (no more than the time it took), or the audio of the
-    /// packets not kept, whichever is longer.
-    fn length_ms(&self) -> u64 {
-        let read_past = self
-            .silent_ms
-            .min(self.read_past_ms.saturating_sub(self.before_ms) as f64);
-        read_past
-            .max(self.not_kept() as f64 * self.packet_ms)
-            .round() as u64
+    /// The time played past the newest frame, or the audio of the packets not kept (no more
+    /// than the time the gap spanned), whichever is longer; the first alone when the packet
+    /// counts jumped.
+    fn length_ms(&self, end_ms: u64) -> u64 {
+        let packets = match self.jump(end_ms) {
+            Some(_) => 0.0,
+            None => (self.not_kept() as f64 * self.packet_ms).min(self.span_ms(end_ms)),
+        };
+        self.read_past().max(packets).round() as u64
     }
 }
 
@@ -205,9 +251,18 @@ struct Watch {
     gap: Option<Gap>,
     /// When the last dropout line was said.
     line_ms: Option<u64>,
-    /// Dropouts not said since, and their length.
+    /// Dropouts not said since, their length, and when the latest began.
     folded: u64,
     folded_ms: u64,
+    folded_latest_unix_ms: u64,
+    /// When the last "stopped receiving" line was said, and the stops not said since.
+    stop_line_ms: Option<u64>,
+    stops_folded: u64,
+}
+
+/// Whether a line said at `last` leaves another due at `now`.
+fn due(last: Option<u64>, now: u64) -> bool {
+    last.is_none_or(|t| now.saturating_sub(t) >= LINE_EVERY_MS)
 }
 
 /// "1.30 s" from a second on, "45 ms" below.
@@ -271,9 +326,10 @@ impl Watch {
         }
         if self.folded > 0 {
             line.push_str(&format!(
-                " (the last {}, {}, not said before)",
+                " (the last {}, {}, not said before, the latest from {})",
                 self.folded,
-                length(self.folded_ms)
+                length(self.folded_ms),
+                rfc3339(self.folded_latest_unix_ms)
             ));
             self.folded = 0;
             self.folded_ms = 0;
@@ -281,21 +337,23 @@ impl Watch {
         line
     }
 
+    fn any_counted(&self) -> bool {
+        self.total() != Counts::default()
+    }
+
     /// Ends the gap being watched: a dropout if it was long enough, said or folded.
     fn end_gap(&mut self, now_ms: u64, end: End) -> Option<String> {
         let gap = self.gap.take()?;
-        let ms = gap.length_ms();
+        let ms = gap.length_ms(now_ms);
         if ms < DROPOUT_MS {
             return None;
         }
         self.dropouts += 1;
         self.dropout_ms += ms;
-        if self
-            .line_ms
-            .is_some_and(|t| now_ms.saturating_sub(t) < LINE_EVERY_MS)
-        {
+        if !due(self.line_ms, now_ms) {
             self.folded += 1;
             self.folded_ms += ms;
+            self.folded_latest_unix_ms = gap.began_unix_ms;
             return None;
         }
         self.line_ms = Some(now_ms);
@@ -306,36 +364,52 @@ impl Watch {
         );
         let lost = gap.lost();
         let late = gap.not_kept() - lost;
-        match end {
-            End::Audio => line.push_str(&format!(", {}", plural(lost, "packet", "packets"))),
-            End::Stopped => {
-                line.push_str(", until it stopped receiving");
-                if lost > 0 {
-                    line.push_str(&format!(", {}", plural(lost, "packet", "packets")));
-                }
+        match gap.jump(now_ms) {
+            Some(Jump::Sequence) => {
+                line.push_str(", the sender restarted (its packet numbers jumped)")
             }
+            Some(Jump::Resync) => line.push_str(", the playout jumped to the stream (a resync)"),
+            None => line.push_str(&loss(end, lost, late)),
         }
-        if end == End::Audio || lost > 0 {
-            line.push_str(" lost");
-            if end == End::Stopped {
-                line.push_str(" by then");
-            }
-        }
-        if late > 0 {
-            line.push_str(&format!(", {late} too late to play"));
+        if end == End::Stopped && gap.jump(now_ms).is_some() {
+            line.push_str(", until it stopped receiving");
         }
         if self.folded > 0 {
             line.push_str(&format!(
-                "; {} since the last such line, {} without audio in all",
+                "; {} since the last such line, {} without audio in all, the latest from {}",
                 plural(self.folded, "more dropout", "more dropouts"),
-                length(self.folded_ms)
+                length(self.folded_ms),
+                rfc3339(self.folded_latest_unix_ms)
             ));
             self.folded = 0;
             self.folded_ms = 0;
         }
         Some(line)
     }
+}
 
+/// ", 1284 packets lost", ", until it stopped receiving", with ", N too late to play".
+fn loss(end: End, lost: u64, late: u64) -> String {
+    let mut line = String::new();
+    match end {
+        End::Audio => line.push_str(&format!(", {} lost", plural(lost, "packet", "packets"))),
+        End::Stopped => {
+            line.push_str(", until it stopped receiving");
+            if lost > 0 {
+                line.push_str(&format!(
+                    ", {} lost by then",
+                    plural(lost, "packet", "packets")
+                ));
+            }
+        }
+    }
+    if late > 0 {
+        line.push_str(&format!(", {late} too late to play"));
+    }
+    line
+}
+
+impl Watch {
     fn sample(&mut self, now_ms: u64, unix_ms: u64, s: &Sample) -> Option<String> {
         let last = self.last.take();
         let (new_session, new_feed) = match &last {
@@ -358,12 +432,18 @@ impl Watch {
             return self.end_gap(now_ms, End::Audio);
         };
         let before = &last.sample;
+        // What the gap has seen so far, this sample included: a loss that has gone again (a
+        // packet overtaken, then come in time) counts for nothing when it ends.
+        if let Some(gap) = self.gap.as_mut() {
+            gap.lost = s.lost;
+            gap.late = s.late;
+            gap.resyncs = s.resyncs;
+        }
         let rate = f64::from(s.rate.max(1));
         // Read past the newest frame by more than the resampler's reach: frames played were
         // missing. Its reads overlap, so a gap counts no more than the time it took.
-        let late = s
-            .margin_ms
-            .is_some_and(|m| m * rate / 1_000.0 < -f64::from(s.reach_frames));
+        let reach_ms = f64::from(s.reach_frames) * 1_000.0 / rate;
+        let late = s.margin_ms.is_some_and(|m| m < -reach_ms);
         let underrun = s.underrun_frames.saturating_sub(before.underrun_frames);
         let silent_ms = if late {
             underrun as f64 * 1_000.0 / rate
@@ -380,22 +460,31 @@ impl Watch {
         }
         let elapsed_ms = now_ms.saturating_sub(last.now_ms);
         let gap = self.gap.get_or_insert_with(|| Gap {
-            began_unix_ms: unix_ms.saturating_sub((silent_ms.round() as u64).min(elapsed_ms)),
+            began_unix_ms: unix_ms.saturating_sub(
+                (silent_ms
+                    .min(-s.margin_ms.unwrap_or(0.0) - reach_ms)
+                    .max(0.0)
+                    .round() as u64)
+                    .min(elapsed_ms),
+            ),
             before_ms: last.now_ms,
             read_past_ms: last.now_ms,
             silent_ms: 0.0,
+            depth_ms: 0.0,
             lost_before: before.lost,
             late_before: before.late,
-            lost: before.lost,
-            late: before.late,
+            resyncs_before: before.resyncs,
+            lost: s.lost,
+            late: s.late,
+            resyncs: s.resyncs,
             packet_ms: f64::from(s.packet_frames) * 1_000.0 / rate,
         });
         gap.silent_ms += silent_ms;
         if silent_ms > 0.0 {
             gap.read_past_ms = now_ms;
+            let depth = -s.margin_ms.unwrap_or(0.0) - reach_ms;
+            gap.depth_ms = gap.depth_ms.max(depth);
         }
-        gap.lost = s.lost;
-        gap.late = s.late;
         None
     }
 
@@ -409,17 +498,40 @@ impl Watch {
     }
 
     /// Stops receiving: the gap being watched, if any, then the counts since it began.
-    fn stop_receiving(&mut self, now_ms: u64) -> Vec<String> {
+    /// At most one line every LINE_EVERY_MS unless `last` (it is being removed).
+    fn stop_receiving(&mut self, now_ms: u64, last: bool) -> Vec<String> {
         let mut lines = Vec::new();
         lines.extend(self.end_gap(now_ms, End::Stopped));
         self.receiving = false;
         let total = self.total();
         self.run_ended = Some(total);
         let run = total.since(&self.run_began);
+        if !last && !due(self.stop_line_ms, now_ms) {
+            // A stream that comes and goes must not turn the history over.
+            self.stops_folded += 1;
+            return lines;
+        }
+        self.stop_line_ms = Some(now_ms);
         let secs = (now_ms.saturating_sub(self.began_ms) + 500) / 1_000;
         let counts = self.counts_line(&run);
-        lines.push(format!("stopped receiving after {secs} s: {counts}"));
+        let mut line = format!("stopped receiving after {secs} s: {counts}");
+        line.push_str(&self.stops_said(false));
+        lines.push(line);
         lines
+    }
+
+    /// The stops not said, which are said now: "; 4 more times since the last such line" in
+    /// the next "stopped receiving" line, " (it stopped receiving 4 times not said before)" in a
+    /// final one.
+    fn stops_said(&mut self, last_line: bool) -> String {
+        let n = std::mem::take(&mut self.stops_folded);
+        match (n, last_line) {
+            (0, _) => String::new(),
+            (1, false) => "; once more since the last such line".to_string(),
+            (n, false) => format!("; {n} more times since the last such line"),
+            (1, true) => " (it stopped receiving once more, not said before)".to_string(),
+            (n, true) => format!(" (it stopped receiving {n} more times, not said before)"),
+        }
     }
 }
 
@@ -449,7 +561,7 @@ impl Dropouts {
                 watch.begin(now_ms, unix_ms);
                 Vec::new()
             }
-            (true, false) => watch.stop_receiving(now_ms),
+            (true, false) => watch.stop_receiving(now_ms, false),
             _ => Vec::new(),
         }
     }
@@ -458,7 +570,15 @@ impl Dropouts {
     /// forgotten.
     pub fn remove(&mut self, now_ms: u64, _unix_ms: u64, id: u32) -> Vec<String> {
         match self.watches.remove(&id) {
-            Some(mut watch) if watch.receiving => watch.stop_receiving(now_ms),
+            Some(mut watch) if watch.receiving => watch.stop_receiving(now_ms, true),
+            Some(mut watch) if watch.any_counted() => {
+                let total = watch.total();
+                let counts = watch.counts_line(&total);
+                let stops = watch.stops_said(true);
+                vec![format!(
+                    "removed: since the engine started, {counts}{stops}"
+                )]
+            }
             _ => Vec::new(),
         }
     }
@@ -477,9 +597,10 @@ impl Dropouts {
             }
             let total = watch.total();
             let counts = watch.counts_line(&total);
+            let stops = watch.stops_said(true);
             lines.push((
                 *id,
-                format!("the engine is stopping: since it started, {counts}"),
+                format!("the engine is stopping: since it started, {counts}{stops}"),
             ));
         }
         lines

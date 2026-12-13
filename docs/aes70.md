@@ -150,9 +150,9 @@ its role, "Cielo".
 |---|---|---|
 | Method 3.1 | GetStates() | A list of states |
 | Method 3.2 | GetHistory(count: u16) or GetHistory(count: u16, before: u64) | A list of up to count history lines, newest first; with before, only lines whose sequence number is below it. At most 256 KiB of lines per answer (the newest that fit): to read further back, call again with before = the oldest sequence number answered. |
-| Method 3.3 | GetCounters() | A list of receive counts, one per subscription, in the order of GetStates |
+| Method 3.6 | GetCounters() | A list of receive counts, one per subscription, in the order of GetStates |
 | Property 3.1 | States | Raised as PropertyChanged, with the GetStates list, when a state changes |
-| Property 3.2 | Counters | Read with GetCounters. Read-only, and never raised as PropertyChanged: it changes with every packet, so a controller reads it when it wants it |
+| Property 3.4 | Counters | Read with GetCounters. Read-only, and never raised as PropertyChanged: it changes with every packet, so a controller reads it when it wants it |
 | Event 3.1 | HistoryAdded | One history line, each time one is added |
 
 A state:
@@ -215,8 +215,9 @@ manager's ruling of 2026-12-13; it may change):
 - While a subscription is receiving, any gap in which audio was not played for **20 ms or more**
   is a **dropout**: frames the player needed that had not arrived, or packets that never came
   (or came too late to be kept), which the player plays as faded silence. Shorter gaps, and
-  losses the playout covered (a packet that came after a later one, but in time), are counted
-  in the loss counts above but are not dropouts and are not written.
+  losses the playout covered (a packet that came after a later one, but in time, even across
+  two samples), are counted in the loss counts above but are not dropouts and are not written.
+  How "not played" is measured, and so the threshold in fact, is below.
 - A dropout is written as **one line when it ends**, or when the subscription stops receiving
   first (when it goes `missing`, say), whichever comes first; it is not written again when the
   stream comes back. For example:
@@ -224,16 +225,19 @@ manager's ruling of 2026-12-13; it may change):
   ```
   dropout: 1.30 s without audio from 2026-12-13T14:47:00.000Z, 1284 packets lost
   dropout: 1.95 s without audio from 2026-12-13T14:47:00.000Z, until it stopped receiving
+  dropout: 25 ms without audio from 2026-12-13T14:47:00.000Z, 0 packets lost, 25 too late to play
+  dropout: 100 ms without audio from 2026-12-13T14:47:00.000Z, the sender restarted (its packet numbers jumped)
+  dropout: 100 ms without audio from 2026-12-13T14:47:00.000Z, the playout jumped to the stream (a resync)
   ```
 
-  The time is when the silence began (UTC); packets lost "until it stopped receiving" are
-  counted when the stream returns, in the counts but not in the line. Packets that came too
-  late to be kept are added as ", N too late to play".
-- **At most one dropout line per subscription every 10 s.** A dropout that ends sooner after
-  the last line is counted (Dropouts, Dropout time) and folded into the next line said for the
-  subscription, which then ends `; 9 more dropouts since the last such line, 270 ms without
-  audio in all`; if that next line is the final counts, it ends `(the last 9, 270 ms, not said
-  before)`.
+  The time is when the silence began (UTC). Packets lost "until it stopped receiving" are
+  counted when the stream returns, in the counts but not in the line. When the packet counts
+  cannot be trusted for a gap (below), the line says why instead of a loss count.
+- **At most one dropout line per subscription every 10 s** (a gap ending 10 s or more after
+  the last line is said). A dropout that ends sooner is counted (Dropouts, Dropout time) and
+  folded into the next line said for the subscription, which then ends `; 9 more dropouts since
+  the last such line, 270 ms without audio in all, the latest from <time>`; if that next line is
+  the final counts, it ends `(the last 9, 270 ms, not said before, the latest from <time>)`.
 - **Final counts**: when a subscription stops receiving (it goes missing, is disabled, loses
   its outputs, is removed), one line gives its counts since it began receiving, for example:
 
@@ -241,37 +245,72 @@ manager's ruling of 2026-12-13; it may change):
   stopped receiving after 2843 s: 2841902 packets received, 1284 lost, 0 late, 0 reordered, 0 resyncs; 1 dropout, 1.30 s without audio in all
   ```
 
+  These too are at most one per subscription every 10 s, so a stream that comes and goes
+  cannot turn the history over: the next one said ends `; 4 more times since the last such
+  line`. Removal is always said. A subscription removed while not receiving says its counts
+  since the engine started (`removed: since the engine started, ...`), if it counted anything.
   When the engine stops, each subscription gets one line of its counts since the engine
-  started: `the engine is stopping: since it started, ...` in the same form.
+  started: `the engine is stopping: since it started, ...` in the same form, ending `(it
+  stopped receiving 4 more times, not said before)` if stops were left unsaid.
 
-**How exactly it can tell.** The engine samples each subscription's session and player once a
-pass (about every 50 ms) on its own thread; nothing is added to the audio thread. What Paradiso
-0.1.0-alpha.3 reports, and so the limits of the rule:
+**How exactly it can tell, and the threshold in fact.** The engine samples each subscription's
+session and player once a pass (about every 50 ms) on its own thread; nothing is added to the
+audio thread. A gap is a run of samples that show silence; a sample in which the card played no
+block says nothing and does not end one. From what Paradiso 0.1.0-alpha.3 reports, a gap's
+length is the larger of two measures, and it is a dropout when that is at least 20 ms:
 
-- Silence because packets stopped is seen as frames the player read before they arrived
-  (`PlayerStats::underrun_frames`), counted only while the player's tightest margin
-  (`PlayerStats::take_margin_ms`) shows it short by more than its resampler's reach (32
-  frames): short by less is the resampler reading ahead, not silence. The player's reads
-  overlap by that reach, so this count runs high; a gap counts no more than the time it took,
-  sample to sample.
-- Silence because packets were lost but later ones came in time (a hole played as faded
-  silence) is not reported as time: only as a count of runs (`gaps`) and of lost packets. Its
-  length is taken as the lost and too-late packets times the audio in a packet.
-- A gap's length is the larger of the two, so a gap with both kinds of silence reads as at least
-  the longer; its start is known to within one sample (about 50 ms), and two gaps less than a
-  sample apart are one. A sample in which the card played no block says nothing and does not
-  end a gap.
-- A "late" packet in Paradiso's counts is one too old to be kept at all. A packet that arrived
-  after its audio had been played, but in time to be kept, is not counted as late: it shows
-  only as silence played.
+1. **Time played past the newest frame received**, for silence because packets had not come:
+   the player's count of frames read before they arrived (`PlayerStats::underrun_frames`),
+   counted only while its tightest margin (`PlayerStats::take_margin_ms`) is short by more than
+   its resampler's reach (32 frames; short by less is the resampler reading ahead, not
+   silence). That count runs high, by about the reach for every block (the reads overlap), so
+   it is capped by the deepest the player played past the newest frame (its tightest margin
+   less the reach) and by the time from the sample before the gap to the last that showed it.
+   The margin is taken at the end of each block, so this measure can read **short by up to one
+   device block** (at 512 frames, 10.7 ms; at 128, 2.7 ms), never long.
+2. **The audio of the packets lost or too late to be kept**, for holes played as faded silence:
+   their number times the audio in a packet, capped by the time from the sample before the gap
+   to the sample that ended it. When the stream comes back after packets stopped, the packets
+   it lost are counted, so a gap that ends in lost packets is measured by this exactly, at any
+   block size.
+
+So the threshold is exactly 20 ms of audio for a gap that ends in lost or too-late packets, and
+20 ms measured at block ends (up to one device block more in fact) for silence with no loss
+counted (a stream that stops, or packets kept after their audio had been played). It was
+simulated with 64-, 128- and 512-frame blocks and link offsets of 2 and 10 ms: gaps of 14 and
+19 ms are never dropouts, gaps of 20, 25 and 300 ms are each one line with the right length and
+loss.
+
+The other limits:
+
+- **The packet counts can jump.** Paradiso counts lost packets as the difference of 16-bit
+  sequence numbers, so a sender that restarts with a new sequence base reads as up to 32,767
+  lost (in the counts as Paradiso gives them). A gap whose loss is more than the time it spanned
+  could hold is taken as such a jump: its length comes from measure 1 alone (no line if that is
+  under 20 ms), and its line says "the sender restarted (its packet numbers jumped)". A gap in
+  which the playout resynced is treated the same way ("the playout jumped to the stream (a
+  resync)"). A smaller jump cannot be told from a loss.
+- **A duplicate packet cancels a lost one.** Paradiso counts a packet that comes again as
+  reordered and takes one off lost, so duplicates can hide as many lost packets, and a dropout
+  made of them.
+- **A "late" packet** in Paradiso's counts is one too old to be kept at all. A packet that
+  arrived after its audio had been played, but in time to be kept, is not counted as late: it
+  shows only as silence played (measure 1).
+- **When a gap began** is known to within a sample: from measure 1, the first sample showing it
+  less the silence it showed. A gap of loss alone is dated by the sample that first counted the
+  loss; the loss was counted when the packet after it arrived, up to one sample (about 50 ms)
+  before, and its silence was played about the delay the subscription plays at (34.5 ms wired,
+  about 311 ms on Wi-Fi in the bench runs) after its packets were due: the time given can be off
+  by about a sample plus that delay. Two gaps less than a sample apart are one.
 - A gap across a restart of the session or the player (which fades) is not measured.
 
 What Paradiso would need to report for the rule to be exact: per feed, the frames played as
 silence for any reason (not arrived, lost, too late), counted once per frame played rather than
 per frame read; per feed, the start and end (the play time) of each run of silence played, or a
 small queue of them; per session, packets that arrived after the audio they carried had been
-played; and those per-feed counts readable without taking a lock the receive thread takes for
-every packet (`ReceiveSession::stats` locks the receiver).
+played; a sequence discontinuity (a new base) told apart from loss, and a duplicate from a
+reordered packet; and those per-feed counts readable without taking a lock the receive thread
+takes for every packet (`ReceiveSession::stats` locks the receiver).
 
 ## Provisional
 
@@ -280,7 +319,7 @@ settles them. They may change:
 
 - the extension's class ID is OcaAgent's (1.2), then 65535, then the reserved byte 0 and the three organisation ID bytes packed into two 16-bit fields, then the class index 1: the layout follows the model's OcaClassAuthorityID (sentinel, reserved, organisation ID); the sentinel value and the packing are not confirmed against the text of the standard
 - ORGANISATION_ID (FF FF FF) is a placeholder, not registered with the IEEE
-- the extension's member IDs (methods 3.1 to 3.3, properties 3.1 and 3.2, event 3.1) and its wire layouts are Cielo's own
+- the extension's member IDs (methods 3.1, 3.2 and 3.6, properties 3.1 and 3.4, event 3.1) and its wire layouts are Cielo's own
 - the receive counts read by GetCounters, and the rule for a dropout (audio not played for 20 ms or more while receiving, at most one history line every 10 s), are Cielo's own
 - the adaptation data format "cielo-stream 1" is Cielo's own, not taken from AES70's AES67 adaptation
 - the transport object answers GetOwner and GetPath as aes70-device's agents do: the block holding it (the root block, 100), and a path from the root block's member down that leaves the root block out
