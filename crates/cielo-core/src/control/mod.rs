@@ -16,8 +16,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use aes70_device::model::{OcaStatus, OcaString};
-use aes70_device::tcp::{serve_tcp, Server};
 use aes70_device::{Device, DeviceInfo, DeviceManagerHook, Handle, Limits, SessionId};
+use aes70_net::device::{serve_tcp, Server};
 
 use crate::core::{lock, Notice, Shared};
 pub use extension::{Extension, ORGANISATION_ID};
