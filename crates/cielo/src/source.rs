@@ -103,8 +103,12 @@ impl SoundSource for DeviceSource {
     }
 }
 
-/// The tone's frequency.
-pub const TONE_HZ: f64 = 1000.0;
+/// The frequency of a tone source's input `port` (from 0): 1000 Hz for the first, 1500 for the
+/// second, and so on, so that a test can tell which input a stream channel carries by its pitch
+/// as well as by its level (an input swapped for one of the same level, or carried twice, shows).
+pub fn tone_hz(port: u16) -> f64 {
+    1000.0 + 500.0 * f64::from(port)
+}
 
 /// The level of a tone source's input `port` (from 0): -6 dBFS for the first, -12 for the
 /// second, and so on, so that a test can tell which input a stream channel carries.
@@ -112,7 +116,8 @@ pub fn tone_level_db(port: u16) -> f64 {
     -6.0 * (f64::from(port) + 1.0)
 }
 
-/// A source of `channels` inputs, each a 1 kHz tone at its own level (see [`tone_level_db`]).
+/// A source of `channels` inputs, each a tone at its own frequency and level (see [`tone_hz`]
+/// and [`tone_level_db`]).
 /// Clones share whether it has failed, so a test can unplug it.
 #[derive(Clone)]
 pub struct ToneSource {
@@ -138,18 +143,18 @@ impl ToneSource {
 struct ToneFeed {
     /// The amplitude of each stream channel.
     amplitudes: Vec<f32>,
-    phase: f64,
-    step: f64,
+    /// The phase and the step of each stream channel's tone, in radians.
+    phases: Vec<f64>,
+    steps: Vec<f64>,
 }
 
 impl PacketSource for ToneFeed {
     fn fill(&mut self, frame: i64, _: &ClockModel, _: &MediaClock, samples: &mut [f32]) -> i64 {
         for frame_samples in samples.chunks_exact_mut(self.amplitudes.len()) {
-            let s = self.phase.sin() as f32;
-            for (out, a) in frame_samples.iter_mut().zip(&self.amplitudes) {
-                *out = a * s;
+            for (c, out) in frame_samples.iter_mut().enumerate() {
+                *out = self.amplitudes[c] * self.phases[c].sin() as f32;
+                self.phases[c] = (self.phases[c] + self.steps[c]) % std::f64::consts::TAU;
             }
-            self.phase = (self.phase + self.step) % std::f64::consts::TAU;
         }
         frame
     }
@@ -185,8 +190,11 @@ impl SoundSource for ToneSource {
                 .iter()
                 .map(|&p| 10f64.powf(tone_level_db(p) / 20.0) as f32)
                 .collect(),
-            phase: 0.0,
-            step: std::f64::consts::TAU * TONE_HZ / f64::from(SAMPLE_RATE),
+            phases: vec![0.0; pick.len()],
+            steps: pick
+                .iter()
+                .map(|&p| std::f64::consts::TAU * tone_hz(p) / f64::from(SAMPLE_RATE))
+                .collect(),
         }))
     }
 }
@@ -242,7 +250,30 @@ mod tests {
                 port + 1
             );
         }
+        // Each channel's pitch, from its rising zero crossings over the 20 ms.
+        for (channel, &port) in pick.iter().enumerate() {
+            let samples: Vec<f32> = all
+                .iter()
+                .skip(channel)
+                .step_by(pick.len())
+                .copied()
+                .collect();
+            let rising = samples
+                .windows(2)
+                .filter(|w| w[0] < 0.0 && w[1] >= 0.0)
+                .count();
+            let hz = rising as f64 / 0.020;
+            assert!(
+                (hz - tone_hz(port)).abs() <= 50.0,
+                "channel {} carries {hz} Hz, not input {}'s {} Hz",
+                channel + 1,
+                port + 1,
+                tone_hz(port)
+            );
+        }
         assert_eq!(feed.source_gaps(), 0);
+        assert_eq!(tone_hz(0), 1000.0);
+        assert_eq!(tone_hz(2), 2000.0);
         assert_eq!(tone_level_db(0), -6.0);
         assert_eq!(tone_level_db(3), -24.0);
     }

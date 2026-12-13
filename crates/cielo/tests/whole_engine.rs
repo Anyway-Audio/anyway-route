@@ -18,8 +18,9 @@ use aes70_device::model::object_numbers::SUBSCRIPTION_MANAGER;
 use aes70_device::model::{
     oca_media_transport_application as mta, oca_subscription_manager as sm, EventId, MethodId,
     OcaEvent, OcaEventID, OcaIODirection, OcaMediaStreamCastMode, OcaMediaStreamEndpoint,
-    OcaMediaStreamEndpointState as EpState, OcaMediaStreamEndpointStatus, OcaMultiMap,
-    OcaNotificationDeliveryMode, OcaPortID, OcaSecurityType, OcaStatus, PropertyId,
+    OcaMediaStreamEndpointCommand as EpCommand, OcaMediaStreamEndpointState as EpState,
+    OcaMediaStreamEndpointStatus, OcaMultiMap, OcaNotificationDeliveryMode, OcaPortID,
+    OcaSecurityType, OcaStatus, PropertyId,
 };
 use aes70_device::ocp1::{
     decode_pdu, encode_pdu, Command, Framer, Params, Pdu, PropertyChangedRaw,
@@ -36,11 +37,13 @@ use cielo::engine::{Clock, Engine, EngineOptions};
 use cielo::runner::{Runner, SinkOpener};
 use cielo::send_runner::{SendPath, SessionSends};
 use cielo::sink::{Sink, TestSink};
-use cielo::source::{tone_level_db, SoundSource, ToneSource};
+use cielo::source::{tone_hz, tone_level_db, SoundSource, ToneSource};
 use paradiso::browse::{Browser, Lookup, SessionKey, StreamEvent};
 use paradiso::clock::ClockModel;
 use paradiso::net;
-use paradiso::proto::sdp::StreamInfo;
+use paradiso::proto::sap::{self, SapPacket};
+use paradiso::proto::sdp::{Sdp, StreamInfo};
+use paradiso::receive_session::{ReceiveOptions, ReceiveSession};
 use paradiso::send_session::{SendConfig, SendSession, Tone};
 use paradiso_audio::{AddError, FeedConfig, FeedId, PlayerStats};
 
@@ -604,10 +607,31 @@ struct Served {
     addr: SocketAddr,
     transport: u32,
     sink: TestSink,
-    _dns: UdpSocket,
+    _dns: Option<UdpSocket>,
 }
 
 fn serve(rt: &tokio::runtime::Runtime, core: &Shared, interface: Ipv4Addr) -> Served {
+    let (dns, lookup) = silent_dns();
+    let mut served = serve_with(
+        rt,
+        core,
+        interface,
+        no_sends(interface),
+        lookup,
+        SendRules::default(),
+    );
+    served._dns = Some(dns);
+    served
+}
+
+fn serve_with(
+    rt: &tokio::runtime::Runtime,
+    core: &Shared,
+    interface: Ipv4Addr,
+    sends: Box<dyn SendPath>,
+    lookup: Lookup,
+    rules: SendRules,
+) -> Served {
     let clock = Clock::new();
     let face = control::build(core.clone(), Arc::new(move || clock.now()));
     let transport = face.transport.ono();
@@ -618,13 +642,13 @@ fn serve(rt: &tokio::runtime::Runtime, core: &Shared, interface: Ipv4Addr) -> Se
     let addr = server.local_addr();
     let server = rt.spawn(server.run());
     let sink = TestSink::new(OUTPUTS, RATE);
-    let (dns, lookup) = silent_dns();
     let engine = Engine::start(
         core.clone(),
         Runner::new(interface, opener(&sink)),
-        no_sends(interface),
+        sends,
         EngineOptions {
             clock,
+            sends: rules,
             ..options(interface, lookup)
         },
         notify,
@@ -636,7 +660,7 @@ fn serve(rt: &tokio::runtime::Runtime, core: &Shared, interface: Ipv4Addr) -> Se
         addr,
         transport,
         sink,
-        _dns: dns,
+        _dns: None,
     }
 }
 
@@ -1326,4 +1350,464 @@ fn a_restarted_engine_sends_the_same_session_to_the_same_address() {
         send_fine(&core, id) == Some(SendFine::Sending)
     });
     engine.stop();
+}
+
+// A send heard end to end, as strictly as the engine is run for real: Wi-Fi not allowed and the
+// engine's own clock, controlled over AES70 and received by a Paradiso session that reads what
+// the engine sent.
+//
+// These four tests use the loopback interface (127.0.0.1) and not the machine's first interface:
+// with Wi-Fi not allowed, a machine whose first interface is Wi-Fi could not send at all. The
+// engine treats an address in 127.0.0.0/8 as wired by rule (macOS does not say what kind of link
+// loopback is), and multicast sent out of loopback is heard on it on Linux, which is where these
+// tests run. GitHub's macOS runners do not deliver multicast to the sender's own machine, so the
+// four are on the macOS skip list of .github/workflows/ci.yml, as the other tests that hear
+// their own multicast are. They do not skip themselves: if they cannot send or hear here they
+// fail, saying what was not heard.
+
+/// Wi-Fi not allowed, the engine's own clock (no PTP master is needed).
+const STRICT: SendRules = SendRules {
+    allow_wifi: false,
+    clock: SendClock::Own,
+};
+
+/// A core whose patch has four inputs, the send name given ("" makes no default send), opened
+/// with STRICT.
+fn strict_core(dir: &Dir, send_name: &str) -> Shared {
+    Arc::new(Mutex::new(Core::open_with(
+        Store::at(dir.0.join("patch.toml")),
+        None,
+        NewPatch {
+            name: "Cielo send test".to_string(),
+            device: None,
+            outputs: (1..=OUTPUTS).map(|n| format!("Out {n}")).collect(),
+            input_device: None,
+            inputs: (1..=INPUTS).map(|n| format!("In {n}")).collect(),
+            send_name: send_name.to_string(),
+        },
+        STRICT,
+        true,
+        0,
+        unix_ms(),
+    )))
+}
+
+/// The face and an engine that sends from a tone source on loopback.
+fn serve_sender(rt: &tokio::runtime::Runtime, core: &Shared) -> Served {
+    let lo = Ipv4Addr::LOCALHOST;
+    serve_with(rt, core, lo, tone_sends(lo), Lookup::Multicast, STRICT)
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+/// AddEndpoint of an output endpoint named `name` whose stream channel k carries input
+/// `sources[k]` (from 1), enabled. Returns the endpoint's ID.
+fn add_send_over_aes70(
+    controller: &mut Controller,
+    transport: u32,
+    name: &str,
+    sources: &[u16],
+) -> u32 {
+    let endpoint = OcaMediaStreamEndpoint {
+        id_internal: 0,
+        id_external: Vec::new(),
+        direction: OcaIODirection::Output,
+        user_label: name.to_string(),
+        network_assignment_i_ds: Vec::new(),
+        stream_mode_capability_i_ds: Vec::new(),
+        clock_o_no: 0,
+        channel_map_dynamic: true,
+        channel_map: OcaMultiMap(
+            sources
+                .iter()
+                .enumerate()
+                .map(|(k, &input)| {
+                    (
+                        k as u16 + 1,
+                        OcaPortID {
+                            direction: OcaIODirection::Input,
+                            index: input,
+                        },
+                    )
+                })
+                .collect(),
+        ),
+        alignment_level: 0.0,
+        current_stream_mode: transport::no_stream_mode(),
+        security_type: OcaSecurityType::None,
+        stream_cast_mode: OcaMediaStreamCastMode::Unknown,
+        adaptation_data: Vec::new(),
+        redundant_set_id: 0,
+    };
+    let (added,): (OcaMediaStreamEndpoint,) = controller
+        .call(transport, mta::ADD_ENDPOINT, &(endpoint, EpState::Running))
+        .unwrap();
+    added.id_internal
+}
+
+/// What GetEndpoint says a send announces: the description in its adaptation data, once open.
+fn endpoint_sdp(controller: &mut Controller, transport: u32, id: u32) -> Option<String> {
+    let (endpoint,): (OcaMediaStreamEndpoint,) = controller
+        .call(transport, mta::GET_ENDPOINT, &(id,))
+        .unwrap();
+    let text = String::from_utf8(endpoint.adaptation_data).unwrap();
+    assert!(text.starts_with("cielo-send 1\n"), "{text}");
+    text.split_once("\n\n").map(|(_, sdp)| sdp.to_string())
+}
+
+/// Waits until the send is Running as AES70 says, and returns its description.
+fn running_sdp(controller: &mut Controller, transport: u32, id: u32) -> String {
+    wait(DEADLINE, "the send running", || {
+        controller.status(transport, id) == EpState::Running
+    });
+    endpoint_sdp(controller, transport, id).expect("a running send has its description")
+}
+
+/// Joins a described stream the way a receiver does, on the stream's own timing.
+fn receive(sdp: &str) -> ReceiveSession {
+    let stream = Sdp::parse(sdp).expect("the SDP parses").streams().remove(0);
+    ReceiveSession::start(
+        Ipv4Addr::LOCALHOST,
+        &stream,
+        None,
+        ReceiveOptions {
+            stream_clock: true,
+            ..ReceiveOptions::default()
+        },
+    )
+    .expect("the stream is joined")
+}
+
+/// 200 ms of the received audio of `channels` channels, read 100 ms behind the newest frame once 1.5 s have arrived:
+/// each channel's level in dBFS (from its RMS, so that it does not depend on where the peaks
+/// fall) and its pitch in Hz (from its rising zero crossings).
+fn heard(session: &ReceiveSession, channels: usize) -> Vec<(f64, f64)> {
+    const FRAMES: usize = 9_600;
+    let mut reader = session.reader();
+    wait(DEADLINE, "audio arriving", || reader.head().is_some());
+    let first = reader.head().unwrap();
+    wait(DEADLINE, "1.5 s of audio", || {
+        reader
+            .head()
+            .is_some_and(|head| head.wrapping_sub(first) as i32 >= 72_000)
+    });
+    let head = reader.head().unwrap();
+    let mut audio = vec![0f32; FRAMES * channels];
+    reader.read(head.wrapping_sub(FRAMES as u32 + 4_800), &mut audio);
+    (0..channels)
+        .map(|c| {
+            let samples: Vec<f64> = audio
+                .iter()
+                .skip(c)
+                .step_by(channels)
+                .map(|s| f64::from(*s))
+                .collect();
+            let rms = (samples.iter().map(|s| s * s).sum::<f64>() / samples.len() as f64).sqrt();
+            let level = 20.0 * (rms * std::f64::consts::SQRT_2).log10();
+            let rising = samples
+                .windows(2)
+                .filter(|w| w[0] < 0.0 && w[1] >= 0.0)
+                .count();
+            (level, rising as f64 / (FRAMES as f64 / f64::from(RATE)))
+        })
+        .collect()
+}
+
+/// What SAP carries on the interface, read raw: whether a deletion went by, and for which
+/// session, not only whether a receiver's directory dropped it.
+struct SapTap {
+    socket: UdpSocket,
+    /// (deletion, session id) of each packet seen, in order.
+    seen: Vec<(bool, u64)>,
+}
+
+impl SapTap {
+    fn start(interface: Ipv4Addr) -> SapTap {
+        let socket = net::open_receiver(sap::MULTICAST, sap::PORT, interface, true).expect("SAP");
+        SapTap {
+            socket,
+            seen: Vec::new(),
+        }
+    }
+
+    /// Reads what has arrived (the socket waits 50 ms for more).
+    fn poll(&mut self) {
+        let mut buf = [0u8; 2048];
+        while let Ok((n, _)) = self.socket.recv_from(&mut buf) {
+            let Ok(packet) = SapPacket::parse(&buf[..n]) else {
+                continue;
+            };
+            if let Ok(sdp) = Sdp::parse(packet.payload) {
+                self.seen.push((packet.deletion, sdp.origin.session_id));
+            }
+        }
+    }
+
+    fn deleted(&self, session_id: u64) -> bool {
+        self.seen.contains(&(true, session_id))
+    }
+
+    fn announced(&self, session_id: u64) -> bool {
+        self.seen.contains(&(false, session_id))
+    }
+}
+
+/// The checks of one received channel: its level (dBFS) and pitch (Hz) are those of input
+/// `port` (from 0) of the tone source, to within 0.5 dB and 10 Hz.
+fn assert_carries(channel: usize, got: (f64, f64), port: u16) {
+    let (level, hz) = got;
+    assert!(
+        (level - tone_level_db(port)).abs() <= 0.5 && (hz - tone_hz(port)).abs() <= 10.0,
+        "channel {} is {level:.2} dBFS at {hz:.0} Hz; input {} is {:.0} dBFS at {:.0} Hz",
+        channel + 1,
+        port + 1,
+        tone_level_db(port),
+        tone_hz(port)
+    );
+}
+
+#[test]
+fn a_send_is_heard_in_its_channel_order() {
+    let dir = Dir::new("send-order");
+    let core = strict_core(&dir, "");
+    let rt = runtime();
+    let served = serve_sender(&rt, &core);
+    let mut controller = Controller::connect(served.addr);
+    let t = served.transport;
+    // Stream channel 1 carries input 3 and channel 2 input 1 (inputs count from 1; the tone
+    // source's ports from 0, so these are its ports 2 and 0: -18 dBFS at 2000 Hz, and -6 dBFS
+    // at 1000 Hz, so that a swap or a duplicated input cannot pass).
+    let id = add_send_over_aes70(&mut controller, t, "cielo engine send in order", &[3, 1]);
+    let sdp = running_sdp(&mut controller, t, id);
+    assert_eq!(Sdp::parse(&sdp).unwrap().streams()[0].channels, 2);
+    let session = receive(&sdp);
+    let got = heard(&session, 2);
+    assert_carries(0, got[0], 2);
+    assert_carries(1, got[1], 0);
+    // Both the level and the pitch of the two inputs differ, so a swap shows in either.
+    assert!((tone_level_db(2) - tone_level_db(0)).abs() > 6.0);
+    assert!((tone_hz(2) - tone_hz(0)).abs() > 500.0);
+    drop(session);
+    served.engine.stop();
+    served.server.abort();
+}
+
+/// The origin's session id and version, and the group and port, of a description.
+fn identity_of(sdp: &str) -> (u64, u64, Ipv4Addr, u16) {
+    let parsed = Sdp::parse(sdp).expect("the SDP parses");
+    let stream = parsed.streams().remove(0);
+    (
+        parsed.origin.session_id,
+        parsed.origin.session_version,
+        stream.destination,
+        stream.port,
+    )
+}
+
+#[test]
+fn a_restarted_engine_sends_with_the_same_session_and_group() {
+    let dir = Dir::new("send-restart-strict");
+    let rt = runtime();
+    let name = "cielo engine send restarted";
+    let (before, stored) = {
+        let core = strict_core(&dir, "");
+        let served = serve_sender(&rt, &core);
+        let mut controller = Controller::connect(served.addr);
+        let t = served.transport;
+        let id = add_send_over_aes70(&mut controller, t, name, &[2, 4]);
+        let sdp = running_sdp(&mut controller, t, id);
+        let stored = lock(&core).patch().send(id).unwrap().clone();
+        served.engine.stop();
+        served.server.abort();
+        (identity_of(&sdp), (id, stored))
+    };
+    let (id, stored) = stored;
+    assert_eq!(before.0, stored.session_id);
+    assert_eq!((before.2, before.3), (stored.group, stored.port));
+
+    // The engine again, on the same file, with no command: it sends by itself.
+    let core = strict_core(&dir, "");
+    let served = serve_sender(&rt, &core);
+    let mut controller = Controller::connect(served.addr);
+    let t = served.transport;
+    let sdp = running_sdp(&mut controller, t, id);
+    let after = identity_of(&sdp);
+    // The SDP version may rise (it is the time of the open); the session and the address do not.
+    assert_eq!(
+        (after.0, after.2, after.3),
+        (before.0, before.2, before.3),
+        "{before:?} then {after:?}"
+    );
+    assert!(after.1 >= before.1, "{before:?} then {after:?}");
+    // And it is heard: input 2 on channel 1, input 4 on channel 2.
+    let session = receive(&sdp);
+    let got = heard(&session, 2);
+    assert_carries(0, got[0], 1);
+    assert_carries(1, got[1], 3);
+    drop(session);
+    served.engine.stop();
+    served.server.abort();
+}
+
+#[test]
+fn a_disabled_send_is_withdrawn() {
+    let lo = Ipv4Addr::LOCALHOST;
+    let mut tap = SapTap::start(lo);
+    let mut watcher = Watcher::start(lo);
+    let dir = Dir::new("send-withdrawn");
+    let core = strict_core(&dir, "");
+    let rt = runtime();
+    let served = serve_sender(&rt, &core);
+    let mut controller = Controller::connect(served.addr);
+    let t = served.transport;
+    let id = add_send_over_aes70(&mut controller, t, "cielo engine send withdrawn", &[1, 2]);
+    let sdp = running_sdp(&mut controller, t, id);
+    let (session_id, ..) = identity_of(&sdp);
+    let key = key_of(lo, session_id);
+    watcher.until("announced", |e| found_at(e, &key).is_some());
+    tap.poll();
+    assert!(tap.announced(session_id) && !tap.deleted(session_id));
+    let session = receive(&sdp);
+    heard(&session, 2);
+    let reader = session.reader();
+    let moving = reader.head().unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_ne!(reader.head(), Some(moving), "no packets were arriving");
+
+    // Disabled over AES70.
+    let () = controller
+        .call(t, mta::APPLY_ENDPOINT_COMMAND, &(id, EpCommand::Stop))
+        .unwrap();
+    let began = Instant::now();
+    // A SAP deletion goes out, within 2 s, as the packets stop: not left to time out.
+    while !tap.deleted(session_id) {
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "no SAP deletion for the session within {:?}; seen {:?}",
+            began.elapsed(),
+            tap.seen
+        );
+        tap.poll();
+    }
+    watcher.until("the receiver's directory drops it", |e| is_lost(e, &key));
+    assert_eq!(controller.status(t, id), EpState::NotReady);
+    assert_eq!(send_fine(&core, id), Some(SendFine::Disabled));
+    // The packets have stopped: the newest frame received stands still.
+    std::thread::sleep(Duration::from_millis(300));
+    let stopped = reader.head();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        reader.head(),
+        stopped,
+        "packets still arriving after the withdrawal"
+    );
+    drop(session);
+    served.engine.stop();
+    served.server.abort();
+}
+
+/// A version 1 patch file: receiving only.
+const VERSION_1_FILE: &str = r#"version = 1
+name = "Example Engine"
+outputs = ["Out 1", "Out 2"]
+last_id = 1
+
+[[subscription]]
+id = 1
+label = "Desk"
+name = "Example Stream"
+enabled = true
+last_ptp = false
+redundant_set = 0
+
+[[subscription.path]]
+endpoint = 1
+"#;
+
+#[test]
+fn a_new_store_sends_the_default_stream_at_once() {
+    let lo = Ipv4Addr::LOCALHOST;
+    let mut watcher = Watcher::start(lo);
+    let dir = Dir::new("send-default");
+    let name = "cielo engine default send";
+    // A store made for the first time, with the computer's name and the inputs known, holds one
+    // enabled send of inputs 1 and 2.
+    let core = strict_core(&dir, name);
+    let (id, session_id) = {
+        let core = lock(&core);
+        assert_eq!(core.patch().sends.len(), 1);
+        let send = &core.patch().sends[0];
+        assert!(send.enabled && send.sources == [1, 2] && send.name == name);
+        (send.id, send.session_id)
+    };
+    // At start, the engine opens it and announces it, without a command, within 2 s (its own
+    // clock needs nothing to lock to).
+    let began = Instant::now();
+    let engine = Engine::start(
+        core.clone(),
+        Runner::new(lo, opener(&TestSink::new(OUTPUTS, RATE))),
+        tone_sends(lo),
+        EngineOptions {
+            sends: STRICT,
+            ..options(lo, Lookup::Multicast)
+        },
+        Box::new(|| {}),
+    )
+    .expect("the engine starts");
+    let key = key_of(lo, session_id);
+    let event = watcher.until("announced", |e| found_at(e, &key).is_some());
+    wait(DEADLINE, "sending", || {
+        send_fine(&core, id) == Some(SendFine::Sending)
+    });
+    assert!(
+        began.elapsed() < Duration::from_secs(2),
+        "the default send took {:?}",
+        began.elapsed()
+    );
+    assert_eq!(found_at(&event, &key).unwrap().name, name);
+    // It carries inputs 1 and 2, in that order.
+    let sdp = lock(&core).send_state(id).unwrap().sdp.clone().unwrap();
+    let session = receive(&sdp);
+    let got = heard(&session, 2);
+    assert_carries(0, got[0], 0);
+    assert_carries(1, got[1], 1);
+    drop(session);
+    engine.stop();
+
+    // A store migrated from version 1 is not given one (the ruling on the first open item: an
+    // existing patch is not made to send by itself).
+    let old = Dir::new("send-migrated");
+    std::fs::write(old.0.join("patch.toml"), VERSION_1_FILE).unwrap();
+    let migrated = strict_core(&old, name);
+    assert!(lock(&migrated).patch().sends.is_empty());
+    let engine = Engine::start(
+        migrated.clone(),
+        Runner::new(lo, opener(&TestSink::new(OUTPUTS, RATE))),
+        tone_sends(lo),
+        EngineOptions {
+            sends: STRICT,
+            ..options(lo, Lookup::Multicast)
+        },
+        Box::new(|| {}),
+    )
+    .expect("the engine starts");
+    std::thread::sleep(Duration::from_millis(2_500));
+    {
+        let core = lock(&migrated);
+        assert!(core.patch().sends.is_empty(), "a send was made");
+        assert!(core.send_state(2).is_none() && core.send_state(1).is_none());
+        assert_eq!(core.patch().version, 2);
+    }
+    engine.stop();
+    let saved = std::fs::read_to_string(old.0.join("patch.toml")).unwrap();
+    assert!(
+        saved.contains("version = 2") && !saved.contains("[[send]]"),
+        "{saved}"
+    );
 }
