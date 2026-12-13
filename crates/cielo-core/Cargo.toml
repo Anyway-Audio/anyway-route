@@ -9,5 +9,6 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+paradiso-proto = "0.1.0-alpha.2"
 serde = { version = "1", features = ["derive"] }
 toml = "1"

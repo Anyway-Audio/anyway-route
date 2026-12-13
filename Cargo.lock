@@ -6,6 +6,7 @@ version = 4
 name = "cielo-core"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "paradiso-proto",
  "serde",
  "toml",
 ]
@@ -31,6 +32,10 @@ dependencies = [
  "equivalent",
  "hashbrown",
 ]
+
+[[package]]
+name = "paradiso-proto"
+version = "0.1.0-alpha.2"
 
 [[package]]
 name = "proc-macro2"
@@ -157,8 +162,4 @@ version = "0.1.0-alpha.2"
 
 [[patch.unused]]
 name = "paradiso-audio"
-version = "0.1.0-alpha.2"
-
-[[patch.unused]]
-name = "paradiso-proto"
 version = "0.1.0-alpha.2"
