@@ -92,6 +92,15 @@ impl Pass {
         lock(&self.core).say(unix_ms(), 0, line);
     }
 
+    /// Says a line from the runner about a subscription, unless it is the last one said for it
+    /// since an action for it last went through cleanly.
+    fn say_for(&mut self, id: u32, line: String) {
+        if self.join_said.get(&id) != Some(&line) {
+            lock(&self.core).say(unix_ms(), id, line.clone());
+            self.join_said.insert(id, line);
+        }
+    }
+
     /// Says a discovery error unless it was the last one said.
     fn say_browse(&mut self, line: String) {
         if self.browse_said.as_deref() != Some(line.as_str()) {
@@ -213,12 +222,7 @@ impl Pass {
                 Ok(()) => {
                     self.join_said.remove(&id);
                 }
-                Err(e) => {
-                    if self.join_said.get(&id) != Some(&e) {
-                        lock(&self.core).say(unix_ms(), id, e.clone());
-                        self.join_said.insert(id, e);
-                    }
-                }
+                Err(e) => self.say_for(id, e),
             }
         }
 
@@ -229,6 +233,10 @@ impl Pass {
             for (id, report) in reports {
                 core.report(now, unix, id, report);
             }
+        }
+        // Lines from sessions started or feeds added in reports, said by the same rule.
+        for (id, line) in self.runner.take_notes() {
+            self.say_for(id, line);
         }
         self.runner.collect();
         self.check_device();

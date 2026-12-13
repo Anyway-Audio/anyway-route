@@ -55,6 +55,8 @@ pub struct Runner {
     held: BTreeMap<u32, Held>,
     /// One per domain, started by the first join that names it, kept while the runner lives.
     ptp: BTreeMap<u8, Arc<PtpService>>,
+    /// Lines from `reports` for the engine to say; see take_notes.
+    notes: Vec<(u32, String)>,
 }
 
 /// The PTP domain a stream is timed in, if it names PTP.
@@ -226,6 +228,14 @@ fn report(held: &mut Held, ptp: Option<&PtpService>, now_ns: i64) -> Report {
     }
 }
 
+/// Keeps a line a start or a feed returned to be said later, unless it was a failure, which the
+/// report carries.
+fn note(notes: &mut Vec<(u32, String)>, id: u32, held: &Held, said: Result<(), String>) {
+    if let (Err(line), None) = (said, &held.failed) {
+        notes.push((id, line));
+    }
+}
+
 impl Held {
     fn new(stream: &StreamInfo, map: Vec<Option<u16>>, stream_clock: bool) -> Held {
         Held {
@@ -261,6 +271,7 @@ impl Runner {
             device_error: None,
             held: BTreeMap::new(),
             ptp: BTreeMap::new(),
+            notes: Vec::new(),
         };
         runner.open();
         runner
@@ -425,12 +436,13 @@ impl Runner {
             if let (Some(until), Some(sink)) = (held.wait_until_ns, self.sink.as_deref_mut()) {
                 let locked = ptp.as_ref().is_some_and(|p| p.clock().is_some());
                 if locked || now_ns >= until {
-                    // A failure is kept in held.failed and reported.
-                    let _ = start(self.interface, sink, ptp.clone(), held);
+                    let started = start(self.interface, sink, ptp.clone(), held);
+                    note(&mut self.notes, *id, held, started);
                 }
             }
             if let (true, Some(sink)) = (held.add_pending, self.sink.as_deref_mut()) {
-                let _ = add_feed(sink, held);
+                let added = add_feed(sink, held);
+                note(&mut self.notes, *id, held, added);
             }
             reports.push((*id, report(held, ptp.as_deref(), now_ns)));
         }
@@ -459,6 +471,13 @@ impl Runner {
             }
         }
         before != self.sink.is_some()
+    }
+
+    /// Lines a start or a feed made in `reports` had to say (such as outputs the device lacks),
+    /// which nothing could return then: (subscription, line), oldest first. Failures are not
+    /// here; they are in the reports.
+    pub fn take_notes(&mut self) -> Vec<(u32, String)> {
+        std::mem::take(&mut self.notes)
     }
 
     /// Lets go of the feeds the sink is done with.
@@ -1130,5 +1149,79 @@ mod tests {
         let shown = report(&mut runner);
         assert_eq!(shown.failed.as_deref(), Some("a fault"));
         assert!(!shown.joined);
+    }
+
+    /// A stream that names PTP in a domain no clock on a test network serves.
+    fn ptp_named(interface: Ipv4Addr) -> StreamInfo {
+        StreamInfo {
+            ref_clock: RefClock::Ptp {
+                grandmaster: ClockIdentity([0x02, 0, 0, 0xff, 0xfe, 0, 0, 0x01]),
+                domain: 123,
+            },
+            ..unsent(interface, "cielo runner ptp note", 12, 5122)
+        }
+    }
+
+    #[test]
+    fn a_held_join_says_the_outputs_the_device_lacks_when_it_starts() {
+        let Some(interface) = interface() else { return };
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        let wait = Action::Join {
+            id: 1,
+            stream: ptp_named(interface),
+            wait_for_ptp_ms: 300,
+            stream_clock: false,
+        };
+        if let Err(e) = runner.apply(&wait, Some(vec![Some(0), None, Some(0)])) {
+            eprintln!("{e}: skipped");
+            runner.stop_all();
+            return;
+        }
+        assert!(!report(&mut runner).joined, "not held");
+        assert!(runner.take_notes().is_empty(), "said before it started");
+        let began = Instant::now();
+        while !report(&mut runner).joined {
+            assert!(began.elapsed() < DEADLINE, "never started");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            runner.take_notes(),
+            vec![(1, "output 3 is not on this device, which has 2".to_string())]
+        );
+        assert!(runner.take_notes().is_empty(), "said twice");
+        runner.stop_all();
+    }
+
+    #[test]
+    fn a_feed_on_a_smaller_new_sink_says_the_outputs_it_lacks() {
+        let Some(interface) = interface() else { return };
+        let first = TestSink::new(4, RATE);
+        let second = TestSink::new(2, RATE);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let opener: SinkOpener = {
+            let (first, second, calls) = (first.clone(), second.clone(), calls.clone());
+            Box::new(move || match calls.fetch_add(1, Ordering::Relaxed) {
+                0 => Ok(Box::new(first.clone()) as Box<dyn Sink>),
+                _ => Ok(Box::new(second.clone()) as Box<dyn Sink>),
+            })
+        };
+        let mut runner = Runner::new(interface, opener);
+        let stream = unsent(interface, "cielo runner smaller", 13, 5123);
+        runner
+            .apply(&join(&stream), Some(vec![Some(0), None, None, Some(0)]))
+            .unwrap();
+        assert!(runner.take_notes().is_empty());
+        first.fail("unplugged");
+        // Replaced in the same check: the feed goes onto the new sink at the next report.
+        assert!(!runner.check_device());
+        assert_eq!(runner.outputs(), Some(2));
+        let shown = report(&mut runner);
+        assert!(shown.joined && shown.failed.is_none(), "{shown:?}");
+        assert_eq!(
+            runner.take_notes(),
+            vec![(1, "output 4 is not on this device, which has 2".to_string())]
+        );
+        runner.stop_all();
     }
 }
