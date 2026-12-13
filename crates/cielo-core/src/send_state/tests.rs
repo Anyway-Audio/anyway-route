@@ -1,0 +1,937 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Simulation tests: one or more per numbered rule of the send machine. Every call made through
+//! `Sim` also checks rule S9 (one Changed and one Say per changed send, nothing else; one Device
+//! and one engine line per change of the device states, none otherwise).
+
+use std::net::Ipv4Addr;
+
+use super::*;
+use crate::patch::{Format, SendStream, SEND_PORT};
+
+const DOMAIN: u8 = 0;
+
+/// Send `id` named `name`, of inputs 1 and 2, to 239.69.0.`id`, enabled, in the stored format.
+fn send(id: u32, name: &str) -> SendStream {
+    SendStream {
+        id,
+        uid: format!("{id:032x}"),
+        session_id: 1_000 + u64::from(id),
+        name: name.to_string(),
+        enabled: true,
+        group: Ipv4Addr::new(239, 69, 0, id as u8),
+        port: SEND_PORT,
+        sources: vec![1, 2],
+        format: Format::default(),
+    }
+}
+
+fn wifi_allowed() -> SendRules {
+    SendRules {
+        allow_wifi: true,
+        ..SendRules::default()
+    }
+}
+
+/// `sent` packets have left, none failed.
+fn sent(sent: u64) -> SendReport {
+    SendReport {
+        open: true,
+        sent,
+        failed: 0,
+        resyncs: 0,
+        source_gaps: 0,
+        sdp: Some("v=0 (an invented description)".to_string()),
+        died: None,
+    }
+}
+
+/// Another origin's announcement, from host `n` of the documentation range, at this address.
+fn other(n: u8, group: Ipv4Addr, port: u16) -> Announced {
+    Announced {
+        key: format!("sap 192.0.2.{n} 77"),
+        session_id: 77,
+        group,
+        port,
+    }
+}
+
+struct Sim {
+    m: SendMachine,
+    now: u64,
+    /// What `SendMachine::new` returned.
+    start: Vec<SendAction>,
+}
+
+fn sim(sends: &[SendStream]) -> Sim {
+    sim_with(sends, SendRules::default())
+}
+
+fn sim_with(sends: &[SendStream], rules: SendRules) -> Sim {
+    let (m, start) = SendMachine::new(sends, rules, 0);
+    let ids: Vec<u32> = (1..=8).collect();
+    let after: Vec<Option<SendState>> = ids.iter().map(|&id| m.state(id).cloned()).collect();
+    let before: Vec<Option<SendState>> = vec![None; ids.len()];
+    check_rule_s9(&ids, &before, &after, &[], m.device_states(), &start);
+    Sim { m, now: 0, start }
+}
+
+/// Rule S9: a send whose fine state or flags changed gets exactly one Changed (carrying the new
+/// state) and one Say; one that did not gets no Changed and at most one Say. The device states
+/// get one Device (with the new set) and one engine line when they change, and none otherwise.
+fn check_rule_s9(
+    ids: &[u32],
+    before: &[Option<SendState>],
+    after: &[Option<SendState>],
+    dev_before: &[DeviceState],
+    dev_after: &[DeviceState],
+    acts: &[SendAction],
+) {
+    for (i, &id) in ids.iter().enumerate() {
+        let changed: Vec<&SendState> = acts
+            .iter()
+            .filter_map(|a| match a {
+                SendAction::Changed { id: c, state } if *c == id => Some(state),
+                _ => None,
+            })
+            .collect();
+        let says = acts
+            .iter()
+            .filter(|a| matches!(a, SendAction::Say { id: c, .. } if *c == id))
+            .count();
+        let moved = match (&before[i], &after[i]) {
+            (Some(b), Some(a)) => b.fine != a.fine || b.flags != a.flags,
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        assert!(says <= 1, "send {id}: {says} Says in one call: {acts:?}");
+        if moved {
+            assert_eq!(changed.len(), 1, "send {id} changed: {acts:?}");
+            assert_eq!(says, 1, "send {id} changed without one Say: {acts:?}");
+            assert_eq!(Some(changed[0]), after[i].as_ref());
+        } else {
+            assert!(
+                changed.is_empty(),
+                "send {id}: Changed without a change: {acts:?}"
+            );
+        }
+    }
+    let devices: Vec<&Vec<DeviceState>> = acts
+        .iter()
+        .filter_map(|a| match a {
+            SendAction::Device { states } => Some(states),
+            _ => None,
+        })
+        .collect();
+    let engine_says = acts
+        .iter()
+        .filter(|a| matches!(a, SendAction::Say { id: 0, .. }))
+        .count();
+    if dev_before != dev_after {
+        assert_eq!(devices, vec![&dev_after.to_vec()], "device: {acts:?}");
+        assert_eq!(engine_says, 1, "device change without one line: {acts:?}");
+    } else {
+        assert!(devices.is_empty(), "Device without a change: {acts:?}");
+        assert_eq!(engine_says, 0, "an engine line without a change: {acts:?}");
+    }
+}
+
+impl Sim {
+    fn call(
+        &mut self,
+        f: impl FnOnce(&mut SendMachine, u64) -> Vec<SendAction>,
+    ) -> Vec<SendAction> {
+        let ids: Vec<u32> = (1..=8).collect();
+        let before: Vec<Option<SendState>> =
+            ids.iter().map(|&id| self.m.state(id).cloned()).collect();
+        let dev_before = self.m.device_states().to_vec();
+        let acts = f(&mut self.m, self.now);
+        let after: Vec<Option<SendState>> =
+            ids.iter().map(|&id| self.m.state(id).cloned()).collect();
+        check_rule_s9(
+            &ids,
+            &before,
+            &after,
+            &dev_before,
+            self.m.device_states(),
+            &acts,
+        );
+        acts
+    }
+    /// Moves the clock to `ms` and ticks.
+    fn at(&mut self, ms: u64) -> Vec<SendAction> {
+        self.now = ms;
+        self.call(|m, now| m.tick(now))
+    }
+    fn upsert(&mut self, s: &SendStream) -> Vec<SendAction> {
+        self.call(|m, now| m.upsert(now, s))
+    }
+    fn remove(&mut self, id: u32) -> Vec<SendAction> {
+        self.call(|m, now| m.remove(now, id))
+    }
+    fn link(&mut self, kind: LinkKind) -> Vec<SendAction> {
+        self.call(|m, now| m.link(now, kind))
+    }
+    fn clock(&mut self, ptp: PtpState) -> Vec<SendAction> {
+        self.call(|m, now| m.clock(now, ptp))
+    }
+    fn clock_changed(&mut self, how: ClockChange) -> Vec<SendAction> {
+        self.call(|m, now| m.clock_changed(now, how))
+    }
+    fn source(&mut self, channels: Option<usize>) -> Vec<SendAction> {
+        self.call(|m, now| m.source(now, channels))
+    }
+    fn report(&mut self, id: u32, r: SendReport) -> Vec<SendAction> {
+        self.call(|m, now| m.report(now, id, r))
+    }
+    fn announced(&mut self, a: Announced) -> Vec<SendAction> {
+        self.call(|m, now| m.announced(now, a))
+    }
+    fn withdrawn(&mut self, key: &str) -> Vec<SendAction> {
+        self.call(|m, now| m.withdrawn(now, key))
+    }
+    fn fine(&self, id: u32) -> SendFine {
+        self.m.state(id).unwrap().fine
+    }
+    fn flags(&self, id: u32) -> SendFlags {
+        self.m.state(id).unwrap().flags
+    }
+    /// A wired network, a PTP master followed, and an input device of `channels` inputs.
+    fn ready(&mut self, channels: usize) -> Vec<SendAction> {
+        let mut acts = self.link(LinkKind::Wired);
+        acts.extend(self.clock(PtpState::Following));
+        acts.extend(self.source(Some(channels)));
+        acts
+    }
+    /// Ready, opened and sending.
+    fn sending(&mut self, id: u32) {
+        self.ready(2);
+        self.report(id, sent(10));
+        assert_eq!(self.fine(id), SendFine::Sending);
+    }
+}
+
+fn opens(acts: &[SendAction]) -> Vec<&SendSpec> {
+    acts.iter()
+        .filter_map(|a| match a {
+            SendAction::Open { spec } => Some(spec),
+            _ => None,
+        })
+        .collect()
+}
+
+fn closes(acts: &[SendAction]) -> Vec<(u32, Close)> {
+    acts.iter()
+        .filter_map(|a| match a {
+            SendAction::Close { id, how } => Some((*id, *how)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn resyncs(acts: &[SendAction]) -> Vec<u32> {
+    acts.iter()
+        .filter_map(|a| match a {
+            SendAction::Resync { id } => Some(*id),
+            _ => None,
+        })
+        .collect()
+}
+
+fn said(acts: &[SendAction], id: u32) -> Option<&str> {
+    acts.iter().find_map(|a| match a {
+        SendAction::Say { id: s, line } if *s == id => Some(line.as_str()),
+        _ => None,
+    })
+}
+
+/// Nothing at all came of a call: no action, no line.
+fn quiet(acts: &[SendAction]) {
+    assert!(acts.is_empty(), "expected nothing: {acts:?}");
+}
+
+// Rule S1
+
+#[test]
+fn a_new_send_starts_with_no_network_until_a_link_is_told() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    assert_eq!(sim.fine(1), SendFine::NoNetwork);
+    assert!(said(&sim.start, 1).unwrap().contains("no network"));
+    assert!(opens(&sim.start).is_empty());
+    // Said once, not once per tick.
+    quiet(&sim.at(1_000));
+    quiet(&sim.at(60_000));
+}
+
+#[test]
+fn a_disabled_send_is_disabled_whatever_else_holds() {
+    let mut s = send(1, "Desk");
+    s.enabled = false;
+    let mut sim = sim(&[s]);
+    assert_eq!(sim.fine(1), SendFine::Disabled);
+    let acts = sim.ready(2);
+    assert!(opens(&acts).is_empty());
+    assert_eq!(sim.fine(1), SendFine::Disabled);
+    quiet(&sim.at(10_000));
+}
+
+#[test]
+fn the_first_condition_that_holds_decides_the_state() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    // Wired, no clock, no source: no source comes before no clock.
+    sim.link(LinkKind::Wired);
+    assert_eq!(sim.fine(1), SendFine::NoSource);
+    sim.source(Some(2));
+    assert_eq!(sim.fine(1), SendFine::NoClock);
+    // A conflict comes before a missing source.
+    sim.announced(other(9, Ipv4Addr::new(239, 69, 0, 1), SEND_PORT));
+    sim.source(None);
+    assert_eq!(sim.fine(1), SendFine::Conflict);
+    // Wi-Fi comes before a conflict; no network before Wi-Fi.
+    sim.link(LinkKind::Wireless);
+    assert_eq!(sim.fine(1), SendFine::NeedsWired);
+    sim.link(LinkKind::Absent);
+    assert_eq!(sim.fine(1), SendFine::NoNetwork);
+}
+
+// Rule S2
+
+#[test]
+fn on_wifi_it_needs_a_wired_network_and_opens_when_wired_returns() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.clock(PtpState::Following);
+    sim.source(Some(2));
+    let acts = sim.link(LinkKind::Wireless);
+    assert_eq!(sim.fine(1), SendFine::NeedsWired);
+    assert!(said(&acts, 1).unwrap().contains("needs a wired network"));
+    assert!(opens(&acts).is_empty());
+    quiet(&sim.at(5_000));
+    // The same link told again changes nothing and says nothing.
+    quiet(&sim.link(LinkKind::Wireless));
+    // It recovers by itself.
+    let acts = sim.link(LinkKind::Wired);
+    assert_eq!(sim.fine(1), SendFine::Opening);
+    let spec = opens(&acts)[0];
+    assert_eq!(spec.clock, SendClock::Ptp { domain: DOMAIN });
+    assert_eq!(sim.flags(1), SendFlags::default());
+}
+
+#[test]
+fn an_unknown_link_kind_is_treated_as_not_wired() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.clock(PtpState::Following);
+    sim.source(Some(2));
+    let acts = sim.link(LinkKind::Unknown);
+    assert_eq!(sim.fine(1), SendFine::NeedsWired);
+    let line = said(&acts, 1).unwrap();
+    assert!(line.contains("needs a wired network") && line.contains("not known"));
+    assert_eq!(sim.m.device_states(), &[DeviceState::NeedsWiredNetwork]);
+    assert!(opens(&acts).is_empty());
+    quiet(&sim.at(5_000));
+}
+
+#[test]
+fn allowed_on_wifi_it_opens_on_its_own_clock_marked_high_latency() {
+    let mut sim = sim_with(&[send(1, "Desk")], wifi_allowed());
+    sim.source(Some(2));
+    // No PTP lock is needed on its own clock.
+    let acts = sim.link(LinkKind::Wireless);
+    assert_eq!(sim.fine(1), SendFine::Opening);
+    assert_eq!(opens(&acts)[0].clock, SendClock::Own);
+    let f = sim.flags(1);
+    assert!(f.high_latency && f.own_clock);
+    assert!(said(&acts, 1).unwrap().contains("high latency"));
+    assert!(sim.m.device_states().is_empty());
+    sim.report(1, sent(5));
+    assert_eq!(sim.fine(1), SendFine::Sending);
+    // An unknown kind is not wired either: still its own clock, still high latency.
+    quiet(&sim.link(LinkKind::Unknown));
+}
+
+#[test]
+fn allowed_on_wifi_a_wired_link_returning_reopens_on_ptp() {
+    let mut sim = sim_with(&[send(1, "Desk")], wifi_allowed());
+    sim.source(Some(2));
+    sim.clock(PtpState::Following);
+    sim.link(LinkKind::Wireless);
+    sim.report(1, sent(5));
+    let acts = sim.link(LinkKind::Wired);
+    // Same session and group: the description stays announced across the reopen.
+    assert_eq!(closes(&acts), vec![(1, Close::LeaveAnnounced)]);
+    assert_eq!(opens(&acts)[0].clock, SendClock::Ptp { domain: DOMAIN });
+    assert_eq!(sim.fine(1), SendFine::Opening);
+    assert_eq!(sim.flags(1), SendFlags::default());
+}
+
+// Rule S3
+
+#[test]
+fn without_a_lock_it_waits_then_opens() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.link(LinkKind::Wired);
+    let acts = sim.source(Some(2));
+    assert_eq!(sim.fine(1), SendFine::NoClock);
+    assert!(opens(&acts).is_empty());
+    quiet(&sim.at(30_000));
+    quiet(&sim.clock(PtpState::Unlocked));
+    let acts = sim.clock(PtpState::Following);
+    assert_eq!(sim.fine(1), SendFine::Opening);
+    assert_eq!(opens(&acts).len(), 1);
+}
+
+#[test]
+fn a_sending_send_that_loses_its_lock_withdraws_and_waits() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.sending(1);
+    let acts = sim.clock(PtpState::Unlocked);
+    assert_eq!(closes(&acts), vec![(1, Close::Withdraw)]);
+    assert_eq!(sim.fine(1), SendFine::NoClock);
+    assert_eq!(sim.m.state(1).unwrap().sdp, None);
+    let acts = sim.clock(PtpState::Following);
+    assert_eq!(opens(&acts).len(), 1);
+}
+
+#[test]
+fn on_its_own_clock_by_rule_it_needs_no_lock() {
+    let rules = SendRules {
+        allow_wifi: false,
+        clock: SendClock::Own,
+    };
+    let mut sim = sim_with(&[send(1, "Desk")], rules);
+    sim.link(LinkKind::Wired);
+    let acts = sim.source(Some(2));
+    assert_eq!(sim.fine(1), SendFine::Opening);
+    assert_eq!(opens(&acts)[0].clock, SendClock::Own);
+    let f = sim.flags(1);
+    assert!(f.own_clock && !f.high_latency);
+    // PTP news means nothing to it.
+    quiet(&sim.clock(PtpState::Serving));
+    quiet(&sim.clock_changed(ClockChange::Stepped));
+}
+
+#[test]
+fn serving_as_the_ptp_master_it_sends_and_says_so_once() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.link(LinkKind::Wired);
+    sim.source(Some(2));
+    // No master on the wire: the engine serves, and the send opens on that clock.
+    let acts = sim.clock(PtpState::Serving);
+    assert_eq!(sim.fine(1), SendFine::Opening);
+    assert_eq!(opens(&acts)[0].clock, SendClock::Ptp { domain: DOMAIN });
+    assert!(sim.flags(1).serving_clock);
+    assert!(said(&acts, 1).unwrap().contains("serves as the PTP master"));
+    sim.report(1, sent(5));
+    assert_eq!(sim.fine(1), SendFine::Sending);
+    assert!(sim.flags(1).serving_clock);
+    quiet(&sim.clock(PtpState::Serving));
+    sim.now = 900;
+    quiet(&sim.report(1, sent(50)));
+    quiet(&sim.at(1_500));
+}
+
+#[test]
+fn a_master_taking_over_by_slewing_keeps_the_send_running() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.link(LinkKind::Wired);
+    sim.source(Some(2));
+    sim.clock(PtpState::Serving);
+    sim.report(1, sent(5));
+    let acts = sim.clock(PtpState::Following);
+    assert!(opens(&acts).is_empty() && closes(&acts).is_empty());
+    assert!(!sim.flags(1).serving_clock);
+    assert!(said(&acts, 1)
+        .unwrap()
+        .contains("follows the network's PTP master"));
+    let acts = sim.clock_changed(ClockChange::Slewed);
+    assert!(opens(&acts).is_empty() && closes(&acts).is_empty() && resyncs(&acts).is_empty());
+    assert!(said(&acts, 1).unwrap().contains("carries on"));
+    assert_eq!(sim.fine(1), SendFine::Sending);
+    quiet(&sim.at(500));
+}
+
+#[test]
+fn a_master_taking_over_by_stepping_resynchronises_the_send() {
+    let mut sim = sim(&[send(1, "Desk"), send(2, "Booth")]);
+    sim.link(LinkKind::Wired);
+    sim.source(Some(2));
+    sim.clock(PtpState::Serving);
+    sim.report(1, sent(5));
+    // Send 2 is disabled: not open, nothing to tell it.
+    let mut off = send(2, "Booth");
+    off.enabled = false;
+    sim.upsert(&off);
+    sim.clock(PtpState::Following);
+    sim.now = 900;
+    let acts = sim.clock_changed(ClockChange::Stepped);
+    assert_eq!(resyncs(&acts), vec![1]);
+    assert!(opens(&acts).is_empty() && closes(&acts).is_empty());
+    assert!(said(&acts, 1).unwrap().contains("resynchronising"));
+    assert!(said(&acts, 2).is_none());
+    // A resync restarts the wait for packets: no stall counted across it.
+    quiet(&sim.at(1_500));
+    assert_eq!(sim.fine(1), SendFine::Sending);
+}
+
+// Rule S4
+
+#[test]
+fn another_origin_at_the_group_and_port_is_a_conflict_said_once() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.sending(1);
+    let group = Ipv4Addr::new(239, 69, 0, 1);
+    // Another port of the group is no conflict.
+    quiet(&sim.announced(other(9, group, 5006)));
+    let acts = sim.announced(other(8, group, SEND_PORT));
+    assert_eq!(sim.fine(1), SendFine::Conflict);
+    assert_eq!(closes(&acts), vec![(1, Close::Withdraw)]);
+    assert!(said(&acts, 1).unwrap().contains("conflict"));
+    // Said once: not again for the same announcement, a second one, or time passing.
+    quiet(&sim.announced(other(8, group, SEND_PORT)));
+    quiet(&sim.announced(other(7, group, SEND_PORT)));
+    quiet(&sim.at(60_000));
+    quiet(&sim.link(LinkKind::Wired));
+}
+
+#[test]
+fn its_own_announcement_is_not_a_conflict() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.sending(1);
+    // Its own session, seen by the browser, even from an address the machine once had.
+    let own = Announced {
+        key: "sap 192.0.2.50 1001".to_string(),
+        session_id: 1_001,
+        group: Ipv4Addr::new(239, 69, 0, 1),
+        port: SEND_PORT,
+    };
+    quiet(&sim.announced(own));
+    assert_eq!(sim.fine(1), SendFine::Sending);
+}
+
+#[test]
+fn a_conflict_ends_when_the_other_announcement_is_withdrawn() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.sending(1);
+    let group = Ipv4Addr::new(239, 69, 0, 1);
+    sim.announced(other(8, group, SEND_PORT));
+    sim.announced(other(7, group, SEND_PORT));
+    // One of two going is not enough.
+    quiet(&sim.withdrawn("sap 192.0.2.8 77"));
+    assert_eq!(sim.fine(1), SendFine::Conflict);
+    // A key never held changes nothing.
+    quiet(&sim.withdrawn("sap 192.0.2.99 1"));
+    let acts = sim.withdrawn("sap 192.0.2.7 77");
+    assert_eq!(sim.fine(1), SendFine::Opening);
+    let spec = opens(&acts)[0];
+    // The stored address, unchanged: nothing here moves it.
+    assert_eq!((spec.group, spec.port), (group, SEND_PORT));
+}
+
+#[test]
+fn a_conflict_ends_when_a_person_repicks_the_address() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.sending(1);
+    let old = Ipv4Addr::new(239, 69, 0, 1);
+    sim.announced(other(8, old, SEND_PORT));
+    assert_eq!(sim.fine(1), SendFine::Conflict);
+    let mut s = send(1, "Desk");
+    s.group = Ipv4Addr::new(239, 69, 3, 9);
+    let acts = sim.upsert(&s);
+    assert_eq!(sim.fine(1), SendFine::Opening);
+    let spec = opens(&acts)[0];
+    assert_eq!(spec.group, Ipv4Addr::new(239, 69, 3, 9));
+    // The same session: only the address changed.
+    assert_eq!(spec.session_id, 1_001);
+    assert!(said(&acts, 1).unwrap().contains("239.69.3.9:5004"));
+}
+
+#[test]
+fn a_new_address_while_sending_withdraws_the_old_one_and_reopens() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.sending(1);
+    let mut s = send(1, "Desk");
+    s.port = 5008;
+    let acts = sim.upsert(&s);
+    assert_eq!(closes(&acts), vec![(1, Close::Withdraw)]);
+    assert_eq!(opens(&acts)[0].port, 5008);
+    assert_eq!(sim.fine(1), SendFine::Opening);
+}
+
+#[test]
+fn announcements_past_the_bound_are_not_held() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.sending(1);
+    for n in 0..MAX_ANNOUNCED {
+        let a = Announced {
+            key: format!("sap 192.0.2.1 {n}"),
+            session_id: n as u64 + 5_000,
+            group: Ipv4Addr::new(239, 69, 200, 1),
+            port: SEND_PORT,
+        };
+        quiet(&sim.announced(a));
+    }
+    // The next new key is turned away, so it raises no conflict.
+    quiet(&sim.announced(other(8, Ipv4Addr::new(239, 69, 0, 1), SEND_PORT)));
+    assert_eq!(sim.fine(1), SendFine::Sending);
+}
+
+// Rule S5
+
+#[test]
+fn no_input_device_is_said_on_the_send_and_on_the_device() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.link(LinkKind::Wired);
+    sim.clock(PtpState::Following);
+    assert_eq!(sim.fine(1), SendFine::NoSource);
+    assert_eq!(sim.m.device_states(), &[DeviceState::NoInputDevice]);
+    // Raised at start already, when the machine began without a source.
+    assert!(sim.start.contains(&SendAction::Device {
+        states: vec![DeviceState::NoInputDevice]
+    }));
+    assert!(said(&sim.start, 0).unwrap().contains("no input device"));
+    let acts = sim.source(Some(2));
+    assert!(sim.m.device_states().is_empty());
+    assert!(said(&acts, 0).is_some());
+    assert_eq!(sim.fine(1), SendFine::Opening);
+    sim.report(1, sent(3));
+    // Losing it while sending withdraws, on the send and on the device.
+    let acts = sim.source(None);
+    assert_eq!(closes(&acts), vec![(1, Close::Withdraw)]);
+    assert_eq!(sim.fine(1), SendFine::NoSource);
+    assert!(said(&acts, 1).unwrap().contains("no input device"));
+    assert_eq!(sim.m.device_states(), &[DeviceState::NoInputDevice]);
+}
+
+#[test]
+fn a_source_beyond_the_device_is_source_missing() {
+    let mut s = send(1, "Desk");
+    s.sources = vec![1, 4];
+    let mut sim = sim(&[s]);
+    let acts = sim.ready(2);
+    assert_eq!(sim.fine(1), SendFine::SourceMissing);
+    assert!(opens(&acts).is_empty());
+    // A device, though short, is a device.
+    assert!(sim.m.device_states().is_empty());
+    let line = acts
+        .iter()
+        .filter_map(|a| match a {
+            SendAction::Say { id: 1, line } => Some(line.as_str()),
+            _ => None,
+        })
+        .next_back()
+        .unwrap();
+    assert!(line.contains("input 4"), "{line}");
+    quiet(&sim.at(10_000));
+    let acts = sim.source(Some(4));
+    assert_eq!(sim.fine(1), SendFine::Opening);
+    assert_eq!(opens(&acts)[0].sources, vec![1, 4]);
+}
+
+// Rule S6
+
+#[test]
+fn opening_becomes_sending_only_once_packets_leave() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.ready(2);
+    assert_eq!(sim.fine(1), SendFine::Opening);
+    // Open, but nothing out yet.
+    quiet(&sim.report(1, sent(0)));
+    assert_eq!(sim.fine(1), SendFine::Opening);
+    sim.now = 200;
+    let acts = sim.report(1, sent(4));
+    assert_eq!(sim.fine(1), SendFine::Sending);
+    assert!(said(&acts, 1).unwrap().contains("sending"));
+    let st = sim.m.state(1).unwrap();
+    assert_eq!(st.counters, [4, 0, 0, 0]);
+    assert!(st.sdp.is_some());
+    // More packets change the counters, not the state, and say nothing.
+    sim.now = 400;
+    quiet(&sim.report(1, sent(400)));
+    assert_eq!(sim.m.state(1).unwrap().counters[0], 400);
+}
+
+#[test]
+fn packets_failing_is_flagged_and_cleared_once() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.sending(1);
+    let failing = |sent_n: u64, failed: u64| SendReport {
+        failed,
+        ..sent(sent_n)
+    };
+    sim.now = 100;
+    let acts = sim.report(1, failing(20, 3));
+    assert!(sim.flags(1).packets_failing);
+    assert!(said(&acts, 1).unwrap().contains("failing"));
+    assert_eq!(sim.fine(1), SendFine::Sending);
+    sim.now = 200;
+    quiet(&sim.report(1, failing(30, 9)));
+    sim.now = 300;
+    let acts = sim.report(1, failing(40, 9));
+    assert!(!sim.flags(1).packets_failing);
+    assert!(said(&acts, 1).is_some());
+    sim.now = 400;
+    quiet(&sim.report(1, failing(50, 9)));
+}
+
+#[test]
+fn a_stalled_or_dead_send_fails_and_reopens_after_retry_ms() {
+    // A stall: open, and no packet for STALL_MS.
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.ready(2);
+    sim.now = 100;
+    sim.report(1, sent(5));
+    quiet(&sim.at(100 + STALL_MS - 1));
+    let acts = sim.at(100 + STALL_MS);
+    assert_eq!(sim.fine(1), SendFine::Failed);
+    assert_eq!(closes(&acts), vec![(1, Close::LeaveAnnounced)]);
+    assert!(said(&acts, 1).unwrap().contains("no packet"));
+    let failed_at = 100 + STALL_MS;
+    quiet(&sim.at(failed_at + RETRY_MS - 1));
+    let acts = sim.at(failed_at + RETRY_MS);
+    assert_eq!(opens(&acts).len(), 1);
+    // Retries say nothing and keep the state until packets leave.
+    assert!(said(&acts, 1).is_none());
+    assert_eq!(sim.fine(1), SendFine::Failed);
+    let acts = sim.report(1, sent(1));
+    assert_eq!(sim.fine(1), SendFine::Sending);
+    assert!(said(&acts, 1).unwrap().contains("sending again"));
+
+    // A death: the runner's path died.
+    let mut sim = sim_with(&[send(1, "Desk")], SendRules::default());
+    sim.ready(2);
+    let acts = sim.report(
+        1,
+        SendReport {
+            open: false,
+            died: Some("the socket closed".to_string()),
+            ..sent(0)
+        },
+    );
+    assert_eq!(sim.fine(1), SendFine::Failed);
+    assert_eq!(closes(&acts), vec![(1, Close::LeaveAnnounced)]);
+    assert!(said(&acts, 1).unwrap().contains("the socket closed"));
+    let acts = sim.at(RETRY_MS);
+    assert_eq!(opens(&acts).len(), 1);
+}
+
+#[test]
+fn a_failing_streak_is_said_once_not_once_per_retry() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.ready(2);
+    let mut t = STALL_MS;
+    sim.at(t);
+    assert_eq!(sim.fine(1), SendFine::Failed);
+    for _ in 0..5 {
+        t += RETRY_MS;
+        let acts = sim.at(t);
+        assert_eq!(opens(&acts).len(), 1);
+        assert!(said(&acts, 1).is_none());
+        t += STALL_MS;
+        let acts = sim.at(t);
+        assert_eq!(closes(&acts), vec![(1, Close::LeaveAnnounced)]);
+        assert!(said(&acts, 1).is_none());
+        // A death in the streak is not said either.
+        let acts = sim.report(
+            1,
+            SendReport {
+                died: Some("gone".to_string()),
+                ..sent(0)
+            },
+        );
+        assert!(said(&acts, 1).is_none());
+    }
+    assert_eq!(sim.fine(1), SendFine::Failed);
+    // A disable ends the streak; a new failure is said again.
+    let mut off = send(1, "Desk");
+    off.enabled = false;
+    sim.upsert(&off);
+    sim.upsert(&send(1, "Desk"));
+    assert_eq!(sim.fine(1), SendFine::Opening);
+    let acts = sim.at(t + STALL_MS);
+    assert!(said(&acts, 1).is_some());
+}
+
+#[test]
+fn a_report_for_a_closed_or_unknown_send_changes_nothing() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    quiet(&sim.report(1, sent(5)));
+    quiet(&sim.report(7, sent(5)));
+    assert_eq!(sim.fine(1), SendFine::NoNetwork);
+}
+
+#[test]
+fn an_unsupported_format_is_never_opened() {
+    let mut s = send(1, "Desk");
+    s.format.sample_rate = 96_000;
+    let mut sim = sim(&[s.clone()]);
+    assert_eq!(sim.fine(1), SendFine::Unsupported);
+    assert!(said(&sim.start, 1).unwrap().contains("96000"));
+    let acts = sim.ready(2);
+    assert!(opens(&acts).is_empty());
+    quiet(&sim.at(60_000));
+    // A send that is sending and is changed to a format it cannot send is withdrawn.
+    let mut sim = sim_with(&[send(1, "Desk")], SendRules::default());
+    sim.sending(1);
+    s.format = Format {
+        encoding: "L16".to_string(),
+        ..Format::default()
+    };
+    let acts = sim.upsert(&s);
+    assert_eq!(sim.fine(1), SendFine::Unsupported);
+    assert_eq!(closes(&acts), vec![(1, Close::Withdraw)]);
+}
+
+// Rule S7
+
+#[test]
+fn a_rename_reopens_leaving_announced() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.sending(1);
+    let acts = sim.upsert(&send(1, "Lectern"));
+    assert_eq!(closes(&acts), vec![(1, Close::LeaveAnnounced)]);
+    let spec = opens(&acts)[0];
+    assert_eq!(spec.name, "Lectern");
+    assert_eq!(
+        (spec.session_id, spec.group, spec.port),
+        (1_001, Ipv4Addr::new(239, 69, 0, 1), SEND_PORT)
+    );
+    assert!(said(&acts, 1).unwrap().contains("Lectern"));
+    assert_eq!(sim.fine(1), SendFine::Opening);
+    // The same send again changes nothing.
+    quiet(&sim.upsert(&send(1, "Lectern")));
+}
+
+#[test]
+fn a_new_pick_of_sources_reopens_leaving_announced() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.sending(1);
+    let mut s = send(1, "Desk");
+    s.sources = vec![2, 1];
+    let acts = sim.upsert(&s);
+    assert_eq!(closes(&acts), vec![(1, Close::LeaveAnnounced)]);
+    assert_eq!(opens(&acts)[0].sources, vec![2, 1]);
+    assert_eq!(opens(&acts)[0].session_id, 1_001);
+}
+
+#[test]
+fn a_rename_while_closed_opens_nothing_but_is_said() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    let acts = sim.upsert(&send(1, "Lectern"));
+    assert!(opens(&acts).is_empty() && closes(&acts).is_empty());
+    assert!(said(&acts, 1).unwrap().contains("Lectern"));
+    // Opened later, it opens under the new name.
+    let acts = sim.ready(2);
+    assert_eq!(opens(&acts)[0].name, "Lectern");
+}
+
+#[test]
+fn disabling_or_losing_the_interface_withdraws() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.sending(1);
+    let mut off = send(1, "Desk");
+    off.enabled = false;
+    let acts = sim.upsert(&off);
+    assert_eq!(closes(&acts), vec![(1, Close::Withdraw)]);
+    assert_eq!(sim.fine(1), SendFine::Disabled);
+    sim.upsert(&send(1, "Desk"));
+    sim.report(1, sent(20));
+    assert_eq!(sim.fine(1), SendFine::Sending);
+    let acts = sim.link(LinkKind::Absent);
+    assert_eq!(closes(&acts), vec![(1, Close::Withdraw)]);
+    assert_eq!(sim.fine(1), SendFine::NoNetwork);
+    sim.link(LinkKind::Wired);
+    sim.report(1, sent(20));
+    let acts = sim.link(LinkKind::Wireless);
+    assert_eq!(closes(&acts), vec![(1, Close::Withdraw)]);
+    assert_eq!(sim.fine(1), SendFine::NeedsWired);
+    // A disabled send is not withdrawn twice.
+    sim.upsert(&off);
+    quiet(&sim.link(LinkKind::Absent));
+}
+
+#[test]
+fn a_removal_withdraws_and_is_forgotten() {
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.sending(1);
+    let acts = sim.remove(1);
+    assert_eq!(closes(&acts), vec![(1, Close::Withdraw)]);
+    assert!(sim.m.state(1).is_none());
+    quiet(&sim.remove(1));
+    quiet(&sim.at(60_000));
+}
+
+#[test]
+fn a_send_added_later_opens_when_all_is_ready() {
+    let mut sim = sim(&[]);
+    sim.ready(2);
+    let acts = sim.upsert(&send(3, "Booth"));
+    assert_eq!(sim.fine(3), SendFine::Opening);
+    let spec = opens(&acts)[0];
+    assert_eq!(
+        spec,
+        &SendSpec {
+            id: 3,
+            name: "Booth".to_string(),
+            uid: format!("{:032x}", 3),
+            session_id: 1_003,
+            group: Ipv4Addr::new(239, 69, 0, 3),
+            port: SEND_PORT,
+            sources: vec![1, 2],
+            clock: SendClock::Ptp { domain: DOMAIN },
+        }
+    );
+}
+
+// Rule S8
+
+#[test]
+fn device_states_are_raised_once_per_change() {
+    let mut sim = sim(&[send(1, "Desk"), send(2, "Booth")]);
+    // At start: no source, so no input device (no link yet, so not "needs wired").
+    assert_eq!(sim.m.device_states(), &[DeviceState::NoInputDevice]);
+    let acts = sim.link(LinkKind::Wireless);
+    assert_eq!(
+        sim.m.device_states(),
+        &[DeviceState::NeedsWiredNetwork, DeviceState::NoInputDevice]
+    );
+    assert!(said(&acts, 0).unwrap().contains("wired"));
+    // Nothing new: no Device, no line, whatever is told again.
+    quiet(&sim.link(LinkKind::Wireless));
+    quiet(&sim.at(10_000));
+    // One send disabled leaves the other enabled: the states hold.
+    let mut off = send(1, "Desk");
+    off.enabled = false;
+    let acts = sim.upsert(&off);
+    assert!(!acts.iter().any(|a| matches!(a, SendAction::Device { .. })));
+    // Both disabled: the device states clear, in one Device.
+    let mut off2 = send(2, "Booth");
+    off2.enabled = false;
+    sim.upsert(&off2);
+    assert!(sim.m.device_states().is_empty());
+    // A wired link clears "needs wired" even with sends enabled.
+    sim.upsert(&send(1, "Desk"));
+    assert_eq!(
+        sim.m.device_states(),
+        &[DeviceState::NeedsWiredNetwork, DeviceState::NoInputDevice]
+    );
+    sim.link(LinkKind::Wired);
+    assert_eq!(sim.m.device_states(), &[DeviceState::NoInputDevice]);
+    // Removing the last enabled send clears the rest.
+    sim.remove(1);
+    assert!(sim.m.device_states().is_empty());
+}
+
+#[test]
+fn allowed_on_wifi_the_device_does_not_need_a_wired_network() {
+    let mut sim = sim_with(&[send(1, "Desk")], wifi_allowed());
+    sim.source(Some(2));
+    sim.link(LinkKind::Wireless);
+    assert!(sim.m.device_states().is_empty());
+}
+
+#[test]
+fn device_state_codes_are_the_extension_codes() {
+    assert_eq!(DeviceState::NeedsWiredNetwork.code(), 1);
+    assert_eq!(DeviceState::NoInputDevice.code(), 2);
+}
