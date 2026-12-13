@@ -993,13 +993,13 @@ fn stays_joined_for_two_minutes(sim: &mut Sim, id: u32) {
     let start = sim.now;
     for ms in (start + 500..=start + 120_000).step_by(500) {
         sim.at(ms);
+        let sub = &sim.r.subs[&id];
+        assert!(
+            sub.joined.is_some(),
+            "at {ms} ms, left with no session in {:?}",
+            sub.state.fine
+        );
     }
-    let sub = &sim.r.subs[&id];
-    assert!(
-        sub.joined.is_some(),
-        "left with no session in {:?}",
-        sub.state.fine
-    );
 }
 
 /// From now on only `sender` sends: within 60 s the subscription is receiving it.
@@ -1111,6 +1111,56 @@ fn two_sessions_from_host_10() -> (Sim, StreamInfo, StreamInfo) {
     sim.found(&s2, 10, None);
     assert!(sim.flags(1).name_conflict);
     (sim, s1, s2)
+}
+
+/// After a restart: the stored S2 (host 10, id 2) is joined at start and sighted, then a
+/// stale S1 from host 10 arrives.
+fn restart_with_a_stale_session_after_the_stored_one() -> (Sim, StreamInfo, StreamInfo) {
+    let s2 = StreamInfo {
+        session_id: 2,
+        ..stream("Desk Mix", "239.10.0.2", 5004)
+    };
+    let s1 = stream("Desk Mix", "239.10.0.1", 5004);
+    let mut sim = sim(&[sub(1, "Desk Mix", Some(&s2))]);
+    assert_eq!(joins(&sim.start), vec![&s2]);
+    sim.found(&s2, 10, None);
+    sim.now = 200;
+    let acts = sim.found(&s1, 10, None);
+    assert!(joins(&acts).is_empty(), "{acts:?}");
+    (sim, s1, s2)
+}
+
+#[test]
+fn a_stale_session_sighted_after_the_stored_one_does_not_take_it_over() {
+    let (mut sim, s1, _s2) = restart_with_a_stale_session_after_the_stored_one();
+    assert!(sim.flags(1).name_conflict);
+    // S2 sends.
+    for ms in (500..=60_000).step_by(500) {
+        sim.now = ms;
+        let mut acts = sim.report(1, playing());
+        acts.extend(sim.at(ms));
+        assert!(!joins(&acts).contains(&&s1), "{ms}: {acts:?}");
+        assert_eq!(leaves(&acts), 0, "{ms}: {acts:?}");
+    }
+    assert_eq!(sim.fine(1), Fine::Receiving);
+    assert!(sim.flags(1).name_conflict);
+}
+
+#[test]
+fn a_stale_session_sighted_after_the_stored_one_is_followed_once_the_stored_one_is_missing() {
+    let (mut sim, s1, _s2) = restart_with_a_stale_session_after_the_stored_one();
+    let mut joined_at = None;
+    for ms in (500..=10_000).step_by(500) {
+        sim.now = ms;
+        let mut acts = sim.report(1, never_heard());
+        acts.extend(sim.at(ms));
+        if joins(&acts).contains(&&s1) {
+            joined_at.get_or_insert(ms);
+        }
+    }
+    let at = joined_at.expect("S1 never followed");
+    assert!(at > MISSING_AFTER_MS && at <= 3_000, "{at}");
+    assert!(!sim.flags(1).name_conflict);
 }
 
 #[test]
