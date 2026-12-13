@@ -1,0 +1,491 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The core: one patch, its resolver, its history and its file, held together. Every change to
+//! the patch passes through here, so a change is saved before it takes effect and every
+//! consequence (a state shown, a line of history, a session to start or stop) is recorded.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use crate::history::History;
+use crate::patch::{check_sdp, check_text, MapEntry, Patch, PatchError, Subscription};
+use crate::resolve::{Action, Report, Resolver, Sighting, State};
+use crate::store::{Loaded, Store};
+
+/// Why an edit was not made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refused {
+    Patch(PatchError),
+    /// The patch could not be saved (the reason); nothing was changed.
+    NotSaved(String),
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::Patch(e) => e.fmt(f),
+            Refused::NotSaved(why) => write!(f, "the patch could not be saved: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for Refused {}
+
+impl From<PatchError> for Refused {
+    fn from(e: PatchError) -> Refused {
+        Refused::Patch(e)
+    }
+}
+
+/// What changed, for whoever tells controllers. Drained by the control side.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Notice {
+    /// The set of subscriptions, or something a controller shows about one, was edited.
+    Endpoints,
+    /// The state of this subscription changed.
+    Status(u32),
+    /// A history line with this sequence number was added.
+    History(u64),
+}
+
+pub struct Core {
+    patch: Patch,
+    resolver: Resolver,
+    history: History,
+    store: Store,
+    /// The resolver's state for each subscription, with last heard filled in.
+    states: BTreeMap<u32, State>,
+    /// When each subscription last had a packet, in unix milliseconds.
+    heard: BTreeMap<u32, u64>,
+    notices: Vec<Notice>,
+    actions: Vec<Action>,
+    /// A save of remembered values failed and none has worked since; said once per streak.
+    save_failing: bool,
+    /// When each subscription's remembered values were last saved (now_ms).
+    remember_saved: BTreeMap<u32, u64>,
+    /// Subscriptions whose remembered values wait for a save, and when it is due.
+    remember_waiting: BTreeSet<u32>,
+    remember_due_ms: Option<u64>,
+}
+
+/// Remembered values (descriptions, identities, the clock) of one subscription are saved at most
+/// this often; the newest wait in memory, and are saved when it is up.
+pub const REMEMBER_SAVE_MS: u64 = 1_000;
+
+pub type Shared = Arc<Mutex<Core>>;
+
+/// Locks the core; a thread that panicked while holding it does not stop the others.
+pub fn lock(shared: &Shared) -> MutexGuard<'_, Core> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Core {
+    /// Loads the patch. Absent: a new patch from the arguments, saved. Unreadable: an empty
+    /// patch in memory, a loud history line, and no saving.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open(
+        mut store: Store,
+        log: Option<&Path>,
+        name: &str,
+        device: Option<&str>,
+        outputs: Vec<String>,
+        device_present: bool,
+        now_ms: u64,
+        unix_ms: u64,
+    ) -> Core {
+        let mut history = History::new(log);
+        let mut notices = Vec::new();
+        let mut say = |history: &mut History, line: String| {
+            if let Some(e) = history.add(unix_ms, 0, line) {
+                notices.push(Notice::History(e.seq));
+            }
+        };
+        let patch = match store.load() {
+            Loaded::Patch(p) => p,
+            Loaded::Absent => {
+                let p = Patch::new(name, device, outputs);
+                if let Err(e) = store.save(&p) {
+                    say(
+                        &mut history,
+                        format!("the new patch could not be saved: {e}"),
+                    );
+                }
+                p
+            }
+            Loaded::Unreadable(why) => {
+                say(
+                    &mut history,
+                    format!(
+                        "the patch file could not be read ({why}); starting with an empty patch and leaving the file alone"
+                    ),
+                );
+                Patch::new(name, device, outputs)
+            }
+        };
+        let (resolver, acts) = Resolver::new(&patch.subscriptions, device_present, now_ms);
+        let mut core = Core {
+            patch,
+            resolver,
+            history,
+            store,
+            states: BTreeMap::new(),
+            heard: BTreeMap::new(),
+            notices,
+            actions: Vec::new(),
+            save_failing: false,
+            remember_saved: BTreeMap::new(),
+            remember_waiting: BTreeSet::new(),
+            remember_due_ms: None,
+        };
+        core.apply(now_ms, unix_ms, acts);
+        core
+    }
+
+    pub fn patch(&self) -> &Patch {
+        &self.patch
+    }
+
+    /// The state, with `last_heard_unix_ms` filled in (the resolver has no wall clock).
+    pub fn state(&self, id: u32) -> Option<&State> {
+        self.states.get(&id)
+    }
+
+    pub fn history(&self) -> &History {
+        &self.history
+    }
+
+    /// Saves a changed copy of the patch; only if that works does it replace the patch.
+    fn commit(&mut self, unix_ms: u64, copy: Patch) -> Result<(), Refused> {
+        self.store
+            .save(&copy)
+            .map_err(|e| Refused::NotSaved(e.to_string()))?;
+        self.patch = copy;
+        // The file now holds whatever was waiting too.
+        self.remember_waiting.clear();
+        self.remember_due_ms = None;
+        self.note_saved(unix_ms);
+        Ok(())
+    }
+
+    /// A save worked: if the last ones had failed, say the file is being written again.
+    fn note_saved(&mut self, unix_ms: u64) {
+        if self.save_failing {
+            self.save_failing = false;
+            self.say(unix_ms, 0, "the patch file is being saved again");
+        }
+    }
+
+    /// Tells the resolver of a changed subscription, applying what it answers.
+    fn upsert(&mut self, now_ms: u64, unix_ms: u64, id: u32) {
+        let Some(sub) = self.patch.get(id).cloned() else {
+            return;
+        };
+        let acts = self.resolver.upsert(now_ms, &sub);
+        self.apply(now_ms, unix_ms, acts);
+    }
+
+    /// Takes what the resolver said: remembers, notes the changes, keeps Join, Leave and Refeed.
+    fn apply(&mut self, now_ms: u64, unix_ms: u64, acts: Vec<Action>) {
+        let mut remembered = Vec::new();
+        for act in acts {
+            match act {
+                Action::Remember {
+                    id,
+                    sdp,
+                    identity,
+                    name,
+                    last_ptp,
+                } => {
+                    if let Some(s) = self.patch.get_mut(id) {
+                        // What the file could not hold is not kept: the file must stay readable.
+                        if let Some(p) = s
+                            .paths
+                            .first_mut()
+                            .filter(|_| check_sdp(Some(&sdp)).is_ok())
+                        {
+                            p.sdp = Some(sdp);
+                        }
+                        if let Some(i) = identity.filter(|i| check_text("identity", i).is_ok()) {
+                            s.identity = Some(i);
+                        }
+                        if let Some(n) =
+                            name.filter(|n| !n.is_empty() && check_text("name", n).is_ok())
+                        {
+                            s.name = n;
+                        }
+                        if let Some(p) = last_ptp {
+                            s.last_ptp = p;
+                        }
+                        remembered.push(id);
+                    }
+                }
+                Action::Changed { id, .. } => self.notices.push(Notice::Status(id)),
+                Action::Say { id, line } => self.say(unix_ms, id, line),
+                for_runner => self.actions.push(for_runner),
+            }
+        }
+        // The in-memory patch has the values whether or not the file does: audio does not wait
+        // for it. Each subscription's are saved at most once every REMEMBER_SAVE_MS.
+        for id in remembered {
+            let due = self
+                .remember_saved
+                .get(&id)
+                .map_or(0, |t| t + REMEMBER_SAVE_MS);
+            self.remember_waiting.insert(id);
+            self.remember_due_ms = Some(self.remember_due_ms.map_or(due, |d| d.min(due)));
+        }
+        if self.remember_due_ms.is_some_and(|due| now_ms >= due) {
+            self.save_remembered(now_ms, unix_ms);
+        }
+        self.refresh();
+    }
+
+    /// Saves the patch for the remembered values waiting.
+    fn save_remembered(&mut self, now_ms: u64, unix_ms: u64) {
+        for id in std::mem::take(&mut self.remember_waiting) {
+            self.remember_saved.insert(id, now_ms);
+        }
+        self.remember_due_ms = None;
+        match self.store.save(&self.patch) {
+            Ok(()) => self.note_saved(unix_ms),
+            // Said once per streak of failures, not on every remembered value.
+            Err(e) if !self.save_failing => {
+                self.save_failing = true;
+                self.say(unix_ms, 0, format!("the patch could not be saved: {e}"));
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// Copies the resolver's states, adding when each was last heard.
+    fn refresh(&mut self) {
+        self.states = self
+            .patch
+            .subscriptions
+            .iter()
+            .filter_map(|s| {
+                let mut st = self.resolver.state(s.id)?.clone();
+                st.last_heard_unix_ms = self.heard.get(&s.id).copied();
+                Some((s.id, st))
+            })
+            .collect();
+    }
+
+    /// Adds a subscription (its id must be `patch().next_id()`). Each subscription that lost an
+    /// output to it is told.
+    pub fn add(&mut self, now_ms: u64, unix_ms: u64, sub: Subscription) -> Result<u32, Refused> {
+        let id = sub.id;
+        let mut copy = self.patch.clone();
+        let lost = copy.add(sub)?;
+        self.commit(unix_ms, copy)?;
+        self.upsert(now_ms, unix_ms, id);
+        for l in lost {
+            self.upsert(now_ms, unix_ms, l);
+        }
+        self.notices.push(Notice::Endpoints);
+        Ok(id)
+    }
+
+    pub fn remove(&mut self, now_ms: u64, unix_ms: u64, id: u32) -> Result<(), Refused> {
+        let mut copy = self.patch.clone();
+        copy.remove(id)?;
+        self.commit(unix_ms, copy)?;
+        let acts = self.resolver.remove(now_ms, id);
+        self.heard.remove(&id);
+        self.remember_saved.remove(&id);
+        self.apply(now_ms, unix_ms, acts);
+        self.notices.push(Notice::Endpoints);
+        Ok(())
+    }
+
+    pub fn set_map(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        id: u32,
+        map: Vec<MapEntry>,
+    ) -> Result<(), Refused> {
+        let mut copy = self.patch.clone();
+        let lost = copy.set_map(id, map)?;
+        self.commit(unix_ms, copy)?;
+        self.upsert(now_ms, unix_ms, id);
+        for l in lost {
+            self.upsert(now_ms, unix_ms, l);
+        }
+        self.notices.push(Notice::Endpoints);
+        Ok(())
+    }
+
+    /// Gives subscription `id` a second path (its endpoint is `patch().next_id()`), with the
+    /// path's description if one is known. Returns the new endpoint.
+    pub fn add_path(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        id: u32,
+        sdp: Option<String>,
+    ) -> Result<u32, Refused> {
+        let mut copy = self.patch.clone();
+        let endpoint = copy.add_path(id, sdp)?;
+        self.commit(unix_ms, copy)?;
+        self.upsert(now_ms, unix_ms, id);
+        self.notices.push(Notice::Endpoints);
+        Ok(endpoint)
+    }
+
+    /// Removes the second path whose endpoint this is; the subscription stays.
+    pub fn remove_path(&mut self, now_ms: u64, unix_ms: u64, endpoint: u32) -> Result<(), Refused> {
+        let mut copy = self.patch.clone();
+        let id = copy.remove_path(endpoint)?;
+        self.commit(unix_ms, copy)?;
+        self.upsert(now_ms, unix_ms, id);
+        self.notices.push(Notice::Endpoints);
+        Ok(())
+    }
+
+    /// Edits one subscription in a copy of the patch, saves, and tells the resolver if asked.
+    fn edit(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        id: u32,
+        resolve: bool,
+        change: impl FnOnce(&mut Subscription),
+    ) -> Result<(), Refused> {
+        let mut copy = self.patch.clone();
+        let sub = copy.get_mut(id).ok_or(PatchError::UnknownId(id))?;
+        change(sub);
+        sub.check()?;
+        self.commit(unix_ms, copy)?;
+        if resolve {
+            self.upsert(now_ms, unix_ms, id);
+        }
+        self.notices.push(Notice::Endpoints);
+        Ok(())
+    }
+
+    pub fn set_enabled(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        id: u32,
+        enabled: bool,
+    ) -> Result<(), Refused> {
+        self.edit(now_ms, unix_ms, id, true, |s| s.enabled = enabled)
+    }
+
+    pub fn set_label(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        id: u32,
+        label: String,
+    ) -> Result<(), Refused> {
+        self.edit(now_ms, unix_ms, id, false, |s| s.label = label)
+    }
+
+    /// Re-points a subscription at a stream name, with a description of it if one is known. A
+    /// new name forgets the unit the old one was on.
+    pub fn set_source(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        id: u32,
+        name: String,
+        sdp: Option<String>,
+    ) -> Result<(), Refused> {
+        if name.is_empty() {
+            return Err(PatchError::EmptyName.into());
+        }
+        self.edit(now_ms, unix_ms, id, true, |s| {
+            let same = s.name == name;
+            if !same {
+                s.identity = None;
+            }
+            s.name = name;
+            // The same name with no description keeps the one stored.
+            if let Some(p) = s.paths.first_mut().filter(|_| sdp.is_some() || !same) {
+                p.sdp = sdp;
+            }
+        })
+    }
+
+    /// The sound device the program was told to use, when it is not the one the patch names: it
+    /// is saved, with a history line. Refused, changing nothing, when the patch cannot hold it
+    /// or the save fails.
+    pub fn set_device(&mut self, unix_ms: u64, device: Option<String>) -> Result<(), Refused> {
+        if device == self.patch.device {
+            return Ok(());
+        }
+        if let Some(d) = &device {
+            check_text("device", d)?;
+        }
+        let mut copy = self.patch.clone();
+        copy.device = device.clone();
+        self.commit(unix_ms, copy)?;
+        let line = match device {
+            Some(d) => format!("the sound device is now \"{d}\", as the program was told; saved"),
+            None => "the sound device is now the default output; saved".to_string(),
+        };
+        self.say(unix_ms, 0, line);
+        Ok(())
+    }
+
+    pub fn found(&mut self, now_ms: u64, unix_ms: u64, sighting: Sighting) {
+        let acts = self.resolver.found(now_ms, sighting);
+        self.apply(now_ms, unix_ms, acts);
+    }
+
+    /// The announcement with this key (see Sighting) went.
+    pub fn lost(&mut self, now_ms: u64, unix_ms: u64, key: &str) {
+        let acts = self.resolver.lost(now_ms, key);
+        self.apply(now_ms, unix_ms, acts);
+    }
+
+    pub fn report(&mut self, now_ms: u64, unix_ms: u64, id: u32, report: Report) {
+        if let Some(age) = report.packet_age_ms {
+            if self.patch.get(id).is_some() {
+                self.heard.insert(id, unix_ms.saturating_sub(age));
+            }
+        }
+        let acts = self.resolver.report(now_ms, id, report);
+        self.apply(now_ms, unix_ms, acts);
+    }
+
+    pub fn tick(&mut self, now_ms: u64, unix_ms: u64) {
+        let acts = self.resolver.tick(now_ms);
+        self.apply(now_ms, unix_ms, acts);
+    }
+
+    pub fn device(&mut self, now_ms: u64, unix_ms: u64, present: bool) {
+        let acts = self.resolver.device(now_ms, present);
+        self.apply(now_ms, unix_ms, acts);
+    }
+
+    /// A history line; 0 is the engine.
+    pub fn say(&mut self, unix_ms: u64, id: u32, line: impl Into<String>) {
+        if let Some(e) = self.history.add(unix_ms, id, line) {
+            self.notices.push(Notice::History(e.seq));
+        }
+    }
+
+    /// The Join, Leave and Refeed actions for the runner, oldest first.
+    pub fn take_actions(&mut self) -> Vec<Action> {
+        std::mem::take(&mut self.actions)
+    }
+
+    /// Whether notices are waiting, without taking them.
+    pub fn has_notices(&self) -> bool {
+        !self.notices.is_empty()
+    }
+
+    pub fn take_notices(&mut self) -> Vec<Notice> {
+        std::mem::take(&mut self.notices)
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,232 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Where the feeds play: a sound device, or a mixer a test renders by hand.
+
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use paradiso::net::local_now_ns;
+use paradiso_audio::mixer::{feed_state, FeedState, Mixer, MixerCommand, MAX_FEEDS};
+use paradiso_audio::{AddError, FeedConfig, FeedId, Output, PlayerStats};
+
+/// One sound device playing up to [`MAX_FEEDS`] feeds, each by its map.
+pub trait Sink: Send {
+    /// The device's output channels.
+    fn channels(&self) -> usize;
+    /// The device's sample rate.
+    fn rate(&self) -> u32;
+    /// Starts playing a feed; its map has one entry per output channel.
+    fn add(&mut self, config: FeedConfig) -> Result<(FeedId, Arc<PlayerStats>), AddError>;
+    /// Fades a feed out and lets it go.
+    fn remove(&mut self, id: FeedId);
+    /// Drops the feeds the mixer is done with; never blocks.
+    fn collect(&mut self);
+    /// The device's last fatal error, such as its being unplugged; `None` while it plays.
+    fn failed(&self) -> Option<String>;
+    /// Feeds added and not yet retired (fading ones included), as of the last collect.
+    fn feeds(&self) -> usize;
+}
+
+/// A sound device, through Paradiso's [`Output`].
+pub struct DeviceSink(Output);
+
+impl DeviceSink {
+    /// Opens the default output device, or the one `device_name_part` names.
+    pub fn open(device_name_part: Option<&str>) -> Result<DeviceSink, String> {
+        Output::open(device_name_part)
+            .map(DeviceSink)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn description(&self) -> &str {
+        &self.0.description
+    }
+}
+
+impl Sink for DeviceSink {
+    fn channels(&self) -> usize {
+        self.0.channels()
+    }
+    fn rate(&self) -> u32 {
+        self.0.rate()
+    }
+    fn add(&mut self, config: FeedConfig) -> Result<(FeedId, Arc<PlayerStats>), AddError> {
+        self.0.add(config)
+    }
+    fn remove(&mut self, id: FeedId) {
+        self.0.remove(id)
+    }
+    fn collect(&mut self) {
+        self.0.collect()
+    }
+    fn failed(&self) -> Option<String> {
+        self.0.failed()
+    }
+    fn feeds(&self) -> usize {
+        self.0.feeds()
+    }
+}
+
+/// Room in each of the mixer's channels: more than the most feeds there can be.
+const CHANNEL_CAPACITY: usize = 128;
+/// How far ahead of the call a rendered block is taken to play, as a card would say.
+const AHEAD_NS: i64 = 5_000_000;
+
+struct Inner {
+    mixer: Mixer,
+    commands: SyncSender<MixerCommand>,
+    retired: Receiver<Box<FeedState>>,
+    /// Feeds sent and not yet seen retired.
+    held: Vec<FeedId>,
+    /// Removals the command channel had no room for, oldest first.
+    removals: Vec<FeedId>,
+    next_id: u32,
+    channels: usize,
+    rate: u32,
+    /// The local time, on Paradiso's clock, at which the next block rendered plays.
+    next_ns: i64,
+    /// Frames rendered so far, from which `next_ns` is worked out without drift.
+    frames: u64,
+    began_ns: i64,
+    failed: Option<String>,
+}
+
+impl Inner {
+    fn collect(&mut self) {
+        while let Ok(feed) = self.retired.try_recv() {
+            if let Some(id) = feed.id() {
+                self.held.retain(|h| *h != id);
+                self.removals.retain(|r| *r != id);
+            }
+        }
+        while let Some(&id) = self.removals.first() {
+            if self.commands.try_send(MixerCommand::Remove(id)).is_err() {
+                break;
+            }
+            self.removals.remove(0);
+        }
+    }
+}
+
+/// A mixer with no sound device: the test renders it. Cloneable handle; render() is called from
+/// the test thread. Its local clock starts at Paradiso's local time when it is made and moves on
+/// by the frames rendered, so a test that renders a block each block's worth of real time keeps
+/// it with the streams' clocks.
+#[derive(Clone)]
+pub struct TestSink(Arc<Mutex<Inner>>);
+
+impl TestSink {
+    pub fn new(channels: usize, rate: u32) -> TestSink {
+        let (commands, command_rx) = sync_channel(CHANNEL_CAPACITY);
+        let (retired_tx, retired) = sync_channel(CHANNEL_CAPACITY);
+        let now = local_now_ns();
+        TestSink(Arc::new(Mutex::new(Inner {
+            mixer: Mixer::new(channels, rate, command_rx, retired_tx),
+            commands,
+            retired,
+            held: Vec::new(),
+            removals: Vec::new(),
+            next_id: 0,
+            channels,
+            rate,
+            next_ns: now,
+            frames: 0,
+            began_ns: now,
+            failed: None,
+        })))
+    }
+
+    fn inner(&self) -> MutexGuard<'_, Inner> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Renders `frames` frames, interleaved; advances its clock by frames.
+    pub fn render(&self, frames: usize) -> Vec<f32> {
+        let mut inner = self.inner();
+        let mut data = vec![0.0f32; frames * inner.channels];
+        let play = inner.next_ns + AHEAD_NS;
+        inner.mixer.render(&mut data, play, AHEAD_NS);
+        inner.frames += frames as u64;
+        inner.next_ns =
+            inner.began_ns + (inner.frames * 1_000_000_000 / u64::from(inner.rate)) as i64;
+        data
+    }
+
+    /// failed() returns it from then on.
+    pub fn fail(&self, error: &str) {
+        self.inner().failed = Some(error.to_string());
+    }
+}
+
+impl Sink for TestSink {
+    fn channels(&self) -> usize {
+        self.inner().channels
+    }
+
+    fn rate(&self) -> u32 {
+        self.inner().rate
+    }
+
+    fn add(&mut self, config: FeedConfig) -> Result<(FeedId, Arc<PlayerStats>), AddError> {
+        let mut inner = self.inner();
+        inner.collect();
+        if inner.held.len() >= MAX_FEEDS {
+            return Err(AddError::Full);
+        }
+        let state = feed_state(config, inner.rate, inner.channels).map_err(AddError::Map)?;
+        let stats = state.stats();
+        let id = FeedId(inner.next_id);
+        inner.next_id = inner.next_id.checked_add(1).ok_or(AddError::Full)?;
+        if inner
+            .commands
+            .try_send(MixerCommand::Add(id, state))
+            .is_err()
+        {
+            return Err(AddError::Busy);
+        }
+        inner.held.push(id);
+        Ok((id, stats))
+    }
+
+    fn remove(&mut self, id: FeedId) {
+        let mut inner = self.inner();
+        if inner.held.contains(&id) && !inner.removals.contains(&id) {
+            inner.removals.push(id);
+        }
+        inner.collect();
+    }
+
+    fn collect(&mut self) {
+        self.inner().collect();
+    }
+
+    fn failed(&self) -> Option<String> {
+        self.inner().failed.clone()
+    }
+
+    fn feeds(&self) -> usize {
+        self.inner().held.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_test_sink_renders_silence_with_no_feeds() {
+        let sink = TestSink::new(4, 48_000);
+        assert_eq!(sink.channels(), 4);
+        assert_eq!(sink.rate(), 48_000);
+        for _ in 0..3 {
+            let block = sink.render(480);
+            assert_eq!(block.len(), 480 * 4);
+            assert!(block.iter().all(|s| *s == 0.0));
+        }
+        assert_eq!(sink.failed(), None);
+        sink.fail("unplugged");
+        assert_eq!(sink.failed().as_deref(), Some("unplugged"));
+    }
+}

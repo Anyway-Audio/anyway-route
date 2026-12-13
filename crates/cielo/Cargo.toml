@@ -1,0 +1,18 @@
+[package]
+name = "cielo"
+description = "Cielo's engine: receives the patched AES67 streams and plays them on one sound device"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+cielo-core = { path = "../cielo-core" }
+paradiso = "0.1.0-alpha.3"
+paradiso-audio = "0.1.0-alpha.3"
+
+[dev-dependencies]
+aes70-device = "0.1.0-alpha.4"
+tokio = { version = "1", features = ["rt-multi-thread"] }

@@ -1,0 +1,21 @@
+[package]
+name = "cielo-cli"
+description = "The cielo program: runs the engine and lists sound devices"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "cielo"
+path = "src/main.rs"
+
+[dependencies]
+cielo = { path = "../../crates/cielo" }
+paradiso = "0.1.0-alpha.3"
+paradiso-audio = "0.1.0-alpha.3"
+clap = { version = "4", features = ["derive"] }
+ctrlc = { version = "3", features = ["termination"] }
+tokio = { version = "1", features = ["rt", "time", "macros"] }
