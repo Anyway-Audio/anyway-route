@@ -228,7 +228,8 @@ manager's ruling of 2026-12-13; it may change):
   dropout: 24 ms without audio from 2026-12-13T14:47:00.000Z
   dropout: 25 ms without audio from 2026-12-13T14:47:00.000Z, 25 too late to play
   dropout: 100 ms without audio from 2026-12-13T14:47:00.000Z, the sender restarted (its packet numbers jumped)
-  dropout: 100 ms without audio from 2026-12-13T14:47:00.000Z, the playout jumped to the stream (a resync)
+  dropout: 100 ms without audio from 2026-12-13T14:47:00.000Z, 900 packets not received (the sender may have restarted)
+  dropout: 1.30 s without audio from 2026-12-13T14:47:00.000Z, 1300 packets lost, and the playout resynced
   ```
 
   The time is when the silence began (UTC). A line with no loss count is silence with no
@@ -274,14 +275,17 @@ length is the larger of two measures, and it is a dropout when that is at least 
    The margin is taken at the end of each block, so this measure can read **short by up to one
    device block** (at 512 frames, 10.7 ms; at 128, 2.7 ms), never long.
 2. **The audio of the packets lost or too late to be kept**, for holes played as faded silence:
-   their number times the audio in a packet, capped by what the gap could hold: the time from
-   the sample before the gap to the sample that ended it, plus the link offset the player plays
-   at (`PlayerStats::offset`) and the longest time between two of the gap's samples. The
-   offset is in the cap because the player plays the lost frames as silence an offset after
-   they were due, after the packets that end the gap have come and shown no underrun, so the
-   samples see the gap close up to an offset early. When the stream comes back after packets
-   stopped, the packets it lost are counted, so a gap that ends in lost packets is measured by
-   this exactly, at any block size and offset.
+   their number times the audio in a packet, counted only if it fits what the gap could hold:
+   the time from the sample before the gap to the sample that ended it, plus the longest time
+   between two of the gap's samples, plus, **if measure 1 saw at least 20 ms of silence**, the
+   link offset the player plays at (`PlayerStats::offset`). The offset is in it because the
+   player plays the lost frames as silence an offset after they were due, after the packets
+   that end the gap have come and shown no underrun, so the samples see such a gap close up to
+   an offset early. It is left out when no silence was seen, so that packet numbers jumping
+   forward with no gap in time are not taken for a loss. A loss that does not fit gives no
+   length (below). When the stream comes back after packets stopped, the packets it lost are
+   counted, so a gap that ends in lost packets that fit is measured by this exactly, at any
+   block size and offset.
 
 So the threshold is exactly 20 ms of audio for a gap that ends in lost or too-late packets. For
 silence with no loss counted (a stream that stops, or packets kept after their audio had been
@@ -292,7 +296,14 @@ jittered, never on a block):
 - Lost packets, at 64-, 128- and 512-frame blocks and offsets of 2 and 10 ms: gaps of 14 and
   19 ms are never dropouts, and gaps of 20, 25 and 300 ms are each one line with the exact
   length and loss. A 1.3 s outage at 512-frame blocks, offsets of 10, 30, 70, 120 and 500 ms,
-  reads `1.30 s ... 1300 packets lost` at each.
+  reads `1.30 s ... 1300 packets lost` at each; with a resync as the packets come back, 1.3 s
+  and 5 s outages at offsets of 10, 70 and 500 ms read in full, with the count, `..., and the
+  playout resynced`.
+- An outage that ends before the player has played past the newest frame (shorter than the
+  link offset) and that is longer than its samples' span plus a pass cannot be told from a
+  forward jump and is **not said**: at a 500 ms offset, outages of 200, 300 and 450 ms write
+  nothing (and count no dropout; the loss is in the counts), while 30 and 60 ms ones, and a
+  600 ms one, are said in full.
 - Silence with no loss (packets kept but late by the silence plus the offset), at offsets of 2,
   10 and 70 ms (the same at each, and at either pass interval):
 
@@ -313,16 +324,18 @@ The other limits:
 
 - **The packet counts can jump.** Paradiso counts lost packets as the difference of 16-bit
   sequence numbers, so a sender that restarts with a new sequence base reads as up to 32,767
-  lost (in the counts as Paradiso gives them). A gap whose loss is more than 1 s beyond what it
-  could hold (measure 2's cap: its span, plus the link offset, plus a pass) is taken as such a
-  jump: its length comes from measure 1 alone (no line if that is under 20 ms), and its line
-  says "the sender restarted (its packet numbers jumped)". The margin is wide because calling a
-  real outage a restart is the worse error: a jump of up to about 1 s of packets beyond what
-  the gap could hold reads as loss instead. A jump with no silence (a new base, packets
-  continuous) writes no line. Simulated at offsets of 10 to 500 ms: a jump of 20,000 with no
-  gap writes nothing, and one after 600 ms without packets reads as a restart. A gap in
-  which the playout resynced is treated the same way ("the playout jumped to the stream (a
-  resync)"). A smaller jump cannot be told from a loss.
+  lost (in the counts as Paradiso gives them). A gap whose loss does not fit what it could
+  hold (measure 2) takes its length from measure 1 alone, so it is a dropout only if the
+  player was seen playing past the newest frame for 20 ms or more, and its line never states
+  that loss: up to 1 s beyond what the gap could hold, the line says `N packets not received
+  (the sender may have restarted)`; beyond that, `the sender restarted (its packet numbers
+  jumped)`. A forward jump with no gap in time (packets continuous) shows no such silence, so
+  it writes no line and counts no dropout: simulated with jumps of 300, 1,000, 1,500 and
+  20,000 at offsets of 10 and 500 ms and passes of 20 and 50 ms. A jump after 600 ms without
+  packets reads as a restart at offsets of 10 to 500 ms. A jump small enough to fit what the
+  gap could hold cannot be told from a loss and reads as one.
+- **A resync** (the playout jumping its position to the stream's) during a gap changes
+  nothing of the above; the line adds `, and the playout resynced`.
 - **A duplicate packet cancels a lost one.** Paradiso counts a packet that comes again as
   reordered and takes one off lost, so duplicates can hide as many lost packets, and a dropout
   made of them.

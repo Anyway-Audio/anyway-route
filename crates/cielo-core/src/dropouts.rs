@@ -20,12 +20,13 @@
 //!   Its length is the larger of (1) the time the player played past the newest frame: its
 //!   count of frames read before they came, no more than its deepest margin less the
 //!   resampler's reach, nor than the time from the sample before the gap to the last that
-//!   showed it; and (2) the audio of the packets lost or too late, no more than the gap could
-//!   hold: the time from the sample before it to the one that ended it, plus the link offset
-//!   (lost frames are played as silence an offset after they were due, after the samples saw
-//!   the gap end) and the longest time between its samples. When (2) would be more than that by
-//!   over [`JUMP_MARGIN_MS`], or the playout resynced, the packet counts jumped (a sender
-//!   restarted with a new sequence base, say) and (1) alone counts. Its start is the first such
+//!   showed it; and (2) the audio of the packets lost or too late, if it fits what the gap
+//!   could hold: the time from the sample before it to the one that ended it, plus the
+//!   longest time between its samples, plus the link offset if (1) is a dropout's worth (lost
+//!   frames are played as silence an offset after they were due, after the samples saw the gap
+//!   end). A loss that does not fit is not said as loss and (1) alone counts: within
+//!   [`JUMP_MARGIN_MS`] of fitting the line says the packets were not received, beyond it that
+//!   the sender restarted. A resync only adds a note to the line. Its start is the first such
 //!   sample less the silence it showed. Two gaps less than a pass apart are one.
 //! - **One history line** says a dropout when it ends; at most one per subscription every
 //!   [`LINE_EVERY_MS`]: those ending sooner are counted and folded, with their total length,
@@ -180,14 +181,16 @@ struct Gap {
     offset_ms: f64,
 }
 
-/// Why a gap's packet counts cannot give its length.
+/// What a gap's packet counts say.
 #[derive(Clone, Copy, PartialEq)]
-enum Jump {
-    /// Far more packets counted lost than the gap could hold: the sequence numbers jumped (a
-    /// sender restarted with a new base, say).
-    Sequence,
-    /// The playout jumped its position to the stream's.
-    Resync,
+enum Counted {
+    /// They fit the time the gap could hold: they are its loss.
+    Loss,
+    /// More than it could hold, by less than [`JUMP_MARGIN_MS`]: not said to be loss.
+    Unsure,
+    /// More than it could hold by more than that: the sequence numbers jumped (a sender
+    /// restarted with a new base, say).
+    Jump,
 }
 
 impl Gap {
@@ -196,22 +199,39 @@ impl Gap {
         end_ms.saturating_sub(self.before_ms) as f64
     }
 
-    /// The most audio its lost packets can have carried: lost frames are played as silence a
-    /// link offset after they were due, so a gap seen from the first silence to the first
-    /// sample without any spans the loss less the offset; and a pass of jitter either side.
-    fn loss_can_hold_ms(&self, end_ms: u64) -> f64 {
-        self.span_ms(end_ms) + self.offset_ms + self.pass_ms as f64
+    /// Whether the player was seen playing past the newest frame for a dropout's worth.
+    fn silence_seen(&self) -> bool {
+        self.read_past() >= DROPOUT_MS as f64
     }
 
-    fn jump(&self, end_ms: u64) -> Option<Jump> {
-        let loss_ms = self.not_kept() as f64 * self.packet_ms;
-        if self.resyncs > self.resyncs_before {
-            Some(Jump::Resync)
-        } else if loss_ms > self.loss_can_hold_ms(end_ms) + JUMP_MARGIN_MS {
-            Some(Jump::Sequence)
+    /// The most audio its lost packets can have carried: the time from the sample before it to
+    /// the one that ended it, and a pass of jitter. With silence seen, also the link offset:
+    /// lost frames are played as silence an offset after they were due, so the samples see
+    /// such a gap end up to an offset early. Without, the offset is left out, so that packet
+    /// numbers jumping forward with no gap in time are not taken for a loss.
+    fn loss_can_hold_ms(&self, end_ms: u64) -> f64 {
+        let offset = if self.silence_seen() {
+            self.offset_ms
         } else {
-            None
+            0.0
+        };
+        self.span_ms(end_ms) + offset + self.pass_ms as f64
+    }
+
+    fn counted(&self, end_ms: u64) -> Counted {
+        let loss_ms = self.not_kept() as f64 * self.packet_ms;
+        let hold = self.loss_can_hold_ms(end_ms);
+        if loss_ms <= hold {
+            Counted::Loss
+        } else if loss_ms <= hold + JUMP_MARGIN_MS {
+            Counted::Unsure
+        } else {
+            Counted::Jump
         }
+    }
+
+    fn resynced(&self) -> bool {
+        self.resyncs > self.resyncs_before
     }
 
     /// Time played past the newest frame: the player's count of frames read before they came,
@@ -231,13 +251,12 @@ impl Gap {
         self.lost() + self.late.saturating_sub(self.late_before)
     }
 
-    /// The time played past the newest frame, or the audio of the packets not kept (no more
-    /// than the gap could hold), whichever is longer; the first alone when the packet
-    /// counts jumped.
+    /// The time played past the newest frame, or the audio of the packets not kept when they
+    /// fit the time the gap could hold, whichever is longer; the first alone when they do not.
     fn length_ms(&self, end_ms: u64) -> u64 {
-        let packets = match self.jump(end_ms) {
-            Some(_) => 0.0,
-            None => (self.not_kept() as f64 * self.packet_ms).min(self.loss_can_hold_ms(end_ms)),
+        let packets = match self.counted(end_ms) {
+            Counted::Loss => self.not_kept() as f64 * self.packet_ms,
+            Counted::Unsure | Counted::Jump => 0.0,
         };
         self.read_past().max(packets).round() as u64
     }
@@ -386,15 +405,25 @@ impl Watch {
         );
         let lost = gap.lost();
         let late = gap.not_kept() - lost;
-        match gap.jump(now_ms) {
-            Some(Jump::Sequence) => {
-                line.push_str(", the sender restarted (its packet numbers jumped)")
+        let counted = gap.counted(now_ms);
+        match counted {
+            Counted::Loss => line.push_str(&loss(end, lost, late)),
+            Counted::Unsure => {
+                line.push_str(&format!(
+                    ", {} not received (the sender may have restarted)",
+                    plural(lost, "packet", "packets")
+                ));
+                if late > 0 {
+                    line.push_str(&format!(", {late} too late to play"));
+                }
             }
-            Some(Jump::Resync) => line.push_str(", the playout jumped to the stream (a resync)"),
-            None => line.push_str(&loss(end, lost, late)),
+            Counted::Jump => line.push_str(", the sender restarted (its packet numbers jumped)"),
         }
-        if end == End::Stopped && gap.jump(now_ms).is_some() {
+        if end == End::Stopped && counted != Counted::Loss {
             line.push_str(", until it stopped receiving");
+        }
+        if gap.resynced() {
+            line.push_str(", and the playout resynced");
         }
         if self.folded > 0 {
             line.push_str(&format!(

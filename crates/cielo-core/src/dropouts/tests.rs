@@ -405,10 +405,12 @@ fn a_sender_restart_with_a_gap_is_said_without_a_loss_count() {
 }
 
 #[test]
-fn a_resync_in_a_gap_takes_its_length_from_the_playout_alone() {
+fn more_loss_than_a_silence_could_hold_is_not_said_as_loss() {
     let mut sim = sim();
     sim.play(1_000);
     sim.outage(100);
+    // More than the 200 ms the gap could hold, less than a clear jump: its length is the
+    // silence measured, and the count is not said to be loss.
     sim.pass(|s| {
         s.lost += 900;
         s.resyncs += 1;
@@ -419,7 +421,7 @@ fn a_resync_in_a_gap_takes_its_length_from_the_playout_alone() {
         sim.dropouts(),
         [
             "dropout: 100 ms without audio from 2026-12-13T14:00:01.000Z, \
-          the playout jumped to the stream (a resync)"
+          900 packets not received (the sender may have restarted), and the playout resynced"
         ]
     );
 }
@@ -564,6 +566,8 @@ fn a_flapping_stream_says_it_stopped_receiving_at_most_every_ten_seconds() {
 enum Trouble {
     /// The packets of this many ms never arrive.
     Gone(u64),
+    /// As Gone, and the playout resyncs when they come again.
+    GoneResync(u64),
     /// The packets of this many ms all arrive at its end, in order: late, but kept.
     Stall(u64),
     /// The sender restarts: its packets stop for `gone` ms, and its sequence numbers come back
@@ -587,7 +591,7 @@ fn card(
     let arrives = |n: u64| -> Option<u64> {
         let due = (n + 1) * 48;
         match trouble {
-            Trouble::Gone(ms) | Trouble::Restart { gone: ms, .. }
+            Trouble::Gone(ms) | Trouble::GoneResync(ms) | Trouble::Restart { gone: ms, .. }
                 if (FROM..FROM + ms).contains(&n) =>
             {
                 None
@@ -637,6 +641,9 @@ fn card(
             s.packets = came.len() as u64;
             // Sequence numbers: those skipped are counted when a later packet comes.
             s.lost = newest + 1 - s.packets;
+            if let Trouble::GoneResync(ms) = trouble {
+                s.resyncs = u64::from(newest >= FROM + ms);
+            }
             if let Trouble::Restart { gone, by } = trouble {
                 // Its packets after the restart are not lost ones: their numbers start afresh.
                 if newest >= FROM + gone {
@@ -814,6 +821,72 @@ fn a_silence_with_no_loss_reads_short_by_up_to_a_block_never_long() {
                     }
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn a_forward_sequence_jump_with_no_gap_in_time_is_no_dropout() {
+    for by in [300, 1_000, 1_500, 20_000] {
+        for offset in [10, 500] {
+            for pass in [20, 50] {
+                let restart = Trouble::Restart { gone: 0, by };
+                let (lines, counted) = card(512, offset, pass, restart, 4_000);
+                let at = format!("{by} on, offset {offset} ms, pass {pass} ms");
+                assert!(lines.is_empty(), "{at}: {lines:?}");
+                assert_eq!(counted.since_start.dropouts, 0, "{at}");
+                assert_eq!(counted.since_start.dropout_ms, 0, "{at}");
+                assert_eq!(counted.since_start.lost, by, "{at}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_resync_in_an_outage_keeps_its_length_and_loss() {
+    for ms in [1_300, 5_000] {
+        for offset in [10, 70, 500] {
+            for pass in [20, 50] {
+                let (lines, counted) = card(512, offset, pass, Trouble::GoneResync(ms), 8_000);
+                let at = format!("{ms} ms, offset {offset} ms, pass {pass} ms");
+                assert_eq!(counted.since_start.resyncs, 1, "{at}");
+                assert_eq!(lines.len(), 1, "{at}: {lines:?}");
+                assert!(
+                    lines[0].starts_with(&format!("dropout: {} without audio from ", length(ms)))
+                        && lines[0]
+                            .ends_with(&format!(", {ms} packets lost, and the playout resynced")),
+                    "{at}: {lines:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The price of not taking a forward jump for a loss: an outage that ends before the player
+/// has played past the newest frame (shorter than the link offset) and is longer than the time
+/// the samples around it could hold cannot be told from one, and is not said.
+#[test]
+fn an_outage_shorter_than_the_offset_and_longer_than_a_pass_or_two_is_not_said() {
+    for pass in [20, 50] {
+        for ms in [200, 300, 450] {
+            let (lines, counted) = card(512, 500, pass, Trouble::Gone(ms), 4_000);
+            assert!(lines.is_empty(), "{ms} ms, pass {pass}: {lines:?}");
+            assert_eq!(counted.since_start.dropouts, 0);
+            assert_eq!(counted.since_start.lost, ms);
+        }
+        // Within a pass or so, or with silence played, it is said in full.
+        for (ms, offset) in [(30, 500), (60, 500), (300, 70), (600, 500)] {
+            let (lines, _) = card(512, offset, pass, Trouble::Gone(ms), 4_000);
+            assert_eq!(
+                lines.len(),
+                1,
+                "{ms} ms, offset {offset}, pass {pass}: {lines:?}"
+            );
+            assert!(
+                lines[0].starts_with(&format!("dropout: {ms} ms without audio from "))
+                    && lines[0].ends_with(&format!(", {ms} packets lost")),
+                "{ms} ms, offset {offset}, pass {pass}: {lines:?}"
+            );
         }
     }
 }
