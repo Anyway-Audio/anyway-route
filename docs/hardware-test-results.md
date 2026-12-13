@@ -22,17 +22,28 @@ The adapter's stream carried digital silence, so "receiving" below means the eng
 
 Reported delay: 34.5 ms on both subscriptions.
 
-### Cable pull (wired)
+### Cable pulls (wired)
 
-The sender's own network cable was pulled for about a minute and put back, with the engine receiving the adapter's stream. The tone sender was not running.
+Two pulls, each with the engine receiving the adapter's stream and the tone sender not running. No command and no restart in either.
+
+**The sender's cable, out for about 15 s.** The engine's own interface kept its address throughout.
+
+| Seen | When |
+|---|---|
+| `missing` | at the pull |
+| "clock holdover" (the sender is also the grandmaster) | 4 s later |
+| "receiving again after 22 s" | once the cable was back |
+| "clock locked again" | 8 s after that |
+
+**The engine's own cable, out for about a minute.**
 
 | Seen | When |
 |---|---|
 | `missing` | at the pull |
 | "clock holdover" | 4 s later |
 | "missing for 30 s: joining again, and every 30 s while it stays missing" | 28 s after the pull |
-| joins failing with "Can't assign requested address" | while the cable was out: the engine's own interface had no address at those moments. Why pulling the sender's cable would do that is not known; it has not been repeated |
-| "clock locked again", then "receiving again after 65 s" | after the cable was back, with no command and no restart |
+| joins failing with "Can't assign requested address" | while the cable was out and the interface had no address |
+| "clock locked again", then "receiving again after 65 s" | after the cable was back |
 
 The engine tries a missing stream again every 30 s, so up to 30 s of those 65 s may have passed after the cable was back; the moment it went back in was not recorded.
 
@@ -48,7 +59,7 @@ Reported delay: about 311 ms on both subscriptions.
 ### Not done
 
 - Nobody listened, and no level was measured at the sound device.
-- The hardware sender was not powered off, and the cable pull was done once.
+- The hardware sender was not powered off, and each cable pull was done once.
 - No third-party AES70 controller was connected. The device name was set with a hand-written OCP.1 command, the rest with `scripts/bench.py`.
 - Nothing ran for longer than a few minutes.
 - 2.4 GHz and 5 GHz Wi-Fi, a second switch, a network without multicast, and Linux were not tried.
