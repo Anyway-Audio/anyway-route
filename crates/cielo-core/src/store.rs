@@ -16,6 +16,7 @@ pub struct Store {
     migrated: Option<u32>,
     /// The bytes of the version 1 file the last load() migrated, until a save has kept them.
     v1_bytes: std::cell::RefCell<Option<Vec<u8>>>,
+    v1_taken: bool,
 }
 
 pub enum Loaded {
@@ -65,12 +66,20 @@ impl Store {
             unreadable: false,
             migrated: None,
             v1_bytes: Default::default(),
+            v1_taken: false,
         }
     }
 
     /// The version of the file the last load() read, when it was older than the current one
     /// and the patch was brought up to date in memory; the file itself is rewritten by the
     /// next save, which keeps the old file as `.previous`.
+    /// Whether something already exists at `<file>.v1`, where the first save after a migration
+    /// would keep the version 1 bytes; it is then left alone and they are not kept. Looked at
+    /// by the last load() of a version 1 file.
+    pub fn v1_copy_taken(&self) -> bool {
+        self.v1_taken
+    }
+
     pub fn migrated_from(&self) -> Option<u32> {
         self.migrated
     }
@@ -82,6 +91,7 @@ impl Store {
     pub fn load(&mut self) -> Loaded {
         self.migrated = None;
         *self.v1_bytes.get_mut() = None;
+        self.v1_taken = false;
         let text = match std::fs::read_to_string(&self.path) {
             Ok(t) => t,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Loaded::Absent,
@@ -104,6 +114,7 @@ impl Store {
                     self.migrated = p.migrate();
                     if self.migrated == Some(1) {
                         *self.v1_bytes.get_mut() = Some(text.into_bytes());
+                        self.v1_taken = with_suffix(&self.path, ".v1").symlink_metadata().is_ok();
                     }
                     Loaded::Patch(p)
                 }
@@ -141,10 +152,22 @@ impl Store {
         }
         // The first save after a migration keeps the version 1 bytes, once, for good: an
         // existing copy is never touched. A failure fails the save like a failed previous copy.
+        // Written like the patch file (temporary, sync, rename), so the copy is whole or absent.
         if let Some(bytes) = self.v1_bytes.borrow().as_ref() {
             let v1 = with_suffix(&self.path, ".v1");
             if v1.symlink_metadata().is_err() {
-                std::fs::write(&v1, bytes)?;
+                let v1_tmp = with_suffix(&v1, ".tmp");
+                let written = (|| {
+                    let mut f = std::fs::File::create(&v1_tmp)?;
+                    f.write_all(bytes)?;
+                    f.sync_all()?;
+                    drop(f);
+                    std::fs::rename(&v1_tmp, &v1)
+                })();
+                if let Err(e) = written {
+                    let _ = std::fs::remove_file(&v1_tmp);
+                    return Err(e);
+                }
             }
         }
         // Copy, not rename: the patch file must exist at every moment once it has existed.
@@ -496,6 +519,48 @@ endpoint = 3
         };
         s2.save(&q).unwrap();
         assert_eq!(fs::read(&v1).unwrap(), b"kept");
+    }
+
+    #[test]
+    fn the_version_1_copy_is_whole_or_absent() {
+        let d = Dir::new("v1atomic");
+        let v1 = d.0.join("patch.toml.v1");
+        fs::write(d.file(), VERSION_1).unwrap();
+        let mut s = Store::at(d.file());
+        let Loaded::Patch(p) = s.load() else {
+            panic!("not loaded");
+        };
+        // The temporary cannot be made: the save fails, nothing of the copy exists, and the
+        // patch file is as it was.
+        fs::create_dir(d.0.join("patch.toml.v1.tmp")).unwrap();
+        assert!(s.save(&p).is_err());
+        assert!(!v1.exists());
+        assert_eq!(fs::read_to_string(d.file()).unwrap(), VERSION_1);
+        fs::remove_dir(d.0.join("patch.toml.v1.tmp")).unwrap();
+        // A half-written temporary from a failed run is replaced, and is gone after.
+        fs::write(d.0.join("patch.toml.v1.tmp"), b"half").unwrap();
+        s.save(&p).unwrap();
+        assert_eq!(fs::read(&v1).unwrap(), VERSION_1.as_bytes());
+        assert!(!d.0.join("patch.toml.v1.tmp").exists());
+    }
+
+    #[test]
+    fn something_already_at_the_version_1_copy_is_noticed_and_left_alone() {
+        let d = Dir::new("v1taken");
+        fs::write(d.0.join("patch.toml.v1"), b"not ours").unwrap();
+        fs::write(d.file(), VERSION_1).unwrap();
+        let mut s = Store::at(d.file());
+        let Loaded::Patch(p) = s.load() else {
+            panic!("not loaded");
+        };
+        assert!(s.v1_copy_taken());
+        s.save(&p).unwrap();
+        assert_eq!(fs::read(d.0.join("patch.toml.v1")).unwrap(), b"not ours");
+        let d2 = Dir::new("v1free");
+        fs::write(d2.file(), VERSION_1).unwrap();
+        let mut s = Store::at(d2.file());
+        s.load();
+        assert!(!s.v1_copy_taken());
     }
 
     #[test]

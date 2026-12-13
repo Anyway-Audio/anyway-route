@@ -19,8 +19,10 @@ cannot be written is said once in the history; the engine carries on without it.
 **Versions.** This is version 2. A version 1 file (receiving only) is read as it is, with every
 field it had unchanged and no inputs and no sends, and the next save writes it as version 2;
 that save keeps the version 1 file as `patch.toml.previous` (a later save replaces it) and,
-once, writes its exact bytes to `patch.toml.v1` beside it. An existing `patch.toml.v1` is never
-overwritten, and if it cannot be written the save fails and `patch.toml` is left as it was. A migrated file is not given a send: only a patch file made
+once, writes its exact bytes to `patch.toml.v1` beside it (through a temporary file, so the copy
+is whole or absent). Anything already at that path is never touched, and the history says the
+bytes were not copied; if the copy cannot be written the save fails and `patch.toml` is left as
+it was. A migrated file is not given a send: only a patch file made
 for the first time gets the default send. A file with a version above 2 is refused.
 
 A field this Cielo does not know, in a version 2 file, is read past and dropped at the next
@@ -88,8 +90,11 @@ One stream the engine sends from the input device.
 both are known: the sound input device's inputs and the computer's name (the send's `name`).
 That is when the store is made, if the program gives both then; otherwise when a later start
 gives them, or when the inputs are set later by the program. It takes `sources = [1, 2]`
-(`[1]` if the device has one input) and `enabled = true`. If the inputs are known and there
-are none, no send is made and that is said once in the history. A store made while the inputs
+(`[1]` if the device has one input) and `enabled = true`. If the store already holds a send
+when that moment comes (one a person added first), none is made and nothing is said: the
+endpoint is on air already. If the inputs are known and there are none, no send is made and
+that is said once in the history. A start that cannot save the change makes none and says so;
+the next start that can save makes it, so the send that is used is always the one in the file. A store made while the inputs
 are not known (for example by a program that does not know them) has none, and
 `default_send_decided = false`, until then. `default_send_decided` is the top-level field that
 records this: false only in such a store, and once true it never becomes false, so a default

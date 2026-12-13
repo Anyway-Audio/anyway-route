@@ -1168,3 +1168,156 @@ fn inputs_known_but_empty_decide_with_one_history_line() {
     assert_eq!(says_about_inputs(&c), 1);
     assert!(saved(&d).default_send_decided);
 }
+
+fn history_lines(c: &Core) -> Vec<String> {
+    c.history()
+        .since(0)
+        .iter()
+        .map(|e| e.line.clone())
+        .collect()
+}
+
+/// A temporary that is a folder makes every save of the patch fail, as root too.
+fn block_saves(d: &Dir) {
+    fs::create_dir_all(d.0.join("patch.toml.tmp")).unwrap();
+}
+
+fn allow_saves(d: &Dir) {
+    fs::remove_dir(d.0.join("patch.toml.tmp")).unwrap();
+}
+
+#[test]
+fn a_send_added_by_a_person_before_the_name_is_known_means_no_default_send() {
+    let d = Dir::new("personfirst");
+    let mut c = open_new(
+        &d,
+        NewPatch {
+            send_name: String::new(),
+            ..named_without_inputs("")
+        },
+    );
+    c.set_inputs(1_000, vec!["In 1".into(), "In 2".into()])
+        .unwrap();
+    assert!(c.patch().sends.is_empty() && !c.patch().default_send_decided);
+    c.add_send(1, 1_000, new_send("Mine", &[2])).unwrap();
+    drop(c);
+    let c = open_sends(&d, 2);
+    assert_eq!(c.patch().sends.len(), 1);
+    assert_eq!(c.patch().sends[0].name, "Mine");
+    assert!(c.patch().default_send_decided);
+    assert!(saved(&d).default_send_decided);
+    assert!(!history_lines(&c).iter().any(|l| l.contains("default send")));
+}
+
+#[test]
+fn a_default_send_that_cannot_be_made_leaves_the_store_undecided_and_says_so() {
+    let mut p = Patch::new("x", None, vec![]);
+    p.inputs = vec!["In 1".into()];
+    // The id counter is at its top, so no send can be added: not reachable through the
+    // Core's edits (the settle step runs only with no send, and a name that is clean).
+    p.last_id = u32::MAX;
+    let lines = settle_default_send(&mut p, "host", true);
+    assert!(!p.default_send_decided && p.sends.is_empty());
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].contains("could not be made"), "{lines:?}");
+}
+
+#[test]
+fn a_failed_save_at_open_leaves_memory_as_the_disk_and_the_next_start_makes_the_one_send() {
+    // A new store.
+    let d = Dir::new("openfail");
+    block_saves(&d);
+    let c = open_sends(&d, 2);
+    assert!(c.patch().sends.is_empty() && !c.patch().default_send_decided);
+    let lines = history_lines(&c);
+    assert!(
+        lines.iter().any(|l| l.contains("could not be saved")),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.contains("made the default send")),
+        "{lines:?}"
+    );
+    drop(c);
+    allow_saves(&d);
+    let c = open_sends(&d, 2);
+    assert_eq!(c.patch().sends.len(), 1);
+    let first = c.patch().sends[0].clone();
+    drop(c);
+    assert_eq!(open_sends(&d, 2).patch().sends, vec![first]);
+
+    // A store waiting for its inputs.
+    let d = Dir::new("openfail2");
+    drop(open(&d));
+    block_saves(&d);
+    let mut c = open_sends(&d, 2);
+    assert!(c.patch().sends.is_empty() && !c.patch().default_send_decided);
+    assert!(history_lines(&c)
+        .iter()
+        .any(|l| l.contains("could not be saved")));
+    assert!(saved(&d).sends.is_empty());
+    allow_saves(&d);
+    // The next set_inputs (the same names are adopted only by a start): a start does it.
+    drop(c);
+    c = open_sends(&d, 2);
+    assert_eq!(c.patch().sends.len(), 1);
+    assert_eq!(saved(&d).sends, c.patch().sends);
+}
+
+#[test]
+fn the_history_names_the_send_that_was_made() {
+    let d = Dir::new("named");
+    let c = open_sends(&d, 2);
+    let s = &c.patch().sends[0];
+    let lines = history_lines(&c);
+    let line = lines
+        .iter()
+        .find(|l| l.contains("made the default send"))
+        .unwrap();
+    assert!(line.contains(&format!("\"{}\"", s.name)), "{line}");
+    assert!(line.contains(&s.group.to_string()), "{line}");
+}
+
+#[test]
+fn stored_inputs_keep_their_device_when_a_later_start_names_another() {
+    let d = Dir::new("keepdevice");
+    // Inputs known, name not: undecided, with a device and one input.
+    let mut c = open_new(
+        &d,
+        NewPatch {
+            input_device: Some("Device A".into()),
+            inputs: vec!["Only".into()],
+            send_name: String::new(),
+            ..new_patch(0)
+        },
+    );
+    assert!(!c.patch().default_send_decided);
+    c.take_notices();
+    drop(c);
+    let c = open_new(
+        &d,
+        NewPatch {
+            input_device: Some("Device B".into()),
+            ..new_patch(3)
+        },
+    );
+    assert_eq!(c.patch().input_device.as_deref(), Some("Device A"));
+    assert_eq!(c.patch().inputs, vec!["Only"]);
+    assert_eq!(c.patch().sends[0].sources, vec![1]);
+}
+
+#[test]
+fn a_version_1_file_whose_copy_path_is_taken_says_so() {
+    let d = Dir::new("v1taken");
+    fs::write(d.0.join("patch.toml.v1"), b"not ours").unwrap();
+    fs::write(d.file(), VERSION_1_FILE).unwrap();
+    let mut c = open_sends(&d, 2);
+    let lines = history_lines(&c);
+    let line = lines.iter().find(|l| l.contains("version 1")).unwrap();
+    assert!(
+        line.contains("already exists") && !line.contains("kept as patch.toml.previous and"),
+        "{line}"
+    );
+    c.set_label(1, 1_000, 1, "x".into()).unwrap();
+    assert_eq!(fs::read(d.0.join("patch.toml.v1")).unwrap(), b"not ours");
+}

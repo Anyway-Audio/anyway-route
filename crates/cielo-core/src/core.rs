@@ -142,10 +142,12 @@ impl Core {
         Core::open_with(store, log, new, device_present, now_ms, unix_ms)
     }
 
-    /// Loads the patch. Absent: a new patch from `new`, with one default send (inputs 1 and 2,
-    /// or 1 alone with one input, or none with no inputs) named `send_name`, saved; a patch
-    /// file that exists never gets one, so a send deleted stays deleted and a file from
-    /// version 1 is not given a send. Unreadable: an empty patch in memory, a loud history
+    /// Loads the patch. Absent: a new patch from `new`, saved; it gets the default send (see
+    /// `Patch::default_send_decided` for exactly when) if the inputs and the name are given
+    /// now. A patch file that exists and has not decided it gets it the first time a start
+    /// gives the inputs and the name, unless it already holds a send; one that has decided
+    /// never does, so a send deleted stays deleted and a file from version 1 is not given
+    /// one. What is changed here is kept in memory only once it is saved. Unreadable: an empty patch in memory, a loud history
     /// line, and no saving.
     pub fn open_with(
         mut store: Store,
@@ -179,32 +181,42 @@ impl Core {
         let patch = match store.load() {
             Loaded::Patch(mut p) => {
                 if let Some(v) = store.migrated_from() {
+                    let v1 = if store.v1_copy_taken() {
+                        "something already exists at patch.toml.v1, so the version 1 bytes are not copied there"
+                    } else {
+                        "and with the first save the version 1 bytes are copied, once, to patch.toml.v1"
+                    };
                     say(
                         &mut history,
                         format!(
-                            "the patch file is version {v}; read as version {}, with no sends, and written so with the next save (the old file is kept as patch.toml.previous and, once, as patch.toml.v1)",
+                            "the patch file is version {v}; read as version {}, with no sends, and written so with the next save (the old file is kept as patch.toml.previous; {v1})",
                             p.version
                         ),
                     );
                 }
                 // A store made without inputs known takes them when a later start knows them.
+                // Memory follows the disk: the settled patch replaces the loaded one only
+                // once it is saved, so a send that was not saved is never in use.
                 if !p.default_send_decided && inputs_known {
-                    let before = p.clone();
-                    if p.inputs.is_empty() {
-                        p.inputs = fresh(&new).inputs;
+                    let mut settled = p.clone();
+                    if settled.inputs.is_empty() {
+                        // The device and its inputs go together.
+                        settled.inputs = fresh(&new).inputs;
+                        settled.input_device = new.input_device.clone();
                     }
-                    if p.input_device.is_none() {
-                        p.input_device = new.input_device.clone();
-                    }
-                    for line in settle_default_send(&mut p, &send_name, true) {
-                        say(&mut history, line);
-                    }
-                    if p != before {
-                        if let Err(e) = store.save(&p) {
-                            say(
+                    let lines = settle_default_send(&mut settled, &send_name, true);
+                    if settled != p {
+                        match store.save(&settled) {
+                            Ok(()) => {
+                                p = settled;
+                                for line in lines {
+                                    say(&mut history, line);
+                                }
+                            }
+                            Err(e) => say(
                                 &mut history,
-                                format!("the default send could not be saved: {e}"),
-                            );
+                                format!("the default send could not be saved ({e}); it is made at the next start that can save"),
+                            ),
                         }
                     }
                 }
@@ -212,14 +224,21 @@ impl Core {
             }
             Loaded::Absent => {
                 let mut p = fresh(&new);
-                for line in settle_default_send(&mut p, &send_name, inputs_known) {
-                    say(&mut history, line);
-                }
-                if let Err(e) = store.save(&p) {
-                    say(
+                let mut settled = p.clone();
+                let lines = settle_default_send(&mut settled, &send_name, inputs_known);
+                match store.save(&settled) {
+                    Ok(()) => {
+                        p = settled;
+                        for line in lines {
+                            say(&mut history, line);
+                        }
+                    }
+                    // The new patch stays as it was made, without the send: it is made at
+                    // the next start that can save, never two different ones.
+                    Err(e) => say(
                         &mut history,
                         format!("the new patch could not be saved: {e}"),
-                    );
+                    ),
                 }
                 p
             }
@@ -759,9 +778,11 @@ fn clean_send_name(name: &str) -> String {
         .collect()
 }
 
-/// Settles the default send of a patch that has not: with inputs known and none, decides
-/// against it; with inputs and a name, makes it (inputs 1 and 2, or 1 alone); otherwise waits.
-/// Returns the history lines. A patch that is decided is left as it is, for good.
+/// Settles the default send of a patch that has not decided it (see
+/// `Patch::default_send_decided`): with inputs known and none, decides against it (said); with
+/// inputs and a name, makes it (inputs 1 and 2, or 1 alone) unless the patch already holds a
+/// send, in which case it only decides, saying nothing; otherwise waits. Returns the history
+/// lines. A patch that is decided is left as it is, for good.
 fn settle_default_send(p: &mut Patch, name: &str, inputs_known: bool) -> Vec<String> {
     if p.default_send_decided || !inputs_known {
         return Vec::new();
@@ -773,6 +794,11 @@ fn settle_default_send(p: &mut Patch, name: &str, inputs_known: bool) -> Vec<Str
     if name.is_empty() {
         return Vec::new();
     }
+    if !p.sends.is_empty() {
+        // A person made a send first: the endpoint is on air already.
+        p.default_send_decided = true;
+        return Vec::new();
+    }
     let sources: Vec<u16> = (1..=p.inputs.len().min(2) as u16).collect();
     let send = make_send(
         p,
@@ -782,14 +808,17 @@ fn settle_default_send(p: &mut Patch, name: &str, inputs_known: bool) -> Vec<Str
             enabled: true,
         },
     );
-    p.default_send_decided = true;
+    let line = format!(
+        "made the default send \"{}\" of inputs {:?} to {}:{}",
+        send.name, send.sources, send.group, send.port
+    );
+    // With no send, the send limit and a name clash cannot arise, and the name is clean and
+    // not empty; only an id counter at its top could refuse, which no file or edit reaches in
+    // practice. If it happens the store stays undecided, so a later start can try again.
     match p.add_send(send) {
         Ok(()) => {
-            let s = &p.sends[0];
-            vec![format!(
-                "made the default send \"{}\" of inputs {:?} to {}:{}",
-                s.name, s.sources, s.group, s.port
-            )]
+            p.default_send_decided = true;
+            vec![line]
         }
         Err(e) => vec![format!("the default send could not be made: {e}")],
     }

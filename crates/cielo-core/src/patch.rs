@@ -42,10 +42,13 @@ pub struct Patch {
     /// send's `sources` count these from 1.
     #[serde(default)]
     pub inputs: Vec<String>,
-    /// Whether the default send has been settled: made, or found impossible because the input
-    /// device has no input. False only in a store made for the first time, until then; once
-    /// true it never becomes false, so a deleted default send is not made again. A file that
-    /// lacks it (version 1, migrated) has it true: it gets no default send.
+    /// Whether the default send has been settled. False in a store made for the first time,
+    /// until the first of these, when it becomes true and never false again: the default send
+    /// is made (inputs and the computer's name known, no other send held); or the inputs are
+    /// known and there is none (said once in the history); or inputs and name are known and
+    /// a send is already held (a person's own; none is made, nothing is said). A save that
+    /// fails leaves it as it was. A file lacking it (version 1, migrated; or version 2 without
+    /// it) has it true, so such a store never gets a default send.
     #[serde(default = "decided_by_default")]
     pub default_send_decided: bool,
     /// The highest endpoint ID ever present in the file; subscriptions and sends share it.
