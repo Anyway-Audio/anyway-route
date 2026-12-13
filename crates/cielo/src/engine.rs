@@ -614,10 +614,26 @@ impl Pass {
         }
     }
 
+    /// What the sends' threads report, to the core, taken now.
+    fn read_send_reports(&mut self) {
+        let reports = self.sends.reports();
+        if reports.is_empty() {
+            return;
+        }
+        let (now, unix) = (self.now_ms(), unix_ms());
+        let mut core = lock(&self.core);
+        for (id, report) in reports {
+            core.send_report(now, unix, id, report);
+        }
+    }
+
     fn once(&mut self) {
         self.discover();
-        // What the sends' world is now, before the core is asked what to do.
+        // What the sends' world is now, before the core is asked what to do. Their reports come
+        // first: a stall is judged from them, so that a pass held for a second while the send
+        // threads went on finds the count risen, and not a send with nothing to show for it.
         self.check_sends();
+        self.read_send_reports();
 
         let (now, unix) = (self.now_ms(), unix_ms());
         let (actions, send_actions): (Vec<MappedAction>, _) = {
@@ -666,14 +682,8 @@ impl Pass {
         self.apply_sends(send_actions);
 
         self.report();
-        let reports = self.sends.reports();
-        if !reports.is_empty() {
-            let (now, unix) = (self.now_ms(), unix_ms());
-            let mut core = lock(&self.core);
-            for (id, report) in reports {
-                core.send_report(now, unix, id, report);
-            }
-        }
+        // Again, for the sends just opened.
+        self.read_send_reports();
         // Lines from sessions started or feeds added in reports, said by the same rule.
         for (id, line) in self.runner.take_notes() {
             self.say_for(id, line);
@@ -1785,6 +1795,84 @@ mod tests {
                 .any(|l| l.contains("PTP in domain 0 could not start")),
             "{:?}",
             fake.lines()
+        );
+    }
+
+    /// A send of the own clock, sending (its count at 5).
+    fn own_sending(tag: &str) -> Fake {
+        let mut fake = Fake::new(tag, own_clock(), Some(2));
+        fake.pass();
+        assert_eq!(fake.calls(), ["open 1 g1"]);
+        fake.path.world().sent = 5;
+        fake.pass();
+        assert_eq!(fake.fine(), SendFine::Sending);
+        fake
+    }
+
+    #[test]
+    fn a_slow_pass_is_not_a_stall_when_the_packets_kept_leaving() {
+        let mut fake = own_sending("slow-pass");
+        // The engine thread is held for 1.2 s (a device opened, a save, a withdrawal) while the
+        // send thread goes on: the count rose over the pass, so nothing is stalled.
+        std::thread::sleep(Duration::from_millis(1_200));
+        fake.path.world().sent = 1_205;
+        fake.pass();
+        assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+        assert_eq!(fake.fine(), SendFine::Sending);
+    }
+
+    #[test]
+    fn a_count_flat_across_a_second_of_reports_is_a_stall() {
+        let mut fake = own_sending("real-stall");
+        let began = Instant::now();
+        let calls = loop {
+            fake.pass();
+            let calls = fake.calls();
+            if !calls.is_empty() {
+                break calls;
+            }
+            assert!(began.elapsed() < Duration::from_secs(4), "never stalled");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(calls, ["close 1 LeaveAnnounced"]);
+        assert!(
+            began.elapsed() >= Duration::from_millis(980),
+            "{:?}",
+            began.elapsed()
+        );
+        assert_eq!(fake.fine(), SendFine::Failed);
+    }
+
+    #[test]
+    fn a_slow_pass_then_a_flat_report_needs_a_full_second_of_flat_reports() {
+        let mut fake = own_sending("slow-then-flat");
+        std::thread::sleep(Duration::from_millis(1_200));
+        // The count did not move, but nothing says it was flat before this report.
+        fake.pass();
+        assert!(
+            fake.calls().is_empty(),
+            "failed at once: {:?}",
+            fake.calls()
+        );
+        assert_eq!(fake.fine(), SendFine::Sending);
+        let flat_from = Instant::now();
+        let calls = loop {
+            fake.pass();
+            let calls = fake.calls();
+            if !calls.is_empty() {
+                break calls;
+            }
+            assert!(
+                flat_from.elapsed() < Duration::from_secs(4),
+                "never stalled"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(calls, ["close 1 LeaveAnnounced"]);
+        assert!(
+            flat_from.elapsed() >= Duration::from_millis(980),
+            "{:?}",
+            flat_from.elapsed()
         );
     }
 }

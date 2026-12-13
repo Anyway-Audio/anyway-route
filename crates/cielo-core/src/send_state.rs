@@ -45,12 +45,16 @@
 //! - **S5, the source.** No input device is NoSource; a device with fewer inputs than a source
 //!   picked is SourceMissing.
 //! - **S6, opening, sending, failing.** An open send is Opening until the runner reports `sent`
-//!   rising; then Sending. It Fails when the runner reports it died, or when [`STALL_MS`] pass
-//!   with no rise in `sent` (from the open, a resync, or the last rise): it is closed leaving the
-//!   description announced, and opened again every [`RETRY_MS`] while it stays failed. The
-//!   failure is said once per streak; the retries are silent and the state stays Failed until a
-//!   packet leaves ("sending again"). An open the engine holds back for a moment (it says so
-//!   with `open_waits`, at each pass) is waited for, not a stall. Packets reported failed with none leaving since are
+//!   rising; then Sending. It Fails when the runner reports it died, or when the reports show
+//!   no rise in `sent` for [`STALL_MS`] (from the open, a resync, the last rise, or, after
+//!   reports further apart than [`REPORT_GAP_MS`], the first report that showed none). A stall
+//!   is judged only when a report is read, so a pass that was slow, or that read none, never
+//!   makes one, and neither does a pass that reads a risen count after a long wait. A stalled
+//!   send is closed leaving the description announced, and opened again every [`RETRY_MS`]
+//!   while it stays failed. The failure is said once per streak; the retries are silent and the
+//!   state stays Failed until a packet leaves ("sending again"). An open the engine holds back
+//!   for a moment (it says so with `open_waits`, at each pass) is waited for, not a stall.
+//!   Packets reported failed with none leaving since are
 //!   flagged `packets_failing`, said when it starts and when it ends. Each open has a
 //!   generation (1, 2, ... per send, in `SendSpec` and `SendReport`); a report from another
 //!   open is late and changes nothing, and a report of no open path (`open` false) is a death.
@@ -76,8 +80,11 @@ use std::net::Ipv4Addr;
 
 use crate::patch::{Format, SendStream};
 
-/// S6: this long without a packet leaving, an open send has failed.
+/// S6: this long of reports that show no packet leaving, an open send has failed.
 pub const STALL_MS: u64 = 1_000;
+/// S6: reports further apart than this were not read in between (a slow pass): the time between
+/// them is not shown flat.
+pub const REPORT_GAP_MS: u64 = STALL_MS / 2;
 /// S6: how often a failed send is opened again.
 pub const RETRY_MS: u64 = 5_000;
 /// S4: the most announcements held.
@@ -290,8 +297,12 @@ impl World {
 /// The path the runner holds for a send.
 struct Opened {
     spec: SendSpec,
-    /// S6: when it was opened or resynchronised, or `sent` last rose.
+    /// S6: when the count last rose, or the send was opened or resynchronised, or (after a gap
+    /// in the reports) the first report that showed no rise: the start of what the reports
+    /// have shown flat.
     since_ms: u64,
+    /// S6: when the runner's report was last read, or the open made.
+    seen_ms: u64,
     sent: u64,
     failed: u64,
 }
@@ -399,6 +410,7 @@ impl Send {
         self.open = Some(Opened {
             spec,
             since_ms: now,
+            seen_ms: now,
             sent: 0,
             failed: 0,
         });
@@ -731,6 +743,7 @@ impl SendMachine {
                 }
                 ClockChange::Stepped => {
                     o.since_ms = now_ms;
+                    o.seen_ms = now_ms;
                     acts.push(SendAction::Resync { id: send.stream.id });
                     send.say("the PTP clock stepped: resynchronising");
                 }
@@ -781,7 +794,12 @@ impl SendMachine {
         o.failed = report.failed;
         if rose {
             o.since_ms = now_ms;
+        } else if now_ms.saturating_sub(o.seen_ms) > REPORT_GAP_MS {
+            // The reports were not read for a while (a slow pass): nothing says the count was
+            // flat in it, so what they show flat starts here.
+            o.since_ms = now_ms;
         }
+        o.seen_ms = now_ms;
         if failing {
             send.set_flag(
                 |f| &mut f.packets_failing,
@@ -869,14 +887,15 @@ impl SendMachine {
     pub fn open_waits(&mut self, now_ms: u64, id: u32) {
         if let Some(o) = self.sends.get_mut(&id).and_then(|s| s.open.as_mut()) {
             o.since_ms = now_ms;
+            o.seen_ms = now_ms;
         }
     }
 
-    /// S6: stalls and retries.
+    /// S6: retries. A stall is judged only from reports (see `report`), never from the time
+    /// that passed without one.
     pub fn tick(&mut self, now_ms: u64) -> Vec<SendAction> {
         let mut acts = Vec::new();
         for send in self.sends.values_mut() {
-            send.check_stall(&mut acts, now_ms);
             if send.failing.is_some() {
                 evaluate(send, &self.world, now_ms, &mut acts);
             }

@@ -1469,7 +1469,25 @@ fn the_core_tick_drives_the_send_stall_and_retry() {
     let mut c = open_sends(&d, 2);
     ready_to_send(&mut c, 0);
     c.take_send_actions();
-    c.tick(STALL_MS, 1_000);
+    // A stall is judged from the runner's reports: flat ones, a pass apart, over STALL_MS.
+    for t in (100..=STALL_MS).step_by(100) {
+        c.tick(t, 1_000);
+        c.send_report(
+            t,
+            1_000,
+            1,
+            SendReport {
+                open: true,
+                sent: 0,
+                failed: 0,
+                resyncs: 0,
+                source_gaps: 0,
+                sdp: None,
+                died: None,
+                generation: 1,
+            },
+        );
+    }
     assert_eq!(
         c.take_send_actions(),
         vec![SendAction::Close {

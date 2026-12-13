@@ -178,10 +178,44 @@ impl Sim {
         note_gens(&mut self.gens, &acts);
         acts
     }
-    /// Moves the clock to `ms` and ticks.
+    /// Moves the clock to `ms` as a healthy engine would: a pass at least every 100 ms, each
+    /// reading the runner (every open send's count as last reported, so flat unless the test
+    /// reported a rise) and then ticking.
     fn at(&mut self, ms: u64) -> Vec<SendAction> {
-        self.now = ms;
-        self.call(|m, now| m.tick(now))
+        let mut all = Vec::new();
+        while self.now < ms {
+            self.now = (self.now + 100).min(ms);
+            all.extend(self.pass());
+        }
+        if self.now == ms && all.is_empty() {
+            all.extend(self.pass());
+        }
+        all
+    }
+    /// One pass at the present time: the open sends' reports, then the tick.
+    fn pass(&mut self) -> Vec<SendAction> {
+        let flat: Vec<(u32, SendReport)> = self
+            .m
+            .sends
+            .iter()
+            .filter_map(|(id, send)| {
+                send.open.as_ref().map(|o| {
+                    let report = SendReport {
+                        sent: o.sent,
+                        failed: o.failed,
+                        generation: o.spec.generation,
+                        ..sent(o.sent)
+                    };
+                    (*id, report)
+                })
+            })
+            .collect();
+        let mut acts = Vec::new();
+        for (id, report) in flat {
+            acts.extend(self.report_as(id, report));
+        }
+        acts.extend(self.call(|m, now| m.tick(now)));
+        acts
     }
     fn upsert(&mut self, s: &SendStream) -> Vec<SendAction> {
         self.call(|m, now| m.upsert(now, s))
@@ -1308,4 +1342,51 @@ fn an_open_the_engine_holds_back_is_not_a_stall_until_it_stops_saying_so() {
     // Naming a send with no open, or none, does nothing.
     sim.m.open_waits(t + STALL_MS, 1);
     sim.m.open_waits(t + STALL_MS, 99);
+}
+
+#[test]
+fn a_stall_is_judged_only_from_reports_that_show_no_rise() {
+    // A pass that took 1.2 s (the engine thread was held), after which the count had risen.
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.ready(2);
+    sim.now = 100;
+    sim.report(1, sent(5));
+    sim.now = 1_300;
+    quiet(&sim.report(1, sent(1_205)));
+    assert_eq!(sim.fine(1), SendFine::Sending);
+    quiet(&sim.call(|m, now| m.tick(now)));
+
+    // Time passing with no report read (a pass that could not read one) is never a stall.
+    sim.now = 10_000;
+    quiet(&sim.call(|m, now| m.tick(now)));
+    assert_eq!(sim.fine(1), SendFine::Sending);
+
+    // A long pass, then a flat report: nothing says the count was flat before it, so it takes
+    // STALL_MS more of flat reports to fail.
+    sim.now = 10_100;
+    quiet(&sim.report(1, sent(1_205)));
+    assert_eq!(sim.fine(1), SendFine::Sending);
+    let mut acts = Vec::new();
+    while sim.now < 10_100 + STALL_MS {
+        assert_eq!(sim.fine(1), SendFine::Sending, "at {}", sim.now);
+        sim.now += 100;
+        acts = sim.report(1, sent(1_205));
+    }
+    assert_eq!(sim.fine(1), SendFine::Failed);
+    assert_eq!(closes(&acts), vec![(1, Close::LeaveAnnounced)]);
+
+    // A real stall: flat reports a healthy pass apart, across STALL_MS.
+    let mut sim = sim_with(&[send(1, "Desk")], SendRules::default());
+    sim.ready(2);
+    sim.sending(1);
+    let from = sim.now;
+    let mut t = from;
+    while t + 100 < from + STALL_MS {
+        t += 100;
+        sim.now = t;
+        quiet(&sim.report(1, sent(10)));
+    }
+    sim.now = from + STALL_MS;
+    sim.report(1, sent(10));
+    assert_eq!(sim.fine(1), SendFine::Failed);
 }
