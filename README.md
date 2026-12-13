@@ -59,4 +59,21 @@ Cielo is built on two libraries:
 
 ## Licence
 
-MIT or Apache-2.0, at your option.
+Copyright (c) 2026 Chase Fiore and the Cielo contributors.
+
+This project is licensed under the Mozilla Public License, version 2.0; the
+text is in [LICENSE](LICENSE). In short, and not as a replacement for the
+licence: you may use it in any product, open or closed; if you change the
+files of this project, you publish those changes under the same licence; and
+a product that ships it tells its users so and where to get the source.
+
+Why this licence: Cielo exists so that patching audio between devices does not
+belong to one company. The MPL lets any manufacturer build the engine into a
+product and keep its own code closed, while the engine, and every improvement
+made to it, stays available to everyone.
+
+The written definition of the behaviour and its conformance test, when they
+exist, will be free for anyone to implement.
+
+Contributions are accepted under the same licence; see
+[CONTRIBUTING.md](CONTRIBUTING.md).
