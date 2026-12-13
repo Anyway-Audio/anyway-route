@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "aes70-device"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b84903e15d6607a6e07e0f25e794f42f5a543dfecf1fa7bd43253ba39065ae70"
+checksum = "eb6dba4b108a4df05d23d3676b423c510b670d38364ac41799fa8ee59a3f4b44"
 dependencies = [
  "aes70-model",
  "aes70-ocp1",
@@ -15,15 +15,15 @@ dependencies = [
 
 [[package]]
 name = "aes70-model"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "892541933aec34a432298e2a2253eb5cd1dfa5795de0c962ab54b03ab177e61e"
+checksum = "de2851d437a0caa2a1a09e4269a917b309ce5da86fab52e5c380285b908ddaaf"
 
 [[package]]
 name = "aes70-ocp1"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1603b2f5f1cc6738eaee6be7eb21da6e529f95a6c75c7dbe0412ecf16e50b43c"
+checksum = "91b9ed94cdf58cbc403618a640090c50256e2fb2517e156fb2ae59668211e850"
 dependencies = [
  "aes70-model",
 ]

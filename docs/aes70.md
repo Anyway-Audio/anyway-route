@@ -34,7 +34,9 @@ nothing is saved; it has no way to send the change through the patch. So the eng
 device manager locked against writing from its own internal session (one of the 16 sessions the
 server allows): SetDeviceName, and every other Set on object 1, answers **Locked**, every Get
 answers as usual, and the lock state reads LockNoWrite. Change the name in the patch file, with
-the engine stopped.
+the engine stopped. The library holds at most 255 bytes of device name: a patch name longer than
+that in bytes (255 characters outside ASCII can be) reads cut, at a character boundary, over
+AES70; the patch file keeps it whole.
 
 ## Streams: the standard class
 

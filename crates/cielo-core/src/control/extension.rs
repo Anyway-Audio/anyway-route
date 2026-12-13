@@ -8,7 +8,7 @@
 
 use aes70_device::generated::{dispatch_oca_agent, OcaRoot};
 use aes70_device::model::{
-    ClassInfo, EventId, EventInfo, FieldDesc, MethodId, MethodInfo, OcaStatus, ParamInfo,
+    ClassInfo, EventId, EventInfo, FieldDesc, Getter, MethodId, MethodInfo, OcaStatus, ParamInfo,
     PropertyId, PropertyInfo, StructDesc, TypeDesc, OCA_AGENT,
 };
 use aes70_device::ocp1::{Decode, DecodeError, Encode, EncodeError, Params, Reader};
@@ -123,6 +123,14 @@ pub static CIELO_SUBSCRIPTIONS: ClassInfo = ClassInfo {
         ty: TypeDesc::List(&TypeDesc::Struct(&STATE)),
         deprecated: false,
         alias_of: None,
+        // Read by GetStates (its one output); no method sets it.
+        getter: Some(Getter {
+            method: GET_STATES,
+            value: 0,
+            min: None,
+            max: None,
+        }),
+        setter: None,
     }],
     methods: &[
         MethodInfo {
