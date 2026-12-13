@@ -35,6 +35,7 @@ import os
 import struct
 import sys
 import time
+import unicodedata
 
 TRANSPORT_ROLE = "Streams"
 EXTENSION_ROLE = "Cielo"
@@ -108,6 +109,12 @@ def u8(v): return struct.pack("!B", v)
 def u16(v): return struct.pack("!H", v)
 def u32(v): return struct.pack("!I", v)
 def f32(v): return struct.pack("!f", v)
+def clean(text):
+    """TEXT with each control character shown as U+FFFD: what a stream's sender called it
+    must not be able to move the cursor or forge a line on this terminal."""
+    return "".join(chr(0xFFFD) if unicodedata.category(c) == "Cc" else c for c in text)
+
+
 def string(s): return u16(len(s)) + s.encode("utf-8")
 def blob(b): return u16(len(b)) + bytes(b)
 
@@ -128,7 +135,7 @@ class Reader:
     def u32(self): return struct.unpack("!I", self.take(4))[0]
     def u64(self): return struct.unpack("!Q", self.take(8))[0]
     def f32(self): return struct.unpack("!f", self.take(4))[0]
-    def string(self): return self.take(self.u16_chars()).decode("utf-8")
+    def string(self): return clean(self.take(self.u16_chars()).decode("utf-8", "replace"))
     def blob(self): return self.take(self.u16())
 
     def u16_chars(self):
@@ -181,7 +188,7 @@ def read_endpoint(r):
     r.u8(); r.string(); r.f32(); r.u16(); r.f32()   # stream mode
     r.u8(); r.u8()                              # security, cast mode
     text = r.blob().decode("utf-8", "replace")
-    e["name"] = next((l[6:] for l in text.splitlines() if l.startswith("name: ")), "?")
+    e["name"] = clean(next((l[6:] for l in text.splitlines() if l.startswith("name: ")), "?"))
     e["redundant_set"] = r.u16()
     return e
 
@@ -287,7 +294,7 @@ async def cmd_add(engine, args):
     pairs = parse_map(args.map)
     params = endpoint(args.name, pairs) + u8(4)    # initial status Running: enabled
     answer = await engine.call(engine.transport, 3, ADD_ENDPOINT, 2, params)
-    print("added [%d] %s" % (read_endpoint(answer)["id"], args.name))
+    print("added [%d] %s" % (read_endpoint(answer)["id"], clean(args.name)))
 
 
 async def cmd_map(engine, args):

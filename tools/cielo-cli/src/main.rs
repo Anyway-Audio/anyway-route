@@ -207,6 +207,15 @@ fn on_ctrl_c() -> Result<Arc<AtomicBool>, ctrlc::Error> {
     Ok(stop)
 }
 
+/// How a stop ends: cleanly when asked to, an error when the control face went away by itself.
+fn exit_status(server_stopped: bool) -> Result<(), String> {
+    if server_stopped {
+        Err("the AES70 server stopped".to_string())
+    } else {
+        Ok(())
+    }
+}
+
 fn run(run: Run) -> Result<(), String> {
     let path = run.patch.clone().unwrap_or_else(default_path);
     let clock = Clock::new();
@@ -250,15 +259,13 @@ fn run(run: Run) -> Result<(), String> {
             seen = print_new(&core, seen);
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        if server.is_finished() {
-            eprintln!("cielo: the AES70 server stopped");
-        }
+        let server_stopped = server.is_finished();
         println!("stopping");
-        // The engine first: it fades the sound out. Then the server.
+        // The engine first: it fades the sound out, even when the server is what went wrong.
         engine.stop();
         print_new(&core, seen);
         server.abort();
-        Ok(())
+        exit_status(server_stopped)
     })
 }
 
@@ -313,6 +320,24 @@ mod tests {
             panic!("not run")
         };
         assert!(matches!(run.lookup(), Lookup::Dns { .. }));
+    }
+
+    #[test]
+    fn a_control_character_in_a_history_line_is_not_printed() {
+        let mut history = cielo::core::history::History::new(None);
+        let e = history
+            .add(0, 1, "renamed to x\n00:00:00 [engine] forged\x1b[2J")
+            .clone();
+        let printed = format_line(e.unix_ms, e.subscription, &e.line);
+        assert!(!printed.chars().any(char::is_control), "{printed:?}");
+    }
+
+    #[test]
+    fn a_server_that_stopped_is_a_failure() {
+        assert_eq!(exit_status(false), Ok(()));
+        assert!(exit_status(true)
+            .unwrap_err()
+            .contains("AES70 server stopped"));
     }
 
     #[test]

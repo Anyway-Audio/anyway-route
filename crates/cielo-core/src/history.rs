@@ -86,7 +86,13 @@ impl History {
     }
 
     pub fn add(&mut self, unix_ms: u64, subscription: u32, line: impl Into<String>) -> &Event {
-        let line = line.into();
+        // Text from the network (a stream's name) must not reach a terminal, a log line or a
+        // controller as a control character: it could forge lines or move the cursor.
+        let line: String = line
+            .into()
+            .chars()
+            .map(|c| if c.is_control() { '\u{FFFD}' } else { c })
+            .collect();
         if let Some(f) = self.file.as_mut() {
             let text = format!("{} [{subscription}] {line}\n", rfc3339(unix_ms));
             if let Err(e) = f.write_all(text.as_bytes()) {
@@ -171,6 +177,20 @@ mod tests {
         h.add(1_700_000_000_123, 7, "hello");
         let text = std::fs::read_to_string(&f).unwrap();
         assert_eq!(text, "2023-11-14T22:13:20.123Z [7] hello\n");
+        std::fs::remove_file(&f).unwrap();
+    }
+
+    #[test]
+    fn control_characters_in_a_line_are_replaced() {
+        let f = std::env::temp_dir().join(format!("cielo-hist-ctl-{}.log", std::process::id()));
+        let _ = std::fs::remove_file(&f);
+        let mut h = History::new(Some(&f));
+        let stored = h.add(1, 3, "renamed to a\nb\x1b[31mc\u{85}").line.clone();
+        assert_eq!(stored, "renamed to a\u{FFFD}b\u{FFFD}[31mc\u{FFFD}");
+        assert_eq!(h.since(0)[0].line, stored);
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert_eq!(text.lines().count(), 1, "{text:?}");
+        assert!(!text.contains('\x1b'));
         std::fs::remove_file(&f).unwrap();
     }
 

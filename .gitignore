@@ -2,3 +2,4 @@
 /.cargo/config.toml
 .superpowers/
 .DS_Store
+__pycache__/
