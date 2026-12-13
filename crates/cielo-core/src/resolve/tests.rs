@@ -1419,6 +1419,14 @@ fn a_stream_of_more_channels_than_received_is_a_format_mismatch_and_never_joined
     // Stored, it is not joined at start either.
     let sim = self::sim(&[sub(2, "Desk Mix", Some(&wide))]);
     assert!(joins(&sim.start).is_empty(), "{:?}", sim.start);
+    // 65 is not, though Paradiso's receiver would take it: the limit is Cielo's own.
+    let one_more = StreamInfo {
+        channels: MAX_CHANNELS + 1,
+        ..wide.clone()
+    };
+    assert_eq!(MAX_CHANNELS, 64);
+    let sim = self::sim(&[sub(4, "Desk Mix", Some(&one_more))]);
+    assert!(joins(&sim.start).is_empty(), "{:?}", sim.start);
     // 64 is received.
     let most = StreamInfo {
         channels: 64,
