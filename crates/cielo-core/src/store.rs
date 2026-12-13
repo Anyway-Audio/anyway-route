@@ -399,6 +399,22 @@ endpoint = 3
     }
 
     #[test]
+    fn the_example_in_the_patch_file_document_loads() {
+        let doc = include_str!("../../../docs/patch-file.md");
+        let toml = doc
+            .split("```toml\n")
+            .nth(1)
+            .and_then(|t| t.split("```").next())
+            .expect("the document has a toml example");
+        let d = Dir::new("doc");
+        let Loaded::Patch(p) = load_text(&d, toml) else {
+            panic!("the example does not load");
+        };
+        assert_eq!((p.version, p.sends.len(), p.subscriptions.len()), (2, 1, 2));
+        assert_eq!(p.sends[0].sources, vec![1, 2]);
+    }
+
+    #[test]
     fn a_leftover_temporary_does_not_hide_the_file() {
         let d = Dir::new("tmp");
         Store::at(d.file()).save(&sample()).unwrap();
