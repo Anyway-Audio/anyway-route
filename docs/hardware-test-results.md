@@ -60,6 +60,8 @@ The engine received the adapter's stream for an hour, playing it on the speakers
 
 The gap's cause is not known: the sender, the switch and the receiving machine were not told apart. The engine calls a stream missing after about 2 s without packets, so a gap of 1.3 s leaves no line in its history; whether the engine lost the same packets was not read (its counters were not fetched before it stopped), though it was on the same socket group on the same machine.
 
+*Added after this run:* the engine now records such a gap. A gap in which audio was not played for 20 ms or more, while receiving, leaves one history line saying when it began, how long it lasted and how many packets were lost; the engine's own counts (received, lost, late, reordered, resyncs, dropouts) can be read over AES70 while it runs and are said in the history when it stops (see "Dropouts in the history" in [aes70.md](aes70.md)). This has not yet been run against the hardware sender.
+
 ### Wi-Fi (6 GHz)
 
 | Step | Seen |

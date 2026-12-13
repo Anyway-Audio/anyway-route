@@ -23,7 +23,7 @@ announce a stream and send one (see the README).
 | 4 | SubscriptionManager | OcaSubscriptionManager | Subscriptions to change notifications |
 | 100 | Root | OcaBlock | The two objects below |
 | 4096 | Streams | OcaMediaTransportApplication | The subscriptions, as endpoints; the outputs, as ports |
-| 4097 | Cielo | CieloSubscriptions (an extension, below) | Fine states and the event history |
+| 4097 | Cielo | CieloSubscriptions (an extension, below) | Fine states, receive counts and the event history |
 
 The object numbers of the last two are those a new engine gives them; a controller should find
 them by role in the root block.
@@ -61,7 +61,7 @@ had it.
 | SetEndpointChannelMap | Replaces the map, with the same checks as AddEndpoint. |
 | SetEndpointAdaptationData | Points the subscription at another stream (first path's ID only), with the same 64-channel check on a description as AddEndpoint. An `identity:` line in it is ignored: the identity stored is the one the engine learns from the stream. The same name with no description keeps the description stored. |
 | GetEndpointStatuses, GetEndpointStatus | The state (below). |
-| GetEndpointCounterSets, GetEndpointCounterSet, GetEndpointCounter | Four counters per endpoint: 1 "Lost packets", 2 "Late packets", 3 "Gaps played", 4 "Resyncs". |
+| GetEndpointCounterSets, GetEndpointCounterSet, GetEndpointCounter | Four counters per endpoint: 1 "Lost packets", 2 "Late packets", 3 "Gaps played", 4 "Resyncs". They are the current session's and feed's, and count from zero again when the engine joins the stream again; the extension's GetCounters (below) keeps counts across that. |
 | ResetEndpointCounterSet | Counts the endpoint's counters from zero again (the engine is not restarted; the reset is not saved). |
 | GetLabel, GetOwner, GetPath | "Streams"; the root block (100); the path ["Streams"]. |
 
@@ -150,7 +150,9 @@ its role, "Cielo".
 |---|---|---|
 | Method 3.1 | GetStates() | A list of states |
 | Method 3.2 | GetHistory(count: u16) or GetHistory(count: u16, before: u64) | A list of up to count history lines, newest first; with before, only lines whose sequence number is below it. At most 256 KiB of lines per answer (the newest that fit): to read further back, call again with before = the oldest sequence number answered. |
+| Method 3.3 | GetCounters() | A list of receive counts, one per subscription, in the order of GetStates |
 | Property 3.1 | States | Raised as PropertyChanged, with the GetStates list, when a state changes |
+| Property 3.2 | Counters | Read with GetCounters. Read-only, and never raised as PropertyChanged: it changes with every packet, so a controller reads it when it wants it |
 | Event 3.1 | HistoryAdded | One history line, each time one is added |
 
 A state:
@@ -165,6 +167,33 @@ A state:
 | Last heard | u64 | When a packet last arrived, in milliseconds since 1970; 0 = never |
 | Delay | f32 | The delay it plays at, in milliseconds; 0 = not known |
 
+Receive counts (one entry of GetCounters):
+
+| Field | Type | Meaning |
+|---|---|---|
+| Endpoint ID | u32 | The subscription |
+| Receiving since | u64 | When it last began receiving, in milliseconds since 1970; 0 = never |
+| Since receiving | counts | From when it last began receiving to now, or to when it stopped if it is not receiving now; all zero if it never has |
+| Since start | counts | Since the engine started |
+
+Counts are seven u64, in this order:
+
+| Count | Meaning |
+|---|---|
+| Received | Packets taken from the stream |
+| Lost | Packets that never arrived (by sequence number; one that turns up late is taken off) |
+| Late | Packets that arrived too late to be kept |
+| Reordered | Packets that arrived after a later one |
+| Resyncs | Times the playout jumped its position to the stream's |
+| Dropouts | Dropouts, as the rule below counts them |
+| Dropout time | Their total length, in milliseconds |
+
+The counts are the engine's own, kept in memory: they go on across the sessions and feeds the
+engine starts for a subscription (a join again, a new map), they are not saved, and they start
+from zero when the engine starts. A subscription removed is forgotten. When a subscription stops
+receiving, and for each subscription when the engine stops, a history line gives its final counts
+(see below). Neither ResetEndpointCounterSet nor anything else resets them.
+
 A history line:
 
 | Field | Type | Meaning |
@@ -177,6 +206,73 @@ A history line:
 The engine keeps the newest 1000 lines. A line repeated back to back for one subscription is kept
 once.
 
+### Dropouts in the history
+
+A gap too short to make a stream `missing` (about 2 s without packets) can still be heard. The
+engine writes such gaps to the history by this rule, which is **provisional** (the project
+manager's ruling of 2026-12-13; it may change):
+
+- While a subscription is receiving, any gap in which audio was not played for **20 ms or more**
+  is a **dropout**: frames the player needed that had not arrived, or packets that never came
+  (or came too late to be kept), which the player plays as faded silence. Shorter gaps, and
+  losses the playout covered (a packet that came after a later one, but in time), are counted
+  in the loss counts above but are not dropouts and are not written.
+- A dropout is written as **one line when it ends**, or when the subscription stops receiving
+  first (when it goes `missing`, say), whichever comes first; it is not written again when the
+  stream comes back. For example:
+
+  ```
+  dropout: 1.30 s without audio from 2026-12-13T14:47:00.000Z, 1284 packets lost
+  dropout: 1.95 s without audio from 2026-12-13T14:47:00.000Z, until it stopped receiving
+  ```
+
+  The time is when the silence began (UTC); packets lost "until it stopped receiving" are
+  counted when the stream returns, in the counts but not in the line. Packets that came too
+  late to be kept are added as ", N too late to play".
+- **At most one dropout line per subscription every 10 s.** A dropout that ends sooner after
+  the last line is counted (Dropouts, Dropout time) and folded into the next line said for the
+  subscription, which then ends `; 9 more dropouts since the last such line, 270 ms without
+  audio in all`; if that next line is the final counts, it ends `(the last 9, 270 ms, not said
+  before)`.
+- **Final counts**: when a subscription stops receiving (it goes missing, is disabled, loses
+  its outputs, is removed), one line gives its counts since it began receiving, for example:
+
+  ```
+  stopped receiving after 2843 s: 2841902 packets received, 1284 lost, 0 late, 0 reordered, 0 resyncs; 1 dropout, 1.30 s without audio in all
+  ```
+
+  When the engine stops, each subscription gets one line of its counts since the engine
+  started: `the engine is stopping: since it started, ...` in the same form.
+
+**How exactly it can tell.** The engine samples each subscription's session and player once a
+pass (about every 50 ms) on its own thread; nothing is added to the audio thread. What Paradiso
+0.1.0-alpha.3 reports, and so the limits of the rule:
+
+- Silence because packets stopped is seen as frames the player read before they arrived
+  (`PlayerStats::underrun_frames`), counted only while the player's tightest margin
+  (`PlayerStats::take_margin_ms`) shows it short by more than its resampler's reach (32
+  frames): short by less is the resampler reading ahead, not silence. The player's reads
+  overlap by that reach, so this count runs high; a gap counts no more than the time it took,
+  sample to sample.
+- Silence because packets were lost but later ones came in time (a hole played as faded
+  silence) is not reported as time: only as a count of runs (`gaps`) and of lost packets. Its
+  length is taken as the lost and too-late packets times the audio in a packet.
+- A gap's length is the larger of the two, so a gap with both kinds of silence reads as at least
+  the longer; its start is known to within one sample (about 50 ms), and two gaps less than a
+  sample apart are one. A sample in which the card played no block says nothing and does not
+  end a gap.
+- A "late" packet in Paradiso's counts is one too old to be kept at all. A packet that arrived
+  after its audio had been played, but in time to be kept, is not counted as late: it shows
+  only as silence played.
+- A gap across a restart of the session or the player (which fades) is not measured.
+
+What Paradiso would need to report for the rule to be exact: per feed, the frames played as
+silence for any reason (not arrived, lost, too late), counted once per frame played rather than
+per frame read; per feed, the start and end (the play time) of each run of silence played, or a
+small queue of them; per session, packets that arrived after the audio they carried had been
+played; and those per-feed counts readable without taking a lock the receive thread takes for
+every packet (`ReceiveSession::stats` locks the receiver).
+
 ## Provisional
 
 These rules are Cielo's choices where neither the AES70 model nor the library it is built on
@@ -184,7 +280,8 @@ settles them. They may change:
 
 - the extension's class ID is OcaAgent's (1.2), then 65535, then the reserved byte 0 and the three organisation ID bytes packed into two 16-bit fields, then the class index 1: the layout follows the model's OcaClassAuthorityID (sentinel, reserved, organisation ID); the sentinel value and the packing are not confirmed against the text of the standard
 - ORGANISATION_ID (FF FF FF) is a placeholder, not registered with the IEEE
-- the extension's member IDs (methods 3.1 and 3.2, property 3.1, event 3.1) and its wire layouts are Cielo's own
+- the extension's member IDs (methods 3.1 to 3.3, properties 3.1 and 3.2, event 3.1) and its wire layouts are Cielo's own
+- the receive counts read by GetCounters, and the rule for a dropout (audio not played for 20 ms or more while receiving, at most one history line every 10 s), are Cielo's own
 - the adaptation data format "cielo-stream 1" is Cielo's own, not taken from AES70's AES67 adaptation
 - the transport object answers GetOwner and GetPath as aes70-device's agents do: the block holding it (the root block, 100), and a path from the root block's member down that leaves the root block out
 - ErrorHalt's error codes are Cielo's own: 1 a name conflict, 2 a format the engine cannot play
