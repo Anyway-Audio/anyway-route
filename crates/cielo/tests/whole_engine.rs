@@ -347,9 +347,33 @@ fn the_sender_stopping_is_missing_and_starting_again_is_heard() {
         said.iter().any(|l| l.contains("receiving again")),
         "{said:?}"
     );
+    // The silence before "missing" was a dropout, said once; then the counts so far.
+    let gaps: Vec<&String> = said
+        .iter()
+        .filter(|l| l.starts_with("dropout: ") && l.contains("until it stopped receiving"))
+        .collect();
+    assert_eq!(gaps.len(), 1, "{said:?}");
+    assert!(
+        said.iter()
+            .any(|l| l.starts_with("stopped receiving after ")),
+        "{said:?}"
+    );
+    let counted = lock(&core).counters(1).expect("counted");
+    assert!(counted.since_receiving.received > 0, "{counted:?}");
+    assert!(
+        counted.since_start.received > counted.since_receiving.received,
+        "{counted:?}"
+    );
+    assert!(counted.since_start.dropouts >= 1, "{counted:?}");
 
     engine.stop();
     sender.stop();
+    let said = lines(&core);
+    assert!(
+        said.iter()
+            .any(|l| l.starts_with("the engine is stopping: since it started, ")),
+        "{said:?}"
+    );
 }
 
 #[test]

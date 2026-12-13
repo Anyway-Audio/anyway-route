@@ -311,14 +311,7 @@ impl Pass {
             }
         }
 
-        let reports = self.runner.reports(local_now_ns());
-        if !reports.is_empty() {
-            let (now, unix) = (self.now_ms(), unix_ms());
-            let mut core = lock(&self.core);
-            for (id, report) in reports {
-                core.report(now, unix, id, report);
-            }
-        }
+        self.report();
         // Lines from sessions started or feeds added in reports, said by the same rule.
         for (id, line) in self.runner.take_notes() {
             self.say_for(id, line);
@@ -329,6 +322,23 @@ impl Pass {
         let waiting = lock(&self.core).has_notices();
         if waiting {
             (self.notify)();
+        }
+    }
+
+    /// Tells the core what the runner sees: each subscription's counts first, so that a gap
+    /// still open when its report makes it missing ends with this pass's silence in it.
+    fn report(&mut self) {
+        let reports = self.runner.reports(local_now_ns());
+        let samples = self.runner.take_samples();
+        if !reports.is_empty() {
+            let (now, unix) = (self.now_ms(), unix_ms());
+            let mut core = lock(&self.core);
+            for (id, sample) in &samples {
+                core.sample(now, unix, *id, sample);
+            }
+            for (id, report) in reports {
+                core.report(now, unix, id, report);
+            }
         }
     }
 
@@ -349,6 +359,15 @@ impl Pass {
                 std::thread::sleep(Duration::from_millis(self.options.tick_ms));
             }
         }
+        // The last counts, then the final ones said, before the sessions stop.
+        if let Err(panic) = catch_unwind(AssertUnwindSafe(|| self.report())) {
+            self.say(format!(
+                "the engine recovered from a fault: {}",
+                panic_text(panic.as_ref())
+            ));
+        }
+        let now = self.now_ms();
+        lock(&self.core).stopping(now, unix_ms());
         self.runner.stop_all();
     }
 }

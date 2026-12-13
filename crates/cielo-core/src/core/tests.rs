@@ -675,3 +675,62 @@ fn a_device_given_is_saved_with_a_history_line_and_the_same_one_changes_nothing(
     assert!(matches!(refused, Err(Refused::Patch(_))), "{refused:?}");
     assert_eq!(saved(&d).device.as_deref(), Some("Example Interface"));
 }
+
+fn counted(packets: u64) -> Sample {
+    Sample {
+        session: 1,
+        packets,
+        feed: 1,
+        margin_ms: Some(2.0),
+        reach_frames: 32,
+        rate: 48_000,
+        packet_frames: 48,
+        ..Sample::default()
+    }
+}
+
+fn said(c: &Core, id: u32) -> Vec<String> {
+    c.history()
+        .since(0)
+        .into_iter()
+        .filter(|e| e.subscription == id)
+        .map(|e| e.line)
+        .collect()
+}
+
+#[test]
+fn receive_counts_are_kept_and_said_when_it_stops_receiving_and_at_stop() {
+    let d = Dir::new("counts");
+    let s = stream("Stream A");
+    let mut c = open(&d);
+    c.add(0, 1_000, sub(1, "Stream A", &[(1, 1)], Some(&s)))
+        .unwrap();
+    c.sample(100, 1_100, 1, &counted(0));
+    c.report(100, 1_100, 1, heard(1));
+    assert_eq!(c.state(1).unwrap().fine, Fine::Receiving);
+    c.sample(2_100, 3_100, 1, &counted(2_000));
+    c.report(2_100, 3_100, 1, heard(1));
+    let counts = c.counters(1).expect("counted");
+    assert_eq!(counts.since_receiving.received, 2_000);
+    assert_eq!(counts.receiving_since_unix_ms, Some(1_100));
+    // Counts for a subscription not in the patch are not kept.
+    c.sample(2_100, 3_100, 9, &counted(5));
+    assert_eq!(c.counters(9), None);
+
+    c.set_enabled(2_200, 3_200, 1, false).unwrap();
+    assert_eq!(
+        said(&c, 1).last().map(String::as_str),
+        Some(
+            "stopped receiving after 2 s: 2000 packets received, 0 lost, 0 late, 0 reordered, \
+             0 resyncs; no dropouts"
+        )
+    );
+    c.stopping(2_300, 3_300);
+    assert_eq!(
+        said(&c, 1).last().map(String::as_str),
+        Some(
+            "the engine is stopping: since it started, 2000 packets received, 0 lost, 0 late, \
+             0 reordered, 0 resyncs; no dropouts"
+        )
+    );
+}

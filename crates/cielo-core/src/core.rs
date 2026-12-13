@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use crate::dropouts::{Counters, Dropouts, Sample};
 use crate::history::History;
 use crate::patch::{check_sdp, check_text, MapEntry, Patch, PatchError, Subscription};
 use crate::resolve::{Action, Report, Resolver, Sighting, State};
@@ -69,6 +70,8 @@ pub struct Core {
     /// Subscriptions whose remembered values wait for a save, and when it is due.
     remember_waiting: BTreeSet<u32>,
     remember_due_ms: Option<u64>,
+    /// Dropouts and receive counts.
+    dropouts: Dropouts,
 }
 
 /// Remembered values (descriptions, identities, the clock) of one subscription are saved at most
@@ -139,6 +142,7 @@ impl Core {
             remember_saved: BTreeMap::new(),
             remember_waiting: BTreeSet::new(),
             remember_due_ms: None,
+            dropouts: Dropouts::new(),
         };
         core.apply(now_ms, unix_ms, acts);
         core
@@ -190,6 +194,7 @@ impl Core {
     /// Takes what the resolver said: remembers, notes the changes, keeps Join, Leave and Refeed.
     fn apply(&mut self, now_ms: u64, unix_ms: u64, acts: Vec<Action>) {
         let mut remembered = Vec::new();
+        let mut shown = Vec::new();
         for act in acts {
             match act {
                 Action::Remember {
@@ -222,7 +227,10 @@ impl Core {
                         remembered.push(id);
                     }
                 }
-                Action::Changed { id, .. } => self.notices.push(Notice::Status(id)),
+                Action::Changed { id, state } => {
+                    shown.push((id, state.fine));
+                    self.notices.push(Notice::Status(id));
+                }
                 Action::Say { id, line } => self.say(unix_ms, id, line),
                 for_runner => self.actions.push(for_runner),
             }
@@ -239,6 +247,11 @@ impl Core {
         }
         if self.remember_due_ms.is_some_and(|due| now_ms >= due) {
             self.save_remembered(now_ms, unix_ms);
+        }
+        for (id, fine) in shown {
+            for line in self.dropouts.state(now_ms, unix_ms, id, fine) {
+                self.say(unix_ms, id, line);
+            }
         }
         self.refresh();
     }
@@ -294,6 +307,9 @@ impl Core {
         copy.remove(id)?;
         self.commit(unix_ms, copy)?;
         let acts = self.resolver.remove(now_ms, id);
+        for line in self.dropouts.remove(now_ms, unix_ms, id) {
+            self.say(unix_ms, id, line);
+        }
         self.heard.remove(&id);
         self.remember_saved.remove(&id);
         self.apply(now_ms, unix_ms, acts);
@@ -472,6 +488,29 @@ impl Core {
         }
         let acts = self.resolver.report(now_ms, id, report);
         self.apply(now_ms, unix_ms, acts);
+    }
+
+    /// What a subscription's session and player count now (give it before the pass's report):
+    /// a dropout that ended is said.
+    pub fn sample(&mut self, now_ms: u64, unix_ms: u64, id: u32, sample: &Sample) {
+        if self.patch.get(id).is_none() {
+            return;
+        }
+        for line in self.dropouts.sample(now_ms, unix_ms, id, sample) {
+            self.say(unix_ms, id, line);
+        }
+    }
+
+    /// A subscription's receive counts, since it last began receiving and since the start.
+    pub fn counters(&self, id: u32) -> Option<Counters> {
+        self.dropouts.counters(id)
+    }
+
+    /// The engine is stopping: each subscription's final counts are said.
+    pub fn stopping(&mut self, now_ms: u64, unix_ms: u64) {
+        for (id, line) in self.dropouts.stop(now_ms, unix_ms) {
+            self.say(unix_ms, id, line);
+        }
     }
 
     pub fn tick(&mut self, now_ms: u64, unix_ms: u64) {

@@ -8,9 +8,11 @@
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use cielo_core::dropouts::Sample;
 use cielo_core::resolve::{Action, Report, StreamClockWhy};
 use paradiso::net::local_now_ns;
 use paradiso::playout::LinkOffset;
@@ -21,6 +23,7 @@ use paradiso::receive_session::{
     choose_timing, Health, ReceiveOptions, ReceiveSession, Timing, Why, NETWORK_ALLOWANCE_MS,
     STREAM_ALLOWANCE_MS,
 };
+use paradiso::resample::TAPS;
 use paradiso_audio::{AddError, FeedConfig, FeedId, PlayerStats};
 
 use crate::sink::Sink;
@@ -30,6 +33,13 @@ pub type SinkOpener = Box<dyn FnMut() -> Result<Box<dyn Sink>, String> + Send>;
 
 /// The longest stop_all waits for the feeds to fade out and be retired before their sessions stop.
 const FADE_WAIT: Duration = Duration::from_millis(250);
+
+/// Numbers each session and feed started, so that a sample says whose counts it carries.
+static STARTED: AtomicU64 = AtomicU64::new(1);
+
+fn next_number() -> u64 {
+    STARTED.fetch_add(1, Ordering::Relaxed)
+}
 
 /// One subscription's join.
 struct Held {
@@ -42,7 +52,11 @@ struct Held {
     /// Held for a PTP lock until this local time; no session yet.
     wait_until_ns: Option<i64>,
     session: Option<ReceiveSession>,
+    /// The session's number (see STARTED); 0 before the first.
+    session_number: u64,
     feed: Option<(FeedId, Arc<PlayerStats>)>,
+    /// The feed's number; 0 before the first.
+    feed_number: u64,
     /// The sink was busy, or was replaced: the feed is added on the next report.
     add_pending: bool,
     /// Why the session could not be started or played.
@@ -62,6 +76,8 @@ pub struct Runner {
     ptp: BTreeMap<u8, Arc<PtpService>>,
     /// Lines from `reports` for the engine to say; see take_notes.
     notes: Vec<(u32, String)>,
+    /// What the last `reports` counted; see take_samples.
+    samples: Vec<(u32, Sample)>,
 }
 
 /// The PTP domain a stream is timed in, if it names PTP.
@@ -87,7 +103,10 @@ fn start(
         read_behind_frames: None,
     };
     match ReceiveSession::start(interface, &held.stream, ptp, options) {
-        Ok(session) => held.session = Some(session),
+        Ok(session) => {
+            held.session = Some(session);
+            held.session_number = next_number();
+        }
         Err(e) => {
             let why = format!("the stream could not be joined: {e}");
             held.failed = Some(why.clone());
@@ -177,6 +196,7 @@ fn add_feed(sink: &mut dyn Sink, held: &mut Held) -> Result<(), String> {
     match sink.add(config) {
         Ok(feed) => {
             held.feed = Some(feed);
+            held.feed_number = next_number();
             held.add_pending = false;
             note.map_or(Ok(()), Err)
         }
@@ -194,8 +214,10 @@ fn add_feed(sink: &mut dyn Sink, held: &mut Held) -> Result<(), String> {
     }
 }
 
-/// What a held join shows, at `now_ns` on Paradiso's local clock.
-fn report(held: &mut Held, ptp: Option<&PtpService>, now_ns: i64) -> Report {
+/// What a held join shows, at `now_ns` on Paradiso's local clock, and what its session and
+/// player have counted. Read here, on the engine's thread: nothing on the audio thread waits
+/// for it.
+fn report(held: &mut Held, ptp: Option<&PtpService>, now_ns: i64) -> (Report, Sample) {
     let session = held.session.as_ref();
     let player = held.feed.as_ref().map(|(_, stats)| stats);
     let last_packet = session.and_then(ReceiveSession::last_packet_ns);
@@ -230,7 +252,29 @@ fn report(held: &mut Held, ptp: Option<&PtpService>, now_ns: i64) -> Report {
         } => Some(StreamClockWhy::NoisyLock),
         Timing::Stream { .. } => Some(StreamClockWhy::Other),
     });
-    Report {
+    let sample = Sample {
+        session: if session.is_some() {
+            held.session_number
+        } else {
+            0
+        },
+        packets: stats.as_ref().map_or(0, |s| s.packets),
+        lost: stats.as_ref().map_or(0, |s| s.lost),
+        late: stats.as_ref().map_or(0, |s| s.too_late),
+        reordered: stats.as_ref().map_or(0, |s| s.reordered),
+        feed: if player.is_some() {
+            held.feed_number
+        } else {
+            0
+        },
+        resyncs: player.map_or(0, |p| p.read().2),
+        underrun_frames: player.map_or(0, |p| p.underrun_frames()),
+        margin_ms: player.and_then(|p| p.take_margin_ms()),
+        reach_frames: (TAPS / 2) as u32,
+        rate: held.stream.sample_rate,
+        packet_frames: held.stream.frames_per_packet,
+    };
+    let report = Report {
         joined: session.is_some(),
         packet_age_ms,
         playing,
@@ -247,7 +291,8 @@ fn report(held: &mut Held, ptp: Option<&PtpService>, now_ns: i64) -> Report {
             player.map_or(0, |p| p.gaps()),
             player.map_or(0, |p| p.read().2),
         ],
-    }
+    };
+    (report, sample)
 }
 
 /// Keeps a line a start or a feed returned to be said later, unless it was a failure, which the
@@ -271,6 +316,8 @@ impl Held {
             add_pending: false,
             failed: None,
             grandmaster: None,
+            session_number: 0,
+            feed_number: 0,
         }
     }
 
@@ -294,6 +341,7 @@ impl Runner {
             held: BTreeMap::new(),
             ptp: BTreeMap::new(),
             notes: Vec::new(),
+            samples: Vec::new(),
         };
         runner.open();
         runner
@@ -453,6 +501,7 @@ impl Runner {
     /// (`net::local_now_ns`), the one the sessions stamp packets with.
     pub fn reports(&mut self, now_ns: i64) -> Vec<(u32, Report)> {
         let mut reports = Vec::with_capacity(self.held.len());
+        self.samples.clear();
         for (id, held) in self.held.iter_mut() {
             let ptp = held.domain.and_then(|d| self.ptp.get(&d)).cloned();
             if let (Some(until), Some(sink)) = (held.wait_until_ns, self.sink.as_deref_mut()) {
@@ -466,9 +515,17 @@ impl Runner {
                 let added = add_feed(sink, held);
                 note(&mut self.notes, *id, held, added);
             }
-            reports.push((*id, report(held, ptp.as_deref(), now_ns)));
+            let (report, sample) = report(held, ptp.as_deref(), now_ns);
+            reports.push((*id, report));
+            self.samples.push((*id, sample));
         }
         reports
+    }
+
+    /// What each session and its player had counted at the last `reports`, one per report:
+    /// for the core, before it is given the reports.
+    pub fn take_samples(&mut self) -> Vec<(u32, Sample)> {
+        std::mem::take(&mut self.samples)
     }
 
     /// Drops the sink if it has failed (it was unplugged, its stream must be rebuilt): the
@@ -1353,6 +1410,37 @@ mod tests {
             "{took:?}"
         );
         sender.stop();
+    }
+
+    #[test]
+    fn each_report_comes_with_the_counts_of_its_session_and_feed() {
+        let Some(interface) = interface() else { return };
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        let stream = unsent(interface, "cielo runner counts", 16, 5126);
+        runner
+            .apply(&join(&stream), Some(vec![Some(0), None]))
+            .unwrap();
+        assert!(runner.take_samples().is_empty(), "before any report");
+        report(&mut runner);
+        let first = runner.take_samples();
+        assert_eq!(first.len(), 1);
+        let (id, sample) = &first[0];
+        assert_eq!(*id, 1);
+        assert!(sample.session > 0 && sample.feed > 0, "{sample:?}");
+        assert_eq!((sample.packets, sample.lost), (0, 0));
+        assert_eq!((sample.rate, sample.packet_frames), (RATE, 48));
+        assert_eq!(sample.reach_frames, 32);
+        assert!(runner.take_samples().is_empty(), "taken twice");
+        // Joined again: a new session and feed, which count from zero.
+        runner
+            .apply(&join(&stream), Some(vec![Some(0), None]))
+            .unwrap();
+        report(&mut runner);
+        let again = runner.take_samples();
+        assert_ne!(again[0].1.session, sample.session);
+        assert_ne!(again[0].1.feed, sample.feed);
+        runner.stop_all();
     }
 
     #[test]
