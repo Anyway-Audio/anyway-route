@@ -42,7 +42,10 @@ device name: renaming the engine leaves every send as it was.
 **The operational state (property 3.17, GetOperationalState) follows the device states** (see
 "Cielo: the extension"): with none, NormalOperation and no details; with any, Fault, its details
 the device state codes as big-endian 16-bit numbers, in code order (needs a wired network and no
-input device together: `00 01 00 02`). Subscribed controllers are told when it changes. A
+input device together: `00 01 00 02`). A device state exists only while a send is enabled, so the
+engine reads Fault exactly while some send is enabled and cannot be sent for a device-wide reason
+(no wired network, no input device). It may be receiving normally all that time: Fault says
+nothing about subscriptions. Subscribed controllers are told when it changes. A
 controller that knows the extension reads the same states, with text, there.
 
 ## Streams: the standard class
@@ -61,7 +64,7 @@ had it.
 | GetPorts, GetPortName | One port per output: direction Output, index = the output's number, name = the output's name; then one per input of the input device: direction Input, index = the input's number, name = the input's name. |
 | GetMaxEndpointCounts | 16 output endpoints (sends), 32 input endpoints (subscriptions), in the model's order: MaxOutputCount, then MaxInputCount. |
 | GetMaxPortsPerChannel | 1. |
-| GetMaxChannelsPerEndpoint | 64. |
+| GetMaxChannelsPerEndpoint | 8: one number for both directions, so the smaller, a send's. A subscription's map takes up to 64 stream channels. |
 | GetEndpoints, GetEndpoint | One endpoint per stored path, then one per send (below). ID = the subscription's ID (or its second path's); external ID = the sender's identity as UTF-8 text, or empty; direction Input; user label; channel map (dynamic); adaptation data (below); redundant set ID; the stream mode holds the sample rate and channel count of the last known description, when there is one. Other fields are empty or zero. |
 | AddEndpoint | Adds a subscription and answers it as stored, with its new ID; an endpoint with direction Output adds a send (below). The adaptation data must name a stream (else ParameterError); a description in it must carry at most 64 channels (else ParameterOutOfRange: such a stream is never received); every port in the map must exist and every channel be 1 to 64 (else ParameterOutOfRange); the text must fit the limits below. An initial status of NotReady stores it disabled; any other, enabled. A non-zero redundant set ID that a subscription with one path already has adds that subscription's second path instead. |
 | DeleteEndpoint | Removes the subscription or the send, or, given a second path's ID, only that path. |
@@ -71,7 +74,7 @@ had it.
 | SetEndpointAdaptationData | Points the subscription at another stream (first path's ID only), with the same 64-channel check on a description as AddEndpoint. An `identity:` line in it is ignored: the identity stored is the one the engine learns from the stream. The same name with no description keeps the description stored. On a send: ParameterError. |
 | GetEndpointStatuses, GetEndpointStatus | The state (below). |
 | GetEndpointCounterSets, GetEndpointCounterSet, GetEndpointCounter | Four counters per endpoint: 1 "Lost packets", 2 "Late packets", 3 "Gaps played", 4 "Resyncs"; a send's: 1 "Sent packets", 2 "Failed packets", 3 "Resyncs", 4 "Source gaps". |
-| ResetEndpointCounterSet | Counts the endpoint's counters from zero again (the engine is not restarted; the reset is not saved). A counter that later reads below its value at the reset has started again (a send's count from zero at each open) and reads as it is. |
+| ResetEndpointCounterSet | Counts the endpoint's counters from zero again (the engine is not restarted; the reset is not saved). A send's counters start from zero at each open: a reopen after a reset drops the reset, and they read as counted. A counter falls only at a reset or a reopen. |
 | GetLabel, GetOwner, GetPath | "Streams"; the root block (100); the path ["Streams"]. |
 
 Every other method answers NotImplemented. A controller that subscribes to the object's
@@ -82,7 +85,7 @@ A refused change leaves the patch as it was:
 
 | Answer | Why |
 |---|---|
-| ParameterOutOfRange | No such endpoint, port or channel; an output named twice in one map; a send's map that does not carry channels 1 to n once each, carries more than 8, or names a port that is not an input; text past its limit; a description of more than 64 channels; a third endpoint in a redundant set. |
+| ParameterOutOfRange | No such endpoint, port or channel; an output named twice in one map; a send's map that does not carry channels 1 to n once each, carries more than 8, or names a port that is not an input; an output endpoint with a non-zero redundant set ID (a send has no second path); text past its limit; a description of more than 64 channels; a third endpoint in a redundant set. |
 | ParameterError | The adaptation data does not name a stream; the external ID is not UTF-8 text; a name, label or identity holds a control character (a newline, a tab); a second path names another stream than its set's; a send with an empty label, or a label another send has; adaptation data set on a send. |
 | BufferOverflow | Already 32 subscriptions, or already 16 sends. |
 | DeviceError | The patch file could not be saved (a full disk, a folder removed). Nothing changed, and the audio carries on. |
@@ -133,8 +136,10 @@ never reused).
   that no send has and no stream it has seen announced uses, port 5004, once; it never changes by
   itself. When another origin announces a stream at that address the send stops and reads
   conflict; a person then gives it another with the extension's RepickSendGroup (below). The
-  external ID and the adaptation data given to AddEndpoint are not used, and
-  SetEndpointAdaptationData on a send is ParameterError.
+  external ID, the adaptation data and the stream mode given to AddEndpoint are not used (nor is a
+  subscription's stream mode: it comes from its description), and SetEndpointAdaptationData on a
+  send is ParameterError. A non-zero redundant set ID is ParameterOutOfRange: a send has no second
+  path.
 - An initial status of NotReady stores it disabled; any other, enabled. ApplyEndpointCommand
   enables and disables it as it does a subscription.
 
@@ -217,7 +222,7 @@ its role, "Cielo".
 | Method 3.2 | GetHistory(count: u16) or GetHistory(count: u16, before: u64) | A list of up to count history lines, newest first; with before, only lines whose sequence number is below it. At most 256 KiB of lines per answer (the newest that fit): to read further back, call again with before = the oldest sequence number answered. |
 | Method 3.3 | GetSendStates() | A list of send states |
 | Method 3.4 | GetDeviceStates() | A list of device states; empty when all is well |
-| Method 3.5 | RepickSendGroup(endpoint: u32) | Gives the send a new group, picked as at creation (no send has it, no stream seen announced uses it; the port stays), saved before it answers; answers the new address, `a.b.c.d:port`. ParameterOutOfRange if the endpoint is not a send, DeviceError if the patch file cannot be written (nothing changes). The send states are raised at once; the endpoints with the next announcement of changes. |
+| Method 3.5 | RepickSendGroup(endpoint: u32) | Gives the send a new group, picked as at creation (no send has it, no stream seen announced uses it; the port stays), saved before it answers; answers the new address, `a.b.c.d:port`. ParameterOutOfRange if the endpoint is not a send, DeviceError if the patch file cannot be written (nothing changes). The send states are raised in the call; the endpoints just after it is answered (an object raises only its own events, so the engine's announcer raises them, woken by the call). |
 | Property 3.1 | States | Raised as PropertyChanged, with the GetStates list, when a state changes |
 | Property 3.2 | SendStates | Raised as PropertyChanged, with the GetSendStates list, when a send's state, flags, name or address changes |
 | Property 3.3 | DeviceStates | Raised as PropertyChanged, with the GetDeviceStates list, when it changes |
@@ -273,8 +278,13 @@ settles them. They may change:
 
 - the extension's class ID is OcaAgent's (1.2), then 65535, then the reserved byte 0 and the three organisation ID bytes packed into two 16-bit fields, then the class index 1: the layout follows the model's OcaClassAuthorityID (sentinel, reserved, organisation ID); the sentinel value and the packing are not confirmed against the text of the standard
 - ORGANISATION_ID (FF FF FF) is a placeholder, not registered with the IEEE
-- the extension's member IDs (methods 3.1 to 3.5, properties 3.1 to 3.3, event 3.1) and its wire layouts are Cielo's own
-- the extension's class version is 2, for the members 3.3 to 3.5 and properties 3.2 and 3.3 added for sends; the IDs of version 1 are unchanged
+- the extension's member IDs and wire layouts are Cielo's own, one rule per member below; members added keep the IDs of those before them
+- the extension's method 3.1 GetStates and property 3.1 States
+- the extension's method 3.2 GetHistory and event 3.1 HistoryAdded
+- the extension's method 3.3 GetSendStates and property 3.2 SendStates (class version 2)
+- the extension's method 3.4 GetDeviceStates and property 3.3 DeviceStates (class version 2)
+- the extension's method 3.5 RepickSendGroup (class version 2)
+- the extension's class version is 2 for the members marked so; version 1 had the others, whose IDs are unchanged
 - the adaptation data formats "cielo-stream 1" and "cielo-send 1" are Cielo's own, not taken from AES70's AES67 adaptation
 - a send's fine state numbers (SendFine's order, 0 disabled to 10 conflict) and flag bits (1 high latency, 2 own clock, 4 packets failing, 8 serving as the PTP master) are Cielo's own
 - the device state codes (1 needs a wired network, 2 no input device; 16 to 19 kept for the card) and their texts are Cielo's own
@@ -283,8 +293,15 @@ settles them. They may change:
 - an output endpoint's map is read as the send's sources: stream channels 1 to n, each once, n at most 8, each port an input port; its external ID and adaptation data given to AddEndpoint are not used
 - the transport object answers GetOwner and GetPath as aes70-device's agents do: the block holding it (the root block, 100), and a path from the root block's member down that leaves the root block out
 - ErrorHalt's error codes are Cielo's own: 1 a name conflict, 2 a format the engine cannot play, 3 a send's format the engine cannot send, 4 a send's address another origin announces
+- a send's endpoint status: disabled reads NotReady, opening Connected, sending Running, an unsendable format ErrorHalt 3, a conflict ErrorHalt 4, and every other state (no network, needs a wired network, no PTP clock, no input device, an input beyond the device's, failed) Ready
+- GetMaxChannelsPerEndpoint answers one number for both directions, the smaller: a send's 8; a subscription's map takes up to 64 channels
+- AddEndpoint does not use the stream mode it is given, in either direction: a subscription's comes from its description, a send's from its stored format
+- a send has no second path: AddEndpoint of an output endpoint with a non-zero redundant set ID is ParameterOutOfRange
 - a second path's endpoint reads NotReady: only the first path is run
 - an endpoint's counter set ID is its endpoint ID as four big-endian bytes; its counters have IDs 1 to 4
-- a counter below the value it had at the last ResetEndpointCounterSet (a send's counters start from zero at each open) reads as it is
+- a reset's offset is dropped when the counters are of another open of the send (they start from zero at each), and for one counter when it reads below its offset: a counter falls only at a reset or a reopen
 - ResetEndpointCounterSet resets the whole set and does not use its second input
 - the controller port is 65000 by default, as Primo Mobile's virtual amp
+
+Another branch adds method 3.6 GetCounters and property 3.4 Counters to the extension, under the
+same class version 2; each is one more line in the list above.

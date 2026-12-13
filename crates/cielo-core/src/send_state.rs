@@ -168,6 +168,9 @@ pub struct SendState {
     pub sdp: Option<String>,
     /// Packets sent, packets failed, resyncs, source gaps: as the runner last reported.
     pub counters: [u64; 4],
+    /// S6: the generation of the open the counters count (they start from zero at each); 0
+    /// before the first.
+    pub generation: u64,
 }
 
 /// What the runner opens.
@@ -338,6 +341,7 @@ impl Send {
                 flags: SendFlags::default(),
                 sdp: None,
                 counters: [0; 4],
+                generation: 0,
             },
             shown: None,
             lines: Vec::new(),
@@ -387,6 +391,7 @@ impl Send {
         spec.generation = self.generation;
         self.announced = Some((spec.group, spec.port));
         self.state.counters = [0; 4];
+        self.state.generation = self.generation;
         acts.push(SendAction::Open { spec: spec.clone() });
         self.open = Some(Opened {
             spec,

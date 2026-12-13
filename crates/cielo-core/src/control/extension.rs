@@ -14,6 +14,8 @@ use aes70_device::model::{
 use aes70_device::ocp1::{Decode, DecodeError, Encode, EncodeError, Params, Reader};
 use aes70_device::{impl_agent, AgentBase, Context, Object};
 
+use std::sync::Arc;
+
 use super::transport::{destination, refused};
 use super::Clock;
 use crate::core::{lock, Core, Shared};
@@ -626,7 +628,12 @@ pub struct Extension {
     told: Shown,
     /// The sequence number of the last history line raised.
     told_seq: u64,
+    /// Asks for an announce at once (see `serve`); None until served.
+    wake: Option<Waker>,
 }
+
+/// Asks for `announce` to run.
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
 impl Extension {
     pub(super) fn new(core: Shared, clock: Clock) -> Extension {
@@ -637,7 +644,13 @@ impl Extension {
             clock,
             told,
             told_seq: 0,
+            wake: None,
         }
+    }
+
+    /// What a re-pick calls to have the transport's endpoints raised at once.
+    pub fn set_wake(&mut self, wake: Waker) {
+        self.wake = Some(wake);
     }
 
     /// The sequence number of the last history line announced.
@@ -680,7 +693,7 @@ impl Extension {
     }
 
     /// A person re-picks a send's group (Core::repick_send_group); answers the new destination.
-    /// The send states are raised at once; the transport's endpoints with the next announce.
+    /// The send states are raised at once; the transport's endpoints by the announce it wakes.
     fn repick(&mut self, cx: &mut Context<'_>, endpoint: u32) -> Result<String, OcaStatus> {
         let (now_ms, unix_ms) = (self.clock)();
         let (at, sends) = {
@@ -694,6 +707,11 @@ impl Extension {
             (destination(s), send_states(&core))
         };
         self.tell_sends(cx, sends);
+        // The endpoints are the transport's to raise, and an object raises only its own
+        // events: the announcer raises them as soon as this call is answered.
+        if let Some(wake) = &self.wake {
+            wake();
+        }
         Ok(at)
     }
 }

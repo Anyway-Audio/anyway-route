@@ -34,8 +34,13 @@ pub const DEFAULT_PORT: u16 = 65000;
 pub const PROVISIONAL: &[&str] = &[
     "the extension's class ID is OcaAgent's (1.2), then 65535, then the reserved byte 0 and the three organisation ID bytes packed into two 16-bit fields, then the class index 1: the layout follows the model's OcaClassAuthorityID (sentinel, reserved, organisation ID); the sentinel value and the packing are not confirmed against the text of the standard",
     "ORGANISATION_ID (FF FF FF) is a placeholder, not registered with the IEEE",
-    "the extension's member IDs (methods 3.1 to 3.5, properties 3.1 to 3.3, event 3.1) and its wire layouts are Cielo's own",
-    "the extension's class version is 2, for the members 3.3 to 3.5 and properties 3.2 and 3.3 added for sends; the IDs of version 1 are unchanged",
+    "the extension's member IDs and wire layouts are Cielo's own, one rule per member below; members added keep the IDs of those before them",
+    "the extension's method 3.1 GetStates and property 3.1 States",
+    "the extension's method 3.2 GetHistory and event 3.1 HistoryAdded",
+    "the extension's method 3.3 GetSendStates and property 3.2 SendStates (class version 2)",
+    "the extension's method 3.4 GetDeviceStates and property 3.3 DeviceStates (class version 2)",
+    "the extension's method 3.5 RepickSendGroup (class version 2)",
+    "the extension's class version is 2 for the members marked so; version 1 had the others, whose IDs are unchanged",
     "the adaptation data formats \"cielo-stream 1\" and \"cielo-send 1\" are Cielo's own, not taken from AES70's AES67 adaptation",
     "a send's fine state numbers (SendFine's order, 0 disabled to 10 conflict) and flag bits (1 high latency, 2 own clock, 4 packets failing, 8 serving as the PTP master) are Cielo's own",
     "the device state codes (1 needs a wired network, 2 no input device; 16 to 19 kept for the card) and their texts are Cielo's own",
@@ -44,9 +49,13 @@ pub const PROVISIONAL: &[&str] = &[
     "an output endpoint's map is read as the send's sources: stream channels 1 to n, each once, n at most 8, each port an input port; its external ID and adaptation data given to AddEndpoint are not used",
     "the transport object answers GetOwner and GetPath as aes70-device's agents do: the block holding it (the root block, 100), and a path from the root block's member down that leaves the root block out",
     "ErrorHalt's error codes are Cielo's own: 1 a name conflict, 2 a format the engine cannot play, 3 a send's format the engine cannot send, 4 a send's address another origin announces",
+    "a send's endpoint status: disabled reads NotReady, opening Connected, sending Running, an unsendable format ErrorHalt 3, a conflict ErrorHalt 4, and every other state (no network, needs a wired network, no PTP clock, no input device, an input beyond the device's, failed) Ready",
+    "GetMaxChannelsPerEndpoint answers one number for both directions, the smaller: a send's 8; a subscription's map takes up to 64 channels",
+    "AddEndpoint does not use the stream mode it is given, in either direction: a subscription's comes from its description, a send's from its stored format",
+    "a send has no second path: AddEndpoint of an output endpoint with a non-zero redundant set ID is ParameterOutOfRange",
     "a second path's endpoint reads NotReady: only the first path is run",
     "an endpoint's counter set ID is its endpoint ID as four big-endian bytes; its counters have IDs 1 to 4",
-    "a counter below the value it had at the last ResetEndpointCounterSet (a send's counters start from zero at each open) reads as it is",
+    "a reset's offset is dropped when the counters are of another open of the send (they start from zero at each), and for one counter when it reads below its offset: a counter falls only at a reset or a reopen",
     "ResetEndpointCounterSet resets the whole set and does not use its second input",
     "the controller port is 65000 by default, as Primo Mobile's virtual amp",
 ];
@@ -208,12 +217,16 @@ pub async fn serve(
     addr: SocketAddr,
 ) -> io::Result<(Server, Box<dyn Fn() + Send>)> {
     let Face {
-        device,
+        mut device,
         transport,
         extension,
     } = face;
-    let (server, handle) = serve_tcp(device, addr).await?;
     let wake = Arc::new(tokio::sync::Notify::new());
+    let for_extension = wake.clone();
+    device.with(extension, |x, _| {
+        x.set_wake(Arc::new(move || for_extension.notify_one()))
+    });
+    let (server, handle) = serve_tcp(device, addr).await?;
     let woken = wake.clone();
     tokio::spawn(async move {
         loop {

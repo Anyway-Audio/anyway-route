@@ -47,11 +47,45 @@ pub const ERROR_SEND_FORMAT: u16 = 3;
 /// ErrorHalt's error code for a send whose address another origin announces.
 pub const ERROR_SEND_CONFLICT: u16 = 4;
 
+/// What a reset subtracts from an endpoint's counters.
+#[derive(Clone, Copy)]
+struct Offset {
+    values: [u64; 4],
+    /// A send's open the values were counted in (0 for a subscription).
+    generation: u64,
+}
+
+impl Offset {
+    /// The offset to subtract now: none, for every counter, when the counters are of another
+    /// open (they started from zero again); none, for one counter, when it is below its offset
+    /// (it started again too). So a counter falls only at a reset or a reopen.
+    fn now(self, raw: &Raw) -> [u64; 4] {
+        if raw.generation != self.generation {
+            return [0; 4];
+        }
+        let mut off = self.values;
+        for (o, r) in off.iter_mut().zip(raw.values) {
+            if r < *o {
+                *o = 0;
+            }
+        }
+        off
+    }
+}
+
+/// An endpoint's counters as the engine counts them, their roles and the open they count.
+struct Raw {
+    values: [u64; 4],
+    roles: [&'static str; 4],
+    generation: u64,
+}
+
 pub struct Transport {
     core: Shared,
     clock: Clock,
-    /// The counter values at each endpoint's last ResetEndpointCounterSet; not in the patch file.
-    offsets: BTreeMap<u32, [u64; 4]>,
+    /// The counter values at each endpoint's last ResetEndpointCounterSet, with the generation
+    /// they were counted in; not in the patch file.
+    offsets: BTreeMap<u32, Offset>,
     /// The endpoints and statuses as last raised in PropertyChanged, so that a change already
     /// told is not told again.
     told_endpoints: Option<Vec<OcaMediaStreamEndpoint>>,
@@ -350,18 +384,26 @@ fn target(core: &Core, endpoint: u32) -> Result<Target, OcaStatus> {
     subscription_of(core, endpoint).map(Target::Subscription)
 }
 
-/// An endpoint's counters as the engine counts them, and their roles.
-fn raw_counters(core: &Core, endpoint: u32) -> Result<([u64; 4], [&'static str; 4]), OcaStatus> {
+/// An endpoint's counters as the engine counts them.
+fn raw_counters(core: &Core, endpoint: u32) -> Result<Raw, OcaStatus> {
     if core.patch().send(endpoint).is_some() {
-        let raw = core.send_state(endpoint).map_or([0; 4], |st| st.counters);
-        return Ok((raw, SEND_COUNTER_ROLES));
+        let st = core.send_state(endpoint);
+        return Ok(Raw {
+            values: st.map_or([0; 4], |st| st.counters),
+            roles: SEND_COUNTER_ROLES,
+            generation: st.map_or(0, |st| st.generation),
+        });
     }
     let (s, path) = find(core, endpoint).ok_or(OcaStatus::ParameterOutOfRange)?;
-    let raw = match path {
+    let values = match path {
         0 => core.state(s.id).map_or([0; 4], |st: &State| st.counters),
         _ => [0; 4],
     };
-    Ok((raw, COUNTER_ROLES))
+    Ok(Raw {
+        values,
+        roles: COUNTER_ROLES,
+        generation: 0,
+    })
 }
 
 impl Transport {
@@ -401,6 +443,10 @@ impl Transport {
         endpoint: OcaMediaStreamEndpoint,
         initial_status: EpState,
     ) -> Result<OcaMediaStreamEndpoint, OcaStatus> {
+        // A send has no second path.
+        if endpoint.redundant_set_id != 0 {
+            return Err(OcaStatus::ParameterOutOfRange);
+        }
         if endpoint.user_label.is_empty() {
             return Err(OcaStatus::ParameterError);
         }
@@ -434,17 +480,35 @@ impl Transport {
         }
     }
 
-    fn counter_set(&self, core: &Core, endpoint: u32) -> Result<OcaCounterSet, OcaStatus> {
-        let (raw, roles) = raw_counters(core, endpoint)?;
-        let offset = self.offsets.get(&endpoint).copied().unwrap_or([0; 4]);
-        // A counter below its offset started again (a send's counters start from zero at each
-        // open): it reads as it is.
+    /// The endpoint's counters less its offset. An offset that no longer applies (see
+    /// `Offset::now`) is dropped here, for good, so the counter carries on rising from what it
+    /// read.
+    fn counter_set(
+        offsets: &mut BTreeMap<u32, Offset>,
+        core: &Core,
+        endpoint: u32,
+    ) -> Result<OcaCounterSet, OcaStatus> {
+        let raw = raw_counters(core, endpoint)?;
+        let offset = match offsets.get(&endpoint).copied() {
+            Some(o) => {
+                let now = o.now(&raw);
+                offsets.insert(
+                    endpoint,
+                    Offset {
+                        values: now,
+                        generation: o.generation,
+                    },
+                );
+                now
+            }
+            None => [0; 4],
+        };
         let counters = (0..4)
             .map(|i| OcaCounter {
                 id: i as u16 + 1,
-                value: raw[i].checked_sub(offset[i]).unwrap_or(raw[i]),
+                value: raw.values[i] - offset[i],
                 initial_value: 0,
-                role: roles[i].to_string(),
+                role: raw.roles[i].to_string(),
                 notifiers: Vec::new(),
             })
             .collect();
@@ -524,8 +588,10 @@ impl OcaMediaTransportApplication for Transport {
         Ok(1)
     }
 
+    /// One number for both directions, so the smaller: a send's MAX_SEND_CHANNELS. A
+    /// subscription's map takes up to MAX_CHANNELS.
     fn get_max_channels_per_endpoint(&mut self, _cx: &mut Context<'_>) -> Result<u16, OcaStatus> {
-        Ok(MAX_CHANNELS)
+        Ok(MAX_SEND_CHANNELS as u16)
     }
 
     fn get_endpoints(
@@ -736,7 +802,10 @@ impl OcaMediaTransportApplication for Transport {
         let core = lock(&self.core);
         endpoints(&core)
             .iter()
-            .map(|e| Ok((e.id_internal, self.counter_set(&core, e.id_internal)?)))
+            .map(|e| {
+                let set = Self::counter_set(&mut self.offsets, &core, e.id_internal)?;
+                Ok((e.id_internal, set))
+            })
             .collect::<Result<Vec<_>, _>>()
             .map(OcaMap)
     }
@@ -746,7 +815,8 @@ impl OcaMediaTransportApplication for Transport {
         _cx: &mut Context<'_>,
         endpoint_id: u32,
     ) -> Result<OcaCounterSet, OcaStatus> {
-        self.counter_set(&lock(&self.core), endpoint_id)
+        let core = lock(&self.core);
+        Self::counter_set(&mut self.offsets, &core, endpoint_id)
     }
 
     fn get_endpoint_counter(
@@ -755,7 +825,9 @@ impl OcaMediaTransportApplication for Transport {
         endpoint_id: u32,
         counter_id: u16,
     ) -> Result<OcaCounter, OcaStatus> {
-        let set = self.counter_set(&lock(&self.core), endpoint_id)?;
+        let core = lock(&self.core);
+        let set = Self::counter_set(&mut self.offsets, &core, endpoint_id)?;
+        drop(core);
         set.counters
             .into_iter()
             .find(|c| c.id == counter_id)
@@ -769,8 +841,12 @@ impl OcaMediaTransportApplication for Transport {
         endpoint_id: u32,
         _counter_id: u16,
     ) -> Result<(), OcaStatus> {
-        let (now, _) = raw_counters(&lock(&self.core), endpoint_id)?;
-        self.offsets.insert(endpoint_id, now);
+        let raw = raw_counters(&lock(&self.core), endpoint_id)?;
+        let offset = Offset {
+            values: raw.values,
+            generation: raw.generation,
+        };
+        self.offsets.insert(endpoint_id, offset);
         Ok(())
     }
 }

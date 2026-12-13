@@ -117,6 +117,8 @@ pub struct Core {
     /// Subscriptions whose remembered values wait for a save, and when it is due.
     remember_waiting: BTreeSet<u32>,
     remember_due_ms: Option<u64>,
+    /// Where a group pick starts (see `Patch::pick_group`); random but for tests.
+    random: fn() -> u32,
 }
 
 /// Remembered values (descriptions, identities, the clock) of one subscription are saved at most
@@ -226,8 +228,13 @@ impl Core {
                         settled.inputs = fresh(&new).inputs;
                         settled.input_device = new.input_device.clone();
                     }
-                    let lines =
-                        settle_default_send(&mut settled, &send_name, true, &BTreeSet::new());
+                    let lines = settle_default_send(
+                        &mut settled,
+                        &send_name,
+                        true,
+                        &BTreeSet::new(),
+                        pick_start,
+                    );
                     if settled != p {
                         match store.save(&settled) {
                             Ok(()) => {
@@ -248,8 +255,13 @@ impl Core {
             Loaded::Absent => {
                 let mut p = fresh(&new);
                 let mut settled = p.clone();
-                let lines =
-                    settle_default_send(&mut settled, &send_name, inputs_known, &BTreeSet::new());
+                let lines = settle_default_send(
+                    &mut settled,
+                    &send_name,
+                    inputs_known,
+                    &BTreeSet::new(),
+                    pick_start,
+                );
                 match store.save(&settled) {
                     Ok(()) => {
                         p = settled;
@@ -297,10 +309,17 @@ impl Core {
             remember_saved: BTreeMap::new(),
             remember_waiting: BTreeSet::new(),
             remember_due_ms: None,
+            random: pick_start,
         };
         core.apply(now_ms, unix_ms, acts);
         core.apply_sends(unix_ms, send_acts);
         core
+    }
+
+    /// Fixes where group picks start, so that a test can tell what is picked.
+    #[cfg(test)]
+    pub(crate) fn set_random(&mut self, random: fn() -> u32) {
+        self.random = random;
     }
 
     pub fn patch(&self) -> &Patch {
@@ -542,7 +561,7 @@ impl Core {
     pub fn add_send(&mut self, now_ms: u64, unix_ms: u64, s: NewSend) -> Result<u32, Refused> {
         let mut copy = self.patch.clone();
         let announced = self.sends.announced_groups();
-        let send = make_send(&copy, s, &announced, &mut || random_u64() as u32);
+        let send = make_send(&copy, s, &announced, &mut || (self.random)());
         let id = send.id;
         copy.add_send(send)?;
         self.commit(unix_ms, copy)?;
@@ -619,9 +638,7 @@ impl Core {
             return Err(PatchError::UnknownId(id).into());
         }
         let announced = self.sends.announced_groups();
-        let group = self
-            .patch
-            .pick_group(&announced, &mut || random_u64() as u32);
+        let group = self.patch.pick_group(&announced, &mut || (self.random)());
         self.edit_send(now_ms, unix_ms, id, |s| s.group = group)?;
         Ok(group)
     }
@@ -764,7 +781,7 @@ impl Core {
         let count = names.len();
         copy.inputs = names;
         let announced = self.sends.announced_groups();
-        let lines = settle_default_send(&mut copy, &self.send_name, true, &announced);
+        let lines = settle_default_send(&mut copy, &self.send_name, true, &announced, self.random);
         if copy == self.patch {
             return Ok(());
         }
@@ -934,6 +951,7 @@ fn settle_default_send(
     name: &str,
     inputs_known: bool,
     announced: &BTreeSet<Ipv4Addr>,
+    random: fn() -> u32,
 ) -> Vec<String> {
     if p.default_send_decided || !inputs_known {
         return Vec::new();
@@ -959,7 +977,7 @@ fn settle_default_send(
             enabled: true,
         },
         announced,
-        &mut || random_u64() as u32,
+        &mut || random(),
     );
     let line = format!(
         "made the default send \"{}\" of inputs {:?} to {}:{}",
@@ -975,6 +993,11 @@ fn settle_default_send(
         }
         Err(e) => vec![format!("the default send could not be made: {e}")],
     }
+}
+
+/// Where a group pick starts: random.
+fn pick_start() -> u32 {
+    random_u64() as u32
 }
 
 /// A send made from what a controller gave: the next id, and a uid, session id and group no

@@ -1233,7 +1233,7 @@ fn a_default_send_that_cannot_be_made_leaves_the_store_undecided_and_says_so() {
     // The id counter is at its top, so no send can be added: not reachable through the
     // Core's edits (the settle step runs only with no send, and a name that is clean).
     p.last_id = u32::MAX;
-    let lines = settle_default_send(&mut p, "host", true, &BTreeSet::new());
+    let lines = settle_default_send(&mut p, "host", true, &BTreeSet::new(), pick_start);
     assert!(!p.default_send_decided && p.sends.is_empty());
     assert_eq!(lines.len(), 1);
     assert!(lines[0].contains("could not be made"), "{lines:?}");
@@ -1633,4 +1633,58 @@ fn a_new_send_is_given_a_group_no_announcement_uses() {
             .unwrap();
         assert!(!taken.contains(&c.patch().send(id).unwrap().group));
     }
+}
+
+/// The groups 239.69.0.1 to 239.69.0.n, announced by other origins.
+fn announce_first_groups(c: &mut Core, n: u8) {
+    for i in 1..=n {
+        let g = Ipv4Addr::new(239, 69, 0, i);
+        c.send_announced(
+            0,
+            1_000,
+            announcement(&format!("first {i}"), 900 + u64::from(i), g),
+        );
+    }
+}
+
+/// With the pick started at the range's first group, the first group past 239.69.0.1-5 that
+/// no send has.
+fn first_free_past_five(c: &Core) -> Ipv4Addr {
+    (6..=20)
+        .map(|n| Ipv4Addr::new(239, 69, 0, n))
+        .find(|g| !c.patch().sends.iter().any(|s| s.group == *g))
+        .unwrap()
+}
+
+#[test]
+fn a_repick_from_a_fixed_start_passes_over_the_announced_groups() {
+    let d = Dir::new("repick-fixed");
+    let mut c = open_sends(&d, 2);
+    c.set_random(|| 0);
+    announce_first_groups(&mut c, 5);
+    let want = first_free_past_five(&c);
+    assert_eq!(c.repick_send_group(1, 1_000, 1).unwrap(), want);
+    assert_eq!(saved(&d).send(1).unwrap().group, want);
+}
+
+#[test]
+fn a_send_added_from_a_fixed_start_passes_over_the_announced_groups() {
+    let d = Dir::new("add-fixed");
+    let mut c = open_sends(&d, 2);
+    c.set_random(|| 0);
+    announce_first_groups(&mut c, 5);
+    let want = first_free_past_five(&c);
+    let id = c.add_send(1, 1_000, new_send("Desk", &[1])).unwrap();
+    assert_eq!(c.patch().send(id).unwrap().group, want);
+}
+
+#[test]
+fn a_default_send_made_when_inputs_arrive_passes_over_the_announced_groups() {
+    let d = Dir::new("default-fixed");
+    let mut c = open_new(&d, named_without_inputs("example-host"));
+    c.set_random(|| 0);
+    announce_first_groups(&mut c, 5);
+    c.set_inputs(0, 1_000, vec!["In 1".into(), "In 2".into()])
+        .unwrap();
+    assert_eq!(c.patch().sends[0].group, Ipv4Addr::new(239, 69, 0, 6));
 }

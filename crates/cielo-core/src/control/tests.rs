@@ -293,7 +293,8 @@ fn the_ports_are_the_patch_outputs() {
     let (channels,): (u16,) = p
         .call(&mut dev, t, mta::GET_MAX_CHANNELS_PER_ENDPOINT, &())
         .unwrap();
-    assert_eq!(channels, 64);
+    // One number for both directions: the smaller, a send's 8 (a subscription's map takes 64).
+    assert_eq!(channels, 8);
 }
 
 #[test]
@@ -1757,6 +1758,14 @@ fn an_output_map_with_a_gap_a_repeat_or_nine_channels_is_refused() {
             send_ep(&"x".repeat(MAX_TEXT + 1), &[1]),
             OcaStatus::ParameterOutOfRange,
         ),
+        // A send has no second path.
+        (
+            OcaMediaStreamEndpoint {
+                redundant_set_id: 3,
+                ..send_ep("A", &[1])
+            },
+            OcaStatus::ParameterOutOfRange,
+        ),
     ] {
         assert_eq!(
             add(&mut p, &mut dev, t, &ep, EpState::Running),
@@ -2342,7 +2351,8 @@ fn send_counters_are_sent_failed_resyncs_and_source_gaps() {
         .unwrap();
     let values: Vec<u64> = sets.0[0].1.counters.iter().map(|c| c.value).collect();
     assert_eq!(values, [3, 0, 0, 0]);
-    // A new open counts from zero again: a counter below its offset reads as it is.
+    // A new open counts from zero again, and the offset of the reset goes with the old open:
+    // the counter rises from there and never falls back, also past the old offset.
     lock(&core).send_report(
         4,
         4_000,
@@ -2353,11 +2363,42 @@ fn send_counters_are_sent_failed_resyncs_and_source_gaps() {
         },
     );
     lock(&core).tick(10_000, 10_000);
-    lock(&core).send_report(10_001, 10_001, 1, sent(2, 2));
-    let (c,): (OcaCounter,) = p
-        .call(&mut dev, t, mta::GET_ENDPOINT_COUNTER, &(1u32, 1u16))
+    let read = |p: &mut Peer, dev: &mut Device| -> u64 {
+        let (c,): (OcaCounter,) = p
+            .call(dev, t, mta::GET_ENDPOINT_COUNTER, &(1u32, 1u16))
+            .unwrap();
+        c.value
+    };
+    let mut last = 0;
+    for (now, packets) in [
+        (10_001, 2),
+        (10_002, 6),
+        (10_003, 7),
+        (10_004, 8),
+        (10_005, 30),
+    ] {
+        lock(&core).send_report(now, now, 1, sent(packets, 2));
+        let v = read(&mut p, &mut dev);
+        assert_eq!(v, packets, "at {packets}");
+        assert!(v >= last);
+        last = v;
+    }
+    // Not read between the reopen and the climb past the old offset: the same.
+    let () = p
+        .call(&mut dev, t, mta::RESET_ENDPOINT_COUNTER_SET, &(1u32, 0u16))
         .unwrap();
-    assert_eq!(c.value, 2);
+    lock(&core).send_report(
+        10_006,
+        10_006,
+        1,
+        SendReport {
+            died: Some("gone".into()),
+            ..sent(30, 2)
+        },
+    );
+    lock(&core).tick(20_000, 20_000);
+    lock(&core).send_report(20_001, 20_001, 1, sent(45, 3));
+    assert_eq!(read(&mut p, &mut dev), 45);
 }
 
 #[test]
@@ -2442,4 +2483,59 @@ fn every_provisional_rule_is_listed_in_the_documentation() {
     for rule in PROVISIONAL {
         assert!(listed.contains(&format!("- {rule}\n")), "{rule}");
     }
+}
+
+#[test]
+fn a_repick_wakes_the_announcer_and_each_change_is_raised_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let d = Dir::new("send-repick-wake");
+    let core = open_sending(&d);
+    let (mut dev, t, x, mut p, handles) = face(&core);
+    let woken = Arc::new(AtomicUsize::new(0));
+    let w = woken.clone();
+    dev.with(handles.1, |e, _| {
+        e.set_wake(Arc::new(move || {
+            w.fetch_add(1, Ordering::SeqCst);
+        }))
+    });
+    add(
+        &mut p,
+        &mut dev,
+        t,
+        &send_ep("Stage mix", &[1]),
+        EpState::Running,
+    )
+    .unwrap();
+    subscribe(&mut p, &mut dev, t, CHANGED);
+    subscribe(&mut p, &mut dev, x, CHANGED);
+    announce(&mut dev, handles, &core);
+    notified(&mut p, &mut dev);
+
+    let (new,): (String,) = p
+        .call(&mut dev, x, extension::REPICK_SEND_GROUP, &(1u32,))
+        .unwrap();
+    assert_eq!(woken.load(Ordering::SeqCst), 1);
+    let at_once = notified(&mut p, &mut dev);
+    assert_eq!(changed(&at_once, x), [extension::PROP_SEND_STATES]);
+    // What the wake runs: the endpoints, once, with the new address; the send states not again.
+    announce(&mut dev, handles, &core);
+    let all = notified(&mut p, &mut dev);
+    let on_t: Vec<_> = changed(&all, t)
+        .into_iter()
+        .filter(|id| *id == mta::PROP_ENDPOINTS)
+        .collect();
+    assert_eq!(on_t, [mta::PROP_ENDPOINTS]);
+    assert!(changed(&all, x).is_empty(), "{:?}", changed(&all, x));
+    let data = String::from_utf8(
+        get_endpoints(&mut p, &mut dev, t)[0]
+            .adaptation_data
+            .clone(),
+    )
+    .unwrap();
+    assert!(data.contains(&format!("group: {new}\n")), "{data:?}");
+    announce(&mut dev, handles, &core);
+    assert!(notified(&mut p, &mut dev).is_empty());
+    // A refused re-pick wakes nothing.
+    let _: Result<(String,), _> = p.call(&mut dev, x, extension::REPICK_SEND_GROUP, &(9u32,));
+    assert_eq!(woken.load(Ordering::SeqCst), 1);
 }
