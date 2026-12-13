@@ -15,8 +15,9 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use aes70_device::model::{OcaStatus, OcaString};
 use aes70_device::tcp::{serve_tcp, Server};
-use aes70_device::{Device, DeviceInfo, Handle, Limits};
+use aes70_device::{Device, DeviceInfo, DeviceManagerHook, Handle, Limits, SessionId};
 
 use crate::core::{lock, Notice, Shared};
 pub use extension::{Extension, ORGANISATION_ID};
@@ -50,7 +51,7 @@ pub struct Face {
     pub extension: Handle<Extension>,
 }
 
-/// Builds the device: device manager named from the patch, model "Cielo engine", manufacturer
+/// Builds the device: device manager named from the patch (a controller may rename it), model "Cielo engine", manufacturer
 /// "Cielo", version = the crate's.
 pub fn build(core: Shared, clock: Clock) -> Face {
     let name = lock(&core).patch().name.clone();
@@ -60,7 +61,12 @@ pub fn build(core: Shared, clock: Clock) -> Face {
     info.name = name;
     info.version = env!("CARGO_PKG_VERSION").into();
     let mut device = Device::new(info, Limits::default());
-    hold_device_name(&mut device);
+    let manager = device.device_manager();
+    let hook = NameHook {
+        core: core.clone(),
+        clock: clock.clone(),
+    };
+    device.with(manager, |m, _| m.set_hook(hook));
     let root = device.root();
     let transport = device
         .add(root, transport::ROLE, Transport::new(core.clone(), clock))
@@ -75,34 +81,29 @@ pub fn build(core: Shared, clock: Clock) -> Face {
     }
 }
 
-/// The device name is the patch's name, and the library's device manager would change it in
-/// memory only, answering OK: saved nowhere. It offers no way to route SetDeviceName through
-/// the core, so an internal session (one of the device's sessions) holds the device manager
-/// locked against writing: SetDeviceName answers Locked, and every Get still answers.
-fn hold_device_name(device: &mut Device) {
-    use aes70_device::model::object_numbers::DEVICE_MANAGER;
-    use aes70_device::model::oca_root::SET_LOCK_NO_WRITE;
-    use aes70_device::ocp1::{encode_pdu, Command, Pdu};
-    device.set_lockable(DEVICE_MANAGER, true);
-    let session = device
-        .connect(0)
-        .expect("a new device has room for a session");
-    let mut buf = Vec::new();
-    let mut pdu = Vec::new();
-    let command = Command::with_params(1, DEVICE_MANAGER, SET_LOCK_NO_WRITE, &(), &mut buf)
-        .expect("a command without parameters encodes");
-    encode_pdu(
-        &Pdu::Commands {
-            response_required: true,
-            messages: vec![command],
-        },
-        &mut pdu,
-    )
-    .expect("one command encodes");
-    device.receive(session, &pdu, 0);
-    // The answer is not read; nothing else is ever queued for this session.
-    let mut answer = Vec::new();
-    device.transmit(session, &mut answer);
+/// Sends a set device name through the core: the name is the patch's, so it is kept only once
+/// the patch file holds it. The save is one small file written in the server's task, as every
+/// other edit over AES70 is.
+struct NameHook {
+    core: Shared,
+    clock: Clock,
+}
+
+impl DeviceManagerHook for NameHook {
+    fn set_device_name(
+        &mut self,
+        _from: Option<SessionId>,
+        name: OcaString,
+    ) -> Result<OcaString, OcaStatus> {
+        if name.trim().is_empty() {
+            return Err(OcaStatus::ParameterError);
+        }
+        let (_, unix_ms) = (self.clock)();
+        lock(&self.core)
+            .set_name(unix_ms, name.clone())
+            .map_err(transport::refused)?;
+        Ok(name)
+    }
 }
 
 /// Tells subscribed controllers what the notices say (property changes on the transport object

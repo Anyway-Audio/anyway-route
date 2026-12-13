@@ -165,7 +165,7 @@ pub(super) fn statuses(core: &Core) -> OcaMap<u32, OcaMediaStreamEndpointStatus>
 }
 
 /// What a refused edit answers.
-fn refused(e: Refused) -> OcaStatus {
+pub(super) fn refused(e: Refused) -> OcaStatus {
     match e {
         Refused::NotSaved(_) => OcaStatus::DeviceError,
         Refused::Patch(PatchError::TooMany) => OcaStatus::BufferOverflow,

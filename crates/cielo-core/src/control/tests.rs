@@ -1353,7 +1353,7 @@ fn an_endpoint_whose_stream_has_too_many_channels_is_refused_and_not_stored() {
 }
 
 #[test]
-fn the_device_name_is_the_patchs_and_cannot_be_set_over_aes70() {
+fn a_device_name_set_over_aes70_is_saved_in_the_patch() {
     use aes70_device::model::object_numbers::DEVICE_MANAGER;
     let d = Dir::new("device-name");
     let core = open(&d);
@@ -1362,11 +1362,78 @@ fn the_device_name_is_the_patchs_and_cannot_be_set_over_aes70() {
     let set = MethodId { level: 3, index: 5 };
     let (name,): (String,) = p.call(&mut dev, DEVICE_MANAGER, get, &()).unwrap();
     assert_eq!(name, "Cielo test");
-    let refused: Result<(), _> = p.call(&mut dev, DEVICE_MANAGER, set, &("Renamed".to_string(),));
-    assert_eq!(refused, Err(OcaStatus::Locked), "answered OK and not saved");
+    let done: Result<(), _> = p.call(&mut dev, DEVICE_MANAGER, set, &("Stage left".to_string(),));
+    assert_eq!(done, Ok(()));
+    let (name,): (String,) = p.call(&mut dev, DEVICE_MANAGER, get, &()).unwrap();
+    assert_eq!(name, "Stage left");
+    assert_eq!(saved(&d).name, "Stage left");
+    assert_eq!(lock(&core).patch().name, "Stage left");
+    let core = lock(&core);
+    let last = core.history().newest(1).pop().expect("a history line");
+    assert_eq!(
+        last.line,
+        "the engine is now named \"Stage left\" (was \"Cielo test\"); saved"
+    );
+}
+
+#[test]
+fn a_device_name_the_patch_cannot_hold_is_refused_and_not_saved() {
+    use aes70_device::model::object_numbers::DEVICE_MANAGER;
+    let d = Dir::new("device-name-bad");
+    let core = open(&d);
+    let (mut dev, _, _, mut p, _) = face(&core);
+    let get = MethodId { level: 3, index: 4 };
+    let set = MethodId { level: 3, index: 5 };
+    for (bad, status) in [
+        ("", OcaStatus::ParameterError),
+        ("   ", OcaStatus::ParameterError),
+        ("two\nlines", OcaStatus::ParameterError),
+    ] {
+        let got: Result<(), _> = p.call(&mut dev, DEVICE_MANAGER, set, &(bad.to_string(),));
+        assert_eq!(got, Err(status), "{bad:?}");
+    }
+    let long: Result<(), _> = p.call(&mut dev, DEVICE_MANAGER, set, &("x".repeat(256),));
+    assert_eq!(long, Err(OcaStatus::ParameterOutOfRange));
+    // The manager's other settable items are not Cielo's.
+    let role: Result<(), _> = p.call(
+        &mut dev,
+        DEVICE_MANAGER,
+        MethodId { level: 3, index: 8 },
+        &("Monitor".to_string(),),
+    );
+    assert_eq!(role, Err(OcaStatus::NotImplemented));
     let (name,): (String,) = p.call(&mut dev, DEVICE_MANAGER, get, &()).unwrap();
     assert_eq!(name, "Cielo test");
     assert_eq!(saved(&d).name, "Cielo test");
+}
+
+#[test]
+fn a_device_name_that_cannot_be_saved_answers_device_error_and_is_not_kept() {
+    use aes70_device::model::object_numbers::DEVICE_MANAGER;
+    let d = Dir::new("device-name-not-saved");
+    let core = open(&d);
+    let (mut dev, _, _, mut p, _) = face(&core);
+    let get = MethodId { level: 3, index: 4 };
+    let set = MethodId { level: 3, index: 5 };
+    d.break_it();
+    let got: Result<(), _> = p.call(&mut dev, DEVICE_MANAGER, set, &("Stage left".to_string(),));
+    assert_eq!(got, Err(OcaStatus::DeviceError));
+    let (name,): (String,) = p.call(&mut dev, DEVICE_MANAGER, get, &()).unwrap();
+    assert_eq!(name, "Cielo test");
+    assert_eq!(lock(&core).patch().name, "Cielo test");
+}
+
+#[test]
+fn setting_the_device_name_it_already_has_writes_no_history() {
+    use aes70_device::model::object_numbers::DEVICE_MANAGER;
+    let d = Dir::new("device-name-same");
+    let core = open(&d);
+    let (mut dev, _, _, mut p, _) = face(&core);
+    let set = MethodId { level: 3, index: 5 };
+    let before = lock(&core).history().newest(1);
+    let got: Result<(), _> = p.call(&mut dev, DEVICE_MANAGER, set, &("Cielo test".to_string(),));
+    assert_eq!(got, Ok(()));
+    assert_eq!(lock(&core).history().newest(1), before);
 }
 
 #[test]
