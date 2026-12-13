@@ -19,6 +19,13 @@
 //!   address already moved to in the streak keeps the state Missing and says once that the
 //!   addresses are tried in turn. So two silent announcers of one name are tried in turn at most
 //!   once every 30 s, and nothing is written to the patch until one of them sends.
+//! - **Rule 17, a sender restarted under a new session id.** A SAP sighting under a key not held
+//!   replaces every SAP source with the same announcer (the key's host) and the same stream name
+//!   under another key (another session id): a live announcer repeats, a dead one does not, so
+//!   the one just heard is the live one. A session that followed a replaced source follows the
+//!   new key. A replaced key heard again means both are live (one host announcing two sessions
+//!   of one name): it is added beside the other and both are kept, as two sources (rule 6).
+//!   Sources from different announcers are never replaced so.
 
 use std::collections::BTreeMap;
 
@@ -43,6 +50,13 @@ const CLOCK_CHANGED_MS: u64 = 10_000;
 pub const REJOIN_MISSING_MS: u64 = 30_000;
 /// Rule 16: the most sources held; a new one past this is not looked at.
 pub const MAX_SOURCES: usize = 1024;
+
+/// Rule 17: the announcer part of a SAP key ("sap <host> <session id>"), None for other keys.
+fn sap_announcer(key: &str) -> Option<&str> {
+    key.strip_prefix("sap ")?
+        .rsplit_once(' ')
+        .map(|(host, _)| host)
+}
 
 /// A stream's address: destination and port.
 type Address = (std::net::Ipv4Addr, u16);
@@ -100,8 +114,9 @@ pub struct State {
 /// A stream as discovery reports it. One source per announcement: `key` names the announcement
 /// (for SAP, the announcing host and the description's session id; for RAVENNA, the device and
 /// the name it lists the session under), and a new sighting under a known key replaces that
-/// announcer's earlier one, whatever its address. Sources of one name at one address (SAP and
-/// RAVENNA sightings of one stream) are one stream.
+/// announcer's earlier one, whatever its address; a SAP sighting under a new key also replaces
+/// its announcer's sources of the same name under other session ids (rule 17). Sources of one
+/// name at one address (SAP and RAVENNA sightings of one stream) are one stream.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sighting {
     pub stream: StreamInfo,
@@ -965,6 +980,9 @@ pub struct Resolver {
     sightings: u64,
     /// Rule 16: that sources were turned away has been said.
     full_said: bool,
+    /// Rule 17: keys replaced by a newer session of their announcer, newest last (at most
+    /// MAX_SOURCES): one heard again is live.
+    replaced: Vec<String>,
 }
 
 impl Resolver {
@@ -980,6 +998,7 @@ impl Resolver {
             device_present,
             sightings: 0,
             full_said: false,
+            replaced: Vec::new(),
         };
         let acts = r.evaluate_all(now_ms, Vec::new());
         (r, acts)
@@ -996,6 +1015,9 @@ impl Resolver {
         } = sighting;
         self.sightings += 1;
         let seen = self.sightings;
+        if !self.sources.iter().any(|s| s.key == key) {
+            self.replace_older_sessions(&key, &stream.name);
+        }
         let full = self.sources.len() >= MAX_SOURCES;
         match self.sources.iter_mut().find(|s| s.key == key) {
             Some(s) => {
@@ -1025,8 +1047,44 @@ impl Resolver {
         self.evaluate_all(now_ms, Vec::new())
     }
 
+    /// Rule 17: a new SAP key replaces the sources its announcer holds under other keys for the
+    /// same name, unless it was itself replaced before (then both are live). A session that
+    /// followed a replaced source follows the new key.
+    fn replace_older_sessions(&mut self, key: &str, name: &str) {
+        let Some(announcer) = sap_announcer(key) else {
+            return;
+        };
+        if let Some(at) = self.replaced.iter().position(|k| k == key) {
+            self.replaced.remove(at);
+            return;
+        }
+        let old: Vec<String> = self
+            .sources
+            .iter()
+            .filter(|s| {
+                s.key != key && s.stream.name == name && sap_announcer(&s.key) == Some(announcer)
+            })
+            .map(|s| s.key.clone())
+            .collect();
+        if old.is_empty() {
+            return;
+        }
+        self.sources.retain(|s| !old.contains(&s.key));
+        for sub in self.subs.values_mut() {
+            if let Some(j) = sub.joined.as_mut() {
+                if j.key.as_ref().is_some_and(|k| old.contains(k)) {
+                    j.key = Some(key.to_string());
+                }
+            }
+        }
+        self.replaced.extend(old);
+        let over = self.replaced.len().saturating_sub(MAX_SOURCES);
+        self.replaced.drain(..over);
+    }
+
     /// The announcement with this key went.
     pub fn lost(&mut self, now_ms: u64, key: &str) -> Vec<Action> {
+        self.replaced.retain(|k| k != key);
         let before = self.sources.len();
         self.sources.retain(|s| s.key != key);
         if self.sources.len() == before {
