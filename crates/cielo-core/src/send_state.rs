@@ -24,7 +24,9 @@
 //!   returns it reopens on PTP by itself (rule S7).
 //! - **S3, the clock.** The clock service says one of: no lock (Unlocked), following a master
 //!   on the network (Following), or the engine serving as the master itself, there being no
-//!   other (Serving). Following and Serving both time a send; Serving is flagged
+//!   other (Serving). A short loss of lock is not this machine's to hold: the engine says
+//!   Unlocked only once a lock had has been gone for 3 s (`PTP_LOSS_HOLD_MS` in the engine), so
+//!   a moment's loss closes nothing here. Following and Serving both time a send; Serving is flagged
 //!   `serving_clock`, said when it starts and when a master takes over. The time a send is timed
 //!   by may change (a new grandmaster, the served time seeded): Slewed, it carries on (said
 //!   once until the clock service next says something new, so slews cannot flood the history);

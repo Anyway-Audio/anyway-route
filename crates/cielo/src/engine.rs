@@ -178,6 +178,41 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
 /// A resolver action, with the feed map of the subscription it is for.
 type MappedAction = (Action, Option<Vec<Option<u16>>>);
 
+/// How long the PTP lock of the send domain may be gone before the sends are told there is no
+/// lock. A lock lost for a moment (a missed Sync, a grandmaster handing over) would otherwise
+/// withdraw every send timed by PTP and announce it again a moment later, and receivers would
+/// drop and rejoin it; meanwhile Paradiso's session holds the last clock model it had, and sends
+/// on it. A lock never had at start is no lock at once.
+pub const PTP_LOSS_HOLD_MS: u64 = 3_000;
+
+/// What the send machine was last told of the clock, with a loss of lock held for
+/// PTP_LOSS_HOLD_MS before it is told.
+#[derive(Debug, Default)]
+struct LockHold {
+    told: Option<PtpState>,
+    /// Since when the lock has been gone, while that is not yet told.
+    lost_since: Option<u64>,
+}
+
+impl LockHold {
+    /// What to tell the machine now that the clock service says `seen`, if anything.
+    fn next(&mut self, now_ms: u64, seen: PtpState) -> Option<PtpState> {
+        let had_lock = matches!(self.told, Some(PtpState::Following | PtpState::Serving));
+        let tell = if seen == PtpState::Unlocked && had_lock {
+            let since = *self.lost_since.get_or_insert(now_ms);
+            (now_ms.saturating_sub(since) >= PTP_LOSS_HOLD_MS).then_some(seen)
+        } else {
+            self.lost_since = None;
+            (self.told != Some(seen)).then_some(seen)
+        };
+        if let Some(told) = tell {
+            self.told = Some(told);
+            self.lost_since = None;
+        }
+        tell
+    }
+}
+
 /// How the engine reads the send interface's link; Paradiso's `net::link_kind`, but for tests.
 type LinkOf = Box<dyn Fn(Ipv4Addr) -> net::LinkKind + Send>;
 
@@ -193,7 +228,11 @@ struct Pass {
     send_at_ms: u64,
     /// What the core was last told of the link, the clock and the input device.
     link_told: Option<LinkKind>,
-    ptp_told: Option<PtpState>,
+    /// What the core was last told of the send domain's clock, holding a short loss.
+    ptp_hold: LockHold,
+    /// The send domain's clock as a test sets it, in place of a PTP service.
+    #[cfg(test)]
+    fake_ptp: Option<Arc<std::sync::Mutex<PtpState>>>,
     source_told: Option<Option<usize>>,
     /// The send domain's clock service, once started.
     send_ptp: Option<Arc<PtpService>>,
@@ -366,6 +405,13 @@ impl Pass {
     fn apply_send(&mut self, action: &SendAction) {
         match action {
             SendAction::Open { spec } => {
+                #[cfg(test)]
+                if self.fake_ptp.is_some() {
+                    if let Err(why) = self.sends.open(spec, None) {
+                        self.send_died(spec, why);
+                    }
+                    return;
+                }
                 let ptp = match spec.clock {
                     SendClock::Ptp { domain } => match self.runner.ptp_service(domain) {
                         Ok(service) => Some(service),
@@ -489,10 +535,14 @@ impl Pass {
             }
             None => (PtpState::Unlocked, None),
         };
+        #[cfg(test)]
+        let (state, grandmaster) = match &self.fake_ptp {
+            Some(fake) => (*fake.lock().unwrap(), None),
+            None => (state, grandmaster),
+        };
         let now = self.now_ms();
-        if self.ptp_told != Some(state) {
-            lock(&self.core).send_clock(now, unix_ms(), state);
-            self.ptp_told = Some(state);
+        if let Some(told) = self.ptp_hold.next(now, state) {
+            lock(&self.core).send_clock(now, unix_ms(), told);
         }
         if state == PtpState::Following {
             if let (Some(was), Some(is)) = (self.grandmaster, grandmaster) {
@@ -629,7 +679,9 @@ impl Pass {
             link_of: Box::new(net::link_kind),
             send_at_ms: 0,
             link_told: None,
-            ptp_told: None,
+            ptp_hold: LockHold::default(),
+            #[cfg(test)]
+            fake_ptp: None,
             source_told: None,
             send_ptp: None,
             grandmaster: None,
@@ -888,6 +940,7 @@ mod tests {
 
     use std::sync::atomic::AtomicU8;
     use std::sync::Mutex;
+    use std::time::Instant;
 
     use cielo_core::core::NewPatch;
     use cielo_core::send_state::{Close, SendFine};
@@ -1375,5 +1428,82 @@ mod tests {
         assert_eq!(closes_of_a, 2, "not tried again: {calls:?}");
         assert!(calls.contains(&format!("close {c} Withdraw")), "{calls:?}");
         assert!(fake.path.world().opened.iter().all(|s| s.id != a));
+    }
+
+    #[test]
+    fn a_loss_of_lock_is_held_three_seconds_before_the_sends_are_told() {
+        let mut hold = LockHold::default();
+        // Never locked: no lock at once.
+        assert_eq!(hold.next(0, PtpState::Unlocked), Some(PtpState::Unlocked));
+        assert_eq!(hold.next(10, PtpState::Unlocked), None);
+        assert_eq!(
+            hold.next(20, PtpState::Following),
+            Some(PtpState::Following)
+        );
+        // A flicker of one pass: nothing.
+        assert_eq!(hold.next(70, PtpState::Unlocked), None);
+        assert_eq!(hold.next(120, PtpState::Following), None);
+        // 2.9 s without, then back: nothing.
+        assert_eq!(hold.next(1_000, PtpState::Unlocked), None);
+        assert_eq!(hold.next(3_899, PtpState::Unlocked), None);
+        assert_eq!(hold.next(3_900, PtpState::Following), None);
+        // 3.1 s without: no lock; then back: following.
+        assert_eq!(hold.next(5_000, PtpState::Unlocked), None);
+        assert_eq!(hold.next(7_999, PtpState::Unlocked), None);
+        assert_eq!(
+            hold.next(8_100, PtpState::Unlocked),
+            Some(PtpState::Unlocked)
+        );
+        assert_eq!(hold.next(8_200, PtpState::Unlocked), None);
+        assert_eq!(
+            hold.next(8_300, PtpState::Following),
+            Some(PtpState::Following)
+        );
+        assert_eq!(PTP_LOSS_HOLD_MS, 3_000);
+    }
+
+    #[test]
+    fn a_send_rides_out_a_short_loss_of_lock_and_stops_after_a_long_one() {
+        let rules = SendRules {
+            allow_wifi: false,
+            clock: SendClock::Ptp { domain: 0 },
+        };
+        let mut fake = Fake::new("lock-hold", rules, Some(2));
+        let ptp = Arc::new(Mutex::new(PtpState::Following));
+        fake.pass.fake_ptp = Some(ptp.clone());
+        fake.pass();
+        assert_eq!(fake.calls(), ["open 1 g1"]);
+        fake.path.world().sent = 5;
+        fake.pass();
+        assert_eq!(fake.fine(), SendFine::Sending);
+        // One pass without a lock: nothing closes, nothing is announced anew.
+        *ptp.lock().unwrap() = PtpState::Unlocked;
+        fake.pass();
+        *ptp.lock().unwrap() = PtpState::Following;
+        fake.pass();
+        assert!(fake.calls().is_empty());
+        assert_eq!(fake.fine(), SendFine::Sending);
+        // A long loss: closed after the hold, with the reason as before.
+        *ptp.lock().unwrap() = PtpState::Unlocked;
+        let lost = Instant::now();
+        let closed = loop {
+            // Packets keep leaving, on the last clock model.
+            fake.path.world().sent += 1;
+            fake.pass();
+            let calls = fake.calls();
+            if !calls.is_empty() {
+                break (calls, lost.elapsed());
+            }
+            assert!(lost.elapsed() < Duration::from_secs(5), "never closed");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(closed.0, ["close 1 Withdraw"]);
+        assert!(closed.1 >= Duration::from_millis(2_900), "{:?}", closed.1);
+        assert_eq!(fake.fine(), SendFine::NoClock);
+        assert!(fake.lines().iter().any(|l| l == "waiting for a PTP clock"));
+        // The lock back: opened again.
+        *ptp.lock().unwrap() = PtpState::Following;
+        fake.pass();
+        assert_eq!(fake.calls(), ["open 1 g2"]);
     }
 }

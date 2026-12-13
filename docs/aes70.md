@@ -166,7 +166,9 @@ not wait to hear the network first), with its stored session id, group and port,
 over SAP. Each channel carries the input its map names, in the map's order. It is timed by PTP
 domain 0 on a wired link; on Wi-Fi, or a link whose kind the system does not say, it is not sent
 (needs a wired network) unless the engine was started to allow that, and then it is sent on the
-engine's own clock and flagged high latency. It is opened again by itself when a wired link
+engine's own clock and flagged high latency. A PTP lock lost for less than 3 s changes nothing (the
+send goes on, on the last clock it had); lost for longer, the send stops (no PTP clock) and is
+withdrawn, and it is opened again when the lock returns. It is opened again by itself when a wired link
 returns, when the input device comes back, and every 5 s while it has failed. A rename, a new
 pick of inputs or a new clock opens it again on the same session and group, without withdrawing
 it first; disabling it, deleting it, a new address and anything else that stops it withdraws its
