@@ -81,7 +81,7 @@ One stream the engine sends from the input device.
 | `session_id` | The SDP session id (the number in the `o=` line), 1 to 4294967295, made once and never changed. Two sends never have one. |
 | `name` | The stream's session name (the SDP `s=` line). Only a rename changes it; renaming the engine does not. Two sends never have one name. |
 | `enabled` | Whether the engine should send it. |
-| `group` | The IPv4 multicast group (a file with any other address cannot be read), picked once from 239.69.0.1 to 239.69.255.254 so that no other send has it, and never changed. Two sends never have one. |
+| `group` | The IPv4 multicast group (a file with any other address cannot be read), picked from 239.69.0.1 to 239.69.255.254 so that no other send has it and no stream the engine has seen announced uses it. It never changes by itself: only a person re-picking it (over AES70, see [aes70.md](aes70.md)) gives it a new one, picked the same way. Two sends never have one. |
 | `port` | The UDP port, 1 to 65535. Cielo makes it 5004. |
 | `sources` | The inputs the stream carries, 1-based, in the order of its channels: 1 to 8 of them, each an input in `inputs`. An input may be picked by more than one send, and the same input may appear more than once in one send. |
 | `[send.format]` | `encoding` (`"L24"`), `sample_rate` (48000) and `frames_per_packet` (48, which is 1 ms at 48 kHz). Any field left out takes that value. A format this Cielo cannot send is kept as it is, not refused. |

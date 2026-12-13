@@ -68,7 +68,7 @@
 //!   (fine state and flags) changed, and a Say alone for one with something to say without a
 //!   change; nothing is said again while it stays so, however often it is told or ticked.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 
 use crate::patch::{Format, SendStream};
@@ -852,6 +852,12 @@ impl SendMachine {
 
     pub fn state(&self, id: u32) -> Option<&SendState> {
         self.sends.get(&id).map(|s| &s.state)
+    }
+
+    /// S4: the groups of the announcements held, of every origin (this engine's own too), for
+    /// picking a group no announced stream uses.
+    pub fn announced_groups(&self) -> BTreeSet<Ipv4Addr> {
+        self.world.announced.iter().map(|a| a.group).collect()
     }
 
     /// S8.

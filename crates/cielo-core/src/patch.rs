@@ -5,6 +5,7 @@
 //! The patch: which streams the engine receives and which output each channel goes to.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
 
 pub const PATCH_VERSION: u32 = 2;
@@ -439,15 +440,23 @@ impl Patch {
         }
     }
 
-    /// A group in 239.69.0.1 to 239.69.255.254 that no send uses, counting on from a place
-    /// `random` chose, so it ends even when many are taken.
-    pub fn pick_group(&self, random: &mut dyn FnMut() -> u32) -> Ipv4Addr {
+    /// A group in 239.69.0.1 to 239.69.255.254 that no send uses and no stream in `announced`
+    /// (the groups seen announced on the network) uses, counting on from a place `random`
+    /// chose, so it ends even when many are taken. Should every group be taken (more than the
+    /// announcements held and the sends allowed can take), the first no send uses.
+    pub fn pick_group(
+        &self,
+        announced: &BTreeSet<Ipv4Addr>,
+        random: &mut dyn FnMut() -> u32,
+    ) -> Ipv4Addr {
         const SPAN: u32 = 256 * 254;
         let start = random() % SPAN;
         let group = |n: u32| Ipv4Addr::new(239, 69, (n / 254) as u8, (n % 254) as u8 + 1);
-        (0..SPAN)
-            .map(|k| group((start + k) % SPAN))
-            .find(|g| !self.sends.iter().any(|s| s.group == *g))
+        let sends_free = |g: &Ipv4Addr| !self.sends.iter().any(|s| s.group == *g);
+        let mut all = (0..SPAN).map(|k| group((start + k) % SPAN));
+        all.clone()
+            .find(|g| sends_free(g) && !announced.contains(g))
+            .or_else(|| all.find(sends_free))
             .unwrap_or_else(|| group(start))
     }
 
@@ -1022,23 +1031,44 @@ mod tests {
 
     #[test]
     fn a_group_is_picked_in_the_range_and_not_one_in_use() {
+        let none = BTreeSet::new();
         let mut p = with_inputs(2);
-        let g = p.pick_group(&mut || 0);
+        let g = p.pick_group(&none, &mut || 0);
         assert_eq!(g, Ipv4Addr::new(239, 69, 0, 1));
         p.add_send(SendStream {
             group: g,
             ..send(1, "a", UID_A, 7, 1)
         })
         .unwrap();
-        assert_eq!(p.pick_group(&mut || 0), Ipv4Addr::new(239, 69, 0, 2));
-        let last = p.pick_group(&mut || u32::MAX);
+        assert_eq!(p.pick_group(&none, &mut || 0), Ipv4Addr::new(239, 69, 0, 2));
+        let last = p.pick_group(&none, &mut || u32::MAX);
         let o = last.octets();
         assert_eq!((o[0], o[1]), (239, 69));
         assert!(!(o[2] == 0 && o[3] == 0) && o[3] != 255, "{last}");
         for r in [1u32, 12345, 65023, 65024, 65025, u32::MAX] {
-            let g = p.pick_group(&mut || r).octets();
+            let g = p.pick_group(&none, &mut || r).octets();
             assert!(g[3] >= 1 && g[3] <= 254, "{g:?}");
         }
+    }
+
+    #[test]
+    fn a_group_seen_in_an_announcement_is_not_picked() {
+        let mut p = with_inputs(2);
+        p.add_send(send(1, "a", UID_A, 7, 1)).unwrap();
+        let announced: BTreeSet<Ipv4Addr> = [2, 3, 4]
+            .into_iter()
+            .map(|n| Ipv4Addr::new(239, 69, 0, n))
+            .collect();
+        assert_eq!(
+            p.pick_group(&announced, &mut || 0),
+            Ipv4Addr::new(239, 69, 0, 5)
+        );
+        // Groups outside the range picked from change nothing.
+        let elsewhere: BTreeSet<Ipv4Addr> = [Ipv4Addr::new(239, 1, 2, 3)].into();
+        assert_eq!(
+            p.pick_group(&elsewhere, &mut || 0),
+            Ipv4Addr::new(239, 69, 0, 2)
+        );
     }
 
     #[test]

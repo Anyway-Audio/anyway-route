@@ -385,7 +385,7 @@ endpoint = 3
         p.inputs = vec!["In 1".into(), "In 2".into()];
         let uid = crate::ident::new_uid();
         let session_id = crate::ident::new_session_id(&[]);
-        let group = p.pick_group(&mut || 12_345);
+        let group = p.pick_group(&Default::default(), &mut || 12_345);
         p.add_send(SendStream {
             id: p.next_id(),
             uid: uid.clone(),

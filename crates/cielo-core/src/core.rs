@@ -7,6 +7,7 @@
 //! consequence (a state shown, a line of history, a session to start or stop) is recorded.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::Ipv4Addr;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -225,7 +226,8 @@ impl Core {
                         settled.inputs = fresh(&new).inputs;
                         settled.input_device = new.input_device.clone();
                     }
-                    let lines = settle_default_send(&mut settled, &send_name, true);
+                    let lines =
+                        settle_default_send(&mut settled, &send_name, true, &BTreeSet::new());
                     if settled != p {
                         match store.save(&settled) {
                             Ok(()) => {
@@ -246,7 +248,8 @@ impl Core {
             Loaded::Absent => {
                 let mut p = fresh(&new);
                 let mut settled = p.clone();
-                let lines = settle_default_send(&mut settled, &send_name, inputs_known);
+                let lines =
+                    settle_default_send(&mut settled, &send_name, inputs_known, &BTreeSet::new());
                 match store.save(&settled) {
                     Ok(()) => {
                         p = settled;
@@ -535,9 +538,11 @@ impl Core {
 
     /// Adds a send: its id comes from `patch().next_id()`, and its uid, session id and group
     /// are made here, once, and never change. Returns the id.
+    /// The group is one no send uses and no stream announced on the network uses.
     pub fn add_send(&mut self, now_ms: u64, unix_ms: u64, s: NewSend) -> Result<u32, Refused> {
         let mut copy = self.patch.clone();
-        let send = make_send(&copy, s);
+        let announced = self.sends.announced_groups();
+        let send = make_send(&copy, s, &announced, &mut || random_u64() as u32);
         let id = send.id;
         copy.add_send(send)?;
         self.commit(unix_ms, copy)?;
@@ -599,6 +604,26 @@ impl Core {
         name: String,
     ) -> Result<(), Refused> {
         self.edit_send(now_ms, unix_ms, id, |s| s.name = name)
+    }
+
+    /// A person re-picks a send's group: a new one, picked as at creation (no send uses it, no
+    /// stream announced on the network uses it), saved; the only edit besides creation that
+    /// sets a group. The port, uid, session id and name stay. Returns the new group.
+    pub fn repick_send_group(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        id: u32,
+    ) -> Result<Ipv4Addr, Refused> {
+        if self.patch.send(id).is_none() {
+            return Err(PatchError::UnknownId(id).into());
+        }
+        let announced = self.sends.announced_groups();
+        let group = self
+            .patch
+            .pick_group(&announced, &mut || random_u64() as u32);
+        self.edit_send(now_ms, unix_ms, id, |s| s.group = group)?;
+        Ok(group)
     }
 
     pub fn set_send_sources(
@@ -738,7 +763,8 @@ impl Core {
         let mut copy = self.patch.clone();
         let count = names.len();
         copy.inputs = names;
-        let lines = settle_default_send(&mut copy, &self.send_name, true);
+        let announced = self.sends.announced_groups();
+        let lines = settle_default_send(&mut copy, &self.send_name, true, &announced);
         if copy == self.patch {
             return Ok(());
         }
@@ -897,12 +923,18 @@ fn clean_send_name(name: &str) -> String {
         .collect()
 }
 
-/// Settles the default send of a patch that has not decided it (see
+/// Settles the default send of a patch that has not decided it (its group not one in `announced`,
+/// which is empty at open: nothing has been heard yet) (see
 /// `Patch::default_send_decided`): with inputs known and none, decides against it (said); with
 /// inputs and a name, makes it (inputs 1 and 2, or 1 alone) unless the patch already holds a
 /// send, in which case it only decides, saying nothing; otherwise waits. Returns the history
 /// lines. A patch that is decided is left as it is, for good.
-fn settle_default_send(p: &mut Patch, name: &str, inputs_known: bool) -> Vec<String> {
+fn settle_default_send(
+    p: &mut Patch,
+    name: &str,
+    inputs_known: bool,
+    announced: &BTreeSet<Ipv4Addr>,
+) -> Vec<String> {
     if p.default_send_decided || !inputs_known {
         return Vec::new();
     }
@@ -926,6 +958,8 @@ fn settle_default_send(p: &mut Patch, name: &str, inputs_known: bool) -> Vec<Str
             sources,
             enabled: true,
         },
+        announced,
+        &mut || random_u64() as u32,
     );
     let line = format!(
         "made the default send \"{}\" of inputs {:?} to {}:{}",
@@ -944,8 +978,13 @@ fn settle_default_send(p: &mut Patch, name: &str, inputs_known: bool) -> Vec<Str
 }
 
 /// A send made from what a controller gave: the next id, and a uid, session id and group no
-/// other send has.
-fn make_send(patch: &Patch, s: NewSend) -> SendStream {
+/// other send has; the group is not one in `announced` either (see `Patch::pick_group`).
+fn make_send(
+    patch: &Patch,
+    s: NewSend,
+    announced: &BTreeSet<Ipv4Addr>,
+    random: &mut dyn FnMut() -> u32,
+) -> SendStream {
     let taken: Vec<u64> = patch.sends.iter().map(|o| o.session_id).collect();
     SendStream {
         id: patch.next_id(),
@@ -953,7 +992,7 @@ fn make_send(patch: &Patch, s: NewSend) -> SendStream {
         session_id: new_session_id(&taken),
         name: s.name,
         enabled: s.enabled,
-        group: patch.pick_group(&mut || random_u64() as u32),
+        group: patch.pick_group(announced, random),
         port: SEND_PORT,
         sources: s.sources,
         format: Format::default(),

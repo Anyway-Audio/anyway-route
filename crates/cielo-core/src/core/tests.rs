@@ -1233,7 +1233,7 @@ fn a_default_send_that_cannot_be_made_leaves_the_store_undecided_and_says_so() {
     // The id counter is at its top, so no send can be added: not reachable through the
     // Core's edits (the settle step runs only with no send, and a name that is clean).
     p.last_id = u32::MAX;
-    let lines = settle_default_send(&mut p, "host", true);
+    let lines = settle_default_send(&mut p, "host", true, &BTreeSet::new());
     assert!(!p.default_send_decided && p.sends.is_empty());
     assert_eq!(lines.len(), 1);
     assert!(lines[0].contains("could not be made"), "{lines:?}");
@@ -1523,4 +1523,114 @@ fn a_default_send_made_when_inputs_arrive_is_told_to_the_send_machine() {
     let id = c.patch().sends[0].id;
     assert_eq!(c.send_state(id).unwrap().fine, SendFine::Opening);
     assert_eq!(send_opens(&c.take_send_actions()), vec![id]);
+}
+
+fn announcement(key: &str, session_id: u64, group: Ipv4Addr) -> Announced {
+    Announced {
+        key: key.into(),
+        session_id,
+        group,
+        port: SEND_PORT,
+    }
+}
+
+#[test]
+fn a_repicked_group_is_saved_free_of_announcements_and_reopens_the_send() {
+    let d = Dir::new("repick");
+    let mut c = open_sends(&d, 2);
+    ready_to_send(&mut c, 0);
+    c.take_send_actions();
+    let old = c.patch().send(1).unwrap().clone();
+    // Another origin takes the send's group and port: Conflict, and the address stays.
+    c.send_announced(1, 1_000, announcement("sap other", 99, old.group));
+    assert_eq!(c.send_state(1).unwrap().fine, SendFine::Conflict);
+    assert_eq!(c.patch().send(1).unwrap().group, old.group);
+    for (i, n) in (1..=50u8).enumerate() {
+        c.send_announced(
+            1,
+            1_000,
+            announcement(
+                &format!("k{i}"),
+                200 + i as u64,
+                Ipv4Addr::new(239, 69, 7, n),
+            ),
+        );
+    }
+    c.take_send_actions();
+    c.take_notices();
+
+    let group = c.repick_send_group(2, 2_000, 1).unwrap();
+    assert_ne!(group, old.group);
+    assert!(c.sends.announced_groups().iter().all(|g| *g != group));
+    let file = saved(&d);
+    let s = file.send(1).unwrap();
+    // Only the group changes: uid, session, name, port and sources stay.
+    assert_eq!(
+        *s,
+        SendStream {
+            group,
+            ..old.clone()
+        }
+    );
+    assert_eq!(c.send_state(1).unwrap().fine, SendFine::Opening);
+    let acts = c.take_send_actions();
+    assert_eq!(send_opens(&acts), vec![1]);
+    let SendAction::Open { spec } = acts
+        .iter()
+        .find(|a| matches!(a, SendAction::Open { .. }))
+        .unwrap()
+    else {
+        unreachable!()
+    };
+    assert_eq!((spec.group, spec.port), (group, SEND_PORT));
+    assert!(c.take_notices().contains(&Notice::Sends));
+    assert!(c.history().newest(5).iter().any(
+        |e| e.subscription == 1 && e.line.contains(&format!("now sent to {group}:{SEND_PORT}"))
+    ));
+
+    // An unknown send, and a save that fails, change nothing.
+    assert_eq!(
+        c.repick_send_group(3, 3_000, 9),
+        Err(Refused::Patch(PatchError::UnknownId(9)))
+    );
+    let before = c.patch().clone();
+    break_folder(&d);
+    assert!(matches!(
+        c.repick_send_group(3, 3_000, 1),
+        Err(Refused::NotSaved(_))
+    ));
+    assert_eq!(*c.patch(), before);
+}
+
+#[test]
+fn a_new_send_is_given_a_group_no_announcement_uses() {
+    let d = Dir::new("newgroup");
+    let mut c = open_sends(&d, 2);
+    // The default send has 239.69.x.y somewhere; announce the first 200 groups of the range.
+    for i in 0..200u32 {
+        let g = Ipv4Addr::new(239, 69, (i / 254) as u8, (i % 254) as u8 + 1);
+        c.send_announced(
+            0,
+            1_000,
+            announcement(&format!("k{i}"), 500 + u64::from(i), g),
+        );
+    }
+    let taken = c.sends.announced_groups();
+    assert_eq!(taken.len(), 200);
+    // Picked from the start of the range, the first group past them that no send has.
+    let s = make_send(c.patch(), new_send("Send", &[1]), &taken, &mut || 0);
+    let default = c.patch().sends[0].group;
+    let want = if default == Ipv4Addr::new(239, 69, 0, 201) {
+        Ipv4Addr::new(239, 69, 0, 202)
+    } else {
+        Ipv4Addr::new(239, 69, 0, 201)
+    };
+    assert_eq!(s.group, want);
+    // Through the core, with its own random start.
+    for n in 0..10 {
+        let id = c
+            .add_send(1, 1_000, new_send(&format!("Send {n}"), &[1]))
+            .unwrap();
+        assert!(!taken.contains(&c.patch().send(id).unwrap().group));
+    }
 }
