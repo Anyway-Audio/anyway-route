@@ -414,6 +414,13 @@ impl Pass {
     /// is nothing to do: a Paradiso session rejoins the present by itself when its clock steps,
     /// and counts it.
     fn apply_sends(&mut self, actions: Vec<SendAction>) {
+        // An open held for a send that is closed in this very pass is no longer wanted: it would
+        // go out ahead of the close.
+        for action in &actions {
+            if let SendAction::Close { id, .. } = action {
+                self.held_opens.remove(id);
+            }
+        }
         self.release_held_opens();
         for action in actions {
             let fault = match catch_unwind(AssertUnwindSafe(|| self.apply_send(&action))) {
@@ -1874,5 +1881,24 @@ mod tests {
             "{:?}",
             flat_from.elapsed()
         );
+    }
+
+    #[test]
+    fn an_open_held_for_a_send_closed_in_the_same_pass_is_not_issued() {
+        let (mut fake, ptp) = locked_sending("hold-open-closed");
+        *ptp.lock().unwrap() = PtpState::Unlocked;
+        fake.pass();
+        rename(&fake, "Example Renamed");
+        fake.pass();
+        assert_eq!(fake.calls(), ["close 1 LeaveAnnounced"]);
+        // In one pass the lock is back and the send is deleted: its held open must not go out
+        // before (or after) the close.
+        *ptp.lock().unwrap() = PtpState::Following;
+        let now = fake.pass.now_ms();
+        lock(&fake.pass.core).remove_send(now, 1_000, 1).unwrap();
+        fake.pass();
+        assert_eq!(fake.calls(), ["close 1 Withdraw"]);
+        fake.pass();
+        assert!(fake.calls().is_empty());
     }
 }
