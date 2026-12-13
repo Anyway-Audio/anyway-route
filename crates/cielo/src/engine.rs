@@ -359,15 +359,23 @@ impl Pass {
                 std::thread::sleep(Duration::from_millis(self.options.tick_ms));
             }
         }
-        // The last counts, then the final ones said, before the sessions stop.
-        if let Err(panic) = catch_unwind(AssertUnwindSafe(|| self.report())) {
+        // The last counts, read without starting anything, then the final ones said, before
+        // the sessions stop.
+        let last = catch_unwind(AssertUnwindSafe(|| {
+            let samples = self.runner.samples();
+            let (now, unix) = (self.now_ms(), unix_ms());
+            let mut core = lock(&self.core);
+            for (id, sample) in &samples {
+                core.sample(now, unix, *id, sample);
+            }
+            core.stopping(now, unix);
+        }));
+        if let Err(panic) = last {
             self.say(format!(
                 "the engine recovered from a fault: {}",
                 panic_text(panic.as_ref())
             ));
         }
-        let now = self.now_ms();
-        lock(&self.core).stopping(now, unix_ms());
         self.runner.stop_all();
     }
 }

@@ -522,6 +522,21 @@ impl Runner {
         reports
     }
 
+    /// What each session and its player have counted now, starting nothing (a join held for a
+    /// PTP lock stays held, a feed the sink was busy for is not added): for the last counts on
+    /// the way down.
+    pub fn samples(&mut self) -> Vec<(u32, Sample)> {
+        let now_ns = local_now_ns();
+        let ptp = &self.ptp;
+        self.held
+            .iter_mut()
+            .map(|(id, held)| {
+                let service = held.domain.and_then(|d| ptp.get(&d)).cloned();
+                (*id, report(held, service.as_deref(), now_ns).1)
+            })
+            .collect()
+    }
+
     /// What each session and its player had counted at the last `reports`, one per report:
     /// for the core, before it is given the reports.
     pub fn take_samples(&mut self) -> Vec<(u32, Sample)> {
@@ -1440,6 +1455,60 @@ mod tests {
         let again = runner.take_samples();
         assert_ne!(again[0].1.session, sample.session);
         assert_ne!(again[0].1.feed, sample.feed);
+        runner.stop_all();
+    }
+
+    #[test]
+    fn the_last_counts_on_the_way_down_add_no_feed() {
+        let Some(interface) = interface() else { return };
+        let sink = TestSink::new(2, RATE);
+        let busy = Arc::new(AtomicUsize::new(1));
+        let opener: SinkOpener = {
+            let (sink, busy) = (sink.clone(), busy.clone());
+            Box::new(move || {
+                Ok(Box::new(BusySink {
+                    sink: sink.clone(),
+                    busy: busy.clone(),
+                }) as Box<dyn Sink>)
+            })
+        };
+        let mut runner = Runner::new(interface, opener);
+        let stream = unsent(interface, "cielo runner way down", 17, 5127);
+        runner
+            .apply(&join(&stream), Some(vec![Some(0), None]))
+            .unwrap();
+        // The sink was busy: a report would add the feed now; the last counts must not.
+        let counted = runner.samples();
+        assert_eq!(counted.len(), 1);
+        assert_eq!(counted[0].1.feed, 0);
+        assert_eq!(sink.feeds(), 0, "a feed was added on the way down");
+        report(&mut runner);
+        assert_eq!(sink.feeds(), 1);
+        runner.stop_all();
+    }
+
+    #[test]
+    fn the_last_counts_on_the_way_down_start_no_held_join() {
+        let Some(interface) = interface() else { return };
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        let wait = Action::Join {
+            id: 1,
+            stream: ptp_named(interface),
+            wait_for_ptp_ms: 50,
+            stream_clock: false,
+        };
+        if let Err(e) = runner.apply(&wait, Some(vec![Some(0), None])) {
+            eprintln!("{e}: skipped");
+            runner.stop_all();
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        // Its wait is over, but only reports start it: these counts are read only.
+        let counted = runner.samples();
+        assert_eq!(counted.len(), 1);
+        assert_eq!(counted[0].1.session, 0, "a session was started");
+        assert!(runner.held[&1].session.is_none());
         runner.stop_all();
     }
 
