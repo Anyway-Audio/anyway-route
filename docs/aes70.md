@@ -161,6 +161,20 @@ The state of a send:
 
 The extension tells these apart (see "A send's state").
 
+**What the engine does with a send.** An enabled send is opened at once at start (the engine does
+not wait to hear the network first), with its stored session id, group and port, and announced
+over SAP. Each channel carries the input its map names, in the map's order. It is timed by PTP
+domain 0 on a wired link; on Wi-Fi, or a link whose kind the system does not say, it is not sent
+(needs a wired network) unless the engine was started to allow that, and then it is sent on the
+engine's own clock and flagged high latency. It is opened again by itself when a wired link
+returns, when the input device comes back, and every 5 s while it has failed. A rename, a new
+pick of inputs or a new clock opens it again on the same session and group, without withdrawing
+it first; disabling it, deleting it, a new address and anything else that stops it withdraws its
+announcement at once, and so does stopping the engine. After a restart it is the same session at
+the same address to receivers (a new machine address makes it a new session to them, as SAP
+knows a session by its origin). "Serving as the PTP master" (flag 8) is never set yet: the
+engine follows a PTP master and does not serve as one.
+
 ## Adaptation data
 
 The stream an endpoint receives is named in its adaptation data, as UTF-8 text:

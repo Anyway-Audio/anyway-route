@@ -80,3 +80,15 @@ Reported delay: about 311 ms on both subscriptions.
 ### Noticed
 
 - At start, the history lines "joining the last known description" are printed before the lines that name the device, the patch file and the AES70 address.
+
+## Sending: not yet run on hardware
+
+The engine's sends are tested only on one machine's own network interface, with a
+test tone for a source and a second engine receiving on the same machine. Not yet run:
+
+- a send from a real sound device's input (`paradiso_audio::Input` and the capture delay of 25 ms);
+- a send timed by a real PTP master, a grandmaster changing, or the clock stepping;
+- a hardware receiver (a Dante device in AES67 mode, Dante Controller listing the stream);
+- the Wi-Fi refusal on a real Wi-Fi interface, and the recovery when a cable is plugged in;
+- an input device unplugged and plugged in while sending;
+- several sends at once for an hour, and the real-time scheduling of the send threads.
