@@ -925,6 +925,12 @@ impl Core {
         self.apply_sends(unix_ms, acts);
     }
 
+    /// The engine holds a send's open back for a moment (the clock's lock is lost and being
+    /// waited for): the send waits Opening and does not fail as a stall.
+    pub fn send_open_waits(&mut self, now_ms: u64, id: u32) {
+        self.sends.open_waits(now_ms, id);
+    }
+
     /// What the runner observed of an open send.
     pub fn send_report(&mut self, now_ms: u64, unix_ms: u64, id: u32, report: SendReport) {
         let acts = self.sends.report(now_ms, id, report);

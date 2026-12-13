@@ -49,7 +49,8 @@
 //!   with no rise in `sent` (from the open, a resync, or the last rise): it is closed leaving the
 //!   description announced, and opened again every [`RETRY_MS`] while it stays failed. The
 //!   failure is said once per streak; the retries are silent and the state stays Failed until a
-//!   packet leaves ("sending again"). Packets reported failed with none leaving since are
+//!   packet leaves ("sending again"). An open the engine holds back for a moment (it says so
+//!   with `open_waits`, at each pass) is waited for, not a stall. Packets reported failed with none leaving since are
 //!   flagged `packets_failing`, said when it starts and when it ends. Each open has a
 //!   generation (1, 2, ... per send, in `SendSpec` and `SendReport`); a report from another
 //!   open is late and changes nothing, and a report of no open path (`open` false) is a death.
@@ -860,6 +861,15 @@ impl SendMachine {
             return Vec::new();
         }
         self.evaluate_all(now_ms, Vec::new())
+    }
+
+    /// S6: the engine holds this send's open back (the clock service has no lock for a moment
+    /// and Paradiso would refuse it), and says so at each pass: its wait is not a stall. The
+    /// stall is counted from the last time said. It does nothing for a send with no open.
+    pub fn open_waits(&mut self, now_ms: u64, id: u32) {
+        if let Some(o) = self.sends.get_mut(&id).and_then(|s| s.open.as_mut()) {
+            o.since_ms = now_ms;
+        }
     }
 
     /// S6: stalls and retries.

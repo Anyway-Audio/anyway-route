@@ -218,6 +218,17 @@ impl LockHold {
         }
         tell
     }
+
+    /// The lock of a send domain that was told held is gone, and the machine not yet told so:
+    /// the hold is running.
+    fn holding(&self) -> bool {
+        self.lost_since.is_some()
+    }
+
+    /// The machine was last told it has a clock to send by.
+    fn clock_told(&self) -> bool {
+        matches!(self.told, Some(PtpState::Following | PtpState::Serving))
+    }
 }
 
 /// How the engine reads the send interface's link; Paradiso's `net::link_kind`, but for tests.
@@ -237,6 +248,9 @@ struct Pass {
     link_told: Option<LinkKind>,
     /// What the core was last told of the send domain's clock, holding a short loss.
     ptp_hold: LockHold,
+    /// Opens of PTP-timed sends kept back while the lock-loss hold runs, by send id (the newest
+    /// of each): issued when the lock is back, dropped when the machine is told there is no lock.
+    held_opens: BTreeMap<u32, SendSpec>,
     /// The send domain's clock as a test sets it, in place of a PTP service.
     #[cfg(test)]
     fake_ptp: Option<Arc<std::sync::Mutex<PtpState>>>,
@@ -400,6 +414,7 @@ impl Pass {
     /// is nothing to do: a Paradiso session rejoins the present by itself when its clock steps,
     /// and counts it.
     fn apply_sends(&mut self, actions: Vec<SendAction>) {
+        self.release_held_opens();
         for action in actions {
             let fault = match catch_unwind(AssertUnwindSafe(|| self.apply_send(&action))) {
                 Ok(()) => continue,
@@ -409,9 +424,42 @@ impl Pass {
         }
     }
 
+    /// Opens kept back in the lock-loss hold: gone once the machine is told there is no lock
+    /// (it closes those sends, and opens them when a lock returns); issued once the lock is back.
+    fn release_held_opens(&mut self) {
+        if self.held_opens.is_empty() {
+            return;
+        }
+        if self.ptp_hold.holding() {
+            // Waiting is not a stall: the machine is told at each pass.
+            let now = self.now_ms();
+            let mut core = lock(&self.core);
+            for id in self.held_opens.keys() {
+                core.send_open_waits(now, *id);
+            }
+            return;
+        }
+        let held = std::mem::take(&mut self.held_opens);
+        if !self.ptp_hold.clock_told() {
+            return;
+        }
+        for spec in held.into_values() {
+            let action = SendAction::Open { spec };
+            if let Err(panic) = catch_unwind(AssertUnwindSafe(|| self.apply_send(&action))) {
+                self.mend(&action, panic_text(panic.as_ref()));
+            }
+        }
+    }
+
     fn apply_send(&mut self, action: &SendAction) {
         match action {
             SendAction::Open { spec } => {
+                // The clock service has no lock while the hold runs, and Paradiso refuses an open
+                // without one (the send would read Failed until the hold ended): wait.
+                if matches!(spec.clock, SendClock::Ptp { .. }) && self.ptp_hold.holding() {
+                    self.held_opens.insert(spec.id, spec.clone());
+                    return;
+                }
                 #[cfg(test)]
                 if self.fake_ptp.is_some() {
                     if let Err(why) = self.sends.open(spec, None) {
@@ -430,7 +478,10 @@ impl Pass {
                     self.send_died(spec, why);
                 }
             }
-            SendAction::Close { id, how } => self.sends.close(*id, *how),
+            SendAction::Close { id, how } => {
+                self.held_opens.remove(id);
+                self.sends.close(*id, *how)
+            }
             _ => {}
         }
     }
@@ -716,6 +767,7 @@ impl Pass {
             send_at_ms: 0,
             link_told: None,
             ptp_hold: LockHold::default(),
+            held_opens: BTreeMap::new(),
             #[cfg(test)]
             fake_ptp: None,
             source_told: None,
@@ -1566,5 +1618,173 @@ mod tests {
         *ptp.lock().unwrap() = PtpState::Following;
         fake.pass();
         assert_eq!(fake.calls(), ["open 1 g2"]);
+    }
+
+    /// A Fake on a PTP-timed send that is sending on a lock the test controls.
+    fn locked_sending(tag: &str) -> (Fake, Arc<Mutex<PtpState>>) {
+        let rules = SendRules {
+            allow_wifi: false,
+            clock: SendClock::Ptp { domain: 0 },
+        };
+        let mut fake = Fake::new(tag, rules, Some(2));
+        let ptp = Arc::new(Mutex::new(PtpState::Following));
+        fake.pass.fake_ptp = Some(ptp.clone());
+        fake.pass();
+        assert_eq!(fake.calls(), ["open 1 g1"]);
+        fake.path.world().sent = 5;
+        fake.pass();
+        assert_eq!(fake.fine(), SendFine::Sending);
+        (fake, ptp)
+    }
+
+    fn rename(fake: &Fake, name: &str) {
+        let now = fake.pass.now_ms();
+        lock(&fake.pass.core)
+            .rename_send(now, 1_000, 1, name.to_string())
+            .unwrap();
+    }
+
+    #[test]
+    fn an_open_during_the_lock_hold_waits_for_the_lock_to_return() {
+        let (mut fake, ptp) = locked_sending("hold-open-back");
+        *ptp.lock().unwrap() = PtpState::Unlocked;
+        fake.pass();
+        // A rename in the hold: Paradiso would refuse an open without a lock, so none is issued.
+        rename(&fake, "Example Renamed");
+        fake.pass();
+        fake.pass();
+        // The old session is parked (its announcement stays up); no open goes out.
+        assert_eq!(
+            fake.calls(),
+            ["close 1 LeaveAnnounced"],
+            "opened with no lock"
+        );
+        assert!(
+            fake.lines().iter().all(|l| !l.contains("fail")),
+            "{:?}",
+            fake.lines()
+        );
+        // The lock back inside the hold: the open goes out then, once.
+        *ptp.lock().unwrap() = PtpState::Following;
+        fake.pass();
+        assert_eq!(fake.calls(), ["open 1 g2"]);
+        fake.pass();
+        assert!(fake.calls().is_empty());
+    }
+
+    #[test]
+    fn an_open_held_when_the_hold_ends_is_dropped_and_the_send_waits_for_a_clock() {
+        let (mut fake, ptp) = locked_sending("hold-open-ends");
+        *ptp.lock().unwrap() = PtpState::Unlocked;
+        fake.pass();
+        rename(&fake, "Example Renamed");
+        fake.pass();
+        assert_eq!(
+            fake.calls(),
+            ["close 1 LeaveAnnounced"],
+            "opened with no lock"
+        );
+        let began = Instant::now();
+        let mut calls = Vec::new();
+        while calls.is_empty() {
+            fake.pass();
+            calls = fake.calls();
+            assert!(began.elapsed() < Duration::from_secs(5), "never closed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Only the close: never an open that the clock service would refuse.
+        assert_eq!(calls, ["close 1 Withdraw"]);
+        assert_eq!(fake.fine(), SendFine::NoClock);
+        assert!(
+            fake.lines().iter().all(|l| !l.contains("fail")),
+            "{:?}",
+            fake.lines()
+        );
+        fake.pass();
+        assert!(fake.calls().is_empty());
+        *ptp.lock().unwrap() = PtpState::Following;
+        fake.pass();
+        assert_eq!(fake.calls().len(), 1);
+        assert!(fake.calls().is_empty());
+    }
+
+    fn engine_lines(fake: &Fake) -> Vec<String> {
+        lock(&fake.pass.core)
+            .history()
+            .since(0)
+            .into_iter()
+            .filter(|e| e.subscription == 0)
+            .map(|e| e.line)
+            .collect()
+    }
+
+    // What the fake clock above leaves out is Runner::ptp_service and the service it starts. Its
+    // port 319 needs a capability not every machine (or CI runner) has, but a service that
+    // cannot start is the same path on any of them: the interface here is an address of this
+    // machine's documentation range, which no local interface holds.
+
+    #[test]
+    fn a_ptp_service_that_cannot_start_is_said_and_the_send_waits_for_a_clock() {
+        let rules = SendRules {
+            allow_wifi: false,
+            clock: SendClock::Ptp { domain: 0 },
+        };
+        let mut fake = Fake::new("ptp-cannot-start", rules, Some(2));
+        for _ in 0..3 {
+            fake.pass();
+        }
+        // The real Runner::ptp_service ran (no fake clock is set) and failed, each pass.
+        assert!(fake.pass.send_ptp.is_none());
+        assert_eq!(fake.fine(), SendFine::NoClock);
+        assert!(fake.calls().is_empty(), "opened with no clock");
+        let said: Vec<String> = engine_lines(&fake)
+            .into_iter()
+            .filter(|l| l.contains("could not start"))
+            .collect();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].starts_with("PTP in domain 0 could not start: ")
+                && said[0].ends_with("; sends timed by PTP wait for it"),
+            "{said:?}"
+        );
+    }
+
+    #[test]
+    fn an_open_timed_by_ptp_whose_service_cannot_start_is_a_send_that_died() {
+        let rules = SendRules {
+            allow_wifi: false,
+            clock: SendClock::Ptp { domain: 0 },
+        };
+        let mut fake = Fake::new("ptp-open-died", rules, Some(2));
+        // The machine is told there is a lock without the pass, so that its open goes to the
+        // engine's real path (a fake clock would put it to the fake one).
+        let now = fake.pass.now_ms();
+        let actions = {
+            let mut core = lock(&fake.pass.core);
+            core.send_link(now, 1_000, LinkKind::Wired);
+            core.send_source(now, 1_000, Some(2));
+            core.send_clock(now, 1_000, PtpState::Following);
+            core.take_send_actions()
+        };
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, SendAction::Open { spec } if matches!(spec.clock, SendClock::Ptp { .. }))),
+            "{actions:?}"
+        );
+        fake.pass.apply_sends(actions);
+        assert!(
+            fake.calls().is_empty(),
+            "the path was opened with no service"
+        );
+        // The open that could not go ahead is a send that died, said with the service's error.
+        assert_eq!(fake.fine(), SendFine::Failed);
+        assert!(
+            fake.lines()
+                .iter()
+                .any(|l| l.contains("PTP in domain 0 could not start")),
+            "{:?}",
+            fake.lines()
+        );
     }
 }

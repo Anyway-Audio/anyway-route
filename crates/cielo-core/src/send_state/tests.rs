@@ -1282,3 +1282,30 @@ fn a_failure_at_the_end_of_time_does_not_overflow() {
     assert_eq!(closes(&acts), vec![(1, Close::LeaveAnnounced)]);
     assert_eq!(opens(&acts).len(), 1);
 }
+
+#[test]
+fn an_open_the_engine_holds_back_is_not_a_stall_until_it_stops_saying_so() {
+    // S6: the engine holds an open for a clock that is lost for a moment (its lock-loss hold,
+    // longer than STALL_MS) and says so at each pass: the send waits Opening, not Failed.
+    let mut sim = sim(&[send(1, "Desk")]);
+    sim.ready(2);
+    assert_eq!(sim.fine(1), SendFine::Opening);
+    let mut t = 0;
+    while t < 3 * STALL_MS {
+        t += 50;
+        sim.now = t;
+        sim.call(|m, now| {
+            m.open_waits(now, 1);
+            Vec::new()
+        });
+        quiet(&sim.at(t));
+        assert_eq!(sim.fine(1), SendFine::Opening, "at {t} ms");
+    }
+    // Not said any more: it stalls STALL_MS after the last time.
+    quiet(&sim.at(t + STALL_MS - 1));
+    sim.at(t + STALL_MS);
+    assert_eq!(sim.fine(1), SendFine::Failed);
+    // Naming a send with no open, or none, does nothing.
+    sim.m.open_waits(t + STALL_MS, 1);
+    sim.m.open_waits(t + STALL_MS, 99);
+}
