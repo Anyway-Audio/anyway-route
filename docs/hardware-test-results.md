@@ -47,6 +47,19 @@ Two pulls, each with the engine receiving the adapter's stream and the tone send
 
 The engine tries a missing stream again every 30 s, so up to 30 s of those 65 s may have passed after the cable was back; the moment it went back in was not recorded.
 
+### One hour (wired)
+
+The engine received the adapter's stream for an hour, playing it on the speakers, with `paradiso receive` counting packets of the same stream on the same machine beside it.
+
+| | Seen |
+|---|---|
+| Engine history | "receiving" at the start and nothing more for the stream: it was never `missing` |
+| Packets counted | 3,598,691 received, 1,284 lost, none late, none reordered |
+| The loss | all of it in one gap of about 1.3 s, 47 minutes in |
+| PTP | locked throughout; jitter 31 µs on average, 95 µs at worst |
+
+The gap's cause is not known: the sender, the switch and the receiving machine were not told apart. The engine calls a stream missing after about 2 s without packets, so a gap of 1.3 s leaves no line in its history; whether the engine lost the same packets was not read (its counters were not fetched before it stopped), though it was on the same socket group on the same machine.
+
 ### Wi-Fi (6 GHz)
 
 | Step | Seen |
@@ -61,7 +74,7 @@ Reported delay: about 311 ms on both subscriptions.
 - Nobody listened, and no level was measured at the sound device.
 - The hardware sender was not powered off, and each cable pull was done once.
 - No third-party AES70 controller was connected. The device name was set with a hand-written OCP.1 command, the rest with `scripts/bench.py`.
-- Nothing ran for longer than a few minutes.
+- The hour run was done once, wired only; the gap in it was not explained.
 - 2.4 GHz and 5 GHz Wi-Fi, a second switch, a network without multicast, and Linux were not tried.
 
 ### Noticed
