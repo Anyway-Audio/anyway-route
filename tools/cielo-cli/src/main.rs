@@ -1,7 +1,9 @@
 //! The cielo program.
 
+use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -9,7 +11,8 @@ use std::time::Duration;
 
 use cielo::core::control;
 use cielo::core::core::{lock, Core, Shared};
-use cielo::core::store::{default_path, Store};
+use cielo::core::resolve::RETRY_MS;
+use cielo::core::store::{default_path, Loaded, Store};
 use cielo::engine::{Clock, Engine, EngineOptions};
 use cielo::runner::{Runner, SinkOpener};
 use cielo::sink::{DeviceSink, Sink};
@@ -40,7 +43,8 @@ struct Run {
     /// The address of the network interface that carries the audio; AES70 listens on it too
     #[arg(long)]
     interface: Ipv4Addr,
-    /// Part of the sound device's name (the default output when not given)
+    /// Part of the sound device's name; the patch's device when not given, and saved to the
+    /// patch when it differs (the default output when neither names one)
     #[arg(long)]
     device: Option<String>,
     /// The patch file (the default place for this system when not given)
@@ -142,6 +146,7 @@ fn devices() -> ExitCode {
 /// The core, opened on the patch file: a new patch names its outputs from the device.
 fn open_core(
     run: &Run,
+    device: Option<&str>,
     store: Store,
     sound: &Result<DeviceSink, String>,
     clock: Clock,
@@ -157,11 +162,12 @@ fn open_core(
         Err(_) => Vec::new(),
     };
     let (now_ms, unix_ms) = clock.now();
+    let log = log_path(store.path());
     Ok(Arc::new(Mutex::new(Core::open(
         store,
-        None,
+        Some(&log),
         &run.name,
-        run.device.as_deref(),
+        device,
         outputs,
         sound.is_ok(),
         now_ms,
@@ -195,7 +201,8 @@ fn describe(core: &Shared, path: &std::path::Path, addr: SocketAddr) {
     }
 }
 
-/// Asks for a stop at the first Ctrl-C; a second one, while stopping, ends the program at once.
+/// Asks for a stop at the first Ctrl-C, or when the terminal closes or the program is told to
+/// end (SIGTERM, SIGHUP); a second one, while stopping, ends the program at once.
 fn on_ctrl_c() -> Result<Arc<AtomicBool>, ctrlc::Error> {
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
@@ -207,20 +214,120 @@ fn on_ctrl_c() -> Result<Arc<AtomicBool>, ctrlc::Error> {
     Ok(stop)
 }
 
-/// How a stop ends: cleanly when asked to, an error when the control face went away by itself.
-fn exit_status(server_stopped: bool) -> Result<(), String> {
-    if server_stopped {
-        Err("the AES70 server stopped".to_string())
-    } else {
-        Ok(())
+/// The history log: the patch path with the extension log.
+fn log_path(patch: &Path) -> PathBuf {
+    patch.with_extension("log")
+}
+
+/// The device the patch file names, if it can be read and names one.
+fn stored_device(patch: &Path) -> Option<String> {
+    match Store::at(patch.to_path_buf()).load() {
+        Loaded::Patch(p) => p.device,
+        Loaded::Absent | Loaded::Unreadable(_) => None,
     }
 }
+
+/// The device to open: the one given, else the one the patch names.
+fn device_to_open(given: Option<&str>, stored: Option<&str>) -> Option<String> {
+    given.or(stored).map(str::to_string)
+}
+
+/// A device given that is not the patch's is saved to it, with a history line.
+fn adopt_device(core: &Shared, given: Option<&str>, unix_ms: u64) {
+    let Some(given) = given else { return };
+    let mut core = lock(core);
+    if core.patch().device.as_deref() != Some(given) {
+        if let Err(e) = core.set_device(unix_ms, Some(given.to_string())) {
+            core.say(
+                unix_ms,
+                0,
+                format!("the sound device \"{given}\" is used but could not be saved: {e:?}"),
+            );
+        }
+    }
+}
+
+/// A running AES70 server.
+type Running = Pin<Box<dyn Future<Output = std::io::Result<()>> + Send>>;
+
+/// Keeps the AES70 server up: when it ends by itself the audio goes on, a line says so, and it
+/// is served again every `retry` on the same address until it listens, which is said too. Ends
+/// when `stop` is set; its caller aborts it at shutdown.
+async fn keep_serving<F, Fut>(
+    mut running: Running,
+    mut start: F,
+    say: impl Fn(String),
+    stop: Arc<AtomicBool>,
+    addr: SocketAddr,
+    retry: Duration,
+) where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = std::io::Result<Running>>,
+{
+    loop {
+        let ended = running.await;
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let why = match ended {
+            Ok(()) => String::new(),
+            Err(e) => format!(": {e}"),
+        };
+        say(format!(
+            "the AES70 server stopped{why}; the audio goes on; serving again every {} s",
+            retry.as_secs()
+        ));
+        let mut failure_said = false;
+        running = loop {
+            tokio::time::sleep(retry).await;
+            if stop.load(Ordering::SeqCst) {
+                return;
+            }
+            match start().await {
+                Ok(r) => {
+                    say(format!("the AES70 server is back on {addr}"));
+                    break r;
+                }
+                Err(e) if !failure_said => {
+                    failure_said = true;
+                    say(format!("the AES70 server cannot listen on {addr} yet: {e}"));
+                }
+                Err(_) => {}
+            }
+        };
+    }
+}
+
+/// Builds the control face and serves it; the engine's notices go to it through `slot`.
+async fn start_server(
+    core: &Shared,
+    clock: Clock,
+    addr: SocketAddr,
+    slot: &NotifySlot,
+) -> std::io::Result<(Running, SocketAddr)> {
+    let face = control::build(core.clone(), Arc::new(move || clock.now()));
+    let (server, notify) = control::serve(face, core.clone(), addr).await?;
+    let local = server.local_addr();
+    *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(notify);
+    Ok((Box::pin(server.run()), local))
+}
+
+/// Where the engine's "notices wait" goes: the AES70 server serving now.
+type NotifySlot = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
 
 fn run(run: Run) -> Result<(), String> {
     let path = run.patch.clone().unwrap_or_else(default_path);
     let clock = Clock::new();
-    let (sound, device_line) = probe(run.device.as_deref());
-    let core = open_core(&run, Store::at(path.clone()), &sound, clock)?;
+    let device = device_to_open(run.device.as_deref(), stored_device(&path).as_deref());
+    let (sound, device_line) = probe(device.as_deref());
+    let core = open_core(
+        &run,
+        device.as_deref(),
+        Store::at(path.clone()),
+        &sound,
+        clock,
+    )?;
+    adopt_device(&core, run.device.as_deref(), clock.now().1);
     // A patch that could not be read is said first, on stderr.
     let mut seen = print_new(&core, 0);
     match (&sound, &device_line) {
@@ -235,17 +342,42 @@ fn run(run: Run) -> Result<(), String> {
         .build()
         .map_err(|e| e.to_string())?;
     rt.block_on(async {
-        let face = control::build(core.clone(), Arc::new(move || clock.now()));
         let addr = SocketAddr::from((run.interface, run.port));
-        let (server, notify) = control::serve(face, core.clone(), addr)
+        let slot: NotifySlot = Arc::new(Mutex::new(None));
+        let (server, local) = start_server(&core, clock, addr, &slot)
             .await
             .map_err(|e| format!("cannot listen on {addr}: {e}"))?;
-        describe(&core, &path, server.local_addr());
-        let server = tokio::spawn(server.run());
+        describe(&core, &path, local);
+        let notify = {
+            let slot = slot.clone();
+            Box::new(move || {
+                if let Some(f) = slot.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+                    f();
+                }
+            })
+        };
+        let serving = {
+            let (core, slot) = (core.clone(), slot.clone());
+            let say = {
+                let core = core.clone();
+                move |line: String| lock(&core).say(clock.now().1, 0, line)
+            };
+            tokio::spawn(keep_serving(
+                server,
+                move || {
+                    let (core, slot) = (core.clone(), slot.clone());
+                    async move { Ok(start_server(&core, clock, addr, &slot).await?.0) }
+                },
+                say,
+                stop.clone(),
+                addr,
+                Duration::from_millis(RETRY_MS),
+            ))
+        };
         let first = sound.ok();
         let engine = Engine::start(
             core.clone(),
-            Runner::new(run.interface, opener(first, run.device.clone())),
+            Runner::new(run.interface, opener(first, device.clone())),
             EngineOptions {
                 interface: run.interface,
                 lookup: run.lookup(),
@@ -255,17 +387,16 @@ fn run(run: Run) -> Result<(), String> {
             notify,
         )
         .map_err(|e| format!("cannot start the engine: {e}"))?;
-        while !stop.load(Ordering::SeqCst) && !server.is_finished() {
+        while !stop.load(Ordering::SeqCst) {
             seen = print_new(&core, seen);
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        let server_stopped = server.is_finished();
         println!("stopping");
-        // The engine first: it fades the sound out, even when the server is what went wrong.
+        // The engine first: it fades the sound out.
         engine.stop();
         print_new(&core, seen);
-        server.abort();
-        exit_status(server_stopped)
+        serving.abort();
+        Ok(())
     })
 }
 
@@ -334,11 +465,137 @@ mod tests {
     }
 
     #[test]
-    fn a_server_that_stopped_is_a_failure() {
-        assert_eq!(exit_status(false), Ok(()));
-        assert!(exit_status(true)
-            .unwrap_err()
-            .contains("AES70 server stopped"));
+    fn the_device_is_the_one_given_else_the_one_the_patch_names() {
+        assert_eq!(device_to_open(None, None), None);
+        assert_eq!(
+            device_to_open(None, Some("Stored")).as_deref(),
+            Some("Stored")
+        );
+        assert_eq!(
+            device_to_open(Some("Given"), Some("Stored")).as_deref(),
+            Some("Given")
+        );
+        assert_eq!(
+            device_to_open(Some("Given"), None).as_deref(),
+            Some("Given")
+        );
+    }
+
+    struct Dir(PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn dir(tag: &str) -> Dir {
+        let d = std::env::temp_dir().join(format!("cielo-cli-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        Dir(d)
+    }
+
+    #[test]
+    fn a_device_given_that_differs_from_the_patch_is_saved_with_a_line() {
+        let d = dir("device");
+        let path = d.0.join("patch.toml");
+        let open = |device: Option<&str>| -> Shared {
+            Arc::new(Mutex::new(Core::open(
+                Store::at(path.clone()),
+                None,
+                "Cielo test",
+                device,
+                vec!["Out 1".into()],
+                true,
+                0,
+                1_000,
+            )))
+        };
+        let core = open(Some("Stored"));
+        drop(core);
+        assert_eq!(stored_device(&path).as_deref(), Some("Stored"));
+        let core = open(None);
+        adopt_device(&core, None, 2_000);
+        assert_eq!(
+            lock(&core).patch().device.as_deref(),
+            Some("Stored"),
+            "kept"
+        );
+        adopt_device(&core, Some("Given"), 2_000);
+        assert_eq!(stored_device(&path).as_deref(), Some("Given"));
+        let newest = lock(&core).history().newest(1);
+        assert!(newest[0].line.contains("Given"), "{newest:?}");
+    }
+
+    #[test]
+    fn the_log_is_beside_the_patch() {
+        assert_eq!(
+            log_path(std::path::Path::new("/x/studio.toml")),
+            PathBuf::from("/x/studio.log")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_server_that_stops_is_said_and_served_again_until_it_listens() {
+        let said = Arc::new(Mutex::new(Vec::<String>::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let tries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let failed: Running = Box::pin(async { Err(std::io::Error::other("the listener failed")) });
+        let start = {
+            let tries = tries.clone();
+            move || {
+                let n = tries.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if n < 2 {
+                        Err(std::io::Error::other("address in use"))
+                    } else {
+                        Ok(Box::pin(std::future::pending()) as Running)
+                    }
+                }
+            }
+        };
+        let say = {
+            let said = said.clone();
+            move |line: String| said.lock().unwrap().push(line)
+        };
+        let addr = SocketAddr::from(([192, 0, 2, 10], 65000));
+        let serving = tokio::spawn(keep_serving(
+            failed,
+            start,
+            say,
+            stop.clone(),
+            addr,
+            Duration::from_millis(10),
+        ));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let lines = said.lock().unwrap().clone();
+        assert_eq!(tries.load(Ordering::SeqCst), 3, "{lines:?}");
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(
+            lines[0].contains("AES70 server stopped") && lines[0].contains("the listener failed")
+        );
+        assert!(lines[1].contains("address in use"));
+        assert!(lines[2].contains("back") && lines[2].contains("192.0.2.10:65000"));
+        assert!(!serving.is_finished(), "serving on");
+        serving.abort();
+
+        // Asked to stop, it ends at once and says nothing more.
+        let said = Arc::new(Mutex::new(Vec::<String>::new()));
+        stop.store(true, Ordering::SeqCst);
+        let ended: Running = Box::pin(async { Ok(()) });
+        let say = {
+            let said = said.clone();
+            move |line: String| said.lock().unwrap().push(line)
+        };
+        keep_serving(
+            ended,
+            || async { Ok(Box::pin(std::future::pending()) as Running) },
+            say,
+            stop,
+            addr,
+            Duration::from_millis(10),
+        )
+        .await;
+        assert!(said.lock().unwrap().is_empty());
     }
 
     #[test]
