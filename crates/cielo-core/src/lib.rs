@@ -8,6 +8,7 @@
 
 pub mod control;
 pub mod core;
+pub mod dropouts;
 pub mod history;
 pub mod ident;
 pub mod patch;

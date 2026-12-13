@@ -11,6 +11,7 @@ Usage: bench.py HOST [--port N] COMMAND
   map ID CHANNEL:OUTPUT...              replace what a subscription plays on
   enable ID | disable ID | delete ID
   states                                the fine states the engine keeps
+  counters                              what each subscription has received and lost
   history [N]                           the engine's last N history lines (default 20)
 
 Channels and outputs count from 1. HOST and --port are where the engine listens (65000
@@ -48,7 +49,7 @@ PATIENCE = 5.0
 GET_ENDPOINTS, GET_ENDPOINT_STATUSES, ADD_ENDPOINT = 21, 23, 25
 DELETE_ENDPOINT, APPLY_ENDPOINT_COMMAND, SET_ENDPOINT_CHANNEL_MAP = 26, 27, 30
 # The Cielo extension's methods (level 3).
-GET_STATES, GET_HISTORY = 1, 2
+GET_STATES, GET_HISTORY, GET_COUNTERS = 1, 2, 6
 # OcaRoot.GetRole (level 1).
 GET_ROLE = 5
 
@@ -338,6 +339,34 @@ async def cmd_states(engine, args):
         print("no subscriptions")
 
 
+def read_counts(r):
+    """Seven u64: received, lost, late, reordered, resyncs, dropouts, dropout time (ms)."""
+    received, lost, late, reordered, resyncs, dropouts, dropout_ms = (r.u64() for _ in range(7))
+    return "%d received, %d lost, %d late, %d reordered, %d resyncs, %d dropouts (%.2f s)" % (
+        received, lost, late, reordered, resyncs, dropouts, dropout_ms / 1000)
+
+
+async def cmd_counters(engine, args):
+    states = await engine.call(engine.extension, 3, GET_STATES)
+    names = {}
+    for _ in range(states.u16()):
+        endpoint_id = states.u32()
+        states.u8(); states.u16()
+        names[endpoint_id] = states.string()
+        states.string(); states.u64(); states.f32()
+    r = await engine.call(engine.extension, 3, GET_COUNTERS)
+    count = r.u16()
+    for _ in range(count):
+        endpoint_id, since = r.u32(), r.u64()
+        receiving, total = read_counts(r), read_counts(r)
+        print("[%d] %s  %s" % (endpoint_id, names.get(endpoint_id, "?"),
+                               "began receiving " + clock(since) + " UTC" if since else "never received"))
+        print("    since it began receiving: %s" % receiving)
+        print("    since the engine started: %s" % total)
+    if count == 0:
+        print("no subscriptions")
+
+
 async def cmd_history(engine, args):
     r = await engine.call(engine.extension, 3, GET_HISTORY, 1, u16(args.count))
     lines = []
@@ -367,6 +396,7 @@ def arguments():
         s.add_argument("id", type=int)
         s.set_defaults(run=run)
     sub.add_parser("states").set_defaults(run=cmd_states)
+    sub.add_parser("counters").set_defaults(run=cmd_counters)
     h = sub.add_parser("history")
     h.add_argument("count", type=int, nargs="?", default=20)
     h.set_defaults(run=cmd_history)

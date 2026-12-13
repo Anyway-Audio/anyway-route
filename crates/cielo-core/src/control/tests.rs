@@ -2539,3 +2539,71 @@ fn a_repick_wakes_the_announcer_and_each_change_is_raised_once() {
     let _: Result<(String,), _> = p.call(&mut dev, x, extension::REPICK_SEND_GROUP, &(9u32,));
     assert_eq!(woken.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn get_counters_answers_each_subscriptions_counts_since_receiving_and_since_start() {
+    let d = Dir::new("counters-ext");
+    let core = open(&d);
+    let (mut dev, _, x, mut p, _) = face(&core);
+    let sample = |packets: u64, lost: u64| crate::dropouts::Sample {
+        session: 1,
+        packets,
+        lost,
+        feed: 1,
+        resyncs: 1,
+        margin_ms: Some(2.0),
+        reach_frames: 32,
+        rate: 48_000,
+        packet_frames: 48,
+        ..Default::default()
+    };
+    {
+        let mut c = lock(&core);
+        let s = stream("Stream A");
+        c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], Some(s.to_sdp())))
+            .unwrap();
+        c.add(1, 1_000, sub(2, "Stream B", &[(2, 1)], None))
+            .unwrap();
+        c.sample(2, 2_000, 1, &sample(10, 0));
+        let heard = Report {
+            joined: true,
+            packet_age_ms: Some(1),
+            playing: true,
+            ..report([0; 4])
+        };
+        c.report(2, 2_000, 1, heard);
+        c.sample(3, 3_000, 1, &sample(110, 4));
+    }
+    // After the send side's members (methods 3.3 to 3.5, properties 3.2 and 3.3).
+    assert_eq!(extension::GET_COUNTERS, MethodId { level: 3, index: 6 });
+    assert_eq!(extension::PROP_COUNTERS, PropertyId { level: 3, index: 4 });
+    let (entries,): (Vec<extension::CounterEntry>,) =
+        p.call(&mut dev, x, extension::GET_COUNTERS, &()).unwrap();
+    assert_eq!(entries.len(), 2);
+    let a = &entries[0];
+    assert_eq!((a.endpoint, a.receiving_since_unix_ms), (1, 2_000));
+    assert_eq!(
+        (
+            a.since_start.received,
+            a.since_start.lost,
+            a.since_start.resyncs
+        ),
+        (110, 4, 1)
+    );
+    assert_eq!(
+        (a.since_receiving.received, a.since_receiving.lost),
+        (100, 4)
+    );
+    // One never sampled reads all zero.
+    assert_eq!(
+        entries[1],
+        extension::CounterEntry {
+            endpoint: 2,
+            ..Default::default()
+        }
+    );
+    // The wire layout: id, receiving since, then seven u64 since receiving and seven since start.
+    let bytes = to_bytes(&entries[1]).unwrap();
+    assert_eq!(bytes.len(), 4 + 8 + 7 * 8 + 7 * 8);
+    assert_eq!(&bytes[..4], &[0, 0, 0, 2]);
+}

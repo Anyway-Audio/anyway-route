@@ -614,14 +614,7 @@ impl Pass {
 
         self.apply_sends(send_actions);
 
-        let reports = self.runner.reports(local_now_ns());
-        if !reports.is_empty() {
-            let (now, unix) = (self.now_ms(), unix_ms());
-            let mut core = lock(&self.core);
-            for (id, report) in reports {
-                core.report(now, unix, id, report);
-            }
-        }
+        self.report();
         let reports = self.sends.reports();
         if !reports.is_empty() {
             let (now, unix) = (self.now_ms(), unix_ms());
@@ -640,6 +633,23 @@ impl Pass {
         let waiting = lock(&self.core).has_notices();
         if waiting {
             (self.notify)();
+        }
+    }
+
+    /// Tells the core what the runner sees: each subscription's counts first, so that a gap
+    /// still open when its report makes it missing ends with this pass's silence in it.
+    fn report(&mut self) {
+        let reports = self.runner.reports(local_now_ns());
+        let samples = self.runner.take_samples();
+        if !reports.is_empty() {
+            let (now, unix) = (self.now_ms(), unix_ms());
+            let mut core = lock(&self.core);
+            for (id, sample) in &samples {
+                core.sample(now, unix, *id, sample);
+            }
+            for (id, report) in reports {
+                core.report(now, unix, id, report);
+            }
         }
     }
 
@@ -664,6 +674,25 @@ impl Pass {
         if let Err(panic) = catch_unwind(AssertUnwindSafe(|| self.sends.stop_all())) {
             self.say(format!(
                 "the engine recovered from a fault while withdrawing the sends: {}",
+                panic_text(panic.as_ref())
+            ));
+        }
+        // The last counts, read without starting anything, then the final ones said, before
+        // the sessions stop. This last read feeds no core.report(): a change of the resolver's
+        // state that only it would have shown (receiving to missing, say) goes unseen, and
+        // the subscription's final counts are said as of the state seen last.
+        let last = catch_unwind(AssertUnwindSafe(|| {
+            let samples = self.runner.samples();
+            let (now, unix) = (self.now_ms(), unix_ms());
+            let mut core = lock(&self.core);
+            for (id, sample) in &samples {
+                core.sample(now, unix, *id, sample);
+            }
+            core.stopping(now, unix);
+        }));
+        if let Err(panic) = last {
+            self.say(format!(
+                "the engine recovered from a fault: {}",
                 panic_text(panic.as_ref())
             ));
         }

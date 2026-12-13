@@ -1688,3 +1688,94 @@ fn a_default_send_made_when_inputs_arrive_passes_over_the_announced_groups() {
         .unwrap();
     assert_eq!(c.patch().sends[0].group, Ipv4Addr::new(239, 69, 0, 6));
 }
+
+fn counted(packets: u64) -> Sample {
+    Sample {
+        session: 1,
+        packets,
+        feed: 1,
+        margin_ms: Some(2.0),
+        reach_frames: 32,
+        rate: 48_000,
+        packet_frames: 48,
+        ..Sample::default()
+    }
+}
+
+fn said(c: &Core, id: u32) -> Vec<String> {
+    c.history()
+        .since(0)
+        .into_iter()
+        .filter(|e| e.subscription == id)
+        .map(|e| e.line)
+        .collect()
+}
+
+#[test]
+fn receive_counts_are_kept_and_said_when_it_stops_receiving_and_at_stop() {
+    let d = Dir::new("counts");
+    let s = stream("Stream A");
+    let mut c = open(&d);
+    c.add(0, 1_000, sub(1, "Stream A", &[(1, 1)], Some(&s)))
+        .unwrap();
+    c.sample(100, 1_100, 1, &counted(0));
+    c.report(100, 1_100, 1, heard(1));
+    assert_eq!(c.state(1).unwrap().fine, Fine::Receiving);
+    c.sample(2_100, 3_100, 1, &counted(2_000));
+    c.report(2_100, 3_100, 1, heard(1));
+    let counts = c.counters(1).expect("counted");
+    assert_eq!(counts.since_receiving.received, 2_000);
+    assert_eq!(counts.receiving_since_unix_ms, Some(1_100));
+    // Counts for a subscription not in the patch are not kept.
+    c.sample(2_100, 3_100, 9, &counted(5));
+    assert_eq!(c.counters(9), None);
+
+    c.set_enabled(2_200, 3_200, 1, false).unwrap();
+    assert_eq!(
+        said(&c, 1).last().map(String::as_str),
+        Some(
+            "stopped receiving after 2 s: 2000 packets received, 0 lost, 0 late, 0 reordered, \
+             0 resyncs; no dropouts"
+        )
+    );
+    c.stopping(2_300, 3_300);
+    assert_eq!(
+        said(&c, 1).last().map(String::as_str),
+        Some(
+            "the engine is stopping: since it started, 2000 packets received, 0 lost, 0 late, \
+             0 reordered, 0 resyncs; no dropouts"
+        )
+    );
+}
+
+#[test]
+fn a_stop_folded_into_the_rate_limit_is_said_by_a_tick_once_its_time_is_up() {
+    let d = Dir::new("folded-stop");
+    let s = stream("Stream A");
+    let mut c = open(&d);
+    c.add(0, 1_000, sub(1, "Stream A", &[(1, 1)], Some(&s)))
+        .unwrap();
+    let mut packets = 0;
+    let mut run = |c: &mut Core, at: u64| {
+        c.sample(at, 1_000 + at, 1, &counted(packets));
+        c.report(at, 1_000 + at, 1, heard(1));
+        packets += 1_000;
+        c.sample(at + 1_000, 2_000 + at, 1, &counted(packets));
+        c.report(at + 1_000, 2_000 + at, 1, heard(1));
+        c.set_enabled(at + 1_100, 2_100 + at, 1, false).unwrap();
+        c.set_enabled(at + 1_200, 2_200 + at, 1, true).unwrap();
+    };
+    run(&mut c, 100);
+    run(&mut c, 2_000);
+    let stops = |c: &Core| {
+        said(c, 1)
+            .iter()
+            .filter(|l| l.starts_with("stopped receiving"))
+            .count()
+    };
+    assert_eq!(stops(&c), 1);
+    c.tick(9_000, 10_000);
+    assert_eq!(stops(&c), 1);
+    c.tick(12_000, 13_000);
+    assert_eq!(stops(&c), 2, "{:?}", said(&c, 1));
+}

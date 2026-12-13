@@ -42,6 +42,7 @@ Any AES70 controller can patch it. `scripts/bench.py` does it from a terminal wi
 scripts/bench.py <interface address> list
 scripts/bench.py <interface address> add "Stage box" 1:1 2:2     # stream channel : output
 scripts/bench.py <interface address> states
+scripts/bench.py <interface address> counters    # received, lost, dropouts
 scripts/bench.py <interface address> history 20
 ```
 
