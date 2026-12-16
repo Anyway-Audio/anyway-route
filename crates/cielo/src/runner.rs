@@ -23,6 +23,7 @@ use paradiso::receive_session::{
     choose_timing, Health, ReceiveOptions, ReceiveSession, Timing, Why, NETWORK_ALLOWANCE_MS,
     STREAM_ALLOWANCE_MS,
 };
+use paradiso::receiver::ReceiveCounts;
 use paradiso::resample::TAPS;
 use paradiso_audio::{AddError, FeedConfig, FeedId, PlayerStats};
 
@@ -236,7 +237,7 @@ fn report(held: &mut Held, ptp: Option<&PtpService>, now_ns: i64) -> (Report, Sa
         Health::Failing { error } => Some(error),
         Health::Stopped => Some("stopped".to_string()),
     });
-    let stats = session.map(ReceiveSession::stats);
+    let tally = session.map(|s| Tally::of(&s.counts()));
     let ptp_locked = ptp.is_some_and(|p| p.clock().is_some());
     // Locked well enough that a session started now would be timed by it.
     let ptp_usable = ptp_locked
@@ -258,10 +259,10 @@ fn report(held: &mut Held, ptp: Option<&PtpService>, now_ns: i64) -> (Report, Sa
         } else {
             0
         },
-        packets: stats.as_ref().map_or(0, |s| s.packets),
-        lost: stats.as_ref().map_or(0, |s| s.lost),
-        late: stats.as_ref().map_or(0, |s| s.too_late),
-        reordered: stats.as_ref().map_or(0, |s| s.reordered),
+        packets: tally.map_or(0, |t| t.packets),
+        lost: tally.map_or(0, |t| t.lost),
+        late: tally.map_or(0, |t| t.late),
+        reordered: tally.map_or(0, |t| t.reordered),
         feed: if player.is_some() {
             held.feed_number
         } else {
@@ -287,13 +288,37 @@ fn report(held: &mut Held, ptp: Option<&PtpService>, now_ns: i64) -> (Report, Sa
         failed,
         delay_ms: player.and_then(|p| p.offset()).map(|(ms, _)| ms as f32),
         counters: [
-            stats.as_ref().map_or(0, |s| s.lost),
-            stats.as_ref().map_or(0, |s| s.too_late),
+            tally.map_or(0, |t| t.lost),
+            tally.map_or(0, |t| t.late),
             player.map_or(0, |p| p.gaps()),
             player.map_or(0, |p| p.read().2),
         ],
     };
     (report, sample)
+}
+
+/// What a report says a session has received, from Paradiso's exact counts (`ReceiveCounts`), not
+/// the older `stats`, whose `lost` takes a sender's restart (a new sequence base) as up to 32,767
+/// packets lost and a duplicate as one fewer lost. Here a restart, a duplicate, and packets missed
+/// while the machine slept, its interface was away or the stream stopped are none of them lost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Tally {
+    packets: u64,
+    lost: u64,
+    /// Packets too old to store at all.
+    late: u64,
+    reordered: u64,
+}
+
+impl Tally {
+    fn of(c: &ReceiveCounts) -> Tally {
+        Tally {
+            packets: c.packets,
+            lost: c.lost,
+            late: c.too_late,
+            reordered: c.reordered,
+        }
+    }
 }
 
 /// Keeps a line a start or a feed returned to be said later, unless it was a failure, which the
@@ -1073,6 +1098,62 @@ mod tests {
             media_clock_offset: Some(0),
             source: None,
         }
+    }
+
+    /// `count` stereo L24 packets of 48 frames, from sequence `seq` and timestamp `ts`.
+    fn rtp(ssrc: u32, seq: u16, ts: u32, count: u16) -> Vec<Vec<u8>> {
+        use paradiso::proto::rtp::RtpHeader;
+        (0..count)
+            .map(|n| {
+                let mut out = vec![0u8; 12 + 48 * 2 * 3];
+                RtpHeader {
+                    marker: false,
+                    payload_type: 97,
+                    sequence: seq.wrapping_add(n),
+                    timestamp: ts.wrapping_add(u32::from(n) * 48),
+                    ssrc,
+                }
+                .write(&mut out);
+                out
+            })
+            .collect()
+    }
+
+    fn tally_after(packets: &[Vec<u8>]) -> (Tally, u64) {
+        use paradiso::proto::pcm::Encoding;
+        use paradiso::receiver::{Receiver, ReceiverConfig};
+        let mut r = Receiver::new(ReceiverConfig {
+            payload_type: 97,
+            encoding: Encoding::L24,
+            channels: 2,
+            sample_rate: 48_000,
+            capacity_frames: 1 << 15,
+        });
+        for p in packets {
+            r.push(p, 0, None).unwrap();
+        }
+        (Tally::of(&r.counts()), r.stats().lost)
+    }
+
+    #[test]
+    fn a_sender_restart_does_not_raise_the_lost_count_and_a_real_gap_does() {
+        // A sender that restarts with a new sequence base and timestamps: Paradiso's older
+        // figure reads 20,000 lost, the exact counts none.
+        let mut restart = rtp(7, 100, 1_000, 10);
+        restart.extend(rtp(7, 20_110, 1_000 + 20 * 48, 10));
+        let (tally, old) = tally_after(&restart);
+        assert_eq!(old, 20_000, "the figure no longer shown");
+        assert_eq!((tally.packets, tally.lost), (20, 0));
+
+        // The same with a new SSRC.
+        let mut restart = rtp(7, 100, 1_000, 10);
+        restart.extend(rtp(8, 30_000, 900_000, 60));
+        assert_eq!(tally_after(&restart).0.lost, 0);
+
+        // Three packets that never came are lost.
+        let mut gap = rtp(7, 100, 1_000, 10);
+        gap.extend(rtp(7, 113, 1_000 + 13 * 48, 10));
+        assert_eq!(tally_after(&gap).0.lost, 3);
     }
 
     fn packets(runner: &Runner, id: u32) -> u64 {

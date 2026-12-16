@@ -55,8 +55,8 @@ impl Discover for Browser {
 /// `EngineOptions::discovery`).
 pub type DiscoveryStart = Box<dyn Fn(Ipv4Addr) -> io::Result<Box<dyn Discover>> + Send>;
 
-/// SAP announcements only: no multicast DNS, so no RAVENNA sessions, and port 5353 is not opened.
-/// Streams are found and lost as Paradiso's `Browser` finds and loses them (the same directory
+/// For tests only: SAP announcements only. No multicast DNS, so no RAVENNA sessions, and port 5353
+/// is not opened (`ravenna_unavailable` says so). Streams are found and lost as Paradiso's `Browser` finds and loses them (the same directory
 /// and events).
 pub struct SapOnly {
     socket: UdpSocket,
@@ -75,7 +75,7 @@ impl SapOnly {
         })
     }
 
-    /// The engine's way of starting it: `EngineOptions::discovery`.
+    /// For tests only: the way to give it to the engine, in `EngineOptions::discovery`.
     pub fn starter() -> DiscoveryStart {
         Box::new(|interface| Ok(Box::new(SapOnly::start(interface)?) as Box<dyn Discover>))
     }
@@ -115,18 +115,36 @@ impl Discover for SapOnly {
         Ok(())
     }
 
+    fn ravenna_unavailable(&self) -> Option<String> {
+        Some("SAP only".to_string())
+    }
+
     fn sap_dropped(&self) -> u64 {
         self.directory.dropped()
     }
 }
 
+/// The environment variable that makes a loopback without multicast a failure, not a skip: set it
+/// (to 1) where the tests must not pass without having run, as in CI.
+pub const REQUIRE_MULTICAST: &str = "CIELO_REQUIRE_MULTICAST";
+
 /// The loopback address, for a test that opens sockets: Some when multicast sent out of the
-/// loopback interface is heard on it, None (said on stderr, so the test is skipped) when it is
-/// not. Nothing here touches another interface.
+/// loopback interface is heard on it. When it is not, None (said on stderr, so the test is
+/// skipped), or a panic, failing the test, when `CIELO_REQUIRE_MULTICAST` is set to 1. Nothing
+/// here touches another interface.
 pub fn loopback() -> Option<Ipv4Addr> {
     static WORKS: OnceLock<Result<(), String>> = OnceLock::new();
-    match WORKS.get_or_init(probe) {
+    let required = std::env::var(REQUIRE_MULTICAST).is_ok_and(|v| v == "1");
+    decide(WORKS.get_or_init(probe), required)
+}
+
+fn decide(probed: &Result<(), String>, required: bool) -> Option<Ipv4Addr> {
+    match probed {
         Ok(()) => Some(Ipv4Addr::LOCALHOST),
+        Err(why) if required => panic!(
+            "multicast on the loopback interface is not available ({why}), and \
+             {REQUIRE_MULTICAST}=1 says the tests may not be skipped"
+        ),
         Err(why) => {
             eprintln!("skipped: multicast on the loopback interface is not available ({why})");
             None
@@ -165,6 +183,25 @@ mod tests {
             Some(address) => assert_eq!(address, Ipv4Addr::LOCALHOST),
             None => assert!(probe().is_err()),
         }
+    }
+
+    #[test]
+    fn a_missing_loopback_multicast_skips_unless_it_is_required() {
+        let missing = Err("nothing heard".to_string());
+        assert_eq!(decide(&missing, false), None);
+        assert_eq!(decide(&Ok(()), true), Some(Ipv4Addr::LOCALHOST));
+        let required = std::panic::catch_unwind(|| decide(&Err("nothing heard".to_string()), true));
+        assert!(
+            required.is_err(),
+            "a required multicast that is missing fails"
+        );
+    }
+
+    #[test]
+    fn sap_only_says_it_looks_for_no_ravenna_sessions() {
+        let Some(lo) = loopback() else { return };
+        let found = SapOnly::start(lo).unwrap();
+        assert_eq!(found.ravenna_unavailable().as_deref(), Some("SAP only"));
     }
 
     #[test]

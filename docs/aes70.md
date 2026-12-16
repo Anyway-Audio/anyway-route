@@ -389,7 +389,7 @@ manager's ruling of 2026-12-13; it may change):
 **How exactly it can tell, and the threshold in fact.** The engine samples each subscription's
 session and player once a pass (about every 50 ms) on its own thread; nothing is added to the
 audio thread. A gap is a run of samples that show silence; a sample in which the card played no
-block says nothing and does not end one. From what Paradiso 0.1.0-beta.1's `ReceiveSession::stats` reports, a gap's
+block says nothing and does not end one. From what Paradiso 0.1.0-beta.1 reports (its exact `ReceiveSession::counts` for packets, and the player's figures for silence), a gap's
 length is the larger of two measures, and it is a dropout when that is at least 20 ms:
 
 1. **Time played past the newest frame received**, for silence because packets had not come:
@@ -452,9 +452,11 @@ jittered, never on a block):
 
 The other limits:
 
-- **The packet counts can jump.** Paradiso counts lost packets as the difference of 16-bit
-  sequence numbers, so a sender that restarts with a new sequence base reads as up to 32,767
-  lost (in the counts as Paradiso gives them). A gap whose loss does not fit what it could
+- **The packet counts could jump, and the rule below is kept for what they might.** Cielo reads
+  Paradiso's exact counts, which tell a sender's restart (a new sequence base, a new SSRC, a
+  timestamp jump) from loss and do not count it lost; the older figure, which counted a new
+  base as up to 32,767 lost, is no longer read. The handling below, written and simulated
+  against that older figure, stays as a guard (the wording of its lines is unchanged). A gap whose loss does not fit what it could
   hold (measure 2) takes its length from measure 1, or from the least time packets were seen
   to have stopped (from the last sample by which they had come to the last that saw none),
   whichever is longer, so it is a dropout only if one of those is 20 ms or more, and its line
@@ -485,10 +487,11 @@ The other limits:
   was broken: 50% loss for 2 s reads `dropout: 1.00 s without audio from ..., 1000 packets
   lost`.
 - **All of this is an estimate** from what the receive library (Paradiso 0.1.0-beta.1)
-  reports today (its `stats`, not the exact `counts`), to be replaced when the library reports the silence it played exactly.
-- **A duplicate packet cancels a lost one.** Paradiso counts a packet that comes again as
-  reordered and takes one off lost, so duplicates can hide as many lost packets, and a dropout
-  made of them.
+  reports today, to be replaced when the library reports the silence it played exactly.
+- **Lost is Paradiso's exact count.** A restart of the sender, a duplicate, and packets missed
+  while the machine slept, the interface was away or the stream had stopped are not lost, so
+  none of them is a dropout's "N packets lost". Reordered is Paradiso's `reordered` (a duplicate
+  is not one).
 - **A "late" packet** in Paradiso's counts is one too old to be kept at all. A packet that
   arrived after its audio had been played, but in time to be kept, is not counted as late: it
   shows only as silence played (measure 1).
@@ -505,9 +508,8 @@ What Paradiso would need to report for the rule to be exact: per feed, the frame
 silence for any reason (not arrived, lost, too late), counted once per frame played rather than
 per frame read; per feed, the start and end (the play time) of each run of silence played, or a
 small queue of them; per session, packets that arrived after the audio they carried had been
-played; a sequence discontinuity (a new base) told apart from loss, and a duplicate from a
-reordered packet; and those per-feed counts readable without taking a lock the receive thread
-takes for every packet (`ReceiveSession::stats` locks the receiver).
+played; and those per-feed counts readable without taking a lock the receive thread takes for
+every packet (the player's; the session's `counts` are already read without one).
 
 ## Provisional
 
