@@ -171,7 +171,7 @@ The extension tells these apart (see "A send's state").
 **What the engine does with a send.** An enabled send is opened at once at start (the engine does
 not wait to hear the network first), with its stored session id, group and port, and announced
 over SAP. Each channel carries the input its map names, in the map's order. It is timed by PTP
-domain 0 on a wired link; on Wi-Fi, or a link whose kind the system does not say, it is not sent
+(domain 0, or the one the engine was started with, `--domain`) on a wired link; on Wi-Fi, or a link whose kind the system does not say, it is not sent
 (needs a wired network) unless the engine was started to allow that, and then it is sent on the
 engine's own clock and flagged high latency. A PTP lock lost for less than 3 s changes nothing (the
 send goes on, on the last clock it had); an open asked for in that time (by a rename, a new
@@ -183,9 +183,28 @@ pick of inputs or a new clock opens it again on the same session and group, with
 it first; disabling it, deleting it, a new address and anything else that stops it withdraws its
 announcement at once, and so does stopping the engine. After a restart it is the same session at
 the same address to receivers (a new machine address makes it a new session to them, as SAP
-knows a session by its origin). "Serving as the PTP master" (flag 8) is never set yet: the
-engine follows a PTP master and does not serve as one. Another origin's announcement is a clash
+knows a session by its origin). Another origin's announcement is a clash
 when any of its streams is at a send's group and port, not only its first.
+
+**The PTP clock the sends are timed by.** In short: when sending and alone on a wired link,
+Cielo serves a PTP clock at the lowest priority in the chosen domain and yields to any other
+clock; `--no-serve` turns that off. In full: while the engine has an enabled send timed by PTP,
+its clock of the send domain (`--domain`, 0 by default) follows the best master it hears and, when it hears
+none, serves the domain itself as a clock of last resort: priority1 and priority2 255, so that
+any other master on the network outranks it, and only on a link the system says is wired
+(never on Wi-Fi, nor on a link whose kind the system does not say; there it only follows).
+While it serves, each send it times is flagged 8 ("the engine serves as the PTP master"); when
+another master appears the clock follows it and the flag goes. The engine serves nothing when
+it only receives (no send enabled; a stream it receives is timed by a clock that follows
+only; a stream that names traceable time and no domain is timed in the engine's domain), nor when it was started with `--no-serve` (every clock follows only; sends wait for
+another clock), nor with `--send-own-clock`, which times the sends by the engine's
+own clock and runs no PTP clock for them. A send enabled while a stream of the same domain is
+received keeps the clock the receive started, which only follows, until no join of that
+domain is held (the stream is left, or the engine restarts); disabling the last send stops a
+clock started to serve once nothing else uses it. Serving has been tested only against a
+simulated clock (the engine's tests; what Cielo asks of Paradiso is its `serve_if_alone`, whose
+clock of last resort has priorities 255), not on a network: opening the PTP ports (319 and 320)
+needs the privilege to bind ports below 1024.
 
 Two known limits. An input device that stops delivering audio without reporting a failure is
 not seen as lost: the send goes on sending silence, shown as Sending, with its source gaps
@@ -354,6 +373,7 @@ manager's ruling of 2026-12-13; it may change):
   dropout: 1.95 s without audio from 2026-12-13T14:47:00.000Z, until it stopped receiving
   dropout: 24 ms without audio from 2026-12-13T14:47:00.000Z
   dropout: 25 ms without audio from 2026-12-13T14:47:00.000Z, 25 too late to play
+  dropout: 200 ms without audio from 2026-12-13T14:47:00.000Z, the sender restarted
   dropout: 100 ms without audio from 2026-12-13T14:47:00.000Z, the sender restarted (its packet numbers jumped)
   dropout: 100 ms without audio from 2026-12-13T14:47:00.000Z, 900 packets not received (the sender may have restarted)
   dropout: 1.30 s without audio from 2026-12-13T14:47:00.000Z, 1300 packets lost, and the playout resynced
@@ -450,31 +470,45 @@ jittered, never on a block):
   from 35 ms (steps of one block, 10.7 ms). A stall of packets shorter than the link offset
   plays no silence and is not a dropout at all.
 
-The other limits:
+On loopback (`crates/cielo/tests/whole_engine.rs`, a real sender and engine, run on Linux in
+CI): gaps of 10 ms, 25 ms, 1.3 s and 3 s made by losing that many 1 ms packets, and a sender
+that stops for 200 ms and restarts as a new session, each leave one line and none for 10 ms
+(the whole line is checked; a measured length within a stated range):
+`dropout: 25 ms ..., 25 packets lost`, `dropout: 1.30 s ..., 1300 packets lost`, for 3 s a line
+ending `until it stopped receiving` (it went missing after about 2 s; the 3000 lost are counted
+when it returns), and for the restart a line ending `, the sender restarted` with none lost (171 ms
+said of a 200 ms stop in one run: with nothing lost the silence is measured, and reads short).
 
-- **The packet counts could jump, and the rule below is kept for what they might.** Cielo reads
-  Paradiso's exact counts, which tell a sender's restart (a new sequence base, a new SSRC, a
-  timestamp jump) from loss and do not count it lost; the older figure, which counted a new
-  base as up to 32,767 lost, is no longer read. The handling below, written and simulated
-  against that older figure, stays as a guard (the wording of its lines is unchanged). A gap whose loss does not fit what it could
-  hold (measure 2) takes its length from measure 1, or from the least time packets were seen
-  to have stopped (from the last sample by which they had come to the last that saw none),
-  whichever is longer, so it is a dropout only if one of those is 20 ms or more, and its line
-  never states that loss: up to 1 s beyond what the gap could hold, the line says `N packets not received
-  (the sender may have restarted)`; beyond that, `the sender restarted (its packet numbers
-  jumped)`. A forward jump with no gap in time (packets continuous) shows neither, so it
-  writes no line and counts no dropout: simulated with jumps of 300, 1,000, 1,500 and 20,000
-  at offsets of 10 and 500 ms and passes of 20 and 50 ms. A jump after packets stopped for
-  600 ms says that outage, as a restart, at offsets of 10, 70 and 500 ms: 558 to 589 ms
-  (never longer than they stopped).
-- **A small forward jump reads as a dropout that did not happen.** A forward jump with no gap
-  in time that is small enough to fit what the gap could hold cannot be told from a loss: it
-  is written, and counted, as a dropout. As the reviewer measured it with a general card model
-  at 512-frame blocks, that is about 20 to 60 packets' worth at 20 ms passes and 20 to 120 at
-  50 ms passes when no packets were held back (for example `dropout: 60 ms without audio from
-  ..., 60 packets lost`), and up to the time packets were held back plus two passes when they
-  were. It needs a sender that restarts with the same stream identifier and a new sequence
-  base within that distance of its old one.
+What is exact and what is left. The packet counts are exact: received, lost, late and
+reordered are Paradiso's `ReceiveCounts`, so a dropout's "N packets lost" and GetCounters' Lost
+are the packets that never came, not an estimate (a test on loopback has a sender lose 300
+known packets: the history line says `300 packets lost` and GetCounters 300). A restart of the
+sender (a new SSRC, a new sequence base, a timestamp jump) is not loss in these counts: Paradiso
+tells it apart, and a gap in which it counted one says `, the sender restarted`. What is left:
+
+- **The time without audio is measured, not reported.** Paradiso reports no silence played, so
+  the 20 ms rule is measured from the player's figures and the loss, as above, with the limits
+  below.
+- **A forward jump of the packet numbers and timestamps alike** cannot be told from loss: a
+  sender that skips audio, or one that restarts with the same stream identifier and numbers
+  that run on as if the time had passed. Paradiso counts it lost, and the guard written for the
+  older count stays for it (the wording of its lines is unchanged). A gap whose loss does not
+  fit what it could hold (measure 2) takes its length from measure 1, or from the least time
+  packets were seen to have stopped (from the last sample by which they had come to the last
+  that saw none), whichever is longer, so it is a dropout only if one of those is 20 ms or
+  more, and its line never states that loss: up to 1 s beyond what the gap could hold, the line
+  says `N packets not received (the sender may have restarted)`; beyond that, `the sender
+  restarted (its packet numbers jumped)`. Such a jump with no gap in time (packets continuous)
+  shows neither, so it writes no line and counts no dropout: simulated with jumps of 300,
+  1,000, 1,500 and 20,000 at offsets of 10 and 500 ms and passes of 20 and 50 ms. A jump after
+  packets stopped for 600 ms says that outage, as a restart, at offsets of 10, 70 and 500 ms:
+  558 to 589 ms (never longer than they stopped).
+- **A small such jump reads as a dropout that did not happen.** A jump small enough to fit
+  what the gap could hold is written, and counted, as a dropout. As the reviewer measured it
+  with a general card model at 512-frame blocks, that is about 20 to 60 packets' worth at 20 ms
+  passes and 20 to 120 at 50 ms passes when no packets were held back (for example `dropout:
+  60 ms without audio from ..., 60 packets lost`), and up to the time packets were held back
+  plus two passes when they were.
 - **A resync** (the playout jumping its position to the stream's) during a gap changes
   nothing of the above; the line adds `, and the playout resynced`.
 - **A pause with nothing lost reads short at a large offset.** A sender that pauses with its
@@ -486,12 +520,10 @@ The other limits:
   partial loss the length is the total audio missing, not the time during which the audio
   was broken: 50% loss for 2 s reads `dropout: 1.00 s without audio from ..., 1000 packets
   lost`.
-- **All of this is an estimate** from what the receive library (Paradiso 0.1.0-beta.1)
-  reports today, to be replaced when the library reports the silence it played exactly.
-- **Lost is Paradiso's exact count.** A restart of the sender, a duplicate, and packets missed
-  while the machine slept, the interface was away or the stream had stopped are not lost, so
-  none of them is a dropout's "N packets lost". Reordered is Paradiso's `reordered` (a duplicate
-  is not one).
+- **Not lost.** A duplicate, and packets missed while the machine slept, while the interface
+  was away, or while the stream had stopped for 5 s or more (Paradiso's `sender_away`), are not
+  lost, so none of them is a dropout's "N packets lost". Reordered is Paradiso's
+  `reordered` (a duplicate is not one).
 - **A "late" packet** in Paradiso's counts is one too old to be kept at all. A packet that
   arrived after its audio had been played, but in time to be kept, is not counted as late: it
   shows only as silence played (measure 1).

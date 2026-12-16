@@ -9,7 +9,7 @@
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream, UdpSocket};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -26,7 +26,7 @@ use aes70_device::ocp1::{
     decode_pdu, encode_pdu, Command, Framer, Params, Pdu, PropertyChangedRaw,
 };
 use cielo::core::control::adaptation::{self, Adaptation};
-use cielo::core::control::{self, transport};
+use cielo::core::control::{self, extension, transport};
 use cielo::core::core::{lock, Core, Shared};
 use cielo::core::core::{NewPatch, NewSend};
 use cielo::core::patch::{MapEntry, PathEntry, Subscription};
@@ -116,11 +116,17 @@ fn sub(name: &str, sdp: Option<String>) -> Subscription {
     }
 }
 
-/// A tone on both channels of a stream, sent from its own thread until stopped.
+/// A tone on both channels of a stream, sent from its own thread until stopped. It can be told
+/// to lose packets (built, timed and counted as sent, then not handed to the network, as a
+/// network that lost them) or to restart.
 struct Sender {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     stream: StreamInfo,
+    /// Packets to lose from the next one on.
+    drops: Arc<AtomicU64>,
+    /// Restart after this many ms without sending (0 = none asked).
+    restart_ms: Arc<AtomicU64>,
 }
 
 impl Sender {
@@ -128,16 +134,34 @@ impl Sender {
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
+        let drops = Arc::new(AtomicU64::new(0));
+        let to_drop = drops.clone();
+        let restart_ms = Arc::new(AtomicU64::new(0));
+        let to_restart = restart_ms.clone();
         let mut config = SendConfig::new(name, 2);
         config.destination = Some(group);
         config.port = port;
         let thread = std::thread::spawn(move || {
-            let model = ClockModel::fixed(net::local_now_ns(), net::system_tai_ns());
-            let mut session =
-                SendSession::open(interface, config, None, model).expect("the sender opens");
+            let open = |config: SendConfig| {
+                let model = ClockModel::fixed(net::local_now_ns(), net::system_tai_ns());
+                SendSession::open(interface, config, None, model).expect("the sender opens")
+            };
+            let mut session = open(config.clone());
             tx.send(session.stream().clone()).unwrap();
             let mut tone = Tone::new(1000.0, LEVEL_DB, RATE, 2);
             while !stopping.load(Ordering::Relaxed) {
+                for _ in 0..to_drop.swap(0, Ordering::Relaxed) {
+                    session.drop_next_packet_for_tests();
+                }
+                let pause = to_restart.swap(0, Ordering::Relaxed);
+                if pause > 0 {
+                    // The same stream from a new session: a new SSRC and sequence base, the
+                    // announcement left up for the new one to replace.
+                    session.leave_announced();
+                    drop(session);
+                    std::thread::sleep(Duration::from_millis(pause));
+                    session = open(config.clone());
+                }
                 session.send_next(&mut tone);
             }
         });
@@ -146,7 +170,19 @@ impl Sender {
             stop,
             thread: Some(thread),
             stream,
+            drops,
+            restart_ms,
         }
+    }
+
+    /// Loses the next `n` packets.
+    fn lose(&self, n: u64) {
+        self.drops.store(n, Ordering::Relaxed);
+    }
+
+    /// Stops sending for `ms`, then sends the stream again from a new session.
+    fn restart_after(&self, ms: u64) {
+        self.restart_ms.store(ms, Ordering::Relaxed);
     }
 
     /// Stops sending; the announcement is withdrawn as the session drops.
@@ -644,6 +680,7 @@ struct Served {
     server: tokio::task::JoinHandle<io::Result<()>>,
     addr: SocketAddr,
     transport: u32,
+    extension: u32,
     sink: TestSink,
     _dns: Option<UdpSocket>,
 }
@@ -673,6 +710,7 @@ fn serve_with(
     let clock = Clock::new();
     let face = control::build(core.clone(), Arc::new(move || clock.now()));
     let transport = face.transport.ono();
+    let extension = face.extension.ono();
     let local = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let (server, notify) = rt
         .block_on(control::serve(face, core.clone(), local))
@@ -697,6 +735,7 @@ fn serve_with(
         server,
         addr,
         transport,
+        extension,
         sink,
         _dns: None,
     }
@@ -1919,4 +1958,346 @@ fn a_second_engine_on_one_store_is_refused() {
     first.stop();
     BoundedEngine::new(start_on(&strict_core(&dir, "cielo engine twice")).expect("free again"))
         .stop();
+}
+
+// Loss and dropouts on loopback: a sender that loses a known number of packets (Paradiso's
+// drop_next_packet_for_tests) or restarts, an engine that receives it with no discovery (the
+// stored description), and what its history and GetCounters say.
+
+/// A served engine receiving `sender` as subscription 1 on output 3, rendered by `card`, and
+/// past the start of its playout: a thousand packets received since it began receiving.
+struct Receiving {
+    served: Served,
+    controller: Controller,
+    card: Card,
+    core: Shared,
+    _dir: Dir,
+    _rt: tokio::runtime::Runtime,
+}
+
+/// What the core has counted for subscription 1 since the engine started.
+fn counted(core: &Shared) -> Option<cielo::core::dropouts::Counts> {
+    lock(core).counters(1).map(|c| c.since_start)
+}
+
+impl Receiving {
+    fn start(interface: Ipv4Addr, tag: &str, sender: &Sender) -> Receiving {
+        let dir = Dir::new(tag);
+        let rt = runtime();
+        let core = dir.core(true);
+        let sdp = sender.stream.to_sdp();
+        lock(&core)
+            .add(0, unix_ms(), sub(&sender.stream.name, Some(sdp)))
+            .unwrap();
+        let served = serve(&rt, &core, interface);
+        let controller = Controller::connect(served.addr);
+        let mut card = Card::new(&served.sink);
+        card.until(DEADLINE, "receiving", || {
+            fine(&core) == Some(Fine::Receiving)
+        });
+        card.assert_heard_on(3);
+        card.until(DEADLINE, "a thousand packets received", || {
+            counted(&core).is_some_and(|c| c.received >= 1_000)
+        });
+        Receiving {
+            served,
+            controller,
+            card,
+            core,
+            _dir: dir,
+            _rt: rt,
+        }
+    }
+
+    fn dropouts(&self) -> Vec<String> {
+        lines(&self.core)
+            .into_iter()
+            .filter(|l| l.starts_with("dropout: "))
+            .collect()
+    }
+
+    /// Subscription 1's counts, as GetCounters answers over AES70.
+    fn counters(&mut self) -> extension::CounterEntry {
+        let (entries,): (Vec<extension::CounterEntry>,) = self
+            .controller
+            .call(self.served.extension, extension::GET_COUNTERS, &())
+            .unwrap();
+        entries
+            .into_iter()
+            .find(|e| e.endpoint == 1)
+            .expect("subscription 1 counted")
+    }
+}
+
+/// The audio in `packets` of `stream`, in ms.
+fn packets_ms(stream: &StreamInfo, packets: u64) -> u64 {
+    packets * u64::from(stream.frames_per_packet) * 1_000 / u64::from(stream.sample_rate)
+}
+
+/// What the engine said and counted around a trouble put in a stream it receives: the dropout
+/// lines and its counts after, and when the trouble was put in (ms since 1970).
+struct Outcome {
+    stream: StreamInfo,
+    said: Vec<String>,
+    counted: extension::CounterEntry,
+    trouble_unix_ms: u64,
+}
+
+/// How long after `done` holds the engine is watched for a line more: a dropout's line is said
+/// at the engine pass (50 ms) whose sample ends the gap, so a second line would be said well
+/// within it.
+const AFTER_DONE: Duration = Duration::from_secs(1);
+
+/// Puts `trouble` into a stream the engine is receiving, then renders until `done` holds and
+/// the stream is received (at most twice DEADLINE), and AFTER_DONE more.
+fn after(
+    tag: &str,
+    group: Ipv4Addr,
+    port: u16,
+    trouble: impl FnOnce(&Sender),
+    done: impl Fn(&Receiving) -> bool,
+) -> Option<Outcome> {
+    let interface = interface()?;
+    let name = format!("cielo engine {tag}");
+    let sender = Sender::start(interface, &name, group, port);
+    let mut engine = Receiving::start(interface, tag, &sender);
+    assert!(engine.dropouts().is_empty(), "{:?}", lines(&engine.core));
+    let trouble_unix_ms = unix_ms();
+    trouble(&sender);
+    let began = Instant::now();
+    while !(done(&engine) && fine(&engine.core) == Some(Fine::Receiving)) {
+        assert!(
+            began.elapsed() < 2 * DEADLINE,
+            "{tag}: not done within {:?}: {:?}",
+            2 * DEADLINE,
+            lines(&engine.core)
+        );
+        engine.card.run();
+    }
+    let more = Instant::now();
+    while more.elapsed() < AFTER_DONE {
+        engine.card.run();
+    }
+    let counted = engine.counters();
+    Some(Outcome {
+        stream: sender.stream.clone(),
+        said: engine.dropouts(),
+        counted,
+        trouble_unix_ms,
+    })
+}
+
+/// Loses `n` packets of a stream the engine is receiving; done once the loss is counted and,
+/// if `said`, a dropout line is said.
+fn lose_packets(tag: &str, group: Ipv4Addr, port: u16, n: u64, said: bool) -> Option<Outcome> {
+    let outcome = after(
+        tag,
+        group,
+        port,
+        |sender| sender.lose(n),
+        |engine| {
+            counted(&engine.core).is_some_and(|c| c.lost >= n)
+                && (!said || !engine.dropouts().is_empty())
+        },
+    )?;
+    // The lengths below take 1 ms packets.
+    assert_eq!(packets_ms(&outcome.stream, 1), 1, "1 ms packets");
+    Some(outcome)
+}
+
+/// A dropout line taken apart: its length in ms, as written; when it began, as written and in
+/// ms since 1970; and the line with the length written `{len}` and the time `{at}`.
+struct Line {
+    ms: u64,
+    at: String,
+    at_unix_ms: u64,
+    pattern: String,
+}
+
+/// Days from 1970-01-01 to a date (proleptic Gregorian).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// "2026-12-13T14:47:00.000Z" in ms since 1970.
+fn rfc3339_ms(t: &str) -> u64 {
+    let n = |a: usize, b: usize| t[a..b].parse::<i64>().expect(t);
+    assert_eq!((t.len(), &t[10..11], &t[23..]), (24, "T", "Z"), "{t}");
+    let days = days_from_civil(n(0, 4), n(5, 7), n(8, 10));
+    let ms = ((days * 24 + n(11, 13)) * 60 + n(14, 16)) * 60_000 + n(17, 19) * 1_000 + n(20, 23);
+    ms as u64
+}
+
+fn parse_line(line: &str) -> Line {
+    let rest = line.strip_prefix("dropout: ").expect(line);
+    let (len, rest) = rest.split_once(" without audio from ").expect(line);
+    let at = &rest[..24];
+    let ms = match len.strip_suffix(" ms") {
+        Some(ms) => ms.parse().expect(line),
+        None => {
+            let s: f64 = len.strip_suffix(" s").expect(line).parse().expect(line);
+            (s * 1_000.0).round() as u64
+        }
+    };
+    Line {
+        ms,
+        at: at.to_string(),
+        at_unix_ms: rfc3339_ms(at),
+        pattern: format!("dropout: {{len}} without audio from {{at}}{}", &rest[24..]),
+    }
+}
+
+/// The one dropout line said: whole, but for its length (within `ms` inclusive) and its start
+/// (from 1 s before the trouble was put in to 5 s after).
+fn assert_one_line(out: &Outcome, ms: std::ops::RangeInclusive<u64>, pattern: &str) -> Line {
+    assert_eq!(out.said.len(), 1, "{:?}", out.said);
+    let line = parse_line(&out.said[0]);
+    assert_eq!(line.pattern, pattern, "{:?}", out.said);
+    assert!(
+        ms.contains(&line.ms),
+        "{} ms, not {ms:?}: {:?}",
+        line.ms,
+        out.said
+    );
+    let t = out.trouble_unix_ms;
+    assert!(
+        (t - 1_000..=t + 5_000).contains(&line.at_unix_ms),
+        "began at {}, the trouble at {t}: {:?}",
+        line.at,
+        out.said
+    );
+    line
+}
+
+#[test]
+fn a_known_loss_is_said_exactly_in_the_history_and_by_get_counters() {
+    let group = Ipv4Addr::new(239, 69, 252, 30);
+    let Some(out) = lose_packets("known loss", group, 5150, 300, true) else {
+        return;
+    };
+    let line = assert_one_line(
+        &out,
+        300..=300,
+        "dropout: {len} without audio from {at}, 300 packets lost",
+    );
+    assert_eq!(
+        out.said[0],
+        format!(
+            "dropout: 300 ms without audio from {}, 300 packets lost",
+            line.at
+        )
+    );
+    assert_eq!(out.counted.since_start.lost, 300, "{:?}", out.counted);
+    assert_eq!(out.counted.since_receiving.lost, 300, "{:?}", out.counted);
+    assert_eq!(out.counted.since_start.dropouts, 1, "{:?}", out.counted);
+}
+
+// The dropout rule on loopback (docs/aes70.md, "Dropouts in the history"): gaps of 10 ms,
+// 25 ms, 1.3 s and 3 s put in a stream as lost packets, and a sender that restarts. One line
+// each, and none for the 10 ms gap. Each test has its own engine and stream: at most one
+// dropout line is said every 10 s.
+
+#[test]
+fn a_gap_of_10_ms_is_counted_but_not_said() {
+    let group = Ipv4Addr::new(239, 69, 252, 31);
+    let Some(out) = lose_packets("gap 10 ms", group, 5151, 10, false) else {
+        return;
+    };
+    assert!(out.said.is_empty(), "{:?}", out.said);
+    assert_eq!(out.counted.since_start.lost, 10, "{:?}", out.counted);
+    assert_eq!(out.counted.since_start.dropouts, 0, "{:?}", out.counted);
+}
+
+#[test]
+fn a_gap_of_25_ms_is_one_line() {
+    let group = Ipv4Addr::new(239, 69, 252, 32);
+    let Some(out) = lose_packets("gap 25 ms", group, 5152, 25, true) else {
+        return;
+    };
+    // The loss fits the gap: its length is the audio lost, exactly.
+    let line = assert_one_line(
+        &out,
+        25..=25,
+        "dropout: {len} without audio from {at}, 25 packets lost",
+    );
+    assert_eq!(
+        out.said[0],
+        format!(
+            "dropout: 25 ms without audio from {}, 25 packets lost",
+            line.at
+        )
+    );
+    assert_eq!(out.counted.since_start.lost, 25, "{:?}", out.counted);
+    assert_eq!(out.counted.since_start.dropouts, 1, "{:?}", out.counted);
+}
+
+#[test]
+fn a_gap_of_1_3_s_is_one_line() {
+    let group = Ipv4Addr::new(239, 69, 252, 33);
+    let Some(out) = lose_packets("gap 1300 ms", group, 5153, 1_300, true) else {
+        return;
+    };
+    let line = assert_one_line(
+        &out,
+        1_300..=1_300,
+        "dropout: {len} without audio from {at}, 1300 packets lost",
+    );
+    assert_eq!(
+        out.said[0],
+        format!(
+            "dropout: 1.30 s without audio from {}, 1300 packets lost",
+            line.at
+        )
+    );
+    assert_eq!(out.counted.since_start.lost, 1_300, "{:?}", out.counted);
+    assert_eq!(out.counted.since_start.dropouts, 1, "{:?}", out.counted);
+}
+
+#[test]
+fn a_gap_of_3_s_is_one_line_until_it_stopped_receiving() {
+    let group = Ipv4Addr::new(239, 69, 252, 34);
+    let Some(out) = lose_packets("gap 3000 ms", group, 5154, 3_000, true) else {
+        return;
+    };
+    // Missing after about 2 s without packets: the dropout is said then, once, measured as
+    // the silence played until then (so not the whole 3 s), with no loss count: the packets
+    // lost are counted when the stream returns.
+    assert_one_line(
+        &out,
+        1_500..=3_000,
+        "dropout: {len} without audio from {at}, until it stopped receiving",
+    );
+    assert_eq!(out.counted.since_start.lost, 3_000, "{:?}", out.counted);
+    assert_eq!(out.counted.since_start.dropouts, 1, "{:?}", out.counted);
+}
+
+#[test]
+fn a_sender_restart_is_one_line_saying_so() {
+    let Some(out) = after(
+        "sender restart",
+        Ipv4Addr::new(239, 69, 252, 35),
+        5155,
+        |sender| sender.restart_after(200),
+        |engine| !engine.dropouts().is_empty(),
+    ) else {
+        return;
+    };
+    // 200 ms stopped, the new session's opening, and the 50 packets Paradiso takes from a new
+    // sender before it follows it, less what the measure misses: with nothing lost, only the
+    // silence played past the newest frame is measured, which reads short by up to the link
+    // offset (docs/aes70.md, "A pause with nothing lost reads short"). 171 ms was seen.
+    assert_one_line(
+        &out,
+        100..=1_000,
+        "dropout: {len} without audio from {at}, the sender restarted",
+    );
+    // A restart is not loss.
+    assert_eq!(out.counted.since_start.lost, 0, "{:?}", out.counted);
+    assert_eq!(out.counted.since_start.dropouts, 1, "{:?}", out.counted);
 }

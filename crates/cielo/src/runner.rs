@@ -18,7 +18,7 @@ use paradiso::net::local_now_ns;
 use paradiso::playout::LinkOffset;
 use paradiso::proto::ptp::ClockIdentity;
 use paradiso::proto::sdp::{RefClock, StreamInfo};
-use paradiso::ptp_service::{PtpOptions, PtpService};
+use paradiso::ptp_service::{PtpConfig, PtpService};
 use paradiso::receive_session::{
     choose_timing, Health, ReceiveOptions, ReceiveSession, Timing, Why, NETWORK_ALLOWANCE_MS,
     STREAM_ALLOWANCE_MS,
@@ -28,6 +28,9 @@ use paradiso::resample::TAPS;
 use paradiso_audio::{AddError, FeedConfig, FeedId, PlayerStats};
 
 use crate::sink::Sink;
+
+/// Starts a PTP clock on an interface: `PtpService::start_with`, except in tests.
+pub type PtpStart = Box<dyn Fn(Ipv4Addr, PtpConfig) -> std::io::Result<PtpService> + Send>;
 
 /// Opens the sound device; called at start and again while it is missing.
 pub type SinkOpener = Box<dyn FnMut() -> Result<Box<dyn Sink>, String> + Send>;
@@ -73,19 +76,30 @@ pub struct Runner {
     /// Why there is no sink.
     device_error: Option<String>,
     held: BTreeMap<u32, Held>,
-    /// One per domain, started by the first join that names it, kept while the runner lives.
-    ptp: BTreeMap<u8, Arc<PtpService>>,
+    /// One per domain, started by the first join or send that names it, with whether it may
+    /// serve. Kept while the runner lives, except one whose serving no longer matches
+    /// `serve` and that nothing else holds (see keep_serving).
+    ptp: BTreeMap<u8, (Arc<PtpService>, bool)>,
+    /// The domain whose clock may serve when no other master is heard: the sends', while
+    /// the engine has an enabled send timed by PTP. Every other domain follows only.
+    serve: Option<u8>,
+    /// False: no clock serves, whatever keep_serving says (`--no-serve`).
+    may_serve: bool,
+    /// The engine's PTP domain, for streams that name traceable time and no domain.
+    domain: u8,
+    ptp_start: PtpStart,
     /// Lines from `reports` for the engine to say; see take_notes.
     notes: Vec<(u32, String)>,
     /// What the last `reports` counted; see take_samples.
     samples: Vec<(u32, Sample)>,
 }
 
-/// The PTP domain a stream is timed in, if it names PTP.
-fn ptp_domain(stream: &StreamInfo) -> Option<u8> {
+/// The PTP domain a stream is timed in, if it names PTP; a stream that names traceable time
+/// and no domain is timed in the engine's.
+fn ptp_domain(stream: &StreamInfo, engines: u8) -> Option<u8> {
     match stream.ref_clock {
         RefClock::Ptp { domain, .. } => Some(domain),
-        RefClock::PtpTraceable => Some(0),
+        RefClock::PtpTraceable => Some(engines),
         _ => None,
     }
 }
@@ -263,6 +277,7 @@ fn report(held: &mut Held, ptp: Option<&PtpService>, now_ns: i64) -> (Report, Sa
         lost: tally.map_or(0, |t| t.lost),
         late: tally.map_or(0, |t| t.late),
         reordered: tally.map_or(0, |t| t.reordered),
+        restarts: tally.map_or(0, |t| t.restarts),
         feed: if player.is_some() {
             held.feed_number
         } else {
@@ -308,6 +323,8 @@ struct Tally {
     /// Packets too old to store at all.
     late: u64,
     reordered: u64,
+    /// The sender's restarts Paradiso told apart from loss.
+    restarts: u64,
 }
 
 impl Tally {
@@ -317,6 +334,7 @@ impl Tally {
             lost: c.lost,
             late: c.too_late,
             reordered: c.reordered,
+            restarts: c.restarts(),
         }
     }
 }
@@ -330,11 +348,16 @@ fn note(notes: &mut Vec<(u32, String)>, id: u32, held: &Held, said: Result<(), S
 }
 
 impl Held {
-    fn new(stream: &StreamInfo, map: Vec<Option<u16>>, stream_clock: bool) -> Held {
+    fn new(
+        stream: &StreamInfo,
+        map: Vec<Option<u16>>,
+        domain: Option<u8>,
+        stream_clock: bool,
+    ) -> Held {
         Held {
             stream: stream.clone(),
             map,
-            domain: ptp_domain(stream),
+            domain,
             stream_clock,
             wait_until_ns: None,
             session: None,
@@ -351,7 +374,7 @@ impl Held {
     fn failed(stream: &StreamInfo, why: &str) -> Held {
         Held {
             failed: Some(why.to_string()),
-            ..Held::new(stream, Vec::new(), false)
+            ..Held::new(stream, Vec::new(), None, false)
         }
     }
 }
@@ -366,6 +389,10 @@ impl Runner {
             device_error: None,
             held: BTreeMap::new(),
             ptp: BTreeMap::new(),
+            serve: None,
+            may_serve: true,
+            domain: 0,
+            ptp_start: Box::new(PtpService::start_with),
             notes: Vec::new(),
             samples: Vec::new(),
         };
@@ -398,16 +425,58 @@ impl Runner {
     }
 
     /// The PTP service of a domain, started if this is the first join or send to name it. The
-    /// receive side and the send side share it.
+    /// receive side and the send side share it. The domain `keep_serving` names is started to
+    /// serve as a clock of last resort when no other master is heard, on a wired link only
+    /// (`PtpConfig::serve_if_alone`: priority 255, so any other master outranks it); every
+    /// other domain is started to follow only.
     pub fn ptp_service(&mut self, domain: u8) -> Result<Arc<PtpService>, String> {
-        if let Some(service) = self.ptp.get(&domain) {
+        if let Some((service, _)) = self.ptp.get(&domain) {
             return Ok(service.clone());
         }
-        let service = PtpService::start(self.interface, PtpOptions::follow(domain))
+        let serves = self.serve == Some(domain);
+        let config = if serves {
+            PtpConfig::serve_if_alone(domain)
+        } else {
+            PtpConfig::follow(domain)
+        };
+        let service = (self.ptp_start)(self.interface, config)
             .map_err(|e| format!("PTP in domain {domain} could not start: {e}"))?;
         let service = Arc::new(service);
-        self.ptp.insert(domain, service.clone());
+        self.ptp.insert(domain, (service.clone(), serves));
         Ok(service)
+    }
+
+    /// Which domain's clock may serve when alone (None: none may), told at every pass. A
+    /// service started the other way is stopped once nothing uses it (no join of its domain is
+    /// held and no send is timed by it), and is started again as asked by the next join or send
+    /// that needs it. While something uses it, it runs on as it was started: a send enabled
+    /// while a stream of its domain is received serves only once no join of that domain is
+    /// held at a pass (or the engine restarts).
+    pub fn keep_serving(&mut self, domain: Option<u8>) {
+        let domain = domain.filter(|_| self.may_serve);
+        self.serve = domain;
+        let joined: Vec<u8> = self.held.values().filter_map(|h| h.domain).collect();
+        self.ptp.retain(|d, (service, serves)| {
+            *serves == (domain == Some(*d)) || Arc::strong_count(service) > 1 || joined.contains(d)
+        });
+    }
+
+    /// Whether any clock may serve (false: `--no-serve`, every clock follows only). Set before
+    /// the engine starts.
+    pub fn set_may_serve(&mut self, may: bool) {
+        self.may_serve = may;
+    }
+
+    /// The engine's PTP domain (0 unless `--domain` says otherwise), in which a stream that
+    /// names traceable time and no domain is timed. Set before the engine starts.
+    pub fn set_domain(&mut self, domain: u8) {
+        self.domain = domain;
+    }
+
+    /// Starts PTP clocks with `start` from now on, in place of `PtpService::start_with`.
+    #[cfg(test)]
+    pub(crate) fn set_ptp_start(&mut self, start: PtpStart) {
+        self.ptp_start = start;
     }
 
     /// Stops a subscription's session, removing its feed, which fades.
@@ -457,7 +526,8 @@ impl Runner {
             self.held.insert(id, Held::failed(stream, &why));
             return Err(why);
         }
-        let mut held = Held::new(stream, map, stream_clock);
+        let domain = ptp_domain(stream, self.domain);
+        let mut held = Held::new(stream, map, domain, stream_clock);
         let (ptp, ptp_error) = match held.domain.map(|d| self.ptp_service(d)) {
             Some(Ok(service)) => (Some(service), None),
             Some(Err(e)) => (None, Some(format!("{e}; timed by the stream's clock"))),
@@ -530,7 +600,10 @@ impl Runner {
         let mut reports = Vec::with_capacity(self.held.len());
         self.samples.clear();
         for (id, held) in self.held.iter_mut() {
-            let ptp = held.domain.and_then(|d| self.ptp.get(&d)).cloned();
+            let ptp = held
+                .domain
+                .and_then(|d| self.ptp.get(&d))
+                .map(|p| p.0.clone());
             if let (Some(until), Some(sink)) = (held.wait_until_ns, self.sink.as_deref_mut()) {
                 let locked = ptp.as_ref().is_some_and(|p| p.clock().is_some());
                 if locked || now_ns >= until {
@@ -558,7 +631,7 @@ impl Runner {
         self.held
             .iter_mut()
             .map(|(id, held)| {
-                let service = held.domain.and_then(|d| ptp.get(&d)).cloned();
+                let service = held.domain.and_then(|d| ptp.get(&d)).map(|p| p.0.clone());
                 (*id, report(held, service.as_deref(), now_ns).1)
             })
             .collect()
@@ -647,7 +720,7 @@ impl Runner {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::mpsc;
     use std::thread::JoinHandle;
@@ -656,6 +729,7 @@ mod tests {
     use paradiso::clock::ClockModel;
     use paradiso::net;
     use paradiso::proto::ptp::ClockIdentity;
+    use paradiso::ptp_service::Serve;
     use paradiso::send_session::{SendConfig, SendSession, Tone};
 
     use super::*;
@@ -1144,16 +1218,20 @@ mod tests {
         let (tally, old) = tally_after(&restart);
         assert_eq!(old, 20_000, "the figure no longer shown");
         assert_eq!((tally.packets, tally.lost), (20, 0));
+        // Told as a restart, exactly.
+        assert_eq!(tally.restarts, 1);
 
         // The same with a new SSRC.
         let mut restart = rtp(7, 100, 1_000, 10);
         restart.extend(rtp(8, 30_000, 900_000, 60));
-        assert_eq!(tally_after(&restart).0.lost, 0);
+        let (tally, _) = tally_after(&restart);
+        assert_eq!((tally.lost, tally.restarts), (0, 1));
 
-        // Three packets that never came are lost.
+        // Three packets that never came are lost, and no restart.
         let mut gap = rtp(7, 100, 1_000, 10);
         gap.extend(rtp(7, 113, 1_000 + 13 * 48, 10));
-        assert_eq!(tally_after(&gap).0.lost, 3);
+        let (tally, _) = tally_after(&gap);
+        assert_eq!((tally.lost, tally.restarts), (3, 0));
     }
 
     fn packets(runner: &Runner, id: u32) -> u64 {
@@ -1600,5 +1678,111 @@ mod tests {
         assert_eq!(shown.stream_clock_why, Some(StreamClockWhy::Other));
         assert!(!shown.ptp_usable);
         runner.stop_all();
+    }
+
+    /// The PTP clocks asked for: domain, and whether it may serve.
+    pub(crate) type Asked = Arc<std::sync::Mutex<Vec<(u8, Serve)>>>;
+
+    /// A PtpStart that starts nothing: it records what it was asked for and fails, so that no
+    /// clock is started at all, on any port.
+    pub(crate) fn recording_ptp(asked: Asked) -> PtpStart {
+        Box::new(move |_, config| {
+            asked.lock().unwrap().push((config.domain, config.serve));
+            Err(std::io::Error::other("no clock in this test"))
+        })
+    }
+
+    /// A PtpStart that starts nothing and keeps the whole config it was asked for.
+    fn keeping_ptp(asked: Arc<std::sync::Mutex<Vec<PtpConfig>>>) -> PtpStart {
+        Box::new(move |_, config| {
+            asked.lock().unwrap().push(config);
+            Err(std::io::Error::other("no clock in this test"))
+        })
+    }
+
+    #[test]
+    fn the_clock_that_serves_is_paradisos_clock_of_last_resort_and_nothing_more() {
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        runner.set_ptp_start(keeping_ptp(asked.clone()));
+        runner.keep_serving(Some(0));
+        assert!(runner.ptp_service(0).is_err());
+        let config = asked.lock().unwrap()[0];
+        // Serve only when no other master is heard, on a wired link: never a preferred
+        // master (Serve::Prefer, or the older PtpOptions with grandmaster set).
+        assert_eq!(config.serve, Serve::IfAlone);
+        assert_eq!(config.domain, 0);
+        // No identity of its own (one unique to the run), and no time of its own.
+        assert!(config.identity.is_none() && config.own_time.is_none());
+        // What Paradiso runs for IfAlone is ClockConfig::last_resort (its docs; the mapping
+        // itself is private to the service): priority1 and priority2 255, behind any clock.
+        let last = paradiso::ordinary_clock::ClockConfig::last_resort(
+            0,
+            paradiso::proto::ptp::PortIdentity {
+                clock: ClockIdentity([0; 8]),
+                port: 1,
+            },
+            false,
+        );
+        assert_eq!((last.priority1, last.priority2), (255, 255));
+        assert_eq!(paradiso::ordinary_clock::LAST_RESORT_PRIORITY, 255);
+    }
+
+    #[test]
+    fn with_serving_turned_off_every_domain_follows() {
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        runner.set_ptp_start(recording_ptp(asked.clone()));
+        runner.set_may_serve(false);
+        runner.keep_serving(Some(0));
+        assert!(runner.ptp_service(0).is_err());
+        assert_eq!(*asked.lock().unwrap(), [(0, Serve::Never)]);
+    }
+
+    #[test]
+    fn a_ptp_traceable_stream_is_timed_in_the_engines_domain() {
+        let interface = Ipv4Addr::new(192, 0, 2, 20);
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        runner.set_ptp_start(recording_ptp(asked.clone()));
+        runner.set_domain(7);
+        let traceable = StreamInfo {
+            ref_clock: RefClock::PtpTraceable,
+            ..unsent(interface, "cielo runner traceable", 13, 5123)
+        };
+        // The join fails here (no clock, and nothing to receive on this address).
+        let _ = runner.apply(&join(&traceable), Some(vec![Some(0)]));
+        assert_eq!(*asked.lock().unwrap(), [(7, Serve::Never)]);
+    }
+
+    #[test]
+    fn the_send_domain_may_serve_when_alone_and_every_other_domain_follows() {
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        runner.set_ptp_start(recording_ptp(asked.clone()));
+        // A receive-only engine: every domain follows.
+        assert!(runner.ptp_service(0).is_err());
+        runner.keep_serving(Some(0));
+        assert!(runner.ptp_service(0).is_err());
+        assert!(runner.ptp_service(5).is_err());
+        runner.keep_serving(None);
+        assert!(runner.ptp_service(0).is_err());
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [
+                (0, Serve::Never),
+                (0, Serve::IfAlone),
+                (5, Serve::Never),
+                (0, Serve::Never)
+            ]
+        );
+        assert_eq!(
+            runner.ptp_service(7).err().as_deref(),
+            Some("PTP in domain 7 could not start: no clock in this test")
+        );
     }
 }

@@ -405,6 +405,39 @@ fn a_sender_restart_with_a_gap_is_said_without_a_loss_count() {
 }
 
 #[test]
+fn a_restart_counted_by_paradiso_in_a_gap_is_said_as_one() {
+    let mut sim = sim();
+    sim.play(1_000);
+    sim.outage(200);
+    // Packets again, from a sender Paradiso tells restarted (a new SSRC or sequence base):
+    // nothing lost.
+    sim.pass(|s| {
+        s.restarts += 1;
+        s.packets += PASS;
+        s.margin_ms = Some(2.0);
+    });
+    sim.play(1_000);
+    assert_eq!(
+        sim.dropouts(),
+        ["dropout: 200 ms without audio from 2026-12-13T14:00:01.000Z, the sender restarted"]
+    );
+    assert_eq!(sim.counters().since_start.lost, 0);
+}
+
+#[test]
+fn a_restart_with_no_gap_says_nothing() {
+    let mut sim = sim();
+    sim.play(1_000);
+    sim.pass(|s| {
+        s.restarts += 1;
+        s.packets += PASS;
+        s.margin_ms = Some(2.0);
+    });
+    sim.play(1_000);
+    assert!(sim.dropouts().is_empty(), "{:?}", sim.said);
+}
+
+#[test]
 fn more_loss_than_a_silence_could_hold_is_not_said_as_loss() {
     let mut sim = sim();
     sim.play(1_000);

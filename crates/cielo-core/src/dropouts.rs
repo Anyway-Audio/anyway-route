@@ -28,7 +28,8 @@
 //!   samples saw the gap end). A loss that does not fit is not said as loss, and (1) or the
 //!   least time packets were seen to have stopped counts instead: within
 //!   [`JUMP_MARGIN_MS`] of fitting the line says the packets were not received, beyond it that
-//!   the sender restarted. A resync only adds a note to the line. Its start is the first such
+//!   the sender restarted (its packet numbers jumped). A restart Paradiso told apart from loss
+//!   during the gap (`Sample::restarts`) adds that the sender restarted; a resync adds a note. Its start is the first such
 //!   sample less the silence it showed. Two gaps less than a pass apart are one.
 //! - **One history line** says a dropout when it ends; at most one per subscription every
 //!   [`LINE_EVERY_MS`]: those ending sooner are counted and folded, with their total length,
@@ -71,6 +72,9 @@ pub struct Sample {
     pub late: u64,
     /// Packets that came after a later one.
     pub reordered: u64,
+    /// Times the sender restarted, as Paradiso tells them apart from loss (a new SSRC, a new
+    /// sequence base, a timestamp jump, or a reset).
+    pub restarts: u64,
     /// Which feed the next two counts (and the margin) are of: a new number is a new feed.
     /// 0 = none.
     pub feed: u64,
@@ -173,9 +177,11 @@ struct Gap {
     lost_before: u64,
     late_before: u64,
     resyncs_before: u64,
+    restarts_before: u64,
     lost: u64,
     late: u64,
     resyncs: u64,
+    restarts: u64,
     /// The audio in one packet, in ms.
     packet_ms: f64,
     /// The longest time between two of its samples, and the largest link offset seen.
@@ -240,6 +246,11 @@ impl Gap {
 
     fn resynced(&self) -> bool {
         self.resyncs > self.resyncs_before
+    }
+
+    /// Paradiso told a restart of the sender during it.
+    fn restarted(&self) -> bool {
+        self.restarts > self.restarts_before
     }
 
     /// Time played past the newest frame: the player's count of frames read before they came,
@@ -432,6 +443,9 @@ impl Watch {
             }
             Counted::Jump => line.push_str(", the sender restarted (its packet numbers jumped)"),
         }
+        if gap.restarted() && counted != Counted::Jump {
+            line.push_str(", the sender restarted");
+        }
         if end == End::Stopped && counted != Counted::Loss {
             line.push_str(", until it stopped receiving");
         }
@@ -517,6 +531,7 @@ impl Watch {
             gap.lost = s.lost;
             gap.late = s.late;
             gap.resyncs = s.resyncs;
+            gap.restarts = s.restarts;
             gap.pass_ms = gap.pass_ms.max(elapsed_ms);
             gap.offset_ms = gap.offset_ms.max(s.offset_ms.unwrap_or(0.0));
             if let Some((least, most)) = stall {
@@ -558,9 +573,11 @@ impl Watch {
             lost_before: before.lost,
             late_before: before.late,
             resyncs_before: before.resyncs,
+            restarts_before: before.restarts,
             lost: s.lost,
             late: s.late,
             resyncs: s.resyncs,
+            restarts: s.restarts,
             packet_ms: f64::from(s.packet_frames) * 1_000.0 / rate,
             pass_ms: elapsed_ms,
             offset_ms: s.offset_ms.unwrap_or(0.0),
