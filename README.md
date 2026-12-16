@@ -69,8 +69,8 @@ The designs the project is built from are in [docs/design](docs/design): the who
 The Sponsor button at the top of this page supports the maintainer. The
 money goes to three things: hardware to test against (AES67 and AES70
 devices from more makers than the few on the bench today), the
-certificate and accounts needed to sign a Windows driver, and Claude
-usage, since much of the work here is done with Claude Code.
+certificate and accounts needed to sign a Windows driver, and the
+development tools the project is built with.
 
 ## Licence
 
