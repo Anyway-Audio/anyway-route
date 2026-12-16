@@ -1544,6 +1544,23 @@ mod tests {
     }
 
     #[test]
+    fn with_no_serve_a_send_timed_by_ptp_serves_nothing() {
+        let rules = SendRules {
+            allow_wifi: false,
+            clock: SendClock::Ptp { domain: 3 },
+        };
+        let (mut fake, asked) = recording("no-serve", rules);
+        // What --no-serve asks for.
+        fake.pass.runner.set_may_serve(false);
+        fake.pass();
+        fake.pass.send_at_ms = 0;
+        fake.pass();
+        let asked = asked.lock().unwrap();
+        assert!(!asked.is_empty(), "no clock asked for");
+        assert!(asked.iter().all(|a| *a == (3, Serve::Never)), "{asked:?}");
+    }
+
+    #[test]
     fn with_the_sends_on_the_engines_own_clock_nothing_is_served() {
         // What --send-own-clock asks for.
         let (mut fake, asked) = recording("own-clock-serves-nothing", own_clock());

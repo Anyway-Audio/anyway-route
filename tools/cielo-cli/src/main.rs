@@ -20,7 +20,7 @@ use cielo::core::send_state::{SendClock, SendRules};
 use cielo::core::store::{default_path, Loaded, Store};
 use cielo::engine::{Clock, Engine, EngineOptions};
 use cielo::runner::{Runner, SinkOpener};
-use cielo::send_runner::{SessionSends, SEND_DOMAIN};
+use cielo::send_runner::SessionSends;
 use cielo::sink::{DeviceSink, Sink};
 use cielo::source::{DeviceSource, SoundSource, SourceOpener};
 use clap::{Args, Parser, Subcommand};
@@ -67,6 +67,14 @@ struct Run {
     /// saved: only for this run
     #[arg(long)]
     send_own_clock: bool,
+    /// PTP domain: the sends are timed in it, and a received stream that names traceable time
+    /// and no domain. Not saved: only for this run
+    #[arg(long, visible_alias = "ptp-domain", default_value_t = 0)]
+    domain: u8,
+    /// Only follow PTP: never serve time, even when sending and no master is heard. Not
+    /// saved: only for this run
+    #[arg(long)]
+    no_serve: bool,
     /// The patch file (the default place for this system when not given)
     #[arg(long)]
     patch: Option<PathBuf>,
@@ -93,7 +101,7 @@ impl Run {
                 SendClock::Own
             } else {
                 SendClock::Ptp {
-                    domain: SEND_DOMAIN,
+                    domain: self.domain,
                 }
             },
         }
@@ -530,10 +538,14 @@ fn run(run: Run) -> Result<(), String> {
             ))
         };
         let first = sound.ok();
-        let sends = SessionSends::new(run.interface, source_opener(input.ok(), input_device));
+        let mut sends = SessionSends::new(run.interface, source_opener(input.ok(), input_device));
+        sends.set_domain(run.domain);
+        let mut runner = Runner::new(run.interface, opener(first, device.clone()));
+        runner.set_domain(run.domain);
+        runner.set_may_serve(!run.no_serve);
         let engine = Engine::start(
             core.clone(),
-            Runner::new(run.interface, opener(first, device.clone())),
+            runner,
             Box::new(sends),
             EngineOptions {
                 interface: run.interface,
@@ -629,6 +641,33 @@ mod tests {
                 clock: SendClock::Ptp { domain: 0 }
             }
         );
+    }
+
+    #[test]
+    fn the_ptp_domain_and_no_serve_are_taken_as_paradiso_takes_them() {
+        let default = parse(&["run", "--interface", "192.0.2.10"]).unwrap();
+        let Command::Run(run) = default.command else {
+            panic!("not run")
+        };
+        assert_eq!((run.domain, run.no_serve), (0, false));
+        for flag in ["--domain", "--ptp-domain"] {
+            let cli =
+                parse(&["run", "--interface", "192.0.2.10", flag, "7", "--no-serve"]).unwrap();
+            let Command::Run(run) = cli.command else {
+                panic!("not run")
+            };
+            assert_eq!((run.domain, run.no_serve), (7, true));
+            assert_eq!(
+                run.send_rules(),
+                SendRules {
+                    allow_wifi: false,
+                    clock: SendClock::Ptp { domain: 7 }
+                }
+            );
+        }
+        // A domain is 0 to 255, as Paradiso's own --domain.
+        assert!(parse(&["run", "--interface", "192.0.2.10", "--domain", "256"]).is_err());
+        assert!(parse(&["run", "--interface", "192.0.2.10", "--domain", "255"]).is_ok());
     }
 
     #[test]

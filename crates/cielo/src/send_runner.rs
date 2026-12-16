@@ -40,9 +40,6 @@ use paradiso::send_session::{SendConfig, SendSession};
 
 use crate::source::{SendFeed, SoundSource, SourceOpener};
 
-/// The PTP domain sends are timed in.
-pub const SEND_DOMAIN: u8 = 0;
-
 /// What became of the input device in one look at it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SourceCheck {
@@ -178,6 +175,8 @@ pub struct SessionSends {
     running: BTreeMap<u32, Running>,
     /// Closed with LeaveAnnounced: their announcement is up, nothing is sent.
     parked: BTreeMap<u32, SendSession>,
+    /// The engine's PTP domain, which a send on the engine's own clock names (0 unless set).
+    domain: u8,
 }
 
 impl SessionSends {
@@ -190,7 +189,14 @@ impl SessionSends {
             source_error: None,
             running: BTreeMap::new(),
             parked: BTreeMap::new(),
+            domain: 0,
         }
+    }
+
+    /// The engine's PTP domain (`--domain`), named by sends on the engine's own clock; a send
+    /// timed by PTP names the domain of its clock.
+    pub fn set_domain(&mut self, domain: u8) {
+        self.domain = domain;
     }
 
     /// Stops a send's thread; returns what is announced of it: its session once it has
@@ -260,7 +266,7 @@ impl SendPath for SessionSends {
         config.session_id = Some(spec.session_id);
         config.domain = match spec.clock {
             SendClock::Ptp { domain } => domain,
-            SendClock::Own => SEND_DOMAIN,
+            SendClock::Own => self.domain,
         };
         let ptp = match spec.clock {
             SendClock::Ptp { .. } => Some(ptp.ok_or("no PTP clock service")?),

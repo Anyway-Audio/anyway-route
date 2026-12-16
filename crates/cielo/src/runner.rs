@@ -83,6 +83,10 @@ pub struct Runner {
     /// The domain whose clock may serve when no other master is heard: the sends', while
     /// the engine has an enabled send timed by PTP. Every other domain follows only.
     serve: Option<u8>,
+    /// False: no clock serves, whatever keep_serving says (`--no-serve`).
+    may_serve: bool,
+    /// The engine's PTP domain, for streams that name traceable time and no domain.
+    domain: u8,
     ptp_start: PtpStart,
     /// Lines from `reports` for the engine to say; see take_notes.
     notes: Vec<(u32, String)>,
@@ -90,11 +94,12 @@ pub struct Runner {
     samples: Vec<(u32, Sample)>,
 }
 
-/// The PTP domain a stream is timed in, if it names PTP.
-fn ptp_domain(stream: &StreamInfo) -> Option<u8> {
+/// The PTP domain a stream is timed in, if it names PTP; a stream that names traceable time
+/// and no domain is timed in the engine's.
+fn ptp_domain(stream: &StreamInfo, engines: u8) -> Option<u8> {
     match stream.ref_clock {
         RefClock::Ptp { domain, .. } => Some(domain),
-        RefClock::PtpTraceable => Some(0),
+        RefClock::PtpTraceable => Some(engines),
         _ => None,
     }
 }
@@ -343,11 +348,16 @@ fn note(notes: &mut Vec<(u32, String)>, id: u32, held: &Held, said: Result<(), S
 }
 
 impl Held {
-    fn new(stream: &StreamInfo, map: Vec<Option<u16>>, stream_clock: bool) -> Held {
+    fn new(
+        stream: &StreamInfo,
+        map: Vec<Option<u16>>,
+        domain: Option<u8>,
+        stream_clock: bool,
+    ) -> Held {
         Held {
             stream: stream.clone(),
             map,
-            domain: ptp_domain(stream),
+            domain,
             stream_clock,
             wait_until_ns: None,
             session: None,
@@ -364,7 +374,7 @@ impl Held {
     fn failed(stream: &StreamInfo, why: &str) -> Held {
         Held {
             failed: Some(why.to_string()),
-            ..Held::new(stream, Vec::new(), false)
+            ..Held::new(stream, Vec::new(), None, false)
         }
     }
 }
@@ -380,6 +390,8 @@ impl Runner {
             held: BTreeMap::new(),
             ptp: BTreeMap::new(),
             serve: None,
+            may_serve: true,
+            domain: 0,
             ptp_start: Box::new(PtpService::start_with),
             notes: Vec::new(),
             samples: Vec::new(),
@@ -441,11 +453,24 @@ impl Runner {
     /// while a stream of its domain is received serves only once no join of that domain is
     /// held at a pass (or the engine restarts).
     pub fn keep_serving(&mut self, domain: Option<u8>) {
+        let domain = domain.filter(|_| self.may_serve);
         self.serve = domain;
         let joined: Vec<u8> = self.held.values().filter_map(|h| h.domain).collect();
         self.ptp.retain(|d, (service, serves)| {
             *serves == (domain == Some(*d)) || Arc::strong_count(service) > 1 || joined.contains(d)
         });
+    }
+
+    /// Whether any clock may serve (false: `--no-serve`, every clock follows only). Set before
+    /// the engine starts.
+    pub fn set_may_serve(&mut self, may: bool) {
+        self.may_serve = may;
+    }
+
+    /// The engine's PTP domain (0 unless `--domain` says otherwise), in which a stream that
+    /// names traceable time and no domain is timed. Set before the engine starts.
+    pub fn set_domain(&mut self, domain: u8) {
+        self.domain = domain;
     }
 
     /// Starts PTP clocks with `start` from now on, in place of `PtpService::start_with`.
@@ -501,7 +526,8 @@ impl Runner {
             self.held.insert(id, Held::failed(stream, &why));
             return Err(why);
         }
-        let mut held = Held::new(stream, map, stream_clock);
+        let domain = ptp_domain(stream, self.domain);
+        let mut held = Held::new(stream, map, domain, stream_clock);
         let (ptp, ptp_error) = match held.domain.map(|d| self.ptp_service(d)) {
             Some(Ok(service)) => (Some(service), None),
             Some(Err(e)) => (None, Some(format!("{e}; timed by the stream's clock"))),
@@ -1664,6 +1690,72 @@ pub(crate) mod tests {
             asked.lock().unwrap().push((config.domain, config.serve));
             Err(std::io::Error::other("no clock in this test"))
         })
+    }
+
+    /// A PtpStart that starts nothing and keeps the whole config it was asked for.
+    fn keeping_ptp(asked: Arc<std::sync::Mutex<Vec<PtpConfig>>>) -> PtpStart {
+        Box::new(move |_, config| {
+            asked.lock().unwrap().push(config);
+            Err(std::io::Error::other("no clock in this test"))
+        })
+    }
+
+    #[test]
+    fn the_clock_that_serves_is_paradisos_clock_of_last_resort_and_nothing_more() {
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        runner.set_ptp_start(keeping_ptp(asked.clone()));
+        runner.keep_serving(Some(0));
+        assert!(runner.ptp_service(0).is_err());
+        let config = asked.lock().unwrap()[0];
+        // Serve only when no other master is heard, on a wired link: never a preferred
+        // master (Serve::Prefer, or the older PtpOptions with grandmaster set).
+        assert_eq!(config.serve, Serve::IfAlone);
+        assert_eq!(config.domain, 0);
+        // No identity of its own (one unique to the run), and no time of its own.
+        assert!(config.identity.is_none() && config.own_time.is_none());
+        // What Paradiso runs for IfAlone is ClockConfig::last_resort (its docs; the mapping
+        // itself is private to the service): priority1 and priority2 255, behind any clock.
+        let last = paradiso::ordinary_clock::ClockConfig::last_resort(
+            0,
+            paradiso::proto::ptp::PortIdentity {
+                clock: ClockIdentity([0; 8]),
+                port: 1,
+            },
+            false,
+        );
+        assert_eq!((last.priority1, last.priority2), (255, 255));
+        assert_eq!(paradiso::ordinary_clock::LAST_RESORT_PRIORITY, 255);
+    }
+
+    #[test]
+    fn with_serving_turned_off_every_domain_follows() {
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        runner.set_ptp_start(recording_ptp(asked.clone()));
+        runner.set_may_serve(false);
+        runner.keep_serving(Some(0));
+        assert!(runner.ptp_service(0).is_err());
+        assert_eq!(*asked.lock().unwrap(), [(0, Serve::Never)]);
+    }
+
+    #[test]
+    fn a_ptp_traceable_stream_is_timed_in_the_engines_domain() {
+        let interface = Ipv4Addr::new(192, 0, 2, 20);
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        runner.set_ptp_start(recording_ptp(asked.clone()));
+        runner.set_domain(7);
+        let traceable = StreamInfo {
+            ref_clock: RefClock::PtpTraceable,
+            ..unsent(interface, "cielo runner traceable", 13, 5123)
+        };
+        // The join fails here (no clock, and nothing to receive on this address).
+        let _ = runner.apply(&join(&traceable), Some(vec![Some(0)]));
+        assert_eq!(*asked.lock().unwrap(), [(7, Serve::Never)]);
     }
 
     #[test]

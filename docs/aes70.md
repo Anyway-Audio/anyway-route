@@ -171,7 +171,7 @@ The extension tells these apart (see "A send's state").
 **What the engine does with a send.** An enabled send is opened at once at start (the engine does
 not wait to hear the network first), with its stored session id, group and port, and announced
 over SAP. Each channel carries the input its map names, in the map's order. It is timed by PTP
-domain 0 on a wired link; on Wi-Fi, or a link whose kind the system does not say, it is not sent
+(domain 0, or the one the engine was started with, `--domain`) on a wired link; on Wi-Fi, or a link whose kind the system does not say, it is not sent
 (needs a wired network) unless the engine was started to allow that, and then it is sent on the
 engine's own clock and flagged high latency. A PTP lock lost for less than 3 s changes nothing (the
 send goes on, on the last clock it had); an open asked for in that time (by a rename, a new
@@ -186,20 +186,24 @@ the same address to receivers (a new machine address makes it a new session to t
 knows a session by its origin). Another origin's announcement is a clash
 when any of its streams is at a send's group and port, not only its first.
 
-**The PTP clock the sends are timed by.** While the engine has an enabled send timed by PTP,
-its clock of the send domain (domain 0) follows the best master it hears and, when it hears
+**The PTP clock the sends are timed by.** In short: when sending and alone on a wired link,
+Cielo serves a PTP clock at the lowest priority in the chosen domain and yields to any other
+clock; `--no-serve` turns that off. In full: while the engine has an enabled send timed by PTP,
+its clock of the send domain (`--domain`, 0 by default) follows the best master it hears and, when it hears
 none, serves the domain itself as a clock of last resort: priority1 and priority2 255, so that
 any other master on the network outranks it, and only on a link the system says is wired
 (never on Wi-Fi, nor on a link whose kind the system does not say; there it only follows).
 While it serves, each send it times is flagged 8 ("the engine serves as the PTP master"); when
 another master appears the clock follows it and the flag goes. The engine serves nothing when
 it only receives (no send enabled; a stream it receives is timed by a clock that follows
-only), nor when it was started with `--send-own-clock`, which times the sends by the engine's
+only; a stream that names traceable time and no domain is timed in the engine's domain), nor when it was started with `--no-serve` (every clock follows only; sends wait for
+another clock), nor with `--send-own-clock`, which times the sends by the engine's
 own clock and runs no PTP clock for them. A send enabled while a stream of the same domain is
 received keeps the clock the receive started, which only follows, until no join of that
 domain is held (the stream is left, or the engine restarts); disabling the last send stops a
 clock started to serve once nothing else uses it. Serving has been tested only against a
-simulated clock (the engine's tests), not on a network: opening the PTP ports (319 and 320)
+simulated clock (the engine's tests; what Cielo asks of Paradiso is its `serve_if_alone`, whose
+clock of last resort has priorities 255), not on a network: opening the PTP ports (319 and 320)
 needs the privilege to bind ports below 1024.
 
 Two known limits. An input device that stops delivering audio without reporting a failure is
@@ -468,10 +472,12 @@ jittered, never on a block):
 
 On loopback (`crates/cielo/tests/whole_engine.rs`, a real sender and engine, run on Linux in
 CI): gaps of 10 ms, 25 ms, 1.3 s and 3 s made by losing that many 1 ms packets, and a sender
-that stops for 200 ms and restarts as a new session, each leave one line and none for 10 ms:
+that stops for 200 ms and restarts as a new session, each leave one line and none for 10 ms
+(the whole line is checked; a measured length within a stated range):
 `dropout: 25 ms ..., 25 packets lost`, `dropout: 1.30 s ..., 1300 packets lost`, for 3 s a line
 ending `until it stopped receiving` (it went missing after about 2 s; the 3000 lost are counted
-when it returns), and for the restart a line ending `, the sender restarted` with none lost.
+when it returns), and for the restart a line ending `, the sender restarted` with none lost (171 ms
+said of a 200 ms stop in one run: with nothing lost the silence is measured, and reads short).
 
 What is exact and what is left. The packet counts are exact: received, lost, late and
 reordered are Paradiso's `ReceiveCounts`, so a dropout's "N packets lost" and GetCounters' Lost
