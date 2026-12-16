@@ -2,6 +2,8 @@
 
 An open way to patch audio between AES67 devices and have the patch stay put.
 
+It is one of three open projects that fit together: [Paradiso](https://github.com/TheChaseFiore/paradiso) carries the audio (AES67), [Primo Mobile](https://github.com/TheChaseFiore/primo-mobile) is the control (AES70), and Cielo, built on both, is the patching.
+
 AES67 says how audio is carried over a network. It does not say how a receiver is told what to listen to, or that it should remember. In practice that part comes from a closed product. Cielo is the open version of it:
 
 - **An engine** that runs in every endpoint. It holds that endpoint's subscriptions, stores them, and gets each stream back by itself after a power cut, a pulled cable or a readdressed network, with no controller running. Following a stream to a replaced unit, by the sender's identity, is designed but not yet live: today the engine follows a stream by its name, and a replacement that announces the same name is taken.
@@ -61,6 +63,14 @@ The designs the project is built from are in [docs/design](docs/design): the who
 - It will route audio between endpoints that run the engine, and receive from any AES67 sender, Dante devices in AES67 mode included.
 - It will not control Dante devices: pointing a Dante receiver at a stream still needs Dante Controller.
 - It is not a replacement for an installed Dante system. It is a way to add open endpoints beside one.
+
+## Sponsoring
+
+The Sponsor button at the top of this page supports the maintainer. The
+money goes to three things: hardware to test against (AES67 and AES70
+devices from more makers than the few on the bench today), the
+certificate and accounts needed to sign a Windows driver, and the
+development tools the project is built with.
 
 ## Licence
 
