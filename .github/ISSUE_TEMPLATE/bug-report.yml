@@ -1,0 +1,80 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+name: Bug report
+description: Something in the `cielo` program or its libraries does not work as its docs say.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. Before pasting anything: the program's output and history
+        hold network addresses, host names and stream names. Replace what you
+        do not want public, for example with 192.0.2.x and `device.example.com`;
+        say that you did, and keep it consistent (the same address replaced
+        the same way).
+        Security problems: report them privately instead (see SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: "`git rev-parse --short HEAD` if built from this repository, or the version in Cargo.toml."
+      placeholder: cielo 0.1.0-alpha.1, or commit 1a2b3c4
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Operating system and version, the machine's kind (Apple silicon or Intel, x86-64 or ARM), and the sound device if sound is involved.
+      placeholder: Fedora 45, x86-64 laptop, built-in sound
+    validations:
+      required: true
+  - type: dropdown
+    id: network
+    attributes:
+      label: Network link
+      options:
+        - Wired
+        - Wi-Fi
+        - Loopback only
+        - Other (say below)
+    validations:
+      required: true
+  - type: textarea
+    id: gear
+    attributes:
+      label: Senders, receivers and controller
+      description: The other devices in play (maker, model, firmware), which AES70 controller patched the engine (for example `scripts/bench.py`), and the switch (maker, model, IGMP snooping on or off).
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: What you ran
+      description: The exact `cielo` command line, and the controller commands you used.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Its output
+      description: The last 20 lines, and the first lines if it failed at the start, redacted as above. For a long run, the lines around where it went wrong.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected, and what happened
+    validations:
+      required: true
+  - type: checkboxes
+    id: redacted
+    attributes:
+      label: Private detail
+      options:
+        - label: I have REMOVED the addresses and host names from everything above (replace them, for example with 192.0.2.x).
+          required: true
