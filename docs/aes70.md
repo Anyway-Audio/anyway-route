@@ -466,6 +466,13 @@ jittered, never on a block):
   from 35 ms (steps of one block, 10.7 ms). A stall of packets shorter than the link offset
   plays no silence and is not a dropout at all.
 
+On loopback (`crates/cielo/tests/whole_engine.rs`, a real sender and engine, run on Linux in
+CI): gaps of 10 ms, 25 ms, 1.3 s and 3 s made by losing that many 1 ms packets, and a sender
+that stops for 200 ms and restarts as a new session, each leave one line and none for 10 ms:
+`dropout: 25 ms ..., 25 packets lost`, `dropout: 1.30 s ..., 1300 packets lost`, for 3 s a line
+ending `until it stopped receiving` (it went missing after about 2 s; the 3000 lost are counted
+when it returns), and for the restart a line ending `, the sender restarted` with none lost.
+
 What is exact and what is left. The packet counts are exact: received, lost, late and
 reordered are Paradiso's `ReceiveCounts`, so a dropout's "N packets lost" and GetCounters' Lost
 are the packets that never came, not an estimate (a test on loopback has a sender lose 300
