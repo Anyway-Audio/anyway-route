@@ -976,6 +976,25 @@ impl Core {
         self.apply(now_ms, unix_ms, acts);
     }
 
+    /// Discovery said a stream named `name` is not offered because it is over one of the receive
+    /// library's limits; `why` is its own account of which. Said for the engine, and for each
+    /// subscription of that name (names match exactly), so that a subscription that stays
+    /// missing says why. It is not a sighting: nothing is joined, no state or count changes, and
+    /// a later description of the stream within the limits is found as any other.
+    pub fn left_out(&mut self, unix_ms: u64, name: &str, why: &str) {
+        self.say(unix_ms, 0, why);
+        let ids: Vec<u32> = self
+            .patch
+            .subscriptions
+            .iter()
+            .filter(|s| s.name == name)
+            .map(|s| s.id)
+            .collect();
+        for id in ids {
+            self.say(unix_ms, id, format!("not received: {why}"));
+        }
+    }
+
     /// A history line; 0 is the engine.
     pub fn say(&mut self, unix_ms: u64, id: u32, line: impl Into<String>) {
         if let Some(e) = self.history.add(unix_ms, id, line) {

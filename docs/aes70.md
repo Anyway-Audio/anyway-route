@@ -119,6 +119,13 @@ of two paths each at these limits, GetEndpoints answers about 550 KB.
 | Two sources on the network carry its name | ErrorHalt | 1 |
 | A format the engine cannot play | ErrorHalt | 2 |
 
+A stream the receive library will not take because it is over one of its limits (a sample rate
+above 384 kHz, or a receive buffer that would pass 64 MiB) is not a stream found: it is not
+received, a subscription waiting for it stays "missing" (Ready, error code 0), and no count changes.
+It is said in the history, once for the engine (endpoint 0) and once for each subscription of
+that exact name (`not received: ` and the library's own account, which names the stream, its
+port and the limit). A later description of the stream within the limits is found as any other.
+
 ### Sends
 
 A send is an output endpoint, and the engine makes the rest of it: AddEndpoint with direction
@@ -382,7 +389,7 @@ manager's ruling of 2026-12-13; it may change):
 **How exactly it can tell, and the threshold in fact.** The engine samples each subscription's
 session and player once a pass (about every 50 ms) on its own thread; nothing is added to the
 audio thread. A gap is a run of samples that show silence; a sample in which the card played no
-block says nothing and does not end one. From what Paradiso 0.1.0-alpha.4 reports (its receive side is as in alpha.3), a gap's
+block says nothing and does not end one. From what Paradiso 0.1.0-beta.1's `ReceiveSession::stats` reports, a gap's
 length is the larger of two measures, and it is a dropout when that is at least 20 ms:
 
 1. **Time played past the newest frame received**, for silence because packets had not come:
@@ -477,8 +484,8 @@ The other limits:
   partial loss the length is the total audio missing, not the time during which the audio
   was broken: 50% loss for 2 s reads `dropout: 1.00 s without audio from ..., 1000 packets
   lost`.
-- **All of this is an estimate** from what the receive library (Paradiso 0.1.0-alpha.4)
-  reports today, to be replaced when the library reports the silence it played exactly.
+- **All of this is an estimate** from what the receive library (Paradiso 0.1.0-beta.1)
+  reports today (its `stats`, not the exact `counts`), to be replaced when the library reports the silence it played exactly.
 - **A duplicate packet cancels a lost one.** Paradiso counts a packet that comes again as
   reordered and takes one off lost, so duplicates can hide as many lost packets, and a dropout
   made of them.
