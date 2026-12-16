@@ -8,6 +8,7 @@
 
 pub use cielo_core as core;
 
+pub mod discover;
 pub mod engine;
 pub mod runner;
 pub mod send_runner;

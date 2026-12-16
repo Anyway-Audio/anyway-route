@@ -1,0 +1,209 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! How the engine finds streams, and the loopback-only finding the tests use.
+//!
+//! The engine asks Paradiso's `Browser` by default, which listens for SAP announcements and, for
+//! RAVENNA sessions, shares port 5353 with the system's own multicast DNS. A test must touch
+//! neither the machine's real interfaces nor that port, so [`SapOnly`] listens for SAP alone, on
+//! the interface it is given, and [`loopback`] gives the tests that interface (or says why they
+//! are skipped).
+
+use std::io;
+use std::net::{Ipv4Addr, UdpSocket};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use paradiso::browse::{Browser, SessionKey, StreamEvent, Via};
+use paradiso::discovery::Directory;
+use paradiso::link::Membership;
+use paradiso::net::{self, local_now_ns};
+use paradiso::proto::sap;
+
+/// What the engine polls for streams found and lost.
+pub trait Discover: Send {
+    /// Waits a short while (at most about 50 ms) and appends what is new.
+    fn poll(&mut self, events: &mut Vec<StreamEvent>) -> io::Result<()>;
+
+    /// Why RAVENNA sessions are not being looked for, when SAP still is.
+    fn ravenna_unavailable(&self) -> Option<String> {
+        None
+    }
+
+    /// How many new SAP sessions were dropped because the directory was full.
+    fn sap_dropped(&self) -> u64 {
+        0
+    }
+}
+
+impl Discover for Browser {
+    fn poll(&mut self, events: &mut Vec<StreamEvent>) -> io::Result<()> {
+        Browser::poll(self, events)
+    }
+
+    fn ravenna_unavailable(&self) -> Option<String> {
+        Browser::ravenna_unavailable(self).map(str::to_string)
+    }
+
+    fn sap_dropped(&self) -> u64 {
+        Browser::sap_dropped(self)
+    }
+}
+
+/// Starts discovery on an interface, in place of Paradiso's `Browser` (see
+/// `EngineOptions::discovery`).
+pub type DiscoveryStart = Box<dyn Fn(Ipv4Addr) -> io::Result<Box<dyn Discover>> + Send>;
+
+/// SAP announcements only: no multicast DNS, so no RAVENNA sessions, and port 5353 is not opened.
+/// Streams are found and lost as Paradiso's `Browser` finds and loses them (the same directory
+/// and events).
+pub struct SapOnly {
+    socket: UdpSocket,
+    membership: Membership,
+    directory: Directory,
+}
+
+impl SapOnly {
+    /// Joins the SAP group on `interface`.
+    pub fn start(interface: Ipv4Addr) -> io::Result<SapOnly> {
+        let socket = net::open_receiver(sap::MULTICAST, sap::PORT, interface, true)?;
+        Ok(SapOnly {
+            socket,
+            membership: Membership::joined(sap::MULTICAST, interface),
+            directory: Directory::new(),
+        })
+    }
+
+    /// The engine's way of starting it: `EngineOptions::discovery`.
+    pub fn starter() -> DiscoveryStart {
+        Box::new(|interface| Ok(Box::new(SapOnly::start(interface)?) as Box<dyn Discover>))
+    }
+
+    /// Takes a packet, if one came, and the sessions that have stopped announcing, by `now_ns`.
+    fn take(&mut self, packet: Option<&[u8]>, now_ns: i64, events: &mut Vec<StreamEvent>) {
+        if let Some(event) = packet.and_then(|p| self.directory.handle_packet(p, now_ns)) {
+            events.extend(StreamEvent::from_sap(event));
+        }
+        for session in self.directory.expire(now_ns) {
+            events.push(StreamEvent::Lost {
+                name: session.name().to_string(),
+                from: session.origin,
+                via: Via::Sap,
+                key: SessionKey::Sap {
+                    origin: session.origin,
+                    session_id: session.session_id(),
+                },
+            });
+        }
+    }
+}
+
+impl Discover for SapOnly {
+    fn poll(&mut self, events: &mut Vec<StreamEvent>) -> io::Result<()> {
+        self.membership.poll(&self.socket, local_now_ns());
+        let mut buf = [0u8; 4096];
+        let length = match self.socket.recv_from(&mut buf) {
+            Ok((length, _)) => Some(length),
+            Err(e) if net::is_timeout(&e) || net::is_interrupted(&e) => None,
+            Err(e) => {
+                std::thread::sleep(Duration::from_millis(50));
+                return Err(e);
+            }
+        };
+        self.take(length.map(|n| &buf[..n]), local_now_ns(), events);
+        Ok(())
+    }
+
+    fn sap_dropped(&self) -> u64 {
+        self.directory.dropped()
+    }
+}
+
+/// The loopback address, for a test that opens sockets: Some when multicast sent out of the
+/// loopback interface is heard on it, None (said on stderr, so the test is skipped) when it is
+/// not. Nothing here touches another interface.
+pub fn loopback() -> Option<Ipv4Addr> {
+    static WORKS: OnceLock<Result<(), String>> = OnceLock::new();
+    match WORKS.get_or_init(probe) {
+        Ok(()) => Some(Ipv4Addr::LOCALHOST),
+        Err(why) => {
+            eprintln!("skipped: multicast on the loopback interface is not available ({why})");
+            None
+        }
+    }
+}
+
+/// Sends one datagram to a multicast group out of loopback and waits for it.
+fn probe() -> Result<(), String> {
+    let lo = Ipv4Addr::LOCALHOST;
+    let group = Ipv4Addr::new(239, 69, 250, 250);
+    let err = |what: &'static str| move |e: io::Error| format!("{what}: {e}");
+    // Bound to the group, as the engine's own receivers are, so that only what is sent to it is
+    // read.
+    let rx = net::open_receiver(group, 0, lo, true).map_err(err("join"))?;
+    let port = rx.local_addr().map_err(err("address"))?.port();
+    let tx = net::open_sender(lo, 1, 0).map_err(err("sender"))?;
+    tx.send_to(b"cielo", (group, port)).map_err(err("send"))?;
+    let mut buf = [0u8; 16];
+    rx.set_read_timeout(Some(Duration::from_secs(1)))
+        .map_err(err("timeout"))?;
+    match rx.recv_from(&mut buf) {
+        Ok((5, _)) => Ok(()),
+        Ok(_) => Err("a different datagram".to_string()),
+        Err(e) => Err(format!("nothing heard: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_probe_answers_with_the_loopback_address_or_a_reason() {
+        match loopback() {
+            Some(address) => assert_eq!(address, Ipv4Addr::LOCALHOST),
+            None => assert!(probe().is_err()),
+        }
+    }
+
+    #[test]
+    fn sap_only_finds_an_announcement_and_loses_it_when_it_expires() {
+        let Some(lo) = loopback() else { return };
+        let mut found = SapOnly::start(lo).expect("joins on loopback");
+        let text = "v=0\r\no=- 91 1 IN IP4 127.0.0.1\r\ns=Loopback Tone\r\nt=0 0\r\n\
+                    m=audio 5004 RTP/AVP 97\r\nc=IN IP4 239.69.250.1/32\r\n\
+                    a=rtpmap:97 L24/48000/2\r\na=ptime:1\r\n";
+        let packet = sap::write(false, sap::id_hash(text), lo, text);
+        let tx = net::open_sender(lo, 1, 0).expect("a sender on loopback");
+        let mut events = Vec::new();
+        for _ in 0..40 {
+            tx.send_to(&packet, (sap::MULTICAST, sap::PORT)).unwrap();
+            found.poll(&mut events).unwrap();
+            if !events.is_empty() {
+                break;
+            }
+        }
+        assert!(
+            matches!(events.as_slice(), [StreamEvent::Found { stream, .. }] if stream.name == "Loopback Tone"),
+            "{events:?}"
+        );
+        // Much later, with nothing announced since, the session is lost under the same key.
+        let later = local_now_ns() + paradiso::discovery::EXPIRY_NS + 1;
+        let mut events = Vec::new();
+        found.take(None, later, &mut events);
+        match events.as_slice() {
+            [StreamEvent::Lost { key, name, .. }] => {
+                assert_eq!(name, "Loopback Tone");
+                assert_eq!(
+                    key,
+                    &SessionKey::Sap {
+                        origin: lo.into(),
+                        session_id: 91
+                    }
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}

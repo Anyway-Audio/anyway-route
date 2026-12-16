@@ -642,16 +642,10 @@ mod tests {
     const LEVEL_DB: f64 = -20.0;
     const DEADLINE: Duration = Duration::from_secs(10);
 
-    /// The first interface with an address, or none on a machine without one.
+    /// The interface every test here opens sockets on: loopback (127.0.0.1), never a real
+    /// interface; None, with a message on stderr, where multicast out of loopback is not heard.
     fn interface() -> Option<Ipv4Addr> {
-        let found = net::interfaces()
-            .into_iter()
-            .next()
-            .map(|(_, address)| address);
-        if found.is_none() {
-            eprintln!("no network interface: skipped");
-        }
-        found
+        crate::discover::loopback()
     }
 
     /// A tone on both channels of a stream, sent from its own thread until stopped.

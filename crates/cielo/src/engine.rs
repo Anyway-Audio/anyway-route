@@ -31,12 +31,17 @@ use paradiso::ordinary_clock::Role;
 use paradiso::proto::ptp::ClockIdentity;
 use paradiso::ptp_service::PtpService;
 
+use crate::discover::{Discover, DiscoveryStart};
 use crate::runner::Runner;
 use crate::send_runner::{panic_text, SendPath};
 
 pub struct EngineOptions {
     pub interface: Ipv4Addr,
     pub lookup: Lookup,
+    /// Starts discovery in place of Paradiso's `Browser` made from `lookup` (None, as the
+    /// program has it): a test gives one that listens on loopback for SAP alone, so that it
+    /// opens neither a real interface nor port 5353.
+    pub discovery: Option<DiscoveryStart>,
     /// How long a pass waits when discovery is not running to wait for it (50).
     pub tick_ms: u64,
     /// The time base the engine gives its core; share it with whatever else edits that core.
@@ -274,7 +279,7 @@ struct Pass {
     send_ptp_said: Option<String>,
     /// The input device was lost and has not been opened since.
     source_lost: bool,
-    browser: Option<Browser>,
+    browser: Option<Box<dyn Discover>>,
     /// When to try starting discovery again.
     browse_at_ms: u64,
     /// The last discovery error said, so that each is said once.
@@ -323,7 +328,12 @@ impl Pass {
     /// pass; without discovery a pass waits tick_ms.
     fn discover(&mut self) {
         if self.browser.is_none() && self.now_ms() >= self.browse_at_ms {
-            match Browser::start(self.options.interface, &self.options.lookup) {
+            let started = match &self.options.discovery {
+                Some(start) => start(self.options.interface),
+                None => Browser::start(self.options.interface, &self.options.lookup)
+                    .map(|b| Box::new(b) as Box<dyn Discover>),
+            };
+            match started {
                 Ok(browser) => {
                     if let Some(why) = browser.ravenna_unavailable() {
                         let line = format!("RAVENNA sessions are not looked for: {why}");
@@ -348,7 +358,7 @@ impl Pass {
         if let Err(e) = polled {
             self.say_browse(format!("discovery: {e}"));
         }
-        let dropped = self.browser.as_ref().map_or(0, Browser::sap_dropped);
+        let dropped = self.browser.as_ref().map_or(0, |b| b.sap_dropped());
         if dropped > 0 && !self.sap_full_said {
             self.sap_full_said = true;
             self.say(format!(
@@ -1358,6 +1368,7 @@ mod tests {
             let options = EngineOptions {
                 interface: EXAMPLE,
                 lookup: Lookup::Multicast,
+                discovery: None,
                 tick_ms: 1,
                 clock: Clock::new(),
                 sends: rules,

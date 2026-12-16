@@ -33,12 +33,13 @@ use cielo::core::patch::{MapEntry, PathEntry, Subscription};
 use cielo::core::resolve::Fine;
 use cielo::core::send_state::{SendClock, SendFine, SendRules};
 use cielo::core::store::Store;
+use cielo::discover::{self, Discover, SapOnly};
 use cielo::engine::{Clock, Engine, EngineOptions};
 use cielo::runner::{Runner, SinkOpener};
 use cielo::send_runner::{SendPath, SessionSends};
 use cielo::sink::{Sink, TestSink};
 use cielo::source::{tone_hz, tone_level_db, SoundSource, ToneSource};
-use paradiso::browse::{Browser, Lookup, SessionKey, StreamEvent};
+use paradiso::browse::{Lookup, SessionKey, StreamEvent};
 use paradiso::clock::ClockModel;
 use paradiso::net;
 use paradiso::proto::sap::{self, SapPacket};
@@ -54,16 +55,10 @@ const OUTPUTS: usize = 4;
 const LEVEL_DB: f64 = -20.0;
 const DEADLINE: Duration = Duration::from_secs(10);
 
-/// The first interface with an address, or none on a machine without one.
+/// The interface every test here opens sockets on: loopback (127.0.0.1), never a real
+/// interface; None, with a message on stderr, where multicast out of loopback is not heard.
 fn interface() -> Option<Ipv4Addr> {
-    let found = net::interfaces()
-        .into_iter()
-        .next()
-        .map(|(_, address)| address);
-    if found.is_none() {
-        eprintln!("no network interface: skipped");
-    }
-    found
+    discover::loopback()
 }
 
 fn unix_ms() -> u64 {
@@ -255,9 +250,13 @@ fn lines(core: &Shared) -> Vec<String> {
 }
 
 fn options(interface: Ipv4Addr, lookup: Lookup) -> EngineOptions {
+    // Multicast discovery is SAP alone on the interface given: Paradiso's own browser would also
+    // open port 5353 for RAVENNA, which no test may. A Dns lookup sends nothing to a group.
+    let discovery = matches!(lookup, Lookup::Multicast).then(SapOnly::starter);
     EngineOptions {
         interface,
         lookup,
+        discovery,
         tick_ms: 50,
         clock: Clock::new(),
         sends: SendRules::default(),
@@ -1026,7 +1025,7 @@ fn a_device_that_fails_is_said_lost_at_once_and_said_opened_again() {
 }
 
 // The send side: an engine sending from a tone source of four inputs (input k at -6k dBFS), on
-// the first interface, with the start options that send on any link on the engine's own clock,
+// loopback, with the start options that send on any link on the engine's own clock,
 // so that the tests need neither a wired network nor a PTP master.
 
 /// Sends on any link, timed by the engine's own clock.
@@ -1095,7 +1094,7 @@ fn wait(limit: Duration, what: &str, mut done: impl FnMut() -> bool) {
 
 /// What SAP shows on the interface, as a receiver sees it.
 struct Watcher {
-    browser: Browser,
+    browser: SapOnly,
     events: Vec<StreamEvent>,
     /// Every event seen since the log was last cleared, taken or not.
     log: Vec<StreamEvent>,
@@ -1104,7 +1103,7 @@ struct Watcher {
 impl Watcher {
     fn start(interface: Ipv4Addr) -> Watcher {
         Watcher {
-            browser: Browser::start(interface, &Lookup::Multicast).expect("SAP"),
+            browser: SapOnly::start(interface).expect("SAP"),
             events: Vec::new(),
             log: Vec::new(),
         }
@@ -1395,14 +1394,15 @@ fn a_restarted_engine_sends_the_same_session_to_the_same_address() {
 // engine's own clock, controlled over AES70 and received by a Paradiso session that reads what
 // the engine sent.
 //
-// These four tests use the loopback interface (127.0.0.1) and not the machine's first interface:
-// with Wi-Fi not allowed, a machine whose first interface is Wi-Fi could not send at all. The
+// Every test here is on the loopback interface (127.0.0.1), none on a real interface (a test that
+// sent to a multicast group on the machine's own network would be heard by whatever is on it).
+// These four also keep Wi-Fi not allowed, which no real interface could be relied on to meet. The
 // engine treats an address in 127.0.0.0/8 as wired by rule (macOS does not say what kind of link
 // loopback is), and multicast sent out of loopback is heard on it on Linux, which is where these
 // tests run. GitHub's macOS runners do not deliver multicast to the sender's own machine, so the
 // four are on the macOS skip list of .github/workflows/ci.yml, as the other tests that hear
-// their own multicast are. They do not skip themselves: if they cannot send or hear here they
-// fail, saying what was not heard.
+// their own multicast are. Where loopback multicast is not available they skip, saying so; where
+// it is, and they cannot send or hear, they fail, saying what was not heard.
 
 /// Wi-Fi not allowed, the engine's own clock (no PTP master is needed).
 const STRICT: SendRules = SendRules {
@@ -1618,6 +1618,7 @@ fn assert_carries(channel: usize, got: (f64, f64), port: u16) {
 
 #[test]
 fn a_send_is_heard_in_its_channel_order() {
+    let Some(_) = interface() else { return };
     let dir = Dir::new("send-order");
     let core = strict_core(&dir, "");
     let rt = runtime();
@@ -1656,6 +1657,7 @@ fn identity_of(sdp: &str) -> (u64, u64, Ipv4Addr, u16) {
 
 #[test]
 fn a_restarted_engine_sends_with_the_same_session_and_group() {
+    let Some(_) = interface() else { return };
     let dir = Dir::new("send-restart-strict");
     let rt = runtime();
     let name = "cielo engine send restarted";
@@ -1712,7 +1714,7 @@ fn a_deleted_send_is_withdrawn() {
 /// A send that is heard is disabled (Stop over AES70) or deleted (DeleteEndpoint): a SAP
 /// deletion goes out within 2 s, the receiver's directory drops it and the packets stop.
 fn a_send_is_withdrawn_by(tag: &str, delete: bool) {
-    let lo = Ipv4Addr::LOCALHOST;
+    let Some(lo) = interface() else { return };
     let mut tap = SapTap::start(lo);
     let mut watcher = Watcher::start(lo);
     let dir = Dir::new(tag);
@@ -1794,6 +1796,7 @@ endpoint = 1
 
 #[test]
 fn a_new_store_sends_the_default_stream_at_once() {
+    let Some(_) = interface() else { return };
     let lo = Ipv4Addr::LOCALHOST;
     let mut watcher = Watcher::start(lo);
     let dir = Dir::new("send-default");
@@ -1895,6 +1898,7 @@ fn start_on(core: &Shared) -> io::Result<Engine> {
 
 #[test]
 fn a_second_engine_on_one_store_is_refused() {
+    let Some(_) = interface() else { return };
     let dir = Dir::new("send-two-engines");
     let store = dir.0.join("patch.toml");
     let first = start_on(&strict_core(&dir, "cielo engine twice")).expect("the first starts");
