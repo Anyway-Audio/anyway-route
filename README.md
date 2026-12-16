@@ -64,6 +64,14 @@ The designs the project is built from are in [docs/design](docs/design): the who
 - It will not control Dante devices: pointing a Dante receiver at a stream still needs Dante Controller.
 - It is not a replacement for an installed Dante system. It is a way to add open endpoints beside one.
 
+## Sponsoring
+
+The Sponsor button at the top of this page supports the maintainer. The
+money goes to three things: hardware to test against (AES67 and AES70
+devices from more makers than the few on the bench today), the
+certificate and accounts needed to sign a Windows driver, and Claude
+usage, since much of the work here is done with Claude Code.
+
 ## Licence
 
 Copyright (c) 2026 Chase Fiore and the Cielo contributors.
