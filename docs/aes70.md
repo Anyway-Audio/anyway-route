@@ -183,9 +183,24 @@ pick of inputs or a new clock opens it again on the same session and group, with
 it first; disabling it, deleting it, a new address and anything else that stops it withdraws its
 announcement at once, and so does stopping the engine. After a restart it is the same session at
 the same address to receivers (a new machine address makes it a new session to them, as SAP
-knows a session by its origin). "Serving as the PTP master" (flag 8) is never set yet: the
-engine follows a PTP master and does not serve as one. Another origin's announcement is a clash
+knows a session by its origin). Another origin's announcement is a clash
 when any of its streams is at a send's group and port, not only its first.
+
+**The PTP clock the sends are timed by.** While the engine has an enabled send timed by PTP,
+its clock of the send domain (domain 0) follows the best master it hears and, when it hears
+none, serves the domain itself as a clock of last resort: priority1 and priority2 255, so that
+any other master on the network outranks it, and only on a link the system says is wired
+(never on Wi-Fi, nor on a link whose kind the system does not say; there it only follows).
+While it serves, each send it times is flagged 8 ("the engine serves as the PTP master"); when
+another master appears the clock follows it and the flag goes. The engine serves nothing when
+it only receives (no send enabled; a stream it receives is timed by a clock that follows
+only), nor when it was started with `--send-own-clock`, which times the sends by the engine's
+own clock and runs no PTP clock for them. A send enabled while a stream of the same domain is
+received keeps the clock the receive started, which only follows, until no join of that
+domain is held (the stream is left, or the engine restarts); disabling the last send stops a
+clock started to serve once nothing else uses it. Serving has been tested only against a
+simulated clock (the engine's tests), not on a network: opening the PTP ports (319 and 320)
+needs the privilege to bind ports below 1024.
 
 Two known limits. An input device that stops delivering audio without reporting a failure is
 not seen as lost: the send goes on sending silence, shown as Sending, with its source gaps

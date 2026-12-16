@@ -47,7 +47,8 @@ pub struct EngineOptions {
     /// The time base the engine gives its core; share it with whatever else edits that core.
     pub clock: Clock,
     /// The send machine's start options: the same as the core was opened with
-    /// (`Core::open_with`). The engine follows the PTP domain of `clock`.
+    /// (`Core::open_with`). The engine times the sends by the PTP domain of `clock`, and while
+    /// a send is enabled its clock serves that domain when no other master is heard.
     pub sends: SendRules,
 }
 
@@ -66,15 +67,16 @@ pub fn send_link(interface: Ipv4Addr, kind: net::LinkKind) -> LinkKind {
     }
 }
 
-/// What the clock service says of PTP, as the send machine takes it. The engine starts its
-/// service to follow only (`PtpOptions::follow`), so it is never Master here, and it reports
-/// only what that service can tell: no lock, or following. Serving as the master at the lowest
-/// priority, when no other is on a wired network, is one arm more here once Paradiso's service
-/// may serve (`Role::Master => PtpState::Serving`).
+/// What the clock service says of PTP, as the send machine takes it. While the engine has an
+/// enabled send timed by PTP, the send domain's service may serve as a clock of last resort
+/// (`PtpConfig::serve_if_alone`: priority 255, on a wired link only) when it hears no other
+/// master: it is then Master, which is Serving here. Otherwise it follows a locked master, or
+/// has no lock (listening, or following without a lock yet).
 pub fn send_ptp_state(role: Role, locked: bool) -> PtpState {
     match role {
+        Role::Master => PtpState::Serving,
         Role::Follower if locked => PtpState::Following,
-        Role::Follower | Role::Listening | Role::Master => PtpState::Unlocked,
+        Role::Follower | Role::Listening => PtpState::Unlocked,
     }
 }
 
@@ -594,14 +596,24 @@ impl Pass {
         self.check_send_clock(due);
     }
 
-    /// The clock of the send domain: its service is started once the patch holds a send (tried
-    /// again every RETRY_MS), and what it says goes to the core when it changes. A new
-    /// grandmaster followed is a slew to the sends.
+    /// The clock of the send domain: its service is started, to serve when alone, once the patch
+    /// holds an enabled send (tried again every RETRY_MS), and what it says goes to the core when
+    /// it changes. A new grandmaster followed is a slew to the sends.
     fn check_send_clock(&mut self, due: bool) {
+        // The send domain's clock may serve when alone only while a send is enabled; with the
+        // sends on the engine's own clock (`--send-own-clock`), or none enabled, every clock
+        // the engine runs follows only.
         let SendClock::Ptp { domain } = self.options.sends.clock else {
+            self.runner.keep_serving(None);
             return;
         };
-        if self.send_ptp.is_none() && due && !lock(&self.core).patch().sends.is_empty() {
+        let enabled = lock(&self.core).patch().sends.iter().any(|s| s.enabled);
+        if !enabled {
+            // Let go, so that the runner can stop a clock started to serve.
+            self.send_ptp = None;
+        }
+        self.runner.keep_serving(enabled.then_some(domain));
+        if self.send_ptp.is_none() && due && enabled {
             match self.runner.ptp_service(domain) {
                 Ok(service) => self.send_ptp = Some(service),
                 Err(why) => {
@@ -1216,9 +1228,11 @@ mod tests {
     use cielo_core::core::NewPatch;
     use cielo_core::send_state::{Close, SendFine};
 
+    use crate::runner::tests::Asked;
     use crate::runner::SinkOpener;
     use crate::send_runner::SourceCheck;
     use crate::sink::{Sink, TestSink};
+    use paradiso::ptp_service::Serve;
 
     #[derive(Default)]
     struct World {
@@ -1443,12 +1457,111 @@ mod tests {
     }
 
     #[test]
-    fn the_send_clock_follows_only_a_locked_follower() {
+    fn the_send_clock_is_a_locked_follower_or_the_master_served() {
         assert_eq!(send_ptp_state(Role::Follower, true), PtpState::Following);
         assert_eq!(send_ptp_state(Role::Follower, false), PtpState::Unlocked);
         assert_eq!(send_ptp_state(Role::Listening, false), PtpState::Unlocked);
-        // The engine's service follows only; serving is not reported until it may serve.
-        assert_eq!(send_ptp_state(Role::Master, true), PtpState::Unlocked);
+        // Serving when no other master is heard (the service's role is Master).
+        assert_eq!(send_ptp_state(Role::Master, true), PtpState::Serving);
+        assert_eq!(send_ptp_state(Role::Master, false), PtpState::Serving);
+    }
+
+    /// The send flags of send 1, as the extension's SendStates carry them.
+    fn send_flags(fake: &Fake) -> u16 {
+        let core = lock(&fake.pass.core);
+        let stream = core.patch().sends[0].clone();
+        cielo_core::control::extension::send_state_entry(&stream, core.send_state(1)).flags
+    }
+
+    #[test]
+    fn a_send_timed_by_the_clock_the_engine_serves_is_flagged_serving() {
+        let rules = SendRules {
+            allow_wifi: false,
+            clock: SendClock::Ptp { domain: 0 },
+        };
+        let mut fake = Fake::new("serving-flag", rules, Some(2));
+        let ptp = Arc::new(Mutex::new(PtpState::Serving));
+        fake.pass.fake_ptp = Some(ptp.clone());
+        fake.pass();
+        assert_eq!(fake.calls(), ["open 1 g1"]);
+        fake.path.world().sent = 5;
+        fake.pass();
+        assert_eq!(fake.fine(), SendFine::Sending);
+        assert_eq!(send_flags(&fake) & 8, 8, "serving, flag 8");
+        assert_eq!(send_flags(&fake) & 2, 0, "not on its own clock");
+        // Another master heard: following it, no longer serving, and the send goes on.
+        *ptp.lock().unwrap() = PtpState::Following;
+        fake.pass();
+        assert_eq!(send_flags(&fake) & 8, 0);
+        assert_eq!(fake.fine(), SendFine::Sending);
+        // Alone again: serving again.
+        *ptp.lock().unwrap() = PtpState::Serving;
+        fake.pass();
+        assert_eq!(send_flags(&fake) & 8, 8);
+    }
+
+    /// A Fake whose runner records the PTP clocks it is asked to start, and starts none.
+    fn recording(tag: &str, rules: SendRules) -> (Fake, Asked) {
+        let mut fake = Fake::new(tag, rules, Some(2));
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        fake.pass
+            .runner
+            .set_ptp_start(crate::runner::tests::recording_ptp(asked.clone()));
+        (fake, asked)
+    }
+
+    #[test]
+    fn an_enabled_send_timed_by_ptp_serves_its_domain_when_alone() {
+        let rules = SendRules {
+            allow_wifi: false,
+            clock: SendClock::Ptp { domain: 0 },
+        };
+        let (mut fake, asked) = recording("serve-if-alone", rules);
+        fake.pass();
+        assert_eq!(asked.lock().unwrap().first(), Some(&(0, Serve::IfAlone)));
+        // A receive in that domain shares the clock the sends asked for.
+        assert!(fake.pass.runner.ptp_service(0).is_err());
+        assert!(asked
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|a| *a == (0, Serve::IfAlone)));
+        // With no enabled send the engine only receives, and follows.
+        let now = fake.pass.now_ms();
+        lock(&fake.pass.core)
+            .set_send_enabled(now, 1_000, 1, false)
+            .unwrap();
+        fake.pass();
+        asked.lock().unwrap().clear();
+        fake.pass.send_at_ms = 0;
+        fake.pass();
+        assert!(
+            asked.lock().unwrap().is_empty(),
+            "the send side asked again"
+        );
+        assert!(fake.pass.runner.ptp_service(0).is_err());
+        assert_eq!(*asked.lock().unwrap(), [(0, Serve::Never)]);
+    }
+
+    #[test]
+    fn with_the_sends_on_the_engines_own_clock_nothing_is_served() {
+        // What --send-own-clock asks for.
+        let (mut fake, asked) = recording("own-clock-serves-nothing", own_clock());
+        fake.pass();
+        fake.path.world().sent = 5;
+        for _ in 0..3 {
+            fake.pass();
+        }
+        assert_eq!(fake.fine(), SendFine::Sending);
+        assert_eq!(send_flags(&fake) & 8, 0);
+        assert!(
+            asked.lock().unwrap().is_empty(),
+            "{:?}",
+            asked.lock().unwrap()
+        );
+        // A receive timed by PTP in the send domain follows only.
+        assert!(fake.pass.runner.ptp_service(0).is_err());
+        assert_eq!(*asked.lock().unwrap(), [(0, Serve::Never)]);
     }
 
     #[test]

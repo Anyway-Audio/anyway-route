@@ -63,7 +63,8 @@ struct Run {
     /// engine's own clock, marked high latency. Not saved: only for this run
     #[arg(long)]
     send_on_wifi: bool,
-    /// Time the sends by the engine's own clock, not by PTP. Not saved: only for this run
+    /// Time the sends by the engine's own clock, not by PTP; no PTP clock is served. Not
+    /// saved: only for this run
     #[arg(long)]
     send_own_clock: bool,
     /// The patch file (the default place for this system when not given)
