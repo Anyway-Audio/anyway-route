@@ -31,12 +31,17 @@ use paradiso::ordinary_clock::Role;
 use paradiso::proto::ptp::ClockIdentity;
 use paradiso::ptp_service::PtpService;
 
+use crate::discover::{Discover, DiscoveryStart};
 use crate::runner::Runner;
 use crate::send_runner::{panic_text, SendPath};
 
 pub struct EngineOptions {
     pub interface: Ipv4Addr,
     pub lookup: Lookup,
+    /// Starts discovery in place of Paradiso's `Browser` made from `lookup` (None, as the
+    /// program has it): a test gives one that listens on loopback for SAP alone, so that it
+    /// opens neither a real interface nor port 5353.
+    pub discovery: Option<DiscoveryStart>,
     /// How long a pass waits when discovery is not running to wait for it (50).
     pub tick_ms: u64,
     /// The time base the engine gives its core; share it with whatever else edits that core.
@@ -180,6 +185,13 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
                 core.send_withdrawn(now_ms, unix_ms, &key);
                 core.lost(now_ms, unix_ms, &key);
             }
+            // A stream over one of the receive library's limits (a sample rate above 384 kHz, a
+            // receive buffer past 64 MiB): not a sighting, since it cannot be received, but said,
+            // for the engine and for any subscription of its name, so that the subscription
+            // that stays missing says why. Paradiso says it once per session version.
+            StreamEvent::LeftOut { left_out, .. } => {
+                core.left_out(unix_ms, &left_out.name, &left_out.to_string());
+            }
         }
     }
     flush(core, &mut streams);
@@ -267,7 +279,7 @@ struct Pass {
     send_ptp_said: Option<String>,
     /// The input device was lost and has not been opened since.
     source_lost: bool,
-    browser: Option<Browser>,
+    browser: Option<Box<dyn Discover>>,
     /// When to try starting discovery again.
     browse_at_ms: u64,
     /// The last discovery error said, so that each is said once.
@@ -316,7 +328,12 @@ impl Pass {
     /// pass; without discovery a pass waits tick_ms.
     fn discover(&mut self) {
         if self.browser.is_none() && self.now_ms() >= self.browse_at_ms {
-            match Browser::start(self.options.interface, &self.options.lookup) {
+            let started = match &self.options.discovery {
+                Some(start) => start(self.options.interface),
+                None => Browser::start(self.options.interface, &self.options.lookup)
+                    .map(|b| Box::new(b) as Box<dyn Discover>),
+            };
+            match started {
                 Ok(browser) => {
                     if let Some(why) = browser.ravenna_unavailable() {
                         let line = format!("RAVENNA sessions are not looked for: {why}");
@@ -341,7 +358,7 @@ impl Pass {
         if let Err(e) = polled {
             self.say_browse(format!("discovery: {e}"));
         }
-        let dropped = self.browser.as_ref().map_or(0, Browser::sap_dropped);
+        let dropped = self.browser.as_ref().map_or(0, |b| b.sap_dropped());
         if dropped > 0 && !self.sap_full_said {
             self.sap_full_said = true;
             self.say(format!(
@@ -1016,6 +1033,7 @@ mod tests {
             address: device,
             port: 554,
             sdp: String::new(),
+            left_out: Vec::new(),
             streams: vec![StreamInfo {
                 destination: Ipv4Addr::new(239, 69, 7, 4),
                 ..sap_stream_info(&sap_stream)
@@ -1031,6 +1049,138 @@ mod tests {
         let mut events = vec![StreamEvent::ravenna_lost("Studio Mix", device)];
         take_events(&mut core, 20, 1_020, &mut events);
         assert_eq!(joined(&mut core), [Ipv4Addr::new(239, 69, 7, 3)]);
+    }
+
+    /// A SAP announcement of session 77 with one stream at `rate` Hz and `channels` channels.
+    fn announce_sized(name: &str, version: u32, group: &str, rate: u32, channels: u16) -> Vec<u8> {
+        let text = format!(
+            "v=0\r\no=- 77 {version} IN IP4 {ORIGIN}\r\ns={name}\r\nt=0 0\r\n\
+             m=audio 5004 RTP/AVP 97\r\nc=IN IP4 {group}/32\r\n\
+             a=rtpmap:97 L24/{rate}/{channels}\r\na=ptime:1\r\n"
+        );
+        sap::write(false, sap::id_hash(&text), ORIGIN, &text)
+    }
+
+    fn said(core: &Core, id: u32) -> Vec<String> {
+        core.history()
+            .since(0)
+            .into_iter()
+            .filter(|e| e.subscription == id)
+            .map(|e| e.line)
+            .collect()
+    }
+
+    #[test]
+    fn a_stream_over_a_limit_is_said_and_the_subscription_for_it_stays_missing() {
+        let d = Dir::new("left-out");
+        let mut core = d.core(&[sub("Dxd")]);
+        let mut directory = Directory::new();
+        let mut events: Vec<StreamEvent> = directory
+            .handle_packet(&announce_sized("Dxd", 1, "239.69.7.6", 768_000, 2), 0)
+            .map(StreamEvent::from_sap)
+            .unwrap_or_default();
+        assert!(
+            matches!(events.as_slice(), [StreamEvent::LeftOut { .. }]),
+            "{events:?}"
+        );
+        take_events(&mut core, 100, 1_100, &mut events);
+        assert!(joined(&mut core).is_empty());
+        assert_eq!(core.state(1).unwrap().fine, Fine::Missing);
+        let engine = said(&core, 0);
+        assert_eq!(engine.len(), 1, "{engine:?}");
+        assert!(engine[0].contains("\"Dxd\"") && engine[0].contains("left out"));
+        let sub_lines = said(&core, 1);
+        assert_eq!(
+            sub_lines.last().unwrap(),
+            &format!("not received: {}", engine[0])
+        );
+    }
+
+    #[test]
+    fn a_stream_over_a_limit_is_said_for_no_other_subscription() {
+        let d = Dir::new("left-out-other");
+        let mut core = d.core(&[sub("Stage")]);
+        let mut directory = Directory::new();
+        let mut events: Vec<StreamEvent> = directory
+            .handle_packet(&announce_sized("Dxd", 1, "239.69.7.6", 768_000, 2), 0)
+            .map(StreamEvent::from_sap)
+            .unwrap_or_default();
+        take_events(&mut core, 100, 1_100, &mut events);
+        assert_eq!(said(&core, 0).len(), 1);
+        assert_eq!(said(&core, 1), ["missing"]);
+    }
+
+    #[test]
+    fn a_stream_left_out_is_found_when_a_later_description_is_within_the_limits() {
+        let d = Dir::new("left-out-then-found");
+        let mut core = d.core(&[sub("Dxd")]);
+        let mut directory = Directory::new();
+        let mut events: Vec<StreamEvent> = directory
+            .handle_packet(&announce_sized("Dxd", 1, "239.69.7.6", 768_000, 2), 0)
+            .map(StreamEvent::from_sap)
+            .unwrap_or_default();
+        take_events(&mut core, 100, 1_100, &mut events);
+        assert!(joined(&mut core).is_empty());
+        let mut events: Vec<StreamEvent> = directory
+            .handle_packet(&announce_sized("Dxd", 2, "239.69.7.6", 48_000, 2), 200)
+            .map(StreamEvent::from_sap)
+            .unwrap_or_default();
+        take_events(&mut core, 200, 1_200, &mut events);
+        assert_eq!(joined(&mut core), [Ipv4Addr::new(239, 69, 7, 6)]);
+    }
+
+    #[test]
+    fn a_ravenna_stream_over_a_limit_is_said_like_a_sap_one() {
+        let d = Dir::new("left-out-ravenna");
+        let mut core = d.core(&[sub("Studio Mix")]);
+        let mut directory = Directory::new();
+        let big = directory
+            .handle_packet(
+                &announce_sized("Studio Mix", 1, "239.69.7.7", 768_000, 2),
+                0,
+            )
+            .map(|e| match e {
+                paradiso::discovery::Event::Added(s) | paradiso::discovery::Event::Removed(s) => s,
+            })
+            .expect("added");
+        let listed = RavennaSession {
+            name: "Studio Mix".into(),
+            address: Ipv4Addr::new(192, 0, 2, 9),
+            port: 554,
+            sdp: String::new(),
+            left_out: big.left_out,
+            streams: Vec::new(),
+        };
+        let mut events = StreamEvent::from_ravenna(&listed);
+        assert!(
+            matches!(events.as_slice(), [StreamEvent::LeftOut { .. }]),
+            "{events:?}"
+        );
+        take_events(&mut core, 0, 1_000, &mut events);
+        assert_eq!(said(&core, 0).len(), 1);
+        assert!(said(&core, 1).last().unwrap().starts_with("not received: "));
+    }
+
+    #[test]
+    fn a_session_with_one_stream_in_and_one_over_the_limits_joins_the_first_and_says_the_other() {
+        let d = Dir::new("left-out-mixed");
+        let mut core = d.core(&[sub("Stage")]);
+        let text = format!(
+            "v=0\r\no=- 77 1 IN IP4 {ORIGIN}\r\ns=Stage\r\nt=0 0\r\n\
+             m=audio 5004 RTP/AVP 97\r\nc=IN IP4 239.69.7.8/32\r\n\
+             a=rtpmap:97 L24/48000/2\r\na=ptime:1\r\n\
+             m=audio 5006 RTP/AVP 97\r\nc=IN IP4 239.69.8.8/32\r\n\
+             a=rtpmap:97 L24/768000/2\r\na=ptime:1\r\n"
+        );
+        let packet = sap::write(false, sap::id_hash(&text), ORIGIN, &text);
+        let mut events: Vec<StreamEvent> = Directory::new()
+            .handle_packet(&packet, 0)
+            .map(StreamEvent::from_sap)
+            .unwrap_or_default();
+        assert_eq!(events.len(), 2, "{events:?}");
+        take_events(&mut core, 0, 1_000, &mut events);
+        assert_eq!(joined(&mut core), [Ipv4Addr::new(239, 69, 7, 8)]);
+        assert_eq!(said(&core, 0).len(), 1);
     }
 
     fn sap_stream_info(event: &paradiso::discovery::Event) -> StreamInfo {
@@ -1218,6 +1368,7 @@ mod tests {
             let options = EngineOptions {
                 interface: EXAMPLE,
                 lookup: Lookup::Multicast,
+                discovery: None,
                 tick_ms: 1,
                 clock: Clock::new(),
                 sends: rules,

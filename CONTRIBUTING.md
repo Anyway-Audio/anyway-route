@@ -40,5 +40,7 @@ installed) and on macOS; run them first:
     cargo test --workspace
 
 Some tests send a stream to a multicast group and expect to hear it on the
-same network interface. They need a machine with a network interface that
-has an address, and they return without testing anything when there is none.
+same network interface. They use only the loopback interface (127.0.0.1),
+never a real one, and do not open port 5353 (they find streams with SAP
+alone, `cielo::discover::SapOnly`). Where multicast sent out of loopback is
+not heard, they return without testing anything and say so on stderr.

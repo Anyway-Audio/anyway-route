@@ -1797,3 +1797,68 @@ fn a_stop_folded_into_the_rate_limit_is_said_by_a_tick_once_its_time_is_up() {
     c.tick(12_000, 13_000);
     assert_eq!(stops(&c), 2, "{:?}", said(&c, 1));
 }
+
+fn history_for(c: &Core, id: u32) -> Vec<String> {
+    c.history()
+        .since(0)
+        .iter()
+        .filter(|e| e.subscription == id)
+        .map(|e| e.line.clone())
+        .collect()
+}
+
+#[test]
+fn a_stream_left_out_is_said_for_the_engine_and_for_a_subscription_of_that_name_only() {
+    let d = Dir::new("left-out");
+    let mut c = open(&d);
+    c.add(0, 1_000, sub(1, "Rack", &[(1, 1)], None)).unwrap();
+    c.add(0, 1_000, sub(2, "Other", &[(2, 1)], None)).unwrap();
+    c.take_actions();
+    let before = c.state(1).unwrap().clone();
+
+    c.left_out(2_000, "Rack", "\"Rack\" (port 5004) left out: too big");
+
+    assert_eq!(
+        history_for(&c, 0),
+        ["\"Rack\" (port 5004) left out: too big"]
+    );
+    assert_eq!(
+        history_for(&c, 1),
+        [
+            "missing",
+            "not received: \"Rack\" (port 5004) left out: too big"
+        ]
+    );
+    assert_eq!(history_for(&c, 2), ["missing"]);
+    // It is not a stream found: nothing is joined and the state is what it was.
+    assert!(c.take_actions().is_empty());
+    assert_eq!(c.state(1).unwrap(), &before);
+    assert_eq!(c.state(1).unwrap().fine, Fine::Missing);
+}
+
+#[test]
+fn the_same_stream_left_out_again_is_said_once() {
+    let d = Dir::new("left-out-twice");
+    let mut c = open(&d);
+    c.add(0, 1_000, sub(1, "Rack", &[(1, 1)], None)).unwrap();
+    c.left_out(2_000, "Rack", "why");
+    c.left_out(3_000, "Rack", "why");
+    assert_eq!(history_for(&c, 0), ["why"]);
+    assert_eq!(history_for(&c, 1), ["missing", "not received: why"]);
+}
+
+#[test]
+fn a_stream_left_out_is_said_with_no_subscription_to_hear_it() {
+    let d = Dir::new("left-out-none");
+    let mut c = open(&d);
+    c.left_out(2_000, "Rack", "why");
+    assert_eq!(history_for(&c, 0), ["why"]);
+}
+
+#[test]
+fn a_left_out_name_with_control_characters_cannot_forge_a_line() {
+    let d = Dir::new("left-out-control");
+    let mut c = open(&d);
+    c.left_out(2_000, "Rack\n", "\"Rack\u{1b}[2J\" left out");
+    assert!(history_for(&c, 0)[0].chars().all(|ch| !ch.is_control()));
+}

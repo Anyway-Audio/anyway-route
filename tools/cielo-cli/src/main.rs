@@ -537,6 +537,7 @@ fn run(run: Run) -> Result<(), String> {
             EngineOptions {
                 interface: run.interface,
                 lookup: run.lookup(),
+                discovery: None,
                 tick_ms: 50,
                 clock,
                 sends: run.send_rules(),

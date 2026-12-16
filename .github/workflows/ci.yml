@@ -44,6 +44,9 @@ jobs:
         # The container runs as root, which a read-only file does not stop:
         # the one test that makes its previous copy unwritable is left out
         # here; the macOS job runs it.
+        env:
+          # A test that needs multicast on loopback fails here, not skips.
+          CIELO_REQUIRE_MULTICAST: "1"
         run: >
           cargo test --workspace --no-fail-fast --
           --skip a_failed_previous_copy_leaves_the_patch_file_alone
@@ -63,7 +66,7 @@ jobs:
       - name: Lints
         run: cargo clippy --workspace --all-targets -- -D warnings
       # These tests send a stream or an announcement to a multicast group
-      # and expect to hear it on the same interface (sixteen in
+      # out of loopback and expect to hear it there (sixteen in
       # crates/cielo/tests/whole_engine.rs, six of the runner's own and five
       # of the send runner's). GitHub's macOS runners do not deliver that, so
       # they are left out here; the Linux job runs them, and so does a Mac on

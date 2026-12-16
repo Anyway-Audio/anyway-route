@@ -419,7 +419,8 @@ impl Drop for SessionSends {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use paradiso::browse::{Browser, Lookup, SessionKey, StreamEvent};
+    use crate::discover::{Discover, SapOnly};
+    use paradiso::browse::{SessionKey, StreamEvent};
     use paradiso::clock::MediaClock;
     use paradiso::net;
     use paradiso::send_session::PacketSource;
@@ -429,16 +430,10 @@ mod tests {
 
     const DEADLINE: Duration = Duration::from_secs(10);
 
-    /// The first interface with an address, or none on a machine without one.
+    /// The interface every test here opens sockets on: loopback (127.0.0.1), never a real
+    /// interface; None, with a message on stderr, where multicast out of loopback is not heard.
     fn interface() -> Option<Ipv4Addr> {
-        let found = net::interfaces()
-            .into_iter()
-            .next()
-            .map(|(_, address)| address);
-        if found.is_none() {
-            eprintln!("no network interface: skipped");
-        }
-        found
+        crate::discover::loopback()
     }
 
     fn tone(channels: usize) -> SourceOpener {
@@ -483,7 +478,7 @@ mod tests {
     }
 
     /// What a browser on `interface` sees of one session in `wait`.
-    fn watch(browser: &mut Browser, key: &SessionKey, wait: Duration) -> (usize, usize) {
+    fn watch(browser: &mut SapOnly, key: &SessionKey, wait: Duration) -> (usize, usize) {
         let (mut found, mut lost) = (0, 0);
         let began = Instant::now();
         let mut events = Vec::new();
@@ -524,7 +519,7 @@ mod tests {
     #[test]
     fn close_withdraws_and_reopen_leaves_announced() {
         let Some(interface) = interface() else { return };
-        let mut browser = match Browser::start(interface, &Lookup::Multicast) {
+        let mut browser = match SapOnly::start(interface) {
             Ok(b) => b,
             Err(e) => {
                 eprintln!("no SAP: {e}: skipped");
@@ -572,7 +567,7 @@ mod tests {
     #[test]
     fn a_withdraw_after_a_leave_announced_takes_the_parked_announcement_down() {
         let Some(interface) = interface() else { return };
-        let mut browser = match Browser::start(interface, &Lookup::Multicast) {
+        let mut browser = match SapOnly::start(interface) {
             Ok(b) => b,
             Err(e) => {
                 eprintln!("no SAP: {e}: skipped");
@@ -797,8 +792,8 @@ mod tests {
         }
     }
 
-    fn sap_or_skip(interface: Ipv4Addr) -> Option<Browser> {
-        match Browser::start(interface, &Lookup::Multicast) {
+    fn sap_or_skip(interface: Ipv4Addr) -> Option<SapOnly> {
+        match SapOnly::start(interface) {
             Ok(b) => Some(b),
             Err(e) => {
                 eprintln!("no SAP: {e}: skipped");
