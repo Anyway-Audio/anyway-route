@@ -272,6 +272,7 @@ fn report(held: &mut Held, ptp: Option<&PtpService>, now_ns: i64) -> (Report, Sa
         lost: tally.map_or(0, |t| t.lost),
         late: tally.map_or(0, |t| t.late),
         reordered: tally.map_or(0, |t| t.reordered),
+        restarts: tally.map_or(0, |t| t.restarts),
         feed: if player.is_some() {
             held.feed_number
         } else {
@@ -317,6 +318,8 @@ struct Tally {
     /// Packets too old to store at all.
     late: u64,
     reordered: u64,
+    /// The sender's restarts Paradiso told apart from loss.
+    restarts: u64,
 }
 
 impl Tally {
@@ -326,6 +329,7 @@ impl Tally {
             lost: c.lost,
             late: c.too_late,
             reordered: c.reordered,
+            restarts: c.restarts(),
         }
     }
 }
@@ -1188,16 +1192,20 @@ pub(crate) mod tests {
         let (tally, old) = tally_after(&restart);
         assert_eq!(old, 20_000, "the figure no longer shown");
         assert_eq!((tally.packets, tally.lost), (20, 0));
+        // Told as a restart, exactly.
+        assert_eq!(tally.restarts, 1);
 
         // The same with a new SSRC.
         let mut restart = rtp(7, 100, 1_000, 10);
         restart.extend(rtp(8, 30_000, 900_000, 60));
-        assert_eq!(tally_after(&restart).0.lost, 0);
+        let (tally, _) = tally_after(&restart);
+        assert_eq!((tally.lost, tally.restarts), (0, 1));
 
-        // Three packets that never came are lost.
+        // Three packets that never came are lost, and no restart.
         let mut gap = rtp(7, 100, 1_000, 10);
         gap.extend(rtp(7, 113, 1_000 + 13 * 48, 10));
-        assert_eq!(tally_after(&gap).0.lost, 3);
+        let (tally, _) = tally_after(&gap);
+        assert_eq!((tally.lost, tally.restarts), (3, 0));
     }
 
     fn packets(runner: &Runner, id: u32) -> u64 {

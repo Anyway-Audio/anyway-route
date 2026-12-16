@@ -66,7 +66,7 @@ jobs:
       - name: Lints
         run: cargo clippy --workspace --all-targets -- -D warnings
       # These tests send a stream or an announcement to a multicast group
-      # out of loopback and expect to hear it there (sixteen in
+      # out of loopback and expect to hear it there (seventeen in
       # crates/cielo/tests/whole_engine.rs, six of the runner's own and five
       # of the send runner's). GitHub's macOS runners do not deliver that, so
       # they are left out here; the Linux job runs them, and so does a Mac on
@@ -105,6 +105,7 @@ jobs:
           --skip a_disabled_send_is_withdrawn
           --skip a_deleted_send_is_withdrawn
           --skip a_new_store_sends_the_default_stream_at_once
+          --skip a_known_loss_is_said_exactly_in_the_history_and_by_get_counters
 
   sign-off:
     name: Commits are signed off

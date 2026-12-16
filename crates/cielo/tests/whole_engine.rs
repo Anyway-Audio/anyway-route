@@ -9,7 +9,7 @@
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream, UdpSocket};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -26,7 +26,7 @@ use aes70_device::ocp1::{
     decode_pdu, encode_pdu, Command, Framer, Params, Pdu, PropertyChangedRaw,
 };
 use cielo::core::control::adaptation::{self, Adaptation};
-use cielo::core::control::{self, transport};
+use cielo::core::control::{self, extension, transport};
 use cielo::core::core::{lock, Core, Shared};
 use cielo::core::core::{NewPatch, NewSend};
 use cielo::core::patch::{MapEntry, PathEntry, Subscription};
@@ -116,11 +116,15 @@ fn sub(name: &str, sdp: Option<String>) -> Subscription {
     }
 }
 
-/// A tone on both channels of a stream, sent from its own thread until stopped.
+/// A tone on both channels of a stream, sent from its own thread until stopped. It can be told
+/// to lose packets (built, timed and counted as sent, then not handed to the network, as a
+/// network that lost them).
 struct Sender {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     stream: StreamInfo,
+    /// Packets to lose from the next one on.
+    drops: Arc<AtomicU64>,
 }
 
 impl Sender {
@@ -128,16 +132,23 @@ impl Sender {
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
+        let drops = Arc::new(AtomicU64::new(0));
+        let to_drop = drops.clone();
         let mut config = SendConfig::new(name, 2);
         config.destination = Some(group);
         config.port = port;
         let thread = std::thread::spawn(move || {
-            let model = ClockModel::fixed(net::local_now_ns(), net::system_tai_ns());
-            let mut session =
-                SendSession::open(interface, config, None, model).expect("the sender opens");
+            let open = |config: SendConfig| {
+                let model = ClockModel::fixed(net::local_now_ns(), net::system_tai_ns());
+                SendSession::open(interface, config, None, model).expect("the sender opens")
+            };
+            let mut session = open(config.clone());
             tx.send(session.stream().clone()).unwrap();
             let mut tone = Tone::new(1000.0, LEVEL_DB, RATE, 2);
             while !stopping.load(Ordering::Relaxed) {
+                for _ in 0..to_drop.swap(0, Ordering::Relaxed) {
+                    session.drop_next_packet_for_tests();
+                }
                 session.send_next(&mut tone);
             }
         });
@@ -146,7 +157,13 @@ impl Sender {
             stop,
             thread: Some(thread),
             stream,
+            drops,
         }
+    }
+
+    /// Loses the next `n` packets.
+    fn lose(&self, n: u64) {
+        self.drops.store(n, Ordering::Relaxed);
     }
 
     /// Stops sending; the announcement is withdrawn as the session drops.
@@ -644,6 +661,7 @@ struct Served {
     server: tokio::task::JoinHandle<io::Result<()>>,
     addr: SocketAddr,
     transport: u32,
+    extension: u32,
     sink: TestSink,
     _dns: Option<UdpSocket>,
 }
@@ -673,6 +691,7 @@ fn serve_with(
     let clock = Clock::new();
     let face = control::build(core.clone(), Arc::new(move || clock.now()));
     let transport = face.transport.ono();
+    let extension = face.extension.ono();
     let local = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let (server, notify) = rt
         .block_on(control::serve(face, core.clone(), local))
@@ -697,6 +716,7 @@ fn serve_with(
         server,
         addr,
         transport,
+        extension,
         sink,
         _dns: None,
     }
@@ -1919,4 +1939,135 @@ fn a_second_engine_on_one_store_is_refused() {
     first.stop();
     BoundedEngine::new(start_on(&strict_core(&dir, "cielo engine twice")).expect("free again"))
         .stop();
+}
+
+// Loss and dropouts on loopback: a sender that loses a known number of packets (Paradiso's
+// drop_next_packet_for_tests) or restarts, an engine that receives it with no discovery (the
+// stored description), and what its history and GetCounters say.
+
+/// A served engine receiving `sender` as subscription 1 on output 3, rendered by `card`,
+/// receiving for a second before the test goes on.
+struct Receiving {
+    served: Served,
+    controller: Controller,
+    card: Card,
+    core: Shared,
+    _dir: Dir,
+    _rt: tokio::runtime::Runtime,
+}
+
+impl Receiving {
+    fn start(interface: Ipv4Addr, tag: &str, sender: &Sender) -> Receiving {
+        let dir = Dir::new(tag);
+        let rt = runtime();
+        let core = dir.core(true);
+        let sdp = sender.stream.to_sdp();
+        lock(&core)
+            .add(0, unix_ms(), sub(&sender.stream.name, Some(sdp)))
+            .unwrap();
+        let served = serve(&rt, &core, interface);
+        let controller = Controller::connect(served.addr);
+        let mut card = Card::new(&served.sink);
+        card.until(DEADLINE, "receiving", || {
+            fine(&core) == Some(Fine::Receiving)
+        });
+        card.assert_heard_on(3);
+        let settled = Instant::now();
+        card.until(DEADLINE, "settled", || {
+            settled.elapsed() >= Duration::from_secs(1)
+        });
+        Receiving {
+            served,
+            controller,
+            card,
+            core,
+            _dir: dir,
+            _rt: rt,
+        }
+    }
+
+    fn dropouts(&self) -> Vec<String> {
+        lines(&self.core)
+            .into_iter()
+            .filter(|l| l.starts_with("dropout: "))
+            .collect()
+    }
+
+    /// Renders until a dropout line is said and `more` after it, or for `limit` if none is.
+    fn render_for(&mut self, limit: Duration, more: Duration) -> Vec<String> {
+        let began = Instant::now();
+        let mut said_at = None;
+        while began.elapsed() < limit {
+            self.card.run();
+            if said_at.is_none() && !self.dropouts().is_empty() {
+                said_at = Some(Instant::now());
+            }
+            if said_at.is_some_and(|t| t.elapsed() >= more) {
+                break;
+            }
+        }
+        self.dropouts()
+    }
+
+    /// Subscription 1's counts, as GetCounters answers over AES70.
+    fn counters(&mut self) -> extension::CounterEntry {
+        let (entries,): (Vec<extension::CounterEntry>,) = self
+            .controller
+            .call(self.served.extension, extension::GET_COUNTERS, &())
+            .unwrap();
+        entries
+            .into_iter()
+            .find(|e| e.endpoint == 1)
+            .expect("subscription 1 counted")
+    }
+}
+
+/// The audio in `packets` of `stream`, in ms.
+fn packets_ms(stream: &StreamInfo, packets: u64) -> u64 {
+    packets * u64::from(stream.frames_per_packet) * 1_000 / u64::from(stream.sample_rate)
+}
+
+/// Loses `n` packets of a stream the engine is receiving; the one dropout line it says (none
+/// if the audio lost is under 20 ms) and its counts after.
+fn lose_packets(
+    tag: &str,
+    group: Ipv4Addr,
+    port: u16,
+    n: u64,
+) -> Option<(StreamInfo, Vec<String>, extension::CounterEntry)> {
+    let interface = interface()?;
+    let name = format!("cielo engine {tag}");
+    let sender = Sender::start(interface, &name, group, port);
+    let mut engine = Receiving::start(interface, tag, &sender);
+    assert!(engine.dropouts().is_empty(), "{:?}", lines(&engine.core));
+    sender.lose(n);
+    let said = engine.render_for(
+        Duration::from_millis(packets_ms(&sender.stream, n)) + Duration::from_secs(4),
+        Duration::from_secs(1),
+    );
+    // Heard again, and receiving.
+    engine.card.until(DEADLINE, "receiving again", || {
+        fine(&engine.core) == Some(Fine::Receiving)
+    });
+    let counted = engine.counters();
+    Some((sender.stream.clone(), said, counted))
+}
+
+#[test]
+fn a_known_loss_is_said_exactly_in_the_history_and_by_get_counters() {
+    let Some((stream, said, counted)) =
+        lose_packets("known loss", Ipv4Addr::new(239, 69, 252, 30), 5150, 300)
+    else {
+        return;
+    };
+    let ms = packets_ms(&stream, 300);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].starts_with(&format!("dropout: {ms} ms without audio from "))
+            && said[0].ends_with(", 300 packets lost"),
+        "{said:?}"
+    );
+    assert_eq!(counted.since_start.lost, 300, "{counted:?}");
+    assert_eq!(counted.since_receiving.lost, 300, "{counted:?}");
+    assert_eq!(counted.since_start.dropouts, 1, "{counted:?}");
 }
