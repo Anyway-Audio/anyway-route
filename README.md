@@ -2,6 +2,8 @@
 
 An open way to patch audio between AES67 devices and have the patch stay put.
 
+It is one of three open projects that fit together: [Paradiso](https://github.com/TheChaseFiore/paradiso) carries the audio (AES67), [Primo Mobile](https://github.com/TheChaseFiore/primo-mobile) is the control (AES70), and Cielo, built on both, is the patching.
+
 AES67 says how audio is carried over a network. It does not say how a receiver is told what to listen to, or that it should remember. In practice that part comes from a closed product. Cielo is the open version of it:
 
 - **An engine** that runs in every endpoint. It holds that endpoint's subscriptions, stores them, and gets each stream back by itself after a power cut, a pulled cable or a readdressed network, with no controller running. Following a stream to a replaced unit, by the sender's identity, is designed but not yet live: today the engine follows a stream by its name, and a replacement that announces the same name is taken.
