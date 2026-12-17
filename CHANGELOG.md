@@ -21,7 +21,9 @@ listed at its end.
   "CLA signatures"), `TRADEMARKS.md` (what "Cielo compatible" requires).
   Every source file's header is now `SPDX-License-Identifier:
   AGPL-3.0-or-later` and a copyright line; `scripts/check-mpl-notice.sh` is
-  now `scripts/check-licence-notice.sh`.
+  now `scripts/check-licence-notice.sh`. `cielo run` prints a line
+  `source (AGPL-3.0-or-later): <address>` after the AES70 address, and
+  `cielo --help` ends with the same offer of the source.
 
 ### Fixed
 

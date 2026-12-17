@@ -122,13 +122,17 @@ That openness comes only from the conditions of a commercial licence
 ([COMMERCIAL.md](COMMERCIAL.md)) and of the "compatible" label
 ([TRADEMARKS.md](TRADEMARKS.md)).
 
-Cielo's control is AES70 only, with no web page, and its device identity
-carries no link to the source. Someone who serves a changed Cielo to remote
-AES70 controllers must still offer those users its source prominently
-(AGPL section 13) by other means: in the product's own user interface, a web
-page it serves, or its documentation. A source address in the device's
-AES70 identity is a planned follow-up; the `aes70-device` crate Cielo is
-built on has no field for it yet.
+Cielo's control is AES70 only, with no web page. Its offer of the source
+(AGPL section 13) is a notice: `cielo run` prints
+`source (AGPL-3.0-or-later): <address>` among its start lines, and
+`cielo --help` ends with it; both come from `SOURCE` in
+`tools/cielo-cli/src/main.rs`. Someone who changes Cielo and lets others
+control it over a network points that at the source of the changed version,
+and must still offer it prominently to everyone controlling it remotely, for
+example in the product's own user interface or a web page it serves. A
+source address that the AES70 interface itself reports is a planned
+follow-up; the `aes70-device` crate Cielo is built on has no field for it
+yet.
 
 If your product cannot meet these terms, a commercial licence may be
 available, under conditions that keep the network open: see
