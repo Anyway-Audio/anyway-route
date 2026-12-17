@@ -22,12 +22,12 @@ announce a stream and send one (see the README).
 |---|---|---|---|
 | 1 | DeviceManager | OcaDeviceManager | The engine's name (the patch's `name`), model "Cielo engine", manufacturer "Cielo", version; the operational state (below) |
 | 4 | SubscriptionManager | OcaSubscriptionManager | Subscriptions to change notifications |
-| 100 | Root | OcaBlock | The two objects below |
+| 100 | (empty) | OcaBlock | The two objects below |
 | 4096 | Streams | OcaMediaTransportApplication | The subscriptions, as input endpoints; the sends, as output endpoints; the outputs and inputs, as ports |
 | 4097 | Cielo | CieloSubscriptions (an extension, below) | Fine states of subscriptions and sends, device states, the re-pick of a send's address, receive counts and the event history |
 
 The object numbers of the last two are those a new engine gives them; a controller should find
-them by role in the root block.
+them by role in the root block (object 100, whose own role is empty: aes70-device 0.1.0-alpha.6 leaves it so).
 
 **The device name is the patch's `name`, and SetDeviceName saves it.** A name set over AES70 is
 written to the patch file before it is answered, with a line in the history; subscribed

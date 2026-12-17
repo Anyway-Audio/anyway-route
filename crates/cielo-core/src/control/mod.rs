@@ -20,6 +20,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
+use aes70_device::model::object_numbers::SUBSCRIPTION_MANAGER;
 use aes70_device::model::{OcaDeviceGenericState, OcaDeviceOperationalState, OcaStatus, OcaString};
 use aes70_device::{Device, DeviceInfo, DeviceManagerHook, Handle, Limits, SessionId};
 use aes70_net::device::{serve_tcp, Server};
@@ -120,6 +121,12 @@ pub fn build_with(core: SharedHost, clock: Clock, access: Arc<dyn Access>) -> Fa
             Extension::new(core, clock_for_extension, access),
         )
         .expect("a new device's root block takes members");
+    // The device manager, the subscription manager and the root block are never lockable, as
+    // in aes70-device 0.1.0-alpha.5 (alpha.6 made them lockable): a controller must not be able
+    // to lock the whole device. The engine's own objects lock as before under `Open`.
+    for ono in [manager.ono(), SUBSCRIPTION_MANAGER, root.ono()] {
+        device.set_lockable(ono, false);
+    }
     if !locks {
         // aes70-device runs the lock methods with no hook to ask: no object is lockable, so
         // no session can lock another out.

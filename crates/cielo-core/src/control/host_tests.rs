@@ -463,7 +463,8 @@ fn under_a_refusing_access_no_session_can_lock_an_object() {
     use aes70_device::model::oca_root;
     let d = Dir::new("refused-lock");
     let (_, _, mut dev, t, x, mut p) = refusing(&d);
-    for ono in [t, x] {
+    // The managers and the root block too: aes70-device made them lockable in 0.1.0-alpha.6.
+    for ono in [t, x, 1, 4, 100] {
         for method in [
             oca_root::SET_LOCK_NO_READ_WRITE,
             oca_root::SET_LOCK_NO_WRITE,
@@ -484,6 +485,31 @@ fn with_open_access_objects_lock_as_before() {
     let (mut dev, t, _, mut p) = served(engine, Arc::new(Open));
     let r: Result<(), _> = p.call(&mut dev, t, oca_root::SET_LOCK_NO_WRITE, &());
     assert_eq!(r, Ok(()));
+}
+
+#[test]
+fn with_open_access_the_managers_and_the_root_block_still_refuse_locks() {
+    // As in aes70-device 0.1.0-alpha.5: a controller cannot lock the whole device out of a
+    // running engine. The engine's own objects lock as before.
+    use aes70_device::model::oca_root;
+    let d = Dir::new("open-manager-lock");
+    let engine = Arc::new(Mutex::new(core(&d)));
+    let (mut dev, t, x, mut p) = served(engine, Arc::new(Open));
+    for ono in [1, 4, 100] {
+        for method in [
+            oca_root::SET_LOCK_NO_READ_WRITE,
+            oca_root::SET_LOCK_NO_WRITE,
+        ] {
+            let r: Result<(), _> = p.call(&mut dev, ono, method, &());
+            assert_eq!(r, Err(OcaStatus::NotImplemented), "{ono} {method:?}");
+        }
+        let (lockable,): (bool,) = p.call(&mut dev, ono, oca_root::GET_LOCKABLE, &()).unwrap();
+        assert!(!lockable, "{ono}");
+    }
+    let r: Result<(), _> = p.call(&mut dev, t, oca_root::SET_LOCK_NO_WRITE, &());
+    assert_eq!(r, Ok(()));
+    let (lockable,): (bool,) = p.call(&mut dev, x, oca_root::GET_LOCKABLE, &()).unwrap();
+    assert!(lockable);
 }
 
 #[test]
