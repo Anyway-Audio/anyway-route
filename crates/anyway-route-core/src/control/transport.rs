@@ -348,7 +348,7 @@ impl Transport {
 
     /// AddEndpoint for an output endpoint: a send of the inputs its map picks, named by its
     /// label. The host makes its uid and address; the external ID is not used, nor the
-    /// adaptation data unless the host takes a send's address from it (`cielo-send 1`'s group,
+    /// adaptation data unless the host takes a send's address from it (`anyway-route-send 1`'s group,
     /// port and session; its name line is not used: the label names the send).
     fn add_send(
         &mut self,

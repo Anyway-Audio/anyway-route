@@ -16,7 +16,9 @@ use anyway_route::core::control;
 use anyway_route::core::core::{lock, Core, NewPatch, Shared};
 use anyway_route::core::resolve::RETRY_MS;
 use anyway_route::core::send_state::{SendClock, SendRules};
-use anyway_route::core::store::{default_path, Loaded, Store};
+use anyway_route::core::store::{
+    adopt_legacy_patch, default_path, legacy_default_path, Loaded, Store,
+};
 use anyway_route::engine::{Clock, Engine, EngineOptions};
 use anyway_route::runner::{Runner, SinkOpener};
 use anyway_route::send_runner::SessionSends;
@@ -43,6 +45,8 @@ const SOURCE: &str = source_url!();
     version,
     about = "Receives and sends AES67 streams as an AES70 controller patches them",
     after_help = concat!(
+        "Anyway Route is part of Anyway Audio, and also runs as `anyway route ...` where the\n",
+        "`anyway` command is installed.\n\n",
         "Anyway Route is free software under AGPL-3.0-or-later. Its source: ",
         source_url!()
     )
@@ -97,7 +101,7 @@ struct Run {
     #[arg(long, default_value_t = 65000)]
     port: u16,
     /// The engine's name, for a new patch
-    #[arg(long, default_value = "Cielo engine")]
+    #[arg(long, default_value = "Anyway Route engine")]
     name: String,
     /// Look for streams by asking this DNS server (ip:port), not with multicast
     #[arg(long, requires = "dns_domain")]
@@ -207,7 +211,7 @@ fn source_opener(first: Option<DeviceSource>, device: Option<String>) -> SourceO
 
 /// The name of the default send: the computer's name. On macOS the name the user gave it
 /// (`scutil --get ComputerName`), whole; on Linux the host name, up to its first dot;
-/// otherwise, or when neither says, "Cielo".
+/// otherwise, or when neither says, "Anyway Route".
 fn send_name() -> String {
     #[cfg(target_os = "macos")]
     let name = std::process::Command::new("scutil")
@@ -237,7 +241,7 @@ enum NameKind {
     Host,
 }
 
-/// The computer's name as a send's name, trimmed (a host name up to its first dot); "Cielo"
+/// The computer's name as a send's name, trimmed (a host name up to its first dot); "Anyway Route"
 /// when empty.
 fn computer_name(said: Option<&str>, kind: NameKind) -> String {
     let said = said.unwrap_or("").trim();
@@ -246,7 +250,7 @@ fn computer_name(said: Option<&str>, kind: NameKind) -> String {
         NameKind::Host => said.split('.').next().unwrap_or("").trim(),
     };
     if name.is_empty() {
-        "Cielo".to_string()
+        "Anyway Route".to_string()
     } else {
         name.to_string()
     }
@@ -554,8 +558,35 @@ async fn bind_and_report(
     }
 }
 
+/// Copies the patch file from `old` (where it was kept under the name Cielo) to `new` when only
+/// `old` has one, and says so in a line for the start report; None when there was nothing to do.
+fn bring_legacy_patch_forward(
+    new: &std::path::Path,
+    old: Option<&std::path::Path>,
+) -> Option<String> {
+    let old = old?;
+    match adopt_legacy_patch(new, old) {
+        Ok(true) => Some(format!(
+            "patch file: copied from {} (where it was kept when this program was called Cielo); the old file is left in place",
+            old.display()
+        )),
+        Ok(false) => None,
+        Err(e) => Some(format!(
+            "patch file: could not copy {} (where it was kept when this program was called Cielo): {e}; starting without it",
+            old.display()
+        )),
+    }
+}
+
 fn run(run: Run) -> Result<(), String> {
     let path = run.patch.clone().unwrap_or_else(default_path);
+    // Without --patch, a patch file kept where Cielo kept it (this program's old name) is copied
+    // to the new place once, and the old file is left alone. Said in the start lines.
+    let legacy_note = if run.patch.is_none() {
+        bring_legacy_patch_forward(&path, legacy_default_path().as_deref())
+    } else {
+        None
+    };
     let clock = Clock::new();
     let device = device_to_open(run.device.as_deref(), stored_device(&path).as_deref());
     let (sound, device_line) = probe(device.as_deref());
@@ -576,6 +607,7 @@ fn run(run: Run) -> Result<(), String> {
     // What is said at start waits until the AES70 address is known, so that the lines naming
     // the devices, the patch file and the address come before the history lines.
     let mut described = Vec::new();
+    described.extend(legacy_note);
     match (&sound, &device_line) {
         (Ok(_), Some(line)) => described.push(line.clone()),
         (Err(e), _) => described.push(format!("device: not available ({e}); trying again")),
@@ -686,6 +718,27 @@ mod tests {
     }
 
     #[test]
+    fn a_patch_file_kept_under_the_old_name_is_copied_once_and_said() {
+        let d = std::env::temp_dir().join(format!("anyway-route-legacy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("old")).unwrap();
+        let (new, old) = (d.join("new/patch.toml"), d.join("old/patch.toml"));
+        assert_eq!(bring_legacy_patch_forward(&new, Some(&old)), None);
+        std::fs::write(&old, b"version = 2\n").unwrap();
+        let said = bring_legacy_patch_forward(&new, Some(&old)).expect("said");
+        assert!(said.starts_with("patch file: copied from "), "{said}");
+        assert_eq!(std::fs::read(&new).unwrap(), b"version = 2\n");
+        assert!(old.exists(), "the old file stays");
+        assert_eq!(
+            bring_legacy_patch_forward(&new, Some(&old)),
+            None,
+            "said once"
+        );
+        assert_eq!(bring_legacy_patch_forward(&new, None), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn run_needs_an_interface() {
         assert!(parse(&["run"]).is_err());
         let cli = parse(&["run", "--interface", "192.0.2.10"]).unwrap();
@@ -694,7 +747,7 @@ mod tests {
         };
         assert_eq!(run.interface, Ipv4Addr::new(192, 0, 2, 10));
         assert_eq!(run.port, 65000);
-        assert_eq!(run.name, "Cielo engine");
+        assert_eq!(run.name, "Anyway Route engine");
         assert!(run.patch.is_none() && run.device.is_none());
         assert!(run.input_device.is_none());
         assert_eq!(run.send_rules(), SendRules::default());
@@ -777,9 +830,9 @@ mod tests {
             computer_name(Some("Example Studio Mac\n"), computer),
             "Example Studio Mac"
         );
-        assert_eq!(computer_name(Some("  \n"), computer), "Cielo");
-        assert_eq!(computer_name(Some(".example.com"), host), "Cielo");
-        assert_eq!(computer_name(None, host), "Cielo");
+        assert_eq!(computer_name(Some("  \n"), computer), "Anyway Route");
+        assert_eq!(computer_name(Some(".example.com"), host), "Anyway Route");
+        assert_eq!(computer_name(None, host), "Anyway Route");
         assert!(!send_name().is_empty());
         assert_eq!(input_names(2), ["In 1", "In 2"]);
     }

@@ -233,9 +233,9 @@ mod tests {
         assert_eq!(requested_at(bad, false), Ok(adaptation::SendAt::default()));
         assert_eq!(requested_at(bad, true), Err(OcaStatus::ParameterError));
         assert_eq!(requested_at(b"", true), Ok(adaptation::SendAt::default()));
-        let far = b"cielo-send 1\nname: D\ngroup: 192.0.2.1\n";
+        let far = b"anyway-route-send 1\nname: D\ngroup: 192.0.2.1\n";
         assert_eq!(requested_at(far, true), Err(OcaStatus::ParameterOutOfRange));
-        let good = b"cielo-send 1\nname: D\ngroup: 239.69.1.2\nport: 5006\nsession: 9\n";
+        let good = b"anyway-route-send 1\nname: D\ngroup: 239.69.1.2\nport: 5006\nsession: 9\n";
         let at = requested_at(good, true).unwrap();
         assert_eq!(at.port, Some(5006));
         assert_eq!(at.session, Some(9));

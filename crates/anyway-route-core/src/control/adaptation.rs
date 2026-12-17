@@ -3,20 +3,26 @@
 
 //! The adaptation data of an endpoint, as UTF-8 text.
 //!
-//! An input endpoint (a subscription) names the stream it receives: line 1 is "cielo-stream 1";
+//! An input endpoint (a subscription) names the stream it receives: line 1 is "anyway-route-stream 1";
 //! then "name: " and the stream's session name (SDP s=), matched exactly; optionally
 //! "identity: " and the unit's identity; optionally a blank line followed by the stream's last
-//! known SDP description, kept as it is. Header lines may end in CRLF.
+//! known SDP description, kept as it is. Header lines may end in CRLF. Line 1 "cielo-stream 1"
+//! (the name before Anyway Route) is read as well, and never written.
 //!
 //! An output endpoint (a send) says what the engine sends, and is only read: line 1 is
-//! "cielo-send 1"; then "name: " and the session name, "identity: " and the send's uid,
+//! "anyway-route-send 1"; then "name: " and the session name, "identity: " and the send's uid,
 //! "group: " and the address it is sent to, "a.b.c.d:port"; then, while it is open, a blank line
-//! and the description announced.
+//! and the description announced. "cielo-send 1" is read as the first line too, never written.
 
 /// The first line, which names the format and its version.
-pub const FIRST_LINE: &str = "cielo-stream 1";
+pub const FIRST_LINE: &str = "anyway-route-stream 1";
+/// The first line under the name this program had before it was Anyway Route (Cielo). Still read,
+/// never written, so a controller script or a stored description that uses it keeps working.
+pub const LEGACY_FIRST_LINE: &str = "cielo-stream 1";
 /// The first line of a send's adaptation data.
-pub const SEND_FIRST_LINE: &str = "cielo-send 1";
+pub const SEND_FIRST_LINE: &str = "anyway-route-send 1";
+/// A send's first line under the old name: read, never written.
+pub const LEGACY_SEND_FIRST_LINE: &str = "cielo-send 1";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Adaptation {
@@ -41,7 +47,7 @@ fn next_line<'a>(rest: &mut &'a str) -> Option<&'a str> {
 pub fn parse(bytes: &[u8]) -> Result<Adaptation, String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "not UTF-8 text".to_string())?;
     let mut rest = text;
-    if next_line(&mut rest) != Some(FIRST_LINE) {
+    if !matches!(next_line(&mut rest), Some(FIRST_LINE | LEGACY_FIRST_LINE)) {
         return Err(format!("the first line is not \"{FIRST_LINE}\""));
     }
     let name = next_line(&mut rest)
@@ -113,7 +119,7 @@ pub enum SendDataError {
     OutOfRange(String),
 }
 
-/// Reads a send's adaptation data, "cielo-send 1": line 1 "cielo-send 1"; line 2 "name: " and
+/// Reads a send's adaptation data, "anyway-route-send 1": line 1 "anyway-route-send 1"; line 2 "name: " and
 /// the session name (not empty, no control character); then, in any order and each once,
 /// optional "group: " and an IPv4 multicast address (alone, or "a.b.c.d:port" as the engine
 /// writes it), "port: " and a UDP port, "session: " and an SDP session id from 1 to
@@ -130,7 +136,10 @@ pub fn parse_send(bytes: &[u8]) -> Result<SendAdaptation, SendDataError> {
     use SendDataError::{Malformed, OutOfRange};
     let text = std::str::from_utf8(bytes).map_err(|_| Malformed("not UTF-8 text".into()))?;
     let mut rest = text;
-    if next_line(&mut rest) != Some(SEND_FIRST_LINE) {
+    if !matches!(
+        next_line(&mut rest),
+        Some(SEND_FIRST_LINE | LEGACY_SEND_FIRST_LINE)
+    ) {
         return Err(Malformed(format!(
             "the first line is not \"{SEND_FIRST_LINE}\""
         )));
@@ -249,17 +258,18 @@ mod send_tests {
 
     #[test]
     fn a_name_alone_leaves_the_rest_to_the_host() {
-        let a = parsed("cielo-send 1\nname: Desk\n").unwrap();
+        let a = parsed("anyway-route-send 1\nname: Desk\n").unwrap();
         assert_eq!(a.name, "Desk");
         assert_eq!(a.at, SendAt::default());
         // No final line ending, and CRLF lines, read the same.
-        assert_eq!(parsed("cielo-send 1\r\nname: Desk").unwrap(), a);
+        assert_eq!(parsed("anyway-route-send 1\r\nname: Desk").unwrap(), a);
     }
 
     #[test]
     fn group_port_and_session_are_read() {
-        let a = parsed("cielo-send 1\nname: Desk\ngroup: 239.69.1.2\nport: 5006\nsession: 7\n")
-            .unwrap();
+        let a =
+            parsed("anyway-route-send 1\nname: Desk\ngroup: 239.69.1.2\nport: 5006\nsession: 7\n")
+                .unwrap();
         assert_eq!(
             a.at,
             SendAt {
@@ -268,7 +278,7 @@ mod send_tests {
                 session: Some(7),
             }
         );
-        let a = parsed("cielo-send 1\nname: Desk\nsession: 4294967295\n").unwrap();
+        let a = parsed("anyway-route-send 1\nname: Desk\nsession: 4294967295\n").unwrap();
         assert_eq!(a.at.session, Some(u32::MAX));
     }
 
@@ -289,9 +299,11 @@ mod send_tests {
 
     #[test]
     fn a_port_given_twice_must_agree() {
-        assert!(parsed("cielo-send 1\nname: D\ngroup: 239.69.1.2:5004\nport: 5004\n").is_ok());
+        assert!(
+            parsed("anyway-route-send 1\nname: D\ngroup: 239.69.1.2:5004\nport: 5004\n").is_ok()
+        );
         assert!(malformed(
-            "cielo-send 1\nname: D\ngroup: 239.69.1.2:5004\nport: 5006\n"
+            "anyway-route-send 1\nname: D\ngroup: 239.69.1.2:5004\nport: 5006\n"
         ));
     }
 
@@ -302,65 +314,120 @@ mod send_tests {
             Err(SendDataError::Malformed(_))
         ));
         assert!(malformed(""));
-        assert!(malformed("cielo-stream 1\nname: D\n"));
-        assert!(malformed("cielo-send 2\nname: D\n"));
-        assert!(malformed("cielo-send 1\n"));
-        assert!(malformed("cielo-send 1\nname: \n"));
-        assert!(malformed("cielo-send 1\nname: a\tb\n"));
-        assert!(malformed("cielo-send 1\ngroup: 239.69.1.2\nname: D\n"));
-        assert!(malformed("cielo-send 1\nname: D\ncolour: red\n"));
+        assert!(malformed("anyway-route-stream 1\nname: D\n"));
+        assert!(malformed("anyway-route-send 2\nname: D\n"));
+        assert!(malformed("anyway-route-send 1\n"));
+        assert!(malformed("anyway-route-send 1\nname: \n"));
+        assert!(malformed("anyway-route-send 1\nname: a\tb\n"));
         assert!(malformed(
-            "cielo-send 1\nname: D\ngroup: 239.69.1.2\ngroup: 239.69.1.3\n"
+            "anyway-route-send 1\ngroup: 239.69.1.2\nname: D\n"
         ));
-        assert!(malformed("cielo-send 1\nname: D\ngroup: here\n"));
-        assert!(malformed("cielo-send 1\nname: D\ngroup: 239.69.1.2:\n"));
-        assert!(malformed("cielo-send 1\nname: D\nport: x\n"));
-        assert!(malformed("cielo-send 1\nname: D\nport: 65536\n"));
-        assert!(malformed("cielo-send 1\nname: D\nsession: -1\n"));
-        assert!(malformed("cielo-send 1\nname: D\nsession: 4294967296\n"));
-        assert!(malformed("cielo-send 1\nname: D\nsession: +7\n"));
-        assert!(malformed("cielo-send 1\nname: D\nsession: 007\n"));
-        assert!(malformed("cielo-send 1\nname: D\nport: 05004\n"));
+        assert!(malformed("anyway-route-send 1\nname: D\ncolour: red\n"));
+        assert!(malformed(
+            "anyway-route-send 1\nname: D\ngroup: 239.69.1.2\ngroup: 239.69.1.3\n"
+        ));
+        assert!(malformed("anyway-route-send 1\nname: D\ngroup: here\n"));
+        assert!(malformed(
+            "anyway-route-send 1\nname: D\ngroup: 239.69.1.2:\n"
+        ));
+        assert!(malformed("anyway-route-send 1\nname: D\nport: x\n"));
+        assert!(malformed("anyway-route-send 1\nname: D\nport: 65536\n"));
+        assert!(malformed("anyway-route-send 1\nname: D\nsession: -1\n"));
+        assert!(malformed(
+            "anyway-route-send 1\nname: D\nsession: 4294967296\n"
+        ));
+        assert!(malformed("anyway-route-send 1\nname: D\nsession: +7\n"));
+        assert!(malformed("anyway-route-send 1\nname: D\nsession: 007\n"));
+        assert!(malformed("anyway-route-send 1\nname: D\nport: 05004\n"));
     }
 
     #[test]
     fn values_out_of_their_range_are_out_of_range() {
-        assert!(out_of_range("cielo-send 1\nname: D\ngroup: 192.0.2.1\n"));
-        assert!(out_of_range("cielo-send 1\nname: D\ngroup: 224.0.0.251\n"));
-        assert!(out_of_range("cielo-send 1\nname: D\ngroup: 224.0.1.129\n"));
-        assert!(out_of_range("cielo-send 1\nname: D\ngroup: 224.0.1.132\n"));
+        assert!(out_of_range(
+            "anyway-route-send 1\nname: D\ngroup: 192.0.2.1\n"
+        ));
+        assert!(out_of_range(
+            "anyway-route-send 1\nname: D\ngroup: 224.0.0.251\n"
+        ));
+        assert!(out_of_range(
+            "anyway-route-send 1\nname: D\ngroup: 224.0.1.129\n"
+        ));
+        assert!(out_of_range(
+            "anyway-route-send 1\nname: D\ngroup: 224.0.1.132\n"
+        ));
         // Paradiso sends to neither control block (224.0.0.0/24, 224.0.1.0/24).
-        assert!(out_of_range("cielo-send 1\nname: D\ngroup: 224.0.0.0\n"));
-        assert!(out_of_range("cielo-send 1\nname: D\ngroup: 224.0.1.0\n"));
-        assert!(out_of_range("cielo-send 1\nname: D\ngroup: 224.0.1.10\n"));
-        assert!(out_of_range("cielo-send 1\nname: D\ngroup: 224.0.1.255\n"));
+        assert!(out_of_range(
+            "anyway-route-send 1\nname: D\ngroup: 224.0.0.0\n"
+        ));
+        assert!(out_of_range(
+            "anyway-route-send 1\nname: D\ngroup: 224.0.1.0\n"
+        ));
+        assert!(out_of_range(
+            "anyway-route-send 1\nname: D\ngroup: 224.0.1.10\n"
+        ));
+        assert!(out_of_range(
+            "anyway-route-send 1\nname: D\ngroup: 224.0.1.255\n"
+        ));
         // SAPv1's group, and the ports kept for PTP and SAP, as the card bridge keeps them.
         assert!(out_of_range(
-            "cielo-send 1\nname: D\ngroup: 224.2.127.254\n"
+            "anyway-route-send 1\nname: D\ngroup: 224.2.127.254\n"
         ));
         for port in [319, 320, 9875] {
             assert!(out_of_range(&format!(
-                "cielo-send 1\nname: D\nport: {port}\n"
+                "anyway-route-send 1\nname: D\nport: {port}\n"
             )));
             assert!(out_of_range(&format!(
-                "cielo-send 1\nname: D\ngroup: 239.69.1.2:{port}\n"
+                "anyway-route-send 1\nname: D\ngroup: 239.69.1.2:{port}\n"
             )));
         }
         assert!(out_of_range(
-            "cielo-send 1\nname: D\ngroup: 239.255.255.255\n"
+            "anyway-route-send 1\nname: D\ngroup: 239.255.255.255\n"
         ));
-        assert!(out_of_range("cielo-send 1\nname: D\nport: 0\n"));
-        assert!(out_of_range("cielo-send 1\nname: D\ngroup: 239.69.1.2:0\n"));
-        assert!(out_of_range("cielo-send 1\nname: D\nsession: 0\n"));
+        assert!(out_of_range("anyway-route-send 1\nname: D\nport: 0\n"));
+        assert!(out_of_range(
+            "anyway-route-send 1\nname: D\ngroup: 239.69.1.2:0\n"
+        ));
+        assert!(out_of_range("anyway-route-send 1\nname: D\nsession: 0\n"));
         // The neighbours of the kept groups are fine.
-        assert!(parsed("cielo-send 1\nname: D\ngroup: 224.0.2.0\n").is_ok());
-        assert!(parsed("cielo-send 1\nname: D\ngroup: 224.2.127.253\n").is_ok());
-        assert!(parsed("cielo-send 1\nname: D\ngroup: 239.255.255.254\n").is_ok());
+        assert!(parsed("anyway-route-send 1\nname: D\ngroup: 224.0.2.0\n").is_ok());
+        assert!(parsed("anyway-route-send 1\nname: D\ngroup: 224.2.127.253\n").is_ok());
+        assert!(parsed("anyway-route-send 1\nname: D\ngroup: 239.255.255.254\n").is_ok());
     }
 
     #[test]
     fn a_description_after_the_blank_line_is_not_read() {
-        let a = parsed("cielo-send 1\nname: D\n\ngroup: 192.0.2.1\nanything\n").unwrap();
+        let a = parsed("anyway-route-send 1\nname: D\n\ngroup: 192.0.2.1\nanything\n").unwrap();
         assert_eq!(a.at, SendAt::default());
+    }
+}
+
+#[cfg(test)]
+mod legacy_tests {
+    use super::*;
+
+    #[test]
+    fn the_old_first_lines_are_still_read() {
+        let new = parse(b"anyway-route-stream 1\nname: A\nidentity: u\n").unwrap();
+        let old = parse(b"cielo-stream 1\nname: A\nidentity: u\n").unwrap();
+        assert_eq!(old, new);
+        let new =
+            parse_send(b"anyway-route-send 1\nname: D\ngroup: 239.69.1.2\nport: 5006\n").unwrap();
+        let old = parse_send(b"cielo-send 1\nname: D\ngroup: 239.69.1.2\nport: 5006\n").unwrap();
+        assert_eq!(old, new);
+    }
+
+    #[test]
+    fn only_the_new_first_lines_are_written() {
+        let a = parse(b"cielo-stream 1\nname: A\n").unwrap();
+        assert!(write(&a).starts_with(b"anyway-route-stream 1\n"));
+        assert!(write_send("D", "u", "239.69.1.2:5004", None).starts_with(b"anyway-route-send 1\n"));
+    }
+
+    #[test]
+    fn the_two_names_are_not_mixed_between_formats() {
+        assert!(parse(b"cielo-send 1\nname: A\n").is_err());
+        assert!(parse_send(b"cielo-stream 1\nname: A\n").is_err());
+        assert!(parse(b"cielo-stream 2\nname: A\n").is_err());
+        assert!(parse_send(b"cielo-send 2\nname: A\n").is_err());
     }
 }

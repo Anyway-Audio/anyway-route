@@ -93,7 +93,7 @@ pub trait Host: Send {
     ) -> Result<(), Refused>;
 
     /// Whether the host reads what a controller asks of a send's address in its adaptation
-    /// data (`cielo-send 1`: group, port, session). False: the face does not read the
+    /// data (`anyway-route-send 1`: group, port, session). False: the face does not read the
     /// adaptation data given with a new output endpoint, and `at` is always empty.
     fn takes_send_address(&self) -> bool {
         false

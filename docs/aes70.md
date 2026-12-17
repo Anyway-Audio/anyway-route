@@ -20,7 +20,7 @@ announce a stream and send one (see the README).
 
 | Object | Role | Class | What it holds |
 |---|---|---|---|
-| 1 | DeviceManager | OcaDeviceManager | The engine's name (the patch's `name`), model "Cielo engine", manufacturer "Cielo", version; the operational state (below) |
+| 1 | DeviceManager | OcaDeviceManager | The engine's name (the patch's `name`), model "Anyway Route engine", manufacturer "Anyway Audio", version; the operational state (below) |
 | 4 | SubscriptionManager | OcaSubscriptionManager | Subscriptions to change notifications |
 | 100 | (empty) | OcaBlock | The two objects below |
 | 4096 | Streams | OcaMediaTransportApplication | The subscriptions, as input endpoints; the sends, as output endpoints; the outputs and inputs, as ports |
@@ -218,15 +218,16 @@ name until the next change; that is Paradiso's to fix.
 
 The stream an endpoint receives is named in its adaptation data, as UTF-8 text:
 
-- line 1: `cielo-stream 1`
+- line 1: `anyway-route-stream 1`
 - line 2: `name: ` and the stream's session name (the SDP `s=` line), matched exactly
 - optionally: `identity: ` and the sender's identity
 - optionally: a blank line, then the stream's SDP description, as it is
 
-Lines end in LF (CRLF is accepted). For example:
+Lines end in LF (CRLF is accepted). Line 1 `cielo-stream 1`, the name this format had before
+Anyway Route, is read as well; it is never written. For example:
 
 ```
-cielo-stream 1
+anyway-route-stream 1
 name: Example Stage
 identity: example-unit-1
 
@@ -245,14 +246,16 @@ description it keeps as it hears the stream.
 
 A send's adaptation data says what it sends, and is only read:
 
-- line 1: `cielo-send 1`
+- line 1: `anyway-route-send 1`
 - `name: ` and its session name
 - `identity: ` and its uid
 - `group: ` and its address, `a.b.c.d:port`
 - while it is open: a blank line, then the description it announces
 
+A send's line 1 `cielo-send 1` (the old name) is read too, and never written.
+
 ```
-cielo-send 1
+anyway-route-send 1
 name: Example Send
 identity: 0123456789abcdef0123456789abcdef
 group: 239.69.12.34:5004
@@ -295,12 +298,12 @@ sets them.
 
 What the standard class has no place for is in one extension class, **AnywayRouteSubscriptions**
 (class version 2: version 1 held only GetStates, GetHistory, States and HistoryAdded, whose IDs are unchanged; the members for sends, device states and counters, marked version 2 below, came after it, and no release was tagged with a version 1 that had GetCounters), derived
-from OcaAgent (it also answers GetLabel "Cielo", GetOwner and GetPath). Its class ID is
+from OcaAgent (it also answers GetLabel "Anyway Route", GetOwner and GetPath). Its class ID is
 OcaAgent's, `1.2`, followed by the proprietary fields `65535`, the organisation ID in two
 fields, and `1` (see "Provisional", below). Values are in OCP.1's encoding: big-endian
 integers, a string as a 16-bit length and its UTF-8 bytes (the length counts characters, not
 bytes), a list as a 16-bit count and its items. Its SetLabel answers NotImplemented: the label is
-its role, "Cielo".
+its role, "Anyway Route".
 
 | ID | Member | Carries |
 |---|---|---|
@@ -593,13 +596,13 @@ settles them. They may change:
 - the extension's method 3.6 GetCounters and property 3.4 Counters (class version 2)
 - the extension's class version is 2; the members marked version 2 here are the ones added after version 1 (GetStates, GetHistory, States and HistoryAdded), whose IDs are unchanged
 - the receive counts read by GetCounters, and the rule for a dropout (audio not played for 20 ms or more while receiving, at most one history line every 10 s), are Anyway Route's own
-- the adaptation data formats "cielo-stream 1" and "cielo-send 1" are Cielo's own, not taken from AES70's AES67 adaptation
+- the adaptation data formats "anyway-route-stream 1" and "anyway-route-send 1" are Anyway Route's own, not taken from AES70's AES67 adaptation
 - a send's fine state numbers (SendFine's order, 0 disabled to 10 conflict, and 11 halted because another origin announces its name) and flag bits (1 high latency, 2 own clock, 4 packets failing, 8 serving as the PTP master, 16 another origin announces its name) are Anyway Route's own; 11 and 16 are the sound card's, and Anyway Route's engine never sets them
 - the device state codes (1 needs a wired network, 2 no input device; 16 to 19 kept for the card) and their texts are Anyway Route's own
 - the device manager's operational state is NormalOperation with no details when there is no device state, else Fault with the codes as big-endian 16-bit numbers, in code order, as its details
 - a send's re-pick is the extension's method RepickSendGroup (3.5), which gives it a group the engine picks, not one the controller names
 - an output endpoint's map is read as the send's sources: stream channels 1 to n, each once, n at most 8, each port an input port; its external ID given to AddEndpoint is not used, nor its adaptation data unless the host takes a send's address from it (the sound card)
-- a send's adaptation data given to AddEndpoint, for a host that reads it: "cielo-send 1", "name: " (not used: the label names the send), then optional "group: " (a.b.c.d or a.b.c.d:port), "port: ", "session: " (1 to 4294967295) and "identity: " (not used), each once; numbers are plain decimal digits (no sign, no leading zero); malformed text is ParameterError; a group that is not multicast or that Paradiso refuses or keeps (224.0.0.0/24 and 224.0.1.0/24, the control blocks; 239.255.255.255 and 224.2.127.254, SAP), a port 0, 319, 320 or 9875, or session 0 is ParameterOutOfRange
+- a send's adaptation data given to AddEndpoint, for a host that reads it: "anyway-route-send 1", "name: " (not used: the label names the send), then optional "group: " (a.b.c.d or a.b.c.d:port), "port: ", "session: " (1 to 4294967295) and "identity: " (not used), each once; numbers are plain decimal digits (no sign, no leading zero); malformed text is ParameterError; a group that is not multicast or that Paradiso refuses or keeps (224.0.0.0/24 and 224.0.1.0/24, the control blocks; 239.255.255.255 and 224.2.127.254, SAP), a port 0, 319, 320 or 9875, or session 0 is ParameterOutOfRange
 - every call that changes what a controller sees (the transport's endpoint edits and ResetEndpointCounterSet, RepickSendGroup, every device manager setter) asks the face's Access with the request's session before its input is checked; an Access that does not allow locks has the face's objects built not lockable; Anyway Route's engine uses Open, which refuses nothing and allows locks
 - the transport object answers GetOwner and GetPath as aes70-device's agents do: the block holding it (the root block, 100), and a path from the root block's member down that leaves the root block out
 - ErrorHalt's error codes are Anyway Route's own: 1 a name conflict, 2 a format the engine cannot play, 3 a send's format the engine cannot send, 4 a send's address another origin announces, 5 a send halted because another origin announces its name (the sound card's, with strict names)

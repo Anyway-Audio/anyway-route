@@ -28,28 +28,82 @@ pub enum Loaded {
 /// Where the patch file lives by default. Systems other than macOS, Linux and Windows
 /// get `patch.toml` in the current folder; an app there passes its own path.
 pub fn default_path() -> PathBuf {
+    places(&|k| std::env::var_os(k)).0
+}
+
+/// Where this program (then called Cielo) kept the patch file before it was Anyway Route, or None
+/// where the place did not change (a system with no default folder, or no home to find it in).
+pub fn legacy_default_path() -> Option<PathBuf> {
+    places(&|k| std::env::var_os(k)).1
+}
+
+/// The default place and the one before the rename, from the environment `env` reads.
+fn places(env: &dyn Fn(&str) -> Option<OsString>) -> (PathBuf, Option<PathBuf>) {
     #[cfg(target_os = "macos")]
     {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join("Library/Application Support/Cielo/patch.toml");
+        if let Some(home) = env("HOME") {
+            let support = PathBuf::from(home).join("Library/Application Support");
+            return (
+                support.join("Anyway Route/patch.toml"),
+                Some(support.join("Cielo/patch.toml")),
+            );
         }
     }
     #[cfg(target_os = "linux")]
     {
-        if let Some(x) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-            return PathBuf::from(x).join("cielo/patch.toml");
+        if let Some(x) = env("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+            let x = PathBuf::from(x);
+            return (
+                x.join("anyway-route/patch.toml"),
+                Some(x.join("cielo/patch.toml")),
+            );
         }
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(".config/cielo/patch.toml");
+        if let Some(home) = env("HOME") {
+            let c = PathBuf::from(home).join(".config");
+            return (
+                c.join("anyway-route/patch.toml"),
+                Some(c.join("cielo/patch.toml")),
+            );
         }
     }
     #[cfg(target_os = "windows")]
     {
-        if let Some(a) = std::env::var_os("APPDATA") {
-            return PathBuf::from(a).join("Cielo\\patch.toml");
+        if let Some(a) = env("APPDATA") {
+            let a = PathBuf::from(a);
+            return (
+                a.join("Anyway Route\\patch.toml"),
+                Some(a.join("Cielo\\patch.toml")),
+            );
         }
     }
-    PathBuf::from("patch.toml")
+    let _ = env;
+    (PathBuf::from("patch.toml"), None)
+}
+
+/// Brings a patch file saved under the old name forward: when nothing is at `new` and a file is
+/// at `old`, copies it to `new` (making the folder) and returns true. The old file is left where
+/// it is, never moved or changed, so an older build can still use it. False when there is
+/// nothing to bring (something is at `new` already, or nothing at `old`). Only `patch.toml` is
+/// copied: its `.previous`, `.v1` and history log stay behind.
+pub fn adopt_legacy_patch(new: &Path, old: &Path) -> io::Result<bool> {
+    if new.symlink_metadata().is_ok() {
+        return Ok(false);
+    }
+    match old.metadata() {
+        Ok(m) if m.is_file() => {}
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    if let Some(folder) = new.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(folder)?;
+    }
+    // Written beside the new place and renamed in, so a failure half way leaves no short file.
+    let tmp = with_suffix(new, ".tmp");
+    std::fs::copy(old, &tmp)?;
+    std::fs::File::open(&tmp)?.sync_all()?;
+    std::fs::rename(&tmp, new)?;
+    Ok(true)
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -72,7 +126,7 @@ impl std::fmt::Display for LockError {
         match self {
             LockError::Held(store) => write!(
                 f,
-                "another Cielo engine is already running on the patch file {}; stop it first (two engines on one store would send the same sessions to the same addresses)",
+                "another Anyway Route engine is already running on the patch file {}; stop it first (two engines on one store would send the same sessions to the same addresses)",
                 store.display()
             ),
             LockError::Failed(store, why) => {
@@ -322,6 +376,78 @@ mod tests {
         let prev = fs::read_to_string(d.0.join("patch.toml.previous")).unwrap();
         assert_eq!(toml::from_str::<Patch>(&prev).unwrap(), first);
         assert!(!d.0.join("patch.toml.tmp").exists());
+    }
+
+    /// The default places for a home folder at `home`, on the system running the test.
+    fn places_in(home: &Path) -> (PathBuf, Option<PathBuf>) {
+        let h = home.as_os_str().to_owned();
+        places(&move |k| match k {
+            "HOME" | "APPDATA" => Some(h.clone()),
+            _ => None,
+        })
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+    #[test]
+    fn the_default_place_is_new_and_the_old_one_is_known() {
+        let (new, old) = places_in(Path::new("/tmp/places-h"));
+        let old = old.expect("an old place on this system");
+        let (new, old) = (
+            new.to_string_lossy().to_lowercase(),
+            old.to_string_lossy().to_lowercase(),
+        );
+        assert!(
+            new.contains("anyway") && new.contains("route") && !new.contains("cielo"),
+            "{new}"
+        );
+        assert!(old.contains("cielo") && !old.contains("anyway"), "{old}");
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+    #[test]
+    fn a_patch_file_saved_under_the_old_name_and_place_still_loads() {
+        // The version 2 fixture is a file as the program wrote it under its old name.
+        let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/v2/full.toml");
+        let saved = fs::read(fixture).unwrap();
+        let direct = match Store::at(PathBuf::from(fixture)).load() {
+            Loaded::Patch(p) => p,
+            _ => panic!("the fixture loads"),
+        };
+
+        let d = Dir::new("legacy");
+        let (new, old) = places_in(&d.0);
+        let old = old.unwrap();
+        fs::create_dir_all(old.parent().unwrap()).unwrap();
+        fs::write(&old, &saved).unwrap();
+        fs::write(with_suffix(&old, ".previous"), b"an older copy").unwrap();
+        assert!(!new.exists());
+
+        assert!(adopt_legacy_patch(&new, &old).unwrap(), "brought forward");
+        // Copied, not moved; the old file is as it was and its companions stay behind.
+        assert_eq!(fs::read(&old).unwrap(), saved);
+        assert_eq!(fs::read(&new).unwrap(), saved);
+        assert!(!with_suffix(&new, ".previous").exists());
+        assert!(!with_suffix(&new, ".tmp").exists());
+        match Store::at(new.clone()).load() {
+            Loaded::Patch(p) => assert_eq!(p, direct),
+            _ => panic!("the copy loads"),
+        }
+
+        // Once there is a file at the new place nothing is copied over it.
+        fs::write(&new, b"newer").unwrap();
+        assert!(!adopt_legacy_patch(&new, &old).unwrap());
+        assert_eq!(fs::read(&new).unwrap(), b"newer");
+    }
+
+    #[test]
+    fn nothing_at_the_old_place_brings_nothing() {
+        let d = Dir::new("nolegacy");
+        let new = d.0.join("new/patch.toml");
+        assert!(!adopt_legacy_patch(&new, &d.0.join("old/patch.toml")).unwrap());
+        assert!(!new.exists() && !d.0.join("new").exists());
+        // A folder at the old place is not a patch file.
+        fs::create_dir_all(d.0.join("old/patch.toml")).unwrap();
+        assert!(!adopt_legacy_patch(&new, &d.0.join("old/patch.toml")).unwrap());
     }
 
     #[test]

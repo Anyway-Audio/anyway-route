@@ -31,7 +31,7 @@ use crate::send_state::{DeviceState, SendFine, SendState};
 pub const ORGANISATION_ID: [u8; 3] = [0xFF, 0xFF, 0xFF];
 
 /// The extension object's role and label.
-pub const ROLE: &str = "Cielo";
+pub const ROLE: &str = "Anyway Route";
 
 pub const GET_STATES: MethodId = MethodId { level: 3, index: 1 };
 pub const GET_HISTORY: MethodId = MethodId { level: 3, index: 2 };

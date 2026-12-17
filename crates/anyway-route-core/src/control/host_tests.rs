@@ -206,7 +206,7 @@ fn a_host_that_takes_an_address_is_given_what_the_adaptation_data_asks() {
         asked: Vec::new(),
     }));
     let (mut dev, t, _, mut p) = served(taking.clone(), Arc::new(Open));
-    let data = "cielo-send 1\nname: Desk\ngroup: 239.69.1.2:5006\nsession: 9\n";
+    let data = "anyway-route-send 1\nname: Desk\ngroup: 239.69.1.2:5006\nsession: 9\n";
     let got = add(&mut p, &mut dev, t, &send_ep("Desk", data)).unwrap();
     assert_eq!(got.user_label, "Desk");
     // No adaptation data: the host picks everything.
@@ -237,19 +237,19 @@ fn a_host_that_takes_an_address_refuses_bad_data_and_stores_nothing() {
     for (data, status) in [
         ("not the format", OcaStatus::ParameterError),
         (
-            "cielo-send 1\nname: D\nport: x\n",
+            "anyway-route-send 1\nname: D\nport: x\n",
             OcaStatus::ParameterError,
         ),
         (
-            "cielo-send 1\nname: D\ngroup: 192.0.2.1\n",
+            "anyway-route-send 1\nname: D\ngroup: 192.0.2.1\n",
             OcaStatus::ParameterOutOfRange,
         ),
         (
-            "cielo-send 1\nname: D\nport: 0\n",
+            "anyway-route-send 1\nname: D\nport: 0\n",
             OcaStatus::ParameterOutOfRange,
         ),
         (
-            "cielo-send 1\nname: D\nsession: 0\n",
+            "anyway-route-send 1\nname: D\nsession: 0\n",
             OcaStatus::ParameterOutOfRange,
         ),
     ] {
@@ -290,7 +290,7 @@ fn anyway_routes_engine_does_not_read_a_sends_adaptation_data() {
         &mut p,
         &mut dev,
         t,
-        &send_ep("Booth", "cielo-send 1\nname: D\ngroup: 192.0.2.1\n"),
+        &send_ep("Booth", "anyway-route-send 1\nname: D\ngroup: 192.0.2.1\n"),
     )
     .unwrap();
     assert_eq!(lock(&engine).patch().sends.len(), 2);
@@ -351,7 +351,7 @@ fn an_access_that_refuses_refuses_every_edit_and_nothing_changes() {
     let refused = Err(OcaStatus::PermissionDenied);
 
     let new_sub = {
-        let mut e = send_ep("x", "cielo-stream 1\nname: Other\n");
+        let mut e = send_ep("x", "anyway-route-stream 1\nname: Other\n");
         e.direction = OcaIODirection::Input;
         e.channel_map = OcaMultiMap(vec![(
             1,
@@ -393,7 +393,7 @@ fn an_access_that_refuses_refuses_every_edit_and_nothing_changes() {
         &mut dev,
         t,
         mta::SET_ENDPOINT_ADAPTATION_DATA,
-        &(sub, b"cielo-stream 1\nname: Other\n".to_vec()),
+        &(sub, b"anyway-route-stream 1\nname: Other\n".to_vec()),
     );
     assert_eq!(r, denied);
     let r: Result<(String,), _> = p.call(&mut dev, x, extension::REPICK_SEND_GROUP, &(send,));

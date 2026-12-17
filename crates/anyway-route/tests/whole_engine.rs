@@ -1548,7 +1548,7 @@ fn endpoint_sdp(controller: &mut Controller, transport: u32, id: u32) -> Option<
         .call(transport, mta::GET_ENDPOINT, &(id,))
         .unwrap();
     let text = String::from_utf8(endpoint.adaptation_data).unwrap();
-    assert!(text.starts_with("cielo-send 1\n"), "{text}");
+    assert!(text.starts_with("anyway-route-send 1\n"), "{text}");
     text.split_once("\n\n").map(|(_, sdp)| sdp.to_string())
 }
 

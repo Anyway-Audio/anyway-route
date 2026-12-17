@@ -23,6 +23,39 @@ listed at its end.
   its name. The dependencies on the `paradiso-*` and `aes70-*` crates are
   unchanged for now.
 
+### Changed (names a user or a script sees)
+
+Each old name below is still accepted for one release; the new one is what
+is written or looked for first.
+
+- **Patch file place.** The default moves from `Cielo/patch.toml` to
+  `Anyway Route/patch.toml` (macOS Application Support, Windows `%APPDATA%`)
+  and from `cielo/` to `anyway-route/` (Linux, under `$XDG_CONFIG_HOME` or
+  `~/.config`). With no `--patch`, a file only at the old place is copied to
+  the new place at the first start, said once in the start lines, and the old
+  file is left where it was. A patch file saved by an earlier build loads
+  unchanged: its contents carry no name.
+- **Adaptation data.** The first lines `cielo-stream 1` and `cielo-send 1`
+  become `anyway-route-stream 1` and `anyway-route-send 1`. The engine writes
+  the new ones and reads both. Controller scripts may keep the old lines; the
+  change is only visible to one that compares what it reads back.
+- **Environment variables.** `ANYWAY_ROUTE_REQUIRE_MULTICAST` and
+  `ANYWAY_ROUTE_PRIVACY_DENYLIST` replace `CIELO_REQUIRE_MULTICAST` and
+  `CIELO_PRIVACY_DENYLIST`. The old ones are read when the new is not set,
+  with a warning on stderr.
+- **AES70 identity.** The device's model is "Anyway Route engine" (was
+  "Cielo engine"), its manufacturer "Anyway Audio" (was "Cielo"), and the
+  extension's role and label "Anyway Route" (was "Cielo"). A controller that
+  finds the extension by role must look for the new one. The class ID on the
+  wire is unchanged.
+- **Names shown.** The default engine name of `run` is "Anyway Route engine",
+  and the name of a send on a computer with no host name is "Anyway Route".
+  The engine thread is `route-engine` and each send's `route-send-N` (a Linux
+  thread name holds 15 characters).
+- **The program** is `anyway-route`; `anyway route ...` runs it where the
+  `anyway` command is installed (git-style dispatch). No program named
+  `cielo` is installed any more.
+
 ### Changed (licence)
 
 - **Cielo is licensed under AGPL-3.0-or-later** (the GNU Affero General
@@ -103,7 +136,7 @@ listed at its end.
   every call that changes what a controller sees (`Open`, which allows
   everything, is what Cielo's engine uses; `build_with` takes another);
   `sending`, the output-endpoint rules in one place; and
-  `adaptation::parse_send`, which reads `cielo-send 1` adaptation data
+  `adaptation::parse_send`, which reads `anyway-route-send 1` adaptation data
   (optional group, port and session) for a host that lets a controller
   name a send's address. Cielo's engine does not read it, as before.
   Nothing a controller sees from Cielo's engine changed: `scripts/bench.py`

@@ -55,7 +55,7 @@ count and a reason.
 Real host names, network names and serial numbers cannot be told from
 other words by a pattern. They belong in a private deny-list: a file of
 one string per line, kept outside the repository and never committed,
-named in `CIELO_PRIVACY_DENYLIST` when the scan is run by hand before a
+named in `ANYWAY_ROUTE_PRIVACY_DENYLIST` (`CIELO_PRIVACY_DENYLIST` still works for one release) when the scan is run by hand before a
 release. CI does not have it.
 
 ## Yanking

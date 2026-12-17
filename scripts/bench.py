@@ -41,7 +41,7 @@ import time
 import unicodedata
 
 TRANSPORT_ROLE = "Streams"
-EXTENSION_ROLE = "Cielo"
+EXTENSION_ROLE = "Anyway Route"
 PATIENCE = 5.0
 
 # OcaMediaTransportApplication methods (level 3).
@@ -153,7 +153,7 @@ class Reader:
 
 
 def adaptation(name):
-    return ("cielo-stream 1\nname: %s\n" % name).encode("utf-8")
+    return ("anyway-route-stream 1\nname: %s\n" % name).encode("utf-8")
 
 
 def channel_map(pairs):

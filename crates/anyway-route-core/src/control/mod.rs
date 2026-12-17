@@ -48,13 +48,13 @@ pub const PROVISIONAL: &[&str] = &[
     "the extension's method 3.6 GetCounters and property 3.4 Counters (class version 2)",
     "the extension's class version is 2; the members marked version 2 here are the ones added after version 1 (GetStates, GetHistory, States and HistoryAdded), whose IDs are unchanged",
     "the receive counts read by GetCounters, and the rule for a dropout (audio not played for 20 ms or more while receiving, at most one history line every 10 s), are Anyway Route's own",
-    "the adaptation data formats \"cielo-stream 1\" and \"cielo-send 1\" are Cielo's own, not taken from AES70's AES67 adaptation",
+    "the adaptation data formats \"anyway-route-stream 1\" and \"anyway-route-send 1\" are Anyway Route's own, not taken from AES70's AES67 adaptation",
     "a send's fine state numbers (SendFine's order, 0 disabled to 10 conflict, and 11 halted because another origin announces its name) and flag bits (1 high latency, 2 own clock, 4 packets failing, 8 serving as the PTP master, 16 another origin announces its name) are Anyway Route's own; 11 and 16 are the sound card's, and Anyway Route's engine never sets them",
     "the device state codes (1 needs a wired network, 2 no input device; 16 to 19 kept for the card) and their texts are Anyway Route's own",
     "the device manager's operational state is NormalOperation with no details when there is no device state, else Fault with the codes as big-endian 16-bit numbers, in code order, as its details",
     "a send's re-pick is the extension's method RepickSendGroup (3.5), which gives it a group the engine picks, not one the controller names",
     "an output endpoint's map is read as the send's sources: stream channels 1 to n, each once, n at most 8, each port an input port; its external ID given to AddEndpoint is not used, nor its adaptation data unless the host takes a send's address from it (the sound card)",
-    "a send's adaptation data given to AddEndpoint, for a host that reads it: \"cielo-send 1\", \"name: \" (not used: the label names the send), then optional \"group: \" (a.b.c.d or a.b.c.d:port), \"port: \", \"session: \" (1 to 4294967295) and \"identity: \" (not used), each once; numbers are plain decimal digits (no sign, no leading zero); malformed text is ParameterError; a group that is not multicast or that Paradiso refuses or keeps (224.0.0.0/24 and 224.0.1.0/24, the control blocks; 239.255.255.255 and 224.2.127.254, SAP), a port 0, 319, 320 or 9875, or session 0 is ParameterOutOfRange",
+    "a send's adaptation data given to AddEndpoint, for a host that reads it: \"anyway-route-send 1\", \"name: \" (not used: the label names the send), then optional \"group: \" (a.b.c.d or a.b.c.d:port), \"port: \", \"session: \" (1 to 4294967295) and \"identity: \" (not used), each once; numbers are plain decimal digits (no sign, no leading zero); malformed text is ParameterError; a group that is not multicast or that Paradiso refuses or keeps (224.0.0.0/24 and 224.0.1.0/24, the control blocks; 239.255.255.255 and 224.2.127.254, SAP), a port 0, 319, 320 or 9875, or session 0 is ParameterOutOfRange",
     "every call that changes what a controller sees (the transport's endpoint edits and ResetEndpointCounterSet, RepickSendGroup, every device manager setter) asks the face's Access with the request's session before its input is checked; an Access that does not allow locks has the face's objects built not lockable; Anyway Route's engine uses Open, which refuses nothing and allows locks",
     "the transport object answers GetOwner and GetPath as aes70-device's agents do: the block holding it (the root block, 100), and a path from the root block's member down that leaves the root block out",
     "ErrorHalt's error codes are Anyway Route's own: 1 a name conflict, 2 a format the engine cannot play, 3 a send's format the engine cannot send, 4 a send's address another origin announces, 5 a send halted because another origin announces its name (the sound card's, with strict names)",
@@ -79,8 +79,8 @@ pub struct Face {
     pub extension: Handle<Extension>,
 }
 
-/// Builds the device: device manager named from the patch (a controller may rename it), model "Cielo engine", manufacturer
-/// "Cielo", version = the crate's. Every session may edit (`Open`).
+/// Builds the device: device manager named from the patch (a controller may rename it), model "Anyway Route engine", manufacturer
+/// "Anyway Audio", version = the crate's. Every session may edit (`Open`).
 pub fn build(core: SharedHost, clock: Clock) -> Face {
     build_with(core, clock, Arc::new(Open))
 }
@@ -89,8 +89,8 @@ pub fn build(core: SharedHost, clock: Clock) -> Face {
 pub fn build_with(core: SharedHost, clock: Clock, access: Arc<dyn Access>) -> Face {
     let name = lock(&core).patch().name.clone();
     let mut info = DeviceInfo::default();
-    info.model = "Cielo engine".into();
-    info.manufacturer = "Cielo".into();
+    info.model = "Anyway Route engine".into();
+    info.manufacturer = "Anyway Audio".into();
     info.name = name;
     info.version = env!("CARGO_PKG_VERSION").into();
     let mut device = Device::new(info, Limits::default());

@@ -49,7 +49,7 @@ jobs:
         # here; the macOS job runs it.
         env:
           # A test that needs multicast on loopback fails here, not skips.
-          CIELO_REQUIRE_MULTICAST: "1"
+          ANYWAY_ROUTE_REQUIRE_MULTICAST: "1"
         run: >
           cargo test --workspace --no-fail-fast --
           --skip a_failed_previous_copy_leaves_the_patch_file_alone

@@ -125,15 +125,38 @@ impl Discover for SapOnly {
 
 /// The environment variable that makes a loopback without multicast a failure, not a skip: set it
 /// (to 1) where the tests must not pass without having run, as in CI.
-pub const REQUIRE_MULTICAST: &str = "CIELO_REQUIRE_MULTICAST";
+pub const REQUIRE_MULTICAST: &str = "ANYWAY_ROUTE_REQUIRE_MULTICAST";
+
+/// The same variable under the name this program had before it was Anyway Route (Cielo). Read
+/// when `REQUIRE_MULTICAST` is not set, with a warning on stderr, for one release.
+pub const REQUIRE_MULTICAST_LEGACY: &str = "CIELO_REQUIRE_MULTICAST";
+
+/// Whether multicast is required, from the environment `get` reads: the new variable first, the old
+/// one when the new is not set (the second tells whether the old one was the one read).
+fn require_multicast(get: &dyn Fn(&str) -> Option<String>) -> (bool, bool) {
+    match get(REQUIRE_MULTICAST) {
+        Some(v) => (v == "1", false),
+        None => match get(REQUIRE_MULTICAST_LEGACY) {
+            Some(v) => (v == "1", true),
+            None => (false, false),
+        },
+    }
+}
 
 /// The loopback address, for a test that opens sockets: Some when multicast sent out of the
 /// loopback interface is heard on it. When it is not, None (said on stderr, so the test is
-/// skipped), or a panic, failing the test, when `CIELO_REQUIRE_MULTICAST` is set to 1. Nothing
-/// here touches another interface.
+/// skipped), or a panic, failing the test, when `ANYWAY_ROUTE_REQUIRE_MULTICAST` (or the old
+/// `CIELO_REQUIRE_MULTICAST`) is set to 1. Nothing here touches another interface.
 pub fn loopback() -> Option<Ipv4Addr> {
     static WORKS: OnceLock<Result<(), String>> = OnceLock::new();
-    let required = std::env::var(REQUIRE_MULTICAST).is_ok_and(|v| v == "1");
+    let (required, legacy) = require_multicast(&|k| std::env::var(k).ok());
+    static SAID: OnceLock<()> = OnceLock::new();
+    if legacy && SAID.set(()).is_ok() {
+        eprintln!(
+            "warning: {REQUIRE_MULTICAST_LEGACY} is the old name of {REQUIRE_MULTICAST}; \
+             set the new one (the old is read for one release)"
+        );
+    }
     decide(WORKS.get_or_init(probe), required)
 }
 
@@ -161,8 +184,7 @@ fn probe() -> Result<(), String> {
     let rx = net::open_receiver(group, 0, lo, true).map_err(err("join"))?;
     let port = rx.local_addr().map_err(err("address"))?.port();
     let tx = net::open_sender(lo, 1, 0).map_err(err("sender"))?;
-    tx.send_to(b"probe", (group, port))
-        .map_err(err("send"))?;
+    tx.send_to(b"probe", (group, port)).map_err(err("send"))?;
     let mut buf = [0u8; 16];
     rx.set_read_timeout(Some(Duration::from_secs(1)))
         .map_err(err("timeout"))?;
@@ -175,6 +197,37 @@ fn probe() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use super::{require_multicast, REQUIRE_MULTICAST, REQUIRE_MULTICAST_LEGACY};
+
+    fn env(pairs: &[(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        let pairs = pairs.to_vec();
+        move |k| {
+            pairs
+                .iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| v.to_string())
+        }
+    }
+
+    #[test]
+    fn the_new_variable_wins_and_the_old_one_is_the_fallback() {
+        assert_eq!(require_multicast(&env(&[])), (false, false));
+        assert_eq!(
+            require_multicast(&env(&[(REQUIRE_MULTICAST, "1")])),
+            (true, false)
+        );
+        assert_eq!(
+            require_multicast(&env(&[(REQUIRE_MULTICAST_LEGACY, "1")])),
+            (true, true)
+        );
+        // Set under both names, the new one decides, and nothing is warned about.
+        let both = [(REQUIRE_MULTICAST, "0"), (REQUIRE_MULTICAST_LEGACY, "1")];
+        assert_eq!(require_multicast(&env(&both)), (false, false));
+        assert_eq!(
+            require_multicast(&env(&[(REQUIRE_MULTICAST_LEGACY, "0")])),
+            (false, true)
+        );
+    }
     use super::*;
 
     #[test]

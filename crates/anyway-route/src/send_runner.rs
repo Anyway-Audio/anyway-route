@@ -283,7 +283,7 @@ impl SendPath for SessionSends {
         let thread = {
             let shared = shared.clone();
             std::thread::Builder::new()
-                .name(format!("cielo-send-{}", spec.id))
+                .name(format!("route-send-{}", spec.id))
                 .spawn(move || run(session, feed, shared))
                 .map_err(|e| format!("the send thread could not start: {e}"))?
         };

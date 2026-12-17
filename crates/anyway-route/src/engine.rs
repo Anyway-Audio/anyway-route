@@ -837,7 +837,7 @@ impl Pass {
 }
 
 impl Engine {
-    /// Starts the engine thread (named anyway-route-engine). `notify` is called, outside the core's
+    /// Starts the engine thread (named route-engine: a Linux thread name holds 15 characters). `notify` is called, outside the core's
     /// lock, after each pass that leaves notices waiting in the core. `sends` carries out the
     /// send machine's actions; it is told to withdraw every send when the engine stops.
     pub fn start(
@@ -865,7 +865,7 @@ impl Engine {
         let pass = Pass::new(core, runner, sends, options, notify);
         let stopping = stop.clone();
         let thread = std::thread::Builder::new()
-            .name("cielo-engine".into())
+            .name("route-engine".into())
             .spawn(move || pass.run(&stopping))?;
         Ok(Engine {
             _store: claim,

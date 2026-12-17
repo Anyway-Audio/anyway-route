@@ -437,7 +437,7 @@ fn an_endpoint_without_a_stream_name_is_a_parameter_error() {
     let (mut dev, t, _, mut p, _) = face(&core);
     for data in [
         b"v=0\r\n".to_vec(),
-        b"cielo-stream 1\nname: \n".to_vec(),
+        b"anyway-route-stream 1\nname: \n".to_vec(),
         Vec::new(),
     ] {
         let mut ep = endpoint("Stream A", &[(1, 1)], 0);
@@ -1088,11 +1088,11 @@ fn the_extension_has_a_proprietary_class_id_and_is_an_agent() {
         ])
     );
     assert_eq!(id.class_version, 2);
-    assert_eq!(dev.tree().role(x), Some("Cielo"));
+    assert_eq!(dev.tree().role(x), Some("Anyway Route"));
     let (label,): (String,) = p
         .call(&mut dev, x, MethodId { level: 2, index: 1 }, &())
         .unwrap();
-    assert_eq!(label, "Cielo");
+    assert_eq!(label, "Anyway Route");
     let none: Result<(), _> = p.call(&mut dev, x, MethodId { level: 3, index: 9 }, &());
     assert_eq!(none, Err(OcaStatus::BadMethod));
 }
@@ -1129,11 +1129,11 @@ fn adaptation_data_round_trips_and_rejects_other_text() {
             identity: Some("unit-7".into()),
             sdp: Some("v=0\r\n".into()),
         }),
-        b"cielo-stream 1\nname: Stream A\nidentity: unit-7\n\nv=0\r\n".to_vec()
+        b"anyway-route-stream 1\nname: Stream A\nidentity: unit-7\n\nv=0\r\n".to_vec()
     );
     // Header lines may end in CRLF.
     assert_eq!(
-        adaptation::parse(b"cielo-stream 1\r\nname: Stream A\r\n"),
+        adaptation::parse(b"anyway-route-stream 1\r\nname: Stream A\r\n"),
         Ok(Adaptation {
             name: "Stream A".into(),
             identity: None,
@@ -1144,13 +1144,13 @@ fn adaptation_data_round_trips_and_rejects_other_text() {
         &b""[..],
         b"\xff\xfe",
         b"v=0\r\ns=Stream A\r\n",
-        b"cielo-stream 2\nname: Stream A\n",
-        b"cielo-stream 1\n",
-        b"cielo-stream 1\nname: \n",
-        b"cielo-stream 1\nidentity: x\nname: Stream A\n",
-        b"cielo-stream 1\nname: Stream A\ncolour: blue\n",
-        b"cielo-stream 1\nname: Stream A\nidentity: x\nidentity: y\n",
-        b"cielo-stream 1\nname: Stream A\nidentity: \n",
+        b"anyway-route-stream 2\nname: Stream A\n",
+        b"anyway-route-stream 1\n",
+        b"anyway-route-stream 1\nname: \n",
+        b"anyway-route-stream 1\nidentity: x\nname: Stream A\n",
+        b"anyway-route-stream 1\nname: Stream A\ncolour: blue\n",
+        b"anyway-route-stream 1\nname: Stream A\nidentity: x\nidentity: y\n",
+        b"anyway-route-stream 1\nname: Stream A\nidentity: \n",
     ] {
         assert!(
             adaptation::parse(bad).is_err(),
@@ -1453,7 +1453,7 @@ fn the_extensions_label_cannot_be_set() {
     let (label,): (String,) = p
         .call(&mut dev, x, MethodId { level: 2, index: 1 }, &())
         .unwrap();
-    assert_eq!(label, "Cielo");
+    assert_eq!(label, "Anyway Route");
 }
 
 #[test]
@@ -1699,7 +1699,7 @@ fn an_output_endpoint_is_added_with_its_pick_and_saved() {
     assert_eq!(
         String::from_utf8(got.adaptation_data.clone()).unwrap(),
         format!(
-            "cielo-send 1\nname: Stage mix\nidentity: {}\ngroup: {}:{SEND_PORT}\n",
+            "anyway-route-send 1\nname: Stage mix\nidentity: {}\ngroup: {}:{SEND_PORT}\n",
             s.uid, s.group
         )
     );
@@ -1917,7 +1917,7 @@ fn a_send_renamed_by_its_label_is_saved() {
         &mut dev,
         t,
         mta::SET_ENDPOINT_ADAPTATION_DATA,
-        &(1u32, b"cielo-send 1\nname: X\n".to_vec()),
+        &(1u32, b"anyway-route-send 1\nname: X\n".to_vec()),
     );
     assert_eq!(data, Err(OcaStatus::ParameterError));
 
