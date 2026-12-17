@@ -22,3 +22,8 @@ tokio = { version = "1", features = ["rt", "sync"] }
 
 [dev-dependencies]
 aes70-device = { version = "=0.1.0-alpha.5", features = ["test-support"] }
+# A real controller, Primo Mobile's, as a client of the face over loopback TCP
+# (tests/real_controller.rs).
+aes70-controller = "=0.1.0-alpha.5"
+aes70-net = { version = "=0.1.0-alpha.5", features = ["controller", "device"] }
+tokio = { version = "1", features = ["rt", "net", "time"] }

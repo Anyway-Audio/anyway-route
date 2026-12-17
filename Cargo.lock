@@ -3,6 +3,16 @@
 version = 4
 
 [[package]]
+name = "aes70-controller"
+version = "0.1.0-alpha.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac2a6b5112555a6532e56843319b847ef8c44465850039bc345c5bdde4b254d7"
+dependencies = [
+ "aes70-model",
+ "aes70-ocp1",
+]
+
+[[package]]
 name = "aes70-device"
 version = "0.1.0-alpha.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -24,6 +34,7 @@ version = "0.1.0-alpha.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6d9dabb634aa8d2a5f4338f9353b87723f1d158255eeedb58c016c4b9f5afea5"
 dependencies = [
+ "aes70-controller",
  "aes70-device",
  "tokio",
 ]
@@ -181,6 +192,7 @@ dependencies = [
 name = "cielo-core"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "aes70-controller",
  "aes70-device",
  "aes70-net",
  "libc",

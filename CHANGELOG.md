@@ -10,6 +10,9 @@ listed at its end.
 
 ### Changed
 
+- `cielo run` prints the lines naming the devices, the patch file and the AES70 address
+  before the history made while opening the patch (it printed the history first). A
+  message that the patch file could not be read still goes to stderr, first.
 - Cielo is built on Paradiso 0.1.0-beta.2 (`paradiso`, `paradiso-audio`
   and `paradiso-proto`, each pinned at `=0.1.0-beta.2`; it was on
   0.1.0-beta.1). Nothing in Cielo's own API changed with it. What the
