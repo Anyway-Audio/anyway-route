@@ -1218,6 +1218,7 @@ mod tests {
                 )
             })
             .collect();
+        // (what, text, whether it is read). The top-level name, device and input_device have no limit.
         let cases: Vec<(&str, String, bool)> = vec![
             ("empty", String::new(), false),
             ("oversize name", format!("version = 2\nname = \"{}\"\noutputs = []\n", "n".repeat(10_000_000)), true),
@@ -1237,9 +1238,7 @@ mod tests {
         ];
         for (what, text, may_be_read) in cases {
             let r = Patch::parse_file(&text);
-            if !may_be_read {
-                assert!(r.is_err(), "{what}: expected refusal");
-            }
+            assert_eq!(r.is_ok(), may_be_read, "{what}: {:?}", r.err());
         }
     }
 
