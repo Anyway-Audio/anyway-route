@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "aes70-controller"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac2a6b5112555a6532e56843319b847ef8c44465850039bc345c5bdde4b254d7"
+checksum = "9b802bd32f4ac2d249773f314bef61485f576128d3b5923364ac327e64ab6f5f"
 dependencies = [
  "aes70-model",
  "aes70-ocp1",
@@ -14,9 +14,9 @@ dependencies = [
 
 [[package]]
 name = "aes70-device"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ca4aa3a788e9bb8064f7589a665885732fe2bac880cf45edfc83871e10bff41"
+checksum = "6865a77021317568b347ea4401fd11c5b9959a29c25bc10b426aafc9e1fce7d2"
 dependencies = [
  "aes70-model",
  "aes70-ocp1",
@@ -24,15 +24,15 @@ dependencies = [
 
 [[package]]
 name = "aes70-model"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "386485e8bfa112bf29d3e39248b146591f10d19bced604339c034553c99787e6"
+checksum = "4705a58a39938d76e8c5d8dcf7618b61bd05dba659c9c9c7ec7819bf8659e14f"
 
 [[package]]
 name = "aes70-net"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6d9dabb634aa8d2a5f4338f9353b87723f1d158255eeedb58c016c4b9f5afea5"
+checksum = "ec77b310b78cc453ad2b939309d72fa5fcb1a2cc0dcd2bf71717db391503fe43"
 dependencies = [
  "aes70-controller",
  "aes70-device",
@@ -41,9 +41,9 @@ dependencies = [
 
 [[package]]
 name = "aes70-ocp1"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "48c6426e0bfea673fc9bb919c5ef8955d6444325a5d4d295e3fef0e98c69a8ed"
+checksum = "c352f04580eb627192140710f7f3251615757ca71bf7f0b0fb6b46f9b24d1da4"
 dependencies = [
  "aes70-model",
 ]
@@ -183,6 +183,7 @@ dependencies = [
  "cielo",
  "clap",
  "ctrlc",
+ "libc",
  "paradiso",
  "paradiso-audio",
  "tokio",

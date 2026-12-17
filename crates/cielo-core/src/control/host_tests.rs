@@ -463,7 +463,8 @@ fn under_a_refusing_access_no_session_can_lock_an_object() {
     use aes70_device::model::oca_root;
     let d = Dir::new("refused-lock");
     let (_, _, mut dev, t, x, mut p) = refusing(&d);
-    for ono in [t, x] {
+    // The managers and the root block too: aes70-device made them lockable in 0.1.0-alpha.6.
+    for ono in [t, x, 1, 4, 100] {
         for method in [
             oca_root::SET_LOCK_NO_READ_WRITE,
             oca_root::SET_LOCK_NO_WRITE,

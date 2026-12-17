@@ -8,8 +8,20 @@ listed at its end.
 
 ## Unreleased
 
+### Fixed
+
+- `cielo devices | head` ends quietly; it panicked about a broken pipe.
+
 ### Changed
 
+- Cielo is built on Primo Mobile 0.1.0-alpha.6 (`aes70-device`, `aes70-net`, and for
+  the tests `aes70-controller`, each pinned at `=0.1.0-alpha.6`; it was on alpha.5). No
+  source change was needed. On the wire, the four OCP.1 encodings the release corrects
+  (variants, 2D arrays and lists, unsized arrays) are not used by Cielo's face. What a
+  controller sees: the root block (object 100) has an empty role, not "Root"; a
+  subscriber context over 4 bytes is refused; a PDU with no messages is refused. Find the
+  face's objects by role in the root block, as before. The face still allows no locks, now
+  also on the managers and the root block, which aes70-device makes lockable.
 - `cielo run` prints the lines naming the devices, the patch file and the AES70 address
   before the history made while opening the patch (it printed the history first). A
   message that the patch file could not be read still goes to stderr, first.

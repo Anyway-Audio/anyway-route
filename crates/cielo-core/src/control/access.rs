@@ -16,7 +16,7 @@
 //! any object is called, with no hook to ask. So an `Access` that does not allow locks
 //! (`allows_locks`, false unless said) has every object of the face made not lockable when
 //! the face is built, and no session can lock another out; the root block and the managers
-//! are not lockable in aes70-device already. Objects a host adds after `build_with` must be
+//! are lockable in aes70-device (since 0.1.0-alpha.6) and are included. Objects a host adds after `build_with` must be
 //! made not lockable by it (`Device::set_lockable`). Cielo's engine uses `Open`, which refuses
 //! nothing and leaves locks as they were.
 //!
