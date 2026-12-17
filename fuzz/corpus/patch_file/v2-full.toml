@@ -1,0 +1,96 @@
+version = 2
+name = 'Golden "Engine" é'
+device = "Example Interface"
+outputs = [
+    "Out 1",
+    "Out 2",
+    "Out 3",
+    "Out 4",
+]
+input_device = "Example Interface"
+inputs = [
+    "In 1",
+    "In 2",
+    "In 3",
+]
+default_send_decided = true
+last_id = 5
+
+[[subscription]]
+id = 1
+label = "Stage left"
+name = "Example Stage"
+identity = "abc"
+enabled = true
+last_ptp = true
+redundant_set = 1
+
+[[subscription.map]]
+output = 1
+channel = 1
+
+[[subscription.map]]
+output = 2
+channel = 2
+
+[[subscription.path]]
+endpoint = 1
+sdp = """
+v=0\r
+s=Example Stage\r
+"""
+
+[[subscription.path]]
+endpoint = 2
+
+[[subscription]]
+id = 3
+label = 'Talk-back \ "quoted" 日本'
+name = "Example Talkback"
+enabled = false
+last_ptp = false
+redundant_set = 0
+
+[[subscription.map]]
+output = 4
+channel = 1
+
+[[subscription.path]]
+endpoint = 3
+
+[[send]]
+id = 4
+uid = "00112233445566778899aabbccddeeff"
+session_id = 1234567890
+name = "golden-host"
+enabled = true
+group = "239.69.12.34"
+port = 5004
+sources = [
+    1,
+    2,
+]
+
+[send.format]
+encoding = "L24"
+sample_rate = 48000
+frames_per_packet = 48
+
+[[send]]
+id = 5
+uid = "ffeeddccbbaa99887766554433221100"
+session_id = 4294967295
+name = "golden-odd"
+enabled = false
+group = "239.69.255.254"
+port = 65535
+sources = [
+    3,
+    3,
+    1,
+]
+
+[send.format]
+encoding = "L16"
+sample_rate = 96000
+frames_per_packet = 96

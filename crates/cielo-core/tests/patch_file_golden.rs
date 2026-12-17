@@ -256,3 +256,24 @@ fn the_version_1_fixture_is_not_edited() {
 }
 const V1_LEN: usize = 393;
 const V1_SUM: u64 = 33103;
+
+/// The fuzz target's seeds hold every fixture, so a fixture added here seeds the fuzzer.
+#[test]
+fn the_fuzz_seed_corpus_holds_every_fixture() {
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/patch_file");
+    let seeds: Vec<Vec<u8>> = fs::read_dir(&corpus)
+        .unwrap()
+        .map(|f| fs::read(f.unwrap().path()).unwrap())
+        .collect();
+    for dir in fs::read_dir(fixtures()).unwrap() {
+        for file in fs::read_dir(dir.unwrap().path()).unwrap() {
+            let file = file.unwrap().path();
+            let bytes = fs::read(&file).unwrap();
+            assert!(
+                seeds.contains(&bytes),
+                "{} is not in fuzz/corpus/patch_file",
+                file.display()
+            );
+        }
+    }
+}

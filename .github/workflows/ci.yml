@@ -112,6 +112,42 @@ jobs:
           --skip a_gap_of_3_s_is_one_line_until_it_stopped_receiving
           --skip a_sender_restart_is_one_line_saying_so
 
+  # A cargo-fuzz target for the patch file's parser (fuzz/README.md), built
+  # and run 60 s on the seed corpus. Nightly Rust and cargo-fuzz are installed
+  # with rustup and cargo (no third-party action), as in Paradiso's CI.
+  # Memory in a fuzz run only: nothing touches the network or the disk.
+  fuzz:
+    name: Fuzz patch file parser (60 s)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Nightly toolchain and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo install cargo-fuzz --version 0.13.2 --locked
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: fuzz
+      - name: Build the target
+        working-directory: fuzz
+        run: cargo +nightly fuzz build
+      # Runs on a scratch copy of the seeds, so the checked-in corpus stays
+      # the seeds. A crash fails the step and prints its input.
+      - name: Run for 60 s
+        working-directory: fuzz
+        run: |
+          mkdir -p "$RUNNER_TEMP/corpus/patch_file"
+          cargo +nightly fuzz run patch_file "$RUNNER_TEMP/corpus/patch_file" corpus/patch_file -- -max_total_time=60
+      - name: The crashing inputs, if any
+        if: ${{ failure() }}
+        working-directory: fuzz
+        run: |
+          for f in artifacts/*/*; do
+            [ -f "$f" ] && { echo "::group::$f"; xxd "$f" | head -50; echo "::endgroup::"; }
+          done
+          true
+
   sign-off:
     name: Commits are signed off
     if: github.event_name == 'pull_request'
