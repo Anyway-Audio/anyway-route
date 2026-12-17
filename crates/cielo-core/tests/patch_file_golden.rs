@@ -235,15 +235,13 @@ fn every_fixture_of_every_version_loads() {
     assert!(seen >= 4, "the fixtures are missing");
 }
 
-/// Every version 2 fixture and golden is what a save writes: read and written again it is
-/// the same bytes, and saved twice (a load, a save, a load, a save) nothing drifts.
+/// Every golden is what a save writes: read and written again it is the same bytes, and
+/// read twice it is the same patch. Only the goldens: a fixture is only loaded, so a later
+/// compatible field addition cannot fail on a file nobody may edit.
 #[test]
-fn every_version_2_fixture_and_golden_round_trips_byte_for_byte() {
+fn every_golden_round_trips_byte_for_byte() {
     let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/v2");
-    for file in fs::read_dir(fixtures().join("v2"))
-        .unwrap()
-        .chain(fs::read_dir(golden).unwrap())
-    {
+    for file in fs::read_dir(golden).unwrap() {
         let file = file.unwrap().path();
         let want = fs::read(&file).unwrap();
         let (p, was) = Patch::parse_file(std::str::from_utf8(&want).unwrap()).unwrap();
@@ -253,6 +251,30 @@ fn every_version_2_fixture_and_golden_round_trips_byte_for_byte() {
         let (again, _) = Patch::parse_file(std::str::from_utf8(&once).unwrap()).unwrap();
         assert_eq!(again, p, "{}", file.display());
     }
+}
+
+/// What the frozen version 2 fixtures hold, as a later Cielo must still read it.
+#[test]
+fn the_version_2_fixtures_hold_their_values() {
+    let read = |n: &str| {
+        let t = fs::read_to_string(fixtures().join("v2").join(n)).unwrap();
+        Patch::parse_file(&t).unwrap().0
+    };
+    let full = read("full.toml");
+    assert_eq!(full.name, "Golden \"Engine\" \u{e9}");
+    assert_eq!(
+        (full.subscriptions.len(), full.sends.len(), full.last_id),
+        (2, 2, 5)
+    );
+    assert_eq!(full.sends[1].session_id, 4_294_967_295);
+    assert_eq!(full.sends[1].sources, vec![3, 3, 1]);
+    assert_eq!(full.sends[1].format.encoding, "L16");
+    let min = read("minimal.toml");
+    assert_eq!((min.name.as_str(), min.outputs.len()), ("Golden Engine", 2));
+    assert!(!min.default_send_decided && min.sends.is_empty());
+    let mig = read("migrated-from-v1.toml");
+    assert_eq!((mig.subscriptions.len(), mig.sends.len()), (1, 0));
+    assert!(mig.default_send_decided);
 }
 
 /// The frozen fixtures: path under `tests/fixtures/`, length, SHA-256. Never changed.
