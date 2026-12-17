@@ -1,0 +1,30 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# cargo-fuzz targets for the patch file's parser. Its own workspace: it is
+# not a member of the repository's, and has a lockfile of its own.
+[package]
+name = "cielo-fuzz"
+version = "0.0.0"
+edition = "2021"
+license = "MPL-2.0"
+publish = false
+description = "Fuzz targets for Cielo's patch file parser. Not published."
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+cielo-core = { path = "../crates/cielo-core" }
+toml = "1"
+
+[workspace]
+
+[[bin]]
+name = "patch_file"
+path = "fuzz_targets/patch_file.rs"
+test = false
+doc = false
+bench = false
