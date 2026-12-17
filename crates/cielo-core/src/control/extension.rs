@@ -16,14 +16,16 @@ use aes70_device::{impl_agent, AgentBase, Context, Object};
 
 use std::sync::Arc;
 
-use super::transport::{destination, refused};
+use super::access::Access;
+use super::host::{lock, Host, SharedHost};
+use super::sending::{self, destination};
+use super::transport::refused;
 use super::Clock;
-use crate::core::{lock, Core, Shared};
 use crate::dropouts::Counts;
 use crate::history::Event;
 use crate::patch::{SendStream, Subscription};
 use crate::resolve::{Fine, Flags, State};
-use crate::send_state::{DeviceState, SendFine, SendFlags, SendState};
+use crate::send_state::{DeviceState, SendFine, SendState};
 
 /// The organisation ID in the extension's class ID. A placeholder: not registered with the
 /// IEEE, and chosen so that it cannot be anyone's (its group bit is set).
@@ -408,7 +410,7 @@ pub struct SendStateEntry {
     /// Disabled 0, Sending 1, Opening 2, NeedsWired 3, NoNetwork 4, NoClock 5, NoSource 6,
     /// SourceMissing 7, Failed 8, Unsupported 9, Conflict 10 (the order of SendFine).
     pub fine: u8,
-    /// high_latency 1, own_clock 2, packets_failing 4, serving_clock 8.
+    /// high_latency 1, own_clock 2, packets_failing 4, serving_clock 8, name_taken 16.
     pub flags: u16,
     pub name: String,
     pub uid: String,
@@ -628,7 +630,7 @@ pub fn state_entry(s: &Subscription, state: Option<&State>) -> StateEntry {
     }
 }
 
-pub(super) fn states(core: &Core) -> Vec<StateEntry> {
+pub(super) fn states(core: &dyn Host) -> Vec<StateEntry> {
     core.patch()
         .subscriptions
         .iter()
@@ -636,41 +638,12 @@ pub(super) fn states(core: &Core) -> Vec<StateEntry> {
         .collect()
 }
 
-fn send_fine_number(fine: SendFine) -> u8 {
-    match fine {
-        SendFine::Disabled => 0,
-        SendFine::Sending => 1,
-        SendFine::Opening => 2,
-        SendFine::NeedsWired => 3,
-        SendFine::NoNetwork => 4,
-        SendFine::NoClock => 5,
-        SendFine::NoSource => 6,
-        SendFine::SourceMissing => 7,
-        SendFine::Failed => 8,
-        SendFine::Unsupported => 9,
-        SendFine::Conflict => 10,
-    }
-}
-
-fn send_flag_bits(f: &SendFlags) -> u16 {
-    [
-        f.high_latency,
-        f.own_clock,
-        f.packets_failing,
-        f.serving_clock,
-    ]
-    .iter()
-    .enumerate()
-    .filter(|(_, on)| **on)
-    .fold(0, |bits, (i, _)| bits | 1 << i)
-}
-
 /// A send's entry; one with no state yet reads as NoNetwork, as the send machine starts.
 pub fn send_state_entry(s: &SendStream, state: Option<&SendState>) -> SendStateEntry {
     SendStateEntry {
         endpoint: s.id,
-        fine: send_fine_number(state.map_or(SendFine::NoNetwork, |st| st.fine)),
-        flags: state.map_or(0, |st| send_flag_bits(&st.flags)),
+        fine: sending::fine_number(state.map_or(SendFine::NoNetwork, |st| st.fine)),
+        flags: state.map_or(0, |st| sending::flag_bits(&st.flags)),
         name: s.name.clone(),
         uid: s.uid.clone(),
         destination: destination(s),
@@ -678,7 +651,7 @@ pub fn send_state_entry(s: &SendStream, state: Option<&SendState>) -> SendStateE
     }
 }
 
-pub(super) fn send_states(core: &Core) -> Vec<SendStateEntry> {
+pub(super) fn send_states(core: &dyn Host) -> Vec<SendStateEntry> {
     core.patch()
         .sends
         .iter()
@@ -694,7 +667,7 @@ fn device_text(d: DeviceState) -> &'static str {
     }
 }
 
-pub(super) fn device_states(core: &Core) -> Vec<DeviceStateEntry> {
+pub(super) fn device_states(core: &dyn Host) -> Vec<DeviceStateEntry> {
     core.device_states()
         .iter()
         .map(|&d| DeviceStateEntry {
@@ -705,7 +678,7 @@ pub(super) fn device_states(core: &Core) -> Vec<DeviceStateEntry> {
 }
 
 /// Every subscription's counts; one never counted reads all zero.
-fn counters(core: &Core) -> Vec<CounterEntry> {
+fn counters(core: &dyn Host) -> Vec<CounterEntry> {
     core.patch()
         .subscriptions
         .iter()
@@ -723,7 +696,7 @@ fn counters(core: &Core) -> Vec<CounterEntry> {
 
 /// Up to `count` lines older than sequence number `before`, newest first, as many as fit in
 /// HISTORY_ANSWER_MAX encoded; a caller pages back with the oldest one's sequence number.
-fn history_page(core: &Core, count: u16, before: u64) -> Vec<HistoryEntry> {
+fn history_page(core: &dyn Host, count: u16, before: u64) -> Vec<HistoryEntry> {
     // The list's count, then each line: sequence, time, endpoint, and the text with its length.
     let mut size = 2;
     core.history()
@@ -758,7 +731,7 @@ pub(super) struct Shown {
 }
 
 impl Shown {
-    pub(super) fn of(core: &Core) -> Shown {
+    pub(super) fn of(core: &dyn Host) -> Shown {
         Shown {
             states: Some(states(core)),
             sends: Some(send_states(core)),
@@ -769,8 +742,10 @@ impl Shown {
 
 pub struct Extension {
     base: AgentBase,
-    core: Shared,
+    core: SharedHost,
     clock: Clock,
+    /// Asked before every edit.
+    access: Arc<dyn Access>,
     /// The values as last raised (or as they were when the object was made, which a controller
     /// reads), so that a change already told is not told again.
     told: Shown,
@@ -784,12 +759,13 @@ pub struct Extension {
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
 impl Extension {
-    pub(super) fn new(core: Shared, clock: Clock) -> Extension {
-        let told = Shown::of(&lock(&core));
+    pub(super) fn new(core: SharedHost, clock: Clock, access: Arc<dyn Access>) -> Extension {
+        let told = Shown::of(&*lock(&core));
         Extension {
             base: AgentBase::new(ROLE),
             core,
             clock,
+            access,
             told,
             told_seq: 0,
             wake: None,
@@ -843,6 +819,7 @@ impl Extension {
     /// A person re-picks a send's group (Core::repick_send_group); answers the new destination.
     /// The send states are raised at once; the transport's endpoints by the announce it wakes.
     fn repick(&mut self, cx: &mut Context<'_>, endpoint: u32) -> Result<String, OcaStatus> {
+        self.access.edit(cx.session())?;
         let (now_ms, unix_ms) = (self.clock)();
         let (at, sends) = {
             let mut core = lock(&self.core);
@@ -852,7 +829,7 @@ impl Extension {
             core.repick_send_group(now_ms, unix_ms, endpoint)
                 .map_err(refused)?;
             let s = core.patch().send(endpoint).ok_or(OcaStatus::DeviceError)?;
-            (destination(s), send_states(&core))
+            (destination(s), send_states(&*core))
         };
         self.tell_sends(cx, sends);
         // The endpoints are the transport's to raise, and an object raises only its own
@@ -896,7 +873,7 @@ impl Object for Extension {
             GET_STATES => {
                 <() as Params>::decode_params(param_count, params)
                     .map_err(|_| OcaStatus::ParameterError)?;
-                let states = states(&lock(&self.core));
+                let states = states(&*lock(&self.core));
                 output(out, &states)
             }
             GET_HISTORY => {
@@ -906,19 +883,19 @@ impl Object for Extension {
                         .map(|(count,)| (count, u64::MAX)),
                 }
                 .map_err(|_| OcaStatus::ParameterError)?;
-                let lines = history_page(&lock(&self.core), count, before);
+                let lines = history_page(&*lock(&self.core), count, before);
                 output(out, &lines)
             }
             GET_SEND_STATES => {
                 <() as Params>::decode_params(param_count, params)
                     .map_err(|_| OcaStatus::ParameterError)?;
-                let states = send_states(&lock(&self.core));
+                let states = send_states(&*lock(&self.core));
                 output(out, &states)
             }
             GET_DEVICE_STATES => {
                 <() as Params>::decode_params(param_count, params)
                     .map_err(|_| OcaStatus::ParameterError)?;
-                let states = device_states(&lock(&self.core));
+                let states = device_states(&*lock(&self.core));
                 output(out, &states)
             }
             REPICK_SEND_GROUP => {
@@ -930,7 +907,7 @@ impl Object for Extension {
             GET_COUNTERS => {
                 <() as Params>::decode_params(param_count, params)
                     .map_err(|_| OcaStatus::ParameterError)?;
-                let counters = counters(&lock(&self.core));
+                let counters = counters(&*lock(&self.core));
                 output(out, &counters)
             }
             SET_LABEL => Err(OcaStatus::NotImplemented),
