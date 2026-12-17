@@ -507,6 +507,37 @@ async fn start_server(
 /// Where the engine's "notices wait" goes: the AES70 server serving now.
 type NotifySlot = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
 
+/// Binds the AES70 server and says what is said at start, to `out` and `err`: the device
+/// lines, then (once the address is known) the patch file and address lines, then the history
+/// made so far; a patch that could not be read goes to `err` first. When the bind fails, the
+/// same is said without the address lines, and then the failure is returned: the history is
+/// never lost to it. Returns the server and the last history sequence number said.
+async fn bind_and_report(
+    core: &Shared,
+    clock: Clock,
+    addr: SocketAddr,
+    path: &std::path::Path,
+    mut described: Vec<String>,
+    slot: &NotifySlot,
+    (out, err): (&mut dyn std::io::Write, &mut dyn std::io::Write),
+) -> Result<(Running, u64), String> {
+    let bound = start_server(core, clock, addr, slot).await;
+    if let Ok((_, local)) = &bound {
+        described.extend(describe_lines(core, path, *local));
+    }
+    let report = start_report(core, described);
+    for line in &report.stderr {
+        let _ = writeln!(err, "{line}");
+    }
+    for line in &report.stdout {
+        let _ = writeln!(out, "{line}");
+    }
+    match bound {
+        Ok((server, _)) => Ok((server, report.seen)),
+        Err(e) => Err(format!("cannot listen on {addr}: {e}")),
+    }
+}
+
 fn run(run: Run) -> Result<(), String> {
     let path = run.patch.clone().unwrap_or_else(default_path);
     let clock = Clock::new();
@@ -547,18 +578,16 @@ fn run(run: Run) -> Result<(), String> {
     rt.block_on(async {
         let addr = SocketAddr::from((run.interface, run.port));
         let slot: NotifySlot = Arc::new(Mutex::new(None));
-        let (server, local) = start_server(&core, clock, addr, &slot)
-            .await
-            .map_err(|e| format!("cannot listen on {addr}: {e}"))?;
-        described.extend(describe_lines(&core, &path, local));
-        let report = start_report(&core, described);
-        for line in &report.stderr {
-            eprintln!("{line}");
-        }
-        for line in &report.stdout {
-            println!("{line}");
-        }
-        let mut seen = report.seen;
+        let (server, mut seen) = bind_and_report(
+            &core,
+            clock,
+            addr,
+            &path,
+            described,
+            &slot,
+            (&mut std::io::stdout(), &mut std::io::stderr()),
+        )
+        .await?;
         let notify = {
             let slot = slot.clone();
             Box::new(move || {
@@ -829,6 +858,59 @@ mod tests {
         );
         assert!(report.stdout.iter().all(|l| !l.contains(UNREADABLE)));
         assert_eq!(report.stdout[0], "AES70: x");
+    }
+
+    #[test]
+    fn a_bind_that_fails_still_says_the_unreadable_patch_and_the_history_first() {
+        let d = dir("bind-fails");
+        let path = d.0.join("patch.toml");
+        std::fs::write(&path, b"not a patch \xff\xfe").unwrap();
+        let core: Shared = Arc::new(Mutex::new(Core::open(
+            Store::at(path.clone()),
+            None,
+            "Cielo test",
+            None,
+            vec!["Out 1".into()],
+            true,
+            0,
+            1_000,
+        )));
+        lock(&core).say(2_000, 0, "an example history line".to_string());
+        // A port that is taken, on loopback.
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = taken.local_addr().unwrap();
+        let slot: NotifySlot = Arc::new(Mutex::new(None));
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let failed = rt.block_on(async {
+            bind_and_report(
+                &core,
+                Clock::new(),
+                addr,
+                &path,
+                vec!["device: \"Example\"".to_string()],
+                &slot,
+                (&mut out, &mut err),
+            )
+            .await
+            .err()
+        });
+        let failed = failed.expect("the bind fails");
+        assert!(failed.contains("cannot listen on"), "{failed}");
+        let (out, err) = (
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(err).unwrap(),
+        );
+        assert!(err.contains(UNREADABLE), "{err}");
+        assert!(out.starts_with("device: \"Example\"\n"), "{out}");
+        assert!(!out.contains("AES70:"), "no address to say: {out}");
+        assert!(
+            out.contains("an example history line"),
+            "the history is said: {out}"
+        );
     }
 
     #[test]
