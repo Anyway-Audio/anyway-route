@@ -18,13 +18,19 @@ listed at its end.
 - **On the wire: PTP version 2.1.** Every PTP message Cielo's clock sends
   now has 0x12 as the header's second octet (IEEE 1588-2019,
   minorVersionPTP 1): Delay_Req while it follows a master, and Announce,
-  Sync and Follow_Up while it serves as the master of last resort. It was
+  Sync, Follow_Up and Delay_Resp while it serves as the master of last
+  resort. It was
   2.0 before. This is Paradiso's default from beta.2, and Cielo keeps it:
   Paradiso tried 2.1 with Dante AVIO adapters on Linux and macOS (an
   AVIO's grandmaster answered its 2.1 Delay_Reqs, and AVIOs followed
   Paradiso serving at 2.1). Other makers' gear at 2.1 is untested; gear
   that drops 2.1 messages would not lock to Cielo's clock or answer it.
-  Receiving is unchanged: 2.0 and 2.1 messages are both taken.
+  2.0 and 2.1 messages are both taken. Two kinds of incoming PTP message
+  are now dropped, by the follower and by the serving clock alike: any
+  message whose majorSdoId (the high nibble of the first octet) is not 0
+  (IEEE 1588-2019 7.1.3.1), and an Announce, Sync, Follow_Up or
+  Delay_Resp marked as from an alternate master (flagField bit
+  alternateMasterFlag; 1588 9.3.2.2 e). Before, both were used.
 - **On the wire: a source filter in each send's description.** A send's
   SDP, and so its SAP announcement, carries
   `a=source-filter: incl IN IP4 <group> <sender address>` (RFC 4570;

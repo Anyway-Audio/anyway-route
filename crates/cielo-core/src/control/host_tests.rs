@@ -510,3 +510,102 @@ fn a_refused_session_is_refused_before_its_input_is_checked() {
         Err(OcaStatus::PermissionDenied)
     );
 }
+
+/// The block after `from`'s first `{`, braces counted, without its braces.
+fn block_after(text: &str, from: usize) -> &str {
+    let open = from + text[from..].find('{').expect("a block");
+    let mut depth = 0;
+    for (i, c) in text[open..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &text[open + 1..open + i];
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("an unclosed block")
+}
+
+/// Each method of an impl block, by name, with its body.
+fn methods(source: &str, header: &str) -> Vec<(String, String)> {
+    let start = source.find(header).unwrap_or_else(|| panic!("no {header}"));
+    let block = block_after(source, start);
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(i) = block[at..].find("fn ") {
+        let i = at + i;
+        let name: String = block[i + 3..]
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        let body = block_after(block, i);
+        at = i + 3 + body.len();
+        found.push((name, body.to_string()));
+    }
+    found
+}
+
+/// A guard for methods added later: every method of the face that is not a read asks
+/// `access` before anything else it does. Reads are the methods named get_*; the transport's
+/// OcaNetworkApplication part has only reads.
+#[test]
+fn every_method_that_is_not_a_read_asks_access_first() {
+    let transport = include_str!("transport.rs");
+    let manager = include_str!("mod.rs");
+    let extension = include_str!("extension.rs");
+    let ask_t = "self.access.edit(cx.session())?;";
+    let ask_m = "self.access.edit(from)?;";
+    let mut checked = 0;
+    for (source, header, ask) in [
+        (
+            transport,
+            "impl OcaMediaTransportApplication for Transport",
+            ask_t,
+        ),
+        (transport, "impl OcaNetworkApplication for Transport", ask_t),
+        (manager, "impl DeviceManagerHook for NameHook", ask_m),
+        (extension, "    fn repick(", ask_t),
+    ] {
+        let found = if header.starts_with("impl") {
+            methods(source, header)
+        } else {
+            let at = source.find(header).unwrap();
+            vec![("repick".into(), block_after(source, at).to_string())]
+        };
+        for (name, body) in found {
+            if name.starts_with("get_") {
+                continue;
+            }
+            assert!(
+                body.trim_start().starts_with(ask),
+                "{name} does not ask access first"
+            );
+            checked += 1;
+        }
+    }
+    // 7 transport edits, 6 device manager setters, the re-pick.
+    assert_eq!(checked, 14);
+    // The extension's own methods: reads, the re-pick (above), and SetLabel refused.
+    let dispatch = block_after(extension, extension.find("fn dispatch(").unwrap());
+    let match_block = block_after(dispatch, dispatch.find("match method").unwrap());
+    for line in match_block.lines().map(str::trim) {
+        if let Some(arm) = line
+            .strip_suffix(" => {")
+            .or_else(|| line.split(" => ").next())
+        {
+            let constant = arm.chars().any(|c| c.is_ascii_uppercase())
+                && arm.chars().all(|c| c.is_ascii_uppercase() || c == '_');
+            if constant {
+                assert!(
+                    arm.starts_with("GET_") || arm == "REPICK_SEND_GROUP" || arm == "SET_LABEL",
+                    "the extension's method {arm} is neither a read nor guarded"
+                );
+            }
+        }
+    }
+    assert!(match_block.contains("SET_LABEL => Err(OcaStatus::NotImplemented)"));
+}
