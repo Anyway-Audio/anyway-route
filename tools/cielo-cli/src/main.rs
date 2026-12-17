@@ -294,10 +294,12 @@ fn open_core(
     ))))
 }
 
-/// Says where the patch is, what the AES70 address is and what is stored.
-fn describe(core: &Shared, path: &std::path::Path, addr: SocketAddr) {
-    println!("patch file: {}", path.display());
-    println!("AES70: {addr}");
+/// The lines that say where the patch is, what the AES70 address is and what is stored.
+fn describe_lines(core: &Shared, path: &std::path::Path, addr: SocketAddr) -> Vec<String> {
+    let mut lines = vec![
+        format!("patch file: {}", path.display()),
+        format!("AES70: {addr}"),
+    ];
     let core = lock(core);
     for s in &core.patch().subscriptions {
         let map: Vec<String> = s
@@ -305,7 +307,7 @@ fn describe(core: &Shared, path: &std::path::Path, addr: SocketAddr) {
             .iter()
             .map(|m| format!("{}:{}", m.channel, m.output))
             .collect();
-        println!(
+        lines.push(format!(
             "subscription [{}] {:?} \"{}\" {}{}",
             s.id,
             s.label,
@@ -316,10 +318,10 @@ fn describe(core: &Shared, path: &std::path::Path, addr: SocketAddr) {
                 format!("channel:output {}", map.join(" "))
             },
             if s.enabled { "" } else { " (disabled)" }
-        );
+        ));
     }
     for s in &core.patch().sends {
-        println!(
+        lines.push(format!(
             "send [{}] \"{}\" inputs {:?} to {}:{}{}",
             s.id,
             s.name,
@@ -327,8 +329,38 @@ fn describe(core: &Shared, path: &std::path::Path, addr: SocketAddr) {
             s.group,
             s.port,
             if s.enabled { "" } else { " (disabled)" }
-        );
+        ));
     }
+    lines
+}
+
+/// What the program says at start: the device lines and `describe_lines` first, then the history
+/// the core has made so far (what opening the patch and adopting the devices said). A patch that
+/// could not be read is said at once, on stderr, before anything else.
+struct StartReport {
+    stderr: Vec<String>,
+    stdout: Vec<String>,
+    /// The last history sequence number covered.
+    seen: u64,
+}
+
+fn start_report(core: &Shared, described: Vec<String>) -> StartReport {
+    let events = lock(core).history().since(0);
+    let mut report = StartReport {
+        stderr: Vec::new(),
+        stdout: described,
+        seen: 0,
+    };
+    for e in events {
+        let line = format_line(e.unix_ms, e.subscription, &e.line);
+        if e.subscription == 0 && e.line.starts_with(UNREADABLE) {
+            report.stderr.push(line);
+        } else {
+            report.stdout.push(line);
+        }
+        report.seen = e.seq;
+    }
+    report
 }
 
 /// Asks for a stop at the first Ctrl-C, or when the terminal closes or the program is told to
@@ -487,16 +519,17 @@ fn run(run: Run) -> Result<(), String> {
     )?;
     adopt_device(&core, run.device.as_deref(), clock.now().1);
     adopt_input_device(&core, run.input_device.as_deref(), clock.now().1);
-    // A patch that could not be read is said first, on stderr.
-    let mut seen = print_new(&core, 0);
+    // What is said at start waits until the AES70 address is known, so that the lines naming
+    // the devices, the patch file and the address come before the history lines.
+    let mut described = Vec::new();
     match (&sound, &device_line) {
-        (Ok(_), Some(line)) => println!("{line}"),
-        (Err(e), _) => println!("device: not available ({e}); trying again"),
+        (Ok(_), Some(line)) => described.push(line.clone()),
+        (Err(e), _) => described.push(format!("device: not available ({e}); trying again")),
         _ => {}
     }
     match &input {
-        Ok(source) => println!("input device: {}", source.description()),
-        Err(e) => println!("input device: not available ({e}); trying again"),
+        Ok(source) => described.push(format!("input device: {}", source.description())),
+        Err(e) => described.push(format!("input device: not available ({e}); trying again")),
     }
     let stop = on_ctrl_c().map_err(|e| format!("cannot catch Ctrl-C: {e}"))?;
 
@@ -510,7 +543,15 @@ fn run(run: Run) -> Result<(), String> {
         let (server, local) = start_server(&core, clock, addr, &slot)
             .await
             .map_err(|e| format!("cannot listen on {addr}: {e}"))?;
-        describe(&core, &path, local);
+        described.extend(describe_lines(&core, &path, local));
+        let report = start_report(&core, described);
+        for line in &report.stderr {
+            eprintln!("{line}");
+        }
+        for line in &report.stdout {
+            println!("{line}");
+        }
+        let mut seen = report.seen;
         let notify = {
             let slot = slot.clone();
             Box::new(move || {
@@ -716,6 +757,71 @@ mod tests {
         assert_eq!(stored_input_device(&path).as_deref(), Some("Example Mic"));
         let newest = lock(&core).history().newest(1);
         assert!(newest[0].line.contains("Example Mic"), "{newest:?}");
+    }
+
+    #[test]
+    fn the_lines_naming_device_patch_and_address_come_before_the_history() {
+        let d = dir("start-order");
+        let path = d.0.join("patch.toml");
+        let core: Shared = Arc::new(Mutex::new(Core::open(
+            Store::at(path.clone()),
+            None,
+            "Cielo test",
+            None,
+            vec!["Out 1".into()],
+            true,
+            0,
+            1_000,
+        )));
+        adopt_input_device(&core, Some("Example Mic"), 2_000);
+        let history_len = lock(&core).history().since(0).len();
+        assert!(history_len > 0, "the test needs history made before start");
+        let addr: SocketAddr = "127.0.0.1:65000".parse().unwrap();
+        let mut described = vec!["device: \"Example\" at 48000 Hz".to_string()];
+        described.extend(describe_lines(&core, &path, addr));
+        let report = start_report(&core, described);
+        assert!(report.stderr.is_empty(), "{:?}", report.stderr);
+        let at = |needle: &str| {
+            report
+                .stdout
+                .iter()
+                .position(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("no line with {needle:?}: {:?}", report.stdout))
+        };
+        let (device, file, aes70) = (at("device:"), at("patch file:"), at("AES70: 127.0.0.1"));
+        let first_history = at("Example Mic");
+        assert!(
+            device < file && file < aes70 && aes70 < first_history,
+            "{:?}",
+            report.stdout
+        );
+        assert_eq!(report.stdout.len() - first_history, history_len);
+        assert_eq!(report.seen, lock(&core).history().newest(1)[0].seq);
+    }
+
+    #[test]
+    fn an_unreadable_patch_is_said_on_stderr_not_among_the_start_lines() {
+        let d = dir("start-unreadable");
+        let path = d.0.join("patch.toml");
+        std::fs::write(&path, b"not a patch \xff\xfe").unwrap();
+        let core: Shared = Arc::new(Mutex::new(Core::open(
+            Store::at(path),
+            None,
+            "Cielo test",
+            None,
+            vec!["Out 1".into()],
+            true,
+            0,
+            1_000,
+        )));
+        let report = start_report(&core, vec!["AES70: x".to_string()]);
+        assert!(
+            report.stderr.iter().any(|l| l.contains(UNREADABLE)),
+            "{:?}",
+            report.stderr
+        );
+        assert!(report.stdout.iter().all(|l| !l.contains(UNREADABLE)));
+        assert_eq!(report.stdout[0], "AES70: x");
     }
 
     #[test]
