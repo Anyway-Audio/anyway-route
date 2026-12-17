@@ -1,9 +1,9 @@
-# Cielo: open patch engine and controller, design
+# Anyway Route: open patch engine and controller, design
 
 Written 2026-12-13 from conversations with the maintainer on 2026-12-12 and 13, and approved then.
 It is the design the project is built from, kept as written; where the code has since gone
 another way, the code and the other documents in `docs/` are right.
-Name: Cielo (the maintainer, 2026-12-13; free on crates.io when checked, GitHub and trademarks unchecked).
+Name: Anyway Route (the maintainer, 2026-12-13; free on crates.io when checked, GitHub and trademarks unchecked).
 
 ## Intent and why
 

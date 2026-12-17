@@ -5,7 +5,7 @@
 # pinned cargo-deny; see CONTRIBUTING.md.
 
 [graph]
-# The systems Cielo is built and tested on: Linux and macOS. Every feature.
+# The systems Anyway Route is built and tested on: Linux and macOS. Every feature.
 targets = [
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",

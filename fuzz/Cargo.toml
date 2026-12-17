@@ -4,19 +4,19 @@
 # cargo-fuzz targets for the patch file's parser. Its own workspace: it is
 # not a member of the repository's, and has a lockfile of its own.
 [package]
-name = "cielo-fuzz"
+name = "anyway-route-fuzz"
 version = "0.0.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 publish = false
-description = "Fuzz targets for Cielo's patch file parser. Not published."
+description = "Fuzz targets for Anyway Route's patch file parser. Not published."
 
 [package.metadata]
 cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-cielo-core = { path = "../crates/cielo-core" }
+anyway-route-core = { path = "../crates/anyway-route-core" }
 toml = "1"
 
 [workspace]

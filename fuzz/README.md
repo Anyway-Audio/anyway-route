@@ -2,7 +2,7 @@
 
 [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) (libFuzzer) target for
 the patch file's parser. A workspace of its own, not published; it uses
-`cielo-core`'s public API only.
+`anyway-route-core`'s public API only.
 
 ```sh
 rustup toolchain install nightly-2026-12-16 --profile minimal
@@ -24,6 +24,6 @@ CI runs it for 60 s on that dated nightly (any nightly will do locally) (job "Fu
 
 ## Seeds
 
-`corpus/patch_file/` holds the files of `crates/cielo-core/tests/fixtures/`
+`corpus/patch_file/` holds the files of `crates/anyway-route-core/tests/fixtures/`
 (a test keeps them in step: every fixture must be there) and a few hostile
 files. Made-up names only; no real patch file is used.
