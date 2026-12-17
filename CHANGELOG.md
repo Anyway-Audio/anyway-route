@@ -20,8 +20,10 @@ listed at its end.
   (variants, 2D arrays and lists, unsized arrays) are not used by Cielo's face. What a
   controller sees: the root block (object 100) has an empty role, not "Root"; a
   subscriber context over 4 bytes is refused; a PDU with no messages is refused. Find the
-  face's objects by role in the root block, as before. The face still allows no locks, now
-  also on the managers and the root block, which aes70-device makes lockable.
+  face's objects by role in the root block, as before. What a controller can lock is
+  unchanged: aes70-device now makes the device manager, the subscription manager and the
+  root block lockable, and Cielo keeps them not lockable, as before, so no controller can
+  lock the whole device; the engine's own objects lock as before.
 - `cielo run` prints the lines naming the devices, the patch file and the AES70 address
   before the history made while opening the patch (it printed the history first). A
   message that the patch file could not be read still goes to stderr, first.
