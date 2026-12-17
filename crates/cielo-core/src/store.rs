@@ -775,6 +775,17 @@ endpoint = 3
     }
 
     #[test]
+    fn a_file_that_is_not_utf8_is_unreadable_and_left_alone() {
+        let d = Dir::new("utf8");
+        let bytes: &[u8] = b"version = 2\nname = \"\xff\xfe\"\noutputs = []\n";
+        fs::write(d.file(), bytes).unwrap();
+        let mut s = Store::at(d.file());
+        assert!(matches!(s.load(), Loaded::Unreadable(_)));
+        assert!(s.save(&sample()).is_err());
+        assert_eq!(fs::read(d.file()).unwrap(), bytes);
+    }
+
+    #[test]
     fn an_absent_file_is_absent() {
         let d = Dir::new("absent");
         let mut s = Store::at(d.file());

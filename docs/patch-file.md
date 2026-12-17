@@ -36,7 +36,7 @@ stop Cielo and copy `patch.toml.v1` (the exact version 1 bytes, kept at the firs
 `patch.toml`; whatever was added since (every send, and any change to subscriptions) is lost.
 
 A field this Cielo does not know, in a version 2 file, is read past and dropped at the next
-save. That is why every field added to the format raises `version`.
+save. That is why a field that may not be dropped raises `version` (see Frozen).
 
 If the file cannot be read (damaged, written by a newer Cielo, or contradicting itself, for
 example two subscriptions on one output, a repeated id, a channel of 0, two sends with one
@@ -52,6 +52,63 @@ characters, and the `name` is not empty; each name in `inputs` holds at most 255
 path's `sdp` holds at most 4096 bytes. A file past these limits cannot be read (see
 above). Output names longer than 255 characters, as a sound device reports them, are cut when a
 patch is first made.
+
+## Frozen
+
+**Version 2 is frozen from the first beta.** Cielo's own tests hold it to that from now on
+(see Tests below). Frozen means this.
+
+*What never changes in version 2:*
+
+- The name, type, meaning and unit of every field in the tables below, and which of them may
+  be left out and what a missing one means (its default).
+- The table layout: top-level fields, `[[subscription]]` with its `[[subscription.map]]` and
+  `[[subscription.path]]`, `[[send]]` with `[send.format]`. The file is TOML, read as UTF-8.
+- Every rule that refuses a file: the limits (255 characters, 4096 bytes of `sdp`, 32
+  subscriptions, 16 sends, 8 sources, channel counts), the control-character rule, the
+  uniqueness rules (ids, outputs, groups, session ids, uids, names) and the rule that a
+  version above 2 is refused. They are not tightened, because a file that loads today must
+  keep loading. They are not loosened either, because a file a later Cielo wrote under looser
+  rules could not be read by an earlier one.
+- Any file that this or an earlier Cielo can read or write as version 1 or 2 is read by every
+  later Cielo with the same patch as a result. The fixtures under `crates/cielo-core/tests/fixtures/`
+  are such files, and none is ever edited or removed.
+- The way back: the exact version 1 bytes kept as `patch.toml.v1`, and `patch.toml.previous`.
+
+*What may be added in a compatible way, still as version 2:* a new optional field (a key with
+a default, or a new optional table) whose absence means what every Cielo before it did, and
+which an earlier Cielo can drop at its next save without harm: a hint or a cache, not
+something the user chose and would lose. The addition must be written in this document, in
+the CHANGELOG, in a new golden file (a new file beside the existing ones; an existing golden
+is not edited except to add the new field where the new Cielo writes it) and in a fixture that
+uses it. Anything else is not compatible and is a new version: a field that must not be
+dropped, a changed meaning or range, a new required field, a new refusal rule, or a changed
+default.
+
+*How a version 3 would be introduced.* Only when something cannot be added compatibly. A
+Cielo that writes version 3 must: read versions 1, 2 and 3 (`Patch::migrate` brings each up to
+date, and its fixtures stay); keep the exact version 2 bytes as `patch.toml.v2` at the first
+save after migrating, once, never touching an existing copy, as it does for `.v1` now; add a
+`tests/fixtures/v3/` folder and a migration test from version 2 as thorough as the one from
+version 1 (`store.rs`, tests on version 1 files); document the way back to a Cielo that knows
+only version 2, which cannot read a version 3 file and starts empty without overwriting it; and
+move the golden "what a save writes" tests to version 3, leaving every version 2 fixture a
+load-and-migrate fixture. A Cielo that knows only 2 refuses a 3 as it refuses any newer
+version, and says so in its history.
+
+*What frozen does not cover:* the exact spacing, quoting and key order the TOML writer
+produces (they come from the pinned `toml` crate: a change in them that still reads as the same
+patch is fine, but it fails the golden test on purpose, so it is looked at and the golden
+files are made again by a person); the files `patch.log` and `patch.toml.lock`; and the
+AES70 face, which has its own rules in [aes70.md](aes70.md).
+
+*Tests.* `crates/cielo-core/tests/patch_file_golden.rs` pins, byte for byte, what a save
+writes for a new patch, a patch using every field and a migrated version 1 file; loads every
+fixture of every version; and checks each version 2 fixture round-trips byte for byte. The
+migration from version 1, the `.v1` copy and the way back are tested in `store.rs`. The parser
+`Patch::parse_file` is fed hostile input (oversize, deep, duplicate keys, huge arrays,
+non-UTF-8 bytes, control characters) in `patch.rs`, and is fuzzed: `fuzz/` (see its README),
+which CI runs for 60 s on a seed corpus made from the fixtures.
 
 ## Top level
 

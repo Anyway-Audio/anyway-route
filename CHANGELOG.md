@@ -8,6 +8,15 @@ listed at its end.
 
 ## Unreleased
 
+### Added
+
+- The patch file, version 2, is frozen from the first beta (`docs/patch-file.md`, "Frozen"):
+  what never changes, what may be added without a new version, and how a version 3 would be
+  introduced. Tests hold it: golden files pin the bytes a save writes, every fixture of every
+  version (`crates/cielo-core/tests/fixtures/`) must keep loading, and the parser
+  (`Patch::parse_file`, now the one door for a patch file's text) is tested with hostile input
+  and has a fuzz target (`fuzz/`, with a 60 s CI job). Nothing in the format changed.
+
 ### Changed
 
 - Cielo is built on Paradiso 0.1.0-beta.2 (`paradiso`, `paradiso-audio`
