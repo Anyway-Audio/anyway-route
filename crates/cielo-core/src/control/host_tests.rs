@@ -412,3 +412,101 @@ fn an_access_that_refuses_refuses_every_edit_and_nothing_changes() {
     assert!(access.0.lock().unwrap().iter().all(|s| s.is_some()));
     assert_eq!(lock(&engine).patch(), &before);
 }
+
+/// A core with one send (endpoint 1), served with a refusing access.
+fn refusing(d: &Dir) -> (Arc<Mutex<Core>>, Arc<ReadOnly>, Device, u32, u32, Peer) {
+    let engine = Arc::new(Mutex::new(core(d)));
+    lock(&engine)
+        .add_send(
+            0,
+            0,
+            NewSend {
+                name: "Desk".into(),
+                sources: vec![1, 2],
+                enabled: true,
+            },
+        )
+        .unwrap();
+    let access = Arc::new(ReadOnly(Mutex::new(Vec::new())));
+    let (dev, t, x, p) = served(engine.clone(), access.clone());
+    (engine, access, dev, t, x, p)
+}
+
+#[test]
+fn a_refused_session_cannot_reset_counters() {
+    let d = Dir::new("refused-reset");
+    let (_, access, mut dev, t, _, mut p) = refusing(&d);
+    let r: Result<(), _> = p.call(&mut dev, t, mta::RESET_ENDPOINT_COUNTER_SET, &(1u32, 0u16));
+    assert_eq!(r, Err(OcaStatus::PermissionDenied));
+    assert_eq!(access.0.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_refused_session_is_refused_every_device_manager_setter() {
+    let d = Dir::new("refused-manager");
+    let (_, _, mut dev, _, _, mut p) = refusing(&d);
+    let text = |index| (MethodId { level: 3, index }, true);
+    for (method, is_text) in [text(5), text(8), text(10), text(18)] {
+        assert!(is_text);
+        let r: Result<(), _> = p.call(&mut dev, DEVICE_MANAGER, method, &("x".to_string(),));
+        assert_eq!(r, Err(OcaStatus::PermissionDenied), "{method:?}");
+    }
+    for index in [12, 25] {
+        let method = MethodId { level: 3, index };
+        let r: Result<(), _> = p.call(&mut dev, DEVICE_MANAGER, method, &(true,));
+        assert_eq!(r, Err(OcaStatus::PermissionDenied), "{method:?}");
+    }
+}
+
+#[test]
+fn under_a_refusing_access_no_session_can_lock_an_object() {
+    use aes70_device::model::oca_root;
+    let d = Dir::new("refused-lock");
+    let (_, _, mut dev, t, x, mut p) = refusing(&d);
+    for ono in [t, x] {
+        for method in [
+            oca_root::SET_LOCK_NO_READ_WRITE,
+            oca_root::SET_LOCK_NO_WRITE,
+        ] {
+            let r: Result<(), _> = p.call(&mut dev, ono, method, &());
+            assert_eq!(r, Err(OcaStatus::NotImplemented), "{ono} {method:?}");
+        }
+        let (lockable,): (bool,) = p.call(&mut dev, ono, oca_root::GET_LOCKABLE, &()).unwrap();
+        assert!(!lockable);
+    }
+}
+
+#[test]
+fn with_open_access_objects_lock_as_before() {
+    use aes70_device::model::oca_root;
+    let d = Dir::new("open-lock");
+    let engine = Arc::new(Mutex::new(core(&d)));
+    let (mut dev, t, _, mut p) = served(engine, Arc::new(Open));
+    let r: Result<(), _> = p.call(&mut dev, t, oca_root::SET_LOCK_NO_WRITE, &());
+    assert_eq!(r, Ok(()));
+}
+
+#[test]
+fn a_refused_session_is_refused_before_its_input_is_checked() {
+    let d = Dir::new("refused-first");
+    let (_, _, mut dev, t, _, mut p) = refusing(&d);
+    // Endpoint 1 is a send: adaptation data on it would be a ParameterError.
+    let r: Result<(), _> = p.call(
+        &mut dev,
+        t,
+        mta::SET_ENDPOINT_ADAPTATION_DATA,
+        &(1u32, b"x".to_vec()),
+    );
+    assert_eq!(r, Err(OcaStatus::PermissionDenied));
+    // A bad input endpoint, and an output endpoint with an empty label.
+    let mut bad = send_ep("", "");
+    assert_eq!(
+        add(&mut p, &mut dev, t, &bad),
+        Err(OcaStatus::PermissionDenied)
+    );
+    bad.direction = OcaIODirection::Input;
+    assert_eq!(
+        add(&mut p, &mut dev, t, &bad),
+        Err(OcaStatus::PermissionDenied)
+    );
+}

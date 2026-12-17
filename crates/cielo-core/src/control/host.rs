@@ -27,6 +27,11 @@ use crate::send_state::{DeviceState, SendState};
 /// outputs (output ports) and the inputs (input ports), and the device's name. A host that
 /// keeps its settings in another form shows them as a patch; the rules a controller sees are
 /// the face's, the same for every host.
+///
+/// A host needs only `cielo-core`, not Cielo's engine. In practice it embeds a `Core` (as the
+/// tests' `Taking` does) or keeps its own `History` and notice list: the trait hands out the
+/// concrete `History` and `Notice`s the announcer reads, and implementing those apart from a
+/// `Core` means keeping their rules (sequence numbers, which change raises what) by hand.
 pub trait Host: Send {
     fn patch(&self) -> &Patch;
     /// A subscription's state; None before it has one.

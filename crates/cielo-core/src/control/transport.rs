@@ -329,13 +329,13 @@ impl Transport {
         }
     }
 
-    /// Makes an edit through the core and, if it is made, raises the new endpoints.
+    /// Makes an edit through the core and, if it is made, raises the new endpoints. Each
+    /// method that edits asks `access` first, before it reads its input.
     fn edit<R>(
         &mut self,
         cx: &mut Context<'_>,
         f: impl FnOnce(&mut dyn Host, u64, u64) -> Result<R, OcaStatus>,
     ) -> Result<R, OcaStatus> {
-        self.access.edit(cx.session())?;
         let (now_ms, unix_ms) = (self.clock)();
         let (result, list) = {
             let mut core = lock(&self.core);
@@ -558,6 +558,7 @@ impl OcaMediaTransportApplication for Transport {
         endpoint: OcaMediaStreamEndpoint,
         initial_status: EpState,
     ) -> Result<OcaMediaStreamEndpoint, OcaStatus> {
+        self.access.edit(cx.session())?;
         if endpoint.direction == OcaIODirection::Output {
             return self.add_send(cx, endpoint, initial_status);
         }
@@ -615,6 +616,7 @@ impl OcaMediaTransportApplication for Transport {
     }
 
     fn delete_endpoint(&mut self, cx: &mut Context<'_>, id: u32) -> Result<(), OcaStatus> {
+        self.access.edit(cx.session())?;
         self.edit(cx, |core, now_ms, unix_ms| {
             if core.patch().get(id).is_some() {
                 core.remove(now_ms, unix_ms, id)
@@ -635,6 +637,7 @@ impl OcaMediaTransportApplication for Transport {
         endpoint_id: u32,
         command: Command,
     ) -> Result<(), OcaStatus> {
+        self.access.edit(cx.session())?;
         let enable = match command {
             Command::ConnectAndStart | Command::Connect | Command::Start | Command::SetReady => {
                 true
@@ -660,6 +663,7 @@ impl OcaMediaTransportApplication for Transport {
         endpoint_id: u32,
         label: String,
     ) -> Result<(), OcaStatus> {
+        self.access.edit(cx.session())?;
         self.edit(cx, |core, now_ms, unix_ms| {
             match target(core, endpoint_id)? {
                 Target::Subscription(id) => core.set_label(now_ms, unix_ms, id, label),
@@ -676,6 +680,7 @@ impl OcaMediaTransportApplication for Transport {
         endpoint_id: u32,
         channel_map: OcaMultiMap<u16, OcaPortID>,
     ) -> Result<(), OcaStatus> {
+        self.access.edit(cx.session())?;
         self.edit(cx, |core, now_ms, unix_ms| {
             match target(core, endpoint_id)? {
                 Target::Subscription(id) => {
@@ -699,6 +704,7 @@ impl OcaMediaTransportApplication for Transport {
         endpoint_id: u32,
         data: Vec<u8>,
     ) -> Result<(), OcaStatus> {
+        self.access.edit(cx.session())?;
         if lock(&self.core).patch().send(endpoint_id).is_some() {
             return Err(OcaStatus::ParameterError);
         }
@@ -752,13 +758,15 @@ impl OcaMediaTransportApplication for Transport {
             .ok_or(OcaStatus::ParameterOutOfRange)
     }
 
-    /// Resets the endpoint's whole set; the second input is not used.
+    /// Resets the endpoint's whole set; the second input is not used. The offsets are shared by
+    /// every session, so a reset is an edit and asks `access`.
     fn reset_endpoint_counter_set(
         &mut self,
-        _cx: &mut Context<'_>,
+        cx: &mut Context<'_>,
         endpoint_id: u32,
         _counter_id: u16,
     ) -> Result<(), OcaStatus> {
+        self.access.edit(cx.session())?;
         let raw = raw_counters(&*lock(&self.core), endpoint_id)?;
         let offset = Offset {
             values: raw.values,

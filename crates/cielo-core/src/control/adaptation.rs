@@ -121,8 +121,12 @@ pub enum SendDataError {
 /// 4294967295, and "identity: " (what the engine writes; not used). A blank line ends it; what
 /// follows (the description the engine writes) is not used. Header lines may end in CRLF.
 ///
-/// A group must be multicast and not one kept for other uses: 224.0.0.0/24 (local network
-/// control), 224.0.1.129 to 224.0.1.132 (PTP) or 239.255.255.255 (SAP). Port 0 is refused.
+/// A group must be multicast and not one Paradiso refuses or keeps: 224.0.0.0/24 and
+/// 224.0.1.0/24 (the control blocks), 239.255.255.255 and 224.2.127.254 (SAP). A port must not
+/// be 0, 319 or 320 (PTP) or 9875 (SAP). Numbers are plain decimal digits, with no sign and no
+/// leading zero. The name line is not checked past being there and free of control
+/// characters: the face does not use it (the label names the send); a host that did would
+/// check it against its own limits (the card bridge's 255 bytes).
 pub fn parse_send(bytes: &[u8]) -> Result<SendAdaptation, SendDataError> {
     use SendDataError::{Malformed, OutOfRange};
     let text = std::str::from_utf8(bytes).map_err(|_| Malformed("not UTF-8 text".into()))?;
@@ -167,7 +171,7 @@ pub fn parse_send(bytes: &[u8]) -> Result<SendAdaptation, SendDataError> {
                 at.port = Some(read_port(value).ok_or_else(unexpected)?);
             }
             "session" if at.session.is_none() => {
-                let id: u32 = value.parse().map_err(|_| unexpected())?;
+                let id: u32 = read_decimal(value).ok_or_else(unexpected)?;
                 if id == 0 {
                     return Err(OutOfRange("the session id is 0".into()));
                 }
@@ -185,8 +189,8 @@ pub fn parse_send(bytes: &[u8]) -> Result<SendAdaptation, SendDataError> {
         (Some(g), _) => at.port = Some(g),
         _ => {}
     }
-    if at.port == Some(0) {
-        return Err(OutOfRange("the port is 0".into()));
+    if let Some(port) = at.port.filter(|&p| !sendable_port(p)) {
+        return Err(OutOfRange(format!("port {port} is not one a send may use")));
     }
     Ok(SendAdaptation {
         name: name.to_string(),
@@ -194,22 +198,37 @@ pub fn parse_send(bytes: &[u8]) -> Result<SendAdaptation, SendDataError> {
     })
 }
 
-/// A UDP port as decimal digits; 0 is read (and refused later as out of range).
-fn read_port(text: &str) -> Option<u16> {
-    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+/// A number as plain decimal digits: no sign, no leading zero (but "0" itself).
+fn read_decimal<T: std::str::FromStr>(text: &str) -> Option<T> {
+    let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    if !digits || (text.len() > 1 && text.starts_with('0')) {
         return None;
     }
     text.parse().ok()
 }
 
-/// Multicast, and not 224.0.0.0/24, PTP's 224.0.1.129 to 224.0.1.132, or SAP's
-/// 239.255.255.255.
+/// A UDP port; 0 and the kept ports are read (and refused later as out of range).
+fn read_port(text: &str) -> Option<u16> {
+    read_decimal(text)
+}
+
+/// Ports a send may not use, as Paradiso's card bridge keeps them: PTP's 319 and 320, SAP's
+/// 9875.
+fn sendable_port(port: u16) -> bool {
+    !matches!(port, 0 | 319 | 320 | 9875)
+}
+
+/// Multicast, and none that Paradiso 0.1.0-beta.2 refuses to send to or its card bridge keeps:
+/// the control blocks 224.0.0.0/24 and 224.0.1.0/24 (`send_session::check_destination`, ST
+/// 2110-10 clause 6.5; PTP's 224.0.1.129 to 224.0.1.132 are in the second), and SAP's
+/// 239.255.255.255 and 224.2.127.254 (the bridge's `kept_group`). Neither check is public,
+/// so this mirrors them; a change in Paradiso must be made here too.
 fn sendable_group(g: std::net::Ipv4Addr) -> bool {
-    let [a, b, c, d] = g.octets();
-    let local = [a, b, c] == [224, 0, 0];
-    let ptp = [a, b, c] == [224, 0, 1] && (129..=132).contains(&d);
-    let sap = g == std::net::Ipv4Addr::new(239, 255, 255, 255);
-    g.is_multicast() && !local && !ptp && !sap
+    let [a, b, c, _] = g.octets();
+    let control = a == 224 && b == 0 && c <= 1;
+    let sap = g == std::net::Ipv4Addr::new(239, 255, 255, 255)
+        || g == std::net::Ipv4Addr::new(224, 2, 127, 254);
+    g.is_multicast() && !control && !sap
 }
 
 #[cfg(test)]
@@ -300,6 +319,9 @@ mod send_tests {
         assert!(malformed("cielo-send 1\nname: D\nport: 65536\n"));
         assert!(malformed("cielo-send 1\nname: D\nsession: -1\n"));
         assert!(malformed("cielo-send 1\nname: D\nsession: 4294967296\n"));
+        assert!(malformed("cielo-send 1\nname: D\nsession: +7\n"));
+        assert!(malformed("cielo-send 1\nname: D\nsession: 007\n"));
+        assert!(malformed("cielo-send 1\nname: D\nport: 05004\n"));
     }
 
     #[test]
@@ -308,6 +330,23 @@ mod send_tests {
         assert!(out_of_range("cielo-send 1\nname: D\ngroup: 224.0.0.251\n"));
         assert!(out_of_range("cielo-send 1\nname: D\ngroup: 224.0.1.129\n"));
         assert!(out_of_range("cielo-send 1\nname: D\ngroup: 224.0.1.132\n"));
+        // Paradiso sends to neither control block (224.0.0.0/24, 224.0.1.0/24).
+        assert!(out_of_range("cielo-send 1\nname: D\ngroup: 224.0.0.0\n"));
+        assert!(out_of_range("cielo-send 1\nname: D\ngroup: 224.0.1.0\n"));
+        assert!(out_of_range("cielo-send 1\nname: D\ngroup: 224.0.1.10\n"));
+        assert!(out_of_range("cielo-send 1\nname: D\ngroup: 224.0.1.255\n"));
+        // SAPv1's group, and the ports kept for PTP and SAP, as the card bridge keeps them.
+        assert!(out_of_range(
+            "cielo-send 1\nname: D\ngroup: 224.2.127.254\n"
+        ));
+        for port in [319, 320, 9875] {
+            assert!(out_of_range(&format!(
+                "cielo-send 1\nname: D\nport: {port}\n"
+            )));
+            assert!(out_of_range(&format!(
+                "cielo-send 1\nname: D\ngroup: 239.69.1.2:{port}\n"
+            )));
+        }
         assert!(out_of_range(
             "cielo-send 1\nname: D\ngroup: 239.255.255.255\n"
         ));
@@ -315,8 +354,8 @@ mod send_tests {
         assert!(out_of_range("cielo-send 1\nname: D\ngroup: 239.69.1.2:0\n"));
         assert!(out_of_range("cielo-send 1\nname: D\nsession: 0\n"));
         // The neighbours of the kept groups are fine.
-        assert!(parsed("cielo-send 1\nname: D\ngroup: 224.0.1.128\n").is_ok());
-        assert!(parsed("cielo-send 1\nname: D\ngroup: 224.0.1.133\n").is_ok());
+        assert!(parsed("cielo-send 1\nname: D\ngroup: 224.0.2.0\n").is_ok());
+        assert!(parsed("cielo-send 1\nname: D\ngroup: 224.2.127.253\n").is_ok());
         assert!(parsed("cielo-send 1\nname: D\ngroup: 239.255.255.254\n").is_ok());
     }
 

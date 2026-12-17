@@ -54,8 +54,8 @@ pub const PROVISIONAL: &[&str] = &[
     "the device manager's operational state is NormalOperation with no details when there is no device state, else Fault with the codes as big-endian 16-bit numbers, in code order, as its details",
     "a send's re-pick is the extension's method RepickSendGroup (3.5), which gives it a group the engine picks, not one the controller names",
     "an output endpoint's map is read as the send's sources: stream channels 1 to n, each once, n at most 8, each port an input port; its external ID given to AddEndpoint is not used, nor its adaptation data unless the host takes a send's address from it (the sound card)",
-    "a send's adaptation data given to AddEndpoint, for a host that reads it: \"cielo-send 1\", \"name: \" (not used: the label names the send), then optional \"group: \" (a.b.c.d or a.b.c.d:port), \"port: \", \"session: \" (1 to 4294967295) and \"identity: \" (not used), each once; malformed text is ParameterError, a group not multicast or kept (224.0.0.0/24, 224.0.1.129 to 224.0.1.132, 239.255.255.255), port 0 or session 0 ParameterOutOfRange",
-    "every edit asks the face's Access with the request's session before the host is touched; Cielo's engine uses Open, which refuses nothing",
+    "a send's adaptation data given to AddEndpoint, for a host that reads it: \"cielo-send 1\", \"name: \" (not used: the label names the send), then optional \"group: \" (a.b.c.d or a.b.c.d:port), \"port: \", \"session: \" (1 to 4294967295) and \"identity: \" (not used), each once; numbers are plain decimal digits (no sign, no leading zero); malformed text is ParameterError; a group that is not multicast or that Paradiso refuses or keeps (224.0.0.0/24 and 224.0.1.0/24, the control blocks; 239.255.255.255 and 224.2.127.254, SAP), a port 0, 319, 320 or 9875, or session 0 is ParameterOutOfRange",
+    "every call that changes what a controller sees (the transport's endpoint edits and ResetEndpointCounterSet, RepickSendGroup, every device manager setter) asks the face's Access with the request's session before its input is checked; an Access that does not allow locks has the face's objects built not lockable; Cielo's engine uses Open, which refuses nothing and allows locks",
     "the transport object answers GetOwner and GetPath as aes70-device's agents do: the block holding it (the root block, 100), and a path from the root block's member down that leaves the root block out",
     "ErrorHalt's error codes are Cielo's own: 1 a name conflict, 2 a format the engine cannot play, 3 a send's format the engine cannot send, 4 a send's address another origin announces, 5 a send halted because another origin announces its name (the sound card's, with strict names)",
     "a send's endpoint status: disabled reads NotReady, opening Connected, sending Running, an unsendable format ErrorHalt 3, a conflict ErrorHalt 4, a name conflict with strict names ErrorHalt 5, and every other state (no network, needs a wired network, no PTP clock, no input device, an input beyond the device's, failed) Ready",
@@ -112,6 +112,7 @@ pub fn build_with(core: SharedHost, clock: Clock, access: Arc<dyn Access>) -> Fa
         .expect("a new device's root block takes members");
     let initial = operational_state(lock(&core).device_states());
     device.with(manager, |m, cx| m.set_operational_state(cx, initial));
+    let locks = access.allows_locks();
     let extension = device
         .add(
             root,
@@ -119,6 +120,14 @@ pub fn build_with(core: SharedHost, clock: Clock, access: Arc<dyn Access>) -> Fa
             Extension::new(core, clock_for_extension, access),
         )
         .expect("a new device's root block takes members");
+    if !locks {
+        // aes70-device runs the lock methods with no hook to ask: no object is lockable, so
+        // no session can lock another out.
+        let all: Vec<u32> = device.tree().objects().collect();
+        for ono in all {
+            device.set_lockable(ono, false);
+        }
+    }
     Face {
         device,
         transport,
@@ -150,6 +159,50 @@ impl DeviceManagerHook for NameHook {
             .set_name(unix_ms, name.clone())
             .map_err(transport::refused)?;
         Ok(name)
+    }
+
+    // The other setters keep aes70-device's answer (NotImplemented) for a session that may
+    // edit; one that may not is told so first.
+    fn set_device_role(
+        &mut self,
+        from: Option<SessionId>,
+        _role: OcaString,
+    ) -> Result<OcaString, OcaStatus> {
+        self.access.edit(from)?;
+        Err(OcaStatus::NotImplemented)
+    }
+
+    fn set_user_inventory_code(
+        &mut self,
+        from: Option<SessionId>,
+        _code: OcaString,
+    ) -> Result<OcaString, OcaStatus> {
+        self.access.edit(from)?;
+        Err(OcaStatus::NotImplemented)
+    }
+
+    #[allow(deprecated)]
+    fn set_enabled(&mut self, from: Option<SessionId>, _enabled: bool) -> Result<bool, OcaStatus> {
+        self.access.edit(from)?;
+        Err(OcaStatus::NotImplemented)
+    }
+
+    fn set_message(
+        &mut self,
+        from: Option<SessionId>,
+        _text: OcaString,
+    ) -> Result<OcaString, OcaStatus> {
+        self.access.edit(from)?;
+        Err(OcaStatus::NotImplemented)
+    }
+
+    fn set_logging_enabled(
+        &mut self,
+        from: Option<SessionId>,
+        _enabled: bool,
+    ) -> Result<bool, OcaStatus> {
+        self.access.edit(from)?;
+        Err(OcaStatus::NotImplemented)
     }
 }
 
