@@ -201,7 +201,7 @@ impl Store {
         }
     }
 
-    /// Writes <file>.tmp, syncs it, copies the current file to <file>.previous, renames the temporary over the file.
+    /// Writes `<file>.tmp`, syncs it, copies the current file to `<file>.previous`, renames the temporary over the file.
     /// After load() returned Unreadable, save() refuses with an error and writes nothing, for the life of this Store.
     pub fn save(&self, patch: &Patch) -> io::Result<()> {
         use std::io::Write;

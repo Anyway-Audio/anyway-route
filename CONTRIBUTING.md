@@ -32,12 +32,13 @@ your own words and say where you learned it.
 
 ## Before you open a pull request
 
-CI runs these three commands on Linux (Fedora, with `alsa-lib-devel`
+CI runs these commands (the last only on Linux) on Linux (Fedora, with `alsa-lib-devel`
 installed) and on macOS; run them first:
 
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- -D warnings
     cargo test --workspace
+    cargo doc --workspace --no-deps
 
 Also run, when you change dependencies, scripts or text that names
 addresses or hosts (CI runs them):

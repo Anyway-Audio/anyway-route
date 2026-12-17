@@ -40,6 +40,10 @@ jobs:
         run: cargo fmt --all --check
       - name: Lints
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Docs
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps
       - name: Tests
         # The container runs as root, which a read-only file does not stop:
         # the one test that makes its previous copy unwritable is left out
