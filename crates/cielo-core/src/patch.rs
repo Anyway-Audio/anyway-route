@@ -1145,7 +1145,7 @@ mod tests {
         s.port = SEND_PORT;
         p.add_send(s).unwrap();
         let mut q = p.clone();
-        q.sends[0].group = Ipv4Addr::new(10, 0, 0, 1);
+        q.sends[0].group = Ipv4Addr::new(192, 0, 2, 1);
         assert!(q.validate().unwrap_err().contains("group"));
         let mut q = p.clone();
         q.sends[0].port = 0;
