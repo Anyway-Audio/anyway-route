@@ -243,6 +243,13 @@ fn input_names(channels: usize) -> Vec<String> {
 }
 
 fn devices() -> ExitCode {
+    // Rust ignores SIGPIPE, so a closed pipe (`cielo devices | head`) would make the listing's
+    // println! panic. A listing ends quietly there, as any command-line tool does.
+    #[cfg(unix)]
+    // SAFETY: signal(2) with SIG_DFL, called once before any other thread is started.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     match paradiso_audio::list_devices() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
