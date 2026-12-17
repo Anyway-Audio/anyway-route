@@ -1,0 +1,9 @@
+[package]
+name = "cielo-mobile"
+description = "Anyway Route on phones: the core the iOS and Android apps call (receive first)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
