@@ -1,6 +1,5 @@
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
 
 //! Serves Cielo's AES70 face over a bare core, on 127.0.0.1 only: no engine, no sound device,
 //! no stream is joined or sent, nothing listens on a network interface. For running

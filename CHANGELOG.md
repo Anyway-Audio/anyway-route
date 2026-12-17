@@ -8,6 +8,21 @@ listed at its end.
 
 ## Unreleased
 
+### Changed (licence)
+
+- **Cielo is licensed under AGPL-3.0-or-later** (the GNU Affero General
+  Public License, version 3 or later) from its first release on, not
+  MPL-2.0. Its source as published in this repository before the change
+  stays under MPL-2.0. What the AGPL asks of someone who ships Cielo or
+  serves a changed version over a network: the README's "Licence".
+  Commercial licences, under conditions that keep AES70 control open:
+  `COMMERCIAL.md`. New: `CLA.md` (a contributor licence agreement, signed
+  by adding a GitHub login to `CLA-SIGNATURES`, checked by a new CI job,
+  "CLA signatures"), `TRADEMARKS.md` (what "Cielo compatible" requires).
+  Every source file's header is now `SPDX-License-Identifier:
+  AGPL-3.0-or-later` and a copyright line; `scripts/check-mpl-notice.sh` is
+  now `scripts/check-licence-notice.sh`.
+
 ### Fixed
 
 - `cielo devices | head` ends quietly; it panicked about a broken pipe.

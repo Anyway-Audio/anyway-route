@@ -1,6 +1,5 @@
-# This Source Code Form is subject to the terms of the Mozilla Public
-# License, v. 2.0. If a copy of the MPL was not distributed with this
-# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
 
 # cargo-deny's configuration (`cargo deny check`). CI runs it with a
 # pinned cargo-deny; see CONTRIBUTING.md.
@@ -25,16 +24,20 @@ yanked = "deny"
 ignore = []
 
 [licenses]
-# Every licence in Cargo.lock, each compatible with MPL-2.0 (a file-level
-# copyleft that may be combined with permissive code). A crate under
-# "A OR B" passes when one of them is here, so Unlicense, Zlib and
-# BSD-2-Clause, which appear only beside MIT, are not listed. No GPL, LGPL
-# or AGPL. A new licence is added here only after it is read.
+# Every licence in Cargo.lock, each one that code under AGPL-3.0-or-later
+# (this project's licence) may be combined with: permissive licences, and
+# MPL-2.0, whose section 3.3 allows it. A crate under "A OR B" passes when
+# one of them is here, so Unlicense, Zlib and BSD-2-Clause, which appear
+# only beside MIT, are not listed. Never GPL-2.0-only, LGPL-2.1-only or a
+# licence that forbids combination with the GPL family (e.g. Apache-1.1,
+# BSD-4-Clause, SSPL); never a "commercial use" restriction. A new licence
+# is added here only after it is read.
 allow = [
+    "AGPL-3.0-or-later",               # this project's own crates, and Paradiso's and Primo Mobile's from their next releases
     "Apache-2.0",                      # and with MIT in most crates
     "BSD-3-Clause",                    # a few dependencies, read against Cargo.lock by cargo-deny
     "MIT",                             # many, alone or as one choice
-    "MPL-2.0",                         # this project's own crates
+    "MPL-2.0",                         # Paradiso's and Primo Mobile's crates at the versions published so far
     "Unicode-3.0",                     # unicode-ident: "(MIT OR Apache-2.0) AND Unicode-3.0"
 ]
 confidence-threshold = 0.93

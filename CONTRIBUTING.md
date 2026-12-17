@@ -5,24 +5,46 @@ and new features.
 
 ## Licence of contributions
 
-This project is licensed under the Mozilla Public License, version 2.0
-([LICENSE](LICENSE)). By contributing you agree that your contribution is
-licensed under the same terms.
+This project is licensed under the GNU Affero General Public License,
+version 3 or later (AGPL-3.0-or-later; [LICENSE](LICENSE)). Cielo has made
+no release yet; its source as published here before the change stays under
+MPL-2.0. See the README's "Licence".
 
-Every source file starts with the MPL notice:
+Two things go with every contribution:
 
-    This Source Code Form is subject to the terms of the Mozilla Public
-    License, v. 2.0. If a copy of the MPL was not distributed with this
-    file, You can obtain one at https://mozilla.org/MPL/2.0/.
+1. **The Contributor Licence Agreement ([CLA.md](CLA.md)), once.** It lets
+   the maintainer offer your contribution under the AGPL and, for the
+   commercial licences ([COMMERCIAL.md](COMMERCIAL.md)), under other terms
+   too, and it carries a patent licence. You keep the copyright in your
+   work. To sign it, add your GitHub login on a line of its own to
+   [CLA-SIGNATURES](CLA-SIGNATURES) in a commit of your first pull request,
+   a commit you author yourself. CI's "CLA signatures" job fails a pull
+   request with a commit whose author is not in that file (the maintainer's
+   and Dependabot's commits excepted); commits must be authored with an
+   email address linked to your GitHub account (the
+   `users.noreply.github.com` address will do) so that CI can tell whose
+   they are.
+2. **A `Signed-off-by` line on every commit** (the DCO, next section).
 
-New files need it too.
+Every source file starts with the licence header, in the file's comment
+style:
+
+    SPDX-License-Identifier: AGPL-3.0-or-later
+    Copyright (C) 2026 Chase Fiore
+
+New files need it too (`scripts/check-licence-notice.sh` checks the first
+ten lines). In a file you create, you may name yourself as the
+copyright holder on the `Copyright` line, or add a line of your own beside
+it.
 
 ## Sign your commits off
 
 Each commit must carry a `Signed-off-by` line (`git commit -s`). With it you
 certify the Developer Certificate of Origin, version 1.1
 (https://developercertificate.org/): that you wrote the change or otherwise
-have the right to submit it under this project's licence.
+have the right to submit it under this project's licence. The DCO and the
+CLA work together: the sign-off says where each change came from; the CLA
+says what the project may do with it.
 
 ## Sources
 
@@ -44,7 +66,7 @@ Also run, when you change dependencies, scripts or text that names
 addresses or hosts (CI runs them):
 
     scripts/privacy-scan.sh         # no private network detail in tracked files
-    scripts/check-mpl-notice.sh     # every source file has the notice
+    scripts/check-licence-notice.sh # every source file has the licence header
     cargo deny --locked check       # advisories, licences, sources
 
 Use documentation addresses (192.0.2.x, 198.51.100.x, 203.0.113.x) and

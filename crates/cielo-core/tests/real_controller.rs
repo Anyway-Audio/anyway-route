@@ -1,6 +1,5 @@
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
 
 //! The face, driven by a real AES70 controller over TCP on 127.0.0.1: Primo Mobile's
 //! `aes70-controller` with `aes70-net`'s client, not the device-side peer the engine's own tests
