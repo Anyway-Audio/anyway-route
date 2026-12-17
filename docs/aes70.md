@@ -164,6 +164,7 @@ The state of a send:
 | Sending | Running | 0 |
 | A stored format the engine cannot send | ErrorHalt | 3 |
 | Another origin announces its address | ErrorHalt | 4 |
+| Another origin announces a stream of its name, on a host asked for strict names (the sound card; never Cielo's engine) | ErrorHalt | 5 |
 | Anything else (no network, needs a wired network, no clock, no input device, an input picked beyond the device's, failed and retrying) | Ready | 0 |
 
 The extension tells these apart (see "A send's state").
@@ -257,6 +258,39 @@ identity: 0123456789abcdef0123456789abcdef
 group: 239.69.12.34:5004
 ```
 
+Cielo's engine does not read the adaptation data given with a new output endpoint: it picks the
+address itself. A host that lets a controller name the address (the sound card's service, see
+"Hosts of this face") reads it in the same format, each line after the name optional and given
+once, in any order: `group: ` an IPv4 multicast address, alone or as `a.b.c.d:port`; `port: ` a
+UDP port (equal to the group's, if both give one); `session: ` an SDP session id, 1 to
+4294967295; `identity: ` (not used); a blank line ends it, and what follows is not used. So what
+GetEndpoint answers can be given back as it is. Numbers are plain decimal digits, with no sign
+and no leading zero. The `name: ` line is not used: the label names the send (a host that did
+use it would check it against its own limits). Text not in this form is ParameterError.
+ParameterOutOfRange: a group that is not multicast, or one Paradiso 0.1.0-beta.2 will not send
+to or its card bridge keeps: the control blocks 224.0.0.0/24 and 224.0.1.0/24 (PTP's groups are
+in the second), and SAP's 239.255.255.255 and 224.2.127.254; a port 0, 319 or 320 (PTP) or 9875
+(SAP); session 0. Paradiso's checks are not public, so Cielo mirrors them. Nothing is stored
+when it is refused.
+
+### Hosts of this face
+
+The face (the transport object, the extension and the device name) is one set of rules for
+every program that serves it. Cielo's engine is one host; the Paradiso sound card's service is
+to be another (owner ruling: the card's output-endpoint rules are Cielo's sending rules). In
+the code a host is `cielo_core::control::Host`, and the rules a controller sees live in the
+face, not in the host. What a host may differ in: whether it reads a send's address from the
+adaptation data (above), and who may edit (`cielo_core::control::Access`). Every call that
+changes what a controller sees asks it first, with the request's session, before its input is
+checked: on the transport object AddEndpoint, DeleteEndpoint, ApplyEndpointCommand,
+SetEndpointUserLabel, SetEndpointChannelMap, SetEndpointAdaptationData and
+ResetEndpointCounterSet; on the extension RepickSendGroup; on the device manager every setter.
+Locks are run by the AES70 library before any object is called, so an `Access` that does not
+allow locks has every object of the face built not lockable, and no session can lock another
+out. Cielo's engine lets every session edit and lock, as before. The sound card's
+name rule adds flag 16 and fine state 11 (error code 5) to a send's states; Cielo's engine never
+sets them.
+
 ## Cielo: the extension
 
 What the standard class has no place for is in one extension class, **CieloSubscriptions**
@@ -299,8 +333,8 @@ A send's state:
 | Field | Type | Meaning |
 |---|---|---|
 | Endpoint ID | u32 | The send |
-| Fine state | u8 | 0 disabled, 1 sending, 2 opening, 3 needs a wired network, 4 no network, 5 no PTP clock, 6 no input device, 7 an input picked is beyond the device's, 8 failed (retried every 5 s), 9 a format the engine cannot send, 10 conflict: another origin announces its address (re-pick it) |
-| Flags | u16 | 1 high latency (sent on a network that is not wired, which the engine was started to allow), 2 on its own clock, 4 packets are failing to leave, 8 the engine serves as the PTP master (no other is on the network) |
+| Fine state | u8 | 0 disabled, 1 sending, 2 opening, 3 needs a wired network, 4 no network, 5 no PTP clock, 6 no input device, 7 an input picked is beyond the device's, 8 failed (retried every 5 s), 9 a format the engine cannot send, 10 conflict: another origin announces its address (re-pick it), 11 halted: another origin announces a stream of its name (the sound card with strict names; never Cielo's engine) |
+| Flags | u16 | 1 high latency (sent on a network that is not wired, which the engine was started to allow), 2 on its own clock, 4 packets are failing to leave, 8 the engine serves as the PTP master (no other is on the network), 16 another origin announces a stream of its name and the send goes on (the sound card; never Cielo's engine) |
 | Stream name | string | |
 | Uid | string | 32 hexadecimal digits |
 | Destination | string | Its address, `a.b.c.d:port`; in conflict, the address another origin announces |
@@ -560,14 +594,16 @@ settles them. They may change:
 - the extension's class version is 2; the members marked version 2 here are the ones added after version 1 (GetStates, GetHistory, States and HistoryAdded), whose IDs are unchanged
 - the receive counts read by GetCounters, and the rule for a dropout (audio not played for 20 ms or more while receiving, at most one history line every 10 s), are Cielo's own
 - the adaptation data formats "cielo-stream 1" and "cielo-send 1" are Cielo's own, not taken from AES70's AES67 adaptation
-- a send's fine state numbers (SendFine's order, 0 disabled to 10 conflict) and flag bits (1 high latency, 2 own clock, 4 packets failing, 8 serving as the PTP master) are Cielo's own
+- a send's fine state numbers (SendFine's order, 0 disabled to 10 conflict, and 11 halted because another origin announces its name) and flag bits (1 high latency, 2 own clock, 4 packets failing, 8 serving as the PTP master, 16 another origin announces its name) are Cielo's own; 11 and 16 are the sound card's, and Cielo's engine never sets them
 - the device state codes (1 needs a wired network, 2 no input device; 16 to 19 kept for the card) and their texts are Cielo's own
 - the device manager's operational state is NormalOperation with no details when there is no device state, else Fault with the codes as big-endian 16-bit numbers, in code order, as its details
 - a send's re-pick is the extension's method RepickSendGroup (3.5), which gives it a group the engine picks, not one the controller names
-- an output endpoint's map is read as the send's sources: stream channels 1 to n, each once, n at most 8, each port an input port; its external ID and adaptation data given to AddEndpoint are not used
+- an output endpoint's map is read as the send's sources: stream channels 1 to n, each once, n at most 8, each port an input port; its external ID given to AddEndpoint is not used, nor its adaptation data unless the host takes a send's address from it (the sound card)
+- a send's adaptation data given to AddEndpoint, for a host that reads it: "cielo-send 1", "name: " (not used: the label names the send), then optional "group: " (a.b.c.d or a.b.c.d:port), "port: ", "session: " (1 to 4294967295) and "identity: " (not used), each once; numbers are plain decimal digits (no sign, no leading zero); malformed text is ParameterError; a group that is not multicast or that Paradiso refuses or keeps (224.0.0.0/24 and 224.0.1.0/24, the control blocks; 239.255.255.255 and 224.2.127.254, SAP), a port 0, 319, 320 or 9875, or session 0 is ParameterOutOfRange
+- every call that changes what a controller sees (the transport's endpoint edits and ResetEndpointCounterSet, RepickSendGroup, every device manager setter) asks the face's Access with the request's session before its input is checked; an Access that does not allow locks has the face's objects built not lockable; Cielo's engine uses Open, which refuses nothing and allows locks
 - the transport object answers GetOwner and GetPath as aes70-device's agents do: the block holding it (the root block, 100), and a path from the root block's member down that leaves the root block out
-- ErrorHalt's error codes are Cielo's own: 1 a name conflict, 2 a format the engine cannot play, 3 a send's format the engine cannot send, 4 a send's address another origin announces
-- a send's endpoint status: disabled reads NotReady, opening Connected, sending Running, an unsendable format ErrorHalt 3, a conflict ErrorHalt 4, and every other state (no network, needs a wired network, no PTP clock, no input device, an input beyond the device's, failed) Ready
+- ErrorHalt's error codes are Cielo's own: 1 a name conflict, 2 a format the engine cannot play, 3 a send's format the engine cannot send, 4 a send's address another origin announces, 5 a send halted because another origin announces its name (the sound card's, with strict names)
+- a send's endpoint status: disabled reads NotReady, opening Connected, sending Running, an unsendable format ErrorHalt 3, a conflict ErrorHalt 4, a name conflict with strict names ErrorHalt 5, and every other state (no network, needs a wired network, no PTP clock, no input device, an input beyond the device's, failed) Ready
 - GetMaxChannelsPerEndpoint answers one number for both directions, a subscription's 64; a send takes at most 8, and a ninth channel in a send's map is ParameterOutOfRange
 - AddEndpoint does not use the stream mode it is given, in either direction: a subscription's comes from its description, a send's from its stored format
 - a send has no second path: AddEndpoint of an output endpoint with a non-zero redundant set ID is ParameterOutOfRange

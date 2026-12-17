@@ -326,6 +326,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
+name = "face-on-loopback"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "cielo-core",
+ "tokio",
+]
+
+[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -672,9 +680,9 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "paradiso"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae1e11e8dc40a54034226072835dc1257f8f969378ca5e06dc39e565374147ae"
+checksum = "d359e9af43db8993d27880bf89069079d929bd4a721e3d8950fed2a7865a3ea7"
 dependencies = [
  "if-addrs",
  "libc",
@@ -686,9 +694,9 @@ dependencies = [
 
 [[package]]
 name = "paradiso-audio"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a149520517fa9fe1b5157392c5beda5a2add7608d821c21074e197b02d74fb62"
+checksum = "76fb93f0977424a5f505117b447ba40169ae9b6700633b8572e42143b7e9b811"
 dependencies = [
  "cpal",
  "paradiso",
@@ -707,9 +715,9 @@ dependencies = [
 
 [[package]]
 name = "paradiso-proto"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d710ed1f80c526d2802e3bf5901413248102f58bb367380110774339f12f2ed"
+checksum = "1853a62d69c9c2e9f8c589a0868f826fdac9fe9eae1fe6f06f0b70f30f1fe78f"
 dependencies = [
  "paradiso-dns",
 ]

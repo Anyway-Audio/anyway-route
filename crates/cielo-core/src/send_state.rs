@@ -163,6 +163,9 @@ pub enum SendFine {
     Unsupported,
     /// S4: another origin announces this send's group and port.
     Conflict,
+    /// Another origin announces a stream of this send's name, and the host was asked to halt
+    /// on that (strict names; the sound card's rule). Cielo's engine never sets it.
+    NameConflict,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -172,6 +175,9 @@ pub struct SendFlags {
     pub packets_failing: bool,
     /// S3: timed by the engine's own PTP master.
     pub serving_clock: bool,
+    /// Another origin announces a stream of this send's name; the send goes on (the sound
+    /// card's rule). Cielo's engine never sets it.
+    pub name_taken: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

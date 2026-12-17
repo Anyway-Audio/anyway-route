@@ -1,0 +1,13 @@
+[package]
+name = "face-on-loopback"
+description = "Serves Cielo's AES70 face over a bare core on 127.0.0.1, for scripts/bench.py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+cielo-core = { path = "../../crates/cielo-core" }
+tokio = { version = "1", features = ["rt", "time", "macros"] }

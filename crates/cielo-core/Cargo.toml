@@ -9,7 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-paradiso-proto = "=0.1.0-beta.1"
+paradiso-proto = "=0.1.0-beta.2"
 
 # Already in the lock file (through other crates); here for flock on a Unix system.
 [target.'cfg(unix)'.dependencies]

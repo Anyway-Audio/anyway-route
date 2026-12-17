@@ -1,0 +1,63 @@
+# Changelog
+
+What a user of Cielo will notice, release by release. Cielo is in alpha:
+any release may change how it behaves on the network and over AES70, and
+each change of that kind is marked **Changed** or **Breaking**. The rules
+of the AES70 face are in `docs/aes70.md`; those still provisional are
+listed at its end.
+
+## Unreleased
+
+### Changed
+
+- Cielo is built on Paradiso 0.1.0-beta.2 (`paradiso`, `paradiso-audio`
+  and `paradiso-proto`, each pinned at `=0.1.0-beta.2`; it was on
+  0.1.0-beta.1). Nothing in Cielo's own API changed with it. What the
+  move changes on the network is in the next two entries; Paradiso's
+  CHANGELOG, under 0.1.0-beta.2, has the rest.
+- **On the wire: PTP version 2.1.** Every PTP message Cielo's clock sends
+  now has 0x12 as the header's second octet (IEEE 1588-2019,
+  minorVersionPTP 1): Delay_Req while it follows a master, and Announce,
+  Sync, Follow_Up and Delay_Resp while it serves as the master of last
+  resort. It was
+  2.0 before. This is Paradiso's default from beta.2, and Cielo keeps it:
+  Paradiso tried 2.1 with Dante AVIO adapters on Linux and macOS (an
+  AVIO's grandmaster answered its 2.1 Delay_Reqs, and AVIOs followed
+  Paradiso serving at 2.1). Other makers' gear at 2.1 is untested; gear
+  that drops 2.1 messages would not lock to Cielo's clock or answer it.
+  2.0 and 2.1 messages are both taken. Two kinds of incoming PTP message
+  are now dropped, by the follower and by the serving clock alike: any
+  message whose majorSdoId (the high nibble of the first octet) is not 0
+  (IEEE 1588-2019 7.1.3.1), and an Announce, Sync, Follow_Up or
+  Delay_Resp marked as from an alternate master (flagField bit
+  alternateMasterFlag; 1588 9.3.2.2 e). Before, both were used.
+- **On the wire: a source filter in each send's description.** A send's
+  SDP, and so its SAP announcement, carries
+  `a=source-filter: incl IN IP4 <group> <sender address>` (RFC 4570;
+  ST 2110-10 clause 8.4), added by Paradiso beta.2. A receiver that
+  honours it takes the stream from Cielo's address only.
+
+### Added
+
+- The AES70 face is shared: the transport object, the extension and the
+  device name are served to a `cielo_core::control::Host`, a trait Cielo's
+  engine (its `Core`) implements, so that Paradiso's sound card service
+  can serve the same rules and one controller patches both alike. With
+  it, in `cielo_core::control`: `Access`, asked with the session before
+  every call that changes what a controller sees (`Open`, which allows
+  everything, is what Cielo's engine uses; `build_with` takes another);
+  `sending`, the output-endpoint rules in one place; and
+  `adaptation::parse_send`, which reads `cielo-send 1` adaptation data
+  (optional group, port and session) for a host that lets a controller
+  name a send's address. Cielo's engine does not read it, as before.
+  Nothing a controller sees from Cielo's engine changed: `scripts/bench.py`
+  answers the same, command for command.
+- A send's states gain two values, both the sound card's: flag 16 (another
+  origin announces a stream of the send's name; the send goes on) and
+  fine state 11 (the send halted for that, on a host asked for strict
+  names), shown by the endpoint as ErrorHalt with error code 5. Cielo's
+  engine never sets them. A controller that does not know them should show
+  them as unknown.
+- `tools/face-on-loopback`: serves the AES70 face over a bare core on
+  127.0.0.1 (no engine, no sound device, no streams), so
+  `scripts/bench.py` can be run against it anywhere.
