@@ -72,7 +72,7 @@ patch is first made.
   rules could not be read by an earlier one.
 - Any file that this or an earlier Cielo can read or write as version 1 or 2 is read by every
   later Cielo with the same patch as a result. The fixtures under `crates/cielo-core/tests/fixtures/`
-  are such files, and none is ever edited or removed.
+  are such files; none is ever edited or removed, and a test pins each one's length and SHA-256.
 - The way back: the exact version 1 bytes kept as `patch.toml.v1`, and `patch.toml.previous`.
 
 *What may be added in a compatible way, still as version 2:* a new optional field (a key with
@@ -102,7 +102,8 @@ patch is fine, but it fails the golden test on purpose, so it is looked at and t
 files are made again by a person); the files `patch.log` and `patch.toml.lock`; and the
 AES70 face, which has its own rules in [aes70.md](aes70.md).
 
-*Tests.* `crates/cielo-core/tests/patch_file_golden.rs` pins, byte for byte, what a save
+*Tests.* `crates/cielo-core/tests/patch_file_golden.rs` pins, byte for byte (the goldens, in
+`tests/golden/v2/`, the only files a person regenerates), what a save
 writes for a new patch, a patch using every field and a migrated version 1 file; loads every
 fixture of every version; and checks each version 2 fixture round-trips byte for byte. The
 migration from version 1, the `.v1` copy and the way back are tested in `store.rs`. The parser

@@ -7,12 +7,15 @@
 //! 1. Every file under `tests/fixtures/v<N>/` must keep loading. A fixture is never edited and
 //!    never removed; a new version adds a folder (and its own migration test), so a later Cielo
 //!    cannot quietly stop reading an older file.
-//! 2. What this Cielo writes for the version 2 patches below, byte for byte. If a test here
-//!    fails, the format changed. That is not allowed for version 2 except by a compatible
-//!    addition (see the document), and then the golden files grow by that addition only.
-//!
-//! To write the golden files again after a deliberate, compatible change:
-//! `UPDATE_GOLDEN=1 cargo test -p cielo-core --test patch_file_golden`, then read the diff.
+//!    Each fixture's length and SHA-256 are pinned in `PINS` below, so a fixture cannot be
+//!    edited, or regenerated, without a test failing. The pins are never changed; a new
+//!    fixture adds a line.
+//! 2. What this Cielo writes for the version 2 patches below, byte for byte, in
+//!    `tests/golden/v2/`. If a test here fails, the format changed. That is not allowed for
+//!    version 2 except by a compatible addition (see the document), and then the golden files
+//!    grow by that addition only. The goldens (not the fixtures) are what
+//!    `UPDATE_GOLDEN=1 cargo test -p cielo-core --test patch_file_golden` rewrites: read the
+//!    diff, and check the fixtures still load.
 
 use cielo_core::patch::{
     Format, MapEntry, Patch, PathEntry, SendStream, Subscription, PATCH_VERSION,
@@ -160,7 +163,9 @@ fn v1_migrated() -> Patch {
 }
 
 fn check_golden(name: &str, bytes: &[u8]) {
-    let path = fixtures().join("v2").join(name);
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden/v2")
+        .join(name);
     if std::env::var_os("UPDATE_GOLDEN").is_some() {
         fs::write(&path, bytes).unwrap();
     }
@@ -230,11 +235,15 @@ fn every_fixture_of_every_version_loads() {
     assert!(seen >= 4, "the fixtures are missing");
 }
 
-/// Every version 2 fixture is what a save writes: read and written again it is the same
-/// bytes, and saved twice (a load, a save, a load, a save) nothing drifts.
+/// Every version 2 fixture and golden is what a save writes: read and written again it is
+/// the same bytes, and saved twice (a load, a save, a load, a save) nothing drifts.
 #[test]
-fn every_version_2_fixture_round_trips_byte_for_byte() {
-    for file in fs::read_dir(fixtures().join("v2")).unwrap() {
+fn every_version_2_fixture_and_golden_round_trips_byte_for_byte() {
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/v2");
+    for file in fs::read_dir(fixtures().join("v2"))
+        .unwrap()
+        .chain(fs::read_dir(golden).unwrap())
+    {
         let file = file.unwrap().path();
         let want = fs::read(&file).unwrap();
         let (p, was) = Patch::parse_file(std::str::from_utf8(&want).unwrap()).unwrap();
@@ -246,16 +255,135 @@ fn every_version_2_fixture_round_trips_byte_for_byte() {
     }
 }
 
-/// The version 1 fixture is never edited: its bytes are pinned by length and sum, so an
-/// edit that still loads is noticed.
+/// The frozen fixtures: path under `tests/fixtures/`, length, SHA-256. Never changed.
+const PINS: &[(&str, usize, &str)] = &[
+    (
+        "v1/receive-only.toml",
+        393,
+        "dd33fa844f18a2145489ddf16dc688806ee6bb7b4ad897939d30d80fc744e511",
+    ),
+    (
+        "v2/full.toml",
+        1337,
+        "2af528cba3239802c692e4ea97f008411a0d166a53c9dceec6f9fcac65488818",
+    ),
+    (
+        "v2/migrated-from-v1.toml",
+        457,
+        "05824df866ae5fa442fc8b7dead2173bcfa901a4bcf008668b084496c73efa27",
+    ),
+    (
+        "v2/minimal.toml",
+        156,
+        "66955b94fb7c91923899f7547bfc5c53bf5a5512c06980884a5af0f6aa7b8b74",
+    ),
+];
+
 #[test]
-fn the_version_1_fixture_is_not_edited() {
-    let bytes = fs::read(fixtures().join("v1/receive-only.toml")).unwrap();
-    let sum: u64 = bytes.iter().map(|&b| u64::from(b)).sum();
-    assert_eq!((bytes.len(), sum), (V1_LEN, V1_SUM));
+fn the_fixtures_are_the_pinned_bytes_and_none_is_unpinned() {
+    let mut found = Vec::new();
+    for dir in fs::read_dir(fixtures()).unwrap() {
+        let dir = dir.unwrap().path();
+        for file in fs::read_dir(&dir).unwrap() {
+            let file = file.unwrap().path();
+            let rel = format!(
+                "{}/{}",
+                dir.file_name().unwrap().to_str().unwrap(),
+                file.file_name().unwrap().to_str().unwrap()
+            );
+            let bytes = fs::read(&file).unwrap();
+            let pin = PINS
+                .iter()
+                .find(|p| p.0 == rel)
+                .unwrap_or_else(|| panic!("{rel} is not pinned in PINS"));
+            assert_eq!(bytes.len(), pin.1, "{rel} was edited (length)");
+            assert_eq!(sha256_hex(&bytes), pin.2, "{rel} was edited (SHA-256)");
+            found.push(rel);
+        }
+    }
+    for pin in PINS {
+        assert!(found.iter().any(|f| f == pin.0), "{} was removed", pin.0);
+    }
 }
-const V1_LEN: usize = 393;
-const V1_SUM: u64 = 33103;
+
+/// SHA-256 (FIPS 180-4), here so the test needs no new dependency.
+fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&((data.len() as u64) * 8).to_be_bytes());
+    for chunk in msg.chunks(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes(chunk[4 * i..4 * i + 4].try_into().unwrap());
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let mut v = h;
+        for i in 0..64 {
+            let s1 = v[4].rotate_right(6) ^ v[4].rotate_right(11) ^ v[4].rotate_right(25);
+            let ch = (v[4] & v[5]) ^ (!v[4] & v[6]);
+            let t1 = v[7]
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = v[0].rotate_right(2) ^ v[0].rotate_right(13) ^ v[0].rotate_right(22);
+            let maj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
+            let t2 = s0.wrapping_add(maj);
+            v = [
+                t1.wrapping_add(t2),
+                v[0],
+                v[1],
+                v[2],
+                v[3].wrapping_add(t1),
+                v[4],
+                v[5],
+                v[6],
+            ];
+        }
+        for i in 0..8 {
+            h[i] = h[i].wrapping_add(v[i]);
+        }
+    }
+    h.iter().map(|x| format!("{x:08x}")).collect()
+}
+
+#[test]
+fn sha256_matches_known_values() {
+    assert_eq!(
+        sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(
+        sha256_hex(b""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+}
 
 /// The fuzz target's seeds hold every fixture, so a fixture added here seeds the fuzzer.
 #[test]
