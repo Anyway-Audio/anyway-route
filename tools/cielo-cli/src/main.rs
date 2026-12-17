@@ -1,6 +1,5 @@
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
 
 //! The cielo program.
 
@@ -26,11 +25,27 @@ use cielo::source::{DeviceSource, SoundSource, SourceOpener};
 use clap::{Args, Parser, Subcommand};
 use paradiso::browse::Lookup;
 
+/// Where this program's source is: AGPL-3.0-or-later section 13 asks that
+/// users who control it over a network are offered the source of the version
+/// they use. Cielo's control is AES70 only, so the offer is in the start lines
+/// of `cielo run` and in `--help`. If you change Cielo and let others control
+/// it, point this at the source of your changed version.
+macro_rules! source_url {
+    () => {
+        "https://github.com/TheChaseFiore/cielo"
+    };
+}
+const SOURCE: &str = source_url!();
+
 #[derive(Parser)]
 #[command(
     name = "cielo",
     version,
-    about = "Receives and sends AES67 streams as an AES70 controller patches them"
+    about = "Receives and sends AES67 streams as an AES70 controller patches them",
+    after_help = concat!(
+        "Cielo is free software under AGPL-3.0-or-later. Its source: ",
+        source_url!()
+    )
 )]
 struct Cli {
     #[command(subcommand)]
@@ -306,6 +321,7 @@ fn describe_lines(core: &Shared, path: &std::path::Path, addr: SocketAddr) -> Ve
     let mut lines = vec![
         format!("patch file: {}", path.display()),
         format!("AES70: {addr}"),
+        format!("source (AGPL-3.0-or-later): {SOURCE}"),
     ];
     let core = lock(core);
     for s in &core.patch().subscriptions {
@@ -825,6 +841,10 @@ mod tests {
                 .unwrap_or_else(|| panic!("no line with {needle:?}: {:?}", report.stdout))
         };
         let (device, file, aes70) = (at("device:"), at("patch file:"), at("AES70: 127.0.0.1"));
+        assert_eq!(
+            report.stdout[aes70 + 1],
+            format!("source (AGPL-3.0-or-later): {SOURCE}")
+        );
         let first_history = at("Example Mic");
         assert!(
             device < file && file < aes70 && aes70 < first_history,

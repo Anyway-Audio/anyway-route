@@ -31,7 +31,7 @@ Run on the commit to be released:
     cargo doc --workspace --no-deps
     scripts/test-privacy-scan.sh
     scripts/privacy-scan.sh
-    scripts/check-mpl-notice.sh
+    scripts/check-licence-notice.sh
     cargo deny --locked check
 
 then the hardware checks the release note names, and say in the release
