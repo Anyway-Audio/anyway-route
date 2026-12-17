@@ -1,12 +1,27 @@
 # Changelog
 
-What a user of Cielo will notice, release by release. Cielo is in alpha:
+What a user of Anyway Route (called Cielo until this release; entries below
+that name it Cielo) will notice, release by release. Anyway Route is in alpha:
 any release may change how it behaves on the network and over AES70, and
 each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
 ## Unreleased
+
+### Renamed
+
+- **Cielo is now Anyway Route**, a part of Anyway Audio. The repository is
+  Anyway-Audio/anyway-route (the old address redirects). The crates are
+  renamed, and none was ever published: `cielo` is `anyway-route`,
+  `cielo-core` is `anyway-route-core`, `cielo-cli` is `anyway-route-cli`
+  (the program `cielo` is now `anyway-route`, and `anyway route ...` runs it
+  once the `anyway` command is installed), and the fuzz package `cielo-fuzz`
+  is `anyway-route-fuzz`. Rust code names them `anyway_route` and
+  `anyway_route_core`. The AES70 extension classes are renamed to match
+  (`CieloState` is `AnywayRouteState`, and so on). `face-on-loopback` keeps
+  its name. The dependencies on the `paradiso-*` and `aes70-*` crates are
+  unchanged for now.
 
 ### Changed (licence)
 

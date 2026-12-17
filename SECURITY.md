@@ -4,7 +4,7 @@
 
 Report it privately, through GitHub's private vulnerability reporting: the
 **Report a vulnerability** button on this repository's **Security** tab
-(https://github.com/TheChaseFiore/cielo/security/advisories/new).
+(https://github.com/Anyway-Audio/anyway-route/security/advisories/new).
 Please do not open a public issue, pull request or discussion for it. If
 the button is missing, open a public issue that says only that you have
 something to report privately, with no detail.
@@ -15,7 +15,7 @@ your own network's addresses and host names first.
 
 ## In scope
 
-- Anything reachable from the network while `cielo run` runs: a panic, a
+- Anything reachable from the network while `anyway-route run` runs: a panic, a
   hang, unbounded memory or CPU, reading or writing outside a buffer, or
   a packet or AES70 message that makes the engine do what it should not.
 - The patch file, where a crafted one makes the engine do more than it
@@ -31,7 +31,7 @@ taken over against the rules in the README) are in scope.
 
 ## Supported versions
 
-Cielo is alpha (`0.1.0-alpha.1`) and its crates are not published. Fixes
+Anyway Route is alpha (`0.1.0-alpha.1`) and its crates are not published. Fixes
 go to `main`; there are no backports.
 
 ## What to expect

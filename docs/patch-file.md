@@ -1,9 +1,9 @@
 # The patch file
 
-Cielo remembers what it receives and what it sends in one TOML file, `patch.toml`.
-The engine reads the file once, when it starts. Changes made to the file while Cielo is
-running are not noticed, and the next save from Cielo replaces them. Edit it only with
-Cielo stopped. Each save writes a temporary file, copies the current file to `patch.toml.previous`, and
+Anyway Route remembers what it receives and what it sends in one TOML file, `patch.toml`.
+The engine reads the file once, when it starts. Changes made to the file while Anyway Route is
+running are not noticed, and the next save from Anyway Route replaces them. Edit it only with
+Anyway Route stopped. Each save writes a temporary file, copies the current file to `patch.toml.previous`, and
 then renames the temporary over `patch.toml`, so `patch.toml` is never missing.
 
 **One engine to a store.** The engine locks the store when it starts (an advisory lock on
@@ -16,7 +16,7 @@ Default places: macOS `~/Library/Application Support/Cielo/patch.toml`; Linux
 `%APPDATA%\Cielo\patch.toml`; elsewhere `patch.toml` in the current folder, unless the
 app gives its own path.
 
-**The history log.** `cielo run` also writes its history, one line per event, to the patch's
+**The history log.** `anyway-route run` also writes its history, one line per event, to the patch's
 path with the extension `log` (`patch.log` beside `patch.toml`). Past 1 MiB the file is renamed
 with `.1` added (`patch.log.1`, replacing an older one) and a new one is started. A log that
 cannot be written is said once in the history; the engine carries on without it.
@@ -30,17 +30,17 @@ bytes were not copied; if the copy cannot be written the save fails and `patch.t
 it was. A migrated file is not given a send: only a patch file made
 for the first time gets the default send. A file with a version above 2 is refused.
 
-**Going back to an older Cielo.** A Cielo that only knows version 1 cannot read a version 2
+**Going back to an older Anyway Route.** An Anyway Route that only knows version 1 cannot read a version 2
 file: it starts with an empty patch, says so, and does not overwrite the file. To return to it,
-stop Cielo and copy `patch.toml.v1` (the exact version 1 bytes, kept at the first save) over
+stop Anyway Route and copy `patch.toml.v1` (the exact version 1 bytes, kept at the first save) over
 `patch.toml`; whatever was added since (every send, and any change to subscriptions) is lost.
 
-A field this Cielo does not know, in a version 2 file, is read past and dropped at the next
+A field this Anyway Route does not know, in a version 2 file, is read past and dropped at the next
 save. That is why a field that may not be dropped raises `version` (see Frozen).
 
-If the file cannot be read (damaged, written by a newer Cielo, or contradicting itself, for
+If the file cannot be read (damaged, written by a newer Anyway Route, or contradicting itself, for
 example two subscriptions on one output, a repeated id, a channel of 0, two sends with one
-group, or a send that takes an input the device does not have) Cielo starts empty,
+group, or a send that takes an input the device does not have) Anyway Route starts empty,
 says why in its history, and never saves over it.
 
 **Channel, output and input numbers start at 1.**
@@ -55,7 +55,7 @@ patch is first made.
 
 ## Frozen
 
-**Version 2 is frozen from the first beta.** Cielo's own tests hold it to that from now on
+**Version 2 is frozen from the first beta.** Anyway Route's own tests hold it to that from now on
 (see Tests below). Frozen means this.
 
 *What never changes in version 2:*
@@ -68,32 +68,32 @@ patch is first made.
   subscriptions, 16 sends, 8 sources, channel counts), the control-character rule, the
   uniqueness rules (ids, outputs, groups, session ids, uids, names) and the rule that a
   version above 2 is refused. They are not tightened, because a file that loads today must
-  keep loading. They are not loosened either, because a file a later Cielo wrote under looser
+  keep loading. They are not loosened either, because a file a later Anyway Route wrote under looser
   rules could not be read by an earlier one.
-- Any file that this or an earlier Cielo can read or write as version 1 or 2 is read by every
-  later Cielo with the same patch as a result. The fixtures under `crates/cielo-core/tests/fixtures/`
+- Any file that this or an earlier Anyway Route can read or write as version 1 or 2 is read by every
+  later Anyway Route with the same patch as a result. The fixtures under `crates/anyway-route-core/tests/fixtures/`
   are such files; none is ever edited or removed, and a test pins each one's length and SHA-256.
 - The way back: the exact version 1 bytes kept as `patch.toml.v1`, and `patch.toml.previous`.
 
 *What may be added in a compatible way, still as version 2:* a new optional field (a key with
-a default, or a new optional table) whose absence means what every Cielo before it did, and
-which an earlier Cielo can drop at its next save without harm: a hint or a cache, not
+a default, or a new optional table) whose absence means what every Anyway Route before it did, and
+which an earlier Anyway Route can drop at its next save without harm: a hint or a cache, not
 something the user chose and would lose. The addition must be written in this document, in
 the CHANGELOG, in a new golden file (a new file beside the existing ones; an existing golden
-is not edited except to add the new field where the new Cielo writes it) and in a fixture that
+is not edited except to add the new field where the new Anyway Route writes it) and in a fixture that
 uses it. Anything else is not compatible and is a new version: a field that must not be
 dropped, a changed meaning or range, a new required field, a new refusal rule, or a changed
 default.
 
 *How a version 3 would be introduced.* Only when something cannot be added compatibly. A
-Cielo that writes version 3 must: read versions 1, 2 and 3 (`Patch::migrate` brings each up to
+Anyway Route that writes version 3 must: read versions 1, 2 and 3 (`Patch::migrate` brings each up to
 date, and its fixtures stay); keep the exact version 2 bytes as `patch.toml.v2` at the first
 save after migrating, once, never touching an existing copy, as it does for `.v1` now; add a
 `tests/fixtures/v3/` folder and a migration test from version 2 as thorough as the one from
-version 1 (`store.rs`, tests on version 1 files); document the way back to a Cielo that knows
+version 1 (`store.rs`, tests on version 1 files); document the way back to an Anyway Route that knows
 only version 2, which cannot read a version 3 file and starts empty without overwriting it; and
 move the golden "what a save writes" tests to version 3, leaving every version 2 fixture a
-load-and-migrate fixture. A Cielo that knows only 2 refuses a 3 as it refuses any newer
+load-and-migrate fixture. An Anyway Route that knows only 2 refuses a 3 as it refuses any newer
 version, and says so in its history.
 
 *What frozen does not cover:* the exact spacing, quoting and key order the TOML writer
@@ -102,7 +102,7 @@ patch is fine, but it fails the golden test on purpose, so it is looked at and t
 files are made again by a person); the files `patch.log` and `patch.toml.lock`; and the
 AES70 face, which has its own rules in [aes70.md](aes70.md).
 
-*Tests.* `crates/cielo-core/tests/patch_file_golden.rs` pins, byte for byte (the goldens, in
+*Tests.* `crates/anyway-route-core/tests/patch_file_golden.rs` pins, byte for byte (the goldens, in
 `tests/golden/v2/`, the only files a person regenerates), what a save
 writes for a new patch, a patch using every field and a migrated version 1 file; loads every
 fixture of every version; and checks each version 2 fixture round-trips byte for byte. The
@@ -117,12 +117,12 @@ which CI runs for 60 s on a seed corpus made from the fixtures.
 |---|---|
 | `version` | File format version. This is 2. A larger number is refused; 1 is migrated (see Versions). |
 | `name` | The engine's name, shown by the AES70 device manager. |
-| `device` | Part of the sound device's name. Left out means the default output. `cielo run` without `--device` opens this one; with a `--device` that differs, it opens that one and saves it here, with a history line. |
+| `device` | Part of the sound device's name. Left out means the default output. `anyway-route run` without `--device` opens this one; with a `--device` that differs, it opens that one and saves it here, with a history line. |
 | `outputs` | One name per output of the device, fixed when the device was first chosen. |
 | `input_device` | Part of the sound input device's name. Left out means the default input. |
 | `inputs` | One name per input of the input device, fixed when the device was first chosen. A send's `sources` count these from 1. Empty when the file came from version 1 and no input device has been chosen since. |
 | `default_send_decided` | Whether the default send has been settled (see The default send). A file without it reads as `true`. |
-| `last_id` | The highest ID ever used, by a subscription's endpoint or by a send. New IDs start above it, so an ID is never reused, and a send's `id` is never a subscription's. If it is missing or too low, Cielo raises it to the highest ID in the file. |
+| `last_id` | The highest ID ever used, by a subscription's endpoint or by a send. New IDs start above it, so an ID is never reused, and a send's `id` is never a subscription's. If it is missing or too low, Anyway Route raises it to the highest ID in the file. |
 
 ## `[[subscription]]` (at most 32)
 
@@ -150,9 +150,9 @@ One stream the engine sends from the input device.
 | `name` | The stream's session name (the SDP `s=` line). Only a rename changes it; renaming the engine does not. Two sends never have one name. |
 | `enabled` | Whether the engine should send it. |
 | `group` | The IPv4 multicast group (a file with any other address cannot be read), picked from 239.69.0.1 to 239.69.255.254 so that no other send has it and no stream the engine has seen announced uses it. It never changes by itself: only a person re-picking it (over AES70, see [aes70.md](aes70.md)) gives it a new one, picked the same way. Two sends never have one. |
-| `port` | The UDP port, 1 to 65535. Cielo makes it 5004. |
+| `port` | The UDP port, 1 to 65535. Anyway Route makes it 5004. |
 | `sources` | The inputs the stream carries, 1-based, in the order of its channels: 1 to 8 of them, each an input in `inputs`. An input may be picked by more than one send, and the same input may appear more than once in one send. |
-| `[send.format]` | `encoding` (`"L24"`), `sample_rate` (48000) and `frames_per_packet` (48, which is 1 ms at 48 kHz). Any field left out takes that value. A format this Cielo cannot send is kept as it is, not refused. |
+| `[send.format]` | `encoding` (`"L24"`), `sample_rate` (48000) and `frames_per_packet` (48, which is 1 ms at 48 kHz). Any field left out takes that value. A format this Anyway Route cannot send is kept as it is, not refused. |
 
 **The default send's address** is picked when the store is made (or when its inputs are
 first known), before discovery has run, so the rule that a group be one no announced stream uses

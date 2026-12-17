@@ -1,6 +1,6 @@
 # Releasing
 
-How a Cielo release is made and what is checked first. Cielo is in alpha
+How an Anyway Route release is made and what is checked first. Anyway Route is in alpha
 and has made no release yet: every crate here has `publish = false` and no
 tag exists. This page is the policy that applies from the first one, in the
 shape of Paradiso's `docs/RELEASING.md`.
@@ -9,7 +9,7 @@ shape of Paradiso's `docs/RELEASING.md`.
 
 `main` takes changes only by pull request, and force-push and deletion are
 refused. Read from the repository's rulesets on 2026-12-17
-(`env -u GH_TOKEN gh api repos/TheChaseFiore/cielo/rulesets`): the ruleset
+(`env -u GH_TOKEN gh api repos/Anyway-Audio/anyway-route/rulesets`): the ruleset
 requires these status checks, with no bypass actors and zero approving
 reviews, so the pull request and its checks are the gate:
 
@@ -82,7 +82,7 @@ tag ruleset "release tags: no move, no deletion" is active for
 
 ## Not yet decided
 
-- The order and names of publishing, if Cielo's crates are ever published
+- The order and names of publishing, if Anyway Route's crates are ever published
   (none is today).
 - Semver checking: with no crate published there is no baseline; add
   `cargo-semver-checks` when the first one is.

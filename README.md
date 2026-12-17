@@ -1,29 +1,29 @@
-# Cielo
+# Anyway Route
 
 An open way to patch audio between AES67 devices and have the patch stay put.
 
-It is one of three open projects that fit together: [Paradiso](https://github.com/TheChaseFiore/paradiso) carries the audio (AES67), [Primo Mobile](https://github.com/TheChaseFiore/primo-mobile) is the control (AES70), and Cielo, built on both, is the patching.
+It is one of three open projects that fit together: [Paradiso](https://github.com/TheChaseFiore/paradiso) carries the audio (AES67), [Primo Mobile](https://github.com/TheChaseFiore/primo-mobile) is the control (AES70), and Anyway Route, built on both, is the patching.
 
-AES67 says how audio is carried over a network. It does not say how a receiver is told what to listen to, or that it should remember. In practice that part comes from a closed product. Cielo is the open version of it:
+AES67 says how audio is carried over a network. It does not say how a receiver is told what to listen to, or that it should remember. In practice that part comes from a closed product. Anyway Route is the open version of it:
 
 - **An engine** that runs in every endpoint. It holds that endpoint's subscriptions, stores them, and gets each stream back by itself after a power cut, a pulled cable or a readdressed network, with no controller running. Following a stream to a replaced unit, by the sender's identity, is designed but not yet live: today the engine follows a stream by its name, and a replacement that announces the same name is taken.
 - **A controller app** (working name Limoncielo) that shows the streams and devices on a network and edits subscriptions.
 - **A written definition of the behaviour, with a conformance test,** so that hardware from anyone could implement it.
 
-Control is [AES70](https://www.aes.org/standards/) throughout, using the standard's own stream-connection classes wherever they fit, so any AES70 controller can patch a Cielo engine.
+Control is [AES70](https://www.aes.org/standards/) throughout, using the standard's own stream-connection classes wherever they fit, so any AES70 controller can patch an Anyway Route engine.
 
 ## State
 
-**The engine runs; the controller app does not exist yet.** The program `cielo` receives AES67 streams and plays them on one sound device, sends streams from one sound input device, is patched over AES70, remembers the patch in a file and gets each stream back by itself after a restart. What it does not do yet:
+**The engine runs; the controller app does not exist yet.** The program `anyway-route` receives AES67 streams and plays them on one sound device, sends streams from one sound input device, is patched over AES70, remembers the patch in a file and gets each stream back by itself after a restart. What it does not do yet:
 
 - It sends only from a sound device's input; sending from the Mac sound card comes later. A send is refused on Wi-Fi, and on a link whose kind the system does not say, unless the engine is started with `--send-on-wifi` (then it is sent on the engine's own clock and marked high latency). On a wired link it is timed by PTP, in domain 0 unless started with `--domain <n>` (0 to 255, as Paradiso's own flag).
-- **When it sends and is alone, it serves a PTP clock.** With a send enabled, on a wired link, and no other PTP clock heard in the chosen domain, Cielo serves a PTP clock in that domain at the lowest priority (priority1 and priority2 255) and yields to any other clock that appears. `--no-serve` turns that off (the engine then only follows, and its sends wait for another clock); `--send-own-clock` sends on the engine's own clock and serves none. An engine with no send enabled only follows.
+- **When it sends and is alone, it serves a PTP clock.** With a send enabled, on a wired link, and no other PTP clock heard in the chosen domain, Anyway Route serves a PTP clock in that domain at the lowest priority (priority1 and priority2 255) and yields to any other clock that appears. `--no-serve` turns that off (the engine then only follows, and its sends wait for another clock); `--send-own-clock` sends on the engine's own clock and serves none. An engine with no send enabled only follows.
 - A send enabled while a stream of the same PTP domain is being received does not serve until that stream is no longer joined (it is left, or the engine restarts): the clock the receive started only follows.
 - Sending has not been run against hardware yet ([docs/hardware-test-results.md](docs/hardware-test-results.md), "Sending: not yet run on hardware"). In particular no test has used the real thing for the refusal on a real Wi-Fi link, a send timed by a real PTP lock, or a real sound input device.
-- A patch file saved by this version (version 2) cannot be read by a Cielo that only knows version 1; `patch.toml.v1`, kept at the first save, is the way back ([docs/patch-file.md](docs/patch-file.md)). One engine runs on a patch file at a time.
+- A patch file saved by this version (version 2) cannot be read by an Anyway Route that only knows version 1; `patch.toml.v1`, kept at the first save, is the way back ([docs/patch-file.md](docs/patch-file.md)). One engine runs on a patch file at a time.
 - A subscription can store a second (redundant) path, but only the first is played.
 - It runs on macOS and Linux (its core builds on Windows, iOS and Android too, but the program has not been run there).
-- Some AES70 details are Cielo's own choices and may change (see [docs/aes70.md](docs/aes70.md), "Provisional").
+- Some AES70 details are Anyway Route's own choices and may change (see [docs/aes70.md](docs/aes70.md), "Provisional").
 - Its author has run it against one hardware sender on a small network, for an hour at the longest ([docs/hardware-test-results.md](docs/hardware-test-results.md)), not yet on a larger network or for long.
 
 **Trust: nothing on the network is checked.** There is no login, so anyone on the network can patch the engine over AES70. Announcements and audio are not checked either: anyone on the network can announce a stream and send one. The engine does not move a stream it is receiving to a second source that announces the same name (it says there is a conflict), but while the real sender is silent, a source announcing its name is followed. Run it only on a network you trust.
@@ -33,13 +33,13 @@ Control is [AES70](https://www.aes.org/standards/) throughout, using the standar
 Building needs Rust 1.88 or later, a C compiler and, on Linux, the ALSA development files (Fedora: `sudo dnf install gcc pkgconf-pkg-config alsa-lib-devel git`; Debian and Ubuntu: `libasound2-dev` in place of `alsa-lib-devel`, not tried). On macOS, Xcode's command line tools.
 
 ```sh
-cargo build --release -p cielo-cli        # makes target/release/cielo
+cargo build --release -p anyway-route-cli        # makes target/release/anyway-route
 
-cielo devices                             # the output and input devices
-cielo run --interface <interface address> [--device <part of its name>] [--input-device <part of its name>] [--send-on-wifi] [--send-own-clock] [--patch <file>]
+anyway-route devices                             # the output and input devices
+anyway-route run --interface <interface address> [--device <part of its name>] [--input-device <part of its name>] [--send-on-wifi] [--send-own-clock] [--patch <file>]
 ```
 
-`cielo run` names the outputs of a new patch from the sound device ("Out 1", "Out 2", ...) and its inputs from the input device ("In 1", "In 2", ...), gives a new patch one send of inputs 1 and 2 named after the computer, says where its patch file is and where AES70 listens (port 65000 unless `--port` says otherwise), and prints each line of its history as it happens, until Ctrl-C. `--device` and `--input-device` are saved to the patch when they differ from it. `--send-on-wifi` and `--send-own-clock` are for this run only, never saved. At Ctrl-C every send is withdrawn, so receivers are told at once that it went. Add `--dns-server <ip:port> --dns-domain <domain>` to find streams without multicast. The patch file is described in [docs/patch-file.md](docs/patch-file.md).
+`anyway-route run` names the outputs of a new patch from the sound device ("Out 1", "Out 2", ...) and its inputs from the input device ("In 1", "In 2", ...), gives a new patch one send of inputs 1 and 2 named after the computer, says where its patch file is and where AES70 listens (port 65000 unless `--port` says otherwise), and prints each line of its history as it happens, until Ctrl-C. `--device` and `--input-device` are saved to the patch when they differ from it. `--send-on-wifi` and `--send-own-clock` are for this run only, never saved. At Ctrl-C every send is withdrawn, so receivers are told at once that it went. Add `--dns-server <ip:port> --dns-domain <domain>` to find streams without multicast. The patch file is described in [docs/patch-file.md](docs/patch-file.md).
 
 Any AES70 controller can patch it. `scripts/bench.py` does it from a terminal with AES70py, a Python AES70 controller library (Python 3.12 or newer; the `promise` package; `AES70PY` may name a source tree):
 
@@ -51,9 +51,9 @@ scripts/bench.py <interface address> counters    # received, lost, dropouts
 scripts/bench.py <interface address> history 20
 ```
 
-`map`, `enable`, `disable` and `delete` take a subscription's number. Stop the sender and the line `[1] missing` appears within a few seconds; start it and the stream is back. Restart `cielo run` and it plays again with no further command.
+`map`, `enable`, `disable` and `delete` take a subscription's number. Stop the sender and the line `[1] missing` appears within a few seconds; start it and the stream is back. Restart `anyway-route run` and it plays again with no further command.
 
-Cielo is built on two libraries:
+Anyway Route is built on two libraries:
 
 - [Paradiso](https://github.com/TheChaseFiore/paradiso): AES67 in Rust (PTP, RTP, discovery, sound devices).
 - [Primo Mobile](https://github.com/TheChaseFiore/primo-mobile): AES70 in Rust.
@@ -93,7 +93,7 @@ General Public License, version 3, or (at your option) any later version:
 AGPL-3.0-or-later. The text is in [LICENSE](LICENSE).
 
 **Releases already published keep the licence they were published under.**
-Cielo has published no release. Its source as published in this repository
+Anyway Route has published no release. Its source as published in this repository
 before the change (up to commit `b3767e5`) was under the Mozilla Public
 License 2.0, and stays so. This change does not alter or withdraw that
 licence: anyone may keep using, changing and shipping that source under it.
@@ -122,16 +122,16 @@ That openness comes only from the conditions of a commercial licence
 ([COMMERCIAL.md](COMMERCIAL.md)) and of the "compatible" label
 ([TRADEMARKS.md](TRADEMARKS.md)).
 
-Cielo's control is AES70 only, with no web page. Its offer of the source
-(AGPL section 13) is a notice: `cielo run` prints
+Anyway Route's control is AES70 only, with no web page. Its offer of the source
+(AGPL section 13) is a notice: `anyway-route run` prints
 `source (AGPL-3.0-or-later): <address>` among its start lines, and
-`cielo --help` ends with it; both come from `SOURCE` in
-`tools/cielo-cli/src/main.rs`. Someone who changes Cielo and lets others
+`anyway-route --help` ends with it; both come from `SOURCE` in
+`tools/anyway-route-cli/src/main.rs`. Someone who changes Anyway Route and lets others
 control it over a network points that at the source of the changed version,
 and must still offer it prominently to everyone controlling it remotely, for
 example in the product's own user interface or a web page it serves. A
 source address that the AES70 interface itself reports is a planned
-follow-up; the `aes70-device` crate Cielo is built on has no field for it
+follow-up; the `aes70-device` crate Anyway Route is built on has no field for it
 yet.
 
 If your product cannot meet these terms, a commercial licence may be
@@ -139,7 +139,7 @@ available, under conditions that keep the network open: see
 [COMMERCIAL.md](COMMERCIAL.md). The project's names are covered by
 [TRADEMARKS.md](TRADEMARKS.md).
 
-Why this licence: Cielo exists so that patching audio between devices does not
+Why this licence: Anyway Route exists so that patching audio between devices does not
 belong to one company. The AGPL keeps the engine, and every improvement made
 to it, open to everyone who receives it or uses it over a network, including
 inside products.

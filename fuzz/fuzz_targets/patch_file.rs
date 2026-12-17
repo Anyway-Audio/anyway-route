@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! `cielo_core::patch::Patch::parse_file`, the one door a patch file's text comes through,
+//! `anyway_route_core::patch::Patch::parse_file`, the one door a patch file's text comes through,
 //! and what is done with a patch it accepts: its queries, and a write that must read back
 //! as the same patch.
 
 #![no_main]
 
-use cielo_core::patch::Patch;
+use anyway_route_core::patch::Patch;
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {

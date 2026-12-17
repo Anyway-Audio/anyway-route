@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! Anyway Route's engine: the sessions that receive the patched streams and the sound device they play
+//! on, the sessions that send the patch's sends from the input device, and the thread that keeps
+//! them in step with the core.
+
+pub use anyway_route_core as core;
+
+pub mod discover;
+pub mod engine;
+pub mod runner;
+pub mod send_runner;
+pub mod sink;
+pub mod source;
