@@ -4,7 +4,7 @@
 
 //! The patch file on disk: written safely, never overwritten when it cannot be read.
 
-use crate::patch::{Patch, PATCH_VERSION};
+use crate::patch::{Patch, ReadError, PATCH_VERSION};
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -171,32 +171,25 @@ impl Store {
                 return Loaded::Unreadable(format!("cannot read {}: {e}", self.path.display()));
             }
         };
-        match toml::from_str::<Patch>(&text) {
-            Ok(p) if p.version > PATCH_VERSION => {
-                self.unreadable = true;
-                Loaded::Unreadable(format!(
-                    "{} is version {}, newer than this program understands ({PATCH_VERSION})",
-                    self.path.display(),
-                    p.version
-                ))
+        match Patch::parse_file(&text) {
+            Ok((p, was)) => {
+                self.migrated = was;
+                if was == Some(1) {
+                    *self.v1_bytes.get_mut() = Some(text.into_bytes());
+                    self.v1_taken = with_suffix(&self.path, ".v1").symlink_metadata().is_ok();
+                }
+                Loaded::Patch(p)
             }
-            Ok(mut p) => match p.validate() {
-                Ok(()) => {
-                    self.migrated = p.migrate();
-                    if self.migrated == Some(1) {
-                        *self.v1_bytes.get_mut() = Some(text.into_bytes());
-                        self.v1_taken = with_suffix(&self.path, ".v1").symlink_metadata().is_ok();
-                    }
-                    Loaded::Patch(p)
-                }
-                Err(why) => {
-                    self.unreadable = true;
-                    Loaded::Unreadable(format!("{} contradicts itself: {why}", self.path.display()))
-                }
-            },
             Err(e) => {
                 self.unreadable = true;
-                Loaded::Unreadable(format!("cannot parse {}: {e}", self.path.display()))
+                let at = self.path.display();
+                Loaded::Unreadable(match e {
+                    ReadError::Newer(v) => format!(
+                        "{at} is version {v}, newer than this program understands ({PATCH_VERSION})"
+                    ),
+                    ReadError::Contradicts(why) => format!("{at} contradicts itself: {why}"),
+                    ReadError::Syntax(e) => format!("cannot parse {at}: {e}"),
+                })
             }
         }
     }
