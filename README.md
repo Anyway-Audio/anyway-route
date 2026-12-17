@@ -115,6 +115,21 @@ AGPL-3.0-or-later asks of you:
   source code of your changed version as well, even if you never ship a
   copy to them.
 
+What the AGPL does **not** require: it does not make a product's AES70
+control open (a licensee may restrict or remove it), and outside consumer
+products it does not require that the owner can install a changed firmware.
+That openness comes only from the conditions of a commercial licence
+([COMMERCIAL.md](COMMERCIAL.md)) and of the "compatible" label
+([TRADEMARKS.md](TRADEMARKS.md)).
+
+Cielo's control is AES70 only, with no web page, and its device identity
+carries no link to the source. Someone who serves a changed Cielo to remote
+AES70 controllers must still offer those users its source prominently
+(AGPL section 13) by other means: in the product's own user interface, a web
+page it serves, or its documentation. A source address in the device's
+AES70 identity is a planned follow-up; the `aes70-device` crate Cielo is
+built on has no field for it yet.
+
 If your product cannot meet these terms, a commercial licence may be
 available, under conditions that keep the network open: see
 [COMMERCIAL.md](COMMERCIAL.md). The project's names are covered by
