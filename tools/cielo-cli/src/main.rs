@@ -243,6 +243,13 @@ fn input_names(channels: usize) -> Vec<String> {
 }
 
 fn devices() -> ExitCode {
+    // Rust ignores SIGPIPE, so a closed pipe (`cielo devices | head`) would make the listing's
+    // println! panic. A listing ends quietly there, as any command-line tool does.
+    #[cfg(unix)]
+    // SAFETY: signal(2) with SIG_DFL, called once before any other thread is started.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     match paradiso_audio::list_devices() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -294,10 +301,12 @@ fn open_core(
     ))))
 }
 
-/// Says where the patch is, what the AES70 address is and what is stored.
-fn describe(core: &Shared, path: &std::path::Path, addr: SocketAddr) {
-    println!("patch file: {}", path.display());
-    println!("AES70: {addr}");
+/// The lines that say where the patch is, what the AES70 address is and what is stored.
+fn describe_lines(core: &Shared, path: &std::path::Path, addr: SocketAddr) -> Vec<String> {
+    let mut lines = vec![
+        format!("patch file: {}", path.display()),
+        format!("AES70: {addr}"),
+    ];
     let core = lock(core);
     for s in &core.patch().subscriptions {
         let map: Vec<String> = s
@@ -305,7 +314,7 @@ fn describe(core: &Shared, path: &std::path::Path, addr: SocketAddr) {
             .iter()
             .map(|m| format!("{}:{}", m.channel, m.output))
             .collect();
-        println!(
+        lines.push(format!(
             "subscription [{}] {:?} \"{}\" {}{}",
             s.id,
             s.label,
@@ -316,10 +325,10 @@ fn describe(core: &Shared, path: &std::path::Path, addr: SocketAddr) {
                 format!("channel:output {}", map.join(" "))
             },
             if s.enabled { "" } else { " (disabled)" }
-        );
+        ));
     }
     for s in &core.patch().sends {
-        println!(
+        lines.push(format!(
             "send [{}] \"{}\" inputs {:?} to {}:{}{}",
             s.id,
             s.name,
@@ -327,8 +336,38 @@ fn describe(core: &Shared, path: &std::path::Path, addr: SocketAddr) {
             s.group,
             s.port,
             if s.enabled { "" } else { " (disabled)" }
-        );
+        ));
     }
+    lines
+}
+
+/// What the program says at start: the device lines and `describe_lines` first, then the history
+/// the core has made so far (what opening the patch and adopting the devices said). A patch that
+/// could not be read is said at once, on stderr, before anything else.
+struct StartReport {
+    stderr: Vec<String>,
+    stdout: Vec<String>,
+    /// The last history sequence number covered.
+    seen: u64,
+}
+
+fn start_report(core: &Shared, described: Vec<String>) -> StartReport {
+    let events = lock(core).history().since(0);
+    let mut report = StartReport {
+        stderr: Vec::new(),
+        stdout: described,
+        seen: 0,
+    };
+    for e in events {
+        let line = format_line(e.unix_ms, e.subscription, &e.line);
+        if e.subscription == 0 && e.line.starts_with(UNREADABLE) {
+            report.stderr.push(line);
+        } else {
+            report.stdout.push(line);
+        }
+        report.seen = e.seq;
+    }
+    report
 }
 
 /// Asks for a stop at the first Ctrl-C, or when the terminal closes or the program is told to
@@ -468,6 +507,37 @@ async fn start_server(
 /// Where the engine's "notices wait" goes: the AES70 server serving now.
 type NotifySlot = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
 
+/// Binds the AES70 server and says what is said at start, to `out` and `err`: the device
+/// lines, then (once the address is known) the patch file and address lines, then the history
+/// made so far; a patch that could not be read goes to `err` first. When the bind fails, the
+/// same is said without the address lines, and then the failure is returned: the history is
+/// never lost to it. Returns the server and the last history sequence number said.
+async fn bind_and_report(
+    core: &Shared,
+    clock: Clock,
+    addr: SocketAddr,
+    path: &std::path::Path,
+    mut described: Vec<String>,
+    slot: &NotifySlot,
+    (out, err): (&mut dyn std::io::Write, &mut dyn std::io::Write),
+) -> Result<(Running, u64), String> {
+    let bound = start_server(core, clock, addr, slot).await;
+    if let Ok((_, local)) = &bound {
+        described.extend(describe_lines(core, path, *local));
+    }
+    let report = start_report(core, described);
+    for line in &report.stderr {
+        let _ = writeln!(err, "{line}");
+    }
+    for line in &report.stdout {
+        let _ = writeln!(out, "{line}");
+    }
+    match bound {
+        Ok((server, _)) => Ok((server, report.seen)),
+        Err(e) => Err(format!("cannot listen on {addr}: {e}")),
+    }
+}
+
 fn run(run: Run) -> Result<(), String> {
     let path = run.patch.clone().unwrap_or_else(default_path);
     let clock = Clock::new();
@@ -487,16 +557,17 @@ fn run(run: Run) -> Result<(), String> {
     )?;
     adopt_device(&core, run.device.as_deref(), clock.now().1);
     adopt_input_device(&core, run.input_device.as_deref(), clock.now().1);
-    // A patch that could not be read is said first, on stderr.
-    let mut seen = print_new(&core, 0);
+    // What is said at start waits until the AES70 address is known, so that the lines naming
+    // the devices, the patch file and the address come before the history lines.
+    let mut described = Vec::new();
     match (&sound, &device_line) {
-        (Ok(_), Some(line)) => println!("{line}"),
-        (Err(e), _) => println!("device: not available ({e}); trying again"),
+        (Ok(_), Some(line)) => described.push(line.clone()),
+        (Err(e), _) => described.push(format!("device: not available ({e}); trying again")),
         _ => {}
     }
     match &input {
-        Ok(source) => println!("input device: {}", source.description()),
-        Err(e) => println!("input device: not available ({e}); trying again"),
+        Ok(source) => described.push(format!("input device: {}", source.description())),
+        Err(e) => described.push(format!("input device: not available ({e}); trying again")),
     }
     let stop = on_ctrl_c().map_err(|e| format!("cannot catch Ctrl-C: {e}"))?;
 
@@ -507,10 +578,16 @@ fn run(run: Run) -> Result<(), String> {
     rt.block_on(async {
         let addr = SocketAddr::from((run.interface, run.port));
         let slot: NotifySlot = Arc::new(Mutex::new(None));
-        let (server, local) = start_server(&core, clock, addr, &slot)
-            .await
-            .map_err(|e| format!("cannot listen on {addr}: {e}"))?;
-        describe(&core, &path, local);
+        let (server, mut seen) = bind_and_report(
+            &core,
+            clock,
+            addr,
+            &path,
+            described,
+            &slot,
+            (&mut std::io::stdout(), &mut std::io::stderr()),
+        )
+        .await?;
         let notify = {
             let slot = slot.clone();
             Box::new(move || {
@@ -716,6 +793,124 @@ mod tests {
         assert_eq!(stored_input_device(&path).as_deref(), Some("Example Mic"));
         let newest = lock(&core).history().newest(1);
         assert!(newest[0].line.contains("Example Mic"), "{newest:?}");
+    }
+
+    #[test]
+    fn the_lines_naming_device_patch_and_address_come_before_the_history() {
+        let d = dir("start-order");
+        let path = d.0.join("patch.toml");
+        let core: Shared = Arc::new(Mutex::new(Core::open(
+            Store::at(path.clone()),
+            None,
+            "Cielo test",
+            None,
+            vec!["Out 1".into()],
+            true,
+            0,
+            1_000,
+        )));
+        adopt_input_device(&core, Some("Example Mic"), 2_000);
+        let history_len = lock(&core).history().since(0).len();
+        assert!(history_len > 0, "the test needs history made before start");
+        let addr: SocketAddr = "127.0.0.1:65000".parse().unwrap();
+        let mut described = vec!["device: \"Example\" at 48000 Hz".to_string()];
+        described.extend(describe_lines(&core, &path, addr));
+        let report = start_report(&core, described);
+        assert!(report.stderr.is_empty(), "{:?}", report.stderr);
+        let at = |needle: &str| {
+            report
+                .stdout
+                .iter()
+                .position(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("no line with {needle:?}: {:?}", report.stdout))
+        };
+        let (device, file, aes70) = (at("device:"), at("patch file:"), at("AES70: 127.0.0.1"));
+        let first_history = at("Example Mic");
+        assert!(
+            device < file && file < aes70 && aes70 < first_history,
+            "{:?}",
+            report.stdout
+        );
+        assert_eq!(report.stdout.len() - first_history, history_len);
+        assert_eq!(report.seen, lock(&core).history().newest(1)[0].seq);
+    }
+
+    #[test]
+    fn an_unreadable_patch_is_said_on_stderr_not_among_the_start_lines() {
+        let d = dir("start-unreadable");
+        let path = d.0.join("patch.toml");
+        std::fs::write(&path, b"not a patch \xff\xfe").unwrap();
+        let core: Shared = Arc::new(Mutex::new(Core::open(
+            Store::at(path),
+            None,
+            "Cielo test",
+            None,
+            vec!["Out 1".into()],
+            true,
+            0,
+            1_000,
+        )));
+        let report = start_report(&core, vec!["AES70: x".to_string()]);
+        assert!(
+            report.stderr.iter().any(|l| l.contains(UNREADABLE)),
+            "{:?}",
+            report.stderr
+        );
+        assert!(report.stdout.iter().all(|l| !l.contains(UNREADABLE)));
+        assert_eq!(report.stdout[0], "AES70: x");
+    }
+
+    #[test]
+    fn a_bind_that_fails_still_says_the_unreadable_patch_and_the_history_first() {
+        let d = dir("bind-fails");
+        let path = d.0.join("patch.toml");
+        std::fs::write(&path, b"not a patch \xff\xfe").unwrap();
+        let core: Shared = Arc::new(Mutex::new(Core::open(
+            Store::at(path.clone()),
+            None,
+            "Cielo test",
+            None,
+            vec!["Out 1".into()],
+            true,
+            0,
+            1_000,
+        )));
+        lock(&core).say(2_000, 0, "an example history line".to_string());
+        // A port that is taken, on loopback.
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = taken.local_addr().unwrap();
+        let slot: NotifySlot = Arc::new(Mutex::new(None));
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let failed = rt.block_on(async {
+            bind_and_report(
+                &core,
+                Clock::new(),
+                addr,
+                &path,
+                vec!["device: \"Example\"".to_string()],
+                &slot,
+                (&mut out, &mut err),
+            )
+            .await
+            .err()
+        });
+        let failed = failed.expect("the bind fails");
+        assert!(failed.contains("cannot listen on"), "{failed}");
+        let (out, err) = (
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(err).unwrap(),
+        );
+        assert!(err.contains(UNREADABLE), "{err}");
+        assert!(out.starts_with("device: \"Example\"\n"), "{out}");
+        assert!(!out.contains("AES70:"), "no address to say: {out}");
+        assert!(
+            out.contains("an example history line"),
+            "the history is said: {out}"
+        );
     }
 
     #[test]

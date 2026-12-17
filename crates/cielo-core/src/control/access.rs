@@ -13,12 +13,14 @@
 //! Reads are not asked.
 //!
 //! Locks: aes70-device runs the lock methods (LockTotal, LockReadOnly, Unlock) itself, before
-//! any object is called, with no hook to ask. So an `Access` that does not allow locks
-//! (`allows_locks`, false unless said) has every object of the face made not lockable when
-//! the face is built, and no session can lock another out; the root block and the managers
-//! are not lockable in aes70-device already. Objects a host adds after `build_with` must be
-//! made not lockable by it (`Device::set_lockable`). Cielo's engine uses `Open`, which refuses
-//! nothing and leaves locks as they were.
+//! any object is called, with no hook to ask. The device manager, the subscription manager and
+//! the root block are always built not lockable (aes70-device has made them lockable since
+//! 0.1.0-alpha.6; Cielo keeps alpha.5's behaviour, so no controller can lock the whole device).
+//! An `Access` that does not allow locks (`allows_locks`, false unless said) has every object
+//! of the face made not lockable when the face is built, and no session can lock another out.
+//! Objects a host adds after `build_with` must be made not lockable by it
+//! (`Device::set_lockable`). Cielo's engine uses `Open`, which refuses nothing and leaves the
+//! engine's own objects lockable.
 //!
 //! The trait is expected to grow: it is told only the session, not the object or the edit,
 //! which is enough for "may this session write" but not for finer levels.

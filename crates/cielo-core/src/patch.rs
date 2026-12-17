@@ -263,7 +263,33 @@ pub fn check_sdp(sdp: Option<&str>) -> Result<(), PatchError> {
     }
 }
 
+/// Why the text of a patch file was refused by [`Patch::parse_file`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReadError {
+    /// Not TOML, or not the shape of a patch (the parser's own words).
+    Syntax(String),
+    /// A version above [`PATCH_VERSION`].
+    Newer(u32),
+    /// Readable, but it contradicts itself or passes a limit (the reason).
+    Contradicts(String),
+}
+
 impl Patch {
+    /// Reads the text of a patch file: parses it, refuses a newer version, checks every rule
+    /// of the format (`validate`) and brings an older version up to date (`migrate`). Returns
+    /// the patch and the version it was read as when that was older than [`PATCH_VERSION`].
+    /// This is the one door a patch file's bytes come through; the loader and the fuzz target
+    /// both use it, and it never panics on any text.
+    pub fn parse_file(text: &str) -> Result<(Patch, Option<u32>), ReadError> {
+        let mut p: Patch = toml::from_str(text).map_err(|e| ReadError::Syntax(e.to_string()))?;
+        if p.version > PATCH_VERSION {
+            return Err(ReadError::Newer(p.version));
+        }
+        p.validate().map_err(ReadError::Contradicts)?;
+        let was = p.migrate();
+        Ok((p, was))
+    }
+
     pub fn new(name: &str, device: Option<&str>, outputs: Vec<String>) -> Patch {
         Patch {
             version: PATCH_VERSION,
@@ -1145,7 +1171,7 @@ mod tests {
         s.port = SEND_PORT;
         p.add_send(s).unwrap();
         let mut q = p.clone();
-        q.sends[0].group = Ipv4Addr::new(10, 0, 0, 1);
+        q.sends[0].group = Ipv4Addr::new(192, 0, 2, 1);
         assert!(q.validate().unwrap_err().contains("group"));
         let mut q = p.clone();
         q.sends[0].port = 0;
@@ -1170,5 +1196,67 @@ mod tests {
                 .unwrap()
                 .default_send_decided
         );
+    }
+
+    // The one entry that reads a patch file's text (Store::load and the fuzz target use it).
+    // A table of hostile inputs: each must come back as a value, never a panic or a hang.
+    #[test]
+    fn hostile_text_is_refused_or_read_and_never_panics() {
+        let big_sdp = "x".repeat(MAX_SDP + 1);
+        let deep = format!("a = {}1{}", "[".repeat(100_000), "]".repeat(100_000));
+        let nested_tables = format!("[{}]\nx = 1", vec!["a"; 20_000].join("."));
+        let huge_outputs = format!(
+            "version = 2\nname = \"n\"\noutputs = [{}]\n",
+            vec!["\"o\""; 200_000].join(",")
+        );
+        let many_subs: String = (0..5000)
+            .map(|i| {
+                format!(
+                    "[[subscription]]\nid = {}\nlabel = \"l\"\nname = \"n{}\"\nenabled = true\nlast_ptp = false\nredundant_set = 0\n",
+                    i + 1,
+                    i
+                )
+            })
+            .collect();
+        // (what, text, whether it is read). The top-level name, device and input_device have no limit.
+        let cases: Vec<(&str, String, bool)> = vec![
+            ("empty", String::new(), false),
+            ("oversize name", format!("version = 2\nname = \"{}\"\noutputs = []\n", "n".repeat(10_000_000)), true),
+            ("deep array", deep, false),
+            ("tables", nested_tables, false),
+            ("duplicate key", "version = 2\nversion = 2\nname = \"n\"\noutputs = []\n".into(), false),
+            ("duplicate table", "version = 2\nname = \"n\"\noutputs = []\n[send.format]\nencoding = \"L24\"\n[send.format]\nencoding = \"L24\"\n".into(), false),
+            ("huge array", huge_outputs, true),
+            ("too many subscriptions", format!("version = 2\nname = \"n\"\noutputs = []\n{many_subs}"), false),
+            ("oversize sdp", format!("version = 2\nname = \"n\"\noutputs = [\"o\"]\n[[subscription]]\nid = 1\nlabel = \"l\"\nname = \"s\"\nenabled = true\nlast_ptp = false\nredundant_set = 0\n[[subscription.path]]\nendpoint = 1\nsdp = \"{big_sdp}\"\n"), false),
+            ("control character", "version = 2\nname = \"a\\u0000b\"\noutputs = []\n".into(), true),
+            ("version out of range", "version = 99999999999\nname = \"n\"\noutputs = []\n".into(), false),
+            ("negative id", "version = 2\nname = \"n\"\noutputs = []\nlast_id = -1\n".into(), false),
+            ("wrong type", "version = \"2\"\nname = 5\noutputs = 1\n".into(), false),
+            ("nul bytes as text", "\u{0}\u{0}\u{0}".into(), false),
+            ("bom", "\u{feff}version = 2\nname = \"n\"\noutputs = []\n".into(), true),
+        ];
+        for (what, text, may_be_read) in cases {
+            let r = Patch::parse_file(&text);
+            assert_eq!(r.is_ok(), may_be_read, "{what}: {:?}", r.err());
+        }
+    }
+
+    #[test]
+    fn parse_file_reports_which_way_a_file_is_refused() {
+        assert!(matches!(
+            Patch::parse_file("not [toml"),
+            Err(ReadError::Syntax(_))
+        ));
+        assert!(matches!(
+            Patch::parse_file("version = 3\nname = \"n\"\noutputs = []\n"),
+            Err(ReadError::Newer(3))
+        ));
+        assert!(matches!(
+            Patch::parse_file("version = 2\nname = \"n\"\noutputs = []\nlast_id = 0\n[[subscription]]\nid = 1\nlabel = \"l\"\nname = \"s\"\nenabled = true\nlast_ptp = false\nredundant_set = 0\n[[subscription.map]]\noutput = 1\nchannel = 1\n"),
+            Err(ReadError::Contradicts(_))
+        ));
+        let (p, was) = Patch::parse_file("version = 1\nname = \"n\"\noutputs = []\n").unwrap();
+        assert_eq!((p.version, was), (PATCH_VERSION, Some(1)));
     }
 }

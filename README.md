@@ -30,7 +30,7 @@ Control is [AES70](https://www.aes.org/standards/) throughout, using the standar
 
 ### Try it
 
-Building needs the Rust toolchain.
+Building needs Rust 1.88 or later, a C compiler and, on Linux, the ALSA development files (Fedora: `sudo dnf install gcc pkgconf-pkg-config alsa-lib-devel git`; Debian and Ubuntu: `libasound2-dev` in place of `alsa-lib-devel`, not tried). On macOS, Xcode's command line tools.
 
 ```sh
 cargo build --release -p cielo-cli        # makes target/release/cielo
@@ -59,6 +59,15 @@ Cielo is built on two libraries:
 - [Primo Mobile](https://github.com/TheChaseFiore/primo-mobile): AES70 in Rust.
 
 The designs the project is built from are in [docs/design](docs/design): the whole (engine, controller, written definition) and the engine's first build. What that build decided and left open is in [docs/engine-receive-open-items.md](docs/engine-receive-open-items.md).
+
+## Help wanted
+
+The engine has been run against one hardware sender on one small network, on a Mac, and nowhere else ([docs/hardware-test-results.md](docs/hardware-test-results.md)). A report of any of the following, working or not, is the most useful thing you can send:
+
+- **Linux, on hardware.** The engine has never been run on Linux against a real device (CI runs its tests there, on loopback only). Receive a stream from a hardware sender and play it; say the distribution, the kernel and the sound device.
+- **Controllers other than AES70py.** Every patch so far was made with `scripts/bench.py` (AES70py) and one hand-written OCP.1 command. No other AES70 controller has patched the engine. If yours cannot see its endpoints, or a command is refused, that is the report.
+- **Devices not tried.** The only sender tried is one Dante AVIO adapter in AES67 mode, which was also the PTP grandmaster. Other makers' AES67 devices and senders, other grandmasters, other switches (with and without IGMP snooping), and sample rates other than 48 kHz are untried. A hardware receiver of an engine's send has never been tried either.
+- **A long run.** The longest was one hour, wired, and it held a gap of about 1.3 s that was never explained. An 8-hour soak with the dropout counts read at the end (`scripts/bench.py <interface address> counters`) has not been done.
 
 ## What it will and will not do
 

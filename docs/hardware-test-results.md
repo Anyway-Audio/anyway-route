@@ -81,7 +81,7 @@ Reported delay: about 311 ms on both subscriptions.
 
 ### Noticed
 
-- At start, the history lines "joining the last known description" are printed before the lines that name the device, the patch file and the AES70 address.
+- At start, the history lines "joining the last known description" were printed before the lines that name the device, the patch file and the AES70 address. Fixed since: `cielo run` now prints the device, patch file and AES70 lines first, then the history made so far (a test in `tools/cielo-cli` holds the order; not seen again on hardware).
 
 ## Sending: not yet run on hardware
 
@@ -115,8 +115,9 @@ No test at all, on hardware or off it, covers:
 ### What the send thread does that Cielo does not control
 
 Cielo's own code on a send thread allocates nothing, takes no lock and prints nothing, except
-at a caught panic (the reason is stored under a lock). The thread calls Paradiso
-0.1.0-alpha.4's `SendSession::send_next`, which does allocate and lock:
+at a caught panic (the reason is stored under a lock). The thread calls Paradiso's
+`SendSession::send_next`, which does allocate and lock (read on 0.1.0-alpha.4; not read again
+on 0.1.0-beta.2, which Cielo is on now):
 
 - it builds each SAP announcement in a new buffer (`sap::write` returns a `Vec`): at 1, 2, 4,
   8 and 16 s after the session opens, then every 30 s;
