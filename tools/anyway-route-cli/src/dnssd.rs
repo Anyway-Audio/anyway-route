@@ -6,13 +6,13 @@
 //! name, and browses for the other AES70 devices on the network. `--no-announce` turns both off.
 
 use std::collections::BTreeMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use anyway_control_discovery::net::anyway_dns::driver::MdnsConfig;
 use anyway_control_discovery::net::{
     announce_server, Announcement, AnnouncementEnd, AnnouncementState, AnywayEngine, BrowseOptions,
-    DeviceBrowser, DeviceEvent, ServerAnnounceOptions,
+    DeviceBrowser, DeviceEvent, ServerAnnounceOptions, SkipReason,
 };
 use anyway_control_discovery::{DeviceRecord, Transport};
 use anyway_control_net::device::{DeviceHandle, Server};
@@ -89,7 +89,8 @@ async fn report(
         if !skipped_said && !s.skipped.is_empty() {
             skipped_said = true;
             for skipped in &s.skipped {
-                say(format!("not announced by DNS-SD: {skipped:?}"));
+                let l = &skipped.listener;
+                say(skipped_line(l.transport, l.addr, &skipped.reason));
             }
         }
         if s.live && s.instance != said {
@@ -112,6 +113,16 @@ async fn report(
             return;
         }
     }
+}
+
+/// What is said of a listener not announced: which, and why.
+fn skipped_line(transport: Transport, addr: SocketAddr, reason: &SkipReason) -> String {
+    let kind = match transport {
+        Transport::Tcp => "OCP.1 over TCP",
+        Transport::WebSocket => "the WebSocket",
+        _ => "a listener",
+    };
+    format!("not announced by DNS-SD: {kind} on {addr}: {reason}")
 }
 
 /// The browse: the devices held, and the list told each time it changes.
@@ -284,6 +295,17 @@ mod tests {
             ["Desk", "Studio"],
             "ASCII case aside"
         );
+    }
+
+    #[test]
+    fn a_listener_not_announced_is_said_with_its_reason() {
+        let at = "127.0.0.1:8080".parse().unwrap();
+        let line = skipped_line(Transport::WebSocket, at, &SkipReason::NoInterface);
+        assert!(
+            line.starts_with("not announced by DNS-SD: the WebSocket on 127.0.0.1:8080: "),
+            "{line}"
+        );
+        assert!(line.len() > "not announced by DNS-SD: the WebSocket on 127.0.0.1:8080: ".len());
     }
 
     #[test]
