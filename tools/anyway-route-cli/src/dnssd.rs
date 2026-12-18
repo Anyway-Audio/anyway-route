@@ -29,7 +29,8 @@ pub type Say = Arc<dyn Fn(String) + Send + Sync>;
 /// announcement ended).
 pub type Own = Option<Option<String>>;
 
-/// The multicast DNS engine and this engine's own instance name.
+/// The multicast DNS engine and this engine's own instance name. Dropped, it stops multicast
+/// DNS for every handle (see `Drop`).
 pub struct Dnssd {
     pub engine: AnywayEngine,
     own: Arc<watch::Sender<Own>>,
@@ -82,6 +83,17 @@ impl Dnssd {
     }
 }
 
+/// The announcement's and the browse's threads hold clones of the multicast DNS engine and end
+/// on their own time, which may be after the program has ended, their goodbyes unsent: so the
+/// Dnssd, dropped, stops the engine for every handle (`Mdns::shutdown`: the goodbyes are sent,
+/// for at most anyway-dns's `SHUTDOWN_LIMIT`, 1.5 s, and its thread joined). It blocks that
+/// long: drop the last Dnssd off the runtime.
+impl Drop for Dnssd {
+    fn drop(&mut self) {
+        self.engine.mdns().shutdown();
+    }
+}
+
 /// Follows an announcement: says the name each time it is won, and why it ended if not closed.
 /// `own` is the name once live, and known to be none when every listener is skipped; once the
 /// announcement ends it is not known (a restarted server announces again: until that is known,
@@ -113,7 +125,11 @@ async fn report(
             own.send_if_modified(|o| o.is_none() && o.insert(None).is_none());
         }
         if s.stopped {
-            own.send_replace(None);
+            // Closed by its owner: a restarted server announces again, so the own name is not
+            // known until then. Ended otherwise (its thread panicked, the engine refused): no
+            // other announcement comes, and nothing of this engine is announced.
+            let closed = matches!(s.ended, None | Some(AnnouncementEnd::Closed));
+            own.send_replace(if closed { None } else { Some(None) });
             if let Some(why) = ended_line(s.ended.as_ref()) {
                 say(why);
             }
@@ -533,8 +549,8 @@ mod tests {
         assert!(task.is_finished());
         assert_eq!(
             *own_rx.borrow_and_update(),
-            None,
-            "an ended announcement holds no name"
+            Some(None),
+            "ended, not closed: nothing of this engine is announced, and none will be"
         );
         assert_eq!(
             lines.lock().unwrap().clone(),
@@ -545,5 +561,78 @@ mod tests {
             ]
         );
         assert_eq!(ended_line(Some(&AnnouncementEnd::Closed)), None);
+    }
+
+    /// The own name `report` leaves once an announcement, live as "Studio", ends with `ended`.
+    async fn own_after(ended: AnnouncementEnd) -> Own {
+        let mut s = AnnouncementState::default();
+        s.instance = Some("Studio".into());
+        s.live = true;
+        let (state, state_rx) = watch::channel(s.clone());
+        let own = Arc::new(watch::channel::<Own>(None).0);
+        let (say, _) = sayer();
+        let task = tokio::spawn(report(state_rx, own.clone(), say));
+        settle().await;
+        assert_eq!(*own.borrow(), Some(Some("Studio".into())));
+        s.live = false;
+        s.stopped = true;
+        s.ended = Some(ended);
+        state.send_replace(s);
+        settle().await;
+        assert!(task.is_finished());
+        let after = own.borrow().clone();
+        after
+    }
+
+    #[tokio::test]
+    async fn an_announcement_whose_thread_panicked_leaves_the_list_free_to_go_on() {
+        // Panicked: no announcement follows while the server runs on. Known none, so the
+        // browse tells its list (it would hold it forever while not known).
+        let panicked = own_after(AnnouncementEnd::Panicked("boom".into())).await;
+        assert_eq!(panicked, Some(None));
+        // Closed by its owner (a server restarting): not known until the next one is live.
+        assert_eq!(own_after(AnnouncementEnd::Closed).await, None);
+
+        // And the browse, given "known none" after holding, tells every device.
+        let (events, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (own, own_rx) = watch::channel::<Own>(Some(Some("Studio".into())));
+        let lists: Arc<std::sync::Mutex<Vec<Vec<String>>>> = Arc::default();
+        let l = lists.clone();
+        let (say, _) = sayer();
+        let _task = tokio::spawn(browse(Fake(rx), own_rx, say, move |list| {
+            l.lock()
+                .unwrap()
+                .push(list.into_iter().map(|e| e.name).collect())
+        }));
+        events.send(DeviceEvent::Found(tcp("Kitchen", 11))).unwrap();
+        settle().await;
+        own.send_replace(panicked);
+        events.send(DeviceEvent::Found(tcp("Desk", 12))).unwrap();
+        settle().await;
+        assert_eq!(lists.lock().unwrap().last().unwrap(), &["Desk", "Kitchen"]);
+    }
+
+    #[test]
+    fn a_dnssd_dropped_stops_multicast_dns_for_every_handle() {
+        let (say, _) = sayer();
+        // Needs a multicast DNS socket (port 5353, shared); where none can be had, nothing to
+        // test.
+        let Ok(d) = Dnssd::start(say) else {
+            eprintln!("multicast DNS could not start here: not tested");
+            return;
+        };
+        let other = d.engine.clone();
+        assert!(other.mdns().stats().is_ok(), "running");
+        let t = std::time::Instant::now();
+        drop(d);
+        assert!(
+            other.mdns().stats().is_err(),
+            "stopped, though a clone is held"
+        );
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(3),
+            "bounded: {:?}",
+            t.elapsed()
+        );
     }
 }
