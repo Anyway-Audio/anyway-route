@@ -266,7 +266,7 @@ pub enum Action {
         name: Option<String>,
         last_ptp: Option<bool>,
     },
-    /// Rule 14: store this as the second path's description (paths[1]).
+    /// Rule 14: store this as the second path's description (`paths[1]`).
     RememberSecond {
         id: u32,
         sdp: String,
@@ -331,7 +331,7 @@ struct Sub {
     last_ptp: bool,
     map: Vec<MapEntry>,
     two_paths: bool,
-    /// Rule 14: what paths[1].sdp parses to, if it is for the subscription's name.
+    /// Rule 14: what `paths[1].sdp` parses to (its name is not looked at).
     second: Option<StreamInfo>,
     /// Rule 14: set by update when `second` changed, for upsert to join again.
     second_changed: bool,
