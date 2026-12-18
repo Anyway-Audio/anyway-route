@@ -4,7 +4,7 @@ What has been run against real hardware, and what has not. Each entry says what 
 
 ## 2026-12-13: first run against a hardware sender
 
-**Setup.** The engine (`anyway-route run`, built from main after pull request 3, on `aes70-device` 0.1.0-alpha.4 and Paradiso 0.1.0-alpha.3) on a Mac laptop, playing on the built-in speakers. The sender was a Dante AVIO USB-C adapter in AES67 mode, sending a two-channel L24 48 kHz stream with 1 ms packets, announced over SAP; it was also the PTP grandmaster. One managed switch between them. The laptop was wired through a 2.5 Gb USB adapter, and on 6 GHz Wi-Fi to the same network for the Wi-Fi run. A second stream, a 1 kHz tone at -80 dBFS from `paradiso send` on the same laptop, stood in for a sender that can be stopped and started. The engine was patched with `scripts/bench.py`.
+**Setup.** The engine (`anyway-route run`, built from main after pull request 3, on `anyway-control-device` 0.1.0-alpha.4 and Paradiso 0.1.0-alpha.3) on a Mac laptop, playing on the built-in speakers. The sender was a Dante AVIO USB-C adapter in AES67 mode, sending a two-channel L24 48 kHz stream with 1 ms packets, announced over SAP; it was also the PTP grandmaster. One managed switch between them. The laptop was wired through a 2.5 Gb USB adapter, and on 6 GHz Wi-Fi to the same network for the Wi-Fi run. A second stream, a 1 kHz tone at -80 dBFS from `paradiso send` on the same laptop, stood in for a sender that can be stopped and started. The engine was patched with `scripts/bench.py`.
 
 The adapter's stream carried digital silence, so "receiving" below means the engine's own state and history, not sound that was listened to or measured.
 
@@ -88,7 +88,7 @@ Reported delay: about 311 ms on both subscriptions.
 The engine's sends are tested only on one machine's own network interface, with a
 test tone for a source and a second engine receiving on the same machine. Not yet run:
 
-- a send from a real sound device's input (`paradiso_audio::Input` and the capture delay of 25 ms);
+- a send from a real sound device's input (`anyway_stream_audio::Input` and the capture delay of 25 ms);
 - a send timed by a real PTP master, a grandmaster changing, or the clock stepping;
 - a hardware receiver (a Dante device in AES67 mode, Dante Controller listing the stream);
 - the Wi-Fi refusal on a real Wi-Fi interface, and the recovery when a cable is plugged in;

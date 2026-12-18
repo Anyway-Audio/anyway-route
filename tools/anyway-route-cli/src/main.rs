@@ -24,8 +24,8 @@ use anyway_route::runner::{Runner, SinkOpener};
 use anyway_route::send_runner::SessionSends;
 use anyway_route::sink::{DeviceSink, Sink};
 use anyway_route::source::{DeviceSource, SoundSource, SourceOpener};
+use anyway_stream::browse::Lookup;
 use clap::{Args, Parser, Subcommand};
-use paradiso::browse::Lookup;
 
 /// Where this program's source is: AGPL-3.0-or-later section 13 asks that
 /// users who control it over a network are offered the source of the version
@@ -269,7 +269,7 @@ fn devices() -> ExitCode {
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
-    match paradiso_audio::list_devices() {
+    match anyway_stream_audio::list_devices() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("anyway-route: cannot list the devices: {e}");

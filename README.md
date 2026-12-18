@@ -133,7 +133,7 @@ control it over a network points that at the source of the changed version,
 and must still offer it prominently to everyone controlling it remotely, for
 example in the product's own user interface or a web page it serves. A
 source address that the AES70 interface itself reports is a planned
-follow-up; the `aes70-device` crate Anyway Route is built on has no field for it
+follow-up; the `anyway-control-device` crate Anyway Route is built on has no field for it
 yet.
 
 If your product cannot meet these terms, a commercial licence may be

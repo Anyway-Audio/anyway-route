@@ -6,9 +6,9 @@
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use paradiso::net::local_now_ns;
-use paradiso_audio::mixer::{feed_state, FeedState, Mixer, MixerCommand, MAX_FEEDS};
-use paradiso_audio::{AddError, FeedConfig, FeedId, Output, PlayerStats};
+use anyway_stream::net::local_now_ns;
+use anyway_stream_audio::mixer::{feed_state, FeedState, Mixer, MixerCommand, MAX_FEEDS};
+use anyway_stream_audio::{AddError, FeedConfig, FeedId, Output, PlayerStats};
 
 /// One sound device playing up to [`MAX_FEEDS`] feeds, each by its map.
 pub trait Sink: Send {

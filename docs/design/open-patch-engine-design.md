@@ -219,7 +219,7 @@ Part of what a subscription is; built after the multicast path works. Between en
 ## Carried to piece 2 from the review of piece 1 (2026-12-13)
 
 Piece 1 is built on Paradiso branch sessions-in-library (b0bd00a, 5 commits on 13949fa, 171 tests):
-`paradiso::receive_session::ReceiveSession`, `paradiso::send_session::SendSession`, crate `paradiso-audio`.
+`anyway_stream::receive_session::ReceiveSession`, `anyway_stream::send_session::SendSession`, crate `anyway-stream-audio`.
 The engine's design must deal with what the reviewer found these types lack for a long-lived process:
 - the receive thread treats every socket error as "try again": a lasting error spins it, and a dead thread is invisible (no is-running, no error channel);
 - `lock().unwrap()` on the receiver's counters: one panic there poisons every later `stats()`;

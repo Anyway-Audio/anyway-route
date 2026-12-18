@@ -3,52 +3,6 @@
 version = 4
 
 [[package]]
-name = "aes70-controller"
-version = "0.1.0-alpha.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b802bd32f4ac2d249773f314bef61485f576128d3b5923364ac327e64ab6f5f"
-dependencies = [
- "aes70-model",
- "aes70-ocp1",
-]
-
-[[package]]
-name = "aes70-device"
-version = "0.1.0-alpha.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6865a77021317568b347ea4401fd11c5b9959a29c25bc10b426aafc9e1fce7d2"
-dependencies = [
- "aes70-model",
- "aes70-ocp1",
-]
-
-[[package]]
-name = "aes70-model"
-version = "0.1.0-alpha.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4705a58a39938d76e8c5d8dcf7618b61bd05dba659c9c9c7ec7819bf8659e14f"
-
-[[package]]
-name = "aes70-net"
-version = "0.1.0-alpha.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec77b310b78cc453ad2b939309d72fa5fcb1a2cc0dcd2bf71717db391503fe43"
-dependencies = [
- "aes70-controller",
- "aes70-device",
- "tokio",
-]
-
-[[package]]
-name = "aes70-ocp1"
-version = "0.1.0-alpha.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c352f04580eb627192140710f7f3251615757ca71bf7f0b0fb6b46f9b24d1da4"
-dependencies = [
- "aes70-model",
-]
-
-[[package]]
 name = "alsa"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -121,13 +75,72 @@ dependencies = [
 ]
 
 [[package]]
+name = "anyway-control-client"
+version = "0.1.0-alpha.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "70fc9d518748822cc60654a902c3e04608761bbac9bcba209ba4e3ab4532261b"
+dependencies = [
+ "anyway-control-model",
+ "anyway-control-ocp1",
+]
+
+[[package]]
+name = "anyway-control-device"
+version = "0.1.0-alpha.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ff95e08bf10c4294e802fc7a525f4e9d5f3d3d322605b40f400fbc161fa654e6"
+dependencies = [
+ "anyway-control-model",
+ "anyway-control-ocp1",
+]
+
+[[package]]
+name = "anyway-control-model"
+version = "0.1.0-alpha.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e3dd2ce13edb0ec981da46c12aaf969445d6190be78ae6e5b921ae92d18d620"
+
+[[package]]
+name = "anyway-control-net"
+version = "0.1.0-alpha.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a9a04beb3df1078848a5d15b453402d37e4c3b89ae6b23aff4fe02c524990d9c"
+dependencies = [
+ "anyway-control-client",
+ "anyway-control-device",
+ "if-addrs",
+ "tokio",
+]
+
+[[package]]
+name = "anyway-control-ocp1"
+version = "0.1.0-alpha.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b104484718eee0c09b67346caed2f76bcb7e35c235e1352ccbba082d0b559fec"
+dependencies = [
+ "anyway-control-model",
+]
+
+[[package]]
+name = "anyway-dns"
+version = "0.1.0-beta.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3f1f17d258d1e1edec8c2096c68558a1cde6286cc9835fd563242169ede8991"
+dependencies = [
+ "if-addrs",
+ "libc",
+ "socket2 0.5.10",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "anyway-route"
 version = "0.1.0-alpha.1"
 dependencies = [
- "aes70-device",
+ "anyway-control-device",
  "anyway-route-core",
- "paradiso",
- "paradiso-audio",
+ "anyway-stream",
+ "anyway-stream-audio",
  "tokio",
 ]
 
@@ -136,11 +149,11 @@ name = "anyway-route-cli"
 version = "0.1.0-alpha.1"
 dependencies = [
  "anyway-route",
+ "anyway-stream",
+ "anyway-stream-audio",
  "clap",
  "ctrlc",
  "libc",
- "paradiso",
- "paradiso-audio",
  "tokio",
 ]
 
@@ -148,14 +161,47 @@ dependencies = [
 name = "anyway-route-core"
 version = "0.1.0-alpha.1"
 dependencies = [
- "aes70-controller",
- "aes70-device",
- "aes70-net",
+ "anyway-control-client",
+ "anyway-control-device",
+ "anyway-control-net",
+ "anyway-stream-proto",
  "libc",
- "paradiso-proto",
  "serde",
  "tokio",
  "toml",
+]
+
+[[package]]
+name = "anyway-stream"
+version = "0.1.0-beta.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d45c7a5bea67dd41eb62a17e6e55336a8e5a692f61b9084b25a6e348248dc1a"
+dependencies = [
+ "anyway-dns",
+ "anyway-stream-proto",
+ "if-addrs",
+ "libc",
+ "socket2 0.5.10",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "anyway-stream-audio"
+version = "0.1.0-beta.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4aed4bc10cd229e64391b07bccaa5ac986797f308f6b928c60752b16e347a688"
+dependencies = [
+ "anyway-stream",
+ "cpal",
+]
+
+[[package]]
+name = "anyway-stream-proto"
+version = "0.1.0-beta.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f548677811831614f38be8e00cf18be4374ab53fffbb14eb22eacfd4855bdf8b"
+dependencies = [
+ "anyway-dns",
 ]
 
 [[package]]
@@ -690,50 +736,6 @@ name = "once_cell_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
-
-[[package]]
-name = "paradiso"
-version = "0.1.0-beta.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d359e9af43db8993d27880bf89069079d929bd4a721e3d8950fed2a7865a3ea7"
-dependencies = [
- "if-addrs",
- "libc",
- "paradiso-dns",
- "paradiso-proto",
- "socket2 0.5.10",
- "windows-sys 0.59.0",
-]
-
-[[package]]
-name = "paradiso-audio"
-version = "0.1.0-beta.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "76fb93f0977424a5f505117b447ba40169ae9b6700633b8572e42143b7e9b811"
-dependencies = [
- "cpal",
- "paradiso",
-]
-
-[[package]]
-name = "paradiso-dns"
-version = "0.1.0-beta.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "49e9d0153cac509322b497495d12671b9cc1743ac1bfa892570c4edc3b9ffe12"
-dependencies = [
- "if-addrs",
- "libc",
- "socket2 0.5.10",
-]
-
-[[package]]
-name = "paradiso-proto"
-version = "0.1.0-beta.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1853a62d69c9c2e9f8c589a0868f826fdac9fe9eae1fe6f06f0b70f30f1fe78f"
-dependencies = [
- "paradiso-dns",
-]
 
 [[package]]
 name = "pin-project-lite"

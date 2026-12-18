@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Chase Fiore
 
 //! The face, driven by a real AES70 controller over TCP on 127.0.0.1: Primo Mobile's
-//! `aes70-controller` with `aes70-net`'s client, not the device-side peer the engine's own tests
+//! `anyway-control-client` with `anyway-control-net`'s client, not the device-side peer the engine's own tests
 //! use. A bare core, no engine, no sound device, no stream and no multicast: only a listener on
 //! loopback and a client of it. What a person's controller does first: connect, find the objects,
 //! list the endpoints, add one, change its channel map, read the counters and the history, and
@@ -14,14 +14,14 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use aes70_controller::generated::OcaMediaTransportApplicationProxy;
-use aes70_controller::model::{
+use anyway_control_client::generated::OcaMediaTransportApplicationProxy;
+use anyway_control_client::model::{
     OcaIODirection, OcaMediaStreamCastMode, OcaMediaStreamEndpoint, OcaMediaStreamEndpointState,
     OcaMultiMap, OcaPortID, OcaSecurityType,
 };
-use aes70_controller::ocp1::{Decode, Params, Reader};
-use aes70_controller::{generic, Call, Caller, Limits};
-use aes70_net::controller::{connect_tcp, Client};
+use anyway_control_client::ocp1::{Decode, Params, Reader};
+use anyway_control_client::{generic, Call, Caller, Limits};
+use anyway_control_net::controller::{connect_tcp, Client};
 use anyway_route_core::control::adaptation::{self, Adaptation};
 use anyway_route_core::control::extension::{
     self, CounterEntry, HistoryEntry, EVENT_HISTORY_ADDED, GET_COUNTERS, GET_HISTORY,

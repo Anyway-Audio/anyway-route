@@ -8,16 +8,18 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use aes70_device::generated::{OcaMediaTransportApplication, OcaNetworkApplication, OcaRoot};
-use aes70_device::model::{
+use anyway_control_device::generated::{
+    OcaMediaTransportApplication, OcaNetworkApplication, OcaRoot,
+};
+use anyway_control_device::model::{
     oca_media_transport_application as mta, OcaCounter, OcaCounterSet, OcaIODirection, OcaMap,
     OcaMediaFrameFormat, OcaMediaStreamCastMode, OcaMediaStreamEndpoint,
     OcaMediaStreamEndpointCommand as Command, OcaMediaStreamEndpointState as EpState,
     OcaMediaStreamEndpointStatus, OcaMediaStreamMode, OcaMultiMap, OcaPort, OcaPortID,
     OcaSecurityType, OcaStatus, OCA_MEDIA_TRANSPORT_APPLICATION,
 };
-use aes70_device::{impl_object, Context};
-use paradiso_proto::sdp::Sdp;
+use anyway_control_device::{impl_object, Context};
+use anyway_stream_proto::sdp::Sdp;
 
 use super::access::Access;
 use super::adaptation::{self, Adaptation};
@@ -443,12 +445,12 @@ impl OcaNetworkApplication for Transport {
         Ok(ROLE.to_string())
     }
 
-    /// The block holding it, as aes70-device's agents answer.
+    /// The block holding it, as anyway-control-device's agents answer.
     fn get_owner(&mut self, cx: &mut Context<'_>) -> Result<u32, OcaStatus> {
         Ok(cx.tree().parent(cx.this()).unwrap_or(0))
     }
 
-    /// From the root block's member down to it, the root block not in it, as aes70-device's
+    /// From the root block's member down to it, the root block not in it, as anyway-control-device's
     /// agents answer.
     fn get_path(&mut self, cx: &mut Context<'_>) -> Result<(Vec<String>, Vec<u32>), OcaStatus> {
         let tree = cx.tree();

@@ -6,16 +6,19 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-publish = false
+homepage = "https://anyway.audio"
+readme = "README.md"
+keywords = ["aes67", "aes70", "audio", "routing", "patch"]
+categories = ["multimedia::audio", "command-line-utilities"]
 
 [[bin]]
 name = "anyway-route"
 path = "src/main.rs"
 
 [dependencies]
-anyway-route = { path = "../../crates/anyway-route" }
-paradiso = "=0.1.0-beta.2"
-paradiso-audio = "=0.1.0-beta.2"
+anyway-route = { path = "../../crates/anyway-route", version = "=0.1.0-alpha.1" }
+anyway-stream = "=0.1.0-beta.3"
+anyway-stream-audio = "=0.1.0-beta.3"
 clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3", features = ["termination"] }
 tokio = { version = "1", features = ["rt", "time", "macros"] }

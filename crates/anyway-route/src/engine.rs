@@ -24,11 +24,11 @@ use anyway_route_core::send_state::{
     SendRules, SendSpec,
 };
 use anyway_route_core::store::{LockError, StoreLock};
-use paradiso::browse::{Browser, Lookup, StreamEvent};
-use paradiso::net::{self, local_now_ns};
-use paradiso::ordinary_clock::Role;
-use paradiso::proto::ptp::ClockIdentity;
-use paradiso::ptp_service::PtpService;
+use anyway_stream::browse::{Browser, Lookup, StreamEvent};
+use anyway_stream::net::{self, local_now_ns};
+use anyway_stream::ordinary_clock::Role;
+use anyway_stream::proto::ptp::ClockIdentity;
+use anyway_stream::ptp_service::PtpService;
 
 use crate::discover::{Discover, DiscoveryStart};
 use crate::runner::Runner;
@@ -75,7 +75,9 @@ pub fn send_ptp_state(role: Role, locked: bool) -> PtpState {
     match role {
         Role::Master => PtpState::Serving,
         Role::Follower if locked => PtpState::Following,
+        // `Role` is `#[non_exhaustive]`: a role this program does not know is not a lock.
         Role::Follower | Role::Listening => PtpState::Unlocked,
+        _ => PtpState::Unlocked,
     }
 }
 
@@ -193,6 +195,8 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
             StreamEvent::LeftOut { left_out, .. } => {
                 core.left_out(unix_ms, &left_out.name, &left_out.to_string());
             }
+            // An event this program does not know (the enum is `#[non_exhaustive]`): not acted on.
+            _ => {}
         }
     }
     flush(core, &mut streams);
@@ -364,7 +368,7 @@ impl Pass {
             self.sap_full_said = true;
             self.say(format!(
                 "{} SAP sessions are held: new ones are not looked at until some go",
-                paradiso::discovery::MAX_SESSIONS
+                anyway_stream::discovery::MAX_SESSIONS
             ));
         }
     }
@@ -902,13 +906,47 @@ mod tests {
     use anyway_route_core::patch::{MapEntry, PathEntry, Subscription};
     use anyway_route_core::resolve::{Fine, Report};
     use anyway_route_core::store::Store;
-    use paradiso::browse::StreamEvent;
-    use paradiso::discovery::Directory;
-    use paradiso::proto::sap;
-    use paradiso::proto::sdp::StreamInfo;
-    use paradiso::ravenna::RavennaSession;
+    use anyway_stream::browse::StreamEvent;
+    use anyway_stream::browse::{SessionKey, Via};
+    use anyway_stream::discovery::Directory;
+    use anyway_stream::proto::sap;
+    use anyway_stream::proto::sdp::LeftOut;
+    use anyway_stream::proto::sdp::StreamInfo;
+    use std::net::IpAddr;
 
     use super::*;
+
+    /// What `StreamEvent::from_ravenna` makes of a listed RAVENNA session (`RavennaSession` is
+    /// `#[non_exhaustive]`, so a test cannot build one): one Found per stream, then one LeftOut
+    /// for each over a limit.
+    fn ravenna_events(
+        name: &str,
+        address: Ipv4Addr,
+        streams: Vec<StreamInfo>,
+        left_out: Vec<LeftOut>,
+    ) -> Vec<StreamEvent> {
+        let key = SessionKey::Ravenna {
+            session: name.to_string(),
+            address,
+        };
+        let via = Via::Ravenna {
+            session: name.to_string(),
+        };
+        let from = IpAddr::V4(address);
+        let found = streams.into_iter().map(|stream| StreamEvent::Found {
+            stream,
+            from,
+            via: via.clone(),
+            key: key.clone(),
+        });
+        let left_out = left_out.into_iter().map(|left_out| StreamEvent::LeftOut {
+            left_out,
+            from,
+            via: via.clone(),
+            key: key.clone(),
+        });
+        found.chain(left_out).collect()
+    }
 
     struct Dir(PathBuf);
     impl Dir {
@@ -1040,18 +1078,15 @@ mod tests {
         let sap_stream = directory
             .handle_packet(&announce("Channel One", 1, &["239.69.7.3"]), 0)
             .expect("added");
-        let listed = RavennaSession {
-            name: "Studio Mix".into(),
-            address: device,
-            port: 554,
-            sdp: String::new(),
-            left_out: Vec::new(),
-            streams: vec![StreamInfo {
+        let mut events = ravenna_events(
+            "Studio Mix",
+            device,
+            vec![StreamInfo {
                 destination: Ipv4Addr::new(239, 69, 7, 4),
                 ..sap_stream_info(&sap_stream)
             }],
-        };
-        let mut events = StreamEvent::from_ravenna(&listed);
+            Vec::new(),
+        );
         events.extend(StreamEvent::from_sap(sap_stream));
         take_events(&mut core, 0, 1_000, &mut events);
         core.add(10, 1_010, sub("Channel One")).unwrap();
@@ -1152,18 +1187,17 @@ mod tests {
                 0,
             )
             .map(|e| match e {
-                paradiso::discovery::Event::Added(s) | paradiso::discovery::Event::Removed(s) => s,
+                anyway_stream::discovery::Event::Added(s)
+                | anyway_stream::discovery::Event::Removed(s) => s,
+                _ => unreachable!("an event this test does not make"),
             })
             .expect("added");
-        let listed = RavennaSession {
-            name: "Studio Mix".into(),
-            address: Ipv4Addr::new(192, 0, 2, 9),
-            port: 554,
-            sdp: String::new(),
-            left_out: big.left_out,
-            streams: Vec::new(),
-        };
-        let mut events = StreamEvent::from_ravenna(&listed);
+        let mut events = ravenna_events(
+            "Studio Mix",
+            Ipv4Addr::new(192, 0, 2, 9),
+            Vec::new(),
+            big.left_out,
+        );
         assert!(
             matches!(events.as_slice(), [StreamEvent::LeftOut { .. }]),
             "{events:?}"
@@ -1195,11 +1229,11 @@ mod tests {
         assert_eq!(said(&core, 0).len(), 1);
     }
 
-    fn sap_stream_info(event: &paradiso::discovery::Event) -> StreamInfo {
+    fn sap_stream_info(event: &anyway_stream::discovery::Event) -> StreamInfo {
         match event {
-            paradiso::discovery::Event::Added(s) | paradiso::discovery::Event::Removed(s) => {
-                s.streams[0].clone()
-            }
+            anyway_stream::discovery::Event::Added(s)
+            | anyway_stream::discovery::Event::Removed(s) => s.streams[0].clone(),
+            _ => unreachable!("an event this test does not make"),
         }
     }
 
@@ -1232,7 +1266,7 @@ mod tests {
     use crate::runner::SinkOpener;
     use crate::send_runner::SourceCheck;
     use crate::sink::{Sink, TestSink};
-    use paradiso::ptp_service::Serve;
+    use anyway_stream::ptp_service::Serve;
 
     #[derive(Default)]
     struct World {

@@ -48,7 +48,7 @@
 
 use std::collections::BTreeMap;
 
-use paradiso_proto::sdp::{RefClock, Sdp, StreamInfo};
+use anyway_stream_proto::sdp::{RefClock, Sdp, StreamInfo};
 
 use crate::patch::{MapEntry, Subscription, MAX_CHANNELS};
 

@@ -11,9 +11,9 @@
 //! device manager every setter (name, role, user inventory code, enabled, message, logging).
 //! Reads are not asked.
 //!
-//! Locks: aes70-device runs the lock methods (LockTotal, LockReadOnly, Unlock) itself, before
+//! Locks: anyway-control-device runs the lock methods (LockTotal, LockReadOnly, Unlock) itself, before
 //! any object is called, with no hook to ask. The device manager, the subscription manager and
-//! the root block are always built not lockable (aes70-device has made them lockable since
+//! the root block are always built not lockable (anyway-control-device has made them lockable since
 //! 0.1.0-alpha.6; Anyway Route keeps alpha.5's behaviour, so no controller can lock the whole device).
 //! An `Access` that does not allow locks (`allows_locks`, false unless said) has every object
 //! of the face made not lockable when the face is built, and no session can lock another out.
@@ -29,8 +29,8 @@
 //! session refused with the status Primo answers); the card service's subnet filter closes a
 //! connection at accept, before any session exists, and is not this seam.
 
-use aes70_device::model::OcaStatus;
-use aes70_device::SessionId;
+use anyway_control_device::model::OcaStatus;
+use anyway_control_device::SessionId;
 
 pub trait Access: Send + Sync {
     /// Ok if the session may make an edit; else the status to answer. `None` is a request that

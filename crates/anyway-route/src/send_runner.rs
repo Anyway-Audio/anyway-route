@@ -30,12 +30,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use anyway_route_core::send_state::{Close, SendClock, SendReport, SendSpec};
-use paradiso::clock::ClockModel;
-use paradiso::net::{local_now_ns, system_tai_ns};
-use paradiso::proto::sdp::StreamInfo;
-use paradiso::ptp_service::PtpService;
-use paradiso::realtime::promote_current_thread;
-use paradiso::send_session::{SendConfig, SendSession};
+use anyway_stream::clock::ClockModel;
+use anyway_stream::net::{local_now_ns, system_tai_ns};
+use anyway_stream::proto::sdp::StreamInfo;
+use anyway_stream::ptp_service::PtpService;
+use anyway_stream::realtime::promote_current_thread;
+use anyway_stream::send_session::{SendConfig, SendSession};
 
 use crate::source::{SendFeed, SoundSource, SourceOpener};
 
@@ -425,10 +425,10 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use crate::discover::{Discover, SapOnly};
-    use paradiso::browse::{SessionKey, StreamEvent};
-    use paradiso::clock::MediaClock;
-    use paradiso::net;
-    use paradiso::send_session::PacketSource;
+    use anyway_stream::browse::{SessionKey, StreamEvent};
+    use anyway_stream::clock::MediaClock;
+    use anyway_stream::net;
+    use anyway_stream::send_session::PacketSource;
 
     use super::*;
     use crate::source::ToneSource;
@@ -742,7 +742,7 @@ mod tests {
 
     impl SapLog {
         fn listen(interface: Ipv4Addr, session_id: u64) -> SapLog {
-            use paradiso::proto::sap;
+            use anyway_stream::proto::sap;
             SapLog {
                 socket: net::open_receiver(sap::MULTICAST, sap::PORT, interface, true).unwrap(),
                 session_id,
@@ -751,7 +751,7 @@ mod tests {
         }
 
         fn during(&mut self, wait: Duration) {
-            use paradiso::proto::sap::SapPacket;
+            use anyway_stream::proto::sap::SapPacket;
             let began = Instant::now();
             let mut buf = [0u8; 4096];
             while began.elapsed() < wait {

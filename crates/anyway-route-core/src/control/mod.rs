@@ -19,10 +19,12 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
-use aes70_device::model::object_numbers::SUBSCRIPTION_MANAGER;
-use aes70_device::model::{OcaDeviceGenericState, OcaDeviceOperationalState, OcaStatus, OcaString};
-use aes70_device::{Device, DeviceInfo, DeviceManagerHook, Handle, Limits, SessionId};
-use aes70_net::device::{serve_tcp, Server};
+use anyway_control_device::model::object_numbers::SUBSCRIPTION_MANAGER;
+use anyway_control_device::model::{
+    OcaDeviceGenericState, OcaDeviceOperationalState, OcaStatus, OcaString,
+};
+use anyway_control_device::{Device, DeviceInfo, DeviceManagerHook, Handle, Limits, SessionId};
+use anyway_control_net::device::{serve_tcp, Server};
 
 use crate::core::Notice;
 use crate::send_state::DeviceState;
@@ -34,7 +36,7 @@ pub use transport::Transport;
 /// The port controllers connect to when none is given.
 pub const DEFAULT_PORT: u16 = 65000;
 
-/// Rules this face follows that neither the AES70 model nor aes70-device settles, one entry
+/// Rules this face follows that neither the AES70 model nor anyway-control-device settles, one entry
 /// per rule; do not present them as settled.
 pub const PROVISIONAL: &[&str] = &[
     "the extension's class ID is OcaAgent's (1.2), then 65535, then the reserved byte 0 and the three organisation ID bytes packed into two 16-bit fields, then the class index 1: the layout follows the model's OcaClassAuthorityID (sentinel, reserved, organisation ID); the sentinel value and the packing are not confirmed against the text of the standard",
@@ -56,7 +58,7 @@ pub const PROVISIONAL: &[&str] = &[
     "an output endpoint's map is read as the send's sources: stream channels 1 to n, each once, n at most 8, each port an input port; its external ID given to AddEndpoint is not used, nor its adaptation data unless the host takes a send's address from it (the sound card)",
     "a send's adaptation data given to AddEndpoint, for a host that reads it: \"anyway-route-send 1\", \"name: \" (not used: the label names the send), then optional \"group: \" (a.b.c.d or a.b.c.d:port), \"port: \", \"session: \" (1 to 4294967295) and \"identity: \" (not used), each once; numbers are plain decimal digits (no sign, no leading zero); malformed text is ParameterError; a group that is not multicast or that Paradiso refuses or keeps (224.0.0.0/24 and 224.0.1.0/24, the control blocks; 239.255.255.255 and 224.2.127.254, SAP), a port 0, 319, 320 or 9875, or session 0 is ParameterOutOfRange",
     "every call that changes what a controller sees (the transport's endpoint edits and ResetEndpointCounterSet, RepickSendGroup, every device manager setter) asks the face's Access with the request's session before its input is checked; an Access that does not allow locks has the face's objects built not lockable; Anyway Route's engine uses Open, which refuses nothing and allows locks",
-    "the transport object answers GetOwner and GetPath as aes70-device's agents do: the block holding it (the root block, 100), and a path from the root block's member down that leaves the root block out",
+    "the transport object answers GetOwner and GetPath as anyway-control-device's agents do: the block holding it (the root block, 100), and a path from the root block's member down that leaves the root block out",
     "ErrorHalt's error codes are Anyway Route's own: 1 a name conflict, 2 a format the engine cannot play, 3 a send's format the engine cannot send, 4 a send's address another origin announces, 5 a send halted because another origin announces its name (the sound card's, with strict names)",
     "a send's endpoint status: disabled reads NotReady, opening Connected, sending Running, an unsendable format ErrorHalt 3, a conflict ErrorHalt 4, a name conflict with strict names ErrorHalt 5, and every other state (no network, needs a wired network, no PTP clock, no input device, an input beyond the device's, failed) Ready",
     "GetMaxChannelsPerEndpoint answers one number for both directions, a subscription's 64; a send takes at most 8, and a ninth channel in a send's map is ParameterOutOfRange",
@@ -121,13 +123,13 @@ pub fn build_with(core: SharedHost, clock: Clock, access: Arc<dyn Access>) -> Fa
         )
         .expect("a new device's root block takes members");
     // The device manager, the subscription manager and the root block are never lockable, as
-    // in aes70-device 0.1.0-alpha.5 (alpha.6 made them lockable): a controller must not be able
+    // in anyway-control-device 0.1.0-alpha.5 (alpha.6 made them lockable): a controller must not be able
     // to lock the whole device. The engine's own objects lock as before under `Open`.
     for ono in [manager.ono(), SUBSCRIPTION_MANAGER, root.ono()] {
         device.set_lockable(ono, false);
     }
     if !locks {
-        // aes70-device runs the lock methods with no hook to ask: no object is lockable, so
+        // anyway-control-device runs the lock methods with no hook to ask: no object is lockable, so
         // no session can lock another out.
         let all: Vec<u32> = device.tree().objects().collect();
         for ono in all {
@@ -167,7 +169,7 @@ impl DeviceManagerHook for NameHook {
         Ok(name)
     }
 
-    // The other setters keep aes70-device's answer (NotImplemented) for a session that may
+    // The other setters keep anyway-control-device's answer (NotImplemented) for a session that may
     // edit; one that may not is told so first.
     fn set_device_role(
         &mut self,

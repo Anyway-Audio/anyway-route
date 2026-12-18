@@ -6,24 +6,27 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-publish = false
+homepage = "https://anyway.audio"
+readme = "README.md"
+keywords = ["aes67", "aes70", "audio", "routing", "patch"]
+categories = ["multimedia::audio", "network-programming"]
 
 [dependencies]
-paradiso-proto = "=0.1.0-beta.2"
+anyway-stream-proto = "=0.1.0-beta.3"
 
 # Already in the lock file (through other crates); here for flock on a Unix system.
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.191"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
-aes70-device = "=0.1.0-alpha.6"
-aes70-net = { version = "=0.1.0-alpha.6", features = ["device"] }
+anyway-control-device = "=0.1.0-alpha.7"
+anyway-control-net = { version = "=0.1.0-alpha.7", features = ["device"] }
 tokio = { version = "1", features = ["rt", "sync"] }
 
 [dev-dependencies]
-aes70-device = { version = "=0.1.0-alpha.6", features = ["test-support"] }
+anyway-control-device = { version = "=0.1.0-alpha.7", features = ["test-support"] }
 # A real controller, Primo Mobile's, as a client of the face over loopback TCP
 # (tests/real_controller.rs).
-aes70-controller = "=0.1.0-alpha.6"
-aes70-net = { version = "=0.1.0-alpha.6", features = ["controller", "device"] }
+anyway-control-client = "=0.1.0-alpha.7"
+anyway-control-net = { version = "=0.1.0-alpha.7", features = ["controller", "device"] }
 tokio = { version = "1", features = ["rt", "net", "time"] }

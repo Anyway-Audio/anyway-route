@@ -5,7 +5,7 @@
 //! engine and the sound card's service (owner ruling D12: the card's output-endpoint rules are
 //! Anyway Route's sending rules). docs/aes70.md, "Sends", has them in words.
 //!
-//! How the card design's proposal (card-aes70-device-design.md, 3.3 and 3.6) lands on these
+//! How the card design's proposal (card-anyway-control-device-design.md, 3.3 and 3.6) lands on these
 //! rules, which Anyway Route had already published when it was written:
 //! - its fine states 8 sending, 9 waiting for the clock, 10 sending free-running and 11
 //!   withdrawn are a send's fine states 1 sending, 5 no PTP clock, 1 with flag 2 (own clock)
@@ -17,7 +17,7 @@
 //!   packets" and 4 "Source gaps"; "Reopens" has no counter (a send's counters start from zero
 //!   at each open).
 
-use aes70_device::model::{
+use anyway_control_device::model::{
     OcaIODirection, OcaMediaFrameFormat, OcaMediaStreamCastMode, OcaMediaStreamEndpoint,
     OcaMediaStreamEndpointState as EpState, OcaMediaStreamEndpointStatus, OcaMediaStreamMode,
     OcaMultiMap, OcaPortID, OcaSecurityType, OcaStatus,

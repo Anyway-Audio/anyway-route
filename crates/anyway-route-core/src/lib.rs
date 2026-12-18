@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Chase Fiore
 
 //! Anyway Route's core: the patch, the patch file, the event history, the resolver and the AES70 face.
-//! Nothing here depends on a particular operating system: the face serves over TCP with aes70-net (on tokio),
+//! Nothing here depends on a particular operating system: the face serves over TCP with anyway-control-net (on tokio),
 //! which builds for the desktop and mobile systems alike.
 
 pub mod control;

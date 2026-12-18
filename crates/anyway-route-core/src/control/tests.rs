@@ -9,7 +9,7 @@ use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use aes70_device::model::{
+use anyway_control_device::model::{
     oca_media_transport_application as mta, oca_network_application as na,
     oca_subscription_manager as sm, EventId, MethodId, OcaClassID, OcaClassIdentification,
     OcaCounter, OcaCounterSet, OcaDeviceGenericState, OcaDeviceOperationalState, OcaEvent,
@@ -18,12 +18,12 @@ use aes70_device::model::{
     OcaMediaStreamEndpointState as EpState, OcaMediaStreamEndpointStatus, OcaMediaStreamMode,
     OcaMultiMap, OcaNotificationDeliveryMode, OcaPort, OcaPortID, OcaStatus, PropertyId,
 };
-use aes70_device::ocp1::{decode_pdu, from_bytes, to_bytes, Pdu, PropertyChangedRaw};
-use aes70_device::testing::Peer;
-use aes70_device::{Device, Handle};
-use paradiso_proto::pcm::Encoding;
-use paradiso_proto::ptp::ClockIdentity;
-use paradiso_proto::sdp::{RefClock, StreamInfo};
+use anyway_control_device::ocp1::{decode_pdu, from_bytes, to_bytes, Pdu, PropertyChangedRaw};
+use anyway_control_device::testing::Peer;
+use anyway_control_device::{Device, Handle};
+use anyway_stream_proto::pcm::Encoding;
+use anyway_stream_proto::ptp::ClockIdentity;
+use anyway_stream_proto::sdp::{RefClock, StreamInfo};
 
 use super::adaptation::{self, Adaptation};
 use super::extension::{
@@ -147,8 +147,8 @@ fn endpoint(name: &str, map: &[(u16, u16)], set: u16) -> OcaMediaStreamEndpoint 
         channel_map: OcaMultiMap(map.iter().map(|&(c, o)| (c, out(o))).collect()),
         alignment_level: 0.0,
         current_stream_mode: transport::no_stream_mode(),
-        security_type: aes70_device::model::OcaSecurityType::None,
-        stream_cast_mode: aes70_device::model::OcaMediaStreamCastMode::Unknown,
+        security_type: anyway_control_device::model::OcaSecurityType::None,
+        stream_cast_mode: anyway_control_device::model::OcaMediaStreamCastMode::Unknown,
         adaptation_data: adaptation::write(&Adaptation {
             name: name.to_string(),
             identity: None,
@@ -218,7 +218,7 @@ fn subscribe(p: &mut Peer, dev: &mut Device, emitter: u32, event: EventId) {
     let () = p
         .call(
             dev,
-            aes70_device::model::object_numbers::SUBSCRIPTION_MANAGER,
+            anyway_control_device::model::object_numbers::SUBSCRIPTION_MANAGER,
             sm::ADD_SUBSCRIPTION2,
             &(
                 OcaEvent {
@@ -1254,7 +1254,7 @@ fn text_over_the_limits_is_refused_and_not_stored() {
 /// MAX_TEXT four-byte characters, every description MAX_SDP bytes, 64 outputs each fed. Per
 /// endpoint: label 1020 bytes, external ID 1020, adaptation data (name 1020, identity 1020,
 /// description 4096, about 40 of header), map 64 x 5, about 70 of fixed fields: about 8.6 KB;
-/// 64 endpoints: about 550 KB, well under aes70-device's 1 MiB queue and PDU limits.
+/// 64 endpoints: about 550 KB, well under anyway-control-device's 1 MiB queue and PDU limits.
 #[test]
 fn the_largest_patch_answers_get_endpoints_under_a_mebibyte() {
     use crate::patch::{MAX_SDP, MAX_SUBSCRIPTIONS, MAX_TEXT};
@@ -1355,7 +1355,7 @@ fn an_endpoint_whose_stream_has_too_many_channels_is_refused_and_not_stored() {
 
 #[test]
 fn a_device_name_set_over_aes70_is_saved_in_the_patch() {
-    use aes70_device::model::object_numbers::DEVICE_MANAGER;
+    use anyway_control_device::model::object_numbers::DEVICE_MANAGER;
     let d = Dir::new("device-name");
     let core = open(&d);
     let (mut dev, _, _, mut p, _) = face(&core);
@@ -1379,7 +1379,7 @@ fn a_device_name_set_over_aes70_is_saved_in_the_patch() {
 
 #[test]
 fn a_device_name_the_patch_cannot_hold_is_refused_and_not_saved() {
-    use aes70_device::model::object_numbers::DEVICE_MANAGER;
+    use anyway_control_device::model::object_numbers::DEVICE_MANAGER;
     let d = Dir::new("device-name-bad");
     let core = open(&d);
     let (mut dev, _, _, mut p, _) = face(&core);
@@ -1410,7 +1410,7 @@ fn a_device_name_the_patch_cannot_hold_is_refused_and_not_saved() {
 
 #[test]
 fn a_device_name_that_cannot_be_saved_answers_device_error_and_is_not_kept() {
-    use aes70_device::model::object_numbers::DEVICE_MANAGER;
+    use anyway_control_device::model::object_numbers::DEVICE_MANAGER;
     let d = Dir::new("device-name-not-saved");
     let core = open(&d);
     let (mut dev, _, _, mut p, _) = face(&core);
@@ -1426,7 +1426,7 @@ fn a_device_name_that_cannot_be_saved_answers_device_error_and_is_not_kept() {
 
 #[test]
 fn setting_the_device_name_it_already_has_writes_no_history() {
-    use aes70_device::model::object_numbers::DEVICE_MANAGER;
+    use anyway_control_device::model::object_numbers::DEVICE_MANAGER;
     let d = Dir::new("device-name-same");
     let core = open(&d);
     let (mut dev, _, _, mut p, _) = face(&core);
@@ -1598,7 +1598,7 @@ fn sent(packets: u64, generation: u64) -> SendReport {
     }
 }
 
-const DEVICE_MANAGER: u32 = aes70_device::model::object_numbers::DEVICE_MANAGER;
+const DEVICE_MANAGER: u32 = anyway_control_device::model::object_numbers::DEVICE_MANAGER;
 const GET_OPERATIONAL_STATE: MethodId = MethodId {
     level: 3,
     index: 23,
@@ -2170,7 +2170,7 @@ fn a_send_on_a_network_that_is_not_wired_is_flagged_high_latency_when_allowed() 
 
 #[test]
 fn operational_state_follows_device_states() {
-    use aes70_device::model::oca_device_manager as dm;
+    use anyway_control_device::model::oca_device_manager as dm;
     let d = Dir::new("send-operational");
     let core = open_sending(&d);
     let (mut dev, t, _, mut p, handles) = face(&core);

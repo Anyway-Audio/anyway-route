@@ -5,9 +5,9 @@ use std::fs;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 
-use paradiso_proto::pcm::Encoding;
-use paradiso_proto::ptp::ClockIdentity;
-use paradiso_proto::sdp::{RefClock, StreamInfo};
+use anyway_stream_proto::pcm::Encoding;
+use anyway_stream_proto::ptp::ClockIdentity;
+use anyway_stream_proto::sdp::{RefClock, StreamInfo};
 
 use super::*;
 use crate::patch::{Format, PathEntry, SEND_PORT};
