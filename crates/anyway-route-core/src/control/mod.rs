@@ -42,6 +42,7 @@ pub const DEFAULT_PORT: u16 = 65000;
 pub const PROVISIONAL: &[&str] = &[
     "the extension's class ID is OcaAgent's (1.2), then 65535, then the reserved byte 0 and the three organisation ID bytes packed into two 16-bit fields, then the class index 1: the layout follows the model's OcaClassAuthorityID (sentinel, reserved, organisation ID); the sentinel value and the packing are not confirmed against the text of the standard",
     "ORGANISATION_ID (FF FF FF) is a placeholder, not registered with the IEEE",
+    "a subscription's flag 512 (resyncing): set while receiving when the playout jumped 3 times or more in the last 10 s, cleared below that or when it stops receiving, said in the history both ways",
     "the extension's member IDs and wire layouts are Anyway Route's own, one rule per member below; members added keep the IDs of those before them",
     "the extension's method 3.1 GetStates and property 3.1 States",
     "the extension's method 3.2 GetHistory and event 3.1 HistoryAdded",

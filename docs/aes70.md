@@ -396,7 +396,7 @@ A state:
 |---|---|---|
 | Endpoint ID | u32 | The subscription |
 | Fine state | u8 | 0 disabled, 1 missing, 2 found, 3 receiving, 4 conflict, 5 format mismatch, 6 no output device, 7 no outputs |
-| Flags | u16 | 1 unit replaced, 2 renamed, 4 clock holdover, 8 clock changed, 16 on the stream's own clock, 32 second path not played, 64 another source carries its name (the engine stays with the stream it receives), 128 first path down, 256 second path down |
+| Flags | u16 | 1 unit replaced, 2 renamed, 4 clock holdover, 8 clock changed, 16 on the stream's own clock, 32 second path not played, 64 another source carries its name (the engine stays with the stream it receives), 128 first path down, 256 second path down, 512 resyncing: receiving, but the playout jumped 3 times or more in the last 10 s (see "Resyncing", below) |
 | Stream name | string | |
 | Identity | string | Empty when not known |
 | Last heard | u64 | When a packet last arrived, in milliseconds since 1970; 0 = never |
@@ -559,6 +559,26 @@ was started without `--web`, and when the listener is bound to every interface (
 A server that stopped (its listener failed) is started again by the engine, and may then be
 bound to another port (with `--web 0`); every session ended with the server that stopped, so
 the WebURL is never raised: a controller reads it again when it connects again.
+
+### Resyncing
+
+A subscription can be receiving, every packet arriving, and still not play steadily: its playout
+jumps its read position to where the stream says it should be (a **resync**, counted in
+GetCounters' Resyncs) when it finds itself far from it. One resync now and then is a clock step
+or a restart. Many in a row are not: the sound device and the stream disagree on time by more
+than the playout can steer (measured on ALSA's `null` device, which has no clock: hundreds a
+second, the audio broken up throughout), and a controller must not show such a subscription as
+playing cleanly. So, by this **provisional** rule:
+
+- While a subscription is receiving, the flag **512 (resyncing)** is set when its playout
+  jumped **3 times or more within the last 10 s**, with the line `resyncing: N resyncs in the
+  last 10 s`. It is cleared once fewer than 3 jumps fall within the last 10 s, with the line
+  `playing steadily again`, and when the subscription stops receiving (without a line: the new
+  state says why).
+- The States property is raised when the flag is set or cleared, as for every flag, so a
+  controller is told without reading the counts.
+- The jumps are counted as the engine reads the session's counts (every pass, about every
+  100 ms): a jump is seen at most that late.
 
 ### Dropouts in the history
 
@@ -758,6 +778,7 @@ settles them. They may change:
 
 - the extension's class ID is OcaAgent's (1.2), then 65535, then the reserved byte 0 and the three organisation ID bytes packed into two 16-bit fields, then the class index 1: the layout follows the model's OcaClassAuthorityID (sentinel, reserved, organisation ID); the sentinel value and the packing are not confirmed against the text of the standard
 - ORGANISATION_ID (FF FF FF) is a placeholder, not registered with the IEEE
+- a subscription's flag 512 (resyncing): set while receiving when the playout jumped 3 times or more in the last 10 s, cleared below that or when it stops receiving, said in the history both ways
 - the extension's member IDs and wire layouts are Anyway Route's own, one rule per member below; members added keep the IDs of those before them
 - the extension's method 3.1 GetStates and property 3.1 States
 - the extension's method 3.2 GetHistory and event 3.1 HistoryAdded
