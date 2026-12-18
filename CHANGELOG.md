@@ -32,6 +32,13 @@ listed at its end.
 
 ### Changed (dependencies)
 
+- `anyway-control-device`, `anyway-control-net` and
+  `anyway-control-client` move to `=0.1.0-alpha.8` (no change to their API),
+  the release that publishes `anyway-control-discovery`;
+  `anyway-control-net` now with its feature `web`, which brings
+  `tokio-tungstenite` 0.30.0 and `httparse`. `anyway-route-cli` depends on
+  `anyway-control-net` itself, for the web listener's options.
+
 - The dependencies move to the new names: `paradiso` is `anyway-stream`,
   `paradiso-audio` is `anyway-stream-audio` and `paradiso-proto` is
   `anyway-stream-proto`, all `=0.1.0-beta.3` (from beta.2); `aes70-device`,
@@ -170,6 +177,21 @@ is written or looked for first.
   honours it takes the stream from Cielo's address only.
 
 ### Added
+
+- **`anyway-route run --web <port>`** serves a web listener on that port
+  of the `--interface` address (anyway-control-net's, feature `web`): the
+  routing page's files from `--page <dir>` (read once at start, from
+  memory after; `.gz` files served gzipped; without `--page`, a page that
+  says how to get the real one) and AES70 over WebSocket at `/`, one more
+  session of the same device. Peers: loopback and the local subnet
+  (anyway-control-net's default). The WebSocket opens for any `http://`
+  page of the local network (`OriginPolicy::LocalNetwork`), so that a page
+  served by one engine reaches the others: anyway-control-net takes a list
+  of allowed origins only once, at start, while engines come and go
+  (Provisional). A start line gives the page's address. In the core,
+  `control::serve_on` serves the face on a `control::Listen` (TCP and an
+  optional web listener) and answers a `control::Served`, with the device's
+  handle.
 
 - **What the routing page needs, on the extension** (class version 3,
   Provisional; `docs/aes70.md`, "What the engine sees on the network"):

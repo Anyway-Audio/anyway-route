@@ -12,6 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use anyway_control_net::device::ListenerKind;
+use anyway_control_net::web::{OriginPolicy, WebOptions};
 use anyway_route::core::control;
 use anyway_route::core::core::{lock, Core, NewPatch, Shared};
 use anyway_route::core::resolve::RETRY_MS;
@@ -26,6 +28,8 @@ use anyway_route::sink::{DeviceSink, Sink};
 use anyway_route::source::{DeviceSource, SoundSource, SourceOpener};
 use anyway_stream::browse::Lookup;
 use clap::{Args, Parser, Subcommand};
+
+mod page;
 
 /// Where this program's source is: AGPL-3.0-or-later section 13 asks that
 /// users who control it over a network are offered the source of the version
@@ -105,6 +109,14 @@ struct Run {
     /// The AES70 port
     #[arg(long, default_value_t = 65000)]
     port: u16,
+    /// Serve the routing page, and AES70 over WebSocket, on this port of the --interface
+    /// address (to the local network only)
+    #[arg(long)]
+    web: Option<u16>,
+    /// The folder holding the routing page's files, served by --web (read once, at start);
+    /// without it, a page that says how to get the real one
+    #[arg(long, requires = "web")]
+    page: Option<PathBuf>,
     /// The engine's name, for a new patch
     #[arg(long, default_value = "Anyway Route engine")]
     name: String,
@@ -129,6 +141,42 @@ impl Run {
                 }
             },
         }
+    }
+
+    /// The web listener's options for `files`: anyway-control-net's rules, but for the pages
+    /// that may open the WebSocket: any page of the local network (`OriginPolicy::LocalNetwork`),
+    /// so that a page served by one engine reaches every other. The list of other engines'
+    /// origins (`OriginPolicy::Listed`) is taken once, when the listener starts, and engines come
+    /// and go while it runs. See docs/aes70.md, "Connecting".
+    fn web_options(files: &'static [anyway_control_net::web::File]) -> WebOptions {
+        let mut options = WebOptions::new(files);
+        options.origin_policy = OriginPolicy::LocalNetwork;
+        options
+    }
+
+    /// The page's files and the start lines that say what they are; the help page without
+    /// `--page`, nothing without `--web`.
+    fn page(&self) -> Result<(Option<WebOptions>, Vec<String>), String> {
+        if self.web.is_none() {
+            return Ok((None, Vec::new()));
+        }
+        let Some(dir) = &self.page else {
+            let said = "page: none given (--page); a page that says how to get it is served";
+            return Ok((Some(Run::web_options(&page::HELP)), vec![said.to_string()]));
+        };
+        let loaded = page::load(dir).map_err(|e| format!("--page: {e}"))?;
+        let mut lines = vec![format!(
+            "page: {} files from {}",
+            loaded.files.len(),
+            dir.display()
+        )];
+        lines.extend(
+            loaded
+                .left_out
+                .iter()
+                .map(|l| format!("page: left out {l}")),
+        );
+        Ok((Some(Run::web_options(loaded.files)), lines))
     }
 
     fn lookup(&self) -> Lookup {
@@ -326,12 +374,17 @@ fn open_core(
 }
 
 /// The lines that say where the patch is, what the AES70 address is and what is stored.
-fn describe_lines(core: &Shared, path: &std::path::Path, addr: SocketAddr) -> Vec<String> {
+fn describe_lines(core: &Shared, path: &std::path::Path, bound: Bound) -> Vec<String> {
     let mut lines = vec![
         format!("patch file: {}", path.display()),
-        format!("AES70: {addr}"),
+        format!("AES70: {}", bound.tcp),
         format!("source (AGPL-3.0-or-later): {SOURCE}"),
     ];
+    if let Some(web) = bound.web {
+        lines.push(format!(
+            "web: http://{web}/ (the routing page; AES70 over WebSocket at ws://{web}/)"
+        ));
+    }
     let core = lock(core);
     for s in &core.patch().subscriptions {
         let map: Vec<String> = s
@@ -475,7 +528,7 @@ async fn keep_serving<F, Fut>(
     mut start: F,
     say: impl Fn(String),
     stop: Arc<AtomicBool>,
-    addr: SocketAddr,
+    addr: String,
     retry: Duration,
 ) where
     F: FnMut() -> Fut,
@@ -515,18 +568,54 @@ async fn keep_serving<F, Fut>(
     }
 }
 
+/// Where the AES70 server listens: OCP.1 over TCP, and the web listener when `--web` asks.
+#[derive(Clone)]
+struct Listening {
+    tcp: SocketAddr,
+    web: Option<(SocketAddr, WebOptions)>,
+}
+
+impl Listening {
+    /// What `cannot listen on` names.
+    fn shown(&self) -> String {
+        match &self.web {
+            None => self.tcp.to_string(),
+            Some((web, _)) => format!("{} and {web}", self.tcp),
+        }
+    }
+}
+
+/// The addresses the server got (a port 0 asked for is the system's choice).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Bound {
+    tcp: SocketAddr,
+    web: Option<SocketAddr>,
+}
+
 /// Builds the control face and serves it; the engine's notices go to it through `slot`.
 async fn start_server(
     core: &Shared,
     clock: Clock,
-    addr: SocketAddr,
+    listening: &Listening,
     slot: &NotifySlot,
-) -> std::io::Result<(Running, SocketAddr)> {
+) -> std::io::Result<(Running, Bound)> {
     let face = control::build(core.clone(), Arc::new(move || clock.now()));
-    let (server, notify) = control::serve(face, core.clone(), addr).await?;
-    let local = server.local_addr();
-    *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(notify);
-    Ok((Box::pin(server.run()), local))
+    let listen = control::Listen {
+        tcp: listening.tcp,
+        web: listening.web.clone(),
+    };
+    let served = control::serve_on(face, core.clone(), listen).await?;
+    let bound = Bound {
+        tcp: served.server.local_addr(),
+        web: served
+            .server
+            .bound()
+            .iter()
+            .find(|b| b.kind == ListenerKind::WebSocket)
+            .map(|b| b.addr),
+    };
+    *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(served.notify);
+    Ok((Box::pin(served.server.run()), bound))
 }
 
 /// Where the engine's "notices wait" goes: the AES70 server serving now.
@@ -540,13 +629,13 @@ type NotifySlot = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
 async fn bind_and_report(
     core: &Shared,
     clock: Clock,
-    addr: SocketAddr,
+    listening: &Listening,
     path: &std::path::Path,
     mut described: Vec<String>,
     slot: &NotifySlot,
     (out, err): (&mut dyn std::io::Write, &mut dyn std::io::Write),
 ) -> Result<(Running, u64), String> {
-    let bound = start_server(core, clock, addr, slot).await;
+    let bound = start_server(core, clock, listening, slot).await;
     if let Ok((_, local)) = &bound {
         described.extend(describe_lines(core, path, *local));
     }
@@ -559,7 +648,7 @@ async fn bind_and_report(
     }
     match bound {
         Ok((server, _)) => Ok((server, report.seen)),
-        Err(e) => Err(format!("cannot listen on {addr}: {e}")),
+        Err(e) => Err(format!("cannot listen on {}: {e}", listening.shown())),
     }
 }
 
@@ -659,6 +748,8 @@ fn run(run: Run) -> Result<(), String> {
         Ok(source) => described.push(format!("input device: {}", source.description())),
         Err(e) => described.push(format!("input device: not available ({e}); trying again")),
     }
+    let (web, page_lines) = run.page()?;
+    described.extend(page_lines);
     let stop = on_ctrl_c().map_err(|e| format!("cannot catch Ctrl-C: {e}"))?;
 
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -667,11 +758,18 @@ fn run(run: Run) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     rt.block_on(async {
         let addr = SocketAddr::from((run.interface, run.port));
+        let listening = Listening {
+            tcp: addr,
+            web: web.map(|options| {
+                let port = run.web.unwrap_or_default();
+                (SocketAddr::from((run.interface, port)), options)
+            }),
+        };
         let slot: NotifySlot = Arc::new(Mutex::new(None));
         let (server, mut seen) = bind_and_report(
             &core,
             clock,
-            addr,
+            &listening,
             &path,
             described,
             &slot,
@@ -692,15 +790,16 @@ fn run(run: Run) -> Result<(), String> {
                 let core = core.clone();
                 move |line: String| lock(&core).say(clock.now().1, 0, line)
             };
+            let shown = listening.shown();
             tokio::spawn(keep_serving(
                 server,
                 move || {
-                    let (core, slot) = (core.clone(), slot.clone());
-                    async move { Ok(start_server(&core, clock, addr, &slot).await?.0) }
+                    let (core, slot, listening) = (core.clone(), slot.clone(), listening.clone());
+                    async move { Ok(start_server(&core, clock, &listening, &slot).await?.0) }
                 },
                 say,
                 stop.clone(),
-                addr,
+                shown,
                 Duration::from_millis(RETRY_MS),
             ))
         };
@@ -975,7 +1074,14 @@ mod tests {
         assert!(history_len > 0, "the test needs history made before start");
         let addr: SocketAddr = "127.0.0.1:65000".parse().unwrap();
         let mut described = vec!["device: \"Example\" at 48000 Hz".to_string()];
-        described.extend(describe_lines(&core, &path, addr));
+        described.extend(describe_lines(
+            &core,
+            &path,
+            Bound {
+                tcp: addr,
+                web: None,
+            },
+        ));
         let report = start_report(&core, described);
         assert!(report.stderr.is_empty(), "{:?}", report.stderr);
         let at = |needle: &str| {
@@ -1054,7 +1160,10 @@ mod tests {
             bind_and_report(
                 &core,
                 Clock::new(),
-                addr,
+                &Listening {
+                    tcp: addr,
+                    web: None,
+                },
                 &path,
                 vec!["device: \"Example\"".to_string()],
                 &slot,
@@ -1075,6 +1184,64 @@ mod tests {
         assert!(
             out.contains("an example history line"),
             "the history is said: {out}"
+        );
+    }
+
+    #[test]
+    fn web_takes_a_port_and_page_needs_web() {
+        let base = ["run", "--interface", "192.0.2.10"];
+        let with = |extra: &[&str]| parse(&[&base[..], extra].concat());
+        let Command::Run(plain) = with(&[]).unwrap().command else {
+            panic!("not run")
+        };
+        assert_eq!((plain.web, plain.page.as_deref()), (None, None));
+        assert!(plain.page().unwrap().0.is_none(), "no web listener");
+        assert!(
+            with(&["--page", "somewhere"]).is_err(),
+            "--page needs --web"
+        );
+        let Command::Run(web) = with(&["--web", "8080"]).unwrap().command else {
+            panic!("not run")
+        };
+        assert_eq!(web.web, Some(8080));
+        let (options, lines) = web.page().unwrap();
+        let options = options.expect("a web listener");
+        assert_eq!(options.files.len(), 1, "the help page");
+        assert_eq!(options.origin_policy, OriginPolicy::LocalNetwork);
+        assert!(lines[0].starts_with("page: none given"), "{lines:?}");
+        let Command::Run(missing) = with(&["--web", "8080", "--page", "/no/such/page/dir"])
+            .unwrap()
+            .command
+        else {
+            panic!("not run")
+        };
+        let e = missing.page().expect_err("refused");
+        assert!(e.starts_with("--page: cannot read "), "{e}");
+    }
+
+    #[test]
+    fn the_web_line_says_the_page_and_its_websocket() {
+        let d = dir("web-line");
+        let path = d.0.join("patch.toml");
+        let core: Shared = Arc::new(Mutex::new(Core::open(
+            Store::at(path.clone()),
+            None,
+            "Anyway Route test",
+            None,
+            vec!["Out 1".into()],
+            true,
+            0,
+            1_000,
+        )));
+        let bound = Bound {
+            tcp: "192.0.2.10:65000".parse().unwrap(),
+            web: Some("192.0.2.10:8080".parse().unwrap()),
+        };
+        let lines = describe_lines(&core, &path, bound);
+        assert_eq!(lines[1], "AES70: 192.0.2.10:65000");
+        assert_eq!(
+            lines[3],
+            "web: http://192.0.2.10:8080/ (the routing page; AES70 over WebSocket at ws://192.0.2.10:8080/)"
         );
     }
 
@@ -1201,13 +1368,13 @@ mod tests {
             let said = said.clone();
             move |line: String| said.lock().unwrap().push(line)
         };
-        let addr = SocketAddr::from(([192, 0, 2, 10], 65000));
+        let addr = SocketAddr::from(([192, 0, 2, 10], 65000)).to_string();
         let serving = tokio::spawn(keep_serving(
             failed,
             start,
             say,
             stop.clone(),
-            addr,
+            addr.clone(),
             Duration::from_millis(10),
         ));
         tokio::time::sleep(Duration::from_millis(300)).await;

@@ -19,6 +19,8 @@ path = "src/main.rs"
 anyway-route = { path = "../../crates/anyway-route", version = "=0.1.0-alpha.1" }
 anyway-stream = "=0.1.0-beta.3"
 anyway-stream-audio = "=0.1.0-beta.3"
+# The web listener's options (--web, --page); the same version anyway-route-core serves with.
+anyway-control-net = { version = "=0.1.0-alpha.8", features = ["web"] }
 clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3", features = ["termination"] }
 tokio = { version = "1", features = ["rt", "time", "macros"] }

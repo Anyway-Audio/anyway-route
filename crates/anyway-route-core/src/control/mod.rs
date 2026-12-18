@@ -24,7 +24,8 @@ use anyway_control_device::model::{
     OcaDeviceGenericState, OcaDeviceOperationalState, OcaStatus, OcaString,
 };
 use anyway_control_device::{Device, DeviceInfo, DeviceManagerHook, Handle, Limits, SessionId};
-use anyway_control_net::device::{serve_tcp, Server};
+use anyway_control_net::device::{DeviceHandle, Server};
+use anyway_control_net::web::WebOptions;
 
 use crate::core::Notice;
 use crate::send_state::DeviceState;
@@ -300,14 +301,45 @@ pub fn announce<H: Host>(
     }
 }
 
-/// Serves it; returns the server to run and a function the engine calls when notices wait (it
-/// wakes a task that calls announce through DeviceHandle::with). Must be called inside a tokio
-/// runtime, which runs that task.
+/// Where the face is served: OCP.1 over TCP, and, when given, a web listener (anyway-control-net's,
+/// feature `web`) serving a page's files and AES70 over WebSocket on one HTTP port. Both admit
+/// peers on loopback and the local subnet only (anyway-control-net's default peer filter).
+pub struct Listen {
+    pub tcp: SocketAddr,
+    pub web: Option<(SocketAddr, WebOptions)>,
+}
+
+/// A face being served: the server to run, a handle to its device (for an announcement, say),
+/// and the function the engine calls when notices wait.
+pub struct Served {
+    pub server: Server,
+    pub handle: DeviceHandle,
+    pub notify: Box<dyn Fn() + Send>,
+}
+
+/// Serves it over TCP on `addr`; returns the server to run and a function the engine calls when
+/// notices wait (it wakes a task that calls announce through DeviceHandle::with). Must be called
+/// inside a tokio runtime, which runs that task.
 pub async fn serve<H: Host + 'static>(
     face: Face,
     core: Arc<Mutex<H>>,
     addr: SocketAddr,
 ) -> io::Result<(Server, Box<dyn Fn() + Send>)> {
+    let listen = Listen {
+        tcp: addr,
+        web: None,
+    };
+    let served = serve_on(face, core, listen).await?;
+    Ok((served.server, served.notify))
+}
+
+/// As `serve`, on the listeners of `listen`: every listener feeds the one device, so a session
+/// over WebSocket is one more session of the same face. Nothing stays bound when one cannot be.
+pub async fn serve_on<H: Host + 'static>(
+    face: Face,
+    core: Arc<Mutex<H>>,
+    listen: Listen,
+) -> io::Result<Served> {
     let Face {
         mut device,
         transport,
@@ -318,13 +350,18 @@ pub async fn serve<H: Host + 'static>(
     device.with(extension, |x, _| {
         x.set_wake(Arc::new(move || for_extension.notify_one()))
     });
-    let (server, handle) = serve_tcp(device, addr).await?;
+    let mut builder = Server::builder(device).tcp(listen.tcp);
+    if let Some((addr, options)) = listen.web {
+        builder = builder.web(addr, options);
+    }
+    let (server, handle) = builder.start().await?;
     let woken = wake.clone();
+    let announcer = handle.clone();
     tokio::spawn(async move {
         loop {
             woken.notified().await;
             let core = core.clone();
-            let told = handle
+            let told = announcer
                 .with(move |d| announce(d, (transport, extension), &core))
                 .await;
             // The server has stopped.
@@ -335,7 +372,11 @@ pub async fn serve<H: Host + 'static>(
     });
     // What waited before the server started is told once it runs.
     wake.notify_one();
-    Ok((server, Box::new(move || wake.notify_one())))
+    Ok(Served {
+        server,
+        handle,
+        notify: Box::new(move || wake.notify_one()),
+    })
 }
 
 #[cfg(test)]
