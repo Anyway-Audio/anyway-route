@@ -12,7 +12,9 @@
 #
 #   scripts/page.sh [DIR]    (default: target/page)
 #   scripts/page.sh --embed  writes it to tools/anyway-route-cli/page, the
-#                            copy built into the program (checked in)
+#                            copy built into the program (checked in), and
+#                            tools/anyway-route-cli/page-inputs.txt, the record
+#                            of what it was built from, which cargo test checks
 #   scripts/page.sh --check  builds it in a fresh directory and compares it,
 #                            byte for byte, with that copy; exits 1 if any
 #                            file differs (CI runs this)
@@ -161,5 +163,11 @@ for n in "${NAMES[@]}"; do
     gzip -9 -n -c "$out/$n" >"$out/$n.gz"
     printf '%-28s %10d %10d\n' "$n" "$(size "$out/$n")" "$(size "$out/$n.gz")"
 done
+if [ "$mode" = embed ]; then
+    # The record cargo test checks: the inputs above and a hash of each file written.
+    ANYWAY_ROUTE_WRITE_PAGE_INPUTS=1 cargo test -q --locked -p anyway-route-cli --bin anyway-route \
+        page::tests::the_embedded_page_records_what_it_was_built_from >/dev/null
+    echo "recorded in tools/anyway-route-cli/page-inputs.txt"
+fi
 echo "page built in $out (wasm-bindgen $have); serve it with"
 echo "  anyway-route run --interface <address> --web <port> --page $out"

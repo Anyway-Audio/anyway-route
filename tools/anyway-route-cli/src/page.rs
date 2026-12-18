@@ -243,6 +243,181 @@ fn walk(top: &Path, dir: &Path, prefix: &str, depth: usize, w: &mut Walked) -> R
 mod tests {
     use super::*;
 
+    /// The workspace's root, from this crate's.
+    fn root() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    /// FNV-1a, 64 bits, of `bytes` with each carriage return left out (a checkout on Windows
+    /// may end lines with CR LF): enough to see a change, not a guard against a forgery.
+    fn fnv(bytes: &[u8]) -> u64 {
+        bytes
+            .iter()
+            .filter(|&&b| b != b'\r')
+            .fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+                (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+            })
+    }
+
+    /// Each package reached from `from` in a Cargo.lock's text, as "name version", sorted. A
+    /// dependency is written "name" (one version locked) or "name version [(source)]".
+    fn lock_graph(lock: &str, from: &str) -> Vec<String> {
+        // (name, version, dependencies) of each [[package]].
+        let mut packages: Vec<(String, String, Vec<String>)> = Vec::new();
+        let mut in_deps = false;
+        for line in lock.lines().map(str::trim) {
+            let quoted = |l: &str, key: &str| {
+                l.strip_prefix(key)
+                    .and_then(|r| r.trim().strip_prefix('='))
+                    .map(|v| v.trim().trim_matches('"').to_string())
+            };
+            if line == "[[package]]" {
+                packages.push(Default::default());
+                in_deps = false;
+            } else if let Some(p) = packages.last_mut() {
+                if in_deps {
+                    if line == "]" {
+                        in_deps = false;
+                    } else {
+                        p.2.push(line.trim_end_matches(',').trim_matches('"').to_string());
+                    }
+                } else if let Some(n) = quoted(line, "name") {
+                    p.0 = n;
+                } else if let Some(v) = quoted(line, "version") {
+                    p.1 = v;
+                } else if line.starts_with("dependencies") {
+                    in_deps = !line.ends_with(']');
+                }
+            }
+        }
+        let find = |dep: &str| {
+            let mut words = dep.split(' ');
+            let name = words.next().unwrap_or_default();
+            let version = words.next();
+            packages
+                .iter()
+                .position(|p| p.0 == name && version.is_none_or(|v| p.1 == v))
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        let mut todo: Vec<usize> = find(from).into_iter().collect();
+        while let Some(i) = todo.pop() {
+            if seen.insert(i) {
+                todo.extend(packages[i].2.iter().filter_map(|d| find(d)));
+            }
+        }
+        let mut out: Vec<String> = seen
+            .into_iter()
+            .map(|i| format!("{} {}", packages[i].0, packages[i].1))
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// What `page-inputs.txt` holds for the workspace at `root` now.
+    fn page_inputs(root: &std::path::Path) -> String {
+        let read = |p: &str| std::fs::read(root.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
+        let script = read("scripts/page.sh");
+        let script_text = String::from_utf8_lossy(&script);
+        let toolchain = script_text
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("toolchain=\"${PAGE_TOOLCHAIN:-"))
+            .and_then(|r| r.split('}').next())
+            .unwrap_or("?");
+        let mut out = String::from(
+            "# What tools/anyway-route-cli/page was built from (written by scripts/page.sh --embed;\n\
+             # checked by cargo test, page::tests::the_embedded_page_records_what_it_was_built_from).\n",
+        );
+        out.push_str(&format!("toolchain {toolchain}\n"));
+        for file in [
+            "scripts/page.sh",
+            "tools/anyway-route-page/Cargo.toml",
+            "tools/anyway-route-page/src/lib.rs",
+        ] {
+            out.push_str(&format!("fnv64 {:016x} {file}\n", fnv(&read(file))));
+        }
+        let lock = String::from_utf8(read("Cargo.lock")).unwrap();
+        for package in lock_graph(&lock, "anyway-route-page") {
+            // The page crate's own version moves with every release and is not built in.
+            if !package.starts_with("anyway-route-page ") {
+                out.push_str(&format!("lock {package}\n"));
+            }
+        }
+        // And what was built from them, as built into this program.
+        for file in &EMBEDDED {
+            let name = format!("{}{}", &file.path[1..], if file.gzip { ".gz" } else { "" });
+            out.push_str(&format!("built {:016x} {name}\n", fnv(file.bytes)));
+        }
+        out
+    }
+
+    /// The record of what the embedded WebAssembly module and its glue were built from, as
+    /// scripts/page.sh --embed wrote it (`page-inputs.txt`): the toolchain page.sh names, a hash
+    /// of page.sh and of the page crate's files, and each package of the page crate's graph
+    /// in Cargo.lock, by name and version (wasm-bindgen among them, whose CLI writes the glue);
+    /// and a hash of each file built into the program. A change to any input without --embed,
+    /// or to a built file by hand, fails this test. That the bytes are the ones built from the
+    /// inputs is what page.sh --check proves (CI's page job), by building them; the hash here
+    /// only sees a change (it is not a guard against a forgery).
+    #[test]
+    fn the_embedded_page_records_what_it_was_built_from() {
+        let now = page_inputs(&root());
+        let path = root().join("tools/anyway-route-cli/page-inputs.txt");
+        if std::env::var_os("ANYWAY_ROUTE_WRITE_PAGE_INPUTS").is_some() {
+            std::fs::write(&path, &now).unwrap();
+        }
+        let recorded = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            recorded == now,
+            "the page's build inputs changed since scripts/page.sh --embed: run it and commit \
+             tools/anyway-route-cli/page and page-inputs.txt\n--- recorded\n{recorded}--- now\n{now}"
+        );
+    }
+
+    #[test]
+    fn the_page_crates_graph_is_read_from_the_lock_file() {
+        let lock = r#"
+[[package]]
+name = "anyway-route-page"
+version = "0.1.0"
+dependencies = [
+ "web 2.0.0",
+]
+
+[[package]]
+name = "web"
+version = "1.0.0"
+
+[[package]]
+name = "web"
+version = "2.0.0"
+dependencies = [
+ "bindgen",
+ "leaf 0.3.0 (registry+https://github.com/rust-lang/crates.io-index)",
+]
+
+[[package]]
+name = "bindgen"
+version = "0.2.0"
+
+[[package]]
+name = "leaf"
+version = "0.3.0"
+
+[[package]]
+name = "unrelated"
+version = "9.0.0"
+"#;
+        assert_eq!(
+            lock_graph(lock, "anyway-route-page"),
+            [
+                "anyway-route-page 0.1.0",
+                "bindgen 0.2.0",
+                "leaf 0.3.0",
+                "web 2.0.0"
+            ]
+        );
+    }
+
     #[test]
     fn the_embedded_page_is_built_from_this_source() {
         // The page's own files, byte for byte; the WebAssembly module and its glue are checked by
