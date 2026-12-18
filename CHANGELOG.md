@@ -136,6 +136,33 @@ is written or looked for first.
 
 ### Changed
 
+- **A new port is open by default: TCP 8080, the routing page and its
+  WebSocket.** `anyway-route run` now serves them on port 8080 of the
+  `--interface` address unless `--no-web` is given (before, only with
+  `--web <port>`). An existing install opens this port at upgrade: a
+  firewall that allows the engine by port needs 8080 too, or `--no-web`.
+  The page is answered only to peers of the interface's subnet and
+  loopback, under the Host and origin rules below.
+
+- **Control comes only from pages served by engines.** The web listener
+  lets in its own page and the pages of the engines it finds by DNS-SD
+  (anyway-control-net 0.1.0-alpha.9's `OriginPolicy::Listed` on an
+  `OriginList` of at most 256, set again in one `set_lossy` at each change
+  of the engines found: each engine's page by address, by its SRV host and
+  by the computer's `.local` name; and `anyway.local:8080` while this
+  engine holds that name or an engine found announces that it does), on
+  the port the listener is bound to. Only hosts of the local network are
+  listed, by the same rule as the Host check less loopback (private and
+  link-local addresses, `.local` names): an engine announced with a
+  public, loopback or `localhost` address or SRV host is left out and
+  said once in the history. Before, any page of the local network could open it
+  (`OriginPolicy::LocalNetwork`): a router's page now gets 403. Origins
+  left out (the list full, a name that is not ASCII) are said in the
+  history. DNS-SD is not authenticated:
+  a host that announces itself as an engine is let in. Every
+  anyway-control pin is now `=0.1.0-alpha.9`, and the page built in is
+  rebuilt with it.
+
 - Cielo is built on Primo Mobile 0.1.0-alpha.6 (`aes70-device`, `aes70-net`, and for
   the tests `aes70-controller`, each pinned at `=0.1.0-alpha.6`; it was on alpha.5). No
   source change was needed. On the wire, the four OCP.1 encodings the release corrects
@@ -177,6 +204,45 @@ is written or looked for first.
   honours it takes the stream from Cielo's address only.
 
 ### Added
+
+- **`http://anyway.local:8080/` reaches some engine** (provisional;
+  `docs/aes70.md`, "anyway.local"). Each engine serving its page on port
+  8080 stands (an `_http._tcp` service with `anyway-route=1`); the one
+  with the lowest name claims `anyway.local` after 3 s, while no other
+  announces that it holds it, through a multicast DNS responder of its
+  own on its interface (probing and conflicts as RFC 6762 §8 and §9). A
+  holder keeps the name until it stops; then the next claims (5.6 s
+  measured on two engines on one laptop). A claim lost to holders that
+  were announced then or in the 5 s before is tried again as soon as they
+  have all gone (two halves of a network rejoining), not after 5 minutes.
+  An engine stands under its DNS-SD instance name (clipped to 63 bytes as
+  `_oca._tcp`'s); a name the responder refuses is said once, and tried
+  again every 60 s. Any host on the network can
+  answer `anyway.local` or announce itself its holder, and so take or
+  block the name (see `docs/aes70.md`). anyway-dns needed no change.
+
+- **`--allow-page <origin>`** (`anyway-route run`, repeatable, for this
+  run only) lets a page DNS-SD does not find open the engine's WebSocket:
+  the origin (`http://host[:port]`, checked as well formed) is kept on the
+  web listener's list whatever DNS-SD finds. For engines on loopback, with
+  `--no-announce`, or on a network that drops multicast. Each one is said
+  at start, in the history, with a warning when its host is not of the
+  local network by the Host rule. `page/tests/e2e.mjs` passes the serving
+  engine's origin to the others.
+
+- **The routing page is built into the program, and on by default.**
+  `anyway-route run` serves it on port 8080 of the `--interface` address
+  (`--web <port>` for another, `--no-web` for none; `--page <dir>` still
+  serves a folder in its place) and prints its link at start, by the
+  computer's `.local` name and by address. Port 8080 taken, and not asked
+  for, the engine says so and goes on without the page. The built page is
+  checked in (`tools/anyway-route-cli/page`, included with
+  `include_bytes!`), since `cargo install` cannot build WebAssembly with
+  wasm-bindgen; `scripts/page.sh --embed` writes it and `--check`, a new CI
+  job, builds it again from the source and fails when a byte differs. The
+  build is reproducible (toolchain 1.88, the wasm-bindgen CLI of the
+  version in Cargo.lock, source paths remapped, `gzip -n`). Before, the
+  page needed `--web <port> --page <dir>` and a page built by hand.
 
 - **The routing page** (`page/`, built by `scripts/page.sh` into
   `target/page`, served by `anyway-route run --web <port> --page <dir>`;

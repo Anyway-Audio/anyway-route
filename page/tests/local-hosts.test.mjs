@@ -25,6 +25,7 @@ test("a local host is loopback, private, unique local, link-local or .local, not
     "ws://[febf::1]/",
     "ws://[::ffff:192.168.0.2]/",
     "ws://studio.local/",
+    "ws://anyway.local:8080/",
     "ws://Studio.LOCAL./",
   ];
   const no = [

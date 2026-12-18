@@ -47,7 +47,7 @@ Where the `anyway` command is installed, `anyway route devices` and `anyway rout
 
 Upgrading from Cielo (this program's earlier name): see the CHANGELOG, under "Renamed".
 
-`anyway-route run` names the outputs of a new patch from the sound device ("Out 1", "Out 2", ...) and its inputs from the input device ("In 1", "In 2", ...), gives a new patch one send of inputs 1 and 2 named after the computer, says where its patch file is and where AES70 listens (port 65000 unless `--port` says otherwise), and prints each line of its history as it happens, until Ctrl-C. `--device` and `--input-device` are saved to the patch when they differ from it. `--send-on-wifi`, `--send-own-clock` and `--second-interface` are for this run only, never saved. At Ctrl-C every send is withdrawn, so receivers are told at once that it went. Add `--dns-server <ip:port> --dns-domain <domain>` to find streams without multicast. Add `--web <port>` to serve the routing page and AES70 over WebSocket on that port of the `--interface` address, to the local network only, with `--page <dir>` the folder of the page's files (see [docs/aes70.md](docs/aes70.md), "Connecting"). The engine announces itself by DNS-SD (multicast DNS: `_oca._tcp`, and `_ocaws._tcp` with `--web`) under its device name, and says the other AES70 devices it finds; `--no-announce` turns that off. The patch file is described in [docs/patch-file.md](docs/patch-file.md).
+`anyway-route run` names the outputs of a new patch from the sound device ("Out 1", "Out 2", ...) and its inputs from the input device ("In 1", "In 2", ...), gives a new patch one send of inputs 1 and 2 named after the computer, says where its patch file is and where AES70 listens (port 65000 unless `--port` says otherwise), and prints each line of its history as it happens, until Ctrl-C. `--device` and `--input-device` are saved to the patch when they differ from it. `--send-on-wifi`, `--send-own-clock` and `--second-interface` are for this run only, never saved. At Ctrl-C every send is withdrawn, so receivers are told at once that it went. Add `--dns-server <ip:port> --dns-domain <domain>` to find streams without multicast. It serves the routing page and AES70 over WebSocket on port 8080 of the `--interface` address, to the local network only (`--web <port>` for another port, `--no-web` for none, `--page <dir>` to serve a folder of the page's files in place of the page built in; see [docs/aes70.md](docs/aes70.md), "Connecting"). The engine announces itself by DNS-SD (multicast DNS: `_oca._tcp`, and `_ocaws._tcp` unless `--no-web`) under its device name, and says the other AES70 devices it finds; `--no-announce` turns that off. The patch file is described in [docs/patch-file.md](docs/patch-file.md).
 
 Any AES70 controller can patch it. `scripts/bench.py` does it from a terminal with AES70py, a Python AES70 controller library (Python 3.12 or newer; the `promise` package; `AES70PY` may name a source tree):
 
@@ -65,16 +65,45 @@ scripts/bench.py <interface address> history 20
 
 A web page, served by the engine, that shows every source and every player on the network and connects them: sources (the streams the engines see announced, and each engine's own send of its inputs) on the left, players (Anyway Route engines, playing on their outputs 1 and 2) on the right, and a line from each source to every player it feeds. It is plain HTML, CSS and one JavaScript module beside [anyway-control-web](https://github.com/Anyway-Audio/anyway-control)'s WebAssembly module; it loads nothing from the internet and works over plain HTTP.
 
-Build it once (it needs the `wasm32-unknown-unknown` target and the `wasm-bindgen` command-line tool of the version in `Cargo.lock`), then give its folder to the engine:
+The page is built into the program: `anyway-route run` serves it on port 8080 of the `--interface` address, and prints its link at start, by the computer's name and by address:
 
-```sh
-rustup target add wasm32-unknown-unknown
-cargo install --locked wasm-bindgen-cli --version <the wasm-bindgen version in Cargo.lock>
-scripts/page.sh                                  # makes target/page
-anyway-route run --interface <interface address> --web 8080 --page target/page
+```
+web: http://<computer name>.local:8080/ (the routing page, by this computer's name)
+web: http://192.0.2.10:8080/ (the routing page by address; AES70 over WebSocket at ws://192.0.2.10:8080/)
 ```
 
-Open `http://<interface address>:8080/` in a browser on a laptop or a phone on the same network (the engine lets in pages from its own subnet only). Any engine's address gives the whole network: the page opens a live connection to the engine that served it and to each engine that one finds by DNS-SD. Where DNS-SD does not reach, name more engines in the address: `http://<address>:8080/?engine=ws://<other address>:<its --web port>/` (repeat `engine=` for each). The page opens only engines on the local network, as the engine itself lets in only pages from it: a loopback, private (10/8, 172.16/12, 192.168/16, IPv6 fc00::/7) or link-local (169.254/16, fe80::/10) address, or a `.local` name. Any other, named in the address or announced on the network, is not opened, and the page says so. It opens at most 64 devices, and says how many more it did not.
+`--web <port>` serves it on another port, `--no-web` not at all. When port 8080 is taken (and `--web` did not ask for it), the engine says so and goes on without the page; a port asked for with `--web` that is taken stops it, as the AES70 port does. The name form works where the computer answers to its name by multicast DNS (see "Opening the page by name" below).
+
+**The page in the program is checked in.** Building the WebAssembly module needs the `wasm32-unknown-unknown` target and the `wasm-bindgen` command-line tool, which `cargo install` cannot run, so the built page is kept in `tools/anyway-route-cli/page` and included in the binary (`include_bytes!`). CI builds it again from the source (`scripts/page.sh --check`) and fails when one byte differs. The build is reproducible: a pinned toolchain (the workspace's rust-version, 1.88), the `wasm-bindgen` CLI of the version in `Cargo.lock`, source paths remapped, and `gzip -n`. After a change to `page/` or to the module's crates, build it again and commit it:
+
+```sh
+rustup toolchain install 1.88 --profile minimal --target wasm32-unknown-unknown
+cargo install --locked wasm-bindgen-cli --version <the wasm-bindgen version in Cargo.lock>
+scripts/page.sh --embed                          # writes tools/anyway-route-cli/page
+scripts/page.sh --check                          # what CI runs
+```
+
+`scripts/page.sh [DIR]` builds it into a folder instead (by default `target/page`), and `--page <dir>` serves a folder in place of the page built in: `anyway-route run --interface <interface address> --page target/page`.
+
+### Opening the page by name
+
+Two names reach the page besides the address:
+
+- **`http://<computer name>.local:8080/`**, printed at start. The computer's own multicast DNS responder answers for that name (Avahi on Linux, mDNSResponder on macOS, Windows' own), not the engine: on a computer without one, use the address.
+- **`http://anyway.local:8080/`**, which always reaches some engine. Each engine that serves its page on port 8080 of one address stands (it announces an `_http._tcp` service with `anyway-route=1`), and one of them also answers as `anyway.local`: the one whose name is lowest, once it has been so for 3 s, and only while no other engine says it holds the name. The holder keeps it when a lower engine comes, so the name does not move back and forth; it moves when the holder stops (its goodbye: the next claims about 5 s later, 5.6 s measured) or vanishes (its records expire within 2 minutes). The claim follows multicast DNS's rules: the name is probed before it is answered and a conflict gives it up (RFC 6762 §8, §9). The engine says `answers as anyway.local too` in its history when it holds it. The rule is in [docs/aes70.md](docs/aes70.md), "anyway.local" (provisional).
+
+Which devices find `.local` names (the computer's and `anyway.local`):
+
+| Device | `.local` names | Checked |
+|---|---|---|
+| Linux with Avahi and nss-mdns (`mdns4_minimal` in `/etc/nsswitch.conf`; Fedora and Ubuntu desktops have both) | yes | Fedora 45: `getent hosts anyway.local`, `curl http://anyway.local:8080/` |
+| Linux without nss-mdns | no: use the address | not checked |
+| macOS, iOS, iPadOS (Bonjour) | yes | not checked here (unverified) |
+| Windows 10 and 11 (the system's own multicast DNS resolver) | yes, in browsers | not checked here (unverified) |
+| Android 12 and later | reported to, in the system resolver | not checked (unverified) |
+| Android 11 and earlier | no: use the address | not checked (unverified) |
+
+Open `http://<interface address>:8080/` in a browser on a laptop or a phone on the same network (the engine lets in peers from its own subnet only). Control comes only from pages served by engines: the engine's own page, and the pages of the engines it finds by DNS-SD; a router's or any other local page is refused. DNS-SD is not authenticated, so this keeps out pages nobody announced, not a host on the network that announces itself as an engine (see [docs/aes70.md](docs/aes70.md), "Connecting"). Any engine's address gives the whole network: the page opens a live connection to the engine that served it and to each engine that one finds by DNS-SD. Where DNS-SD does not reach, name more engines in the address: `http://<address>:8080/?engine=ws://<other address>:<its --web port>/` (repeat `engine=` for each). The page opens only engines on the local network, as the engine itself lets in only pages from it: a loopback, private (10/8, 172.16/12, 192.168/16, IPv6 fc00::/7) or link-local (169.254/16, fe80::/10) address, or a `.local` name. Any other, named in the address or announced on the network, is not opened, and the page says so. An engine opened that way lets the page in only if it found the serving engine by DNS-SD; where it cannot (engines on loopback, `--no-announce`, a network that drops multicast), start it with `--allow-page http://<serving engine's address>:<its --web port>` (repeatable; for this run only). It opens at most 64 devices, and says how many more it did not.
 
 - **Connect:** tap a source, then the player that should play it (with a mouse, dragging the source onto the player also works). The player then plays that source on its outputs 1 and 2, in place of what it played there. The page changes only the subscriptions on those outputs: one that plays on no output at all (one just made with `anyway-route add`, before its `map`, say) is left alone, whoever made it, since the engine does not record who made a subscription. The player says how many it has ("2 subscriptions here play on no output"), with a Remove button that asks first and removes those only. A change waits until the engine says what it did; if it has not within 1.5 s, a tap made meanwhile is not carried out ("still waiting for the engine ...; tap again"). Sources and players are stereo pairs only (channels 1 and 2) in this version; a mono source is shown and cannot be chosen.
 - **Disconnect:** tap the line (or the player's Disconnect button: one per source it plays); the page asks before it removes it.

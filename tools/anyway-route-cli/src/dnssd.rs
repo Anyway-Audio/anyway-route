@@ -71,7 +71,7 @@ impl Dnssd {
     /// out), and it is said who comes and goes.
     pub fn browse(
         &self,
-        told: impl FnMut(Vec<FoundEngine>) + Send + 'static,
+        told: impl FnMut(Vec<FoundEngine>, Origins) + Send + 'static,
     ) -> tokio::task::JoinHandle<()> {
         let browser = DeviceBrowser::start(&self.engine, BrowseOptions::default());
         tokio::spawn(browse(
@@ -181,10 +181,11 @@ async fn browse(
     mut events: impl Events,
     mut own: watch::Receiver<Own>,
     say: Say,
-    mut told: impl FnMut(Vec<FoundEngine>),
+    mut told: impl FnMut(Vec<FoundEngine>, Origins),
 ) {
     let mut held: BTreeMap<String, DeviceRecord> = BTreeMap::new();
     let mut last: Vec<FoundEngine> = Vec::new();
+    let mut last_origins = Origins::default();
     loop {
         tokio::select! {
             event = events.next() => match event {
@@ -202,7 +203,9 @@ async fn browse(
                         for line in comings_and_goings(&last, &[]) {
                             say(line);
                         }
-                        told(Vec::new());
+                    }
+                    if !last.is_empty() || last_origins != Origins::default() {
+                        told(Vec::new(), Origins::default());
                     }
                     return;
                 }
@@ -215,12 +218,14 @@ async fn browse(
             continue;
         };
         let list = engines(&held, me.as_deref());
-        if list != last {
+        let found_origins = origins(&held, me.as_deref());
+        if list != last || found_origins != last_origins {
             for line in comings_and_goings(&last, &list) {
                 say(line);
             }
-            told(list.clone());
+            told(list.clone(), found_origins.clone());
             last = list;
+            last_origins = found_origins;
         }
     }
 }
@@ -263,6 +268,144 @@ pub fn engines(held: &BTreeMap<String, DeviceRecord>, own: Option<&str>) -> Vec<
     list.sort();
     list.truncate(MAX_ENGINES);
     list
+}
+
+/// The origins of the pages the devices found serve, for the web listener's list of pages that
+/// may open its WebSocket: for each device but this engine, in the order of name, at each of
+/// its WebSocket ways (`_ocaws._tcp`), `http://<address>:<port>` for each address, then
+/// `http://<host>:<port>` for the host its SRV record names, and `http://<computer>.local:<port>`
+/// when that host is anyway-dns's name for the computer (`<computer>-mdns.local`, or
+/// `<computer>-mdns-<n>.local` after a conflict): the name the engine prints for its page, which
+/// the computer's own responder answers. A name that is not ASCII is skipped (no IDNA conversion
+/// here) and said in `skipped`. An address or host that is not of the local network by the web
+/// listener's `Host` rule, or is loopback or `localhost` ([`found_address`], [`found_name`]), is
+/// left out and said in `refused`: DNS-SD is answered by any host on the link, and such a page
+/// is not an engine's on the local network.
+pub fn origins(held: &BTreeMap<String, DeviceRecord>, own: Option<&str>) -> Origins {
+    let mut out = Origins::default();
+    let push = |o: String, out: &mut Origins| {
+        if !out.list.contains(&o) {
+            out.list.push(o);
+        }
+    };
+    let refuse = |o: String, instance: &str, out: &mut Origins| {
+        let o = format!("{o} (of \"{instance}\")");
+        if !out.refused.contains(&o) {
+            out.refused.push(o);
+        }
+    };
+    for r in held
+        .values()
+        .filter(|r| own.is_none_or(|own| !r.instance().eq_ignore_ascii_case(own)))
+    {
+        for way in r
+            .ways()
+            .iter()
+            .filter(|w| w.transport() == Transport::WebSocket)
+        {
+            let port = way.port();
+            for a in way.addresses() {
+                let o = match a {
+                    IpAddr::V4(a) => format!("http://{a}:{port}"),
+                    IpAddr::V6(a) => format!("http://[{a}]:{port}"),
+                };
+                if found_address(*a) {
+                    push(o, &mut out);
+                } else {
+                    refuse(o, r.instance(), &mut out);
+                }
+            }
+            let host = way.host().trim_end_matches('.').to_ascii_lowercase();
+            if host.is_empty() {
+                continue;
+            }
+            if !host.is_ascii() {
+                let s = format!("{host} (of \"{}\")", r.instance());
+                if !out.skipped.contains(&s) {
+                    out.skipped.push(s);
+                }
+                continue;
+            }
+            if !found_name(&host) {
+                refuse(format!("http://{host}:{port}"), r.instance(), &mut out);
+                continue;
+            }
+            push(format!("http://{host}:{port}"), &mut out);
+            if let Some(computer) = computer_of(&host) {
+                push(format!("http://{computer}.local:{port}"), &mut out);
+            }
+        }
+    }
+    out
+}
+
+/// Whether an address found by DNS-SD may be listed: of the local network by the web
+/// listener's `Host` rule (anyway-control-net), loopback aside: 10/8, 172.16/12, 192.168/16
+/// (RFC 1918), 169.254/16; fc00::/7, fe80::/10. Not 127/8 nor `::1`: a page at those is the
+/// browser's own computer's, which no announcer serves (the Host rule keeps loopback, for this
+/// engine's own page). An IPv4-mapped IPv6 address is not (the listener reads no such `Host`).
+fn found_address(a: IpAddr) -> bool {
+    match a {
+        IpAddr::V4(a) => {
+            let [a, b, ..] = a.octets();
+            a == 10
+                || (a == 172 && (16..32).contains(&b))
+                || (a == 192 && b == 168)
+                || (a == 169 && b == 254)
+        }
+        IpAddr::V6(a) => {
+            let first = a.segments()[0];
+            (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// Whether a (lower-case) host name found by DNS-SD may be listed: a name under `.local` (not
+/// `.local` itself), by the same rule; not `localhost`, for the same reason as loopback.
+fn found_name(name: &str) -> bool {
+    name.strip_suffix(".local")
+        .is_some_and(|rest| !rest.is_empty())
+}
+
+/// Whether the host of an origin (`http://host[:port]`, as the web listener's list takes it)
+/// is of the local network by the web listener's `Host` rule itself, loopback and `localhost`
+/// included: the rule [`found_address`] and [`found_name`] narrow for pages found.
+pub fn origin_host_is_local(origin: &str) -> bool {
+    let rest = origin
+        .get(7..)
+        .filter(|_| origin[..7].eq_ignore_ascii_case("http://"));
+    let Some(rest) = rest else {
+        return false;
+    };
+    let host = match rest.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => rest.split(':').next().unwrap_or_default(),
+    };
+    let host = host.to_ascii_lowercase();
+    match host.parse::<IpAddr>() {
+        Ok(a) => a.is_loopback() || found_address(a),
+        Err(_) => host == "localhost" || found_name(&host),
+    }
+}
+
+/// The computer's name in anyway-dns's host name for it: `studio` in `studio-mdns.local` and
+/// `studio-mdns-2.local`; None for any other name.
+fn computer_of(host: &str) -> Option<&str> {
+    let label = host.strip_suffix(".local")?;
+    let base = match label.rsplit_once("-mdns-") {
+        Some((base, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => base,
+        _ => label.strip_suffix("-mdns")?,
+    };
+    (!base.is_empty() && !base.contains('.')).then_some(base)
+}
+
+/// The origins found ([`origins`]), the names skipped (not ASCII) and the origins refused (not
+/// of the local network), each with the instance it is of.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Origins {
+    pub list: Vec<String>,
+    pub skipped: Vec<String>,
+    pub refused: Vec<String>,
 }
 
 /// Where a device is reached: its first WebSocket way and its first TCP way, in
@@ -308,6 +451,146 @@ mod tests {
             table.seen(&seen).unwrap();
         }
         table.get(name).unwrap().clone()
+    }
+
+    #[test]
+    fn the_origins_of_the_pages_found_are_each_engines_address_host_and_computer_name() {
+        let mut table = DeviceTable::new(TableLimits::default());
+        for (name, host, address) in [
+            ("Kitchen", "kitchen-mdns.local.", [169, 254, 2, 20]),
+            ("Studio", "studio-mdns-2.local.", [169, 254, 2, 21]),
+            ("Self", "self-mdns.local.", [169, 254, 2, 22]),
+            ("Plain", "amp.local.", [169, 254, 2, 23]),
+            ("Wide", "ストゥディオ.local.", [169, 254, 2, 24]),
+            // Not on the local network: a public SRV target, a public address.
+            ("Public", "attacker.example.", [203, 0, 113, 9]),
+            ("Rebound", "rebound-mdns.local.", [198, 51, 100, 7]),
+            // Loopback: no announcer can serve a page at the browser's own loopback.
+            ("Loop", "localhost.", [127, 0, 0, 1]),
+        ] {
+            let addresses = [IpAddr::V4(Ipv4Addr::from(address))];
+            let txt = Txt::for_service(Transport::WebSocket, None)
+                .unwrap()
+                .to_strings();
+            // Loop is seen on a loopback interface, where the table keeps loopback addresses.
+            let seen = Seen::new("_ocaws._tcp.local.", name, 1, host, 8080)
+                .with_addresses(&addresses)
+                .with_txt(&txt)
+                .with_loopback_interface(address[0] == 127);
+            table.seen(&seen).unwrap();
+        }
+        // A device with TCP only serves no page.
+        let addresses = [IpAddr::V4(Ipv4Addr::new(192, 0, 2, 25))];
+        let txt = Txt::for_service(Transport::Tcp, None).unwrap().to_strings();
+        table
+            .seen(
+                &Seen::new("_oca._tcp.local.", "Tcp", 1, "tcp-mdns.local.", 65000)
+                    .with_addresses(&addresses)
+                    .with_txt(&txt),
+            )
+            .unwrap();
+        let held: BTreeMap<String, DeviceRecord> = table
+            .devices()
+            .iter()
+            .map(|r| (r.instance().to_string(), r.clone()))
+            .collect();
+        let found = origins(&held, Some("self"));
+        assert_eq!(
+            found.list,
+            [
+                "http://169.254.2.20:8080",
+                "http://kitchen-mdns.local:8080",
+                "http://kitchen.local:8080",
+                "http://169.254.2.23:8080",
+                "http://amp.local:8080",
+                "http://rebound-mdns.local:8080",
+                "http://rebound.local:8080",
+                "http://169.254.2.21:8080",
+                "http://studio-mdns-2.local:8080",
+                "http://studio.local:8080",
+                "http://169.254.2.24:8080",
+            ]
+        );
+        assert_eq!(
+            found.refused,
+            [
+                "http://127.0.0.1:8080 (of \"Loop\")",
+                "http://localhost:8080 (of \"Loop\")",
+                "http://203.0.113.9:8080 (of \"Public\")",
+                "http://attacker.example:8080 (of \"Public\")",
+                "http://198.51.100.7:8080 (of \"Rebound\")",
+            ]
+        );
+        assert_eq!(found.skipped.len(), 1, "{:?}", found.skipped);
+        assert!(
+            found.skipped[0].ends_with("(of \"Wide\")"),
+            "{:?}",
+            found.skipped
+        );
+    }
+
+    #[test]
+    fn a_host_found_is_local_by_the_web_listeners_host_rule_but_not_loopback() {
+        let v4 = |a: [u8; 4]| IpAddr::V4(Ipv4Addr::from(a));
+        let v6 = |s: [u16; 8]| IpAddr::V6(std::net::Ipv6Addr::from(s));
+        for a in [
+            v4([10, 1, 2, 3]),
+            v4([172, 16, 0, 1]),
+            v4([172, 31, 255, 254]),
+            v4([192, 168, 7, 8]),
+            v4([169, 254, 3, 4]),
+            v6([0xfc00, 0, 0, 0, 0, 0, 0, 1]),
+            v6([0xfd12, 0, 0, 0, 0, 0, 0, 1]),
+            v6([0xfe80, 0, 0, 0, 0, 0, 0, 1]),
+            v6([0xfebf, 0, 0, 0, 0, 0, 0, 1]),
+        ] {
+            assert!(found_address(a), "{a}");
+        }
+        for a in [
+            // Loopback: the browser's own, never an announcer's.
+            v4([127, 0, 0, 1]),
+            v4([127, 1, 2, 3]),
+            v6([0, 0, 0, 0, 0, 0, 0, 1]),
+            v4([172, 32, 0, 1]),
+            v4([100, 64, 0, 1]),
+            v4([203, 0, 113, 9]),
+            v4([0, 0, 0, 0]),
+            v6([0x2001, 0xdb8, 0, 0, 0, 0, 0, 1]),
+            v6([0xfec0, 0, 0, 0, 0, 0, 0, 1]),
+            // IPv4-mapped: the web listener reads no such Host.
+            v6([0, 0, 0, 0, 0, 0xffff, 0x7f00, 1]),
+        ] {
+            assert!(!found_address(a), "{a}");
+        }
+        for name in ["studio.local", "a.b.local"] {
+            assert!(found_name(name), "{name}");
+        }
+        for name in [
+            ".local",
+            "local",
+            "localhost",
+            "localhost.",
+            "a.localhost",
+            "attacker.example",
+            "",
+        ] {
+            assert!(!found_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_computers_name_is_read_from_anyway_dns_host_names_only() {
+        assert_eq!(computer_of("studio-mdns.local"), Some("studio"));
+        assert_eq!(computer_of("studio-mdns-12.local"), Some("studio"));
+        for none in [
+            "studio.local",
+            "studio-mdns-.local",
+            "-mdns.local",
+            "a.b-mdns.local",
+            "studio-mdns.example",
+        ] {
+            assert_eq!(computer_of(none), None, "{none}");
+        }
     }
 
     #[test]
@@ -439,7 +722,7 @@ mod tests {
         let (say, lines) = sayer();
         let lists: Arc<std::sync::Mutex<Vec<Vec<String>>>> = Arc::default();
         let l = lists.clone();
-        let task = tokio::spawn(browse(Fake(rx), own_rx, say, move |list| {
+        let task = tokio::spawn(browse(Fake(rx), own_rx, say, move |list, _| {
             l.lock()
                 .unwrap()
                 .push(list.into_iter().map(|e| e.name).collect())
@@ -599,7 +882,7 @@ mod tests {
         let lists: Arc<std::sync::Mutex<Vec<Vec<String>>>> = Arc::default();
         let l = lists.clone();
         let (say, _) = sayer();
-        let _task = tokio::spawn(browse(Fake(rx), own_rx, say, move |list| {
+        let _task = tokio::spawn(browse(Fake(rx), own_rx, say, move |list, _| {
             l.lock()
                 .unwrap()
                 .push(list.into_iter().map(|e| e.name).collect())
