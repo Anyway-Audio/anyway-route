@@ -1,0 +1,668 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+// The routing page's pure part: node --test page/tests/
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  Reader,
+  EXTENSION,
+  KNOWN,
+  ROUTE_MODEL,
+  buildView,
+  clockRows,
+  connectPlan,
+  decodeAnswer,
+  decodePropertyChanged,
+  disconnectPlan,
+  extraEngines,
+  formatNs,
+  nameProblem,
+  parseAdaptation,
+  playerStatus,
+  refusalText,
+  stereoMap,
+  stereoOutputs,
+  stereoSubscriptions,
+  streamAdaptation,
+} from "../page.mjs";
+
+// --- writing OCP.1 values, to make answers the way an engine does
+
+class Writer {
+  constructor() {
+    this.out = [];
+  }
+  u8(v) {
+    this.out.push(v & 0xff);
+    return this;
+  }
+  bool(v) {
+    return this.u8(v ? 1 : 0);
+  }
+  u16(v) {
+    return this.u8(v >> 8).u8(v);
+  }
+  u32(v) {
+    return this.u16(Math.floor(v / 65536)).u16(v % 65536);
+  }
+  u64(v) {
+    const b = BigInt(v);
+    for (let s = 56n; s >= 0n; s -= 8n) this.out.push(Number((b >> s) & 0xffn));
+    return this;
+  }
+  i64(v) {
+    return this.u64(BigInt.asUintN(64, BigInt(v)));
+  }
+  f32(v) {
+    const dv = new DataView(new ArrayBuffer(4));
+    dv.setFloat32(0, v);
+    for (let i = 0; i < 4; i++) this.out.push(dv.getUint8(i));
+    return this;
+  }
+  string(s) {
+    this.u16(Array.from(s).length);
+    for (const b of new TextEncoder().encode(s)) this.out.push(b);
+    return this;
+  }
+  list(items, write) {
+    this.u16(items.length);
+    for (const i of items) write(this, i);
+    return this;
+  }
+  bytes() {
+    return this.out.slice();
+  }
+}
+
+const writeState = (w, s) =>
+  w.u32(s.id).u8(s.fine).u16(s.flags ?? 0).string(s.name).string(s.identity ?? "").u64(s.lastHeard ?? 0).f32(s.delay ?? 0);
+const writeSend = (w, s) =>
+  w.u32(s.id).u8(s.fine).u16(s.flags ?? 0).string(s.name).string(s.uid ?? "0".repeat(32)).string(s.destination).u64(s.sent ?? 0);
+const writeSeen = (w, s) =>
+  w
+    .string(s.name)
+    .string(s.origin)
+    .u64(s.sessionId)
+    .string(s.host)
+    .string(s.destination)
+    .u16(s.channels)
+    .string(s.encoding)
+    .u32(s.sampleRate)
+    .u32(s.packetTime)
+    .bool(s.own);
+
+// --- reading
+
+test("a string counts characters, not bytes", () => {
+  const w = new Writer().string("Küche \u{1F50A}").u8(7);
+  const r = new Reader(w.bytes());
+  assert.equal(r.string(), "Küche \u{1F50A}");
+  assert.equal(r.u8(), 7);
+});
+
+test("an answer that ends early is refused, not read past", () => {
+  const w = new Writer().u16(3).u8(65);
+  assert.throws(() => new Reader(w.bytes()).string(), /ends early/);
+  assert.throws(() => new Reader([0, 1, 0xff]).string(), /not UTF-8/);
+});
+
+test("a u64 past 2^53 is kept exact as text", () => {
+  const r = new Reader(new Writer().u64("18446744073709551615").u64(42).bytes());
+  assert.equal(r.u64(), "18446744073709551615");
+  assert.equal(r.u64(), 42);
+});
+
+test("the states of GetStates are read in their order", () => {
+  const bytes = new Writer()
+    .list(
+      [
+        { id: 2, fine: 3, flags: 16, name: "A send", lastHeard: 1797625169000, delay: 71.5 },
+        { id: 5, fine: 1, name: "Lobby" },
+      ],
+      writeState,
+    )
+    .bytes();
+  const states = decodeAnswer(bytes, EXTENSION.states.read);
+  assert.equal(states.length, 2);
+  assert.deepEqual(
+    { ...states[0], delay: Math.round(states[0].delay * 10) / 10 },
+    { id: 2, fine: 3, flags: 16, name: "A send", identity: "", lastHeard: 1797625169000, delay: 71.5 },
+  );
+  assert.equal(states[1].fine, 1);
+});
+
+test("an engine's real GetStreamsSeen answer is read", () => {
+  // As engine A answered on loopback: two streams, the second its own.
+  const bytes = [
+    0, 2, 0, 6, 102, 101, 100, 111, 114, 97, 0, 9, 49, 50, 55, 46, 48, 46, 48, 46, 49, 0, 0, 0, 0, 69, 67, 39, 9, 0, 9,
+    49, 50, 55, 46, 48, 46, 48, 46, 49, 0, 19, 50, 51, 57, 46, 54, 57, 46, 50, 49, 57, 46, 49, 53, 52, 58, 53, 48, 48, 52,
+    0, 2, 0, 3, 76, 50, 52, 0, 0, 187, 128, 0, 0, 3, 232, 0, 0, 6, 102, 101, 100, 111, 114, 97, 0, 9, 49, 50, 55, 46, 48,
+    46, 48, 46, 49, 0, 0, 0, 0, 120, 248, 190, 237, 0, 9, 49, 50, 55, 46, 48, 46, 48, 46, 49, 0, 18, 50, 51, 57, 46, 54,
+    57, 46, 50, 53, 49, 46, 53, 55, 58, 53, 48, 48, 52, 0, 2, 0, 3, 76, 50, 52, 0, 0, 187, 128, 0, 0, 3, 232, 1,
+  ];
+  const seen = decodeAnswer(bytes, EXTENSION.streamsSeen.read);
+  assert.equal(seen.length, 2);
+  assert.deepEqual(seen[0], {
+    name: "fedora",
+    origin: "127.0.0.1",
+    sessionId: "1162028809",
+    host: "127.0.0.1",
+    destination: "239.69.219.154:5004",
+    channels: 2,
+    encoding: "L24",
+    sampleRate: 48000,
+    packetTime: 1000,
+    own: false,
+  });
+  assert.equal(seen[1].own, true);
+});
+
+test("an engine's real GetClock answer with nothing known is read", () => {
+  const clock = decodeAnswer(new Array(39).fill(0), EXTENSION.clock.read);
+  assert.equal(clock.role, 0);
+  assert.equal(clock.known, 0);
+  assert.equal(clock.leader.identity, "");
+});
+
+test("a clock state is read field by field", () => {
+  const w = new Writer()
+    .u8(0)
+    .u8(2)
+    .bool(true)
+    .u16(KNOWN.leaderIdentity | KNOWN.leaderQuality | KNOWN.jitter | KNOWN.timestamping)
+    .string("00-1D-C1-FF-FE-12-34-56")
+    .u8(128)
+    .u8(6)
+    .u8(0x21)
+    .u16(0x4e5d)
+    .string("AA-BB-CC-FF-FE-00-00-01")
+    .u8(250)
+    .u8(128)
+    .u8(248)
+    .u8(0xfe)
+    .u16(0xffff)
+    .i64(-1500)
+    .i64(2300)
+    .u16(0)
+    .u8(1);
+  const c = decodeAnswer(w.bytes(), EXTENSION.clock.read);
+  assert.equal(c.role, 2);
+  assert.equal(c.locked, true);
+  assert.equal(c.leader.identity, "00-1D-C1-FF-FE-12-34-56");
+  assert.equal(c.leader.priority1, 128);
+  assert.equal(c.own.priority1, 250);
+  assert.equal(c.offsetNs, -1500);
+  assert.equal(c.jitterNs, 2300);
+  assert.equal(c.timestamping, 1);
+});
+
+test("a PropertyChanged from the extension gives the property and its value", () => {
+  // As engine B raised it: SendStates (3.2), one send, then the change type.
+  const data = [
+    0, 3, 0, 2, 0, 1, 0, 0, 0, 1, 1, 0, 2, 0, 6, 66, 32, 115, 101, 110, 100, 0, 32, 55, 56, 48, 56, 52, 50, 57, 101, 101,
+    57, 98, 53, 52, 100, 49, 49, 57, 56, 99, 51, 53, 102, 55, 52, 52, 51, 98, 55, 100, 97, 51, 57, 0, 19, 50, 51, 57, 46,
+    54, 57, 46, 50, 49, 57, 46, 49, 53, 52, 58, 53, 48, 48, 52, 0, 0, 0, 0, 0, 0, 0, 19, 1,
+  ];
+  const d = decodePropertyChanged(data);
+  assert.equal(d.id, "3.2");
+  assert.equal(d.key, "sendStates");
+  assert.deepEqual(d.value, [
+    {
+      id: 1,
+      fine: 1,
+      flags: 2,
+      name: "B send",
+      uid: "7808429ee9b54d1198c35f7443b7da39",
+      destination: "239.69.219.154:5004",
+      sent: 19,
+    },
+  ]);
+  assert.deepEqual(decodePropertyChanged([0, 3, 0, 3, 0, 0, 1]), { id: "3.3", key: null, value: null });
+});
+
+// --- adaptation data
+
+test("a subscription names its stream as the engine reads it", () => {
+  const bytes = streamAdaptation("Studio Mac");
+  assert.equal(new TextDecoder().decode(Uint8Array.from(bytes)), "anyway-route-stream 1\nname: Studio Mac\n");
+  assert.deepEqual(parseAdaptation(bytes), { kind: "stream", name: "Studio Mac", identity: "" });
+});
+
+test("adaptation data is read in either line ending and either name, the SDP left alone", () => {
+  const text = "cielo-stream 1\r\nname: Stage\r\nidentity: unit-1\r\n\r\nv=0\r\ns=Other\r\n";
+  assert.deepEqual(parseAdaptation(new TextEncoder().encode(text)), { kind: "stream", name: "Stage", identity: "unit-1" });
+  assert.equal(parseAdaptation(new TextEncoder().encode("something else\n")), null);
+  assert.equal(parseAdaptation([0xff, 0xfe]), null);
+  assert.equal(parseAdaptation(new TextEncoder().encode("anyway-route-send 1\nname: S\n")).kind, "send");
+});
+
+test("a name the engine would refuse is caught before it is sent", () => {
+  assert.equal(nameProblem("Studio"), "");
+  assert.match(nameProblem(""), /no name/);
+  assert.match(nameProblem("a\nb"), /control character/);
+  assert.match(nameProblem("x".repeat(256)), /255/);
+});
+
+// --- a player
+
+const out = (i, role = `Out ${i}`) => ({ Owner: 4096, ID: { Direction: 2, Index: i }, Role: role });
+const inp = (i) => ({ Owner: 4096, ID: { Direction: 1, Index: i }, Role: `In ${i}` });
+const PORTS = [out(1, "Speakers L"), out(2, "Speakers R"), inp(1), inp(2)];
+
+function sub(id, name, map = stereoMap(), extra = {}) {
+  return {
+    IDInternal: id,
+    IDExternal: [],
+    Direction: 1,
+    UserLabel: "",
+    ChannelMap: map,
+    AdaptationData: streamAdaptation(name),
+    RedundantSetID: 0,
+    ...extra,
+  };
+}
+
+function send(id, name) {
+  return {
+    IDInternal: id,
+    Direction: 2,
+    UserLabel: name,
+    ChannelMap: [
+      [1, { Direction: 1, Index: 1 }],
+      [2, { Direction: 1, Index: 2 }],
+    ],
+    AdaptationData: [],
+    RedundantSetID: 0,
+  };
+}
+
+function engine(key, name, more = {}) {
+  return {
+    key,
+    url: key,
+    served: false,
+    reachable: true,
+    identity: { name, model: ROUTE_MODEL },
+    isEngine: true,
+    ports: PORTS,
+    endpoints: [],
+    statuses: [],
+    states: [],
+    sendStates: [],
+    streamsSeen: [],
+    clock: null,
+    ...more,
+  };
+}
+
+test("a player's outputs are its output ports 1 and 2", () => {
+  assert.deepEqual(stereoOutputs({ ports: PORTS }), ["Speakers L", "Speakers R"]);
+  assert.equal(stereoOutputs({ ports: [out(1), inp(1), inp(2)] }), null);
+  assert.equal(stereoOutputs({ ports: null }), null);
+});
+
+test("only subscriptions on outputs 1 or 2 are the player's, a second path counted once", () => {
+  const p = engine("ws://a/", "A", {
+    endpoints: [
+      send(1, "A inputs"),
+      sub(2, "Stage"),
+      sub(3, "Other", [[1, { Direction: 2, Index: 3 }]]),
+      sub(4, "Two paths", [[1, { Direction: 2, Index: 1 }]], { RedundantSetID: 9 }),
+      sub(5, "Two paths", [[1, { Direction: 2, Index: 1 }]], { RedundantSetID: 9 }),
+    ],
+    states: [
+      { id: 2, fine: 3, flags: 0, name: "Stage" },
+      { id: 4, fine: 1, flags: 0, name: "Two paths" },
+    ],
+  });
+  const subs = stereoSubscriptions(p);
+  assert.deepEqual(
+    subs.map((s) => [s.id, s.name, s.stereo, s.redundant, s.on]),
+    [
+      [2, "Stage", true, false, true],
+      [4, "Two paths", false, true, true],
+    ],
+  );
+});
+
+test("a player says playing only while the engine says it receives", () => {
+  const s = (fine, more = {}) => ({ name: "Stage", state: { fine, flags: 0, lastHeard: 0, ...more }, status: null });
+  assert.equal(playerStatus(s(3), true).kind, "playing");
+  for (const fine of [1, 2, 4, 5, 6, 7]) {
+    const st = playerStatus(s(fine), true);
+    assert.equal(st.kind, "nosound", `fine ${fine}`);
+    assert.equal(st.words, "No sound arriving");
+    assert.ok(st.reason.length > 0);
+  }
+  assert.match(playerStatus(s(1), true).reason, /not seen on the network/);
+  assert.match(playerStatus(s(1, { lastHeard: 1797625169000 }), true).reason, /last heard/);
+  assert.match(playerStatus(s(6), true).reason, /no sound device/);
+  assert.equal(playerStatus(s(0), true).kind, "silent");
+  assert.equal(playerStatus(null, true).kind, "silent");
+});
+
+test("a player the page cannot reach is unknown, never playing", () => {
+  const s = { name: "Stage", state: { fine: 3, flags: 0, lastHeard: 0 }, status: null };
+  const st = playerStatus(s, false);
+  assert.equal(st.kind, "unknown");
+  assert.equal(st.words, "State unknown");
+});
+
+test("without the extension, the standard state decides, and only Running plays", () => {
+  const s = (State, ErrorCode = 0) => ({ name: "Stage", state: null, status: { State, ErrorCode } });
+  assert.equal(playerStatus(s(4), true).kind, "playing");
+  assert.equal(playerStatus(s(3), true).kind, "nosound");
+  assert.equal(playerStatus(s(2), true).kind, "nosound");
+  assert.equal(playerStatus(s(1), true).kind, "silent");
+  assert.match(playerStatus(s(5, 1), true).reason, /two sources/);
+  assert.match(playerStatus(s(5, 2), true).reason, /format/);
+  assert.equal(playerStatus({ name: "x", state: null, status: null }, true).kind, "unknown");
+});
+
+// --- the view
+
+function network() {
+  const a = engine("ws://192.0.2.10:8080/", "Studio Mac", {
+    served: true,
+    endpoints: [send(1, "Studio Mac"), sub(2, "Desk PC")],
+    states: [{ id: 2, fine: 3, flags: 16, name: "Desk PC", identity: "", lastHeard: 0, delay: 34 }],
+    sendStates: [{ id: 1, fine: 1, flags: 0, name: "Studio Mac", uid: "", destination: "239.69.0.10:5004", sent: 0 }],
+    streamsSeen: [
+      {
+        name: "Desk PC",
+        origin: "192.0.2.11",
+        sessionId: "1",
+        host: "192.0.2.11",
+        destination: "239.69.0.11:5004",
+        channels: 2,
+        encoding: "L24",
+        sampleRate: 48000,
+        packetTime: 1000,
+        own: false,
+      },
+      {
+        name: "Studio Mac",
+        origin: "192.0.2.10",
+        sessionId: "2",
+        host: "192.0.2.10",
+        destination: "239.69.0.10:5004",
+        channels: 2,
+        encoding: "L24",
+        sampleRate: 48000,
+        packetTime: 1000,
+        own: true,
+      },
+      {
+        name: "Mono mic",
+        origin: "192.0.2.20",
+        sessionId: "3",
+        host: "192.0.2.20",
+        destination: "239.69.0.20:5004",
+        channels: 1,
+        encoding: "L24",
+        sampleRate: 48000,
+        packetTime: 1000,
+        own: false,
+      },
+    ],
+  });
+  const b = engine("ws://192.0.2.11:8080/", "Desk PC", {
+    endpoints: [send(1, "Desk PC"), sub(3, "Studio Mac"), sub(4, "Gone away")],
+    states: [
+      { id: 3, fine: 3, flags: 0, name: "Studio Mac", identity: "", lastHeard: 0, delay: 34 },
+      { id: 4, fine: 1, flags: 0, name: "Gone away", identity: "", lastHeard: 0, delay: 0 },
+    ],
+    sendStates: [{ id: 1, fine: 1, flags: 0, name: "Desk PC", uid: "", destination: "239.69.0.11:5004", sent: 0 }],
+  });
+  const c = engine("ws://192.0.2.12:8080/", "Kitchen", { endpoints: [], states: [] });
+  const amp = { key: "ws://192.0.2.30:80/", reachable: false, identity: { name: "Amp", model: "Amp 4" }, isEngine: false };
+  return { a, b, c, amp };
+}
+
+test("sources are the streams seen and the sends, one each, sorted by name", () => {
+  const { a, b, c, amp } = network();
+  const v = buildView([a, b, c, amp]);
+  assert.deepEqual(
+    v.sources.map((s) => [s.name, s.missing, s.stereo]),
+    [
+      ["Desk PC", false, true],
+      ["Gone away", true, true],
+      ["Mono mic", false, false],
+      ["Studio Mac", false, true],
+    ],
+  );
+  const studio = v.sources.find((s) => s.name === "Studio Mac");
+  assert.equal(studio.sendOf, "Studio Mac");
+  assert.match(studio.detail, /Studio Mac's inputs, sending/);
+  assert.match(v.sources.find((s) => s.name === "Mono mic").detail, /mono/);
+  assert.match(v.sources.find((s) => s.name === "Gone away").detail, /not seen on the network/);
+  assert.deepEqual(
+    v.others.map((o) => o.name),
+    ["Amp"],
+  );
+});
+
+test("players are the engines only, the engine that served the page first, each with its status in words", () => {
+  const { a, b, c, amp } = network();
+  const v = buildView([c, b, amp, a]);
+  assert.deepEqual(
+    v.players.map((p) => [p.name, p.status.kind, p.status.words]),
+    [
+      ["Studio Mac", "playing", "Playing"],
+      ["Desk PC", "nosound", "No sound arriving"],
+      ["Kitchen", "silent", "Silent"],
+    ],
+  );
+  // The worst of a player's two subscriptions is what it says.
+  assert.match(v.players[1].status.reason, /not seen on the network/);
+  assert.equal(v.players[0].outputs, "Speakers L + Speakers R");
+});
+
+test("a wire for each source a player plays, of its own state", () => {
+  const { a, b, c } = network();
+  const v = buildView([a, b, c]);
+  const wires = v.wires.map((w) => [w.from.split("\u0000")[0], w.to, w.kind]);
+  assert.deepEqual(wires, [
+    ["Desk PC", a.key, "playing"],
+    ["Studio Mac", b.key, "playing"],
+    ["Gone away", b.key, "nosound"],
+  ]);
+  assert.equal(v.sources.find((s) => s.name === "Studio Mac").feeds, 1);
+});
+
+test("a player the page has lost keeps its wires, drawn unknown, never playing", () => {
+  const { a, b } = network();
+  const lost = { ...b, reachable: false };
+  const v = buildView([a, lost]);
+  const p = v.players.find((q) => q.key === b.key);
+  assert.equal(p.status.kind, "unknown");
+  assert.equal(p.canPlay, false);
+  for (const w of v.wires.filter((x) => x.to === b.key)) assert.equal(w.kind, "unknown");
+});
+
+test("a disabled subscription is no wire, and its player is silent", () => {
+  const p = engine("ws://a/", "A", {
+    endpoints: [sub(2, "Stage")],
+    states: [{ id: 2, fine: 0, flags: 0, name: "Stage", identity: "", lastHeard: 0, delay: 0 }],
+  });
+  const v = buildView([p]);
+  assert.equal(v.wires.length, 0);
+  assert.equal(v.players[0].status.kind, "silent");
+});
+
+test("an engine not read yet is unknown, not silent", () => {
+  const p = engine("ws://a/", "A", { endpoints: null, ports: null, states: null });
+  const v = buildView([p]);
+  assert.equal(v.players[0].status.kind, "unknown");
+});
+
+test("a device whose model is not the engine's is no player", () => {
+  const p = engine("ws://a/", "A", { identity: { name: "A", model: "Something" }, isEngine: false });
+  const v = buildView([p]);
+  assert.equal(v.players.length, 0);
+  assert.equal(v.others.length, 1);
+});
+
+// --- clocks
+
+test("each clock field the engine does not know says unknown", () => {
+  const rows = clockRows({
+    domain: 0,
+    role: 0,
+    locked: false,
+    known: 0,
+    leader: { identity: "", priority1: 0, clockClass: 0, accuracy: 0, variance: 0 },
+    own: { identity: "", priority1: 0, priority2: 0, clockClass: 0, accuracy: 0, variance: 0 },
+    offsetNs: 0,
+    jitterNs: 0,
+    steadiness: 0,
+    timestamping: 0,
+  });
+  const by = Object.fromEntries(rows.map((r) => [r.label, r.value]));
+  assert.equal(by.Clock, "no PTP clock, domain 0");
+  for (const k of ["Follows", "Offset", "Jitter", "Steadiness", "Timestamping"]) assert.equal(by[k], "unknown", k);
+});
+
+test("a following clock says who it follows, its jitter and its timestamping", () => {
+  const rows = clockRows({
+    domain: 0,
+    role: 2,
+    locked: true,
+    known: KNOWN.leaderIdentity | KNOWN.leaderQuality | KNOWN.jitter | KNOWN.timestamping | KNOWN.offset | KNOWN.steadiness,
+    leader: { identity: "00-1D-C1-FF-FE-12-34-56", priority1: 128, clockClass: 6, accuracy: 0x21, variance: 0x4e5d },
+    own: { identity: "", priority1: 0, priority2: 0, clockClass: 0, accuracy: 0, variance: 0 },
+    offsetNs: -1500,
+    jitterNs: 830,
+    steadiness: 0x4e5d,
+    timestamping: 2,
+  });
+  const by = Object.fromEntries(rows.map((r) => [r.label, r.value]));
+  assert.equal(by.Clock, "following, locked, domain 0");
+  assert.equal(by.Follows, "00-1D-C1-FF-FE-12-34-56 (priority1 128, class 6, accuracy 0x21)");
+  assert.equal(by.Offset, "−1.5 µs");
+  assert.equal(by.Jitter, "830 ns");
+  assert.equal(by.Steadiness, "0x4E5D (offsetScaledLogVariance)");
+  assert.equal(by.Timestamping, "hardware");
+});
+
+test("leading and alone are said; an engine not reached says unknown everywhere", () => {
+  const base = {
+    domain: 3,
+    locked: true,
+    known: 0,
+    leader: { identity: "", priority1: 0, clockClass: 0, accuracy: 0, variance: 0 },
+    own: { identity: "", priority1: 0, priority2: 0, clockClass: 0, accuracy: 0, variance: 0 },
+    offsetNs: 0,
+    jitterNs: 0,
+    steadiness: 0,
+    timestamping: 0,
+  };
+  const lead = Object.fromEntries(clockRows({ ...base, role: 1 }).map((r) => [r.label, r.value]));
+  assert.equal(lead.Clock, "leading (the grandmaster), domain 3");
+  assert.equal(lead.Follows, "nobody: it leads");
+  const alone = Object.fromEntries(clockRows({ ...base, role: 3 }).map((r) => [r.label, r.value]));
+  assert.match(alone.Clock, /free-running/);
+  const lost = clockRows({ ...base, role: 2 }, false);
+  assert.ok(lost.every((r) => r.value.startsWith("unknown")));
+});
+
+test("nanoseconds are said in a fitting unit", () => {
+  assert.equal(formatNs(0), "0 ns");
+  assert.equal(formatNs(999), "999 ns");
+  assert.equal(formatNs(1500), "1.5 µs");
+  assert.equal(formatNs(2_500_000, true), "+2.5 ms");
+  assert.equal(formatNs(-3_000_000_000, true), "−3.00 s");
+  assert.equal(formatNs(undefined), "unknown");
+});
+
+// --- connecting
+
+test("connecting a player with no subscription adds one, stereo, turned on", () => {
+  const plan = connectPlan(engine("ws://a/", "A", { endpoints: [send(1, "A")] }), "Desk PC");
+  assert.equal(plan.ops.length, 1);
+  const [op] = plan.ops;
+  assert.equal(op.method, "AddEndpoint");
+  const [ep, initial] = op.args;
+  assert.equal(initial, "Running");
+  assert.equal(ep.Direction, 1);
+  assert.deepEqual(ep.ChannelMap, [
+    [1, { Direction: 2, Index: 1 }],
+    [2, { Direction: 2, Index: 2 }],
+  ]);
+  assert.deepEqual(parseAdaptation(ep.AdaptationData), { kind: "stream", name: "Desk PC", identity: "" });
+});
+
+test("connecting replaces what the player played: its one subscription is pointed at the new stream", () => {
+  const p = engine("ws://a/", "A", {
+    endpoints: [sub(2, "Old")],
+    states: [{ id: 2, fine: 0, flags: 0, name: "Old", identity: "", lastHeard: 0, delay: 0 }],
+  });
+  const plan = connectPlan(p, "New");
+  assert.deepEqual(
+    plan.ops.map((o) => o.method),
+    ["SetEndpointAdaptationData", "ApplyEndpointCommand"],
+  );
+  assert.equal(plan.ops[0].args[0], 2);
+  assert.equal(parseAdaptation(plan.ops[0].args[1]).name, "New");
+  assert.deepEqual(plan.ops[1].args, [2, "Start"]);
+});
+
+test("a subscription with another map is given the stereo map", () => {
+  const p = engine("ws://a/", "A", { endpoints: [sub(2, "Old", [[1, { Direction: 2, Index: 2 }]])] });
+  assert.deepEqual(
+    connectPlan(p, "Old").ops.map((o) => o.method),
+    ["SetEndpointChannelMap", "ApplyEndpointCommand"],
+  );
+});
+
+test("two subscriptions on the outputs, or one of two paths, are removed and one added", () => {
+  const two = engine("ws://a/", "A", {
+    endpoints: [sub(2, "L", [[1, { Direction: 2, Index: 1 }]]), sub(3, "R", [[1, { Direction: 2, Index: 2 }]])],
+  });
+  assert.deepEqual(
+    connectPlan(two, "New").ops.map((o) => [o.method, o.args[0] && o.args[0].IDInternal === 0 ? "new" : o.args[0]]),
+    [
+      ["DeleteEndpoint", 2],
+      ["DeleteEndpoint", 3],
+      ["AddEndpoint", "new"],
+    ],
+  );
+  const redundant = engine("ws://a/", "A", {
+    endpoints: [sub(2, "Two", stereoMap(), { RedundantSetID: 4 }), sub(3, "Two", stereoMap(), { RedundantSetID: 4 })],
+  });
+  assert.deepEqual(
+    connectPlan(redundant, "New").ops.map((o) => o.method),
+    ["DeleteEndpoint", "AddEndpoint"],
+  );
+});
+
+test("a connection the engine would refuse is not tried", () => {
+  assert.match(connectPlan(engine("ws://a/", "A"), "a\tb").error, /control character/);
+  assert.match(connectPlan(engine("ws://a/", "A", { ports: [out(1)] }), "S").error, /fewer than two outputs/);
+});
+
+test("disconnecting removes the player's subscriptions to that source only", () => {
+  const p = engine("ws://a/", "A", {
+    endpoints: [sub(2, "Keep", [[1, { Direction: 2, Index: 1 }]]), sub(3, "Go", [[1, { Direction: 2, Index: 2 }]])],
+  });
+  assert.deepEqual(disconnectPlan(p, "Go").ops, [{ method: "DeleteEndpoint", args: [3] }]);
+  assert.match(disconnectPlan(p, "Other").error, /does not play/);
+});
+
+// --- the rest
+
+test("engines named in the address are ws: URLs only, each once", () => {
+  assert.deepEqual(
+    extraEngines("?engine=ws://192.0.2.11:8080/&engine=http://x/&engine=ws://192.0.2.11:8080/&engine=nonsense&engine=ws://u:p@h/"),
+    ["ws://192.0.2.11:8080/"],
+  );
+  assert.deepEqual(extraEngines(""), []);
+});
+
+test("a refusal says why in words", () => {
+  assert.equal(refusalText("the device answered BufferOverflow"), "the engine has no room for another subscription");
+  assert.equal(refusalText("something odd"), "something odd");
+  assert.equal(refusalText(undefined), "it failed");
+});

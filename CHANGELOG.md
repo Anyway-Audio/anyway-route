@@ -178,6 +178,31 @@ is written or looked for first.
 
 ### Added
 
+- **The routing page** (`page/`, built by `scripts/page.sh` into
+  `target/page`, served by `anyway-route run --web <port> --page <dir>`;
+  README, "The routing page"). Sources (the streams the engines see
+  announced and each engine's send of its inputs) on the left, players
+  (Anyway Route engines, by their device manager's model) on the right, a
+  line from each source to every player it feeds. Tap a source, then a
+  player, to make that player play it on its outputs 1 and 2 in place of
+  what it played there (its one subscription there is pointed at the new
+  stream; with none, one is added); drag with a mouse; tap a line, or a
+  player's Disconnect button, and confirm to remove it. Stereo pairs only.
+  Each player says playing, no sound arriving (with the engine's reason),
+  silent, or state unknown (an engine the page cannot reach, its lines
+  dotted: never shown as playing); each computer shows its PTP clock, each
+  field it does not know as "unknown". One live AES70 connection per
+  engine (anyway-control-web's `Engine`, over WebSocket), opened from the
+  serving engine's GetEngines list, plus any named in the page's address
+  (`?engine=ws://...`). Plain HTML, CSS and one module beside the
+  WebAssembly module; nothing loaded from the internet; no secure-context
+  feature. No level meter yet. New crate `anyway-route-page` (not
+  published): the module, anyway-control-web `=0.1.0-alpha.8` with feature
+  `wasm`, so that `Cargo.lock` fixes it and wasm-bindgen; new profile
+  `wasm-release`. Tests: `node --test page/tests/*.test.mjs` (CI, Linux
+  job) and `page/tests/e2e.mjs` (three engines on loopback and a headless
+  Chrome, checked by the engines' AES70 state; run by hand).
+
 - **The engine announces itself by DNS-SD** (gate C-B-05), with
   `anyway-control-discovery` `=0.1.0-alpha.8` (feature `server-web`, over
   `anyway-dns`'s own responder beside the system's): OCP.1 over TCP as

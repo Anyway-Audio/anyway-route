@@ -139,6 +139,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "anyway-control-web"
+version = "0.1.0-alpha.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5daeb35f0566962b80f75daafef3fcc4acfe4318baa11e6187e9b7daffb3d73d"
+dependencies = [
+ "anyway-control-client",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "anyway-dns"
 version = "0.1.0-beta.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -188,6 +198,13 @@ dependencies = [
  "serde",
  "tokio",
  "toml",
+]
+
+[[package]]
+name = "anyway-route-page"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "anyway-control-web",
 ]
 
 [[package]]

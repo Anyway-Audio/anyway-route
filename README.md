@@ -18,7 +18,7 @@ Control is [AES70](https://www.aes.org/standards/) throughout, using the standar
 
 ## State
 
-**The engine runs; the controller app does not exist yet.** The program `anyway-route` receives AES67 streams and plays them on one sound device, sends streams from one sound input device, is patched over AES70, remembers the patch in a file and gets each stream back by itself after a restart. What it does not do yet:
+**The engine runs; the controller app does not exist yet, but its first form, the routing page (below), does.** The program `anyway-route` receives AES67 streams and plays them on one sound device, sends streams from one sound input device, is patched over AES70, remembers the patch in a file and gets each stream back by itself after a restart. What it does not do yet:
 
 - It sends only from a sound device's input; sending from the Mac sound card comes later. A send is refused on Wi-Fi, and on a link whose kind the system does not say, unless the engine is started with `--send-on-wifi` (then it is sent on the engine's own clock and marked high latency). On a wired link it is timed by PTP, in domain 0 unless started with `--domain <n>` (0 to 255, as Anyway Stream's own flag).
 - **When it sends and is alone, it serves a PTP clock.** With a send enabled, on a wired link, and no other PTP clock heard in the chosen domain, Anyway Route serves a PTP clock in that domain at the lowest priority (priority1 and priority2 255) and yields to any other clock that appears. `--no-serve` turns that off (the engine then only follows, and its sends wait for another clock); `--send-own-clock` sends on the engine's own clock and serves none. An engine with no send enabled only follows.
@@ -60,6 +60,30 @@ scripts/bench.py <interface address> history 20
 ```
 
 `map`, `enable`, `disable` and `delete` take a subscription's number. Stop the sender and the line `[1] missing` appears within a few seconds; start it and the stream is back. Restart `anyway-route run` and it plays again with no further command.
+
+### The routing page
+
+A web page, served by the engine, that shows every source and every player on the network and connects them: sources (the streams the engines see announced, and each engine's own send of its inputs) on the left, players (Anyway Route engines, playing on their outputs 1 and 2) on the right, and a line from each source to every player it feeds. It is plain HTML, CSS and one JavaScript module beside [anyway-control-web](https://github.com/Anyway-Audio/anyway-control)'s WebAssembly module; it loads nothing from the internet and works over plain HTTP.
+
+Build it once (it needs the `wasm32-unknown-unknown` target and the `wasm-bindgen` command-line tool of the version in `Cargo.lock`), then give its folder to the engine:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install --locked wasm-bindgen-cli --version <the wasm-bindgen version in Cargo.lock>
+scripts/page.sh                                  # makes target/page
+anyway-route run --interface <interface address> --web 8080 --page target/page
+```
+
+Open `http://<interface address>:8080/` in a browser on a laptop or a phone on the same network (the engine lets in pages from its own subnet only). Any engine's address gives the whole network: the page opens a live connection to the engine that served it and to each engine that one finds by DNS-SD. Where DNS-SD does not reach, name more engines in the address: `http://<address>:8080/?engine=ws://<other address>:<its --web port>/` (repeat `engine=` for each).
+
+- **Connect:** tap a source, then the player that should play it (with a mouse, dragging the source onto the player also works). The player then plays that source on its outputs 1 and 2, in place of what it played there. Sources and players are stereo pairs only (channels 1 and 2) in this version; a mono source is shown and cannot be chosen.
+- **Disconnect:** tap the line (or the player's Disconnect button); the page asks before it removes it.
+- **Keyboard:** Tab to a source and press Enter, then to a player and press Enter; Escape forgets the source chosen.
+- **Each player says what it is doing,** in words, a mark and a colour: playing (and what), no sound arriving (connected, with the engine's reason: the stream is not seen on the network, a format it cannot play, no sound device, ...), silent (nothing connected), or state unknown (the page cannot reach that engine; its lines are drawn dotted, never as playing).
+- **Each computer's clock:** whether it leads or follows PTP, who it follows, its offset and jitter, its steadiness and whether it timestamps in hardware or software; what its engine does not know says "unknown".
+- Not yet: a level meter (the player reports no level yet), single-channel patching, starting a source from the page.
+
+Tests: `node --test page/tests/*.test.mjs` (Node 18 or later) tests how the page reads the engines' answers and what it shows and does from them. `page/tests/e2e.mjs` runs three engines on loopback, serves the page from one, drives it in a headless Chrome (taps, a drag, touch, the keyboard, a line tapped) and checks every change in the engines' AES70 state; see its first lines for how to run it.
 
 Anyway Route is built on two libraries:
 
@@ -130,12 +154,13 @@ That openness comes only from the conditions of a commercial licence
 ([COMMERCIAL.md](COMMERCIAL.md)) and of the "compatible" label
 ([TRADEMARKS.md](TRADEMARKS.md)).
 
-Anyway Route's control is AES70 only, with no web page. Its offer of the source
-(AGPL section 13) is a notice: `anyway-route run` prints
+Anyway Route's control is AES70, and the routing page built on it. Its offer
+of the source (AGPL section 13) is a notice, and the page's "Source (AGPL)"
+link at its foot (in `page/index.html`): `anyway-route run` prints
 `source (AGPL-3.0-or-later): <address>` among its start lines, and
 `anyway-route --help` ends with it; both come from `SOURCE` in
 `tools/anyway-route-cli/src/main.rs`. Someone who changes Anyway Route and lets others
-control it over a network points that at the source of the changed version,
+control it over a network points both at the source of the changed version,
 and must still offer it prominently to everyone controlling it remotely, for
 example in the product's own user interface or a web page it serves. A
 source address that the AES70 interface itself reports is a planned
