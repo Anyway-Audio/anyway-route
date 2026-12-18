@@ -21,7 +21,7 @@ Control is [AES70](https://www.aes.org/standards/) throughout, using the standar
 - A send enabled while a stream of the same PTP domain is being received does not serve until that stream is no longer joined (it is left, or the engine restarts): the clock the receive started only follows.
 - Sending has not been run against hardware yet ([docs/hardware-test-results.md](docs/hardware-test-results.md), "Sending: not yet run on hardware"). In particular no test has used the real thing for the refusal on a real Wi-Fi link, a send timed by a real PTP lock, or a real sound input device.
 - A patch file saved by this version (version 2) cannot be read by an Anyway Route that only knows version 1; `patch.toml.v1`, kept at the first save, is the way back ([docs/patch-file.md](docs/patch-file.md)). One engine runs on a patch file at a time.
-- A subscription can store a second (redundant) path, but only the first is played.
+- **A subscription can have a second path** (SMPTE ST 2022-7, a stream sent twice): the engine receives both and plays them as one stream, so either can fail without a gap, and says when one is down. Both paths come in on `--interface` unless `--second-interface <address>` names the interface of the second network. Tested on loopback only, against Anyway Stream's own sender; not yet against a hardware sender or on two real networks.
 - It runs on macOS and Linux (its core builds on Windows, iOS and Android too, but the program has not been run there).
 - Some AES70 details are Anyway Route's own choices and may change (see [docs/aes70.md](docs/aes70.md), "Provisional").
 - Its author has run it against one hardware sender on a small network, for an hour at the longest ([docs/hardware-test-results.md](docs/hardware-test-results.md)), not yet on a larger network or for long.
@@ -36,12 +36,12 @@ Building needs Rust 1.88 or later, a C compiler and, on Linux, the ALSA developm
 cargo build --release -p anyway-route-cli        # makes target/release/anyway-route
 
 anyway-route devices                             # the output and input devices
-anyway-route run --interface <interface address> [--device <part of its name>] [--input-device <part of its name>] [--send-on-wifi] [--send-own-clock] [--patch <file>]
+anyway-route run --interface <interface address> [--device <part of its name>] [--input-device <part of its name>] [--send-on-wifi] [--send-own-clock] [--second-interface <interface address>] [--patch <file>]
 ```
 
 Where the `anyway` command is installed, `anyway route devices` and `anyway route run ...` run the same program (`anyway` hands any command it does not know to the program `anyway-<command>`). Anyway Route was called Cielo until its first renamed release; what that changes for a saved patch file, for a controller script and for the environment variables is in the CHANGELOG, under "Renamed".
 
-`anyway-route run` names the outputs of a new patch from the sound device ("Out 1", "Out 2", ...) and its inputs from the input device ("In 1", "In 2", ...), gives a new patch one send of inputs 1 and 2 named after the computer, says where its patch file is and where AES70 listens (port 65000 unless `--port` says otherwise), and prints each line of its history as it happens, until Ctrl-C. `--device` and `--input-device` are saved to the patch when they differ from it. `--send-on-wifi` and `--send-own-clock` are for this run only, never saved. At Ctrl-C every send is withdrawn, so receivers are told at once that it went. Add `--dns-server <ip:port> --dns-domain <domain>` to find streams without multicast. The patch file is described in [docs/patch-file.md](docs/patch-file.md).
+`anyway-route run` names the outputs of a new patch from the sound device ("Out 1", "Out 2", ...) and its inputs from the input device ("In 1", "In 2", ...), gives a new patch one send of inputs 1 and 2 named after the computer, says where its patch file is and where AES70 listens (port 65000 unless `--port` says otherwise), and prints each line of its history as it happens, until Ctrl-C. `--device` and `--input-device` are saved to the patch when they differ from it. `--send-on-wifi`, `--send-own-clock` and `--second-interface` are for this run only, never saved. At Ctrl-C every send is withdrawn, so receivers are told at once that it went. Add `--dns-server <ip:port> --dns-domain <domain>` to find streams without multicast. The patch file is described in [docs/patch-file.md](docs/patch-file.md).
 
 Any AES70 controller can patch it. `scripts/bench.py` does it from a terminal with AES70py, a Python AES70 controller library (Python 3.12 or newer; the `promise` package; `AES70PY` may name a source tree):
 

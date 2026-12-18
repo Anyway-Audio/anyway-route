@@ -79,6 +79,23 @@ is written or looked for first.
   `anyway` command is installed (git-style dispatch). No program named
   `cielo` is installed any more.
 
+### Added
+
+- **A second path is played** (SMPTE ST 2022-7). A subscription with two
+  paths (two endpoints with one redundant set ID) is received on both and
+  played as one stream, whichever copy of each packet comes first, so one
+  path failing is neither heard nor counted as loss. Until now only the
+  first path was played. The second path comes in on `--interface`, or on
+  the new `anyway-route run --second-interface <address>` (for this run
+  only). On the extension, flag 32 now means "second path not played" (its
+  description cannot be read, or Anyway Stream refuses the two as one
+  stream; the history says why), and flags 128 and 256 say "first path
+  down" and "second path down" (nothing from it for 1 s while the other
+  brings the stream). The second path's endpoint reads as the
+  subscription's while both are played, Ready while it is down, and
+  NotReady only while it is not played. Tested on loopback only, against
+  Anyway Stream's own two-leg sender. `docs/aes70.md`, "A second path".
+
 ### Changed (licence)
 
 - **Cielo is licensed under AGPL-3.0-or-later** (the GNU Affero General

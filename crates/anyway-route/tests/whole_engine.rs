@@ -8,7 +8,7 @@
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream, UdpSocket};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -44,7 +44,7 @@ use anyway_stream::net;
 use anyway_stream::proto::sap::{self, SapPacket};
 use anyway_stream::proto::sdp::{Sdp, StreamInfo};
 use anyway_stream::receive_session::{ReceiveOptions, ReceiveSession};
-use anyway_stream::send_session::{SendConfig, SendSession, Tone};
+use anyway_stream::send_session::{SecondaryLeg, SendConfig, SendSession, Tone};
 use anyway_stream_audio::{AddError, FeedConfig, FeedId, PlayerStats};
 
 const RATE: u32 = 48_000;
@@ -2321,4 +2321,146 @@ fn a_sender_restart_is_one_line_saying_so() {
     // A restart is not loss.
     assert_eq!(out.counted.since_start.lost, 0, "{:?}", out.counted);
     assert_eq!(out.counted.since_start.dropouts, 1, "{:?}", out.counted);
+}
+
+// Two paths (SMPTE ST 2022-7) on loopback: a stream sent twice, to two groups, and a
+// subscription with a second path; either path failing is ridden through.
+
+/// A tone sent twice, to two groups from one interface, until dropped; either leg can be made
+/// to fail for a number of packets, as a network gone away.
+struct TwoLegs {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+    /// The stream as each leg carries it.
+    streams: [StreamInfo; 2],
+    fail: Arc<[AtomicU32; 2]>,
+}
+
+impl TwoLegs {
+    fn start(interface: Ipv4Addr, name: &str, groups: [Ipv4Addr; 2], port: u16) -> TwoLegs {
+        let (tx, rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let fail = Arc::new([AtomicU32::new(0), AtomicU32::new(0)]);
+        let failing = fail.clone();
+        let mut config = SendConfig::new(name, 2);
+        config.destination = Some(groups[0]);
+        config.port = port;
+        let mut second = SecondaryLeg::new(interface);
+        second.destination = Some(groups[1]);
+        config.secondary = Some(second);
+        let thread = std::thread::spawn(move || {
+            let model = ClockModel::fixed(net::local_now_ns(), net::system_tai_ns());
+            let mut session =
+                SendSession::open(interface, config, None, model).expect("the sender opens");
+            tx.send(session.stream().clone()).unwrap();
+            let mut tone = Tone::new(1000.0, LEVEL_DB, RATE, 2);
+            while !stopping.load(Ordering::Relaxed) {
+                for (leg, n) in failing.iter().enumerate() {
+                    let n = n.swap(0, Ordering::Relaxed);
+                    if n > 0 {
+                        session.fail_next_sends_on_leg_for_tests(leg, n);
+                    }
+                }
+                session.send_next(&mut tone);
+            }
+        });
+        let first = rx.recv().expect("the sender started");
+        let second = StreamInfo {
+            destination: groups[1],
+            ..first.clone()
+        };
+        TwoLegs {
+            stop,
+            thread: Some(thread),
+            streams: [first, second],
+            fail,
+        }
+    }
+
+    fn fail(&self, leg: usize, packets: u32) {
+        self.fail[leg].store(packets, Ordering::Relaxed);
+    }
+}
+
+impl Drop for TwoLegs {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[test]
+fn a_subscription_on_two_paths_rides_through_either_failing() {
+    let Some(interface) = interface() else { return };
+    let groups = [
+        Ipv4Addr::new(239, 69, 252, 40),
+        Ipv4Addr::new(239, 69, 252, 41),
+    ];
+    let sender = TwoLegs::start(interface, "anyway-route engine two paths", groups, 5160);
+    let [first, second] = sender.streams.clone();
+    let dir = Dir::new("two-paths");
+    let rt = runtime();
+    let core = dir.core(true);
+    lock(&core)
+        .add(0, unix_ms(), sub(&first.name, Some(first.to_sdp())))
+        .unwrap();
+    assert_eq!(
+        lock(&core).add_path(0, unix_ms(), 1, Some(second.to_sdp())),
+        Ok(2)
+    );
+    let served = serve(&rt, &core, interface);
+    let mut controller = Controller::connect(served.addr);
+    let mut card = Card::new(&served.sink);
+    card.until(DEADLINE, "receiving", || {
+        fine(&core) == Some(Fine::Receiving)
+    });
+    card.assert_heard_on(3);
+    let flags = || lock(&core).state(1).unwrap().flags;
+    assert!(!flags().second_path_not_played, "{:?}", lines(&core));
+    assert_eq!(controller.status(served.transport, 2), EpState::Running);
+
+    // Each path in turn fails for 2 s, longer than PATH_DOWN_MS: said down, and back, with the
+    // other bringing every packet meanwhile.
+    for (leg, down, endpoint) in [(1, "path 2 down", 2), (0, "path 1 down", 1)] {
+        sender.fail(leg, 2_000);
+        let is_down = |core: &Shared| {
+            let f = lock(core).state(1).unwrap().flags;
+            [f.first_path_down, f.second_path_down][leg]
+        };
+        card.until(DEADLINE, down, || is_down(&core));
+        assert!(
+            lines(&core).iter().any(|l| l.contains(down)),
+            "{:?}",
+            lines(&core)
+        );
+        assert_eq!(fine(&core), Some(Fine::Receiving));
+        // The second path's endpoint waits while it is down; the first's is the
+        // subscription's, which still receives.
+        let expect = if endpoint == 2 {
+            EpState::Ready
+        } else {
+            EpState::Running
+        };
+        assert_eq!(controller.status(served.transport, endpoint), expect);
+        card.until(DEADLINE, "back", || !is_down(&core));
+        let back = format!("path {} back", leg + 1);
+        assert!(
+            lines(&core).iter().any(|l| l.contains(&back)),
+            "{:?}",
+            lines(&core)
+        );
+    }
+    let counted = counted(&core).unwrap();
+    assert_eq!(counted.lost, 0, "{counted:?}");
+    assert_eq!(counted.dropouts, 0, "{counted:?}");
+    assert!(
+        !lines(&core).iter().any(|l| l.starts_with("dropout: ")),
+        "{:?}",
+        lines(&core)
+    );
+    drop(controller);
+    served.engine.stop();
 }

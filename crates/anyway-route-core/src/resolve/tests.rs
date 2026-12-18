@@ -90,6 +90,7 @@ fn playing() -> Report {
         failed: None,
         delay_ms: Some(2.0),
         counters: [0; 4],
+        second_path: SecondPath::None,
     }
 }
 
@@ -251,6 +252,7 @@ fn a_restart_joins_the_stored_description_at_once() {
         Action::Join {
             id: 1,
             stream: s.clone(),
+            second: None,
             wait_for_ptp_ms: PTP_WAIT_MS,
             stream_clock: false,
         }
@@ -1502,6 +1504,7 @@ fn a_lock_arriving_on_the_stream_clock_rejoins_on_ptp() {
     assert!(acts.contains(&Action::Join {
         id: 1,
         stream: s.clone(),
+        second: None,
         wait_for_ptp_ms: 0,
         stream_clock: false,
     }));
@@ -1580,6 +1583,7 @@ fn a_lost_lock_is_holdover_and_after_a_minute_the_stream_clock() {
     assert!(acts.contains(&Action::Join {
         id: 1,
         stream: s.clone(),
+        second: None,
         wait_for_ptp_ms: 0,
         stream_clock: true,
     }));
@@ -1700,24 +1704,176 @@ fn a_removed_subscription_is_left() {
 
 // Rule 14
 
-#[test]
-fn a_second_path_is_flagged_once_and_the_first_is_run() {
-    let s = stream("Desk Mix", "239.10.0.1", 5004);
-    let other = stream("Desk Mix", "239.20.0.1", 5004);
-    let mut two = sub(1, "Desk Mix", Some(&s));
+/// Subscription 1 to `first`, with a second path described as `second` (None: no description).
+fn two_paths(first: &StreamInfo, second: Option<&StreamInfo>) -> Subscription {
+    let mut two = sub(1, &first.name, Some(first));
+    two.redundant_set = 7;
     two.paths.push(PathEntry {
         endpoint: 2,
-        sdp: Some(other.to_sdp()),
+        sdp: second.map(StreamInfo::to_sdp),
     });
-    let mut sim = sim(&[two.clone()]);
+    two
+}
+
+fn seconds(acts: &[Action]) -> Vec<Option<&StreamInfo>> {
+    acts.iter()
+        .filter_map(|a| match a {
+            Action::Join { second, .. } => Some(second.as_ref()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Both paths played; whether each brings the stream.
+fn on_paths(first: bool, second: bool) -> Report {
+    Report {
+        second_path: SecondPath::Played {
+            active: [first, second],
+        },
+        ..playing()
+    }
+}
+
+#[test]
+fn a_second_path_is_joined_with_the_first() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let other = stream("Desk Mix", "239.20.0.1", 5004);
+    let mut sim = sim(&[two_paths(&s, Some(&other))]);
     assert_eq!(joins(&sim.start), vec![&s]);
-    assert!(sim.flags(1).second_path_unsupported);
+    assert_eq!(seconds(&sim.start), vec![Some(&other)]);
+    assert!(!sim.flags(1).second_path_not_played);
+    assert!(sim.upsert(&two_paths(&s, Some(&other))).is_empty());
+    sim.report(1, on_paths(true, true));
+    let flags = sim.flags(1);
+    assert!(!flags.second_path_not_played && !flags.first_path_down && !flags.second_path_down);
+    assert_eq!(sim.fine(1), Fine::Receiving);
+}
+
+#[test]
+fn a_second_path_that_cannot_be_read_is_flagged_and_the_first_is_joined_alone() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let sim = sim(&[two_paths(&s, None)]);
+    assert_eq!(joins(&sim.start), vec![&s]);
+    assert_eq!(seconds(&sim.start), vec![None]);
+    assert!(sim.flags(1).second_path_not_played);
     assert!(said(&sim.start, 1)
         .unwrap()
-        .contains("second path not yet supported"));
-    assert!(sim.upsert(&two).is_empty(), "said once");
+        .contains("second path not played: its description cannot be read"));
+    // One for another stream's name is not read either.
+    let named_else = stream("Stage Mix", "239.20.0.1", 5004);
+    let mut sim = sim_with_device(&[two_paths(&s, Some(&named_else))], true);
+    assert_eq!(seconds(&sim.start), vec![None]);
+    assert!(sim.flags(1).second_path_not_played);
+    assert!(
+        sim.upsert(&two_paths(&s, Some(&named_else))).is_empty(),
+        "said once"
+    );
+}
+
+#[test]
+fn a_second_path_the_runner_cannot_take_is_flagged_until_it_is_played() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let other = stream("Desk Mix", "239.20.0.1", 5004);
+    let mut sim = sim(&[two_paths(&s, Some(&other))]);
+    let refused = Report {
+        second_path: SecondPath::NotPlayed("leg 2 differs from the first in its channels".into()),
+        ..playing()
+    };
+    let acts = sim.report(1, refused.clone());
+    assert!(sim.flags(1).second_path_not_played);
+    assert!(said(&acts, 1)
+        .unwrap()
+        .contains("second path not played: leg 2 differs from the first in its channels"));
+    assert!(sim.report(1, refused).is_empty(), "said once");
+    let acts = sim.report(1, on_paths(true, true));
+    assert!(!sim.flags(1).second_path_not_played);
+    assert_eq!(said(&acts, 1), Some("second path played"));
+    // A report without a session changes nothing of it.
+    let held = Report {
+        joined: false,
+        packet_age_ms: None,
+        playing: false,
+        second_path: SecondPath::None,
+        ..playing()
+    };
+    sim.report(1, held);
+    assert!(!sim.flags(1).second_path_not_played);
+}
+
+#[test]
+fn a_path_that_brings_nothing_for_a_second_is_down_and_back_at_once() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let other = stream("Desk Mix", "239.20.0.1", 5004);
+    let mut sim = sim(&[two_paths(&s, Some(&other))]);
+    sim.report(1, on_paths(true, true));
+    sim.now = 1_000;
+    sim.report(1, on_paths(true, false));
+    sim.now = 1_000 + PATH_DOWN_MS - 1;
+    sim.report(1, on_paths(true, false));
+    assert!(!sim.flags(1).second_path_down, "not before PATH_DOWN_MS");
+    sim.now = 1_000 + PATH_DOWN_MS;
+    let acts = sim.report(1, on_paths(true, false));
+    assert!(sim.flags(1).second_path_down);
+    assert_eq!(said(&acts, 1), Some("path 2 down"));
+    assert_eq!(sim.fine(1), Fine::Receiving, "the stream is still received");
+    // Neither path bringing it is the stream missing, not a path: the flags stay as they were.
+    sim.now = 3_000;
+    assert!(sim.report(1, on_paths(false, false)).is_empty());
+    assert!(sim.flags(1).second_path_down);
+    sim.now = 3_050;
+    let acts = sim.report(1, on_paths(true, true));
+    assert!(!sim.flags(1).second_path_down);
+    assert_eq!(said(&acts, 1), Some("path 2 back"));
+    // The first path down, a blip shorter than PATH_DOWN_MS says nothing.
+    sim.now = 4_000;
+    sim.report(1, on_paths(false, true));
+    sim.now = 4_500;
+    assert!(sim.report(1, on_paths(true, true)).is_empty());
+    sim.now = 5_000;
+    sim.report(1, on_paths(false, true));
+    sim.now = 5_000 + PATH_DOWN_MS;
+    let acts = sim.report(1, on_paths(false, true));
+    assert!(sim.flags(1).first_path_down && !sim.flags(1).second_path_down);
+    assert_eq!(said(&acts, 1), Some("path 1 down"));
+    // The second going down brings the first back at once; the second is down only after
+    // PATH_DOWN_MS.
+    sim.now = 7_000;
+    sim.report(1, on_paths(true, false));
+    sim.now = 7_000 + PATH_DOWN_MS;
+    let acts = sim.report(1, on_paths(true, false));
+    assert!(!sim.flags(1).first_path_down);
+    assert!(sim.flags(1).second_path_down);
+    assert!(said(&acts, 1).unwrap().contains("path 2 down"));
+    // Leaving ends the watch, and says so.
+    let mut off = two_paths(&s, Some(&other));
+    off.enabled = false;
+    let acts = sim.upsert(&off);
+    assert_eq!(leaves(&acts), 1);
+    assert!(!sim.flags(1).second_path_down);
+    assert!(said(&acts, 1).unwrap().contains("path 2 no longer watched"));
+}
+
+#[test]
+fn a_second_path_added_or_removed_while_joined_joins_again() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let other = stream("Desk Mix", "239.20.0.1", 5004);
+    let one = sub(1, "Desk Mix", Some(&s));
+    let mut sim = sim(std::slice::from_ref(&one));
+    assert_eq!(seconds(&sim.start), vec![None]);
     sim.report(1, playing());
-    assert!(sim.flags(1).second_path_unsupported);
+    let acts = sim.upsert(&two_paths(&s, Some(&other)));
+    assert_eq!(joins(&acts), vec![&s]);
+    assert_eq!(seconds(&acts), vec![Some(&other)]);
+    sim.report(1, on_paths(true, false));
+    sim.now = PATH_DOWN_MS;
+    sim.report(1, on_paths(true, false));
+    assert!(sim.flags(1).second_path_down);
+    // Removed: joined again on the first alone, its flags gone with it.
+    let acts = sim.upsert(&one);
+    assert_eq!(seconds(&acts), vec![None]);
+    assert!(!sim.flags(1).second_path_down);
+    assert_eq!(said(&acts, 1), Some("second path removed"));
+    assert!(sim.upsert(&one).is_empty());
 }
 
 // Rule 15
@@ -1827,6 +1983,7 @@ fn a_new_session_whose_first_report_has_the_lock_rejoins_on_ptp() {
         acts.contains(&Action::Join {
             id: 1,
             stream: moved.clone(),
+            second: None,
             wait_for_ptp_ms: PTP_WAIT_MS,
             stream_clock: false,
         }),
@@ -1940,6 +2097,7 @@ fn a_join_held_for_ptp_stays_found_until_its_session_starts() {
         failed: None,
         delay_ms: None,
         counters: [0; 4],
+        second_path: SecondPath::None,
     };
     for ms in (0..=PTP_WAIT_MS).step_by(500) {
         sim.now = ms;

@@ -33,7 +33,7 @@ use super::transport::{self, Transport};
 use super::*;
 use crate::core::{lock, Core, NewPatch, Shared};
 use crate::patch::{MapEntry, Patch, PathEntry, Subscription, SEND_PORT};
-use crate::resolve::{Report, Sighting};
+use crate::resolve::{Report, SecondPath, Sighting};
 use crate::send_state::{Announced, LinkKind, PtpState, SendReport, SendRules};
 use crate::store::{Loaded, Store};
 
@@ -499,13 +499,15 @@ fn a_second_endpoint_in_a_redundant_set_is_a_second_path() {
         .map(|e| e.id_internal)
         .collect();
     assert_eq!(ids, [1, 2]);
-    assert_eq!(status(&mut p, &mut dev, t, 2), EpState::NotReady);
+    // Its description can be read, so it is played with the first: it reads as the
+    // subscription does (Missing, so Ready).
+    assert_eq!(status(&mut p, &mut dev, t, 2), EpState::Ready);
     assert_eq!(status(&mut p, &mut dev, t, 1), EpState::Ready);
     let (statuses,): (OcaMap<u32, OcaMediaStreamEndpointStatus>,) = p
         .call(&mut dev, t, mta::GET_ENDPOINT_STATUSES, &())
         .unwrap();
     let states: Vec<(u32, EpState)> = statuses.0.iter().map(|(id, s)| (*id, s.state)).collect();
-    assert_eq!(states, [(1, EpState::Ready), (2, EpState::NotReady)]);
+    assert_eq!(states, [(1, EpState::Ready), (2, EpState::Ready)]);
 
     // The set has both its paths: a third endpoint in it is refused, and nothing is stored.
     let before = saved(&d);
@@ -758,6 +760,7 @@ fn report(counters: [u64; 4]) -> Report {
         failed: None,
         delay_ms: None,
         counters,
+        second_path: SecondPath::None,
     }
 }
 

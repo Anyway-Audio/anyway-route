@@ -193,11 +193,18 @@ fn status_for(fine: Option<Fine>) -> OcaMediaStreamEndpointStatus {
 }
 
 fn status_of(core: &dyn Host, s: &Subscription, path: usize) -> OcaMediaStreamEndpointStatus {
+    let state = core.state(s.id);
     if path == 0 {
-        status_for(core.state(s.id).map(|st| st.fine))
-    } else {
-        // Only the first path is run.
-        status_for(Some(Fine::Disabled))
+        return status_for(state.map(|st| st.fine));
+    }
+    // A second path: as the subscription while it is played and bringing the stream; Ready
+    // (waiting) while it is down; NotReady while it is not played.
+    match state {
+        Some(st) if st.flags.second_path_not_played => status_for(Some(Fine::Disabled)),
+        Some(st) if st.flags.second_path_down && st.fine != Fine::Disabled => {
+            status_for(Some(Fine::Missing))
+        }
+        _ => status_for(state.map(|st| st.fine)),
     }
 }
 

@@ -69,6 +69,11 @@ struct Run {
     /// The address of the network interface that carries the audio; AES70 listens on it too
     #[arg(long)]
     interface: Ipv4Addr,
+    /// The address of the network interface a subscription's second path (SMPTE ST 2022-7)
+    /// comes in on, normally on a second network; the --interface address when not given. Not
+    /// saved: only for this run
+    #[arg(long)]
+    second_interface: Option<Ipv4Addr>,
     /// Part of the sound device's name; the patch's device when not given, and saved to the
     /// patch when it differs (the default output when neither names one)
     #[arg(long)]
@@ -668,6 +673,7 @@ fn run(run: Run) -> Result<(), String> {
         let mut runner = Runner::new(run.interface, opener(first, device.clone()));
         runner.set_domain(run.domain);
         runner.set_may_serve(!run.no_serve);
+        runner.set_second_interface(run.second_interface);
         let engine = Engine::start(
             core.clone(),
             runner,
@@ -746,6 +752,7 @@ mod tests {
             panic!("not run")
         };
         assert_eq!(run.interface, Ipv4Addr::new(192, 0, 2, 10));
+        assert_eq!(run.second_interface, None);
         assert_eq!(run.port, 65000);
         assert_eq!(run.name, "Anyway Route engine");
         assert!(run.patch.is_none() && run.device.is_none());
@@ -787,6 +794,30 @@ mod tests {
                 clock: SendClock::Ptp { domain: 0 }
             }
         );
+    }
+
+    #[test]
+    fn a_second_interface_is_taken_for_second_paths() {
+        let cli = parse(&[
+            "run",
+            "--interface",
+            "192.0.2.10",
+            "--second-interface",
+            "198.51.100.10",
+        ])
+        .unwrap();
+        let Command::Run(run) = cli.command else {
+            panic!("not run")
+        };
+        assert_eq!(run.second_interface, Some(Ipv4Addr::new(198, 51, 100, 10)));
+        assert!(parse(&[
+            "run",
+            "--interface",
+            "192.0.2.10",
+            "--second-interface",
+            "x"
+        ])
+        .is_err());
     }
 
     #[test]
