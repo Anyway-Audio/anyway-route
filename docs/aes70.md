@@ -577,8 +577,9 @@ playing cleanly. So, by this **provisional** rule:
   state says why).
 - The States property is raised when the flag is set or cleared, as for every flag, so a
   controller is told without reading the counts.
-- The jumps are counted as the engine reads the session's counts (every pass, about every
-  100 ms): a jump is seen at most that late.
+- The engine reads the session's counts on every pass (about every 100 ms), so a jump is seen
+  within about that; the window is kept from samples taken once a second, so in fact it is
+  10 to 11 s.
 
 ### Dropouts in the history
 
