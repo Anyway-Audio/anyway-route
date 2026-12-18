@@ -487,7 +487,8 @@ A stream seen (one entry of GetStreamsSeen):
   found, see "The state").
 - A stream goes from the list when its announcement is withdrawn or times out, and a new
   version of the announcement replaces its streams.
-- At most 256 are listed: past that, a stream not yet listed is left out until one listed goes.
+- At most 256 are listed, the first in that order, from at most 1024 announcements held (the
+  send machine's bound; a new announcement past it is not held until one held goes).
 - The list is the engine's view: an engine whose network carries no announcements to it (another
   subnet, a switch that drops multicast) lists nothing of them.
 

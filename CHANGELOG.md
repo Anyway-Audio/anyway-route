@@ -211,8 +211,12 @@ is written or looked for first.
   its own sends marked, raised when the list changes), GetEngines and
   Engines (the other AES70 devices found by DNS-SD, with their WebSocket
   URL and TCP address, raised when the list changes) and GetWebURL (the
-  engine's own page). The API is written first; the engine answers it once
-  the web listener and DNS-SD below are in.
+  engine's own page). The engine fills them from what discovery and the
+  DNS-SD browse report, and from the web listener's address; in the core,
+  `Core::seen_announced`, `seen_withdrawn`, `streams_seen`, `set_engines`
+  and `set_web_url` (module `network`), and `Host` gains `streams_seen`,
+  `engines` and `web_url`, with defaults that say nothing. A host that
+  matches every `Notice` must add `StreamsSeen` and `Engines`.
 
 - **A second path is played** (SMPTE ST 2022-7). A subscription with two
   paths (two endpoints with one redundant set ID) is received on both and

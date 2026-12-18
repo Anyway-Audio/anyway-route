@@ -246,7 +246,7 @@ pub fn announce<H: Host>(
 ) {
     let (transport, extension) = face;
     let since = dev.with(extension, |x, _| x.told_seq());
-    let (shown, device, lines) = {
+    let (shown, device, lines, seen, engines) = {
         let mut guard = lock(core);
         let core: &mut H = &mut guard;
         let notices = core.take_notices();
@@ -273,6 +273,15 @@ pub fn announce<H: Host>(
                     operational_state(core.device_states()),
                 )
             });
+        // A stream's own flag follows the sends, so the list is read again when they change.
+        let seen = notices
+            .iter()
+            .any(|n| matches!(n, Notice::StreamsSeen | Notice::Sends))
+            .then(|| extension::streams_seen(core));
+        let engines = notices
+            .iter()
+            .any(|n| matches!(n, Notice::Engines))
+            .then(|| extension::engines(core));
         let lines: Vec<_> = if notices.iter().any(|n| matches!(n, Notice::History(_))) {
             core.history()
                 .since(since)
@@ -282,7 +291,7 @@ pub fn announce<H: Host>(
         } else {
             Vec::new()
         };
-        (shown, device, lines)
+        (shown, device, lines, seen, engines)
     };
     let mut told = extension::Shown::default();
     if let Some((endpoints, statuses, states, sends)) = shown {
@@ -295,7 +304,12 @@ pub fn announce<H: Host>(
         dev.with(manager, |m, cx| m.set_operational_state(cx, operational));
         told.device = Some(states);
     }
-    let any = told.states.is_some() || told.device.is_some();
+    told.seen = seen;
+    told.engines = engines;
+    let any = told.states.is_some()
+        || told.device.is_some()
+        || told.seen.is_some()
+        || told.engines.is_some();
     if any || !lines.is_empty() {
         dev.with(extension, |x, cx| x.tell(cx, told, lines));
     }

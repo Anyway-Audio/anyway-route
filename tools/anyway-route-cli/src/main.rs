@@ -597,6 +597,11 @@ struct Bound {
     web: Option<SocketAddr>,
 }
 
+/// The page's address for the web listener bound at `web`; empty for none.
+fn page_url(web: Option<SocketAddr>) -> String {
+    web.map(|w| format!("http://{w}/")).unwrap_or_default()
+}
+
 /// Builds the control face and serves it; the engine's notices go to it through `slot`. With
 /// `dnssd`, the server's listeners are announced while it runs.
 async fn start_server(
@@ -621,6 +626,8 @@ async fn start_server(
             .find(|b| b.kind == ListenerKind::WebSocket)
             .map(|b| b.addr),
     };
+    // The extension's WebURL: the page's address as bound (the --interface address and port).
+    lock(core).set_web_url(page_url(bound.web));
     *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(served.notify);
     let announcement = dnssd.map(|d| d.announce(&served.server, &served.handle));
     let run = served.server.run();
@@ -811,7 +818,11 @@ fn run(run: Run) -> Result<(), String> {
             (&mut std::io::stdout(), &mut std::io::stderr()),
         )
         .await?;
-        let browsing = dnssd.as_ref().map(|d| d.browse(|_| {}));
+        // The devices found, for the extension's Engines; the engine's pass tells controllers.
+        let browsing = dnssd.as_ref().map(|d| {
+            let core = core.clone();
+            d.browse(move |list| lock(&core).set_engines(list))
+        });
         let notify = {
             let slot = slot.clone();
             Box::new(move || {
@@ -1275,6 +1286,15 @@ mod tests {
         };
         let e = missing.page().expect_err("refused");
         assert!(e.starts_with("--page: cannot read "), "{e}");
+    }
+
+    #[test]
+    fn the_web_url_is_the_page_address_as_bound() {
+        assert_eq!(page_url(None), "");
+        assert_eq!(
+            page_url(Some("192.0.2.10:8080".parse().unwrap())),
+            "http://192.0.2.10:8080/"
+        );
     }
 
     #[test]

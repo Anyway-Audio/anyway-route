@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use crate::dropouts::{Counters, Dropouts, Sample};
 use crate::history::History;
 use crate::ident::{new_session_id, new_uid, random_u64};
+use crate::network::{FoundEngine, SeenStream, StreamsSeen, MAX_ENGINES};
 use crate::patch::{
     check_sdp, check_text, Format, MapEntry, Patch, PatchError, SendStream, Subscription, MAX_TEXT,
     SEND_PORT,
@@ -64,6 +65,10 @@ pub enum Notice {
     Device,
     /// A history line with this sequence number was added.
     History(u64),
+    /// The streams seen announced (see `Core::streams_seen`) changed.
+    StreamsSeen,
+    /// The devices found by DNS-SD (see `Core::engines`) changed.
+    Engines,
 }
 
 /// What a new patch is made of when there is no patch file yet.
@@ -121,6 +126,13 @@ pub struct Core {
     random: fn() -> u32,
     /// Dropouts and receive counts.
     dropouts: Dropouts,
+    /// Every stream seen announced, by announcement, for a controller to draw (not the
+    /// resolver's: it is never acted on).
+    seen: StreamsSeen,
+    /// The other AES70 devices found by DNS-SD, as the browser last said.
+    engines: Vec<FoundEngine>,
+    /// The engine's own page, `http://a.b.c.d:port/`; empty when it serves none.
+    web_url: String,
 }
 
 /// Remembered values (descriptions, identities, the clock) of one subscription are saved at most
@@ -313,6 +325,9 @@ impl Core {
             remember_due_ms: None,
             random: pick_start,
             dropouts: Dropouts::new(),
+            seen: StreamsSeen::default(),
+            engines: Vec::new(),
+            web_url: String::new(),
         };
         core.apply(now_ms, unix_ms, acts);
         core.apply_sends(unix_ms, send_acts);
@@ -1023,6 +1038,54 @@ impl Core {
     }
 
     /// Whether notices are waiting, without taking them.
+    /// The streams of the announcement under `key` (all of them, as discovery found them):
+    /// they replace what was held under it, for `streams_seen`.
+    pub fn seen_announced(&mut self, key: &str, streams: Vec<SeenStream>) {
+        if self.seen.announced(key, streams) {
+            self.notices.push(Notice::StreamsSeen);
+        }
+    }
+
+    /// The announcement under `key` was withdrawn or timed out.
+    pub fn seen_withdrawn(&mut self, key: &str) {
+        if self.seen.withdrawn(key) {
+            self.notices.push(Notice::StreamsSeen);
+        }
+    }
+
+    /// Every stream seen announced, in the order of name, host and destination, at most
+    /// `network::MAX_STREAMS_SEEN`, each with whether it is one of this engine's sends.
+    pub fn streams_seen(&self) -> Vec<(SeenStream, bool)> {
+        self.seen
+            .list()
+            .into_iter()
+            .map(|s| (s.clone(), s.is_one_of(&self.patch.sends)))
+            .collect()
+    }
+
+    /// The other AES70 devices found by DNS-SD, as the browser says them now (in name order),
+    /// at most `network::MAX_ENGINES`.
+    pub fn set_engines(&mut self, mut engines: Vec<FoundEngine>) {
+        engines.truncate(MAX_ENGINES);
+        if engines != self.engines {
+            self.engines = engines;
+            self.notices.push(Notice::Engines);
+        }
+    }
+
+    pub fn engines(&self) -> &[FoundEngine] {
+        &self.engines
+    }
+
+    /// The engine's own page, said once its web listener is bound; empty for none.
+    pub fn set_web_url(&mut self, url: String) {
+        self.web_url = url;
+    }
+
+    pub fn web_url(&self) -> &str {
+        &self.web_url
+    }
+
     pub fn has_notices(&self) -> bool {
         !self.notices.is_empty()
     }

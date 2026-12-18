@@ -16,6 +16,7 @@ use super::adaptation::SendAt;
 use crate::core::{Core, NewSend, Notice, Refused};
 use crate::dropouts::Counters;
 use crate::history::History;
+use crate::network::{FoundEngine, SeenStream};
 use crate::patch::{MapEntry, Patch, Subscription};
 use crate::resolve::State;
 use crate::send_state::{DeviceState, SendState};
@@ -44,6 +45,19 @@ pub trait Host: Send {
     fn counters(&self, id: u32) -> Option<Counters>;
     /// What changed since last taken, for the announcer.
     fn take_notices(&mut self) -> Vec<Notice>;
+    /// Every stream seen announced on the network, in the order the extension lists them,
+    /// each with whether it is one of this host's sends; none for a host that does not say.
+    fn streams_seen(&self) -> Vec<(SeenStream, bool)> {
+        Vec::new()
+    }
+    /// The other AES70 devices found by DNS-SD; none for a host that does not browse.
+    fn engines(&self) -> &[FoundEngine] {
+        &[]
+    }
+    /// The host's own page, `http://a.b.c.d:port/`; empty when it serves none.
+    fn web_url(&self) -> &str {
+        ""
+    }
 
     /// Renames the device.
     fn set_name(&mut self, unix_ms: u64, name: String) -> Result<(), Refused>;
@@ -168,6 +182,15 @@ impl Host for Core {
     }
     fn take_notices(&mut self) -> Vec<Notice> {
         Core::take_notices(self)
+    }
+    fn streams_seen(&self) -> Vec<(SeenStream, bool)> {
+        Core::streams_seen(self)
+    }
+    fn engines(&self) -> &[FoundEngine] {
+        Core::engines(self)
+    }
+    fn web_url(&self) -> &str {
+        Core::web_url(self)
     }
     fn set_name(&mut self, unix_ms: u64, name: String) -> Result<(), Refused> {
         Core::set_name(self, unix_ms, name)

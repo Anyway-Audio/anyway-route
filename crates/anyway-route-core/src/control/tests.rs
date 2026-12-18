@@ -27,11 +27,13 @@ use anyway_stream_proto::sdp::{RefClock, StreamInfo};
 
 use super::adaptation::{self, Adaptation};
 use super::extension::{
-    self, DeviceStateEntry, Extension, HistoryEntry, SendStateEntry, StateEntry,
+    self, DeviceStateEntry, EngineEntry, Extension, HistoryEntry, SendStateEntry, StateEntry,
+    StreamSeenEntry,
 };
 use super::transport::{self, Transport};
 use super::*;
 use crate::core::{lock, Core, NewPatch, Shared};
+use crate::network::{FoundEngine, SeenStream};
 use crate::patch::{MapEntry, Patch, PathEntry, Subscription, SEND_PORT};
 use crate::resolve::{Report, SecondPath, Sighting};
 use crate::send_state::{Announced, LinkKind, PtpState, SendReport, SendRules};
@@ -1091,14 +1093,178 @@ fn the_extension_has_a_proprietary_class_id_and_is_an_agent() {
             1
         ])
     );
-    assert_eq!(id.class_version, 2);
+    assert_eq!(id.class_version, 3);
     assert_eq!(dev.tree().role(x), Some("Anyway Route"));
     let (label,): (String,) = p
         .call(&mut dev, x, MethodId { level: 2, index: 1 }, &())
         .unwrap();
     assert_eq!(label, "Anyway Route");
-    let none: Result<(), _> = p.call(&mut dev, x, MethodId { level: 3, index: 9 }, &());
+    let none: Result<(), _> = p.call(
+        &mut dev,
+        x,
+        MethodId {
+            level: 3,
+            index: 10,
+        },
+        &(),
+    );
     assert_eq!(none, Err(OcaStatus::BadMethod));
+}
+
+fn seen(name: &str, host: [u8; 4], group: [u8; 4], session: u64) -> SeenStream {
+    SeenStream {
+        name: name.into(),
+        origin: Ipv4Addr::from(host),
+        session_id: session,
+        host: std::net::IpAddr::V4(Ipv4Addr::from(host)),
+        destination: Ipv4Addr::from(group),
+        port: SEND_PORT,
+        channels: 2,
+        encoding: "L24",
+        sample_rate: 48_000,
+        packet_time_us: 1_000,
+    }
+}
+
+fn streams_seen(p: &mut Peer, dev: &mut Device, x: u32) -> Vec<StreamSeenEntry> {
+    let (list,): (Vec<StreamSeenEntry>,) =
+        p.call(dev, x, extension::GET_STREAMS_SEEN, &()).unwrap();
+    list
+}
+
+#[test]
+fn the_streams_seen_are_read_and_raised_with_the_engines_own_marked() {
+    let d = Dir::new("streams-seen");
+    let core = open_sending(&d);
+    let (mut dev, t, x, mut p, handles) = face(&core);
+    subscribe(&mut p, &mut dev, x, CHANGED);
+    announce(&mut dev, handles, &core);
+    notified(&mut p, &mut dev);
+    assert!(streams_seen(&mut p, &mut dev, x).is_empty());
+
+    lock(&core).seen_announced(
+        "sap 192.0.2.20 7",
+        vec![seen("Studio", [192, 0, 2, 20], [239, 69, 3, 4], 7)],
+    );
+    announce(&mut dev, handles, &core);
+    let all = notified(&mut p, &mut dev);
+    assert_eq!(changed(&all, x), [extension::PROP_STREAMS_SEEN]);
+    let studio = StreamSeenEntry {
+        name: "Studio".into(),
+        origin: "192.0.2.20".into(),
+        session_id: 7,
+        host: "192.0.2.20".into(),
+        destination: format!("239.69.3.4:{SEND_PORT}"),
+        channels: 2,
+        encoding: "L24".into(),
+        sample_rate: 48_000,
+        packet_time_us: 1_000,
+        own: false,
+    };
+    assert_eq!(
+        streams_seen(&mut p, &mut dev, x),
+        std::slice::from_ref(&studio)
+    );
+    let raised = all
+        .iter()
+        .find(|(e, ev, _)| *e == x && *ev == CHANGED)
+        .map(|(_, _, data)| PropertyChangedRaw::parse(data).unwrap())
+        .unwrap();
+    let list: Vec<StreamSeenEntry> = from_bytes(raised.value).unwrap();
+    assert_eq!(list, std::slice::from_ref(&studio), "raised with the list");
+
+    // The same again is not raised again.
+    lock(&core).seen_announced(
+        "sap 192.0.2.20 7",
+        vec![seen("Studio", [192, 0, 2, 20], [239, 69, 3, 4], 7)],
+    );
+    announce(&mut dev, handles, &core);
+    assert!(changed(&notified(&mut p, &mut dev), x).is_empty());
+
+    // A send of this engine, heard announced, is its own: by session id, group and port.
+    add(
+        &mut p,
+        &mut dev,
+        t,
+        &send_ep("Stage mix", &[1, 2]),
+        EpState::Running,
+    )
+    .unwrap();
+    let mine = saved(&d).sends[0].clone();
+    lock(&core).seen_announced(
+        "sap 192.0.2.10 mine",
+        vec![SeenStream {
+            destination: mine.group,
+            ..seen("Stage mix", [192, 0, 2, 10], [0, 0, 0, 0], mine.session_id)
+        }],
+    );
+    announce(&mut dev, handles, &core);
+    let all = notified(&mut p, &mut dev);
+    assert!(changed(&all, x).contains(&extension::PROP_STREAMS_SEEN));
+    let list = streams_seen(&mut p, &mut dev, x);
+    let own: Vec<(&str, bool)> = list.iter().map(|s| (s.name.as_str(), s.own)).collect();
+    assert_eq!(own, [("Stage mix", true), ("Studio", false)]);
+
+    // Withdrawn, it goes.
+    lock(&core).seen_withdrawn("sap 192.0.2.20 7");
+    announce(&mut dev, handles, &core);
+    assert!(changed(&notified(&mut p, &mut dev), x).contains(&extension::PROP_STREAMS_SEEN));
+    let names: Vec<String> = streams_seen(&mut p, &mut dev, x)
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    assert_eq!(names, ["Stage mix"]);
+}
+
+#[test]
+fn the_engines_found_are_read_and_raised_and_the_web_url_is_read() {
+    let d = Dir::new("engines");
+    let core = open(&d);
+    let (mut dev, _, x, mut p, handles) = face(&core);
+    subscribe(&mut p, &mut dev, x, CHANGED);
+    announce(&mut dev, handles, &core);
+    notified(&mut p, &mut dev);
+    let engines = |p: &mut Peer, dev: &mut Device| -> Vec<EngineEntry> {
+        let (list,): (Vec<EngineEntry>,) = p.call(dev, x, extension::GET_ENGINES, &()).unwrap();
+        list
+    };
+    assert!(engines(&mut p, &mut dev).is_empty());
+    let (url,): (String,) = p.call(&mut dev, x, extension::GET_WEB_URL, &()).unwrap();
+    assert_eq!(url, "", "no web listener");
+
+    let kitchen = FoundEngine {
+        name: "Kitchen".into(),
+        ws_url: "ws://192.0.2.11:8080/".into(),
+        address: "192.0.2.11:65000".into(),
+    };
+    lock(&core).set_engines(vec![kitchen.clone()]);
+    announce(&mut dev, handles, &core);
+    assert_eq!(
+        changed(&notified(&mut p, &mut dev), x),
+        [extension::PROP_ENGINES]
+    );
+    assert_eq!(
+        engines(&mut p, &mut dev),
+        [EngineEntry {
+            name: "Kitchen".into(),
+            ws_url: "ws://192.0.2.11:8080/".into(),
+            address: "192.0.2.11:65000".into(),
+        }]
+    );
+    // The same list again is not raised; an empty one is.
+    lock(&core).set_engines(vec![kitchen]);
+    announce(&mut dev, handles, &core);
+    assert!(changed(&notified(&mut p, &mut dev), x).is_empty());
+    lock(&core).set_engines(Vec::new());
+    announce(&mut dev, handles, &core);
+    assert_eq!(
+        changed(&notified(&mut p, &mut dev), x),
+        [extension::PROP_ENGINES]
+    );
+
+    lock(&core).set_web_url("http://192.0.2.10:8080/".into());
+    let (url,): (String,) = p.call(&mut dev, x, extension::GET_WEB_URL, &()).unwrap();
+    assert_eq!(url, "http://192.0.2.10:8080/");
 }
 
 #[test]

@@ -3,7 +3,8 @@
 
 //! The extension object: what the standard class has no place for, the fine state of each
 //! subscription and each send, the device's states, the re-pick of a send's address, each
-//! subscription's receive counts and the event history. A hand-written class derived from OcaAgent, with a proprietary class ID.
+//! subscription's receive counts, the event history, and what the engine sees on the network
+//! (the streams announced, the devices found by DNS-SD, its own page). A hand-written class derived from OcaAgent, with a proprietary class ID.
 
 use anyway_control_device::generated::{dispatch_oca_agent, OcaRoot};
 use anyway_control_device::model::{
@@ -45,6 +46,16 @@ pub const PROP_DEVICE_STATES: PropertyId = PropertyId { level: 3, index: 3 };
 pub const GET_COUNTERS: MethodId = MethodId { level: 3, index: 6 };
 /// Read by GetCounters; never raised as PropertyChanged (it changes with every packet).
 pub const PROP_COUNTERS: PropertyId = PropertyId { level: 3, index: 4 };
+/// GetStreamsSeen(): every stream seen announced. Class version 3, Provisional.
+pub const GET_STREAMS_SEEN: MethodId = MethodId { level: 3, index: 7 };
+/// GetEngines(): the other AES70 devices found by DNS-SD. Class version 3, Provisional.
+pub const GET_ENGINES: MethodId = MethodId { level: 3, index: 8 };
+/// GetWebURL(): the engine's own page. Class version 3, Provisional.
+pub const GET_WEB_URL: MethodId = MethodId { level: 3, index: 9 };
+pub const PROP_STREAMS_SEEN: PropertyId = PropertyId { level: 3, index: 5 };
+pub const PROP_ENGINES: PropertyId = PropertyId { level: 3, index: 6 };
+/// Read by GetWebURL; never raised (it does not change while the engine runs).
+pub const PROP_WEB_URL: PropertyId = PropertyId { level: 3, index: 7 };
 pub const EVENT_HISTORY_ADDED: EventId = EventId { level: 3, index: 1 };
 /// OcaRoot's SetLabel, refused: the extension's label is its role.
 const SET_LABEL: MethodId = MethodId { level: 2, index: 2 };
@@ -189,6 +200,50 @@ static COUNTERS: StructDesc = StructDesc {
     ],
 };
 
+const fn string_field(name: &'static str) -> FieldDesc {
+    FieldDesc {
+        name,
+        ty: TypeDesc::String,
+    }
+}
+
+static STREAM_SEEN: StructDesc = StructDesc {
+    name: "AnywayRouteStreamSeen",
+    fields: &[
+        string_field("Name"),
+        string_field("Origin"),
+        u64_field("SessionID"),
+        string_field("Host"),
+        string_field("Destination"),
+        FieldDesc {
+            name: "Channels",
+            ty: TypeDesc::U16,
+        },
+        string_field("Encoding"),
+        FieldDesc {
+            name: "SampleRate",
+            ty: TypeDesc::U32,
+        },
+        FieldDesc {
+            name: "PacketTime",
+            ty: TypeDesc::U32,
+        },
+        FieldDesc {
+            name: "Own",
+            ty: TypeDesc::Bool,
+        },
+    ],
+};
+
+static ENGINE: StructDesc = StructDesc {
+    name: "AnywayRouteEngine",
+    fields: &[
+        string_field("Name"),
+        string_field("WebSocketURL"),
+        string_field("Address"),
+    ],
+};
+
 static HISTORY_LINE: StructDesc = StructDesc {
     name: "AnywayRouteHistoryLine",
     fields: &[
@@ -215,7 +270,7 @@ static HISTORY_LINE: StructDesc = StructDesc {
 pub static ANYWAY_ROUTE_SUBSCRIPTIONS: ClassInfo = ClassInfo {
     name: "AnywayRouteSubscriptions",
     class_id: &CLASS_ID,
-    version: 2,
+    version: 3,
     parent: Some(&OCA_AGENT),
     is_abstract: false,
     deprecated: false,
@@ -276,6 +331,52 @@ pub static ANYWAY_ROUTE_SUBSCRIPTIONS: ClassInfo = ClassInfo {
             // Read by GetCounters; no method sets it, and it is not raised.
             getter: Some(Getter {
                 method: GET_COUNTERS,
+                value: 0,
+                min: None,
+                max: None,
+            }),
+            setter: None,
+        },
+        PropertyInfo {
+            name: "StreamsSeen",
+            id: PROP_STREAMS_SEEN,
+            type_name: "Vec<AnywayRouteStreamSeen>",
+            ty: TypeDesc::List(&TypeDesc::Struct(&STREAM_SEEN)),
+            deprecated: false,
+            alias_of: None,
+            getter: Some(Getter {
+                method: GET_STREAMS_SEEN,
+                value: 0,
+                min: None,
+                max: None,
+            }),
+            setter: None,
+        },
+        PropertyInfo {
+            name: "Engines",
+            id: PROP_ENGINES,
+            type_name: "Vec<AnywayRouteEngine>",
+            ty: TypeDesc::List(&TypeDesc::Struct(&ENGINE)),
+            deprecated: false,
+            alias_of: None,
+            getter: Some(Getter {
+                method: GET_ENGINES,
+                value: 0,
+                min: None,
+                max: None,
+            }),
+            setter: None,
+        },
+        PropertyInfo {
+            name: "WebURL",
+            id: PROP_WEB_URL,
+            type_name: "String",
+            ty: TypeDesc::String,
+            deprecated: false,
+            alias_of: None,
+            // Read by GetWebURL; no method sets it, and it is not raised.
+            getter: Some(Getter {
+                method: GET_WEB_URL,
                 value: 0,
                 min: None,
                 max: None,
@@ -372,6 +473,42 @@ pub static ANYWAY_ROUTE_SUBSCRIPTIONS: ClassInfo = ClassInfo {
             deprecated: false,
             alias_of: None,
         },
+        MethodInfo {
+            name: "GetStreamsSeen",
+            id: GET_STREAMS_SEEN,
+            inputs: &[],
+            outputs: &[ParamInfo {
+                name: "StreamsSeen",
+                type_name: "Vec<AnywayRouteStreamSeen>",
+                ty: TypeDesc::List(&TypeDesc::Struct(&STREAM_SEEN)),
+            }],
+            deprecated: false,
+            alias_of: None,
+        },
+        MethodInfo {
+            name: "GetEngines",
+            id: GET_ENGINES,
+            inputs: &[],
+            outputs: &[ParamInfo {
+                name: "Engines",
+                type_name: "Vec<AnywayRouteEngine>",
+                ty: TypeDesc::List(&TypeDesc::Struct(&ENGINE)),
+            }],
+            deprecated: false,
+            alias_of: None,
+        },
+        MethodInfo {
+            name: "GetWebURL",
+            id: GET_WEB_URL,
+            inputs: &[],
+            outputs: &[ParamInfo {
+                name: "WebURL",
+                type_name: "String",
+                ty: TypeDesc::String,
+            }],
+            deprecated: false,
+            alias_of: None,
+        },
     ],
     events: &[EventInfo {
         name: "HistoryAdded",
@@ -438,6 +575,40 @@ pub struct CounterEntry {
     pub since_receiving: Counts,
     /// Since the engine started.
     pub since_start: Counts,
+}
+
+/// One stream seen announced, as GetStreamsSeen and the StreamsSeen property carry it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StreamSeenEntry {
+    /// Its session name (SDP `s=`).
+    pub name: String,
+    /// The address in its origin (SDP `o=`), `a.b.c.d`.
+    pub origin: String,
+    /// The session id in its origin.
+    pub session_id: u64,
+    /// The address the announcement was heard from, `a.b.c.d`.
+    pub host: String,
+    /// Where its audio goes, `a.b.c.d:port`.
+    pub destination: String,
+    pub channels: u16,
+    /// As SDP names it: `L16`, `L24`, `L20`, `AM824`, `x.anyway-F32`.
+    pub encoding: String,
+    /// In hertz.
+    pub sample_rate: u32,
+    /// The audio in one packet, in microseconds.
+    pub packet_time_us: u32,
+    /// One of this engine's own sends.
+    pub own: bool,
+}
+
+/// One AES70 device found by DNS-SD, as GetEngines and the Engines property carry it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EngineEntry {
+    pub name: String,
+    /// `ws://a.b.c.d:port/path`; empty when it offers none.
+    pub ws_url: String,
+    /// `a.b.c.d:port`, OCP.1 over TCP; empty when it offers none.
+    pub address: String,
 }
 
 /// One history line, as GetHistory and the HistoryAdded event carry it.
@@ -567,6 +738,56 @@ impl Decode for CounterEntry {
     }
 }
 
+impl Encode for StreamSeenEntry {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.name.encode(out)?;
+        self.origin.encode(out)?;
+        self.session_id.encode(out)?;
+        self.host.encode(out)?;
+        self.destination.encode(out)?;
+        self.channels.encode(out)?;
+        self.encoding.encode(out)?;
+        self.sample_rate.encode(out)?;
+        self.packet_time_us.encode(out)?;
+        self.own.encode(out)
+    }
+}
+
+impl Decode for StreamSeenEntry {
+    fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(StreamSeenEntry {
+            name: Decode::decode(r)?,
+            origin: Decode::decode(r)?,
+            session_id: Decode::decode(r)?,
+            host: Decode::decode(r)?,
+            destination: Decode::decode(r)?,
+            channels: Decode::decode(r)?,
+            encoding: Decode::decode(r)?,
+            sample_rate: Decode::decode(r)?,
+            packet_time_us: Decode::decode(r)?,
+            own: Decode::decode(r)?,
+        })
+    }
+}
+
+impl Encode for EngineEntry {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.name.encode(out)?;
+        self.ws_url.encode(out)?;
+        self.address.encode(out)
+    }
+}
+
+impl Decode for EngineEntry {
+    fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(EngineEntry {
+            name: Decode::decode(r)?,
+            ws_url: Decode::decode(r)?,
+            address: Decode::decode(r)?,
+        })
+    }
+}
+
 impl Encode for HistoryEntry {
     fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
         self.seq.encode(out)?;
@@ -678,6 +899,37 @@ pub(super) fn device_states(core: &dyn Host) -> Vec<DeviceStateEntry> {
         .collect()
 }
 
+/// Every stream seen announced, in the host's order.
+pub(super) fn streams_seen(core: &dyn Host) -> Vec<StreamSeenEntry> {
+    core.streams_seen()
+        .into_iter()
+        .map(|(s, own)| StreamSeenEntry {
+            name: s.name,
+            origin: s.origin.to_string(),
+            session_id: s.session_id,
+            host: s.host.to_string(),
+            destination: format!("{}:{}", s.destination, s.port),
+            channels: s.channels,
+            encoding: s.encoding.to_string(),
+            sample_rate: s.sample_rate,
+            packet_time_us: s.packet_time_us,
+            own,
+        })
+        .collect()
+}
+
+/// The other AES70 devices found by DNS-SD, in the host's order.
+pub(super) fn engines(core: &dyn Host) -> Vec<EngineEntry> {
+    core.engines()
+        .iter()
+        .map(|e| EngineEntry {
+            name: e.name.clone(),
+            ws_url: e.ws_url.clone(),
+            address: e.address.clone(),
+        })
+        .collect()
+}
+
 /// Every subscription's counts; one never counted reads all zero.
 fn counters(core: &dyn Host) -> Vec<CounterEntry> {
     core.patch()
@@ -723,12 +975,15 @@ pub(super) fn history_entry(e: &Event) -> HistoryEntry {
 }
 
 /// What the extension shows that announce may raise: the subscriptions' states, the sends'
-/// and the device's. None is "unchanged, not looked at".
+/// and the device's, the streams seen and the devices found. None is "unchanged, not looked
+/// at".
 #[derive(Default)]
 pub(super) struct Shown {
     pub states: Option<Vec<StateEntry>>,
     pub sends: Option<Vec<SendStateEntry>>,
     pub device: Option<Vec<DeviceStateEntry>>,
+    pub seen: Option<Vec<StreamSeenEntry>>,
+    pub engines: Option<Vec<EngineEntry>>,
 }
 
 impl Shown {
@@ -737,6 +992,8 @@ impl Shown {
             states: Some(states(core)),
             sends: Some(send_states(core)),
             device: Some(device_states(core)),
+            seen: Some(streams_seen(core)),
+            engines: Some(engines(core)),
         }
     }
 }
@@ -801,6 +1058,17 @@ impl Extension {
         {
             cx.property_changed(PROP_DEVICE_STATES, &device);
             self.told.device = Some(device);
+        }
+        if let Some(seen) = shown.seen.filter(|s| self.told.seen.as_ref() != Some(s)) {
+            cx.property_changed(PROP_STREAMS_SEEN, &seen);
+            self.told.seen = Some(seen);
+        }
+        if let Some(engines) = shown
+            .engines
+            .filter(|e| self.told.engines.as_ref() != Some(e))
+        {
+            cx.property_changed(PROP_ENGINES, &engines);
+            self.told.engines = Some(engines);
         }
         for line in lines {
             cx.event(EVENT_HISTORY_ADDED, &line);
@@ -910,6 +1178,24 @@ impl Object for Extension {
                     .map_err(|_| OcaStatus::ParameterError)?;
                 let counters = counters(&*lock(&self.core));
                 output(out, &counters)
+            }
+            GET_STREAMS_SEEN => {
+                <() as Params>::decode_params(param_count, params)
+                    .map_err(|_| OcaStatus::ParameterError)?;
+                let seen = streams_seen(&*lock(&self.core));
+                output(out, &seen)
+            }
+            GET_ENGINES => {
+                <() as Params>::decode_params(param_count, params)
+                    .map_err(|_| OcaStatus::ParameterError)?;
+                let engines = engines(&*lock(&self.core));
+                output(out, &engines)
+            }
+            GET_WEB_URL => {
+                <() as Params>::decode_params(param_count, params)
+                    .map_err(|_| OcaStatus::ParameterError)?;
+                let url = lock(&self.core).web_url().to_string();
+                output(out, &url)
             }
             SET_LABEL => Err(OcaStatus::NotImplemented),
             _ if method.level == 3 => Err(OcaStatus::BadMethod),

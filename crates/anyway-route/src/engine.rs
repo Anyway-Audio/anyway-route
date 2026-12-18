@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -18,6 +18,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyway_route_core::core::{lock, Core, Shared};
+use anyway_route_core::network::SeenStream;
 use anyway_route_core::resolve::{Action, Sighting, RETRY_MS};
 use anyway_route_core::send_state::{
     Announced, ClockChange, Close, LinkKind, PtpState, SendAction, SendClock, SendReport,
@@ -28,6 +29,7 @@ use anyway_stream::browse::{Browser, Lookup, StreamEvent};
 use anyway_stream::net::{self, local_now_ns};
 use anyway_stream::ordinary_clock::Role;
 use anyway_stream::proto::ptp::ClockIdentity;
+use anyway_stream::proto::sdp::StreamInfo;
 use anyway_stream::ptp_service::PtpService;
 
 use crate::discover::{Discover, DiscoveryStart};
@@ -153,13 +155,19 @@ fn action_id(action: &Action) -> u32 {
 /// withdrawal to the send machine.
 pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<StreamEvent>) {
     let mut streams: Vec<Announced> = Vec::new();
+    let mut seen: Vec<SeenStream> = Vec::new();
     let mut sighting: Option<Sighting> = None;
-    let flush = |core: &mut Core, streams: &mut Vec<Announced>, sighting: &mut Option<Sighting>| {
+    let flush = |core: &mut Core,
+                 streams: &mut Vec<Announced>,
+                 seen: &mut Vec<SeenStream>,
+                 sighting: &mut Option<Sighting>| {
         if let Some(sighting) = sighting.take() {
             core.found(now_ms, unix_ms, sighting);
         }
         if let Some(key) = streams.first().map(|a| a.key.clone()) {
             core.send_announced_streams(now_ms, unix_ms, &key, std::mem::take(streams));
+            // Every stream of the announcement, for a controller to draw.
+            core.seen_announced(&key, std::mem::take(seen));
         }
     };
     for event in events.drain(..) {
@@ -167,10 +175,11 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
         if streams.first().is_some_and(|a| a.key != key)
             || matches!(event, StreamEvent::Lost { .. })
         {
-            flush(core, &mut streams, &mut sighting);
+            flush(core, &mut streams, &mut seen, &mut sighting);
         }
         match event {
-            StreamEvent::Found { stream, .. } => {
+            StreamEvent::Found { stream, from, .. } => {
+                seen.push(seen_stream(&stream, from));
                 streams.push(Announced {
                     key: key.clone(),
                     session_id: stream.session_id,
@@ -200,6 +209,7 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
             StreamEvent::Lost { .. } => {
                 core.send_withdrawn(now_ms, unix_ms, &key);
                 core.lost(now_ms, unix_ms, &key);
+                core.seen_withdrawn(&key);
             }
             // A stream over one of the receive library's limits (a sample rate above 384 kHz, a
             // receive buffer past 64 MiB): not a sighting, since it cannot be received, but said,
@@ -212,7 +222,24 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
             _ => {}
         }
     }
-    flush(core, &mut streams, &mut sighting);
+    flush(core, &mut streams, &mut seen, &mut sighting);
+}
+
+/// A stream found, as the extension lists it: `from` is the address its announcement was
+/// heard from.
+fn seen_stream(stream: &StreamInfo, from: IpAddr) -> SeenStream {
+    SeenStream {
+        name: stream.name.clone(),
+        origin: stream.origin,
+        session_id: stream.session_id,
+        host: from,
+        destination: stream.destination,
+        port: stream.port,
+        channels: stream.channels,
+        encoding: stream.encoding.name(),
+        sample_rate: stream.sample_rate,
+        packet_time_us: u32::try_from(stream.packet_time_us()).unwrap_or(u32::MAX),
+    }
 }
 
 /// A resolver action, with the feed map of the subscription it is for.
@@ -1249,6 +1276,70 @@ mod tests {
             | anyway_stream::discovery::Event::Removed(s) => s.streams[0].clone(),
             _ => unreachable!("an event this test does not make"),
         }
+    }
+
+    #[test]
+    fn every_stream_announced_is_seen_until_it_is_withdrawn() {
+        use anyway_route_core::core::Notice;
+        let d = Dir::new("seen");
+        let mut core = d.core(&[]);
+        let mut directory = Directory::new();
+        let mut events: Vec<StreamEvent> = directory
+            .handle_packet(&announce("Stage", 1, &["239.69.7.5", "239.69.8.5"]), 0)
+            .map(StreamEvent::from_sap)
+            .unwrap_or_default();
+        events.extend(ravenna_events(
+            "Studio Mix",
+            Ipv4Addr::new(192, 0, 2, 9),
+            vec![StreamInfo {
+                name: "Desk".into(),
+                destination: Ipv4Addr::new(239, 69, 7, 6),
+                channels: 8,
+                ..sap_stream_info(
+                    &directory
+                        .handle_packet(&announce("x", 9, &["239.69.9.9"]), 0)
+                        .unwrap(),
+                )
+            }],
+            Vec::new(),
+        ));
+        core.take_notices();
+        take_events(&mut core, 0, 1_000, &mut events);
+        assert!(core.take_notices().contains(&Notice::StreamsSeen));
+        let seen = core.streams_seen();
+        let names: Vec<&str> = seen.iter().map(|(s, _)| s.name.as_str()).collect();
+        assert_eq!(names, ["Desk", "Stage"], "the second path of Stage once");
+        let (stage, own) = &seen[1];
+        assert!(!own);
+        assert_eq!(stage.host, IpAddr::V4(ORIGIN));
+        assert_eq!(stage.origin, ORIGIN);
+        assert_eq!(stage.session_id, 77);
+        assert_eq!(stage.destination, Ipv4Addr::new(239, 69, 7, 5));
+        assert_eq!((stage.port, stage.channels), (5004, 2));
+        assert_eq!((stage.encoding, stage.sample_rate), ("L24", 48_000));
+        assert_eq!(stage.packet_time_us, 1_000);
+        assert_eq!(seen[0].0.host, IpAddr::V4(Ipv4Addr::new(192, 0, 2, 9)));
+        assert_eq!(seen[0].0.channels, 8);
+
+        // The same announcement again changes nothing; its withdrawal takes it away.
+        let mut again: Vec<StreamEvent> = directory
+            .handle_packet(&announce("Stage", 1, &["239.69.7.5", "239.69.8.5"]), 10)
+            .map(StreamEvent::from_sap)
+            .unwrap_or_default();
+        take_events(&mut core, 10, 1_010, &mut again);
+        assert!(!core.take_notices().contains(&Notice::StreamsSeen));
+        let mut gone = vec![StreamEvent::ravenna_lost(
+            "Studio Mix",
+            Ipv4Addr::new(192, 0, 2, 9),
+        )];
+        take_events(&mut core, 20, 1_020, &mut gone);
+        assert!(core.take_notices().contains(&Notice::StreamsSeen));
+        let names: Vec<String> = core
+            .streams_seen()
+            .into_iter()
+            .map(|(s, _)| s.name)
+            .collect();
+        assert_eq!(names, ["Stage"]);
     }
 
     #[test]
