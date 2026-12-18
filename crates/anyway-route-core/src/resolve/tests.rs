@@ -714,9 +714,10 @@ fn two_silent_announcers_are_tried_in_turn_at_most_every_thirty_seconds_and_noth
     assert_eq!(remembered, 0, "nothing written to the patch: {lines:?}");
     assert!(join_times.len() >= 3, "it does try both: {join_times:?}");
     assert!(join_times.len() <= 11, "{join_times:?}");
-    // The first move is at once; after it, at most one every 30 s.
+    // The first move and the first return are at once; after them, at most one every 30 s.
     assert!(join_times[0] < 3_000, "{join_times:?}");
-    for pair in join_times.windows(2) {
+    assert!(join_times[1] < 6_000, "{join_times:?}");
+    for pair in join_times[1..].windows(2) {
         assert!(pair[1] - pair[0] >= REJOIN_MISSING_MS, "{join_times:?}");
     }
     for address in ["239.10.0.1:5004", "239.10.0.2:5004"] {
@@ -726,8 +727,54 @@ fn two_silent_announcers_are_tried_in_turn_at_most_every_thirty_seconds_and_noth
             .count();
         assert!(moved <= 1, "{address}: {lines:?}");
     }
+    let back = lines
+        .iter()
+        .filter(|l| l.contains("back to 239.10.0.1:5004"))
+        .count();
+    assert_eq!(back, 1, "{lines:?}");
     assert!(lines.len() <= 8, "{lines:?}");
     assert_eq!(sim.fine(1), Fine::Missing);
+}
+
+#[test]
+fn a_live_sender_back_after_a_gap_is_played_again_within_seconds_beside_a_silent_rival() {
+    // A sends; B announces the name and never sends. A stops for 3 s.
+    let a = stream("Desk Mix", "239.10.0.1", 5004);
+    let b = stream("Desk Mix", "239.10.0.2", 5004);
+    let mut sim = sim(&[sub(1, "Desk Mix", Some(&a))]);
+    sim.found(&a, 10, None);
+    sim.report(1, playing());
+    sim.found(&b, 20, None);
+    let mut joined = Vec::new();
+    let mut lines = Vec::new();
+    let mut back_at = None;
+    for ms in (500..=60_000).step_by(500) {
+        let mut acts = sim.at(ms);
+        let at_a = sim.r.subs[&1]
+            .joined
+            .as_ref()
+            .is_some_and(|j| same_address(&j.stream, &a));
+        let rep = match (at_a, ms >= 3_000) {
+            (true, true) => playing(),
+            (true, false) => silent_for(ms),
+            (false, _) => never_heard(),
+        };
+        acts.extend(sim.report(1, rep));
+        joined.extend(joins(&acts).into_iter().cloned());
+        lines.extend(said(&acts, 1).map(str::to_string));
+        if at_a && sim.fine(1) == Fine::Receiving && ms > 500 {
+            back_at.get_or_insert(ms);
+        }
+    }
+    // It tried B (A was silent), found B silent, and went back to A at once, not after 30 s.
+    assert_eq!(joined, vec![b.clone(), a.clone()], "{lines:?}");
+    let back_at = back_at.expect("never played A again");
+    assert!(back_at <= 8_000, "back at {back_at} ms: {lines:?}");
+    assert!(
+        lines.iter().any(|l| l.contains("back to 239.10.0.1:5004")),
+        "{lines:?}"
+    );
+    assert_eq!(sim.fine(1), Fine::Receiving);
 }
 
 #[test]
@@ -911,6 +958,71 @@ fn a_sender_restarted_at_a_new_group_under_a_new_session_id_is_followed_with_no_
 }
 
 #[test]
+fn a_newer_session_that_goes_gives_back_the_one_it_replaced() {
+    // Host 10 announces S1 at G1. One packet claiming host 10 (a forged origin, or a sender that
+    // came and went) announces S2 of the same name at G1, which replaces S1, and then goes.
+    let s1 = stream("Desk Mix", "239.10.0.1", 5004);
+    let mut sim = sim(&[]);
+    sim.found(&s1, 10, None);
+    let s2 = StreamInfo {
+        session_id: 2,
+        ..s1.clone()
+    };
+    sim.found(&s2, 10, None);
+    sim.lost_as(&key(10, 2));
+    // S1 is still announced (its repeats are not passed on): a subscription to it finds it.
+    let acts = sim.upsert(&sub(1, "Desk Mix", None));
+    assert_eq!(joins(&acts), vec![&s1], "{acts:?}");
+    assert_eq!(sim.fine(1), Fine::Found);
+}
+
+#[test]
+fn a_replaced_session_that_goes_is_not_given_back() {
+    let s1 = stream("Desk Mix", "239.10.0.1", 5004);
+    let mut sim = sim(&[]);
+    sim.found(&s1, 10, None);
+    let s2 = StreamInfo {
+        session_id: 2,
+        ..s1.clone()
+    };
+    sim.found(&s2, 10, None);
+    // S1 times out while replaced, then S2 goes: nothing is left.
+    sim.lost_as(&key(10, 1));
+    sim.lost_as(&key(10, 2));
+    let acts = sim.upsert(&sub(1, "Desk Mix", None));
+    assert!(joins(&acts).is_empty(), "{acts:?}");
+    assert_eq!(sim.fine(1), Fine::Missing);
+}
+
+#[test]
+fn a_new_version_of_a_replaced_session_does_not_replace_the_newer_one() {
+    // A new version keeps a session's rank: S1 stays replaced while S2 is announced.
+    let s1 = stream("Desk Mix", "239.10.0.1", 5004);
+    let mut sim = sim(&[]);
+    sim.found(&s1, 10, None);
+    let s2 = StreamInfo {
+        session_id: 2,
+        ..s1.clone()
+    };
+    sim.found(&s2, 10, None);
+    let s1_again = StreamInfo {
+        session_version: 2,
+        ..s1.clone()
+    };
+    sim.found(&s1_again, 10, None);
+    let acts = sim.upsert(&sub(1, "Desk Mix", None));
+    assert_eq!(joins(&acts), vec![&s2], "{acts:?}");
+    // S2 goes: S1, in its new version, is given back.
+    let acts = sim.lost_as(&key(10, 2));
+    assert!(
+        leaves(&acts) == 0 && joins(&acts).is_empty(),
+        "same address: {acts:?}"
+    );
+    let acts = sim.upsert(&sub(2, "Desk Mix", None));
+    assert_eq!(joins(&acts), vec![&s1_again], "{acts:?}");
+}
+
+#[test]
 fn a_sender_restarted_at_the_same_group_with_a_new_format_is_played_in_the_new_format() {
     let s = stream("Desk Mix", "239.10.0.1", 5004);
     let mut sim = sim(&[sub(1, "Desk Mix", Some(&s))]);
@@ -1081,7 +1193,8 @@ fn a_pending_move_whose_announcement_is_withdrawn_beside_two_others_goes_back_to
     assert!(joins(&acts).is_empty(), "{acts:?}");
     sim.now = 3_500;
     let acts = sim.lost(20);
-    assert_eq!(leaves(&acts), 0, "{acts:?}");
+    // The first return to where the streak began is made at once.
+    assert_eq!(joins(&acts), vec![&a], "{acts:?}");
     assert_ne!(sim.fine(1), Fine::Conflict, "{acts:?}");
     stays_joined_for_two_minutes(&mut sim, 1);
     received_when_it_sends(&mut sim, &a);
@@ -1096,7 +1209,7 @@ fn a_pending_move_withdrawn_while_missing_goes_back_to_a() {
     sim.at(5_000);
     assert_eq!(sim.fine(1), Fine::Missing);
     let acts = sim.lost(20);
-    assert_eq!(leaves(&acts), 0, "{acts:?}");
+    assert_eq!(joins(&acts), vec![&a], "back at once: {acts:?}");
     stays_joined_for_two_minutes(&mut sim, 1);
     received_when_it_sends(&mut sim, &a);
 }

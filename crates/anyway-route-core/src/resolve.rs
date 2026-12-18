@@ -14,7 +14,9 @@
 //!   outputs, a conflict, a format mismatch) or removed, or renamed. Within one streak, every
 //!   change of the session's address, whatever rule asks for it, waits until
 //!   [`REJOIN_MISSING_MS`] have passed since the session last left that address; the first move
-//!   to an address is made at once. A move is remembered (the patch's description changed) only
+//!   to an address is made at once, and so is the first return to the address the streak began
+//!   at (where audio was last heard), so a sender back after a gap beside a silent rival is
+//!   played again about 2 s after the rival was found silent, not 30 s. A move is remembered (the patch's description changed) only
 //!   once packets arrive at the new address; until then the stored description stays what it
 //!   was (a change of identity or name found with the move is stored at once, with the old
 //!   description), and wherever the rules ask for the stored description (rule 6, and which
@@ -23,12 +25,13 @@
 //!   own announcement (the same key) moving to a new address is followed there at once; if its
 //!   description is announced nowhere any more and its key is gone, the pending move is dropped
 //!   and the stored description decides, as if the move had not been made (a return to the
-//!   stored address waits its 30 s like any other; a missing session is evaluated on every tick,
-//!   so it ends joined once the wait is over). "moved to" is said at
-//!   most once per address per streak; going back to an address already moved to in the streak
-//!   keeps the state Missing and says once that the addresses are tried in turn. So two silent
-//!   announcers of one name are tried in turn at most once every 30 s, and nothing is written
-//!   to the patch until one of them sends.
+//!   stored address waits as any other move does; a missing session is evaluated on every
+//!   tick, so it ends joined once the wait is over). "moved to" is said at most once per
+//!   address per streak, and "back to" for the first return; going back to an address already
+//!   moved to in the streak keeps the state Missing and says once that the addresses are tried
+//!   in turn. So two silent announcers of one name are tried in turn, after the first move and
+//!   the first return, at most once every 30 s, and nothing is written to the patch until one
+//!   of them sends.
 //! - **Rule 17, a sender restarted under a new session id.** Paradiso's SAP directory reports a
 //!   session once, and again only for a new version; it does not pass on repeats. Among the SAP
 //!   sources of one announcer (the key's host) and one stream name, the one whose key was first
@@ -44,7 +47,12 @@
 //!   are kept and rule 6 applies (conflict flag, audio kept); once that
 //!   subscription falls silent, the older one is replaced then, and the ordinary rule 7 move
 //!   follows the newer (within rule 7's 30 s limit). Sources from different announcers, and
-//!   RAVENNA sources, are never replaced so.
+//!   RAVENNA sources, are never replaced so. A replaced session is not forgotten: it is still
+//!   announced until its own announcement goes (Paradiso does not pass on its repeats), so when
+//!   the session that replaced it goes first, it is given back and weighed again; and a new
+//!   version of it keeps its rank (when its key was first sighted). So one packet with a forged
+//!   origin hides the real announcement only while the forged one lasts (300 s after its last
+//!   packet), not until the real one changes.
 //! - **Rule 14, a second path.** A subscription with two paths is joined on both, as one stream
 //!   sent twice (SMPTE ST 2022-7). The first path is the stream the rules above find. The second
 //!   is the second section for the same stream in the announcement the first follows (an
@@ -110,6 +118,10 @@ struct Streak {
     since_ms: u64,
     /// Each address left in this streak, and when.
     left: Vec<(Address, u64)>,
+    /// The address joined when the streak began, where audio was last heard.
+    first: Address,
+    /// The session has gone back to `first` once in this streak.
+    returned: bool,
     /// The addresses "moved to" has been said for.
     moved_said: Vec<Address>,
     /// That the addresses are tried in turn has been said.
@@ -670,12 +682,15 @@ impl Sub {
         });
     }
 
-    /// Rule 7: within a streak, notes that the joined address is being left now.
-    fn note_left(&mut self, now: u64) {
+    /// Rule 7: within a streak, notes that the joined address is being left now for `to`.
+    fn note_move(&mut self, now: u64, to: &StreamInfo) {
         if let (Some(streak), Some(j)) = (self.streak.as_mut(), self.joined.as_ref()) {
             let at = address(&j.stream);
             streak.left.retain(|(a, _)| *a != at);
             streak.left.push((at, now));
+            if address(to) == streak.first {
+                streak.returned = true;
+            }
         }
     }
 
@@ -688,13 +703,16 @@ impl Sub {
         }
     }
 
-    /// Rule 7: whether a move to this address may be made now.
+    /// Rule 7: whether a move to this address may be made now: the first move to an address,
+    /// and the first return to where the streak began, at once; else once 30 s have passed
+    /// since the session left it.
     fn may_try(&self, stream: &StreamInfo, now: u64) -> bool {
         let to = address(stream);
         self.streak.as_ref().is_none_or(|s| {
-            s.left
-                .iter()
-                .all(|(a, t)| *a != to || now.saturating_sub(*t) >= REJOIN_MISSING_MS)
+            (to == s.first && !s.returned)
+                || s.left
+                    .iter()
+                    .all(|(a, t)| *a != to || now.saturating_sub(*t) >= REJOIN_MISSING_MS)
         })
     }
 
@@ -759,9 +777,12 @@ impl Sub {
             j.missing_since_ms = since;
             j.rejoin_at_ms = Some(since + REJOIN_MISSING_MS);
             // Rule 7: a streak starts with the first silence since audio.
+            let first = address(&j.stream);
             self.streak.get_or_insert(Streak {
                 since_ms: since,
                 left: Vec::new(),
+                first,
+                returned: false,
                 moved_said: Vec::new(),
                 turns_said: false,
             });
@@ -1126,7 +1147,7 @@ fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mu
                     if !sub.may_move_to(&stored, now) {
                         return;
                     }
-                    sub.note_left(now);
+                    sub.note_move(now, &stored);
                     sub.leave(acts);
                     let identity = sub.identity.clone();
                     sub.join(acts, stored, None, identity, None, now);
@@ -1241,8 +1262,15 @@ fn follow(sub: &mut Sub, source: &Source, why: Why, now: u64, acts: &mut Vec<Act
         // Rule 7: it moved.
         Some(j) if !same_address(&j.stream, &stream) => {
             let to = address(&stream);
-            let line = format!("moved to {}:{}", stream.destination, stream.port);
-            sub.note_left(now);
+            // Rule 7: back where the streak began (the first return is made at once).
+            let back = sub.streak.as_ref().is_some_and(|s| s.first == to);
+            let line = format!(
+                "{} {}:{}",
+                if back { "back to" } else { "moved to" },
+                stream.destination,
+                stream.port
+            );
+            sub.note_move(now, &stream);
             sub.leave(acts);
             sub.join(
                 acts,
@@ -1316,6 +1344,9 @@ pub struct Resolver {
     subs: BTreeMap<u32, Sub>,
     /// Every source sighted, one per announcement (key).
     sources: Vec<Source>,
+    /// Rule 17: each source replaced by a newer session, with the key of the one that replaced
+    /// it: given back if that one goes while it is still announced.
+    retired: Vec<(Source, String)>,
     device_present: bool,
     /// Sightings so far, to tell which source is newest.
     sightings: u64,
@@ -1333,6 +1364,7 @@ impl Resolver {
         let mut r = Resolver {
             subs: subs.iter().map(|s| (s.id, Sub::new(s))).collect(),
             sources: Vec::new(),
+            retired: Vec::new(),
             device_present,
             sightings: 0,
             full_said: false,
@@ -1354,7 +1386,13 @@ impl Resolver {
         self.sightings += 1;
         let seen = self.sightings;
         let name = stream.name.clone();
-        let full = self.sources.len() >= MAX_SOURCES;
+        // Rule 17: a replaced session sighted again (a new version) keeps its rank, and is
+        // weighed again below.
+        if let Some(i) = self.retired.iter().position(|(s, _)| s.key == key) {
+            let (source, _) = self.retired.remove(i);
+            self.sources.push(source);
+        }
+        let full = self.sources.len() + self.retired.len() >= MAX_SOURCES;
         match self.sources.iter_mut().find(|s| s.key == key) {
             Some(s) => {
                 s.stream = stream;
@@ -1430,8 +1468,18 @@ impl Resolver {
         if gone.is_empty() {
             return false;
         }
-        self.sources
-            .retain(|s| !gone.iter().any(|(old, _)| *old == s.key));
+        let (old, kept): (Vec<Source>, Vec<Source>) = std::mem::take(&mut self.sources)
+            .into_iter()
+            .partition(|s| gone.iter().any(|(old, _)| *old == s.key));
+        self.sources = kept;
+        for s in old {
+            let by = gone
+                .iter()
+                .find(|(old, _)| *old == s.key)
+                .map(|(_, new)| new.clone())
+                .expect("partitioned on it");
+            self.retired.push((s, by));
+        }
         for sub in self.subs.values_mut() {
             if let Some(j) = sub.joined.as_mut() {
                 if let Some((_, new)) = gone.iter().find(|(old, _)| j.key.as_ref() == Some(old)) {
@@ -1442,12 +1490,28 @@ impl Resolver {
         true
     }
 
-    /// The announcement with this key went.
+    /// The announcement with this key went. Rule 17: the sessions it replaced that are still
+    /// announced are given back, and weighed again against the others of their announcer.
     pub fn lost(&mut self, now_ms: u64, key: &str) -> Vec<Action> {
-        let before = self.sources.len();
+        let before = self.sources.len() + self.retired.len();
         self.sources.retain(|s| s.key != key);
-        if self.sources.len() == before {
+        self.retired.retain(|(s, _)| s.key != key);
+        if self.sources.len() + self.retired.len() == before {
             return Vec::new();
+        }
+        let (back, still): (Vec<_>, Vec<_>) = std::mem::take(&mut self.retired)
+            .into_iter()
+            .partition(|(_, by)| by == key);
+        self.retired = still;
+        let mut names: Vec<String> = Vec::new();
+        for (source, _) in back {
+            if !names.contains(&source.stream.name) {
+                names.push(source.stream.name.clone());
+            }
+            self.sources.push(source);
+        }
+        for name in &names {
+            self.retire(name);
         }
         self.evaluate_all(now_ms, Vec::new())
     }
