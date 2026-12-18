@@ -5,10 +5,10 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use paradiso::capture::{CaptureSource, DEFAULT_CAPTURE_DELAY_MS};
-use paradiso::clock::{ClockModel, MediaClock};
-use paradiso::send_session::{PacketSource, SAMPLE_RATE};
-use paradiso_audio::Input;
+use anyway_stream::capture::{CaptureSource, DEFAULT_CAPTURE_DELAY_MS};
+use anyway_stream::clock::{ClockModel, MediaClock};
+use anyway_stream::send_session::{PacketSource, SAMPLE_RATE};
+use anyway_stream_audio::Input;
 
 /// One send's audio: the packets, and how many of them had to be sent without the audio they
 /// should have carried (a source gap).
@@ -201,7 +201,7 @@ impl SoundSource for ToneSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use paradiso::send_session::{check_channels, FRAMES_PER_PACKET};
+    use anyway_stream::send_session::{check_channels, FRAMES_PER_PACKET};
 
     use crate::core::patch::MAX_SEND_CHANNELS;
 

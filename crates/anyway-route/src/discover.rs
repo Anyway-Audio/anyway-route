@@ -14,11 +14,11 @@ use std::net::{Ipv4Addr, UdpSocket};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use paradiso::browse::{Browser, SessionKey, StreamEvent, Via};
-use paradiso::discovery::Directory;
-use paradiso::link::Membership;
-use paradiso::net::{self, local_now_ns};
-use paradiso::proto::sap;
+use anyway_stream::browse::{Browser, SessionKey, StreamEvent, Via};
+use anyway_stream::discovery::Directory;
+use anyway_stream::link::Membership;
+use anyway_stream::net::{self, local_now_ns};
+use anyway_stream::proto::sap;
 
 /// What the engine polls for streams found and lost.
 pub trait Discover: Send {
@@ -279,7 +279,7 @@ mod tests {
             "{events:?}"
         );
         // Much later, with nothing announced since, the session is lost under the same key.
-        let later = local_now_ns() + paradiso::discovery::EXPIRY_NS + 1;
+        let later = local_now_ns() + anyway_stream::discovery::EXPIRY_NS + 1;
         let mut events = Vec::new();
         found.take(None, later, &mut events);
         match events.as_slice() {

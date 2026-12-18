@@ -1,9 +1,13 @@
 # Releasing
 
 How an Anyway Route release is made and what is checked first. Anyway Route is in alpha
-and has made no release yet: every crate here has `publish = false` and no
-tag exists. This page is the policy that applies from the first one, in the
-shape of Paradiso's `docs/RELEASING.md`.
+and has made no release yet: no tag exists, and nothing is on crates.io
+until the owner makes the first publish below. Three crates are
+published, `anyway-route-core`, `anyway-route` and `anyway-route-cli`
+(the program `anyway-route`); `face-on-loopback` (a bench tool) and
+`anyway-route-fuzz` keep `publish = false`. This page is the policy that
+applies from the first release, in the shape of Anyway Stream's
+`docs/RELEASING.md`.
 
 ## What a pull request must pass
 
@@ -80,9 +84,90 @@ is never deleted; a mistake is fixed by a new version and a new tag. The
 tag ruleset "release tags: no move, no deletion" is active for
 `refs/tags/v*` and has no bypass actors.
 
+## First publish: 0.1.0-alpha.1
+
+The three crates keep the workspace version `0.1.0-alpha.1`; their path
+dependencies on each other carry `version = "=0.1.0-alpha.1"`. They depend
+on `anyway-stream`, `anyway-stream-audio` and `anyway-stream-proto`
+`=0.1.0-beta.3` and on `anyway-control-device`, `-net` and `-client`
+`=0.1.0-alpha.7`, all from crates.io.
+
+The owner publishes from their own machine with their own crates.io token
+(never pasted into a log, a chat, an issue or a file: `cargo login`
+prompts for it, or it is `CARGO_REGISTRY_TOKEN` in the owner's own shell).
+
+1. Before anything: the `anyway-control-*` crates at `0.1.0-alpha.7` are on
+   crates.io, and `Cargo.lock` on `main` names them from the registry. The
+   lock file in the release-prep branch was made with a local patch to
+   `anyway-control-*` that was not committed, so it still has the old
+   `paradiso*` and `aes70-*` entries: in a pull request, run `cargo update`
+   (or `cargo generate-lockfile`) once they are published, refresh
+   `fuzz/Cargo.lock` the same way, and let CI (which builds `--locked`)
+   pass before going on.
+2. A clean checkout of `main` at the merged release commit. Run the checks
+   under "Before a release". `cargo package --list -p <crate>` for each
+   crate shows `README.md` and `LICENSE`.
+3. In dependency order, one at a time: `anyway-route-core`, `anyway-route`,
+   `anyway-route-cli`. **Just before each publish, dry-run that crate**,
+   and publish only if the dry run passes. The block skips a version that
+   is already on crates.io (read with `curl` from the crates.io API: status
+   200 for `/api/v1/crates/NAME/VERSION` means it exists), so after a
+   failure the **same block is run again** and continues where it
+   stopped. It stops at the first failure:
+
+       (
+         set -e
+         v=0.1.0-alpha.1
+         for c in anyway-route-core anyway-route anyway-route-cli; do
+           if [ "$(curl -s -o /dev/null -w '%{http_code}' -A 'anyway-release-check' \
+                   "https://crates.io/api/v1/crates/$c/$v")" = 200 ]; then
+             echo "$c $v already published"; continue
+           fi
+           cargo publish --dry-run -p "$c"
+           cargo publish -p "$c"
+         done
+       )
+
+   Only the dry run of `anyway-route-core` can pass before anything is
+   published: `anyway-route` needs `anyway-route-core` on the index, and
+   `anyway-route-cli` needs both, so each dry run is in the loop, not
+   all up front. If one fails to resolve a crate just published, wait and
+   run the block again. (The dry run of `anyway-route-core` passed on the
+   prepared branch, against a local copy of the `anyway-control-*` crates.)
+4. Make the signed tag on the commit published, and push it:
+   `git tag -s v0.1.0-alpha.1 -m "Anyway Route 0.1.0-alpha.1"`, then
+   `git push origin v0.1.0-alpha.1`. It matches the repository's tag
+   ruleset "release tags: no move, no deletion", which covers
+   `refs/tags/v*` and has rules `deletion`, `non_fast_forward` and `update`
+   (read on 2026-12-17 with
+   `env -u GH_TOKEN gh api repos/Anyway-Audio/anyway-route/rulesets`): it
+   can be created once and never moved or deleted, so check the tag before
+   pushing it.
+5. Do not revoke the token before the trusted publishers below are set
+   up and the first later publish has been made through the workflow.
+
+## Trusted publishing
+
+crates.io trusted publishing (GitHub OIDC) is per crate and cannot create
+a crate: each of the three must exist first (the steps above). Then, for
+each, in crates.io "Settings, Trusted Publishing, Add, GitHub":
+
+- repository owner: `Anyway-Audio`
+- repository name: `anyway-route`
+- workflow filename: `publish.yml`
+- environment: `release`
+
+The environment `release` is made in the repository's settings, with
+required reviewers and deployment branches limited to `main`: those rules
+are what stop a branch from publishing.
+
+`.github/workflows/publish.yml` is started by hand
+(`workflow_dispatch`) with a list `name@version`, in publish order, a
+`dry_run` flag (default true) and the confirmation that the trusted
+publishers are in place. Its `check` job needs no token. From the second
+release on, publish through it.
+
 ## Not yet decided
 
-- The order and names of publishing, if Anyway Route's crates are ever published
-  (none is today).
 - Semver checking: with no crate published there is no baseline; add
-  `cargo-semver-checks` when the first one is.
+  `cargo-semver-checks` after the first publish.

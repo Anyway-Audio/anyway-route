@@ -5,13 +5,13 @@
 //! subscription and each send, the device's states, the re-pick of a send's address, each
 //! subscription's receive counts and the event history. A hand-written class derived from OcaAgent, with a proprietary class ID.
 
-use aes70_device::generated::{dispatch_oca_agent, OcaRoot};
-use aes70_device::model::{
+use anyway_control_device::generated::{dispatch_oca_agent, OcaRoot};
+use anyway_control_device::model::{
     ClassInfo, EventId, EventInfo, FieldDesc, Getter, MethodId, MethodInfo, OcaStatus, ParamInfo,
     PropertyId, PropertyInfo, StructDesc, TypeDesc, OCA_AGENT,
 };
-use aes70_device::ocp1::{Decode, DecodeError, Encode, EncodeError, Params, Reader};
-use aes70_device::{impl_agent, AgentBase, Context, Object};
+use anyway_control_device::ocp1::{Decode, DecodeError, Encode, EncodeError, Params, Reader};
+use anyway_control_device::{impl_agent, AgentBase, Context, Object};
 
 use std::sync::Arc;
 

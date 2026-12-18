@@ -118,11 +118,11 @@ registered with the IEEE (unverified: rule and price; a placeholder until the ma
    reasons that are not the tool's words.
 5. **Output.** One sound device, opened once, fed by every running subscription through its
    channel map; an output with no subscription plays silence; a subscription starting or
-   stopping fades (never a click, never noise). paradiso-audio today plays one stream to
+   stopping fades (never a click, never noise). anyway-stream-audio today plays one stream to
    one device in channel order, so it gains an output that mixes several feeds by channel
    map in one callback. One subscription per output: patching a second stream channel to
    an output replaces the first.
-6. **AES70 face.** Primo Mobile's device core over TCP (aes70-device 0.1.0-alpha.2, its
+6. **AES70 face.** Primo Mobile's device core over TCP (anyway-control-device 0.1.0-alpha.2, its
    tokio adapter): device manager with the engine's name, the stream-connection object,
    the extension object. Every change made over AES70 is written to the patch store before
    it is answered. Subscriptions over AES70 raise the standard change events.
@@ -137,7 +137,7 @@ registered with the IEEE (unverified: rule and price; a placeholder until the ma
 ## Where the code goes
 
 - Paradiso (its own pull requests, before the engine): the discovery loop into the library;
-  the multi-feed output in paradiso-audio; session health. Each keeps the command-line tool
+  the multi-feed output in anyway-stream-audio; session health. Each keeps the command-line tool
   working as before.
 - Primo Mobile: nothing required. A ready-made stream-connection object that any device
   author could reuse is wanted there eventually (the maintainer agreed in outline); this build
@@ -204,7 +204,7 @@ crate layout; what the program prints.
 
 ## Carried from the groundwork review (2026-12-13)
 
-The groundwork branch (Paradiso, engine-groundwork) was built and reviewed. What it gives the engine: paradiso::browse (Browser, StreamEvent with Found and Lost { name, from, via }, SAP sessions now expire), session Health and last_packet_ns, Sent.failed, Why; paradiso_audio::mixer (FeedConfig with a map indexed by output channel, FeedId, Mixer) and Output (open, channels, rate, add, remove, failed).
+The groundwork branch (Paradiso, engine-groundwork) was built and reviewed. What it gives the engine: anyway_stream::browse (Browser, StreamEvent with Found and Lost { name, from, via }, SAP sessions now expire), session Health and last_packet_ns, Sent.failed, Why; anyway_stream_audio::mixer (FeedConfig with a map indexed by output channel, FeedId, Mixer) and Output (open, channels, rate, add, remove, failed).
 
 Things the engine plan must take up, from that review:
 

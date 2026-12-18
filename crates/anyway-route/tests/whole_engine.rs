@@ -13,15 +13,15 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use aes70_device::model::object_numbers::SUBSCRIPTION_MANAGER;
-use aes70_device::model::{
+use anyway_control_device::model::object_numbers::SUBSCRIPTION_MANAGER;
+use anyway_control_device::model::{
     oca_media_transport_application as mta, oca_subscription_manager as sm, EventId, MethodId,
     OcaEvent, OcaEventID, OcaIODirection, OcaMediaStreamCastMode, OcaMediaStreamEndpoint,
     OcaMediaStreamEndpointCommand as EpCommand, OcaMediaStreamEndpointState as EpState,
     OcaMediaStreamEndpointStatus, OcaMultiMap, OcaNotificationDeliveryMode, OcaPortID,
     OcaSecurityType, OcaStatus, PropertyId,
 };
-use aes70_device::ocp1::{
+use anyway_control_device::ocp1::{
     decode_pdu, encode_pdu, Command, Framer, Params, Pdu, PropertyChangedRaw,
 };
 use anyway_route::core::control::adaptation::{self, Adaptation};
@@ -38,14 +38,14 @@ use anyway_route::runner::{Runner, SinkOpener};
 use anyway_route::send_runner::{SendPath, SessionSends};
 use anyway_route::sink::{Sink, TestSink};
 use anyway_route::source::{tone_hz, tone_level_db, SoundSource, ToneSource};
-use paradiso::browse::{Lookup, SessionKey, StreamEvent};
-use paradiso::clock::ClockModel;
-use paradiso::net;
-use paradiso::proto::sap::{self, SapPacket};
-use paradiso::proto::sdp::{Sdp, StreamInfo};
-use paradiso::receive_session::{ReceiveOptions, ReceiveSession};
-use paradiso::send_session::{SendConfig, SendSession, Tone};
-use paradiso_audio::{AddError, FeedConfig, FeedId, PlayerStats};
+use anyway_stream::browse::{Lookup, SessionKey, StreamEvent};
+use anyway_stream::clock::ClockModel;
+use anyway_stream::net;
+use anyway_stream::proto::sap::{self, SapPacket};
+use anyway_stream::proto::sdp::{Sdp, StreamInfo};
+use anyway_stream::receive_session::{ReceiveOptions, ReceiveSession};
+use anyway_stream::send_session::{SendConfig, SendSession, Tone};
+use anyway_stream_audio::{AddError, FeedConfig, FeedId, PlayerStats};
 
 const RATE: u32 = 48_000;
 /// 10 ms.
@@ -1563,16 +1563,11 @@ fn running_sdp(controller: &mut Controller, transport: u32, id: u32) -> String {
 /// Joins a described stream the way a receiver does, on the stream's own timing.
 fn receive(sdp: &str) -> ReceiveSession {
     let stream = Sdp::parse(sdp).expect("the SDP parses").streams().remove(0);
-    ReceiveSession::start(
-        Ipv4Addr::LOCALHOST,
-        &stream,
-        None,
-        ReceiveOptions {
-            stream_clock: true,
-            ..ReceiveOptions::default()
-        },
-    )
-    .expect("the stream is joined")
+    // `ReceiveOptions` is `#[non_exhaustive]`: start from its default.
+    let mut options = ReceiveOptions::default();
+    options.stream_clock = true;
+    ReceiveSession::start(Ipv4Addr::LOCALHOST, &stream, None, options)
+        .expect("the stream is joined")
 }
 
 /// 200 ms of the received audio of `channels` channels, read 100 ms behind the newest frame once 1.5 s have arrived:

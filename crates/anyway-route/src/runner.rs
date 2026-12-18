@@ -13,18 +13,18 @@ use std::time::Duration;
 
 use anyway_route_core::dropouts::Sample;
 use anyway_route_core::resolve::{Action, Report, StreamClockWhy};
-use paradiso::net::local_now_ns;
-use paradiso::playout::LinkOffset;
-use paradiso::proto::ptp::ClockIdentity;
-use paradiso::proto::sdp::{RefClock, StreamInfo};
-use paradiso::ptp_service::{PtpConfig, PtpService};
-use paradiso::receive_session::{
+use anyway_stream::net::local_now_ns;
+use anyway_stream::playout::LinkOffset;
+use anyway_stream::proto::ptp::ClockIdentity;
+use anyway_stream::proto::sdp::{RefClock, StreamInfo};
+use anyway_stream::ptp_service::{PtpConfig, PtpService};
+use anyway_stream::receive_session::{
     choose_timing, Health, ReceiveOptions, ReceiveSession, Timing, Why, NETWORK_ALLOWANCE_MS,
     STREAM_ALLOWANCE_MS,
 };
-use paradiso::receiver::ReceiveCounts;
-use paradiso::resample::TAPS;
-use paradiso_audio::{AddError, FeedConfig, FeedId, PlayerStats};
+use anyway_stream::receiver::ReceiveCounts;
+use anyway_stream::resample::TAPS;
+use anyway_stream_audio::{AddError, FeedConfig, FeedId, PlayerStats};
 
 use crate::sink::Sink;
 
@@ -111,11 +111,9 @@ fn start(
     held: &mut Held,
 ) -> Result<(), String> {
     held.wait_until_ns = None;
-    let options = ReceiveOptions {
-        stream_clock: held.stream_clock,
-        hold_delay: false,
-        read_behind_frames: None,
-    };
+    // `ReceiveOptions` is `#[non_exhaustive]`: start from its default and set what is asked.
+    let mut options = ReceiveOptions::default();
+    options.stream_clock = held.stream_clock;
     match ReceiveSession::start(interface, &held.stream, ptp, options) {
         Ok(session) => {
             held.session = Some(session);
@@ -198,15 +196,17 @@ fn add_feed(sink: &mut dyn Sink, held: &mut Held) -> Result<(), String> {
     } else {
         LinkOffset::automatic(rate, ms_to_frames(NETWORK_ALLOWANCE_MS))
     };
-    let config = FeedConfig {
-        reader: session.reader(),
-        clock: session.clock(),
-        running_late: session.running_late(),
-        media: session.media(),
+    // `FeedConfig` is `#[non_exhaustive]`: `new` makes it, and the receive's own lateness counter
+    // replaces the fresh one.
+    let mut config = FeedConfig::new(
+        session.reader(),
+        session.clock(),
+        session.media(),
         link_offset,
-        stream_channels: usize::from(held.stream.channels),
+        usize::from(held.stream.channels),
         map,
-    };
+    );
+    config.running_late = session.running_late();
     match sink.add(config) {
         Ok(feed) => {
             held.feed = Some(feed);
@@ -249,6 +249,8 @@ fn report(held: &mut Held, ptp: Option<&PtpService>, now_ns: i64) -> (Report, Sa
         Health::Running => None,
         Health::Failing { error } => Some(error),
         Health::Stopped => Some("stopped".to_string()),
+        // `Health` is `#[non_exhaustive]`: a state this program does not know is not a failure.
+        _ => None,
     });
     let tally = session.map(|s| Tally::of(&s.counts()));
     let ptp_locked = ptp.is_some_and(|p| p.clock().is_some());
@@ -265,6 +267,8 @@ fn report(held: &mut Held, ptp: Option<&PtpService>, now_ns: i64) -> (Report, Sa
             why: Why::NoisyLock { .. },
         } => Some(StreamClockWhy::NoisyLock),
         Timing::Stream { .. } => Some(StreamClockWhy::Other),
+        // `Timing` is `#[non_exhaustive]`: a timing this program does not know is said as other.
+        _ => Some(StreamClockWhy::Other),
     });
     let sample = Sample {
         session: if session.is_some() {
@@ -725,11 +729,11 @@ pub(crate) mod tests {
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
 
-    use paradiso::clock::ClockModel;
-    use paradiso::net;
-    use paradiso::proto::ptp::ClockIdentity;
-    use paradiso::ptp_service::Serve;
-    use paradiso::send_session::{SendConfig, SendSession, Tone};
+    use anyway_stream::clock::ClockModel;
+    use anyway_stream::net;
+    use anyway_stream::proto::ptp::ClockIdentity;
+    use anyway_stream::ptp_service::Serve;
+    use anyway_stream::send_session::{SendConfig, SendSession, Tone};
 
     use super::*;
     use crate::sink::TestSink;
@@ -1000,7 +1004,7 @@ pub(crate) mod tests {
             port: 5113,
             ttl: 32,
             payload_type: 97,
-            encoding: paradiso::proto::pcm::Encoding::L24,
+            encoding: anyway_stream::proto::pcm::Encoding::L24,
             sample_rate: RATE,
             channels: 2,
             frames_per_packet: 48,
@@ -1109,7 +1113,7 @@ pub(crate) mod tests {
             port: 5115,
             ttl: 32,
             payload_type: 97,
-            encoding: paradiso::proto::pcm::Encoding::L24,
+            encoding: anyway_stream::proto::pcm::Encoding::L24,
             sample_rate: RATE,
             channels: 2,
             frames_per_packet: 48,
@@ -1163,7 +1167,7 @@ pub(crate) mod tests {
             port,
             ttl: 32,
             payload_type: 97,
-            encoding: paradiso::proto::pcm::Encoding::L24,
+            encoding: anyway_stream::proto::pcm::Encoding::L24,
             sample_rate: RATE,
             channels: 2,
             frames_per_packet: 48,
@@ -1175,7 +1179,7 @@ pub(crate) mod tests {
 
     /// `count` stereo L24 packets of 48 frames, from sequence `seq` and timestamp `ts`.
     fn rtp(ssrc: u32, seq: u16, ts: u32, count: u16) -> Vec<Vec<u8>> {
-        use paradiso::proto::rtp::RtpHeader;
+        use anyway_stream::proto::rtp::RtpHeader;
         (0..count)
             .map(|n| {
                 let mut out = vec![0u8; 12 + 48 * 2 * 3];
@@ -1193,15 +1197,9 @@ pub(crate) mod tests {
     }
 
     fn tally_after(packets: &[Vec<u8>]) -> (Tally, u64) {
-        use paradiso::proto::pcm::Encoding;
-        use paradiso::receiver::{Receiver, ReceiverConfig};
-        let mut r = Receiver::new(ReceiverConfig {
-            payload_type: 97,
-            encoding: Encoding::L24,
-            channels: 2,
-            sample_rate: 48_000,
-            capacity_frames: 1 << 15,
-        });
+        use anyway_stream::proto::pcm::Encoding;
+        use anyway_stream::receiver::{Receiver, ReceiverConfig};
+        let mut r = Receiver::new(ReceiverConfig::new(97, Encoding::L24, 2, 48_000, 1 << 15));
         for p in packets {
             r.push(p, 0, None).unwrap();
         }
@@ -1595,7 +1593,8 @@ pub(crate) mod tests {
         assert!(sample.session > 0 && sample.feed > 0, "{sample:?}");
         assert_eq!((sample.packets, sample.lost), (0, 0));
         assert_eq!((sample.rate, sample.packet_frames), (RATE, 48));
-        assert_eq!(sample.reach_frames, 32);
+        // The resampler's reach: half of anyway-stream's 96 taps (64 taps, so 32, in 0.1.0-beta.2).
+        assert_eq!(sample.reach_frames, 48);
         assert!(runner.take_samples().is_empty(), "taken twice");
         // Joined again: a new session and feed, which count from zero.
         runner
@@ -1716,16 +1715,16 @@ pub(crate) mod tests {
         assert!(config.identity.is_none() && config.own_time.is_none());
         // What Paradiso runs for IfAlone is ClockConfig::last_resort (its docs; the mapping
         // itself is private to the service): priority1 and priority2 255, behind any clock.
-        let last = paradiso::ordinary_clock::ClockConfig::last_resort(
+        let last = anyway_stream::ordinary_clock::ClockConfig::last_resort(
             0,
-            paradiso::proto::ptp::PortIdentity {
+            anyway_stream::proto::ptp::PortIdentity {
                 clock: ClockIdentity([0; 8]),
                 port: 1,
             },
             false,
         );
         assert_eq!((last.priority1, last.priority2), (255, 255));
-        assert_eq!(paradiso::ordinary_clock::LAST_RESORT_PRIORITY, 255);
+        assert_eq!(anyway_stream::ordinary_clock::LAST_RESORT_PRIORITY, 255);
     }
 
     #[test]

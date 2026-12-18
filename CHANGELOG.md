@@ -20,8 +20,28 @@ listed at its end.
   is `anyway-route-fuzz`. Rust code names them `anyway_route` and
   `anyway_route_core`. The AES70 extension classes are renamed to match
   (`CieloState` is `AnywayRouteState`, and so on). `face-on-loopback` keeps
-  its name. The dependencies on the `paradiso-*` and `aes70-*` crates are
-  unchanged for now.
+  its name.
+
+### Publishing
+
+- **First publish to crates.io, `0.1.0-alpha.1`**: `anyway-route-core`,
+  `anyway-route` and `anyway-route-cli` (the program `anyway-route`;
+  install with `cargo install anyway-route-cli --version 0.1.0-alpha.1`).
+  `face-on-loopback` stays unpublished. How it is made, and how later
+  releases are published by trusted publishing, is in `docs/RELEASING.md`.
+
+### Changed (dependencies)
+
+- The dependencies move to the new names: `paradiso` is `anyway-stream`,
+  `paradiso-audio` is `anyway-stream-audio` and `paradiso-proto` is
+  `anyway-stream-proto`, all `=0.1.0-beta.3` (from beta.2); `aes70-device`,
+  `aes70-net` and `aes70-controller` are `anyway-control-device`,
+  `anyway-control-net` and `anyway-control-client`, `=0.1.0-alpha.7` (from
+  alpha.6). Rust code names them `anyway_stream`, `anyway_stream_audio`,
+  `anyway_stream_proto`, `anyway_control_device`, `anyway_control_net` and
+  `anyway_control_client`. Anyway Stream 0.1.0-beta.3 marks more types
+  `#[non_exhaustive]` and widens its resampler to 96 taps, so a feed's
+  resampler reach reads 48 frames where it read 32.
 
 ### Changed (names a user or a script sees)
 
