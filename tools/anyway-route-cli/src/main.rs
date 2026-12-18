@@ -903,8 +903,13 @@ fn run(run: Run) -> Result<(), String> {
         }
         Ok::<(), String>(())
     })?;
-    // So the last handle of the multicast DNS engine is this one, dropped here, off the
-    // runtime: it waits while the goodbyes go out (anyway-dns: at most 1.5 s).
+    // The announcement's and the browse's threads hold clones of the multicast DNS engine and
+    // end on their own time, which may be after the program has ended: the engine is stopped
+    // here, off the runtime, for every handle. It waits while the goodbyes go out (anyway-dns:
+    // at most 1.5 s), so the other engines see this one go at once.
+    if let Some(d) = &dnssd {
+        d.engine.mdns().shutdown();
+    }
     drop(dnssd);
     Ok(())
 }

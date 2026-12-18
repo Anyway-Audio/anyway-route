@@ -183,7 +183,8 @@ is written or looked for first.
   `anyway-dns`'s own responder beside the system's): OCP.1 over TCP as
   `_oca._tcp` and, with `--web`, the WebSocket as `_ocaws._tcp`, on the
   `--interface` address, under the device name, followed when it is
-  renamed, withdrawn when the program stops. It browses for the other AES70
+  renamed, withdrawn when the program stops (multicast DNS is stopped at
+  exit, so the goodbyes go out before it ends). It browses for the other AES70
   devices on the network and says in the history who is found (with the
   WebSocket URL and TCP address) and who goes; it lists nothing until its
   own announced name is known (so it never lists itself), and empties the

@@ -209,16 +209,22 @@ async fn browse(
     }
 }
 
-/// What is said when the list changes: each device found, and each gone.
+/// What is said when the list changes: each device found, each found before that is now at
+/// other addresses (a service added or withdrawn, or moved), and each gone.
 fn comings_and_goings(before: &[FoundEngine], after: &[FoundEngine]) -> Vec<String> {
     let mut lines = Vec::new();
     for e in after {
-        if !before.contains(e) {
-            let at = [e.ws_url.as_str(), e.address.as_str()]
-                .into_iter()
-                .filter(|a| !a.is_empty())
-                .collect::<Vec<_>>()
-                .join(" and ");
+        if before.contains(e) {
+            continue;
+        }
+        let at = [e.ws_url.as_str(), e.address.as_str()]
+            .into_iter()
+            .filter(|a| !a.is_empty())
+            .collect::<Vec<_>>()
+            .join(" and ");
+        if before.iter().any(|b| b.name == e.name) {
+            lines.push(format!("DNS-SD: \"{}\" is now at {at}", e.name));
+        } else {
             lines.push(format!("found by DNS-SD: \"{}\" at {at}", e.name));
         }
     }
@@ -368,11 +374,12 @@ mod tests {
                 "gone from DNS-SD: \"Desk\""
             ]
         );
-        // A device that moves is found again at its new address, and not said gone.
-        let moved = vec![e("Desk", "", "192.0.2.13:65000")];
+        // A device that moves, or adds a service, is said to be at its new addresses, not
+        // found again nor gone.
+        let moved = vec![e("Desk", "ws://192.0.2.13:8080/", "192.0.2.13:65000")];
         assert_eq!(
             comings_and_goings(&before, &moved),
-            ["found by DNS-SD: \"Desk\" at 192.0.2.13:65000"]
+            ["DNS-SD: \"Desk\" is now at ws://192.0.2.13:8080/ and 192.0.2.13:65000"]
         );
     }
 
