@@ -1966,6 +1966,81 @@ fn the_announced_second_path_is_followed_and_stored_once_it_brings_the_stream() 
 }
 
 #[test]
+fn a_new_version_of_the_announced_second_path_joins_again_only_when_its_reception_changes() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let stored = stream("Desk Mix", "239.20.0.1", 5004);
+    let mut sim = sim(&[two_paths(&s, Some(&stored))]);
+    sim.report(1, on_paths(true, true));
+    let announced = stream("Desk Mix", "239.30.0.1", 5004);
+    assert_eq!(
+        seconds(&sim.found_dup(&s, &announced)),
+        vec![Some(&announced)]
+    );
+    sim.report(1, on_paths(true, true));
+    // The sender redescribes for a new grandmaster: a new version and reference clock on both
+    // sections, nothing a receiver of either path needs. No join again.
+    let other_gm = RefClock::Ptp {
+        grandmaster: ClockIdentity([0x02, 0, 0, 0xff, 0xfe, 0, 0, 0x02]),
+        domain: 0,
+    };
+    let bump = |st: &StreamInfo| StreamInfo {
+        session_version: 2,
+        ref_clock: other_gm.clone(),
+        ..st.clone()
+    };
+    let acts = sim.found_dup(&bump(&s), &bump(&announced));
+    assert!(joins(&acts).is_empty(), "{acts:?}");
+    assert_eq!(leaves(&acts), 0, "{acts:?}");
+    // A new group for the second path does join again, there.
+    let moved = StreamInfo {
+        session_version: 3,
+        ..bump(&stream("Desk Mix", "239.31.0.1", 5004))
+    };
+    let acts = sim.found_dup(
+        &StreamInfo {
+            session_version: 3,
+            ..bump(&s)
+        },
+        &moved,
+    );
+    assert_eq!(seconds(&acts), vec![Some(&moved)], "{acts:?}");
+}
+
+#[test]
+fn a_remap_after_the_second_path_was_stored_only_feeds_again() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let stored = stream("Desk Mix", "239.20.0.1", 5004);
+    let mut sim = sim(&[two_paths(&s, Some(&stored))]);
+    sim.report(1, on_paths(true, true));
+    let announced = stream("Desk Mix", "239.30.0.1", 5004);
+    sim.found_dup(&s, &announced);
+    let acts = sim.report(1, on_paths(true, true));
+    let sdp = acts
+        .iter()
+        .find_map(|a| match a {
+            Action::RememberSecond { sdp, .. } => Some(sdp.clone()),
+            _ => None,
+        })
+        .expect("stored");
+    // The patch as Core holds it after storing, then a controller's remap.
+    let mut patched = two_paths(&s, Some(&stored));
+    patched.paths[1].sdp = Some(sdp);
+    patched.map = vec![MapEntry {
+        output: 2,
+        channel: 1,
+    }];
+    let acts = sim.upsert(&patched);
+    assert_eq!(
+        acts.iter()
+            .filter(|a| matches!(a, Action::Refeed { id: 1 }))
+            .count(),
+        1,
+        "{acts:?}"
+    );
+    assert!(joins(&acts).is_empty(), "{acts:?}");
+}
+
+#[test]
 fn a_path_that_disagrees_is_said_so() {
     let s = stream("Desk Mix", "239.10.0.1", 5004);
     let other = stream("Desk Mix", "239.20.0.1", 5004);

@@ -448,7 +448,7 @@ impl Sub {
         } else {
             None
         };
-        self.second_changed = second != self.second;
+        self.second_changed = !same_leg_opt(second.as_ref(), self.second.as_ref());
         self.second = second;
         if !self.two_paths {
             let f = &mut self.state.flags;
@@ -848,6 +848,25 @@ fn same_address(a: &StreamInfo, b: &StreamInfo) -> bool {
 }
 
 /// What a session must be restarted for at the same address.
+/// Rule 14: whether two descriptions of a path are received alike: the same address, format,
+/// media clock offset and source. A new version, origin or reference clock alone is not a
+/// change of the path.
+fn same_leg(a: &StreamInfo, b: &StreamInfo) -> bool {
+    same_address(a, b)
+        && same_format(a, b)
+        && a.media_clock_offset == b.media_clock_offset
+        && a.source == b.source
+}
+
+/// Rule 14: `same_leg` for paths that may be absent.
+fn same_leg_opt(a: Option<&StreamInfo>, b: Option<&StreamInfo>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => same_leg(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 fn same_format(a: &StreamInfo, b: &StreamInfo) -> bool {
     a.encoding == b.encoding
         && a.sample_rate == b.sample_rate
@@ -1276,11 +1295,12 @@ fn follow(sub: &mut Sub, source: &Source, why: Why, now: u64, acts: &mut Vec<Act
         Some(j) => {
             j.stream = stream;
             j.key = key;
-            if j.announced_second != source.second {
-                j.announced_second = source.second.clone();
-                if sub.two_paths {
-                    sub.restart(acts, now, false);
-                }
+            // Only what changes how the second path is received joins again; a new version, origin
+            // or reference clock alone is kept without a restart.
+            let leg_changed = !same_leg_opt(j.announced_second.as_ref(), source.second.as_ref());
+            j.announced_second = source.second.clone();
+            if leg_changed && sub.two_paths {
+                sub.restart(acts, now, false);
             }
         }
     }
@@ -1454,12 +1474,14 @@ impl Resolver {
                 }
             );
             if let (true, Some(second)) = (brings, joined_second) {
-                if sub.second.as_ref() != Some(&second) {
-                    acts.push(Action::RememberSecond {
-                        id: sub.id,
-                        sdp: second.to_sdp(),
-                    });
-                    sub.second = Some(second);
+                if !same_leg_opt(sub.second.as_ref(), Some(&second)) {
+                    let sdp = second.to_sdp();
+                    // Kept as the next parse of the stored text gives it, as `update` reads it.
+                    sub.second = Sdp::parse(&sdp)
+                        .ok()
+                        .and_then(|d| d.streams().into_iter().next())
+                        .or(Some(second));
+                    acts.push(Action::RememberSecond { id: sub.id, sdp });
                 }
             }
         }

@@ -122,12 +122,12 @@ jobs:
           --skip a_second_path_announced_at_a_new_group_is_followed_and_stored
 
   # Not a required check: a Windows build is new and not yet held to the
-  # bar of the other two. The macOS job's list was left out here, for a
-  # like reason: Windows sends no multicast out of its loopback interface to
+  # bar of the other two. The macOS job's list is skipped here too, except
+  # the six second-path tests, for a like reason: Windows sends no multicast out of its loopback interface to
   # a group no socket on the machine has joined yet (sendto fails with
   # WSAENETUNREACH, 10051), so a send opened on loopback before its listener
   # fails, and the tests built on one cannot pass. The six tests of a second
-  # path are not left out: they pass on Windows, since their test senders
+  # path run here: they pass on Windows, since their test senders
   # keep sending after early refused sends and the receiver joins within a
   # few packets. On one Windows machine (2026-12-18, Anyway Stream beta.3)
   # the receive-only tests of the macOS list passed too, and the tests of

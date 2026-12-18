@@ -106,7 +106,11 @@ loses nothing. The first path is the stream the subscription finds by name, as w
 The second is, when the announcement the first path follows describes the stream twice (one
 description with `a=group:DUP`, as ST 2110-10 and RFC 7104 have it), that description's second
 section: a sender that moves its second path, or redescribes both, is followed, and the second
-path's description is stored once it brings the stream. Otherwise it is the stored second
+path's description is stored once it brings the stream. Such an announcement overrides a second
+path a controller stored: its section is joined, and once it brings the stream it replaces the
+controller's description of the second path in the patch file. A new version of the announcement
+that changes neither path's address, format, media clock offset nor source (a new grandmaster,
+say) is taken without joining again. Otherwise it is the stored second
 endpoint's address (group, port, source) with the rest (format, media clock offset, clock) taken
 from the first path's description as it is now, so that a sender that restarts with a new
 offset or payload type is joined on both again; a renamed stream keeps its second path. A
