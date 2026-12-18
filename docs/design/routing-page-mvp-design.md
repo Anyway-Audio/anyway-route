@@ -49,9 +49,27 @@ throwaway.
   sound arriving (and why, from the engine's state), or silent.
 - A page that only works on the machine that served it, or only in one
   browser.
-- Sending, serving a PTP clock, or patching anything on the Dante network's
-  own PTP domain 0, which the existing engine rules already forbid unless
-  told.
+- A computer's free-running clock winning the network over a better clock
+  (a Dante grandmaster, a GPS-disciplined grandmaster).
+
+## Clocks (decided with the owner)
+
+Set up as the final product will be: one PTP domain for everything, and the
+most accurate clock on the network is the grandmaster, chosen by PTP's own
+best-master rule. On the bench that is domain 0, shared with the Dante
+units (so a Dante unit's AES67 stream and the computers' cards are on one
+clock with no special case).
+
+- Every engine and every `anyway card` may serve, and each advertises its
+  real clock quality (clockClass, clockAccuracy, offsetScaledLogVariance)
+  with default priorities, so a better clock always wins and a
+  free-running computer clock only leads when nothing better is there.
+  Today the engine serves at priority1 and priority2 255, which yields to
+  any clock however poor: that changes to default priorities with truthful
+  quality.
+- A GPS-disciplined grandmaster appliance, when present, wins by quality.
+- Wi-Fi stays as ruled: a computer on Wi-Fi does not lead and sends
+  packet-timed; wired computers use PTP with packet-timed fallback.
 
 ## Constraints
 
@@ -143,12 +161,17 @@ they break something):
    - Windows: a Windows host for the new Windows card in
      `anyway-card-bridge` and `anyway card` on Windows. Does not exist yet:
      the largest single piece.
-   - Pis: as Linux, on ARM.
+   - Pis: as Linux, on ARM. Raspberry Pi 5 has no headphone jack: its
+     sound comes out over HDMI (the owner plugs in a screen with
+     speakers). Music on a headless Pi as a source: any player app into the
+     PipeWire card.
 6. **Players on every system:** `anyway-route run` built and run on
    Windows and on the Pis for the first time (it runs on macOS and Linux).
-7. **A bench run with the owner:** music from an app on each computer, to
-   every other computer's speakers in turn, on the bench network in a test
-   PTP domain (never domain 0), noted in docs/hardware-test-results.md.
+7. **Clocks as the final design:** the serving priorities and truthful
+   clock quality above, in the engine and in `anyway card`.
+8. **A bench run with the owner:** music from an app on each computer, to
+   every other computer's speakers in turn, on the bench network in domain
+   0 with the Dante units present, noted in docs/hardware-test-results.md.
 
 ## Done when
 
@@ -158,6 +181,17 @@ as source and as player; disconnects it and hears it stop; restarts a
 player's engine and hears the route come back by itself; and the page says
 "no sound arriving" (with the engine's reason) whenever a connected route
 is not playing.
+
+## Calls made after the builder check (the owner can overturn)
+
+- The engines' own input sends (a microphone or line input) appear on the
+  page as sources too.
+- The page is reached from the same subnet as the engines (the web
+  listener's default "local subnets" filter); the bench and the owner's
+  phone share one.
+- The level meter needs an Anyway Stream addition (the player reports no
+  level today): it comes in when that release is out; the page shows the
+  engine's state words until then.
 
 ## Left to the builder
 
