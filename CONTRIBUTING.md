@@ -11,7 +11,7 @@ file describes how code contributions will work.
 ## Licence of contributions
 
 This project is licensed under the GNU Affero General Public License,
-version 3 or later (AGPL-3.0-or-later; [LICENSE](LICENSE)). Cielo has made
+version 3 or later (AGPL-3.0-or-later; [LICENSE](LICENSE)). Anyway Route has made
 no release yet; its source as published here before the change stays under
 MPL-2.0. See the README's "Licence".
 
@@ -88,5 +88,5 @@ the release, yank and tag policy.
 Some tests send a stream to a multicast group and expect to hear it on the
 same network interface. They use only the loopback interface (127.0.0.1),
 never a real one, and do not open port 5353 (they find streams with SAP
-alone, `cielo::discover::SapOnly`). Where multicast sent out of loopback is
+alone, `anyway_route::discover::SapOnly`). Where multicast sent out of loopback is
 not heard, they return without testing anything and say so on stderr.

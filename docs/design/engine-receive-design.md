@@ -1,4 +1,4 @@
-# Cielo engine, first build: receive, with patching over AES70 (piece 2a)
+# Anyway Route engine, first build: receive, with patching over AES70 (piece 2a)
 
 Written 2026-12-13. Parent design (approved): [open-patch-engine-design.md](open-patch-engine-design.md); read it first, including its last section (what the review of piece 1 says the engine
 must handle). The maintainer chose this size on 2026-12-13: "receive only, patch remembered, and
@@ -54,7 +54,7 @@ terminal); authenticated control; our own sound card drivers; any GUI.
    map says which stream channel feeds which output, the standard commands connect and
    disconnect, the standard state and counters report. What the standard has no place for
    (finer states, event history) is one extension class. Any AES70 controller can then patch
-   the engine without knowing Cielo.
+   the engine without knowing Anyway Route.
 2. Classes all of our own. Simpler to write; no other controller could use it, and nothing
    to propose to the standard later.
 3. No AES70 for patching, a file or HTTP. Decided against in the parent design.
@@ -118,11 +118,11 @@ registered with the IEEE (unverified: rule and price; a placeholder until the ma
    reasons that are not the tool's words.
 5. **Output.** One sound device, opened once, fed by every running subscription through its
    channel map; an output with no subscription plays silence; a subscription starting or
-   stopping fades (never a click, never noise). paradiso-audio today plays one stream to
+   stopping fades (never a click, never noise). anyway-stream-audio today plays one stream to
    one device in channel order, so it gains an output that mixes several feeds by channel
    map in one callback. One subscription per output: patching a second stream channel to
    an output replaces the first.
-6. **AES70 face.** Primo Mobile's device core over TCP (aes70-device 0.1.0-alpha.2, its
+6. **AES70 face.** Primo Mobile's device core over TCP (anyway-control-device 0.1.0-alpha.2, its
    tokio adapter): device manager with the engine's name, the stream-connection object,
    the extension object. Every change made over AES70 is written to the patch store before
    it is answered. Subscriptions over AES70 raise the standard change events.
@@ -131,18 +131,18 @@ registered with the IEEE (unverified: rule and price; a placeholder until the ma
    Dante Controller. Said plainly in the documentation; authenticated control is later.
 7. **Event history.** Newest 1000 events in memory for AES70, and appended to a log file
    beside the patch.
-8. **The program.** `cielo run` with the interface, the sound device and the patch file as
+8. **The program.** `anyway-route run` with the interface, the sound device and the patch file as
    options; prints each state change as it happens. Ctrl-C fades out and leaves.
 
 ## Where the code goes
 
 - Paradiso (its own pull requests, before the engine): the discovery loop into the library;
-  the multi-feed output in paradiso-audio; session health. Each keeps the command-line tool
+  the multi-feed output in anyway-stream-audio; session health. Each keeps the command-line tool
   working as before.
 - Primo Mobile: nothing required. A ready-made stream-connection object that any device
   author could reuse is wanted there eventually (the maintainer agreed in outline); this build
-  writes it inside Cielo and it moves when it has proved itself.
-- Cielo (new repository): everything else, as a library (store, resolver, runner, AES70
+  writes it inside Anyway Route and it moves when it has proved itself.
+- Anyway Route (new repository): everything else, as a library (store, resolver, runner, AES70
   face) and the program. Depends on Paradiso from GitHub until Paradiso's next alpha, and
   on Primo Mobile from crates.io.
 
@@ -198,13 +198,13 @@ crate layout; what the program prints.
 
 ## Open, for the maintainer
 
-- Creating the repository: its name (cielo) and whether it is public from the first push.
+- Creating the repository: its name (anyway-route) and whether it is public from the first push.
 - The IEEE organisation ID for the extension class (placeholder until decided).
 
 
 ## Carried from the groundwork review (2026-12-13)
 
-The groundwork branch (Paradiso, engine-groundwork) was built and reviewed. What it gives the engine: paradiso::browse (Browser, StreamEvent with Found and Lost { name, from, via }, SAP sessions now expire), session Health and last_packet_ns, Sent.failed, Why; paradiso_audio::mixer (FeedConfig with a map indexed by output channel, FeedId, Mixer) and Output (open, channels, rate, add, remove, failed).
+The groundwork branch (Paradiso, engine-groundwork) was built and reviewed. What it gives the engine: anyway_stream::browse (Browser, StreamEvent with Found and Lost { name, from, via }, SAP sessions now expire), session Health and last_packet_ns, Sent.failed, Why; anyway_stream_audio::mixer (FeedConfig with a map indexed by output channel, FeedId, Mixer) and Output (open, channels, rate, add, remove, failed).
 
 Things the engine plan must take up, from that review:
 

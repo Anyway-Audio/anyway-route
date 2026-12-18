@@ -2,12 +2,13 @@
 
 This folder will hold the Android app for Anyway Route on phones, written in Kotlin.
 The first version receives AES67 streams and plays them; sending from the phone
-comes later.
+comes later. The MVP is unicast only: no multicast discovery (no SAP or mDNS
+browsing), and packet-timed only: the phone does not run PTP.
 
 - Minimum OS: Android API 27 (Android 8.1).
-- The app calls the `cielo-mobile` crate (`crates/cielo-mobile`) for all
+- The app calls the `anyway-route-mobile` crate (`crates/anyway-route-mobile`) for all
   receiving, timing and statistics. It does not reimplement them.
-- Build tooling (Gradle project, bindings to `cielo-mobile`) is to come. No
+- Build tooling (Gradle project, bindings to `anyway-route-mobile`) is to come. No
   generated project files are checked in yet.
 
 ## Licence

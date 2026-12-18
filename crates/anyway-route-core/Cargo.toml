@@ -1,0 +1,32 @@
+[package]
+name = "anyway-route-core"
+description = "Anyway Route's patch model, patch file and event history; builds on every system"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage = "https://anyway.audio"
+readme = "README.md"
+keywords = ["aes67", "aes70", "audio", "routing", "patch"]
+categories = ["multimedia::audio", "network-programming"]
+
+[dependencies]
+anyway-stream-proto = "=0.1.0-beta.3"
+
+# Already in the lock file (through other crates); here for flock on a Unix system.
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.191"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+anyway-control-device = "=0.1.0-alpha.7"
+anyway-control-net = { version = "=0.1.0-alpha.7", features = ["device"] }
+tokio = { version = "1", features = ["rt", "sync"] }
+
+[dev-dependencies]
+anyway-control-device = { version = "=0.1.0-alpha.7", features = ["test-support"] }
+# A real controller, Primo Mobile's, as a client of the face over loopback TCP
+# (tests/real_controller.rs).
+anyway-control-client = "=0.1.0-alpha.7"
+anyway-control-net = { version = "=0.1.0-alpha.7", features = ["controller", "device"] }
+tokio = { version = "1", features = ["rt", "net", "time"] }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Chase Fiore
-"""Patches a running Cielo engine over AES70, for trying it out.
+"""Patches a running Anyway Route engine over AES70, for trying it out.
 
 Usage: bench.py HOST [--port N] COMMAND
 
@@ -14,7 +14,7 @@ Usage: bench.py HOST [--port N] COMMAND
   history [N]                           the engine's last N history lines (default 20)
 
 Channels and outputs count from 1. HOST and --port are where the engine listens (65000
-unless it was started with another port). Cielo has no login: anyone who can reach the port
+unless it was started with another port). Anyway Route has no login: anyone who can reach the port
 can patch.
 
 AES70py (MIT) carries the connection and the OCP.1 framing. It must be importable, or
@@ -41,13 +41,13 @@ import time
 import unicodedata
 
 TRANSPORT_ROLE = "Streams"
-EXTENSION_ROLE = "Cielo"
+EXTENSION_ROLE = "Anyway Route"
 PATIENCE = 5.0
 
 # OcaMediaTransportApplication methods (level 3).
 GET_ENDPOINTS, GET_ENDPOINT_STATUSES, ADD_ENDPOINT = 21, 23, 25
 DELETE_ENDPOINT, APPLY_ENDPOINT_COMMAND, SET_ENDPOINT_CHANNEL_MAP = 26, 27, 30
-# The Cielo extension's methods (level 3).
+# The Anyway Route extension's methods (level 3).
 GET_STATES, GET_HISTORY, GET_COUNTERS = 1, 2, 6
 # OcaRoot.GetRole (level 1).
 GET_ROLE = 5
@@ -153,7 +153,7 @@ class Reader:
 
 
 def adaptation(name):
-    return ("cielo-stream 1\nname: %s\n" % name).encode("utf-8")
+    return ("anyway-route-stream 1\nname: %s\n" % name).encode("utf-8")
 
 
 def channel_map(pairs):
@@ -260,7 +260,7 @@ class Engine:
             elif role == EXTENSION_ROLE:
                 self.extension = ono
         if self.transport is None or self.extension is None:
-            raise Refused("this does not look like a Cielo engine: no objects with the roles "
+            raise Refused("this does not look like an Anyway Route engine: no objects with the roles "
                           "'%s' and '%s' in its root block" % (TRANSPORT_ROLE, EXTENSION_ROLE))
 
 
@@ -377,7 +377,7 @@ async def cmd_history(engine, args):
 
 
 def arguments():
-    p = argparse.ArgumentParser(description="Patches a running Cielo engine over AES70.")
+    p = argparse.ArgumentParser(description="Patches a running Anyway Route engine over AES70.")
     p.add_argument("host")
     p.add_argument("--port", type=int, default=65000)
     sub = p.add_subparsers(dest="command", required=True)

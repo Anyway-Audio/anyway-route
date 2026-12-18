@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Chase Fiore
 
 name: Bug report
-description: Something in the `cielo` program or its libraries does not work as its docs say.
+description: Something in the `anyway-route` program or its libraries does not work as its docs say.
 labels: ["bug"]
 body:
   - type: markdown
@@ -19,7 +19,7 @@ body:
     attributes:
       label: Version or commit
       description: "`git rev-parse --short HEAD` if built from this repository, or the version in Cargo.toml."
-      placeholder: cielo 0.1.0-alpha.1, or commit 1a2b3c4
+      placeholder: anyway-route 0.1.0-alpha.1, or commit 1a2b3c4
     validations:
       required: true
   - type: input
@@ -52,7 +52,7 @@ body:
     id: command
     attributes:
       label: What you ran
-      description: The exact `cielo` command line, and the controller commands you used.
+      description: The exact `anyway-route` command line, and the controller commands you used.
       render: shell
     validations:
       required: true

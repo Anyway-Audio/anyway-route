@@ -4,7 +4,7 @@ What has been run against real hardware, and what has not. Each entry says what 
 
 ## 2026-12-13: first run against a hardware sender
 
-**Setup.** The engine (`cielo run`, built from main after pull request 3, on `aes70-device` 0.1.0-alpha.4 and Paradiso 0.1.0-alpha.3) on a Mac laptop, playing on the built-in speakers. The sender was a Dante AVIO USB-C adapter in AES67 mode, sending a two-channel L24 48 kHz stream with 1 ms packets, announced over SAP; it was also the PTP grandmaster. One managed switch between them. The laptop was wired through a 2.5 Gb USB adapter, and on 6 GHz Wi-Fi to the same network for the Wi-Fi run. A second stream, a 1 kHz tone at -80 dBFS from `paradiso send` on the same laptop, stood in for a sender that can be stopped and started. The engine was patched with `scripts/bench.py`.
+**Setup.** The engine (`anyway-route run`, built from main after pull request 3, on `anyway-control-device` 0.1.0-alpha.4 and Paradiso 0.1.0-alpha.3) on a Mac laptop, playing on the built-in speakers. The sender was a Dante AVIO USB-C adapter in AES67 mode, sending a two-channel L24 48 kHz stream with 1 ms packets, announced over SAP; it was also the PTP grandmaster. One managed switch between them. The laptop was wired through a 2.5 Gb USB adapter, and on 6 GHz Wi-Fi to the same network for the Wi-Fi run. A second stream, a 1 kHz tone at -80 dBFS from `paradiso send` on the same laptop, stood in for a sender that can be stopped and started. The engine was patched with `scripts/bench.py`.
 
 The adapter's stream carried digital silence, so "receiving" below means the engine's own state and history, not sound that was listened to or measured.
 
@@ -81,14 +81,14 @@ Reported delay: about 311 ms on both subscriptions.
 
 ### Noticed
 
-- At start, the history lines "joining the last known description" were printed before the lines that name the device, the patch file and the AES70 address. Fixed since: `cielo run` now prints the device, patch file and AES70 lines first, then the history made so far (a test in `tools/cielo-cli` holds the order; not seen again on hardware).
+- At start, the history lines "joining the last known description" were printed before the lines that name the device, the patch file and the AES70 address. Fixed since: `anyway-route run` now prints the device, patch file and AES70 lines first, then the history made so far (a test in `tools/anyway-route-cli` holds the order; not seen again on hardware).
 
 ## Sending: not yet run on hardware
 
 The engine's sends are tested only on one machine's own network interface, with a
 test tone for a source and a second engine receiving on the same machine. Not yet run:
 
-- a send from a real sound device's input (`paradiso_audio::Input` and the capture delay of 25 ms);
+- a send from a real sound device's input (`anyway_stream_audio::Input` and the capture delay of 25 ms);
 - a send timed by a real PTP master, a grandmaster changing, or the clock stepping;
 - a hardware receiver (a Dante device in AES67 mode, Dante Controller listing the stream);
 - the Wi-Fi refusal on a real Wi-Fi interface, and the recovery when a cable is plugged in;
@@ -112,12 +112,12 @@ No test at all, on hardware or off it, covers:
 - the real link kind: the tests read the link through a fake; `net::link_kind` on a real wired,
   Wi-Fi or unknown interface is not tested, nor the change of one while the engine runs.
 
-### What the send thread does that Cielo does not control
+### What the send thread does that Anyway Route does not control
 
-Cielo's own code on a send thread allocates nothing, takes no lock and prints nothing, except
+Anyway Route's own code on a send thread allocates nothing, takes no lock and prints nothing, except
 at a caught panic (the reason is stored under a lock). The thread calls Paradiso's
 `SendSession::send_next`, which does allocate and lock (read on 0.1.0-alpha.4; not read again
-on 0.1.0-beta.2, which Cielo is on now):
+on 0.1.0-beta.2, which Anyway Route is on now):
 
 - it builds each SAP announcement in a new buffer (`sap::write` returns a `Vec`): at 1, 2, 4,
   8 and 16 s after the session opens, then every 30 s;
@@ -138,4 +138,4 @@ PTP service's lock at those moments.
   the send goes on sending silence, shown as Sending, with its source gaps rising.
 - A rename made twice within one second can announce the second name with the same SDP version
   as the first (Paradiso numbers versions by the second), so a receiver may keep the first name
-  until the next change. Paradiso's to fix; Cielo does not work round it.
+  until the next change. Paradiso's to fix; Anyway Route does not work round it.

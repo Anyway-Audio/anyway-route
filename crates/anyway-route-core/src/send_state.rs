@@ -1,0 +1,1008 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! The send machine: from the patch's sends, what the network link is, what the PTP clock is
+//! doing, what input device there is, what other origins announce, what the runner observed and
+//! the passing of time, what each send should do and what state it is in. The send side's twin
+//! of the resolver. Pure: no I/O, no threads, no clock but the `now_ms` each call is given.
+//!
+//! Each rule is marked `S N` where it is applied:
+//!
+//! - **S1, the state.** The first condition that holds decides it: the send is disabled
+//!   (Disabled); its format is not L24, 48 kHz, 48 frames a packet (Unsupported); there is no
+//!   network (NoNetwork); the network is not wired and Wi-Fi is not allowed (NeedsWired);
+//!   another origin announces the send's group and port (Conflict); there is no input device
+//!   (NoSource); a source picked is beyond the device's inputs (SourceMissing); the send is
+//!   timed by PTP and there is no lock (NoClock); it failed and waits to try again, or tries
+//!   again and has had no packet out yet (Failed); it is open and no packet has left yet
+//!   (Opening); else Sending. Before it is told, the machine knows no network, no lock and no
+//!   input device: a send starts NoNetwork.
+//! - **S2, the link.** Wireless is not wired, and nor is Unknown (said, in the line for
+//!   NeedsWired). With `allow_wifi` (a start option, not stored) a send on a link that is not
+//!   wired opens on its own clock, flagged `high_latency` and `own_clock`; when a wired link
+//!   returns it reopens on PTP by itself (rule S7).
+//! - **S3, the clock.** The clock service says one of: no lock (Unlocked), following a master
+//!   on the network (Following), or the engine serving as the master itself, there being no
+//!   other (Serving). A short loss of lock is not this machine's to hold: the engine says
+//!   Unlocked only once a lock had has been gone for 3 s (`PTP_LOSS_HOLD_MS` in the engine), so
+//!   a moment's loss closes nothing here. Following and Serving both time a send; Serving is flagged
+//!   `serving_clock`, said when it starts and when a master takes over. The time a send is timed
+//!   by may change (a new grandmaster, the served time seeded): Slewed, it carries on (said
+//!   once until the clock service next says something new, so slews cannot flood the history);
+//!   Stepped, each open send is told to resynchronise (`Resync`, said) and its wait for packets
+//!   (rule S6) starts again. A send on its own clock hears none of this.
+//! - **S4, a conflict.** An announcement under another session id at the send's group and port
+//!   is another origin's: the send stops (Withdraw) and is in Conflict, said once. It leaves the
+//!   state only when that address is free again: every such announcement is withdrawn (a timed
+//!   out announcement is reported withdrawn by the browser, which holds the timers), or a person
+//!   picks another address. Nothing here ever changes the stored address. An announcement under
+//!   the send's own session id is its own (from whatever origin address the engine had). A
+//!   person picking an address that is in conflict too is told of the new conflict (a Say: the
+//!   state shown is still Conflict). At most [`MAX_ANNOUNCED`] announcements are held; past
+//!   that, a new key at a send's group and port takes the place of the oldest at no send's
+//!   address, and any other new key is not looked at.
+//! - **S5, the source.** No input device is NoSource; a device with fewer inputs than a source
+//!   picked is SourceMissing.
+//! - **S6, opening, sending, failing.** An open send is Opening until the runner reports `sent`
+//!   rising; then Sending. It Fails when the runner reports it died, or when the reports show
+//!   no rise in `sent` for [`STALL_MS`], counted from the first report that showed none since
+//!   the last rise, the open, a resync or a wait (never moved by later ones, so it holds at any
+//!   pass rate). A stall is judged only when a report is read, so a pass that was slow, or that
+//!   read none, never makes one, and neither does a pass that reads a risen count after a long
+//!   wait; and the first flat report after a long wait starts the count, not ends it. A send
+//!   that nothing has been heard of for [`NO_REPORT_MS`] fails as a path that died. A stalled
+//!   send is closed leaving the description announced, and opened again every [`RETRY_MS`]
+//!   while it stays failed. The failure is said once per streak; the retries are silent and the
+//!   state stays Failed until a packet leaves ("sending again"). An open the engine holds back
+//!   for a moment (it says so with `open_waits`, at each pass) is waited for, not a stall.
+//!   Packets reported failed with none leaving since are
+//!   flagged `packets_failing`, said when it starts and when it ends. Each open has a
+//!   generation (1, 2, ... per send, in `SendSpec` and `SendReport`); a report from another
+//!   open is late and changes nothing, and a report of no open path (`open` false) is a death.
+//! - **S7, closing.** A rename, a new pick of sources, or a new clock (Wi-Fi allowed, a wired
+//!   link going or coming) closes with LeaveAnnounced and opens again on the same session and
+//!   group. A new group or port closes with Withdraw and opens at the new address. A disable, a
+//!   removal, and every other state in S1 before Failed close with Withdraw. The announcement
+//!   is up from an open until a Withdraw, path or no path: a failed send waiting to retry
+//!   still has it up, so each of those (and a new address picked while it waits) sends a
+//!   `Close { how: Withdraw }` though no path is open, and the runner then only withdraws.
+//!   Leaving it up while a retry waits is chosen over withdrawing at each failure: a stall is
+//!   most often brief, and receivers that see a silent announcement wait for its packets (the
+//!   resolver's Missing), where a withdrawal every 5 s would make them drop and rejoin.
+//! - **S8, the device.** NeedsWiredNetwork holds while the link is not wired (and not absent),
+//!   Wi-Fi is not allowed, and a send is enabled. NoInputDevice holds while a send is enabled
+//!   and there is no input device. Each change is one `Device` and one engine line (id 0).
+//! - **S9, saying.** Each call ends with one Changed and one Say for each send whose state shown
+//!   (fine state and flags) changed, and a Say alone for one with something to say without a
+//!   change; nothing is said again while it stays so, however often it is told or ticked.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::Ipv4Addr;
+
+use crate::patch::{Format, SendStream};
+
+/// S6: this long of reports that show no packet leaving, an open send has failed.
+pub const STALL_MS: u64 = 1_000;
+/// S6: an open send that nothing has been heard of for this long (no report of any kind, no
+/// word that the engine holds the open back) has failed. The runner reports every running send
+/// at each pass, so this is a backstop for a runner that has stopped doing so; it is far longer
+/// than any pass the engine has been seen to take.
+pub const NO_REPORT_MS: u64 = 10_000;
+/// S6: how often a failed send is opened again.
+pub const RETRY_MS: u64 = 5_000;
+/// S4: the most announcements held.
+pub const MAX_ANNOUNCED: usize = 1024;
+
+/// S2: the kind of link the send interface has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkKind {
+    Wired,
+    Wireless,
+    /// No interface, or no address on it.
+    Absent,
+    /// Up, of a kind not known: treated as not wired.
+    Unknown,
+}
+
+/// What a send is timed by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendClock {
+    Ptp { domain: u8 },
+    Own,
+}
+
+/// Start options; never stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SendRules {
+    /// S2: send on a link that is not wired, on its own clock, marked high latency.
+    pub allow_wifi: bool,
+    pub clock: SendClock,
+}
+
+impl Default for SendRules {
+    fn default() -> SendRules {
+        SendRules {
+            allow_wifi: false,
+            clock: SendClock::Ptp { domain: 0 },
+        }
+    }
+}
+
+/// S3: what the clock service says of PTP.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PtpState {
+    /// No lock yet, or lost.
+    Unlocked,
+    /// Locked to a master on the network.
+    Following,
+    /// No other master: the engine serves as the master, at the lowest priority.
+    Serving,
+}
+
+/// S3: the time sends are timed by changed (a new grandmaster, or the served time moved).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClockChange {
+    /// Moved gently: a send carries on.
+    Slewed,
+    /// Jumped: an open send must resynchronise.
+    Stepped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendFine {
+    Disabled,
+    Sending,
+    Opening,
+    NeedsWired,
+    NoNetwork,
+    NoClock,
+    NoSource,
+    SourceMissing,
+    Failed,
+    Unsupported,
+    /// S4: another origin announces this send's group and port.
+    Conflict,
+    /// Another origin announces a stream of this send's name, and the host was asked to halt
+    /// on that (strict names; the sound card's rule). Anyway Route's engine never sets it.
+    NameConflict,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SendFlags {
+    pub high_latency: bool,
+    pub own_clock: bool,
+    pub packets_failing: bool,
+    /// S3: timed by the engine's own PTP master.
+    pub serving_clock: bool,
+    /// Another origin announces a stream of this send's name; the send goes on (the sound
+    /// card's rule). Anyway Route's engine never sets it.
+    pub name_taken: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SendState {
+    pub fine: SendFine,
+    pub flags: SendFlags,
+    /// The description the runner announces, while open.
+    pub sdp: Option<String>,
+    /// Packets sent, packets failed, resyncs, source gaps: as the runner last reported.
+    pub counters: [u64; 4],
+    /// S6: the generation of the open the counters count (they start from zero at each); 0
+    /// before the first.
+    pub generation: u64,
+}
+
+/// What the runner opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SendSpec {
+    pub id: u32,
+    pub name: String,
+    pub uid: String,
+    pub session_id: u64,
+    pub group: Ipv4Addr,
+    pub port: u16,
+    pub sources: Vec<u16>,
+    pub clock: SendClock,
+    /// S6: which open of this send this is, counting from 1; the runner puts it in its reports.
+    pub generation: u64,
+}
+
+/// What the runner observed of a send since it was opened.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SendReport {
+    /// It holds an open path.
+    pub open: bool,
+    /// Packets that left, since the open.
+    pub sent: u64,
+    /// Packets that failed to leave, since the open.
+    pub failed: u64,
+    pub resyncs: u64,
+    pub source_gaps: u64,
+    pub sdp: Option<String>,
+    /// The path died, and why.
+    pub died: Option<String>,
+    /// The `SendSpec::generation` of the open this is about.
+    pub generation: u64,
+}
+
+/// How a send is closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Close {
+    /// Its announcement is withdrawn: receivers are told it went.
+    Withdraw,
+    /// Its announcement stays: it opens again on the same session and group.
+    LeaveAnnounced,
+}
+
+/// S8: states of the device as a whole, with their extension codes. 16 to 19 are reserved for
+/// the card: driver missing, too old, too new, owned by another program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DeviceState {
+    NeedsWiredNetwork = 1,
+    NoInputDevice = 2,
+}
+
+impl DeviceState {
+    pub fn code(self) -> u16 {
+        self as u16
+    }
+}
+
+/// S4: a stream another origin (or this engine) announces, as the browser sees it. `key` names
+/// the announcement, as a `Sighting`'s does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Announced {
+    pub key: String,
+    pub session_id: u64,
+    pub group: Ipv4Addr,
+    pub port: u16,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SendAction {
+    Open {
+        spec: SendSpec,
+    },
+    Close {
+        id: u32,
+        how: Close,
+    },
+    /// S3: the clock stepped; the open send resynchronises.
+    Resync {
+        id: u32,
+    },
+    /// The state shown changed.
+    Changed {
+        id: u32,
+        state: SendState,
+    },
+    /// A history line; 0 is the engine.
+    Say {
+        id: u32,
+        line: String,
+    },
+    /// S8: the device states changed; the new set.
+    Device {
+        states: Vec<DeviceState>,
+    },
+}
+
+/// What the machine has been told about the world.
+struct World {
+    rules: SendRules,
+    link: LinkKind,
+    ptp: PtpState,
+    source: Option<usize>,
+    announced: Vec<Announced>,
+}
+
+impl World {
+    /// S2.
+    fn wired(&self) -> bool {
+        self.link == LinkKind::Wired
+    }
+}
+
+/// The path the runner holds for a send.
+struct Opened {
+    spec: SendSpec,
+    /// S6: the first report that showed no rise since the count last rose, the open, a resync or
+    /// a wait the engine said it was holding the open for; None until there is one. It is never
+    /// moved by later flat reports, so the time they span is measured from it at any pass rate.
+    flat_since: Option<u64>,
+    /// S6: when a report was last read, the open made, or the engine said it held the open back:
+    /// the last time anything was heard of it.
+    seen_ms: u64,
+    sent: u64,
+    failed: u64,
+}
+
+/// Per send: the stored facts, the current state and its timers.
+struct Send {
+    stream: SendStream,
+    open: Option<Opened>,
+    /// S6: within a failing streak, when to open again (None while a retry is open).
+    failing: Option<Option<u64>>,
+    /// S7: the address whose announcement is up: from an open until a Withdraw, whether or
+    /// not a path is open (a failed send waiting to retry leaves it up).
+    announced: Option<(Ipv4Addr, u16)>,
+    /// S6: the generation of the last open; 0 before the first.
+    generation: u64,
+    /// S4: the address the Conflict shown is about.
+    conflict_at: Option<(Ipv4Addr, u16)>,
+    state: SendState,
+    /// The fine state and flags last announced with Changed; None = never announced.
+    shown: Option<(SendFine, SendFlags)>,
+    lines: Vec<String>,
+}
+
+/// S1: the stored format is the one format sent.
+fn supported(f: &Format) -> bool {
+    f.encoding == "L24" && f.sample_rate == 48_000 && f.frames_per_packet == 48
+}
+
+fn clock_words(spec: &SendSpec, world: &World) -> String {
+    match spec.clock {
+        SendClock::Ptp { domain } => format!("timed by PTP domain {domain}"),
+        SendClock::Own if !world.wired() => {
+            "timed by its own clock, high latency: the network is not wired, and the start options allow that".to_string()
+        }
+        SendClock::Own => "timed by its own clock".to_string(),
+    }
+}
+
+impl Send {
+    fn new(stream: &SendStream) -> Send {
+        Send {
+            stream: stream.clone(),
+            open: None,
+            failing: None,
+            announced: None,
+            generation: 0,
+            conflict_at: None,
+            state: SendState {
+                fine: SendFine::NoNetwork,
+                flags: SendFlags::default(),
+                sdp: None,
+                counters: [0; 4],
+                generation: 0,
+            },
+            shown: None,
+            lines: Vec::new(),
+        }
+    }
+
+    fn id(&self) -> u32 {
+        self.stream.id
+    }
+
+    fn say(&mut self, line: impl Into<String>) {
+        self.lines.push(line.into());
+    }
+
+    fn set_fine(&mut self, fine: SendFine, line: impl Into<String>) {
+        if self.state.fine != fine || self.shown.is_none() {
+            self.state.fine = fine;
+            self.say(line);
+        }
+    }
+
+    fn set_flag(&mut self, pick: fn(&mut SendFlags) -> &mut bool, on: bool, line: &str) {
+        let flag = pick(&mut self.state.flags);
+        if *flag != on {
+            *flag = on;
+            self.say(line);
+        }
+    }
+
+    /// S7: closes the path, if one is open; a Withdraw also takes down an announcement left up
+    /// without a path (the runner then only withdraws it).
+    fn close(&mut self, acts: &mut Vec<SendAction>, how: Close) {
+        let was_open = self.open.take().is_some();
+        let withdraw = how == Close::Withdraw && self.announced.is_some();
+        if was_open || withdraw {
+            acts.push(SendAction::Close { id: self.id(), how });
+        }
+        if how == Close::Withdraw {
+            self.announced = None;
+        }
+        self.state.sdp = None;
+        self.state.flags.packets_failing = false;
+    }
+
+    fn open(&mut self, acts: &mut Vec<SendAction>, mut spec: SendSpec, now: u64) {
+        self.generation += 1;
+        spec.generation = self.generation;
+        self.announced = Some((spec.group, spec.port));
+        self.state.counters = [0; 4];
+        self.state.generation = self.generation;
+        acts.push(SendAction::Open { spec: spec.clone() });
+        self.open = Some(Opened {
+            spec,
+            flat_since: None,
+            seen_ms: now,
+            sent: 0,
+            failed: 0,
+        });
+    }
+
+    /// S1, the states before Failed: what stops the send, and the line for it.
+    fn blocked(&self, world: &World) -> Option<(SendFine, String)> {
+        let s = &self.stream;
+        let f = &s.format;
+        if !s.enabled {
+            return Some((SendFine::Disabled, "disabled".to_string()));
+        }
+        if !supported(f) {
+            return Some((
+                SendFine::Unsupported,
+                format!(
+                    "unsupported format: {} at {} Hz, {} frames a packet; only L24 at 48000 Hz, 48 frames a packet is sent",
+                    f.encoding, f.sample_rate, f.frames_per_packet
+                ),
+            ));
+        }
+        if world.link == LinkKind::Absent {
+            return Some((SendFine::NoNetwork, "no network".to_string()));
+        }
+        // S2.
+        if !world.wired() && !world.rules.allow_wifi {
+            let line = if world.link == LinkKind::Unknown {
+                "needs a wired network (the network's kind is not known, so it is treated as not wired)"
+            } else {
+                "needs a wired network"
+            };
+            return Some((SendFine::NeedsWired, line.to_string()));
+        }
+        // S4.
+        if world
+            .announced
+            .iter()
+            .any(|a| a.group == s.group && a.port == s.port && a.session_id != s.session_id)
+        {
+            return Some((
+                SendFine::Conflict,
+                format!(
+                    "conflict: another origin announces a stream at {}:{}; not sent until another address is picked or that one goes",
+                    s.group, s.port
+                ),
+            ));
+        }
+        // S5.
+        let Some(channels) = world.source else {
+            return Some((SendFine::NoSource, "no input device".to_string()));
+        };
+        if let Some(&beyond) = s.sources.iter().find(|&&n| usize::from(n) > channels) {
+            return Some((
+                SendFine::SourceMissing,
+                format!("input {beyond} is picked and the input device has {channels} inputs"),
+            ));
+        }
+        // S3.
+        if matches!(self.spec(world).clock, SendClock::Ptp { .. })
+            && world.ptp == PtpState::Unlocked
+        {
+            return Some((SendFine::NoClock, "waiting for a PTP clock".to_string()));
+        }
+        None
+    }
+
+    /// What it would be opened as now.
+    fn spec(&self, world: &World) -> SendSpec {
+        let s = &self.stream;
+        // S2.
+        let clock = if world.wired() {
+            world.rules.clock
+        } else {
+            SendClock::Own
+        };
+        SendSpec {
+            id: s.id,
+            name: s.name.clone(),
+            uid: s.uid.clone(),
+            session_id: s.session_id,
+            group: s.group,
+            port: s.port,
+            sources: s.sources.clone(),
+            clock,
+            generation: 0,
+        }
+    }
+
+    /// S2 and S3: the flags that follow from how it is opened.
+    fn set_clock_flags(&mut self, spec: &SendSpec, world: &World) {
+        let own = spec.clock == SendClock::Own;
+        // Said with the open that changes them.
+        self.state.flags.own_clock = own;
+        self.state.flags.high_latency = own && !world.wired();
+        let serving = !own && world.ptp == PtpState::Serving;
+        self.set_flag(
+            |f| &mut f.serving_clock,
+            serving,
+            if serving {
+                "the engine serves as the PTP master: no other master is on the network"
+            } else {
+                "the send now follows the network's PTP master"
+            },
+        );
+    }
+
+    /// S6: a death or a stall.
+    fn fail(&mut self, acts: &mut Vec<SendAction>, now: u64, why: String) {
+        self.close(acts, Close::LeaveAnnounced);
+        if self.failing.is_none() {
+            self.set_fine(
+                SendFine::Failed,
+                format!("failed: {why}; trying again every {} s", RETRY_MS / 1000),
+            );
+        }
+        self.failing = Some(Some(now.saturating_add(RETRY_MS)));
+    }
+}
+
+/// Decides what one send should do now.
+fn evaluate(send: &mut Send, world: &World, now: u64, acts: &mut Vec<SendAction>) {
+    if let Some((fine, line)) = send.blocked(world) {
+        // S7.
+        send.close(acts, Close::Withdraw);
+        send.failing = None;
+        send.state.flags = SendFlags::default();
+        // S4: a conflict at another address than the one shown is said too.
+        let at = (send.stream.group, send.stream.port);
+        if fine == SendFine::Conflict {
+            let again = send.state.fine == SendFine::Conflict
+                && send.shown.is_some()
+                && send.conflict_at != Some(at);
+            send.conflict_at = Some(at);
+            if again {
+                return send.say(line);
+            }
+        } else {
+            send.conflict_at = None;
+        }
+        return send.set_fine(fine, line);
+    }
+    send.conflict_at = None;
+    let spec = send.spec(world);
+    if let Some(o) = &send.open {
+        if o.spec
+            == (SendSpec {
+                generation: o.spec.generation,
+                ..spec.clone()
+            })
+        {
+            return;
+        }
+        // S7: same session and group stays announced; a new address withdraws the old.
+        let moved = (o.spec.group, o.spec.port) != (spec.group, spec.port);
+        let (how, line) = if moved {
+            (
+                Close::Withdraw,
+                format!("opening again at {}:{}", spec.group, spec.port),
+            )
+        } else {
+            (
+                Close::LeaveAnnounced,
+                format!(
+                    "opening again on the same session and group, {}",
+                    clock_words(&spec, world)
+                ),
+            )
+        };
+        send.close(acts, how);
+        send.set_clock_flags(&spec, world);
+        send.open(acts, spec, now);
+        send.failing = None;
+        if send.state.fine == SendFine::Opening {
+            send.say(line);
+        } else {
+            send.set_fine(SendFine::Opening, line);
+        }
+        return;
+    }
+    // S7: an announcement left up at an address the send no longer has is withdrawn now, not
+    // at the retry.
+    if send
+        .announced
+        .is_some_and(|at| at != (spec.group, spec.port))
+    {
+        send.close(acts, Close::Withdraw);
+    }
+    match send.failing {
+        // S6: a retry is due: opened again, silently; the state stays Failed.
+        Some(Some(at)) if now >= at => {
+            send.failing = Some(None);
+            send.set_clock_flags(&spec, world);
+            send.open(acts, spec, now);
+        }
+        Some(_) => {}
+        None => {
+            let line = format!(
+                "opening to {}:{}, {}",
+                spec.group,
+                spec.port,
+                clock_words(&spec, world)
+            );
+            send.set_clock_flags(&spec, world);
+            send.open(acts, spec, now);
+            send.set_fine(SendFine::Opening, line);
+        }
+    }
+}
+
+pub struct SendMachine {
+    sends: BTreeMap<u32, Send>,
+    world: World,
+    /// S8: the device states last announced.
+    device: Vec<DeviceState>,
+    /// S3: a slew has been said since the clock service last changed what it says.
+    slew_said: bool,
+}
+
+impl SendMachine {
+    /// At start: the machine knows no network, no lock and no input device (S1), so every
+    /// enabled send that can be sent is NoNetwork until told.
+    pub fn new(
+        sends: &[SendStream],
+        rules: SendRules,
+        now_ms: u64,
+    ) -> (SendMachine, Vec<SendAction>) {
+        let mut m = SendMachine {
+            sends: sends.iter().map(|s| (s.id, Send::new(s))).collect(),
+            world: World {
+                rules,
+                link: LinkKind::Absent,
+                ptp: PtpState::Unlocked,
+                source: None,
+                announced: Vec::new(),
+            },
+            device: Vec::new(),
+            slew_said: false,
+        };
+        let acts = m.evaluate_all(now_ms, Vec::new());
+        (m, acts)
+    }
+
+    /// Added, enabled, disabled, renamed, given new sources, a new address or a new format.
+    pub fn upsert(&mut self, now_ms: u64, s: &SendStream) -> Vec<SendAction> {
+        let mut acts = Vec::new();
+        let send = self.sends.entry(s.id).or_insert_with(|| Send::new(s));
+        let old = std::mem::replace(&mut send.stream, s.clone());
+        if old.name != s.name {
+            send.say(format!("renamed \"{}\" (was \"{}\")", s.name, old.name));
+        }
+        if (old.group, old.port) != (s.group, s.port) {
+            send.say(format!(
+                "now sent to {}:{} (was {}:{})",
+                s.group, s.port, old.group, old.port
+            ));
+        }
+        if old.sources != s.sources {
+            send.say(format!("now carries inputs {:?}", s.sources));
+        }
+        evaluate(send, &self.world, now_ms, &mut acts);
+        self.finish(acts)
+    }
+
+    /// S7: a removed send is withdrawn and forgotten.
+    pub fn remove(&mut self, _now_ms: u64, id: u32) -> Vec<SendAction> {
+        let mut acts = Vec::new();
+        match self.sends.remove(&id) {
+            Some(mut send) => send.close(&mut acts, Close::Withdraw),
+            None => return acts,
+        }
+        self.finish(acts)
+    }
+
+    /// S2: the send interface's link.
+    pub fn link(&mut self, now_ms: u64, kind: LinkKind) -> Vec<SendAction> {
+        self.world.link = kind;
+        self.evaluate_all(now_ms, Vec::new())
+    }
+
+    /// S3: what the clock service says of PTP.
+    pub fn clock(&mut self, now_ms: u64, ptp: PtpState) -> Vec<SendAction> {
+        if self.world.ptp != ptp {
+            self.slew_said = false;
+        }
+        self.world.ptp = ptp;
+        let mut acts = Vec::new();
+        for send in self.sends.values_mut() {
+            evaluate(send, &self.world, now_ms, &mut acts);
+            // An open send whose open spec is unchanged learns who serves the clock here.
+            if let Some(spec) = send.open.as_ref().map(|o| o.spec.clone()) {
+                send.set_clock_flags(&spec, &self.world);
+            }
+        }
+        self.finish(acts)
+    }
+
+    /// S3: the time sends are timed by changed.
+    pub fn clock_changed(&mut self, now_ms: u64, how: ClockChange) -> Vec<SendAction> {
+        let mut acts = Vec::new();
+        let slew_said = self.slew_said;
+        for send in self.sends.values_mut() {
+            let Some(o) = send.open.as_mut() else {
+                continue;
+            };
+            if o.spec.clock == SendClock::Own {
+                continue;
+            }
+            match how {
+                // Once per take-over (until the clock service says something new), so a
+                // stream of slews does not fill the history.
+                ClockChange::Slewed if slew_said => {}
+                ClockChange::Slewed => {
+                    self.slew_said = true;
+                    send.say("the PTP clock changed and is followed gently: the send carries on")
+                }
+                ClockChange::Stepped => {
+                    o.flat_since = None;
+                    o.seen_ms = now_ms;
+                    acts.push(SendAction::Resync { id: send.stream.id });
+                    send.say("the PTP clock stepped: resynchronising");
+                }
+            }
+        }
+        self.finish(acts)
+    }
+
+    /// S5: the input device's inputs; None = no input device.
+    pub fn source(&mut self, now_ms: u64, channels: Option<usize>) -> Vec<SendAction> {
+        self.world.source = channels;
+        self.evaluate_all(now_ms, Vec::new())
+    }
+
+    /// S6: what the runner observed of an open send.
+    pub fn report(&mut self, now_ms: u64, id: u32, report: SendReport) -> Vec<SendAction> {
+        let mut acts = Vec::new();
+        let Some(send) = self.sends.get_mut(&id) else {
+            return acts;
+        };
+        // S6: only a report about the open now held counts; one from an earlier open is late.
+        let Some(o) = send
+            .open
+            .as_mut()
+            .filter(|o| o.spec.generation == report.generation)
+        else {
+            return acts;
+        };
+        send.state.counters = [
+            report.sent,
+            report.failed,
+            report.resyncs,
+            report.source_gaps,
+        ];
+        send.state.sdp = report.sdp;
+        let died = match report.died {
+            Some(why) => Some(why),
+            None if !report.open => Some("the runner holds no open path for it".to_string()),
+            None => None,
+        };
+        if let Some(why) = died {
+            send.fail(&mut acts, now_ms, why);
+            return self.finish(acts);
+        }
+        let rose = report.sent > o.sent;
+        let failing = report.failed > o.failed;
+        o.sent = report.sent;
+        o.failed = report.failed;
+        let stalled = if rose {
+            o.flat_since = None;
+            false
+        } else {
+            // The first report with no rise starts the count; a later one ends it when it is
+            // STALL_MS on.
+            let from = *o.flat_since.get_or_insert(now_ms);
+            now_ms.saturating_sub(from) >= STALL_MS
+        };
+        o.seen_ms = now_ms;
+        if failing {
+            send.set_flag(
+                |f| &mut f.packets_failing,
+                true,
+                "packets are failing to leave",
+            );
+        } else if rose {
+            send.set_flag(|f| &mut f.packets_failing, false, "packets leave again");
+        }
+        if rose {
+            let s = &send.stream;
+            let line = format!("sending to {}:{}", s.group, s.port);
+            match send.state.fine {
+                SendFine::Opening => send.set_fine(SendFine::Sending, line),
+                SendFine::Failed => {
+                    send.failing = None;
+                    send.set_fine(SendFine::Sending, "sending again");
+                }
+                _ => {}
+            }
+        }
+        if stalled {
+            send.fail(
+                &mut acts,
+                now_ms,
+                format!("no packet left for {} s", STALL_MS / 1000),
+            );
+        }
+        self.finish(acts)
+    }
+
+    /// S4: an announcement of one stream seen, or seen again; it replaces what is held under
+    /// its key.
+    pub fn announced(&mut self, now_ms: u64, a: Announced) -> Vec<SendAction> {
+        let key = a.key.clone();
+        self.announced_streams(now_ms, &key, vec![a])
+    }
+
+    /// S4: every stream of one announcement, all under `key`; they replace whatever was held
+    /// under it, so a clash is seen on any of its streams, and a stream dropped from a new
+    /// version of it is let go.
+    pub fn announced_streams(
+        &mut self,
+        now_ms: u64,
+        key: &str,
+        streams: Vec<Announced>,
+    ) -> Vec<SendAction> {
+        let streams: Vec<Announced> = streams.into_iter().filter(|a| a.key == key).collect();
+        let list = &mut self.world.announced;
+        let held: Vec<&Announced> = list.iter().filter(|x| x.key == key).collect();
+        if held.len() == streams.len() && held.iter().zip(&streams).all(|(x, a)| *x == a) {
+            return Vec::new();
+        }
+        let addresses: Vec<(Ipv4Addr, u16)> = self
+            .sends
+            .values()
+            .map(|s| (s.stream.group, s.stream.port))
+            .collect();
+        let at_a_send = |x: &Announced| addresses.contains(&(x.group, x.port));
+        list.retain(|x| x.key != key);
+        for a in streams {
+            if list.len() < MAX_ANNOUNCED {
+                list.push(a);
+                continue;
+            }
+            // Full: one at a send's address takes the place of the oldest at no send's
+            // address, so a real conflict is never missed for the bound; others are not held.
+            if at_a_send(&a) {
+                if let Some(i) = list.iter().position(|x| !at_a_send(x)) {
+                    list.remove(i);
+                    list.push(a);
+                }
+            }
+        }
+        self.evaluate_all(now_ms, Vec::new())
+    }
+
+    /// S4: the announcement under this key was withdrawn or timed out.
+    pub fn withdrawn(&mut self, now_ms: u64, key: &str) -> Vec<SendAction> {
+        let before = self.world.announced.len();
+        self.world.announced.retain(|a| a.key != key);
+        if self.world.announced.len() == before {
+            return Vec::new();
+        }
+        self.evaluate_all(now_ms, Vec::new())
+    }
+
+    /// S6: the engine holds this send's open back (the clock service has no lock for a moment
+    /// and Paradiso would refuse it), and says so at each pass: its wait is not a stall. The
+    /// stall is counted from the last time said. It does nothing for a send with no open.
+    pub fn open_waits(&mut self, now_ms: u64, id: u32) {
+        if let Some(o) = self.sends.get_mut(&id).and_then(|s| s.open.as_mut()) {
+            o.flat_since = None;
+            o.seen_ms = now_ms;
+        }
+    }
+
+    /// S6: retries. A stall is judged only from reports (see `report`), never from the time
+    /// that passed without one.
+    pub fn tick(&mut self, now_ms: u64) -> Vec<SendAction> {
+        let mut acts = Vec::new();
+        for send in self.sends.values_mut() {
+            let unheard = send
+                .open
+                .as_ref()
+                .is_some_and(|o| now_ms.saturating_sub(o.seen_ms) >= NO_REPORT_MS);
+            if unheard {
+                send.fail(
+                    &mut acts,
+                    now_ms,
+                    format!("no report from the send for {} s", NO_REPORT_MS / 1000),
+                );
+            }
+            if send.failing.is_some() {
+                evaluate(send, &self.world, now_ms, &mut acts);
+            }
+        }
+        self.finish(acts)
+    }
+
+    pub fn state(&self, id: u32) -> Option<&SendState> {
+        self.sends.get(&id).map(|s| &s.state)
+    }
+
+    /// S4: the groups of the announcements held, of every origin (this engine's own too), for
+    /// picking a group no announced stream uses.
+    pub fn announced_groups(&self) -> BTreeSet<Ipv4Addr> {
+        self.world.announced.iter().map(|a| a.group).collect()
+    }
+
+    /// S8.
+    pub fn device_states(&self) -> &[DeviceState] {
+        &self.device
+    }
+
+    fn evaluate_all(&mut self, now_ms: u64, mut acts: Vec<SendAction>) -> Vec<SendAction> {
+        for send in self.sends.values_mut() {
+            evaluate(send, &self.world, now_ms, &mut acts);
+        }
+        self.finish(acts)
+    }
+
+    /// S8: the device states as they are now.
+    fn device_now(&self) -> Vec<DeviceState> {
+        let enabled = self.sends.values().any(|s| s.stream.enabled);
+        let w = &self.world;
+        let mut states = Vec::new();
+        if enabled && !w.wired() && w.link != LinkKind::Absent && !w.rules.allow_wifi {
+            states.push(DeviceState::NeedsWiredNetwork);
+        }
+        if enabled && w.source.is_none() {
+            states.push(DeviceState::NoInputDevice);
+        }
+        states
+    }
+
+    /// S9 and S8: one Changed and one Say for each send whose state shown changed, a Say alone
+    /// for one with something to say; one Device and one engine line when the device changed.
+    fn finish(&mut self, mut acts: Vec<SendAction>) -> Vec<SendAction> {
+        for send in self.sends.values_mut() {
+            let now = (send.state.fine, send.state.flags);
+            if send.shown != Some(now) {
+                send.shown = Some(now);
+                acts.push(SendAction::Changed {
+                    id: send.stream.id,
+                    state: send.state.clone(),
+                });
+            }
+            if !send.lines.is_empty() {
+                acts.push(SendAction::Say {
+                    id: send.stream.id,
+                    line: std::mem::take(&mut send.lines).join("; "),
+                });
+            }
+        }
+        let device = self.device_now();
+        if device != self.device {
+            let mut lines = Vec::new();
+            for (state, on, off) in [
+                (
+                    DeviceState::NeedsWiredNetwork,
+                    "the device needs a wired network to send",
+                    "the device has a wired network, or no send needs one",
+                ),
+                (
+                    DeviceState::NoInputDevice,
+                    "the device has no input device to send from",
+                    "the device has an input device, or no send needs one",
+                ),
+            ] {
+                match (self.device.contains(&state), device.contains(&state)) {
+                    (false, true) => lines.push(on),
+                    (true, false) => lines.push(off),
+                    _ => {}
+                }
+            }
+            self.device = device.clone();
+            acts.push(SendAction::Device { states: device });
+            acts.push(SendAction::Say {
+                id: 0,
+                line: lines.join("; "),
+            });
+        }
+        acts
+    }
+}
+
+#[cfg(test)]
+mod tests;

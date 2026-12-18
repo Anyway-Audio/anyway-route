@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! Serves Cielo's AES70 face over a bare core, on 127.0.0.1 only: no engine, no sound device,
+//! Serves Anyway Route's AES70 face over a bare core, on 127.0.0.1 only: no engine, no sound device,
 //! no stream is joined or sent, nothing listens on a network interface. For running
 //! `scripts/bench.py` (and any AES70 controller) against the face anywhere, as a check that
 //! the face answers the same before and after a change.
@@ -17,10 +17,10 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use cielo_core::control;
-use cielo_core::core::{Core, NewPatch};
-use cielo_core::send_state::SendRules;
-use cielo_core::store::Store;
+use anyway_route_core::control;
+use anyway_route_core::core::{Core, NewPatch};
+use anyway_route_core::send_state::SendRules;
+use anyway_route_core::store::Store;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
