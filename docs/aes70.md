@@ -23,11 +23,26 @@ GetEngines gives (below). Who may connect:
   `PeerFilter::LocalSubnets`), on both ports;
 - every request's `Host` must be a private, link-local or loopback address, a `.local` name or
   `localhost` (anyway-control-net's rule, against DNS rebinding);
-- the WebSocket is opened only by a page whose origin is `http://` and such a host, any port
-  (anyway-control-net's `OriginPolicy::LocalNetwork`): the engine's own page, and another
-  engine's page on the same network. That is wider than "pages served by engines": a router's
-  or a NAS's page on the network could open it too. A program (no `Origin`) is let in, as over
-  TCP.
+- the WebSocket is opened only by pages served by engines (anyway-control-net's
+  `OriginPolicy::Listed`, on an `OriginList` of at most 256): the engine's own page (its origin
+  is the request's `Host`), and the pages of the engines it finds by DNS-SD. The list is built
+  again, in one `set_lossy`, each time the engines found change: first the origins known
+  whatever is found (`http://anyway.local:8080`, and this engine's page by address and by the
+  computer's `.local` name), then for each engine found, at each of its `_ocaws._tcp` ways,
+  `http://<address>:<port>`, `http://<its SRV host>:<port>`, and
+  `http://<computer>.local:<port>` when that host is anyway-dns's `<computer>-mdns.local`
+  (the name the engine prints for its page). A name that is not ASCII is left out and said (no
+  IDNA conversion yet); so is an origin left out because the list is full. An engine that goes
+  is taken off the list: its page is refused from the next upgrade on (a session already open
+  stays open until it ends). A router's or a NAS's page, or any page no engine announced, is
+  refused (403). A program (no `Origin`) is let in, as over TCP;
+- **how far that holds:** DNS-SD is not authenticated. Any host on the local network can
+  announce itself as an engine, and its page's origin is then let in. What the list keeps out
+  is a page that no one announced (a web site's, a router's, a printer's) opened in a browser on
+  the network; it does not keep out a host of the local network, which can connect without a
+  browser at all. With `--no-announce` nothing is found, and only this engine's own page (and
+  `anyway.local`'s) is let in; `?engine=` in the page's address reaches only engines that found
+  the serving engine by DNS-SD.
 
 The engine announces itself by DNS-SD (multicast DNS), with anyway-control-discovery: OCP.1 over
 TCP as `_oca._tcp` and, unless `--no-web`, the WebSocket as `_ocaws._tcp` (path `/`), under its device
@@ -63,7 +78,8 @@ network also answers to the name `anyway.local`. By this rule, which is **provis
 
 Every Host check and origin rule above already takes `anyway.local:8080`: it is a `.local`
 name. The page's own origin under that name is the same host as its WebSocket
-(`ws://anyway.local:8080/`), and other engines, reached by address, let it in as a page of the
+(`ws://anyway.local:8080/`), and other engines, reached by address, let it in because
+`http://anyway.local:8080` is first on every engine's list (above): a page of the
 local network.
 
 **There is no login.** Anyone who can reach that port on the network can see and change the
@@ -824,4 +840,4 @@ settles them. They may change:
 - a reset's offset is dropped when the counters are of another open of the send (they start from zero at each), and for one counter when it reads below its offset: a counter falls only at a reset or a reopen
 - ResetEndpointCounterSet resets the whole set and does not use its second input
 - the controller port is 65000 by default, as Primo Mobile's virtual amp
-- the web listener (--web) lets in pages of any http:// origin on the local network (anyway-control-net's OriginPolicy::LocalNetwork), not only those of the engines found by DNS-SD: anyway-control-net 0.1.0-alpha.8 takes its list of allowed origins once, when the listener starts
+- the web listener lets in the pages of the engines found by DNS-SD and its own (anyway-control-net's OriginPolicy::Listed, an OriginList of at most 256, set again at each change of the engines found): each engine's page by address, by its SRV host and by the computer name read from anyway-dns's <computer>-mdns.local, and http://anyway.local:8080; names that are not ASCII are left out

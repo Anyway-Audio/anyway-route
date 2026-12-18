@@ -15,4 +15,4 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 # The JavaScript class `Engine` (feature wasm): the page's AES70 controller.
-anyway-control-web = { version = "=0.1.0-alpha.8", features = ["wasm"] }
+anyway-control-web = { version = "=0.1.0-alpha.9", features = ["wasm"] }

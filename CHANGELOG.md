@@ -136,6 +136,19 @@ is written or looked for first.
 
 ### Changed
 
+- **Control comes only from pages served by engines.** The web listener
+  lets in its own page and the pages of the engines it finds by DNS-SD
+  (anyway-control-net 0.1.0-alpha.9's `OriginPolicy::Listed` on an
+  `OriginList` of at most 256, set again in one `set_lossy` at each change
+  of the engines found: each engine's page by address, by its SRV host and
+  by the computer's `.local` name, and `anyway.local:8080`). Before, any
+  page of the local network could open it (`OriginPolicy::LocalNetwork`):
+  a router's page now gets 403. Origins left out (the list full, a name
+  that is not ASCII) are said in the history. DNS-SD is not authenticated:
+  a host that announces itself as an engine is let in. Every
+  anyway-control pin is now `=0.1.0-alpha.9`, and the page built in is
+  rebuilt with it.
+
 - Cielo is built on Primo Mobile 0.1.0-alpha.6 (`aes70-device`, `aes70-net`, and for
   the tests `aes70-controller`, each pinned at `=0.1.0-alpha.6`; it was on alpha.5). No
   source change was needed. On the wire, the four OCP.1 encodings the release corrects

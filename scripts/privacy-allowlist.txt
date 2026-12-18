@@ -57,14 +57,30 @@ match jane.doe@mailhost.net scripts/test-privacy-scan.sh 1 -- planted case the s
 # unique local and link-local ranges, written out, and no one's network.
 path page/tests/local-hosts.test.mjs -- the local-host rule's own test: the address ranges are its cases
 
-# Host names invented for the start lines' tests (no real machine).
-match studio.local tools/anyway-route-cli/src/main.rs 3 -- an invented computer name in the tests of the page's link by name
-# anyway.local: the name one engine claims for the routing page (the product's own name, no machine's).
-match anyway.local docs/aes70.md 8 -- the name an elected engine answers to, documented
-match anyway.local README.md 7 -- the name an elected engine answers to, documented
-match anyway.local CHANGELOG.md 3 -- the name an elected engine answers to, in the change list
-match anyway.local page/tests/network.test.mjs 4 -- the name an elected engine answers to, in the page's tests
-match anyway.local tools/anyway-route-cli/src/claim.rs 12 -- the name an elected engine answers to, and its tests
-match anyway.local tools/anyway-route-cli/src/main.rs 2 -- the name an elected engine answers to
-match -main.local tools/anyway-route-cli/src/claim.rs 1 -- invented host names of the election's loopback test
-match observer.local tools/anyway-route-cli/src/claim.rs 1 -- an invented host name of the election's loopback test
+# Host names of the page's links, anyway.local and the tests' invented machines (none real).
+match -main.local tools/anyway-route-cli/src/claim.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match -mdns.local crates/anyway-route-core/src/control/mod.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match -mdns.local docs/aes70.md 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match -mdns.local tools/anyway-route-cli/src/dnssd.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match a.b-mdns.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match amp.local tools/anyway-route-cli/src/dnssd.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match anyway.local CHANGELOG.md 4 -- the name an elected engine answers to (the product's own name, no machine's)
+match anyway.local README.md 7 -- the name an elected engine answers to (the product's own name, no machine's)
+match anyway.local crates/anyway-route-core/src/control/mod.rs 1 -- the name an elected engine answers to (the product's own name, no machine's)
+match anyway.local docs/aes70.md 12 -- the name an elected engine answers to (the product's own name, no machine's)
+match anyway.local page/tests/network.test.mjs 4 -- the name an elected engine answers to (the product's own name, no machine's)
+match anyway.local tools/anyway-route-cli/src/claim.rs 12 -- the name an elected engine answers to (the product's own name, no machine's)
+match anyway.local tools/anyway-route-cli/src/main.rs 5 -- the name an elected engine answers to (the product's own name, no machine's)
+match kitchen-mdns.local tools/anyway-route-cli/src/dnssd.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match kitchen.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match name.local tools/anyway-route-cli/src/main.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match observer.local tools/anyway-route-cli/src/claim.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match self-mdns.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match studio-mdns-.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match studio-mdns-12.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match studio-mdns-2.local tools/anyway-route-cli/src/dnssd.rs 3 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match studio-mdns.local tools/anyway-route-cli/src/dnssd.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match studio.local tools/anyway-route-cli/src/dnssd.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match studio.local tools/anyway-route-cli/src/main.rs 4 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match tcp-mdns.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match 192.168.1.1 tools/anyway-route-cli/src/main.rs 1 -- a router's address, invented, for the test that a page no engine announced is refused

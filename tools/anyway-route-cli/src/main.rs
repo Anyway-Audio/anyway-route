@@ -13,7 +13,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyway_control_net::device::ListenerKind;
-use anyway_control_net::web::{OriginPolicy, WebOptions};
+#[cfg(test)]
+use anyway_control_net::web::OriginPolicy;
+use anyway_control_net::web::{OriginList, WebOptions};
 use anyway_route::core::control;
 use anyway_route::core::core::{lock, Core, NewPatch, Shared};
 use anyway_route::core::resolve::RETRY_MS;
@@ -138,6 +140,57 @@ struct Run {
     dns_domain: Option<String>,
 }
 
+/// The most origins of engine pages the web listener lets in: the known ones (`known_origins`,
+/// three) and, for 84 engines found, their three forms each (address, host, computer name). The
+/// page itself opens at most 64.
+const ORIGIN_LIMIT: usize = 256;
+
+/// The origins let in whatever DNS-SD finds, first in the list: `anyway.local` on port 8080
+/// (the page under that name, served by whichever engine holds it, opens this engine by
+/// address), and this engine's own page by address and by the computer's name.
+fn known_origins(web: SocketAddr, host: Option<&str>) -> Vec<String> {
+    let mut known = vec![format!("http://{}:{}", claim::NAME, claim::PORT)];
+    if !web.ip().is_unspecified() {
+        known.push(format!("http://{web}"));
+    }
+    if let Some(host) = host {
+        known.push(format!("http://{host}.local:{}", web.port()));
+    }
+    known
+}
+
+/// Sets the web listener's list of the pages let in: the known origins first, then those of the
+/// engines found, in one `set_lossy`. Returns what is to be said: each origin left out, in
+/// words (the list full, or not an origin), and each name skipped as not ASCII.
+fn set_origins(list: &OriginList, known: &[String], found: &dnssd::Origins) -> Vec<String> {
+    let refused = list.set_lossy(known.iter().chain(&found.list));
+    let mut said = Vec::new();
+    let full: Vec<&str> = refused
+        .iter()
+        .filter(|r| r.list_full())
+        .map(|r| r.text())
+        .collect();
+    if !full.is_empty() {
+        said.push(format!(
+            "web: the list of engine pages let in is full ({}); left out: {}",
+            list.limit().unwrap_or(0),
+            full.join(", ")
+        ));
+    }
+    for r in refused.iter().filter(|r| !r.list_full()) {
+        said.push(format!(
+            "web: not an origin of a page, left out: {:?}",
+            r.text()
+        ));
+    }
+    for name in &found.skipped {
+        said.push(format!(
+            "web: a name that is not ASCII is left out (no IDNA conversion): {name}"
+        ));
+    }
+    said
+}
+
 /// The port the routing page is served on when `--web` does not say.
 const DEFAULT_WEB_PORT: u16 = 8080;
 
@@ -166,20 +219,20 @@ impl Run {
         }
     }
 
-    /// The web listener's options for `files`: anyway-control-net's rules, but for the pages
-    /// that may open the WebSocket: any page of the local network (`OriginPolicy::LocalNetwork`),
-    /// so that a page served by one engine reaches every other. The list of other engines'
-    /// origins (`OriginPolicy::Listed`) is taken once, when the listener starts, and engines come
-    /// and go while it runs. See docs/aes70.md, "Connecting".
-    fn web_options(files: &'static [anyway_control_net::web::File]) -> WebOptions {
-        let mut options = WebOptions::new(files);
-        options.origin_policy = OriginPolicy::LocalNetwork;
-        options
+    /// The web listener's options for `files`: anyway-control-net's rules, and for the pages
+    /// that may open the WebSocket, this engine's own and those whose origins are in `list`
+    /// (`OriginPolicy::Listed`): the pages of the engines found by DNS-SD, kept up to date as
+    /// they come and go (`set_origins`). See docs/aes70.md, "Connecting".
+    fn web_options(
+        files: &'static [anyway_control_net::web::File],
+        list: &OriginList,
+    ) -> WebOptions {
+        WebOptions::new(files).listed(list.clone())
     }
 
     /// The page's files and the start lines that say what they are: the page built into the
     /// program, or with `--page` the folder's; nothing with `--no-web`.
-    fn page(&self) -> Result<(Option<WebOptions>, Vec<String>), String> {
+    fn page(&self, list: &OriginList) -> Result<(Option<WebOptions>, Vec<String>), String> {
         if self.web_port().is_none() {
             let said = "web: off (--no-web): no routing page";
             return Ok((None, vec![said.to_string()]));
@@ -187,7 +240,7 @@ impl Run {
         let Some(dir) = &self.page else {
             let said = "page: the routing page built into this program";
             return Ok((
-                Some(Run::web_options(&page::EMBEDDED)),
+                Some(Run::web_options(&page::EMBEDDED, list)),
                 vec![said.to_string()],
             ));
         };
@@ -203,7 +256,7 @@ impl Run {
                 .iter()
                 .map(|l| format!("page: left out {l}")),
         );
-        Ok((Some(Run::web_options(loaded.files)), lines))
+        Ok((Some(Run::web_options(loaded.files, list)), lines))
     }
 
     fn lookup(&self) -> Lookup {
@@ -914,7 +967,8 @@ fn run(run: Run) -> Result<(), String> {
         Ok(source) => described.push(format!("input device: {}", source.description())),
         Err(e) => described.push(format!("input device: not available ({e}); trying again")),
     }
-    let (web, page_lines) = run.page()?;
+    let origin_list = OriginList::with_limit(ORIGIN_LIMIT);
+    let (web, page_lines) = run.page(&origin_list)?;
     described.extend(page_lines);
     // Declared before the runtime, so dropped after it, on every way out of `run`.
     let dnssd = if run.no_announce {
@@ -968,10 +1022,40 @@ fn run(run: Run) -> Result<(), String> {
         )
         .await?;
         claimer = stand_for_anyway_local(&core, clock, dnssd.as_deref(), &listening);
+        // The pages let in: the known ones now, and the engines' as DNS-SD finds them.
+        let known = listening
+            .web
+            .as_ref()
+            .map(|(web, _)| known_origins(*web, host.as_deref()))
+            .unwrap_or_default();
+        let say_all = {
+            let core = core.clone();
+            let mut last: Vec<String> = Vec::new();
+            move |said: Vec<String>| {
+                // Said when it changes, not at each change of the engines found.
+                if said != last {
+                    let mut c = lock(&core);
+                    for line in &said {
+                        c.say(clock.now().1, 0, line.clone());
+                    }
+                    last = said;
+                }
+            }
+        };
+        let mut say_all = say_all;
+        say_all(set_origins(
+            &origin_list,
+            &known,
+            &dnssd::Origins::default(),
+        ));
         // The devices found, for the extension's Engines; the engine's pass tells controllers.
         let browsing = dnssd.as_ref().map(|d| {
             let core = core.clone();
-            d.browse(move |list| lock(&core).set_engines(list))
+            let list = origin_list.clone();
+            d.browse(move |found, origins| {
+                lock(&core).set_engines(found);
+                say_all(set_origins(&list, &known, &origins));
+            })
         });
         let notify = {
             let slot = slot.clone();
@@ -1452,6 +1536,7 @@ mod tests {
 
     #[test]
     fn the_page_is_served_and_its_websocket_opened_under_anyway_local() {
+        let list = OriginList::with_limit(ORIGIN_LIMIT);
         let d = dir("anyway-local");
         let core: Shared = Arc::new(Mutex::new(Core::open(
             Store::at(d.0.join("patch.toml")),
@@ -1466,7 +1551,7 @@ mod tests {
         let loopback = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
         let listening = Listening {
             tcp: loopback,
-            web: Some((loopback, Run::web_options(&page::EMBEDDED))),
+            web: Some((loopback, Run::web_options(&page::EMBEDDED, &list))),
             web_optional: false,
         };
         let slot: NotifySlot = Arc::new(Mutex::new(None));
@@ -1479,6 +1564,7 @@ mod tests {
                 .await
                 .expect("binds on loopback");
             let web = bound.web.expect("a web listener");
+            set_origins(&list, &known_origins(web, None), &dnssd::Origins::default());
             let serving = tokio::spawn(running);
             let patience = Duration::from_secs(20);
             let named = format!("{}:{}", claim::NAME, claim::PORT);
@@ -1509,7 +1595,7 @@ mod tests {
     }
 
     #[test]
-    fn the_web_listener_lets_in_pages_of_the_local_network_only() {
+    fn the_web_listener_lets_in_the_pages_of_engines_found_and_no_other() {
         let d = dir("origins");
         let core: Shared = Arc::new(Mutex::new(Core::open(
             Store::at(d.0.join("patch.toml")),
@@ -1522,9 +1608,10 @@ mod tests {
             1_000,
         )));
         let loopback = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
+        let list = OriginList::with_limit(ORIGIN_LIMIT);
         let listening = Listening {
             tcp: loopback,
-            web: Some((loopback, Run::web_options(&page::EMBEDDED))),
+            web: Some((loopback, Run::web_options(&page::EMBEDDED, &list))),
             web_optional: false,
         };
         let slot: NotifySlot = Arc::new(Mutex::new(None));
@@ -1540,21 +1627,76 @@ mod tests {
             assert_eq!(lock(&core).web_url(), format!("http://{web}/"));
             let serving = tokio::spawn(running);
             let patience = Duration::from_secs(20);
-            let answer =
-                |origin: &'static str| tokio::time::timeout(patience, upgrade(web, origin));
-            // Another page of the local network (not this listener's own origin): let in.
-            for origin in ["http://localhost:8080", "http://127.0.0.2:8080"] {
-                let head = answer(origin).await.expect("in time");
+            let answer = |origin: String| async move {
+                tokio::time::timeout(patience, upgrade(web, &origin))
+                    .await
+                    .expect("in time")
+            };
+            // Another engine found by DNS-SD serves a page at 127.0.0.2:8080.
+            let found = dnssd::Origins {
+                list: vec!["http://127.0.0.2:8080".into()],
+                skipped: Vec::new(),
+            };
+            let said = set_origins(&list, &known_origins(web, None), &found);
+            assert!(said.is_empty(), "{said:?}");
+            // This engine's own page, and the engine's found: let in.
+            for origin in [format!("http://{web}"), "http://127.0.0.2:8080".into()] {
+                let head = answer(origin.clone()).await;
                 assert!(head.starts_with("HTTP/1.1 101"), "{origin}: {head}");
             }
-            // A page from the internet, or not over http: refused.
-            for origin in ["http://example.com", "https://localhost:8080", "null"] {
-                let head = answer(origin).await.expect("in time");
-                assert!(!head.starts_with("HTTP/1.1 101"), "{origin}: {head}");
-                assert!(head.starts_with("HTTP/1.1 4"), "{origin}: {head}");
+            // A page of the local network that no engine announced (a router's), one from the
+            // internet, one not over http: refused.
+            for origin in [
+                "http://192.168.1.1",
+                "http://localhost:8080",
+                "http://example.com",
+                "https://localhost:8080",
+                "null",
+            ] {
+                let head = answer(origin.into()).await;
+                assert!(head.starts_with("HTTP/1.1 403"), "{origin}: {head}");
             }
+            // The engine leaves: its page is refused from then on.
+            set_origins(&list, &known_origins(web, None), &dnssd::Origins::default());
+            let head = answer("http://127.0.0.2:8080".into()).await;
+            assert!(head.starts_with("HTTP/1.1 403"), "{head}");
             serving.abort();
         });
+    }
+
+    #[test]
+    fn the_known_origins_come_first_and_a_full_list_or_a_bad_entry_is_said() {
+        let web: SocketAddr = "192.0.2.10:8080".parse().unwrap();
+        assert_eq!(
+            known_origins(web, Some("studio")),
+            [
+                "http://anyway.local:8080",
+                "http://192.0.2.10:8080",
+                "http://studio.local:8080"
+            ]
+        );
+        let list = OriginList::with_limit(4);
+        let found = dnssd::Origins {
+            list: vec![
+                "http://192.0.2.20:8080".into(),
+                "http://192.0.2.21:8080".into(),
+                "http://bad name.local:8080".into(),
+            ],
+            skipped: vec!["ストゥディオ.local (of \"Wide\")".into()],
+        };
+        let said = set_origins(&list, &known_origins(web, Some("studio")), &found);
+        assert!(
+            list.contains("http://anyway.local:8080") && list.contains("http://192.0.2.20:8080")
+        );
+        assert_eq!(list.len(), 4);
+        assert_eq!(
+            said,
+            [
+                "web: the list of engine pages let in is full (4); left out: http://192.0.2.21:8080".to_string(),
+                "web: not an origin of a page, left out: \"http://bad name.local:8080\"".to_string(),
+                "web: a name that is not ASCII is left out (no IDNA conversion): ストゥディオ.local (of \"Wide\")".to_string(),
+            ]
+        );
     }
 
     #[test]
@@ -1567,14 +1709,14 @@ mod tests {
         assert_eq!(plain.web_port(), Some(DEFAULT_WEB_PORT));
         assert_eq!(DEFAULT_WEB_PORT, 8080);
         assert!(plain.web_is_default());
-        let (options, lines) = plain.page().unwrap();
+        let (options, lines) = plain.page(&OriginList::new()).unwrap();
         let options = options.expect("a web listener");
         assert_eq!(
             options.files.len(),
             page::EMBEDDED.len(),
             "the page built in"
         );
-        assert_eq!(options.origin_policy, OriginPolicy::LocalNetwork);
+        assert_eq!(options.origin_policy, OriginPolicy::Listed);
         assert_eq!(lines, ["page: the routing page built into this program"]);
 
         let Command::Run(web) = with(&["--web", "9000"]).unwrap().command else {
@@ -1586,7 +1728,7 @@ mod tests {
             panic!("not run")
         };
         assert_eq!(off.web_port(), None);
-        let (options, lines) = off.page().unwrap();
+        let (options, lines) = off.page(&OriginList::new()).unwrap();
         assert!(options.is_none(), "no web listener");
         assert_eq!(lines, ["web: off (--no-web): no routing page"]);
         assert!(with(&["--no-web", "--web", "9000"]).is_err());
@@ -1595,7 +1737,7 @@ mod tests {
         let Command::Run(missing) = with(&["--page", "/no/such/page/dir"]).unwrap().command else {
             panic!("not run")
         };
-        let e = missing.page().expect_err("refused");
+        let e = missing.page(&OriginList::new()).expect_err("refused");
         assert!(e.starts_with("--page: cannot read "), "{e}");
     }
 
@@ -1710,7 +1852,7 @@ mod tests {
         rt.block_on(async {
             let mut listening = Listening {
                 tcp: "127.0.0.1:0".parse().unwrap(),
-                web: Some((web, Run::web_options(&page::EMBEDDED))),
+                web: Some((web, Run::web_options(&page::EMBEDDED, &OriginList::new()))),
                 web_optional: true,
             };
             let slot: NotifySlot = Arc::new(Mutex::new(None));

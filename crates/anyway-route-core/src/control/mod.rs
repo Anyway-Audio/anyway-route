@@ -75,7 +75,7 @@ pub const PROVISIONAL: &[&str] = &[
     "a reset's offset is dropped when the counters are of another open of the send (they start from zero at each), and for one counter when it reads below its offset: a counter falls only at a reset or a reopen",
     "ResetEndpointCounterSet resets the whole set and does not use its second input",
     "the controller port is 65000 by default, as Primo Mobile's virtual amp",
-    "the web listener (--web) lets in pages of any http:// origin on the local network (anyway-control-net's OriginPolicy::LocalNetwork), not only those of the engines found by DNS-SD: anyway-control-net 0.1.0-alpha.8 takes its list of allowed origins once, when the listener starts",
+    "the web listener lets in the pages of the engines found by DNS-SD and its own (anyway-control-net's OriginPolicy::Listed, an OriginList of at most 256, set again at each change of the engines found): each engine's page by address, by its SRV host and by the computer name read from anyway-dns's <computer>-mdns.local, and http://anyway.local:8080; names that are not ASCII are left out",
 ];
 
 /// A clock giving (now_ms, unix_ms): the engine's monotonic milliseconds and the wall clock.
