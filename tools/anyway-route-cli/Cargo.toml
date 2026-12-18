@@ -32,6 +32,11 @@ tokio = { version = "1", features = ["rt", "time", "macros", "sync"] }
 # Already in the lock file; here to give SIGPIPE back its default in `anyway-route devices`.
 libc = "=0.2.191"
 
+[target.'cfg(windows)'.dependencies]
+# Already in the lock file; here for GetComputerNameExW (the DNS host name the page's link is
+# printed with).
+windows-sys = { version = "=0.61.2", features = ["Win32_System_SystemInformation"] }
+
 [dev-dependencies]
 # Its test-hooks (Mdns::start_for_test: multicast DNS on loopback, on a group and port of the
 # test's own) for the election's tests; the version anyway-control-discovery is built on.

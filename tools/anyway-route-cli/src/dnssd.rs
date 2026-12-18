@@ -277,12 +277,21 @@ pub fn engines(held: &BTreeMap<String, DeviceRecord>, own: Option<&str>) -> Vec<
 /// when that host is anyway-dns's name for the computer (`<computer>-mdns.local`, or
 /// `<computer>-mdns-<n>.local` after a conflict): the name the engine prints for its page, which
 /// the computer's own responder answers. A name that is not ASCII is skipped (no IDNA conversion
-/// here) and said in `skipped`.
+/// here) and said in `skipped`. An address or host that is not of the local network by the web
+/// listener's `Host` rule ([`local_address`], [`local_name`]) is left out and said in `refused`:
+/// DNS-SD is answered by any host on the link, and such a page could not be opened from the
+/// local network anyway.
 pub fn origins(held: &BTreeMap<String, DeviceRecord>, own: Option<&str>) -> Origins {
     let mut out = Origins::default();
     let push = |o: String, out: &mut Origins| {
         if !out.list.contains(&o) {
             out.list.push(o);
+        }
+    };
+    let refuse = |o: String, instance: &str, out: &mut Origins| {
+        let o = format!("{o} (of \"{instance}\")");
+        if !out.refused.contains(&o) {
+            out.refused.push(o);
         }
     };
     for r in held
@@ -300,7 +309,11 @@ pub fn origins(held: &BTreeMap<String, DeviceRecord>, own: Option<&str>) -> Orig
                     IpAddr::V4(a) => format!("http://{a}:{port}"),
                     IpAddr::V6(a) => format!("http://[{a}]:{port}"),
                 };
-                push(o, &mut out);
+                if local_address(*a) {
+                    push(o, &mut out);
+                } else {
+                    refuse(o, r.instance(), &mut out);
+                }
             }
             let host = way.host().trim_end_matches('.').to_ascii_lowercase();
             if host.is_empty() {
@@ -313,6 +326,10 @@ pub fn origins(held: &BTreeMap<String, DeviceRecord>, own: Option<&str>) -> Orig
                 }
                 continue;
             }
+            if !local_name(&host) {
+                refuse(format!("http://{host}:{port}"), r.instance(), &mut out);
+                continue;
+            }
             push(format!("http://{host}:{port}"), &mut out);
             if let Some(computer) = computer_of(&host) {
                 push(format!("http://{computer}.local:{port}"), &mut out);
@@ -320,6 +337,37 @@ pub fn origins(held: &BTreeMap<String, DeviceRecord>, own: Option<&str>) -> Orig
         }
     }
     out
+}
+
+/// Whether an address is of the local network by the web listener's `Host` rule
+/// (anyway-control-net): 10/8, 172.16/12, 192.168/16 (RFC 1918), 169.254/16, 127/8; `::1`,
+/// fc00::/7, fe80::/10. An IPv4-mapped IPv6 address is not (the listener reads no such `Host`).
+fn local_address(a: IpAddr) -> bool {
+    match a {
+        IpAddr::V4(a) => {
+            let [a, b, ..] = a.octets();
+            a == 10
+                || (a == 172 && (16..32).contains(&b))
+                || (a == 192 && b == 168)
+                || (a == 169 && b == 254)
+                || a == 127
+        }
+        IpAddr::V6(a) => {
+            let first = a.segments()[0];
+            a == std::net::Ipv6Addr::LOCALHOST
+                || (first & 0xfe00) == 0xfc00
+                || (first & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// Whether a (lower-case) name is of the local network by the same rule: a name under
+/// `.local` (not `.local` itself), or exactly `localhost`.
+fn local_name(name: &str) -> bool {
+    name == "localhost"
+        || name
+            .strip_suffix(".local")
+            .is_some_and(|rest| !rest.is_empty())
 }
 
 /// The computer's name in anyway-dns's host name for it: `studio` in `studio-mdns.local` and
@@ -333,11 +381,13 @@ fn computer_of(host: &str) -> Option<&str> {
     (!base.is_empty() && !base.contains('.')).then_some(base)
 }
 
-/// The origins found ([`origins`]), and the names skipped.
+/// The origins found ([`origins`]), the names skipped (not ASCII) and the origins refused (not
+/// of the local network), each with the instance it is of.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Origins {
     pub list: Vec<String>,
     pub skipped: Vec<String>,
+    pub refused: Vec<String>,
 }
 
 /// Where a device is reached: its first WebSocket way and its first TCP way, in
@@ -389,11 +439,14 @@ mod tests {
     fn the_origins_of_the_pages_found_are_each_engines_address_host_and_computer_name() {
         let mut table = DeviceTable::new(TableLimits::default());
         for (name, host, address) in [
-            ("Kitchen", "kitchen-mdns.local.", [192, 0, 2, 20]),
-            ("Studio", "studio-mdns-2.local.", [192, 0, 2, 21]),
-            ("Self", "self-mdns.local.", [192, 0, 2, 22]),
-            ("Plain", "amp.local.", [192, 0, 2, 23]),
-            ("Wide", "ストゥディオ.local.", [192, 0, 2, 24]),
+            ("Kitchen", "kitchen-mdns.local.", [10, 0, 2, 20]),
+            ("Studio", "studio-mdns-2.local.", [10, 0, 2, 21]),
+            ("Self", "self-mdns.local.", [10, 0, 2, 22]),
+            ("Plain", "amp.local.", [10, 0, 2, 23]),
+            ("Wide", "ストゥディオ.local.", [10, 0, 2, 24]),
+            // Not on the local network: a public SRV target, a public address.
+            ("Public", "attacker.example.", [203, 0, 113, 9]),
+            ("Rebound", "rebound-mdns.local.", [198, 51, 100, 7]),
         ] {
             let addresses = [IpAddr::V4(Ipv4Addr::from(address))];
             let txt = Txt::for_service(Transport::WebSocket, None)
@@ -423,15 +476,25 @@ mod tests {
         assert_eq!(
             found.list,
             [
-                "http://192.0.2.20:8080",
+                "http://10.0.2.20:8080",
                 "http://kitchen-mdns.local:8080",
                 "http://kitchen.local:8080",
-                "http://192.0.2.23:8080",
+                "http://10.0.2.23:8080",
                 "http://amp.local:8080",
-                "http://192.0.2.21:8080",
+                "http://rebound-mdns.local:8080",
+                "http://rebound.local:8080",
+                "http://10.0.2.21:8080",
                 "http://studio-mdns-2.local:8080",
                 "http://studio.local:8080",
-                "http://192.0.2.24:8080",
+                "http://10.0.2.24:8080",
+            ]
+        );
+        assert_eq!(
+            found.refused,
+            [
+                "http://203.0.113.9:8080 (of \"Public\")",
+                "http://attacker.example:8080 (of \"Public\")",
+                "http://198.51.100.7:8080 (of \"Rebound\")",
             ]
         );
         assert_eq!(found.skipped.len(), 1, "{:?}", found.skipped);
@@ -440,6 +503,52 @@ mod tests {
             "{:?}",
             found.skipped
         );
+    }
+
+    #[test]
+    fn a_host_is_local_by_the_web_listeners_host_rule() {
+        let v4 = |a: [u8; 4]| IpAddr::V4(Ipv4Addr::from(a));
+        let v6 = |s: [u16; 8]| IpAddr::V6(std::net::Ipv6Addr::from(s));
+        for a in [
+            v4([10, 1, 2, 3]),
+            v4([172, 16, 0, 1]),
+            v4([172, 31, 255, 254]),
+            v4([192, 168, 7, 8]),
+            v4([169, 254, 3, 4]),
+            v4([127, 0, 0, 1]),
+            v6([0, 0, 0, 0, 0, 0, 0, 1]),
+            v6([0xfc00, 0, 0, 0, 0, 0, 0, 1]),
+            v6([0xfd12, 0, 0, 0, 0, 0, 0, 1]),
+            v6([0xfe80, 0, 0, 0, 0, 0, 0, 1]),
+            v6([0xfebf, 0, 0, 0, 0, 0, 0, 1]),
+        ] {
+            assert!(local_address(a), "{a}");
+        }
+        for a in [
+            v4([172, 32, 0, 1]),
+            v4([100, 64, 0, 1]),
+            v4([203, 0, 113, 9]),
+            v4([0, 0, 0, 0]),
+            v6([0x2001, 0xdb8, 0, 0, 0, 0, 0, 1]),
+            v6([0xfec0, 0, 0, 0, 0, 0, 0, 1]),
+            // IPv4-mapped: the web listener reads no such Host.
+            v6([0, 0, 0, 0, 0, 0xffff, 0x7f00, 1]),
+        ] {
+            assert!(!local_address(a), "{a}");
+        }
+        for name in ["studio.local", "a.b.local", "localhost"] {
+            assert!(local_name(name), "{name}");
+        }
+        for name in [
+            ".local",
+            "local",
+            "localhost.",
+            "a.localhost",
+            "attacker.example",
+            "",
+        ] {
+            assert!(!local_name(name), "{name}");
+        }
     }
 
     #[test]

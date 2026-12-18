@@ -136,15 +136,29 @@ is written or looked for first.
 
 ### Changed
 
+- **A new port is open by default: TCP 8080, the routing page and its
+  WebSocket.** `anyway-route run` now serves them on port 8080 of the
+  `--interface` address unless `--no-web` is given (before, only with
+  `--web <port>`). An existing install opens this port at upgrade: a
+  firewall that allows the engine by port needs 8080 too, or `--no-web`.
+  The page is answered only to peers of the interface's subnet and
+  loopback, under the Host and origin rules below.
+
 - **Control comes only from pages served by engines.** The web listener
   lets in its own page and the pages of the engines it finds by DNS-SD
   (anyway-control-net 0.1.0-alpha.9's `OriginPolicy::Listed` on an
   `OriginList` of at most 256, set again in one `set_lossy` at each change
   of the engines found: each engine's page by address, by its SRV host and
-  by the computer's `.local` name, and `anyway.local:8080`). Before, any
-  page of the local network could open it (`OriginPolicy::LocalNetwork`):
-  a router's page now gets 403. Origins left out (the list full, a name
-  that is not ASCII) are said in the history. DNS-SD is not authenticated:
+  by the computer's `.local` name; and `anyway.local:8080` while this
+  engine holds that name or an engine found announces that it does), on
+  the port the listener is bound to. Only hosts of the local network are
+  listed, by the same rule as the Host check (private, link-local and
+  loopback addresses, `.local` names, `localhost`): an engine announced
+  with a public address or SRV host is left out and said once in the
+  history. Before, any page of the local network could open it
+  (`OriginPolicy::LocalNetwork`): a router's page now gets 403. Origins
+  left out (the list full, a name that is not ASCII) are said in the
+  history. DNS-SD is not authenticated:
   a host that announces itself as an engine is let in. Every
   anyway-control pin is now `=0.1.0-alpha.9`, and the page built in is
   rebuilt with it.
@@ -198,7 +212,13 @@ is written or looked for first.
   announces that it holds it, through a multicast DNS responder of its
   own on its interface (probing and conflicts as RFC 6762 §8 and §9). A
   holder keeps the name until it stops; then the next claims (5.6 s
-  measured on two engines on one laptop). anyway-dns needed no change.
+  measured on two engines on one laptop). A claim lost to holders that
+  were announced is tried again as soon as they have all gone (two halves
+  of a network rejoining), not after 5 minutes. An engine stands under
+  its DNS-SD instance name (clipped to 63 bytes as `_oca._tcp`'s), and a
+  name the responder refuses is said once. Any host on the network can
+  answer `anyway.local` or announce itself its holder, and so take or
+  block the name (see `docs/aes70.md`). anyway-dns needed no change.
 
 - **The routing page is built into the program, and on by default.**
   `anyway-route run` serves it on port 8080 of the `--interface` address

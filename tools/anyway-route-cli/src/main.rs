@@ -3,6 +3,7 @@
 
 //! The anyway-route program.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::{Path, PathBuf};
@@ -146,10 +147,14 @@ struct Run {
 const ORIGIN_LIMIT: usize = 256;
 
 /// The origins let in whatever DNS-SD finds, first in the list: `anyway.local` on port 8080
-/// (the page under that name, served by whichever engine holds it, opens this engine by
-/// address), and this engine's own page by address and by the computer's name.
-fn known_origins(web: SocketAddr, host: Option<&str>) -> Vec<String> {
-    let mut known = vec![format!("http://{}:{}", claim::NAME, claim::PORT)];
+/// while it is `held` (by this engine, or by an engine found that announces itself as its
+/// holder: the page under that name, served by that engine, opens this engine by address), and
+/// this engine's own page by address and by the computer's name, on the port `web` is bound to.
+fn known_origins(web: SocketAddr, host: Option<&str>, held: bool) -> Vec<String> {
+    let mut known = Vec::new();
+    if held {
+        known.push(format!("http://{}:{}", claim::NAME, claim::PORT));
+    }
     if !web.ip().is_unspecified() {
         known.push(format!("http://{web}"));
     }
@@ -188,7 +193,79 @@ fn set_origins(list: &OriginList, known: &[String], found: &dnssd::Origins) -> V
             "web: a name that is not ASCII is left out (no IDNA conversion): {name}"
         ));
     }
+    for origin in &found.refused {
+        said.push(format!("{OFF_NETWORK}{origin}"));
+    }
     said
+}
+
+/// How a page found off the local network is said (then the origin, and whose).
+const OFF_NETWORK: &str = "web: not on the local network, left out: ";
+
+/// The web listener's list of the pages let in, kept from what it is built of: the port the
+/// listener is bound to (set again when the server starts again), whether `anyway.local` is
+/// held, and the origins DNS-SD found. Each change sets the list again (`set_origins`) and
+/// returns what is to be said: a page off the local network once, the rest when it changes.
+struct Admit {
+    list: OriginList,
+    host: Option<String>,
+    web: Option<SocketAddr>,
+    held: bool,
+    found: dnssd::Origins,
+    last: Vec<String>,
+    said_off_network: BTreeSet<String>,
+}
+
+impl Admit {
+    fn new(list: OriginList, host: Option<String>) -> Admit {
+        Admit {
+            list,
+            host,
+            web: None,
+            held: false,
+            found: dnssd::Origins::default(),
+            last: Vec::new(),
+            said_off_network: BTreeSet::new(),
+        }
+    }
+
+    fn set_web(&mut self, web: Option<SocketAddr>) -> Vec<String> {
+        self.web = web;
+        self.update()
+    }
+
+    fn set_anyway_local(&mut self, held: bool) -> Vec<String> {
+        self.held = held;
+        self.update()
+    }
+
+    fn set_found(&mut self, found: dnssd::Origins) -> Vec<String> {
+        self.found = found;
+        self.update()
+    }
+
+    fn update(&mut self) -> Vec<String> {
+        let known = self
+            .web
+            .map(|web| known_origins(web, self.host.as_deref(), self.held))
+            .unwrap_or_default();
+        let (off, rest): (Vec<String>, Vec<String>) = set_origins(&self.list, &known, &self.found)
+            .into_iter()
+            .partition(|l| l.starts_with(OFF_NETWORK));
+        let mut said: Vec<String> = off
+            .into_iter()
+            .filter(|l| self.said_off_network.insert(l.clone()))
+            .collect();
+        if rest != self.last {
+            said.splice(0..0, rest.iter().cloned());
+            self.last = rest;
+        }
+        said
+    }
+}
+
+fn lock_admit(admit: &Mutex<Admit>) -> std::sync::MutexGuard<'_, Admit> {
+    admit.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 /// The port the routing page is served on when `--web` does not say.
@@ -366,7 +443,9 @@ fn send_name() -> String {
 
 /// The system's host name, as the system's own multicast DNS responder (Avahi, mDNSResponder,
 /// Windows) answers for it in `.local`: on Linux the kernel's host name, on macOS its local
-/// host name (`scutil --get LocalHostName`), on Windows `COMPUTERNAME`.
+/// host name (`scutil --get LocalHostName`), on Windows its DNS host name
+/// (`GetComputerNameExW` with `ComputerNameDnsHostname`; `COMPUTERNAME` is the NetBIOS name,
+/// cut to 15 characters and in upper case).
 fn host_name() -> Option<String> {
     #[cfg(target_os = "linux")]
     return std::fs::read_to_string("/proc/sys/kernel/hostname").ok();
@@ -378,9 +457,35 @@ fn host_name() -> Option<String> {
         .filter(|o| o.status.success())
         .and_then(|o| String::from_utf8(o.stdout).ok());
     #[cfg(windows)]
-    return std::env::var("COMPUTERNAME").ok();
+    return windows_dns_host_name();
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     None
+}
+
+/// The computer's DNS host name (its first label, without the domain), by
+/// `GetComputerNameExW(ComputerNameDnsHostname, ..)`: asked once with no buffer for the size
+/// (which counts the terminating null), then into a buffer of that size (the size is then the
+/// characters copied, without the null).
+#[cfg(windows)]
+fn windows_dns_host_name() -> Option<String> {
+    use windows_sys::Win32::System::SystemInformation::{
+        ComputerNameDnsHostname, GetComputerNameExW,
+    };
+    let mut size: u32 = 0;
+    // SAFETY: a null buffer with a size of 0 is how the size needed is asked for; `size` is a
+    // valid u32 for the call to write.
+    unsafe { GetComputerNameExW(ComputerNameDnsHostname, std::ptr::null_mut(), &mut size) };
+    if size == 0 {
+        return None;
+    }
+    let mut buffer = vec![0u16; size as usize];
+    // SAFETY: `buffer` holds `size` u16s, the size the call is told.
+    let ok = unsafe { GetComputerNameExW(ComputerNameDnsHostname, buffer.as_mut_ptr(), &mut size) };
+    if ok == 0 {
+        return None;
+    }
+    buffer.truncate(size as usize);
+    String::from_utf16(&buffer).ok()
 }
 
 /// The first label of a host name, in lower case, when it can be a `.local` name as written
@@ -779,29 +884,34 @@ async fn start_server(
     ))
 }
 
-/// The anyway.local election (see `claim`), when this engine may stand: it announces itself by
-/// DNS-SD, and serves the page on port 8080 of one address. None otherwise.
+/// The anyway.local election (see `claim`), when this engine announces itself by DNS-SD and
+/// serves the page: it stands when it serves the page on port 8080 of one address, and watches
+/// only otherwise. `held` is told whether the name is held by an engine (this one, or a holder
+/// found) each time that changes. None without DNS-SD or the page.
 fn stand_for_anyway_local(
     core: &Shared,
     clock: Clock,
     dnssd: Option<&dnssd::Dnssd>,
     listening: &Listening,
+    held: Box<dyn Fn(bool) + Send>,
 ) -> Option<claim::net::Claimer> {
     use anyway_control_discovery::net::anyway_dns::driver::{InterfaceChoice, Mdns, MdnsConfig};
     use anyway_control_discovery::net::anyway_dns::Name;
     let dnssd = dnssd?;
     let (web, _) = listening.web.as_ref()?;
-    let std::net::IpAddr::V4(address) = web.ip() else {
-        return None;
+    // Standing needs port 8080 of one IPv4 address; otherwise the thread only watches for a
+    // holder (whose page may open this engine).
+    let address = match web.ip() {
+        std::net::IpAddr::V4(a) if web.port() == claim::PORT && !a.is_unspecified() => Some(a),
+        _ => None,
     };
-    if web.port() != claim::PORT || address.is_unspecified() {
-        return None;
-    }
     let name_core = core.clone();
     let say_core = core.clone();
     Some(claim::net::start(claim::net::Setup {
         main: dnssd.engine.mdns().clone(),
+        stand: address.is_some(),
         start_claim: Box::new(move || {
+            let address = address.ok_or_else(|| std::io::Error::other("not standing"))?;
             let mut config = MdnsConfig::default();
             config.host = Some(Name::new(claim::NAME).map_err(std::io::Error::other)?);
             config.interfaces = InterfaceChoice::Addresses(vec![address]);
@@ -809,6 +919,7 @@ fn stand_for_anyway_local(
         }),
         name: Box::new(move || lock(&name_core).patch().name.clone()),
         say: Box::new(move |line| lock(&say_core).say(clock.now().1, 0, line)),
+        held,
         port: claim::PORT,
     }))
 }
@@ -820,7 +931,8 @@ type NotifySlot = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
 /// lines, then (once the address is known) the patch file and address lines, then the history
 /// made so far; a patch that could not be read goes to `err` first. When the bind fails, the
 /// same is said without the address lines, and then the failure is returned: the history is
-/// never lost to it. Returns the server and the last history sequence number said.
+/// never lost to it. Returns the server, the last history sequence number said, and the
+/// addresses bound.
 ///
 /// A web port not asked for (`listening.web_optional`) that cannot be bound is said, and the
 /// server is bound without it; `listening` is left so, for the restarts.
@@ -834,7 +946,7 @@ async fn bind_and_report(
     (slot, dnssd): (&NotifySlot, Option<&dnssd::Dnssd>),
     host: Option<&str>,
     (out, err): (&mut dyn std::io::Write, &mut dyn std::io::Write),
-) -> Result<(Running, u64), String> {
+) -> Result<(Running, u64, Bound), String> {
     let mut bound = start_server(core, clock, listening, slot, dnssd).await;
     if bound.is_err() && listening.web_optional {
         if let Some((web, _)) = listening.web.clone() {
@@ -866,7 +978,7 @@ async fn bind_and_report(
         let _ = writeln!(out, "{line}");
     }
     match bound {
-        Ok((server, _)) => Ok((server, report.seen)),
+        Ok((server, local)) => Ok((server, report.seen, local)),
         Err(e) => Err(format!("cannot listen on {}: {e}", listening.shown())),
     }
 }
@@ -1010,7 +1122,7 @@ fn run(run: Run) -> Result<(), String> {
         };
         let slot: NotifySlot = Arc::new(Mutex::new(None));
         let host = local_name(host_name().as_deref());
-        let (server, mut seen) = bind_and_report(
+        let (server, mut seen, bound) = bind_and_report(
             &core,
             clock,
             &mut listening,
@@ -1021,40 +1133,36 @@ fn run(run: Run) -> Result<(), String> {
             (&mut std::io::stdout(), &mut std::io::stderr()),
         )
         .await?;
-        claimer = stand_for_anyway_local(&core, clock, dnssd.as_deref(), &listening);
-        // The pages let in: the known ones now, and the engines' as DNS-SD finds them.
-        let known = listening
-            .web
-            .as_ref()
-            .map(|(web, _)| known_origins(*web, host.as_deref()))
-            .unwrap_or_default();
-        let say_all = {
+        // The pages let in: this engine's own (on the port bound), anyway.local's while it is
+        // held, and the engines' as DNS-SD finds them.
+        let admit = Arc::new(Mutex::new(Admit::new(origin_list.clone(), host.clone())));
+        let say_all: Arc<dyn Fn(Vec<String>) + Send + Sync> = {
             let core = core.clone();
-            let mut last: Vec<String> = Vec::new();
-            move |said: Vec<String>| {
-                // Said when it changes, not at each change of the engines found.
-                if said != last {
-                    let mut c = lock(&core);
-                    for line in &said {
-                        c.say(clock.now().1, 0, line.clone());
-                    }
-                    last = said;
+            Arc::new(move |said: Vec<String>| {
+                let mut c = lock(&core);
+                for line in said {
+                    c.say(clock.now().1, 0, line);
                 }
-            }
+            })
         };
-        let mut say_all = say_all;
-        say_all(set_origins(
-            &origin_list,
-            &known,
-            &dnssd::Origins::default(),
-        ));
+        let said = lock_admit(&admit).set_web(bound.web);
+        say_all(said);
+        let held = {
+            let (admit, say_all) = (admit.clone(), say_all.clone());
+            Box::new(move |held: bool| {
+                let said = lock_admit(&admit).set_anyway_local(held);
+                say_all(said);
+            })
+        };
+        claimer = stand_for_anyway_local(&core, clock, dnssd.as_deref(), &listening, held);
         // The devices found, for the extension's Engines; the engine's pass tells controllers.
         let browsing = dnssd.as_ref().map(|d| {
             let core = core.clone();
-            let list = origin_list.clone();
+            let (admit, say_all) = (admit.clone(), say_all.clone());
             d.browse(move |found, origins| {
                 lock(&core).set_engines(found);
-                say_all(set_origins(&list, &known, &origins));
+                let said = lock_admit(&admit).set_found(origins);
+                say_all(said);
             })
         });
         let notify = {
@@ -1078,10 +1186,14 @@ fn run(run: Run) -> Result<(), String> {
                 move || {
                     let (core, slot, listening) = (core.clone(), slot.clone(), listening.clone());
                     let dnssd = dnssd.clone();
+                    let (admit, say_all) = (admit.clone(), say_all.clone());
                     async move {
-                        let started =
-                            start_server(&core, clock, &listening, &slot, dnssd.as_deref()).await;
-                        Ok(started?.0)
+                        let (running, bound) =
+                            start_server(&core, clock, &listening, &slot, dnssd.as_deref()).await?;
+                        // Started again, perhaps on another port (--web 0).
+                        let said = lock_admit(&admit).set_web(bound.web);
+                        say_all(said);
+                        Ok(running)
                     }
                 },
                 say,
@@ -1564,7 +1676,12 @@ mod tests {
                 .await
                 .expect("binds on loopback");
             let web = bound.web.expect("a web listener");
-            set_origins(&list, &known_origins(web, None), &dnssd::Origins::default());
+            // Held (by this engine, or a holder found): the page under the name is let in.
+            set_origins(
+                &list,
+                &known_origins(web, None, true),
+                &dnssd::Origins::default(),
+            );
             let serving = tokio::spawn(running);
             let patience = Duration::from_secs(20);
             let named = format!("{}:{}", claim::NAME, claim::PORT);
@@ -1635,9 +1752,9 @@ mod tests {
             // Another engine found by DNS-SD serves a page at 127.0.0.2:8080.
             let found = dnssd::Origins {
                 list: vec!["http://127.0.0.2:8080".into()],
-                skipped: Vec::new(),
+                ..Default::default()
             };
-            let said = set_origins(&list, &known_origins(web, None), &found);
+            let said = set_origins(&list, &known_origins(web, None, false), &found);
             assert!(said.is_empty(), "{said:?}");
             // This engine's own page, and the engine's found: let in.
             for origin in [format!("http://{web}"), "http://127.0.0.2:8080".into()] {
@@ -1657,7 +1774,11 @@ mod tests {
                 assert!(head.starts_with("HTTP/1.1 403"), "{origin}: {head}");
             }
             // The engine leaves: its page is refused from then on.
-            set_origins(&list, &known_origins(web, None), &dnssd::Origins::default());
+            set_origins(
+                &list,
+                &known_origins(web, None, false),
+                &dnssd::Origins::default(),
+            );
             let head = answer("http://127.0.0.2:8080".into()).await;
             assert!(head.starts_with("HTTP/1.1 403"), "{head}");
             serving.abort();
@@ -1668,12 +1789,16 @@ mod tests {
     fn the_known_origins_come_first_and_a_full_list_or_a_bad_entry_is_said() {
         let web: SocketAddr = "192.0.2.10:8080".parse().unwrap();
         assert_eq!(
-            known_origins(web, Some("studio")),
+            known_origins(web, Some("studio"), true),
             [
                 "http://anyway.local:8080",
                 "http://192.0.2.10:8080",
                 "http://studio.local:8080"
             ]
+        );
+        assert_eq!(
+            known_origins(web, Some("studio"), false),
+            ["http://192.0.2.10:8080", "http://studio.local:8080"]
         );
         let list = OriginList::with_limit(4);
         let found = dnssd::Origins {
@@ -1683,8 +1808,9 @@ mod tests {
                 "http://bad name.local:8080".into(),
             ],
             skipped: vec!["ストゥディオ.local (of \"Wide\")".into()],
+            refused: vec!["http://attacker.example:8080 (of \"Public\")".into()],
         };
-        let said = set_origins(&list, &known_origins(web, Some("studio")), &found);
+        let said = set_origins(&list, &known_origins(web, Some("studio"), true), &found);
         assert!(
             list.contains("http://anyway.local:8080") && list.contains("http://192.0.2.20:8080")
         );
@@ -1695,8 +1821,54 @@ mod tests {
                 "web: the list of engine pages let in is full (4); left out: http://192.0.2.21:8080".to_string(),
                 "web: not an origin of a page, left out: \"http://bad name.local:8080\"".to_string(),
                 "web: a name that is not ASCII is left out (no IDNA conversion): ストゥディオ.local (of \"Wide\")".to_string(),
+                "web: not on the local network, left out: http://attacker.example:8080 (of \"Public\")".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn the_pages_let_in_follow_the_port_bound_and_anyway_local_only_while_it_is_held() {
+        let list = OriginList::with_limit(ORIGIN_LIMIT);
+        let mut admit = Admit::new(list.clone(), Some("studio".into()));
+        // --web 0: the port the system gave, not 0.
+        admit.set_web(Some("127.0.0.1:41234".parse().unwrap()));
+        assert!(list.contains("http://127.0.0.1:41234"));
+        assert!(list.contains("http://studio.local:41234"));
+        assert!(!list.contains("http://127.0.0.1:0"));
+        // Not held by this engine, no holder found: not let in.
+        assert!(!list.contains("http://anyway.local:8080"));
+        admit.set_anyway_local(true);
+        assert!(list.contains("http://anyway.local:8080"));
+        admit.set_anyway_local(false);
+        assert!(!list.contains("http://anyway.local:8080"));
+        // Started again on another port: the new one, not the old.
+        admit.set_web(Some("127.0.0.1:41235".parse().unwrap()));
+        assert!(list.contains("http://127.0.0.1:41235"));
+        assert!(!list.contains("http://127.0.0.1:41234"));
+    }
+
+    #[test]
+    fn a_page_found_off_the_local_network_is_said_once() {
+        let list = OriginList::with_limit(ORIGIN_LIMIT);
+        let mut admit = Admit::new(list.clone(), None);
+        admit.set_web(Some("127.0.0.1:8080".parse().unwrap()));
+        let public = dnssd::Origins {
+            list: vec!["http://127.0.0.2:8080".into()],
+            refused: vec!["http://attacker.example:8080 (of \"Public\")".into()],
+            ..Default::default()
+        };
+        let line =
+            "web: not on the local network, left out: http://attacker.example:8080 (of \"Public\")";
+        assert_eq!(admit.set_found(public.clone()), [line]);
+        assert!(!list.contains("http://attacker.example:8080"));
+        // Found again, and other changes: not said again.
+        assert!(admit.set_found(public.clone()).is_empty());
+        assert!(admit.set_anyway_local(true).is_empty());
+        let more = dnssd::Origins {
+            list: vec!["http://127.0.0.3:8080".into()],
+            ..public
+        };
+        assert!(admit.set_found(more).is_empty());
     }
 
     #[test]
@@ -1802,6 +1974,16 @@ mod tests {
             lines[4],
             "web: on port 8080 of every interface (AES70 over WebSocket there too)"
         );
+    }
+
+    /// On Windows, the name is the DNS host name, as `hostname` prints it (not the NetBIOS
+    /// `COMPUTERNAME`).
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_name_is_the_dns_host_name() {
+        let printed = std::process::Command::new("hostname").output().unwrap();
+        let printed = String::from_utf8(printed.stdout).unwrap();
+        assert_eq!(host_name().as_deref(), Some(printed.trim()));
     }
 
     #[test]

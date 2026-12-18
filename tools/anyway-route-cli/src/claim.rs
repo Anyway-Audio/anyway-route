@@ -25,8 +25,9 @@
 //! The claim itself is multicast DNS's (anyway-dns's responder): the name is probed before it
 //! is answered (RFC 6762 §8.1), simultaneous probes are settled by the tiebreak (§8.2), and it
 //! is announced (§8.3). When another host holds it, the probe meets its answer, a conflict
-//! (§9): the engine gives the claim up ([`Election::lost`]) and does not try again until a
-//! candidate it knew has gone, or [`RETRY_MS`] have passed. A holder that goes says goodbye for
+//! (§9): the engine gives the claim up ([`Election::lost`]) and does not try again until the
+//! holders announced then have all gone, or a candidate it knew has gone, or [`RETRY_MS`] have
+//! passed. A holder that goes says goodbye for
 //! the name (§10.1), and its candidate service goes with it, so the next lowest claims after
 //! [`HOLD_DOWN_MS`] and its probes; one that stops without a goodbye is found gone when its
 //! records expire (120 s, anyway-dns's `HOST_TTL`).
@@ -63,6 +64,14 @@ enum State {
     Claiming,
 }
 
+/// A claim lost: when, the candidates then, and the holders announced then.
+#[derive(Debug)]
+struct Lost {
+    at: u64,
+    candidates: BTreeSet<String>,
+    holders: BTreeSet<String>,
+}
+
 /// The election, as one engine sees it. Pure: no I/O, no clock but the `now` given.
 #[derive(Debug)]
 pub struct Election {
@@ -76,7 +85,7 @@ pub struct Election {
     /// Since when this engine has been the lowest with these candidates.
     lowest_since: Option<u64>,
     /// The last loss, and the candidates then.
-    lost: Option<(u64, BTreeSet<String>)>,
+    lost: Option<Lost>,
 }
 
 impl Default for Election {
@@ -165,11 +174,8 @@ impl Election {
             self.lowest_since = None;
             return None;
         }
-        if let Some((at, then)) = &self.lost {
-            let one_gone = then.iter().any(|t| !self.others.contains(t));
-            if !one_gone && now < at.saturating_add(RETRY_MS) {
-                return None;
-            }
+        if self.retry_at().is_some_and(|r| now < r) {
+            return None;
         }
         let since = *self.lowest_since.get_or_insert(now);
         if now >= since.saturating_add(HOLD_DOWN_MS) {
@@ -186,7 +192,22 @@ impl Election {
     pub fn lost(&mut self, now: u64) {
         self.state = State::Standing;
         self.lowest_since = None;
-        self.lost = Some((now, self.others.clone()));
+        self.lost = Some(Lost {
+            at: now,
+            candidates: self.others.clone(),
+            holders: self.holders.clone(),
+        });
+    }
+
+    /// Until when a lost claim holds this engine back (None: it does not). It is tried again
+    /// once what it lost to is gone: every holder announced then (two halves of a network
+    /// rejoined; asked only while none is announced), or one of the candidates then (for a
+    /// holder that was not announced), or else after [`RETRY_MS`].
+    fn retry_at(&self) -> Option<u64> {
+        let lost = self.lost.as_ref()?;
+        let holders_gone = !lost.holders.is_empty() && self.holders.is_empty();
+        let one_gone = lost.candidates.iter().any(|t| !self.others.contains(t));
+        (!holders_gone && !one_gone).then(|| lost.at.saturating_add(RETRY_MS))
     }
 
     /// When to call [`Election::tick`] next, if nothing changes before: None for never.
@@ -196,10 +217,7 @@ impl Election {
             return None;
         }
         let hold = self.lowest_since.map(|s| s.saturating_add(HOLD_DOWN_MS));
-        let retry = self
-            .lost
-            .as_ref()
-            .map(|(at, _)| at.saturating_add(RETRY_MS));
+        let retry = self.retry_at();
         match (hold, retry) {
             (Some(h), Some(r)) => Some(h.max(r)),
             (h, None) => h,
@@ -224,6 +242,8 @@ pub mod net {
     use anyway_control_discovery::net::anyway_dns::sd::ServiceType;
     use anyway_control_discovery::net::anyway_dns::Txt;
 
+    use anyway_route::core::control::MODEL;
+
     use super::{Act, Election, NAME, TXT_KEY};
 
     /// How often the thread looks at what changed.
@@ -246,6 +266,10 @@ pub mod net {
         pub name: Box<dyn Fn() -> String + Send>,
         /// Says a line in the engine's history.
         pub say: Box<dyn Fn(String) + Send>,
+        /// Told whether the name is held by an engine ([`name_held`]), when that changes.
+        pub held: Box<dyn Fn(bool) + Send>,
+        /// Whether this engine stands; if not, it only watches for a holder.
+        pub stand: bool,
         /// The port the page is served on.
         pub port: u16,
     }
@@ -281,6 +305,32 @@ pub mod net {
         fn drop(&mut self) {
             self.end();
         }
+    }
+
+    /// The candidacy's instance name for the device name `device`: the engine's DNS-SD name,
+    /// clipped as anyway-control-discovery clips it (at most 63 bytes; the model's name when
+    /// the device's is empty), so that a candidate is named as the engine it is.
+    fn candidacy_name(device: &str) -> String {
+        anyway_control_discovery::instance_name(device, MODEL)
+    }
+
+    /// Whether to register the candidacy under `name`: not while it stands under that name
+    /// already, and not again under a name the responder refused (said once, not each poll).
+    fn try_stand(standing: Option<&str>, refused: Option<&str>, name: &str) -> bool {
+        standing != Some(name) && refused != Some(name)
+    }
+
+    /// Whether `anyway.local` is held by an engine: this one (`holding`), or a holder service
+    /// found whose `by=` names a candidate found, as DNS names compare (ASCII case ignored; a
+    /// holder no candidate stands for is not taken as an engine's).
+    fn name_held(holding: bool, found: &BTreeMap<(String, u32), Seen>) -> bool {
+        holding
+            || found.values().any(|s| match s {
+                Seen::Holder(by) => found
+                    .values()
+                    .any(|c| matches!(c, Seen::Candidate(n) if n.eq_ignore_ascii_case(by))),
+                Seen::Candidate(_) => false,
+            })
     }
 
     /// The candidacy: an `_http._tcp` service with `anyway-route=1`.
@@ -386,6 +436,8 @@ pub mod net {
         let mut candidacy: Option<(String, Registration)> = None;
         let mut claim: Option<Claim> = None;
         let mut lost_said = false;
+        let mut refused: Option<String> = None;
+        let mut told: Option<bool> = None;
         while !stop.load(Ordering::Acquire) {
             while let Some(event) = browse.next_event() {
                 match event {
@@ -410,12 +462,19 @@ pub mod net {
                     _ => {}
                 }
             }
-            let name = (setup.name)();
-            if candidacy.as_ref().is_none_or(|(n, _)| *n != name) {
+            let name = candidacy_name(&(setup.name)());
+            let standing = candidacy.as_ref().map(|(n, _)| n.as_str());
+            if setup.stand && try_stand(standing, refused.as_deref(), &name) {
                 candidacy = None;
                 match stand(&setup.main, &name, setup.port) {
-                    Ok(r) => candidacy = Some((name, r)),
-                    Err(e) => say(format!("{NAME}: not standing: {e}")),
+                    Ok(r) => {
+                        candidacy = Some((name, r));
+                        refused = None;
+                    }
+                    Err(e) => {
+                        say(format!("{NAME}: not standing as \"{name}\": {e}"));
+                        refused = Some(name);
+                    }
                 }
             }
             let me = candidacy
@@ -484,6 +543,11 @@ pub mod net {
                     ));
                 }
             }
+            let held = name_held(holding.load(Ordering::Acquire), &found);
+            if told != Some(held) {
+                told = Some(held);
+                (setup.held)(held);
+            }
             std::thread::sleep(POLL);
         }
         if let Some(c) = claim.take() {
@@ -499,6 +563,42 @@ pub mod net {
 
         fn txt(strings: &[&str]) -> Txt {
             Txt::new(strings.iter().copied()).unwrap()
+        }
+
+        #[test]
+        fn the_candidacy_is_named_as_dns_sd_names_the_engine() {
+            let long = "a".repeat(64);
+            let name = candidacy_name(&long);
+            assert!(!name.is_empty() && name.len() <= 63, "{name}");
+            assert_eq!(name, anyway_control_discovery::instance_name(&long, MODEL));
+            assert_eq!(candidacy_name("  "), MODEL, "an empty name: the model's");
+            assert_eq!(candidacy_name("Desk"), "Desk");
+        }
+
+        #[test]
+        fn a_refused_candidacy_is_not_tried_again_until_the_name_changes() {
+            assert!(try_stand(None, None, "Desk"));
+            assert!(!try_stand(Some("Desk"), None, "Desk"), "standing already");
+            assert!(try_stand(Some("Desk"), None, "Stage"), "renamed");
+            assert!(!try_stand(None, Some("Desk"), "Desk"), "refused: said once");
+            assert!(try_stand(None, Some("Desk"), "Stage"));
+        }
+
+        #[test]
+        fn the_name_is_held_by_this_engine_or_by_a_holder_found_as_a_candidate() {
+            let found = |seen: &[Seen]| -> BTreeMap<(String, u32), Seen> {
+                seen.iter()
+                    .enumerate()
+                    .map(|(i, s)| ((format!("{i}"), 1), s.clone()))
+                    .collect()
+            };
+            assert!(name_held(true, &found(&[])));
+            assert!(!name_held(false, &found(&[])));
+            let desk = [Seen::Candidate("Desk".into()), Seen::Holder("desk".into())];
+            assert!(name_held(false, &found(&desk)));
+            // A holder no candidate stands for: not an engine found.
+            let ghost = [Seen::Candidate("Desk".into()), Seen::Holder("Ghost".into())];
+            assert!(!name_held(false, &found(&ghost)));
         }
 
         #[test]
@@ -690,6 +790,45 @@ mod tests {
     }
 
     #[test]
+    fn two_halves_rejoining_leave_the_name_with_the_lowest_within_the_hold_down() {
+        // Each half elected a holder: "lo" (lower) and "up".
+        let (mut l, mut h) = (Election::new(), Election::new());
+        l.candidates(0, Some("lo"), [], []);
+        h.candidates(0, Some("up"), [], []);
+        assert_eq!(l.tick(HOLD_DOWN_MS), Some(Act::Claim));
+        assert_eq!(h.tick(HOLD_DOWN_MS), Some(Act::Claim));
+        // They rejoin. h hears l's holder service and gives the name up (the rule here); l's
+        // probe meanwhile loses on the records' data (multicast DNS's rule), h still holding.
+        let t = 60_000;
+        assert_eq!(
+            h.candidates(t, Some("up"), ["lo"], ["lo"]),
+            Some(Act::Release)
+        );
+        l.candidates(t, Some("lo"), ["up"], ["up"]);
+        l.lost(t);
+        // h's holder service goes (its goodbye): l is lowest, and the holder it lost to has
+        // gone, so it claims after the hold-down, not after RETRY_MS.
+        let gone = t + 500;
+        assert_eq!(l.candidates(gone, Some("lo"), ["up"], []), None);
+        assert_eq!(h.candidates(gone, Some("up"), ["lo"], []), None);
+        assert_eq!(l.next_deadline(), Some(gone + HOLD_DOWN_MS));
+        assert_eq!(l.tick(gone + HOLD_DOWN_MS - 1), None);
+        assert_eq!(l.tick(gone + HOLD_DOWN_MS), Some(Act::Claim));
+        assert_eq!(h.tick(gone + 10 * HOLD_DOWN_MS), None, "h is not lowest");
+    }
+
+    #[test]
+    fn a_claim_lost_to_an_unseen_holder_still_waits_for_a_candidate_to_go_or_the_retry() {
+        let mut e = Election::new();
+        e.candidates(0, Some("desk"), ["stage"], []);
+        assert_eq!(e.tick(HOLD_DOWN_MS), Some(Act::Claim));
+        e.lost(4_000);
+        // No holder was seen when it was lost: none going is no sign.
+        assert_eq!(e.candidates(5_000, Some("desk"), ["stage"], []), None);
+        assert_eq!(e.tick(5_000 + HOLD_DOWN_MS), None);
+    }
+
+    #[test]
     fn a_handover_on_stop_takes_the_hold_down_and_no_more() {
         // Three engines; "a" holds. "a" stops: its service goes. "b" is now lowest and claims
         // HOLD_DOWN_MS later; "c" never does.
@@ -719,6 +858,7 @@ mod tests {
 /// checked on a real network (two addresses), not here.
 #[cfg(test)]
 mod net_tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -745,17 +885,27 @@ mod net_tests {
         Mdns::start_for_test(config, network()).expect("multicast DNS on loopback")
     }
 
-    fn engine(name: &'static str, lines: &Arc<Mutex<Vec<String>>>) -> Claimer {
+    /// An engine named `name`, standing or only watching; `held` follows what it is told.
+    fn engine(
+        name: String,
+        lines: &Arc<Mutex<Vec<String>>>,
+        stand: bool,
+        held: &Arc<AtomicBool>,
+    ) -> Claimer {
         let lines = lines.clone();
+        let held = held.clone();
+        let short: String = name.chars().take(8).collect();
         start(Setup {
-            main: driver(&format!("{name}-main.local")),
             start_claim: Box::new(|| {
                 let mut config = MdnsConfig::default();
                 config.host = Some(Name::new(NAME).unwrap());
                 Mdns::start_for_test(config, network())
             }),
-            name: Box::new(move || name.to_string()),
-            say: Box::new(move |l| lines.lock().unwrap().push(format!("{name}: {l}"))),
+            main: driver(&format!("{short}-main.local")),
+            name: Box::new(move || name.clone()),
+            say: Box::new(move |l| lines.lock().unwrap().push(format!("{short}: {l}"))),
+            held: Box::new(move |h| held.store(h, Ordering::Release)),
+            stand,
             port: PORT,
         })
     }
@@ -777,17 +927,30 @@ mod net_tests {
             return;
         }
         let lines = Arc::new(Mutex::new(Vec::new()));
-        let a = engine("engine-a", &lines);
-        let b = engine("engine-b", &lines);
+        let flag = || Arc::new(AtomicBool::new(false));
+        let (a_held, b_held, w_held) = (flag(), flag(), flag());
+        let a = engine("engine-a".into(), &lines, true, &a_held);
+        // A name longer than DNS-SD's 63 bytes stands under its clipped form.
+        let b = engine(format!("engine-b{}", "x".repeat(60)), &lines, true, &b_held);
+        // An engine that serves the page on another port only watches.
+        let w = engine("engine-0".into(), &lines, false, &w_held);
         let won = until(Duration::from_secs(15), || a.holding());
         assert!(
             won.is_some(),
             "the lowest claims: {:?}",
             lines.lock().unwrap()
         );
-        // The other stands by.
+        // The other stands by; the watcher (lowest by name, but not standing) never claims.
         std::thread::sleep(Duration::from_millis(2 * HOLD_DOWN_MS));
         assert!(a.holding() && !b.holding(), "{:?}", lines.lock().unwrap());
+        assert!(!w.holding());
+        // Each is told the name is held: a by its own claim, b and the watcher by a's holder.
+        let told = until(Duration::from_secs(5), || {
+            a_held.load(Ordering::Acquire)
+                && b_held.load(Ordering::Acquire)
+                && w_held.load(Ordering::Acquire)
+        });
+        assert!(told.is_some(), "{:?}", lines.lock().unwrap());
 
         // A third party sees one holder's service, on anyway.local.
         let observer = driver("observer.local");
@@ -825,7 +988,12 @@ mod net_tests {
                 .any(|l| l.starts_with("engine-b: answers as anyway.local too")),
             "{said:?}"
         );
+        assert!(!said.iter().any(|l| l.contains("not standing")), "{said:?}");
+        // No engine holds it: the watcher is told so.
         b.stop();
+        let gone = until(Duration::from_secs(10), || !w_held.load(Ordering::Acquire));
+        assert!(gone.is_some(), "{:?}", lines.lock().unwrap());
+        w.stop();
         observer.shutdown();
     }
 }

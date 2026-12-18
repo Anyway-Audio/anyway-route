@@ -26,13 +26,18 @@ GetEngines gives (below). Who may connect:
 - the WebSocket is opened only by pages served by engines (anyway-control-net's
   `OriginPolicy::Listed`, on an `OriginList` of at most 256): the engine's own page (its origin
   is the request's `Host`), and the pages of the engines it finds by DNS-SD. The list is built
-  again, in one `set_lossy`, each time the engines found change: first the origins known
-  whatever is found (`http://anyway.local:8080`, and this engine's page by address and by the
-  computer's `.local` name), then for each engine found, at each of its `_ocaws._tcp` ways,
+  again, in one `set_lossy`, each time the engines found, the port the listener is bound to
+  or the holding of `anyway.local` change: first this engine's own page by address and by the
+  computer's `.local` name, on the port bound; `http://anyway.local:8080` while that name is
+  held by this engine or by an engine found that announces itself its holder (below), and not
+  otherwise; then for each engine found, at each of its `_ocaws._tcp` ways,
   `http://<address>:<port>`, `http://<its SRV host>:<port>`, and
   `http://<computer>.local:<port>` when that host is anyway-dns's `<computer>-mdns.local`
-  (the name the engine prints for its page). A name that is not ASCII is left out and said (no
-  IDNA conversion yet); so is an origin left out because the list is full. An engine that goes
+  (the name the engine prints for its page; inferred, not announced). Only an address or host
+  that passes the Host rule above (private, link-local or loopback, a `.local` name,
+  `localhost`) is listed: one off the local network is left out and said once in the history.
+  A name that is not ASCII is left out and said (no IDNA conversion yet); so is an origin left
+  out because the list is full. An engine that goes
   is taken off the list: its page is refused from the next upgrade on (a session already open
   stays open until it ends). A router's or a NAS's page, or any page no engine announced, is
   refused (403). A program (no `Origin`) is let in, as over TCP;
@@ -40,8 +45,8 @@ GetEngines gives (below). Who may connect:
   announce itself as an engine, and its page's origin is then let in. What the list keeps out
   is a page that no one announced (a web site's, a router's, a printer's) opened in a browser on
   the network; it does not keep out a host of the local network, which can connect without a
-  browser at all. With `--no-announce` nothing is found, and only this engine's own page (and
-  `anyway.local`'s) is let in; `?engine=` in the page's address reaches only engines that found
+  browser at all. The same holds for `anyway.local` (below). With `--no-announce` nothing is
+  found and the engine does not stand, so only this engine's own page is let in; `?engine=` in the page's address reaches only engines that found
   the serving engine by DNS-SD.
 
 The engine announces itself by DNS-SD (multicast DNS), with anyway-control-discovery: OCP.1 over
@@ -56,8 +61,12 @@ network also answers to the name `anyway.local`. By this rule, which is **provis
 
 - An engine **stands** when it announces itself by DNS-SD and serves its page on port 8080 of
   one address (not `--interface 0.0.0.0`, not `--no-web`, not another `--web` port). It then
-  announces an `_http._tcp` service under its device name, port 8080, with the TXT keys
-  `path=/` and `anyway-route=1`, and browses `_http._tcp` for the others.
+  announces an `_http._tcp` service under its DNS-SD instance name (the device name, clipped
+  to 63 bytes as for `_oca._tcp`; the model's name when it is empty), port 8080, with the TXT
+  keys `path=/` and `anyway-route=1`, and browses `_http._tcp` for the others. A name the
+  responder refuses is said once in the history, and not tried again until it changes. An
+  engine that announces itself but serves its page otherwise does not stand; it only watches
+  for a holder, for its list of the pages let in.
 - The engine whose instance name is **lowest** (ASCII case aside) **claims** the name once it
   has been lowest, with the same candidates, for 3 s, and only while no engine announces that it
   holds it.
@@ -67,8 +76,10 @@ network also answers to the name `anyway.local`. By this rule, which is **provis
   port 8080 with `path=/`, `anyway-route=holder` and `by=<its candidate name>`.
 - The name is probed before it is answered, simultaneous probes are settled by the tiebreak,
   and it is announced (RFC 6762 §8). A probe that meets another holder's answer is a conflict
-  (RFC 6762 §9): the engine gives the claim up, says so, and tries again only when a candidate
-  it knew has gone, or after 5 minutes. Of two holders that come to hear each other, the one
+  (RFC 6762 §9): the engine gives the claim up, says so, and notes the holders announced then.
+  It tries again (after the 3 s and its probes, as above) as soon as those holders have all
+  gone (two halves of a network that each elected a holder and rejoined), or when a candidate
+  it knew has gone, or else after 5 minutes. Of two holders that come to hear each other, the one
   whose candidate name is higher gives the name up.
 - A holder keeps the name while it stands, even when a lower engine comes. When it stops it
   says goodbye (RFC 6762 §10.1) for the name and its services; the next lowest claims 3 s later
@@ -79,8 +90,16 @@ network also answers to the name `anyway.local`. By this rule, which is **provis
 Every Host check and origin rule above already takes `anyway.local:8080`: it is a `.local`
 name. The page's own origin under that name is the same host as its WebSocket
 (`ws://anyway.local:8080/`), and other engines, reached by address, let it in because
-`http://anyway.local:8080` is first on every engine's list (above): a page of the
-local network.
+`http://anyway.local:8080` is on their list while an engine holds the name (above).
+
+**Who else can take the name.** Multicast DNS and DNS-SD are not authenticated, so any host on
+the network can take or block `anyway.local`. A host that answers `anyway.local` itself (a
+computer named `anyway`, say) defeats every engine's probe, so no engine claims the name, and
+`http://anyway.local:8080/` reaches that host. A host that announces an `_http._tcp` service
+with `anyway-route=holder` stops every engine from claiming; and with `by=` naming a candidate
+found, engines also list `http://anyway.local:8080` as an engine's page, so a page served there
+by that host may open them. This is the same trust as the rest of the list: a host that
+announces itself as an engine is taken as one.
 
 **There is no login.** Anyone who can reach that port on the network can see and change the
 patch, as with Dante Controller. Keep the engine on a network you trust. Authenticated control
@@ -840,4 +859,4 @@ settles them. They may change:
 - a reset's offset is dropped when the counters are of another open of the send (they start from zero at each), and for one counter when it reads below its offset: a counter falls only at a reset or a reopen
 - ResetEndpointCounterSet resets the whole set and does not use its second input
 - the controller port is 65000 by default, as Primo Mobile's virtual amp
-- the web listener lets in the pages of the engines found by DNS-SD and its own (anyway-control-net's OriginPolicy::Listed, an OriginList of at most 256, set again at each change of the engines found): each engine's page by address, by its SRV host and by the computer name read from anyway-dns's <computer>-mdns.local, and http://anyway.local:8080; names that are not ASCII are left out
+- the web listener lets in the pages of the engines found by DNS-SD and its own (anyway-control-net's OriginPolicy::Listed, an OriginList of at most 256, set again at each change of the engines found): each engine's page by address, by its SRV host and by the computer name read from anyway-dns's <computer>-mdns.local, on the port bound, and http://anyway.local:8080 while an engine (this one, or one found that announces itself its holder) holds that name; only hosts that pass the Host rule are listed; names that are not ASCII are left out

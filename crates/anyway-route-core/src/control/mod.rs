@@ -75,7 +75,7 @@ pub const PROVISIONAL: &[&str] = &[
     "a reset's offset is dropped when the counters are of another open of the send (they start from zero at each), and for one counter when it reads below its offset: a counter falls only at a reset or a reopen",
     "ResetEndpointCounterSet resets the whole set and does not use its second input",
     "the controller port is 65000 by default, as Primo Mobile's virtual amp",
-    "the web listener lets in the pages of the engines found by DNS-SD and its own (anyway-control-net's OriginPolicy::Listed, an OriginList of at most 256, set again at each change of the engines found): each engine's page by address, by its SRV host and by the computer name read from anyway-dns's <computer>-mdns.local, and http://anyway.local:8080; names that are not ASCII are left out",
+    "the web listener lets in the pages of the engines found by DNS-SD and its own (anyway-control-net's OriginPolicy::Listed, an OriginList of at most 256, set again at each change of the engines found): each engine's page by address, by its SRV host and by the computer name read from anyway-dns's <computer>-mdns.local, on the port bound, and http://anyway.local:8080 while an engine (this one, or one found that announces itself its holder) holds that name; only hosts that pass the Host rule are listed; names that are not ASCII are left out",
 ];
 
 /// A clock giving (now_ms, unix_ms): the engine's monotonic milliseconds and the wall clock.
@@ -88,6 +88,9 @@ pub struct Face {
     pub extension: Handle<Extension>,
 }
 
+/// The device manager's model name; DNS-SD names the engine by it when its name is empty.
+pub const MODEL: &str = "Anyway Route engine";
+
 /// Builds the device: device manager named from the patch (a controller may rename it), model "Anyway Route engine", manufacturer
 /// "Anyway Audio", version = the crate's. Every session may edit (`Open`).
 pub fn build(core: SharedHost, clock: Clock) -> Face {
@@ -98,7 +101,7 @@ pub fn build(core: SharedHost, clock: Clock) -> Face {
 pub fn build_with(core: SharedHost, clock: Clock, access: Arc<dyn Access>) -> Face {
     let name = lock(&core).patch().name.clone();
     let mut info = DeviceInfo::default();
-    info.model = "Anyway Route engine".into();
+    info.model = MODEL.into();
     info.manufacturer = "Anyway Audio".into();
     info.name = name;
     info.version = env!("CARGO_PKG_VERSION").into();
