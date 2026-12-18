@@ -178,6 +178,18 @@ is written or looked for first.
 
 ### Added
 
+- **The engine announces itself by DNS-SD** (gate C-B-05), with
+  `anyway-control-discovery` `=0.1.0-alpha.8` (feature `server-web`, over
+  `anyway-dns`'s own responder beside the system's): OCP.1 over TCP as
+  `_oca._tcp` and, with `--web`, the WebSocket as `_ocaws._tcp`, on the
+  `--interface` address, under the device name, followed when it is
+  renamed, withdrawn when the program stops. It browses for the other AES70
+  devices on the network and says in the history who is found (with the
+  WebSocket URL and TCP address) and who goes. `--no-announce` turns both
+  off; when multicast DNS cannot start, a start line says why and the
+  engine runs on. Tested by unit tests of the list and its lines; the
+  announcement on a real network is not yet tested.
+
 - **`anyway-route run --web <port>`** serves a web listener on that port
   of the `--interface` address (anyway-control-net's, feature `web`): the
   routing page's files from `--page <dir>` (read once at start, from

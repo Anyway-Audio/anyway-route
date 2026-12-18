@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! DNS-SD for `anyway-route run`, with anyway-control-discovery: the engine announces its AES70
+//! listeners (OCP.1 over TCP as `_oca._tcp`, the web listener as `_ocaws._tcp`) under its device
+//! name, and browses for the other AES70 devices on the network. `--no-announce` turns both off.
+
+use std::collections::BTreeMap;
+use std::net::IpAddr;
+use std::sync::Arc;
+
+use anyway_control_discovery::net::anyway_dns::driver::MdnsConfig;
+use anyway_control_discovery::net::{
+    announce_server, Announcement, AnnouncementEnd, AnnouncementState, AnywayEngine, BrowseOptions,
+    DeviceBrowser, DeviceEvent, ServerAnnounceOptions,
+};
+use anyway_control_discovery::{DeviceRecord, Transport};
+use anyway_control_net::device::{DeviceHandle, Server};
+use anyway_route::core::network::{FoundEngine, MAX_ENGINES};
+use tokio::sync::watch;
+
+/// What is said, as a history line of the engine.
+pub type Say = Arc<dyn Fn(String) + Send + Sync>;
+
+/// The multicast DNS engine and this engine's own instance name, as its announcement holds it
+/// (None while it holds none).
+pub struct Dnssd {
+    pub engine: AnywayEngine,
+    own: Arc<watch::Sender<Option<String>>>,
+    say: Say,
+}
+
+impl Dnssd {
+    /// Starts multicast DNS (anyway-dns, beside the system's responder); the error says why it
+    /// could not.
+    pub fn start(say: Say) -> Result<Dnssd, String> {
+        let engine = AnywayEngine::start(MdnsConfig::default()).map_err(|e| e.to_string())?;
+        Ok(Dnssd {
+            engine,
+            own: Arc::new(watch::channel(None).0),
+            say,
+        })
+    }
+
+    /// Announces `server`'s listeners under its device name, followed as it changes; dropped,
+    /// the services are withdrawn. Says what it is announced as, and what could not be.
+    /// Must be called in a tokio runtime, before the server runs.
+    pub fn announce(&self, server: &Server, handle: &DeviceHandle) -> Announcement {
+        let announcement = announce_server(
+            &self.engine,
+            server,
+            handle,
+            ServerAnnounceOptions::default(),
+        );
+        tokio::spawn(report(
+            announcement.subscribe(),
+            self.own.clone(),
+            self.say.clone(),
+        ));
+        announcement
+    }
+
+    /// Browses for AES70 devices; `told` gets the list each time it changes (this engine left
+    /// out), and it is said who comes and goes.
+    pub fn browse(
+        &self,
+        told: impl FnMut(Vec<FoundEngine>) + Send + 'static,
+    ) -> tokio::task::JoinHandle<()> {
+        let browser = DeviceBrowser::start(&self.engine, BrowseOptions::default());
+        tokio::spawn(browse(
+            browser,
+            self.own.subscribe(),
+            self.say.clone(),
+            told,
+        ))
+    }
+}
+
+/// Follows an announcement: says the name each time it is won, and why it ended if not closed.
+async fn report(
+    mut state: watch::Receiver<AnnouncementState>,
+    own: Arc<watch::Sender<Option<String>>>,
+    say: Say,
+) {
+    let mut said: Option<String> = None;
+    let mut skipped_said = false;
+    loop {
+        let s = state.borrow_and_update().clone();
+        if !skipped_said && !s.skipped.is_empty() {
+            skipped_said = true;
+            for skipped in &s.skipped {
+                say(format!("not announced by DNS-SD: {skipped:?}"));
+            }
+        }
+        if s.live && s.instance != said {
+            if let Some(name) = &s.instance {
+                say(format!("announced by DNS-SD as \"{name}\""));
+            }
+            said = s.instance.clone();
+            own.send_replace(said.clone());
+        }
+        if s.stopped {
+            own.send_replace(None);
+            match s.ended {
+                Some(AnnouncementEnd::Closed) | None => {}
+                Some(why) => say(format!("no longer announced by DNS-SD: {why:?}")),
+            }
+            return;
+        }
+        if state.changed().await.is_err() {
+            own.send_replace(None);
+            return;
+        }
+    }
+}
+
+/// The browse: the devices held, and the list told each time it changes.
+async fn browse(
+    mut browser: DeviceBrowser,
+    mut own: watch::Receiver<Option<String>>,
+    say: Say,
+    mut told: impl FnMut(Vec<FoundEngine>),
+) {
+    let mut held: BTreeMap<String, DeviceRecord> = BTreeMap::new();
+    let mut last: Vec<FoundEngine> = Vec::new();
+    loop {
+        tokio::select! {
+            event = browser.next() => match event {
+                Ok(DeviceEvent::Found(r) | DeviceEvent::Updated(r)) => {
+                    held.insert(r.instance().to_string(), r);
+                }
+                Ok(DeviceEvent::Lost { instance }) => {
+                    held.remove(&instance);
+                }
+                // An event this version does not know: nothing to do.
+                Ok(_) => continue,
+                Err(e) => {
+                    say(format!("DNS-SD: no longer browsing: {e:?}"));
+                    return;
+                }
+            },
+            changed = own.changed() => if changed.is_err() {
+                return;
+            },
+        }
+        let list = engines(&held, own.borrow().as_deref());
+        if list != last {
+            for line in comings_and_goings(&last, &list) {
+                say(line);
+            }
+            told(list.clone());
+            last = list;
+        }
+    }
+}
+
+/// What is said when the list changes: each device found, and each gone.
+fn comings_and_goings(before: &[FoundEngine], after: &[FoundEngine]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for e in after {
+        if !before.contains(e) {
+            let at = [e.ws_url.as_str(), e.address.as_str()]
+                .into_iter()
+                .filter(|a| !a.is_empty())
+                .collect::<Vec<_>>()
+                .join(" and ");
+            lines.push(format!("found by DNS-SD: \"{}\" at {at}", e.name));
+        }
+    }
+    for e in before {
+        if !after.iter().any(|a| a.name == e.name) {
+            lines.push(format!("gone from DNS-SD: \"{}\"", e.name));
+        }
+    }
+    lines
+}
+
+/// The devices held, in the order of name, but this engine's own instance (names that differ
+/// only in ASCII case are one, as anyway-control-discovery holds them), at most `MAX_ENGINES`.
+pub fn engines(held: &BTreeMap<String, DeviceRecord>, own: Option<&str>) -> Vec<FoundEngine> {
+    let mut list: Vec<FoundEngine> = held
+        .values()
+        .filter(|r| own.is_none_or(|own| !r.instance().eq_ignore_ascii_case(own)))
+        .map(found_engine)
+        .collect();
+    list.sort();
+    list.truncate(MAX_ENGINES);
+    list
+}
+
+/// Where a device is reached: its first WebSocket way and its first TCP way, in
+/// anyway-control-discovery's order (`DeviceRecord::candidates`).
+pub fn found_engine(record: &DeviceRecord) -> FoundEngine {
+    let candidates = record.candidates();
+    let first = |transport: Transport| candidates.iter().find(|c| c.transport == transport);
+    let host = |address: IpAddr, port: u16| match address {
+        IpAddr::V4(a) => format!("{a}:{port}"),
+        IpAddr::V6(a) => format!("[{a}]:{port}"),
+    };
+    FoundEngine {
+        name: record.instance().to_string(),
+        ws_url: first(Transport::WebSocket)
+            .map(|c| {
+                let path = c.path.as_deref().unwrap_or("/");
+                format!("ws://{}{path}", host(c.address, c.port))
+            })
+            .unwrap_or_default(),
+        address: first(Transport::Tcp)
+            .map(|c| host(c.address, c.port))
+            .unwrap_or_default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyway_control_discovery::{DeviceTable, Seen, TableLimits, Txt};
+    use std::net::Ipv4Addr;
+
+    /// A table holding `name` seen at `address` by each of `ways` (service type, port, path).
+    fn record(name: &str, address: [u8; 4], ways: &[(&str, u16, Option<&str>)]) -> DeviceRecord {
+        let mut table = DeviceTable::new(TableLimits::default());
+        let addresses = [IpAddr::V4(Ipv4Addr::from(address))];
+        for (ty, port, path) in ways {
+            let transport = Transport::from_service_type(ty).unwrap();
+            let txt = Txt::for_service(transport, *path).unwrap().to_strings();
+            let txt: Vec<Vec<u8>> = txt.iter().map(|s| s.to_vec()).collect();
+            let seen = Seen::new(ty, name, 1, "engine.local.", *port)
+                .with_addresses(&addresses)
+                .with_txt(&txt);
+            table.seen(&seen).unwrap();
+        }
+        table.get(name).unwrap().clone()
+    }
+
+    #[test]
+    fn a_device_is_given_by_its_websocket_url_and_its_tcp_address() {
+        let r = record(
+            "Kitchen",
+            [192, 0, 2, 20],
+            &[
+                ("_oca._tcp.local.", 65000, None),
+                ("_ocaws._tcp.local.", 8080, None),
+            ],
+        );
+        assert_eq!(
+            found_engine(&r),
+            FoundEngine {
+                name: "Kitchen".into(),
+                ws_url: "ws://192.0.2.20:8080/".into(),
+                address: "192.0.2.20:65000".into(),
+            }
+        );
+        let tcp_only = record("Amp", [192, 0, 2, 21], &[("_oca._tcp.local.", 65000, None)]);
+        assert_eq!(found_engine(&tcp_only).ws_url, "");
+        assert_eq!(found_engine(&tcp_only).address, "192.0.2.21:65000");
+        let with_path = record(
+            "Desk",
+            [192, 0, 2, 22],
+            &[("_ocaws._tcp.local.", 80, Some("/aes70"))],
+        );
+        assert_eq!(found_engine(&with_path).ws_url, "ws://192.0.2.22:80/aes70");
+        assert_eq!(found_engine(&with_path).address, "");
+    }
+
+    #[test]
+    fn the_list_is_in_name_order_without_this_engine() {
+        let mut held = BTreeMap::new();
+        for (name, last) in [("Studio", 10), ("Kitchen", 11), ("Desk", 12)] {
+            let r = record(
+                name,
+                [192, 0, 2, last],
+                &[("_oca._tcp.local.", 65000, None)],
+            );
+            held.insert(name.to_string(), r);
+        }
+        let names = |own: Option<&str>| -> Vec<String> {
+            engines(&held, own).into_iter().map(|e| e.name).collect()
+        };
+        assert_eq!(names(None), ["Desk", "Kitchen", "Studio"]);
+        assert_eq!(names(Some("Studio")), ["Desk", "Kitchen"]);
+        assert_eq!(
+            names(Some("kitchen")),
+            ["Desk", "Studio"],
+            "ASCII case aside"
+        );
+    }
+
+    #[test]
+    fn who_comes_and_goes_is_said() {
+        let e = |name: &str, ws: &str, tcp: &str| FoundEngine {
+            name: name.into(),
+            ws_url: ws.into(),
+            address: tcp.into(),
+        };
+        let before = vec![e("Desk", "", "192.0.2.12:65000")];
+        let after = vec![e("Kitchen", "ws://192.0.2.11:8080/", "192.0.2.11:65000")];
+        assert_eq!(
+            comings_and_goings(&before, &after),
+            [
+                "found by DNS-SD: \"Kitchen\" at ws://192.0.2.11:8080/ and 192.0.2.11:65000",
+                "gone from DNS-SD: \"Desk\""
+            ]
+        );
+        // A device that moves is found again at its new address, and not said gone.
+        let moved = vec![e("Desk", "", "192.0.2.13:65000")];
+        assert_eq!(
+            comings_and_goings(&before, &moved),
+            ["found by DNS-SD: \"Desk\" at 192.0.2.13:65000"]
+        );
+    }
+}

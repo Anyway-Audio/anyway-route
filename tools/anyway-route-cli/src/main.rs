@@ -29,6 +29,7 @@ use anyway_route::source::{DeviceSource, SoundSource, SourceOpener};
 use anyway_stream::browse::Lookup;
 use clap::{Args, Parser, Subcommand};
 
+mod dnssd;
 mod page;
 
 /// Where this program's source is: AGPL-3.0-or-later section 13 asks that
@@ -117,6 +118,10 @@ struct Run {
     /// without it, a page that says how to get the real one
     #[arg(long, requires = "web")]
     page: Option<PathBuf>,
+    /// Do not announce the engine by DNS-SD (multicast DNS), nor browse for the other AES70
+    /// devices on the network
+    #[arg(long)]
+    no_announce: bool,
     /// The engine's name, for a new patch
     #[arg(long, default_value = "Anyway Route engine")]
     name: String,
@@ -592,12 +597,14 @@ struct Bound {
     web: Option<SocketAddr>,
 }
 
-/// Builds the control face and serves it; the engine's notices go to it through `slot`.
+/// Builds the control face and serves it; the engine's notices go to it through `slot`. With
+/// `dnssd`, the server's listeners are announced while it runs.
 async fn start_server(
     core: &Shared,
     clock: Clock,
     listening: &Listening,
     slot: &NotifySlot,
+    dnssd: Option<&dnssd::Dnssd>,
 ) -> std::io::Result<(Running, Bound)> {
     let face = control::build(core.clone(), Arc::new(move || clock.now()));
     let listen = control::Listen {
@@ -615,7 +622,17 @@ async fn start_server(
             .map(|b| b.addr),
     };
     *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(served.notify);
-    Ok((Box::pin(served.server.run()), bound))
+    let announcement = dnssd.map(|d| d.announce(&served.server, &served.handle));
+    let run = served.server.run();
+    Ok((
+        Box::pin(async move {
+            let ended = run.await;
+            // Withdrawn when the server stops, or when this is dropped at shutdown.
+            drop(announcement);
+            ended
+        }),
+        bound,
+    ))
 }
 
 /// Where the engine's "notices wait" goes: the AES70 server serving now.
@@ -632,10 +649,10 @@ async fn bind_and_report(
     listening: &Listening,
     path: &std::path::Path,
     mut described: Vec<String>,
-    slot: &NotifySlot,
+    (slot, dnssd): (&NotifySlot, Option<&dnssd::Dnssd>),
     (out, err): (&mut dyn std::io::Write, &mut dyn std::io::Write),
 ) -> Result<(Running, u64), String> {
-    let bound = start_server(core, clock, listening, slot).await;
+    let bound = start_server(core, clock, listening, slot, dnssd).await;
     if let Ok((_, local)) = &bound {
         described.extend(describe_lines(core, path, *local));
     }
@@ -750,6 +767,24 @@ fn run(run: Run) -> Result<(), String> {
     }
     let (web, page_lines) = run.page()?;
     described.extend(page_lines);
+    let dnssd = if run.no_announce {
+        described.push("DNS-SD: not announced, not browsing (--no-announce)".to_string());
+        None
+    } else {
+        let say: dnssd::Say = {
+            let core = core.clone();
+            Arc::new(move |line: String| lock(&core).say(clock.now().1, 0, line))
+        };
+        match dnssd::Dnssd::start(say) {
+            Ok(d) => Some(Arc::new(d)),
+            Err(e) => {
+                described.push(format!(
+                    "DNS-SD: not announced, not browsing: cannot start multicast DNS: {e}"
+                ));
+                None
+            }
+        }
+    };
     let stop = on_ctrl_c().map_err(|e| format!("cannot catch Ctrl-C: {e}"))?;
 
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -772,10 +807,11 @@ fn run(run: Run) -> Result<(), String> {
             &listening,
             &path,
             described,
-            &slot,
+            (&slot, dnssd.as_deref()),
             (&mut std::io::stdout(), &mut std::io::stderr()),
         )
         .await?;
+        let browsing = dnssd.as_ref().map(|d| d.browse(|_| {}));
         let notify = {
             let slot = slot.clone();
             Box::new(move || {
@@ -791,11 +827,17 @@ fn run(run: Run) -> Result<(), String> {
                 move |line: String| lock(&core).say(clock.now().1, 0, line)
             };
             let shown = listening.shown();
+            let dnssd = dnssd.clone();
             tokio::spawn(keep_serving(
                 server,
                 move || {
                     let (core, slot, listening) = (core.clone(), slot.clone(), listening.clone());
-                    async move { Ok(start_server(&core, clock, &listening, &slot).await?.0) }
+                    let dnssd = dnssd.clone();
+                    async move {
+                        let started =
+                            start_server(&core, clock, &listening, &slot, dnssd.as_deref()).await;
+                        Ok(started?.0)
+                    }
                 },
                 say,
                 stop.clone(),
@@ -833,9 +875,17 @@ fn run(run: Run) -> Result<(), String> {
         // The engine first: it withdraws the sends and fades the sound out.
         engine.stop();
         print_new(&core, seen);
+        // The announcement is withdrawn as the server's future is dropped.
         serving.abort();
-        Ok(())
-    })
+        if let Some(browsing) = browsing {
+            browsing.abort();
+        }
+        Ok::<(), String>(())
+    })?;
+    // The last handle of the multicast DNS engine is dropped here, off the runtime: it waits
+    // while the goodbyes go out (anyway-dns: at most 1.5 s).
+    drop(dnssd);
+    Ok(())
 }
 
 fn main() -> ExitCode {
@@ -894,6 +944,14 @@ mod tests {
         assert!(run.patch.is_none() && run.device.is_none());
         assert!(run.input_device.is_none());
         assert_eq!(run.send_rules(), SendRules::default());
+        assert!(!run.no_announce, "announced unless asked not to");
+        let Command::Run(quiet) = parse(&["run", "--interface", "192.0.2.10", "--no-announce"])
+            .unwrap()
+            .command
+        else {
+            panic!("not run")
+        };
+        assert!(quiet.no_announce);
     }
 
     #[test]
@@ -1166,7 +1224,7 @@ mod tests {
                 },
                 &path,
                 vec!["device: \"Example\"".to_string()],
-                &slot,
+                (&slot, None),
                 (&mut out, &mut err),
             )
             .await

@@ -95,6 +95,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "anyway-control-discovery"
+version = "0.1.0-alpha.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0ed9161faf9d56b6387de8fe767e4d6ec4c82e0b7ff9158a7db526629fa662a9"
+dependencies = [
+ "anyway-control-device",
+ "anyway-control-model",
+ "anyway-control-net",
+ "anyway-dns",
+ "tokio",
+]
+
+[[package]]
 name = "anyway-control-model"
 version = "0.1.0-alpha.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -152,6 +165,7 @@ dependencies = [
 name = "anyway-route-cli"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "anyway-control-discovery",
  "anyway-control-net",
  "anyway-route",
  "anyway-stream",
