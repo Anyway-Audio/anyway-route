@@ -90,6 +90,7 @@ fn playing() -> Report {
         failed: None,
         delay_ms: Some(2.0),
         counters: [0; 4],
+        second_path: SecondPath::None,
     }
 }
 
@@ -185,6 +186,7 @@ impl Sim {
             stream: s.clone(),
             key: key.to_string(),
             identity: identity.map(str::to_string),
+            second: None,
         };
         self.call(|r, now| r.found(now, sighting))
     }
@@ -251,6 +253,7 @@ fn a_restart_joins_the_stored_description_at_once() {
         Action::Join {
             id: 1,
             stream: s.clone(),
+            second: None,
             wait_for_ptp_ms: PTP_WAIT_MS,
             stream_clock: false,
         }
@@ -1502,6 +1505,7 @@ fn a_lock_arriving_on_the_stream_clock_rejoins_on_ptp() {
     assert!(acts.contains(&Action::Join {
         id: 1,
         stream: s.clone(),
+        second: None,
         wait_for_ptp_ms: 0,
         stream_clock: false,
     }));
@@ -1580,6 +1584,7 @@ fn a_lost_lock_is_holdover_and_after_a_minute_the_stream_clock() {
     assert!(acts.contains(&Action::Join {
         id: 1,
         stream: s.clone(),
+        second: None,
         wait_for_ptp_ms: 0,
         stream_clock: true,
     }));
@@ -1700,24 +1705,374 @@ fn a_removed_subscription_is_left() {
 
 // Rule 14
 
-#[test]
-fn a_second_path_is_flagged_once_and_the_first_is_run() {
-    let s = stream("Desk Mix", "239.10.0.1", 5004);
-    let other = stream("Desk Mix", "239.20.0.1", 5004);
-    let mut two = sub(1, "Desk Mix", Some(&s));
+/// Subscription 1 to `first`, with a second path described as `second` (None: no description).
+fn two_paths(first: &StreamInfo, second: Option<&StreamInfo>) -> Subscription {
+    let mut two = sub(1, &first.name, Some(first));
+    two.redundant_set = 7;
     two.paths.push(PathEntry {
         endpoint: 2,
-        sdp: Some(other.to_sdp()),
+        sdp: second.map(StreamInfo::to_sdp),
     });
-    let mut sim = sim(&[two.clone()]);
+    two
+}
+
+fn seconds(acts: &[Action]) -> Vec<Option<&StreamInfo>> {
+    acts.iter()
+        .filter_map(|a| match a {
+            Action::Join { second, .. } => Some(second.as_ref()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Both paths played; whether each brings the stream.
+fn on_paths(first: bool, second: bool) -> Report {
+    let state = |on| {
+        if on {
+            PathState::Active
+        } else {
+            PathState::Silent
+        }
+    };
+    on_states(state(first), state(second))
+}
+
+fn on_states(first: PathState, second: PathState) -> Report {
+    Report {
+        second_path: SecondPath::Played {
+            paths: [first, second],
+        },
+        ..playing()
+    }
+}
+
+#[test]
+fn a_second_path_is_joined_with_the_first() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let other = stream("Desk Mix", "239.20.0.1", 5004);
+    let mut sim = sim(&[two_paths(&s, Some(&other))]);
     assert_eq!(joins(&sim.start), vec![&s]);
-    assert!(sim.flags(1).second_path_unsupported);
+    assert_eq!(seconds(&sim.start), vec![Some(&other)]);
+    assert!(!sim.flags(1).second_path_not_played);
+    assert!(sim.upsert(&two_paths(&s, Some(&other))).is_empty());
+    sim.report(1, on_paths(true, true));
+    let flags = sim.flags(1);
+    assert!(!flags.second_path_not_played && !flags.first_path_down && !flags.second_path_down);
+    assert_eq!(sim.fine(1), Fine::Receiving);
+}
+
+#[test]
+fn a_second_path_that_cannot_be_read_is_flagged_and_the_first_is_joined_alone() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let mut sim = sim(&[two_paths(&s, None)]);
+    assert_eq!(joins(&sim.start), vec![&s]);
+    assert_eq!(seconds(&sim.start), vec![None]);
+    assert!(sim.flags(1).second_path_not_played);
     assert!(said(&sim.start, 1)
         .unwrap()
-        .contains("second path not yet supported"));
-    assert!(sim.upsert(&two).is_empty(), "said once");
+        .contains("second path not played: its description cannot be read"));
+    assert!(sim.upsert(&two_paths(&s, None)).is_empty(), "said once");
+}
+
+#[test]
+fn a_second_path_the_runner_cannot_take_is_flagged_until_it_is_played() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let other = stream("Desk Mix", "239.20.0.1", 5004);
+    let mut sim = sim(&[two_paths(&s, Some(&other))]);
+    let refused = Report {
+        second_path: SecondPath::NotPlayed("leg 2 differs from the first in its channels".into()),
+        ..playing()
+    };
+    let acts = sim.report(1, refused.clone());
+    assert!(sim.flags(1).second_path_not_played);
+    assert!(said(&acts, 1)
+        .unwrap()
+        .contains("second path not played: leg 2 differs from the first in its channels"));
+    assert!(sim.report(1, refused).is_empty(), "said once");
+    let acts = sim.report(1, on_paths(true, true));
+    assert!(!sim.flags(1).second_path_not_played);
+    assert_eq!(said(&acts, 1), Some("second path played"));
+    // A report without a session changes nothing of it.
+    let held = Report {
+        joined: false,
+        packet_age_ms: None,
+        playing: false,
+        second_path: SecondPath::None,
+        ..playing()
+    };
+    sim.report(1, held);
+    assert!(!sim.flags(1).second_path_not_played);
+}
+
+#[test]
+fn a_path_that_brings_nothing_for_a_second_is_down_and_back_at_once() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let other = stream("Desk Mix", "239.20.0.1", 5004);
+    let mut sim = sim(&[two_paths(&s, Some(&other))]);
+    sim.report(1, on_paths(true, true));
+    sim.now = 1_000;
+    sim.report(1, on_paths(true, false));
+    sim.now = 1_000 + PATH_DOWN_MS - 1;
+    sim.report(1, on_paths(true, false));
+    assert!(!sim.flags(1).second_path_down, "not before PATH_DOWN_MS");
+    sim.now = 1_000 + PATH_DOWN_MS;
+    let acts = sim.report(1, on_paths(true, false));
+    assert!(sim.flags(1).second_path_down);
+    assert_eq!(said(&acts, 1), Some("path 2 down"));
+    assert_eq!(sim.fine(1), Fine::Receiving, "the stream is still received");
+    // Neither path bringing it is the stream missing, not a path: the flags stay as they were.
+    sim.now = 3_000;
+    assert!(sim.report(1, on_paths(false, false)).is_empty());
+    assert!(sim.flags(1).second_path_down);
+    sim.now = 3_050;
+    let acts = sim.report(1, on_paths(true, true));
+    assert!(!sim.flags(1).second_path_down);
+    assert_eq!(said(&acts, 1), Some("path 2 back"));
+    // The first path down, a blip shorter than PATH_DOWN_MS says nothing.
+    sim.now = 4_000;
+    sim.report(1, on_paths(false, true));
+    sim.now = 4_500;
+    assert!(sim.report(1, on_paths(true, true)).is_empty());
+    sim.now = 5_000;
+    sim.report(1, on_paths(false, true));
+    sim.now = 5_000 + PATH_DOWN_MS;
+    let acts = sim.report(1, on_paths(false, true));
+    assert!(sim.flags(1).first_path_down && !sim.flags(1).second_path_down);
+    assert_eq!(said(&acts, 1), Some("path 1 down"));
+    // The second going down brings the first back at once; the second is down only after
+    // PATH_DOWN_MS.
+    sim.now = 7_000;
+    sim.report(1, on_paths(true, false));
+    sim.now = 7_000 + PATH_DOWN_MS;
+    let acts = sim.report(1, on_paths(true, false));
+    assert!(!sim.flags(1).first_path_down);
+    assert!(sim.flags(1).second_path_down);
+    assert!(said(&acts, 1).unwrap().contains("path 2 down"));
+    // Leaving ends the watch, and says so.
+    let mut off = two_paths(&s, Some(&other));
+    off.enabled = false;
+    let acts = sim.upsert(&off);
+    assert_eq!(leaves(&acts), 1);
+    assert!(!sim.flags(1).second_path_down);
+    assert!(said(&acts, 1).unwrap().contains("path 2 no longer watched"));
+}
+
+#[test]
+fn a_second_path_added_or_removed_while_joined_joins_again() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let other = stream("Desk Mix", "239.20.0.1", 5004);
+    let one = sub(1, "Desk Mix", Some(&s));
+    let mut sim = sim(std::slice::from_ref(&one));
+    assert_eq!(seconds(&sim.start), vec![None]);
     sim.report(1, playing());
-    assert!(sim.flags(1).second_path_unsupported);
+    let acts = sim.upsert(&two_paths(&s, Some(&other)));
+    assert_eq!(joins(&acts), vec![&s]);
+    assert_eq!(seconds(&acts), vec![Some(&other)]);
+    sim.report(1, on_paths(true, false));
+    sim.now = PATH_DOWN_MS;
+    sim.report(1, on_paths(true, false));
+    assert!(sim.flags(1).second_path_down);
+    // Removed: joined again on the first alone, its flags gone with it.
+    let acts = sim.upsert(&one);
+    assert_eq!(seconds(&acts), vec![None]);
+    assert!(!sim.flags(1).second_path_down);
+    assert_eq!(said(&acts, 1), Some("second path removed"));
+    assert!(sim.upsert(&one).is_empty());
+}
+
+#[test]
+fn the_second_path_takes_its_format_from_the_first_and_its_address_from_the_stored_one() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    // Stored when the sender had another offset, payload type and name; only its address is used.
+    let old = StreamInfo {
+        name: "Old Desk Mix".into(),
+        media_clock_offset: Some(1234),
+        payload_type: 98,
+        ..stream("Desk Mix", "239.20.0.1", 5006)
+    };
+    let sim = sim(&[two_paths(&s, Some(&old))]);
+    let expect = StreamInfo {
+        destination: "239.20.0.1".parse().unwrap(),
+        port: 5006,
+        ..s.clone()
+    };
+    assert_eq!(seconds(&sim.start), vec![Some(&expect)]);
+    assert!(!sim.flags(1).second_path_not_played);
+}
+
+impl Sim {
+    /// An `a=group:DUP` announcement by host 10 of `first` and `second`.
+    fn found_dup(&mut self, first: &StreamInfo, second: &StreamInfo) -> Vec<Action> {
+        let sighting = Sighting {
+            stream: first.clone(),
+            key: key(10, first.session_id),
+            identity: None,
+            second: Some(second.clone()),
+        };
+        self.call(|r, now| r.found(now, sighting))
+    }
+}
+
+#[test]
+fn the_announced_second_path_is_followed_and_stored_once_it_brings_the_stream() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let stored = stream("Desk Mix", "239.20.0.1", 5004);
+    let mut sim = sim(&[two_paths(&s, Some(&stored))]);
+    sim.report(1, on_paths(true, true));
+    // The sender restarts: a new version, the first section where it was, the second at a new
+    // group and with a new offset on both.
+    let first = StreamInfo {
+        session_version: 2,
+        media_clock_offset: Some(99),
+        ..s.clone()
+    };
+    let moved = StreamInfo {
+        session_version: 2,
+        media_clock_offset: Some(99),
+        ..stream("Desk Mix", "239.30.0.1", 5004)
+    };
+    let acts = sim.found_dup(&first, &moved);
+    assert_eq!(seconds(&acts), vec![Some(&moved)], "{acts:?}");
+    // Not stored on hope: only once the second path brings the stream.
+    assert!(!acts
+        .iter()
+        .any(|a| matches!(a, Action::RememberSecond { .. })));
+    let acts = sim.report(1, on_paths(true, false));
+    assert!(!acts
+        .iter()
+        .any(|a| matches!(a, Action::RememberSecond { .. })));
+    let acts = sim.report(1, on_paths(true, true));
+    assert_eq!(
+        acts.iter()
+            .filter(
+                |a| matches!(a, Action::RememberSecond { id: 1, sdp } if *sdp == moved.to_sdp())
+            )
+            .count(),
+        1,
+        "{acts:?}"
+    );
+    assert!(
+        sim.report(1, on_paths(true, true)).is_empty(),
+        "stored once"
+    );
+    // The same announcement again changes nothing.
+    assert!(seconds(&sim.found_dup(&first, &moved)).is_empty());
+    // A subscription with one path does not take an announced second.
+    let one = sub(2, "Stage Mix", None);
+    let mut sim = self::sim(&[one]);
+    let stage = stream("Stage Mix", "239.40.0.1", 5004);
+    let acts = sim.found_dup(&stage, &stream("Stage Mix", "239.41.0.1", 5004));
+    assert_eq!(seconds(&acts), vec![None]);
+}
+
+#[test]
+fn a_new_version_of_the_announced_second_path_joins_again_only_when_its_reception_changes() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let stored = stream("Desk Mix", "239.20.0.1", 5004);
+    let mut sim = sim(&[two_paths(&s, Some(&stored))]);
+    sim.report(1, on_paths(true, true));
+    let announced = stream("Desk Mix", "239.30.0.1", 5004);
+    assert_eq!(
+        seconds(&sim.found_dup(&s, &announced)),
+        vec![Some(&announced)]
+    );
+    sim.report(1, on_paths(true, true));
+    // The sender redescribes for a new grandmaster: a new version and reference clock on both
+    // sections, nothing a receiver of either path needs. No join again.
+    let other_gm = RefClock::Ptp {
+        grandmaster: ClockIdentity([0x02, 0, 0, 0xff, 0xfe, 0, 0, 0x02]),
+        domain: 0,
+    };
+    let bump = |st: &StreamInfo| StreamInfo {
+        session_version: 2,
+        ref_clock: other_gm.clone(),
+        ..st.clone()
+    };
+    let acts = sim.found_dup(&bump(&s), &bump(&announced));
+    assert!(joins(&acts).is_empty(), "{acts:?}");
+    assert_eq!(leaves(&acts), 0, "{acts:?}");
+    // A new group for the second path does join again, there.
+    let moved = StreamInfo {
+        session_version: 3,
+        ..bump(&stream("Desk Mix", "239.31.0.1", 5004))
+    };
+    let acts = sim.found_dup(
+        &StreamInfo {
+            session_version: 3,
+            ..bump(&s)
+        },
+        &moved,
+    );
+    assert_eq!(seconds(&acts), vec![Some(&moved)], "{acts:?}");
+}
+
+#[test]
+fn a_remap_after_the_second_path_was_stored_only_feeds_again() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let stored = stream("Desk Mix", "239.20.0.1", 5004);
+    let mut sim = sim(&[two_paths(&s, Some(&stored))]);
+    sim.report(1, on_paths(true, true));
+    let announced = stream("Desk Mix", "239.30.0.1", 5004);
+    sim.found_dup(&s, &announced);
+    let acts = sim.report(1, on_paths(true, true));
+    let sdp = acts
+        .iter()
+        .find_map(|a| match a {
+            Action::RememberSecond { sdp, .. } => Some(sdp.clone()),
+            _ => None,
+        })
+        .expect("stored");
+    // The patch as Core holds it after storing, then a controller's remap.
+    let mut patched = two_paths(&s, Some(&stored));
+    patched.paths[1].sdp = Some(sdp);
+    patched.map = vec![MapEntry {
+        output: 2,
+        channel: 1,
+    }];
+    let acts = sim.upsert(&patched);
+    assert_eq!(
+        acts.iter()
+            .filter(|a| matches!(a, Action::Refeed { id: 1 }))
+            .count(),
+        1,
+        "{acts:?}"
+    );
+    assert!(joins(&acts).is_empty(), "{acts:?}");
+}
+
+#[test]
+fn a_path_that_disagrees_is_said_so() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let other = stream("Desk Mix", "239.20.0.1", 5004);
+    let mut sim = sim(&[two_paths(&s, Some(&other))]);
+    sim.report(1, on_paths(true, true));
+    sim.now = 100;
+    sim.report(1, on_states(PathState::Active, PathState::Disagrees));
+    sim.now = 100 + PATH_DOWN_MS;
+    let acts = sim.report(1, on_states(PathState::Active, PathState::Disagrees));
+    assert!(sim.flags(1).second_path_down);
+    assert_eq!(
+        said(&acts, 1),
+        Some("path 2 down: what it brings disagrees with path 1")
+    );
+}
+
+#[test]
+fn a_rename_keeps_the_second_path() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let other = stream("Desk Mix", "239.20.0.1", 5004);
+    let mut sim = sim(&[two_paths(&s, Some(&other))]);
+    let mut renamed = two_paths(&s, Some(&other));
+    renamed.name = "Desk Mix B".into();
+    renamed.paths[0].sdp = Some(
+        StreamInfo {
+            name: "Desk Mix B".into(),
+            ..s.clone()
+        }
+        .to_sdp(),
+    );
+    sim.upsert(&renamed);
+    assert!(!sim.flags(1).second_path_not_played);
 }
 
 // Rule 15
@@ -1827,6 +2182,7 @@ fn a_new_session_whose_first_report_has_the_lock_rejoins_on_ptp() {
         acts.contains(&Action::Join {
             id: 1,
             stream: moved.clone(),
+            second: None,
             wait_for_ptp_ms: PTP_WAIT_MS,
             stream_clock: false,
         }),
@@ -1940,6 +2296,7 @@ fn a_join_held_for_ptp_stays_found_until_its_session_starts() {
         failed: None,
         delay_ms: None,
         counters: [0; 4],
+        second_path: SecondPath::None,
     };
     for ms in (0..=PTP_WAIT_MS).step_by(500) {
         sim.now = ms;

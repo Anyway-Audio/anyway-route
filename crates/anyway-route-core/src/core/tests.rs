@@ -11,7 +11,7 @@ use anyway_stream_proto::sdp::{RefClock, StreamInfo};
 
 use super::*;
 use crate::patch::{Format, PathEntry, SEND_PORT};
-use crate::resolve::Fine;
+use crate::resolve::{Fine, SecondPath};
 use crate::send_state::{Close, SendClock, SendFine, RETRY_MS, STALL_MS};
 
 struct Dir(PathBuf);
@@ -102,6 +102,7 @@ fn sighting(name: &str) -> Sighting {
         stream: stream(name),
         key: "sap 192.0.2.10 1".to_string(),
         identity: None,
+        second: None,
     }
 }
 
@@ -118,6 +119,7 @@ fn heard(age: u64) -> Report {
         failed: None,
         delay_ms: Some(2.0),
         counters: [0; 4],
+        second_path: SecondPath::None,
     }
 }
 
@@ -548,7 +550,8 @@ fn a_second_path_is_saved_flagged_and_removed() {
     assert_eq!(c.add_path(2, 2_000, 1, Some(sdp.clone())), Ok(2));
     assert_eq!(saved(&d), *c.patch());
     assert_eq!(saved(&d).subscriptions[0].paths[1].sdp, Some(sdp));
-    assert!(c.state(1).unwrap().flags.second_path_unsupported);
+    // Its description can be read: it is played with the first, so no flag is up.
+    assert!(!c.state(1).unwrap().flags.second_path_not_played);
     assert!(c.take_notices().contains(&Notice::Endpoints));
     assert_eq!(
         c.add_path(3, 3_000, 7, None),
@@ -557,13 +560,20 @@ fn a_second_path_is_saved_flagged_and_removed() {
 
     c.remove_path(4, 4_000, 2).unwrap();
     assert_eq!(saved(&d).subscriptions[0].paths.len(), 1);
-    assert!(!c.state(1).unwrap().flags.second_path_unsupported);
+    assert!(!c.state(1).unwrap().flags.second_path_not_played);
     assert!(c.take_notices().contains(&Notice::Endpoints));
     assert_eq!(
         c.remove_path(5, 5_000, 2),
         Err(Refused::Patch(PatchError::UnknownId(2)))
     );
     assert_eq!(c.patch().next_id(), 3);
+
+    // A second path with no description it can read is stored, flagged not played, and the
+    // flag goes with it.
+    assert_eq!(c.add_path(6, 6_000, 1, None), Ok(3));
+    assert!(c.state(1).unwrap().flags.second_path_not_played);
+    c.remove_path(7, 7_000, 3).unwrap();
+    assert!(!c.state(1).unwrap().flags.second_path_not_played);
 }
 
 #[test]

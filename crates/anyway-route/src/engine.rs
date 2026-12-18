@@ -137,6 +137,7 @@ fn action_id(action: &Action) -> u32 {
         | Action::Leave { id }
         | Action::Refeed { id }
         | Action::Remember { id, .. }
+        | Action::RememberSecond { id, .. }
         | Action::Changed { id, .. }
         | Action::Say { id, .. } => *id,
     }
@@ -144,14 +145,19 @@ fn action_id(action: &Action) -> u32 {
 
 /// Gives the core what discovery found, keyed by announcement (see Sighting), for the resolver
 /// and for the send machine (whose sends' addresses another origin may announce). The streams
-/// of one announcement come one after another, all under its key. The resolver takes only the
-/// first, since only a first path is run and the others (a redundant second path, say) are not
-/// rivals for its name; the send machine is given all of them at once, since another origin's
-/// stream at a send's address is a clash whichever stream of its announcement it is. Every
-/// Lost, a time-out included, is a withdrawal to the send machine.
+/// of one announcement come one after another, all under its key. The resolver is given the
+/// first, with (rule 14) the next one of the same name at another address as its second path
+/// (an `a=group:DUP` description), since the others are not rivals for its name; the send
+/// machine is given all of them at once, since another origin's stream at a send's address is a
+/// clash whichever stream of its announcement it is. Every Lost, a time-out included, is a
+/// withdrawal to the send machine.
 pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<StreamEvent>) {
     let mut streams: Vec<Announced> = Vec::new();
-    let flush = |core: &mut Core, streams: &mut Vec<Announced>| {
+    let mut sighting: Option<Sighting> = None;
+    let flush = |core: &mut Core, streams: &mut Vec<Announced>, sighting: &mut Option<Sighting>| {
+        if let Some(sighting) = sighting.take() {
+            core.found(now_ms, unix_ms, sighting);
+        }
         if let Some(key) = streams.first().map(|a| a.key.clone()) {
             core.send_announced_streams(now_ms, unix_ms, &key, std::mem::take(streams));
         }
@@ -161,27 +167,34 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
         if streams.first().is_some_and(|a| a.key != key)
             || matches!(event, StreamEvent::Lost { .. })
         {
-            flush(core, &mut streams);
+            flush(core, &mut streams, &mut sighting);
         }
         match event {
             StreamEvent::Found { stream, .. } => {
-                let first = streams.is_empty();
                 streams.push(Announced {
                     key: key.clone(),
                     session_id: stream.session_id,
                     group: stream.destination,
                     port: stream.port,
                 });
-                if first {
-                    core.found(
-                        now_ms,
-                        unix_ms,
-                        Sighting {
+                match sighting.as_mut() {
+                    None => {
+                        sighting = Some(Sighting {
                             stream,
                             key,
                             identity: None,
-                        },
-                    );
+                            second: None,
+                        })
+                    }
+                    Some(first)
+                        if first.second.is_none()
+                            && stream.name == first.stream.name
+                            && (stream.destination, stream.port)
+                                != (first.stream.destination, first.stream.port) =>
+                    {
+                        first.second = Some(stream);
+                    }
+                    Some(_) => {}
                 }
             }
             StreamEvent::Lost { .. } => {
@@ -199,7 +212,7 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
             _ => {}
         }
     }
-    flush(core, &mut streams);
+    flush(core, &mut streams, &mut sighting);
 }
 
 /// A resolver action, with the feed map of the subscription it is for.
@@ -1037,6 +1050,7 @@ mod tests {
             failed: None,
             delay_ms: Some(2.0),
             counters: [0; 4],
+            second_path: anyway_route_core::resolve::SecondPath::None,
         }
     }
 

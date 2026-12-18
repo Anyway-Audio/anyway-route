@@ -45,6 +45,23 @@
 //!   subscription falls silent, the older one is replaced then, and the ordinary rule 7 move
 //!   follows the newer (within rule 7's 30 s limit). Sources from different announcers, and
 //!   RAVENNA sources, are never replaced so.
+//! - **Rule 14, a second path.** A subscription with two paths is joined on both, as one stream
+//!   sent twice (SMPTE ST 2022-7). The first path is the stream the rules above find. The second
+//!   is the second section for the same stream in the announcement the first follows (an
+//!   `a=group:DUP` description), when it has one: so a sender that moves or redescribes its
+//!   second path is followed, and a new version that changes only its second section joins
+//!   again. Else it is the stored second path's address (destination, port, ttl, source) with
+//!   the rest of the first path's description, so the two always agree in format; its name is
+//!   not looked at, so a rename keeps it. A second path with no description that can be read
+//!   is not joined (the flag "second path not played" is up and the first is joined alone). An
+//!   announced second path is stored (RememberSecond) once it brings the stream, as a move of
+//!   the first is. A second path added, changed or removed while joined is taken by joining
+//!   again. When the runner cannot take both, it says why, the flag is up, and the session runs
+//!   on one path while the runner tries both again. While both are played, a path that brings
+//!   nothing for [`PATH_DOWN_MS`] while the other brings the stream is said to be down (with the
+//!   reason when what it brings disagrees with the other path), and back as soon as it brings
+//!   it again; when neither brings it the stream is missing (rule 9), and the paths' flags are
+//!   left as they were.
 
 use std::collections::BTreeMap;
 
@@ -69,6 +86,9 @@ const CLOCK_CHANGED_MS: u64 = 10_000;
 pub const REJOIN_MISSING_MS: u64 = 30_000;
 /// Rule 16: the most sources held; a new one past this is not looked at.
 pub const MAX_SOURCES: usize = 1024;
+/// Rule 14: how long one path of two brings nothing while the other brings the stream before
+/// it is said to be down.
+pub const PATH_DOWN_MS: u64 = 1_000;
 
 /// Rule 17: the announcer part of a SAP key ("sap <host> <session id>"), None for other keys.
 fn sap_announcer(key: &str) -> Option<&str> {
@@ -115,9 +135,16 @@ pub struct Flags {
     pub clock_holdover: bool,
     pub clock_changed: bool,
     pub stream_clock: bool,
-    pub second_path_unsupported: bool,
+    /// Rule 14: a second path is stored but not played (its description cannot be read, or
+    /// the session could not take it).
+    pub second_path_not_played: bool,
     /// Rule 6: another source has the name, and the stream being received is kept.
     pub name_conflict: bool,
+    /// Rule 14: both paths are played and the first has brought nothing for [`PATH_DOWN_MS`]
+    /// while the second brings the stream.
+    pub first_path_down: bool,
+    /// Rule 14: the same for the second path.
+    pub second_path_down: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -142,6 +169,10 @@ pub struct Sighting {
     pub stream: StreamInfo,
     pub key: String,
     pub identity: Option<String>,
+    /// Rule 14: the announcement's second section for the same stream (an `a=group:DUP`
+    /// description, SMPTE ST 2022-7), when it has one: the stream's second path as its sender
+    /// describes it now.
+    pub second: Option<StreamInfo>,
 }
 
 /// Why a session is timed by the stream's own clock.
@@ -178,6 +209,33 @@ pub struct Report {
     pub delay_ms: Option<f32>,
     /// Lost packets, late packets, gaps played, resyncs.
     pub counters: [u64; 4],
+    /// Rule 14: what became of a second path the join asked for.
+    pub second_path: SecondPath,
+}
+
+/// Rule 14: a session's second path, as the runner saw it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum SecondPath {
+    /// None was asked for, or there is no session.
+    #[default]
+    None,
+    /// One was asked for, and the session runs on the first path only, for this reason.
+    NotPlayed(String),
+    /// Both paths are received (SMPTE ST 2022-7) and played as one stream; how each is doing
+    /// now (first, second).
+    Played { paths: [PathState; 2] },
+}
+
+/// Rule 14: how one of two paths is doing, as the runner saw it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathState {
+    /// It brings the stream.
+    Active,
+    /// It brings nothing (never heard, or not lately).
+    Silent,
+    /// It brings packets the merge leaves out: another stream, or copies whose bytes disagree
+    /// with the other path's.
+    Disagrees,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -186,6 +244,9 @@ pub enum Action {
     Join {
         id: u32,
         stream: StreamInfo,
+        /// Rule 14: the second path's stream, to receive with the first as one (SMPTE ST
+        /// 2022-7), when the subscription has a second path whose description can be read.
+        second: Option<StreamInfo>,
         wait_for_ptp_ms: u64,
         stream_clock: bool,
     },
@@ -205,6 +266,11 @@ pub enum Action {
         name: Option<String>,
         last_ptp: Option<bool>,
     },
+    /// Rule 14: store this as the second path's description (`paths[1]`).
+    RememberSecond {
+        id: u32,
+        sdp: String,
+    },
     /// The state shown changed.
     Changed {
         id: u32,
@@ -222,6 +288,8 @@ struct Source {
     key: String,
     stream: StreamInfo,
     identity: Option<String>,
+    /// Rule 14: its description's second section for the stream (see Sighting).
+    second: Option<StreamInfo>,
     /// When it was last sighted, in sightings: a higher number is newer.
     seen: u64,
     /// Rule 17: when its key was first sighted; a new version does not change it.
@@ -231,6 +299,10 @@ struct Source {
 /// The session the runner holds for a subscription.
 struct Joined {
     stream: StreamInfo,
+    /// Rule 14: the second section of the announcement it follows, when it has one.
+    announced_second: Option<StreamInfo>,
+    /// Rule 14: the second path joined with it, if any.
+    second: Option<StreamInfo>,
     /// The unit it came from, when known.
     identity: Option<String>,
     /// The announcement it follows; None when joined from the stored description alone.
@@ -259,6 +331,13 @@ struct Sub {
     last_ptp: bool,
     map: Vec<MapEntry>,
     two_paths: bool,
+    /// Rule 14: what `paths[1].sdp` parses to (its name is not looked at).
+    second: Option<StreamInfo>,
+    /// Rule 14: set by update when `second` changed, for upsert to join again.
+    second_changed: bool,
+    /// Rule 14: the path (0 first, 1 second) that brings nothing while the other brings the
+    /// stream, and since when.
+    path_down: Option<(usize, u64)>,
     /// paths[0].sdp, and what it parses to; both None if it does not parse.
     stored_sdp: Option<String>,
     stored: Option<StreamInfo>,
@@ -303,6 +382,9 @@ impl Sub {
             last_ptp: false,
             map: Vec::new(),
             two_paths: false,
+            second: None,
+            second_changed: false,
+            path_down: None,
             stored_sdp: None,
             stored: None,
             joined: None,
@@ -355,16 +437,44 @@ impl Sub {
                 self.misfit_seen = None;
             }
         }
-        // Rule 14: only the first path is run.
-        self.set_flag(
-            |f| &mut f.second_path_unsupported,
-            self.two_paths,
-            if self.two_paths {
-                "second path not yet supported"
-            } else {
-                "second path removed"
-            },
-        );
+        // Rule 14: a second path is received with the first when its description can be read.
+        // Its name is not looked at: only its address is used, so a rename keeps it.
+        let second = if self.two_paths {
+            s.paths
+                .get(1)
+                .and_then(|p| p.sdp.as_deref())
+                .and_then(|t| Sdp::parse(t).ok())
+                .and_then(|d| d.streams().into_iter().next())
+        } else {
+            None
+        };
+        self.second_changed = !same_leg_opt(second.as_ref(), self.second.as_ref());
+        self.second = second;
+        if !self.two_paths {
+            let f = &mut self.state.flags;
+            if f.second_path_not_played || f.first_path_down || f.second_path_down {
+                (
+                    f.second_path_not_played,
+                    f.first_path_down,
+                    f.second_path_down,
+                ) = (false, false, false);
+                self.path_down = None;
+                self.say("second path removed");
+            }
+        } else if self.second.is_none() {
+            self.set_flag(
+                |f| &mut f.second_path_not_played,
+                true,
+                "second path not played: its description cannot be read",
+            );
+        } else if self.second_changed {
+            // Taken at the next join; the runner says if it cannot be.
+            self.set_flag(
+                |f| &mut f.second_path_not_played,
+                false,
+                "second path stored",
+            );
+        }
         renamed
     }
 
@@ -415,15 +525,115 @@ impl Sub {
         self.set_flag(|f| &mut f.clock_holdover, false, "clock holdover ended");
         self.set_flag(|f| &mut f.stream_clock, false, "off the stream's clock");
         self.set_flag(|f| &mut f.clock_changed, false, "clock settled");
+        self.path_down = None;
+        self.set_flag(
+            |f| &mut f.first_path_down,
+            false,
+            "path 1 no longer watched",
+        );
+        self.set_flag(
+            |f| &mut f.second_path_down,
+            false,
+            "path 2 no longer watched",
+        );
     }
 
-    fn join_action(&self, stream: StreamInfo, force_stream_clock: bool) -> Action {
+    /// Rule 14: what the runner saw of the second path.
+    fn second_path_seen(&mut self, seen: &SecondPath, now: u64) {
+        match seen {
+            SecondPath::None => {}
+            SecondPath::NotPlayed(why) => {
+                if !self.state.flags.second_path_not_played {
+                    self.state.flags.second_path_not_played = true;
+                    self.say(format!("second path not played: {why}"));
+                }
+            }
+            SecondPath::Played { paths } => {
+                self.set_flag(
+                    |f| &mut f.second_path_not_played,
+                    false,
+                    "second path played",
+                );
+                let active = paths.map(|p| p == PathState::Active);
+                let down = match active {
+                    [true, true] => None,
+                    [true, false] => Some(1),
+                    [false, true] => Some(0),
+                    // Neither brings it: the stream is missing (rule 9), not one path.
+                    [false, false] => return,
+                };
+                let since = match (down, self.path_down) {
+                    (Some(p), Some((q, t))) if p == q => Some(t),
+                    (Some(p), _) => {
+                        self.path_down = Some((p, now));
+                        Some(now)
+                    }
+                    (None, _) => {
+                        self.path_down = None;
+                        None
+                    }
+                };
+                let long = since.is_some_and(|t| now.saturating_sub(t) >= PATH_DOWN_MS);
+                for (path, pick) in [
+                    (
+                        0,
+                        (|f| &mut f.first_path_down) as fn(&mut Flags) -> &mut bool,
+                    ),
+                    (1, |f| &mut f.second_path_down),
+                ] {
+                    let flag = *pick(&mut self.state.flags);
+                    let is_down = down == Some(path);
+                    if is_down && long && !flag {
+                        let line = match paths[path] {
+                            PathState::Disagrees => format!(
+                                "path {} down: what it brings disagrees with path {}",
+                                path + 1,
+                                2 - path
+                            ),
+                            _ => format!("path {} down", path + 1),
+                        };
+                        self.set_flag(pick, true, &line);
+                    } else if !is_down && flag {
+                        self.set_flag(pick, false, &format!("path {} back", path + 1));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Rule 14: the second path to join with `first`: the second section of the announcement
+    /// followed, when it has one (its sender's description now); else the stored second path's
+    /// address with the rest taken from `first`, so that the two always agree in format.
+    fn leg_two(&self, first: &StreamInfo, announced: Option<&StreamInfo>) -> Option<StreamInfo> {
+        if !self.two_paths {
+            return None;
+        }
+        if let Some(a) = announced {
+            return Some(a.clone());
+        }
+        let stored = self.second.as_ref()?;
+        Some(StreamInfo {
+            destination: stored.destination,
+            port: stored.port,
+            ttl: stored.ttl,
+            source: stored.source,
+            ..first.clone()
+        })
+    }
+
+    fn join_action(
+        &self,
+        stream: StreamInfo,
+        second: Option<StreamInfo>,
+        force_stream_clock: bool,
+    ) -> Action {
         let names_ptp = matches!(
             stream.ref_clock,
             RefClock::Ptp { .. } | RefClock::PtpTraceable
         );
         Action::Join {
             id: self.id,
+            second,
             wait_for_ptp_ms: if self.last_ptp { PTP_WAIT_MS } else { 0 },
             stream_clock: force_stream_clock || !names_ptp,
             stream,
@@ -431,18 +641,23 @@ impl Sub {
     }
 
     /// Joins a stream it was not joined on.
+    #[allow(clippy::too_many_arguments)]
     fn join(
         &mut self,
         acts: &mut Vec<Action>,
         stream: StreamInfo,
+        announced_second: Option<StreamInfo>,
         identity: Option<String>,
         key: Option<String>,
         now: u64,
     ) {
-        acts.push(self.join_action(stream.clone(), false));
+        let second = self.leg_two(&stream, announced_second.as_ref());
+        acts.push(self.join_action(stream.clone(), second.clone(), false));
         self.end_session_clock();
         self.joined = Some(Joined {
             stream,
+            announced_second,
+            second,
             identity,
             key,
             at_ms: now,
@@ -506,7 +721,12 @@ impl Sub {
         j.at_ms = now;
         j.unlocked_since_ms = None;
         let stream = j.stream.clone();
-        acts.push(self.join_action(stream, force_stream_clock));
+        let announced = j.announced_second.clone();
+        let second = self.leg_two(&stream, announced.as_ref());
+        if let Some(j) = self.joined.as_mut() {
+            j.second = second.clone();
+        }
+        acts.push(self.join_action(stream, second, force_stream_clock));
     }
 
     /// Rule 12: stores which clock it was last timed by.
@@ -628,6 +848,25 @@ fn same_address(a: &StreamInfo, b: &StreamInfo) -> bool {
 }
 
 /// What a session must be restarted for at the same address.
+/// Rule 14: whether two descriptions of a path are received alike: the same address, format,
+/// media clock offset and source. A new version, origin or reference clock alone is not a
+/// change of the path.
+fn same_leg(a: &StreamInfo, b: &StreamInfo) -> bool {
+    same_address(a, b)
+        && same_format(a, b)
+        && a.media_clock_offset == b.media_clock_offset
+        && a.source == b.source
+}
+
+/// Rule 14: `same_leg` for paths that may be absent.
+fn same_leg_opt(a: Option<&StreamInfo>, b: Option<&StreamInfo>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => same_leg(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 fn same_format(a: &StreamInfo, b: &StreamInfo) -> bool {
     a.encoding == b.encoding
         && a.sample_rate == b.sample_rate
@@ -890,7 +1129,7 @@ fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mu
                     sub.note_left(now);
                     sub.leave(acts);
                     let identity = sub.identity.clone();
-                    sub.join(acts, stored, identity, None, now);
+                    sub.join(acts, stored, None, identity, None, now);
                     sub.set_fine(Fine::Found, "joining the last known description");
                 }
             }
@@ -989,7 +1228,14 @@ fn follow(sub: &mut Sub, source: &Source, why: Why, now: u64, acts: &mut Vec<Act
     let key = Some(source.key.clone());
     match sub.joined.as_mut() {
         None => {
-            sub.join(acts, stream, source.identity.clone(), key, now);
+            sub.join(
+                acts,
+                stream,
+                source.second.clone(),
+                source.identity.clone(),
+                key,
+                now,
+            );
             sub.set_fine(Fine::Found, "found");
         }
         // Rule 7: it moved.
@@ -998,7 +1244,14 @@ fn follow(sub: &mut Sub, source: &Source, why: Why, now: u64, acts: &mut Vec<Act
             let line = format!("moved to {}:{}", stream.destination, stream.port);
             sub.note_left(now);
             sub.leave(acts);
-            sub.join(acts, stream, source.identity.clone(), key, now);
+            sub.join(
+                acts,
+                stream,
+                source.second.clone(),
+                source.identity.clone(),
+                key,
+                now,
+            );
             match sub.streak.as_mut() {
                 // Back to an address already moved to in this streak: still missing.
                 Some(streak) if streak.moved_said.contains(&to) => {
@@ -1032,14 +1285,23 @@ fn follow(sub: &mut Sub, source: &Source, why: Why, now: u64, acts: &mut Vec<Act
                 || !same_format(&j.stream, &stream) =>
         {
             j.stream = stream;
+            j.announced_second = source.second.clone();
             j.identity = source.identity.clone();
             j.key = key;
             sub.restart(acts, now, false);
         }
-        // Rule 2: the same stream; a new version restarts nothing.
+        // Rule 2: the same stream; a new version restarts nothing, unless (rule 14) the second
+        // path it announces changed for a subscription with two paths.
         Some(j) => {
             j.stream = stream;
             j.key = key;
+            // Only what changes how the second path is received joins again; a new version, origin
+            // or reference clock alone is kept without a restart.
+            let leg_changed = !same_leg_opt(j.announced_second.as_ref(), source.second.as_ref());
+            j.announced_second = source.second.clone();
+            if leg_changed && sub.two_paths {
+                sub.restart(acts, now, false);
+            }
         }
     }
     if moving {
@@ -1087,6 +1349,7 @@ impl Resolver {
             stream,
             key,
             identity,
+            second,
         } = sighting;
         self.sightings += 1;
         let seen = self.sightings;
@@ -1096,6 +1359,7 @@ impl Resolver {
             Some(s) => {
                 s.stream = stream;
                 s.identity = identity;
+                s.second = second;
                 s.seen = seen;
             }
             None if full => {
@@ -1114,6 +1378,7 @@ impl Resolver {
                 key,
                 stream,
                 identity,
+                second,
                 seen,
                 first_seen: seen,
             }),
@@ -1194,9 +1459,33 @@ impl Resolver {
         };
         sub.state.delay_ms = report.delay_ms;
         sub.state.counters = report.counters;
-        let Some(j) = sub.joined.as_mut() else {
+        if sub.joined.is_none() {
             return self.finish(acts);
-        };
+        }
+        if report.joined {
+            sub.second_path_seen(&report.second_path, now_ms);
+            // Rule 14: a second path joined from the announcement is stored once it brings the
+            // stream, as a move of the first is (rule 7).
+            let joined_second = sub.joined.as_ref().and_then(|j| j.second.clone());
+            let brings = matches!(
+                report.second_path,
+                SecondPath::Played {
+                    paths: [_, PathState::Active]
+                }
+            );
+            if let (true, Some(second)) = (brings, joined_second) {
+                if !same_leg_opt(sub.second.as_ref(), Some(&second)) {
+                    let sdp = second.to_sdp();
+                    // Kept as the next parse of the stored text gives it, as `update` reads it.
+                    sub.second = Sdp::parse(&sdp)
+                        .ok()
+                        .and_then(|d| d.streams().into_iter().next())
+                        .or(Some(second));
+                    acts.push(Action::RememberSecond { id: sub.id, sdp });
+                }
+            }
+        }
+        let j = sub.joined.as_mut().expect("joined above");
         let names_ptp = matches!(
             j.stream.ref_clock,
             RefClock::Ptp { .. } | RefClock::PtpTraceable
@@ -1354,6 +1643,9 @@ impl Resolver {
             Some(s) => {
                 if s.update(sub) {
                     s.leave(&mut acts);
+                } else if s.second_changed && s.joined.is_some() {
+                    // Rule 14: a second path added, changed or removed is taken by joining again.
+                    s.restart(&mut acts, now_ms, false);
                 }
             }
             None => {

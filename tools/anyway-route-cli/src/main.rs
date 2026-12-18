@@ -69,6 +69,11 @@ struct Run {
     /// The address of the network interface that carries the audio; AES70 listens on it too
     #[arg(long)]
     interface: Ipv4Addr,
+    /// The address of the network interface a subscription's second path (SMPTE ST 2022-7)
+    /// comes in on, normally on a second network; the --interface address when not given. Not
+    /// saved: only for this run
+    #[arg(long)]
+    second_interface: Option<Ipv4Addr>,
     /// Part of the sound device's name; the patch's device when not given, and saved to the
     /// patch when it differs (the default output when neither names one)
     #[arg(long)]
@@ -578,7 +583,43 @@ fn bring_legacy_patch_forward(
     }
 }
 
+/// The start line for `--second-interface`, or why it is refused: 0.0.0.0 and the
+/// `--interface` address are refused; an address this machine does not have now is taken (the
+/// second network's interface may get its address later; second paths are tried again until
+/// it has), and said.
+fn second_interface_line(
+    second: Option<Ipv4Addr>,
+    first: Ipv4Addr,
+    local: &[Ipv4Addr],
+) -> Result<String, String> {
+    let Some(second) = second else {
+        return Ok(format!("second paths: on {first} (no --second-interface)"));
+    };
+    if second.is_unspecified() || second.is_broadcast() || second.is_multicast() {
+        return Err(format!(
+            "--second-interface {second}: give the address of the second network's interface"
+        ));
+    }
+    if second == first {
+        return Err(format!(
+            "--second-interface {second} is the --interface address: leave it out to receive both paths there"
+        ));
+    }
+    if local.contains(&second) {
+        Ok(format!("second paths: on {second}"))
+    } else {
+        Ok(format!(
+            "second paths: on {second}, which is not an address of this machine now; each second path is tried again until it is"
+        ))
+    }
+}
+
 fn run(run: Run) -> Result<(), String> {
+    let local: Vec<Ipv4Addr> = anyway_stream::net::interfaces()
+        .into_iter()
+        .map(|(_, a)| a)
+        .collect();
+    let second_line = second_interface_line(run.second_interface, run.interface, &local)?;
     let path = run.patch.clone().unwrap_or_else(default_path);
     // Without --patch, a patch file kept where Cielo kept it (this program's old name) is copied
     // to the new place once, and the old file is left alone. Said in the start lines.
@@ -608,6 +649,7 @@ fn run(run: Run) -> Result<(), String> {
     // the devices, the patch file and the address come before the history lines.
     let mut described = Vec::new();
     described.extend(legacy_note);
+    described.push(second_line);
     match (&sound, &device_line) {
         (Ok(_), Some(line)) => described.push(line.clone()),
         (Err(e), _) => described.push(format!("device: not available ({e}); trying again")),
@@ -668,6 +710,7 @@ fn run(run: Run) -> Result<(), String> {
         let mut runner = Runner::new(run.interface, opener(first, device.clone()));
         runner.set_domain(run.domain);
         runner.set_may_serve(!run.no_serve);
+        runner.set_second_interface(run.second_interface);
         let engine = Engine::start(
             core.clone(),
             runner,
@@ -746,6 +789,7 @@ mod tests {
             panic!("not run")
         };
         assert_eq!(run.interface, Ipv4Addr::new(192, 0, 2, 10));
+        assert_eq!(run.second_interface, None);
         assert_eq!(run.port, 65000);
         assert_eq!(run.name, "Anyway Route engine");
         assert!(run.patch.is_none() && run.device.is_none());
@@ -787,6 +831,54 @@ mod tests {
                 clock: SendClock::Ptp { domain: 0 }
             }
         );
+    }
+
+    #[test]
+    fn a_second_interface_is_checked_and_said() {
+        let first = Ipv4Addr::new(192, 0, 2, 10);
+        let second = Ipv4Addr::new(198, 51, 100, 10);
+        let local = [first, second];
+        assert_eq!(
+            second_interface_line(None, first, &local).unwrap(),
+            "second paths: on 192.0.2.10 (no --second-interface)"
+        );
+        assert_eq!(
+            second_interface_line(Some(second), first, &local).unwrap(),
+            "second paths: on 198.51.100.10"
+        );
+        assert!(second_interface_line(Some(second), first, &[first])
+            .unwrap()
+            .contains("not an address of this machine now"));
+        for refused in [Ipv4Addr::UNSPECIFIED, first, Ipv4Addr::new(239, 1, 2, 3)] {
+            assert!(
+                second_interface_line(Some(refused), first, &local).is_err(),
+                "{refused}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_second_interface_is_taken_for_second_paths() {
+        let cli = parse(&[
+            "run",
+            "--interface",
+            "192.0.2.10",
+            "--second-interface",
+            "198.51.100.10",
+        ])
+        .unwrap();
+        let Command::Run(run) = cli.command else {
+            panic!("not run")
+        };
+        assert_eq!(run.second_interface, Some(Ipv4Addr::new(198, 51, 100, 10)));
+        assert!(parse(&[
+            "run",
+            "--interface",
+            "192.0.2.10",
+            "--second-interface",
+            "x"
+        ])
+        .is_err());
     }
 
     #[test]

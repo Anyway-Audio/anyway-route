@@ -12,16 +12,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyway_route_core::dropouts::Sample;
-use anyway_route_core::resolve::{Action, Report, StreamClockWhy};
+use anyway_route_core::resolve::{Action, PathState, Report, SecondPath, StreamClockWhy};
 use anyway_stream::net::local_now_ns;
-use anyway_stream::playout::LinkOffset;
 use anyway_stream::playout::Playout;
+use anyway_stream::playout::{LinkOffset, MAX_OFFSET_MS};
 use anyway_stream::proto::ptp::ClockIdentity;
 use anyway_stream::proto::sdp::{RefClock, StreamInfo};
 use anyway_stream::ptp_service::{PtpConfig, PtpService};
 use anyway_stream::receive_session::{
-    choose_timing, Health, ReceiveOptions, ReceiveSession, Timing, Why, NETWORK_ALLOWANCE_MS,
-    STREAM_ALLOWANCE_MS,
+    choose_timing, Health, Leg, LegState, ReceiveClock, ReceiveOptions, ReceiveSession,
+    RedundancyOptions, StreamDescription, Timing, Why, NETWORK_ALLOWANCE_MS, STREAM_ALLOWANCE_MS,
 };
 use anyway_stream::receiver::ReceiveCounts;
 use anyway_stream::resample::TAPS;
@@ -48,6 +48,16 @@ fn next_number() -> u64 {
 /// One subscription's join.
 struct Held {
     stream: StreamInfo,
+    /// The second path's stream, received with the first as one (SMPTE ST 2022-7).
+    second: Option<StreamInfo>,
+    /// Why the session runs on one path, when a second was asked for and both could not be
+    /// taken; it is tried again on both at `retry_at_ns`.
+    second_refused: Option<String>,
+    /// The session runs on the second path alone (the first's could not be joined).
+    only_second: bool,
+    /// When to try both paths again (Paradiso's local clock), and how long the wait was.
+    retry_at_ns: Option<i64>,
+    retry_wait_ns: i64,
     /// By the patch's outputs; fitted to the device's channels when the feed is added.
     map: Vec<Option<u16>>,
     /// The PTP domain the stream names.
@@ -75,6 +85,11 @@ struct Held {
 
 pub struct Runner {
     interface: Ipv4Addr,
+    /// The interface a second path is received on (None: `interface`).
+    second_interface: Option<Ipv4Addr>,
+    /// How long a session on one path of two waits before both are tried again, at first and
+    /// at most (doubling between): SECOND_RETRY_MS.
+    second_retry_ns: (i64, i64),
     sink: Option<Box<dyn Sink>>,
     open_sink: SinkOpener,
     /// Why there is no sink.
@@ -108,29 +123,141 @@ fn ptp_domain(stream: &StreamInfo, engines: u8) -> Option<u8> {
     }
 }
 
-/// Starts a held join's session and adds its feed. Errors are kept in `held.failed` as well.
+/// The interfaces a held join's paths come in on: the first path's, and the second's.
+#[derive(Clone, Copy)]
+struct Interfaces {
+    first: Ipv4Addr,
+    second: Ipv4Addr,
+}
+
+/// How long a session on one path of two waits before both are tried again: 5 s at first,
+/// doubling to at most 60 s.
+pub const SECOND_RETRY_MS: (u64, u64) = (5_000, 60_000);
+
+/// Opens a session on both paths of a join that has two (SMPTE ST 2022-7, receiver class A).
+fn open_both(
+    interfaces: Interfaces,
+    held: &Held,
+    second: &StreamInfo,
+    ptp: Option<Arc<PtpService>>,
+    options: ReceiveOptions,
+) -> std::io::Result<ReceiveSession> {
+    let legs = [
+        Leg::new(interfaces.first, &held.stream),
+        Leg::new(interfaces.second, second),
+    ];
+    ReceiveSession::start_redundant(
+        &legs,
+        ReceiveClock::Ptp(ptp),
+        options,
+        RedundancyOptions::default(),
+        StreamDescription::of(&held.stream),
+    )
+}
+
+/// Whether a second path can be played in place of the first by the first's player.
+fn plays_as(second: &StreamInfo, first: &StreamInfo) -> bool {
+    (second.encoding, second.sample_rate, second.channels)
+        == (first.encoding, first.sample_rate, first.channels)
+}
+
+/// Starts a held join's session and adds its feed. Errors are kept in `held.failed` as well. A
+/// join with a second path is received on both paths as one stream; when Paradiso refuses the
+/// two (they differ in format, or share an address, or an interface cannot be used), it is
+/// received on the first alone, or, when the first cannot be joined, on the second alone; why
+/// is kept, and both are tried again after a wait (see `retry_both`).
 fn start(
-    interface: Ipv4Addr,
+    interfaces: Interfaces,
     sink: &mut dyn Sink,
     ptp: Option<Arc<PtpService>>,
     held: &mut Held,
+    now_ns: i64,
+    retry_ns: (i64, i64),
 ) -> Result<(), String> {
     held.wait_until_ns = None;
+    held.second_refused = None;
+    held.only_second = false;
+    held.retry_at_ns = None;
     // `ReceiveOptions` is `#[non_exhaustive]`: start from its default and set what is asked.
     let mut options = ReceiveOptions::default();
     options.stream_clock = held.stream_clock;
-    match ReceiveSession::start(interface, &held.stream, ptp, options) {
+    let started = match held.second.clone() {
+        None => ReceiveSession::start(interfaces.first, &held.stream, ptp, options),
+        Some(second) => match open_both(interfaces, held, &second, ptp.clone(), options) {
+            Ok(session) => Ok(session),
+            Err(both) => {
+                held.second_refused = Some(both.to_string());
+                held.retry_wait_ns = retry_ns.0;
+                held.retry_at_ns = Some(now_ns.saturating_add(retry_ns.0));
+                match ReceiveSession::start(interfaces.first, &held.stream, ptp.clone(), options) {
+                    Ok(session) => Ok(session),
+                    Err(first) if plays_as(&second, &held.stream) => {
+                        let alone = ReceiveSession::start(interfaces.second, &second, ptp, options);
+                        held.only_second = alone.is_ok();
+                        alone.map_err(|_| first)
+                    }
+                    Err(first) => Err(first),
+                }
+            }
+        },
+    };
+    match started {
         Ok(session) => {
             held.session = Some(session);
             held.session_number = next_number();
         }
         Err(e) => {
+            held.retry_at_ns = None;
             let why = format!("the stream could not be joined: {e}");
             held.failed = Some(why.clone());
             return Err(why);
         }
     }
     add_feed(sink, held)
+}
+
+/// A session on one path of two: once its wait is over, both are tried again, and on success
+/// the session on both replaces it (the feed is replaced, with a fade); else the wait doubles,
+/// up to its longest.
+fn retry_both(
+    interfaces: Interfaces,
+    sink: &mut dyn Sink,
+    ptp: Option<Arc<PtpService>>,
+    held: &mut Held,
+    now_ns: i64,
+    retry_ns: (i64, i64),
+) -> Result<(), String> {
+    let (Some(at), Some(second), true) = (
+        held.retry_at_ns,
+        held.second.clone(),
+        held.session.is_some(),
+    ) else {
+        return Ok(());
+    };
+    if now_ns < at {
+        return Ok(());
+    }
+    let mut options = ReceiveOptions::default();
+    options.stream_clock = held.stream_clock;
+    match open_both(interfaces, held, &second, ptp, options) {
+        Ok(session) => {
+            if let Some((feed, _)) = held.feed.take() {
+                sink.remove(feed);
+            }
+            held.session = Some(session);
+            held.session_number = next_number();
+            held.second_refused = None;
+            held.only_second = false;
+            held.retry_at_ns = None;
+            add_feed(sink, held)
+        }
+        Err(e) => {
+            held.second_refused = Some(e.to_string());
+            held.retry_wait_ns = held.retry_wait_ns.saturating_mul(2).min(retry_ns.1);
+            held.retry_at_ns = Some(now_ns.saturating_add(held.retry_wait_ns));
+            Ok(())
+        }
+    }
 }
 
 /// "output 5 is not on this device, which has 2", for the 1-based outputs given.
@@ -198,6 +325,15 @@ fn add_feed(sink: &mut dyn Sink, held: &mut Held) -> Result<(), String> {
     let ms_to_frames = |ms: f64| (ms * rate as f64 / 1000.0).round() as u32;
     let link_offset = if session.stream_timed() {
         LinkOffset::told(rate, ms_to_frames(STREAM_ALLOWANCE_MS))
+    } else if session.leg_count() > 1 {
+        // On two paths the network's part is fixed at the start, covering the slower path
+        // (ST 2022-7: the delay is set at the start); late audio raising it would be the gap
+        // the second path is there to prevent.
+        LinkOffset::redundant(
+            rate,
+            ms_to_frames(RedundancyOptions::default().network_allowance_ms()),
+            ms_to_frames(f64::from(MAX_OFFSET_MS)),
+        )
     } else {
         LinkOffset::automatic(rate, ms_to_frames(NETWORK_ALLOWANCE_MS))
     };
@@ -273,6 +409,39 @@ fn report(
         _ => None,
     });
     let tally = session.map(|s| Tally::of(&s.counts()));
+    let second_path = match (session, &held.second) {
+        (Some(_), Some(_)) if held.only_second => {
+            // The second path alone: it brings the stream while packets come.
+            let fresh = packet_age_ms.is_some_and(|a| a <= 100);
+            SecondPath::Played {
+                paths: [
+                    PathState::Silent,
+                    if fresh {
+                        PathState::Active
+                    } else {
+                        PathState::Silent
+                    },
+                ],
+            }
+        }
+        (Some(s), Some(_)) if s.leg_count() > 1 => {
+            let state = |leg| match s.leg_state(leg) {
+                Some(LegState::Active) => PathState::Active,
+                Some(LegState::Disagrees) => PathState::Disagrees,
+                // Absent, Silent, and a state this program does not know (`#[non_exhaustive]`).
+                _ => PathState::Silent,
+            };
+            SecondPath::Played {
+                paths: [state(0), state(1)],
+            }
+        }
+        (Some(_), Some(_)) => SecondPath::NotPlayed(
+            held.second_refused
+                .clone()
+                .unwrap_or_else(|| "the session took the first path alone".to_string()),
+        ),
+        _ => SecondPath::None,
+    };
     let ptp_locked = ptp.is_some_and(|p| p.clock().is_some());
     // Locked well enough that a session started now would be timed by it.
     let ptp_usable = ptp_locked
@@ -331,6 +500,7 @@ fn report(
             player.map_or(0, |p| p.gaps()),
             player.map_or(0, |p| p.read().2),
         ],
+        second_path,
     };
     (report, sample)
 }
@@ -379,6 +549,11 @@ impl Held {
     ) -> Held {
         Held {
             stream: stream.clone(),
+            second: None,
+            second_refused: None,
+            only_second: false,
+            retry_at_ns: None,
+            retry_wait_ns: 0,
             map,
             domain,
             stream_clock,
@@ -423,6 +598,11 @@ impl Runner {
     pub fn new(interface: Ipv4Addr, open_sink: SinkOpener) -> Runner {
         let mut runner = Runner {
             interface,
+            second_interface: None,
+            second_retry_ns: (
+                SECOND_RETRY_MS.0 as i64 * 1_000_000,
+                SECOND_RETRY_MS.1 as i64 * 1_000_000,
+            ),
             sink: None,
             open_sink,
             device_error: None,
@@ -451,6 +631,26 @@ impl Runner {
 
     pub fn device_present(&self) -> bool {
         self.sink.is_some()
+    }
+
+    /// Receives every second path on `interface` (None: on the engine's interface), from the
+    /// next join on.
+    pub fn set_second_interface(&mut self, interface: Option<Ipv4Addr>) {
+        self.second_interface = interface;
+    }
+
+    /// How long a session on one path of two waits before both are tried again, at first and
+    /// at most (SECOND_RETRY_MS unless changed).
+    pub fn set_second_retry_ms(&mut self, first: u64, most: u64) {
+        let ns = |ms: u64| i64::try_from(ms.saturating_mul(1_000_000)).unwrap_or(i64::MAX);
+        self.second_retry_ns = (ns(first), ns(most));
+    }
+
+    fn interfaces(&self) -> Interfaces {
+        Interfaces {
+            first: self.interface,
+            second: self.second_interface.unwrap_or(self.interface),
+        }
     }
 
     /// The sound device's output channels.
@@ -538,13 +738,14 @@ impl Runner {
         action: &Action,
         feed_map: Option<Vec<Option<u16>>>,
     ) -> Result<(), String> {
-        let (id, stream, wait_for_ptp_ms, stream_clock) = match action {
+        let (id, stream, second, wait_for_ptp_ms, stream_clock) = match action {
             Action::Join {
                 id,
                 stream,
+                second,
                 wait_for_ptp_ms,
                 stream_clock,
-            } => (*id, stream, *wait_for_ptp_ms, *stream_clock),
+            } => (*id, stream, second, *wait_for_ptp_ms, *stream_clock),
             Action::Leave { id } => {
                 self.leave(*id);
                 return Ok(());
@@ -567,6 +768,7 @@ impl Runner {
         }
         let domain = ptp_domain(stream, self.domain);
         let mut held = Held::new(stream, map, domain, stream_clock);
+        held.second = second.clone();
         let (ptp, ptp_error) = match held.domain.map(|d| self.ptp_service(d)) {
             Some(Ok(service)) => (Some(service), None),
             Some(Err(e)) => (None, Some(format!("{e}; timed by the stream's clock"))),
@@ -580,8 +782,10 @@ impl Runner {
             held.wait_until_ns = Some(local_now_ns().saturating_add(wait_ns));
             Ok(())
         } else {
+            let interfaces = self.interfaces();
+            let retry = self.second_retry_ns;
             let sink = self.sink.as_deref_mut().expect("checked above");
-            start(self.interface, sink, ptp, &mut held)
+            start(interfaces, sink, ptp, &mut held, local_now_ns(), retry)
         };
         self.held.insert(id, held);
         combine([started, ptp_error.map_or(Ok(()), Err)])
@@ -639,6 +843,8 @@ impl Runner {
         let mut reports = Vec::with_capacity(self.held.len());
         self.samples.clear();
         let device_rate = self.sink.as_deref().map(|s| s.rate());
+        let interfaces = self.interfaces();
+        let retry = self.second_retry_ns;
         for (id, held) in self.held.iter_mut() {
             let ptp = held
                 .domain
@@ -647,9 +853,13 @@ impl Runner {
             if let (Some(until), Some(sink)) = (held.wait_until_ns, self.sink.as_deref_mut()) {
                 let locked = ptp.as_ref().is_some_and(|p| p.clock().is_some());
                 if locked || now_ns >= until {
-                    let started = start(self.interface, sink, ptp.clone(), held);
+                    let started = start(interfaces, sink, ptp.clone(), held, now_ns, retry);
                     note(&mut self.notes, *id, held, started);
                 }
+            }
+            if let Some(sink) = self.sink.as_deref_mut() {
+                let retried = retry_both(interfaces, sink, ptp.clone(), held, now_ns, retry);
+                note(&mut self.notes, *id, held, retried);
             }
             if let (true, Some(sink)) = (held.add_pending, self.sink.as_deref_mut()) {
                 let added = add_feed(sink, held);
@@ -771,7 +981,8 @@ pub(crate) mod tests {
     use anyway_stream::net;
     use anyway_stream::proto::ptp::ClockIdentity;
     use anyway_stream::ptp_service::Serve;
-    use anyway_stream::send_session::{SendConfig, SendSession, Tone};
+    use anyway_stream::send_session::{SecondaryLeg, SendConfig, SendSession, Tone};
+    use std::sync::atomic::AtomicU32;
 
     use super::*;
     use crate::sink::TestSink;
@@ -904,6 +1115,7 @@ pub(crate) mod tests {
         Action::Join {
             id: 1,
             stream: stream.clone(),
+            second: None,
             wait_for_ptp_ms: 0,
             stream_clock: true,
         }
@@ -1166,6 +1378,7 @@ pub(crate) mod tests {
         let wait = Action::Join {
             id: 1,
             stream,
+            second: None,
             wait_for_ptp_ms: 300,
             stream_clock: false,
         };
@@ -1306,6 +1519,7 @@ pub(crate) mod tests {
         let other = Action::Join {
             id: 2,
             stream: unsent(interface, "anyway-route runner nobody", 7, 5117),
+            second: None,
             wait_for_ptp_ms: 0,
             stream_clock: true,
         };
@@ -1416,6 +1630,287 @@ pub(crate) mod tests {
         sender.stop();
     }
 
+    /// A tone sent twice (SMPTE ST 2022-7), to two groups from one interface, until stopped;
+    /// either leg can be made to fail for a number of packets.
+    struct TwoLegs {
+        stop: Arc<AtomicBool>,
+        thread: Option<JoinHandle<()>>,
+        /// The stream as each leg carries it.
+        streams: [StreamInfo; 2],
+        /// Packets to fail on each leg from the next one on.
+        fail: Arc<[AtomicU32; 2]>,
+    }
+
+    impl TwoLegs {
+        fn start(interface: Ipv4Addr, name: &str, groups: [Ipv4Addr; 2], port: u16) -> TwoLegs {
+            let (tx, rx) = mpsc::channel();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stopping = stop.clone();
+            let fail = Arc::new([AtomicU32::new(0), AtomicU32::new(0)]);
+            let failing = fail.clone();
+            let mut config = SendConfig::new(name, 2);
+            config.destination = Some(groups[0]);
+            config.port = port;
+            let mut second = SecondaryLeg::new(interface);
+            second.destination = Some(groups[1]);
+            config.secondary = Some(second);
+            let thread = std::thread::spawn(move || {
+                let model = ClockModel::fixed(net::local_now_ns(), net::system_tai_ns());
+                let mut session =
+                    SendSession::open(interface, config, None, model).expect("the sender opens");
+                tx.send(session.stream().clone()).unwrap();
+                let mut tone = Tone::new(1000.0, LEVEL_DB, RATE, 2);
+                while !stopping.load(Ordering::Relaxed) {
+                    for (leg, n) in failing.iter().enumerate() {
+                        let n = n.swap(0, Ordering::Relaxed);
+                        if n > 0 {
+                            session.fail_next_sends_on_leg_for_tests(leg, n);
+                        }
+                    }
+                    session.send_next(&mut tone);
+                }
+            });
+            let first = rx.recv().expect("the sender started");
+            let second = StreamInfo {
+                destination: groups[1],
+                ..first.clone()
+            };
+            TwoLegs {
+                stop,
+                thread: Some(thread),
+                streams: [first, second],
+                fail,
+            }
+        }
+
+        fn fail(&self, leg: usize, packets: u32) {
+            self.fail[leg].store(packets, Ordering::Relaxed);
+        }
+    }
+
+    impl Drop for TwoLegs {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    fn join_both(first: &StreamInfo, second: &StreamInfo) -> Action {
+        Action::Join {
+            id: 1,
+            stream: first.clone(),
+            second: Some(second.clone()),
+            wait_for_ptp_ms: 0,
+            stream_clock: true,
+        }
+    }
+
+    /// Renders until subscription 1's report holds `what`; the report.
+    fn until_report(
+        runner: &mut Runner,
+        card: &mut Card,
+        what: &str,
+        done: impl Fn(&Report) -> bool,
+    ) -> Report {
+        let began = Instant::now();
+        loop {
+            let now = report(runner);
+            if done(&now) {
+                return now;
+            }
+            assert!(began.elapsed() < DEADLINE, "never {what}: {now:?}");
+            card.run();
+        }
+    }
+
+    fn played(active: [bool; 2]) -> impl Fn(&Report) -> bool {
+        let state = |on| {
+            if on {
+                PathState::Active
+            } else {
+                PathState::Silent
+            }
+        };
+        let paths = active.map(state);
+        move |r| r.second_path == SecondPath::Played { paths }
+    }
+
+    /// An address no machine has (TEST-NET-1): an interface that cannot be used.
+    const NOWHERE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
+
+    #[test]
+    fn a_second_path_refused_at_join_is_tried_again_until_it_is_taken() {
+        let Some(interface) = interface() else { return };
+        let groups = [
+            Ipv4Addr::new(239, 69, 251, 45),
+            Ipv4Addr::new(239, 69, 251, 46),
+        ];
+        let sender = TwoLegs::start(interface, "anyway-route runner later path", groups, 5145);
+        let [first, second] = sender.streams.clone();
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        // The second network's interface has no address yet.
+        runner.set_second_interface(Some(NOWHERE));
+        runner.set_second_retry_ms(200, 400);
+        runner
+            .apply(&join_both(&first, &second), Some(vec![Some(0), None]))
+            .unwrap();
+        let mut card = Card::new(&sink, 2);
+        until_playing(&mut runner, &mut card);
+        let refused = report(&mut runner);
+        assert!(
+            matches!(refused.second_path, SecondPath::NotPlayed(_)),
+            "{refused:?}"
+        );
+        // Tried again and refused again: the wait doubles, to its longest.
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_millis(1_000) {
+            card.run();
+            report(&mut runner);
+        }
+        assert_eq!(runner.held[&1].retry_wait_ns, 400_000_000);
+        assert!(matches!(
+            report(&mut runner).second_path,
+            SecondPath::NotPlayed(_)
+        ));
+        // Its address comes: both paths are taken at the next try, with no new join.
+        runner.set_second_interface(None);
+        until_report(&mut runner, &mut card, "both paths", played([true, true]));
+        assert_eq!(runner.held[&1].session.as_ref().unwrap().leg_count(), 2);
+        assert_eq!(runner.held[&1].retry_at_ns, None);
+        runner.stop_all();
+    }
+
+    #[test]
+    fn the_second_path_alone_plays_when_the_first_cannot_be_joined() {
+        let Some(interface) = interface() else { return };
+        let groups = [
+            Ipv4Addr::new(239, 69, 251, 47),
+            Ipv4Addr::new(239, 69, 251, 48),
+        ];
+        let sender = TwoLegs::start(interface, "anyway-route runner second alone", groups, 5147);
+        let [first, second] = sender.streams.clone();
+        let sink = TestSink::new(2, RATE);
+        // The first network's interface cannot be used; the second's can.
+        let mut runner = Runner::new(NOWHERE, opener(&sink));
+        runner.set_second_interface(Some(interface));
+        runner
+            .apply(&join_both(&first, &second), Some(vec![Some(0), None]))
+            .unwrap();
+        let mut card = Card::new(&sink, 2);
+        until_playing(&mut runner, &mut card);
+        let alone = until_report(
+            &mut runner,
+            &mut card,
+            "the second path bringing it",
+            played([false, true]),
+        );
+        assert_eq!(alone.failed, None);
+        let held = &runner.held[&1];
+        assert!(held.only_second && held.second_refused.is_some());
+        assert!(held.retry_at_ns.is_some(), "both are tried again");
+        runner.stop_all();
+    }
+
+    #[test]
+    fn two_paths_are_played_as_one_and_either_failing_loses_nothing() {
+        let Some(interface) = interface() else { return };
+        let groups = [
+            Ipv4Addr::new(239, 69, 251, 41),
+            Ipv4Addr::new(239, 69, 251, 42),
+        ];
+        let sender = TwoLegs::start(interface, "anyway-route runner two paths", groups, 5141);
+        let [first, second] = sender.streams.clone();
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        runner
+            .apply(&join_both(&first, &second), Some(vec![Some(0), None]))
+            .unwrap();
+        let mut card = Card::new(&sink, 2);
+        until_playing(&mut runner, &mut card);
+        until_report(&mut runner, &mut card, "both paths", played([true, true]));
+        let begun = report(&mut runner);
+        let packets = |r: &Report| r.packet_age_ms.is_some();
+        assert!(packets(&begun));
+
+        // The second path fails for 300 packets (300 ms), then the first does: each time the
+        // other brings every packet, so nothing is lost and nothing is heard.
+        for leg in [1, 0] {
+            sender.fail(leg, 300);
+            let mut down = [true, true];
+            down[leg] = false;
+            until_report(&mut runner, &mut card, "one path down", played(down));
+            until_report(
+                &mut runner,
+                &mut card,
+                "both paths again",
+                played([true, true]),
+            );
+        }
+        card.run_blocks(10);
+        let end = report(&mut runner);
+        assert_eq!(end.failed, None);
+        // Lost, late, gaps played, resyncs: the stream played whole.
+        assert_eq!(end.counters, [0, 0, 0, 0], "{end:?}");
+        let held = runner.held.get(&1).unwrap();
+        let session = held.session.as_ref().unwrap();
+        assert_eq!(session.leg_count(), 2);
+        for leg in 0..2 {
+            let c = session.leg_counts(leg).unwrap();
+            assert!(c.packets > 0 && c.first > 0, "leg {leg}: {c:?}");
+        }
+        // The output never fell silent once playing: no block of 10 ms without the tone.
+        let out = Card::channel(&card.out, 0, 2);
+        let from = out.iter().position(|s| s.abs() > 0.05).unwrap() + BLOCK;
+        for (n, block) in out[from..].chunks(BLOCK).enumerate() {
+            assert!(peak(block) > 0.05, "block {n} after the start is silent");
+        }
+        runner.stop_all();
+    }
+
+    #[test]
+    fn a_second_path_that_cannot_be_taken_plays_the_first_alone_and_says_why() {
+        let Some(interface) = interface() else { return };
+        let mut sender = Sender::start(
+            interface,
+            "anyway-route runner unlike paths",
+            Ipv4Addr::new(239, 69, 251, 43),
+            5143,
+        );
+        // A second path of another channel count cannot be one stream with the first.
+        let second = StreamInfo {
+            destination: Ipv4Addr::new(239, 69, 251, 44),
+            channels: 4,
+            ..sender.stream.clone()
+        };
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        runner
+            .apply(
+                &join_both(&sender.stream, &second),
+                Some(vec![Some(0), None]),
+            )
+            .unwrap();
+        let mut card = Card::new(&sink, 2);
+        until_playing(&mut runner, &mut card);
+        let now = report(&mut runner);
+        match &now.second_path {
+            SecondPath::NotPlayed(why) => assert!(why.contains("channels"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(now.failed, None);
+        assert_eq!(runner.held[&1].session.as_ref().unwrap().leg_count(), 1);
+        // A join with no second path reports none.
+        runner
+            .apply(&join(&sender.stream), Some(vec![Some(0), None]))
+            .unwrap();
+        assert_eq!(report(&mut runner).second_path, SecondPath::None);
+        runner.stop_all();
+        sender.stop();
+    }
+
     #[test]
     fn a_join_for_a_subscription_gone_from_the_patch_leaves_nothing() {
         let Some(interface) = interface() else { return };
@@ -1474,6 +1969,7 @@ pub(crate) mod tests {
         let wait = Action::Join {
             id: 1,
             stream: ptp_named(interface),
+            second: None,
             wait_for_ptp_ms: 300,
             stream_clock: false,
         };
@@ -1723,6 +2219,7 @@ pub(crate) mod tests {
         let wait = Action::Join {
             id: 1,
             stream: ptp_named(interface),
+            second: None,
             wait_for_ptp_ms: 50,
             stream_clock: false,
         };
