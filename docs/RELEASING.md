@@ -97,13 +97,22 @@ The owner publishes from their own machine with their own crates.io token
 prompts for it, or it is `CARGO_REGISTRY_TOKEN` in the owner's own shell).
 
 1. Before anything: the `anyway-control-*` crates at `0.1.0-alpha.7` are on
-   crates.io, and `Cargo.lock` on `main` names them from the registry. The
-   lock file in the release-prep branch was made with a local patch to
-   `anyway-control-*` that was not committed, so it still has the old
-   `paradiso*` and `aes70-*` entries: in a pull request, run `cargo update`
-   (or `cargo generate-lockfile`) once they are published, refresh
-   `fuzz/Cargo.lock` the same way, and let CI (which builds `--locked`)
-   pass before going on.
+   crates.io. The lock files in this branch were made with a local patch to
+   `anyway-control-*` that was not committed, so `Cargo.lock` and
+   `fuzz/Cargo.lock` still have the old `paradiso*` and `aes70-*` entries.
+   The refresh is committed **on the release-prep branch**, after
+   `anyway-control-*` is on crates.io and **before the pull request
+   merges**, so that `main` never holds a lock that cannot resolve (CI
+   builds `--locked`, and so does `publish.yml`). Refresh only what was
+   renamed, not everything:
+   `cargo update -p anyway-stream -p anyway-stream-audio -p anyway-stream-proto -p anyway-control-device -p anyway-control-net -p anyway-control-client`
+   (or delete just the stale `paradiso*` and `aes70-*` entries and let
+   cargo add the new ones), and the same for `fuzz/` with
+   `--manifest-path fuzz/Cargo.toml`. Read the lock diff: only the renamed
+   crates and what they bring may change, and no unrelated transitive crate
+   (tokio, clap, libc and so on) may be bumped. Then
+   `cargo metadata --locked --format-version 1 >/dev/null` and
+   `cargo check --workspace --all-targets --locked` must pass.
 2. A clean checkout of `main` at the merged release commit. Run the checks
    under "Before a release". `cargo package --list -p <crate>` for each
    crate shows `README.md` and `LICENSE`.
@@ -132,8 +141,10 @@ prompts for it, or it is `CARGO_REGISTRY_TOKEN` in the owner's own shell).
    published: `anyway-route` needs `anyway-route-core` on the index, and
    `anyway-route-cli` needs both, so each dry run is in the loop, not
    all up front. If one fails to resolve a crate just published, wait and
-   run the block again. (The dry run of `anyway-route-core` passed on the
-   prepared branch, against a local copy of the `anyway-control-*` crates.)
+   run the block again. The dry run of `anyway-route-core` that passed on
+   the prepared branch was against a local copy of the `anyway-control-*`
+   crates, so it is not a crates.io check: the first real dry run is the
+   one in this block, after the lock refresh of step 1.
 4. Make the signed tag on the commit published, and push it:
    `git tag -s v0.1.0-alpha.1 -m "Anyway Route 0.1.0-alpha.1"`, then
    `git push origin v0.1.0-alpha.1`. It matches the repository's tag

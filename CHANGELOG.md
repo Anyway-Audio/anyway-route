@@ -41,7 +41,10 @@ listed at its end.
   `anyway_stream_proto`, `anyway_control_device`, `anyway_control_net` and
   `anyway_control_client`. Anyway Stream 0.1.0-beta.3 marks more types
   `#[non_exhaustive]` and widens its resampler to 96 taps, so a feed's
-  resampler reach reads 48 frames where it read 32.
+  resampler reach is now read from the player's own resampler
+  (`Playout::reach_ahead`) for the stream and device rates, so a stream
+  that is halved to be played (96 kHz to 48 kHz, say) no longer counts a
+  late margin the resampler could still cover as a dropout.
 
 ### Changed (names a user or a script sees)
 

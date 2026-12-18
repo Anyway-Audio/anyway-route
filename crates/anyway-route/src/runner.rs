@@ -15,6 +15,7 @@ use anyway_route_core::dropouts::Sample;
 use anyway_route_core::resolve::{Action, Report, StreamClockWhy};
 use anyway_stream::net::local_now_ns;
 use anyway_stream::playout::LinkOffset;
+use anyway_stream::playout::Playout;
 use anyway_stream::proto::ptp::ClockIdentity;
 use anyway_stream::proto::sdp::{RefClock, StreamInfo};
 use anyway_stream::ptp_service::{PtpConfig, PtpService};
@@ -231,7 +232,21 @@ fn add_feed(sink: &mut dyn Sink, held: &mut Held) -> Result<(), String> {
 /// What a held join shows, at `now_ns` on Paradiso's local clock, and what its session and
 /// player have counted. Read here, on the engine's thread: nothing on the audio thread waits
 /// for it.
-fn report(held: &mut Held, ptp: Option<&PtpService>, now_ns: i64) -> (Report, Sample) {
+/// How far past the frame it plays the player reads, in stream frames: the resampler's reach
+/// (`Playout::reach_ahead`: its taps, times the halvings of a stream much faster than the
+/// device, plus the halfbands' delay). Without a device rate (no sink) the kernel's own half.
+fn reach_frames(stream_rate: u32, device_rate: Option<u32>) -> u32 {
+    device_rate.map_or((TAPS / 2) as u32, |device| {
+        Playout::with_max_block(1, stream_rate, device, 1).reach_ahead()
+    })
+}
+
+fn report(
+    held: &mut Held,
+    ptp: Option<&PtpService>,
+    now_ns: i64,
+    device_rate: Option<u32>,
+) -> (Report, Sample) {
     let session = held.session.as_ref();
     let player = held.feed.as_ref().map(|(_, stats)| stats);
     let last_packet = session.and_then(ReceiveSession::last_packet_ns);
@@ -289,7 +304,7 @@ fn report(held: &mut Held, ptp: Option<&PtpService>, now_ns: i64) -> (Report, Sa
         resyncs: player.map_or(0, |p| p.read().2),
         underrun_frames: player.map_or(0, |p| p.underrun_frames()),
         margin_ms: player.and_then(|p| p.take_margin_ms()),
-        reach_frames: (TAPS / 2) as u32,
+        reach_frames: reach_frames(held.stream.sample_rate, device_rate),
         rate: held.stream.sample_rate,
         packet_frames: held.stream.frames_per_packet,
         offset_ms: player.and_then(|p| p.offset()).map(|(ms, _)| ms),
@@ -602,6 +617,7 @@ impl Runner {
     pub fn reports(&mut self, now_ns: i64) -> Vec<(u32, Report)> {
         let mut reports = Vec::with_capacity(self.held.len());
         self.samples.clear();
+        let device_rate = self.sink.as_deref().map(|s| s.rate());
         for (id, held) in self.held.iter_mut() {
             let ptp = held
                 .domain
@@ -618,7 +634,7 @@ impl Runner {
                 let added = add_feed(sink, held);
                 note(&mut self.notes, *id, held, added);
             }
-            let (report, sample) = report(held, ptp.as_deref(), now_ns);
+            let (report, sample) = report(held, ptp.as_deref(), now_ns, device_rate);
             reports.push((*id, report));
             self.samples.push((*id, sample));
         }
@@ -631,11 +647,12 @@ impl Runner {
     pub fn samples(&mut self) -> Vec<(u32, Sample)> {
         let now_ns = local_now_ns();
         let ptp = &self.ptp;
+        let device_rate = self.sink.as_deref().map(|s| s.rate());
         self.held
             .iter_mut()
             .map(|(id, held)| {
                 let service = held.domain.and_then(|d| ptp.get(&d)).map(|p| p.0.clone());
-                (*id, report(held, service.as_deref(), now_ns).1)
+                (*id, report(held, service.as_deref(), now_ns, device_rate).1)
             })
             .collect()
     }
@@ -1576,6 +1593,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_reach_is_the_resamplers_and_longer_for_a_stream_that_is_halved() {
+        // At the device's rate nothing is halved: half the kernel's taps.
+        assert_eq!(reach_frames(48_000, Some(48_000)), (TAPS / 2) as u32);
+        // 96 kHz to 48 kHz is halved once and 192 kHz twice: each reads further ahead, in
+        // stream frames, than the kernel alone does.
+        let once = reach_frames(96_000, Some(48_000));
+        let twice = reach_frames(192_000, Some(48_000));
+        assert!(once >= 2 * (TAPS / 2) as u32, "{once}");
+        assert!(twice > once, "{twice} {once}");
+        assert_eq!(
+            once,
+            Playout::new(2, 96_000, 48_000).reach_ahead(),
+            "the same as the player's own"
+        );
+        // No sink, no device rate: the kernel's half.
+        assert_eq!(reach_frames(96_000, None), (TAPS / 2) as u32);
+    }
+
+    #[test]
     fn each_report_comes_with_the_counts_of_its_session_and_feed() {
         let Some(interface) = interface() else { return };
         let sink = TestSink::new(2, RATE);
@@ -1593,8 +1629,9 @@ pub(crate) mod tests {
         assert!(sample.session > 0 && sample.feed > 0, "{sample:?}");
         assert_eq!((sample.packets, sample.lost), (0, 0));
         assert_eq!((sample.rate, sample.packet_frames), (RATE, 48));
-        // The resampler's reach: half of anyway-stream's 96 taps (64 taps, so 32, in 0.1.0-beta.2).
-        assert_eq!(sample.reach_frames, 48);
+        // The resampler's reach: half of anyway-stream's taps (a stream at the device's rate is
+        // not halved).
+        assert_eq!(sample.reach_frames, (TAPS / 2) as u32);
         assert!(runner.take_samples().is_empty(), "taken twice");
         // Joined again: a new session and feed, which count from zero.
         runner
