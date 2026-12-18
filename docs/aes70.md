@@ -43,7 +43,9 @@ GetEngines gives (below). Who may connect:
   stays open until it ends). Each origin given to `--allow-page <origin>` (repeatable; a
   well-formed `http://host[:port]`, nothing else checked, since the operator chose it) is
   listed too, after this engine's own, and stays whatever DNS-SD finds: for a page DNS-SD does
-  not find, such as another engine's on loopback or with `--no-announce`. A router's or a NAS's
+  not find, such as another engine's on loopback or with `--no-announce`. Each is said at
+  start, in the history (`web: also letting in pages from <origin> (--allow-page)`), with a
+  warning when its host is not of the local network by the Host rule above. A router's or a NAS's
   page, or any page no engine announced and no `--allow-page` names, is refused (403). A
   program (no `Origin`) is let in, as over TCP;
 - **how far that holds:** DNS-SD is not authenticated. Any host on the local network can
@@ -51,8 +53,9 @@ GetEngines gives (below). Who may connect:
   is a page that no one announced (a web site's, a router's, a printer's) opened in a browser on
   the network; it does not keep out a host of the local network, which can connect without a
   browser at all. The same holds for `anyway.local` (below). With `--no-announce` nothing is
-  found and the engine does not stand, so only this engine's own page is let in; `?engine=` in the page's address reaches only engines that found
-  the serving engine by DNS-SD.
+  found and the engine does not stand, so only this engine's own page, or an `--allow-page`
+  origin, is let in; `?engine=` in the page's address reaches only engines that found the
+  serving engine by DNS-SD, or that name its page with `--allow-page`.
 
 The engine announces itself by DNS-SD (multicast DNS), with anyway-control-discovery: OCP.1 over
 TCP as `_oca._tcp` and, unless `--no-web`, the WebSocket as `_ocaws._tcp` (path `/`), under its device

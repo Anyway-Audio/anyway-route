@@ -367,6 +367,27 @@ fn found_name(name: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty())
 }
 
+/// Whether the host of an origin (`http://host[:port]`, as the web listener's list takes it)
+/// is of the local network by the web listener's `Host` rule itself, loopback and `localhost`
+/// included: the rule [`found_address`] and [`found_name`] narrow for pages found.
+pub fn origin_host_is_local(origin: &str) -> bool {
+    let rest = origin
+        .get(7..)
+        .filter(|_| origin[..7].eq_ignore_ascii_case("http://"));
+    let Some(rest) = rest else {
+        return false;
+    };
+    let host = match rest.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => rest.split(':').next().unwrap_or_default(),
+    };
+    let host = host.to_ascii_lowercase();
+    match host.parse::<IpAddr>() {
+        Ok(a) => a.is_loopback() || found_address(a),
+        Err(_) => host == "localhost" || found_name(&host),
+    }
+}
+
 /// The computer's name in anyway-dns's host name for it: `studio` in `studio-mdns.local` and
 /// `studio-mdns-2.local`; None for any other name.
 fn computer_of(host: &str) -> Option<&str> {

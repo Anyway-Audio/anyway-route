@@ -155,6 +155,25 @@ fn allowed_page(text: &str) -> Result<String, String> {
         .map_err(|e| format!("not an origin a page has (http://host[:port]): {e}"))
 }
 
+/// The lines said at start for the --allow-page origins: one each, with a warning when its
+/// host is not of the local network by the web listener's `Host` rule.
+fn allow_page_lines(allowed: &[String]) -> Vec<String> {
+    allowed
+        .iter()
+        .map(|o| {
+            let line = format!("web: also letting in pages from {o} (--allow-page)");
+            if dnssd::origin_host_is_local(o) {
+                line
+            } else {
+                format!(
+                    "{line}; warning: its host is not on the local network, so a page served \
+                     there (from the internet, say) can control this engine"
+                )
+            }
+        })
+        .collect()
+}
+
 /// The most origins of engine pages the web listener lets in: the known ones (`known_origins`,
 /// three) and, for 84 engines found, their three forms each (address, host, computer name). The
 /// page itself opens at most 64.
@@ -1113,6 +1132,13 @@ fn run(run: Run) -> Result<(), String> {
     let origin_list = OriginList::with_limit(ORIGIN_LIMIT);
     let (web, page_lines) = run.page(&origin_list)?;
     described.extend(page_lines);
+    // Said in the history, so printed at start (with the history made so far) and kept.
+    if web.is_some() {
+        let mut c = lock(&core);
+        for line in allow_page_lines(&run.allow_page) {
+            c.say(clock.now().1, 0, line);
+        }
+    }
     // Declared before the runtime, so dropped after it, on every way out of `run`.
     let dnssd = if run.no_announce {
         described.push("DNS-SD: not announced, not browsing (--no-announce)".to_string());
@@ -1975,6 +2001,40 @@ mod tests {
             assert!(with(&["--allow-page", bad]).is_err(), "{bad}");
         }
         assert!(with(&["--no-web", "--allow-page", "http://127.0.0.1:41000"]).is_err());
+    }
+
+    #[test]
+    fn each_page_allowed_is_said_and_one_off_the_local_network_with_a_warning() {
+        let allowed = [
+            "http://127.0.0.1:41000".to_string(),
+            "http://[::1]:41000".to_string(),
+            "http://Studio.local:8080".to_string(),
+            "http://169.254.2.20:8080".to_string(),
+            "http://attacker.example:8080".to_string(),
+            "http://203.0.113.9".to_string(),
+        ];
+        let lines = allow_page_lines(&allowed);
+        assert_eq!(lines.len(), allowed.len());
+        for (line, origin) in lines.iter().zip(&allowed) {
+            assert!(
+                line.starts_with(&format!(
+                    "web: also letting in pages from {origin} (--allow-page)"
+                )),
+                "{line}"
+            );
+        }
+        for line in &lines[..4] {
+            assert!(!line.contains("warning"), "{line}");
+        }
+        for line in &lines[4..] {
+            assert!(
+                line.ends_with(
+                    "; warning: its host is not on the local network, so a page served there \
+                     (from the internet, say) can control this engine"
+                ),
+                "{line}"
+            );
+        }
     }
 
     #[test]

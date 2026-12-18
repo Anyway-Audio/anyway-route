@@ -225,8 +225,10 @@ is written or looked for first.
   run only) lets a page DNS-SD does not find open the engine's WebSocket:
   the origin (`http://host[:port]`, checked as well formed) is kept on the
   web listener's list whatever DNS-SD finds. For engines on loopback, with
-  `--no-announce`, or on a network that drops multicast.
-  `page/tests/e2e.mjs` passes the serving engine's origin to the others.
+  `--no-announce`, or on a network that drops multicast. Each one is said
+  at start, in the history, with a warning when its host is not of the
+  local network by the Host rule. `page/tests/e2e.mjs` passes the serving
+  engine's origin to the others.
 
 - **The routing page is built into the program, and on by default.**
   `anyway-route run` serves it on port 8080 of the `--interface` address
