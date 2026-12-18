@@ -100,10 +100,30 @@ pub fn adopt_legacy_patch(new: &Path, old: &Path) -> io::Result<bool> {
     }
     // Written beside the new place and renamed in, so a failure half way leaves no short file.
     let tmp = with_suffix(new, ".tmp");
-    std::fs::copy(old, &tmp)?;
-    std::fs::File::open(&tmp)?.sync_all()?;
+    copy_synced(old, &tmp)?;
     std::fs::rename(&tmp, new)?;
     Ok(true)
+}
+
+/// Copies `from` to `to` and syncs `to` to the disk before returning.
+#[cfg(not(windows))]
+fn copy_synced(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::copy(from, to)?;
+    // fsync is allowed on a descriptor opened for reading only.
+    std::fs::File::open(to)?.sync_all()
+}
+
+/// Copies `from` to `to` and syncs `to` to the disk before returning. On Windows a sync
+/// (FlushFileBuffers) needs a handle with write access: on one opened for reading only it fails
+/// with "Access is denied" (os error 5). And `std::fs::copy` (CopyFileEx) carries the old file's
+/// attributes over, read-only among them, so the copy could not be reopened for writing either.
+/// The bytes are written through one handle made for writing instead, and synced through it.
+#[cfg(windows)]
+fn copy_synced(from: &Path, to: &Path) -> io::Result<()> {
+    let mut src = std::fs::File::open(from)?;
+    let mut dst = std::fs::File::create(to)?;
+    io::copy(&mut src, &mut dst)?;
+    dst.sync_all()
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -136,12 +156,13 @@ impl std::fmt::Display for LockError {
     }
 }
 
-/// An engine's claim on a store, held for its life: an advisory lock (`flock`) on a file beside
-/// the patch file (its name with `.lock` added). The system drops it when the process ends,
-/// however it ends, so a crash leaves nothing to clear. On a system without `flock` (not Unix)
+/// An engine's claim on a store, held for its life, on a file beside the patch file (its name
+/// with `.lock` added): on Unix an advisory lock (`flock`) on it, on Windows the file held open
+/// with no sharing, so that no other handle to it can be opened. The system drops either when
+/// the process ends, however it ends, so a crash leaves nothing to clear. On another system
 /// there is no lock yet and a store is never refused.
 pub struct StoreLock {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     _file: std::fs::File,
 }
 
@@ -175,7 +196,30 @@ impl StoreLock {
             }
             Ok(StoreLock { _file: file })
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // ERROR_SHARING_VIOLATION: another handle has the file open with no sharing.
+            const SHARING_VIOLATION: i32 = 32;
+            let mut name = patch.as_os_str().to_owned();
+            name.push(".lock");
+            let lock = PathBuf::from(name);
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .share_mode(0)
+                .open(&lock)
+                .map_err(|e| {
+                    if e.raw_os_error() == Some(SHARING_VIOLATION) {
+                        LockError::Held(patch.to_path_buf())
+                    } else {
+                        LockError::Failed(patch.to_path_buf(), e.to_string())
+                    }
+                })?;
+            Ok(StoreLock { _file: file })
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = patch;
             Ok(StoreLock {})
@@ -437,6 +481,34 @@ mod tests {
         fs::write(&new, b"newer").unwrap();
         assert!(!adopt_legacy_patch(&new, &old).unwrap());
         assert_eq!(fs::read(&new).unwrap(), b"newer");
+    }
+
+    #[test]
+    fn a_read_only_patch_file_at_the_old_place_is_brought_forward() {
+        let d = Dir::new("legacyro");
+        let (new, old) = (d.0.join("new/patch.toml"), d.0.join("old/patch.toml"));
+        fs::create_dir_all(old.parent().unwrap()).unwrap();
+        fs::write(&old, b"name = \"x\"\n").unwrap();
+        let mut ro = fs::metadata(&old).unwrap().permissions();
+        ro.set_readonly(true);
+        fs::set_permissions(&old, ro.clone()).unwrap();
+
+        let brought = adopt_legacy_patch(&new, &old);
+        // Writable again, so the folder can be removed (Windows refuses to delete a read-only file).
+        #[allow(clippy::permissions_set_readonly_false)]
+        ro.set_readonly(false);
+        fs::set_permissions(&old, ro).unwrap();
+        if new.exists() {
+            let mut w = fs::metadata(&new).unwrap().permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            w.set_readonly(false);
+            fs::set_permissions(&new, w).unwrap();
+        }
+
+        assert!(brought.unwrap(), "brought forward");
+        assert_eq!(fs::read(&new).unwrap(), b"name = \"x\"\n");
+        assert_eq!(fs::read(&old).unwrap(), b"name = \"x\"\n");
+        assert!(!with_suffix(&new, ".tmp").exists());
     }
 
     #[test]
