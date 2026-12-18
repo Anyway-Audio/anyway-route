@@ -29,6 +29,7 @@ use anyway_route::source::{DeviceSource, SoundSource, SourceOpener};
 use anyway_stream::browse::Lookup;
 use clap::{Args, Parser, Subcommand};
 
+mod claim;
 mod dnssd;
 mod page;
 
@@ -725,6 +726,40 @@ async fn start_server(
     ))
 }
 
+/// The anyway.local election (see `claim`), when this engine may stand: it announces itself by
+/// DNS-SD, and serves the page on port 8080 of one address. None otherwise.
+fn stand_for_anyway_local(
+    core: &Shared,
+    clock: Clock,
+    dnssd: Option<&dnssd::Dnssd>,
+    listening: &Listening,
+) -> Option<claim::net::Claimer> {
+    use anyway_control_discovery::net::anyway_dns::driver::{InterfaceChoice, Mdns, MdnsConfig};
+    use anyway_control_discovery::net::anyway_dns::Name;
+    let dnssd = dnssd?;
+    let (web, _) = listening.web.as_ref()?;
+    let std::net::IpAddr::V4(address) = web.ip() else {
+        return None;
+    };
+    if web.port() != claim::PORT || address.is_unspecified() {
+        return None;
+    }
+    let name_core = core.clone();
+    let say_core = core.clone();
+    Some(claim::net::start(claim::net::Setup {
+        main: dnssd.engine.mdns().clone(),
+        start_claim: Box::new(move || {
+            let mut config = MdnsConfig::default();
+            config.host = Some(Name::new(claim::NAME).map_err(std::io::Error::other)?);
+            config.interfaces = InterfaceChoice::Addresses(vec![address]);
+            Mdns::start(config)
+        }),
+        name: Box::new(move || lock(&name_core).patch().name.clone()),
+        say: Box::new(move |line| lock(&say_core).say(clock.now().1, 0, line)),
+        port: claim::PORT,
+    }))
+}
+
 /// Where the engine's "notices wait" goes: the AES70 server serving now.
 type NotifySlot = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
 
@@ -901,6 +936,9 @@ fn run(run: Run) -> Result<(), String> {
         }
     };
     let stop = on_ctrl_c().map_err(|e| format!("cannot catch Ctrl-C: {e}"))?;
+    // The anyway.local election: stopped (its goodbye sent) after the runtime, before the
+    // Dnssd, whose multicast DNS it announces its candidacy on.
+    let mut claimer: Option<claim::net::Claimer> = None;
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -929,6 +967,7 @@ fn run(run: Run) -> Result<(), String> {
             (&mut std::io::stdout(), &mut std::io::stderr()),
         )
         .await?;
+        claimer = stand_for_anyway_local(&core, clock, dnssd.as_deref(), &listening);
         // The devices found, for the extension's Engines; the engine's pass tells controllers.
         let browsing = dnssd.as_ref().map(|d| {
             let core = core.clone();
@@ -1008,6 +1047,9 @@ fn run(run: Run) -> Result<(), String> {
         }
         Ok::<(), String>(())
     })?;
+    if let Some(c) = claimer.take() {
+        c.stop();
+    }
     // The last handle of the Dnssd: dropped, it stops multicast DNS for every handle and sends
     // the goodbyes (at most 1.5 s), here, off the runtime. On an early return (an error after
     // DNS-SD started), the same happens as `run`'s locals are dropped: the runtime, declared
@@ -1378,13 +1420,24 @@ mod tests {
 
     /// The head of the answer to a WebSocket upgrade of `/` at `addr`, sent with `origin`.
     async fn upgrade(addr: SocketAddr, origin: &str) -> String {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        upgrade_as(addr, &addr.to_string(), origin).await
+    }
+
+    /// A WebSocket upgrade to `addr` naming `host` in its Host, from a page of `origin`: the
+    /// answer's head.
+    async fn upgrade_as(addr: SocketAddr, host: &str, origin: &str) -> String {
         let head = format!(
-            "GET / HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+            "GET / HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\
              Origin: {origin}\r\n\r\n"
         );
+        request(addr, &head).await
+    }
+
+    /// Sends `head` to `addr`; the answer's head.
+    async fn request(addr: SocketAddr, head: &str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
         s.write_all(head.as_bytes()).await.unwrap();
         let mut answer = Vec::new();
         let mut byte = [0u8; 1];
@@ -1395,6 +1448,64 @@ mod tests {
             answer.push(byte[0]);
         }
         String::from_utf8_lossy(&answer).into_owned()
+    }
+
+    #[test]
+    fn the_page_is_served_and_its_websocket_opened_under_anyway_local() {
+        let d = dir("anyway-local");
+        let core: Shared = Arc::new(Mutex::new(Core::open(
+            Store::at(d.0.join("patch.toml")),
+            None,
+            "Anyway Route test",
+            None,
+            vec!["Out 1".into()],
+            true,
+            0,
+            1_000,
+        )));
+        let loopback = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
+        let listening = Listening {
+            tcp: loopback,
+            web: Some((loopback, Run::web_options(&page::EMBEDDED))),
+            web_optional: false,
+        };
+        let slot: NotifySlot = Arc::new(Mutex::new(None));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (running, bound) = start_server(&core, Clock::new(), &listening, &slot, None)
+                .await
+                .expect("binds on loopback");
+            let web = bound.web.expect("a web listener");
+            let serving = tokio::spawn(running);
+            let patience = Duration::from_secs(20);
+            let named = format!("{}:{}", claim::NAME, claim::PORT);
+            // The page itself, asked for by the name.
+            let get = format!("GET / HTTP/1.1\r\nHost: {named}\r\nConnection: close\r\n\r\n");
+            let head = tokio::time::timeout(patience, request(web, &get))
+                .await
+                .unwrap();
+            assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+            // Its WebSocket, from the page under the name (the same host), and another engine's,
+            // reached by address from that page.
+            let origin = format!("http://{named}");
+            for host in [named.clone(), web.to_string()] {
+                let head = tokio::time::timeout(patience, upgrade_as(web, &host, &origin))
+                    .await
+                    .unwrap();
+                assert!(head.starts_with("HTTP/1.1 101"), "{host}: {head}");
+            }
+            // A name off the local network is still refused.
+            let get =
+                "GET / HTTP/1.1\r\nHost: anyway.example.com:8080\r\nConnection: close\r\n\r\n";
+            let head = tokio::time::timeout(patience, request(web, get))
+                .await
+                .unwrap();
+            assert!(head.starts_with("HTTP/1.1 4"), "{head}");
+            serving.abort();
+        });
     }
 
     #[test]

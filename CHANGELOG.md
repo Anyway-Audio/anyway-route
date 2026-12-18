@@ -178,6 +178,15 @@ is written or looked for first.
 
 ### Added
 
+- **`http://anyway.local:8080/` reaches some engine** (provisional;
+  `docs/aes70.md`, "anyway.local"). Each engine serving its page on port
+  8080 stands (an `_http._tcp` service with `anyway-route=1`); the one
+  with the lowest name claims `anyway.local` after 3 s, while no other
+  announces that it holds it, through a multicast DNS responder of its
+  own on its interface (probing and conflicts as RFC 6762 §8 and §9). A
+  holder keeps the name until it stops; then the next claims (5.6 s
+  measured on two engines on one laptop). anyway-dns needed no change.
+
 - **The routing page is built into the program, and on by default.**
   `anyway-route run` serves it on port 8080 of the `--interface` address
   (`--web <port>` for another, `--no-web` for none; `--page <dir>` still

@@ -436,3 +436,19 @@ test("an address that names an engine off the local network is not opened", () =
   assert.deepEqual(net.notes().ignored, ["ws://203.0.113.9:1/"]);
   for (const p of net.peers.values()) p.close();
 });
+
+test("a page opened as anyway.local talks to the engine that answers to that name, and opens the rest", () => {
+  const net = new Network({ homeUrl: "ws://anyway.local:8080/", glue, WebSocketImpl: class {}, now: () => 0, onChange: () => {} });
+  made.push(net);
+  const home = net.peer("ws://anyway.local:8080/");
+  assert.ok(home, "the engine that served it, under the name");
+  assert.equal(home.served, true);
+  // That engine lists the others by address (never itself): each opened once.
+  net.follow([
+    { name: "B", wsUrl: "ws://127.0.0.2:8080/", address: "" },
+    { name: "C", wsUrl: "ws://127.0.0.3:8080/", address: "" },
+  ]);
+  assert.deepEqual([...net.peers.keys()].sort(), ["ws://127.0.0.2:8080/", "ws://127.0.0.3:8080/", "ws://anyway.local:8080/"]);
+  assert.equal([...net.peers.values()].filter((p) => p.served).length, 1);
+  for (const p of net.peers.values()) p.close();
+});

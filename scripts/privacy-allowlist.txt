@@ -59,3 +59,11 @@ path page/tests/local-hosts.test.mjs -- the local-host rule's own test: the addr
 
 # Host names invented for the start lines' tests (no real machine).
 match studio.local tools/anyway-route-cli/src/main.rs 3 -- an invented computer name in the tests of the page's link by name
+# anyway.local: the name one engine claims for the routing page (the product's own name, no machine's).
+match anyway.local docs/aes70.md 8 -- the name an elected engine answers to, documented
+match anyway.local README.md 7 -- the name an elected engine answers to, documented
+match anyway.local page/tests/network.test.mjs 4 -- the name an elected engine answers to, in the page's tests
+match anyway.local tools/anyway-route-cli/src/claim.rs 12 -- the name an elected engine answers to, and its tests
+match anyway.local tools/anyway-route-cli/src/main.rs 2 -- the name an elected engine answers to
+match -main.local tools/anyway-route-cli/src/claim.rs 1 -- invented host names of the election's loopback test
+match observer.local tools/anyway-route-cli/src/claim.rs 1 -- an invented host name of the election's loopback test

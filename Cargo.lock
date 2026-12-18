@@ -177,6 +177,7 @@ version = "0.1.0-alpha.1"
 dependencies = [
  "anyway-control-discovery",
  "anyway-control-net",
+ "anyway-dns",
  "anyway-route",
  "anyway-stream",
  "anyway-stream-audio",

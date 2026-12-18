@@ -34,6 +34,38 @@ TCP as `_oca._tcp` and, unless `--no-web`, the WebSocket as `_ocaws._tcp` (path 
 name, followed when the name changes. It also browses for the other AES70 devices on the network
 (GetEngines, below). `--no-announce` turns both off.
 
+### anyway.local
+
+So that `http://anyway.local:8080/` always reaches some engine's page, one engine on the
+network also answers to the name `anyway.local`. By this rule, which is **provisional**:
+
+- An engine **stands** when it announces itself by DNS-SD and serves its page on port 8080 of
+  one address (not `--interface 0.0.0.0`, not `--no-web`, not another `--web` port). It then
+  announces an `_http._tcp` service under its device name, port 8080, with the TXT keys
+  `path=/` and `anyway-route=1`, and browses `_http._tcp` for the others.
+- The engine whose instance name is **lowest** (ASCII case aside) **claims** the name once it
+  has been lowest, with the same candidates, for 3 s, and only while no engine announces that it
+  holds it.
+- The holder answers `anyway.local` with the address it serves on (an A record, from a
+  multicast DNS responder of its own on that interface; IPv4 only, no AAAA, as anyway-dns
+  0.1.0-beta.2), and announces, under that host name, the `_http._tcp` service "Anyway Route" on
+  port 8080 with `path=/`, `anyway-route=holder` and `by=<its candidate name>`.
+- The name is probed before it is answered, simultaneous probes are settled by the tiebreak,
+  and it is announced (RFC 6762 §8). A probe that meets another holder's answer is a conflict
+  (RFC 6762 §9): the engine gives the claim up, says so, and tries again only when a candidate
+  it knew has gone, or after 5 minutes. Of two holders that come to hear each other, the one
+  whose candidate name is higher gives the name up.
+- A holder keeps the name while it stands, even when a lower engine comes. When it stops it
+  says goodbye (RFC 6762 §10.1) for the name and its services; the next lowest claims 3 s later
+  and after its probes. One that vanishes is found gone when its records expire (120 s).
+- The history says `answers as anyway.local too: http://anyway.local:8080/ (...)` when the name
+  is won, and when it is lost or given up.
+
+Every Host check and origin rule above already takes `anyway.local:8080`: it is a `.local`
+name. The page's own origin under that name is the same host as its WebSocket
+(`ws://anyway.local:8080/`), and other engines, reached by address, let it in as a page of the
+local network.
+
 **There is no login.** Anyone who can reach that port on the network can see and change the
 patch, as with Dante Controller. Keep the engine on a network you trust. Authenticated control
 is planned for later. Announcements and audio are not checked either: anyone on the network can

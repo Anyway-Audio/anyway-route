@@ -85,6 +85,24 @@ scripts/page.sh --check                          # what CI runs
 
 `scripts/page.sh [DIR]` builds it into a folder instead (by default `target/page`), and `--page <dir>` serves a folder in place of the page built in: `anyway-route run --interface <interface address> --page target/page`.
 
+### Opening the page by name
+
+Two names reach the page besides the address:
+
+- **`http://<computer name>.local:8080/`**, printed at start. The computer's own multicast DNS responder answers for that name (Avahi on Linux, mDNSResponder on macOS, Windows' own), not the engine: on a computer without one, use the address.
+- **`http://anyway.local:8080/`**, which always reaches some engine. Each engine that serves its page on port 8080 of one address stands (it announces an `_http._tcp` service with `anyway-route=1`), and one of them also answers as `anyway.local`: the one whose name is lowest, once it has been so for 3 s, and only while no other engine says it holds the name. The holder keeps it when a lower engine comes, so the name does not move back and forth; it moves when the holder stops (its goodbye: the next claims about 5 s later, 5.6 s measured) or vanishes (its records expire within 2 minutes). The claim follows multicast DNS's rules: the name is probed before it is answered and a conflict gives it up (RFC 6762 §8, §9). The engine says `answers as anyway.local too` in its history when it holds it. The rule is in [docs/aes70.md](docs/aes70.md), "anyway.local" (provisional).
+
+Which devices find `.local` names (the computer's and `anyway.local`):
+
+| Device | `.local` names | Checked |
+|---|---|---|
+| Linux with Avahi and nss-mdns (`mdns4_minimal` in `/etc/nsswitch.conf`; Fedora and Ubuntu desktops have both) | yes | Fedora 45: `getent hosts anyway.local`, `curl http://anyway.local:8080/` |
+| Linux without nss-mdns | no: use the address | not checked |
+| macOS, iOS, iPadOS (Bonjour) | yes | not checked here (unverified) |
+| Windows 10 and 11 (the system's own multicast DNS resolver) | yes, in browsers | not checked here (unverified) |
+| Android 12 and later | reported to, in the system resolver | not checked (unverified) |
+| Android 11 and earlier | no: use the address | not checked (unverified) |
+
 Open `http://<interface address>:8080/` in a browser on a laptop or a phone on the same network (the engine lets in pages from its own subnet only). Any engine's address gives the whole network: the page opens a live connection to the engine that served it and to each engine that one finds by DNS-SD. Where DNS-SD does not reach, name more engines in the address: `http://<address>:8080/?engine=ws://<other address>:<its --web port>/` (repeat `engine=` for each). The page opens only engines on the local network, as the engine itself lets in only pages from it: a loopback, private (10/8, 172.16/12, 192.168/16, IPv6 fc00::/7) or link-local (169.254/16, fe80::/10) address, or a `.local` name. Any other, named in the address or announced on the network, is not opened, and the page says so. It opens at most 64 devices, and says how many more it did not.
 
 - **Connect:** tap a source, then the player that should play it (with a mouse, dragging the source onto the player also works). The player then plays that source on its outputs 1 and 2, in place of what it played there. The page changes only the subscriptions on those outputs: one that plays on no output at all (one just made with `anyway-route add`, before its `map`, say) is left alone, whoever made it, since the engine does not record who made a subscription. The player says how many it has ("2 subscriptions here play on no output"), with a Remove button that asks first and removes those only. A change waits until the engine says what it did; if it has not within 1.5 s, a tap made meanwhile is not carried out ("still waiting for the engine ...; tap again"). Sources and players are stereo pairs only (channels 1 and 2) in this version; a mono source is shown and cannot be chosen.

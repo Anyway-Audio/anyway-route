@@ -31,3 +31,8 @@ tokio = { version = "1", features = ["rt", "time", "macros", "sync"] }
 [target.'cfg(unix)'.dependencies]
 # Already in the lock file; here to give SIGPIPE back its default in `anyway-route devices`.
 libc = "=0.2.191"
+
+[dev-dependencies]
+# Its test-hooks (Mdns::start_for_test: multicast DNS on loopback, on a group and port of the
+# test's own) for the election's tests; the version anyway-control-discovery is built on.
+anyway-dns = { version = "=0.1.0-beta.2", features = ["test-hooks"] }
