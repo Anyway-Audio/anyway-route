@@ -255,13 +255,42 @@ export function parseAdaptation(bytes) {
         ? "send"
         : null;
   if (!kind) return null;
-  const out = { kind, name: "", identity: "" };
-  for (const line of lines.slice(1)) {
+  const out = { kind, name: "", identity: "", destination: "" };
+  let at = 1;
+  for (; at < lines.length; at++) {
+    const line = lines[at];
     if (line === "") break;
     if (line.startsWith("name: ")) out.name = line.slice(6);
     else if (line.startsWith("identity: ")) out.identity = line.slice(10);
   }
+  out.destination = sdpDestination(lines.slice(at + 1));
   return out;
+}
+
+/**
+ * Where a description's first audio stream goes, `a.b.c.d:port`, from its
+ * c= line (the media's own, else the session's) and its m= port; "" when
+ * it does not say.
+ */
+function sdpDestination(lines) {
+  let session = "";
+  let media = "";
+  let port = "";
+  for (const line of lines) {
+    const c = /^c=IN IP4 ([0-9.]+)/.exec(line);
+    if (c) {
+      if (port) media = media || c[1];
+      else session = c[1];
+      continue;
+    }
+    const m = /^m=audio ([0-9]+)/.exec(line);
+    if (m) {
+      if (port) break;
+      port = m[1];
+    }
+  }
+  const group = media || session;
+  return group && port ? `${group}:${port}` : "";
 }
 
 // ---------------------------------------------------------------------
@@ -429,10 +458,12 @@ export function stereoSubscriptions(peer) {
     const status = statuses.get(e.IDInternal) ?? null;
     const ad = parseAdaptation(e.AdaptationData);
     const name = state && state.name ? state.name : ad ? ad.name : "";
+    const destination = ad ? ad.destination : "";
     const on = state ? state.fine !== 0 : status ? status.State !== 1 : true;
     out.push({
       id: e.IDInternal,
       name,
+      destination,
       map,
       stereo: isStereoMap(map),
       redundant: Boolean(e.RedundantSetID),
@@ -600,6 +631,12 @@ export function buildView(peers) {
     players.push(player);
     for (const { sub, status: st } of statuses) {
       let matched = [...sources.values()].filter((s) => s.name === sub.name && !s.missing);
+      // Of two sources of one name, the one its stored description names (the engine keeps
+      // the description of what it hears).
+      if (matched.length > 1 && sub.destination) {
+        const exact = matched.filter((s) => s.destination === sub.destination);
+        if (exact.length) matched = exact;
+      }
       if (matched.length === 0) {
         const s = source(sub.name, "");
         s.missing = true;
@@ -611,8 +648,11 @@ export function buildView(peers) {
       }
     }
   }
+  const named = new Map();
+  for (const s of sources.values()) if (!s.missing) named.set(s.name, (named.get(s.name) ?? 0) + 1);
   for (const s of sources.values()) {
     s.stereo = s.channels === null || s.channels >= 2;
+    s.shared = !s.missing && named.get(s.name) > 1;
     s.detail = sourceDetail(s);
   }
   const sorted = [...sources.values()].sort(
@@ -644,6 +684,8 @@ function sourceDetail(s) {
   }
   if (!s.sendOf && s.hosts.length) parts.push(`from ${s.hosts.join(", ")}`);
   if (!s.stereo) parts.push("mono: not playable in this version");
+  // A subscription names a stream by its name alone: of two, the engine picks.
+  if (s.shared) parts.push("another source has this name: a player picks either");
   return parts.join(" · ");
 }
 

@@ -227,15 +227,34 @@ test("a PropertyChanged from the extension gives the property and its value", ()
 test("a subscription names its stream as the engine reads it", () => {
   const bytes = streamAdaptation("Studio Mac");
   assert.equal(new TextDecoder().decode(Uint8Array.from(bytes)), "anyway-route-stream 1\nname: Studio Mac\n");
-  assert.deepEqual(parseAdaptation(bytes), { kind: "stream", name: "Studio Mac", identity: "" });
+  assert.deepEqual(parseAdaptation(bytes), { kind: "stream", name: "Studio Mac", identity: "", destination: "" });
 });
 
 test("adaptation data is read in either line ending and either name, the SDP left alone", () => {
   const text = "cielo-stream 1\r\nname: Stage\r\nidentity: unit-1\r\n\r\nv=0\r\ns=Other\r\n";
-  assert.deepEqual(parseAdaptation(new TextEncoder().encode(text)), { kind: "stream", name: "Stage", identity: "unit-1" });
+  assert.deepEqual(parseAdaptation(new TextEncoder().encode(text)), {
+    kind: "stream",
+    name: "Stage",
+    identity: "unit-1",
+    destination: "",
+  });
   assert.equal(parseAdaptation(new TextEncoder().encode("something else\n")), null);
   assert.equal(parseAdaptation([0xff, 0xfe]), null);
   assert.equal(parseAdaptation(new TextEncoder().encode("anyway-route-send 1\nname: S\n")).kind, "send");
+});
+
+test("the stored description says where the stream is: its destination", () => {
+  const text =
+    "anyway-route-stream 1\nname: Desk PC\n\nv=0\r\no=- 1 1 IN IP4 192.0.2.11\r\ns=Desk PC\r\nc=IN IP4 239.69.0.11/32\r\nt=0 0\r\nm=audio 5004 RTP/AVP 97\r\n";
+  assert.deepEqual(parseAdaptation(new TextEncoder().encode(text)), {
+    kind: "stream",
+    name: "Desk PC",
+    identity: "",
+    destination: "239.69.0.11:5004",
+  });
+  // A media-level c= line stands for the session's.
+  const two = "anyway-route-stream 1\nname: X\n\nc=IN IP4 239.69.0.1/32\nm=audio 5006 RTP/AVP 97\nc=IN IP4 239.69.0.2/32\n";
+  assert.equal(parseAdaptation(new TextEncoder().encode(two)).destination, "239.69.0.2:5006");
 });
 
 test("a name the engine would refuse is caught before it is sent", () => {
@@ -472,6 +491,57 @@ test("a wire for each source a player plays, of its own state", () => {
   assert.equal(v.sources.find((s) => s.name === "Studio Mac").feeds, 1);
 });
 
+test("of two sources of one name, the wire goes to the one the subscription's description names", () => {
+  const seen = (host, group) => ({
+    name: "fedora",
+    origin: host,
+    sessionId: "1",
+    host,
+    destination: `${group}:5004`,
+    channels: 2,
+    encoding: "L24",
+    sampleRate: 48000,
+    packetTime: 1000,
+    own: false,
+  });
+  const stored = new TextEncoder().encode(
+    "anyway-route-stream 1\nname: fedora\n\nv=0\r\nc=IN IP4 239.69.0.11/32\r\nm=audio 5004 RTP/AVP 97\r\n",
+  );
+  const a = engine("ws://a/", "A", {
+    endpoints: [sub(2, "fedora", stereoMap(), { AdaptationData: Array.from(stored) })],
+    states: [{ id: 2, fine: 3, flags: 0, name: "fedora", identity: "", lastHeard: 0, delay: 0 }],
+    streamsSeen: [seen("192.0.2.10", "239.69.0.10"), seen("192.0.2.11", "239.69.0.11")],
+  });
+  const v = buildView([a]);
+  assert.deepEqual(
+    v.wires.map((w) => w.from),
+    ["fedora\u0000239.69.0.11:5004"],
+  );
+  // With no description stored yet, every source of that name is drawn: the engine has not said.
+  const b = { ...a, endpoints: [sub(2, "fedora")] };
+  assert.equal(buildView([b]).wires.length, 2);
+});
+
+test("a source whose name another carries says so: an engine finds a stream by its name", () => {
+  const seen = (host, group) => ({
+    name: "fedora",
+    origin: host,
+    sessionId: "1",
+    host,
+    destination: `${group}:5004`,
+    channels: 2,
+    encoding: "L24",
+    sampleRate: 48000,
+    packetTime: 1000,
+    own: false,
+  });
+  const a = engine("ws://a/", "A", { streamsSeen: [seen("192.0.2.10", "239.69.0.10"), seen("192.0.2.11", "239.69.0.11")] });
+  const v = buildView([a]);
+  for (const src of v.sources) assert.match(src.detail, /another source has this name/);
+  const one = buildView([engine("ws://a/", "A", { streamsSeen: [seen("192.0.2.10", "239.69.0.10")] })]);
+  assert.doesNotMatch(one.sources[0].detail, /another source/);
+});
+
 test("a player the page has lost keeps its wires, drawn unknown, never playing", () => {
   const { a, b } = network();
   const lost = { ...b, reachable: false };
@@ -591,7 +661,7 @@ test("connecting a player with no subscription adds one, stereo, turned on", () 
     [1, { Direction: 2, Index: 1 }],
     [2, { Direction: 2, Index: 2 }],
   ]);
-  assert.deepEqual(parseAdaptation(ep.AdaptationData), { kind: "stream", name: "Desk PC", identity: "" });
+  assert.deepEqual(parseAdaptation(ep.AdaptationData), { kind: "stream", name: "Desk PC", identity: "", destination: "" });
 });
 
 test("connecting replaces what the player played: its one subscription is pointed at the new stream", () => {
