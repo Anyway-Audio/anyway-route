@@ -180,10 +180,12 @@ is written or looked for first.
 
 - **A subscription that resyncs says so** (Provisional; `docs/aes70.md`,
   "Resyncing"): flag 512 of a subscription's state, set while it is
-  receiving when its playout jumped 3 times or more in the last 10 s, with
-  the history line `resyncing: N resyncs in the last 10 s`, and cleared
-  below that (`playing steadily again`) or when it stops receiving. States
-  is raised both ways, so a controller sees a stream that is received but
+  receiving when its playout jumped 3 times or more in the last 10 s (a
+  window of 10 to 11 s, as sampled), with the history line `resyncing: N
+  resyncs in the last 10 s`. It is held until no jump is left in the window
+  (`no longer resyncing: no resyncs in the last 10 s`), so a playout that
+  jumps every few seconds does not flap, and cleared when it stops
+  receiving. The endpoint state stays Running. States is raised both ways, so a controller sees a stream that is received but
   broken up without polling GetCounters. Found on ALSA's `null` device,
   which has no clock: thousands of resyncs a minute with every packet
   received, while the state said only receiving. In the core, resolver

@@ -56,10 +56,12 @@
 //! - **Rule 18, resyncing.** While a subscription is receiving, the playout's jumps (the
 //!   session's resync count, in each report) are counted over the last
 //!   [`RESYNCING_WINDOW_MS`], sampled once a second: [`RESYNCING_JUMPS`] or more set the flag
-//!   `resyncing`, said `resyncing: N resyncs in the last 10 s`; fewer clear it, said `playing
-//!   steadily again`. Leaving Receiving clears it with no line of its own (the new state's line
-//!   is said), and the count starts again. A new session's count, lower than the last, starts
-//!   the window again. Every packet may arrive while it is set: the fine state stays Receiving.
+//!   `resyncing`, said `resyncing: N resyncs in the last 10 s`; only a window with no jump
+//!   clears it, said `no longer resyncing: no resyncs in the last 10 s`, so a playout that jumps
+//!   every few seconds stays flagged. The window is 10 to 11 s, as sampled. Leaving Receiving
+//!   clears it with no line of its own (the new state's line is said), and the count starts
+//!   again. A new session's count, lower than the last, is counted from 0. Every packet may
+//!   arrive while it is set: the fine state stays Receiving.
 //! - **Rule 14, a second path.** A subscription with two paths is joined on both, as one stream
 //!   sent twice (SMPTE ST 2022-7). The first path is the stream the rules above find. The second
 //!   is the second section for the same stream in the announcement the first follows (an
@@ -171,7 +173,7 @@ pub struct Flags {
     /// Rule 14: the same for the second path.
     pub second_path_down: bool,
     /// Rule 18: receiving, but the playout jumped [`RESYNCING_JUMPS`] times or more within the
-    /// last [`RESYNCING_WINDOW_MS`].
+    /// last [`RESYNCING_WINDOW_MS`], and has jumped within it since.
     pub resyncing: bool,
 }
 
@@ -536,15 +538,17 @@ impl Sub {
 
     /// Rule 18: the session's resync count, read at `now`: the flag set when the playout jumped
     /// [`RESYNCING_JUMPS`] times or more within about the last [`RESYNCING_WINDOW_MS`] (at
-    /// most a second more: the count is sampled once a second), cleared below that.
+    /// most a second more: the count is sampled once a second), cleared when it jumped not once
+    /// within it.
     fn resyncs_seen(&mut self, now: u64, count: u64) {
         if self.state.fine != Fine::Receiving {
             return;
         }
         let samples = &mut self.resync_samples;
-        // A new session counts from zero.
+        // A new session (a new player) counts from zero: its jumps so far are all new.
         if samples.back().is_some_and(|&(_, last)| count < last) {
             samples.clear();
+            samples.push_back((now, 0));
         }
         if samples.is_empty() {
             let base = self.resync_base.take().unwrap_or(count).min(count);
@@ -560,13 +564,19 @@ impl Sub {
             samples.pop_front();
         }
         let jumps = count - samples.front().map_or(count, |&(_, base)| base.min(count));
-        let on = jumps >= RESYNCING_JUMPS;
+        // Set at RESYNCING_JUMPS, cleared only when none is left in the window: a playout that
+        // jumps every few seconds stays resyncing rather than flapping.
+        let on = if self.state.flags.resyncing {
+            jumps > 0
+        } else {
+            jumps >= RESYNCING_JUMPS
+        };
         if on != self.state.flags.resyncing {
             self.state.flags.resyncing = on;
             self.say(if on {
                 format!("resyncing: {jumps} resyncs in the last 10 s")
             } else {
-                "playing steadily again".to_string()
+                "no longer resyncing: no resyncs in the last 10 s".to_string()
             });
         }
     }
