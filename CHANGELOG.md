@@ -112,6 +112,20 @@ is written or looked for first.
   `.lock` file beside the patch file, held open with no sharing.
 - A new CI job, "Windows (not required)", runs the workspace's tests on
   Windows.
+- A stream whose sender falls silent for more than 2 s while another
+  announcement carries its name (a spare that does not send, say) is played
+  again about 2 s after the other is found silent, once the sender is back.
+  The engine tries the other address, and now goes back to the first at
+  once; it waited 30 s before. After that first return, two silent
+  addresses are still tried in turn at most every 30 s. The history says
+  "back to" and the address for the return.
+- A newer session from the same announcer and name that goes away gives
+  back the session it replaced, when that one is still announced. Before,
+  the replaced session was forgotten until its sender changed its
+  description, so one announcement with a forged origin could hide a real
+  stream from the engine for good; now only while the forged one lasts
+  (300 s after its last packet). A new version of a replaced session no
+  longer replaces the newer one.
 
 ### Changed
 
