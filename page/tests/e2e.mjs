@@ -4,10 +4,11 @@
 // The routing page end to end, on this computer's loopback: three engines
 // (anyway-route run, sound devices that discard and give silence), the page
 // built by scripts/page.sh and served by the first, a headless Chrome
-// driven over the DevTools protocol, and every connection and disconnection
-// checked by reading the engines' AES70 state over a connection of its own.
+// driven over the DevTools protocol or a headless Firefox over WebDriver
+// BiDi, and every connection and disconnection checked by reading the
+// engines' AES70 state over a connection of its own.
 //
-//   CHROME=<chrome or chrome-headless-shell> \
+//   CHROME=<chrome or chrome-headless-shell> | FIREFOX=<firefox> \
 //   ANYWAY_ROUTE=target/debug/anyway-route \
 //   PAGE=target/page \
 //   [DEVICE=alsa:null] [SCREENSHOTS=<dir>] \
@@ -18,7 +19,7 @@
 // Loopback carries no DNS-SD, so the page is given the other two engines in
 // its address (`?engine=`). Stops only what it started.
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import net from "node:net";
@@ -28,12 +29,14 @@ import { pathToFileURL } from "node:url";
 import { Peer, stereoSubscriptions } from "../page.mjs";
 
 const CHROME = process.env.CHROME;
+const FIREFOX = process.env.FIREFOX;
 const BIN = resolve(process.env.ANYWAY_ROUTE ?? "target/debug/anyway-route");
 const PAGE = resolve(process.env.PAGE ?? "target/page");
 const DEVICE = process.env.DEVICE ?? "alsa:null";
 const SHOTS = process.env.SCREENSHOTS ?? "";
-if (!CHROME) {
-  console.error("CHROME must name a Chrome or chrome-headless-shell to drive");
+const SHOT_NAME = FIREFOX ? "page-ui-firefox" : "page-ui";
+if (!CHROME === !FIREFOX) {
+  console.error("name one browser to drive: CHROME (Chrome or chrome-headless-shell) or FIREFOX");
   process.exit(2);
 }
 for (const f of [BIN, join(PAGE, "index.html"), join(PAGE, "anyway_control_web_bg.wasm")]) {
@@ -132,6 +135,31 @@ async function checker(engine) {
   return peer;
 }
 
+const MARKUP = 'Not on <b>air</b> <img src=x onerror="alert(1)">';
+
+const isPlaying = (s) => s && (s.status === "playing" || s.status === "dropouts");
+
+/** A new subscription to `name` on the given outputs. */
+function subscription(name, map) {
+  return {
+    IDInternal: 0,
+    IDExternal: [],
+    Direction: 1,
+    UserLabel: "",
+    NetworkAssignmentIDs: [],
+    StreamModeCapabilityIDs: [],
+    ClockONo: 0,
+    ChannelMapDynamic: true,
+    ChannelMap: map,
+    AlignmentLevel: 0,
+    CurrentStreamMode: { FrameFormat: 0, EncodingType: "", SamplingRate: 0, ChannelCount: 0, PacketTime: 0 },
+    SecurityType: 0,
+    StreamCastMode: 0,
+    AdaptationData: Array.from(new TextEncoder().encode(`anyway-route-stream 1\nname: ${name}\n`)),
+    RedundantSetID: 0,
+  };
+}
+
 /** What engine `peer` plays on outputs 1 and 2, read from its endpoints and states. */
 function plays(peer) {
   return stereoSubscriptions(peer.snapshot()).map((s) => ({
@@ -205,7 +233,183 @@ async function startChrome() {
     if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
     return r.result.value;
   };
-  return { child, page, evaluate, errors, close: () => ws.close() };
+  return {
+    child,
+    page,
+    evaluate,
+    errors,
+    close: () => ws.close(),
+    navigate: (url) => page("Page.navigate", { url }),
+    async click({ x, y }) {
+      await page("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+      await page("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
+      await page("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+    },
+    async drag(a, b) {
+      await page("Input.dispatchMouseEvent", { type: "mouseMoved", x: a.x, y: a.y });
+      await page("Input.dispatchMouseEvent", { type: "mousePressed", x: a.x, y: a.y, button: "left", clickCount: 1 });
+      for (let i = 1; i <= 10; i++) {
+        const x = a.x + ((b.x - a.x) * i) / 10;
+        const y = a.y + ((b.y - a.y) * i) / 10;
+        await page("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "left", buttons: 1 });
+      }
+      await page("Input.dispatchMouseEvent", { type: "mouseReleased", x: b.x, y: b.y, button: "left", clickCount: 1 });
+    },
+    async tap({ x, y }) {
+      await page("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      await page("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    },
+    async key(k, code, keyCode) {
+      const base = { key: k, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode };
+      await page("Input.dispatchKeyEvent", { type: "rawKeyDown", ...base });
+      if (k === "Enter") await page("Input.dispatchKeyEvent", { type: "char", text: "\r", ...base });
+      await page("Input.dispatchKeyEvent", { type: "keyUp", ...base });
+    },
+    async viewport(phone) {
+      if (phone) {
+        await page("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+        await page("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+      } else {
+        await page("Emulation.setTouchEmulationEnabled", { enabled: false });
+        await page("Emulation.setDeviceMetricsOverride", { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false });
+      }
+    },
+    async screenshot() {
+      const { data } = await page("Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
+      return data;
+    },
+  };
+}
+
+// --- Firefox over WebDriver BiDi
+
+/** A BiDi RemoteValue as a plain value (what the steps read: text, numbers, arrays, objects). */
+function fromRemote(v) {
+  switch (v.type) {
+    case "undefined":
+    case "null":
+      return v.type === "null" ? null : undefined;
+    case "string":
+    case "boolean":
+      return v.value;
+    case "number":
+      return typeof v.value === "number" ? v.value : Number(v.value);
+    case "array":
+      return (v.value ?? []).map(fromRemote);
+    case "object":
+      return Object.fromEntries((v.value ?? []).map(([k, x]) => [typeof k === "string" ? k : fromRemote(k), fromRemote(x)]));
+    default:
+      return v.type; // a node or a function: its kind is enough for the steps
+  }
+}
+
+async function startFirefox() {
+  const port = await freePort();
+  const profile = join(temp, "firefox");
+  mkdirSync(profile);
+  // A blank start, and nothing fetched from the internet on the way.
+  writeFileSync(
+    join(profile, "user.js"),
+    [
+      'user_pref("browser.startup.page", 0);',
+      'user_pref("browser.startup.homepage", "about:blank");',
+      'user_pref("browser.newtabpage.enabled", false);',
+      'user_pref("app.normandy.enabled", false);',
+      'user_pref("datareporting.policy.dataSubmissionEnabled", false);',
+      'user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);',
+      'user_pref("browser.shell.checkDefaultBrowser", false);',
+      "",
+    ].join("\n"),
+  );
+  const child = spawn(FIREFOX, ["--headless", "--no-remote", "--profile", profile, "--remote-debugging-port", String(port)], {
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  started.push(child);
+  const ws = await until("Firefox's BiDi port", async () => {
+    const w = new WebSocket(`ws://127.0.0.1:${port}/session`);
+    await new Promise((res, rej) => {
+      w.onopen = res;
+      w.onerror = rej;
+    });
+    return w;
+  });
+  let next = 1;
+  const waiting = new Map();
+  const errors = [];
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.id && waiting.has(m.id)) {
+      const w = waiting.get(m.id);
+      waiting.delete(m.id);
+      if (m.type === "error") w.rej(new Error(`${m.error}: ${m.message}`));
+      else w.res(m.result);
+    } else if (m.method === "log.entryAdded" && m.params.level === "error") {
+      // Firefox's own note when an engine the test stops drops its WebSocket: not the page's.
+      if (/^The connection to ws:\S+ was interrupted while the page was loading\.$/.test(m.params.text)) return;
+      errors.push(m.params.text);
+    }
+  };
+  const send = (method, params = {}) =>
+    new Promise((res, rej) => {
+      const id = next++;
+      waiting.set(id, { res, rej });
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+  await send("session.new", { capabilities: {} });
+  await send("session.subscribe", { events: ["log.entryAdded"] });
+  // A tab of its own, in the foreground: a window without focus takes key events but does not
+  // act on them (Enter on a button clicks nothing).
+  const { context } = await send("browsingContext.create", { type: "tab", background: false });
+  const evaluate = async (expression) => {
+    const r = await send("script.evaluate", { expression, target: { context }, awaitPromise: true, resultOwnership: "none" });
+    if (r.type === "exception") throw new Error(r.exceptionDetails.text);
+    return fromRemote(r.result);
+  };
+  const pointer = (type, steps) =>
+    send("input.performActions", {
+      context,
+      actions: [{ type: "pointer", id: type, parameters: { pointerType: type }, actions: steps }],
+    });
+  const at = ({ x, y }) => ({ x: Math.round(x), y: Math.round(y) });
+  const KEYS = { Enter: "\uE007", Tab: "\uE004", Escape: "\uE00C" };
+  return {
+    child,
+    evaluate,
+    errors,
+    close: () => ws.close(),
+    navigate: (url) => {
+      errors.length = 0; // only the page's own count
+      return send("browsingContext.navigate", { context, url, wait: "complete" });
+    },
+    click: (p) => pointer("mouse", [{ type: "pointerMove", ...at(p) }, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 }]),
+    drag: (a, b) =>
+      pointer("mouse", [
+        { type: "pointerMove", ...at(a) },
+        { type: "pointerDown", button: 0 },
+        ...Array.from({ length: 10 }, (_, i) => ({
+          type: "pointerMove",
+          duration: 20,
+          ...at({ x: a.x + ((b.x - a.x) * (i + 1)) / 10, y: a.y + ((b.y - a.y) * (i + 1)) / 10 }),
+        })),
+        { type: "pointerUp", button: 0 },
+      ]),
+    tap: (p) => pointer("touch", [{ type: "pointerMove", ...at(p) }, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 }]),
+    key: (k) =>
+      send("input.performActions", {
+        context,
+        actions: [{ type: "key", id: "keyboard", actions: [{ type: "keyDown", value: KEYS[k] ?? k }, { type: "keyUp", value: KEYS[k] ?? k }] }],
+      }),
+    viewport: (phone) =>
+      send("browsingContext.setViewport", {
+        context,
+        viewport: phone ? { width: 390, height: 844 } : { width: 1280, height: 860 },
+        devicePixelRatio: phone ? 2 : 1,
+      }),
+    async screenshot() {
+      const { data } = await send("browsingContext.captureScreenshot", { context, origin: "document" });
+      return data;
+    },
+  };
 }
 
 // Page-side helpers, defined in the page before each step.
@@ -230,34 +434,10 @@ async function centerOf(chrome, list, name, part = ".card") {
   return c;
 }
 
-async function click(chrome, { x, y }) {
-  await chrome.page("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
-  await chrome.page("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
-  await chrome.page("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
-}
-
-async function dragFromTo(chrome, a, b) {
-  await chrome.page("Input.dispatchMouseEvent", { type: "mouseMoved", x: a.x, y: a.y });
-  await chrome.page("Input.dispatchMouseEvent", { type: "mousePressed", x: a.x, y: a.y, button: "left", clickCount: 1 });
-  for (let i = 1; i <= 10; i++) {
-    const x = a.x + ((b.x - a.x) * i) / 10;
-    const y = a.y + ((b.y - a.y) * i) / 10;
-    await chrome.page("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "left", buttons: 1 });
-  }
-  await chrome.page("Input.dispatchMouseEvent", { type: "mouseReleased", x: b.x, y: b.y, button: "left", clickCount: 1 });
-}
-
-async function tap(chrome, { x, y }) {
-  await chrome.page("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
-  await chrome.page("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-}
-
-async function key(chrome, k, code = k, keyCode = 0) {
-  const base = { key: k, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode };
-  await chrome.page("Input.dispatchKeyEvent", { type: "rawKeyDown", ...base });
-  if (k === "Enter") await chrome.page("Input.dispatchKeyEvent", { type: "char", text: "\r", ...base });
-  await chrome.page("Input.dispatchKeyEvent", { type: "keyUp", ...base });
-}
+const click = (b, p) => b.click(p);
+const dragFromTo = (b, from, to) => b.drag(from, to);
+const tap = (b, p) => b.tap(p);
+const key = (b, k, code = k, keyCode = 0) => b.key(k, code, keyCode);
 
 async function focus(chrome, list, name, part) {
   await chrome.evaluate(HELPERS);
@@ -272,20 +452,13 @@ const playerStatus = (chrome, name) =>
     `(() => { const li = [...document.querySelectorAll('li.player')].find((l) => l.querySelector('.name').textContent === ${JSON.stringify(name)}); return li ? { status: li.dataset.status, words: li.querySelector('.words').textContent, reason: li.querySelector('.reason').textContent } : null; })()`,
   );
 
-async function viewport(chrome, phone) {
-  if (phone) {
-    await chrome.page("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-    await chrome.page("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-  } else {
-    await chrome.page("Emulation.setTouchEmulationEnabled", { enabled: false });
-    await chrome.page("Emulation.setDeviceMetricsOverride", { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false });
-  }
+async function viewport(browser, phone) {
+  await browser.viewport(phone);
   await sleep(400);
 }
 
-async function screenshot(chrome, file) {
-  const { data } = await chrome.page("Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
-  writeFileSync(file, Buffer.from(data, "base64"));
+async function screenshot(browser, file) {
+  writeFileSync(file, Buffer.from(await browser.screenshot(), "base64"));
   console.log(`     screenshot: ${file}`);
 }
 
@@ -321,27 +494,33 @@ async function main() {
       CurrentStreamMode: { FrameFormat: 0, EncodingType: "", SamplingRate: 0, ChannelCount: 0, PacketTime: 0 },
       SecurityType: 0,
       StreamCastMode: 0,
-      AdaptationData: Array.from(new TextEncoder().encode("anyway-route-stream 1\nname: Not on air\n")),
+      // A name holding markup: the page must show it as text.
+      AdaptationData: Array.from(new TextEncoder().encode(`anyway-route-stream 1\nname: ${MARKUP}\n`)),
       RedundantSetID: 0,
     },
     "Running",
   ]);
-  const notOnAir = await until("C's subscription", () => plays(cc).find((s) => s.name === "Not on air"));
+  const notOnAir = await until("C's subscription", () => plays(cc).find((s) => s.name === MARKUP));
 
-  const chrome = await startChrome();
+  // `chrome` is whichever browser is driven.
+  const chrome = FIREFOX ? await startFirefox() : await startChrome();
   current = chrome;
   await viewport(chrome, false);
   const url = `http://127.0.0.1:${A.web}/?engine=${encodeURIComponent(B.ws)}&engine=${encodeURIComponent(C.ws)}`;
-  await chrome.page("Page.navigate", { url });
+  await chrome.navigate(url);
 
   await until("three players and the sources on the page", () =>
     chrome.evaluate(`(() => {
       const players = [...document.querySelectorAll('li.player .name')].map((e) => e.textContent);
       const sources = [...document.querySelectorAll('li.source .name')].map((e) => e.textContent);
-      return players.length === 3 && ['Studio desk', 'Kitchen line', 'Lounge record', 'Not on air'].every((n) => sources.includes(n));
+      return players.length === 3 && ['Studio desk', 'Kitchen line', 'Lounge record', ${JSON.stringify(MARKUP)}].every((n) => sources.includes(n));
     })()`),
   );
   ok(true, "the page shows three players and four sources");
+  ok(
+    await chrome.evaluate(`document.querySelector('#routing b, #routing img') === null`),
+    "a name holding markup is shown as text, not made into elements",
+  );
   ok((await playerStatus(chrome, "Engine A")).status === "silent", "Engine A is silent at first");
   const c0 = await until("C says no sound", async () => {
     const s = await playerStatus(chrome, "Engine C");
@@ -361,7 +540,7 @@ async function main() {
     return p.length === 1 && p[0].name === "Kitchen line" && p[0].stereo && p[0].fine === 3 ? p : null;
   });
   ok(a1, "tap: Engine A has one stereo subscription to Kitchen line, receiving (AES70)");
-  ok((await until("page says A plays", async () => (await playerStatus(chrome, "Engine A")).status === "playing")), "the page says Engine A is playing");
+  ok((await until("page says A plays", async () => isPlaying(await playerStatus(chrome, "Engine A")))), "the page says Engine A is playing");
 
   // 2. Drag with the mouse.
   await dragFromTo(chrome, await centerOf(chrome, "li.source", "Studio desk"), await centerOf(chrome, "li.player", "Engine B"));
@@ -372,18 +551,50 @@ async function main() {
     }),
     "drag: Engine B has one subscription to Studio desk, receiving (AES70)",
   );
-  await until("page says B plays", async () => (await playerStatus(chrome, "Engine B")).status === "playing");
+  await until("page says B plays", async () => isPlaying(await playerStatus(chrome, "Engine B")));
   await sleep(600);
   const wires = await chrome.evaluate(`[...document.querySelectorAll('path.wire')].map((p) => p.getAttribute('class'))`);
   ok(
-    wires.filter((w) => w === "wire playing").length === 2 && wires.filter((w) => w === "wire nosound").length === 1,
+    wires.filter((w) => w === "wire playing" || w === "wire dropouts").length === 2 &&
+      wires.filter((w) => w === "wire nosound").length === 1,
     `two playing wires and one with no sound arriving (${wires.join(", ")})`,
   );
+
+  // 2b. Playing with dropouts. Two engines on one computer, each on its own clock and a sound
+  // device that plays nothing, resync again and again: the page reads the counts and says so.
+  const dropping = await until(
+    "a player with dropouts",
+    async () => {
+      for (const name of ["Engine A", "Engine B"]) {
+        const s = await playerStatus(chrome, name);
+        if (s && s.status === "dropouts") return { name, ...s };
+      }
+      return null;
+    },
+    20000,
+  );
+  ok(
+    /^Playing with dropouts · \d+ in the last (minute|\d+ s)$/.test(dropping.words) && /resync|lost|dropout/.test(dropping.reason),
+    `${dropping.name}: ${dropping.words}; ${dropping.reason}`,
+  );
+  const own = dropping.name === "Engine A" ? ca : cb;
+  const rises = await until("the checker's own counts", () => {
+    const r = own.snapshot().rises;
+    return r && r.size ? [...r.values()][0] : null;
+  });
+  const m = rises.minute ?? rises;
+  ok(m.resyncs + m.lost + m.dropouts > 0, `its engine's GetCounters agree: ${m.resyncs} resyncs, ${m.lost} lost or late, ${m.dropouts} dropouts in ${Math.round(m.ms)} ms`);
+  const dash = await chrome.evaluate(`(() => {
+    const key = __card('li.player', ${JSON.stringify(dropping.name)}).dataset.key;
+    const w = [...document.querySelectorAll('path.wire')].find((p) => p.dataset.player === key);
+    return w ? w.getAttribute('class') + ' / ' + getComputedStyle(w).strokeDasharray : '';
+  })()`);
+  ok(/^wire dropouts \/ 10(px)?,? 5/.test(dash), `its wire is drawn dash-dot, not as a clean one (${dash})`);
   if (SHOTS) {
-    await screenshot(chrome, join(SHOTS, "page-ui-laptop.png"));
+    await screenshot(chrome, join(SHOTS, `${SHOT_NAME}-laptop.png`));
     await viewport(chrome, true);
     await sleep(500);
-    await screenshot(chrome, join(SHOTS, "page-ui-phone.png"));
+    await screenshot(chrome, join(SHOTS, `${SHOT_NAME}-phone.png`));
   } else {
     await viewport(chrome, true);
   }
@@ -395,7 +606,7 @@ async function main() {
     const p = plays(cc);
     return p.length === 1 && p[0].name === "Kitchen line" && p[0].fine === 3 ? p : null;
   });
-  ok(c3 && c3[0].id === notOnAir.id, "touch: Engine C's one subscription now plays Kitchen line, replacing Not on air (AES70)");
+  ok(c3 && c3[0].id === notOnAir.id, "touch: Engine C's one subscription now plays Kitchen line, replacing the one it had (AES70)");
   await viewport(chrome, false);
 
   // 4. Tap the line to Engine A; the page asks first.
@@ -444,6 +655,36 @@ async function main() {
   await key(chrome, "Enter", "Enter", 13);
   ok(await until("B has no subscription", () => plays(cb).length === 0), "keyboard: Engine B's subscription is removed (AES70)");
 
+  // 6b. A player with two sources, one on each output: a Disconnect for each, by name.
+  const [aSub] = plays(ca);
+  await ca.call("SetEndpointChannelMap", [aSub.id, [[1, { Direction: 2, Index: 1 }]]]);
+  await ca.call("AddEndpoint", [subscription("Studio desk", [[1, { Direction: 2, Index: 2 }]]), "Running"]);
+  const labels = await until("two Disconnect buttons", async () => {
+    await chrome.evaluate(HELPERS);
+    const l = await chrome.evaluate(
+      `[...__card('li.player', 'Engine A').querySelectorAll('.disconnect')].map((b) => b.getAttribute('aria-label'))`,
+    );
+    return l.length === 2 ? l : null;
+  });
+  ok(
+    labels.includes("Disconnect Lounge record from Engine A") && labels.includes("Disconnect Studio desk from Engine A"),
+    `one Disconnect per source played (${labels.join("; ")})`,
+  );
+  await chrome.evaluate(
+    `[...__card('li.player', 'Engine A').querySelectorAll('.disconnect')].find((b) => b.dataset.name === 'Studio desk').focus()`,
+  );
+  await key(chrome, "Enter", "Enter", 13);
+  await until("the question", () => chrome.evaluate(`document.getElementById('confirm').open`));
+  await key(chrome, "Tab", "Tab", 9);
+  await key(chrome, "Enter", "Enter", 13);
+  ok(
+    await until("A plays only Lounge record", () => {
+      const p = plays(ca);
+      return p.length === 1 && p[0].name === "Lounge record";
+    }),
+    "keyboard: the second source's Disconnect removes that one only (AES70)",
+  );
+
   // 7. An engine that goes away: its player says unknown and its wire never looks playing.
   cc.close();
   C.child.kill("SIGINT");
@@ -461,6 +702,11 @@ async function main() {
     return [...document.querySelectorAll('path.wire')].filter((p) => p.dataset.player === key).map((p) => p.getAttribute('class'));
   })()`);
   ok(toC.length > 0 && toC.every((c) => c === "wire unknown"), `its wire is drawn unknown (${toC.join(", ")})`);
+  await focus(chrome, "li.player", "Engine C", ".card");
+  ok(
+    (await chrome.evaluate(`document.activeElement.getAttribute('aria-disabled')`)) === "true",
+    "a player the page cannot reach still takes focus, marked aria-disabled",
+  );
 
   ok(chrome.errors.length === 0, `no script errors in the page${chrome.errors.length ? `: ${chrome.errors.join("; ")}` : ""}`);
   chrome.close();

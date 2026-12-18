@@ -17,6 +17,9 @@ import {
   decodePropertyChanged,
   disconnectPlan,
   extraEngines,
+  readCounters,
+  counterRises,
+  DROPOUT_RULE,
   formatNs,
   nameProblem,
   parseAdaptation,
@@ -517,9 +520,17 @@ test("of two sources of one name, the wire goes to the one the subscription's de
     v.wires.map((w) => w.from),
     ["fedora\u0000239.69.0.11:5004"],
   );
-  // With no description stored yet, every source of that name is drawn: the engine has not said.
+  // With no description stored yet, the page cannot tell which: one wire, marked so, and the
+  // player says it.
   const b = { ...a, endpoints: [sub(2, "fedora")] };
-  assert.equal(buildView([b]).wires.length, 2);
+  const vb = buildView([b]);
+  assert.equal(vb.wires.length, 1);
+  assert.equal(vb.wires[0].ambiguous, true);
+  assert.match(vb.players[0].status.reason, /one of 2 sources named fedora/);
+  assert.equal(vb.sources.reduce((n, s) => n + s.feeds, 0), 1);
+  // The engine's flag 64: another source carries the name of the one it plays.
+  const c = { ...a, states: [{ ...a.states[0], flags: 64 }] };
+  assert.match(buildView([c]).players[0].status.reason, /another source carries its name/);
 });
 
 test("a source whose name another carries says so: an engine finds a stream by its name", () => {
@@ -610,7 +621,7 @@ test("a following clock says who it follows, its jitter and its timestamping", (
   });
   const by = Object.fromEntries(rows.map((r) => [r.label, r.value]));
   assert.equal(by.Clock, "following, locked, domain 0");
-  assert.equal(by.Follows, "00-1D-C1-FF-FE-12-34-56 (priority1 128, class 6, accuracy 0x21)");
+  assert.equal(by.Follows, "00-1D-C1-FF-FE-12-34-56 (priority1 128, class 6, accuracy 0x21, variance 0x4E5D)");
   assert.equal(by.Offset, "−1.5 µs");
   assert.equal(by.Jitter, "830 ns");
   assert.equal(by.Steadiness, "0x4E5D (offsetScaledLogVariance)");
@@ -633,7 +644,7 @@ test("leading and alone are said; an engine not reached says unknown everywhere"
   assert.equal(lead.Clock, "leading (the grandmaster), domain 3");
   assert.equal(lead.Follows, "nobody: it leads");
   const alone = Object.fromEntries(clockRows({ ...base, role: 3 }).map((r) => [r.label, r.value]));
-  assert.match(alone.Clock, /free-running/);
+  assert.equal(alone.Clock, "alone: free-running (no leader), domain 3");
   const lost = clockRows({ ...base, role: 2 }, false);
   assert.ok(lost.every((r) => r.value.startsWith("unknown")));
 });
@@ -708,6 +719,36 @@ test("two subscriptions on the outputs, or one of two paths, are removed and one
   );
 });
 
+test("a player not read yet is not planned for", () => {
+  assert.match(connectPlan(engine("ws://a/", "A", { endpoints: null }), "S").error, /not been read yet/);
+  assert.match(disconnectPlan(engine("ws://a/", "A", { endpoints: null }), "S").error, /not been read yet/);
+});
+
+test("a connection also removes subscriptions that play on no output at all", () => {
+  // Left by a connection whose outputs another took: they play nothing, and would fill the 32.
+  const p = engine("ws://a/", "A", { endpoints: [sub(2, "Old"), sub(5, "Stray", []), sub(6, "Stray 2", [])] });
+  assert.deepEqual(
+    connectPlan(p, "New").ops.map((o) => [o.method, o.args[0]]),
+    [
+      ["DeleteEndpoint", 5],
+      ["DeleteEndpoint", 6],
+      ["SetEndpointAdaptationData", 2],
+      ["ApplyEndpointCommand", 2],
+    ],
+  );
+  const none = engine("ws://a/", "A", { endpoints: [sub(5, "Stray", [])] });
+  assert.deepEqual(
+    connectPlan(none, "New").ops.map((o) => o.method),
+    ["DeleteEndpoint", "AddEndpoint"],
+  );
+  // One with a map on other outputs is someone's route: kept.
+  const other = engine("ws://a/", "A", { endpoints: [sub(5, "Zone 2", [[1, { Direction: 2, Index: 3 }]])] });
+  assert.deepEqual(
+    connectPlan(other, "New").ops.map((o) => o.method),
+    ["AddEndpoint"],
+  );
+});
+
 test("a connection the engine would refuse is not tried", () => {
   assert.match(connectPlan(engine("ws://a/", "A"), "a\tb").error, /control character/);
   assert.match(connectPlan(engine("ws://a/", "A", { ports: [out(1)] }), "S").error, /fewer than two outputs/);
@@ -723,16 +764,154 @@ test("disconnecting removes the player's subscriptions to that source only", () 
 
 // --- the rest
 
-test("engines named in the address are ws: URLs only, each once", () => {
+test("engines named in the address are ws: URLs on the local network only, each once", () => {
   assert.deepEqual(
-    extraEngines("?engine=ws://192.0.2.11:8080/&engine=http://x/&engine=ws://192.0.2.11:8080/&engine=nonsense&engine=ws://u:p@h/"),
-    ["ws://192.0.2.11:8080/"],
+    extraEngines(
+      "?engine=ws://127.0.0.2:8080/&engine=http://127.0.0.3/&engine=ws://127.0.0.2:8080/&engine=nonsense&engine=ws://u:p@127.0.0.4/&engine=ws://203.0.113.9:8080/",
+    ),
+    { urls: ["ws://127.0.0.2:8080/"], ignored: ["ws://203.0.113.9:8080/"] },
   );
-  assert.deepEqual(extraEngines(""), []);
+  assert.deepEqual(extraEngines(""), { urls: [], ignored: [] });
 });
 
 test("a refusal says why in words", () => {
   assert.equal(refusalText("the device answered BufferOverflow"), "the engine has no room for another subscription");
   assert.equal(refusalText("something odd"), "something odd");
   assert.equal(refusalText(undefined), "it failed");
+});
+
+// --- how well a stream plays: GetCounters
+
+// Two real GetCounters answers, 2 s apart, from an engine on this computer playing another
+// engine's send there, each on its own clock (a null sound device): it resyncs over and over.
+const COUNTERS_1 = [
+  0, 1, 0, 0, 0, 2, 0, 0, 1, 162, 138, 231, 98, 66, 0, 0, 0, 0, 0, 0, 15, 27, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 18, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 77, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 22, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0,
+];
+const COUNTERS_2 = [
+  0, 1, 0, 0, 0, 2, 0, 0, 1, 162, 138, 231, 98, 66, 0, 0, 0, 0, 0, 0, 22, 254, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 202, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 48, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 206, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0,
+];
+
+test("an engine's real GetCounters answer is read field by field", () => {
+  const [c] = decodeAnswer(COUNTERS_1, EXTENSION.counters.read);
+  assert.equal(c.id, 2);
+  assert.equal(c.receivingSince, 1797626749506);
+  assert.deepEqual(c.sinceReceiving, {
+    received: 3867,
+    lost: 0,
+    late: 0,
+    reordered: 0,
+    resyncs: 786,
+    dropouts: 0,
+    dropoutMs: 0,
+  });
+  assert.equal(c.sinceStart.received, 3917);
+  assert.equal(c.sinceStart.resyncs, 790);
+  assert.equal(EXTENSION.counters.method, 6);
+});
+
+test("the counts that rose between two reads are the rise, per subscription", () => {
+  const before = decodeAnswer(COUNTERS_1, EXTENSION.counters.read);
+  const after = decodeAnswer(COUNTERS_2, EXTENSION.counters.read);
+  const rises = counterRises(before, after, 2000);
+  const r = rises.get(2);
+  assert.equal(r.resyncs, 1230 - 790);
+  assert.equal(r.lost, 0);
+  assert.equal(r.dropouts, 0);
+  assert.equal(r.ms, 2000);
+  assert.equal(r.dropping, true);
+  // A subscription with no read before it is not judged; nor is an engine that restarted (its
+  // counts fell).
+  assert.equal(counterRises([], after, 2000).size, 0);
+  assert.equal(counterRises(after, before, 2000).size, 0);
+});
+
+test("with dropouts: any resync, any dropout, or lost and late packets past the threshold", () => {
+  const counts = (more) => ({ received: 0, lost: 0, late: 0, reordered: 0, resyncs: 0, dropouts: 0, dropoutMs: 0, ...more });
+  const entry = (more) => ({ id: 7, receivingSince: 1, sinceReceiving: counts({}), sinceStart: counts(more) });
+  const rise = (more) => counterRises([entry({ received: 100 })], [entry({ received: 2100, ...more })], 2000).get(7);
+  assert.equal(rise({}).dropping, false);
+  assert.equal(rise({ reordered: 50 }).dropping, false);
+  assert.equal(rise({ resyncs: DROPOUT_RULE.resyncs }).dropping, true);
+  assert.equal(rise({ dropouts: DROPOUT_RULE.dropouts, dropoutMs: 25 }).dropping, true);
+  assert.equal(rise({ lost: DROPOUT_RULE.lostOrLate - 1 }).dropping, false);
+  assert.equal(rise({ lost: DROPOUT_RULE.lostOrLate - 2, late: 2 }).dropping, true);
+  assert.equal(rise({ lost: DROPOUT_RULE.lostOrLate - 2, late: 2 }).lost, DROPOUT_RULE.lostOrLate);
+});
+
+const kitchen = (rises) =>
+  engine("ws://a/", "A", {
+    endpoints: [sub(2, "Kitchen line")],
+    states: [{ id: 2, fine: 3, flags: 16, name: "Kitchen line", identity: "", lastHeard: 0, delay: 34 }],
+    streamsSeen: [
+      {
+        name: "Kitchen line",
+        origin: "192.0.2.11",
+        sessionId: "1",
+        host: "192.0.2.11",
+        destination: "239.69.0.11:5004",
+        channels: 2,
+        encoding: "L24",
+        sampleRate: 48000,
+        packetTime: 1000,
+        own: false,
+      },
+    ],
+    rises,
+  });
+
+test("a player whose stream has dropouts says so with the count, and its wire is not a clean one", () => {
+  const before = decodeAnswer(COUNTERS_1, EXTENSION.counters.read);
+  const after = decodeAnswer(COUNTERS_2, EXTENSION.counters.read);
+  const v = buildView([kitchen(counterRises(before, after, 2000))]);
+  assert.equal(v.players[0].status.kind, "dropouts");
+  // The page has read for 2 s only: it says so, not "the last minute".
+  assert.equal(v.players[0].status.words, "Playing with dropouts · 440 in the last 2 s");
+  assert.equal(v.players[0].status.reason, "Kitchen line: 440 resyncs");
+  assert.deepEqual(
+    v.wires.map((w) => w.kind),
+    ["dropouts"],
+  );
+  // The same player with steady counts plays.
+  assert.equal(buildView([kitchen(counterRises(after, after, 2000))]).players[0].status.kind, "playing");
+});
+
+test("the count beside it is the last minute's, each counter in words", () => {
+  const last = { resyncs: 1, lost: 0, dropouts: 0, dropoutMs: 0, ms: 2000, dropping: true };
+  const minute = { resyncs: 4, lost: 8, dropouts: 1, dropoutMs: 40, ms: 60000 };
+  const st = playerStatus({ name: "Desk", state: { fine: 3 }, status: null, rise: { ...last, minute } }, true);
+  assert.equal(st.kind, "dropouts");
+  assert.equal(st.words, "Playing with dropouts · 13 in the last minute");
+  assert.equal(st.reason, "Desk: 4 resyncs, 8 packets lost, 1 dropout (40 ms without audio)");
+  const one = playerStatus(
+    { name: "Desk", state: { fine: 3 }, status: null, rise: { ...last, minute: { resyncs: 1, lost: 1, dropouts: 0, dropoutMs: 0, ms: 60000 } } },
+    true,
+  );
+  assert.equal(one.reason, "Desk: 1 resync, 1 packet lost");
+  // Counts that rose a while ago but not in the last read: playing again.
+  const calm = playerStatus({ name: "Desk", state: { fine: 3 }, status: null, rise: { ...last, dropping: false, minute } }, true);
+  assert.equal(calm.kind, "playing");
+  // Only a receiving subscription is judged by its counts.
+  assert.equal(playerStatus({ name: "x", state: { fine: 1, lastHeard: 0 }, status: null, rise: last }, true).kind, "nosound");
+});
+
+test("a name holding markup is kept as text, and the page writes no markup from data", async () => {
+  const name = '<img src=x onerror="alert(1)"><b>Desk</b>';
+  const p = engine("ws://a/", name, {
+    endpoints: [sub(2, name)],
+    states: [{ id: 2, fine: 3, flags: 0, name, identity: "", lastHeard: 0, delay: 0 }],
+  });
+  const v = buildView([p]);
+  assert.equal(v.players[0].name, name);
+  assert.equal(v.sources[0].name, name);
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(new URL("../page.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|createContextualFragment/);
 });

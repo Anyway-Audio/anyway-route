@@ -41,6 +41,7 @@
     <ul class="clocks" id="clocks"></ul>
   </section>
   <p class="others" id="others" hidden></p>
+  <p class="others" id="skipped" role="status" hidden></p>
 </main>
 <dialog id="confirm" aria-labelledby="confirm-text">
   <form method="dialog">
@@ -71,7 +72,7 @@
       <!-- The level meter goes here once the engine reports a player's level. -->
       <span class="meter-slot" hidden></span>
     </button>
-    <button type="button" class="disconnect small" hidden>Disconnect</button>
+    <div class="disconnects"></div>
     <p class="error" role="alert"></p>
   </li>
 </template>

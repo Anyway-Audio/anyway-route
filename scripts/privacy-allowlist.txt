@@ -52,3 +52,7 @@ path scripts/privacy-scan-fixtures/found/mail.txt -- planted case for scripts/te
 match 10.20.30.40 scripts/test-privacy-scan.sh 3 -- planted case the scan's own test writes and expects
 match 192.168.1.50 scripts/test-privacy-scan.sh 2 -- planted case the scan's own test appends and expects
 match jane.doe@mailhost.net scripts/test-privacy-scan.sh 1 -- planted case the scan's own test expects
+
+# The routing page's rule of which hosts it opens: its cases are the edges of the private,
+# unique local and link-local ranges, written out, and no one's network.
+path page/tests/local-hosts.test.mjs -- the local-host rule's own test: the address ranges are its cases

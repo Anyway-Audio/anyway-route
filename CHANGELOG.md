@@ -188,20 +188,26 @@ is written or looked for first.
   what it played there (its one subscription there is pointed at the new
   stream; with none, one is added); drag with a mouse; tap a line, or a
   player's Disconnect button, and confirm to remove it. Stereo pairs only.
-  Each player says playing, no sound arriving (with the engine's reason),
-  silent, or state unknown (an engine the page cannot reach, its lines
+  Each player says playing; playing with dropouts, with their count over
+  the last minute and each counter in words (GetCounters, read every 2 s
+  while a subscription receives: a resync, a dropout, or ten packets lost
+  or late in the last 2 s); no sound arriving (with the engine's reason);
+  silent; or state unknown (an engine the page cannot reach, its lines
   dotted: never shown as playing); each computer shows its PTP clock, each
   field it does not know as "unknown". One live AES70 connection per
   engine (anyway-control-web's `Engine`, over WebSocket), opened from the
   serving engine's GetEngines list, plus any named in the page's address
-  (`?engine=ws://...`). Plain HTML, CSS and one module beside the
+  (`?engine=ws://...`); only local hosts (loopback, private, link-local,
+  `.local`) are opened, any other said and left. Changes run one at a time
+  per player, from what the engine says when each starts, and remove
+  subscriptions left playing on no output. Plain HTML, CSS and one module beside the
   WebAssembly module; nothing loaded from the internet; no secure-context
   feature. No level meter yet. New crate `anyway-route-page` (not
   published): the module, anyway-control-web `=0.1.0-alpha.8` with feature
   `wasm`, so that `Cargo.lock` fixes it and wasm-bindgen; new profile
   `wasm-release`. Tests: `node --test page/tests/*.test.mjs` (CI, Linux
   job) and `page/tests/e2e.mjs` (three engines on loopback and a headless
-  Chrome, checked by the engines' AES70 state; run by hand).
+  Chrome or Firefox, checked by the engines' AES70 state; run by hand).
 
 - **The engine announces itself by DNS-SD** (gate C-B-05), with
   `anyway-control-discovery` `=0.1.0-alpha.8` (feature `server-web`, over

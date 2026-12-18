@@ -26,8 +26,14 @@ export const ROUTE_MODEL = "Anyway Route engine";
 export const EXTENSION_ROLE = "Anyway Route";
 export const STREAMS_ROLE = "Streams";
 
-/** How often the clock is read again: its offset and jitter are not raised. */
+/**
+ * How often the clock is read again (its offset and jitter are not raised),
+ * and, while a subscription receives, its counts (never raised).
+ */
 export const CLOCK_POLL_MS = 2000;
+
+/** The window the count beside "Playing with dropouts" covers. */
+export const DROPOUT_WINDOW_MS = 60000;
 
 /** Engines opened at most (GetEngines lists at most 256 devices). */
 export const MAX_PEERS = 64;
@@ -197,6 +203,25 @@ export function readClock(r) {
   };
 }
 
+/** A subscription's counts: seven u64, in this order. */
+function readCounts(r) {
+  const n = () => Number(r.u64());
+  return {
+    received: n(),
+    lost: n(),
+    late: n(),
+    reordered: n(),
+    resyncs: n(),
+    dropouts: n(),
+    dropoutMs: n(),
+  };
+}
+
+/** One subscription's receive counts (GetCounters, property 3.4). */
+export function readCounters(r) {
+  return { id: r.u32(), receivingSince: Number(r.u64()), sinceReceiving: readCounts(r), sinceStart: readCounts(r) };
+}
+
 /** The extension's members this page reads: method index, property ID, reader. */
 export const EXTENSION = Object.freeze({
   states: { method: 1, property: "3.1", read: (r) => r.list(readState) },
@@ -205,6 +230,7 @@ export const EXTENSION = Object.freeze({
   engines: { method: 8, property: "3.6", read: (r) => r.list(readEngineFound) },
   webUrl: { method: 9, property: "3.7", read: (r) => r.string() },
   clock: { method: 10, property: "3.8", read: readClock },
+  counters: { method: 6, property: "3.4", read: (r) => r.list(readCounters) },
 });
 
 /** An answer's bytes (one output) read by `read`. */
@@ -377,7 +403,7 @@ export function clockRows(clock, reachable = true) {
           ? "following, locked"
           : "following, not locked yet"
         : clock.role === 3
-          ? "alone: free-running, no other clock heard"
+          ? "alone: free-running (no leader)"
           : "no PTP clock";
   let follows;
   if (clock.role === 1) follows = "nobody: it leads";
@@ -385,7 +411,7 @@ export function clockRows(clock, reachable = true) {
     follows = has(KNOWN.leaderIdentity) ? clock.leader.identity : U;
     if (has(KNOWN.leaderQuality)) {
       const l = clock.leader;
-      follows += ` (priority1 ${l.priority1}, class ${l.clockClass}, accuracy ${hex(l.accuracy, 2)})`;
+      follows += ` (priority1 ${l.priority1}, class ${l.clockClass}, accuracy ${hex(l.accuracy, 2)}, variance ${hex(l.variance, 4)})`;
     }
   } else if (clock.role === 3) follows = "nobody";
   else follows = U;
@@ -442,6 +468,7 @@ export function stereoSubscriptions(peer) {
   const eps = Array.isArray(peer.endpoints) ? peer.endpoints : [];
   const states = new Map((peer.states ?? []).map((s) => [s.id, s]));
   const statuses = new Map(Array.isArray(peer.statuses) ? peer.statuses : []);
+  const rises = peer.rises instanceof Map ? peer.rises : new Map();
   const firstOfSet = new Map();
   for (const e of eps) {
     if (e.Direction !== 1 || !e.RedundantSetID) continue;
@@ -469,6 +496,7 @@ export function stereoSubscriptions(peer) {
       redundant: Boolean(e.RedundantSetID),
       state,
       status,
+      rise: rises.get(e.IDInternal) ?? null,
       on,
     });
   }
@@ -487,12 +515,77 @@ export function stereoOutputs(peer) {
 }
 
 /**
+ * When a stream that plays is said to play "with dropouts": what rose
+ * between two reads of its counts (CLOCK_POLL_MS apart) at or past these.
+ *
+ * - `resyncs` 1: a resync is the playout jumping to the stream's position,
+ *   which is heard as a skip or a click every time.
+ * - `dropouts` 1: the engine counts a dropout only for 20 ms or more without
+ *   audio (docs/aes70.md, "Dropouts in the history"): heard every time.
+ * - `lostOrLate` 10: packets that never came, and those that came too late to
+ *   be kept (the same to a listener), together. One now and then is played as
+ *   a short faded gap that is seldom noticed, and the engine already counts
+ *   any 20 ms gap as a dropout. Ten in 2 s is ten such gaps in a short time
+ *   (10 ms of audio at 1 ms packets, more at longer ones): heard as crackle.
+ */
+export const DROPOUT_RULE = Object.freeze({ resyncs: 1, dropouts: 1, lostOrLate: 10 });
+
+/**
+ * What rose between two GetCounters answers `ms` apart, by subscription:
+ * `Map(id → {resyncs, lost, dropouts, dropoutMs, ms, dropping})`, where
+ * `lost` is lost and late packets together and `dropping` is DROPOUT_RULE's
+ * verdict. Taken from the counts since the engine started, which never fall
+ * while it runs: a subscription not in both, or whose counts fell (the
+ * engine restarted), is left out.
+ */
+export function counterRises(before, after, ms) {
+  const out = new Map();
+  const old = new Map((Array.isArray(before) ? before : []).map((c) => [c.id, c.sinceStart]));
+  for (const c of Array.isArray(after) ? after : []) {
+    const a = old.get(c.id);
+    if (!a) continue;
+    const b = c.sinceStart;
+    const d = (k) => b[k] - a[k];
+    if (["received", "lost", "late", "reordered", "resyncs", "dropouts", "dropoutMs"].some((k) => d(k) < 0)) continue;
+    const rise = { resyncs: d("resyncs"), lost: d("lost") + d("late"), dropouts: d("dropouts"), dropoutMs: d("dropoutMs"), ms };
+    rise.dropping =
+      rise.resyncs >= DROPOUT_RULE.resyncs || rise.dropouts >= DROPOUT_RULE.dropouts || rise.lost >= DROPOUT_RULE.lostOrLate;
+    out.set(c.id, rise);
+  }
+  return out;
+}
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+/** A span of time in words: "the last minute", or "the last 12 s" for a shorter one. */
+function lastSpan(ms) {
+  if (ms >= DROPOUT_WINDOW_MS - CLOCK_POLL_MS / 2) return "the last minute";
+  return `the last ${Math.max(1, Math.round(ms / 1000))} s`;
+}
+
+/** "Playing with dropouts", with its count and each counter in words, from a rise. */
+function dropoutStatus(name, rise) {
+  const m = rise.minute ?? rise;
+  const parts = [];
+  if (m.resyncs) parts.push(plural(m.resyncs, "resync", "resyncs"));
+  if (m.lost) parts.push(plural(m.lost, "packet lost", "packets lost"));
+  if (m.dropouts) parts.push(`${plural(m.dropouts, "dropout", "dropouts")} (${m.dropoutMs} ms without audio)`);
+  const total = m.resyncs + m.lost + m.dropouts;
+  return {
+    kind: "dropouts",
+    words: `Playing with dropouts · ${total} in ${lastSpan(m.ms)}`,
+    reason: `${name}: ${parts.join(", ")}`,
+  };
+}
+
+/**
  * What a player says, from one of its subscriptions (or none): `{kind,
- * words, reason}`. `kind` is "playing", "nosound" (connected, no sound
- * arriving), "silent" (nothing connected) or "unknown" (the page cannot
- * tell: never drawn as connected). Only the engine's word "receiving" (fine
- * state 3), or the standard state Running where the extension did not
- * answer, is "playing".
+ * words, reason}`. `kind` is "playing", "dropouts" (playing, but its
+ * counts rose past DROPOUT_RULE in the last read), "nosound" (connected, no
+ * sound arriving), "silent" (nothing connected) or "unknown" (the page
+ * cannot tell: never drawn as connected). Only the engine's word
+ * "receiving" (fine state 3), or the standard state Running where the
+ * extension did not answer, is "playing".
  */
 export function playerStatus(sub, reachable) {
   if (!reachable) {
@@ -501,7 +594,10 @@ export function playerStatus(sub, reachable) {
   if (!sub) return { kind: "silent", words: "Silent", reason: "nothing connected" };
   if (sub.state) {
     const s = sub.state;
-    if (s.fine === 3) return { kind: "playing", words: "Playing", reason: sub.name };
+    if (s.fine === 3) {
+      if (sub.rise && sub.rise.dropping) return dropoutStatus(sub.name, sub.rise);
+      return { kind: "playing", words: "Playing", reason: sub.name };
+    }
     if (s.fine === 0) return { kind: "silent", words: "Silent", reason: "its subscription is turned off" };
     let reason = FINE_WORDS[s.fine] ?? `state ${s.fine}`;
     if (s.fine === 1 && s.lastHeard > 0) reason += `; last heard ${formatHeard(s.lastHeard)}`;
@@ -526,7 +622,7 @@ export function playerStatus(sub, reachable) {
 }
 
 /** The order of a player's statuses, worst first, for a player with two subscriptions. */
-const WORST = ["unknown", "nosound", "silent", "playing"];
+const WORST = ["unknown", "nosound", "dropouts", "silent", "playing"];
 
 /** The key of a source: its stream name and destination. */
 export function sourceKey(name, destination) {
@@ -616,6 +712,7 @@ export function buildView(peers) {
     }
     const plays = [...new Set(subs.map((s) => s.name))];
     if (status.kind === "playing" && plays.length) status = { ...status, reason: plays.join(", ") };
+    const notes = [];
     const player = {
       key: p.key,
       name: engineName(p),
@@ -642,11 +739,26 @@ export function buildView(peers) {
         s.missing = true;
         matched = [s];
       }
-      for (const s of matched) {
-        s.feeds += 1;
-        wires.push({ from: s.key, to: p.key, kind: p.reachable ? st.kind : "unknown", subscription: sub.id, name: sub.name });
+      // Still two: the engine plays one of them, and has not said which. One wire, marked so,
+      // to the first; never a player drawn playing two.
+      const ambiguous = matched.length > 1;
+      if (ambiguous) {
+        matched.sort((a, b) => a.destination.localeCompare(b.destination));
+        notes.push(`one of ${matched.length} sources named ${sub.name}: the page cannot tell which`);
       }
+      if (sub.state && sub.state.flags & 64) notes.push(`another source carries its name; it stays with the one it hears`);
+      const s = matched[0];
+      s.feeds += 1;
+      wires.push({
+        from: s.key,
+        to: p.key,
+        kind: p.reachable ? st.kind : "unknown",
+        subscription: sub.id,
+        name: sub.name,
+        ambiguous,
+      });
     }
+    if (notes.length) player.status = { ...status, reason: [status.reason, ...new Set(notes)].join("; ") };
   }
   const named = new Map();
   for (const s of sources.values()) if (!s.missing) named.set(s.name, (named.get(s.name) ?? 0) + 1);
@@ -733,9 +845,15 @@ export function nameProblem(name) {
 export function connectPlan(peer, name) {
   const problem = nameProblem(name);
   if (problem) return { error: problem };
+  if (!Array.isArray(peer.endpoints)) return { error: NOT_READ };
   if (!stereoOutputs(peer)) return { error: "this player has fewer than two outputs" };
   const subs = stereoSubscriptions(peer);
-  const ops = [];
+  // Subscriptions that play on no output at all: left when another took their outputs (two
+  // connections at once, from this page or another controller). They play nothing, and
+  // count towards the engine's 32: removed with the connection.
+  const ops = peer.endpoints
+    .filter((e) => e.Direction === 1 && !e.RedundantSetID && !(Array.isArray(e.ChannelMap) && e.ChannelMap.length))
+    .map((e) => ({ method: "DeleteEndpoint", args: [e.IDInternal] }));
   if (subs.length === 1 && !subs[0].redundant) {
     const s = subs[0];
     if (s.name !== name) ops.push({ method: "SetEndpointAdaptationData", args: [s.id, streamAdaptation(name)] });
@@ -744,43 +862,114 @@ export function connectPlan(peer, name) {
     ops.push({ method: "ApplyEndpointCommand", args: [s.id, "Start"] });
     return { ops };
   }
-  for (const s of subs) ops.push({ method: "DeleteEndpoint", args: [s.id] });
+  // `route`: the removal of what the player played, said if the AddEndpoint after it fails.
+  for (const s of subs) ops.push({ method: "DeleteEndpoint", args: [s.id], route: true });
   ops.push({ method: "AddEndpoint", args: [newSubscription(name), "Running"] });
   return { ops };
 }
 
+const NOT_READ = "this player has not been read yet; try again in a moment";
+
 /** The calls that stop a player playing `name`: its subscriptions to it removed. */
 export function disconnectPlan(peer, name) {
+  if (!Array.isArray(peer.endpoints)) return { error: NOT_READ };
   const subs = stereoSubscriptions(peer).filter((s) => s.name === name);
   if (subs.length === 0) return { error: "it does not play that source" };
   return { ops: subs.map((s) => ({ method: "DeleteEndpoint", args: [s.id] })) };
 }
 
+/** An IPv4 address's four numbers, or null. */
+function ipv4(host) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return null;
+  const n = m.slice(1).map(Number);
+  return n.every((x) => x <= 255) ? n : null;
+}
+
+function localIpv4([a, b]) {
+  return (
+    a === 127 || // loopback
+    a === 10 || // RFC 1918
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 169 && b === 254) // link-local
+  );
+}
+
+/**
+ * Whether a host (a URL's `hostname`) is on the local network as the engine
+ * itself has it (its OriginPolicy::LocalNetwork): loopback, private (RFC
+ * 1918, IPv6 unique local fc00::/7), link-local (169.254/16, fe80::/10), or a
+ * `.local` name (multicast DNS).
+ */
+export function isLocalHost(hostname) {
+  const host = String(hostname ?? "").toLowerCase().replace(/\.$/, "");
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  if (host.endsWith(".local") && host.length > ".local".length) return true;
+  const v4 = ipv4(host);
+  if (v4) return localIpv4(v4);
+  if (!host.startsWith("[") || !host.endsWith("]")) return false;
+  const v6 = host.slice(1, -1);
+  if (v6 === "::1") return true;
+  // IPv4-mapped (::ffff:a.b.c.d, which URL writes in hex).
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(v6);
+  if (mapped) {
+    const hi = parseInt(mapped[1], 16);
+    const lo = parseInt(mapped[2], 16);
+    return localIpv4([hi >> 8, hi & 0xff, lo >> 8, lo & 0xff]);
+  }
+  const first = /^([0-9a-f]{1,4}):/.exec(v6);
+  if (!first) return false;
+  const h = parseInt(first[1], 16);
+  return (h & 0xfe00) === 0xfc00 || (h & 0xffc0) === 0xfe80;
+}
+
+/**
+ * A WebSocket URL the page may open, in one spelling, or "": `ws:`, no
+ * user name or password, and a local host (isLocalHost). The page opens
+ * nothing else, whether named in its address or announced on the network.
+ */
+export function localEngineUrl(url) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return "";
+  }
+  if (u.protocol !== "ws:" || u.username || u.password) return "";
+  return isLocalHost(u.hostname) ? u.toString() : "";
+}
+
 /**
  * The engines named in the page's address besides those found by DNS-SD
  * (`?engine=ws://host:port/`, repeatable): for a network where multicast DNS
- * does not reach. Only `ws:` URLs, at most MAX_PEERS.
+ * does not reach. `urls`: those on the local network (localEngineUrl), each
+ * once, at most MAX_PEERS; `ignored`: the `ws:` URLs left out because they
+ * are not, to be said on the page.
  */
 export function extraEngines(search) {
-  const out = [];
+  const urls = [];
+  const ignored = [];
   let params;
   try {
     params = new URLSearchParams(search ?? "");
   } catch {
-    return out;
+    return { urls, ignored };
   }
   for (const v of params.getAll("engine")) {
+    const ok = localEngineUrl(v);
+    if (ok) {
+      if (!urls.includes(ok) && urls.length < MAX_PEERS) urls.push(ok);
+      continue;
+    }
     try {
       const u = new URL(v);
-      if (u.protocol !== "ws:" || u.username || u.password) continue;
-      const text = u.toString();
-      if (!out.includes(text)) out.push(text);
+      if (u.protocol === "ws:" && !u.username && !u.password && !ignored.includes(u.toString())) ignored.push(u.toString());
     } catch {
       // not a URL: left out
     }
-    if (out.length >= MAX_PEERS) break;
   }
-  return out;
+  return { urls, ignored };
 }
 
 /** A WebSocket URL in one spelling, to tell two names of one engine apart from two engines. */
@@ -851,10 +1040,16 @@ export class Peer {
     this.engines = null;
     this.clock = null;
     this.webUrl = "";
+    // GetCounters answers, oldest first, `{at, entries}`: the window and one read before it.
+    this.counterReads = [];
+    this.rises = null;
     this.pending = "";
     this.error = "";
     this.closedForGood = false;
     this.subscribed = false;
+    // One plan at a time: each waits for the one before it (Network.run).
+    this.queue = Promise.resolve();
+    this.endpointWaiters = [];
   }
 
   start() {
@@ -874,8 +1069,9 @@ export class Peer {
       this.sock.socket.close();
       this.sock = null;
     }
-    for (const a of this.answers.values()) a.reject(new Error("the page closed this engine"));
+    for (const a of this.answers.values()) if (a.reject) a.reject(new Error("the page closed this engine"));
     this.answers.clear();
+    this.settleEndpoints();
   }
 
   // The host's loop (anyway-control-web's README, "The host's loop").
@@ -959,9 +1155,13 @@ export class Peer {
         return true;
       case "property":
         if (c.ono === this.streams) {
-          if (c.id === "3.1") this.ports = c.state === "current" || c.state === "stale" ? c.value : this.ports;
-          else if (c.id === "3.10") this.endpoints = c.state === "current" || c.state === "stale" ? c.value : this.endpoints;
-          else if (c.id === "3.11") this.statuses = c.state === "current" || c.state === "stale" ? c.value : this.statuses;
+          // A value that is neither current nor stale (it went, or failed to read) is unknown.
+          const v = c.state === "current" || c.state === "stale" ? c.value : null;
+          if (c.id === "3.1") this.ports = v;
+          else if (c.id === "3.10") {
+            this.endpoints = v;
+            this.settleEndpoints();
+          } else if (c.id === "3.11") this.statuses = v;
           else return false;
           return true;
         }
@@ -970,7 +1170,7 @@ export class Peer {
         if (c.ono === this.ext && c.event === "1.1" && Array.isArray(c.data)) {
           try {
             const d = decodePropertyChanged(c.data);
-            if (d.key && d.key !== "webUrl") {
+            if (d.key && d.key !== "webUrl" && d.key !== "counters") {
               this[d.key] = d.value;
               return true;
             }
@@ -981,11 +1181,13 @@ export class Peer {
         return false;
       case "answer": {
         const a = this.answers.get(c.request);
-        if (a) {
-          this.answers.delete(c.request);
-          if (c.ok) a.resolve(c);
-          else a.reject(new Error(c.error || "refused"));
-        }
+        if (!a) return false;
+        this.answers.delete(c.request);
+        // A value read is applied here, in the batch's order: an answer then a change after
+        // it leave the change, whatever the promises' timing.
+        if (a.apply) return c.ok ? a.apply(c) : false;
+        if (c.ok) a.resolve(c);
+        else a.reject(new Error(c.error || "refused"));
         return false;
       }
       case "overflow":
@@ -1025,7 +1227,7 @@ export class Peer {
       }
       this.readAll();
       clearInterval(this.clockTimer);
-      this.clockTimer = setInterval(() => this.readExt("clock"), CLOCK_POLL_MS);
+      this.clockTimer = setInterval(() => this.tick(), CLOCK_POLL_MS);
     }
     queueMicrotask(() => this.drive());
   }
@@ -1050,33 +1252,90 @@ export class Peer {
     for (const key of ["states", "sendStates", "streamsSeen", "engines", "clock", "webUrl"]) this.readExt(key);
   }
 
-  /** Reads one of the extension's values into `this[key]`. */
+  /** Every CLOCK_POLL_MS: the clock, and the counts while a subscription receives. */
+  tick() {
+    this.readExt("clock");
+    const receiving = Array.isArray(this.states) && this.states.some((s) => s.fine === 3);
+    if (receiving) this.readExt("counters");
+    else if (this.counterReads.length || this.rises) {
+      this.counterReads = [];
+      this.rises = null;
+      this.onChange(this);
+    }
+  }
+
+  /** A GetCounters answer: what rose in the last read, and in the window. */
+  takeCounters(entries) {
+    const at = this.now();
+    const reads = this.counterReads;
+    reads.push({ at, entries });
+    // Keep the newest read at or before the window's start, and those after it.
+    let base = 0;
+    for (let i = 0; i < reads.length - 1; i++) if (reads[i].at <= at - DROPOUT_WINDOW_MS) base = i;
+    reads.splice(0, base);
+    if (reads.length < 2) {
+      this.rises = new Map();
+      return;
+    }
+    const prev = reads[reads.length - 2];
+    const last = counterRises(prev.entries, entries, at - prev.at);
+    const minute = counterRises(reads[0].entries, entries, at - reads[0].at);
+    for (const [id, r] of last) if (minute.has(id)) r.minute = minute.get(id);
+    this.rises = last;
+  }
+
+  /**
+   * Reads one of the extension's values into `this[key]`. The answer is
+   * applied as it comes, in order with the changes around it (see change).
+   */
   readExt(key) {
     if (this.ext === null || !this.reachable) return;
     const m = EXTENSION[key];
-    this.callRaw(m.method)
-      .then((a) => {
-        this[key] = decodeAnswer(a.bytes, m.read);
-        this.onChange(this);
-      })
-      .catch(() => {
-        // an older engine, or the connection went: left as it was
-      });
+    let r;
+    try {
+      r = this.engine.callRaw(this.ext, 3, m.method, 0, new Uint8Array(0), this.now());
+    } catch {
+      return; // the connection went: left as it was
+    }
+    this.answers.set(r, {
+      apply: (c) => {
+        let v;
+        try {
+          v = decodeAnswer(c.bytes, m.read);
+        } catch {
+          return false; // a value this page cannot read: left as it was
+        }
+        if (key === "counters") this.takeCounters(v);
+        else this[key] = v;
+        return true;
+      },
+    });
+    this.drive();
   }
 
-  /** An extension method with no inputs; resolves to its answer. */
-  callRaw(index) {
-    return new Promise((resolve, reject) => {
-      let r;
-      try {
-        r = this.engine.callRaw(this.ext, 3, index, 0, new Uint8Array(0), this.now());
-      } catch (err) {
-        reject(err);
-        return;
-      }
-      this.answers.set(r, { resolve, reject });
-      this.drive();
+  /**
+   * A promise that settles at the next change of the endpoints, or after
+   * `ms`: the engine raises them just after it answers the call that changed
+   * them, and the next plan must be made from them.
+   */
+  untilEndpointsChange(ms) {
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        this.endpointWaiters = this.endpointWaiters.filter((w) => w !== done);
+        resolve();
+      }, ms);
+      this.endpointWaiters.push(done);
     });
+  }
+
+  settleEndpoints() {
+    const waiters = this.endpointWaiters;
+    this.endpointWaiters = [];
+    for (const w of waiters) w();
   }
 
   /** A method of the transport object, by name, with its inputs; resolves to its answer. */
@@ -1124,19 +1383,25 @@ export class Peer {
       sendStates: this.sendStates,
       streamsSeen: this.streamsSeen,
       clock: this.clock,
+      rises: this.rises,
       pending: this.pending,
       error: this.error,
     };
   }
 }
 
+/** How long a plan waits, after its calls, for the endpoints they changed to be raised. */
+const SETTLE_MS = 1500;
+
 /**
  * Every engine the page talks to: the one that served it (`homeUrl`), each
  * engine that one finds by DNS-SD, and those named in the address
- * (`extraUrls`). One Peer each.
+ * (`extraUrls`; `ignoredUrls` are those named that are not on the local
+ * network, to be said). One Peer each, at most MAX_PEERS open; only local
+ * hosts (localEngineUrl) are opened, besides the engine that served the page.
  */
 export class Network {
-  constructor({ homeUrl, extraUrls = [], glue, WebSocketImpl, now, onChange }) {
+  constructor({ homeUrl, extraUrls = [], ignoredUrls = [], glue, WebSocketImpl, now, onChange }) {
     this.glue = glue;
     this.WebSocketImpl = WebSocketImpl;
     this.now = now;
@@ -1144,13 +1409,27 @@ export class Network {
     this.peers = new Map();
     this.homeKey = normalUrl(homeUrl);
     this.extras = extraUrls.map(normalUrl);
+    this.ignoredExtras = [...ignoredUrls];
+    this.ignoredFound = [];
+    this.notOpened = new Set();
     this.add(homeUrl, true, "");
     for (const u of extraUrls) this.add(u, false, "");
   }
 
+  /** Peers open, or opening: a device closed because it is not an engine does not count. */
+  openCount() {
+    let n = 0;
+    for (const p of this.peers.values()) if (!p.closedForGood) n += 1;
+    return n;
+  }
+
   add(url, served, foundName) {
     const key = normalUrl(url);
-    if (this.peers.has(key) || this.peers.size >= MAX_PEERS) return;
+    if (this.peers.has(key)) return;
+    if (this.openCount() >= MAX_PEERS) {
+      this.notOpened.add(key);
+      return;
+    }
     const peer = new Peer({
       url,
       glue: this.glue,
@@ -1170,21 +1449,37 @@ export class Network {
     this.onChange();
   }
 
-  /** Opens a peer for each engine found, and closes those no longer listed. */
+  /** Opens a peer for each local engine found, and closes those no longer listed. */
   follow(found) {
     if (!Array.isArray(found)) return;
     const listed = new Set();
+    const ignored = [];
+    this.notOpened.clear();
     for (const f of found) {
       if (!f.wsUrl) continue;
-      const key = normalUrl(f.wsUrl);
-      listed.add(key);
-      this.add(f.wsUrl, false, f.name);
+      const ok = localEngineUrl(f.wsUrl);
+      if (!ok) {
+        const text = String(f.wsUrl).slice(0, 200);
+        if (!ignored.includes(text)) ignored.push(text);
+        continue;
+      }
+      listed.add(ok);
     }
     for (const [key, p] of this.peers) {
       if (key === this.homeKey || this.extras.includes(key) || listed.has(key)) continue;
       p.close();
       this.peers.delete(key);
     }
+    for (const f of found) {
+      const ok = f.wsUrl ? localEngineUrl(f.wsUrl) : "";
+      if (ok) this.add(ok, false, f.name);
+    }
+    this.ignoredFound = ignored;
+  }
+
+  /** What the page says about devices it did not open: `{ignored: [url], notOpened: n}`. */
+  notes() {
+    return { ignored: [...new Set([...this.ignoredExtras, ...this.ignoredFound])], notOpened: this.notOpened.size };
   }
 
   snapshots() {
@@ -1195,16 +1490,36 @@ export class Network {
     return this.peers.get(key) ?? null;
   }
 
-  /** Runs a plan's calls on the player's engine, one after another. */
-  async run(peer, plan, pending) {
+  /**
+   * Runs a plan on the player's engine, after any plan already running
+   * there: `makePlan()` is called when its turn comes, from what the engine
+   * says then, so two quick taps never plan from the same endpoints.
+   */
+  run(peer, makePlan, pending) {
+    const job = peer.queue.then(() => this.runNow(peer, makePlan, pending));
+    peer.queue = job.catch(() => {});
+    return job;
+  }
+
+  async runNow(peer, makePlan, pending) {
+    if (!peer.reachable) throw new Error("the page cannot reach that player now");
+    const plan = makePlan(peer.snapshot());
     if (plan.error) throw new Error(plan.error);
     peer.pending = pending;
     peer.error = "";
     this.onChange();
+    const changesEndpoints = plan.ops.some((op) => op.method !== "ApplyEndpointCommand");
+    const settled = changesEndpoints ? peer.untilEndpointsChange(SETTLE_MS) : null;
+    let removed = false;
     try {
-      for (const op of plan.ops) await peer.call(op.method, op.args);
+      for (const op of plan.ops) {
+        await peer.call(op.method, op.args);
+        if (op.route) removed = true;
+      }
+      if (settled) await settled;
     } catch (err) {
       peer.error = refusalText(err && err.message);
+      if (removed) peer.error += "; the old route was removed, so it plays nothing now";
       throw err;
     } finally {
       peer.pending = "";
@@ -1218,14 +1533,14 @@ export class Network {
   connect(playerKey, name) {
     const peer = this.peer(playerKey);
     if (!peer || !peer.reachable) return Promise.reject(new Error("the page cannot reach that player now"));
-    return this.run(peer, connectPlan(peer.snapshot(), name), `connecting ${name}`);
+    return this.run(peer, (snap) => connectPlan(snap, name), `connecting ${name}`);
   }
 
   /** Stops player `playerKey` playing the source named `name`. */
   disconnect(playerKey, name) {
     const peer = this.peer(playerKey);
     if (!peer || !peer.reachable) return Promise.reject(new Error("the page cannot reach that player now"));
-    return this.run(peer, disconnectPlan(peer.snapshot(), name), `disconnecting ${name}`);
+    return this.run(peer, (snap) => disconnectPlan(snap, name), `disconnecting ${name}`);
   }
 
   wake() {
@@ -1236,7 +1551,7 @@ export class Network {
 // ---------------------------------------------------------------------
 // The browser part.
 
-const MARKS = { playing: "●", nosound: "!", silent: "○", unknown: "?" };
+const MARKS = { playing: "●", dropouts: "≈", nosound: "!", silent: "○", unknown: "?" };
 
 function start() {
   const $ = (id) => document.getElementById(id);
@@ -1250,6 +1565,7 @@ function start() {
     wires: $("wires"),
     clocks: $("clocks"),
     others: $("others"),
+    skipped: $("skipped"),
     emptySources: $("empty-sources"),
     emptyPlayers: $("empty-players"),
     dialog: $("confirm"),
@@ -1342,10 +1658,6 @@ function start() {
     const li = ui.playerTemplate.content.firstElementChild.cloneNode(true);
     li.dataset.key = item.key;
     li.querySelector(".card").addEventListener("click", () => tapPlayer(li.dataset.key));
-    li.querySelector(".disconnect").addEventListener("click", () => {
-      const p = view.players.find((q) => q.key === li.dataset.key);
-      if (p && p.plays.length) askDisconnect(p.key, p.plays[0]);
-    });
     return li;
   }
 
@@ -1358,10 +1670,26 @@ function start() {
     text(li.querySelector(".reason"), p.pending ? `${p.status.reason} — ${p.pending}…` : p.status.reason);
     li.dataset.status = p.status.kind;
     li.classList.toggle("target", selected !== null && p.canPlay);
-    card.disabled = !p.canPlay;
-    const d = li.querySelector(".disconnect");
-    d.hidden = p.plays.length === 0 || !p.canPlay;
-    d.setAttribute("aria-label", p.plays.length ? `Disconnect ${p.plays[0]} from ${p.name}` : "Disconnect");
+    // Not `disabled`: a player the page cannot use stays in the Tab order, so its state can be read.
+    if (p.canPlay) card.removeAttribute("aria-disabled");
+    else card.setAttribute("aria-disabled", "true");
+    // One Disconnect per source played, each named.
+    const box = li.querySelector(".disconnects");
+    const names = p.canPlay ? p.plays : [];
+    while (box.children.length > names.length) box.lastElementChild.remove();
+    while (box.children.length < names.length) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "disconnect small";
+      b.addEventListener("click", () => askDisconnect(li.dataset.key, b.dataset.name));
+      box.append(b);
+    }
+    names.forEach((name, i) => {
+      const b = box.children[i];
+      b.dataset.name = name;
+      text(b, names.length === 1 ? "Disconnect" : `Disconnect ${name}`);
+      b.setAttribute("aria-label", `Disconnect ${name} from ${p.name}`);
+    });
     text(li.querySelector(".error"), p.error ? `Not done: ${p.error}.` : "");
     card.setAttribute(
       "aria-label",
@@ -1408,6 +1736,16 @@ function start() {
         ? `Also found, not Anyway Route engines: ${view.others.map((o) => o.name).join(", ")}.`
         : "",
     );
+    const notes = network.notes();
+    const skipped = [];
+    if (notes.ignored.length) skipped.push(`Not opened, not on the local network: ${notes.ignored.join(", ")}.`);
+    if (notes.notOpened) {
+      skipped.push(
+        `${notes.notOpened} more ${notes.notOpened === 1 ? "device" : "devices"} not opened: the page opens at most ${MAX_PEERS}.`,
+      );
+    }
+    ui.skipped.hidden = skipped.length === 0;
+    text(ui.skipped, skipped.join(" "));
     const servedBy = network.peer(network.homeKey);
     const link = servedBy ? servedBy.link : { state: "connecting" };
     const words =
@@ -1452,7 +1790,7 @@ function start() {
       const d = pathFor(anchor(s.querySelector(".card"), "right", box), anchor(p.querySelector(".card"), "left", box));
       const line = document.createElementNS(SVG, "path");
       line.setAttribute("d", d);
-      line.setAttribute("class", `wire ${w.kind}`);
+      line.setAttribute("class", `wire ${w.kind}${w.ambiguous ? " ambiguous" : ""}`);
       line.dataset.player = w.to;
       const hit = document.createElementNS(SVG, "path");
       hit.setAttribute("d", d);
@@ -1493,6 +1831,10 @@ function start() {
   function tapPlayer(key) {
     const p = view.players.find((q) => q.key === key);
     if (!p) return;
+    if (!p.canPlay) {
+      say(`${p.name} cannot play a source now: ${p.status.reason}.`);
+      return;
+    }
     if (selected === null) {
       say("Tap a source first, then this player.");
       return;
@@ -1615,9 +1957,11 @@ function start() {
   import("./anyway_control_web.js")
     .then(async (glue) => {
       await glue.default();
+      const named = extraEngines(location.search);
       network = new Network({
         homeUrl: `ws://${location.host}/`,
-        extraUrls: extraEngines(location.search),
+        extraUrls: named.urls,
+        ignoredUrls: named.ignored,
         glue,
         WebSocketImpl: WebSocket,
         now,
