@@ -16,6 +16,7 @@ import {
   decodeAnswer,
   decodePropertyChanged,
   disconnectPlan,
+  orphanPlan,
   extraEngines,
   readCounters,
   counterRises,
@@ -904,6 +905,13 @@ test("the count beside it is the last minute's, each counter in words", () => {
   const few = { resyncs: 0, lost: DROPOUT_RULE.lostOrLate - 1, dropouts: 0, dropoutMs: 0, ms: 60000 };
   const calm = playerStatus({ name: "Desk", state: { fine: 3 }, status: null, rise: { ...last, dropping: false, minute: few } }, true);
   assert.equal(calm.kind, "playing");
+  // Lost or late packets are judged per read (ten in 2 s), not over the minute: fifty scattered
+  // over a minute are seldom heard.
+  const scattered = { resyncs: 0, lost: 50, dropouts: 0, dropoutMs: 0, ms: 60000 };
+  assert.equal(
+    playerStatus({ name: "Desk", state: { fine: 3 }, status: null, rise: { ...last, dropping: false, minute: scattered } }, true).kind,
+    "playing",
+  );
   const clean = { resyncs: 0, lost: 0, dropouts: 0, dropoutMs: 0, ms: 60000 };
   assert.equal(
     playerStatus({ name: "Desk", state: { fine: 3 }, status: null, rise: { ...last, dropping: false, minute: clean } }, true).kind,
@@ -925,4 +933,26 @@ test("a name holding markup is kept as text, and the page writes no markup from 
   const { readFile } = await import("node:fs/promises");
   const source = await readFile(new URL("../page.mjs", import.meta.url), "utf8");
   assert.doesNotMatch(source, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|createContextualFragment/);
+});
+
+test("a player's endpoints being read again are not planned from", () => {
+  const p = engine("ws://a/", "A", { endpoints: [sub(2, "Old")], endpointsStale: true });
+  assert.match(connectPlan(p, "New").error, /being read again/);
+  assert.match(disconnectPlan(p, "Old").error, /being read again/);
+});
+
+test("subscriptions that play on no output are counted on their player, and removed only when asked", () => {
+  const p = engine("ws://a/", "A", {
+    endpoints: [sub(2, "Old"), sub(5, "Stray", []), sub(6, "Stray 2", []), sub(7, "Zone 2", [[1, { Direction: 2, Index: 3 }]])],
+  });
+  const v = buildView([p]);
+  assert.deepEqual(v.players[0].orphans, [5, 6]);
+  // The plan removes those named that still play on no output, and nothing else.
+  assert.deepEqual(orphanPlan(p, [5, 6, 2, 7]).ops, [
+    { method: "DeleteEndpoint", args: [5] },
+    { method: "DeleteEndpoint", args: [6] },
+  ]);
+  const mapped = { ...p, endpoints: [sub(2, "Old"), sub(5, "Stray")] };
+  assert.match(orphanPlan(mapped, [5]).error, /none of them/);
+  assert.deepEqual(buildView([engine("ws://a/", "A", { endpoints: [sub(2, "Old")] })]).players[0].orphans, []);
 });

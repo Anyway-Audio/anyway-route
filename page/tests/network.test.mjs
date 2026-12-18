@@ -207,8 +207,8 @@ test("counters are read while a subscription receives, and the last read and the
 
 // --- the network
 
-function liveNetwork() {
-  const net = new Network({ homeUrl: "ws://127.0.0.1:1/", glue, WebSocketImpl: class {}, now: () => 0, onChange: () => {} });
+function liveNetwork(more = {}) {
+  const net = new Network({ homeUrl: "ws://127.0.0.1:1/", glue, WebSocketImpl: class {}, now: () => 0, onChange: () => {}, ...more });
   made.push(net);
   const peer = net.peer("ws://127.0.0.1:1/");
   const fake = FakeEngine.last;
@@ -223,17 +223,20 @@ function liveNetwork() {
  * as they were just after that call. With `late`, each answer takes 5 ms (a round trip) and the
  * endpoints come 2 ms after it, so one call's change can arrive while the plan's next call waits.
  */
-function servePatch(peer, fake, endpoints, { refuse = "", late = false } = {}) {
+function servePatch(peer, fake, endpoints, { refuse = "", late = false, early = false, silent = false } = {}) {
   let nextId = 10;
   const later = (ms, fn) =>
     setTimeout(() => {
       fn();
       peer.drive();
     }, ms);
-  const answer = (change) => (late ? later(5, () => fake.push(change)) : fake.push(change));
+  // `early`: the change comes 2 ms before its answer. `silent`: the change never comes (lost).
+  const answer = (change) => (late || early ? later(5, () => fake.push(change)) : fake.push(change));
+  const control = { silent };
   const raise = () => {
+    if (control.silent) return;
     const now = structuredClone(endpoints);
-    later(late ? 7 : 5, () => fake.push(prop("3.10", now)));
+    later(late ? 7 : early ? 3 : 5, () => fake.push(prop("3.10", now)));
   };
   fake.serve = (id, method, args) => {
     if (method === refuse) {
@@ -258,6 +261,7 @@ function servePatch(peer, fake, endpoints, { refuse = "", late = false } = {}) {
   };
   fake.push(prop("3.1", PORTS), prop("3.10", structuredClone(endpoints)), prop("3.11", []));
   peer.drive();
+  return control;
 }
 
 test("two quick taps on one player run one after the other, and leave one subscription", async () => {
@@ -292,6 +296,70 @@ test("the next plan waits for the endpoints raised after the last call, not afte
   const inputs = endpoints.filter((e) => e.Direction === 1);
   assert.equal(inputs.length, 1);
   assert.match(new TextDecoder().decode(new Uint8Array(inputs[0].AdaptationData)), /name: Kitchen line/);
+});
+
+test("a change that comes before its own answer ends the wait at once", async () => {
+  const { net, peer, fake } = liveNetwork({ settleMs: 1000 });
+  const endpoints = [];
+  servePatch(peer, fake, endpoints, { early: true });
+  const t0 = Date.now();
+  await Promise.all([net.connect(peer.key, "Studio desk"), net.connect(peer.key, "Kitchen line")]);
+  assert.ok(Date.now() - t0 < 500, `took ${Date.now() - t0} ms: it waited for the cap`);
+  assert.deepEqual(
+    fake.calls.map((c) => c.method),
+    ["AddEndpoint", "SetEndpointAdaptationData", "ApplyEndpointCommand"],
+  );
+  assert.equal(endpoints.filter((e) => e.Direction === 1).length, 1);
+});
+
+test("when the engine does not say what it did in time, the next tap is not planned, and a later one is", async () => {
+  const { net, peer, fake } = liveNetwork({ settleMs: 50 });
+  const endpoints = [];
+  const control = servePatch(peer, fake, endpoints, { silent: true });
+  const first = net.connect(peer.key, "Studio desk");
+  const second = net.connect(peer.key, "Kitchen line");
+  await first;
+  await assert.rejects(second, /still waiting for the engine/);
+  assert.match(peer.error, /still waiting for the engine/);
+  assert.deepEqual(
+    fake.calls.map((c) => c.method),
+    ["AddEndpoint"],
+  );
+  // The engine's change comes at last; the person taps again: planned from it.
+  control.silent = false;
+  fake.push(prop("3.10", structuredClone(endpoints)));
+  peer.drive();
+  await net.connect(peer.key, "Kitchen line");
+  assert.deepEqual(
+    fake.calls.map((c) => c.method),
+    ["AddEndpoint", "SetEndpointAdaptationData", "ApplyEndpointCommand"],
+  );
+  assert.equal(peer.error, "");
+});
+
+test("endpoints raised as stale are not planned from", async () => {
+  const { net, peer, fake } = liveNetwork();
+  servePatch(peer, fake, []);
+  fake.push(prop("3.10", [], "stale"));
+  peer.drive();
+  assert.equal(peer.snapshot().endpointsStale, true);
+  await assert.rejects(net.connect(peer.key, "Studio desk"), /being read again/);
+  assert.equal(fake.calls.length, 0);
+  fake.push(prop("3.10", []));
+  peer.drive();
+  assert.equal(peer.snapshot().endpointsStale, false);
+});
+
+test("the subscriptions on no output are removed when the person asks, those only", async () => {
+  const { net, peer, fake } = liveNetwork();
+  const sub = (id, name, map) => ({ IDInternal: id, Direction: 1, ChannelMap: map, AdaptationData: adaptation(name), RedundantSetID: 0 });
+  const endpoints = [sub(2, "Desk", [[1, { Direction: 2, Index: 1 }]]), sub(5, "Stray", []), sub(6, "Stray 2", [])];
+  servePatch(peer, fake, endpoints);
+  await net.removeOrphans(peer.key, [5, 6]);
+  assert.deepEqual(
+    endpoints.map((e) => e.IDInternal),
+    [2],
+  );
 });
 
 test("no plan is made while the player's endpoints are not read yet", async () => {

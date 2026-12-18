@@ -542,7 +542,10 @@ async function main() {
   ok(a1, "tap: Engine A has one stereo subscription to Kitchen line, receiving (AES70)");
   ok((await until("page says A plays", async () => isPlaying(await playerStatus(chrome, "Engine A")))), "the page says Engine A is playing");
 
-  // 2. Drag with the mouse.
+  // 2. Drag with the mouse. First let A's card settle: on loopback it soon says "Playing with
+  // dropouts" and grows, which would move the players under a drag in flight.
+  await until("A's state settled", async () => (await playerStatus(chrome, "Engine A")).status === "dropouts", 6000).catch(() => {});
+  await sleep(300);
   await dragFromTo(chrome, await centerOf(chrome, "li.source", "Studio desk"), await centerOf(chrome, "li.player", "Engine B"));
   ok(
     await until("B plays Studio desk", () => {
@@ -683,6 +686,38 @@ async function main() {
       return p.length === 1 && p[0].name === "Lounge record";
     }),
     "keyboard: the second source's Disconnect removes that one only (AES70)",
+  );
+
+  // 6c. A subscription on no output (another controller's add, before its map): the page says
+  // so and removes it only when asked, and then only it.
+  await ca.call("AddEndpoint", [subscription("Not mapped yet", []), "Running"]);
+  const note = await until("the note on Engine A", async () => {
+    await chrome.evaluate(HELPERS);
+    const t = await chrome.evaluate(
+      `(() => { const o = __card('li.player', 'Engine A').querySelector('.orphans'); return o && !o.hidden ? o.textContent.trim() : ''; })()`,
+    );
+    return t || null;
+  });
+  ok(/^1 subscription here plays on no output\./.test(note), `the player says it: "${note}"`);
+  const inputsBefore = () => ca.snapshot().endpoints.filter((e) => e.Direction === 1).length;
+  ok(inputsBefore() === 2, "nothing removed before the person asks (AES70)");
+  await click(chrome, await centerOf(chrome, "li.player", "Engine A", ".remove-orphans"));
+  await until("the question", () => chrome.evaluate(`document.getElementById('confirm').open`));
+  ok(
+    (await chrome.evaluate(`document.querySelector('#confirm button[value=remove]').textContent`)) === "Remove",
+    "the question asks first, its button says Remove",
+  );
+  const yes = await chrome.evaluate(
+    `(() => { const b = document.querySelector('#confirm button[value=remove]'); const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
+  );
+  await click(chrome, yes);
+  ok(
+    await until("only the unmapped one removed", () => {
+      const eps = ca.snapshot().endpoints.filter((e) => e.Direction === 1);
+      const p = plays(ca);
+      return eps.length === 1 && p.length === 1 && p[0].name === "Lounge record";
+    }),
+    "Remove takes away the one on no output only; Lounge record still plays (AES70)",
   );
 
   // 7. An engine that goes away: its player says unknown and its wire never looks playing.

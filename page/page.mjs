@@ -561,11 +561,15 @@ function meetsDropoutRule(r) {
 
 /**
  * Whether a subscription's rise says "with dropouts": its last read met DROPOUT_RULE, or the
- * last minute's counts still do, so that a resync every few seconds holds the state, not a
- * flicker between it and "Playing".
+ * last minute held a resync or a dropout, so that one every few seconds holds the state, not a
+ * flicker between it and "Playing". Lost or late packets are judged per read only: the rule's
+ * ten is ten gaps in 2 s, and as many scattered over a minute are seldom heard.
  */
 function withDropouts(rise) {
-  return Boolean(rise && (rise.dropping || (rise.minute && meetsDropoutRule(rise.minute))));
+  if (!rise) return false;
+  if (rise.dropping) return true;
+  const m = rise.minute;
+  return Boolean(m && (m.resyncs >= DROPOUT_RULE.resyncs || m.dropouts >= DROPOUT_RULE.dropouts));
 }
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -734,6 +738,7 @@ export function buildView(peers) {
       status,
       plays,
       subscriptions: subs.map((s) => s.id),
+      orphans: orphanIds(p),
       pending: p.pending ?? "",
       error: p.error ?? "",
       served: Boolean(p.served),
@@ -859,6 +864,7 @@ export function connectPlan(peer, name) {
   const problem = nameProblem(name);
   if (problem) return { error: problem };
   if (!Array.isArray(peer.endpoints)) return { error: NOT_READ };
+  if (peer.endpointsStale) return { error: STALE };
   if (!stereoOutputs(peer)) return { error: "this player has fewer than two outputs" };
   const subs = stereoSubscriptions(peer);
   // A subscription that plays on no output at all is left alone: the engine keeps no mark of
@@ -880,10 +886,64 @@ export function connectPlan(peer, name) {
 }
 
 const NOT_READ = "this player has not been read yet; try again in a moment";
+const STALE = "this player's state is being read again; try again in a moment";
+
+/**
+ * A player's subscriptions that play on no output at all (their channel map empty; a second
+ * path's is not its own, so it is left out): made by a controller that has not given them
+ * outputs yet, or left when another took their outputs. Shown, and removed only when the
+ * person asks (orphanPlan).
+ */
+export function orphanIds(peer) {
+  const eps = Array.isArray(peer.endpoints) ? peer.endpoints : [];
+  return eps
+    .filter((e) => e.Direction === 1 && !e.RedundantSetID && !(Array.isArray(e.ChannelMap) && e.ChannelMap.length))
+    .map((e) => e.IDInternal)
+    .sort((a, b) => a - b);
+}
+
+/** The calls that remove those of `ids` that still play on no output, and nothing else. */
+export function orphanPlan(peer, ids) {
+  if (!Array.isArray(peer.endpoints)) return { error: NOT_READ };
+  if (peer.endpointsStale) return { error: STALE };
+  const still = orphanIds(peer).filter((id) => ids.includes(id));
+  if (still.length === 0) return { error: "none of them plays on no output any more" };
+  return { ops: still.map((id) => ({ method: "DeleteEndpoint", args: [id] })) };
+}
+
+/**
+ * Whether `endpoints` show what a plan's calls did: each removed one gone, each added one
+ * there (a new ID naming its stream), each changed one changed. `before`: the IDs when the
+ * plan was made.
+ */
+export function planShown(endpoints, ops, before) {
+  if (!Array.isArray(endpoints)) return false;
+  const byId = new Map(endpoints.map((e) => [e.IDInternal, e]));
+  const named = (e) => {
+    const a = parseAdaptation(e && e.AdaptationData);
+    return a ? a.name : null;
+  };
+  return ops.every((op) => {
+    const [id, value] = op.args;
+    switch (op.method) {
+      case "DeleteEndpoint":
+        return !byId.has(id);
+      case "AddEndpoint":
+        return endpoints.some((e) => !before.has(e.IDInternal) && e.Direction === 1 && named(e) === named(id));
+      case "SetEndpointAdaptationData":
+        return byId.has(id) && named(byId.get(id)) === named({ AdaptationData: value });
+      case "SetEndpointChannelMap":
+        return byId.has(id) && JSON.stringify(byId.get(id).ChannelMap) === JSON.stringify(value);
+      default:
+        return true; // a Start changes the statuses only
+    }
+  });
+}
 
 /** The calls that stop a player playing `name`: its subscriptions to it removed. */
 export function disconnectPlan(peer, name) {
   if (!Array.isArray(peer.endpoints)) return { error: NOT_READ };
+  if (peer.endpointsStale) return { error: STALE };
   const subs = stereoSubscriptions(peer).filter((s) => s.name === name);
   if (subs.length === 0) return { error: "it does not play that source" };
   return { ops: subs.map((s) => ({ method: "DeleteEndpoint", args: [s.id] })) };
@@ -1065,8 +1125,10 @@ export class Peer {
     // One plan at a time: each waits for the one before it (Network.run).
     this.queue = Promise.resolve();
     this.endpointWaiters = [];
-    // How many times the endpoints have changed: an answer carries the count at its arrival.
-    this.endpointsSeq = 0;
+    // Whether the endpoints held are stale (being read again after a reconnect).
+    this.endpointsStale = false;
+    // Times a plan's wait for the engine ran out: a plan queued before one is not made.
+    this.settleMissed = 0;
   }
 
   start() {
@@ -1177,7 +1239,7 @@ export class Peer {
           if (c.id === "3.1") this.ports = v;
           else if (c.id === "3.10") {
             this.endpoints = v;
-            this.endpointsSeq += 1;
+            this.endpointsStale = c.state === "stale";
             this.settleEndpoints();
           } else if (c.id === "3.11") this.statuses = v;
           else return false;
@@ -1204,7 +1266,7 @@ export class Peer {
         // A value read is applied here, in the batch's order: an answer then a change after
         // it leave the change, whatever the promises' timing.
         if (a.apply) return c.ok ? a.apply(c) : false;
-        if (c.ok) a.resolve({ ...c, endpointsSeq: this.endpointsSeq });
+        if (c.ok) a.resolve(c);
         else a.reject(new Error(c.error || "refused"));
         return false;
       }
@@ -1260,6 +1322,7 @@ export class Peer {
       try {
         const v = this.engine.value(this.streams, prop);
         if (v.state === "current" || v.state === "stale") this[key] = v.value;
+        if (key === "endpoints") this.endpointsStale = v.state === "stale";
       } catch {
         // not watched yet: its values come as changes
       }
@@ -1332,21 +1395,25 @@ export class Peer {
   }
 
   /**
-   * A promise that settles at the next change of the endpoints, or after
-   * `ms`: the engine raises them just after it answers the call that changed
-   * them, and the next plan must be made from them.
+   * A promise of whether the endpoints came to meet `shown(endpoints)` within `ms`: checked
+   * now (the change may have come before the answer) and at each change after.
    */
-  untilEndpointsChange(ms) {
+  untilEndpoints(shown, ms) {
+    if (shown(this.endpoints)) return Promise.resolve(true);
     return new Promise((resolve) => {
-      const done = () => {
-        clearTimeout(timer);
-        resolve();
+      const check = () => {
+        if (shown(this.endpoints) || this.closedForGood) {
+          clearTimeout(timer);
+          resolve(true);
+          return;
+        }
+        this.endpointWaiters.push(check);
       };
       const timer = setTimeout(() => {
-        this.endpointWaiters = this.endpointWaiters.filter((w) => w !== done);
-        resolve();
+        this.endpointWaiters = this.endpointWaiters.filter((w) => w !== check);
+        resolve(false);
       }, ms);
-      this.endpointWaiters.push(done);
+      this.endpointWaiters.push(check);
     });
   }
 
@@ -1396,6 +1463,7 @@ export class Peer {
       isEngine: this.isEngine,
       ports: this.ports,
       endpoints: this.endpoints,
+      endpointsStale: this.endpointsStale,
       statuses: this.statuses,
       states: this.states,
       sendStates: this.sendStates,
@@ -1410,6 +1478,7 @@ export class Peer {
 
 /** How long a plan waits, after its calls, for the endpoints they changed to be raised. */
 const SETTLE_MS = 1500;
+const STILL_WAITING = "still waiting for the engine to say what it did; tap again";
 
 /**
  * Every engine the page talks to: the one that served it (`homeUrl`), each
@@ -1419,7 +1488,8 @@ const SETTLE_MS = 1500;
  * hosts (localEngineUrl) are opened, besides the engine that served the page.
  */
 export class Network {
-  constructor({ homeUrl, extraUrls = [], ignoredUrls = [], glue, WebSocketImpl, now, onChange }) {
+  constructor({ homeUrl, extraUrls = [], ignoredUrls = [], glue, WebSocketImpl, now, onChange, settleMs = SETTLE_MS }) {
+    this.settleMs = settleMs;
     this.glue = glue;
     this.WebSocketImpl = WebSocketImpl;
     this.now = now;
@@ -1514,7 +1584,13 @@ export class Network {
    * says then, so two quick taps never plan from the same endpoints.
    */
   run(peer, makePlan, pending) {
-    const job = peer.queue.then(() => this.runNow(peer, makePlan, pending));
+    const missed = peer.settleMissed;
+    const job = peer.queue.then(() => {
+      // A wait ran out since this tap: the endpoints may not show the last change yet, so no
+      // plan is made from them. The person taps again.
+      if (peer.settleMissed !== missed) throw new Error(STILL_WAITING);
+      return this.runNow(peer, makePlan, pending);
+    });
     peer.queue = job.catch(() => {});
     return job;
   }
@@ -1526,20 +1602,19 @@ export class Network {
     peer.pending = pending;
     peer.error = "";
     this.onChange();
-    const changesEndpoints = plan.ops.some((op) => op.method !== "ApplyEndpointCommand");
+    const before = new Set((peer.endpoints ?? []).map((e) => e.IDInternal));
     let removed = false;
     try {
-      let last = null;
       for (const op of plan.ops) {
-        const answer = await peer.call(op.method, op.args);
-        if (op.method !== "ApplyEndpointCommand") last = answer;
+        await peer.call(op.method, op.args);
         if (op.route) removed = true;
       }
-      // The endpoints the next plan is made from: those raised after the last call that
-      // changes them was answered. A change that came before it (an earlier call's) is not
-      // enough. (A Start changes only the statuses.)
-      if (changesEndpoints && last && peer.endpointsSeq === last.endpointsSeq) {
-        await peer.untilEndpointsChange(SETTLE_MS);
+      // The next plan is made from endpoints that show all this one did, whenever their change
+      // comes (before the last answer or after it). If they do not in time, none is made.
+      const shown = await peer.untilEndpoints((eps) => planShown(eps, plan.ops, before), this.settleMs);
+      if (!shown) {
+        peer.settleMissed += 1;
+        peer.error = STILL_WAITING;
       }
     } catch (err) {
       peer.error = refusalText(err && err.message);
@@ -1558,6 +1633,13 @@ export class Network {
     const peer = this.peer(playerKey);
     if (!peer || !peer.reachable) return Promise.reject(new Error("the page cannot reach that player now"));
     return this.run(peer, (snap) => connectPlan(snap, name), `connecting ${name}`);
+  }
+
+  /** Removes those of player `playerKey`'s subscriptions `ids` that still play on no output. */
+  removeOrphans(playerKey, ids) {
+    const peer = this.peer(playerKey);
+    if (!peer || !peer.reachable) return Promise.reject(new Error("the page cannot reach that player now"));
+    return this.run(peer, (snap) => orphanPlan(snap, ids), "removing subscriptions that play on no output");
   }
 
   /** Stops player `playerKey` playing the source named `name`. */
@@ -1682,6 +1764,7 @@ function start() {
     const li = ui.playerTemplate.content.firstElementChild.cloneNode(true);
     li.dataset.key = item.key;
     li.querySelector(".card").addEventListener("click", () => tapPlayer(li.dataset.key));
+    li.querySelector(".remove-orphans").addEventListener("click", () => askRemoveOrphans(li.dataset.key));
     return li;
   }
 
@@ -1714,6 +1797,17 @@ function start() {
       text(b, names.length === 1 ? "Disconnect" : `Disconnect ${name}`);
       b.setAttribute("aria-label", `Disconnect ${name} from ${p.name}`);
     });
+    const orphans = li.querySelector(".orphans");
+    const n = p.canPlay ? p.orphans.length : 0;
+    orphans.hidden = n === 0;
+    text(
+      li.querySelector(".orphans-text"),
+      n === 1 ? "1 subscription here plays on no output." : `${n} subscriptions here play on no output.`,
+    );
+    li.querySelector(".remove-orphans").setAttribute(
+      "aria-label",
+      `Remove the ${n === 1 ? "subscription" : `${n} subscriptions`} on ${p.name} that play on no output`,
+    );
     text(li.querySelector(".error"), p.error ? `Not done: ${p.error}.` : "");
     card.setAttribute(
       "aria-label",
@@ -1880,17 +1974,36 @@ function start() {
   function askDisconnect(playerKey, name) {
     const p = view.players.find((q) => q.key === playerKey);
     if (!p) return;
-    const question = `Disconnect ${name} from ${p.name}? It stops playing.`;
-    const go = () => {
+    ask(playerKey, `Disconnect ${name} from ${p.name}? It stops playing.`, "Disconnect", () => {
       say(`Disconnecting ${name} from ${p.name}…`);
       network
         .disconnect(p.key, name)
         .then(() => say(`${p.name} no longer plays ${name}.`))
         .catch((err) => say(`Not disconnected: ${refusalText(err && err.message)}.`));
-    };
+    });
+  }
+
+  // The person's choice: the page removes no subscription by itself that it did not plan to.
+  function askRemoveOrphans(playerKey) {
+    const p = view.players.find((q) => q.key === playerKey);
+    if (!p || p.orphans.length === 0) return;
+    const ids = [...p.orphans];
+    const what = ids.length === 1 ? "the subscription" : `the ${ids.length} subscriptions`;
+    const question = `Remove ${what} on ${p.name} that play on no output? They play nothing now; another controller may have made them and be about to give them outputs.`;
+    ask(playerKey, question, "Remove", () => {
+      say(`Removing ${what} on ${p.name} that play on no output…`);
+      network
+        .removeOrphans(p.key, ids)
+        .then(() => say(`Removed from ${p.name}.`))
+        .catch((err) => say(`Not removed: ${refusalText(err && err.message)}.`));
+    });
+  }
+
+  function ask(playerKey, question, yes, go) {
     const dialog = ui.dialog;
     if (dialog && typeof dialog.showModal === "function") {
       text(ui.dialogText, question);
+      text(dialog.querySelector("button[value=remove]"), yes);
       dialog.returnValue = "";
       dialog.onclose = () => {
         dialog.onclose = null;

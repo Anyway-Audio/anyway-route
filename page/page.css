@@ -277,6 +277,16 @@ button:focus-visible {
   height: 0.5rem;
 }
 
+.orphans {
+  margin: 0.3rem 0 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.orphans[hidden] {
+  display: none;
+}
+
 .disconnects {
   display: flex;
   flex-wrap: wrap;
