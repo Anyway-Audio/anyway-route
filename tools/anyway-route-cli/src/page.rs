@@ -18,6 +18,8 @@ pub const MAX_FILES: usize = 256;
 pub const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 /// Folders below the page's directory are read this deep at most.
 const MAX_DEPTH: usize = 8;
+/// At most this many names (files, folders and others) are looked at in all.
+const MAX_ENTRIES: usize = 4096;
 
 /// Without `--page`: one file, which says how to get the real page (no style, no script: the
 /// listener's Content-Security-Policy allows none inline).
@@ -71,23 +73,26 @@ fn is_gzip(bytes: &[u8]) -> bool {
 /// Reads the page in `dir`: every file below it (at most `MAX_DEPTH` folders down) whose name
 /// is plain and whose type is known, served at its path from `dir` (`app/page.mjs` at
 /// `/app/page.mjs`); a `name.gz` holding gzip is served at `name`, gzipped, beside `name` when
-/// that exists too. It must hold `index.html`. Others are left out, and said.
+/// that exists too. It must hold `index.html`. Others are left out, and said; so are symbolic
+/// links, which are not followed (a page is the files in its directory, and nothing else).
 pub fn load(dir: &Path) -> Result<Loaded, String> {
-    let mut found: Vec<(String, std::path::PathBuf)> = Vec::new();
-    let mut left_out = Vec::new();
-    walk(dir, "", 0, &mut found, &mut left_out)?;
+    let mut walked = Walked::default();
+    walk(dir, dir, "", 0, &mut walked)?;
+    let Walked {
+        mut found,
+        mut left_out,
+        ..
+    } = walked;
     found.sort();
-    if found.len() > MAX_FILES {
-        return Err(format!(
-            "{} holds more than {MAX_FILES} files to serve",
-            dir.display()
-        ));
-    }
     let mut files = Vec::new();
     let mut total = 0u64;
     for (served, path) in found {
         let shown = path.display();
-        let meta = std::fs::metadata(&path).map_err(|e| format!("cannot read {shown}: {e}"))?;
+        let meta =
+            std::fs::symlink_metadata(&path).map_err(|e| format!("cannot read {shown}: {e}"))?;
+        if !meta.is_file() {
+            return Err(format!("{shown} changed while the page was read"));
+        }
         if meta.len() > MAX_FILE_BYTES {
             return Err(format!("{shown} is larger than {MAX_FILE_BYTES} bytes"));
         }
@@ -129,38 +134,59 @@ pub fn load(dir: &Path) -> Result<Loaded, String> {
     })
 }
 
-/// Collects the files below `dir`, served under `prefix`.
-fn walk(
-    dir: &Path,
-    prefix: &str,
-    depth: usize,
-    found: &mut Vec<(String, std::path::PathBuf)>,
-    left_out: &mut Vec<String>,
-) -> Result<(), String> {
+/// What the walk found: the files to serve, what it left out, and how many names it looked at.
+#[derive(Default)]
+struct Walked {
+    found: Vec<(String, std::path::PathBuf)>,
+    left_out: Vec<String>,
+    entries: usize,
+}
+
+/// Collects the files below `dir`, served under `prefix`; `top` is the page's directory. It
+/// stops, refused, as soon as more than `MAX_FILES` files or `MAX_ENTRIES` names are found.
+fn walk(top: &Path, dir: &Path, prefix: &str, depth: usize, w: &mut Walked) -> Result<(), String> {
     let entries =
         std::fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
     for entry in entries {
         let entry = entry.map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+        w.entries += 1;
+        if w.entries > MAX_ENTRIES {
+            return Err(format!(
+                "{} holds more than {MAX_ENTRIES} names to look at",
+                top.display()
+            ));
+        }
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;
         }
         let served = format!("{prefix}/{name}");
         if !plain_name(&name) {
-            left_out.push(format!("{served} (a name the page cannot ask for)"));
+            w.left_out
+                .push(format!("{served} (a name the page cannot ask for)"));
             continue;
         }
         let path = entry.path();
-        let meta =
-            std::fs::metadata(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        if meta.is_dir() {
+        // Not followed: a link could serve a file from anywhere, or loop.
+        let meta = std::fs::symlink_metadata(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        if meta.file_type().is_symlink() {
+            w.left_out
+                .push(format!("{served} (a symbolic link, not followed)"));
+        } else if meta.is_dir() {
             if depth >= MAX_DEPTH {
-                left_out.push(format!("{served}/ (too deep)"));
+                w.left_out.push(format!("{served}/ (too deep)"));
             } else {
-                walk(&path, &served, depth + 1, found, left_out)?;
+                walk(top, &path, &served, depth + 1, w)?;
             }
         } else if meta.is_file() {
-            found.push((served, path));
+            w.found.push((served, path));
+            if w.found.len() > MAX_FILES {
+                return Err(format!(
+                    "{} holds more than {MAX_FILES} files to serve",
+                    top.display()
+                ));
+            }
         }
     }
     Ok(())
@@ -298,6 +324,42 @@ mod tests {
         let gone = d.0.join("not-there");
         let e = load(&gone).expect_err("refused");
         assert!(e.starts_with("cannot read "), "{e}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symbolic_links_are_not_followed() {
+        let outside = dir("outside", &[("secret.txt", b"not for the page")]);
+        let d = dir("links", &[("index.html", b"<p>page</p>")]);
+        std::os::unix::fs::symlink(outside.0.join("secret.txt"), d.0.join("secret.txt")).unwrap();
+        std::os::unix::fs::symlink(&outside.0, d.0.join("elsewhere")).unwrap();
+        // A folder that links to itself: never walked.
+        std::os::unix::fs::symlink(&d.0, d.0.join("again")).unwrap();
+        let loaded = load(&d.0).unwrap();
+        let paths: Vec<&str> = loaded.files.iter().map(|f| f.path).collect();
+        assert_eq!(paths, ["/index.html"]);
+        let mut left_out = loaded.left_out.clone();
+        left_out.sort();
+        assert_eq!(
+            left_out,
+            [
+                "/again (a symbolic link, not followed)",
+                "/elsewhere (a symbolic link, not followed)",
+                "/secret.txt (a symbolic link, not followed)",
+            ]
+        );
+    }
+
+    #[test]
+    fn too_many_files_are_refused_as_they_are_found() {
+        let names: Vec<String> = (0..=MAX_FILES).map(|i| format!("f{i}.txt")).collect();
+        let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"x"[..])).collect();
+        let d = dir("many", &files);
+        let e = load(&d.0).expect_err("refused");
+        assert!(
+            e.ends_with(&format!("holds more than {MAX_FILES} files to serve")),
+            "{e}"
+        );
     }
 
     #[test]

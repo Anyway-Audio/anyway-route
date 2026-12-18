@@ -663,11 +663,6 @@ impl Runner {
         self.device_error.as_deref()
     }
 
-    /// The PTP service of a domain, started if this is the first join or send to name it. The
-    /// receive side and the send side share it. The domain `keep_serving` names is started to
-    /// serve as a clock of last resort when no other master is heard, on a wired link only
-    /// (`PtpConfig::serve_if_alone`: priority 255, so any other master outranks it); every
-    /// other domain is started to follow only.
     /// The PTP clock running in `domain`, if one is (none is started for asking).
     pub fn running_ptp(&self, domain: u8) -> Option<Arc<PtpService>> {
         self.ptp.get(&domain).map(|(service, _)| service.clone())
@@ -678,6 +673,11 @@ impl Runner {
         self.domain
     }
 
+    /// The PTP service of a domain, started if this is the first join or send to name it. The
+    /// receive side and the send side share it. The domain `keep_serving` names is started to
+    /// serve as a clock of last resort when no other master is heard, on a wired link only
+    /// (`PtpConfig::serve_if_alone`: priority 255, so any other master outranks it); every
+    /// other domain is started to follow only.
     pub fn ptp_service(&mut self, domain: u8) -> Result<Arc<PtpService>, String> {
         if let Some((service, _)) = self.ptp.get(&domain) {
             return Ok(service.clone());

@@ -385,9 +385,9 @@ its role, "Anyway Route".
 | Method 3.9 | GetWebURL() | The address of the engine's own page, `http://a.b.c.d:port/`; empty when it serves none (class version 3) |
 | Property 3.5 | StreamsSeen | Raised as PropertyChanged, with the GetStreamsSeen list, when it changes (class version 3) |
 | Property 3.6 | Engines | Raised as PropertyChanged, with the GetEngines list, when it changes (class version 3) |
-| Property 3.7 | WebURL | Read with GetWebURL. Read-only, and never raised: it is set when the engine starts and does not change while it runs (class version 3) |
+| Property 3.7 | WebURL | Read with GetWebURL. Read-only, and never raised: it is set each time the AES70 server starts, and stays the same while the server runs (class version 3) |
 | Method 3.10 | GetClock() | The engine's PTP clock in its domain (`--domain`): one clock state (class version 3) |
-| Property 3.8 | Clock | Read with GetClock. Read-only; raised as PropertyChanged, with the GetClock value, when anything in it changes but the offset's and the jitter's values (they move with every measurement: a controller reads them when it wants them) (class version 3) |
+| Property 3.8 | Clock | Read with GetClock. Read-only; raised as PropertyChanged, with the GetClock value, when anything in it changes but the offset's and the jitter's values (they move with every measurement: a controller reads them when it wants them; a change in whether each is known is raised) (class version 3) |
 | Event 3.1 | HistoryAdded | One history line, each time one is added |
 
 A state:
@@ -502,12 +502,18 @@ An engine found (one entry of GetEngines):
 | WebSocket URL | string | `ws://a.b.c.d:port/path`, from its `_ocaws._tcp` service (AES70 over WebSocket, where its page is served too: `http://a.b.c.d:port/`); empty when it offers none |
 | Address | string | `a.b.c.d:port`, from its `_oca._tcp` service (OCP.1 over TCP); empty when it offers none |
 
-- Every AES70 device the engine finds by DNS-SD on its network is listed, in the order of name,
+- Every AES70 device the engine finds by DNS-SD is listed, in the order of name,
   but the engine itself. DNS-SD does not say which device is an Anyway Route engine: a
   controller tells them by the device manager's model, "Anyway Route engine" (object 1). A
   device found on more than one address is given by its first, as anyway-control-discovery
   orders them (`DeviceRecord::candidates`: link-local last, then the lowest address).
-- A device goes from the list when its last service is withdrawn or its records expire.
+- A limit: the engine browses on every IPv4 multicast interface of its computer, not only the
+  `--interface` one, so a device's address may be on another network of that computer (a
+  second interface, a VPN) that the page's browser cannot reach.
+- A device goes from the list when its last service is withdrawn or its records expire. The
+  engine does not list itself, and lists nothing until its own announcement's name is known.
+  When the browse ends (multicast DNS stopped), the list is emptied and a history line says
+  why.
 - At most 256 are listed (anyway-control-discovery's `TableLimits::default`).
 - The list is empty when the engine was started without DNS-SD (`--no-announce`), or could not
   start multicast DNS (a start line says why).
@@ -545,9 +551,14 @@ Anyway Stream's `PtpService::advertised`), the leader's quality while leading (i
 dataset), the offset (`PtpService` gives no offset to the leader) and the steadiness (Anyway
 Stream does not measure it yet). With role 0 only the domain is known.
 
-The WebURL is `http://` and the `--interface` address and the `--web` port, ending in `/`; the
-page's WebSocket is the same address with `ws://`. It is empty when the engine was started
-without `--web`.
+The WebURL is `http://` and the address and port the web listener is bound to, ending in `/`:
+the `--interface` address and the `--web` port, or with `--web 0` the port the system gave.
+The page's WebSocket is the same address with `ws://`. It is empty, unknown, when the engine
+was started without `--web`, and when the listener is bound to every interface (`--interface
+0.0.0.0`): no one address is known to reach it. It is set each time the AES70 server starts.
+A server that stopped (its listener failed) is started again by the engine, and may then be
+bound to another port (with `--web 0`); every session ended with the server that stopped, so
+the WebURL is never raised: a controller reads it again when it connects again.
 
 ### Dropouts in the history
 
@@ -757,9 +768,9 @@ settles them. They may change:
 - the extension's class version is 3; the members marked version 2 here are the ones added after version 1 (GetStates, GetHistory, States and HistoryAdded), whose IDs are unchanged, and those marked version 3 the ones added after version 2
 - the extension's method 3.7 GetStreamsSeen and property 3.5 StreamsSeen (class version 3): one entry per stream announced (name, origin address, session id, the host heard from, destination, channels, encoding, sample rate, packet time in microseconds, own), in the order of name, host and destination, a stream described twice in one announcement listed once, at most 256
 - the extension's method 3.8 GetEngines and property 3.6 Engines (class version 3): every AES70 device found by DNS-SD but the engine itself (name, WebSocket URL, OCP.1 TCP address), in the order of name, at most 256; DNS-SD does not tell an Anyway Route engine from another device
-- the extension's method 3.9 GetWebURL and property 3.7 WebURL (class version 3): http://, the --interface address and the --web port, then /; empty without --web; never raised
+- the extension's method 3.9 GetWebURL and property 3.7 WebURL (class version 3): http://, the address and port the web listener is bound to, then /; empty without --web and when bound to 0.0.0.0; set at each start of the AES70 server; never raised
 - a stream seen is the engine's own when its session id is one of its sends' at that send's group and port
-- the extension's method 3.10 GetClock and property 3.8 Clock (class version 3): the engine's PTP clock in its domain (domain, role 0 no clock 1 leading 2 following 3 alone, locked, a Known bitset 1 leader identity 2 leader quality 4 own identity 8 own dataset 16 offset 32 jitter 64 steadiness 128 timestamping, the leader's identity priority1 class accuracy variance, the own identity and dataset priority1 priority2 class accuracy variance, offset and jitter in nanoseconds, steadiness as an offsetScaledLogVariance, timestamping 1 software 2 hardware); raised when anything but the offset's and the jitter's values changes
+- the extension's method 3.10 GetClock and property 3.8 Clock (class version 3): the engine's PTP clock in its domain (domain, role 0 no clock 1 leading 2 following 3 alone, locked, a Known bitset 1 leader identity 2 leader quality 4 own identity 8 own dataset 16 offset 32 jitter 64 steadiness 128 timestamping, the leader's identity priority1 class accuracy variance, the own identity and dataset priority1 priority2 class accuracy variance, offset and jitter in nanoseconds, steadiness as an offsetScaledLogVariance, timestamping 1 software 2 hardware); raised when anything but the offset's and the jitter's values changes (a change in whether each is known is raised)
 - the receive counts read by GetCounters, and the rule for a dropout (audio not played for 20 ms or more while receiving, at most one history line every 10 s), are Anyway Route's own
 - the adaptation data formats "anyway-route-stream 1" and "anyway-route-send 1" are Anyway Route's own, not taken from AES70's AES67 adaptation
 - a send's fine state numbers (SendFine's order, 0 disabled to 10 conflict, and 11 halted because another origin announces its name) and flag bits (1 high latency, 2 own clock, 4 packets failing, 8 serving as the PTP master, 16 another origin announces its name) are Anyway Route's own; 11 and 16 are the sound card's, and Anyway Route's engine never sets them

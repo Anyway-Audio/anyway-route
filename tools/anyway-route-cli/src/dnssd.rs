@@ -6,13 +6,14 @@
 //! name, and browses for the other AES70 devices on the network. `--no-announce` turns both off.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use anyway_control_discovery::net::anyway_dns::driver::MdnsConfig;
 use anyway_control_discovery::net::{
     announce_server, Announcement, AnnouncementEnd, AnnouncementState, AnywayEngine, BrowseOptions,
-    DeviceBrowser, DeviceEvent, ServerAnnounceOptions, SkipReason,
+    DeviceBrowser, DeviceEvent, EngineError, ServerAnnounceOptions, SkipReason,
 };
 use anyway_control_discovery::{DeviceRecord, Transport};
 use anyway_control_net::device::{DeviceHandle, Server};
@@ -22,11 +23,16 @@ use tokio::sync::watch;
 /// What is said, as a history line of the engine.
 pub type Say = Arc<dyn Fn(String) + Send + Sync>;
 
-/// The multicast DNS engine and this engine's own instance name, as its announcement holds it
-/// (None while it holds none).
+/// This engine's own instance name, as its announcement holds it: `None` while that is not
+/// known yet (the browse holds its list until it is, so the engine never lists itself),
+/// `Some(None)` when it is known that none is held (every listener skipped, or the
+/// announcement ended).
+pub type Own = Option<Option<String>>;
+
+/// The multicast DNS engine and this engine's own instance name.
 pub struct Dnssd {
     pub engine: AnywayEngine,
-    own: Arc<watch::Sender<Option<String>>>,
+    own: Arc<watch::Sender<Own>>,
     say: Say,
 }
 
@@ -77,9 +83,12 @@ impl Dnssd {
 }
 
 /// Follows an announcement: says the name each time it is won, and why it ended if not closed.
+/// `own` is the name once live, and known to be none when every listener is skipped; once the
+/// announcement ends it is not known (a restarted server announces again: until that is known,
+/// the browse holds its list).
 async fn report(
     mut state: watch::Receiver<AnnouncementState>,
-    own: Arc<watch::Sender<Option<String>>>,
+    own: Arc<watch::Sender<Own>>,
     say: Say,
 ) {
     let mut said: Option<String> = None;
@@ -98,13 +107,15 @@ async fn report(
                 say(format!("announced by DNS-SD as \"{name}\""));
             }
             said = s.instance.clone();
-            own.send_replace(said.clone());
+            own.send_replace(Some(said.clone()));
+        } else if !s.live && s.services.is_empty() && !s.skipped.is_empty() {
+            // Nothing to announce: no instance of this engine can be found.
+            own.send_if_modified(|o| o.is_none() && o.insert(None).is_none());
         }
         if s.stopped {
             own.send_replace(None);
-            match s.ended {
-                Some(AnnouncementEnd::Closed) | None => {}
-                Some(why) => say(format!("no longer announced by DNS-SD: {why:?}")),
+            if let Some(why) = ended_line(s.ended.as_ref()) {
+                say(why);
             }
             return;
         }
@@ -113,6 +124,17 @@ async fn report(
             return;
         }
     }
+}
+
+/// What is said when an announcement ends: nothing when its owner closed it.
+fn ended_line(ended: Option<&AnnouncementEnd>) -> Option<String> {
+    let why = match ended? {
+        AnnouncementEnd::Closed => return None,
+        AnnouncementEnd::Engine(e) => e.to_string(),
+        AnnouncementEnd::Panicked(text) => format!("its thread panicked: {text}"),
+        _ => "it ended".to_string(),
+    };
+    Some(format!("no longer announced by DNS-SD: {why}"))
 }
 
 /// What is said of a listener not announced: which, and why.
@@ -125,10 +147,23 @@ fn skipped_line(transport: Transport, addr: SocketAddr, reason: &SkipReason) -> 
     format!("not announced by DNS-SD: {kind} on {addr}: {reason}")
 }
 
-/// The browse: the devices held, and the list told each time it changes.
+/// Where the browse's events come from: a `DeviceBrowser`, or a test's.
+pub trait Events: Send {
+    fn next(&mut self) -> impl Future<Output = Result<DeviceEvent, EngineError>> + Send;
+}
+
+impl Events for DeviceBrowser {
+    fn next(&mut self) -> impl Future<Output = Result<DeviceEvent, EngineError>> + Send {
+        DeviceBrowser::next(self)
+    }
+}
+
+/// The browse: the devices held, and the list told each time it changes, but not before this
+/// engine's own name is known. When the browse ends, an empty list is told: nothing found is
+/// kept that would not be kept up to date.
 async fn browse(
-    mut browser: DeviceBrowser,
-    mut own: watch::Receiver<Option<String>>,
+    mut events: impl Events,
+    mut own: watch::Receiver<Own>,
     say: Say,
     mut told: impl FnMut(Vec<FoundEngine>),
 ) {
@@ -136,7 +171,7 @@ async fn browse(
     let mut last: Vec<FoundEngine> = Vec::new();
     loop {
         tokio::select! {
-            event = browser.next() => match event {
+            event = events.next() => match event {
                 Ok(DeviceEvent::Found(r) | DeviceEvent::Updated(r)) => {
                     held.insert(r.instance().to_string(), r);
                 }
@@ -146,7 +181,13 @@ async fn browse(
                 // An event this version does not know: nothing to do.
                 Ok(_) => continue,
                 Err(e) => {
-                    say(format!("DNS-SD: no longer browsing: {e:?}"));
+                    say(format!("DNS-SD: no longer browsing: {e}"));
+                    if !last.is_empty() {
+                        for line in comings_and_goings(&last, &[]) {
+                            say(line);
+                        }
+                        told(Vec::new());
+                    }
                     return;
                 }
             },
@@ -154,7 +195,10 @@ async fn browse(
                 return;
             },
         }
-        let list = engines(&held, own.borrow().as_deref());
+        let Some(me) = own.borrow().clone() else {
+            continue;
+        };
+        let list = engines(&held, me.as_deref());
         if list != last {
             for line in comings_and_goings(&last, &list) {
                 say(line);
@@ -165,16 +209,22 @@ async fn browse(
     }
 }
 
-/// What is said when the list changes: each device found, and each gone.
+/// What is said when the list changes: each device found, each found before that is now at
+/// other addresses (a service added or withdrawn, or moved), and each gone.
 fn comings_and_goings(before: &[FoundEngine], after: &[FoundEngine]) -> Vec<String> {
     let mut lines = Vec::new();
     for e in after {
-        if !before.contains(e) {
-            let at = [e.ws_url.as_str(), e.address.as_str()]
-                .into_iter()
-                .filter(|a| !a.is_empty())
-                .collect::<Vec<_>>()
-                .join(" and ");
+        if before.contains(e) {
+            continue;
+        }
+        let at = [e.ws_url.as_str(), e.address.as_str()]
+            .into_iter()
+            .filter(|a| !a.is_empty())
+            .collect::<Vec<_>>()
+            .join(" and ");
+        if before.iter().any(|b| b.name == e.name) {
+            lines.push(format!("DNS-SD: \"{}\" is now at {at}", e.name));
+        } else {
             lines.push(format!("found by DNS-SD: \"{}\" at {at}", e.name));
         }
     }
@@ -236,7 +286,7 @@ mod tests {
             let transport = Transport::from_service_type(ty).unwrap();
             let txt = Txt::for_service(transport, *path).unwrap().to_strings();
             let txt: Vec<Vec<u8>> = txt.iter().map(|s| s.to_vec()).collect();
-            let seen = Seen::new(ty, name, 1, "engine.local.", *port)
+            let seen = Seen::new(ty, name, 1, "engine.example.", *port)
                 .with_addresses(&addresses)
                 .with_txt(&txt);
             table.seen(&seen).unwrap();
@@ -324,11 +374,176 @@ mod tests {
                 "gone from DNS-SD: \"Desk\""
             ]
         );
-        // A device that moves is found again at its new address, and not said gone.
-        let moved = vec![e("Desk", "", "192.0.2.13:65000")];
+        // A device that moves, or adds a service, is said to be at its new addresses, not
+        // found again nor gone.
+        let moved = vec![e("Desk", "ws://192.0.2.13:8080/", "192.0.2.13:65000")];
         assert_eq!(
             comings_and_goings(&before, &moved),
-            ["found by DNS-SD: \"Desk\" at 192.0.2.13:65000"]
+            ["DNS-SD: \"Desk\" is now at ws://192.0.2.13:8080/ and 192.0.2.13:65000"]
         );
+    }
+
+    /// A browse's events, sent by the test; the browse ends (the engine stopped) when the
+    /// sender is dropped.
+    struct Fake(tokio::sync::mpsc::UnboundedReceiver<DeviceEvent>);
+
+    impl Events for Fake {
+        async fn next(&mut self) -> Result<DeviceEvent, EngineError> {
+            self.0.recv().await.ok_or(EngineError::Stopped)
+        }
+    }
+
+    type Lines = Arc<std::sync::Mutex<Vec<String>>>;
+
+    fn sayer() -> (Say, Lines) {
+        let lines: Lines = Arc::default();
+        let l = lines.clone();
+        (Arc::new(move |line| l.lock().unwrap().push(line)), lines)
+    }
+
+    /// Lets the spawned tasks run until each is waiting again.
+    async fn settle() {
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    fn tcp(name: &str, last: u8) -> DeviceRecord {
+        record(
+            name,
+            [192, 0, 2, last],
+            &[("_oca._tcp.local.", 65000, None)],
+        )
+    }
+
+    #[tokio::test]
+    async fn the_browse_holds_its_list_until_its_own_name_is_known_and_empties_it_when_it_ends() {
+        let (events, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (own, own_rx) = watch::channel::<Own>(None);
+        let (say, lines) = sayer();
+        let lists: Arc<std::sync::Mutex<Vec<Vec<String>>>> = Arc::default();
+        let l = lists.clone();
+        let task = tokio::spawn(browse(Fake(rx), own_rx, say, move |list| {
+            l.lock()
+                .unwrap()
+                .push(list.into_iter().map(|e| e.name).collect())
+        }));
+        let names = || lists.lock().unwrap().clone();
+
+        events.send(DeviceEvent::Found(tcp("Studio", 10))).unwrap();
+        events.send(DeviceEvent::Found(tcp("Kitchen", 11))).unwrap();
+        settle().await;
+        assert!(
+            names().is_empty(),
+            "held until the own name is known: it may be one of them"
+        );
+
+        own.send_replace(Some(Some("Studio".into())));
+        settle().await;
+        assert_eq!(names(), [vec!["Kitchen".to_string()]], "itself left out");
+
+        // The same list again is not told.
+        events
+            .send(DeviceEvent::Updated(tcp("Kitchen", 11)))
+            .unwrap();
+        settle().await;
+        assert_eq!(names().len(), 1);
+
+        events.send(DeviceEvent::Found(tcp("Desk", 12))).unwrap();
+        settle().await;
+        assert_eq!(names()[1], ["Desk", "Kitchen"]);
+        events
+            .send(DeviceEvent::Lost {
+                instance: "Desk".into(),
+            })
+            .unwrap();
+        settle().await;
+        assert_eq!(names()[2], ["Kitchen"]);
+
+        // The announcement restarts: held again until the new one is known.
+        own.send_replace(None);
+        events.send(DeviceEvent::Found(tcp("Desk", 12))).unwrap();
+        settle().await;
+        assert_eq!(names().len(), 3);
+        own.send_replace(Some(None));
+        settle().await;
+        assert_eq!(
+            names()[3],
+            ["Desk", "Kitchen", "Studio"],
+            "no own name: all listed"
+        );
+
+        drop(events);
+        settle().await;
+        assert!(task.is_finished());
+        assert_eq!(
+            names()[4],
+            Vec::<String>::new(),
+            "an ended browse keeps nothing"
+        );
+        let lines = lines.lock().unwrap().clone();
+        assert!(
+            lines.contains(&"DNS-SD: no longer browsing: the mDNS engine has stopped".into()),
+            "{lines:?}"
+        );
+        assert!(
+            lines.contains(&"gone from DNS-SD: \"Studio\"".into()),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .all(|l| !l.contains("{") && !l.contains("Stopped")),
+            "{lines:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_announcement_report_says_the_name_and_why_it_ended() {
+        let (state, state_rx) = watch::channel(AnnouncementState::default());
+        let own = Arc::new(watch::channel::<Own>(None).0);
+        let mut own_rx = own.subscribe();
+        let (say, lines) = sayer();
+        let task = tokio::spawn(report(state_rx, own.clone(), say));
+        settle().await;
+        assert_eq!(*own_rx.borrow_and_update(), None, "not known while probing");
+
+        let mut s = AnnouncementState::default();
+        s.instance = Some("Studio".into());
+        state.send_replace(s.clone());
+        settle().await;
+        assert_eq!(*own_rx.borrow_and_update(), None, "not live yet");
+
+        s.live = true;
+        state.send_replace(s.clone());
+        settle().await;
+        assert_eq!(*own_rx.borrow_and_update(), Some(Some("Studio".into())));
+
+        // A conflict renames it.
+        s.instance = Some("Studio (2)".into());
+        state.send_replace(s.clone());
+        settle().await;
+        assert_eq!(*own_rx.borrow_and_update(), Some(Some("Studio (2)".into())));
+
+        s.live = false;
+        s.stopped = true;
+        s.ended = Some(AnnouncementEnd::Engine(EngineError::Stopped));
+        state.send_replace(s);
+        settle().await;
+        assert!(task.is_finished());
+        assert_eq!(
+            *own_rx.borrow_and_update(),
+            None,
+            "an ended announcement holds no name"
+        );
+        assert_eq!(
+            lines.lock().unwrap().clone(),
+            [
+                "announced by DNS-SD as \"Studio\"",
+                "announced by DNS-SD as \"Studio (2)\"",
+                "no longer announced by DNS-SD: the mDNS engine has stopped",
+            ]
+        );
+        assert_eq!(ended_line(Some(&AnnouncementEnd::Closed)), None);
     }
 }
