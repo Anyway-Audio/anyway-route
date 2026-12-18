@@ -185,16 +185,18 @@ is written or looked for first.
   `--interface` address, under the device name, followed when it is
   renamed, withdrawn when the program stops. It browses for the other AES70
   devices on the network and says in the history who is found (with the
-  WebSocket URL and TCP address) and who goes. `--no-announce` turns both
-  off; when multicast DNS cannot start, a start line says why and the
-  engine runs on. Tested by unit tests of the list and its lines; the
-  announcement on a real network is not yet tested.
+  WebSocket URL and TCP address) and who goes; it lists nothing until its
+  own announced name is known (so it never lists itself), and empties the
+  list when the browse ends. `--no-announce` turns both off; when
+  multicast DNS cannot start, a start line says why and the engine runs
+  on. Tested by unit tests of the list, its lines, and the announcement's
+  and the browse's tasks over a fake browse.
 
 - **`anyway-route run --web <port>`** serves a web listener on that port
   of the `--interface` address (anyway-control-net's, feature `web`): the
   routing page's files from `--page <dir>` (read once at start, from
-  memory after; `.gz` files served gzipped; without `--page`, a page that
-  says how to get the real one) and AES70 over WebSocket at `/`, one more
+  memory after; `.gz` files served gzipped; symbolic links left out, not
+  followed; without `--page`, a page that says how to get the real one) and AES70 over WebSocket at `/`, one more
   session of the same device. Peers: loopback and the local subnet
   (anyway-control-net's default). The WebSocket opens for any `http://`
   page of the local network (`OriginPolicy::LocalNetwork`), so that a page

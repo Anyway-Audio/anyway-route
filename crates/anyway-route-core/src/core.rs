@@ -1042,7 +1042,6 @@ impl Core {
         std::mem::take(&mut self.send_actions)
     }
 
-    /// Whether notices are waiting, without taking them.
     /// The streams of the announcement under `key` (all of them, as discovery found them):
     /// they replace what was held under it, for `streams_seen`.
     pub fn seen_announced(&mut self, key: &str, streams: Vec<SeenStream>) {
@@ -1104,6 +1103,7 @@ impl Core {
         &self.clock
     }
 
+    /// Whether notices are waiting, without taking them.
     pub fn has_notices(&self) -> bool {
         !self.notices.is_empty()
     }

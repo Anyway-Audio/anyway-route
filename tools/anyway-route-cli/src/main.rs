@@ -597,9 +597,13 @@ struct Bound {
     web: Option<SocketAddr>,
 }
 
-/// The page's address for the web listener bound at `web`; empty for none.
+/// The page's address for the web listener bound at `web`: the address and the port it is
+/// bound to (with `--web 0`, the port the system gave). Empty for none, and when it is bound
+/// to every interface (`--interface 0.0.0.0`): which address reaches it is not known.
 fn page_url(web: Option<SocketAddr>) -> String {
-    web.map(|w| format!("http://{w}/")).unwrap_or_default()
+    web.filter(|w| !w.ip().is_unspecified())
+        .map(|w| format!("http://{w}/"))
+        .unwrap_or_default()
 }
 
 /// Builds the control face and serves it; the engine's notices go to it through `slot`. With
@@ -626,7 +630,9 @@ async fn start_server(
             .find(|b| b.kind == ListenerKind::WebSocket)
             .map(|b| b.addr),
     };
-    // The extension's WebURL: the page's address as bound (the --interface address and port).
+    // The extension's WebURL: the page's address as bound. Set again at each start: a server
+    // started again after it stopped may be bound to another port (--web 0), and the sessions
+    // that could have been told of it ended with the server that stopped.
     lock(core).set_web_url(page_url(bound.web));
     *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(served.notify);
     let announcement = dnssd.map(|d| d.announce(&served.server, &served.handle));
@@ -886,15 +892,19 @@ fn run(run: Run) -> Result<(), String> {
         // The engine first: it withdraws the sends and fades the sound out.
         engine.stop();
         print_new(&core, seen);
-        // The announcement is withdrawn as the server's future is dropped.
+        // The announcement is withdrawn as the server's future is dropped. Both tasks are
+        // awaited once aborted, so that their futures, and the clones of the multicast DNS
+        // engine they hold (the Dnssd, the announcement, the browser), are dropped now.
         serving.abort();
+        let _ = serving.await;
         if let Some(browsing) = browsing {
             browsing.abort();
+            let _ = browsing.await;
         }
         Ok::<(), String>(())
     })?;
-    // The last handle of the multicast DNS engine is dropped here, off the runtime: it waits
-    // while the goodbyes go out (anyway-dns: at most 1.5 s).
+    // So the last handle of the multicast DNS engine is this one, dropped here, off the
+    // runtime: it waits while the goodbyes go out (anyway-dns: at most 1.5 s).
     drop(dnssd);
     Ok(())
 }
@@ -1256,6 +1266,75 @@ mod tests {
         );
     }
 
+    /// The head of the answer to a WebSocket upgrade of `/` at `addr`, sent with `origin`.
+    async fn upgrade(addr: SocketAddr, origin: &str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let head = format!(
+            "GET / HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\
+             Origin: {origin}\r\n\r\n"
+        );
+        s.write_all(head.as_bytes()).await.unwrap();
+        let mut answer = Vec::new();
+        let mut byte = [0u8; 1];
+        while !answer.ends_with(b"\r\n\r\n") {
+            if s.read(&mut byte).await.unwrap() == 0 {
+                break;
+            }
+            answer.push(byte[0]);
+        }
+        String::from_utf8_lossy(&answer).into_owned()
+    }
+
+    #[test]
+    fn the_web_listener_lets_in_pages_of_the_local_network_only() {
+        let d = dir("origins");
+        let core: Shared = Arc::new(Mutex::new(Core::open(
+            Store::at(d.0.join("patch.toml")),
+            None,
+            "Anyway Route test",
+            None,
+            vec!["Out 1".into()],
+            true,
+            0,
+            1_000,
+        )));
+        let loopback = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
+        let listening = Listening {
+            tcp: loopback,
+            web: Some((loopback, Run::web_options(&page::HELP))),
+        };
+        let slot: NotifySlot = Arc::new(Mutex::new(None));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (running, bound) = start_server(&core, Clock::new(), &listening, &slot, None)
+                .await
+                .expect("binds on loopback");
+            let web = bound.web.expect("a web listener");
+            assert_eq!(lock(&core).web_url(), format!("http://{web}/"));
+            let serving = tokio::spawn(running);
+            let patience = Duration::from_secs(20);
+            let answer =
+                |origin: &'static str| tokio::time::timeout(patience, upgrade(web, origin));
+            // Another page of the local network (not this listener's own origin): let in.
+            for origin in ["http://localhost:8080", "http://127.0.0.2:8080"] {
+                let head = answer(origin).await.expect("in time");
+                assert!(head.starts_with("HTTP/1.1 101"), "{origin}: {head}");
+            }
+            // A page from the internet, or not over http: refused.
+            for origin in ["http://example.com", "https://localhost:8080", "null"] {
+                let head = answer(origin).await.expect("in time");
+                assert!(!head.starts_with("HTTP/1.1 101"), "{origin}: {head}");
+                assert!(head.starts_with("HTTP/1.1 4"), "{origin}: {head}");
+            }
+            serving.abort();
+        });
+    }
+
     #[test]
     fn web_takes_a_port_and_page_needs_web() {
         let base = ["run", "--interface", "192.0.2.10"];
@@ -1294,6 +1373,11 @@ mod tests {
         assert_eq!(
             page_url(Some("192.0.2.10:8080".parse().unwrap())),
             "http://192.0.2.10:8080/"
+        );
+        assert_eq!(
+            page_url(Some("0.0.0.0:8080".parse().unwrap())),
+            "",
+            "bound to every interface: no one address to give"
         );
     }
 

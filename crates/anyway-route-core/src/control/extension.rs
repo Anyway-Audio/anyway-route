@@ -55,7 +55,7 @@ pub const GET_ENGINES: MethodId = MethodId { level: 3, index: 8 };
 pub const GET_WEB_URL: MethodId = MethodId { level: 3, index: 9 };
 pub const PROP_STREAMS_SEEN: PropertyId = PropertyId { level: 3, index: 5 };
 pub const PROP_ENGINES: PropertyId = PropertyId { level: 3, index: 6 };
-/// Read by GetWebURL; never raised (it does not change while the engine runs).
+/// Read by GetWebURL; never raised (set at each start of the AES70 server, before any session).
 pub const PROP_WEB_URL: PropertyId = PropertyId { level: 3, index: 7 };
 /// GetClock(): the engine's PTP clock. Class version 3, Provisional.
 pub const GET_CLOCK: MethodId = MethodId {
