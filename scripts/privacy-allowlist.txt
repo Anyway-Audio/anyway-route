@@ -86,8 +86,8 @@ match studio-mdns.local tools/anyway-route-cli/src/dnssd.rs 2 -- an invented hos
 match studio.local tools/anyway-route-cli/src/dnssd.rs 3 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match studio.local tools/anyway-route-cli/src/main.rs 6 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match tcp-mdns.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
-match 10.0.2.20 tools/anyway-route-cli/src/dnssd.rs 1 -- an invented private address (no machine's): the origins test needs local addresses, since public and documentation ones are refused
-match 10.0.2.21 tools/anyway-route-cli/src/dnssd.rs 1 -- an invented private address (no machine's): the origins test needs local addresses, since public and documentation ones are refused
-match 10.0.2.23 tools/anyway-route-cli/src/dnssd.rs 1 -- an invented private address (no machine's): the origins test needs local addresses, since public and documentation ones are refused
-match 10.0.2.24 tools/anyway-route-cli/src/dnssd.rs 1 -- an invented private address (no machine's): the origins test needs local addresses, since public and documentation ones are refused
+match 169.254.2.20 tools/anyway-route-cli/src/dnssd.rs 1 -- an invented link-local address (no machine's): the origins test needs local addresses, since public, documentation and loopback ones are refused
+match 169.254.2.21 tools/anyway-route-cli/src/dnssd.rs 1 -- an invented link-local address (no machine's): the origins test needs local addresses, since public, documentation and loopback ones are refused
+match 169.254.2.23 tools/anyway-route-cli/src/dnssd.rs 1 -- an invented link-local address (no machine's): the origins test needs local addresses, since public, documentation and loopback ones are refused
+match 169.254.2.24 tools/anyway-route-cli/src/dnssd.rs 1 -- an invented link-local address (no machine's): the origins test needs local addresses, since public, documentation and loopback ones are refused
 match 192.168.1.1 tools/anyway-route-cli/src/main.rs 1 -- a router's address, invented, for the test that a page no engine announced is refused

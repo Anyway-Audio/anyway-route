@@ -443,9 +443,9 @@ fn send_name() -> String {
 
 /// The system's host name, as the system's own multicast DNS responder (Avahi, mDNSResponder,
 /// Windows) answers for it in `.local`: on Linux the kernel's host name, on macOS its local
-/// host name (`scutil --get LocalHostName`), on Windows its DNS host name
-/// (`GetComputerNameExW` with `ComputerNameDnsHostname`; `COMPUTERNAME` is the NetBIOS name,
-/// cut to 15 characters and in upper case).
+/// host name (`scutil --get LocalHostName`), on Windows its own DNS host name
+/// (`GetComputerNameExW` with `ComputerNamePhysicalDnsHostname`; `COMPUTERNAME` is the NetBIOS
+/// name, cut to 15 characters and in upper case).
 fn host_name() -> Option<String> {
     #[cfg(target_os = "linux")]
     return std::fs::read_to_string("/proc/sys/kernel/hostname").ok();
@@ -462,25 +462,38 @@ fn host_name() -> Option<String> {
     None
 }
 
-/// The computer's DNS host name (its first label, without the domain), by
-/// `GetComputerNameExW(ComputerNameDnsHostname, ..)`: asked once with no buffer for the size
-/// (which counts the terminating null), then into a buffer of that size (the size is then the
-/// characters copied, without the null).
+/// The computer's own DNS host name (its first label, without the domain; on a cluster node
+/// the node's, not the cluster virtual server's), by
+/// `GetComputerNameExW(ComputerNamePhysicalDnsHostname, ..)`: asked once with no buffer for the
+/// size (which counts the terminating null), then into a buffer of that size (the size is then
+/// the characters copied, without the null).
 #[cfg(windows)]
 fn windows_dns_host_name() -> Option<String> {
     use windows_sys::Win32::System::SystemInformation::{
-        ComputerNameDnsHostname, GetComputerNameExW,
+        ComputerNamePhysicalDnsHostname, GetComputerNameExW,
     };
     let mut size: u32 = 0;
     // SAFETY: a null buffer with a size of 0 is how the size needed is asked for; `size` is a
     // valid u32 for the call to write.
-    unsafe { GetComputerNameExW(ComputerNameDnsHostname, std::ptr::null_mut(), &mut size) };
+    unsafe {
+        GetComputerNameExW(
+            ComputerNamePhysicalDnsHostname,
+            std::ptr::null_mut(),
+            &mut size,
+        )
+    };
     if size == 0 {
         return None;
     }
     let mut buffer = vec![0u16; size as usize];
     // SAFETY: `buffer` holds `size` u16s, the size the call is told.
-    let ok = unsafe { GetComputerNameExW(ComputerNameDnsHostname, buffer.as_mut_ptr(), &mut size) };
+    let ok = unsafe {
+        GetComputerNameExW(
+            ComputerNamePhysicalDnsHostname,
+            buffer.as_mut_ptr(),
+            &mut size,
+        )
+    };
     if ok == 0 {
         return None;
     }

@@ -32,7 +32,7 @@
 //! [`HOLD_DOWN_MS`] and its probes; one that stops without a goodbye is found gone when its
 //! records expire (120 s, anyway-dns's `HOST_TTL`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The name claimed.
 pub const NAME: &str = "anyway.local";
@@ -46,6 +46,10 @@ pub const HOLD_DOWN_MS: u64 = 3_000;
 /// has gone meanwhile (for a holder that is not a candidate, which no candidate's leaving
 /// frees).
 pub const RETRY_MS: u64 = 300_000;
+/// How long a holder seen is remembered for a lost claim: one whose goodbye came just before the
+/// loss (in the same poll, or while the conflict was being settled) is still what it was lost
+/// to. More than the about 1 s multicast DNS takes to settle a conflict.
+pub const HOLDER_MEMORY_MS: u64 = 5_000;
 
 /// What the engine is to do about the name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,7 +68,8 @@ enum State {
     Claiming,
 }
 
-/// A claim lost: when, the candidates then, and the holders announced then.
+/// A claim lost: when, the candidates then, and the holders announced then or within
+/// [`HOLDER_MEMORY_MS`] before.
 #[derive(Debug)]
 struct Lost {
     at: u64,
@@ -82,6 +87,8 @@ pub struct Election {
     others: BTreeSet<String>,
     /// The other engines that announce they hold the name: their candidate names (lower case).
     holders: BTreeSet<String>,
+    /// When each holder was last seen announced (lower case), for [`HOLDER_MEMORY_MS`].
+    holders_seen: BTreeMap<String, u64>,
     /// Since when this engine has been the lowest with these candidates.
     lowest_since: Option<u64>,
     /// The last loss, and the candidates then.
@@ -101,6 +108,7 @@ impl Election {
             me: None,
             others: BTreeSet::new(),
             holders: BTreeSet::new(),
+            holders_seen: BTreeMap::new(),
             lowest_since: None,
             lost: None,
         }
@@ -131,6 +139,11 @@ impl Election {
         };
         let others = lower(&mut others.into_iter());
         let holders = lower(&mut holders.into_iter());
+        for h in &holders {
+            self.holders_seen.insert(h.clone(), now);
+        }
+        self.holders_seen
+            .retain(|_, seen| now.saturating_sub(*seen) <= HOLDER_MEMORY_MS);
         if me != self.me || others != self.others || holders != self.holders {
             self.me = me;
             self.others = others;
@@ -195,7 +208,14 @@ impl Election {
         self.lost = Some(Lost {
             at: now,
             candidates: self.others.clone(),
-            holders: self.holders.clone(),
+            // Those announced now, and those whose goodbye came just before.
+            holders: self
+                .holders_seen
+                .iter()
+                .filter(|(_, seen)| now.saturating_sub(**seen) <= HOLDER_MEMORY_MS)
+                .map(|(h, _)| h.clone())
+                .chain(self.holders.iter().cloned())
+                .collect(),
         });
     }
 
@@ -237,8 +257,10 @@ pub mod net {
     use std::time::{Duration, Instant};
 
     use anyway_control_discovery::net::anyway_dns::browser::BrowseEvent;
-    use anyway_control_discovery::net::anyway_dns::driver::{Mdns, Registration};
-    use anyway_control_discovery::net::anyway_dns::responder::{ResponderEvent, ServiceSpec};
+    use anyway_control_discovery::net::anyway_dns::driver::{Mdns, MdnsError, Registration};
+    use anyway_control_discovery::net::anyway_dns::responder::{
+        ResponderError, ResponderEvent, ServiceSpec,
+    };
     use anyway_control_discovery::net::anyway_dns::sd::ServiceType;
     use anyway_control_discovery::net::anyway_dns::Txt;
 
@@ -314,10 +336,34 @@ pub mod net {
         anyway_control_discovery::instance_name(device, MODEL)
     }
 
+    /// How long after a passing refusal the candidacy is tried again under the same name.
+    const REFUSED_RETRY_MS: u64 = 60_000;
+
+    /// A candidacy the responder refused: under which name, when, and whether for good.
+    #[derive(Debug)]
+    struct Refused {
+        name: String,
+        at: u64,
+        lasting: bool,
+    }
+
     /// Whether to register the candidacy under `name`: not while it stands under that name
-    /// already, and not again under a name the responder refused (said once, not each poll).
-    fn try_stand(standing: Option<&str>, refused: Option<&str>, name: &str) -> bool {
-        standing != Some(name) && refused != Some(name)
+    /// already, and not again under a name the responder refused, for good or (a passing
+    /// error) within [`REFUSED_RETRY_MS`].
+    fn try_stand(standing: Option<&str>, refused: Option<&Refused>, name: &str, now: u64) -> bool {
+        standing != Some(name)
+            && refused.is_none_or(|r| {
+                r.name != name || (!r.lasting && now >= r.at.saturating_add(REFUSED_RETRY_MS))
+            })
+    }
+
+    /// Whether a refusal lasts while the name is the same: the responder's BadInstance (empty,
+    /// too long, or already registered for the type). Any other error may pass.
+    fn lasting(e: &io::Error) -> bool {
+        matches!(
+            e.get_ref().and_then(|e| e.downcast_ref::<MdnsError>()),
+            Some(MdnsError::Responder(ResponderError::BadInstance))
+        )
     }
 
     /// Whether `anyway.local` is held by an engine: this one (`holding`), or a holder service
@@ -436,7 +482,7 @@ pub mod net {
         let mut candidacy: Option<(String, Registration)> = None;
         let mut claim: Option<Claim> = None;
         let mut lost_said = false;
-        let mut refused: Option<String> = None;
+        let mut refused: Option<Refused> = None;
         let mut told: Option<bool> = None;
         while !stop.load(Ordering::Acquire) {
             while let Some(event) = browse.next_event() {
@@ -464,7 +510,7 @@ pub mod net {
             }
             let name = candidacy_name(&(setup.name)());
             let standing = candidacy.as_ref().map(|(n, _)| n.as_str());
-            if setup.stand && try_stand(standing, refused.as_deref(), &name) {
+            if setup.stand && try_stand(standing, refused.as_ref(), &name, now()) {
                 candidacy = None;
                 match stand(&setup.main, &name, setup.port) {
                     Ok(r) => {
@@ -472,8 +518,15 @@ pub mod net {
                         refused = None;
                     }
                     Err(e) => {
-                        say(format!("{NAME}: not standing as \"{name}\": {e}"));
-                        refused = Some(name);
+                        // Said once for a name, however often a passing error is met again.
+                        if refused.as_ref().is_none_or(|r| r.name != name) {
+                            say(format!("{NAME}: not standing as \"{name}\": {e}"));
+                        }
+                        refused = Some(Refused {
+                            name,
+                            at: now(),
+                            lasting: lasting(&e),
+                        });
                     }
                 }
             }
@@ -576,12 +629,48 @@ pub mod net {
         }
 
         #[test]
-        fn a_refused_candidacy_is_not_tried_again_until_the_name_changes() {
-            assert!(try_stand(None, None, "Desk"));
-            assert!(!try_stand(Some("Desk"), None, "Desk"), "standing already");
-            assert!(try_stand(Some("Desk"), None, "Stage"), "renamed");
-            assert!(!try_stand(None, Some("Desk"), "Desk"), "refused: said once");
-            assert!(try_stand(None, Some("Desk"), "Stage"));
+        fn a_refused_candidacy_is_tried_again_after_a_while_unless_the_name_is_bad() {
+            let passing = |at| Refused {
+                name: "Desk".into(),
+                at,
+                lasting: false,
+            };
+            assert!(try_stand(None, None, "Desk", 0));
+            assert!(
+                !try_stand(Some("Desk"), None, "Desk", 0),
+                "standing already"
+            );
+            assert!(try_stand(Some("Desk"), None, "Stage", 0), "renamed");
+            // A passing error (the driver stopping, too many services): again after a while.
+            let r = passing(1_000);
+            assert!(!try_stand(
+                None,
+                Some(&r),
+                "Desk",
+                1_000 + REFUSED_RETRY_MS - 1
+            ));
+            assert!(try_stand(None, Some(&r), "Desk", 1_000 + REFUSED_RETRY_MS));
+            assert!(try_stand(None, Some(&r), "Stage", 1_001), "renamed");
+            // A bad instance name: not again under that name.
+            let bad = Refused {
+                lasting: true,
+                ..passing(1_000)
+            };
+            assert!(!try_stand(None, Some(&bad), "Desk", 10 * REFUSED_RETRY_MS));
+            assert!(try_stand(None, Some(&bad), "Stage", 1_001));
+        }
+
+        #[test]
+        fn only_a_bad_instance_name_is_a_lasting_refusal() {
+            let io = |e: MdnsError| io::Error::from(e);
+            assert!(lasting(&io(MdnsError::Responder(
+                ResponderError::BadInstance
+            ))));
+            assert!(!lasting(&io(MdnsError::Responder(
+                ResponderError::TooManyServices
+            ))));
+            assert!(!lasting(&io(MdnsError::Stopped)));
+            assert!(!lasting(&io::Error::other("anything else")));
         }
 
         #[test]
@@ -815,6 +904,41 @@ mod tests {
         assert_eq!(l.tick(gone + HOLD_DOWN_MS - 1), None);
         assert_eq!(l.tick(gone + HOLD_DOWN_MS), Some(Act::Claim));
         assert_eq!(h.tick(gone + 10 * HOLD_DOWN_MS), None, "h is not lowest");
+    }
+
+    #[test]
+    fn a_holders_goodbye_just_before_the_loss_still_counts_as_the_holder_lost_to() {
+        // As above, but l applies h's goodbye before its own loss (one poll drains both).
+        let mut l = Election::new();
+        l.candidates(0, Some("lo"), [], []);
+        assert_eq!(l.tick(HOLD_DOWN_MS), Some(Act::Claim));
+        let t = 60_000;
+        l.candidates(t, Some("lo"), ["up"], ["up"]);
+        l.candidates(t + 100, Some("lo"), ["up"], []);
+        l.lost(t + 150);
+        // "up" was seen as a holder 50 ms before: it is what the claim was lost to, and it has
+        // gone, so l claims after the hold-down.
+        assert_eq!(l.tick(t + 200), None);
+        assert_eq!(l.next_deadline(), Some(t + 200 + HOLD_DOWN_MS));
+        assert_eq!(l.tick(t + 200 + HOLD_DOWN_MS), Some(Act::Claim));
+    }
+
+    #[test]
+    fn a_holder_seen_longer_ago_than_holder_memory_is_not_what_the_claim_was_lost_to() {
+        let mut l = Election::new();
+        l.candidates(0, Some("lo"), [], []);
+        assert_eq!(l.tick(HOLD_DOWN_MS), Some(Act::Claim));
+        let t = 60_000;
+        l.candidates(t, Some("lo"), ["up"], ["up"]);
+        l.candidates(t + 100, Some("lo"), ["up"], []);
+        let late = t + HOLDER_MEMORY_MS + 1;
+        l.lost(late);
+        assert_eq!(
+            l.tick(late + 10 * HOLD_DOWN_MS),
+            None,
+            "waits for the retry"
+        );
+        assert_eq!(l.next_deadline(), Some(late + RETRY_MS));
     }
 
     #[test]

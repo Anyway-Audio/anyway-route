@@ -34,8 +34,9 @@ GetEngines gives (below). Who may connect:
   `http://<address>:<port>`, `http://<its SRV host>:<port>`, and
   `http://<computer>.local:<port>` when that host is anyway-dns's `<computer>-mdns.local`
   (the name the engine prints for its page; inferred, not announced). Only an address or host
-  that passes the Host rule above (private, link-local or loopback, a `.local` name,
-  `localhost`) is listed: one off the local network is left out and said once in the history.
+  that passes the Host rule above, loopback aside, is listed (private or link-local, a `.local`
+  name): one off the local network, or loopback or `localhost` (the browser's own computer,
+  which no announcer serves), is left out and said once in the history.
   A name that is not ASCII is left out and said (no IDNA conversion yet); so is an origin left
   out because the list is full. An engine that goes
   is taken off the list: its page is refused from the next upgrade on (a session already open
@@ -64,7 +65,9 @@ network also answers to the name `anyway.local`. By this rule, which is **provis
   announces an `_http._tcp` service under its DNS-SD instance name (the device name, clipped
   to 63 bytes as for `_oca._tcp`; the model's name when it is empty), port 8080, with the TXT
   keys `path=/` and `anyway-route=1`, and browses `_http._tcp` for the others. A name the
-  responder refuses is said once in the history, and not tried again until it changes. An
+  responder refuses is said once in the history. It is tried again every 60 s while the name
+  is the same, unless the responder found the name itself bad (empty, too long, or already
+  registered). An
   engine that announces itself but serves its page otherwise does not stand; it only watches
   for a holder, for its list of the pages let in.
 - The engine whose instance name is **lowest** (ASCII case aside) **claims** the name once it
@@ -76,7 +79,8 @@ network also answers to the name `anyway.local`. By this rule, which is **provis
   port 8080 with `path=/`, `anyway-route=holder` and `by=<its candidate name>`.
 - The name is probed before it is answered, simultaneous probes are settled by the tiebreak,
   and it is announced (RFC 6762 §8). A probe that meets another holder's answer is a conflict
-  (RFC 6762 §9): the engine gives the claim up, says so, and notes the holders announced then.
+  (RFC 6762 §9): the engine gives the claim up, says so, and notes the holders announced then
+  or in the 5 s before (one whose goodbye came just before the loss counts).
   It tries again (after the 3 s and its probes, as above) as soon as those holders have all
   gone (two halves of a network that each elected a holder and rejoined), or when a candidate
   it knew has gone, or else after 5 minutes. Of two holders that come to hear each other, the one
@@ -859,4 +863,4 @@ settles them. They may change:
 - a reset's offset is dropped when the counters are of another open of the send (they start from zero at each), and for one counter when it reads below its offset: a counter falls only at a reset or a reopen
 - ResetEndpointCounterSet resets the whole set and does not use its second input
 - the controller port is 65000 by default, as Primo Mobile's virtual amp
-- the web listener lets in the pages of the engines found by DNS-SD and its own (anyway-control-net's OriginPolicy::Listed, an OriginList of at most 256, set again at each change of the engines found): each engine's page by address, by its SRV host and by the computer name read from anyway-dns's <computer>-mdns.local, on the port bound, and http://anyway.local:8080 while an engine (this one, or one found that announces itself its holder) holds that name; only hosts that pass the Host rule are listed; names that are not ASCII are left out
+- the web listener lets in the pages of the engines found by DNS-SD and its own (anyway-control-net's OriginPolicy::Listed, an OriginList of at most 256, set again at each change of the engines found): each engine's page by address, by its SRV host and by the computer name read from anyway-dns's <computer>-mdns.local, on the port bound, and http://anyway.local:8080 while an engine (this one, or one found that announces itself its holder) holds that name; only hosts that pass the Host rule, not loopback nor localhost, are listed; names that are not ASCII are left out

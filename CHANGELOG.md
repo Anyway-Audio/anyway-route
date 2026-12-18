@@ -152,10 +152,10 @@ is written or looked for first.
   by the computer's `.local` name; and `anyway.local:8080` while this
   engine holds that name or an engine found announces that it does), on
   the port the listener is bound to. Only hosts of the local network are
-  listed, by the same rule as the Host check (private, link-local and
-  loopback addresses, `.local` names, `localhost`): an engine announced
-  with a public address or SRV host is left out and said once in the
-  history. Before, any page of the local network could open it
+  listed, by the same rule as the Host check less loopback (private and
+  link-local addresses, `.local` names): an engine announced with a
+  public, loopback or `localhost` address or SRV host is left out and
+  said once in the history. Before, any page of the local network could open it
   (`OriginPolicy::LocalNetwork`): a router's page now gets 403. Origins
   left out (the list full, a name that is not ASCII) are said in the
   history. DNS-SD is not authenticated:
@@ -213,10 +213,11 @@ is written or looked for first.
   own on its interface (probing and conflicts as RFC 6762 §8 and §9). A
   holder keeps the name until it stops; then the next claims (5.6 s
   measured on two engines on one laptop). A claim lost to holders that
-  were announced is tried again as soon as they have all gone (two halves
-  of a network rejoining), not after 5 minutes. An engine stands under
-  its DNS-SD instance name (clipped to 63 bytes as `_oca._tcp`'s), and a
-  name the responder refuses is said once. Any host on the network can
+  were announced then or in the 5 s before is tried again as soon as they
+  have all gone (two halves of a network rejoining), not after 5 minutes.
+  An engine stands under its DNS-SD instance name (clipped to 63 bytes as
+  `_oca._tcp`'s); a name the responder refuses is said once, and tried
+  again every 60 s unless the name itself is bad. Any host on the network can
   answer `anyway.local` or announce itself its holder, and so take or
   block the name (see `docs/aes70.md`). anyway-dns needed no change.
 
