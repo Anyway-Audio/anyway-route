@@ -780,6 +780,7 @@ fn run(run: Run) -> Result<(), String> {
     }
     let (web, page_lines) = run.page()?;
     described.extend(page_lines);
+    // Declared before the runtime, so dropped after it, on every way out of `run`.
     let dnssd = if run.no_announce {
         described.push("DNS-SD: not announced, not browsing (--no-announce)".to_string());
         None
@@ -903,13 +904,10 @@ fn run(run: Run) -> Result<(), String> {
         }
         Ok::<(), String>(())
     })?;
-    // The announcement's and the browse's threads hold clones of the multicast DNS engine and
-    // end on their own time, which may be after the program has ended: the engine is stopped
-    // here, off the runtime, for every handle. It waits while the goodbyes go out (anyway-dns:
-    // at most 1.5 s), so the other engines see this one go at once.
-    if let Some(d) = &dnssd {
-        d.engine.mdns().shutdown();
-    }
+    // The last handle of the Dnssd: dropped, it stops multicast DNS for every handle and sends
+    // the goodbyes (at most 1.5 s), here, off the runtime. On an early return (an error after
+    // DNS-SD started), the same happens as `run`'s locals are dropped: the runtime, declared
+    // after it, first, with every task's handle.
     drop(dnssd);
     Ok(())
 }
