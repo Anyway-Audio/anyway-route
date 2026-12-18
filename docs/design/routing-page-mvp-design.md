@@ -68,6 +68,17 @@ clock with no special case).
   any clock however poor: that changes to default priorities with truthful
   quality.
 - A GPS-disciplined grandmaster appliance, when present, wins by quality.
+- Computers serve at priority1 250, so a Dante unit (249) and a
+  disciplined grandmaster (128) lead them; among computers the stated
+  quality decides, then the identity.
+- Measured, not assumed (decided with the owner): a computer measures its
+  own steadiness while it follows a better clock and announces it as
+  offsetScaledLogVariance (IEEE 1588-2019 7.6.3); one that timestamps in
+  hardware says so in its clockAccuracy. A clock that has never followed a
+  better one announces "unknown", the only true value.
+- The page shows each computer's clock: whether it leads or follows, the
+  leader it follows, its measured offset and jitter, its steadiness, and
+  hardware or software timestamping.
 - Wi-Fi stays as ruled: a computer on Wi-Fi does not lead and sends
   packet-timed; wired computers use PTP with packet-timed fallback.
 
