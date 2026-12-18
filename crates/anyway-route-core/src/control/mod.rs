@@ -247,7 +247,7 @@ pub fn announce<H: Host>(
 ) {
     let (transport, extension) = face;
     let since = dev.with(extension, |x, _| x.told_seq());
-    let (shown, device, lines, seen, engines) = {
+    let (shown, device, lines, (seen, engines, clock)) = {
         let mut guard = lock(core);
         let core: &mut H = &mut guard;
         let notices = core.take_notices();
@@ -283,6 +283,10 @@ pub fn announce<H: Host>(
             .iter()
             .any(|n| matches!(n, Notice::Engines))
             .then(|| extension::engines(core));
+        let clock = notices
+            .iter()
+            .any(|n| matches!(n, Notice::Clock))
+            .then(|| extension::clock(core));
         let lines: Vec<_> = if notices.iter().any(|n| matches!(n, Notice::History(_))) {
             core.history()
                 .since(since)
@@ -292,7 +296,7 @@ pub fn announce<H: Host>(
         } else {
             Vec::new()
         };
-        (shown, device, lines, seen, engines)
+        (shown, device, lines, (seen, engines, clock))
     };
     let mut told = extension::Shown::default();
     if let Some((endpoints, statuses, states, sends)) = shown {
@@ -307,10 +311,12 @@ pub fn announce<H: Host>(
     }
     told.seen = seen;
     told.engines = engines;
+    told.clock = clock;
     let any = told.states.is_some()
         || told.device.is_some()
         || told.seen.is_some()
-        || told.engines.is_some();
+        || told.engines.is_some()
+        || told.clock.is_some();
     if any || !lines.is_empty() {
         dev.with(extension, |x, cx| x.tell(cx, told, lines));
     }

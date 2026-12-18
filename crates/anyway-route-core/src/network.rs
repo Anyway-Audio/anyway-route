@@ -119,6 +119,34 @@ impl StreamsSeen {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_clock_is_told_of_when_more_than_its_measured_values_change() {
+        let a = ClockState {
+            role: ClockRole::Following,
+            locked: true,
+            leader: Some("00-1D-C1-FF-FE-12-34-56".into()),
+            jitter_ns: Some(800),
+            ..ClockState::none(0)
+        };
+        let moved = ClockState {
+            jitter_ns: Some(1_200),
+            ..a.clone()
+        };
+        assert!(!a.changed_from(&moved), "a new jitter is not a change");
+        let unlocked = ClockState {
+            locked: false,
+            jitter_ns: None,
+            ..a.clone()
+        };
+        assert!(a.changed_from(&unlocked));
+        let new_leader = ClockState {
+            leader: Some("00-1D-C1-FF-FE-00-00-01".into()),
+            ..a.clone()
+        };
+        assert!(a.changed_from(&new_leader));
+        assert!(ClockState::none(0).changed_from(&ClockState::none(1)));
+    }
+
     fn stream(name: &str, host: [u8; 4], group: [u8; 4], session: u64) -> SeenStream {
         SeenStream {
             name: name.into(),
@@ -229,5 +257,81 @@ mod tests {
         assert!(!s.is_one_of(&[send(4242, [239, 69, 1, 3], 5004)]));
         assert!(!s.is_one_of(&[send(4242, [239, 69, 1, 2], 5006)]));
         assert!(!s.is_one_of(&[]));
+    }
+}
+
+/// What the engine's PTP clock is doing (the Clock state's Role).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ClockRole {
+    /// No PTP clock runs in the domain.
+    #[default]
+    None,
+    /// This engine is the grandmaster.
+    Leading,
+    /// Another clock leads.
+    Following,
+    /// A clock runs but neither leads nor follows: free-running.
+    Alone,
+}
+
+/// A clock's quality as an Announce carries it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClockQuality {
+    pub priority1: u8,
+    pub class: u8,
+    pub accuracy: u8,
+    pub variance: u16,
+}
+
+/// The dataset a clock announces.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Dataset {
+    pub quality: ClockQuality,
+    pub priority2: u8,
+}
+
+/// How arrivals are timestamped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Timestamping {
+    Software,
+    Hardware,
+}
+
+/// The engine's PTP clock in its domain, as the extension's Clock shows it; None is unknown.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ClockState {
+    pub domain: u8,
+    pub role: ClockRole,
+    pub locked: bool,
+    /// The leader's clock identity, as `00-1D-C1-FF-FE-12-34-56`.
+    pub leader: Option<String>,
+    pub leader_quality: Option<ClockQuality>,
+    pub own_identity: Option<String>,
+    pub own_dataset: Option<Dataset>,
+    pub offset_ns: Option<i64>,
+    pub jitter_ns: Option<i64>,
+    /// offsetScaledLogVariance, measured.
+    pub steadiness: Option<u16>,
+    pub timestamping: Option<Timestamping>,
+}
+
+impl ClockState {
+    /// No clock in `domain`.
+    pub fn none(domain: u8) -> ClockState {
+        ClockState {
+            domain,
+            ..ClockState::default()
+        }
+    }
+
+    /// Whether `other` differs in more than the values of the offset and the jitter (whether
+    /// each is known still counts): what a controller is told of.
+    pub fn changed_from(&self, other: &ClockState) -> bool {
+        let shape = |c: &ClockState| ClockState {
+            offset_ns: c.offset_ns.map(|_| 0),
+            jitter_ns: c.jitter_ns.map(|_| 0),
+            ..c.clone()
+        };
+        shape(self) != shape(other)
     }
 }

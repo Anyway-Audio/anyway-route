@@ -23,6 +23,7 @@ use super::transport::refused;
 use super::Clock;
 use crate::dropouts::Counts;
 use crate::history::Event;
+use crate::network::{ClockRole, ClockState, Timestamping};
 use crate::patch::{SendStream, Subscription};
 use crate::resolve::{Fine, Flags, State};
 use crate::send_state::{DeviceState, SendFine, SendState};
@@ -56,6 +57,13 @@ pub const PROP_STREAMS_SEEN: PropertyId = PropertyId { level: 3, index: 5 };
 pub const PROP_ENGINES: PropertyId = PropertyId { level: 3, index: 6 };
 /// Read by GetWebURL; never raised (it does not change while the engine runs).
 pub const PROP_WEB_URL: PropertyId = PropertyId { level: 3, index: 7 };
+/// GetClock(): the engine's PTP clock. Class version 3, Provisional.
+pub const GET_CLOCK: MethodId = MethodId {
+    level: 3,
+    index: 10,
+};
+/// Raised when the clock changes in more than its offset's and jitter's values.
+pub const PROP_CLOCK: PropertyId = PropertyId { level: 3, index: 8 };
 pub const EVENT_HISTORY_ADDED: EventId = EventId { level: 3, index: 1 };
 /// OcaRoot's SetLabel, refused: the extension's label is its role.
 const SET_LABEL: MethodId = MethodId { level: 2, index: 2 };
@@ -244,6 +252,35 @@ static ENGINE: StructDesc = StructDesc {
     ],
 };
 
+const fn field(name: &'static str, ty: TypeDesc) -> FieldDesc {
+    FieldDesc { name, ty }
+}
+
+static CLOCK: StructDesc = StructDesc {
+    name: "AnywayRouteClock",
+    fields: &[
+        field("Domain", TypeDesc::U8),
+        field("Role", TypeDesc::U8),
+        field("Locked", TypeDesc::Bool),
+        field("Known", TypeDesc::BitSet),
+        string_field("LeaderIdentity"),
+        field("LeaderPriority1", TypeDesc::U8),
+        field("LeaderClass", TypeDesc::U8),
+        field("LeaderAccuracy", TypeDesc::U8),
+        field("LeaderVariance", TypeDesc::U16),
+        string_field("OwnIdentity"),
+        field("OwnPriority1", TypeDesc::U8),
+        field("OwnPriority2", TypeDesc::U8),
+        field("OwnClass", TypeDesc::U8),
+        field("OwnAccuracy", TypeDesc::U8),
+        field("OwnVariance", TypeDesc::U16),
+        field("Offset", TypeDesc::I64),
+        field("Jitter", TypeDesc::I64),
+        field("Steadiness", TypeDesc::U16),
+        field("Timestamping", TypeDesc::U8),
+    ],
+};
+
 static HISTORY_LINE: StructDesc = StructDesc {
     name: "AnywayRouteHistoryLine",
     fields: &[
@@ -383,6 +420,21 @@ pub static ANYWAY_ROUTE_SUBSCRIPTIONS: ClassInfo = ClassInfo {
             }),
             setter: None,
         },
+        PropertyInfo {
+            name: "Clock",
+            id: PROP_CLOCK,
+            type_name: "AnywayRouteClock",
+            ty: TypeDesc::Struct(&CLOCK),
+            deprecated: false,
+            alias_of: None,
+            getter: Some(Getter {
+                method: GET_CLOCK,
+                value: 0,
+                min: None,
+                max: None,
+            }),
+            setter: None,
+        },
     ],
     methods: &[
         MethodInfo {
@@ -509,6 +561,18 @@ pub static ANYWAY_ROUTE_SUBSCRIPTIONS: ClassInfo = ClassInfo {
             deprecated: false,
             alias_of: None,
         },
+        MethodInfo {
+            name: "GetClock",
+            id: GET_CLOCK,
+            inputs: &[],
+            outputs: &[ParamInfo {
+                name: "Clock",
+                type_name: "AnywayRouteClock",
+                ty: TypeDesc::Struct(&CLOCK),
+            }],
+            deprecated: false,
+            alias_of: None,
+        },
     ],
     events: &[EventInfo {
         name: "HistoryAdded",
@@ -609,6 +673,47 @@ pub struct EngineEntry {
     pub ws_url: String,
     /// `a.b.c.d:port`, OCP.1 over TCP; empty when it offers none.
     pub address: String,
+}
+
+/// The engine's PTP clock, as GetClock and the Clock property carry it. A field whose bit in
+/// `known` is clear reads 0 or empty: unknown.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ClockEntry {
+    pub domain: u8,
+    /// 0 no clock, 1 leading, 2 following, 3 alone.
+    pub role: u8,
+    pub locked: bool,
+    /// 1 leader identity, 2 leader quality, 4 own identity, 8 own dataset, 16 offset,
+    /// 32 jitter, 64 steadiness, 128 timestamping.
+    pub known: u16,
+    pub leader_identity: String,
+    pub leader_priority1: u8,
+    pub leader_class: u8,
+    pub leader_accuracy: u8,
+    pub leader_variance: u16,
+    pub own_identity: String,
+    pub own_priority1: u8,
+    pub own_priority2: u8,
+    pub own_class: u8,
+    pub own_accuracy: u8,
+    pub own_variance: u16,
+    pub offset_ns: i64,
+    pub jitter_ns: i64,
+    pub steadiness: u16,
+    /// 1 software, 2 hardware.
+    pub timestamping: u8,
+}
+
+/// The Known bits of a clock state.
+pub mod clock_known {
+    pub const LEADER_IDENTITY: u16 = 1;
+    pub const LEADER_QUALITY: u16 = 2;
+    pub const OWN_IDENTITY: u16 = 4;
+    pub const OWN_DATASET: u16 = 8;
+    pub const OFFSET: u16 = 16;
+    pub const JITTER: u16 = 32;
+    pub const STEADINESS: u16 = 64;
+    pub const TIMESTAMPING: u16 = 128;
 }
 
 /// One history line, as GetHistory and the HistoryAdded event carry it.
@@ -788,6 +893,56 @@ impl Decode for EngineEntry {
     }
 }
 
+impl Encode for ClockEntry {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.domain.encode(out)?;
+        self.role.encode(out)?;
+        self.locked.encode(out)?;
+        self.known.encode(out)?;
+        self.leader_identity.encode(out)?;
+        self.leader_priority1.encode(out)?;
+        self.leader_class.encode(out)?;
+        self.leader_accuracy.encode(out)?;
+        self.leader_variance.encode(out)?;
+        self.own_identity.encode(out)?;
+        self.own_priority1.encode(out)?;
+        self.own_priority2.encode(out)?;
+        self.own_class.encode(out)?;
+        self.own_accuracy.encode(out)?;
+        self.own_variance.encode(out)?;
+        self.offset_ns.encode(out)?;
+        self.jitter_ns.encode(out)?;
+        self.steadiness.encode(out)?;
+        self.timestamping.encode(out)
+    }
+}
+
+impl Decode for ClockEntry {
+    fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(ClockEntry {
+            domain: Decode::decode(r)?,
+            role: Decode::decode(r)?,
+            locked: Decode::decode(r)?,
+            known: Decode::decode(r)?,
+            leader_identity: Decode::decode(r)?,
+            leader_priority1: Decode::decode(r)?,
+            leader_class: Decode::decode(r)?,
+            leader_accuracy: Decode::decode(r)?,
+            leader_variance: Decode::decode(r)?,
+            own_identity: Decode::decode(r)?,
+            own_priority1: Decode::decode(r)?,
+            own_priority2: Decode::decode(r)?,
+            own_class: Decode::decode(r)?,
+            own_accuracy: Decode::decode(r)?,
+            own_variance: Decode::decode(r)?,
+            offset_ns: Decode::decode(r)?,
+            jitter_ns: Decode::decode(r)?,
+            steadiness: Decode::decode(r)?,
+            timestamping: Decode::decode(r)?,
+        })
+    }
+}
+
 impl Encode for HistoryEntry {
     fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
         self.seq.encode(out)?;
@@ -930,6 +1085,68 @@ pub(super) fn engines(core: &dyn Host) -> Vec<EngineEntry> {
         .collect()
 }
 
+/// A clock state as the extension carries it: unknown fields 0 or empty, their bits clear.
+pub fn clock_entry(c: &ClockState) -> ClockEntry {
+    use clock_known as k;
+    let mut e = ClockEntry {
+        domain: c.domain,
+        role: match c.role {
+            ClockRole::None => 0,
+            ClockRole::Leading => 1,
+            ClockRole::Following => 2,
+            ClockRole::Alone => 3,
+        },
+        locked: c.locked,
+        ..ClockEntry::default()
+    };
+    if let Some(id) = &c.leader {
+        e.known |= k::LEADER_IDENTITY;
+        e.leader_identity = id.clone();
+    }
+    if let Some(q) = c.leader_quality {
+        e.known |= k::LEADER_QUALITY;
+        (e.leader_priority1, e.leader_class) = (q.priority1, q.class);
+        (e.leader_accuracy, e.leader_variance) = (q.accuracy, q.variance);
+    }
+    if let Some(id) = &c.own_identity {
+        e.known |= k::OWN_IDENTITY;
+        e.own_identity = id.clone();
+    }
+    if let Some(d) = c.own_dataset {
+        e.known |= k::OWN_DATASET;
+        (e.own_priority1, e.own_priority2) = (d.quality.priority1, d.priority2);
+        (e.own_class, e.own_accuracy) = (d.quality.class, d.quality.accuracy);
+        e.own_variance = d.quality.variance;
+    }
+    if let Some(ns) = c.offset_ns {
+        e.known |= k::OFFSET;
+        e.offset_ns = ns;
+    }
+    if let Some(ns) = c.jitter_ns {
+        e.known |= k::JITTER;
+        e.jitter_ns = ns;
+    }
+    if let Some(v) = c.steadiness {
+        e.known |= k::STEADINESS;
+        e.steadiness = v;
+    }
+    if let Some(t) = c.timestamping {
+        e.known |= k::TIMESTAMPING;
+        e.timestamping = match t {
+            Timestamping::Software => 1,
+            Timestamping::Hardware => 2,
+        };
+    }
+    e
+}
+
+/// The host's clock; one that says none reads as no clock in domain 0.
+pub(super) fn clock(core: &dyn Host) -> ClockEntry {
+    core.clock()
+        .map(clock_entry)
+        .unwrap_or_else(|| clock_entry(&ClockState::none(0)))
+}
+
 /// Every subscription's counts; one never counted reads all zero.
 fn counters(core: &dyn Host) -> Vec<CounterEntry> {
     core.patch()
@@ -984,6 +1201,7 @@ pub(super) struct Shown {
     pub device: Option<Vec<DeviceStateEntry>>,
     pub seen: Option<Vec<StreamSeenEntry>>,
     pub engines: Option<Vec<EngineEntry>>,
+    pub clock: Option<ClockEntry>,
 }
 
 impl Shown {
@@ -994,6 +1212,7 @@ impl Shown {
             device: Some(device_states(core)),
             seen: Some(streams_seen(core)),
             engines: Some(engines(core)),
+            clock: Some(clock(core)),
         }
     }
 }
@@ -1069,6 +1288,11 @@ impl Extension {
         {
             cx.property_changed(PROP_ENGINES, &engines);
             self.told.engines = Some(engines);
+        }
+        // The host says when the clock changed in more than its measured values; that is told.
+        if let Some(clock) = shown.clock {
+            cx.property_changed(PROP_CLOCK, &clock);
+            self.told.clock = Some(clock);
         }
         for line in lines {
             cx.event(EVENT_HISTORY_ADDED, &line);
@@ -1196,6 +1420,12 @@ impl Object for Extension {
                     .map_err(|_| OcaStatus::ParameterError)?;
                 let url = lock(&self.core).web_url().to_string();
                 output(out, &url)
+            }
+            GET_CLOCK => {
+                <() as Params>::decode_params(param_count, params)
+                    .map_err(|_| OcaStatus::ParameterError)?;
+                let clock = clock(&*lock(&self.core));
+                output(out, &clock)
             }
             SET_LABEL => Err(OcaStatus::NotImplemented),
             _ if method.level == 3 => Err(OcaStatus::BadMethod),

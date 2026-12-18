@@ -18,7 +18,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyway_route_core::core::{lock, Core, Shared};
-use anyway_route_core::network::SeenStream;
+use anyway_route_core::network::{ClockQuality, ClockRole, ClockState, SeenStream, Timestamping};
 use anyway_route_core::resolve::{Action, Sighting, RETRY_MS};
 use anyway_route_core::send_state::{
     Announced, ClockChange, Close, LinkKind, PtpState, SendAction, SendClock, SendReport,
@@ -28,7 +28,7 @@ use anyway_route_core::store::{LockError, StoreLock};
 use anyway_stream::browse::{Browser, Lookup, StreamEvent};
 use anyway_stream::net::{self, local_now_ns};
 use anyway_stream::ordinary_clock::Role;
-use anyway_stream::proto::ptp::ClockIdentity;
+use anyway_stream::proto::ptp::{Announce, ClockIdentity};
 use anyway_stream::proto::sdp::StreamInfo;
 use anyway_stream::ptp_service::PtpService;
 
@@ -223,6 +223,65 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
         }
     }
     flush(core, &mut streams, &mut seen, &mut sighting);
+}
+
+/// The engine's clock in `domain`, from its running PTP service (Anyway Stream's `status`).
+/// What that does not give stays unknown: the own dataset (`PtpService::advertised`, in a later
+/// Anyway Stream), the offset to the leader and the measured steadiness.
+pub fn clock_state(domain: u8, service: Option<&PtpService>) -> ClockState {
+    let Some(service) = service else {
+        return ClockState::none(domain);
+    };
+    let status = service.status();
+    clock_from(
+        domain,
+        (status.role, status.locked(), status.identity),
+        status.follower.announce.as_ref(),
+        status.follower.jitter_ns,
+    )
+}
+
+/// `clock_state`'s reading of a status: the role, whether it is locked and this clock's
+/// identity; the followed master's last Announce; the lock's jitter.
+fn clock_from(
+    domain: u8,
+    (role, locked, identity): (Role, bool, ClockIdentity),
+    announce: Option<&Announce>,
+    jitter_ns: f64,
+) -> ClockState {
+    let own = identity.to_string();
+    let role = match role {
+        Role::Master => ClockRole::Leading,
+        Role::Follower => ClockRole::Following,
+        // Listening, or a role a later Anyway Stream adds: neither leading nor following.
+        _ => ClockRole::Alone,
+    };
+    let following = role == ClockRole::Following;
+    let announce = announce.filter(|_| following);
+    ClockState {
+        domain,
+        role,
+        locked,
+        leader: match role {
+            ClockRole::Leading => Some(own.clone()),
+            ClockRole::Following => announce.map(|a| a.grandmaster.to_string()),
+            _ => None,
+        },
+        leader_quality: announce.map(|a| ClockQuality {
+            priority1: a.priority1,
+            class: a.clock_class,
+            accuracy: a.clock_accuracy,
+            variance: a.variance,
+        }),
+        own_identity: Some(own),
+        own_dataset: None,
+        offset_ns: None,
+        jitter_ns: (following && locked && jitter_ns.is_finite()).then(|| jitter_ns.round() as i64),
+        steadiness: None,
+        // Anyway Stream 0.1.0-beta.3 stamps arrivals in software only (in the kernel or after
+        // the program wakes).
+        timestamping: Some(Timestamping::Software),
+    }
 }
 
 /// A stream found, as the extension lists it: `from` is the address its announcement was
@@ -771,6 +830,9 @@ impl Pass {
         }
         self.runner.collect();
         self.check_device();
+        let domain = self.runner.domain();
+        let clock = clock_state(domain, self.runner.running_ptp(domain).as_deref());
+        lock(&self.core).set_clock(clock);
 
         let waiting = lock(&self.core).has_notices();
         if waiting {
@@ -1276,6 +1338,72 @@ mod tests {
             | anyway_stream::discovery::Event::Removed(s) => s.streams[0].clone(),
             _ => unreachable!("an event this test does not make"),
         }
+    }
+
+    #[test]
+    fn the_clock_is_read_from_the_ptp_status_and_the_rest_is_unknown() {
+        use anyway_stream::ordinary_clock::Role;
+        use anyway_stream::proto::ptp::{Announce, ClockIdentity};
+        let own = ClockIdentity([0x02, 0, 0, 0xff, 0xfe, 0, 0, 0x01]);
+        let gm = ClockIdentity([0x00, 0x1d, 0xc1, 0xff, 0xfe, 0x12, 0x34, 0x56]);
+        let announce = Announce {
+            origin_ns: 0,
+            utc_offset: 37,
+            priority1: 128,
+            clock_class: 6,
+            clock_accuracy: 0x21,
+            variance: 0x4e5d,
+            priority2: 128,
+            grandmaster: gm,
+            steps_removed: 0,
+            time_source: 0x20,
+        };
+        let following = clock_from(0, (Role::Follower, true, own), Some(&announce), 812.4);
+        assert_eq!(following.role, ClockRole::Following);
+        assert!(following.locked);
+        assert_eq!(following.leader.as_deref(), Some("00-1D-C1-FF-FE-12-34-56"));
+        assert_eq!(
+            following.leader_quality,
+            Some(ClockQuality {
+                priority1: 128,
+                class: 6,
+                accuracy: 0x21,
+                variance: 0x4e5d
+            })
+        );
+        assert_eq!(
+            following.own_identity.as_deref(),
+            Some("02-00-00-FF-FE-00-00-01")
+        );
+        assert_eq!(following.jitter_ns, Some(812));
+        assert_eq!(following.timestamping, Some(Timestamping::Software));
+        assert_eq!(
+            (
+                following.own_dataset,
+                following.offset_ns,
+                following.steadiness
+            ),
+            (None, None, None),
+            "not given by Anyway Stream yet"
+        );
+
+        let locking = clock_from(0, (Role::Follower, false, own), Some(&announce), 812.4);
+        assert_eq!(locking.jitter_ns, None, "no jitter before the lock");
+
+        let leading = clock_from(3, (Role::Master, true, own), None, 0.0);
+        assert_eq!((leading.domain, leading.role), (3, ClockRole::Leading));
+        assert_eq!(leading.leader, leading.own_identity, "it leads itself");
+        assert_eq!(
+            leading.leader_quality, None,
+            "its own dataset, not known yet"
+        );
+        assert_eq!(leading.jitter_ns, None);
+
+        let alone = clock_from(0, (Role::Listening, false, own), Some(&announce), 5.0);
+        assert_eq!(alone.role, ClockRole::Alone);
+        assert_eq!((alone.leader, alone.leader_quality), (None, None));
+
+        assert_eq!(clock_state(7, None), ClockState::none(7));
     }
 
     #[test]

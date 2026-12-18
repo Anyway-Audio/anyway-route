@@ -1104,7 +1104,7 @@ fn the_extension_has_a_proprietary_class_id_and_is_an_agent() {
         x,
         MethodId {
             level: 3,
-            index: 10,
+            index: 11,
         },
         &(),
     );
@@ -2781,4 +2781,93 @@ fn get_counters_answers_each_subscriptions_counts_since_receiving_and_since_star
     let bytes = to_bytes(&entries[1]).unwrap();
     assert_eq!(bytes.len(), 4 + 8 + 7 * 8 + 7 * 8);
     assert_eq!(&bytes[..4], &[0, 0, 0, 2]);
+}
+
+#[test]
+fn the_clock_is_read_and_raised_when_more_than_its_measured_values_change() {
+    use crate::network::{ClockQuality, ClockRole, ClockState, Timestamping};
+    use extension::{clock_known as k, ClockEntry};
+    let d = Dir::new("clock");
+    let core = open(&d);
+    let (mut dev, _, x, mut p, handles) = face(&core);
+    subscribe(&mut p, &mut dev, x, CHANGED);
+    announce(&mut dev, handles, &core);
+    notified(&mut p, &mut dev);
+    let get = |p: &mut Peer, dev: &mut Device| -> ClockEntry {
+        let (c,): (ClockEntry,) = p.call(dev, x, extension::GET_CLOCK, &()).unwrap();
+        c
+    };
+    assert_eq!(
+        get(&mut p, &mut dev),
+        ClockEntry::default(),
+        "no clock, domain 0"
+    );
+
+    let following = ClockState {
+        domain: 0,
+        role: ClockRole::Following,
+        locked: true,
+        leader: Some("00-1D-C1-FF-FE-12-34-56".into()),
+        leader_quality: Some(ClockQuality {
+            priority1: 128,
+            class: 6,
+            accuracy: 0x21,
+            variance: 0x4e5d,
+        }),
+        own_identity: Some("02-00-00-FF-FE-00-00-01".into()),
+        jitter_ns: Some(812),
+        timestamping: Some(Timestamping::Software),
+        ..ClockState::none(0)
+    };
+    lock(&core).set_clock(following.clone());
+    announce(&mut dev, handles, &core);
+    let all = notified(&mut p, &mut dev);
+    assert_eq!(changed(&all, x), [extension::PROP_CLOCK]);
+    let want = ClockEntry {
+        domain: 0,
+        role: 2,
+        locked: true,
+        known: k::LEADER_IDENTITY
+            | k::LEADER_QUALITY
+            | k::OWN_IDENTITY
+            | k::JITTER
+            | k::TIMESTAMPING,
+        leader_identity: "00-1D-C1-FF-FE-12-34-56".into(),
+        leader_priority1: 128,
+        leader_class: 6,
+        leader_accuracy: 0x21,
+        leader_variance: 0x4e5d,
+        own_identity: "02-00-00-FF-FE-00-00-01".into(),
+        jitter_ns: 812,
+        timestamping: 1,
+        ..ClockEntry::default()
+    };
+    assert_eq!(get(&mut p, &mut dev), want);
+    let raised = all
+        .iter()
+        .find(|(e, ev, _)| *e == x && *ev == CHANGED)
+        .map(|(_, _, data)| PropertyChangedRaw::parse(data).unwrap())
+        .unwrap();
+    assert_eq!(from_bytes::<ClockEntry>(raised.value).unwrap(), want);
+
+    // A new jitter is read, not raised; losing the lock is raised.
+    lock(&core).set_clock(ClockState {
+        jitter_ns: Some(1_500),
+        ..following.clone()
+    });
+    announce(&mut dev, handles, &core);
+    assert!(changed(&notified(&mut p, &mut dev), x).is_empty());
+    assert_eq!(get(&mut p, &mut dev).jitter_ns, 1_500);
+    lock(&core).set_clock(ClockState {
+        locked: false,
+        jitter_ns: None,
+        ..following
+    });
+    announce(&mut dev, handles, &core);
+    assert_eq!(
+        changed(&notified(&mut p, &mut dev), x),
+        [extension::PROP_CLOCK]
+    );
+    let c = get(&mut p, &mut dev);
+    assert!(!c.locked && c.known & k::JITTER == 0 && c.jitter_ns == 0);
 }

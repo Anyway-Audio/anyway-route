@@ -16,7 +16,7 @@ use super::adaptation::SendAt;
 use crate::core::{Core, NewSend, Notice, Refused};
 use crate::dropouts::Counters;
 use crate::history::History;
-use crate::network::{FoundEngine, SeenStream};
+use crate::network::{ClockState, FoundEngine, SeenStream};
 use crate::patch::{MapEntry, Patch, Subscription};
 use crate::resolve::State;
 use crate::send_state::{DeviceState, SendState};
@@ -57,6 +57,10 @@ pub trait Host: Send {
     /// The host's own page, `http://a.b.c.d:port/`; empty when it serves none.
     fn web_url(&self) -> &str {
         ""
+    }
+    /// The host's PTP clock; None for a host that does not say (read as no clock, domain 0).
+    fn clock(&self) -> Option<&ClockState> {
+        None
     }
 
     /// Renames the device.
@@ -191,6 +195,9 @@ impl Host for Core {
     }
     fn web_url(&self) -> &str {
         Core::web_url(self)
+    }
+    fn clock(&self) -> Option<&ClockState> {
+        Some(Core::clock(self))
     }
     fn set_name(&mut self, unix_ms: u64, name: String) -> Result<(), Refused> {
         Core::set_name(self, unix_ms, name)

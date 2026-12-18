@@ -214,11 +214,16 @@ is written or looked for first.
   engine's own page) and GetClock and Clock (the engine's PTP clock: role,
   leader, own dataset, offset, jitter, steadiness, timestamping, each
   marked known or unknown). The engine fills them from what discovery and the
-  DNS-SD browse report, and from the web listener's address; in the core,
-  `Core::seen_announced`, `seen_withdrawn`, `streams_seen`, `set_engines`
-  and `set_web_url` (module `network`), and `Host` gains `streams_seen`,
-  `engines` and `web_url`, with defaults that say nothing. A host that
-  matches every `Notice` must add `StreamsSeen` and `Engines`.
+  DNS-SD browse report, from the web listener's address, and, at each pass,
+  from the status of the PTP clock running in its domain (role, lock,
+  leader identity and quality, own identity, jitter; timestamping is
+  software; the own dataset, the offset and the steadiness read unknown
+  until Anyway Stream gives them); in the core,
+  `Core::seen_announced`, `seen_withdrawn`, `streams_seen`, `set_engines`,
+  `set_web_url` and `set_clock` (module `network`), and `Host` gains
+  `streams_seen`, `engines`, `web_url` and `clock`, with defaults that say
+  nothing. A host that matches every `Notice` must add `StreamsSeen`,
+  `Engines` and `Clock`.
 
 - **A second path is played** (SMPTE ST 2022-7). A subscription with two
   paths (two endpoints with one redundant set ID) is received on both and

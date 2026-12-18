@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use crate::dropouts::{Counters, Dropouts, Sample};
 use crate::history::History;
 use crate::ident::{new_session_id, new_uid, random_u64};
-use crate::network::{FoundEngine, SeenStream, StreamsSeen, MAX_ENGINES};
+use crate::network::{ClockState, FoundEngine, SeenStream, StreamsSeen, MAX_ENGINES};
 use crate::patch::{
     check_sdp, check_text, Format, MapEntry, Patch, PatchError, SendStream, Subscription, MAX_TEXT,
     SEND_PORT,
@@ -69,6 +69,8 @@ pub enum Notice {
     StreamsSeen,
     /// The devices found by DNS-SD (see `Core::engines`) changed.
     Engines,
+    /// The PTP clock (see `Core::clock`) changed in more than its measured values.
+    Clock,
 }
 
 /// What a new patch is made of when there is no patch file yet.
@@ -133,6 +135,8 @@ pub struct Core {
     engines: Vec<FoundEngine>,
     /// The engine's own page, `http://a.b.c.d:port/`; empty when it serves none.
     web_url: String,
+    /// The engine's PTP clock, as the engine last read it.
+    clock: ClockState,
 }
 
 /// Remembered values (descriptions, identities, the clock) of one subscription are saved at most
@@ -328,6 +332,7 @@ impl Core {
             seen: StreamsSeen::default(),
             engines: Vec::new(),
             web_url: String::new(),
+            clock: ClockState::default(),
         };
         core.apply(now_ms, unix_ms, acts);
         core.apply_sends(unix_ms, send_acts);
@@ -1084,6 +1089,19 @@ impl Core {
 
     pub fn web_url(&self) -> &str {
         &self.web_url
+    }
+
+    /// The engine's PTP clock as read now; controllers are told when it changes in more than
+    /// the offset's and the jitter's values.
+    pub fn set_clock(&mut self, clock: ClockState) {
+        if clock.changed_from(&self.clock) {
+            self.notices.push(Notice::Clock);
+        }
+        self.clock = clock;
+    }
+
+    pub fn clock(&self) -> &ClockState {
+        &self.clock
     }
 
     pub fn has_notices(&self) -> bool {
