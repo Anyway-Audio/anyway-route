@@ -592,7 +592,8 @@ pub struct StateEntry {
     /// NoOutputDevice 6, NoOutputs 7.
     pub fine: u8,
     /// unit_replaced 1, renamed 2, clock_holdover 4, clock_changed 8, stream_clock 16,
-    /// second_path_not_played 32, name_conflict 64, first_path_down 128, second_path_down 256.
+    /// second_path_not_played 32, name_conflict 64, first_path_down 128, second_path_down 256,
+    /// resyncing 512.
     pub flags: u16,
     pub name: String,
     /// Empty when not known.
@@ -987,6 +988,7 @@ fn flag_bits(f: &Flags) -> u16 {
         f.name_conflict,
         f.first_path_down,
         f.second_path_down,
+        f.resyncing,
     ]
     .iter()
     .enumerate()

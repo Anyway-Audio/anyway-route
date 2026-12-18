@@ -396,7 +396,7 @@ A state:
 |---|---|---|
 | Endpoint ID | u32 | The subscription |
 | Fine state | u8 | 0 disabled, 1 missing, 2 found, 3 receiving, 4 conflict, 5 format mismatch, 6 no output device, 7 no outputs |
-| Flags | u16 | 1 unit replaced, 2 renamed, 4 clock holdover, 8 clock changed, 16 on the stream's own clock, 32 second path not played, 64 another source carries its name (the engine stays with the stream it receives), 128 first path down, 256 second path down |
+| Flags | u16 | 1 unit replaced, 2 renamed, 4 clock holdover, 8 clock changed, 16 on the stream's own clock, 32 second path not played, 64 another source carries its name (the engine stays with the stream it receives), 128 first path down, 256 second path down, 512 resyncing: receiving, but the playout jumped 3 times or more in the last 10 s, held until none in the last 10 s (see "Resyncing", below) |
 | Stream name | string | |
 | Identity | string | Empty when not known |
 | Last heard | u64 | When a packet last arrived, in milliseconds since 1970; 0 = never |
@@ -559,6 +559,37 @@ was started without `--web`, and when the listener is bound to every interface (
 A server that stopped (its listener failed) is started again by the engine, and may then be
 bound to another port (with `--web 0`); every session ended with the server that stopped, so
 the WebURL is never raised: a controller reads it again when it connects again.
+
+### Resyncing
+
+A subscription can be receiving, every packet arriving, and still not play steadily: its playout
+jumps its read position to where the stream says it should be (a **resync**, counted in
+GetCounters' Resyncs) when it finds itself far from it. One resync now and then is a clock step
+or a restart. Many in a row are not: the sound device and the stream disagree on time by more
+than the playout can steer (measured on ALSA's `null` device, which has no clock: hundreds a
+second, the audio broken up throughout), and a controller must not show such a subscription as
+playing cleanly. So, by this **provisional** rule:
+
+- While a subscription is receiving, the flag **512 (resyncing)** is set when its playout
+  jumped **3 times or more within the last 10 s**, with the line `resyncing: N resyncs in the
+  last 10 s`. It is cleared only once **no** jump falls within the last 10 s, with the line
+  `no longer resyncing: no resyncs in the last 10 s`, and when the subscription stops receiving
+  (without a line: the new state says why). So a playout that jumps every few seconds (2 or 3
+  to a window) is set once and stays set, rather than set and cleared by turns, and the clear
+  comes 10 to 11 s after the last jump.
+- The States property is raised when the flag is set or cleared, as for every flag, so a
+  controller is told without reading the counts.
+- Only the extension says it. The fine state stays receiving (3), and the transport's endpoint
+  state stays Running (see "The state", above), so a controller that reads only the standard
+  class sees no change.
+- The engine reads the session's counts on every pass (about every 100 ms), so a jump is seen
+  within about that. The window is kept from samples taken once a second, so in fact it is
+  10 to 11 s, and the "10 s" of both lines means that: N can be up to a tenth more than the
+  jumps of exactly the last 10 s.
+- A session started anew while receiving (a new player, whose count starts again from 0) has
+  its jumps counted from 0, on top of the old session's jumps, which stay in the window until
+  they leave it: a set flag is not cleared by the new session alone. Jumps counted before the
+  subscription receives are not counted.
 
 ### Dropouts in the history
 
@@ -772,6 +803,7 @@ settles them. They may change:
 - a stream seen is the engine's own when its session id is one of its sends' at that send's group and port
 - the extension's method 3.10 GetClock and property 3.8 Clock (class version 3): the engine's PTP clock in its domain (domain, role 0 no clock 1 leading 2 following 3 alone, locked, a Known bitset 1 leader identity 2 leader quality 4 own identity 8 own dataset 16 offset 32 jitter 64 steadiness 128 timestamping, the leader's identity priority1 class accuracy variance, the own identity and dataset priority1 priority2 class accuracy variance, offset and jitter in nanoseconds, steadiness as an offsetScaledLogVariance, timestamping 1 software 2 hardware); raised when anything but the offset's and the jitter's values changes (a change in whether each is known is raised)
 - the receive counts read by GetCounters, and the rule for a dropout (audio not played for 20 ms or more while receiving, at most one history line every 10 s), are Anyway Route's own
+- a subscription's flag 512 (resyncing): set while receiving when the playout jumped 3 times or more in the last 10 s (a window of 10 to 11 s, as sampled), cleared when no jump is left in that window or when it stops receiving, said in the history both ways
 - the adaptation data formats "anyway-route-stream 1" and "anyway-route-send 1" are Anyway Route's own, not taken from AES70's AES67 adaptation
 - a send's fine state numbers (SendFine's order, 0 disabled to 10 conflict, and 11 halted because another origin announces its name) and flag bits (1 high latency, 2 own clock, 4 packets failing, 8 serving as the PTP master, 16 another origin announces its name) are Anyway Route's own; 11 and 16 are the sound card's, and Anyway Route's engine never sets them
 - the device state codes (1 needs a wired network, 2 no input device; 16 to 19 kept for the card) and their texts are Anyway Route's own
