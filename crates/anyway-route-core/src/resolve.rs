@@ -60,8 +60,9 @@
 //!   clears it, said `no longer resyncing: no resyncs in the last 10 s`, so a playout that jumps
 //!   every few seconds stays flagged. The window is 10 to 11 s, as sampled. Leaving Receiving
 //!   clears it with no line of its own (the new state's line is said), and the count starts
-//!   again. A new session's count, lower than the last, is counted from 0. Every packet may
-//!   arrive while it is set: the fine state stays Receiving.
+//!   again. A new session's count, lower than the last, is counted from 0, on top of the old
+//!   session's jumps, which stay in the window. Every packet may arrive while it is set: the
+//!   fine state stays Receiving.
 //! - **Rule 14, a second path.** A subscription with two paths is joined on both, as one stream
 //!   sent twice (SMPTE ST 2022-7). The first path is the stream the rules above find. The second
 //!   is the second section for the same stream in the announcement the first follows (an
@@ -392,6 +393,11 @@ struct Sub {
     resync_samples: VecDeque<(u64, u64)>,
     /// Rule 18: the resync count when it last began receiving, the first sample's.
     resync_base: Option<u64>,
+    /// Rule 18: the last count read while receiving, and what earlier sessions counted: a
+    /// new session's count starts at 0 and is counted on top, so the window keeps the old
+    /// session's jumps.
+    resync_last: Option<u64>,
+    resync_offset: u64,
 }
 
 /// A stored description counts only if it parses and is for the subscription's name: one for
@@ -428,6 +434,8 @@ impl Sub {
             rejoin_said: false,
             resync_samples: VecDeque::new(),
             resync_base: None,
+            resync_last: None,
+            resync_offset: 0,
             streak: None,
             clock_changed_until_ms: None,
             misfit_seen: None,
@@ -525,6 +533,8 @@ impl Sub {
                 // Rule 18: counted from here.
                 self.resync_samples.clear();
                 self.resync_base = Some(self.state.counters[3]);
+                self.resync_last = None;
+                self.resync_offset = 0;
             }
             self.state.fine = fine;
             self.say(line);
@@ -533,6 +543,8 @@ impl Sub {
             // Rule 18: the new state says why; the count starts again when it receives.
             self.state.flags.resyncing = false;
             self.resync_samples.clear();
+            self.resync_last = None;
+            self.resync_offset = 0;
         }
     }
 
@@ -544,12 +556,14 @@ impl Sub {
         if self.state.fine != Fine::Receiving {
             return;
         }
-        let samples = &mut self.resync_samples;
-        // A new session (a new player) counts from zero: its jumps so far are all new.
-        if samples.back().is_some_and(|&(_, last)| count < last) {
-            samples.clear();
-            samples.push_back((now, 0));
+        // A new session (a new player) counts from zero: its jumps are all new, and are counted
+        // on top of the old session's, which stay in the window until they leave it.
+        if let Some(last) = self.resync_last.filter(|&last| count < last) {
+            self.resync_offset = self.resync_offset.saturating_add(last);
         }
+        self.resync_last = Some(count);
+        let count = self.resync_offset.saturating_add(count);
+        let samples = &mut self.resync_samples;
         if samples.is_empty() {
             let base = self.resync_base.take().unwrap_or(count).min(count);
             samples.push_back((now, base));

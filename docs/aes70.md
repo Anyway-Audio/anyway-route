@@ -587,7 +587,9 @@ playing cleanly. So, by this **provisional** rule:
   10 to 11 s, and the "10 s" of both lines means that: N can be up to a tenth more than the
   jumps of exactly the last 10 s.
 - A session started anew while receiving (a new player, whose count starts again from 0) has
-  its jumps counted from 0; jumps counted before the subscription receives are not counted.
+  its jumps counted from 0, on top of the old session's jumps, which stay in the window until
+  they leave it: a set flag is not cleared by the new session alone. Jumps counted before the
+  subscription receives are not counted.
 
 ### Dropouts in the history
 

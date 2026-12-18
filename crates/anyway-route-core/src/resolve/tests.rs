@@ -2798,3 +2798,30 @@ fn a_new_session_while_receiving_counts_its_resyncs_from_zero() {
         Some("resyncing: 3 resyncs in the last 10 s")
     );
 }
+
+#[test]
+fn a_new_session_while_resyncing_keeps_the_old_sessions_jumps_in_the_window() {
+    let mut sim = receiving();
+    for (at, count) in [(1_000, 1), (1_500, 2), (2_000, 3)] {
+        sim.now = at;
+        sim.report(1, resyncs(count));
+    }
+    assert!(sim.flags(1).resyncing);
+    // A new player at 3 s, its count from 0: the old jumps are still within 10 s, so the flag
+    // stays, with no line; its own jump at 4 s counts on top.
+    let mut lines = Vec::new();
+    for at in (3_000..=20_000u64).step_by(100) {
+        sim.now = at;
+        let acts = sim.report(1, resyncs(u64::from(at >= 4_000)));
+        lines.extend(said(&acts, 1).map(|l| (at, l.to_string())));
+        if at < 14_000 {
+            assert!(sim.flags(1).resyncing, "at {at}");
+        }
+    }
+    // Cleared once, 10 to 11 s after the new session's jump.
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let (at, line) = &lines[0];
+    assert_eq!(line, "no longer resyncing: no resyncs in the last 10 s");
+    assert!((14_000..=15_100).contains(at), "cleared at {at}");
+    assert!(!sim.flags(1).resyncing);
+}

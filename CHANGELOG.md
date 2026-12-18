@@ -185,7 +185,9 @@ is written or looked for first.
   resyncs in the last 10 s`. It is held until no jump is left in the window
   (`no longer resyncing: no resyncs in the last 10 s`), so a playout that
   jumps every few seconds does not flap, and cleared when it stops
-  receiving. The endpoint state stays Running. States is raised both ways, so a controller sees a stream that is received but
+  receiving. A new session while receiving is counted on top of the old
+  one's jumps still in the window. The endpoint state stays Running. States
+  is raised both ways, so a controller sees a stream that is received but
   broken up without polling GetCounters. Found on ALSA's `null` device,
   which has no clock: thousands of resyncs a minute with every packet
   received, while the state said only receiving. In the core, resolver
