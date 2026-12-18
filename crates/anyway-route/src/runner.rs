@@ -67,6 +67,10 @@ struct Held {
     failed: Option<String>,
     /// The grandmaster last seen, to see it change.
     grandmaster: Option<ClockIdentity>,
+    /// The resampler's reach for this stream at a device rate, `(device rate, frames)`: made
+    /// once (a `Playout` holds a kernel table and buffers) and made again only when the device
+    /// rate changes.
+    reach: Option<(u32, u32)>,
 }
 
 pub struct Runner {
@@ -247,6 +251,7 @@ fn report(
     now_ns: i64,
     device_rate: Option<u32>,
 ) -> (Report, Sample) {
+    let reach_frames = held.reach_frames(device_rate);
     let session = held.session.as_ref();
     let player = held.feed.as_ref().map(|(_, stats)| stats);
     let last_packet = session.and_then(ReceiveSession::last_packet_ns);
@@ -304,7 +309,7 @@ fn report(
         resyncs: player.map_or(0, |p| p.read().2),
         underrun_frames: player.map_or(0, |p| p.underrun_frames()),
         margin_ms: player.and_then(|p| p.take_margin_ms()),
-        reach_frames: reach_frames(held.stream.sample_rate, device_rate),
+        reach_frames,
         rate: held.stream.sample_rate,
         packet_frames: held.stream.frames_per_packet,
         offset_ms: player.and_then(|p| p.offset()).map(|(ms, _)| ms),
@@ -385,6 +390,22 @@ impl Held {
             grandmaster: None,
             session_number: 0,
             feed_number: 0,
+            reach: None,
+        }
+    }
+
+    /// `reach_frames` for the stream at `device_rate`, kept from the last time it was asked.
+    fn reach_frames(&mut self, device_rate: Option<u32>) -> u32 {
+        let Some(device) = device_rate else {
+            return reach_frames(self.stream.sample_rate, None);
+        };
+        match self.reach {
+            Some((rate, frames)) if rate == device => frames,
+            _ => {
+                let frames = reach_frames(self.stream.sample_rate, Some(device));
+                self.reach = Some((device, frames));
+                frames
+            }
         }
     }
 
@@ -1609,6 +1630,27 @@ pub(crate) mod tests {
         );
         // No sink, no device rate: the kernel's half.
         assert_eq!(reach_frames(96_000, None), (TAPS / 2) as u32);
+    }
+
+    #[test]
+    fn the_reach_is_made_once_per_device_rate_and_kept() {
+        let mut stream = unsent(Ipv4Addr::LOCALHOST, "anyway-route reach", 17, 5127);
+        stream.sample_rate = 96_000;
+        let mut held = Held::new(&stream, Vec::new(), None, false);
+        assert_eq!(held.reach, None);
+        let first = held.reach_frames(Some(48_000));
+        let own = Playout::new(2, 96_000, 48_000).reach_ahead();
+        assert_eq!(first, own);
+        assert_eq!(held.reach, Some((48_000, own)), "kept");
+        // Asked again: the kept value, even if the field is made to say another (not made anew).
+        held.reach = Some((48_000, 7));
+        assert_eq!(held.reach_frames(Some(48_000)), 7);
+        // A new device rate is made anew and kept.
+        assert_eq!(
+            held.reach_frames(Some(96_000)),
+            Playout::new(2, 96_000, 96_000).reach_ahead()
+        );
+        assert_eq!(held.reach.map(|r| r.0), Some(96_000));
     }
 
     #[test]
