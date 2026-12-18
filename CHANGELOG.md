@@ -99,6 +99,19 @@ is written or looked for first.
 ### Fixed
 
 - `cielo devices | head` ends quietly; it panicked about a broken pipe.
+- **Windows**: `anyway-route-core` builds on Windows (`libc` is now a
+  Unix-only dependency).
+- **Windows**: the patch file saved under the old name and place
+  (`%APPDATA%\Cielo\patch.toml`) is brought forward to
+  `%APPDATA%\Anyway Route\patch.toml` on first run. It failed with "Access
+  is denied" (os error 5): the copy was synced to disk through a handle
+  opened for reading only, which Windows refuses. Linux and macOS are
+  unchanged.
+- **Windows**: a second engine on one patch file is refused, as on Linux
+  and macOS; on Windows there was no lock and both ran. The lock is the
+  `.lock` file beside the patch file, held open with no sharing.
+- A new CI job, "Windows (not required)", runs the workspace's tests on
+  Windows.
 
 ### Changed
 
