@@ -218,16 +218,26 @@ function liveNetwork() {
 }
 
 /** An engine's patch in memory: endpoints changed by the calls, raised just after each answer. */
-function servePatch(peer, fake, endpoints, { refuse = "" } = {}) {
+/**
+ * An engine's patch in memory: endpoints changed by the calls, raised just after each answer,
+ * as they were just after that call. With `late`, each answer takes 5 ms (a round trip) and the
+ * endpoints come 2 ms after it, so one call's change can arrive while the plan's next call waits.
+ */
+function servePatch(peer, fake, endpoints, { refuse = "", late = false } = {}) {
   let nextId = 10;
-  const raise = () =>
+  const later = (ms, fn) =>
     setTimeout(() => {
-      fake.push(prop("3.10", structuredClone(endpoints)));
+      fn();
       peer.drive();
-    }, 5);
+    }, ms);
+  const answer = (change) => (late ? later(5, () => fake.push(change)) : fake.push(change));
+  const raise = () => {
+    const now = structuredClone(endpoints);
+    later(late ? 7 : 5, () => fake.push(prop("3.10", now)));
+  };
   fake.serve = (id, method, args) => {
     if (method === refuse) {
-      fake.push({ type: "answer", request: id, ok: false, error: "the device answered BufferOverflow" });
+      answer({ type: "answer", request: id, ok: false, error: "the device answered BufferOverflow" });
       return;
     }
     if (method === "AddEndpoint") {
@@ -243,7 +253,7 @@ function servePatch(peer, fake, endpoints, { refuse = "" } = {}) {
     } else if (method === "SetEndpointAdaptationData") {
       endpoints.find((e) => e.IDInternal === args[0]).AdaptationData = args[1];
     }
-    fake.push({ type: "answer", request: id, ok: true, outputs: [] });
+    answer({ type: "answer", request: id, ok: true, outputs: [] });
     if (method !== "ApplyEndpointCommand") raise();
   };
   fake.push(prop("3.1", PORTS), prop("3.10", structuredClone(endpoints)), prop("3.11", []));
@@ -266,6 +276,22 @@ test("two quick taps on one player run one after the other, and leave one subscr
   assert.match(new TextDecoder().decode(new Uint8Array(inputs[0].AdaptationData)), /name: Kitchen line/);
   assert.equal(peer.pending, "");
   peer.close();
+});
+
+test("the next plan waits for the endpoints raised after the last call, not after the first", async () => {
+  // Remove two, then add: the first removal's change arrives while the add is still waiting.
+  const { net, peer, fake } = liveNetwork();
+  const sub = (id, name, map) => ({ IDInternal: id, Direction: 1, ChannelMap: map, AdaptationData: adaptation(name), RedundantSetID: 0 });
+  const endpoints = [sub(2, "L", [[1, { Direction: 2, Index: 1 }]]), sub(3, "R", [[1, { Direction: 2, Index: 2 }]])];
+  servePatch(peer, fake, endpoints, { late: true });
+  await Promise.all([net.connect(peer.key, "Studio desk"), net.connect(peer.key, "Kitchen line")]);
+  assert.deepEqual(
+    fake.calls.map((c) => c.method),
+    ["DeleteEndpoint", "DeleteEndpoint", "AddEndpoint", "SetEndpointAdaptationData", "ApplyEndpointCommand"],
+  );
+  const inputs = endpoints.filter((e) => e.Direction === 1);
+  assert.equal(inputs.length, 1);
+  assert.match(new TextDecoder().decode(new Uint8Array(inputs[0].AdaptationData)), /name: Kitchen line/);
 });
 
 test("no plan is made while the player's endpoints are not read yet", async () => {

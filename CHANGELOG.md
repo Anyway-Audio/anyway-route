@@ -191,7 +191,7 @@ is written or looked for first.
   Each player says playing; playing with dropouts, with their count over
   the last minute and each counter in words (GetCounters, read every 2 s
   while a subscription receives: a resync, a dropout, or ten packets lost
-  or late in the last 2 s); no sound arriving (with the engine's reason);
+  or late, in the last 2 s or the last minute); no sound arriving (with the engine's reason);
   silent; or state unknown (an engine the page cannot reach, its lines
   dotted: never shown as playing); each computer shows its PTP clock, each
   field it does not know as "unknown". One live AES70 connection per
@@ -199,8 +199,9 @@ is written or looked for first.
   serving engine's GetEngines list, plus any named in the page's address
   (`?engine=ws://...`); only local hosts (loopback, private, link-local,
   `.local`) are opened, any other said and left. Changes run one at a time
-  per player, from what the engine says when each starts, and remove
-  subscriptions left playing on no output. Plain HTML, CSS and one module beside the
+  per player, each from the endpoints the engine raised after the last
+  one; a subscription that plays on no output is left alone, whoever made
+  it. Plain HTML, CSS and one module beside the
   WebAssembly module; nothing loaded from the internet; no secure-context
   feature. No level meter yet. New crate `anyway-route-page` (not
   published): the module, anyway-control-web `=0.1.0-alpha.8` with feature

@@ -548,11 +548,24 @@ export function counterRises(before, after, ms) {
     const d = (k) => b[k] - a[k];
     if (["received", "lost", "late", "reordered", "resyncs", "dropouts", "dropoutMs"].some((k) => d(k) < 0)) continue;
     const rise = { resyncs: d("resyncs"), lost: d("lost") + d("late"), dropouts: d("dropouts"), dropoutMs: d("dropoutMs"), ms };
-    rise.dropping =
-      rise.resyncs >= DROPOUT_RULE.resyncs || rise.dropouts >= DROPOUT_RULE.dropouts || rise.lost >= DROPOUT_RULE.lostOrLate;
+    rise.dropping = meetsDropoutRule(rise);
     out.set(c.id, rise);
   }
   return out;
+}
+
+/** Whether counts that rose (`{resyncs, lost, dropouts}`) meet DROPOUT_RULE. */
+function meetsDropoutRule(r) {
+  return r.resyncs >= DROPOUT_RULE.resyncs || r.dropouts >= DROPOUT_RULE.dropouts || r.lost >= DROPOUT_RULE.lostOrLate;
+}
+
+/**
+ * Whether a subscription's rise says "with dropouts": its last read met DROPOUT_RULE, or the
+ * last minute's counts still do, so that a resync every few seconds holds the state, not a
+ * flicker between it and "Playing".
+ */
+function withDropouts(rise) {
+  return Boolean(rise && (rise.dropping || (rise.minute && meetsDropoutRule(rise.minute))));
 }
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -581,7 +594,7 @@ function dropoutStatus(name, rise) {
 /**
  * What a player says, from one of its subscriptions (or none): `{kind,
  * words, reason}`. `kind` is "playing", "dropouts" (playing, but its
- * counts rose past DROPOUT_RULE in the last read), "nosound" (connected, no
+ * counts rose past DROPOUT_RULE in the last read or the last minute), "nosound" (connected, no
  * sound arriving), "silent" (nothing connected) or "unknown" (the page
  * cannot tell: never drawn as connected). Only the engine's word
  * "receiving" (fine state 3), or the standard state Running where the
@@ -595,7 +608,7 @@ export function playerStatus(sub, reachable) {
   if (sub.state) {
     const s = sub.state;
     if (s.fine === 3) {
-      if (sub.rise && sub.rise.dropping) return dropoutStatus(sub.name, sub.rise);
+      if (withDropouts(sub.rise)) return dropoutStatus(sub.name, sub.rise);
       return { kind: "playing", words: "Playing", reason: sub.name };
     }
     if (s.fine === 0) return { kind: "silent", words: "Silent", reason: "its subscription is turned off" };
@@ -848,12 +861,10 @@ export function connectPlan(peer, name) {
   if (!Array.isArray(peer.endpoints)) return { error: NOT_READ };
   if (!stereoOutputs(peer)) return { error: "this player has fewer than two outputs" };
   const subs = stereoSubscriptions(peer);
-  // Subscriptions that play on no output at all: left when another took their outputs (two
-  // connections at once, from this page or another controller). They play nothing, and
-  // count towards the engine's 32: removed with the connection.
-  const ops = peer.endpoints
-    .filter((e) => e.Direction === 1 && !e.RedundantSetID && !(Array.isArray(e.ChannelMap) && e.ChannelMap.length))
-    .map((e) => ({ method: "DeleteEndpoint", args: [e.IDInternal] }));
+  // A subscription that plays on no output at all is left alone: the engine keeps no mark of
+  // who made one (its description has no field for it), so it may be another controller's,
+  // made a moment ago and given its outputs next.
+  const ops = [];
   if (subs.length === 1 && !subs[0].redundant) {
     const s = subs[0];
     if (s.name !== name) ops.push({ method: "SetEndpointAdaptationData", args: [s.id, streamAdaptation(name)] });
@@ -903,8 +914,12 @@ function localIpv4([a, b]) {
  * `.local` name (multicast DNS).
  */
 export function isLocalHost(hostname) {
-  const host = String(hostname ?? "").toLowerCase().replace(/\.$/, "");
-  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  const raw = String(hostname ?? "").toLowerCase();
+  // The name localhost itself, as the engine's own Host rule has it: not names under it, nor
+  // "localhost.", which some browsers and resolvers send to DNS.
+  if (raw === "localhost") return true;
+  const host = raw.replace(/\.$/, "");
+  if (host === "localhost" || host.endsWith(".localhost")) return false;
   if (host.endsWith(".local") && host.length > ".local".length) return true;
   const v4 = ipv4(host);
   if (v4) return localIpv4(v4);
@@ -1050,6 +1065,8 @@ export class Peer {
     // One plan at a time: each waits for the one before it (Network.run).
     this.queue = Promise.resolve();
     this.endpointWaiters = [];
+    // How many times the endpoints have changed: an answer carries the count at its arrival.
+    this.endpointsSeq = 0;
   }
 
   start() {
@@ -1160,6 +1177,7 @@ export class Peer {
           if (c.id === "3.1") this.ports = v;
           else if (c.id === "3.10") {
             this.endpoints = v;
+            this.endpointsSeq += 1;
             this.settleEndpoints();
           } else if (c.id === "3.11") this.statuses = v;
           else return false;
@@ -1186,7 +1204,7 @@ export class Peer {
         // A value read is applied here, in the batch's order: an answer then a change after
         // it leave the change, whatever the promises' timing.
         if (a.apply) return c.ok ? a.apply(c) : false;
-        if (c.ok) a.resolve(c);
+        if (c.ok) a.resolve({ ...c, endpointsSeq: this.endpointsSeq });
         else a.reject(new Error(c.error || "refused"));
         return false;
       }
@@ -1509,14 +1527,20 @@ export class Network {
     peer.error = "";
     this.onChange();
     const changesEndpoints = plan.ops.some((op) => op.method !== "ApplyEndpointCommand");
-    const settled = changesEndpoints ? peer.untilEndpointsChange(SETTLE_MS) : null;
     let removed = false;
     try {
+      let last = null;
       for (const op of plan.ops) {
-        await peer.call(op.method, op.args);
+        const answer = await peer.call(op.method, op.args);
+        if (op.method !== "ApplyEndpointCommand") last = answer;
         if (op.route) removed = true;
       }
-      if (settled) await settled;
+      // The endpoints the next plan is made from: those raised after the last call that
+      // changes them was answered. A change that came before it (an earlier call's) is not
+      // enough. (A Start changes only the statuses.)
+      if (changesEndpoints && last && peer.endpointsSeq === last.endpointsSeq) {
+        await peer.untilEndpointsChange(SETTLE_MS);
+      }
     } catch (err) {
       peer.error = refusalText(err && err.message);
       if (removed) peer.error += "; the old route was removed, so it plays nothing now";

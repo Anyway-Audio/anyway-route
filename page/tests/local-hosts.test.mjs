@@ -39,6 +39,11 @@ test("a local host is loopback, private, unique local, link-local or .local, not
     "ws://example.com/",
     "ws://local/",
     "ws://notlocal/",
+    // Only the name localhost itself: names under it, or it written with a trailing dot, may go
+    // to DNS in some browsers and resolvers.
+    "ws://evil.localhost/",
+    "ws://a.b.localhost/",
+    "ws://localhost./",
     "ws://evil.local.example.com/",
     "wss://10.0.0.1/",
     "http://10.0.0.1/",

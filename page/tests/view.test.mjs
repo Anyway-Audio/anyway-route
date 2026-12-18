@@ -724,14 +724,14 @@ test("a player not read yet is not planned for", () => {
   assert.match(disconnectPlan(engine("ws://a/", "A", { endpoints: null }), "S").error, /not been read yet/);
 });
 
-test("a connection also removes subscriptions that play on no output at all", () => {
-  // Left by a connection whose outputs another took: they play nothing, and would fill the 32.
+test("a connection leaves subscriptions that play on no output alone: the page cannot tell whose they are", () => {
+  // One just made with the command line's add, its map still to come, say. The engine keeps no
+  // mark of who made a subscription (its description has no field for one), so the page
+  // removes none it did not plan to.
   const p = engine("ws://a/", "A", { endpoints: [sub(2, "Old"), sub(5, "Stray", []), sub(6, "Stray 2", [])] });
   assert.deepEqual(
     connectPlan(p, "New").ops.map((o) => [o.method, o.args[0]]),
     [
-      ["DeleteEndpoint", 5],
-      ["DeleteEndpoint", 6],
       ["SetEndpointAdaptationData", 2],
       ["ApplyEndpointCommand", 2],
     ],
@@ -739,7 +739,7 @@ test("a connection also removes subscriptions that play on no output at all", ()
   const none = engine("ws://a/", "A", { endpoints: [sub(5, "Stray", [])] });
   assert.deepEqual(
     connectPlan(none, "New").ops.map((o) => o.method),
-    ["DeleteEndpoint", "AddEndpoint"],
+    ["AddEndpoint"],
   );
   // One with a map on other outputs is someone's route: kept.
   const other = engine("ws://a/", "A", { endpoints: [sub(5, "Zone 2", [[1, { Direction: 2, Index: 3 }]])] });
@@ -895,9 +895,20 @@ test("the count beside it is the last minute's, each counter in words", () => {
     true,
   );
   assert.equal(one.reason, "Desk: 1 resync, 1 packet lost");
-  // Counts that rose a while ago but not in the last read: playing again.
-  const calm = playerStatus({ name: "Desk", state: { fine: 3 }, status: null, rise: { ...last, dropping: false, minute } }, true);
+  // Counts that rose earlier in the minute but not in the last read: still with dropouts, so
+  // that a resync every few seconds does not make it flicker.
+  const held = playerStatus({ name: "Desk", state: { fine: 3 }, status: null, rise: { ...last, dropping: false, minute } }, true);
+  assert.equal(held.kind, "dropouts");
+  assert.equal(held.words, "Playing with dropouts · 13 in the last minute");
+  // A minute that no longer meets the rule (a few lost packets only): playing again.
+  const few = { resyncs: 0, lost: DROPOUT_RULE.lostOrLate - 1, dropouts: 0, dropoutMs: 0, ms: 60000 };
+  const calm = playerStatus({ name: "Desk", state: { fine: 3 }, status: null, rise: { ...last, dropping: false, minute: few } }, true);
   assert.equal(calm.kind, "playing");
+  const clean = { resyncs: 0, lost: 0, dropouts: 0, dropoutMs: 0, ms: 60000 };
+  assert.equal(
+    playerStatus({ name: "Desk", state: { fine: 3 }, status: null, rise: { ...last, dropping: false, minute: clean } }, true).kind,
+    "playing",
+  );
   // Only a receiving subscription is judged by its counts.
   assert.equal(playerStatus({ name: "x", state: { fine: 1, lastHeard: 0 }, status: null, rise: last }, true).kind, "nosound");
 });
