@@ -56,3 +56,6 @@ match jane.doe@mailhost.net scripts/test-privacy-scan.sh 1 -- planted case the s
 # The routing page's rule of which hosts it opens: its cases are the edges of the private,
 # unique local and link-local ranges, written out, and no one's network.
 path page/tests/local-hosts.test.mjs -- the local-host rule's own test: the address ranges are its cases
+
+# Host names invented for the start lines' tests (no real machine).
+match studio.local tools/anyway-route-cli/src/main.rs 3 -- an invented computer name in the tests of the page's link by name

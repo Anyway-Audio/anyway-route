@@ -11,9 +11,10 @@ same patch back after a restart without being told again.
 The engine serves OCP.1 over TCP, on port **65000** unless it is started with another, on the
 `--interface` address.
 
-Started with `--web <port>`, it also serves a web listener on that address and port
-(anyway-control-net's, feature `web`): the routing page's files (`--page <dir>`; without it, a
-page that says how to get the real one) and, at `/`, AES70 over WebSocket (OCP.1 in binary
+Unless started with `--no-web`, it also serves a web listener on that address, on port 8080 or
+the port `--web <port>` gives (anyway-control-net's, feature `web`): the routing page's files
+(the page built into the program, or with `--page <dir>` a folder's) and, at `/`, AES70 over
+WebSocket (OCP.1 in binary
 messages, subprotocol `AES70-OCP.1`), as one more session of the same device. A page reaches
 this engine at `ws://` + `location.host` + `/`, and any other engine at the WebSocket URL
 GetEngines gives (below). Who may connect:
@@ -29,7 +30,7 @@ GetEngines gives (below). Who may connect:
   TCP.
 
 The engine announces itself by DNS-SD (multicast DNS), with anyway-control-discovery: OCP.1 over
-TCP as `_oca._tcp` and, with `--web`, the WebSocket as `_ocaws._tcp` (path `/`), under its device
+TCP as `_oca._tcp` and, unless `--no-web`, the WebSocket as `_ocaws._tcp` (path `/`), under its device
 name, followed when the name changes. It also browses for the other AES70 devices on the network
 (GetEngines, below). `--no-announce` turns both off.
 
@@ -554,7 +555,7 @@ Stream does not measure it yet). With role 0 only the domain is known.
 The WebURL is `http://` and the address and port the web listener is bound to, ending in `/`:
 the `--interface` address and the `--web` port, or with `--web 0` the port the system gave.
 The page's WebSocket is the same address with `ws://`. It is empty, unknown, when the engine
-was started without `--web`, and when the listener is bound to every interface (`--interface
+was started with `--no-web` or its default port 8080 was taken, and when the listener is bound to every interface (`--interface
 0.0.0.0`): no one address is known to reach it. It is set each time the AES70 server starts.
 A server that stopped (its listener failed) is started again by the engine, and may then be
 bound to another port (with `--web 0`); every session ended with the server that stopped, so
@@ -768,7 +769,7 @@ settles them. They may change:
 - the extension's class version is 3; the members marked version 2 here are the ones added after version 1 (GetStates, GetHistory, States and HistoryAdded), whose IDs are unchanged, and those marked version 3 the ones added after version 2
 - the extension's method 3.7 GetStreamsSeen and property 3.5 StreamsSeen (class version 3): one entry per stream announced (name, origin address, session id, the host heard from, destination, channels, encoding, sample rate, packet time in microseconds, own), in the order of name, host and destination, a stream described twice in one announcement listed once, at most 256
 - the extension's method 3.8 GetEngines and property 3.6 Engines (class version 3): every AES70 device found by DNS-SD but the engine itself (name, WebSocket URL, OCP.1 TCP address), in the order of name, at most 256; DNS-SD does not tell an Anyway Route engine from another device
-- the extension's method 3.9 GetWebURL and property 3.7 WebURL (class version 3): http://, the address and port the web listener is bound to, then /; empty without --web and when bound to 0.0.0.0; set at each start of the AES70 server; never raised
+- the extension's method 3.9 GetWebURL and property 3.7 WebURL (class version 3): http://, the address and port the web listener is bound to, then /; empty with --no-web, when the default port 8080 was taken, and when bound to 0.0.0.0; set at each start of the AES70 server; never raised
 - a stream seen is the engine's own when its session id is one of its sends' at that send's group and port
 - the extension's method 3.10 GetClock and property 3.8 Clock (class version 3): the engine's PTP clock in its domain (domain, role 0 no clock 1 leading 2 following 3 alone, locked, a Known bitset 1 leader identity 2 leader quality 4 own identity 8 own dataset 16 offset 32 jitter 64 steadiness 128 timestamping, the leader's identity priority1 class accuracy variance, the own identity and dataset priority1 priority2 class accuracy variance, offset and jitter in nanoseconds, steadiness as an offsetScaledLogVariance, timestamping 1 software 2 hardware); raised when anything but the offset's and the jitter's values changes (a change in whether each is known is raised)
 - the receive counts read by GetCounters, and the rule for a dropout (audio not played for 20 ms or more while receiving, at most one history line every 10 s), are Anyway Route's own

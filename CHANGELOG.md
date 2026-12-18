@@ -178,6 +178,20 @@ is written or looked for first.
 
 ### Added
 
+- **The routing page is built into the program, and on by default.**
+  `anyway-route run` serves it on port 8080 of the `--interface` address
+  (`--web <port>` for another, `--no-web` for none; `--page <dir>` still
+  serves a folder in its place) and prints its link at start, by the
+  computer's `.local` name and by address. Port 8080 taken, and not asked
+  for, the engine says so and goes on without the page. The built page is
+  checked in (`tools/anyway-route-cli/page`, included with
+  `include_bytes!`), since `cargo install` cannot build WebAssembly with
+  wasm-bindgen; `scripts/page.sh --embed` writes it and `--check`, a new CI
+  job, builds it again from the source and fails when a byte differs. The
+  build is reproducible (toolchain 1.88, the wasm-bindgen CLI of the
+  version in Cargo.lock, source paths remapped, `gzip -n`). Before, the
+  page needed `--web <port> --page <dir>` and a page built by hand.
+
 - **The routing page** (`page/`, built by `scripts/page.sh` into
   `target/page`, served by `anyway-route run --web <port> --page <dir>`;
   README, "The routing page"). Sources (the streams the engines see

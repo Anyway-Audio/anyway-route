@@ -3,8 +3,8 @@
 
 //! The routing page's files, for the web listener (`anyway-route run --web <port> --page <dir>`):
 //! read once from a directory at start and served from memory until the program ends (the
-//! listener serves a fixed table; there is no file system behind it). Without `--page`, a page
-//! that says how to get the real one.
+//! listener serves a fixed table; there is no file system behind it). Without `--page`, the
+//! page built into the program ([`EMBEDDED`]).
 
 use std::path::Path;
 
@@ -21,13 +21,60 @@ const MAX_DEPTH: usize = 8;
 /// At most this many names (files, folders and others) are looked at in all.
 const MAX_ENTRIES: usize = 4096;
 
-/// Without `--page`: one file, which says how to get the real page (no style, no script: the
-/// listener's Content-Security-Policy allows none inline).
-pub static HELP: [File; 1] = [File::new(
-    "/index.html",
-    "text/html; charset=utf-8",
-    b"<!doctype html>\n<html lang=\"en\">\n<meta charset=\"utf-8\">\n<title>Anyway Route</title>\n<h1>Anyway Route</h1>\n<p>This engine serves AES70 over WebSocket here, but no routing page: start it with\n<code>anyway-route run --web &lt;port&gt; --page &lt;dir&gt;</code>, the directory holding the page's files.</p>\n",
-)];
+/// The routing page built into the program, served without `--page`: what `scripts/page.sh
+/// --embed` wrote to `tools/anyway-route-cli/page` (checked in; `scripts/page.sh --check`, run by
+/// CI, builds it again from the source and fails when a byte differs), each file plain and
+/// gzipped, as `load` serves a directory of them.
+pub static EMBEDDED: [File; 10] = [
+    File::new(
+        "/anyway_control_web.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../page/anyway_control_web.js"),
+    ),
+    File::gzip(
+        "/anyway_control_web.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../page/anyway_control_web.js.gz"),
+    ),
+    File::wasm(
+        "/anyway_control_web_bg.wasm",
+        include_bytes!("../page/anyway_control_web_bg.wasm"),
+    ),
+    File::wasm_gzip(
+        "/anyway_control_web_bg.wasm",
+        include_bytes!("../page/anyway_control_web_bg.wasm.gz"),
+    ),
+    File::new(
+        "/index.html",
+        "text/html; charset=utf-8",
+        include_bytes!("../page/index.html"),
+    ),
+    File::gzip(
+        "/index.html",
+        "text/html; charset=utf-8",
+        include_bytes!("../page/index.html.gz"),
+    ),
+    File::new(
+        "/page.css",
+        "text/css; charset=utf-8",
+        include_bytes!("../page/page.css"),
+    ),
+    File::gzip(
+        "/page.css",
+        "text/css; charset=utf-8",
+        include_bytes!("../page/page.css.gz"),
+    ),
+    File::new(
+        "/page.mjs",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../page/page.mjs"),
+    ),
+    File::gzip(
+        "/page.mjs",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../page/page.mjs.gz"),
+    ),
+];
 
 /// The page as read: its files, and what was left out, for the start lines.
 #[derive(Debug)]
@@ -196,6 +243,60 @@ fn walk(top: &Path, dir: &Path, prefix: &str, depth: usize, w: &mut Walked) -> R
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_embedded_page_is_built_from_this_source() {
+        // The page's own files, byte for byte; the WebAssembly module and its glue are checked by
+        // scripts/page.sh --check, which builds them (CI).
+        for (path, source) in [
+            (
+                "/index.html",
+                &include_bytes!("../../../page/index.html")[..],
+            ),
+            ("/page.css", include_bytes!("../../../page/page.css")),
+            ("/page.mjs", include_bytes!("../../../page/page.mjs")),
+        ] {
+            let plain = EMBEDDED
+                .iter()
+                .find(|f| f.path == path && !f.gzip)
+                .unwrap_or_else(|| panic!("{path} is embedded"));
+            assert!(
+                plain.bytes == source,
+                "{path} differs from page/: run scripts/page.sh --embed"
+            );
+        }
+    }
+
+    #[test]
+    fn the_embedded_page_has_each_file_plain_and_gzipped() {
+        let paths = [
+            "/anyway_control_web.js",
+            "/anyway_control_web_bg.wasm",
+            "/index.html",
+            "/page.css",
+            "/page.mjs",
+        ];
+        assert_eq!(EMBEDDED.len(), 2 * paths.len());
+        for path in paths {
+            let plain = EMBEDDED.iter().find(|f| f.path == path && !f.gzip);
+            let gzip = EMBEDDED.iter().find(|f| f.path == path && f.gzip);
+            let (plain, gzip) = (plain.expect(path), gzip.expect(path));
+            assert_eq!(Some(plain.content_type), content_type(path), "{path}");
+            assert_eq!(plain.content_type, gzip.content_type, "{path}");
+            assert!(is_gzip(gzip.bytes), "{path}.gz is gzip");
+            assert!(gzip.bytes.len() < plain.bytes.len(), "{path}");
+        }
+    }
+
+    #[test]
+    fn the_embedded_page_loads_the_module_it_carries() {
+        let page = EMBEDDED.iter().find(|f| f.path == "/page.mjs").unwrap();
+        let text = std::str::from_utf8(page.bytes).unwrap();
+        assert!(
+            text.contains("\"./anyway_control_web.js\""),
+            "page.mjs imports the glue"
+        );
+    }
+
     struct Dir(std::path::PathBuf);
 
     impl Drop for Dir {
@@ -360,14 +461,5 @@ mod tests {
             e.ends_with(&format!("holds more than {MAX_FILES} files to serve")),
             "{e}"
         );
-    }
-
-    #[test]
-    fn the_help_page_is_one_html_file_at_the_index() {
-        assert_eq!(HELP.len(), 1);
-        assert_eq!(HELP[0].path, "/index.html");
-        let text = std::str::from_utf8(HELP[0].bytes).unwrap();
-        assert!(text.contains("--page"));
-        assert!(!text.contains("<style") && !text.contains("<script") && !text.contains("style="));
     }
 }
