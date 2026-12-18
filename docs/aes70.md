@@ -386,6 +386,8 @@ its role, "Anyway Route".
 | Property 3.5 | StreamsSeen | Raised as PropertyChanged, with the GetStreamsSeen list, when it changes (class version 3) |
 | Property 3.6 | Engines | Raised as PropertyChanged, with the GetEngines list, when it changes (class version 3) |
 | Property 3.7 | WebURL | Read with GetWebURL. Read-only, and never raised: it is set when the engine starts and does not change while it runs (class version 3) |
+| Method 3.10 | GetClock() | The engine's PTP clock in its domain (`--domain`): one clock state (class version 3) |
+| Property 3.8 | Clock | Read with GetClock. Read-only; raised as PropertyChanged, with the GetClock value, when anything in it changes but the offset's and the jitter's values (they move with every measurement: a controller reads them when it wants them) (class version 3) |
 | Event 3.1 | HistoryAdded | One history line, each time one is added |
 
 A state:
@@ -509,6 +511,39 @@ An engine found (one entry of GetEngines):
 - At most 256 are listed (anyway-control-discovery's `TableLimits::default`).
 - The list is empty when the engine was started without DNS-SD (`--no-announce`), or could not
   start multicast DNS (a start line says why).
+
+A clock state (GetClock, and the Clock property):
+
+| Field | Type | Meaning |
+|---|---|---|
+| Domain | u8 | The PTP domain: the engine's (`--domain`, 0 by default) |
+| Role | u8 | 0 no clock (no PTP clock runs in the domain: nothing the engine sends or receives is timed by PTP there), 1 leading (this engine is the grandmaster), 2 following (another clock leads), 3 alone (a clock runs but neither leads nor follows: no other clock heard yet, or held back from serving, on Wi-Fi say: free-running) |
+| Locked | boolean | It has a time to give: following and locked to the leader, or leading |
+| Known | u16 | Which of the fields below hold a value: 1 leader identity, 2 leader quality, 4 own identity, 8 own dataset, 16 offset, 32 jitter, 64 steadiness, 128 timestamping. A field whose bit is clear reads 0 or empty and means "unknown" |
+| Leader identity | string | The leader's clock identity, eight bytes in hexadecimal joined by `-` (`00-1D-C1-FF-FE-12-34-56`): the grandmaster followed, or this engine's own while it leads |
+| Leader priority1 | u8 | The leader's grandmasterPriority1, from its Announce |
+| Leader class | u8 | Its clockClass |
+| Leader accuracy | u8 | Its clockAccuracy |
+| Leader variance | u16 | Its offsetScaledLogVariance |
+| Own identity | string | This engine's clock identity, as the leader's |
+| Own priority1 | u8 | This engine's announced dataset: priority1 |
+| Own priority2 | u8 | priority2 |
+| Own class | u8 | clockClass |
+| Own accuracy | u8 | clockAccuracy |
+| Own variance | u16 | offsetScaledLogVariance |
+| Offset | i64 | This clock less the leader's, as measured now, in nanoseconds |
+| Jitter | i64 | The scatter of the leader's Sync arrivals around the clock's fit (RMS), as measured now, in nanoseconds: timestamp noise, not the clock's error |
+| Steadiness | u16 | The clock's own measured stability, as an offsetScaledLogVariance, once measured |
+| Timestamping | u8 | 1 software (the operating system's or the program's time of arrival), 2 hardware (the network interface's) |
+
+What is known today, from Anyway Stream 0.1.0-beta.3's `PtpService` (`status`, `kernel_timestamps`):
+the role, locked, the leader's identity, the leader's quality while following (from its last
+Announce), the own identity, the jitter while following and locked, and the timestamping
+(always software: that `PtpService` stamps in software, in the kernel or after the program
+wakes, and has no hardware timestamping). Unknown for now: the own dataset (it comes with
+Anyway Stream's `PtpService::advertised`), the leader's quality while leading (it is the own
+dataset), the offset (`PtpService` gives no offset to the leader) and the steadiness (Anyway
+Stream does not measure it yet). With role 0 only the domain is known.
 
 The WebURL is `http://` and the `--interface` address and the `--web` port, ending in `/`; the
 page's WebSocket is the same address with `ws://`. It is empty when the engine was started
@@ -724,6 +759,7 @@ settles them. They may change:
 - the extension's method 3.8 GetEngines and property 3.6 Engines (class version 3): every AES70 device found by DNS-SD but the engine itself (name, WebSocket URL, OCP.1 TCP address), in the order of name, at most 256; DNS-SD does not tell an Anyway Route engine from another device
 - the extension's method 3.9 GetWebURL and property 3.7 WebURL (class version 3): http://, the --interface address and the --web port, then /; empty without --web; never raised
 - a stream seen is the engine's own when its session id is one of its sends' at that send's group and port
+- the extension's method 3.10 GetClock and property 3.8 Clock (class version 3): the engine's PTP clock in its domain (domain, role 0 no clock 1 leading 2 following 3 alone, locked, a Known bitset 1 leader identity 2 leader quality 4 own identity 8 own dataset 16 offset 32 jitter 64 steadiness 128 timestamping, the leader's identity priority1 class accuracy variance, the own identity and dataset priority1 priority2 class accuracy variance, offset and jitter in nanoseconds, steadiness as an offsetScaledLogVariance, timestamping 1 software 2 hardware); raised when anything but the offset's and the jitter's values changes
 - the receive counts read by GetCounters, and the rule for a dropout (audio not played for 20 ms or more while receiving, at most one history line every 10 s), are Anyway Route's own
 - the adaptation data formats "anyway-route-stream 1" and "anyway-route-send 1" are Anyway Route's own, not taken from AES70's AES67 adaptation
 - a send's fine state numbers (SendFine's order, 0 disabled to 10 conflict, and 11 halted because another origin announces its name) and flag bits (1 high latency, 2 own clock, 4 packets failing, 8 serving as the PTP master, 16 another origin announces its name) are Anyway Route's own; 11 and 16 are the sound card's, and Anyway Route's engine never sets them

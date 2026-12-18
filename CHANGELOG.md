@@ -210,8 +210,10 @@ is written or looked for first.
   GetStreamsSeen and StreamsSeen (every stream the engine sees announced,
   its own sends marked, raised when the list changes), GetEngines and
   Engines (the other AES70 devices found by DNS-SD, with their WebSocket
-  URL and TCP address, raised when the list changes) and GetWebURL (the
-  engine's own page). The engine fills them from what discovery and the
+  URL and TCP address, raised when the list changes), GetWebURL (the
+  engine's own page) and GetClock and Clock (the engine's PTP clock: role,
+  leader, own dataset, offset, jitter, steadiness, timestamping, each
+  marked known or unknown). The engine fills them from what discovery and the
   DNS-SD browse report, and from the web listener's address; in the core,
   `Core::seen_announced`, `seen_withdrawn`, `streams_seen`, `set_engines`
   and `set_web_url` (module `network`), and `Host` gains `streams_seen`,
