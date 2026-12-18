@@ -257,10 +257,8 @@ pub mod net {
     use std::time::{Duration, Instant};
 
     use anyway_control_discovery::net::anyway_dns::browser::BrowseEvent;
-    use anyway_control_discovery::net::anyway_dns::driver::{Mdns, MdnsError, Registration};
-    use anyway_control_discovery::net::anyway_dns::responder::{
-        ResponderError, ResponderEvent, ServiceSpec,
-    };
+    use anyway_control_discovery::net::anyway_dns::driver::{Mdns, Registration};
+    use anyway_control_discovery::net::anyway_dns::responder::{ResponderEvent, ServiceSpec};
     use anyway_control_discovery::net::anyway_dns::sd::ServiceType;
     use anyway_control_discovery::net::anyway_dns::Txt;
 
@@ -336,34 +334,24 @@ pub mod net {
         anyway_control_discovery::instance_name(device, MODEL)
     }
 
-    /// How long after a passing refusal the candidacy is tried again under the same name.
+    /// How long after a refusal the candidacy is tried again under the same name.
     const REFUSED_RETRY_MS: u64 = 60_000;
 
-    /// A candidacy the responder refused: under which name, when, and whether for good.
+    /// A candidacy the responder refused: under which name, and when.
     #[derive(Debug)]
     struct Refused {
         name: String,
         at: u64,
-        lasting: bool,
     }
 
     /// Whether to register the candidacy under `name`: not while it stands under that name
-    /// already, and not again under a name the responder refused, for good or (a passing
-    /// error) within [`REFUSED_RETRY_MS`].
+    /// already, and not again under a name the responder refused within [`REFUSED_RETRY_MS`].
+    /// Every refusal is tried again: even BadInstance, which also means "already registered",
+    /// as an old registration of the name not yet withdrawn may be.
     fn try_stand(standing: Option<&str>, refused: Option<&Refused>, name: &str, now: u64) -> bool {
         standing != Some(name)
-            && refused.is_none_or(|r| {
-                r.name != name || (!r.lasting && now >= r.at.saturating_add(REFUSED_RETRY_MS))
-            })
-    }
-
-    /// Whether a refusal lasts while the name is the same: the responder's BadInstance (empty,
-    /// too long, or already registered for the type). Any other error may pass.
-    fn lasting(e: &io::Error) -> bool {
-        matches!(
-            e.get_ref().and_then(|e| e.downcast_ref::<MdnsError>()),
-            Some(MdnsError::Responder(ResponderError::BadInstance))
-        )
+            && refused
+                .is_none_or(|r| r.name != name || now >= r.at.saturating_add(REFUSED_RETRY_MS))
     }
 
     /// Whether `anyway.local` is held by an engine: this one (`holding`), or a holder service
@@ -522,11 +510,7 @@ pub mod net {
                         if refused.as_ref().is_none_or(|r| r.name != name) {
                             say(format!("{NAME}: not standing as \"{name}\": {e}"));
                         }
-                        refused = Some(Refused {
-                            name,
-                            at: now(),
-                            lasting: lasting(&e),
-                        });
+                        refused = Some(Refused { name, at: now() });
                     }
                 }
             }
@@ -629,11 +613,10 @@ pub mod net {
         }
 
         #[test]
-        fn a_refused_candidacy_is_tried_again_after_a_while_unless_the_name_is_bad() {
-            let passing = |at| Refused {
+        fn a_refused_candidacy_is_tried_again_after_a_while_whatever_the_error() {
+            let r = Refused {
                 name: "Desk".into(),
-                at,
-                lasting: false,
+                at: 1_000,
             };
             assert!(try_stand(None, None, "Desk", 0));
             assert!(
@@ -641,8 +624,9 @@ pub mod net {
                 "standing already"
             );
             assert!(try_stand(Some("Desk"), None, "Stage", 0), "renamed");
-            // A passing error (the driver stopping, too many services): again after a while.
-            let r = passing(1_000);
+            // A passing error (the driver stopping, too many services), or BadInstance (which
+            // also means an old registration of the name not yet withdrawn): again after a
+            // while, and at once under another name.
             assert!(!try_stand(
                 None,
                 Some(&r),
@@ -651,26 +635,6 @@ pub mod net {
             ));
             assert!(try_stand(None, Some(&r), "Desk", 1_000 + REFUSED_RETRY_MS));
             assert!(try_stand(None, Some(&r), "Stage", 1_001), "renamed");
-            // A bad instance name: not again under that name.
-            let bad = Refused {
-                lasting: true,
-                ..passing(1_000)
-            };
-            assert!(!try_stand(None, Some(&bad), "Desk", 10 * REFUSED_RETRY_MS));
-            assert!(try_stand(None, Some(&bad), "Stage", 1_001));
-        }
-
-        #[test]
-        fn only_a_bad_instance_name_is_a_lasting_refusal() {
-            let io = |e: MdnsError| io::Error::from(e);
-            assert!(lasting(&io(MdnsError::Responder(
-                ResponderError::BadInstance
-            ))));
-            assert!(!lasting(&io(MdnsError::Responder(
-                ResponderError::TooManyServices
-            ))));
-            assert!(!lasting(&io(MdnsError::Stopped)));
-            assert!(!lasting(&io::Error::other("anything else")));
         }
 
         #[test]

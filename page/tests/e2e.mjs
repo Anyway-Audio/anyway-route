@@ -17,7 +17,9 @@
 // DEVICE is the output and input device the engines open (`anyway-route
 // devices` lists them): one that plays nothing, as ALSA's "null" on Linux.
 // Loopback carries no DNS-SD, so the page is given the other two engines in
-// its address (`?engine=`). Stops only what it started.
+// its address (`?engine=`), and they are started with `--allow-page` naming
+// the serving engine's page (which no DNS-SD finds for them either). Stops
+// only what it started.
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -84,9 +86,9 @@ async function until(what, fn, ms = 15000) {
 
 // --- the engines
 
-async function startEngine(label, extra = []) {
+async function startEngine(label, extra = [], web = null) {
   const port = await freePort();
-  const web = await freePort();
+  web = web ?? (await freePort());
   const args = [
     "run",
     "--interface",
@@ -465,9 +467,11 @@ async function screenshot(browser, file) {
 // --- the run
 
 async function main() {
-  const A = await startEngine("A", ["--page", PAGE]);
-  const B = await startEngine("B");
-  const C = await startEngine("C");
+  const aWeb = await freePort();
+  const allow = ["--allow-page", `http://127.0.0.1:${aWeb}`];
+  const A = await startEngine("A", ["--page", PAGE], aWeb);
+  const B = await startEngine("B", allow);
+  const C = await startEngine("C", allow);
   const ca = await checker(A);
   const cb = await checker(B);
   const cc = await checker(C);

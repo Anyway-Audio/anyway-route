@@ -217,9 +217,16 @@ is written or looked for first.
   have all gone (two halves of a network rejoining), not after 5 minutes.
   An engine stands under its DNS-SD instance name (clipped to 63 bytes as
   `_oca._tcp`'s); a name the responder refuses is said once, and tried
-  again every 60 s unless the name itself is bad. Any host on the network can
+  again every 60 s. Any host on the network can
   answer `anyway.local` or announce itself its holder, and so take or
   block the name (see `docs/aes70.md`). anyway-dns needed no change.
+
+- **`--allow-page <origin>`** (`anyway-route run`, repeatable, for this
+  run only) lets a page DNS-SD does not find open the engine's WebSocket:
+  the origin (`http://host[:port]`, checked as well formed) is kept on the
+  web listener's list whatever DNS-SD finds. For engines on loopback, with
+  `--no-announce`, or on a network that drops multicast.
+  `page/tests/e2e.mjs` passes the serving engine's origin to the others.
 
 - **The routing page is built into the program, and on by default.**
   `anyway-route run` serves it on port 8080 of the `--interface` address

@@ -68,7 +68,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Runs the engine and its AES70 server until Ctrl-C
-    Run(Run),
+    Run(Box<Run>),
     /// Lists the output and input devices
     Devices,
 }
@@ -126,6 +126,11 @@ struct Run {
     /// built into the program
     #[arg(long, conflicts_with = "no_web")]
     page: Option<PathBuf>,
+    /// Also let this page's origin (`http://host[:port]`) open the WebSocket, as an engine's
+    /// page found by DNS-SD would: for a page DNS-SD does not find (on loopback, say, or with
+    /// --no-announce). May be given more than once. Not saved: only for this run
+    #[arg(long, value_name = "ORIGIN", value_parser = allowed_page, conflicts_with = "no_web")]
+    allow_page: Vec<String>,
     /// Do not announce the engine by DNS-SD (multicast DNS), nor browse for the other AES70
     /// devices on the network
     #[arg(long)]
@@ -139,6 +144,15 @@ struct Run {
     /// The domain whose sessions the DNS server lists
     #[arg(long, requires = "dns_server")]
     dns_domain: Option<String>,
+}
+
+/// An origin given to --allow-page, as the web listener's list takes it (`http://host[:port]`,
+/// no path; anyway-control-net's `OriginList` rule).
+fn allowed_page(text: &str) -> Result<String, String> {
+    OriginList::new()
+        .insert(text)
+        .map(|_| text.to_string())
+        .map_err(|e| format!("not an origin a page has (http://host[:port]): {e}"))
 }
 
 /// The most origins of engine pages the web listener lets in: the known ones (`known_origins`,
@@ -211,16 +225,19 @@ struct Admit {
     host: Option<String>,
     web: Option<SocketAddr>,
     held: bool,
+    /// The origins given to --allow-page, after the known ones.
+    allowed: Vec<String>,
     found: dnssd::Origins,
     last: Vec<String>,
     said_off_network: BTreeSet<String>,
 }
 
 impl Admit {
-    fn new(list: OriginList, host: Option<String>) -> Admit {
+    fn new(list: OriginList, host: Option<String>, allowed: Vec<String>) -> Admit {
         Admit {
             list,
             host,
+            allowed,
             web: None,
             held: false,
             found: dnssd::Origins::default(),
@@ -245,10 +262,11 @@ impl Admit {
     }
 
     fn update(&mut self) -> Vec<String> {
-        let known = self
+        let mut known = self
             .web
             .map(|web| known_origins(web, self.host.as_deref(), self.held))
             .unwrap_or_default();
+        known.extend(self.allowed.iter().cloned());
         let (off, rest): (Vec<String>, Vec<String>) = set_origins(&self.list, &known, &self.found)
             .into_iter()
             .partition(|l| l.starts_with(OFF_NETWORK));
@@ -1148,7 +1166,11 @@ fn run(run: Run) -> Result<(), String> {
         .await?;
         // The pages let in: this engine's own (on the port bound), anyway.local's while it is
         // held, and the engines' as DNS-SD finds them.
-        let admit = Arc::new(Mutex::new(Admit::new(origin_list.clone(), host.clone())));
+        let admit = Arc::new(Mutex::new(Admit::new(
+            origin_list.clone(),
+            host.clone(),
+            run.allow_page.clone(),
+        )));
         let say_all: Arc<dyn Fn(Vec<String>) + Send + Sync> = {
             let core = core.clone();
             Arc::new(move |said: Vec<String>| {
@@ -1270,7 +1292,7 @@ fn run(run: Run) -> Result<(), String> {
 fn main() -> ExitCode {
     match Cli::parse().command {
         Command::Devices => devices(),
-        Command::Run(r) => match run(r) {
+        Command::Run(r) => match run(*r) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("anyway-route: {e}");
@@ -1842,7 +1864,7 @@ mod tests {
     #[test]
     fn the_pages_let_in_follow_the_port_bound_and_anyway_local_only_while_it_is_held() {
         let list = OriginList::with_limit(ORIGIN_LIMIT);
-        let mut admit = Admit::new(list.clone(), Some("studio".into()));
+        let mut admit = Admit::new(list.clone(), Some("studio".into()), Vec::new());
         // --web 0: the port the system gave, not 0.
         admit.set_web(Some("127.0.0.1:41234".parse().unwrap()));
         assert!(list.contains("http://127.0.0.1:41234"));
@@ -1863,7 +1885,7 @@ mod tests {
     #[test]
     fn a_page_found_off_the_local_network_is_said_once() {
         let list = OriginList::with_limit(ORIGIN_LIMIT);
-        let mut admit = Admit::new(list.clone(), None);
+        let mut admit = Admit::new(list.clone(), None, Vec::new());
         admit.set_web(Some("127.0.0.1:8080".parse().unwrap()));
         let public = dnssd::Origins {
             list: vec!["http://127.0.0.2:8080".into()],
@@ -1924,6 +1946,53 @@ mod tests {
         };
         let e = missing.page(&OriginList::new()).expect_err("refused");
         assert!(e.starts_with("--page: cannot read "), "{e}");
+    }
+
+    #[test]
+    fn allow_page_takes_well_formed_origins_and_may_be_repeated() {
+        let base = ["run", "--interface", "127.0.0.1"];
+        let with = |extra: &[&str]| parse(&[&base[..], extra].concat());
+        let Command::Run(two) = with(&[
+            "--allow-page",
+            "http://127.0.0.1:41000",
+            "--allow-page",
+            "http://studio.local:8080",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("not run")
+        };
+        assert_eq!(
+            two.allow_page,
+            ["http://127.0.0.1:41000", "http://studio.local:8080"]
+        );
+        for bad in [
+            "not an origin",
+            "http://127.0.0.1:41000/page",
+            "ftp://127.0.0.1",
+        ] {
+            assert!(with(&["--allow-page", bad]).is_err(), "{bad}");
+        }
+        assert!(with(&["--no-web", "--allow-page", "http://127.0.0.1:41000"]).is_err());
+    }
+
+    #[test]
+    fn the_pages_allowed_on_the_command_line_stay_listed_whatever_dns_sd_finds() {
+        let list = OriginList::with_limit(ORIGIN_LIMIT);
+        let allowed = vec!["http://127.0.0.1:41000".to_string()];
+        let mut admit = Admit::new(list.clone(), None, allowed);
+        admit.set_web(Some("127.0.0.1:41001".parse().unwrap()));
+        assert!(list.contains("http://127.0.0.1:41000"));
+        admit.set_found(dnssd::Origins {
+            list: vec!["http://127.0.0.3:8080".into()],
+            ..Default::default()
+        });
+        admit.set_anyway_local(true);
+        admit.set_found(dnssd::Origins::default());
+        admit.set_web(Some("127.0.0.1:41002".parse().unwrap()));
+        assert!(list.contains("http://127.0.0.1:41000"));
+        assert!(!list.contains("http://127.0.0.3:8080"));
     }
 
     #[test]

@@ -40,8 +40,12 @@ GetEngines gives (below). Who may connect:
   A name that is not ASCII is left out and said (no IDNA conversion yet); so is an origin left
   out because the list is full. An engine that goes
   is taken off the list: its page is refused from the next upgrade on (a session already open
-  stays open until it ends). A router's or a NAS's page, or any page no engine announced, is
-  refused (403). A program (no `Origin`) is let in, as over TCP;
+  stays open until it ends). Each origin given to `--allow-page <origin>` (repeatable; a
+  well-formed `http://host[:port]`, nothing else checked, since the operator chose it) is
+  listed too, after this engine's own, and stays whatever DNS-SD finds: for a page DNS-SD does
+  not find, such as another engine's on loopback or with `--no-announce`. A router's or a NAS's
+  page, or any page no engine announced and no `--allow-page` names, is refused (403). A
+  program (no `Origin`) is let in, as over TCP;
 - **how far that holds:** DNS-SD is not authenticated. Any host on the local network can
   announce itself as an engine, and its page's origin is then let in. What the list keeps out
   is a page that no one announced (a web site's, a router's, a printer's) opened in a browser on
@@ -65,10 +69,9 @@ network also answers to the name `anyway.local`. By this rule, which is **provis
   announces an `_http._tcp` service under its DNS-SD instance name (the device name, clipped
   to 63 bytes as for `_oca._tcp`; the model's name when it is empty), port 8080, with the TXT
   keys `path=/` and `anyway-route=1`, and browses `_http._tcp` for the others. A name the
-  responder refuses is said once in the history. It is tried again every 60 s while the name
-  is the same, unless the responder found the name itself bad (empty, too long, or already
-  registered). An
-  engine that announces itself but serves its page otherwise does not stand; it only watches
+  responder refuses is said once in the history, and tried again every 60 s while the name
+  is the same (even a name refused as bad: "already registered" may be an old registration
+  of it not yet withdrawn). An engine that announces itself but serves its page otherwise does not stand; it only watches
   for a holder, for its list of the pages let in.
 - The engine whose instance name is **lowest** (ASCII case aside) **claims** the name once it
   has been lowest, with the same candidates, for 3 s, and only while no engine announces that it
@@ -863,4 +866,4 @@ settles them. They may change:
 - a reset's offset is dropped when the counters are of another open of the send (they start from zero at each), and for one counter when it reads below its offset: a counter falls only at a reset or a reopen
 - ResetEndpointCounterSet resets the whole set and does not use its second input
 - the controller port is 65000 by default, as Primo Mobile's virtual amp
-- the web listener lets in the pages of the engines found by DNS-SD and its own (anyway-control-net's OriginPolicy::Listed, an OriginList of at most 256, set again at each change of the engines found): each engine's page by address, by its SRV host and by the computer name read from anyway-dns's <computer>-mdns.local, on the port bound, and http://anyway.local:8080 while an engine (this one, or one found that announces itself its holder) holds that name; only hosts that pass the Host rule, not loopback nor localhost, are listed; names that are not ASCII are left out
+- the web listener lets in the pages of the engines found by DNS-SD and its own (anyway-control-net's OriginPolicy::Listed, an OriginList of at most 256, set again at each change of the engines found): each engine's page by address, by its SRV host and by the computer name read from anyway-dns's <computer>-mdns.local, on the port bound, and http://anyway.local:8080 while an engine (this one, or one found that announces itself its holder) holds that name; only hosts that pass the Host rule, not loopback nor localhost, are listed; names that are not ASCII are left out; each origin given to --allow-page is listed too
