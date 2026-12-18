@@ -847,7 +847,6 @@ fn same_address(a: &StreamInfo, b: &StreamInfo) -> bool {
     a.destination == b.destination && a.port == b.port
 }
 
-/// What a session must be restarted for at the same address.
 /// Rule 14: whether two descriptions of a path are received alike: the same address, format,
 /// media clock offset and source. A new version, origin or reference clock alone is not a
 /// change of the path.
@@ -867,6 +866,7 @@ fn same_leg_opt(a: Option<&StreamInfo>, b: Option<&StreamInfo>) -> bool {
     }
 }
 
+/// What a session must be restarted for at the same address.
 fn same_format(a: &StreamInfo, b: &StreamInfo) -> bool {
     a.encoding == b.encoding
         && a.sample_rate == b.sample_rate
