@@ -171,6 +171,15 @@ is written or looked for first.
 
 ### Added
 
+- **What the routing page needs, on the extension** (class version 3,
+  Provisional; `docs/aes70.md`, "What the engine sees on the network"):
+  GetStreamsSeen and StreamsSeen (every stream the engine sees announced,
+  its own sends marked, raised when the list changes), GetEngines and
+  Engines (the other AES70 devices found by DNS-SD, with their WebSocket
+  URL and TCP address, raised when the list changes) and GetWebURL (the
+  engine's own page). The API is written first; the engine answers it once
+  the web listener and DNS-SD below are in.
+
 - **A second path is played** (SMPTE ST 2022-7). A subscription with two
   paths (two endpoints with one redundant set ID) is received on both and
   played as one stream, whichever copy of each packet comes first, so one

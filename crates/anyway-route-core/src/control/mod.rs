@@ -48,7 +48,11 @@ pub const PROVISIONAL: &[&str] = &[
     "the extension's method 3.4 GetDeviceStates and property 3.3 DeviceStates (class version 2)",
     "the extension's method 3.5 RepickSendGroup (class version 2)",
     "the extension's method 3.6 GetCounters and property 3.4 Counters (class version 2)",
-    "the extension's class version is 2; the members marked version 2 here are the ones added after version 1 (GetStates, GetHistory, States and HistoryAdded), whose IDs are unchanged",
+    "the extension's class version is 3; the members marked version 2 here are the ones added after version 1 (GetStates, GetHistory, States and HistoryAdded), whose IDs are unchanged, and those marked version 3 the ones added after version 2",
+    "the extension's method 3.7 GetStreamsSeen and property 3.5 StreamsSeen (class version 3): one entry per stream announced (name, origin address, session id, the host heard from, destination, channels, encoding, sample rate, packet time in microseconds, own), in the order of name, host and destination, a stream described twice in one announcement listed once, at most 256",
+    "the extension's method 3.8 GetEngines and property 3.6 Engines (class version 3): every AES70 device found by DNS-SD but the engine itself (name, WebSocket URL, OCP.1 TCP address), in the order of name, at most 256; DNS-SD does not tell an Anyway Route engine from another device",
+    "the extension's method 3.9 GetWebURL and property 3.7 WebURL (class version 3): http://, the --interface address and the --web port, then /; empty without --web; never raised",
+    "a stream seen is the engine's own when its session id is one of its sends' at that send's group and port",
     "the receive counts read by GetCounters, and the rule for a dropout (audio not played for 20 ms or more while receiving, at most one history line every 10 s), are Anyway Route's own",
     "the adaptation data formats \"anyway-route-stream 1\" and \"anyway-route-send 1\" are Anyway Route's own, not taken from AES70's AES67 adaptation",
     "a send's fine state numbers (SendFine's order, 0 disabled to 10 conflict, and 11 halted because another origin announces its name) and flag bits (1 high latency, 2 own clock, 4 packets failing, 8 serving as the PTP master, 16 another origin announces its name) are Anyway Route's own; 11 and 16 are the sound card's, and Anyway Route's engine never sets them",
@@ -69,6 +73,7 @@ pub const PROVISIONAL: &[&str] = &[
     "a reset's offset is dropped when the counters are of another open of the send (they start from zero at each), and for one counter when it reads below its offset: a counter falls only at a reset or a reopen",
     "ResetEndpointCounterSet resets the whole set and does not use its second input",
     "the controller port is 65000 by default, as Primo Mobile's virtual amp",
+    "the web listener (--web) lets in pages of any http:// origin on the local network (anyway-control-net's OriginPolicy::LocalNetwork), not only those of the engines found by DNS-SD: anyway-control-net 0.1.0-alpha.8 takes its list of allowed origins once, when the listener starts",
 ];
 
 /// A clock giving (now_ms, unix_ms): the engine's monotonic milliseconds and the wall clock.

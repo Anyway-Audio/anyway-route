@@ -8,8 +8,30 @@ same patch back after a restart without being told again.
 
 ## Connecting
 
-The engine serves OCP.1 over TCP, on port **65000** unless it is started with another. It does
-not announce itself on the network yet: give the controller the engine's address and port.
+The engine serves OCP.1 over TCP, on port **65000** unless it is started with another, on the
+`--interface` address.
+
+Started with `--web <port>`, it also serves a web listener on that address and port
+(anyway-control-net's, feature `web`): the routing page's files (`--page <dir>`; without it, a
+page that says how to get the real one) and, at `/`, AES70 over WebSocket (OCP.1 in binary
+messages, subprotocol `AES70-OCP.1`), as one more session of the same device. A page reaches
+this engine at `ws://` + `location.host` + `/`, and any other engine at the WebSocket URL
+GetEngines gives (below). Who may connect:
+
+- peers on loopback and on the subnet of the `--interface` address only (anyway-control-net's
+  `PeerFilter::LocalSubnets`), on both ports;
+- every request's `Host` must be a private, link-local or loopback address, a `.local` name or
+  `localhost` (anyway-control-net's rule, against DNS rebinding);
+- the WebSocket is opened only by a page whose origin is `http://` and such a host, any port
+  (anyway-control-net's `OriginPolicy::LocalNetwork`): the engine's own page, and another
+  engine's page on the same network. That is wider than "pages served by engines": a router's
+  or a NAS's page on the network could open it too. A program (no `Origin`) is let in, as over
+  TCP.
+
+The engine announces itself by DNS-SD (multicast DNS), with anyway-control-discovery: OCP.1 over
+TCP as `_oca._tcp` and, with `--web`, the WebSocket as `_ocaws._tcp` (path `/`), under its device
+name, followed when the name changes. It also browses for the other AES70 devices on the network
+(GetEngines, below). `--no-announce` turns both off.
 
 **There is no login.** Anyone who can reach that port on the network can see and change the
 patch, as with Dante Controller. Keep the engine on a network you trust. Authenticated control
@@ -338,12 +360,12 @@ sets them.
 ## Anyway Route: the extension
 
 What the standard class has no place for is in one extension class, **AnywayRouteSubscriptions**
-(class version 2: version 1 held only GetStates, GetHistory, States and HistoryAdded, whose IDs are unchanged; the members for sends, device states and counters, marked version 2 below, came after it, and no release was tagged with a version 1 that had GetCounters), derived
+(class version 3: version 1 held only GetStates, GetHistory, States and HistoryAdded, whose IDs are unchanged; the members for sends, device states and counters, marked version 2 below, came after it, and no release was tagged with a version 1 that had GetCounters; the members for what the engine sees on the network, marked version 3, came after version 2), derived
 from OcaAgent (it also answers GetLabel "Anyway Route", GetOwner and GetPath). Its class ID is
 OcaAgent's, `1.2`, followed by the proprietary fields `65535`, the organisation ID in two
 fields, and `1` (see "Provisional", below). Values are in OCP.1's encoding: big-endian
 integers, a string as a 16-bit length and its UTF-8 bytes (the length counts characters, not
-bytes), a list as a 16-bit count and its items. Its SetLabel answers NotImplemented: the label is
+bytes), a boolean as one byte (0 or 1), a list as a 16-bit count and its items. Its SetLabel answers NotImplemented: the label is
 its role, "Anyway Route".
 
 | ID | Member | Carries |
@@ -358,6 +380,12 @@ its role, "Anyway Route".
 | Property 3.2 | SendStates | Raised as PropertyChanged, with the GetSendStates list, when a send's state, flags, name or address changes |
 | Property 3.3 | DeviceStates | Raised as PropertyChanged, with the GetDeviceStates list, when it changes |
 | Property 3.4 | Counters | Read with GetCounters. Read-only, and never raised as PropertyChanged: it changes with every packet, so a controller reads it when it wants it |
+| Method 3.7 | GetStreamsSeen() | A list of streams seen: every stream the engine sees announced on the network, its own sends' included (class version 3) |
+| Method 3.8 | GetEngines() | A list of engines found: the other AES70 devices the engine finds by DNS-SD (class version 3) |
+| Method 3.9 | GetWebURL() | The address of the engine's own page, `http://a.b.c.d:port/`; empty when it serves none (class version 3) |
+| Property 3.5 | StreamsSeen | Raised as PropertyChanged, with the GetStreamsSeen list, when it changes (class version 3) |
+| Property 3.6 | Engines | Raised as PropertyChanged, with the GetEngines list, when it changes (class version 3) |
+| Property 3.7 | WebURL | Read with GetWebURL. Read-only, and never raised: it is set when the engine starts and does not change while it runs (class version 3) |
 | Event 3.1 | HistoryAdded | One history line, each time one is added |
 
 A state:
@@ -429,6 +457,61 @@ A history line:
 
 The engine keeps the newest 1000 lines. A line repeated back to back for one subscription is kept
 once.
+
+### What the engine sees on the network (class version 3)
+
+What a controller needs to draw the network as sources and players, from any one engine: the
+streams announced (the sources), the other engines (the players, and where to reach them), and
+the engine's own page. All three are read-only.
+
+A stream seen (one entry of GetStreamsSeen):
+
+| Field | Type | Meaning |
+|---|---|---|
+| Name | string | Its session name (the SDP `s=` line): what a subscription's adaptation data names (`name: `) to receive it |
+| Origin | string | The address in its description's origin (the SDP `o=` line), `a.b.c.d` |
+| Session ID | u64 | The session id in that origin |
+| Host | string | The address the announcement was heard from, `a.b.c.d`: the host that announces it, normally the one that sends it |
+| Destination | string | Where its audio goes, `a.b.c.d:port` (a multicast group, or a unicast address) |
+| Channels | u16 | Its channel count |
+| Encoding | string | Its encoding as SDP names it: `L16`, `L24`, `L20`, `AM824` or `x.anyway-F32` |
+| Sample rate | u32 | In hertz |
+| Packet time | u32 | The audio in one packet, in microseconds (1000 for 1 ms) |
+| Own | boolean | One of this engine's own sends: its session id is a send's, at that send's group and port (the rule by which a send tells its own announcement from another origin's, see "Sends") |
+
+- Every stream of every announcement the engine holds is listed, over SAP or from a RAVENNA
+  device (or from the DNS server it was started with), whether or not a subscription receives
+  it, in the order of name, then host, then destination. One stream described twice in one
+  announcement (its second path, `a=group:DUP`, SMPTE ST 2022-7) is listed once, by its first
+  section. A stream over one of the receive library's limits is not listed (it is not a stream
+  found, see "The state").
+- A stream goes from the list when its announcement is withdrawn or times out, and a new
+  version of the announcement replaces its streams.
+- At most 256 are listed: past that, a stream not yet listed is left out until one listed goes.
+- The list is the engine's view: an engine whose network carries no announcements to it (another
+  subnet, a switch that drops multicast) lists nothing of them.
+
+An engine found (one entry of GetEngines):
+
+| Field | Type | Meaning |
+|---|---|---|
+| Name | string | Its DNS-SD instance name: its device name (a name taken already on the network gets a number, `Studio (2)`) |
+| WebSocket URL | string | `ws://a.b.c.d:port/path`, from its `_ocaws._tcp` service (AES70 over WebSocket, where its page is served too: `http://a.b.c.d:port/`); empty when it offers none |
+| Address | string | `a.b.c.d:port`, from its `_oca._tcp` service (OCP.1 over TCP); empty when it offers none |
+
+- Every AES70 device the engine finds by DNS-SD on its network is listed, in the order of name,
+  but the engine itself. DNS-SD does not say which device is an Anyway Route engine: a
+  controller tells them by the device manager's model, "Anyway Route engine" (object 1). A
+  device found on more than one address is given by its first, as anyway-control-discovery
+  orders them (`DeviceRecord::candidates`: link-local last, then the lowest address).
+- A device goes from the list when its last service is withdrawn or its records expire.
+- At most 256 are listed (anyway-control-discovery's `TableLimits::default`).
+- The list is empty when the engine was started without DNS-SD (`--no-announce`), or could not
+  start multicast DNS (a start line says why).
+
+The WebURL is `http://` and the `--interface` address and the `--web` port, ending in `/`; the
+page's WebSocket is the same address with `ws://`. It is empty when the engine was started
+without `--web`.
 
 ### Dropouts in the history
 
@@ -635,7 +718,11 @@ settles them. They may change:
 - the extension's method 3.4 GetDeviceStates and property 3.3 DeviceStates (class version 2)
 - the extension's method 3.5 RepickSendGroup (class version 2)
 - the extension's method 3.6 GetCounters and property 3.4 Counters (class version 2)
-- the extension's class version is 2; the members marked version 2 here are the ones added after version 1 (GetStates, GetHistory, States and HistoryAdded), whose IDs are unchanged
+- the extension's class version is 3; the members marked version 2 here are the ones added after version 1 (GetStates, GetHistory, States and HistoryAdded), whose IDs are unchanged, and those marked version 3 the ones added after version 2
+- the extension's method 3.7 GetStreamsSeen and property 3.5 StreamsSeen (class version 3): one entry per stream announced (name, origin address, session id, the host heard from, destination, channels, encoding, sample rate, packet time in microseconds, own), in the order of name, host and destination, a stream described twice in one announcement listed once, at most 256
+- the extension's method 3.8 GetEngines and property 3.6 Engines (class version 3): every AES70 device found by DNS-SD but the engine itself (name, WebSocket URL, OCP.1 TCP address), in the order of name, at most 256; DNS-SD does not tell an Anyway Route engine from another device
+- the extension's method 3.9 GetWebURL and property 3.7 WebURL (class version 3): http://, the --interface address and the --web port, then /; empty without --web; never raised
+- a stream seen is the engine's own when its session id is one of its sends' at that send's group and port
 - the receive counts read by GetCounters, and the rule for a dropout (audio not played for 20 ms or more while receiving, at most one history line every 10 s), are Anyway Route's own
 - the adaptation data formats "anyway-route-stream 1" and "anyway-route-send 1" are Anyway Route's own, not taken from AES70's AES67 adaptation
 - a send's fine state numbers (SendFine's order, 0 disabled to 10 conflict, and 11 halted because another origin announces its name) and flag bits (1 high latency, 2 own clock, 4 packets failing, 8 serving as the PTP master, 16 another origin announces its name) are Anyway Route's own; 11 and 16 are the sound card's, and Anyway Route's engine never sets them
@@ -656,3 +743,4 @@ settles them. They may change:
 - a reset's offset is dropped when the counters are of another open of the send (they start from zero at each), and for one counter when it reads below its offset: a counter falls only at a reset or a reopen
 - ResetEndpointCounterSet resets the whole set and does not use its second input
 - the controller port is 65000 by default, as Primo Mobile's virtual amp
+- the web listener (--web) lets in pages of any http:// origin on the local network (anyway-control-net's OriginPolicy::LocalNetwork), not only those of the engines found by DNS-SD: anyway-control-net 0.1.0-alpha.8 takes its list of allowed origins once, when the listener starts
