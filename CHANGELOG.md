@@ -79,23 +79,6 @@ is written or looked for first.
   `anyway` command is installed (git-style dispatch). No program named
   `cielo` is installed any more.
 
-### Added
-
-- **A second path is played** (SMPTE ST 2022-7). A subscription with two
-  paths (two endpoints with one redundant set ID) is received on both and
-  played as one stream, whichever copy of each packet comes first, so one
-  path failing is neither heard nor counted as loss. Until now only the
-  first path was played. The second path comes in on `--interface`, or on
-  the new `anyway-route run --second-interface <address>` (for this run
-  only). On the extension, flag 32 now means "second path not played" (its
-  description cannot be read, or Anyway Stream refuses the two as one
-  stream; the history says why), and flags 128 and 256 say "first path
-  down" and "second path down" (nothing from it for 1 s while the other
-  brings the stream). The second path's endpoint reads as the
-  subscription's while both are played, Ready while it is down, and
-  NotReady only while it is not played. Tested on loopback only, against
-  Anyway Stream's own two-leg sender. `docs/aes70.md`, "A second path".
-
 ### Changed (licence)
 
 - **Cielo is licensed under AGPL-3.0-or-later** (the GNU Affero General
@@ -173,6 +156,29 @@ is written or looked for first.
   honours it takes the stream from Cielo's address only.
 
 ### Added
+
+- **A second path is played** (SMPTE ST 2022-7). A subscription with two
+  paths (two endpoints with one redundant set ID) is received on both and
+  played as one stream, whichever copy of each packet comes first, so one
+  path failing is neither heard nor counted as loss. Until now only the
+  first path was played. The second path comes in on `--interface`, or on
+  the new `anyway-route run --second-interface <address>` (for this run
+  only; 0.0.0.0 and the --interface address are refused, an address the
+  machine does not have yet is said at start and tried until it has). The
+  second path follows the sender: the second section of an `a=group:DUP`
+  announcement when there is one (stored once it brings the stream), else
+  the stored address with the format of the first path as announced now.
+  A second path that cannot be taken at the join is tried again (5 s,
+  doubling to 60 s) while one path plays; when the first path's interface
+  cannot be used, the second plays alone. On the extension, flag 32 now
+  means "second path not played" (its description cannot be read, or
+  Anyway Stream refuses the two as one stream; the history says why), and
+  flags 128 and 256 say "first path down" and "second path down" (nothing
+  from it for 1 s while the other brings the stream; the history says when
+  it brings packets that disagree). Each path's endpoint reads as the
+  subscription's while that path brings the stream and Ready while it is
+  down; the second path's reads NotReady only while it is not played. Tested on loopback only, against
+  Anyway Stream's own two-leg sender. `docs/aes70.md`, "A second path".
 
 - The patch file, version 2, is frozen from the first beta (`docs/patch-file.md`, "Frozen"):
   what never changes, what may be added without a new version, and how a version 3 would be

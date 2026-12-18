@@ -69,8 +69,8 @@ jobs:
       - name: Lints
         run: cargo clippy --workspace --all-targets -- -D warnings
       # These tests send a stream or an announcement to a multicast group
-      # out of loopback and expect to hear it there (twenty-three in
-      # crates/anyway-route/tests/whole_engine.rs, eight of the runner's own and five
+      # out of loopback and expect to hear it there (twenty-four in
+      # crates/anyway-route/tests/whole_engine.rs, ten of the runner's own and five
       # of the send runner's). GitHub's macOS runners do not deliver that, so
       # they are left out here; the Linux job runs them, and so does a Mac on
       # a real network. Two more of the send runner's tests need a packet to
@@ -117,15 +117,22 @@ jobs:
           --skip a_subscription_on_two_paths_rides_through_either_failing
           --skip two_paths_are_played_as_one_and_either_failing_loses_nothing
           --skip a_second_path_that_cannot_be_taken_plays_the_first_alone_and_says_why
+          --skip a_second_path_refused_at_join_is_tried_again_until_it_is_taken
+          --skip the_second_path_alone_plays_when_the_first_cannot_be_joined
+          --skip a_second_path_announced_at_a_new_group_is_followed_and_stored
 
   # Not a required check: a Windows build is new and not yet held to the
-  # bar of the other two. The same tests as on macOS are left out, for a
+  # bar of the other two. The macOS job's list was left out here, for a
   # like reason: Windows sends no multicast out of its loopback interface to
   # a group no socket on the machine has joined yet (sendto fails with
   # WSAENETUNREACH, 10051), so a send opened on loopback before its listener
-  # fails, and the tests built on one cannot pass. The rest runs, the patch
-  # file's migration and the store lock among them, and the three tests of a
-  # second path, whose sender retries a leg that fails.
+  # fails, and the tests built on one cannot pass. The six tests of a second
+  # path are not left out: they pass on Windows, since their test senders
+  # keep sending after early refused sends and the receiver joins within a
+  # few packets. On one Windows machine (2026-12-18, Anyway Stream beta.3)
+  # the receive-only tests of the macOS list passed too, and the tests of
+  # the engine's own sends failed; the list below is not yet trimmed to that.
+  # The rest runs, the patch file's migration and the store lock among them.
   windows:
     name: Windows (not required)
     runs-on: windows-latest

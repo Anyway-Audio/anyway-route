@@ -102,6 +102,7 @@ fn sighting(name: &str) -> Sighting {
         stream: stream(name),
         key: "sap 192.0.2.10 1".to_string(),
         identity: None,
+        second: None,
     }
 }
 

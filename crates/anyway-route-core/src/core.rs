@@ -440,6 +440,17 @@ impl Core {
                         remembered.push(id);
                     }
                 }
+                Action::RememberSecond { id, sdp } => {
+                    if let Some(p) = self
+                        .patch
+                        .get_mut(id)
+                        .and_then(|s| s.paths.get_mut(1))
+                        .filter(|_| check_sdp(Some(&sdp)).is_ok())
+                    {
+                        p.sdp = Some(sdp);
+                        remembered.push(id);
+                    }
+                }
                 Action::Changed { id, state } => {
                     shown.push((id, state.fine));
                     self.notices.push(Notice::Status(id));

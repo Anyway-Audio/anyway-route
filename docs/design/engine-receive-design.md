@@ -30,8 +30,9 @@ touching anything.
 
 ## Not in this build
 
-Sending; merging two redundant paths (the stored subscription and the AES70 model carry two
-paths from the start, the engine runs the first and reports the second as not yet supported);
+Sending (since added); merging two redundant paths (the stored subscription and the AES70 model
+carried two paths from the start; this build ran the first only, and both are now played as one
+stream: [aes70.md](../aes70.md), "A second path");
 audio without multicast; the engine announcing itself for controllers to find (connect by
 address, as AES70 Explorer did with Primo Mobile's virtual amp); installing as a system
 service (so "the system restarts a crashed engine" waits; the engine is a program run in a

@@ -64,7 +64,7 @@ pub const PROVISIONAL: &[&str] = &[
     "GetMaxChannelsPerEndpoint answers one number for both directions, a subscription's 64; a send takes at most 8, and a ninth channel in a send's map is ParameterOutOfRange",
     "AddEndpoint does not use the stream mode it is given, in either direction: a subscription's comes from its description, a send's from its stored format",
     "a send has no second path: AddEndpoint of an output endpoint with a non-zero redundant set ID is ParameterOutOfRange",
-    "a second path's endpoint reads as its subscription's while both paths are played, Ready while the second path is down, and NotReady while it is not played; the flags 32 (second path not played), 128 (first path down) and 256 (second path down) are Anyway Route's own",
+    "with two paths, each path's endpoint reads as its subscription's while that path brings the stream, and Ready while it is down and the subscription receives on the other; a second path's endpoint reads NotReady while it is not played; the flags 32 (second path not played), 128 (first path down) and 256 (second path down) are Anyway Route's own",
     "an endpoint's counter set ID is its endpoint ID as four big-endian bytes; its counters have IDs 1 to 4",
     "a reset's offset is dropped when the counters are of another open of the send (they start from zero at each), and for one counter when it reads below its offset: a counter falls only at a reset or a reopen",
     "ResetEndpointCounterSet resets the whole set and does not use its second input",

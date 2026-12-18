@@ -2,7 +2,11 @@
 
 An open way to patch audio between AES67 devices and have the patch stay put.
 
-It is one of three open projects that fit together: [Paradiso](https://github.com/TheChaseFiore/paradiso) carries the audio (AES67), [Primo Mobile](https://github.com/TheChaseFiore/primo-mobile) is the control (AES70), and Anyway Route, built on both, is the patching.
+It is one of three open projects that fit together:
+
+- [Anyway Stream](https://github.com/Anyway-Audio/anyway-stream): AES67, the audio.
+- [Anyway Control](https://github.com/Anyway-Audio/anyway-control): AES70 (OCA), the control.
+- **Anyway Route** (this one): patching, built on both.
 
 AES67 says how audio is carried over a network. It does not say how a receiver is told what to listen to, or that it should remember. In practice that part comes from a closed product. Anyway Route is the open version of it:
 
@@ -16,7 +20,7 @@ Control is [AES70](https://www.aes.org/standards/) throughout, using the standar
 
 **The engine runs; the controller app does not exist yet.** The program `anyway-route` receives AES67 streams and plays them on one sound device, sends streams from one sound input device, is patched over AES70, remembers the patch in a file and gets each stream back by itself after a restart. What it does not do yet:
 
-- It sends only from a sound device's input; sending from the Mac sound card comes later. A send is refused on Wi-Fi, and on a link whose kind the system does not say, unless the engine is started with `--send-on-wifi` (then it is sent on the engine's own clock and marked high latency). On a wired link it is timed by PTP, in domain 0 unless started with `--domain <n>` (0 to 255, as Paradiso's own flag).
+- It sends only from a sound device's input; sending from the Mac sound card comes later. A send is refused on Wi-Fi, and on a link whose kind the system does not say, unless the engine is started with `--send-on-wifi` (then it is sent on the engine's own clock and marked high latency). On a wired link it is timed by PTP, in domain 0 unless started with `--domain <n>` (0 to 255, as Anyway Stream's own flag).
 - **When it sends and is alone, it serves a PTP clock.** With a send enabled, on a wired link, and no other PTP clock heard in the chosen domain, Anyway Route serves a PTP clock in that domain at the lowest priority (priority1 and priority2 255) and yields to any other clock that appears. `--no-serve` turns that off (the engine then only follows, and its sends wait for another clock); `--send-own-clock` sends on the engine's own clock and serves none. An engine with no send enabled only follows.
 - A send enabled while a stream of the same PTP domain is being received does not serve until that stream is no longer joined (it is left, or the engine restarts): the clock the receive started only follows.
 - Sending has not been run against hardware yet ([docs/hardware-test-results.md](docs/hardware-test-results.md), "Sending: not yet run on hardware"). In particular no test has used the real thing for the refusal on a real Wi-Fi link, a send timed by a real PTP lock, or a real sound input device.
@@ -39,7 +43,9 @@ anyway-route devices                             # the output and input devices
 anyway-route run --interface <interface address> [--device <part of its name>] [--input-device <part of its name>] [--send-on-wifi] [--send-own-clock] [--second-interface <interface address>] [--patch <file>]
 ```
 
-Where the `anyway` command is installed, `anyway route devices` and `anyway route run ...` run the same program (`anyway` hands any command it does not know to the program `anyway-<command>`). Anyway Route was called Cielo until its first renamed release; what that changes for a saved patch file, for a controller script and for the environment variables is in the CHANGELOG, under "Renamed".
+Where the `anyway` command is installed, `anyway route devices` and `anyway route run ...` run the same program (`anyway` hands any command it does not know to the program `anyway-<command>`).
+
+Upgrading from Cielo (this program's earlier name): see the CHANGELOG, under "Renamed".
 
 `anyway-route run` names the outputs of a new patch from the sound device ("Out 1", "Out 2", ...) and its inputs from the input device ("In 1", "In 2", ...), gives a new patch one send of inputs 1 and 2 named after the computer, says where its patch file is and where AES70 listens (port 65000 unless `--port` says otherwise), and prints each line of its history as it happens, until Ctrl-C. `--device` and `--input-device` are saved to the patch when they differ from it. `--send-on-wifi`, `--send-own-clock` and `--second-interface` are for this run only, never saved. At Ctrl-C every send is withdrawn, so receivers are told at once that it went. Add `--dns-server <ip:port> --dns-domain <domain>` to find streams without multicast. The patch file is described in [docs/patch-file.md](docs/patch-file.md).
 
@@ -57,8 +63,8 @@ scripts/bench.py <interface address> history 20
 
 Anyway Route is built on two libraries:
 
-- [Paradiso](https://github.com/TheChaseFiore/paradiso): AES67 in Rust (PTP, RTP, discovery, sound devices).
-- [Primo Mobile](https://github.com/TheChaseFiore/primo-mobile): AES70 in Rust.
+- [Anyway Stream](https://github.com/Anyway-Audio/anyway-stream): AES67 in Rust (PTP, RTP, discovery, sound devices).
+- [Anyway Control](https://github.com/Anyway-Audio/anyway-control): AES70 in Rust.
 
 The designs the project is built from are in [docs/design](docs/design): the whole (engine, controller, written definition) and the engine's first build. What that build decided and left open is in [docs/engine-receive-open-items.md](docs/engine-receive-open-items.md).
 

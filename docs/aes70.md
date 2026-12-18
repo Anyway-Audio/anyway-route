@@ -102,25 +102,39 @@ refused.
 The engine receives both paths and plays them as one stream (Anyway Stream's
 `ReceiveSession::start_redundant`, receiver class A: the paths may differ in delay by up to
 10 ms): whichever copy of a packet comes first is played, so one path failing is not heard and
-loses nothing. The first path is the stream the subscription finds by name, as with one path;
-the second is the stored description of the second endpoint, which is not looked for on the
-network. Both come in on the engine's interface, or the second on `--second-interface` when the
-engine was started with it. The player's delay on two paths is fixed at the start, to cover the
-slower path (20 ms on top of the sound card's), and is not raised by late audio.
+loses nothing. The first path is the stream the subscription finds by name, as with one path.
+The second is, when the announcement the first path follows describes the stream twice (one
+description with `a=group:DUP`, as ST 2110-10 and RFC 7104 have it), that description's second
+section: a sender that moves its second path, or redescribes both, is followed, and the second
+path's description is stored once it brings the stream. Otherwise it is the stored second
+endpoint's address (group, port, source) with the rest (format, media clock offset, clock) taken
+from the first path's description as it is now, so that a sender that restarts with a new
+offset or payload type is joined on both again; a renamed stream keeps its second path. A
+second path whose sender moves it to another group without announcing both sections is not
+followed: it reads "path 2 down" until a controller changes it. Both come in on the engine's
+interface, or the second on `--second-interface` when the engine was started with it. The
+player's delay on two paths is fixed at the start, to cover the slower path (20 ms on top of the
+sound card's), and is not raised by late audio.
 
 The second path is not played, and the extension's flag 32 ("second path not played") says so
-with a history line giving the reason, when its stored description cannot be read or is for
-another name, or when Anyway Stream refuses the two as one stream (they differ in encoding,
-rate, channels, payload type, packet time or media clock offset, or share an address and port,
-or the second interface cannot be used); the first is then played alone. Adding, changing or
-removing a second path while the subscription is joined joins it again (a fade).
+with a history line giving the reason, when its stored description cannot be read, or when
+Anyway Stream refuses the two as one stream (they differ in format, or share an address and
+port, or an interface cannot be used: a second network whose interface has no address yet, say).
+The session then runs on the first path alone, or on the second alone when the first's interface
+cannot be used, and both are tried again after 5 s, then after twice the wait each time, at most
+every 60 s; when both are taken the session on one is replaced by the session on both (a fade)
+and the flag goes down ("second path played"). Adding, changing or removing a second path while
+the subscription is joined joins it again (a fade).
 
 While both are played, a path that has brought nothing for 1 s while the other brings the stream
-is said to be down (history "path 1 down" or "path 2 down"; flag 128 or 256), and back as soon as
-it brings the stream again. When neither brings it the subscription is missing, as with one path.
-The second path's endpoint reads as the subscription's while both are played, Ready while the
-second path is down, and NotReady while it is not played. The counters of the subscription are
-those of the stream played: a packet one path lost and the other brought is not lost.
+is said to be down (history "path 1 down" or "path 2 down", with ": what it brings disagrees with
+path N" when it brings packets the merge leaves out, another stream or copies whose bytes
+differ; flag 128 or 256), and back as soon as it brings the stream again. When neither brings it
+the subscription is missing, as with one path. Each path's endpoint reads as the subscription's
+while that path brings the stream, and Ready while it is down and the subscription receives on
+the other; the second path's endpoint reads NotReady while it is not played. The counters of
+the subscription are those of the stream played: a packet one path lost and the other brought
+is not lost.
 
 ### Limits
 
@@ -633,7 +647,7 @@ settles them. They may change:
 - GetMaxChannelsPerEndpoint answers one number for both directions, a subscription's 64; a send takes at most 8, and a ninth channel in a send's map is ParameterOutOfRange
 - AddEndpoint does not use the stream mode it is given, in either direction: a subscription's comes from its description, a send's from its stored format
 - a send has no second path: AddEndpoint of an output endpoint with a non-zero redundant set ID is ParameterOutOfRange
-- a second path's endpoint reads as its subscription's while both paths are played, Ready while the second path is down, and NotReady while it is not played; the flags 32 (second path not played), 128 (first path down) and 256 (second path down) are Anyway Route's own
+- with two paths, each path's endpoint reads as its subscription's while that path brings the stream, and Ready while it is down and the subscription receives on the other; a second path's endpoint reads NotReady while it is not played; the flags 32 (second path not played), 128 (first path down) and 256 (second path down) are Anyway Route's own
 - an endpoint's counter set ID is its endpoint ID as four big-endian bytes; its counters have IDs 1 to 4
 - a reset's offset is dropped when the counters are of another open of the send (they start from zero at each), and for one counter when it reads below its offset: a counter falls only at a reset or a reopen
 - ResetEndpointCounterSet resets the whole set and does not use its second input

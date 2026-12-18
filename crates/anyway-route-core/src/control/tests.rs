@@ -892,6 +892,7 @@ fn subscribers_are_told_of_endpoints_statuses_and_history() {
             stream: stream("Stream A"),
             key: "sap 192.0.2.10 1".to_string(),
             identity: None,
+            second: None,
         },
     );
     assert!(lock(&core).has_notices());

@@ -2437,14 +2437,14 @@ fn a_subscription_on_two_paths_rides_through_either_failing() {
             lines(&core)
         );
         assert_eq!(fine(&core), Some(Fine::Receiving));
-        // The second path's endpoint waits while it is down; the first's is the
+        // The endpoint of the path that is down waits (Ready); the other's is the
         // subscription's, which still receives.
-        let expect = if endpoint == 2 {
+        assert_eq!(
+            controller.status(served.transport, endpoint),
             EpState::Ready
-        } else {
-            EpState::Running
-        };
-        assert_eq!(controller.status(served.transport, endpoint), expect);
+        );
+        let other = 3 - endpoint;
+        assert_eq!(controller.status(served.transport, other), EpState::Running);
         card.until(DEADLINE, "back", || !is_down(&core));
         let back = format!("path {} back", leg + 1);
         assert!(
@@ -2462,5 +2462,65 @@ fn a_subscription_on_two_paths_rides_through_either_failing() {
         lines(&core)
     );
     drop(controller);
+    served.engine.stop();
+}
+
+#[test]
+fn a_second_path_announced_at_a_new_group_is_followed_and_stored() {
+    let Some(interface) = interface() else { return };
+    let groups = [
+        Ipv4Addr::new(239, 69, 252, 42),
+        Ipv4Addr::new(239, 69, 252, 43),
+    ];
+    let sender = TwoLegs::start(interface, "anyway-route engine moved path", groups, 5162);
+    let [first, second] = sender.streams.clone();
+    // The second path as stored before the sender moved it: another group.
+    let stale = StreamInfo {
+        destination: Ipv4Addr::new(239, 69, 252, 44),
+        ..second.clone()
+    };
+    let dir = Dir::new("moved-path");
+    let rt = runtime();
+    let core = dir.core(true);
+    lock(&core)
+        .add(0, unix_ms(), sub(&first.name, Some(first.to_sdp())))
+        .unwrap();
+    lock(&core)
+        .add_path(0, unix_ms(), 1, Some(stale.to_sdp()))
+        .unwrap();
+    let served = serve_with(
+        &rt,
+        &core,
+        interface,
+        no_sends(interface),
+        Lookup::Multicast,
+        SendRules::default(),
+    );
+    let mut card = Card::new(&served.sink);
+    card.until(DEADLINE, "receiving", || {
+        fine(&core) == Some(Fine::Receiving)
+    });
+    // The sender's announcement (one description, two sections) names the second path's
+    // group now: it is joined there, and stored once it brings the stream.
+    let stored_second = |core: &Shared| {
+        lock(core).patch().subscriptions[0].paths[1]
+            .sdp
+            .as_deref()
+            .and_then(|t| Sdp::parse(t).ok())
+            .and_then(|d| d.streams().into_iter().next())
+            .map(|s| s.destination)
+    };
+    card.until(2 * DEADLINE, "the new group stored", || {
+        stored_second(&core) == Some(groups[1])
+    });
+    card.until(DEADLINE, "both paths bring it", || {
+        let f = lock(&core).state(1).unwrap().flags;
+        !f.second_path_down && !f.first_path_down && !f.second_path_not_played
+    });
+    // And in the file (saved at most once a second per subscription).
+    let file = dir.0.join("patch.toml");
+    card.until(DEADLINE, "the file holds the new group", || {
+        std::fs::read_to_string(&file).is_ok_and(|t| t.contains("239.69.252.43"))
+    });
     served.engine.stop();
 }
