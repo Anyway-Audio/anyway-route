@@ -178,6 +178,17 @@ is written or looked for first.
 
 ### Added
 
+- **A subscription that resyncs says so** (Provisional; `docs/aes70.md`,
+  "Resyncing"): flag 512 of a subscription's state, set while it is
+  receiving when its playout jumped 3 times or more in the last 10 s, with
+  the history line `resyncing: N resyncs in the last 10 s`, and cleared
+  below that (`playing steadily again`) or when it stops receiving. States
+  is raised both ways, so a controller sees a stream that is received but
+  broken up without polling GetCounters. Found on ALSA's `null` device,
+  which has no clock: thousands of resyncs a minute with every packet
+  received, while the state said only receiving. In the core, resolver
+  rule 18 and `Flags::resyncing`.
+
 - **The engine announces itself by DNS-SD** (gate C-B-05), with
   `anyway-control-discovery` `=0.1.0-alpha.8` (feature `server-web`, over
   `anyway-dns`'s own responder beside the system's): OCP.1 over TCP as

@@ -53,6 +53,13 @@
 //!   version of it keeps its rank (when its key was first sighted). So one packet with a forged
 //!   origin hides the real announcement only while the forged one lasts (300 s after its last
 //!   packet), not until the real one changes.
+//! - **Rule 18, resyncing.** While a subscription is receiving, the playout's jumps (the
+//!   session's resync count, in each report) are counted over the last
+//!   [`RESYNCING_WINDOW_MS`], sampled once a second: [`RESYNCING_JUMPS`] or more set the flag
+//!   `resyncing`, said `resyncing: N resyncs in the last 10 s`; fewer clear it, said `playing
+//!   steadily again`. Leaving Receiving clears it with no line of its own (the new state's line
+//!   is said), and the count starts again. A new session's count, lower than the last, starts
+//!   the window again. Every packet may arrive while it is set: the fine state stays Receiving.
 //! - **Rule 14, a second path.** A subscription with two paths is joined on both, as one stream
 //!   sent twice (SMPTE ST 2022-7). The first path is the stream the rules above find. The second
 //!   is the second section for the same stream in the announcement the first follows (an
@@ -71,7 +78,7 @@
 //!   it again; when neither brings it the stream is missing (rule 9), and the paths' flags are
 //!   left as they were.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use anyway_stream_proto::sdp::{RefClock, Sdp, StreamInfo};
 
@@ -92,6 +99,12 @@ const CLOCK_CHANGED_MS: u64 = 10_000;
 /// Rule 9: how long a joined session is missing before it is left and joined again (and again
 /// as often while it stays missing), for an interface that went and came back.
 pub const REJOIN_MISSING_MS: u64 = 30_000;
+
+/// Rule 18: the jumps of a playout, within [`RESYNCING_WINDOW_MS`], that make a subscription
+/// that receives "resyncing".
+pub const RESYNCING_JUMPS: u64 = 3;
+/// Rule 18: the window the jumps are counted in.
+pub const RESYNCING_WINDOW_MS: u64 = 10_000;
 /// Rule 16: the most sources held; a new one past this is not looked at.
 pub const MAX_SOURCES: usize = 1024;
 /// Rule 14: how long one path of two brings nothing while the other brings the stream before
@@ -157,6 +170,9 @@ pub struct Flags {
     pub first_path_down: bool,
     /// Rule 14: the same for the second path.
     pub second_path_down: bool,
+    /// Rule 18: receiving, but the playout jumped [`RESYNCING_JUMPS`] times or more within the
+    /// last [`RESYNCING_WINDOW_MS`].
+    pub resyncing: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -369,6 +385,11 @@ struct Sub {
     shown: Option<(Fine, Flags)>,
     /// Lines to say at the end of this call.
     lines: Vec<String>,
+    /// Rule 18: the session's resync count, sampled at most once a second while receiving:
+    /// (time, count), oldest first, the first at or before the window's start.
+    resync_samples: VecDeque<(u64, u64)>,
+    /// Rule 18: the resync count when it last began receiving, the first sample's.
+    resync_base: Option<u64>,
 }
 
 /// A stored description counts only if it parses and is for the subscription's name: one for
@@ -403,6 +424,8 @@ impl Sub {
             ptp_locked: false,
             ptp_usable: false,
             rejoin_said: false,
+            resync_samples: VecDeque::new(),
+            resync_base: None,
             streak: None,
             clock_changed_until_ms: None,
             misfit_seen: None,
@@ -496,8 +519,55 @@ impl Sub {
 
     fn set_fine(&mut self, fine: Fine, line: impl Into<String>) {
         if self.state.fine != fine || self.shown.is_none() {
+            if fine == Fine::Receiving && self.state.fine != Fine::Receiving {
+                // Rule 18: counted from here.
+                self.resync_samples.clear();
+                self.resync_base = Some(self.state.counters[3]);
+            }
             self.state.fine = fine;
             self.say(line);
+        }
+        if fine != Fine::Receiving {
+            // Rule 18: the new state says why; the count starts again when it receives.
+            self.state.flags.resyncing = false;
+            self.resync_samples.clear();
+        }
+    }
+
+    /// Rule 18: the session's resync count, read at `now`: the flag set when the playout jumped
+    /// [`RESYNCING_JUMPS`] times or more within about the last [`RESYNCING_WINDOW_MS`] (at
+    /// most a second more: the count is sampled once a second), cleared below that.
+    fn resyncs_seen(&mut self, now: u64, count: u64) {
+        if self.state.fine != Fine::Receiving {
+            return;
+        }
+        let samples = &mut self.resync_samples;
+        // A new session counts from zero.
+        if samples.back().is_some_and(|&(_, last)| count < last) {
+            samples.clear();
+        }
+        if samples.is_empty() {
+            let base = self.resync_base.take().unwrap_or(count).min(count);
+            samples.push_back((now, base));
+        }
+        if samples
+            .back()
+            .is_none_or(|&(at, _)| now >= at.saturating_add(1_000))
+        {
+            samples.push_back((now, count));
+        }
+        while samples.len() > 1 && samples[1].0.saturating_add(RESYNCING_WINDOW_MS) <= now {
+            samples.pop_front();
+        }
+        let jumps = count - samples.front().map_or(count, |&(_, base)| base.min(count));
+        let on = jumps >= RESYNCING_JUMPS;
+        if on != self.state.flags.resyncing {
+            self.state.flags.resyncing = on;
+            self.say(if on {
+                format!("resyncing: {jumps} resyncs in the last 10 s")
+            } else {
+                "playing steadily again".to_string()
+            });
         }
     }
 
@@ -1523,6 +1593,7 @@ impl Resolver {
         };
         sub.state.delay_ms = report.delay_ms;
         sub.state.counters = report.counters;
+        sub.resyncs_seen(now_ms, report.counters[3]);
         if sub.joined.is_none() {
             return self.finish(acts);
         }

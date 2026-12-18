@@ -1680,6 +1680,23 @@ fn a_name_conflict_is_flag_64() {
     assert_eq!(extension::state_entry(&s, Some(&state)).flags, 64);
 }
 
+#[test]
+fn resyncing_is_flag_512() {
+    let s = sub(1, "Stream A", &[(1, 1)], None);
+    let state = crate::resolve::State {
+        fine: crate::resolve::Fine::Receiving,
+        flags: crate::resolve::Flags {
+            resyncing: true,
+            ..Default::default()
+        },
+        last_heard_unix_ms: None,
+        delay_ms: None,
+        counters: [0, 0, 0, 40],
+    };
+    let entry = extension::state_entry(&s, Some(&state));
+    assert_eq!((entry.fine, entry.flags), (3, 512), "receiving, resyncing");
+}
+
 // The send side: sends as output endpoints, the inputs as input ports.
 
 /// A core on a new patch with four outputs and ten inputs, and no default send (no computer

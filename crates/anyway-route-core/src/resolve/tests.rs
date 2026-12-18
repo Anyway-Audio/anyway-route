@@ -2205,19 +2205,20 @@ fn a_call_that_changes_nothing_returns_nothing() {
     assert!(sim.device(true).is_empty());
     assert!(sim.lost(99).is_empty());
     assert!(sim.report(9, playing()).is_empty());
-    // Counters and delay are read through state(), not announced.
+    // Counters and delay are read through state(), not announced (two resyncs: fewer than
+    // rule 18's three).
     let acts = sim.report(
         1,
         Report {
             delay_ms: Some(3.5),
-            counters: [1, 2, 3, 4],
+            counters: [1, 2, 3, 2],
             ..playing()
         },
     );
     assert!(acts.is_empty());
     let state = sim.r.state(1).unwrap();
     assert_eq!(state.delay_ms, Some(3.5));
-    assert_eq!(state.counters, [1, 2, 3, 4]);
+    assert_eq!(state.counters, [1, 2, 3, 2]);
     assert_eq!(state.last_heard_unix_ms, None);
 }
 
@@ -2569,4 +2570,113 @@ fn missing_for_thirty_seconds_is_joined_again_every_thirty_seconds_said_once() {
     let acts = sim.report(1, silent_for(30_001));
     assert_eq!(joins(&acts).len(), 1);
     assert!(said(&acts, 1).unwrap().contains("joining again"));
+}
+
+// Rule 18: resyncing
+
+/// Playing, with the session's resync count at `resyncs`.
+fn resyncs(resyncs: u64) -> Report {
+    Report {
+        counters: [0, 0, 0, resyncs],
+        ..playing()
+    }
+}
+
+/// Subscription 1 receiving its stored stream from time 0.
+fn receiving() -> Sim {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let mut sim = sim(&[sub(1, "Desk Mix", Some(&s))]);
+    sim.now = 100;
+    sim.report(1, resyncs(0));
+    assert_eq!(sim.fine(1), Fine::Receiving);
+    sim
+}
+
+#[test]
+fn three_resyncs_in_ten_seconds_say_resyncing_and_a_quiet_ten_seconds_clear_it() {
+    let mut sim = receiving();
+    // One, then a second, 2 s apart: a step now and then is not resyncing.
+    for (at, count) in [(1_000, 1), (3_000, 2)] {
+        sim.now = at;
+        let acts = sim.report(1, resyncs(count));
+        assert!(acts.is_empty(), "{acts:?}");
+        assert!(!sim.flags(1).resyncing);
+    }
+    // A third within 10 s of the first.
+    sim.now = 5_000;
+    let acts = sim.report(1, resyncs(3));
+    assert!(sim.flags(1).resyncing);
+    assert_eq!(
+        said(&acts, 1),
+        Some("resyncing: 3 resyncs in the last 10 s")
+    );
+    assert_eq!(
+        sim.fine(1),
+        Fine::Receiving,
+        "still receiving: every packet comes"
+    );
+    // More, still resyncing: said once.
+    for (i, at) in (6_000..12_000).step_by(100).enumerate() {
+        sim.now = at;
+        let acts = sim.report(1, resyncs(4 + i as u64 * 5));
+        assert!(acts.is_empty(), "{acts:?}");
+        assert!(sim.flags(1).resyncing);
+    }
+    // Then none more: 10 s later, fewer than 3 in the window.
+    let last = 4 + 59 * 5;
+    let mut cleared = None;
+    for at in (12_000..30_000).step_by(100) {
+        sim.now = at;
+        let acts = sim.report(1, resyncs(last));
+        if let Some(line) = said(&acts, 1) {
+            assert_eq!(line, "playing steadily again");
+            cleared = Some(at);
+            break;
+        }
+        assert!(sim.flags(1).resyncing, "at {at}");
+    }
+    let cleared = cleared.expect("cleared");
+    assert!(
+        (21_000..=23_000).contains(&cleared),
+        "about 10 s after the last: {cleared}"
+    );
+    assert!(!sim.flags(1).resyncing);
+}
+
+#[test]
+fn the_resync_storm_measured_on_a_device_with_no_clock_says_resyncing_within_a_second() {
+    // 4498 resyncs in 20 s, read every 100 ms.
+    let mut sim = receiving();
+    let mut flagged = None;
+    for tick in 1..=200u64 {
+        sim.now = 100 + tick * 100;
+        sim.report(1, resyncs(tick * 4498 / 200));
+        if sim.flags(1).resyncing && flagged.is_none() {
+            flagged = Some(sim.now);
+        }
+    }
+    assert!(flagged.unwrap() <= 1_100, "{flagged:?}");
+}
+
+#[test]
+fn resyncing_is_cleared_without_a_line_when_receiving_stops_and_counts_anew_after() {
+    let mut sim = receiving();
+    for (at, count) in [(1_000, 1), (1_500, 2), (2_000, 3)] {
+        sim.now = at;
+        sim.report(1, resyncs(count));
+    }
+    assert!(sim.flags(1).resyncing);
+    // No packets for 3 s: missing (rule 9), and not resyncing.
+    sim.now = 5_000;
+    sim.report(1, silent_for(3_000));
+    sim.at(5_100);
+    assert_ne!(sim.fine(1), Fine::Receiving);
+    assert!(!sim.flags(1).resyncing);
+    // Back, in a new session whose count starts again: one jump is not three.
+    sim.now = 6_000;
+    sim.report(1, resyncs(0));
+    sim.now = 6_500;
+    sim.report(1, resyncs(1));
+    assert_eq!(sim.fine(1), Fine::Receiving);
+    assert!(!sim.flags(1).resyncing);
 }
