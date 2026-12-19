@@ -34,7 +34,12 @@ pub const EXIT_HUNG: i32 = 70;
 const LOOK: Duration = Duration::from_secs(1);
 
 /// Why the program is hung, or None. Ages in milliseconds.
-pub fn judge(engine_alive: bool, engine_age_ms: u64, main_age_ms: u64, limit_ms: u64) -> Option<String> {
+pub fn judge(
+    engine_alive: bool,
+    engine_age_ms: u64,
+    main_age_ms: u64,
+    limit_ms: u64,
+) -> Option<String> {
     if !engine_alive {
         return Some("the engine thread has ended".to_string());
     }
@@ -57,7 +62,12 @@ pub fn judge(engine_alive: bool, engine_age_ms: u64, main_age_ms: u64, limit_ms:
 #[derive(Clone, Default)]
 pub struct Notify {
     #[cfg(unix)]
-    to: Option<Arc<(std::os::unix::net::UnixDatagram, std::os::unix::net::SocketAddr)>>,
+    to: Option<
+        Arc<(
+            std::os::unix::net::UnixDatagram,
+            std::os::unix::net::SocketAddr,
+        )>,
+    >,
     /// Half of `$WATCHDOG_USEC`, when systemd asks for keep-alives from this process.
     keep_alive: Option<Duration>,
 }
@@ -154,7 +164,11 @@ pub struct Watchdog {
 impl Watchdog {
     /// Starts the thread, when there is something to do: a limit to hold (`limit`, None for
     /// `--watchdog 0`), or systemd's keep-alives to send.
-    pub fn start(limit: Option<Duration>, notify: Notify, clock: Clock) -> std::io::Result<Watchdog> {
+    pub fn start(
+        limit: Option<Duration>,
+        notify: Notify,
+        clock: Clock,
+    ) -> std::io::Result<Watchdog> {
         let watched = Arc::new(Watched {
             armed: Mutex::new(None),
             main_beat: AtomicU64::new(clock.now_ms()),
@@ -242,9 +256,16 @@ mod tests {
     #[test]
     fn a_stale_heartbeat_or_an_ended_thread_is_a_hang() {
         assert_eq!(judge(true, 100, 100, 30_000), None);
-        assert_eq!(judge(true, 30_000, 30_000, 30_000), None, "at the limit is not past it");
+        assert_eq!(
+            judge(true, 30_000, 30_000, 30_000),
+            None,
+            "at the limit is not past it"
+        );
         let why = judge(true, 31_000, 0, 30_000).unwrap();
-        assert!(why.contains("engine's pass") && why.contains("31 s"), "{why}");
+        assert!(
+            why.contains("engine's pass") && why.contains("31 s"),
+            "{why}"
+        );
         let why = judge(true, 0, 45_000, 30_000).unwrap();
         assert!(why.contains("main loop"), "{why}");
         let why = judge(false, 0, 0, 30_000).unwrap();

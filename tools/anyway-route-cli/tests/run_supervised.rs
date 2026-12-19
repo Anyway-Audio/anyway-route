@@ -83,7 +83,10 @@ fn a_pinned_engine_needs_its_patch_file() {
     ]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
-    assert!(stderr.contains("--pinned: there is no patch file"), "{stderr}");
+    assert!(
+        stderr.contains("--pinned: there is no patch file"),
+        "{stderr}"
+    );
     assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0, "nothing written");
     let _ = std::fs::remove_dir_all(&d);
 }

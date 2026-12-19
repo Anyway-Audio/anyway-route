@@ -2546,7 +2546,11 @@ fn the_heartbeat_is_fresh_while_running_and_the_thread_is_marked_ended_at_stop()
     // Longer than the beat's age may be at the end: it went round after the start.
     std::thread::sleep(Duration::from_millis(2_500));
     assert!(beat.alive());
-    assert!(beat.age_ms() < 2_000, "the pass last went round {} ms ago", beat.age_ms());
+    assert!(
+        beat.age_ms() < 2_000,
+        "the pass last went round {} ms ago",
+        beat.age_ms()
+    );
     engine.stop();
     assert!(!beat.alive(), "the thread ended");
 }

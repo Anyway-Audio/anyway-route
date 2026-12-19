@@ -321,20 +321,30 @@ fn a_damaged_patch_is_read_from_its_previous_copy_set_aside_and_saved_again() {
     let d = Dir::new("recover");
     {
         let mut c = open(&d);
-        c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None)).unwrap();
+        c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None))
+            .unwrap();
         // The second save leaves the first subscription in .previous.
-        c.add(2, 2_000, sub(2, "Stream B", &[(2, 1)], None)).unwrap();
+        c.add(2, 2_000, sub(2, "Stream B", &[(2, 1)], None))
+            .unwrap();
     }
     fs::write(d.file(), b"version = 2\n[[damaged").unwrap();
     let mut c = open(&d);
-    let names: Vec<&str> = c.patch().subscriptions.iter().map(|s| s.name.as_str()).collect();
+    let names: Vec<&str> = c
+        .patch()
+        .subscriptions
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
     assert_eq!(names, ["Stream A"], "the previous copy's patch");
     let lines: Vec<String> = c.history().since(0).into_iter().map(|e| e.line).collect();
     let said = lines
         .iter()
         .find(|l| l.starts_with("the patch file could not be read"))
         .unwrap_or_else(|| panic!("{lines:?}"));
-    assert!(said.contains("patch.toml.previous") && said.contains("damaged"), "{said}");
+    assert!(
+        said.contains("patch.toml.previous") && said.contains("damaged"),
+        "{said}"
+    );
     assert_eq!(
         fs::read(d.0.join("patch.toml.damaged")).unwrap(),
         b"version = 2\n[[damaged"

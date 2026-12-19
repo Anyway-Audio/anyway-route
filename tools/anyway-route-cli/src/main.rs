@@ -19,9 +19,9 @@ use anyway_control_net::web::OriginPolicy;
 use anyway_control_net::web::{OriginList, WebOptions};
 use anyway_route::core::control;
 use anyway_route::core::core::{lock, Core, NewPatch, Shared};
+use anyway_route::core::patch::Patch;
 use anyway_route::core::resolve::RETRY_MS;
 use anyway_route::core::send_state::{SendClock, SendRules};
-use anyway_route::core::patch::Patch;
 use anyway_route::core::store::{
     adopt_legacy_patch, default_path, legacy_default_path, Loaded, Mode, Store,
 };
@@ -1202,12 +1202,12 @@ fn run(run: Run) -> Result<(), String> {
     // Without --patch or --state-dir, a patch file kept where Cielo kept it (this program's old
     // name) is copied to the new place once, and the old file is left alone. Said in the start
     // lines. Not in a mode that writes nothing.
-    let legacy_note = if run.patch.is_none() && run.state_dir.is_none() && storage.mode == Mode::Normal
-    {
-        bring_legacy_patch_forward(&storage.patch, legacy_default_path().as_deref())
-    } else {
-        None
-    };
+    let legacy_note =
+        if run.patch.is_none() && run.state_dir.is_none() && storage.mode == Mode::Normal {
+            bring_legacy_patch_forward(&storage.patch, legacy_default_path().as_deref())
+        } else {
+            None
+        };
     if storage.mode == Mode::Pinned && !storage.patch.exists() {
         let mut previous = storage.patch.as_os_str().to_owned();
         previous.push(".previous");
@@ -1266,7 +1266,9 @@ fn run(run: Run) -> Result<(), String> {
                     "interface {}: its address changed from {at} to {to}; starting the engine again on it",
                     run.interface
                 );
-                program.notify.send(&format!("STATUS=starting again on {to}"));
+                program
+                    .notify
+                    .send(&format!("STATUS=starting again on {to}"));
                 address = Some(to);
                 carried = patch;
             }
@@ -1309,7 +1311,10 @@ fn wait_for_address(
             return Ok(None);
         }
         if let Some(a) = interface::resolve(arg, &listing()) {
-            println!("interface {arg}: {a} is there after {} s", (program.clock.now_ms() - began) / 1000);
+            println!(
+                "interface {arg}: {a} is there after {} s",
+                (program.clock.now_ms() - began) / 1000
+            );
             return Ok(Some(a));
         }
         if program.clock.now_ms() - began >= wait_s * 1000 {

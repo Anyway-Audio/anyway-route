@@ -523,7 +523,9 @@ fn read_patch(path: &Path) -> Read {
     match parsed {
         Ok((p, was)) => Read::Patch(p, was, text),
         Err(ReadError::Newer(_)) => unreachable!("returned above"),
-        Err(ReadError::Contradicts(why)) => Read::Damaged(format!("{at} contradicts itself: {why}")),
+        Err(ReadError::Contradicts(why)) => {
+            Read::Damaged(format!("{at} contradicts itself: {why}"))
+        }
         Err(ReadError::Syntax(e)) => Read::Damaged(format!("cannot parse {at}: {e}")),
     }
 }
@@ -547,7 +549,10 @@ pub fn crc32(bytes: &[u8]) -> u32 {
 
 /// The line a save ends the file with, over `text` (which ends with a newline).
 fn checksum_line(text: &str) -> String {
-    format!("{CHECKSUM_PREFIX}{:08x}{CHECKSUM_NOTE}\n", crc32(text.as_bytes()))
+    format!(
+        "{CHECKSUM_PREFIX}{:08x}{CHECKSUM_NOTE}\n",
+        crc32(text.as_bytes())
+    )
 }
 
 /// Ok when the file's last line is no checksum line, or is one that matches the lines above
@@ -1216,7 +1221,10 @@ endpoint = 3
         fs::create_dir(d.0.join("patch.toml.previous")).unwrap();
         assert!(s.save(&sample()).is_err());
         assert_eq!(fs::read(d.file()).unwrap(), old);
-        assert!(!d.0.join("patch.toml.tmp").exists(), "a failed save leaves no temporary");
+        assert!(
+            !d.0.join("patch.toml.tmp").exists(),
+            "a failed save leaves no temporary"
+        );
     }
 
     #[test]
@@ -1233,7 +1241,10 @@ endpoint = 3
         let last = text.lines().last().unwrap();
         assert!(last.starts_with(CHECKSUM_PREFIX), "{text}");
         let body = &text[..text.len() - last.len() - 1];
-        assert!(last.contains(&format!("{:08x}", crc32(body.as_bytes()))), "{last}");
+        assert!(
+            last.contains(&format!("{:08x}", crc32(body.as_bytes()))),
+            "{last}"
+        );
         assert!(check_checksum(&text).is_ok());
         // An earlier engine's TOML reader reads the line as a comment: the patch is the same.
         assert_eq!(toml::from_str::<Patch>(&text).unwrap(), sample());
