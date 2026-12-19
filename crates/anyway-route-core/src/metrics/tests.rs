@@ -334,7 +334,10 @@ fn each_receive_has_duplicates_and_silence_and_each_send_its_failures() {
         value(&s, "anyway_route_send_packets_failed_total", &send),
         Some(3.0)
     );
-    assert_eq!(value(&s, "anyway_route_send_late_total", &send), Some(5.0));
+    assert_eq!(
+        value(&s, "anyway_route_send_packets_late_total", &send),
+        Some(5.0)
+    );
     assert_eq!(
         value(&s, "anyway_route_send_resyncs_total", &send),
         Some(2.0)
@@ -387,6 +390,17 @@ fn series_stay_within_the_patch_s_limits() {
                 id,
                 fine: Some(Fine::Receiving),
                 headroom_ms: Some(1.0),
+                counts: Counts {
+                    received: u64::MAX,
+                    lost: u64::MAX,
+                    late: u64::MAX,
+                    reordered: u64::MAX,
+                    duplicates: u64::MAX,
+                    resyncs: u64::MAX,
+                    dropouts: u64::MAX,
+                    dropout_ms: u64::MAX,
+                },
+                missing_total: u64::MAX,
                 ..Default::default()
             })
             .collect(),
@@ -402,4 +416,8 @@ fn series_stay_within_the_patch_s_limits() {
     let s = parse_strict(&text);
     assert!(s.len() < 1_000, "{} series", s.len());
     assert!(text.len() < 64 * 1024, "{} bytes", text.len());
+    assert!(
+        !text.contains("anyway_route_uptime_seconds"),
+        "not set: left out"
+    );
 }

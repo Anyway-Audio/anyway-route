@@ -2,7 +2,7 @@
 
 `anyway-route run --metrics <port>` serves the engine's metrics in the Prometheus text format
 (version 0.0.4) at `http://<--interface address>:<port>/metrics`. It is **off unless asked for**.
-`curl http://<engine>.local:9100/metrics` shows them; a Prometheus server scrapes them; no
+`curl http://<engine>.local:<port>/metrics` shows them; a Prometheus server scrapes them; no
 library is needed on either side (the engine writes the text itself).
 
 [prometheus-alerts.yml](prometheus-alerts.yml) holds example alert rules.
@@ -34,8 +34,8 @@ There is no login, as for control: anyone the rules let in can read the metrics.
 
 Every figure is one the engine already keeps (the receive counts, the send reports, the health
 figures); a scrape reads them once and allocates only the text. Nothing is added to the packet
-path. A patch holds at most 32 subscriptions and 16 sends, so the series are bounded: about 15
-per subscription and 5 per send, about 45 fixed (about 600 in all at the most, under 64 KiB). Label
+path. A patch holds at most 32 subscriptions and 16 sends, so the series are bounded: about 21
+per subscription (8 of them the one-hot `state`) and 5 per send, about 45 fixed (about 800 in all at the most, under 64 KiB). Label
 values are endpoint numbers or fixed sets, never free text, unless `--metrics-names` is given.
 
 **Labels carry no private data by default.** A subscription or send is labelled by its endpoint
@@ -48,7 +48,7 @@ out. `--metrics-names` adds `anyway_route_subscription_info{subscription,name}`,
 
 Counters count since the engine started unless said, and fall to zero only at a restart (a send's
 since it was last opened, so a send that reopens looks like a counter reset, which `rate()` and
-`increase()` handle). A value not known is left out, not written as 0.
+`increase()` handle). A value not known (a clock offset, a headroom, the uptime when nothing set it) is left out, not written as 0; a send's counts are 0 until its first report. `anyway_route_send_packets_sent` was a gauge in earlier builds and is now the counter `anyway_route_send_packets_sent_total`: a dashboard using the old name needs the new one. A send's counts move only when the runner reports, so they step rather than climb smoothly.
 
 ### Per receive (label `subscription`)
 
@@ -76,7 +76,7 @@ since it was last opened, so a send that reopens looks like a counter reset, whi
 | `anyway_route_send_sending` | gauge | 1 while sending |
 | `anyway_route_send_packets_sent_total` | counter | Packets sent since it was last opened |
 | `anyway_route_send_packets_failed_total` | counter | Packets that failed to leave |
-| `anyway_route_send_late_total` | counter | Packets the source had too little audio for (late sends: the capture did not deliver in time) |
+| `anyway_route_send_packets_late_total` | counter | Packets the source had too little audio for (late sends: the capture did not deliver in time) |
 | `anyway_route_send_resyncs_total` | counter | Times the send jumped its position to the clock's |
 
 ### Clock
@@ -91,9 +91,7 @@ since it was last opened, so a send that reopens looks like a counter reset, whi
 | `anyway_route_clock_jitter_seconds` | gauge | RMS scatter of the leader's Sync arrivals; only when following and locked |
 | `anyway_route_clock_leader_changes_total` | counter | Changes of the leader followed |
 
-"Locked or following" is `clock_locked` together with `clock_role`: following and locked is
-`clock_locked == 1` with `role="following"`; following and not locked is the clock still
-settling.
+Read `clock_locked` with `clock_role`: `role="following"` and `clock_locked == 1` is following a leader and locked; `role="following"` with `clock_locked == 0` is still settling; `role="leading"` is serving time.
 
 ### Engine
 
@@ -101,8 +99,8 @@ settling.
 |---|---|---|
 | `anyway_route_info` | gauge | Label `version`; always 1 |
 | `anyway_route_uptime_seconds` | gauge | Seconds since the program started |
-| `anyway_route_start_time_seconds` | gauge | When it started (Unix seconds). A change is a restart: `changes(anyway_route_start_time_seconds[1h])` counts them, whether the watchdog, systemd or a person restarted it |
-| `anyway_route_patch_state` | gauge | Label `state`: 1 for ok, recovered (read from its previous copy) or unreadable (an empty patch) |
+| `anyway_route_start_time_seconds` | gauge | When it started (Unix seconds). A change is a restart: `changes(anyway_route_start_time_seconds[1h])` counts them, whether the watchdog, systemd or a person restarted it. On a device with no battery clock the start time can be a stale or 1970 time that repeats, so pair it with `anyway_route_uptime_seconds` (the rules do). Uptime is monotonic and does not count a suspend |
+| `anyway_route_patch_state` | gauge | Read from the patch alerts (back to ok when one clears). Label `state`: 1 for ok, recovered (read from its previous copy) or unreadable (an empty patch) |
 | `anyway_route_patch_mode` | gauge | Label `mode`: 1 for normal, read_only or pinned |
 | `anyway_route_alerts` | gauge | Labels `kind`, `level`: alerts raised now |
 | `anyway_route_alerts_raised_total` | counter | Label `kind`: alerts raised |
@@ -113,8 +111,6 @@ memory, and writes no state for it); the start time is the record of one.
 
 ## Alerts
 
-The rules in [prometheus-alerts.yml](prometheus-alerts.yml) are the same conditions the engine
-raises for its page, written for a Prometheus server: silence, an unlocked clock, packet loss,
-low headroom, an unreadable patch, a restart, send failures. They are examples: the thresholds
+The rules in [prometheus-alerts.yml](prometheus-alerts.yml) are written for a Prometheus server: the engine's own fail alerts (`anyway_route_healthy`), silence, an unlocked clock, packet loss (lost over received, 0.1 %), low headroom, an unreadable patch, a restart, send failures. They are examples: the thresholds
 (0.1 % loss over 5 minutes, 0.5 ms headroom) are starting points to tune for the link. Check
 them with `promtool check rules docs/prometheus-alerts.yml`.

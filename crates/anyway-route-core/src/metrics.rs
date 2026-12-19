@@ -504,8 +504,8 @@ pub fn format(snap: &Snapshot) -> String {
                 |s| s.failed,
             ),
             (
-                "anyway_route_send_late_total",
-                "Packets the source had too little audio for (sent late, or as silence) since the send was last opened.",
+                "anyway_route_send_packets_late_total",
+                "Packets the source had too little audio for (the capture was late; they went out with silence) since the send was last opened.",
                 |s| s.source_gaps,
             ),
             (
@@ -522,22 +522,25 @@ pub fn format(snap: &Snapshot) -> String {
         }
     }
 
-    o.family(
-        "anyway_route_uptime_seconds",
-        "gauge",
-        "Seconds since the program started.",
-    );
-    o.sample("anyway_route_uptime_seconds", "", snap.uptime_seconds);
-    o.family(
-        "anyway_route_start_time_seconds",
-        "gauge",
-        "When the program started, in seconds since the Unix epoch: a change is a restart.",
-    );
-    o.sample(
-        "anyway_route_start_time_seconds",
-        "",
-        snap.start_time_seconds,
-    );
+    // Set by whoever serves the text; left out while they are not.
+    if snap.start_time_seconds != 0 {
+        o.family(
+            "anyway_route_uptime_seconds",
+            "gauge",
+            "Seconds since the program started.",
+        );
+        o.sample("anyway_route_uptime_seconds", "", snap.uptime_seconds);
+        o.family(
+            "anyway_route_start_time_seconds",
+            "gauge",
+            "When the program started, in seconds since the Unix epoch: a change is a restart.",
+        );
+        o.sample(
+            "anyway_route_start_time_seconds",
+            "",
+            snap.start_time_seconds,
+        );
+    }
     o.family(
         "anyway_route_patch_state",
         "gauge",
