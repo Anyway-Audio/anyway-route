@@ -76,16 +76,16 @@ fn t(secs: u64) -> TaiTime {
 
 #[test]
 fn flags_read_prefixes_origins_and_registries() {
-    assert!(parse_prefix("10.1.0.0/16")
+    assert!(parse_prefix("198.51.0.0/16")
         .unwrap()
-        .contains("10.1.2.3".parse().unwrap()));
-    assert!(parse_prefix("10.1.2.3")
+        .contains("198.51.100.3".parse().unwrap()));
+    assert!(parse_prefix("198.51.100.3")
         .unwrap()
-        .contains("10.1.2.3".parse().unwrap()));
-    assert!(!parse_prefix("10.1.2.3")
+        .contains("198.51.100.3".parse().unwrap()));
+    assert!(!parse_prefix("198.51.100.3")
         .unwrap()
-        .contains("10.1.2.4".parse().unwrap()));
-    assert!(parse_prefix("10.1.0.0/33").is_err());
+        .contains("198.51.100.4".parse().unwrap()));
+    assert!(parse_prefix("198.51.100.0/33").is_err());
     assert!(parse_prefix("ten/8").is_err());
     assert_eq!(parse_origin("*").unwrap(), "*");
     assert_eq!(
@@ -159,13 +159,13 @@ fn a_head_is_read_under_the_host_origin_and_size_rules() {
     );
     assert_eq!(read_head("GET / HTTP/1.1", &o), Err(400));
     assert_eq!(
-        read_head("GET / HTTP/1.1\r\nHost: a.local\r\nHost: b.local", &o),
+        read_head("GET / HTTP/1.1\r\nHost: 192.0.2.10\r\nHost: 192.0.2.11", &o),
         Err(400)
     );
     assert_eq!(
         read_head(
             &format!(
-                "POST / HTTP/1.1\r\nHost: a.local\r\nContent-Length: {}",
+                "POST / HTTP/1.1\r\nHost: 192.0.2.10\r\nContent-Length: {}",
                 MAX_BODY_BYTES + 1
             ),
             &o
@@ -174,26 +174,26 @@ fn a_head_is_read_under_the_host_origin_and_size_rules() {
     );
     assert_eq!(
         read_head(
-            "POST / HTTP/1.1\r\nHost: a.local\r\nTransfer-Encoding: chunked",
+            "POST / HTTP/1.1\r\nHost: 192.0.2.10\r\nTransfer-Encoding: chunked",
             &o
         ),
         Err(411)
     );
     assert_eq!(
         read_head(
-            "POST / HTTP/1.1\r\nHost: a.local\r\nContent-Length: 1\r\nContent-Length: 2",
+            "POST / HTTP/1.1\r\nHost: 192.0.2.10\r\nContent-Length: 1\r\nContent-Length: 2",
             &o
         ),
         Err(400)
     );
-    assert_eq!(read_head("GET * HTTP/1.1\r\nHost: a.local", &o), Err(400));
+    assert_eq!(read_head("GET * HTTP/1.1\r\nHost: 192.0.2.10", &o), Err(400));
     // Every page, when asked for.
     let any = Options {
         cors: Cors::Any,
         ..Options::default()
     };
     assert!(read_head(
-        "GET / HTTP/1.1\r\nHost: a.local\r\nOrigin: http://x.example",
+        "GET / HTTP/1.1\r\nHost: 192.0.2.10\r\nOrigin: http://x.example",
         &any
     )
     .is_ok());
