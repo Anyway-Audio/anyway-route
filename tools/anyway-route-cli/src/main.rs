@@ -1095,6 +1095,7 @@ async fn start_server(
         .collect();
     let names_core = core.clone();
     let keys_core = core.clone();
+    let refused_core = core.clone();
     let announcement = dnssd.map(|d| {
         d.announce(
             &listeners,
@@ -1103,6 +1104,7 @@ async fn start_server(
                 (name, control::MODEL.to_string())
             },
             move || anyway_keys(&lock(&keys_core)),
+            move |why| lock(&refused_core).keys_refused(clock.now().1, why),
         )
     });
     let run = served.server.run();

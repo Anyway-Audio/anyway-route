@@ -82,13 +82,18 @@ The engine announces itself by DNS-SD (multicast DNS), with anyway-control-disco
 TCP as `_oca._tcp` and the core listener as `_ocaws._tcp` (path `/`), under its device name,
 followed when the name changes. Both carry the device core's TXT keys (see the register):
 `anyway=1`; `aid=`, the device ID (the `device-id` file); `caps=`, the capability bits
-GetDeviceInfo gives; `st=`, the state bits (bit 1, locked, while the engine is pinned); and
-`fw=`, the firmware version as `major.minor.build`: the program's major and minor version and
-the build number, `ANYWAY_BUILD` when it was built (a CI build number), else 0. The full
+GetDeviceInfo gives; `st=`, the state bits GetDeviceInfo gives (bit 1, locked, while the
+engine is pinned; bit 3, the store fell back, while the patch file was read from its previous
+copy or could not be read); and `fw=`, the firmware version as `major.minor.build`: the
+program's major and minor version and the build number, `ANYWAY_BUILD` when it was built. The
+repository's CI and publish workflows set it to the workflow's run number
+(`GITHUB_RUN_NUMBER`); a local build has none, and says 0. The full
 version, pre-release included (`0.1.0-alpha.1`), is the device manager's version and
 `anyway-route --version`. The keys are read every second and, when the state or capability bits
 change, the records are updated in place (anyway-control-discovery's `set_anyway`: no goodbye,
-at most ten updates a minute, the latest winning). It also browses for the other AES70 devices on the
+at most ten updates a minute, the latest winning). Keys the announcer refuses (a `fw=` not
+`major.minor.build`), or a record it could not write, raise alert 14 (keys not announced), which
+stands until good keys go out. It also browses for the other AES70 devices on the
 network (GetDevicesFound, below). `--no-announce` turns both off.
 
 ### anyway.local
@@ -561,7 +566,7 @@ The device info (GetDeviceInfo, and the DeviceInfo property):
 | Core version | u16 | The version of the device core: 1 |
 | Device ID | 16 bytes | The device's ID (below) |
 | Capabilities | u32 | The capability bits: on the engine 0 (sends), 1 (receives), 2 (follows streams by name), 4 (AnywayEngine) and 14 (hosted program), and 3 (page host) while it serves the page |
-| State | u32 | The state bits (unclaimed, device lock and the rest): on the engine, bit 1 (locked) while it is pinned (`--pinned`: every change is refused, Locked), so GetMyAccess says locked too; else 0 |
+| State | u32 | The state bits (unclaimed, device lock and the rest): on the engine, bit 1 (locked) while it is pinned (`--pinned`: every change is refused, Locked), so GetMyAccess says locked too; bit 3 (the store fell back) while alert 7 or 8 stands (the patch file read from its previous copy, or not read); else 0 |
 | Boot counter, Restart count | u32, u32 | 0 on the engine: not counted yet |
 | Uptime | u64 | Seconds since the engine opened its patch |
 | Time | time | Now, as the device knows it |
@@ -790,14 +795,16 @@ opposite has held for the time given, so a condition that comes and goes stays r
 | 11 patch edited | warn | at start: the patch file reads whole but does not match its checksum line (edited by hand with the line left in, or damaged and still whole), and is read as it is | not while the engine runs |
 | 12 streams seen full | warn | an announcement is heard while 1024 are held, and is not held (the text says how many are listed and how many wait); or the SAP directory is full, or dropped a session in the last 300 s | none waits (or, once more were refused than wait, not while the engine runs), and the SAP directory has room and has dropped nothing for 300 s |
 | 13 devices found full | warn | more than 1024 devices are found by DNS-SD (the text says how many were found and that the first 1024 are listed) | 1024 or fewer are found |
+| 14 keys not announced | warn | the announcer refuses the device core's TXT keys, or cannot write the record (the text says why) | good keys go out |
 
 Kinds 7 to 11 are about the engine (endpoint 0) and its patch file, and stand from the start
 until the engine stops; a start that reads the file whole and as written has none of them but
-the mode's own. Kinds 12 and 13 are about the engine's lists of the network: while one stands,
+the mode's own. Kind 14 is about the engine's DNS-SD announcement. Kinds 12 and 13 are about
+the engine's lists of the network: while one stands,
 its text follows the count (GetAlerts reads it new, and the Alerts property is raised), without
 a new alert. Level **info** (pinned) is a choice made when the engine was set up, not a fault:
 it grades nothing and leaves the engine healthy. The routing page shows kinds 7 to 11 as about
-the patch file, 12 and 13 as about the network, and level info as info; a controller that does
+the patch file, 12 to 14 as about the network, and level info as info; a controller that does
 not know a kind shows its text.
 
 The **headroom** is a second's tightest margin (between the newest frame received and the
@@ -1230,11 +1237,11 @@ built on, nor the device core's face settles them. They may change:
 - the engine's numbers, roles, wire layouts and TXT keys are the device core's register (anyway-control-face's NUMBERS.md); AnywayRouteSubscriptions (class index 1, role "Anyway Route") is withdrawn and its numbers are never reused
 - the engine's capability bits are 0 (sends), 1 (receives), 2 (follows streams by name), 4 (AnywayEngine) and 14 (hosted program), and 3 (page host) while it serves the page
 - the engine's device ID is 16 random bytes made once and kept in the file device-id beside the patch file, as 32 lower-case hex digits; a file that does not read is replaced by a new ID, which is said
-- the engine's GetDeviceInfo says state bit 1 (locked) while it is pinned and no other, a boot counter and a restart count of 0 (not counted yet), and its limits: 16 sends, 32 subscriptions, 8 channels a send, a history of 1000 lines; GetMaxChannelsPerEndpoint says 64 channels a received stream
+- the engine's GetDeviceInfo and TXT st= say state bit 1 (locked) while it is pinned and bit 3 (the store fell back) while alert 7 or 8 stands, and no other, a boot counter and a restart count of 0 (not counted yet), and its limits: 16 sends, 32 subscriptions, 8 channels a send, a history of 1000 lines; GetMaxChannelsPerEndpoint says 64 channels a received stream
 - the engine answers NotImplemented to SetClockSettings, SetLinkOffset, Restart and FactoryReset once the face's own checks pass (a domain over 127, a link offset on what is not a receiver, a wrong device ID are refused first, as the face refuses them), and ParameterOutOfRange to SetPowerLossRestore, having no phantom power to switch: its clock's domain and priorities are the program's options, it keeps no link offset, it has no phantom power, it is restarted by its service manager, and its patch file is its own to reset; GetLatencies answers no entry
 - GetClock's settings are the clock's domain and the priorities its own dataset announces (250 and 128 until it says them), never-lead false
 - times are the system clock's (UTC, source 2), not TAI
-- the engine's TXT fw= is major.minor.build: the program's major and minor version and ANYWAY_BUILD at build time (a CI build number), 0 without it; the full version is the device manager's
+- the engine's TXT fw= is major.minor.build: the program's major and minor version and ANYWAY_BUILD at build time (CI and publish set it to GITHUB_RUN_NUMBER), 0 without it (a local build); the full version is the device manager's
 - the engine lists at most 1024 devices found (its browse holds 2048) and holds at most 1024 announcements of streams seen, with up to 1024 more waiting for room; past either, alert 13 (devices found full) or 12 (streams seen full) stands and says the count; alert 12 also stands while the SAP directory is full or dropped a session in the last 300 s
 - an edit refused because the engine is pinned (`anyway-route run --pinned`) answers Locked
 - an event's source (who made it) is the session's for a change over AES70, the engine itself (kind 0) for its own doing, and the engine itself named patch-file for what the patch file said at start

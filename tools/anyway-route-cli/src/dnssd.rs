@@ -71,22 +71,25 @@ impl Dnssd {
         listeners: &[Listener],
         names: impl Fn() -> (String, String) + Send + 'static,
         keys: impl Fn() -> AnywayKeys + Send + 'static,
+        keys_refused: impl Fn(Option<String>) + Send + 'static,
     ) -> Arc<Announcement> {
         let (name, model) = names();
         let mut told = keys();
+        // Why the keys were refused when last given (None: taken), and why the keys announced
+        // are not the engine's, as last told.
+        let mut given: Option<String> = None;
         let announcement =
             match Announcement::start_with(&self.engine, &name, &model, listeners, Some(&told)) {
                 Ok(a) => a,
                 Err(e) => {
-                    (self.say)(format!(
-                        "DNS-SD: the device core's keys are not announced ({e}): {told:?}"
-                    ));
+                    given = Some(format!("{e}"));
                     Announcement::start(&self.engine, &name, &model, listeners)
                 }
             };
+        let mut refused = given.clone();
+        keys_refused(refused.clone());
         let announcement = Arc::new(announcement);
         let following = Arc::downgrade(&announcement);
-        let say = self.say.clone();
         tokio::spawn(async move {
             let mut last = (name, model);
             loop {
@@ -95,7 +98,8 @@ impl Dnssd {
                 let Some(announcement) = following.upgrade() else {
                     break;
                 };
-                if announcement.state().stopped {
+                let state = announcement.state();
+                if state.stopped {
                     break;
                 }
                 let now = names();
@@ -104,15 +108,23 @@ impl Dnssd {
                     last = now;
                 }
                 // The state bits (a lock) or the capability bits changed: the records are
-                // updated in place (at most ten times a minute, the latest winning).
+                // updated in place (at most ten times a minute, the latest winning). Keys
+                // refused, or a record the announcer could not write, stand until good keys go
+                // out.
                 let now = keys();
                 if now != told {
-                    if let Err(e) = announcement.set_anyway(Some(&now)) {
-                        say(format!(
-                            "DNS-SD: the device core's keys are not updated ({e})"
-                        ));
-                    }
+                    given = announcement
+                        .set_anyway(Some(&now))
+                        .err()
+                        .map(|e| format!("{e}"));
                     told = now;
+                }
+                let why = given
+                    .clone()
+                    .or_else(|| state.anyway_error.as_ref().map(|e| format!("{e}")));
+                if why != refused {
+                    keys_refused(why.clone());
+                    refused = why;
                 }
             }
         });
@@ -1009,6 +1021,8 @@ mod tests {
             )
         };
         type Found = Arc<Mutex<Vec<FoundEngine>>>;
+        // What the engine was last told of its keys: None until told; Some(None) announced.
+        type Refused = Arc<Mutex<Option<Option<String>>>>;
         let start =
             |host: &str, seed: u64, name: &'static str, tcp: u16, keys: Arc<Mutex<AnywayKeys>>| {
                 let (say, _) = sayer();
@@ -1017,15 +1031,18 @@ mod tests {
                     Listener::tcp(SocketAddr::from((Ipv4Addr::LOCALHOST, tcp))),
                     Listener::websocket(SocketAddr::from((Ipv4Addr::LOCALHOST, tcp + 1)), None),
                 ];
+                let refused: Refused = Arc::default();
+                let r = refused.clone();
                 let announcement = d.announce(
                     &listeners,
                     move || (name.to_string(), "Anyway Route engine".to_string()),
                     move || keys.lock().unwrap().clone(),
+                    move |why| *r.lock().unwrap() = Some(why),
                 );
                 let found: Found = Arc::default();
                 let f = found.clone();
                 let browse = d.browse(move |list, _| *f.lock().unwrap() = list);
-                (d, announcement, browse, found)
+                (d, announcement, browse, found, refused)
             };
         let keys =
             |aid: u8, caps: u32| Arc::new(Mutex::new(AnywayKeys::new([aid; 16], caps, 0, "0.1.7")));
@@ -1075,6 +1092,24 @@ mod tests {
         until(
             "A finds B's new capabilities",
             || seen(&a.3, "Engine B").is_some_and(|e| e.caps == 0b1000_0000_0000_1011),
+            [&a.3, &b.3],
+        )
+        .await;
+        assert_eq!(*b.4.lock().unwrap(), Some(None), "announced as given");
+
+        // Keys that cannot be announced (a firmware version not major.minor.build): told, and
+        // told again when good keys go out.
+        b_keys.lock().unwrap().fw = "1.x".into();
+        until(
+            "B is told its keys are refused",
+            || b.4.lock().unwrap().as_ref().is_some_and(|w| w.is_some()),
+            [&a.3, &b.3],
+        )
+        .await;
+        b_keys.lock().unwrap().fw = "0.1.8".into();
+        until(
+            "B is told its keys go out again",
+            || *b.4.lock().unwrap() == Some(None),
             [&a.3, &b.3],
         )
         .await;

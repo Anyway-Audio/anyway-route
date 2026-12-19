@@ -202,10 +202,11 @@ pub enum AlertKind {
     PatchEdited,
     StreamsSeenFull,
     DevicesFoundFull,
+    KeysNotAnnounced,
 }
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 13] = [
+    pub const ALL: [AlertKind; 14] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -219,6 +220,7 @@ impl AlertKind {
         AlertKind::PatchEdited,
         AlertKind::StreamsSeenFull,
         AlertKind::DevicesFoundFull,
+        AlertKind::KeysNotAnnounced,
     ];
 
     pub fn number(self) -> u8 {
@@ -236,6 +238,7 @@ impl AlertKind {
             AlertKind::PatchEdited => 11,
             AlertKind::StreamsSeenFull => 12,
             AlertKind::DevicesFoundFull => 13,
+            AlertKind::KeysNotAnnounced => 14,
         }
     }
 
@@ -255,6 +258,7 @@ impl AlertKind {
             AlertKind::PatchEdited => "patch_edited",
             AlertKind::StreamsSeenFull => "streams_seen_full",
             AlertKind::DevicesFoundFull => "devices_found_full",
+            AlertKind::KeysNotAnnounced => "keys_not_announced",
         }
     }
 
@@ -296,6 +300,9 @@ impl AlertKind {
             }
             AlertKind::DevicesFoundFull => {
                 "the devices found are more than the engine lists: some are not listed"
+            }
+            AlertKind::KeysNotAnnounced => {
+                "DNS-SD does not carry this engine's device ID, capabilities and state as they are"
             }
         }
     }

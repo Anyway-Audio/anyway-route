@@ -48,8 +48,12 @@ listed at its end.
   announced.
 - **The device core's TXT keys are announced** on `_oca._tcp` and `_ocaws._tcp`: `anyway=1`,
   the device ID, the capability bits, the state bits (locked while pinned) and `fw=` as
-  `major.minor.build` (the build from `ANYWAY_BUILD` at build time, else 0), updated in place
-  when the bits change. Devices found carry the device ID and capability bits they announce.
+  `major.minor.build` (the build from `ANYWAY_BUILD` at build time, which the CI and publish
+  workflows set to `GITHUB_RUN_NUMBER`; 0 for a local build), updated in place
+  when the bits change. `st=` and GetDeviceInfo set bit 3 (the store fell back) while the patch
+  file was read from its previous copy or could not be read. Keys that cannot be announced
+  raise alert 14 (keys not announced) until good keys go out. Devices found carry the device ID
+  and capability bits they announce.
 - **The routing page reads the new classes**: it finds the objects by role, reads each device's
   counter sets every 2 s with a new dropout rule (`DROPOUT_RULE` in `page/page.mjs`), reads the
   paged lists, opens every device at its core listener, once by device ID, and asks each for a
