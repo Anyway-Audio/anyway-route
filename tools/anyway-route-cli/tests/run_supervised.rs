@@ -145,7 +145,7 @@ fn held(pid: u32) -> Option<(usize, usize)> {
     Some((count("task")?, count("fd")?))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn held(_pid: u32) -> Option<(usize, usize)> {
     None
 }
