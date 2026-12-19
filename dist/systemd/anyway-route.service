@@ -32,17 +32,16 @@ TimeoutStopSec=20
 # default is quoted whole: a value with a space needs it (systemd.exec(5)).
 Environment="ANYWAY_ROUTE_ARGS=--interface eth0"
 EnvironmentFile=-/etc/default/anyway-route
-# The patch in /var/lib/anyway-route; the history log in /var/log/anyway-route, kept across
-# restarts (at most 2 MiB: the log is rotated at 1 MiB). On a board whose flash must not be
-# written for it, add --log-dir /run/anyway-route to the arguments (RAM: lost at each restart;
-# the journal keeps the same lines).
-ExecStart=/usr/local/bin/anyway-route run --state-dir /var/lib/anyway-route --log-dir /var/log/anyway-route $ANYWAY_ROUTE_ARGS
+# The patch in /var/lib/anyway-route; the history log in /run/anyway-route, in RAM, so the flash
+# is not written for it (the journal keeps the same lines). RuntimeDirectoryPreserve=restart
+# keeps it across restarts (the watchdog's among them); a reboot clears it. To keep it on disk,
+# a drop-in can set ExecStart= again with --log-dir /var/log/anyway-route and LogsDirectory=.
+ExecStart=/usr/local/bin/anyway-route run --state-dir /var/lib/anyway-route --log-dir /run/anyway-route $ANYWAY_ROUTE_ARGS
 
 # Its own user, made by systemd; the audio group for the sound devices (ALSA).
 DynamicUser=yes
 SupplementaryGroups=audio
 StateDirectory=anyway-route
-LogsDirectory=anyway-route
 RuntimeDirectory=anyway-route
 RuntimeDirectoryPreserve=restart
 # In place of setcap on the binary: PTP's ports 319 and 320, and real-time priority for the

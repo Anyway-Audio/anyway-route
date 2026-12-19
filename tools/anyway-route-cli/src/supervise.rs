@@ -20,11 +20,11 @@
 //! here with the standard library rather than a library. `READY=1` once the engine first runs,
 //! `STATUS=...` for `systemctl status`, `STOPPING=1`, and with `WatchdogSec=` in the unit
 //! (`$WATCHDOG_USEC`) `WATCHDOG=1` at half that period, sent only while the watchdog finds the
-//! program healthy by systemd's own period: an engine running and both heartbeats within it, or
+//! program healthy by half that period: an engine running and both heartbeats within it, or
 //! between engines for less than it. None before the first engine, none when it is hung, and
-//! none once the watchdog thread itself has stopped: systemd then ends the program. With
-//! `--watchdog 0` the program never ends itself, but the keep-alives keep the same rule, so
-//! systemd's watchdog still holds. With no `$NOTIFY_SOCKET` (not under systemd, or not on
+//! none once the watchdog thread itself has stopped: systemd then ends the program, within one
+//! `WatchdogSec` of its being hung by half of it. With `--watchdog 0` the program never ends
+//! itself, but the keep-alives keep the same rule, so systemd's watchdog still holds. With no `$NOTIFY_SOCKET` (not under systemd, or not on
 //! Linux) nothing is sent.
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -52,7 +52,8 @@ pub enum Seen {
 }
 
 /// One look's verdict: why the program is hung by `limit_ms` (None: not, or no limit), and
-/// whether systemd's keep-alive may be sent (healthy by `keep_alive_limit_ms`, systemd's period).
+/// whether systemd's keep-alive may be sent (healthy by `keep_alive_limit_ms`, half systemd's
+/// period).
 pub fn verdict(
     seen: Seen,
     main_age_ms: u64,
@@ -267,13 +268,18 @@ impl Watchdog {
     }
 }
 
+/// How old a heartbeat may be for a keep-alive to be sent: half of systemd's period (the
+/// keep-alive's own), so that a program hung by it is ended by systemd within one period (the
+/// last keep-alive came at most half a period after the last heartbeat, and systemd waits one
+/// period after it); the limit, when there is no keep-alive.
+fn keep_alive_limit(keep_alive: Option<Duration>, limit_ms: Option<u64>) -> u64 {
+    keep_alive.map_or(limit_ms.unwrap_or(u64::MAX), |k| k.as_millis() as u64)
+}
+
 fn watch(w: &Watched, limit: Option<Duration>, notify: &Notify) {
     let look = notify.keep_alive().map_or(LOOK, |k| k.min(LOOK));
     let limit_ms = limit.map(|l| l.as_millis() as u64);
-    // systemd's own period (twice the keep-alive's), or the limit when there is no keep-alive.
-    let keep_alive_limit_ms = notify
-        .keep_alive()
-        .map_or(limit_ms.unwrap_or(u64::MAX), |k| 2 * k.as_millis() as u64);
+    let keep_alive_limit_ms = keep_alive_limit(notify.keep_alive(), limit_ms);
     let mut kept_alive_ms = 0u64;
     loop {
         std::thread::sleep(look);
@@ -373,6 +379,21 @@ mod tests {
         );
         let (hung, _) = verdict(between(31_000), 0, Some(30_000), 60_000);
         assert!(hung.unwrap().contains("no engine has run"));
+    }
+
+    #[test]
+    fn under_watchdog_sec_60_a_hang_stops_the_keep_alives_at_30_s() {
+        // WatchdogSec=60: keep-alives every 30 s, and none once a heartbeat is 30 s old, with
+        // --watchdog 0 too; systemd then ends the program by 60 s after the last one.
+        let limit = keep_alive_limit(Some(Duration::from_secs(30)), None);
+        assert_eq!(limit, 30_000);
+        let seen = |age| Seen::Running {
+            alive: true,
+            engine_age_ms: age,
+        };
+        assert_eq!(verdict(seen(29_000), 0, None, limit), (None, true));
+        assert_eq!(verdict(seen(31_000), 0, None, limit), (None, false));
+        assert_eq!(keep_alive_limit(None, Some(30_000)), 30_000);
     }
 
     #[test]

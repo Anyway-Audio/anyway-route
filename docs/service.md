@@ -39,11 +39,13 @@ program does for that, and how to put it under each system's supervisor. The uni
 - **Speaks systemd's notify protocol.** Under a unit of `Type=notify` the program sends
   `READY=1` once the engine runs, `STATUS=` lines (waiting for an address, running on an
   address, starting again), `STOPPING=1`, and, with `WatchdogSec=`, `WATCHDOG=1` at half that
-  period, only while the program is healthy by systemd's own period: an engine running with both
-  heartbeats fresh, or a gap between engines shorter than it. None is sent before the first
-  engine, none while it is hung, and none once the watchdog thread itself has stopped, so systemd
-  ends the program in each case. `--watchdog 0` keeps the program from ending itself, not
-  systemd's watchdog: the keep-alives follow the same rule. The protocol is one datagram to the Unix socket `$NOTIFY_SOCKET`
+  period, only while the program is healthy by that same half period: an engine running with
+  both heartbeats younger than it, or a gap between engines shorter than it. None is sent before
+  the first engine, none while it is hung, and none once the watchdog thread itself has stopped,
+  so systemd ends the program in each case: within one `WatchdogSec` of its being hung by half
+  of it (with the unit's 60 s, hung at 30 s and ended by 90 s after its last heartbeat at the
+  latest). `--watchdog 0` keeps the program from ending itself, not systemd's watchdog: the
+  keep-alives follow the same rule. The protocol is one datagram to the Unix socket `$NOTIFY_SOCKET`
   names; the program writes it itself, with no library. Off systemd nothing is sent.
 - **Recovers its patch file.** A damaged or missing `patch.toml` is read from
   `patch.toml.previous` (see [patch-file.md](patch-file.md)), said on stderr, in the history and
@@ -77,7 +79,7 @@ Put every other option for this machine in `ANYWAY_ROUTE_ARGS` (`--device`, `--n
 | `Wants=`/`After=network-online.target` | Starts after the network is configured, where the system says so; the engine waits for its address anyway. |
 | `DynamicUser=yes`, `SupplementaryGroups=audio` | Its own user, which can open the sound devices (ALSA) and nothing of anyone else's. |
 | `StateDirectory=anyway-route` | `/var/lib/anyway-route`, the `--state-dir`: the patch file and its copies. |
-| `LogsDirectory=anyway-route`, `--log-dir /var/log/anyway-route` | The history log, kept across restarts (the watchdog's among them), at most 2 MiB: it is rotated at 1 MiB. On a board whose flash must not be written for it, add `--log-dir /run/anyway-route` to `ANYWAY_ROUTE_ARGS` (RAM, kept across restarts by `RuntimeDirectoryPreserve=restart`, lost at a reboot; the journal has the same lines). |
+| `RuntimeDirectory=anyway-route`, `RuntimeDirectoryPreserve=restart`, `--log-dir /run/anyway-route` | The history log in RAM, so the flash is not written for it (the journal keeps the same lines); kept across restarts (the watchdog's among them), cleared at a reboot; at most 2 MiB, as it is rotated at 1 MiB. To keep it on disk, a drop-in can set `ExecStart=` again with `--log-dir /var/log/anyway-route`, and `LogsDirectory=anyway-route`. |
 | `Environment="ANYWAY_ROUTE_ARGS=--interface eth0"` | A default for a machine with no `/etc/default/anyway-route`. Quoted whole: unquoted, systemd would end the value at the space and the program would be started with no interface. |
 | `AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_SYS_NICE`, `LimitRTPRIO=95` | PTP's ports 319 and 320, and real-time priority for the send and receive threads. This replaces `setcap` on the binary, which had to be done again after every build; a sender without real-time priority under load runs late. |
 | `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, `NoNewPrivileges=yes`, `ProtectKernelTunables=`, `ProtectKernelModules=`, `ProtectKernelLogs=`, `ProtectControlGroups=`, `RestrictNamespaces=`, `LockPersonality=`, `SystemCallArchitectures=native`, `RestrictAddressFamilies=...` | Nothing else on the machine is written or reachable. Not `RestrictRealtime=` (the engine uses real-time priority), and not `ProtectClock=` (it blocks `ntp_adjtime`, which the engine reads the clock's state with, and implies a `DeviceAllow=` that shuts out the sound devices). |

@@ -4,11 +4,13 @@
 //! The patch file on disk: written safely, never overwritten when it cannot be read, and read
 //! from its previous copy when it is damaged.
 //!
-//! **A save** writes `<file>.tmp` with a checksum line at its end and syncs it; makes the current
-//! file `<file>.previous` by a second name for it (a hard link, renamed into place: no bytes are
-//! written, and `.previous` is whole at every moment; where links cannot be made, a synced copy
-//! renamed into place); renames the temporary over the file, and syncs the folder, so that the
-//! renames themselves survive a power cut. Two syncs a save.
+//! **A save** writes `<file>.tmp` with a checksum line at its end and syncs it; gives the current
+//! file a second name, `<file>.previous.tmp` (a hard link: no bytes are written; where links
+//! cannot be made, a synced copy); renames the temporary over the file; then renames
+//! `.previous.tmp` over `<file>.previous`; and syncs the folder, so that the renames themselves
+//! survive a power cut. Two syncs a save. The file and `.previous` are never two names for one
+//! file, and each is whole at every moment: a save that fails before its first rename leaves
+//! both as they were.
 //!
 //! **A load** reads the file; one that parses and passes its own checks is the patch, and a
 //! checksum line that does not match it only says it was edited by hand (or, rarely, damaged in
@@ -21,7 +23,7 @@
 //!
 //! **An empty start never replaces a previous copy**: when the file is missing and
 //! `<file>.previous` is there but cannot be read, the engine starts empty and its saves leave
-//! `.previous` alone until the first change a person makes ([`Store::release_previous`]).
+//! `.previous` alone until the first change a person makes is saved ([`Store::save_change`]).
 
 use crate::patch::{Patch, ReadError, PATCH_VERSION};
 use std::ffi::OsString;
@@ -64,8 +66,11 @@ pub struct Store {
     v1_bytes: std::cell::RefCell<Option<Vec<u8>>>,
     v1_taken: bool,
     /// Saves leave `<file>.previous` alone (an empty start beside a previous copy that could
-    /// not be read), until [`Store::release_previous`].
+    /// not be read), until a [`Store::save_change`] succeeds.
     keep_previous: std::cell::Cell<bool>,
+    /// A test's save whose rename of the temporary over the file fails.
+    #[cfg(test)]
+    fail_rename: std::cell::Cell<bool>,
     /// Why the file the last load() read is not as Anyway Route wrote it, when its checksum
     /// line does not match it.
     edited: Option<String>,
@@ -317,13 +322,22 @@ impl Store {
             v1_bytes: Default::default(),
             v1_taken: false,
             keep_previous: Default::default(),
+            #[cfg(test)]
+            fail_rename: Default::default(),
             edited: None,
         }
     }
 
-    /// Lets saves replace `<file>.previous` again: a person changed the patch.
-    pub fn release_previous(&self) {
-        self.keep_previous.set(false);
+    /// Saves a change a person made: as [`Store::save`], and the previous copy an empty start
+    /// left alone is replaced by it, and by every save after it. If the save fails, the copy is
+    /// still left alone.
+    pub fn save_change(&self, patch: &Patch) -> io::Result<()> {
+        let kept = self.keep_previous.replace(false);
+        let saved = self.save(patch);
+        if saved.is_err() {
+            self.keep_previous.set(kept);
+        }
+        saved
     }
 
     /// Why the file the last load() read does not match its checksum line, when it does not:
@@ -472,9 +486,8 @@ impl Store {
     }
 
     /// Writes `<file>.tmp` (the patch and its checksum line), syncs it, makes the current file
-    /// `<file>.previous` (see the module; not while [`Store::release_previous`] is awaited),
-    /// renames the temporary over the file and syncs the folder. A temporary left by a failure
-    /// is removed. After load() returned Unreadable (or
+    /// `<file>.previous` (see the module; not after an empty start, until a
+    /// [`Store::save_change`]), and syncs the folder. A temporary left by a failure is removed. After load() returned Unreadable (or
     /// [`Store::mark_unreadable`]), save() refuses with an error and writes nothing, for the
     /// life of this Store. In a mode other than Normal it writes nothing and returns Ok: the
     /// patch is kept in memory only.
@@ -527,15 +540,33 @@ impl Store {
         }
         // A second name, not a rename: the patch file must exist at every moment once it has
         // existed. If this fails, the patch file is untouched.
-        if self.path.exists() && !self.keep_previous.get() {
-            if let Err(e) = keep_as_previous(&self.path) {
+        let previous = with_suffix(&self.path, ".previous");
+        let previous_tmp = with_suffix(&previous, ".tmp");
+        let rotate = self.path.exists() && !self.keep_previous.get();
+        if rotate {
+            if let Err(e) = second_name(&self.path, &previous_tmp) {
                 let _ = std::fs::remove_file(&tmp);
                 return Err(e);
             }
         }
-        if let Err(e) = std::fs::rename(&tmp, &self.path) {
+        #[cfg(test)]
+        let renamed = if self.fail_rename.get() {
+            Err(io::Error::other("a rename that fails, for a test"))
+        } else {
+            std::fs::rename(&tmp, &self.path)
+        };
+        #[cfg(not(test))]
+        let renamed = std::fs::rename(&tmp, &self.path);
+        if let Err(e) = renamed {
+            // Nothing has changed: the file and `.previous` are as they were.
             let _ = std::fs::remove_file(&tmp);
+            let _ = std::fs::remove_file(&previous_tmp);
             return Err(e);
+        }
+        // The patch is saved. If this fails, `.previous` is one save older, and whole; the
+        // leftover is removed by the next save.
+        if rotate && std::fs::rename(&previous_tmp, &previous).is_err() {
+            let _ = std::fs::remove_file(&previous_tmp);
         }
         // Without this the rename may be lost at a power cut on some filesystems, and the old
         // file come back.
@@ -546,23 +577,18 @@ impl Store {
     }
 }
 
-/// Makes `file` its own `.previous`: a hard link to it made as `.previous.tmp` and renamed over
-/// `.previous`, so that `.previous` is the old copy or the new one, whole, at every moment, and
-/// no bytes are written (the file's were synced when it was saved). Where a link cannot be made
-/// (a filesystem without them), a copy synced and renamed the same way.
-fn keep_as_previous(file: &Path) -> io::Result<()> {
-    let previous = with_suffix(file, ".previous");
-    let tmp = with_suffix(&previous, ".tmp");
+/// Gives `file` the second name `to` (`.previous.tmp`): a hard link, so no bytes are written
+/// (the file's were synced when it was saved); where a link cannot be made (a filesystem without
+/// them), a synced copy. Nothing is left at `to` if this fails.
+fn second_name(file: &Path, to: &Path) -> io::Result<()> {
     // A leftover from a save cut short; a link is not made over it.
-    match std::fs::remove_file(&tmp) {
+    match std::fs::remove_file(to) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
         _ => {}
     }
-    let made = std::fs::hard_link(file, &tmp)
-        .or_else(|_| copy_synced(file, &tmp))
-        .and_then(|()| std::fs::rename(&tmp, &previous));
+    let made = std::fs::hard_link(file, to).or_else(|_| copy_synced(file, to));
     if made.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(to);
     }
     made
 }
@@ -1295,18 +1321,34 @@ endpoint = 3
     }
 
     #[test]
-    fn a_previous_that_is_a_folder_leaves_the_patch_file_alone() {
+    fn a_previous_copy_that_cannot_be_made_leaves_the_patch_file_alone() {
         let d = Dir::new("prevdir");
         let s = Store::at(d.file());
         s.save(&sample()).unwrap();
         let old = fs::read(d.file()).unwrap();
-        fs::create_dir(d.0.join("patch.toml.previous")).unwrap();
-        assert!(s.save(&sample()).is_err());
+        // Its second name cannot be made: the save fails before anything is renamed.
+        let blocked = d.0.join("patch.toml.previous.tmp");
+        fs::create_dir(&blocked).unwrap();
+        fs::write(blocked.join("x"), b"x").unwrap();
+        let mut changed = sample();
+        changed.name = "Changed".into();
+        assert!(s.save(&changed).is_err());
         assert_eq!(fs::read(d.file()).unwrap(), old);
         assert!(
             !d.0.join("patch.toml.tmp").exists(),
             "a failed save leaves no temporary"
         );
+        fs::remove_dir_all(&blocked).unwrap();
+        // A `.previous` that cannot be replaced (a folder) does not stop the save: the patch is
+        // saved, and the folder left as it is.
+        fs::create_dir(d.0.join("patch.toml.previous")).unwrap();
+        s.save(&changed).unwrap();
+        match Store::at(d.file()).load() {
+            Loaded::Patch(p) => assert_eq!(p, changed),
+            _ => panic!("saved"),
+        }
+        assert!(d.0.join("patch.toml.previous").is_dir());
+        assert!(!blocked.exists());
     }
 
     #[test]
@@ -1433,15 +1475,48 @@ endpoint = 3
             fs::read(&prev).unwrap(),
             b"version = 2\nname = [half a patc"
         );
-        // A change made by a person lets it go.
-        s.release_previous();
+        // A change made by a person lets it go, once it is saved: not when its save fails.
         let mut changed = sample();
         changed.name = "Changed".into();
-        s.save(&changed).unwrap();
+        s.fail_rename.set(true);
+        assert!(s.save_change(&changed).is_err());
+        s.fail_rename.set(false);
+        s.save(&sample()).unwrap();
+        assert_eq!(
+            fs::read(&prev).unwrap(),
+            b"version = 2\nname = [half a patc",
+            "still left alone"
+        );
+        s.save_change(&changed).unwrap();
         match read_patch(&prev) {
             Read::Patch(q, ..) => assert_eq!(q, sample()),
             _ => panic!("the file before the change"),
         }
+    }
+
+    #[test]
+    fn a_failed_rename_leaves_the_file_and_its_previous_copy_as_they_were() {
+        let d = Dir::new("renamefail");
+        let s = Store::at(d.file());
+        s.save(&sample()).unwrap();
+        let mut second = sample();
+        second.name = "Second".into();
+        s.save(&second).unwrap();
+        let (file, prev) = (
+            fs::read(d.file()).unwrap(),
+            fs::read(d.0.join("patch.toml.previous")).unwrap(),
+        );
+        s.fail_rename.set(true);
+        let mut third = sample();
+        third.name = "Third".into();
+        assert!(s.save(&third).is_err());
+        assert_eq!(fs::read(d.file()).unwrap(), file);
+        assert_eq!(fs::read(d.0.join("patch.toml.previous")).unwrap(), prev);
+        assert!(!d.0.join("patch.toml.tmp").exists());
+        assert!(!d.0.join("patch.toml.previous.tmp").exists());
+        // Two files, not two names for one: a change to one leaves the other.
+        fs::write(d.file(), b"changed in place").unwrap();
+        assert_eq!(fs::read(d.0.join("patch.toml.previous")).unwrap(), prev);
     }
 
     #[test]
@@ -1500,15 +1575,14 @@ endpoint = 3
         let s = Store::at(d.file());
         s.save(&first).unwrap();
         let old = fs::read(d.file()).unwrap();
-        // The temporary written; then the link made too; then renamed to .previous too: in
-        // each, the file is the old one, whole.
+        // The temporary written; then the second name made too: in each, the file is the old
+        // one, whole. (After the first rename it is the new one, whole, and `.previous` one
+        // save older until the second.)
         fs::write(d.0.join("patch.toml.tmp"), b"version = 2\nname = \"hal").unwrap();
-        for leftover in ["patch.toml.previous.tmp", "patch.toml.previous"] {
-            fs::write(d.0.join(leftover), &old).unwrap();
-            match Store::at(d.file()).load() {
-                Loaded::Patch(p) => assert_eq!(p, first, "{leftover}"),
-                _ => panic!("{leftover}: whole"),
-            }
+        fs::write(d.0.join("patch.toml.previous.tmp"), &old).unwrap();
+        match Store::at(d.file()).load() {
+            Loaded::Patch(p) => assert_eq!(p, first),
+            _ => panic!("whole"),
         }
         s.save(&second).unwrap();
         assert!(!d.0.join("patch.toml.tmp").exists());

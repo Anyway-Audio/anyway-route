@@ -505,10 +505,9 @@ impl Core {
         if self.store.store_mode() == Mode::Pinned {
             return Err(Refused::Pinned);
         }
-        // A person's change: the previous copy an empty start left alone may now be replaced.
-        self.store.release_previous();
+        // A person's change: once saved, the previous copy an empty start left alone is replaced.
         self.store
-            .save(&copy)
+            .save_change(&copy)
             .map_err(|e| Refused::NotSaved(e.to_string()))?;
         self.patch = copy;
         // The file now holds whatever was waiting too.

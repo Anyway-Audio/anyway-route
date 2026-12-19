@@ -13,15 +13,15 @@ listed at its end.
 
 - **Service units**, in `dist/`: a systemd system unit (restarted always, its own user, the
   capabilities for PTP's ports and real-time priority set in the unit in place of `setcap`, the
-  state in `/var/lib/anyway-route`, the log in `/var/log/anyway-route`), a systemd user unit,
-  and a launchd plist.
+  state in `/var/lib/anyway-route`, the log in RAM in `/run/anyway-route`, kept across
+  restarts), a systemd user unit, and a launchd plist.
   How to install each, and the interim way on Windows, in `docs/service.md`.
 - **A watchdog**: the program ends with status 70 when the engine's pass has not been done, or
   the main loop has not gone round, for `--watchdog` seconds (30; 0 for none), when the engine
   thread has ended, or when no engine has run for that long between two (an address changed),
   so that its supervisor starts it again. Under systemd (`Type=notify`) it says `READY=1`,
-  `STATUS=`, `STOPPING=1`, and `WATCHDOG=1` only while healthy by systemd's own period (with
-  `--watchdog 0` too), with no new dependency.
+  `STATUS=`, `STOPPING=1`, and `WATCHDOG=1` only while healthy by half systemd's period (with
+  `--watchdog 0` too, so systemd ends a hung program within one `WatchdogSec`), with no new dependency.
 - **`--interface` takes a name** (`--interface eth0`) as well as an address. **Changed:** at
   start the engine waits up to `--wait-interface` seconds (60; 0 not to wait) for the address,
   saying so, where it used to fail at once. By name it follows the interface's address (a DHCP

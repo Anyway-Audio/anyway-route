@@ -3,13 +3,14 @@
 Anyway Route remembers what it receives and what it sends in one TOML file, `patch.toml`.
 The engine reads the file once, when it starts. Changes made to the file while Anyway Route is
 running are not noticed, and the next save from Anyway Route replaces them. Edit it only with
-Anyway Route stopped. Each save writes a temporary file and syncs it to the disk; makes the
-current file `patch.toml.previous` by giving it a second name (a hard link, made as
-`patch.toml.previous.tmp` and renamed into place, so no bytes are written for it and
-`.previous` is whole at every moment; on a filesystem without hard links, a synced copy renamed
-the same way); renames the temporary over `patch.toml`; and syncs the folder. A power cut leaves
-either the old file or the new one, whole, and a previous copy, whole. That is two syncs a save.
-A temporary left by a save that failed is removed.
+Anyway Route stopped. Each save writes a temporary file and syncs it to the disk; gives the
+current file a second name, `patch.toml.previous.tmp` (a hard link, so no bytes are written for
+it; on a filesystem without hard links, a synced copy); renames the temporary over
+`patch.toml`; then renames `patch.toml.previous.tmp` over `patch.toml.previous`; and syncs the
+folder. A power cut leaves either the old file or the new one, whole, and a previous copy, whole
+(between the two renames, one save older). `patch.toml` and `.previous` are never two names for
+one file: a save that fails before its first rename leaves both as they were. That is two syncs a
+save. A temporary left by a save that failed is removed.
 
 **The checksum line.** A save ends the file with one comment line:
 
