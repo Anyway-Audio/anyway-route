@@ -52,6 +52,15 @@ listed at its end.
   10 s keep-alive. Any device with `Anyway Device` is a player; one without `Anyway Engine`
   shows no health rows. Its copy of the register, `page/numbers.json`, is checked against the
   face's by a test.
+- **No list of the network stops at a cap unsaid.** The streams seen list every stream of the
+  1024 announcements held (no longer cut at 256), and the devices found the first 1024 (was 256).
+  Past either, a new alert stands and says the count: 12 (streams seen full) and 13 (devices
+  found full).
+- **A pinned engine reads as locked**: state bit 1 in GetDeviceInfo, and GetMyAccess says locked.
+- **The history log says who made a line** a controller's change made; a line is left out as the
+  same as the last only when the same source made it.
+- **`--allow-page` applies to the device core's listener too**: the hosts of its origins are let
+  in there beside the local network.
 - **Built against anyway-control from git** (one commit of its main branch) until its next
   alpha publishes `anyway-control-face`.
 
