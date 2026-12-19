@@ -37,6 +37,7 @@ mod claim;
 mod dnssd;
 mod interface;
 mod metrics;
+mod nmos;
 mod page;
 mod supervise;
 
@@ -184,8 +185,31 @@ struct Run {
     /// by default: they may carry private names and hardware addresses)
     #[arg(long, requires = "metrics")]
     metrics_names: bool,
+    /// Serve the engine as an AMWA NMOS node on this port of the --interface address (3212
+    /// when no port is given): the IS-04 v1.3 Node API, registration with an NMOS registry
+    /// (found by multicast DNS, or given with --nmos-registry), peer-to-peer advertisement
+    /// while none is found. Off unless given. No TLS and no authorization: to the local
+    /// network only (see docs/nmos.md)
+    #[arg(long, value_name = "PORT", num_args = 0..=1, default_missing_value = "3212")]
+    nmos: Option<u16>,
+    /// Let NMOS controllers and registries on this prefix (a.b.c.d/len) in, beyond loopback
+    /// and the local subnets. May be given more than once
+    #[arg(long, value_name = "PREFIX", requires = "nmos", value_parser = nmos::parse_prefix)]
+    nmos_allow: Vec<anyway_control_net::device::IpPrefix>,
+    /// Let the browser page of this origin (http://host[:port]) use the NMOS APIs; * lets
+    /// every page in (warned at start). None by default: controllers that are not browsers are
+    /// not affected. May be given more than once
+    #[arg(long, value_name = "ORIGIN", requires = "nmos", value_parser = nmos::parse_origin)]
+    nmos_allow_origin: Vec<String>,
+    /// Register with the NMOS registry at this address (IP:PORT), before any found by DNS-SD.
+    /// May be given more than once
+    #[arg(long, value_name = "ADDRESS", requires = "nmos", value_parser = nmos::parse_registry)]
+    nmos_registry: Vec<SocketAddr>,
+    /// Also use NMOS registries that announce a development priority (pri 100 and over)
+    #[arg(long, requires = "nmos")]
+    nmos_dev: bool,
     /// Do not announce the engine by DNS-SD (multicast DNS), nor browse for the other AES70
-    /// devices on the network
+    /// devices on the network (nor, with --nmos, for NMOS registries)
     #[arg(long)]
     no_announce: bool,
     /// The engine's name, for a new patch
@@ -1471,6 +1495,109 @@ fn wait_for_address(
     }
 }
 
+/// Starts the NMOS node (`--nmos`) on `port` of `address`; says what it serves.
+async fn start_nmos(
+    run: &Run,
+    core: &Shared,
+    clock: Clock,
+    address: Ipv4Addr,
+    port: u16,
+    bound: &Bound,
+) -> Result<nmos::Running, String> {
+    use anyway_route::core::nmos::{stand_in_mac, NodeInterface, NodeSettings};
+    let say: Arc<dyn Fn(String) + Send + Sync> = {
+        let core = core.clone();
+        Arc::new(move |line: String| lock(&core).say(clock.now().1, 0, line))
+    };
+    let aid = lock(core).identity().aid;
+    let listed = interfaces_listed(None);
+    let mut lines = Vec::new();
+    let mut interface = |addr: Ipv4Addr| {
+        let name = listed
+            .iter()
+            .find(|(_, a)| *a == addr)
+            .map_or_else(|| addr.to_string(), |(n, _)| n.clone());
+        let mac = nmos::mac_of(&name).unwrap_or_else(|| {
+            lines.push(format!(
+                "NMOS: the hardware address of {name} cannot be read here: a stand-in, locally administered address is listed"
+            ));
+            stand_in_mac(&aid)
+        });
+        NodeInterface { name, mac }
+    };
+    let mut interfaces = vec![interface(address)];
+    if let Some(second) = run.second_interface.filter(|s| *s != address) {
+        interfaces.push(interface(second));
+    }
+    let hostname = host_name()
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty());
+    let settings = NodeSettings {
+        address,
+        port,
+        hostname: hostname.clone(),
+        interfaces,
+        own_clock: run.send_own_clock,
+        aes70_tcp: Some(bound.tcp.port()),
+        aes70_ws: bound.core_web.map(|a| a.port()),
+        connection_api: false,
+    };
+    let cors = if run.nmos_allow_origin.iter().any(|o| o == "*") {
+        lines.push("NMOS: every browser page may use the NMOS APIs (--nmos-allow-origin '*'): not for production".into());
+        nmos::Cors::Any
+    } else {
+        nmos::Cors::Listed(run.nmos_allow_origin.clone())
+    };
+    for p in &run.nmos_allow {
+        lines.push(format!("NMOS: peers on {p} let in (--nmos-allow)"));
+    }
+    let options = nmos::Options {
+        allow: run.nmos_allow.clone(),
+        cors,
+        names: hostname.into_iter().collect(),
+    };
+    let start = nmos::Start {
+        settings,
+        options,
+        registries: run.nmos_registry.clone(),
+        development: run.nmos_dev,
+    };
+    // Multicast DNS for NMOS on the --interface only (loopback too, when that is the
+    // interface): registries are looked for, and the node advertised, where its media is.
+    let mdns = if run.no_announce {
+        lines.push("NMOS: registries not looked for by DNS-SD, no peer-to-peer advertisement (--no-announce)".into());
+        None
+    } else {
+        nmos::start_mdns(address)
+            .map_err(|e| lines.push(format!("NMOS: cannot start multicast DNS on {address}: {e}; only the registries given are used")))
+            .ok()
+    };
+    let face: Arc<dyn Fn(SocketAddr) -> Box<dyn nmos::Face + Send> + Send + Sync> =
+        Arc::new(|_| Box::new(nmos::NoConnections));
+    let running = nmos::start(core, start, mdns, face, say.clone())
+        .await
+        .map_err(|e| format!("cannot serve NMOS on {address}:{port}: {e}"))?;
+    say(format!(
+        "NMOS: node {} at http://{}/x-nmos/node/v1.3/ (IS-04 v1.3; no TLS, no authorization; to the local network only)",
+        lock_node_id(&running),
+        running.at
+    ));
+    for l in lines {
+        say(l);
+    }
+    Ok(running)
+}
+
+fn lock_node_id(r: &nmos::Running) -> String {
+    nmos::lock_node(&r.node)
+        .api
+        .resources()
+        .node
+        .core
+        .id
+        .to_string()
+}
+
 /// One engine's run on `address`, until a stop is asked or the named interface's address
 /// changes.
 fn session(
@@ -1639,6 +1766,10 @@ fn session(
             }
             None => None,
         };
+        let nmos = match run.nmos {
+            Some(port) => Some(start_nmos(run, &core, clock, address, port, &bound).await?),
+            None => None,
+        };
         let held = {
             let (admit, say_all) = (admit.clone(), say_all.clone());
             Box::new(move |held: bool| {
@@ -1761,6 +1892,9 @@ fn session(
         if let Some(metrics) = metrics {
             metrics.abort();
             let _ = metrics.await;
+        }
+        if let Some(nmos) = nmos {
+            nmos.stop().await;
         }
         if let Some(browsing) = browsing {
             browsing.abort();

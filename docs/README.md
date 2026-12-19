@@ -9,6 +9,7 @@ The reference documents for this repository. The [README](../README.md) is the s
 - [patch-file.md](patch-file.md): the patch file.
 - [aes70.md](aes70.md): the AES70 face, its connections, health and alerts, metrics, and the provisional rules.
 - [aes70-numbers.md](aes70-numbers.md): the numbers of the AES70 objects and where each member went.
+- [nmos.md](nmos.md): the engine as an AMWA NMOS node (`--nmos`): what is served, registration, the listener's rules, what is not done.
 - [hardware-test-results.md](hardware-test-results.md): what has been run against hardware.
 - [help-wanted.md](help-wanted.md): what could not be tried.
 - [design/](design): the designs the project is built from.

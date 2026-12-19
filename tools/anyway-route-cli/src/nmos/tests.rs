@@ -1,0 +1,650 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+use std::net::Ipv4Addr;
+use std::path::PathBuf;
+
+use anyway_route::core::core::{Identity, NewPatch, NewSend};
+use anyway_route::core::nmos::{NodeInterface, DEFAULT_PORT};
+use anyway_route::core::send_state::SendRules;
+use anyway_route::core::store::Store;
+use serde_json::Value;
+
+use super::*;
+
+struct Dir(PathBuf);
+impl Dir {
+    fn new(tag: &str) -> Dir {
+        let d = std::env::temp_dir().join(format!(
+            "anyway-route-cli-nmos-{}-{tag}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        Dir(d)
+    }
+}
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn core(d: &Dir) -> Shared {
+    let mut c = Core::open_with(
+        Store::at(d.0.join("patch.toml")),
+        None,
+        NewPatch {
+            name: "Studio A".into(),
+            device: Some("Example Output".into()),
+            outputs: (1..=4).map(|n| format!("Out {n}")).collect(),
+            input_device: Some("Example Input".into()),
+            inputs: (1..=2).map(|n| format!("In {n}")).collect(),
+            send_name: "studio-a".into(),
+        },
+        SendRules::default(),
+        true,
+        0,
+        1_000,
+    );
+    c.set_identity(Identity {
+        aid: [0x5a; 16],
+        caps: 0,
+    });
+    Arc::new(Mutex::new(c))
+}
+
+fn settings(port: u16) -> NodeSettings {
+    NodeSettings {
+        address: Ipv4Addr::LOCALHOST,
+        port,
+        hostname: Some("studio-a".into()),
+        interfaces: vec![NodeInterface {
+            name: "lo".into(),
+            mac: [0x02, 0, 0, 0, 0, 1],
+        }],
+        own_clock: false,
+        aes70_tcp: None,
+        aes70_ws: None,
+        connection_api: false,
+    }
+}
+
+fn t(secs: u64) -> TaiTime {
+    TaiTime::new(secs, 0).unwrap()
+}
+
+#[test]
+fn flags_read_prefixes_origins_and_registries() {
+    assert!(parse_prefix("10.1.0.0/16")
+        .unwrap()
+        .contains("10.1.2.3".parse().unwrap()));
+    assert!(parse_prefix("10.1.2.3")
+        .unwrap()
+        .contains("10.1.2.3".parse().unwrap()));
+    assert!(!parse_prefix("10.1.2.3")
+        .unwrap()
+        .contains("10.1.2.4".parse().unwrap()));
+    assert!(parse_prefix("10.1.0.0/33").is_err());
+    assert!(parse_prefix("ten/8").is_err());
+    assert_eq!(parse_origin("*").unwrap(), "*");
+    assert_eq!(
+        parse_origin("http://Controller.example:8000").unwrap(),
+        "http://controller.example:8000"
+    );
+    assert!(parse_origin("http://a.example/path").is_err());
+    assert!(parse_origin("a.example").is_err());
+    assert_eq!(
+        parse_registry("http://192.0.2.5:8235/").unwrap(),
+        "192.0.2.5:8235".parse().unwrap()
+    );
+    assert!(parse_registry("registry.example:80").is_err());
+}
+
+#[test]
+fn the_host_rule_lets_in_addresses_local_names_and_the_computers_name() {
+    let names = vec!["studio-a".to_string()];
+    for ok in [
+        "192.0.2.10:3212",
+        "203.0.113.5",
+        "localhost:3212",
+        "studio-a.local:3212",
+        "Studio-A:3212",
+        "[::1]:3212",
+        "[2001:db8::1]",
+    ] {
+        assert!(host_allowed(ok, &names), "{ok}");
+    }
+    for refused in [
+        "evil.example",
+        "evil.example:3212",
+        "studio-b",
+        "192.0.2.010",
+        "192.0.2.10:0",
+        "192.0.2.10:03212",
+        "[::1",
+        ".local",
+    ] {
+        assert!(!host_allowed(refused, &names), "{refused}");
+    }
+}
+
+#[test]
+fn a_head_is_read_under_the_host_origin_and_size_rules() {
+    let o = Options {
+        cors: Cors::Listed(vec!["http://controller.example".into()]),
+        ..Options::default()
+    };
+    let h = read_head(
+        "PATCH /x-nmos/connection/v1.1/single/receivers/x/staged HTTP/1.1\r\nHost: 192.0.2.10:3212\r\nContent-Length: 12\r\nOrigin: http://controller.example",
+        &o,
+    )
+    .unwrap();
+    assert_eq!(h.method, "PATCH");
+    assert_eq!(h.content_length, 12);
+    assert_eq!(h.origin.as_deref(), Some("http://controller.example"));
+    // Another page: refused whatever the method (no request without a preflight gets in).
+    for m in ["GET", "POST", "PATCH", "OPTIONS"] {
+        assert_eq!(
+            read_head(
+                &format!("{m} / HTTP/1.1\r\nHost: 192.0.2.10\r\nOrigin: http://evil.example"),
+                &o
+            ),
+            Err(403)
+        );
+    }
+    assert_eq!(
+        read_head("GET / HTTP/1.1\r\nHost: evil.example", &o),
+        Err(403)
+    );
+    assert_eq!(read_head("GET / HTTP/1.1", &o), Err(400));
+    assert_eq!(
+        read_head("GET / HTTP/1.1\r\nHost: a.local\r\nHost: b.local", &o),
+        Err(400)
+    );
+    assert_eq!(
+        read_head(
+            &format!(
+                "POST / HTTP/1.1\r\nHost: a.local\r\nContent-Length: {}",
+                MAX_BODY_BYTES + 1
+            ),
+            &o
+        ),
+        Err(413)
+    );
+    assert_eq!(
+        read_head(
+            "POST / HTTP/1.1\r\nHost: a.local\r\nTransfer-Encoding: chunked",
+            &o
+        ),
+        Err(411)
+    );
+    assert_eq!(
+        read_head(
+            "POST / HTTP/1.1\r\nHost: a.local\r\nContent-Length: 1\r\nContent-Length: 2",
+            &o
+        ),
+        Err(400)
+    );
+    assert_eq!(read_head("GET * HTTP/1.1\r\nHost: a.local", &o), Err(400));
+    // Every page, when asked for.
+    let any = Options {
+        cors: Cors::Any,
+        ..Options::default()
+    };
+    assert!(read_head(
+        "GET / HTTP/1.1\r\nHost: a.local\r\nOrigin: http://x.example",
+        &any
+    )
+    .is_ok());
+}
+
+#[test]
+fn a_refresh_registers_only_what_changed_and_moves_the_peer_to_peer_counters() {
+    let d = Dir::new("refresh");
+    let core = core(&d);
+    let mut node = Node::new(
+        &lock(&core),
+        settings(DEFAULT_PORT),
+        Cors::default(),
+        t(100),
+    );
+    assert!(!node.refresh(&lock(&core), t(101)));
+    assert_eq!(node.ver, [0; 6]);
+    lock(&core)
+        .add_send(
+            0,
+            1_000,
+            NewSend {
+                name: "Talkback".into(),
+                sources: vec![2],
+                enabled: true,
+            },
+        )
+        .unwrap();
+    assert!(node.refresh(&lock(&core), t(102)));
+    // A source, a flow, a sender, and the device's list of senders.
+    assert_eq!(node.ver, [0, 1, 1, 1, 1, 0]);
+    assert_eq!(node.api.resources().senders.len(), 2);
+    let txt = node.p2p_txt();
+    assert!(txt.contains(&("api_ver", "v1.3".into())));
+    assert!(txt.contains(&("ver_snd", "1".into())));
+    assert!(txt.contains(&("api_auth", "false".into())));
+}
+
+/// One HTTP exchange with `to`: the status and the body.
+async fn http(to: SocketAddr, request: &str) -> (u16, Vec<u8>) {
+    let mut s = TcpStream::connect(to).await.unwrap();
+    s.write_all(request.as_bytes()).await.unwrap();
+    let mut out = Vec::new();
+    s.read_to_end(&mut out).await.unwrap();
+    let end = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = std::str::from_utf8(&out[..end]).unwrap();
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    (status, out[end + 4..].to_vec())
+}
+
+fn no_face() -> Arc<dyn Fn(SocketAddr) -> Box<dyn Face + Send> + Send + Sync> {
+    Arc::new(|_| Box::new(NoConnections))
+}
+
+#[tokio::test]
+async fn the_node_api_is_served_on_loopback_under_the_listeners_rules() {
+    let d = Dir::new("serve");
+    let core = core(&d);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let node = Arc::new(Mutex::new(Node::new(
+        &lock(&core),
+        settings(at.port()),
+        Cors::default(),
+        tai_now(),
+    )));
+    let task = tokio::spawn(serve(listener, node.clone(), Options::default(), no_face()));
+
+    let (status, body) = http(
+        at,
+        "GET /x-nmos/node/v1.3/self HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    )
+    .await;
+    assert_eq!(status, 200);
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        v["id"],
+        lock_node(&node).api.resources().node.core.id.to_string()
+    );
+    assert_eq!(v["label"], "Studio A");
+
+    let (status, body) = http(
+        at,
+        "GET /x-nmos/node/v1.3/receivers/ HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    let (status, _) = http(
+        at,
+        "GET /x-nmos/node/v1.3/self HTTP/1.1\r\nHost: evil.example\r\n\r\n",
+    )
+    .await;
+    assert_eq!(status, 403);
+    let (status, _) = http(
+        at,
+        "GET /x-nmos/node/v1.3/self HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://evil.example\r\n\r\n",
+    )
+    .await;
+    assert_eq!(status, 403);
+    let (status, _) = http(
+        at,
+        &format!(
+            "POST /x-nmos/connection/v1.1/bulk/receivers HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n",
+            MAX_BODY_BYTES + 1
+        ),
+    )
+    .await;
+    assert_eq!(status, 413);
+    let (status, _) = http(
+        at,
+        "DELETE /x-nmos/node/v1.3/self HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    )
+    .await;
+    assert_eq!(status, 405);
+    task.abort();
+}
+
+/// A registry on loopback that answers every call as `answer` says and records it.
+async fn fake_registry(
+    answer: impl Fn(&str, &str) -> u16 + Send + Sync + 'static,
+) -> (
+    SocketAddr,
+    Arc<Mutex<Vec<(String, String, Value)>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let task = tokio::spawn(async move {
+        loop {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let (head, body) = loop {
+                let n = s.read(&mut chunk).await.unwrap();
+                buf.extend_from_slice(&chunk[..n]);
+                if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8(buf[..end].to_vec()).unwrap();
+                    let len: usize = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("Content-Length: "))
+                        .map_or(0, |n| n.parse().unwrap());
+                    while buf.len() < end + 4 + len {
+                        let n = s.read(&mut chunk).await.unwrap();
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                    break (head, buf[end + 4..].to_vec());
+                }
+            };
+            let mut first = head.lines().next().unwrap().split(' ');
+            let (method, path) = (
+                first.next().unwrap().to_string(),
+                first.next().unwrap().to_string(),
+            );
+            let status = answer(&method, &path);
+            let json = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            log.lock().unwrap().push((method, path, json));
+            let _ = s
+                .write_all(
+                    format!(
+                        "HTTP/1.1 {status} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .await;
+        }
+    });
+    (at, seen, task)
+}
+
+async fn until(what: &str, f: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !f() {
+        assert!(Instant::now() < deadline, "timed out waiting: {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn the_node_registers_in_order_heartbeats_and_registers_changes() {
+    let d = Dir::new("register");
+    let core = core(&d);
+    let (at, seen, reg_task) = fake_registry(|method, path| match (method, path) {
+        ("POST", "/x-nmos/registration/v1.3/resource") => 201,
+        ("POST", p) if p.starts_with("/x-nmos/registration/v1.3/health/nodes/") => 200,
+        ("DELETE", _) => 204,
+        _ => 400,
+    })
+    .await;
+    let node = Arc::new(Mutex::new(Node::new(
+        &lock(&core),
+        settings(DEFAULT_PORT),
+        Cors::default(),
+        tai_now(),
+    )));
+    {
+        let mut n = lock_node(&node);
+        n.registrar.set_heartbeat_interval(Duration::from_secs(1));
+        n.set_registries(BTreeMap::from([("given".to_string(), (at, 0))]));
+    }
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let said = lines.clone();
+    let say: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |l| said.lock().unwrap().push(l));
+    let start = Instant::now();
+    let task = tokio::spawn(register(node.clone(), start, say));
+
+    let kinds = |seen: &[(String, String, Value)]| -> Vec<String> {
+        seen.iter()
+            .filter(|(m, p, _)| m == "POST" && p.ends_with("/resource"))
+            .map(|(_, _, j)| j["type"].as_str().unwrap().to_string())
+            .collect()
+    };
+    until("registered", || lock_node(&node).registrar.is_registered()).await;
+    let k = kinds(&seen.lock().unwrap());
+    assert_eq!(
+        k,
+        ["node", "device", "source", "flow", "sender", "receiver", "receiver"]
+    );
+    until("a heartbeat", || {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|(_, p, _)| p.contains("/health/nodes/"))
+    })
+    .await;
+    assert!(lines
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|l| l.contains("registered with the registry given")));
+
+    // A change made elsewhere (a subscription's state): registered again, alone.
+    let before = seen.lock().unwrap().len();
+    {
+        let mut c = lock(&core);
+        let send = c.patch().sends[0].id;
+        c.set_send_enabled(0, 1_000, send, false).unwrap();
+        lock_node(&node).refresh(&c, tai_now());
+    }
+    until("the sender again", || {
+        kinds(&seen.lock().unwrap()[before..]) == ["sender"]
+    })
+    .await;
+    let (_, _, sender) = seen.lock().unwrap()[before..]
+        .iter()
+        .find(|(_, p, _)| p.ends_with("/resource"))
+        .cloned()
+        .unwrap();
+    assert_eq!(sender["data"]["subscription"]["active"], false);
+
+    // Shut down: unregistered, children first, the node last.
+    lock_node(&node).registrar.shutdown();
+    tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .unwrap()
+        .unwrap();
+    let deletes: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(m, _, _)| m == "DELETE")
+        .map(|(_, p, _)| p.split('/').nth(5).unwrap().to_string())
+        .collect();
+    assert_eq!(deletes.last().map(String::as_str), Some("nodes"));
+    assert_eq!(deletes.first().map(String::as_str), Some("receivers"));
+    reg_task.abort();
+}
+
+#[tokio::test]
+async fn a_registry_that_does_not_answer_is_said_and_the_node_backs_off() {
+    let d = Dir::new("noanswer");
+    let core = core(&d);
+    // A port nothing listens on.
+    let dead = {
+        let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        l.local_addr().unwrap()
+    };
+    let node = Arc::new(Mutex::new(Node::new(
+        &lock(&core),
+        settings(DEFAULT_PORT),
+        Cors::default(),
+        tai_now(),
+    )));
+    lock_node(&node).set_registries(BTreeMap::from([("dead".to_string(), (dead, 0))]));
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let said = lines.clone();
+    let say: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |l| said.lock().unwrap().push(l));
+    let task = tokio::spawn(register(node.clone(), Instant::now(), say));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !lines
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|l| l.contains("no registry answered"))
+    {
+        assert!(Instant::now() < deadline, "{:?}", lines.lock().unwrap());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(lines
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|l| l.contains("registry dead did not answer")));
+    assert!(!lock_node(&node).registrar.is_registered());
+    task.abort();
+}
+
+#[tokio::test]
+async fn with_no_registry_the_node_advertises_itself_and_withdraws_once_registered() {
+    use anyway_dns::driver::{MdnsConfig, TestNetwork};
+    use anyway_dns::Name;
+
+    let port = 20_000 + ((std::process::id() + 7_777) % 20_000) as u16;
+    let network = TestNetwork {
+        group: "239.255.70.73".parse().unwrap(),
+        port,
+    };
+    let mdns = |host: &str, seed: u64| {
+        let mut config = MdnsConfig::default();
+        config.host = Some(Name::new(host).unwrap());
+        config.seed = Some(seed);
+        Mdns::start_for_test(config, network).expect("multicast DNS on loopback")
+    };
+    let (ours, other, registry_host) = (
+        mdns("engine.example", 1),
+        mdns("controller.example", 2),
+        mdns("registry.example", 3),
+    );
+    let d = Dir::new("p2p");
+    let core = core(&d);
+    let mut node = Node::new(
+        &lock(&core),
+        settings(DEFAULT_PORT),
+        Cors::default(),
+        tai_now(),
+    );
+    let mut discovery = Discovery::new(&[], false, "Studio A");
+    let browse = other
+        .browse(vec![ServiceType::new(NODE_TYPE, "local").unwrap()])
+        .unwrap();
+
+    // Peer-to-peer: advertised with the v1.3 TXT records.
+    let said = discovery.step(&mut node, Some(&ours));
+    assert!(
+        said.iter()
+            .any(|l| l.contains("advertised peer-to-peer as Studio A")),
+        "{said:?}"
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let found = loop {
+        if let Some(BrowseEvent::Found(info)) = browse.recv_timeout(Duration::from_millis(100)) {
+            break info;
+        }
+        assert!(Instant::now() < deadline, "the advertisement was not found");
+    };
+    assert_eq!(found.instance, "Studio A");
+    assert_eq!(found.port, DEFAULT_PORT);
+    assert_eq!(found.txt.get("api_ver"), Some(Some(&b"v1.3"[..])));
+    assert_eq!(found.txt.get("ver_snd"), Some(Some(&b"0"[..])));
+
+    // A registry is announced: found, and given to the registrar; a development one and one
+    // asking for authorization are not.
+    let (at, _seen, reg_task) = fake_registry(|method, path| match (method, path) {
+        ("POST", "/x-nmos/registration/v1.3/resource") => 201,
+        ("POST", _) => 200,
+        _ => 204,
+    })
+    .await;
+    let announce = |name: &str, txt: &[&str]| {
+        let mut spec = ServiceSpec::new(
+            name,
+            ServiceType::new(REGISTER_TYPE, "local").unwrap(),
+            at.port(),
+        );
+        spec.txt = Txt::new(txt.iter().copied()).unwrap();
+        registry_host.register(spec).unwrap()
+    };
+    let _good = announce(
+        "Plant registry",
+        &[
+            "pri=10",
+            "api_ver=v1.2,v1.3",
+            "api_proto=http",
+            "api_auth=false",
+        ],
+    );
+    let _dev = announce(
+        "Dev registry",
+        &[
+            "pri=100",
+            "api_ver=v1.3",
+            "api_proto=http",
+            "api_auth=false",
+        ],
+    );
+    let _auth = announce(
+        "Auth registry",
+        &["pri=5", "api_ver=v1.3", "api_proto=http", "api_auth=true"],
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut said = Vec::new();
+    while !(node.registries.contains_key("Plant registry")
+        && said.iter().any(|l: &String| l.contains("Dev registry"))
+        && said.iter().any(|l: &String| l.contains("Auth registry")))
+    {
+        assert!(Instant::now() < deadline, "{said:?} {:?}", node.registries);
+        said.extend(discovery.step(&mut node, Some(&ours)));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(node.registries.len(), 1);
+    assert_eq!(
+        node.registries["Plant registry"],
+        (
+            SocketAddr::new(IpAddr::from(Ipv4Addr::LOCALHOST), at.port()),
+            10
+        )
+    );
+    assert!(said
+        .iter()
+        .any(|l| l.contains("Auth registry not used: it asks for authorization")));
+
+    // Registered: the advertisement is withdrawn.
+    let node = Arc::new(Mutex::new(node));
+    let say: Arc<dyn Fn(String) + Send + Sync> = Arc::new(|_| {});
+    let task = tokio::spawn(register(node.clone(), Instant::now(), say));
+    until("registered", || lock_node(&node).registrar.is_registered()).await;
+    let said = discovery.step(&mut lock_node(&node), Some(&ours));
+    assert!(said.iter().any(|l| l.contains("withdrawn")), "{said:?}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(BrowseEvent::Lost { instance, .. }) =
+            browse.recv_timeout(Duration::from_millis(100))
+        {
+            assert_eq!(instance, "Studio A");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the advertisement was not withdrawn"
+        );
+    }
+    task.abort();
+    reg_task.abort();
+}
