@@ -82,36 +82,43 @@ A change made from the routing page or over AES70 shows within 250 ms.
 
 ## Connection management (IS-05)
 
-A change made over IS-05 is made to the patch like any other (saved, in the history as made over
-NMOS by its peer); a change made from the page or over AES70 shows in `/active` within 250 ms
-(and resets what was staged). Times are TAI read from the system clock.
+An activation is one edit of the patch, all of it or none (saved, one line in the history as made
+over NMOS by its peer); an activation that changes nothing saves nothing. A change made from the
+page or over AES70 shows in `/active` within 250 ms; what a controller staged is left as it was.
+Times are TAI read from the system clock.
 
 **Receivers** (an output pair each):
 
 - Activated with a **transport file** (an SDP, at most 4096 bytes): the subscription that holds
   only this pair is pointed at the SDP's stream, channel 1 to the pair's first output and 2 to
-  its second; if none holds only this pair, a new subscription is made, which takes the pair's
-  outputs from any other.
+  its second (a one-channel stream: the first output only); if none holds only this pair, a new
+  subscription is made, which takes the pair's outputs from any other.
 - The first leg's `multicast_ip`, `destination_port` and `source_ip`, where they differ from the
-  SDP, are written into it; the second leg (the `--second-interface`) is shown, not applied yet.
-- With no transport file, the subscription's own SDP is used. With no subscription and no
-  transport file, a Receiver can be **parked** (`master_enable` false: the parameters are kept
-  and shown, nothing is received) but **not enabled** (400: the engine needs the stream's format,
+  SDP, are written into it (its `c=`, `m=` port and `a=source-filter` lines only; an SDP of two
+  streams is not rewritten); the second leg (the `--second-interface`) is shown, not applied yet.
+- A group the engine does not join (the control blocks 224.0.0.0/24 and 224.0.1.0/24, SAP's)
+  or port 0, 319, 320 or 9875 is refused when staged (400).
+- With no transport file, the subscription's own SDP is used. With no
+  subscription and no transport file, a Receiver can be **parked** (the parameters are kept and
+  shown, nothing is received) but **not enabled** (400: the engine needs the stream's format,
   which only an SDP gives).
-- `master_enable` false disables the subscription; if it also feeds other outputs, this pair's
-  outputs are taken from it instead.
+- `master_enable` false disables the subscription, keeping its map (a held SDP is not checked
+  again: a Receiver can always be turned off); if it also feeds other outputs, this pair's
+  outputs are taken from it instead. Parked with a transport file and nothing held, a disabled
+  subscription with no outputs keeps the file for the next activation.
 - IS-04's `subscription.sender_id` is the `sender_id` IS-05 set, while it is active and nothing
   else has changed the subscription since.
 
 **Senders** (a send each):
 
-- `master_enable` enables and disables the send.
+- `master_enable` enables and disables the send; `rtp_enabled` false is refused (the one leg is
+  not turned off alone).
 - `destination_ip` and `destination_port` send it to another multicast group and port: one a
   send can use (multicast, outside 224.0.0.0/24, 224.0.1.0/24 and SAP's groups; not port 0, 319,
   320, 9875) that no other send uses; others are refused at staging (400). Unicast is refused:
   the Sender is `rtp.mcast`.
 - `source_port` is shown as the destination port and is **not** what the stream is sent from:
-  the system picks that port, and the engine does not read it yet.
+  the system picks that port, and the engine does not read it yet. A value given is ignored.
 - The `transportfile` is the send's SDP while it is sending; 404 while it is not (disabled, no
   clock yet, or reopening after a change).
 
@@ -150,8 +157,9 @@ NMOS by its peer); a change made from the page or over AES70 shows in `/active` 
 
 - Unit tests: every resource, every list and every registration body against the AMWA IS-04
   v1.3.3 JSON schemas, and every Connection API answer against the IS-05 v1.1.2 and v1.2.0
-  schemas; activations of Receivers (SDP, parameters, parking, refusals) and Senders (enable,
-  destination, refusals) applied to the patch; a change from elsewhere shown in `/active` (`crates/anyway-route-core/tests/amwa-schemas`); versions; IDs across
+  schemas (`crates/anyway-route-core/tests/amwa-schemas`); activations of Receivers (SDP,
+  parameters, parking, two legs, refusals) and Senders (enable, destination, refusals) applied
+  to the patch as one edit; scheduled activations; a change from elsewhere shown in `/active`; versions; IDs across
   restarts and renames; the listener's rules; registration in order, heartbeats, a change
   registered alone, unregistration children first, a registry that does not answer; peer-to-peer
   advertisement and its withdrawal, and registries found, skipped and used, over multicast DNS on

@@ -7,7 +7,7 @@
 //! docs/nmos.md.
 //!
 //! The resources are the core's (`anyway_route::core::nmos`), computed from the patch at each
-//! [`Node::apply`]; this module holds only what NMOS itself keeps: the resources' versions,
+//! [`Node::apply_now`]; this module holds only what NMOS itself keeps: the resources' versions,
 //! the registration state (`anyway_control_nmos::registration::Registrar`) and, from the
 //! Connection API, the staged parameters.
 //!
@@ -153,7 +153,7 @@ pub struct Node {
     pub ver: [u8; 6],
     /// The registries known: those given and those found, by name.
     pub registries: BTreeMap<String, (SocketAddr, u32)>,
-    /// What [`Node::apply`] last told: lines for the history.
+    /// What [`Node::apply_now`] last told: lines for the history.
     pub said: Vec<String>,
     /// The Senders and Receivers on the Connection API.
     pub served: Served,
@@ -161,7 +161,12 @@ pub struct Node {
     pub cors: Cors,
     /// Moves with each change the Connection API's face applies.
     pub edits: Arc<AtomicU64>,
+    /// Wakes the refresh (after a request: an activation may be scheduled sooner).
+    pub wake: Arc<tokio::sync::Notify>,
 }
+
+/// How many snapshots in a row a refresh pass lets go as stale before it applies one anyway.
+pub const STALE_TRIES: usize = 3;
 
 /// Makes the Connection API's face for a request from a peer (none: a scheduled activation).
 pub type FaceFn = Arc<dyn Fn(Option<SocketAddr>) -> Box<dyn Face + Send> + Send + Sync>;
@@ -217,6 +222,7 @@ impl Node {
             served,
             cors,
             edits,
+            wake: Default::default(),
         }
     }
 
@@ -237,10 +243,25 @@ impl Node {
     /// `seen` is `edits` as it was before the snapshot was taken: if the face changed the patch
     /// since, the snapshot may be older than what IS-05 set, and is let go (the next pass,
     /// [`REFRESH`] later, reads it again).
+    #[cfg(test)]
     pub fn apply(&mut self, snap: Snapshot, seen: u64, now: TaiTime) -> bool {
-        if self.edits.load(Ordering::SeqCst) != seen {
+        if self.is_stale(seen) {
             return false;
         }
+        self.apply_now(snap, now)
+    }
+
+    /// Whether a snapshot taken when `edits` was `seen` may be older than what IS-05 set.
+    pub fn is_stale(&self, seen: u64) -> bool {
+        self.edits.load(Ordering::SeqCst) != seen
+    }
+
+    /// Brings the node in line with a snapshot of the core, whatever its age. A snapshot is
+    /// taken under the core's lock alone (never the core's then the node's: the listener holds
+    /// the node's lock while its face takes the core's), or, after [`STALE_TRIES`] - 1 stale
+    /// ones in a row, under the node's lock then the core's, when it cannot be stale. Returns
+    /// whether anything changed.
+    pub fn apply_now(&mut self, snap: Snapshot, now: TaiTime) -> bool {
         let Synced { changes, queued } =
             sync(&mut self.api, &mut self.served, &self.cors, snap, now);
         let mut changed = !changes.is_empty();
@@ -633,18 +654,30 @@ async fn serve_one(
     let answer = match tokio::time::timeout(READ_TIMEOUT, read_request(&mut stream, &options)).await
     {
         Ok(Ok((head, body))) => {
-            let req = Request {
-                method: &head.method,
-                target: &head.target,
-                origin: head.origin.as_deref(),
-                request_headers: head.request_headers.as_deref(),
-                body: &body,
-            };
-            let mut face = DynFace(face(Some(peer)));
-            let mut n = lock_node(&node);
-            let answer = n.api.handle(&req, tai_now(), &mut face);
-            n.take_activated();
-            answer
+            // Off the runtime's threads: the face may save the patch (a file write).
+            let node = node.clone();
+            let work = tokio::task::spawn_blocking(move || {
+                let req = Request {
+                    method: &head.method,
+                    target: &head.target,
+                    origin: head.origin.as_deref(),
+                    request_headers: head.request_headers.as_deref(),
+                    body: &body,
+                };
+                let mut face = DynFace(face(Some(peer)));
+                let mut n = lock_node(&node);
+                let answer = n.api.handle(&req, tai_now(), &mut face);
+                n.take_activated();
+                // A scheduled activation (202) may be due before the refresh's next pass.
+                if answer.status == 202 {
+                    n.wake.notify_one();
+                }
+                answer
+            });
+            match work.await {
+                Ok(a) => a,
+                Err(_) => refusal(500),
+            }
         }
         // The connection closed or failed: nothing to answer, nothing refused.
         Ok(Err(0)) => return,
@@ -1090,21 +1123,18 @@ pub async fn refresh(
     mut stop: watch::Receiver<bool>,
     face: FaceFn,
 ) {
-    let (settings, edits) = {
+    let (settings, edits, wake) = {
         let n = lock_node(&node);
-        (n.settings.clone(), n.edits.clone())
+        (n.settings.clone(), n.edits.clone(), n.wake.clone())
     };
     while !*stop.borrow() {
-        // The core's lock alone, then the node's (see `Node::apply`).
-        let seen = edits.load(Ordering::SeqCst);
-        let snap = snapshot(&lock(&core), &settings);
-        let lines = {
+        let mut lines = {
             let mut n = lock_node(&node);
             let now = tai_now();
             // Scheduled activations that are due (the face takes the core's lock: node, then
             // core, as the listener does).
             let mut scheduled = DynFace(face(None));
-            let mut lines: Vec<String> = n
+            let lines: Vec<String> = n
                 .api
                 .poll(now, &mut scheduled)
                 .into_iter()
@@ -1118,23 +1148,47 @@ pub async fn refresh(
                 })
                 .collect();
             n.take_activated();
-            n.apply(snap, seen, now);
-            lines.extend(discovery.step(&mut n, mdns.as_ref()));
             lines
         };
+        // The core's lock alone, then the node's (see `Node::apply`); a snapshot taken across
+        // an activation is taken again, up to STALE_TRIES times.
+        for tries in 1..=STALE_TRIES {
+            let mut n = if tries < STALE_TRIES {
+                let seen = edits.load(Ordering::SeqCst);
+                let snap = snapshot(&lock(&core), &settings);
+                let mut n = lock_node(&node);
+                if n.is_stale(seen) {
+                    continue;
+                }
+                n.apply_now(snap, tai_now());
+                n
+            } else {
+                // The last try: the node's lock, then the core's (the listener's order), so no
+                // activation can come between the snapshot and its use.
+                let mut n = lock_node(&node);
+                let snap = snapshot(&lock(&core), &settings);
+                n.apply_now(snap, tai_now());
+                n
+            };
+            lines.extend(discovery.step(&mut n, mdns.as_ref()));
+            break;
+        }
         for l in lines {
             say(l);
         }
         // Until the next pass, or a scheduled activation due sooner.
         let wait = {
             let n = lock_node(&node);
-            n.api
-                .next_deadline()
-                .and_then(|d| d.checked_sub(tai_now()))
-                .map_or(REFRESH, |d| d.as_duration().min(REFRESH))
+            n.api.next_deadline().map_or(REFRESH, |d| {
+                // Past already: at once.
+                d.checked_sub(tai_now())
+                    .map_or(Duration::ZERO, |d| d.as_duration())
+                    .min(REFRESH)
+            })
         };
         tokio::select! {
             _ = tokio::time::sleep(wait.max(Duration::from_millis(1))) => {}
+            _ = wake.notified() => {}
             _ = stop.changed() => {}
         }
     }

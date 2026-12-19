@@ -444,12 +444,15 @@ async fn the_node_registers_in_order_heartbeats_and_registers_changes() {
 
     // A change made elsewhere (a subscription's state): registered again, alone.
     let before = seen.lock().unwrap().len();
-    {
+    // The core's lock alone, then the node's (the order the listener needs).
+    let node_settings = lock_node(&node).settings.clone();
+    let snap = {
         let mut c = lock(&core);
         let send = c.patch().sends[0].id;
         c.set_send_enabled(0, 1_000, send, false).unwrap();
-        lock_node(&node).refresh(&c, tai_now());
-    }
+        snapshot(&c, &node_settings)
+    };
+    lock_node(&node).apply_now(snap, tai_now());
     until("the sender again", || {
         kinds(&seen.lock().unwrap()[before..]) == ["sender"]
     })
@@ -910,10 +913,8 @@ async fn a_receiver_is_patched_over_http_and_the_change_is_registered_and_kept()
     let stale_seen = 0;
     let snap = anyway_route::core::nmos::connection::snapshot(&lock(&core), &s);
     assert!(!lock_node(&node).apply(snap, stale_seen, tai_now()));
-    {
-        let c = lock(&core);
-        lock_node(&node).refresh(&c, tai_now());
-    }
+    let snap = anyway_route::core::nmos::connection::snapshot(&lock(&core), &s);
+    lock_node(&node).apply_now(snap, tai_now());
     assert!(
         lock_node(&node).api.resources().receivers[0]
             .subscription

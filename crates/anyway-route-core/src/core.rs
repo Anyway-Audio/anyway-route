@@ -946,34 +946,100 @@ impl Core {
         Ok(group)
     }
 
-    /// Sends to another group and port (set from NMOS IS-05): a group that can be sent to
-    /// (multicast, outside the control blocks and SAP's groups) that no other send uses, and a
-    /// port that can (not 0, PTP's or SAP's). Refused, changing nothing, otherwise.
-    pub fn set_send_destination(
+    /// Sends to `group` and `port`, enabled or not, in one edit (set from NMOS IS-05: one save,
+    /// one history line, all or nothing): a group that can be sent to (multicast, outside the
+    /// control blocks and SAP's groups) that no other send uses, and a port that can (not 0,
+    /// PTP's or SAP's). Refused, changing nothing, otherwise.
+    pub fn route_send_to(
         &mut self,
         now_ms: u64,
         unix_ms: u64,
         id: u32,
-        group: Ipv4Addr,
-        port: u16,
+        (group, port): (Ipv4Addr, u16),
+        enabled: bool,
     ) -> Result<(), Refused> {
         use anyway_control_face::adaptation::{sendable_group, sendable_port};
-        if !sendable_group(group)
-            || self
-                .patch
-                .sends
-                .iter()
-                .any(|o| o.id != id && o.group == group)
+        let current = self
+            .patch
+            .send(id)
+            .ok_or(PatchError::UnknownId(id))?
+            .clone();
+        if (current.group, current.port, current.enabled) == (group, port, enabled) {
+            return Ok(());
+        }
+        let moved = (current.group, current.port) != (group, port);
+        if moved
+            && (!sendable_group(group)
+                || self
+                    .patch
+                    .sends
+                    .iter()
+                    .any(|o| o.id != id && o.group == group))
         {
             return Err(PatchError::BadGroup(group).into());
         }
-        if !sendable_port(port) {
+        if moved && !sendable_port(port) {
             return Err(PatchError::BadPort.into());
         }
-        self.edit_send(now_ms, unix_ms, (id, RouteChange::SourceSet), |s| {
+        let what = match (moved, enabled) {
+            (true, _) => RouteChange::SourceSet,
+            (false, true) => RouteChange::Enabled,
+            (false, false) => RouteChange::Disabled,
+        };
+        self.edit_send(now_ms, unix_ms, (id, what), |s| {
             s.group = group;
             s.port = port;
+            s.enabled = enabled;
         })
+    }
+
+    /// Replaces subscription `sub.id` by `sub` in one edit (set from NMOS IS-05: one save, one
+    /// history line, all or nothing): its map takes the outputs it names from any other
+    /// subscription, which is told; its paths keep their endpoints (only their descriptions
+    /// may change); a new stream name forgets the unit the old one was on. Nothing happens if
+    /// it is the same.
+    pub fn replace_subscription(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        sub: Subscription,
+    ) -> Result<(), Refused> {
+        let id = sub.id;
+        let old = self.patch.get(id).ok_or(PatchError::UnknownId(id))?.clone();
+        if old == sub {
+            return Ok(());
+        }
+        let endpoints = |s: &Subscription| s.paths.iter().map(|p| p.endpoint).collect::<Vec<_>>();
+        if endpoints(&old) != endpoints(&sub) {
+            return Err(PatchError::BadId(id).into());
+        }
+        let what = if old.name != sub.name || old.paths != sub.paths {
+            RouteChange::SourceSet
+        } else if old.map != sub.map {
+            RouteChange::MapSet
+        } else if sub.enabled {
+            RouteChange::Enabled
+        } else {
+            RouteChange::Disabled
+        };
+        let mut copy = self.patch.clone();
+        let lost = copy.set_map(id, sub.map.clone())?;
+        let s = copy.get_mut(id).expect("checked above");
+        let identity = if old.name == sub.name {
+            old.identity.clone()
+        } else {
+            None
+        };
+        *s = Subscription { identity, ..sub };
+        s.check()?;
+        self.commit(unix_ms, copy)?;
+        self.route_sub(unix_ms, id, what);
+        self.upsert(now_ms, unix_ms, id);
+        for l in lost {
+            self.upsert(now_ms, unix_ms, l);
+        }
+        self.notices.push(Notice::Endpoints);
+        Ok(())
     }
 
     pub fn set_send_sources(

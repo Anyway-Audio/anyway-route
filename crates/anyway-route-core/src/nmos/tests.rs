@@ -544,6 +544,7 @@ mod is05 {
     use std::sync::{Arc, Mutex};
 
     use anyway_control_nmos::api::{Api, Cors, Request};
+    use anyway_control_nmos::is05::{PortOrAuto, ReceiverLeg};
 
     use super::super::connection::*;
     use super::*;
@@ -563,9 +564,12 @@ mod is05 {
 
     impl Node {
         fn new(name: &str, outputs: usize) -> Node {
+            Node::with(name, outputs, settings())
+        }
+
+        fn with(name: &str, outputs: usize, settings: NodeSettings) -> Node {
             let d = Dir::new(name);
             let core = Arc::new(Mutex::new(open(&d, outputs)));
-            let settings = settings();
             let snap = snapshot(&lock(&core), &settings);
             let mut api = Api::new(snap.resources.clone(), Cors::default());
             let mut served = Served::default();
@@ -1026,5 +1030,348 @@ mod is05 {
         assert_eq!(staged["master_enable"], false);
         let (_, list) = n.call("GET", "/x-nmos/connection/v1.1/single/senders/", None);
         assert_eq!(list, json!([format!("{keep}/")]));
+    }
+
+    /// The history's lines about an endpoint (edits; not the device's notices).
+    fn history_len(n: &Node) -> usize {
+        lock(&n.core)
+            .history()
+            .ring()
+            .lines()
+            .filter(|l| l.endpoint != 0)
+            .count()
+    }
+
+    #[test]
+    fn an_activation_is_one_edit_and_one_history_line() {
+        let mut n = Node::new("one", 2);
+        let rx = n.receiver(0);
+        let at = history_len(&n);
+        let (s, body) = n.call(
+            "PATCH",
+            &format!("/x-nmos/connection/v1.1/single/receivers/{rx}/staged"),
+            Some(json!({"master_enable": true, "activation": immediate(),
+                        "transport_file": {"data": DESK, "type": "application/sdp"}})),
+        );
+        assert_eq!(s, 200, "{body}");
+        assert_eq!(history_len(&n), at + 1);
+        // A send moved and disabled at once: one line too.
+        let tx = n.sender(0);
+        let at = history_len(&n);
+        let (s, body) = n.call(
+            "PATCH",
+            &format!("/x-nmos/connection/v1.1/single/senders/{tx}/staged"),
+            Some(json!({"master_enable": false, "activation": immediate(),
+                        "transport_params": [{"destination_ip": "239.70.1.2", "destination_port": 5012}]})),
+        );
+        assert_eq!(s, 200, "{body}");
+        assert_eq!(history_len(&n), at + 1);
+        let send = lock(&n.core).patch().sends[0].clone();
+        assert_eq!(
+            (send.group.to_string(), send.port, send.enabled),
+            ("239.70.1.2".into(), 5012, false)
+        );
+        // The same again changes nothing and moves nothing.
+        let edits = n.edits.load(std::sync::atomic::Ordering::SeqCst);
+        let (s, _) = n.call(
+            "PATCH",
+            &format!("/x-nmos/connection/v1.1/single/senders/{tx}/staged"),
+            Some(json!({"master_enable": false, "activation": immediate()})),
+        );
+        assert_eq!(s, 200);
+        assert_eq!(history_len(&n), at + 1);
+        assert_eq!(n.edits.load(std::sync::atomic::Ordering::SeqCst), edits);
+    }
+
+    #[test]
+    fn a_group_another_send_uses_is_refused_and_nothing_changes() {
+        let mut n = Node::new("dup", 2);
+        {
+            let mut c = lock(&n.core);
+            c.add_send(
+                0,
+                1_500,
+                crate::core::NewSend {
+                    name: "second".into(),
+                    sources: vec![1, 2],
+                    enabled: true,
+                },
+            )
+            .unwrap();
+        }
+        n.sync(15);
+        let (taken, before) = {
+            let c = lock(&n.core);
+            (c.patch().sends[1].group, c.patch().clone())
+        };
+        let tx = n.sender(0);
+        let (s, body) = n.call(
+            "PATCH",
+            &format!("/x-nmos/connection/v1.1/single/senders/{tx}/staged"),
+            Some(json!({"master_enable": false, "activation": immediate(),
+                        "transport_params": [{"destination_ip": taken.to_string()}]})),
+        );
+        assert_eq!(s, 400, "{body}");
+        assert_eq!(lock(&n.core).patch(), &before);
+    }
+
+    #[test]
+    fn a_receiver_is_refused_a_group_or_port_the_engine_does_not_join_when_staged() {
+        let mut n = Node::new("rxbad", 2);
+        let rx = n.receiver(0);
+        let target = format!("/x-nmos/connection/v1.1/single/receivers/{rx}/staged");
+        let ptp = DESK
+            .replace("239.69.1.2", "224.0.1.129")
+            .replace("m=audio 5004", "m=audio 319");
+        let before = lock(&n.core).patch().clone();
+        for body in [
+            json!({"transport_file": {"data": ptp, "type": "application/sdp"}}),
+            json!({"transport_file": {"data": DESK, "type": "application/sdp"},
+                   "transport_params": [{"multicast_ip": "224.0.0.251"}]}),
+            json!({"transport_file": {"data": DESK, "type": "application/sdp"},
+                   "transport_params": [{"destination_port": 9875}]}),
+            json!({"transport_params": [{"multicast_ip": "224.0.1.129"}]}),
+        ] {
+            let (s, answer) = n.call("PATCH", &target, Some(body.clone()));
+            assert_eq!(s, 400, "{body} {answer}");
+        }
+        assert_eq!(lock(&n.core).patch(), &before);
+    }
+
+    #[test]
+    fn a_receiver_parked_with_an_sdp_keeps_it_and_is_enabled_without_one() {
+        let mut n = Node::new("park", 2);
+        let rx = n.receiver(0);
+        let target = format!("/x-nmos/connection/v1.1/single/receivers/{rx}/staged");
+        let (s, body) = n.call(
+            "PATCH",
+            &target,
+            Some(json!({"master_enable": false, "activation": immediate(),
+                        "transport_file": {"data": DESK, "type": "application/sdp"}})),
+        );
+        assert_eq!(s, 200, "{body}");
+        n.sync(30);
+        let (_, active) = n.call(
+            "GET",
+            &format!("/x-nmos/connection/v1.1/single/receivers/{rx}/active"),
+            None,
+        );
+        assert_eq!(active["transport_file"]["data"], DESK);
+        let (s, body) = n.call(
+            "PATCH",
+            &target,
+            Some(json!({"master_enable": true, "activation": immediate(),
+                        "transport_file": {"data": null, "type": null}})),
+        );
+        assert_eq!(s, 200, "{body}");
+        let c = lock(&n.core);
+        let sub = &c.patch().subscriptions[0];
+        assert!(sub.enabled);
+        assert_eq!(sub.name, "Desk A");
+    }
+
+    #[test]
+    fn a_change_from_elsewhere_leaves_what_a_controller_staged() {
+        let mut n = Node::new("stagedkeep", 2);
+        let tx = n.sender(0);
+        let target = format!("/x-nmos/connection/v1.1/single/senders/{tx}/staged");
+        let (s, body) = n.call(
+            "PATCH",
+            &target,
+            Some(json!({"transport_params": [{"destination_port": 5010}]})),
+        );
+        assert_eq!(s, 200, "{body}");
+        let id = lock(&n.core).patch().sends[0].id;
+        let enabled = lock(&n.core).patch().sends[0].enabled;
+        lock(&n.core)
+            .set_send_enabled(0, 3_000, id, !enabled)
+            .unwrap();
+        n.sync(30);
+        let (_, staged) = n.call("GET", &target, None);
+        assert_eq!(staged["transport_params"][0]["destination_port"], 5010);
+        let (_, active) = n.call(
+            "GET",
+            &format!("/x-nmos/connection/v1.1/single/senders/{tx}/active"),
+            None,
+        );
+        assert_eq!(active["master_enable"], !enabled);
+    }
+
+    #[test]
+    fn a_senders_leg_cannot_be_turned_off_alone() {
+        let mut n = Node::new("rtpoff", 2);
+        let tx = n.sender(0);
+        let target = format!("/x-nmos/connection/v1.1/single/senders/{tx}/staged");
+        let (s, answer) = n.call(
+            "PATCH",
+            &target,
+            Some(json!({"transport_params": [{"rtp_enabled": false}]})),
+        );
+        assert_eq!(s, 400, "{answer}");
+    }
+
+    #[test]
+    fn master_enable_false_takes_the_pairs_outputs_from_a_wider_subscription() {
+        let mut n = Node::new("wide", 4);
+        let id = subscribe(&mut lock(&n.core), "Wide", &[1, 2, 3, 4]);
+        n.sync(15);
+        let rx = n.receiver(1);
+        let (s, body) = n.call(
+            "PATCH",
+            &format!("/x-nmos/connection/v1.1/single/receivers/{rx}/staged"),
+            Some(json!({"master_enable": false, "activation": immediate()})),
+        );
+        assert_eq!(s, 200, "{body}");
+        let c = lock(&n.core);
+        let sub = c.patch().get(id).unwrap();
+        assert!(sub.enabled);
+        assert_eq!(sub.map.iter().map(|m| m.output).collect::<Vec<_>>(), [1, 2]);
+    }
+
+    #[test]
+    fn a_scheduled_activation_is_applied_when_it_comes_due() {
+        let mut n = Node::new("sched", 2);
+        let rx = n.receiver(0);
+        let (s, body) = n.call(
+            "PATCH",
+            &format!("/x-nmos/connection/v1.2/single/receivers/{rx}/staged"),
+            Some(json!({"master_enable": true,
+                        "activation": {"mode": "activate_scheduled_relative", "requested_time": "2:0"},
+                        "transport_file": {"data": DESK, "type": "application/sdp"}})),
+        );
+        assert_eq!(s, 202, "{body}");
+        assert!(lock(&n.core).patch().subscriptions.is_empty());
+        let mut face = n.face();
+        assert!(n.api.poll(t(21), &mut face).is_empty());
+        let done = n.api.poll(t(23), &mut face);
+        assert_eq!(done.len(), 1);
+        assert!(done[0].result.is_ok());
+        assert_eq!(lock(&n.core).patch().subscriptions[0].name, "Desk A");
+    }
+
+    #[test]
+    fn a_two_leg_receiver_takes_a_one_stream_transport_file() {
+        let mut n = Node::with(
+            "twoleg",
+            2,
+            NodeSettings {
+                second_address: Some("198.51.100.10".parse().unwrap()),
+                ..settings()
+            },
+        );
+        let rx = n.receiver(0);
+        let (s, body) = n.call(
+            "PATCH",
+            &format!("/x-nmos/connection/v1.1/single/receivers/{rx}/staged"),
+            Some(json!({"master_enable": true, "activation": immediate(),
+                        "transport_file": {"data": DESK, "type": "application/sdp"}})),
+        );
+        assert_eq!(s, 200, "{body}");
+        let legs = body["transport_params"].as_array().unwrap();
+        assert_eq!(legs.len(), 2);
+        assert_eq!(legs[1]["rtp_enabled"], false);
+        Validator::new("is-05-v1.1.2").check("receiver-response-schema.json", &body);
+    }
+
+    #[test]
+    fn an_sdp_rewritten_keeps_all_but_its_addresses() {
+        let leg = ReceiverLeg {
+            multicast_ip: Some(Some("239.69.9.9".parse().unwrap())),
+            destination_port: Some(PortOrAuto::Port(5006)),
+            source_ip: Some(None),
+            ..ReceiverLeg::default()
+        };
+        let out = with_leg(DESK, Some(&leg)).unwrap();
+        let kept = |text: &str| {
+            text.lines()
+                .filter(|l| {
+                    !l.starts_with("c=")
+                        && !l.starts_with("m=")
+                        && !l.starts_with("a=source-filter")
+                })
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(kept(&out), kept(DESK));
+        assert!(out.contains("c=IN IP4 239.69.9.9/32\r\n"));
+        assert!(out.contains("m=audio 5006 RTP/AVP 98\r\n"));
+        assert!(!out.contains("source-filter"));
+        // A source given back: a filter line for it.
+        let leg = ReceiverLeg {
+            source_ip: Some(Some("192.0.2.21".parse().unwrap())),
+            ..ReceiverLeg::default()
+        };
+        let out = with_leg(DESK, Some(&leg)).unwrap();
+        assert!(out.contains("a=source-filter: incl IN IP4 239.69.1.2 192.0.2.21\r\n"));
+        // Two streams: not rewritten.
+        let two = format!("{DESK}m=audio 5004 RTP/AVP 98\r\na=rtpmap:98 L24/48000/2\r\n");
+        assert!(with_leg(&two, Some(&leg)).is_err());
+        assert_eq!(with_leg(&two, None).unwrap(), two);
+    }
+
+    #[test]
+    fn parking_with_an_sdp_and_nothing_held_keeps_it_with_no_outputs() {
+        let mut n = Node::new("parkempty", 4);
+        let rx = n.receiver(0);
+        let (s, body) = n.call(
+            "PATCH",
+            &format!("/x-nmos/connection/v1.1/single/receivers/{rx}/staged"),
+            Some(json!({"master_enable": false, "activation": immediate(),
+                        "transport_file": {"data": DESK, "type": "application/sdp"}})),
+        );
+        assert_eq!(s, 200, "{body}");
+        let c = lock(&n.core);
+        let p = &c.patch().subscriptions[0];
+        assert!(!p.enabled);
+        assert!(p.map.is_empty());
+        assert_eq!(p.paths[0].sdp.as_deref(), Some(DESK));
+    }
+
+    #[test]
+    fn a_receiver_holding_an_sdp_it_could_not_take_now_can_still_be_turned_off() {
+        let mut n = Node::new("offbad", 2);
+        let id = subscribe(&mut lock(&n.core), "Old", &[1, 2]);
+        let bad = DESK
+            .replace("239.69.1.2", "224.0.1.129")
+            .replace("m=audio 5004", "m=audio 319");
+        {
+            let mut c = lock(&n.core);
+            let mut sub = c.patch().get(id).unwrap().clone();
+            sub.paths[0].sdp = Some(bad);
+            c.replace_subscription(0, 1_500, sub).unwrap();
+        }
+        n.sync(15);
+        let rx = n.receiver(0);
+        let map_before = lock(&n.core).patch().get(id).unwrap().map.clone();
+        let (s, body) = n.call(
+            "PATCH",
+            &format!("/x-nmos/connection/v1.1/single/receivers/{rx}/staged"),
+            Some(json!({"master_enable": false, "activation": immediate()})),
+        );
+        assert_eq!(s, 200, "{body}");
+        let c = lock(&n.core);
+        let sub = c.patch().get(id).unwrap();
+        assert!(!sub.enabled);
+        // Parking keeps the map as it was.
+        assert_eq!(sub.map, map_before);
+    }
+
+    #[test]
+    fn a_source_filter_added_goes_last_and_line_ends_are_kept() {
+        let open_sdp = "v=0\no=- 1 1 IN IP4 192.0.2.20\ns=Desk B\nc=IN IP4 192.0.2.30\nt=0 0\nm=audio 5004 RTP/AVP 98\na=rtpmap:98 L24/48000/2\na=ptime:1\n";
+        let leg = ReceiverLeg {
+            multicast_ip: Some(Some("239.69.9.9".parse().unwrap())),
+            source_ip: Some(Some("192.0.2.21".parse().unwrap())),
+            ..ReceiverLeg::default()
+        };
+        let out = with_leg(open_sdp, Some(&leg)).unwrap();
+        assert!(!out.contains('\r'));
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[3], "c=IN IP4 239.69.9.9/32");
+        assert_eq!(lines[4], "t=0 0");
+        assert_eq!(
+            *lines.last().unwrap(),
+            "a=source-filter: incl IN IP4 239.69.9.9 192.0.2.21"
+        );
     }
 }
