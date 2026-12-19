@@ -7,7 +7,7 @@
 //! docs/nmos.md.
 //!
 //! The resources are the core's (`anyway_route::core::nmos`), computed from the patch at each
-//! [`Node::refresh`]; this module holds only what NMOS itself keeps: the resources' versions,
+//! [`Node::apply`]; this module holds only what NMOS itself keeps: the resources' versions,
 //! the registration state (`anyway_control_nmos::registration::Registrar`) and, from the
 //! Connection API, the staged parameters.
 //!
@@ -153,7 +153,7 @@ pub struct Node {
     pub ver: [u8; 6],
     /// The registries known: those given and those found, by name.
     pub registries: BTreeMap<String, (SocketAddr, u32)>,
-    /// What [`Node::refresh`] last told: lines for the history.
+    /// What [`Node::apply`] last told: lines for the history.
     pub said: Vec<String>,
 }
 

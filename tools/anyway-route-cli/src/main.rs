@@ -196,7 +196,7 @@ struct Run {
     /// and the local subnets. May be given more than once
     #[arg(long, value_name = "PREFIX", requires = "nmos", value_parser = nmos::parse_prefix)]
     nmos_allow: Vec<anyway_control_net::device::IpPrefix>,
-    /// Let the browser page of this origin (http://host[:port]) use the NMOS APIs; * lets
+    /// Let the browser page of this origin (`http://host[:port]`) use the NMOS APIs; * lets
     /// every page in (warned at start). None by default: controllers that are not browsers are
     /// not affected. May be given more than once
     #[arg(long, value_name = "ORIGIN", requires = "nmos", value_parser = nmos::parse_origin)]
