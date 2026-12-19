@@ -99,8 +99,10 @@ takes changes: the damaged file, and a damaged previous copy, are renamed aside 
 earlier one and never deleted; the folder is synced after each rename), and a new patch is
 saved. It says why in its history and with an alert of level fail ("the patch file cannot be
 read"). If the files cannot be renamed aside (no free name, or a read-only folder), or with
-`--read-only` or `--pinned`, the file is left alone and every change is refused, and the history
-says why. A file from a newer Anyway Route is never moved: see below.
+`--read-only` or `--pinned`, the file is left alone (with `--read-only` changes are kept in
+memory only; with `--pinned` and otherwise, they are refused), and the history says why. A file
+that cannot be read for a reason other than its bytes (permission, a disk error) is likewise
+left alone. A file from a newer Anyway Route is never moved: see below.
 
 **A missing file.** If `patch.toml` is not there but `patch.toml.previous` is and can be read,
 Anyway Route runs on the previous copy and saves it as `patch.toml` again, saying so as for a

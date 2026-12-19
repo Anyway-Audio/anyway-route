@@ -424,7 +424,14 @@ impl Store {
         }
         let mut moved = Vec::new();
         moved.extend(aside(&self.path)?);
-        moved.extend(aside(&previous)?);
+        if let Err(e) = aside(&previous).map(|m| moved.extend(m)) {
+            return Err(io::Error::other(format!(
+                "{e}; the patch file was already moved to {}",
+                moved
+                    .first()
+                    .map_or(String::new(), |m| m.display().to_string())
+            )));
+        }
         self.unreadable = false;
         self.damaged = false;
         self.keep_previous.set(false);
@@ -606,7 +613,7 @@ impl Store {
                 let _ = std::fs::remove_file(&previous_tmp);
             } else {
                 // A hard link shares the file's synced bytes and a copy was synced as made;
-                // this flushes the name's own entry too, for filesystems that want it.
+                // this syncs it once more under its final name, before the folder is synced.
                 sync_path(&previous);
             }
         }
@@ -682,7 +689,12 @@ fn read_patch(path: &Path) -> Read {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Read::Absent,
-        Err(e) => return Read::Damaged(format!("cannot read {at}: {e}")),
+        // Not UTF-8 is damage. Any other failure (permission, a flaky disk) says nothing about
+        // the bytes: the file is left alone, never set aside (see `Read::Newer`).
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+            return Read::Damaged(format!("cannot read {at}: {e}"))
+        }
+        Err(e) => return Read::Newer(format!("cannot read {at}: {e}")),
     };
     let parsed = Patch::parse_file(&text);
     let sum = check_checksum(&text);
@@ -1935,5 +1947,23 @@ endpoint = 3
         take_synced();
         assert!(adopt_legacy_patch(&d.file(), &d.0.join("old/patch.toml")).unwrap());
         assert!(take_synced().contains(&d.0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_read_for_permission_is_left_alone_not_set_aside() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = Dir::new("perm");
+        Store::at(d.file()).save(&sample()).unwrap();
+        fs::set_permissions(d.file(), fs::Permissions::from_mode(0o000)).unwrap();
+        // A superuser reads it anyway: nothing to show then.
+        if fs::read(d.file()).is_ok() {
+            return;
+        }
+        let mut s = Store::at(d.file());
+        assert!(matches!(s.load(), Loaded::Unreadable(_)));
+        assert!(s.start_empty().is_err());
+        assert!(d.file().exists() && !d.0.join("patch.toml.damaged").exists());
+        fs::set_permissions(d.file(), fs::Permissions::from_mode(0o644)).unwrap();
     }
 }

@@ -12,7 +12,7 @@ program does for that, and how to put it under each system's supervisor. The uni
   address to be there with no end, says once that it is waiting, looks at longer and longer
   intervals (250 ms doubling to 10 s), and starts the moment it is there. `--wait-interface
   SECONDS` bounds the wait: if the address never comes, the program ends with an error, for the
-  supervisor to start it again. `--wait-interface 0` does not wait. Loopback is not taken by
+  supervisor to start it again. `--wait-interface 0` does not wait. A misspelled interface name therefore waits for ever (the status line says what for), where a bound would end the program. Loopback is not taken by
   name: give `127.0.0.1`.
 - **Follows its address.** Given a name, the engine takes the interface's address and looks at
   it every 2 s. When the interface holds another address (a DHCP renewal to a new one, a

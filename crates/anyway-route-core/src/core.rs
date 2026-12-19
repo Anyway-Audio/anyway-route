@@ -425,7 +425,7 @@ impl Core {
                         let kept: Vec<String> =
                             moved.iter().map(|m| m.display().to_string()).collect();
                         Ok(format!(
-                            "the patch file could not be read ({why}); no previous copy could be read either; starting with an empty patch that takes changes; the bad file is kept as {}",
+                            "the patch file could not be read ({why}); starting with an empty patch that takes changes; the bad file is kept as {}",
                             kept.join(" and ")
                         ))
                     }
@@ -457,10 +457,15 @@ impl Core {
                         }
                     }
                     Err(e) => {
+                        let outcome = if store.store_mode() == Mode::Normal {
+                            "changes are refused"
+                        } else {
+                            "nothing is written in this mode (changes are kept in memory only, or refused when pinned)"
+                        };
                         say(
                             &mut history,
                             format!(
-                                "the patch file could not be read ({why}); starting with an empty patch and leaving the file alone ({e}); changes are refused"
+                                "the patch file could not be read ({why}); starting with an empty patch and leaving the file alone ({e}); {outcome}"
                             ),
                         );
                         // Nothing is saved, so nothing is decided.
