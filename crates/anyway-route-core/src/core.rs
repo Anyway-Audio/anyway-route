@@ -946,6 +946,36 @@ impl Core {
         Ok(group)
     }
 
+    /// Sends to another group and port (set from NMOS IS-05): a group that can be sent to
+    /// (multicast, outside the control blocks and SAP's groups) that no other send uses, and a
+    /// port that can (not 0, PTP's or SAP's). Refused, changing nothing, otherwise.
+    pub fn set_send_destination(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        id: u32,
+        group: Ipv4Addr,
+        port: u16,
+    ) -> Result<(), Refused> {
+        use anyway_control_face::adaptation::{sendable_group, sendable_port};
+        if !sendable_group(group)
+            || self
+                .patch
+                .sends
+                .iter()
+                .any(|o| o.id != id && o.group == group)
+        {
+            return Err(PatchError::BadGroup(group).into());
+        }
+        if !sendable_port(port) {
+            return Err(PatchError::BadPort.into());
+        }
+        self.edit_send(now_ms, unix_ms, (id, RouteChange::SourceSet), |s| {
+            s.group = group;
+            s.port = port;
+        })
+    }
+
     pub fn set_send_sources(
         &mut self,
         now_ms: u64,

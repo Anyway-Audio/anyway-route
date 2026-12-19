@@ -1,8 +1,8 @@
 # NMOS
 
-An engine started with `--nmos` is an AMWA NMOS node: it serves the IS-04 v1.3 Node API,
-registers with an NMOS registry, and advertises itself peer-to-peer while no registry is
-found. NMOS is **off unless `--nmos` is given**.
+An engine started with `--nmos` is an AMWA NMOS node: it serves the IS-04 v1.3 Node API and
+the IS-05 Connection API (v1.1 and v1.2), registers with an NMOS registry, and advertises
+itself peer-to-peer while no registry is found. NMOS is **off unless `--nmos` is given**.
 
 What this version does and does not do, and the rules it follows. The design is the
 coordination note "Anyway and NMOS: IS-04 and IS-05 design" (approved 2026-12-19).
@@ -32,7 +32,7 @@ advertisement made and withdrawn.
 | Path | What |
 |---|---|
 | `/x-nmos/node/v1.3/` | The IS-04 v1.3 Node API: `self`, `devices`, `sources`, `flows`, `senders`, `receivers`, each by ID. `PUT /receivers/{id}/target` (deprecated) answers 501. |
-| `/x-nmos/connection/` | Present, with no Sender or Receiver on it yet: IS-05 comes in the next change. |
+| `/x-nmos/connection/v1.1/`, `/x-nmos/connection/v1.2/` | The IS-05 Connection API: each Sender and Receiver's `constraints`, `staged`, `active`, `transporttype`, a Sender's `transportfile`; `bulk`. Immediate and scheduled (relative, absolute) activations. See "Connection management" below. |
 
 Every path answers with or without a trailing slash. The answers are those of Anyway Control's
 `anyway-control-nmos`, the NMOS model with no I/O.
@@ -46,7 +46,7 @@ keeps no copy of the patch of its own.
 |---|---|
 | Node | The engine. Its ID is the device core's NMOS node ID of the engine's device ID (the `device-id` file beside the patch file): kept across restarts and upgrades. `href` and the API endpoint are the `--interface` address and the NMOS port. `clocks`: `clk0`, PTP while a grandmaster is known (its identity, locked, traceable when its clock class is 6), else internal; `clk1`, internal (the engine's own clock). `interfaces`: the `--interface` and the `--second-interface`, with their hardware addresses where the system shows them (Linux), else a stand-in, locally administered address made from the device ID (said at start). |
 | Device | One, labelled with the engine's name. Its controls: the AES70 endpoints (`urn:x-anyway:control:aes70-tcp`, and `urn:x-anyway:control:aes70-ws` while the device core's WebSocket listener runs). |
-| Source, Flow, Sender | One each per send of L16 or L24 (a send of another encoding is left out). IDs from the send's uid: a rename or a format change keeps them. The Source's channels are named after the inputs they carry; its clock is `clk0`, or `clk1` with `--send-own-clock`. The Flow is raw audio, L24 or L16, at the send's rate. The Sender is `urn:x-nmos:transport:rtp.mcast`, bound to the first interface; `subscription.active` is the send's being enabled; `manifest_href` is the device core's `GET /sdp/<endpoint>` while that listener runs. |
+| Source, Flow, Sender | One each per send of L16 or L24 (a send of another encoding is left out). IDs from the send's uid: a rename or a format change keeps them. The Source's channels are named after the inputs they carry; its clock is `clk0`, or `clk1` with `--send-own-clock`. The Flow is raw audio, L24 or L16, at the send's rate. The Sender is `urn:x-nmos:transport:rtp.mcast`, bound to the first interface; `subscription.active` is the send's being enabled; `manifest_href` is its Connection API `transportfile`. |
 | Receiver | One per output pair of the sound device ("Out 1-2", "Out 3-4", ...; an odd last output is a one-channel Receiver). It is whichever subscription holds the pair's first output, else the one holding its second (a mono subscription on an even output): `subscription.active` is that subscription's being enabled. Bound to each interface the engine has (a subscription may take a second path on the second interface). |
 
 Tags: BCP-002-02 asset tags on the Node and the Device (manufacturer "Anyway Audio", product
@@ -80,6 +80,41 @@ A change made from the routing page or over AES70 shows within 250 ms.
   same responder) with `api_proto`, `api_ver`, `api_auth` and the six `ver_` records; withdrawn
   once registered, and at stop.
 
+## Connection management (IS-05)
+
+A change made over IS-05 is made to the patch like any other (saved, in the history as made over
+NMOS by its peer); a change made from the page or over AES70 shows in `/active` within 250 ms
+(and resets what was staged). Times are TAI read from the system clock.
+
+**Receivers** (an output pair each):
+
+- Activated with a **transport file** (an SDP, at most 4096 bytes): the subscription that holds
+  only this pair is pointed at the SDP's stream, channel 1 to the pair's first output and 2 to
+  its second; if none holds only this pair, a new subscription is made, which takes the pair's
+  outputs from any other.
+- The first leg's `multicast_ip`, `destination_port` and `source_ip`, where they differ from the
+  SDP, are written into it; the second leg (the `--second-interface`) is shown, not applied yet.
+- With no transport file, the subscription's own SDP is used. With no subscription and no
+  transport file, a Receiver can be **parked** (`master_enable` false: the parameters are kept
+  and shown, nothing is received) but **not enabled** (400: the engine needs the stream's format,
+  which only an SDP gives).
+- `master_enable` false disables the subscription; if it also feeds other outputs, this pair's
+  outputs are taken from it instead.
+- IS-04's `subscription.sender_id` is the `sender_id` IS-05 set, while it is active and nothing
+  else has changed the subscription since.
+
+**Senders** (a send each):
+
+- `master_enable` enables and disables the send.
+- `destination_ip` and `destination_port` send it to another multicast group and port: one a
+  send can use (multicast, outside 224.0.0.0/24, 224.0.1.0/24 and SAP's groups; not port 0, 319,
+  320, 9875) that no other send uses; others are refused at staging (400). Unicast is refused:
+  the Sender is `rtp.mcast`.
+- `source_port` is shown as the destination port and is **not** what the stream is sent from:
+  the system picks that port, and the engine does not read it yet.
+- The `transportfile` is the send's SDP while it is sending; 404 while it is not (disabled, no
+  clock yet, or reopening after a change).
+
 ## The listener's rules
 
 - **Peers**: loopback and the local subnets (the rule of the AES70 and metrics listeners), and
@@ -100,19 +135,23 @@ A change made from the routing page or over AES70 shows within 250 ms.
 ## Not done (plainly)
 
 - **No TLS** (BCP-003-01) and **no authorization** (IS-10, BCP-003-02): anyone who can reach the
-  port from an allowed network can read the node, and, once IS-05 is served, patch the engine, as
-  with AES70 today. Registries that ask for HTTPS or authorization are skipped.
+  port from an allowed network can read the node and patch the engine over IS-05, as with AES70
+  today. Registries that ask for HTTPS or authorization are skipped.
 - **Registration is not authenticated** either way: a host that announces `_nmos-register._tcp`
   with a better priority receives the node's registration. In a plant, give the registry with
   `--nmos-registry`; on a small network, nothing protects it.
-- Not yet: IS-05 (next change), unicast DNS-SD, IS-09, BCP-004-01 receiver capabilities, IS-08,
-  BCP-008, IS-12; the routing page as an NMOS controller.
+- Not yet: unicast DNS-SD, IS-09, BCP-004-01 receiver capabilities, IS-08, BCP-008, IS-12; the
+  routing page as an NMOS controller; a Receiver's second leg applied; the `sender_id` kept in
+  the patch file (it is kept while the engine runs); a transport file for a send that is not
+  sending.
 - Times are the system clock on the PTP timescale (UTC + 37 s), not the engine's PTP time.
 
 ## Tested
 
 - Unit tests: every resource, every list and every registration body against the AMWA IS-04
-  v1.3.3 JSON schemas (`crates/anyway-route-core/tests/amwa-schemas`); versions; IDs across
+  v1.3.3 JSON schemas, and every Connection API answer against the IS-05 v1.1.2 and v1.2.0
+  schemas; activations of Receivers (SDP, parameters, parking, refusals) and Senders (enable,
+  destination, refusals) applied to the patch; a change from elsewhere shown in `/active` (`crates/anyway-route-core/tests/amwa-schemas`); versions; IDs across
   restarts and renames; the listener's rules; registration in order, heartbeats, a change
   registered alone, unregistration children first, a registry that does not answer; peer-to-peer
   advertisement and its withdrawal, and registries found, skipped and used, over multicast DNS on

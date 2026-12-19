@@ -9,7 +9,8 @@ one Linux machine, in a network namespace holding only loopback (so nothing reac
 multicast DNS-SD on loopback, its mock registries on loopback. The engine (`anyway-route run
 --interface 127.0.0.1 --nmos 3299 --nmos-allow-origin '*'`) headless on the machine's default
 sound device, with the one default send (not sending: no PTP clock in the namespace) and two
-outputs (one Receiver). `--nmos-allow-origin '*'` because the tool sends `Origin: null` with
+outputs (one Receiver). IS-05 rows: the build with the Connection API (the change after the
+IS-04 one). `--nmos-allow-origin '*'` because the tool sends `Origin: null` with
 every request and checks the CORS answer; with the default, listed-origins policy the tool
 cannot start (every request 403), as designed.
 
@@ -17,6 +18,8 @@ cannot start (every request 403), as designed.
 |---|---|---|---|
 | IS-04-01 Node API | 48 | 0 | Not Implemented 11: test_13 and test_14 (IS-05 not yet served), test_19_01 (no `attached_network_device`: no LLDP), test_27_1 to 27_8 (BCP-004-01 receiver capabilities, next phase). Could Not Test 1: test_20_01 (the send was not sending, so its `manifest_href` answered 404). Test Disabled 10: authorization tests (7; not supported), unicast DNS-SD (2; not supported), test_12 (not for v1.3 nodes). Manual 1: test_22. |
 | IS-04-03 Node API (Peer to Peer) | 17 | 0 | Test Disabled 7 (authorization). Manual 1: test_02. |
+| IS-05-01 Connection API, v1.1 (and v1.2, the same) | 55 | 3 | Fail 3: test_25, 27, 29 (a Sender's transport file matches its parameters after an activation): 404, as the send was not sending (no PTP clock in the namespace). With `--send-own-clock` the send runs, and those tests end in an exception in the tool ("'NoneType' object has no attribute 'group'"): it looks for `c=` in the media section, and the engine's SDP (Anyway Stream's) gives it at session level, which SDP allows. Could Not Test 2 (test_09_01, 42: the same 404). Warning 1: test_28 (a relative activation shown later than the tool expected; the tool says this can be its clock and the engine's). Not Applicable 12, Test Disabled 8 (authorization). |
+| IS-05-02 Connection API and Node API together | 47 | 4 | Fail 4: test_07, 08 (a Receiver enabled with `sender_id` and `multicast_ip` but no SDP: refused, 400, as the engine needs the stream's format); test_10, 11 (a Sender sent to a unicast address: refused, 400, the Sender is multicast). Could Not Test 5 (test_13 to 17: the transport file's 404, as above). Test Disabled 14, Not Applicable 3. |
 
 ## 2026-12-13: first run against a hardware sender
 
