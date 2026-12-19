@@ -21,10 +21,12 @@
 //! | alert raised | 5 | the alert's | `engine` | `alert: <the alert's text>` |
 //! | alert cleared | 6 | the alert's | `engine` | `alert cleared: <the alert's text>` |
 //!
-//! **Sources** ([`Source`]) are opaque strings to a reader: `aes70` (a controller over AES70,
-//! the routing page among them: the engine does not yet tell a page's session from another
-//! controller's), `patch-file` (read from the patch file at start), `engine` (the engine's
-//! own doing). No user identity is kept; when control is authenticated, a source may name who.
+//! **Sources** ([`Source`]) say how a change came: `aes70` (a controller over AES70, the routing
+//! page among them), `patch-file` (read from the patch file at start), `engine` (the engine's
+//! own doing). Each event also keeps who made it ([`LogEvent::who`], the device core's
+//! structured Source): for `aes70`, the session's principal, role-bearing grant, way in and
+//! peer, as the face was given them; for the others the engine itself, named `patch-file` for a
+//! change read from the patch file. AnywayEngine's GetEvents carries `who`.
 
 use std::collections::VecDeque;
 
@@ -147,7 +149,21 @@ pub struct LogEvent {
     /// The subscription or send it is about; 0 = the engine.
     pub endpoint: u32,
     pub source: Source,
+    /// Who made it, as the device core's face carries it.
+    pub who: anyway_control_face::Source,
     pub kind: Kind,
+}
+
+impl Source {
+    /// Who a change of this source is made by when no session made it: the engine itself, named
+    /// `patch-file` for what the patch file said.
+    pub fn who(self) -> anyway_control_face::Source {
+        let mut who = anyway_control_face::Source::device();
+        if self == Source::PatchFile {
+            who.name = self.as_str().to_string();
+        }
+        who
+    }
 }
 
 /// The ring.
@@ -172,6 +188,18 @@ impl EventLog {
 
     /// Adds an event; the oldest goes once EVENT_LOG_LEN are kept. Returns its sequence number.
     pub fn add(&mut self, unix_ms: u64, endpoint: u32, source: Source, kind: Kind) -> u64 {
+        self.add_by(unix_ms, endpoint, source, source.who(), kind)
+    }
+
+    /// As `add`, made by `who`.
+    pub fn add_by(
+        &mut self,
+        unix_ms: u64,
+        endpoint: u32,
+        source: Source,
+        who: anyway_control_face::Source,
+        kind: Kind,
+    ) -> u64 {
         if self.events.len() == EVENT_LOG_LEN {
             self.events.pop_front();
         }
@@ -182,6 +210,7 @@ impl EventLog {
             unix_ms,
             endpoint,
             source,
+            who,
             kind,
         });
         seq
@@ -255,5 +284,23 @@ mod tests {
         );
         assert_eq!(Source::PatchFile.as_str(), "patch-file");
         assert_eq!(Source::Aes70.as_str(), "aes70");
+    }
+
+    #[test]
+    fn an_event_keeps_who_made_it() {
+        let mut log = EventLog::new();
+        log.add(1, 0, Source::Engine, Kind::EngineStarted);
+        log.add(2, 3, Source::PatchFile, Kind::EngineStarted);
+        let who = anyway_control_face::Source {
+            kind: 3,
+            name: "desk".into(),
+            ..anyway_control_face::Source::default()
+        };
+        log.add_by(3, 3, Source::Aes70, who.clone(), Kind::EngineStopping);
+        let got: Vec<_> = log.since(0).map(|e| e.who.clone()).collect();
+        assert_eq!(got[0], anyway_control_face::Source::device());
+        assert_eq!(got[1].name, "patch-file");
+        assert_eq!(got[1].kind, 0);
+        assert_eq!(got[2], who);
     }
 }

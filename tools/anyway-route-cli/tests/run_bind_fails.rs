@@ -38,7 +38,7 @@ fn run_says_the_unreadable_patch_before_it_fails_to_listen() {
 }
 
 #[test]
-fn run_with_web_on_a_taken_port_says_both_addresses_it_cannot_listen_on() {
+fn run_with_web_on_a_taken_port_says_every_address_it_cannot_listen_on() {
     let dir = std::env::temp_dir().join(format!("anyway-route-run-web-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -48,13 +48,18 @@ fn run_with_web_on_a_taken_port_says_both_addresses_it_cannot_listen_on() {
     let web = taken.local_addr().unwrap().port();
     let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = free.local_addr().unwrap().port();
+    let free_ws = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let ws = free_ws.local_addr().unwrap().port();
     drop(free);
+    drop(free_ws);
 
     let out = Command::new(env!("CARGO_BIN_EXE_anyway-route"))
         .args(["run", "--interface", "127.0.0.1", "--no-announce", "--port"])
         .arg(port.to_string())
         .arg("--web")
         .arg(web.to_string())
+        .arg("--ws-port")
+        .arg(ws.to_string())
         .arg("--patch")
         .arg(&patch)
         .output()
@@ -63,6 +68,6 @@ fn run_with_web_on_a_taken_port_says_both_addresses_it_cannot_listen_on() {
 
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{err}");
-    let want = format!("cannot listen on 127.0.0.1:{port} and 127.0.0.1:{web}");
+    let want = format!("cannot listen on 127.0.0.1:{port}, 127.0.0.1:{web} and 127.0.0.1:{ws}");
     assert!(err.contains(&want), "{err}");
 }

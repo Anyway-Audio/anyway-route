@@ -20,6 +20,87 @@ pub fn random_u64() -> u64 {
     RandomState::new().hash_one((n, t))
 }
 
+/// The file beside the patch file that keeps the engine's device ID.
+pub const DEVICE_ID_FILE: &str = "device-id";
+
+/// 16 bytes as 32 lower-case hexadecimal digits.
+pub fn hex(bytes: &[u8; 16]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn read_hex(text: &str) -> Option<[u8; 16]> {
+    let text = text.trim();
+    if text.len() != 32 || !text.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    let mut out = [0; 16];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+/// The engine's device ID (the device core's `aid`): read from `DEVICE_ID_FILE` in `dir`, or,
+/// when there is none or it does not read, 16 random bytes, written there when `write` (kept
+/// for this run only otherwise). Never in the patch file. The line says what was done, when
+/// something was.
+pub fn device_id(dir: &std::path::Path, write: bool) -> ([u8; 16], Option<String>) {
+    let path = dir.join(DEVICE_ID_FILE);
+    let found = std::fs::read_to_string(&path).ok();
+    if let Some(aid) = found.as_deref().and_then(read_hex) {
+        return (aid, None);
+    }
+    let mut aid = [0; 16];
+    aid[..8].copy_from_slice(&random_u64().to_be_bytes());
+    aid[8..].copy_from_slice(&random_u64().to_be_bytes());
+    let why = if found.is_some() {
+        "the one kept did not read; "
+    } else {
+        ""
+    };
+    if !write {
+        return (
+            aid,
+            Some(format!(
+                "device ID: {} ({why}made for this run only: nothing is written beside the patch file)",
+                hex(&aid)
+            )),
+        );
+    }
+    let line = match write_whole(&path, format!("{}\n", hex(&aid)).as_bytes()) {
+        Ok(()) => format!(
+            "device ID: {} ({why}made and kept in {})",
+            hex(&aid),
+            path.display()
+        ),
+        Err(e) => format!(
+            "device ID: {} ({why}made, but it cannot be kept in {}: {e}; a new one at each start)",
+            hex(&aid),
+            path.display()
+        ),
+    };
+    (aid, Some(line))
+}
+
+/// Writes `bytes` to `path` whole or not at all: to a file beside it, flushed to disk, then
+/// renamed over it, so a crash leaves the old file or the new one, never a part.
+fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut part = path.as_os_str().to_owned();
+    part.push(".new");
+    let part = std::path::PathBuf::from(part);
+    let written = (|| {
+        let mut f = std::fs::File::create(&part)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        std::fs::rename(&part, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    written
+}
+
 /// 32 lowercase hexadecimal digits.
 pub fn new_uid() -> String {
     uid_from(&mut random_u64)
@@ -51,6 +132,71 @@ pub(crate) fn session_id_from(random: &mut dyn FnMut() -> u32, taken: &[u64]) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("anyway-route-aid-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_device_id_is_made_once_and_kept() {
+        let d = scratch("kept");
+        let (first, said) = device_id(&d, true);
+        assert_ne!(first, [0; 16]);
+        assert!(said.is_some_and(|l| l.contains("made")));
+        let text = std::fs::read_to_string(d.join(DEVICE_ID_FILE)).unwrap();
+        assert_eq!(text.trim(), hex(&first));
+        let (again, said) = device_id(&d, true);
+        assert_eq!(again, first);
+        assert_eq!(said, None);
+        // Written whole by a rename: no part file is left beside it.
+        let left: Vec<_> = std::fs::read_dir(&d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, [std::ffi::OsString::from(DEVICE_ID_FILE)]);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_device_id_that_cannot_be_written_leaves_no_part_and_is_said() {
+        let d = scratch("unwritable");
+        // A folder where the file would go: the rename fails after the part is written.
+        std::fs::create_dir(d.join(DEVICE_ID_FILE)).unwrap();
+        std::fs::write(d.join(DEVICE_ID_FILE).join("x"), "").unwrap();
+        let (aid, said) = device_id(&d, true);
+        assert_ne!(aid, [0; 16]);
+        assert!(said.is_some_and(|l| l.contains("cannot be kept")));
+        assert!(!d.join(format!("{DEVICE_ID_FILE}.new")).exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_device_id_that_does_not_read_is_replaced_and_said() {
+        let d = scratch("bad");
+        std::fs::write(d.join(DEVICE_ID_FILE), "not hex\n").unwrap();
+        let (aid, said) = device_id(&d, true);
+        assert_ne!(aid, [0; 16]);
+        assert!(said.is_some_and(|l| l.contains("did not read")));
+        let text = std::fs::read_to_string(d.join(DEVICE_ID_FILE)).unwrap();
+        assert_eq!(text.trim(), hex(&aid));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_device_id_not_written_is_kept_for_the_run_only() {
+        let d = scratch("ro");
+        let (aid, said) = device_id(&d, false);
+        assert_ne!(aid, [0; 16]);
+        assert!(said.is_some_and(|l| l.contains("this run")));
+        assert!(!d.join(DEVICE_ID_FILE).exists());
+        // One there is read, never written.
+        std::fs::write(d.join(DEVICE_ID_FILE), format!("{}\n", hex(&[7; 16]))).unwrap();
+        assert_eq!(device_id(&d, false), ([7; 16], None));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn a_uid_is_32_lowercase_hex_digits_and_differs_each_time() {

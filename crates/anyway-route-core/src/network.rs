@@ -11,8 +11,12 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use crate::patch::SendStream;
 
-/// At most this many devices found are kept (anyway-control-discovery's `TableLimits::default`).
-pub const MAX_ENGINES: usize = 256;
+/// At most this many devices found are listed (AnywayEngine's GetDevicesFound, paged). More
+/// are counted, up to `MAX_ENGINES_COUNTED`, and said by an alert while the list is short of them.
+pub const MAX_ENGINES: usize = 1024;
+/// The most devices the browser holds (its table's `max_devices`), counting this engine's own
+/// instance: past `MAX_ENGINES`, only for the count the alert gives.
+pub const MAX_ENGINES_COUNTED: usize = 2 * MAX_ENGINES;
 
 /// One AES70 device found by DNS-SD: where a controller reaches it. DNS-SD does not say which is
 /// an Anyway Route engine; a controller tells them by the device manager's model.
@@ -24,12 +28,15 @@ pub struct FoundEngine {
     pub ws_url: String,
     /// `a.b.c.d:port`, from its `_oca._tcp` service; empty when it offers none.
     pub address: String,
+    /// Its device ID, from its TXT `aid=`; zero when it announces none.
+    pub aid: [u8; 16],
+    /// Its capability bits, from its TXT `caps=`; 0 when it announces none.
+    pub caps: u32,
 }
 
-/// At most this many streams are listed.
-pub const MAX_STREAMS_SEEN: usize = 256;
 /// At most this many announcements are held (the send machine's bound, `MAX_ANNOUNCED`); a new
-/// one past it is not held until one held goes.
+/// one past it is not held until one held goes, and is counted (`StreamsSeen::refused`), so
+/// that the list never stops short unsaid. Every stream of the announcements held is listed.
 pub const MAX_ANNOUNCEMENTS_SEEN: usize = crate::send_state::MAX_ANNOUNCED;
 
 /// One stream the engine sees announced, as discovery reported it.
@@ -69,12 +76,19 @@ impl SeenStream {
 #[derive(Clone, Debug, Default)]
 pub struct StreamsSeen {
     by_key: BTreeMap<String, Vec<SeenStream>>,
+    /// The announcements heard and not held for want of room, with their streams (at most
+    /// `MAX_ANNOUNCEMENTS_SEEN`): discovery tells an announcement once, not at each repeat, so
+    /// one refused is kept here and held when room comes, or dropped at its own withdrawal.
+    waiting: BTreeMap<String, Vec<SeenStream>>,
+    /// More were refused than `waiting` keeps: those are not told again until they change or
+    /// go, so the list may lack them for the rest of the run.
+    lost_some: bool,
 }
 
 impl StreamsSeen {
     /// The streams of the announcement under `key` replace those held under it; a stream of a
     /// name already among them (the same stream's second path, `a=group:DUP`) is not kept.
-    /// Returns whether anything changed.
+    /// With no room, it waits (`counts`). Returns whether the list changed.
     pub fn announced(&mut self, key: &str, streams: Vec<SeenStream>) -> bool {
         let mut kept: Vec<SeenStream> = Vec::new();
         for s in streams {
@@ -86,19 +100,47 @@ impl StreamsSeen {
             return false;
         }
         if !self.by_key.contains_key(key) && self.by_key.len() >= MAX_ANNOUNCEMENTS_SEEN {
+            if self.waiting.contains_key(key) || self.waiting.len() < MAX_ANNOUNCEMENTS_SEEN {
+                self.waiting.insert(key.to_string(), kept);
+            } else {
+                self.lost_some = true;
+            }
             return false;
         }
+        self.waiting.remove(key);
         self.by_key.insert(key.to_string(), kept);
         true
     }
 
-    /// The announcement under `key` went. Returns whether it was held.
+    /// The announcement under `key` went (its own withdrawal or time-out). One waiting takes
+    /// the room it leaves. Returns whether the list changed.
     pub fn withdrawn(&mut self, key: &str) -> bool {
-        self.by_key.remove(key).is_some()
+        self.waiting.remove(key);
+        if self.by_key.remove(key).is_none() {
+            return false;
+        }
+        if let Some((next, streams)) = self.waiting.pop_first() {
+            self.by_key.insert(next, streams);
+        }
+        true
     }
 
-    /// Every stream held, in the order of name, then host, then destination, at most
-    /// `MAX_STREAMS_SEEN`.
+    /// The announcements held; those heard and waiting for room, each once; and whether more
+    /// were refused than are kept waiting (true for the rest of the run).
+    pub fn counts(&self) -> (usize, usize, bool) {
+        (self.by_key.len(), self.waiting.len(), self.lost_some)
+    }
+
+    /// How many streams are held (as `list` would list them).
+    pub fn len(&self) -> usize {
+        self.by_key.values().map(Vec::len).sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_key.values().all(Vec::is_empty)
+    }
+
+    /// Every stream held, in the order of name, then host, then destination.
     pub fn list(&self) -> Vec<&SeenStream> {
         let mut all: Vec<&SeenStream> = self.by_key.values().flatten().collect();
         all.sort_by(|a, b| {
@@ -110,7 +152,6 @@ impl StreamsSeen {
                 b.session_id,
             ))
         });
-        all.truncate(MAX_STREAMS_SEEN);
         all
     }
 }
@@ -296,7 +337,7 @@ mod tests {
     }
 
     #[test]
-    fn the_list_and_the_announcements_held_are_bounded() {
+    fn the_announcements_held_are_bounded_and_those_past_it_counted() {
         let mut seen = StreamsSeen::default();
         for i in 0..MAX_ANNOUNCEMENTS_SEEN as u64 + 10 {
             let group = [239, 69, (i >> 8) as u8, i as u8];
@@ -306,15 +347,68 @@ mod tests {
             );
         }
         assert_eq!(seen.by_key.len(), MAX_ANNOUNCEMENTS_SEEN);
+        // Every stream held is listed, and those not held are counted, not dropped unsaid.
         let list = seen.list();
-        assert_eq!(list.len(), MAX_STREAMS_SEEN);
+        assert_eq!(list.len(), MAX_ANNOUNCEMENTS_SEEN);
         assert_eq!(list[0].name, "S00000");
-        // Room comes back when one goes.
+        assert_eq!(seen.counts(), (MAX_ANNOUNCEMENTS_SEEN, 10, false));
+        // Each refused announcement is counted once, however often it is heard again.
+        let i = MAX_ANNOUNCEMENTS_SEEN as u64;
+        seen.announced(
+            &format!("k{i}"),
+            vec![stream(
+                &format!("S{i:05}"),
+                [192, 0, 2, 1],
+                [239, 69, 4, 0],
+                i,
+            )],
+        );
+        assert_eq!(seen.counts(), (MAX_ANNOUNCEMENTS_SEEN, 10, false));
+        // A held one goes: the first waiting takes its room, without being told again
+        // (discovery tells an announcement once); the others keep waiting.
         assert!(seen.withdrawn("k0"));
+        assert_eq!(seen.counts(), (MAX_ANNOUNCEMENTS_SEEN, 9, false));
+        assert!(seen.list().iter().any(|s| s.name == "S01024"));
+        // One waiting that goes stops waiting; the list does not change.
+        assert!(!seen.withdrawn("k1033"));
+        assert_eq!(seen.counts(), (MAX_ANNOUNCEMENTS_SEEN, 8, false));
+        // Room for all: the waiting ones are held as held ones go.
+        for i in 1..=8 {
+            assert!(seen.withdrawn(&format!("k{i}")));
+        }
+        assert_eq!(seen.counts(), (MAX_ANNOUNCEMENTS_SEEN, 0, false));
+        assert!(seen.withdrawn("k9"));
         assert!(seen.announced(
             "new",
             vec![stream("New", [192, 0, 2, 1], [239, 69, 9, 9], 7)]
         ));
+        assert_eq!(seen.counts(), (MAX_ANNOUNCEMENTS_SEEN, 0, false));
+    }
+
+    #[test]
+    fn more_waiting_than_are_kept_is_said_for_the_run() {
+        let mut seen = StreamsSeen::default();
+        for i in 0..3 * MAX_ANNOUNCEMENTS_SEEN as u64 {
+            seen.announced(
+                &format!("k{i:05}"),
+                vec![stream(
+                    &format!("S{i:05}"),
+                    [192, 0, 2, 1],
+                    [239, 69, 0, 1],
+                    i,
+                )],
+            );
+        }
+        assert_eq!(
+            seen.counts(),
+            (MAX_ANNOUNCEMENTS_SEEN, MAX_ANNOUNCEMENTS_SEEN, true)
+        );
+        for i in 0..2 * MAX_ANNOUNCEMENTS_SEEN as u64 {
+            seen.withdrawn(&format!("k{i:05}"));
+        }
+        // Those not kept waiting are not told again: still said.
+        assert_eq!(seen.counts().1, 0);
+        assert!(seen.counts().2);
     }
 
     #[test]

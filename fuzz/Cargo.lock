@@ -4,25 +4,31 @@ version = 4
 
 [[package]]
 name = "anyway-control-device"
-version = "0.1.0-alpha.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9ca35852b130da345275e015e69600653bb81f3ffe9859eb6ac31cd0393f7eb"
+version = "0.1.0-alpha.9"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=5e3baac65095026334bbe9cd4ff935f0127aa4bc#5e3baac65095026334bbe9cd4ff935f0127aa4bc"
 dependencies = [
  "anyway-control-model",
  "anyway-control-ocp1",
 ]
 
 [[package]]
+name = "anyway-control-face"
+version = "0.1.0-alpha.9"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=5e3baac65095026334bbe9cd4ff935f0127aa4bc#5e3baac65095026334bbe9cd4ff935f0127aa4bc"
+dependencies = [
+ "anyway-control-device",
+ "anyway-control-model",
+]
+
+[[package]]
 name = "anyway-control-model"
-version = "0.1.0-alpha.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "101c52db1c24d6dfc35099000e67ec456d2bf015a6e1eed177a7a41775b1cc55"
+version = "0.1.0-alpha.9"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=5e3baac65095026334bbe9cd4ff935f0127aa4bc#5e3baac65095026334bbe9cd4ff935f0127aa4bc"
 
 [[package]]
 name = "anyway-control-net"
-version = "0.1.0-alpha.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e75df30bdcf7e3e624512a10e34d6107effdc2335b2aa6dcc6f6bf1b8e26fc59"
+version = "0.1.0-alpha.9"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=5e3baac65095026334bbe9cd4ff935f0127aa4bc#5e3baac65095026334bbe9cd4ff935f0127aa4bc"
 dependencies = [
  "anyway-control-device",
  "futures-core",
@@ -35,9 +41,8 @@ dependencies = [
 
 [[package]]
 name = "anyway-control-ocp1"
-version = "0.1.0-alpha.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b0aca462ef1dcb0173e3fcb23fd226fb34f2bb8178b801ba8e97a4c2f3864c7f"
+version = "0.1.0-alpha.9"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=5e3baac65095026334bbe9cd4ff935f0127aa4bc#5e3baac65095026334bbe9cd4ff935f0127aa4bc"
 dependencies = [
  "anyway-control-model",
 ]
@@ -53,6 +58,7 @@ name = "anyway-route-core"
 version = "0.1.0-alpha.1"
 dependencies = [
  "anyway-control-device",
+ "anyway-control-face",
  "anyway-control-net",
  "anyway-stream-proto",
  "libc",
@@ -667,3 +673,18 @@ name = "winnow"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
+
+[[patch.unused]]
+name = "anyway-control-client"
+version = "0.1.0-alpha.9"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=5e3baac65095026334bbe9cd4ff935f0127aa4bc#5e3baac65095026334bbe9cd4ff935f0127aa4bc"
+
+[[patch.unused]]
+name = "anyway-control-discovery"
+version = "0.1.0-alpha.9"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=5e3baac65095026334bbe9cd4ff935f0127aa4bc#5e3baac65095026334bbe9cd4ff935f0127aa4bc"
+
+[[patch.unused]]
+name = "anyway-control-web"
+version = "0.1.0-alpha.9"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=5e3baac65095026334bbe9cd4ff935f0127aa4bc#5e3baac65095026334bbe9cd4ff935f0127aa4bc"

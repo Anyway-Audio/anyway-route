@@ -7,8 +7,11 @@ import assert from "node:assert/strict";
 
 import {
   Reader,
-  EXTENSION,
+  DEVICE,
+  ENGINE,
   KNOWN,
+  NO_AID,
+  TAI_UTC_S,
   ROUTE_MODEL,
   buildView,
   clockRows,
@@ -26,8 +29,12 @@ import {
   disconnectPlan,
   orphanPlan,
   extraEngines,
-  readCounters,
+  readCounterSet,
+  readPage,
+  pageParams,
+  sourceText,
   counterRises,
+  windowRises,
   DROPOUT_RULE,
   formatNs,
   nameProblem,
@@ -136,7 +143,7 @@ test("the states of GetStates are read in their order", () => {
       writeState,
     )
     .bytes();
-  const states = decodeAnswer(bytes, EXTENSION.states.read);
+  const states = decodeAnswer(bytes, DEVICE.states.read);
   assert.equal(states.length, 2);
   assert.deepEqual(
     { ...states[0], delay: Math.round(states[0].delay * 10) / 10 },
@@ -154,7 +161,8 @@ test("an engine's real GetStreamsSeen answer is read", () => {
     46, 48, 46, 49, 0, 0, 0, 0, 120, 248, 190, 237, 0, 9, 49, 50, 55, 46, 48, 46, 48, 46, 49, 0, 18, 50, 51, 57, 46, 54,
     57, 46, 50, 53, 49, 46, 53, 55, 58, 53, 48, 48, 52, 0, 2, 0, 3, 76, 50, 52, 0, 0, 187, 128, 0, 0, 3, 232, 1,
   ];
-  const seen = decodeAnswer(bytes, EXTENSION.streamsSeen.read);
+  // The entries are a page's items now (GetStreamsSeen is paged); their layout is unchanged.
+  const seen = decodeAnswer(bytes, (r) => r.list(ENGINE.streamsSeen.read));
   assert.equal(seen.length, 2);
   assert.deepEqual(seen[0], {
     name: "fedora",
@@ -171,8 +179,9 @@ test("an engine's real GetStreamsSeen answer is read", () => {
   assert.equal(seen[1].own, true);
 });
 
-test("an engine's real GetClock answer with nothing known is read", () => {
-  const clock = decodeAnswer(new Array(39).fill(0), EXTENSION.clock.read);
+test("a GetClock answer with nothing known is read", () => {
+  // The clock (39 bytes with empty identities), then priority1, priority2 and never lead.
+  const clock = decodeAnswer(new Array(42).fill(0), DEVICE.clock.read);
   assert.equal(clock.role, 0);
   assert.equal(clock.known, 0);
   assert.equal(clock.leader.identity, "");
@@ -198,8 +207,11 @@ test("a clock state is read field by field", () => {
     .i64(-1500)
     .i64(2300)
     .u16(0)
-    .u8(1);
-  const c = decodeAnswer(w.bytes(), EXTENSION.clock.read);
+    .u8(1)
+    .u8(128)
+    .u8(127)
+    .bool(true);
+  const c = decodeAnswer(w.bytes(), DEVICE.clock.read);
   assert.equal(c.role, 2);
   assert.equal(c.locked, true);
   assert.equal(c.leader.identity, "00-1D-C1-FF-FE-12-34-56");
@@ -208,17 +220,19 @@ test("a clock state is read field by field", () => {
   assert.equal(c.offsetNs, -1500);
   assert.equal(c.jitterNs, 2300);
   assert.equal(c.timestamping, 1);
+  assert.deepEqual(c.settings, { priority1: 128, priority2: 127, neverLead: true });
 });
 
-test("a PropertyChanged from the extension gives the property and its value", () => {
-  // As engine B raised it: SendStates (3.2), one send, then the change type.
+test("a PropertyChanged from AnywayDevice or AnywayEngine gives the property and its value", () => {
+  // As engine B raised it (then as the extension's 3.2; AnywayDevice's SendStates is 3.3): one
+  // send, then the change type.
   const data = [
-    0, 3, 0, 2, 0, 1, 0, 0, 0, 1, 1, 0, 2, 0, 6, 66, 32, 115, 101, 110, 100, 0, 32, 55, 56, 48, 56, 52, 50, 57, 101, 101,
+    0, 3, 0, 3, 0, 1, 0, 0, 0, 1, 1, 0, 2, 0, 6, 66, 32, 115, 101, 110, 100, 0, 32, 55, 56, 48, 56, 52, 50, 57, 101, 101,
     57, 98, 53, 52, 100, 49, 49, 57, 56, 99, 51, 53, 102, 55, 52, 52, 51, 98, 55, 100, 97, 51, 57, 0, 19, 50, 51, 57, 46,
     54, 57, 46, 50, 49, 57, 46, 49, 53, 52, 58, 53, 48, 48, 52, 0, 0, 0, 0, 0, 0, 0, 19, 1,
   ];
-  const d = decodePropertyChanged(data);
-  assert.equal(d.id, "3.2");
+  const d = decodePropertyChanged(data, DEVICE);
+  assert.equal(d.id, "3.3");
   assert.equal(d.key, "sendStates");
   assert.deepEqual(d.value, [
     {
@@ -231,7 +245,10 @@ test("a PropertyChanged from the extension gives the property and its value", ()
       sent: 19,
     },
   ]);
-  assert.deepEqual(decodePropertyChanged([0, 3, 0, 3, 0, 0, 1]), { id: "3.3", key: null, value: null });
+  assert.deepEqual(decodePropertyChanged([0, 3, 0, 4, 0, 0, 1], DEVICE), { id: "3.4", key: null, value: null });
+  // A paged list's property raises its generation only.
+  assert.deepEqual(decodePropertyChanged([0, 3, 0, 2, 0, 0, 1, 2, 1], ENGINE), { id: "3.2", key: "devicesFound", value: 258 });
+  assert.deepEqual(decodePropertyChanged([0, 3, 0, 1, 0, 0, 0, 7, 1], ENGINE), { id: "3.1", key: "streamsSeen", value: 7 });
 });
 
 // --- adaptation data
@@ -316,7 +333,7 @@ function engine(key, name, more = {}) {
     served: false,
     reachable: true,
     identity: { name, model: ROUTE_MODEL },
-    isEngine: true,
+    isAnyway: true,
     ports: PORTS,
     endpoints: [],
     statuses: [],
@@ -448,7 +465,7 @@ function network() {
     sendStates: [{ id: 1, fine: 1, flags: 0, name: "Desk PC", uid: "", destination: "239.69.0.11:5004", sent: 0 }],
   });
   const c = engine("ws://192.0.2.12:8080/", "Kitchen", { endpoints: [], states: [] });
-  const amp = { key: "ws://192.0.2.30:80/", reachable: false, identity: { name: "Amp", model: "Amp 4" }, isEngine: false };
+  const amp = { key: "ws://192.0.2.30:80/", reachable: false, identity: { name: "Amp", model: "Amp 4" }, isAnyway: false };
   return { a, b, c, amp };
 }
 
@@ -589,7 +606,7 @@ test("an engine not read yet is unknown, not silent", () => {
 });
 
 test("a device whose model is not the engine's is no player", () => {
-  const p = engine("ws://a/", "A", { identity: { name: "A", model: "Something" }, isEngine: false });
+  const p = engine("ws://a/", "A", { identity: { name: "A", model: "Something" }, isAnyway: false });
   const v = buildView([p]);
   assert.equal(v.players.length, 0);
   assert.equal(v.others.length, 1);
@@ -789,67 +806,67 @@ test("a refusal says why in words", () => {
   assert.equal(refusalText(undefined), "it failed");
 });
 
-// --- how well a stream plays: GetCounters
+// --- how well a stream plays: the transport object's counter sets
 
-// Two real GetCounters answers, 2 s apart, from an engine on this computer playing another
-// engine's send there, each on its own clock (a null sound device): it resyncs over and over.
-const COUNTERS_1 = [
-  0, 1, 0, 0, 0, 2, 0, 0, 1, 162, 138, 231, 98, 66, 0, 0, 0, 0, 0, 0, 15, 27, 0, 0, 0, 0, 0, 0, 0, 0,
-  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 18, 0, 0, 0, 0, 0, 0,
-  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 77, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 22, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-  0, 0, 0, 0, 0, 0,
-];
-const COUNTERS_2 = [
-  0, 1, 0, 0, 0, 2, 0, 0, 1, 162, 138, 231, 98, 66, 0, 0, 0, 0, 0, 0, 22, 254, 0, 0, 0, 0, 0, 0, 0, 0,
-  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 202, 0, 0, 0, 0, 0, 0,
-  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 48, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 206, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-  0, 0, 0, 0, 0, 0,
-];
+// A receiver's counter set as anyway-control-web gives GetEndpointCounterSet's output: IDs 1
+// lost packets, 2 late packets, 3 gaps played, 4 resyncs. The resyncs are those of two real
+// reads (of the withdrawn GetCounters) 2 s apart, from an engine on this computer playing
+// another engine's send there, each on its own clock (a null sound device): it resyncs over
+// and over.
+const counterSet = (c) => ({
+  ID: [0, 0, 0, 2],
+  Counters: [
+    ["Lost packets", c.lost],
+    ["Late packets", c.late],
+    ["Gaps played", c.gaps],
+    ["Resyncs", c.resyncs],
+  ].map(([Role, v], i) => ({ ID: i + 1, Value: v ?? 0, InitialValue: 0, Role, Notifiers: [] })),
+});
+const COUNTS_1 = [readCounterSet(2, counterSet({ resyncs: 790 }))];
+const COUNTS_2 = [readCounterSet(2, counterSet({ resyncs: 1230 }))];
 
-test("an engine's real GetCounters answer is read field by field", () => {
-  const [c] = decodeAnswer(COUNTERS_1, EXTENSION.counters.read);
-  assert.equal(c.id, 2);
-  assert.equal(c.receivingSince, 1797626749506);
-  assert.deepEqual(c.sinceReceiving, {
-    received: 3867,
+test("a counter set is read by counter ID", () => {
+  const set = counterSet({ lost: 3, late: 1, gaps: 5, resyncs: 790 });
+  set.Counters.reverse();
+  assert.deepEqual(readCounterSet(2, set), { id: 2, lost: 3, late: 1, gaps: 5, resyncs: 790 });
+  // A counter it lacks reads 0; a value past 2^53 comes as text.
+  assert.deepEqual(readCounterSet(4, { ID: [], Counters: [{ ID: 4, Value: "9007199254740993" }] }), {
+    id: 4,
     lost: 0,
     late: 0,
-    reordered: 0,
-    resyncs: 786,
-    dropouts: 0,
-    dropoutMs: 0,
+    gaps: 0,
+    resyncs: 9007199254740992,
   });
-  assert.equal(c.sinceStart.received, 3917);
-  assert.equal(c.sinceStart.resyncs, 790);
-  assert.equal(EXTENSION.counters.method, 6);
+  assert.deepEqual(readCounterSet(5, null), { id: 5, lost: 0, late: 0, gaps: 0, resyncs: 0 });
 });
 
 test("the counts that rose between two reads are the rise, per subscription", () => {
-  const before = decodeAnswer(COUNTERS_1, EXTENSION.counters.read);
-  const after = decodeAnswer(COUNTERS_2, EXTENSION.counters.read);
-  const rises = counterRises(before, after, 2000);
+  const rises = counterRises(COUNTS_1, COUNTS_2, 2000);
   const r = rises.get(2);
   assert.equal(r.resyncs, 1230 - 790);
   assert.equal(r.lost, 0);
-  assert.equal(r.dropouts, 0);
+  assert.equal(r.gaps, 0);
   assert.equal(r.ms, 2000);
   assert.equal(r.dropping, true);
-  // A subscription with no read before it is not judged; nor is an engine that restarted (its
-  // counts fell).
-  assert.equal(counterRises([], after, 2000).size, 0);
-  assert.equal(counterRises(after, before, 2000).size, 0);
+  // A subscription with no read before it is not judged; nor one whose counts fell (reset, or
+  // the stream joined again).
+  assert.equal(counterRises([], COUNTS_2, 2000).size, 0);
+  assert.equal(counterRises(COUNTS_2, COUNTS_1, 2000).size, 0);
 });
 
-test("with dropouts: any resync, any dropout, or lost and late packets past the threshold", () => {
-  const counts = (more) => ({ received: 0, lost: 0, late: 0, reordered: 0, resyncs: 0, dropouts: 0, dropoutMs: 0, ...more });
-  const entry = (more) => ({ id: 7, receivingSince: 1, sinceReceiving: counts({}), sinceStart: counts(more) });
-  const rise = (more) => counterRises([entry({ received: 100 })], [entry({ received: 2100, ...more })], 2000).get(7);
+test("the window's rises add up read by read, a reset losing only its own interval", () => {
+  const at = (t, resyncs, gaps = 0) => ({ at: t, entries: [{ id: 2, lost: 0, late: 0, gaps, resyncs }] });
+  const w = windowRises([at(0, 5), at(2000, 7), at(4000, 1), at(6000, 2, 4)]);
+  assert.deepEqual(w.get(2), { resyncs: 3, lost: 0, gaps: 4, ms: 4000 });
+});
+
+test("with dropouts: any resync, or gaps, or lost and late packets past the threshold", () => {
+  const entry = (more) => ({ id: 7, lost: 0, late: 0, gaps: 0, resyncs: 0, ...more });
+  const rise = (more) => counterRises([entry({})], [entry(more)], 2000).get(7);
   assert.equal(rise({}).dropping, false);
-  assert.equal(rise({ reordered: 50 }).dropping, false);
   assert.equal(rise({ resyncs: DROPOUT_RULE.resyncs }).dropping, true);
-  assert.equal(rise({ dropouts: DROPOUT_RULE.dropouts, dropoutMs: 25 }).dropping, true);
+  assert.equal(rise({ gaps: DROPOUT_RULE.gaps - 1 }).dropping, false);
+  assert.equal(rise({ gaps: DROPOUT_RULE.gaps }).dropping, true);
   assert.equal(rise({ lost: DROPOUT_RULE.lostOrLate - 1 }).dropping, false);
   assert.equal(rise({ lost: DROPOUT_RULE.lostOrLate - 2, late: 2 }).dropping, true);
   assert.equal(rise({ lost: DROPOUT_RULE.lostOrLate - 2, late: 2 }).lost, DROPOUT_RULE.lostOrLate);
@@ -877,9 +894,7 @@ const kitchen = (rises) =>
   });
 
 test("a player whose stream has dropouts says so with the count, and its wire is not a clean one", () => {
-  const before = decodeAnswer(COUNTERS_1, EXTENSION.counters.read);
-  const after = decodeAnswer(COUNTERS_2, EXTENSION.counters.read);
-  const v = buildView([kitchen(counterRises(before, after, 2000))]);
+  const v = buildView([kitchen(counterRises(COUNTS_1, COUNTS_2, 2000))]);
   assert.equal(v.players[0].status.kind, "dropouts");
   // The page has read for 2 s only: it says so, not "the last minute".
   assert.equal(v.players[0].status.words, "Playing with dropouts · 440 in the last 2 s");
@@ -889,18 +904,18 @@ test("a player whose stream has dropouts says so with the count, and its wire is
     ["dropouts"],
   );
   // The same player with steady counts plays.
-  assert.equal(buildView([kitchen(counterRises(after, after, 2000))]).players[0].status.kind, "playing");
+  assert.equal(buildView([kitchen(counterRises(COUNTS_2, COUNTS_2, 2000))]).players[0].status.kind, "playing");
 });
 
 test("the count beside it is the last minute's, each counter in words", () => {
-  const last = { resyncs: 1, lost: 0, dropouts: 0, dropoutMs: 0, ms: 2000, dropping: true };
-  const minute = { resyncs: 4, lost: 8, dropouts: 1, dropoutMs: 40, ms: 60000 };
+  const last = { resyncs: 1, lost: 0, gaps: 0, ms: 2000, dropping: true };
+  const minute = { resyncs: 4, lost: 8, gaps: 1, ms: 60000 };
   const st = playerStatus({ name: "Desk", state: { fine: 3 }, status: null, rise: { ...last, minute } }, true);
   assert.equal(st.kind, "dropouts");
   assert.equal(st.words, "Playing with dropouts · 13 in the last minute");
-  assert.equal(st.reason, "Desk: 4 resyncs, 8 packets lost, 1 dropout (40 ms without audio)");
+  assert.equal(st.reason, "Desk: 4 resyncs, 8 packets lost, 1 gap played");
   const one = playerStatus(
-    { name: "Desk", state: { fine: 3 }, status: null, rise: { ...last, minute: { resyncs: 1, lost: 1, dropouts: 0, dropoutMs: 0, ms: 60000 } } },
+    { name: "Desk", state: { fine: 3 }, status: null, rise: { ...last, minute: { resyncs: 1, lost: 1, gaps: 0, ms: 60000 } } },
     true,
   );
   assert.equal(one.reason, "Desk: 1 resync, 1 packet lost");
@@ -910,17 +925,17 @@ test("the count beside it is the last minute's, each counter in words", () => {
   assert.equal(held.kind, "dropouts");
   assert.equal(held.words, "Playing with dropouts · 13 in the last minute");
   // A minute that no longer meets the rule (a few lost packets only): playing again.
-  const few = { resyncs: 0, lost: DROPOUT_RULE.lostOrLate - 1, dropouts: 0, dropoutMs: 0, ms: 60000 };
+  const few = { resyncs: 0, lost: DROPOUT_RULE.lostOrLate - 1, gaps: 0, ms: 60000 };
   const calm = playerStatus({ name: "Desk", state: { fine: 3 }, status: null, rise: { ...last, dropping: false, minute: few } }, true);
   assert.equal(calm.kind, "playing");
-  // Lost or late packets are judged per read (ten in 2 s), not over the minute: fifty scattered
-  // over a minute are seldom heard.
-  const scattered = { resyncs: 0, lost: 50, dropouts: 0, dropoutMs: 0, ms: 60000 };
+  // Gaps, and lost or late packets, are judged per read (ten in 2 s), not over the minute: fifty
+  // scattered over a minute are seldom heard.
+  const scattered = { resyncs: 0, lost: 50, gaps: 50, ms: 60000 };
   assert.equal(
     playerStatus({ name: "Desk", state: { fine: 3 }, status: null, rise: { ...last, dropping: false, minute: scattered } }, true).kind,
     "playing",
   );
-  const clean = { resyncs: 0, lost: 0, dropouts: 0, dropoutMs: 0, ms: 60000 };
+  const clean = { resyncs: 0, lost: 0, gaps: 0, ms: 60000 };
   assert.equal(
     playerStatus({ name: "Desk", state: { fine: 3 }, status: null, rise: { ...last, dropping: false, minute: clean } }, true).kind,
     "playing",
@@ -990,7 +1005,7 @@ test("the health, alerts and events are read as the engine writes them", () => {
     .u64(2)
     .list([{ id: 3, grade: 2, known: 1, lost: 7, headroomMs: 1.5 }], writeLink)
     .bytes();
-  const h = decodeAnswer(health, EXTENSION.health.read);
+  const h = decodeAnswer(health, ENGINE.health.read);
   assert.equal(h.pathDelayNs, 31_000);
   assert.equal(h.leaderChanges, 2);
   assert.deepEqual(h.links[0], {
@@ -1004,27 +1019,87 @@ test("the health, alerts and events are read as the engine writes them", () => {
     headroomMs: 1.5,
     missingTotal: 0,
   });
+  // A time: negative, seconds, nanoseconds, then its source (2 the system clock, Unix time).
+  const time = (w, seconds, ns = 0, source = 2) => w.bool(false).u64(seconds).u32(ns).u8(source);
   const alerts = new Writer()
-    .list([1], (w) => w.u64(4).u8(3).u8(2).u32(3).u64(1_700_000_000_000).string("silence: no packets"))
+    .list([1], (w) => time(w.u64(4).u8(3).u8(2).u32(3), 1_700_000_000, 250_000_000).string("silence: no packets"))
     .bytes();
-  assert.deepEqual(decodeAnswer(alerts, EXTENSION.alerts.read), [
-    { seq: 4, kind: 3, level: 2, id: 3, since: 1_700_000_000_000, text: "silence: no packets" },
+  assert.deepEqual(decodeAnswer(alerts, ENGINE.alerts.read), [
+    { seq: 4, kind: 3, level: 2, id: 3, since: 1_700_000_000_250, text: "silence: no packets" },
   ]);
+  const source = (w, s) => w.u8(s.kind).string(s.principal).string(s.name).u8(s.via).string(s.peer);
+  const ctl = { kind: 2, principal: "", name: "", via: 2, peer: "192.0.2.7:51000" };
   const events = new Writer()
-    .list([1], (w) => w.u64(9).u64(1_700_000_000_000).u8(1).u16(3).u32(3).string("aes70").string("subscription \"Desk\": added"))
+    .u32(40)
+    .u32(6)
+    .list([1], (w) => source(time(w.u64(9), 1_700_000_000).u8(1).u16(3).u32(3), ctl).string("subscription \"Desk\": added"))
     .bytes();
-  const e = decodeAnswer(events, EXTENSION.events.read)[0];
-  assert.equal(e.source, "aes70");
+  const page = decodeAnswer(events, readPage(ENGINE.events.read));
+  assert.equal(page.total, 40);
+  assert.equal(page.generation, 6);
+  const e = page.items[0];
+  assert.deepEqual(e.source, ctl);
+  assert.equal(e.time, 1_700_000_000_000);
   assert.equal(e.kind, 3);
   assert.equal(e.version, 1);
-  // GetEvents takes one input, the count.
-  assert.deepEqual([...EXTENSION.events.params[1]], [0, EVENTS_SHOWN]);
-  assert.equal(EXTENSION.events.params[0], 1);
-  // The Alerts property, raised.
-  const raised = new Writer().u16(3).u16(9).bytes().concat(alerts);
-  const d = decodePropertyChanged(raised);
+  // A paged method takes (start, count); events ask one page of EVENTS_SHOWN, the newest.
+  assert.deepEqual([...pageParams(0, ENGINE.events.pageSize)], [0, 0, 0, 0, 0, EVENTS_SHOWN]);
+  assert.deepEqual([...pageParams(65536 + 64)], [0, 1, 0, 64, 0, 64]);
+  assert.equal(ENGINE.events.pages, 1);
+  // The Alerts property (AnywayEngine 3.4), raised.
+  const raised = new Writer().u16(3).u16(4).bytes().concat(alerts);
+  const d = decodePropertyChanged(raised, ENGINE);
   assert.equal(d.key, "alerts");
   assert.equal(d.value[0].text, "silence: no packets");
+});
+
+test("a time is read as ms since 1970 by its source, and a source as its name or its kind", () => {
+  const t = (negative, seconds, ns, src) => {
+    const w = new Writer().list([1], (x) => x.u64(1).u8(1).u8(1).u32(0).bool(negative).u64(seconds).u32(ns).u8(src).string(""));
+    return decodeAnswer(w.bytes(), ENGINE.alerts.read)[0].since;
+  };
+  assert.equal(t(false, 1_700_000_000, 5_000_000, 2), 1_700_000_000_005);
+  // PTP time is TAI: the page shows UTC.
+  assert.equal(t(false, 1_700_000_000 + TAI_UTC_S, 0, 1), 1_700_000_000_000);
+  // Not set, or negative: not known.
+  assert.equal(t(false, 1_700_000_000, 0, 0), 0);
+  assert.equal(t(true, 5, 0, 2), 0);
+  assert.equal(sourceText({ kind: 3, principal: "ab", name: "Studio iPad", via: 2, peer: "" }), "Studio iPad");
+  assert.equal(sourceText({ kind: 2, principal: "", name: "", via: 2, peer: "192.0.2.7:1" }), "anonymous");
+  assert.equal(sourceText({ kind: 0, principal: "", name: "", via: 0, peer: "" }), "the device");
+  assert.equal(sourceText({ kind: 99, principal: "", name: "", via: 0, peer: "" }), "source 99");
+});
+
+test("a device found and the device's facts are read, the device ID as 32 hex digits", () => {
+  const aid = Array.from({ length: 16 }, (_, i) => i * 17);
+  const w = new Writer().list([1], (x) => {
+    x.string("Desk").string("ws://192.0.2.5:65001/").string("192.0.2.5:65000");
+    for (const b of aid) x.u8(b);
+    x.u32(0b11011);
+  });
+  const page = new Writer().u32(1).u32(3).bytes().concat(w.bytes());
+  const found = decodeAnswer(page, readPage(ENGINE.devicesFound.read));
+  assert.deepEqual(found, {
+    total: 1,
+    generation: 3,
+    items: [
+      {
+        name: "Desk",
+        wsUrl: "ws://192.0.2.5:65001/",
+        address: "192.0.2.5:65000",
+        aid: "00112233445566778899aabbccddeeff",
+        caps: 0b11011,
+      },
+    ],
+  });
+  const info = new Writer().u16(1);
+  for (let i = 0; i < 16; i++) info.u8(0);
+  info.u32(0b10011).u32(2).u32(9).u32(1).u64(3600).bool(false).u64(1_700_000_000).u32(0).u8(2).u16(4).u16(8).u16(8).u16(32);
+  const d = decodeAnswer(info.bytes(), DEVICE.deviceInfo.read);
+  assert.equal(d.aid, NO_AID);
+  assert.equal(d.caps, 0b10011);
+  assert.equal(d.time, 1_700_000_000_000);
+  assert.equal(d.historySize, 32);
 });
 
 test("the clock's health adds the path delay, the jitter's range and the leader's changes", () => {
@@ -1066,7 +1141,7 @@ test("each enabled link is graded OK, WARN or FAIL in words", () => {
   assert.equal(links[1].grade, "fail");
   assert.equal(links[1].detail, "1 packet lost, 2 late, missing 12 s in the last minute");
   assert.deepEqual(linkHealth({ ...peer, reachable: false }), []);
-  const v = buildView([{ ...peer, isEngine: true, endpoints: [], identity: { name: "Studio" } }]);
+  const v = buildView([{ ...peer, isAnyway: true, endpoints: [], identity: { name: "Studio" } }]);
   assert.deepEqual(v.players[0].links.map((l) => l.words), ["OK", "FAIL"]);
 });
 
@@ -1081,8 +1156,8 @@ test("alerts are listed fail first and events newest first across the engines", 
       { seq: 2, kind: 3, level: 2, id: 2, since: 1000, text: "silence: no packets" },
     ],
     events: [
-      { seq: 1, time: 1000, source: "engine", text: "engine started" },
-      { seq: 2, time: 5000, source: "aes70", text: "subscription \"Stage\": added" },
+      { seq: 1, time: 1000, source: { kind: 0, principal: "", name: "", via: 0, peer: "" }, text: "engine started" },
+      { seq: 2, time: 5000, source: { kind: 3, principal: "ab", name: "Studio iPad", via: 2, peer: "" }, text: "subscription \"Stage\": added" },
     ],
   };
   const b = {
@@ -1103,11 +1178,11 @@ test("alerts are listed fail first and events newest first across the engines", 
   );
   const events = eventList([a, b]);
   assert.deepEqual(
-    events.map((x) => [x.engine, x.time]),
+    events.map((x) => [x.engine, x.time, x.source]),
     [
-      ["Alpha", 5000],
-      ["Beta", 3000],
-      ["Alpha", 1000],
+      ["Alpha", 5000, "Studio iPad"],
+      ["Beta", 3000, "engine"],
+      ["Alpha", 1000, "the device"],
     ],
   );
   assert.equal(eventList([a, b], 1).length, 1);
@@ -1136,21 +1211,57 @@ test("an engine's alerts about its patch file say so, not the clock", () => {
   assert.equal(refusalText("the device answered Locked"), "the engine's patch is pinned, or another controller has locked it");
 });
 
-test("an older engine's missing members are said, not taken for an empty list", () => {
+test("an engine's alerts that a list of the network is full say it is about the network", () => {
+  const engine = (kind) => ({
+    key: `k${kind}`,
+    reachable: true,
+    identity: { name: "Alpha" },
+    alerts: [{ seq: 1, kind, level: 1, id: 0, since: 1000, text: "more than it lists" }],
+  });
+  assert.deepEqual(
+    alertList([engine(12), engine(13)]).map((x) => x.about),
+    ["network", "network"],
+  );
+});
+
+test("a device's missing members are said, not taken for an empty list", () => {
   assert.ok(memberMissing("the device answered BadMethod"));
   assert.ok(memberMissing("the device answered NotImplemented"));
   assert.ok(!memberMissing("the device answered Timeout"));
   assert.ok(!memberMissing(undefined));
-  const old = { key: "o", reachable: true, isEngine: true, identity: { name: "Old" }, unsupported: ["alerts", "health", "events"] };
-  const now = { key: "n", reachable: true, isEngine: true, identity: { name: "New" }, alerts: [], events: [], unsupported: [] };
+  const old = { key: "o", reachable: true, isAnyway: true, identity: { name: "Old" }, unsupported: ["alerts", "health", "events"] };
+  const now = { key: "n", reachable: true, isAnyway: true, identity: { name: "New" }, alerts: [], events: [], unsupported: [] };
   assert.deepEqual(notReported([old, now], "alerts"), ["Old"]);
   assert.equal(listNote(0, [], "No alerts.", "Alerts"), "No alerts.");
   assert.equal(listNote(2, [], "No alerts.", "Alerts"), "");
-  assert.equal(listNote(0, ["Old"], "No alerts.", "Alerts"), "Alerts not reported by Old (an older version of Anyway Route).");
+  assert.equal(listNote(0, ["Old"], "No alerts.", "Alerts"), "Alerts not reported by Old.");
   const v = buildView([{ ...old, endpoints: [] }]);
-  assert.equal(v.alertsNote, "Alerts not reported by Old (an older version of Anyway Route).");
-  assert.equal(v.eventsNote, "Events not reported by Old (an older version of Anyway Route).");
+  assert.equal(v.alertsNote, "Alerts not reported by Old.");
+  assert.equal(v.eventsNote, "Events not reported by Old.");
   const rows = Object.fromEntries(v.clocks[0].rows.map((r) => [r.label, r.value]));
   assert.equal(rows["Path delay"], "unknown (not reported by this engine)");
   assert.equal(buildView([{ ...now, endpoints: [] }]).alertsNote, "No alerts.");
+  // A clock the device does not have.
+  const noClock = buildView([{ ...now, endpoints: [], unsupported: ["clock"] }]);
+  assert.equal(noClock.clocks[0].rows[0].value, "unknown (not reported by this device)");
+});
+
+test("a device with AnywayDevice and no AnywayEngine plays and sends; the engine's values are hidden", () => {
+  const p = engine("ws://192.0.2.40:65001/", "Small box", {
+    hasEngine: false,
+    streamsSeen: null,
+    endpoints: [sub(2, "Desk"), send(3, "Box out")],
+    states: [{ id: 2, fine: 3, flags: 0, name: "Desk", identity: "", lastHeard: 0, delay: 0 }],
+    sendStates: [{ id: 3, fine: 1, flags: 0, name: "Box out", uid: "", destination: "239.69.0.40:5004", sent: 1 }],
+  });
+  const v = buildView([p]);
+  assert.equal(v.players.length, 1);
+  assert.equal(v.players[0].status.kind, "playing");
+  assert.ok(v.sources.some((s) => s.name === "Box out" && s.sendOf === "Small box"));
+  // No health rows, no note that it does not report alerts or events: it has none to report.
+  const labels = v.clocks[0].rows.map((r) => r.label);
+  assert.ok(labels.includes("Clock"));
+  assert.ok(!labels.includes("Path delay"));
+  assert.equal(v.alertsNote, "No alerts.");
+  assert.equal(v.eventsNote, "No events yet.");
 });

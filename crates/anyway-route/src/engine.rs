@@ -203,7 +203,7 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
         if let Some(key) = streams.first().map(|a| a.key.clone()) {
             core.send_announced_streams(now_ms, unix_ms, &key, std::mem::take(streams));
             // Every stream of the announcement, for a controller to draw.
-            core.seen_announced(&key, std::mem::take(seen));
+            core.seen_announced(unix_ms, &key, std::mem::take(seen));
         }
     };
     for event in events.drain(..) {
@@ -245,7 +245,7 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
             StreamEvent::Lost { .. } => {
                 core.send_withdrawn(now_ms, unix_ms, &key);
                 core.lost(now_ms, unix_ms, &key);
-                core.seen_withdrawn(&key);
+                core.seen_withdrawn(unix_ms, &key);
             }
             // A stream over one of the receive library's limits (a sample rate above 384 kHz, a
             // receive buffer past 64 MiB): not a sighting, since it cannot be received, but said,
@@ -434,8 +434,6 @@ struct Pass {
     device_said: Option<String>,
     /// The device was lost and has not been opened since: its opening is said as "again".
     device_lost: bool,
-    /// The SAP directory's cap was said.
-    sap_full_said: bool,
     /// The last error said for each subscription's join.
     join_said: BTreeMap<u32, String>,
     events: Vec<StreamEvent>,
@@ -502,13 +500,12 @@ impl Pass {
         if let Err(e) = polled {
             self.say_browse(format!("discovery: {e}"));
         }
-        let dropped = self.browser.as_ref().map_or(0, |b| b.sap_dropped());
-        if dropped > 0 && !self.sap_full_said {
-            self.sap_full_said = true;
-            self.say(format!(
-                "{} SAP sessions are held: new ones are not looked at until some go",
-                anyway_stream::discovery::MAX_SESSIONS
-            ));
+        // The SAP directory's drops: the streams-seen alert stands while they are outstanding
+        // (its raising and clearing are history lines).
+        if let Some(b) = self.browser.as_ref() {
+            let (dropped, sessions) = (b.sap_dropped(), b.sap_sessions());
+            let now = self.now_ms();
+            lock(&self.core).sap_directory(now, unix_ms(), dropped, sessions);
         }
     }
 
@@ -987,7 +984,6 @@ impl Pass {
             device_at_ms: RETRY_MS,
             device_said: None,
             device_lost: false,
-            sap_full_said: false,
             join_said: BTreeMap::new(),
             events: Vec::new(),
         }
@@ -1822,11 +1818,12 @@ mod tests {
         assert_eq!(send_ptp_state(Role::Master, false), PtpState::Serving);
     }
 
-    /// The send flags of send 1, as the extension's SendStates carry them.
+    /// The send flags of send 1, as AnywayDevice's SendStates carry them.
     fn send_flags(fake: &Fake) -> u16 {
         let core = lock(&fake.pass.core);
-        let stream = core.patch().sends[0].clone();
-        anyway_route_core::control::extension::send_state_entry(&stream, core.send_state(1)).flags
+        core.send_state(1).map_or(0, |st| {
+            anyway_route_core::control::host::send_flag_bits(&st.flags)
+        })
     }
 
     #[test]

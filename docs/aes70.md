@@ -8,59 +8,83 @@ same patch back after a restart without being told again.
 
 ## Connecting
 
-The engine serves OCP.1 over TCP, on port **65000** unless it is started with another, on the
-`--interface` address.
+The engine serves OCP.1 over TCP, on port **65000** unless it is started with another
+(`--port`), on the `--interface` address. Every AES70 object it serves is the device core's
+face (anyway-control's `anyway-control-face`), whatever way a controller comes in by.
 
-Unless started with `--no-web`, it also serves a web listener on that address, on port 8080 or
-the port `--web <port>` gives (anyway-control-net's, feature `web`): the routing page's files
-(the page built into the program, or with `--page <dir>` a folder's) and, at `/`, AES70 over
-WebSocket (OCP.1 in binary
-messages, subprotocol `AES70-OCP.1`), as one more session of the same device. A page reaches
-this engine at `ws://` + `location.host` + `/`, and any other engine at the WebSocket URL
-GetEngines gives (below). Who may connect:
+It also serves AES70 over WebSocket (OCP.1 in binary messages, subprotocol `AES70-OCP.1`), as
+one more session of the same device, on two web listeners of that address
+(anyway-control-net's, feature `web`):
+
+- **The device core's listener**, on port **65001** unless `--ws-port <port>` gives another
+  (anyway-control-net's `WebOptions::device_core`). It serves AES70 over WebSocket at `/` and,
+  for each send, the description it announces at `GET /sdp/<endpoint>` (the send's endpoint ID;
+  404 while the send is not open). This is the listener the engine announces as `_ocaws._tcp`,
+  and the one a page or any other controller reaches the engine on. When port 65001 is taken
+  (and `--ws-port` did not ask for it) the engine says so and goes on without it; a port asked
+  for with `--ws-port` that is taken stops it, as the AES70 port does. `--no-web` does not
+  turn it off.
+- **The page's listener**, on port 8080 or the port `--web <port>` gives, unless the engine is
+  started with `--no-web`: the routing page's files (the page built into the program, or with
+  `--page <dir>` a folder's) and, at `/`, AES70 over WebSocket for the engine's own page. It
+  is not announced as `_ocaws._tcp`. A page reaches the engine that served it at `ws://` +
+  `location.host` + `/`, and every other device at the WebSocket URL GetDevicesFound gives
+  (see "AnywayEngine"), which is that device's core listener.
+
+Who may connect:
 
 - peers on loopback and on the subnet of the `--interface` address only (anyway-control-net's
-  `PeerFilter::LocalSubnets`), on both ports;
+  `PeerFilter::LocalSubnets`), on all three ports;
 - every request's `Host` must be a private, link-local or loopback address, a `.local` name or
-  `localhost` (anyway-control-net's rule, against DNS rebinding);
-- the WebSocket is opened only by pages served by engines (anyway-control-net's
-  `OriginPolicy::Listed`, on an `OriginList` of at most 256): the engine's own page (its origin
-  is the request's `Host`), and the pages of the engines it finds by DNS-SD. The list is built
-  again, in one `set_lossy`, each time the engines found, the port the listener is bound to
-  or the holding of `anyway.local` change: first this engine's own page by address and by the
-  computer's `.local` name, on the port bound; `http://anyway.local:8080` while that name is
+  `localhost` (anyway-control-net's rule, against DNS rebinding), on both web listeners;
+- **on the core listener**, the WebSocket is opened by a program (no `Origin`) or by a page of
+  the local network: an `http://` origin whose host passes the Host rule above, on any port
+  (anyway-control-net's stateless local-network Origin rule, `OriginPolicy::LocalNetwork`). It
+  keeps no list: an `https` origin and `Origin: null` are refused, and so is a page whose host
+  is not of the local network (a web site's), unless it is the host of an `--allow-page`
+  origin (below), which this listener lets in too, on any port;
+- **on the page's listener**, the WebSocket is opened only by pages on a list
+  (anyway-control-net's `OriginPolicy::Listed`, on an `OriginList` of at most 256): the
+  engine's own page (its origin is the request's `Host`), and the origins below. The list is
+  built again, in one `set_lossy`, each time the devices found, the port the listener is bound
+  to or the holding of `anyway.local` change: first this engine's own page by address and by
+  the computer's `.local` name, on the port bound; `http://anyway.local:8080` while that name is
   held by this engine or by an engine found that announces itself its holder (below), and not
-  otherwise; then for each engine found, at each of its `_ocaws._tcp` ways,
+  otherwise; then for each device found, at each of its `_ocaws._tcp` ways,
   `http://<address>:<port>`, `http://<its SRV host>:<port>`, and
   `http://<computer>.local:<port>` when that host is anyway-dns's `<computer>-mdns.local`
-  (the name the engine prints for its page; inferred, not announced). Only an address or host
+  (the name the engine prints for its page; inferred, not announced). Since an engine now
+  announces its core listener as `_ocaws._tcp`, these carry that listener's port (65001 by
+  default), not the port of the device's page. Only an address or host
   that passes the Host rule above, loopback aside, is listed (private or link-local, a `.local`
   name): one off the local network, or loopback or `localhost` (the browser's own computer,
   which no announcer serves), is left out and said once in the history.
   A name that is not ASCII is left out and said (no IDNA conversion yet); so is an origin left
-  out because the list is full. An engine that goes
+  out because the list is full. A device that goes
   is taken off the list: its page is refused from the next upgrade on (a session already open
   stays open until it ends). Each origin given to `--allow-page <origin>` (repeatable; a
   well-formed `http://host[:port]`, nothing else checked, since the operator chose it) is
-  listed too, after this engine's own, and stays whatever DNS-SD finds: for a page DNS-SD does
-  not find, such as another engine's on loopback or with `--no-announce`. Each is said at
+  listed too, after this engine's own, and stays whatever DNS-SD finds. Each is said at
   start, in the history (`web: also letting in pages from <origin> (--allow-page)`), with a
-  warning when its host is not of the local network by the Host rule above. A router's or a NAS's
-  page, or any page no engine announced and no `--allow-page` names, is refused (403). A
-  program (no `Origin`) is let in, as over TCP;
-- **how far that holds:** DNS-SD is not authenticated. Any host on the local network can
-  announce itself as an engine, and its page's origin is then let in. What the list keeps out
-  is a page that no one announced (a web site's, a router's, a printer's) opened in a browser on
-  the network; it does not keep out a host of the local network, which can connect without a
-  browser at all. The same holds for `anyway.local` (below). With `--no-announce` nothing is
-  found and the engine does not stand, so only this engine's own page, or an `--allow-page`
-  origin, is let in; `?engine=` in the page's address reaches only engines that found the
-  serving engine by DNS-SD, or that name its page with `--allow-page`.
+  warning when its host is not of the local network by the Host rule above. Any other page
+  is refused (403). A program (no `Origin`) is let in, as over TCP;
+- **how far that holds:** the core listener lets in any page of the local network, as the
+  device core asks of every device: what it keeps out is a page from off the network (a web
+  site's) opened in a browser on it. A router's or a printer's page on the local network is let
+  in there. It does not keep out a host of the local network either, which can connect without
+  a browser at all. DNS-SD is not authenticated: any host on the local network can announce
+  itself as a device, and its address is then listed on the page's listener, and opened by the
+  routing page. The same holds for `anyway.local` (below). With `--no-announce` nothing is
+  found and the engine does not stand, so the page shows only this engine and those named
+  with `?engine=` in its address.
 
 The engine announces itself by DNS-SD (multicast DNS), with anyway-control-discovery: OCP.1 over
-TCP as `_oca._tcp` and, unless `--no-web`, the WebSocket as `_ocaws._tcp` (path `/`), under its device
-name, followed when the name changes. It also browses for the other AES70 devices on the network
-(GetEngines, below). `--no-announce` turns both off.
+TCP as `_oca._tcp` and the core listener as `_ocaws._tcp` (path `/`), under its device name,
+followed when the name changes. The device core's TXT keys (`anyway=`, `aid=`, `caps=`, `st=`,
+`fw=`; see the register) are not in these announcements yet: the announcer of the
+anyway-control commit the engine is built on cannot add them, so another engine reads this
+one's device ID and capability bits as zero. It also browses for the other AES70 devices on the
+network (GetDevicesFound, below). `--no-announce` turns both off.
 
 ### anyway.local
 
@@ -99,17 +123,19 @@ network also answers to the name `anyway.local`. By this rule, which is **provis
 
 Every Host check and origin rule above already takes `anyway.local:8080`: it is a `.local`
 name. The page's own origin under that name is the same host as its WebSocket
-(`ws://anyway.local:8080/`), and other engines, reached by address, let it in because
-`http://anyway.local:8080` is on their list while an engine holds the name (above).
+(`ws://anyway.local:8080/`). Other devices, reached at their core listeners, let it in because
+it is a page of the local network; on their page's listeners `http://anyway.local:8080` is
+listed too while an engine holds the name (above).
 
 **Who else can take the name.** Multicast DNS and DNS-SD are not authenticated, so any host on
 the network can take or block `anyway.local`. A host that answers `anyway.local` itself (a
 computer named `anyway`, say) defeats every engine's probe, so no engine claims the name, and
 `http://anyway.local:8080/` reaches that host. A host that announces an `_http._tcp` service
 with `anyway-route=holder` stops every engine from claiming; and with `by=` naming a candidate
-found, engines also list `http://anyway.local:8080` as an engine's page, so a page served there
-by that host may open them. This is the same trust as the rest of the list: a host that
-announces itself as an engine is taken as one.
+found, engines also list `http://anyway.local:8080` as an engine's page on their page's
+listeners. A page served there by that host may open every device's core listener in any case,
+as any page of the local network may. This is the same trust as the rest of the list: a host
+that announces itself as an engine is taken as one.
 
 **There is no login.** Anyone who can reach that port on the network can see and change the
 patch, as with Dante Controller. Keep the engine on a network you trust. Authenticated control
@@ -122,31 +148,37 @@ announce a stream and send one (see the README).
 |---|---|---|---|
 | 1 | DeviceManager | OcaDeviceManager | The engine's name (the patch's `name`), model "Anyway Route engine", manufacturer "Anyway Audio", version; the operational state (below) |
 | 4 | SubscriptionManager | OcaSubscriptionManager | Subscriptions to change notifications |
-| 100 | (empty) | OcaBlock | The two objects below |
-| 4096 | Streams | OcaMediaTransportApplication | The subscriptions, as input endpoints; the sends, as output endpoints; the outputs and inputs, as ports |
-| 4097 | Anyway Route | AnywayRouteSubscriptions (an extension, below) | Fine states of subscriptions and sends, device states, the re-pick of a send's address, receive counts and the event history |
+| 100 | (empty) | OcaBlock | The three objects below |
+| 4096 | Streams | OcaMediaTransportApplication | The subscriptions, as input endpoints; the sends, as output endpoints; the outputs and inputs, as ports; a counter set per endpoint |
+| 4097 | Anyway Device | AnywayDevice (class index 2, below) | The device's identity and limits, fine states of subscriptions and sends, device states, the re-pick of a send's address, the PTP clock, the history, the session's access |
+| 4098 | Anyway Engine | AnywayEngine (class index 3, below) | What the engine sees on the network (streams seen, devices found), its page's address, alerts, health, the clock's history, the event log |
 
-The object numbers of the last two are those a new engine gives them; a controller should find
-them by role in the root block (object 100, whose own role is empty: anyway-control-device 0.1.0-alpha.6 leaves it so).
+The objects, roles and numbers are the device core's register: anyway-control's
+`crates/anyway-control-face/NUMBERS.md`, with its constants in `src/numbers.rs` and
+`numbers.json` generated from them. [aes70-numbers.md](aes70-numbers.md) says where the members
+of Anyway Route's own class, AnywayRouteSubscriptions (role `Anyway Route`, object 4097), went:
+that class is withdrawn. The object numbers of the last three are those a new engine gives
+them; a controller should find them by role in the root block (object 100).
 
 **The device name is the patch's `name`, and SetDeviceName saves it.** A name set over AES70 is
 written to the patch file before it is answered, with a line in the history; subscribed
 controllers are told of the change. It is refused, and nothing changes, when it is empty or only
 spaces or holds a control character (**ParameterError**), when it is longer than 255 bytes
-(**ParameterOutOfRange**), or when the patch file cannot be written (**DeviceError**). The other
+(**ParameterOutOfRange**), when the engine is pinned (**Locked**), or when the patch file cannot
+be written (**DeviceError**). The other
 Sets on object 1 (role, user inventory code, message and the rest) answer **NotImplemented**.
 A patch name longer than 255 bytes (255 characters outside ASCII can be) reads cut, at a
 character boundary, over AES70; the patch file keeps it whole. A send's name does not follow the
 device name: renaming the engine leaves every send as it was.
 
 **The operational state (property 3.17, GetOperationalState) follows the device states** (see
-"Anyway Route: the extension"): with none, NormalOperation and no details; with any, Fault, its details
+"AnywayDevice"): with none, NormalOperation and no details; with any, Fault, its details
 the device state codes as big-endian 16-bit numbers, in code order (needs a wired network and no
 input device together: `00 01 00 02`). A device state exists only while a send is enabled, so the
 engine reads Fault exactly while some send is enabled and cannot be sent for a device-wide reason
 (no wired network, no input device). It may be receiving normally all that time: Fault says
 nothing about subscriptions. Subscribed controllers are told when it changes. A
-controller that knows the extension reads the same states, with text, there.
+controller that reads AnywayDevice reads the same states, with text, there.
 
 ## Streams: the standard class
 
@@ -173,8 +205,8 @@ had it.
 | SetEndpointChannelMap | Replaces the map (a send's pick of inputs), with the same checks as AddEndpoint. |
 | SetEndpointAdaptationData | Points the subscription at another stream (first path's ID only), with the same 64-channel check on a description as AddEndpoint. An `identity:` line in it is ignored: the identity stored is the one the engine learns from the stream. The same name with no description keeps the description stored. On a send: ParameterError. |
 | GetEndpointStatuses, GetEndpointStatus | The state (below). |
-| GetEndpointCounterSets, GetEndpointCounterSet, GetEndpointCounter | Four counters per endpoint: 1 "Lost packets", 2 "Late packets", 3 "Gaps played", 4 "Resyncs". They are the current session's and feed's, and count from zero again when the engine joins the stream again; the extension's GetCounters (below) keeps counts across that. A send's: 1 "Sent packets", 2 "Failed packets", 3 "Resyncs", 4 "Source gaps". |
-| ResetEndpointCounterSet | Counts the endpoint's counters from zero again (the engine is not restarted; the reset is not saved). A send's counters start from zero at each open: a reopen after a reset drops the reset, and they read as counted. A counter falls only at a reset or a reopen. |
+| GetEndpointCounterSets, GetEndpointCounterSet, GetEndpointCounter | Four counters per endpoint: 1 "Lost packets", 2 "Late packets", 3 "Gaps played", 4 "Resyncs". They are the current session's and feed's, and count from zero again when the engine joins the stream again. These counter sets are the only counts a controller reads over AES70: the engine's own counts across sessions (received, reordered, dropouts) go to the history and the metrics (below). A send's: 1 "Sent packets", 2 "Failed packets", 3 "Resyncs", 4 "Source gaps". |
+| ResetEndpointCounterSet | Counts the endpoint's counters from zero again for every session (the engine is not restarted; the reset is not saved, and is kept by the face, not the engine). A send's counters start from zero at each open: a reopen after a reset drops the reset, and they read as counted. A counter falls only at a reset or a reopen. |
 | GetLabel, GetOwner, GetPath | "Streams"; the root block (100); the path ["Streams"]. |
 
 Every other method answers NotImplemented. A controller that subscribes to the object's
@@ -221,7 +253,7 @@ interface, or the second on `--second-interface` when the engine was started wit
 player's delay on two paths is fixed at the start, to cover the slower path (20 ms on top of the
 sound card's), and is not raised by late audio.
 
-The second path is not played, and the extension's flag 32 ("second path not played") says so
+The second path is not played, and AnywayDevice's flag 32 ("second path not played") says so
 with a history line giving the reason, when its stored description cannot be read, or when
 Anyway Stream refuses the two as one stream (they differ in format, or share an address and
 port, or an interface cannot be used: a second network whose interface has no address yet, say).
@@ -284,7 +316,7 @@ never reused).
 - **Its address is the engine's.** The engine picks a group from 239.69.0.1 to 239.69.255.254
   that no send has and no stream it has seen announced uses, port 5004, once; it never changes by
   itself. When another origin announces a stream at that address the send stops and reads
-  conflict; a person then gives it another with the extension's RepickSendGroup (below). The
+  conflict; a person then gives it another with AnywayDevice's RepickSendGroup (below). The
   external ID, the adaptation data and the stream mode given to AddEndpoint are not used (nor is a
   subscription's stream mode: it comes from its description), and SetEndpointAdaptationData on a
   send is ParameterError. A non-zero redundant set ID is ParameterOutOfRange: a send has no second
@@ -309,7 +341,7 @@ The state of a send:
 | Another origin announces a stream of its name, on a host asked for strict names (the sound card; never Anyway Route's engine) | ErrorHalt | 5 |
 | Anything else (no network, needs a wired network, no clock, no input device, an input picked beyond the device's, failed and retrying) | Ready | 0 |
 
-The extension tells these apart (see "A send's state").
+AnywayDevice tells these apart (see "A send's state").
 
 **What the engine does with a send.** An enabled send is opened at once at start (the engine does
 not wait to hear the network first), with its stored session id, group and port, and announced
@@ -357,6 +389,11 @@ first (Paradiso numbers a session's versions by the second), so a receiver may k
 name until the next change; that is Paradiso's to fix.
 
 ## Adaptation data
+
+The formats below are the device core's (anyway-control-face's `adaptation` module): every
+Anyway device reads and writes them alike. Text whose first line is not one of them is refused
+(ParameterError) and never stored, and a controller does not rewrite adaptation data whose first
+line it does not know.
 
 The stream an endpoint receives is named in its adaptation data, as UTF-8 text:
 
@@ -420,66 +457,121 @@ when it is refused.
 
 ### Hosts of this face
 
-The face (the transport object, the extension and the device name) is one set of rules for
-every program that serves it. Anyway Route's engine is one host; the Paradiso sound card's service is
-to be another (owner ruling: the card's output-endpoint rules are Anyway Route's sending rules). In
-the code a host is `anyway_route_core::control::Host`, and the rules a controller sees live in the
-face, not in the host. What a host may differ in: whether it reads a send's address from the
-adaptation data (above), and who may edit (`anyway_route_core::control::Access`). Every call that
-changes what a controller sees asks it first, with the request's session, before its input is
-checked: on the transport object AddEndpoint, DeleteEndpoint, ApplyEndpointCommand,
-SetEndpointUserLabel, SetEndpointChannelMap, SetEndpointAdaptationData and
-ResetEndpointCounterSet; on the extension RepickSendGroup; on the device manager every setter.
-Locks are run by the AES70 library before any object is called, so an `Access` that does not
-allow locks has every object of the face built not lockable, and no session can lock another
-out. Anyway Route's engine lets every session edit and lock, as before. The sound card's
-name rule adds flag 16 and fine state 11 (error code 5) to a send's states; Anyway Route's engine never
-sets them.
+The face (the transport object, AnywayDevice, AnywayEngine and the device name) is one set of
+rules for every device that serves it: anyway-control's `anyway-control-face`, with its own
+README, its list of provisional rules and its register (`NUMBERS.md`). Anyway Route's engine is
+one host; the Paradiso sound card's service is to be another, and the device core's other
+devices more. A host implements `anyway_control_face::Host` over its own settings (Anyway
+Route's is `anyway_route_core::control::host`), and the rules a controller sees live in the
+face, not in the host.
 
-## Anyway Route: the extension
+Every edit is one `Change`. The face checks its input, then that the session's role meets what
+the change needs (`Change::need()`: Operate for the routing edits and RepickSendGroup,
+Administer for a rename, a label, the clock settings and ResetEndpointCounterSet), then asks the
+host's authorize hook; only then does the host apply it, and the engine saves it before it
+answers. A counter reset is checked the same way but kept by the face. What a host may differ
+in: whether it reads a send's address from the adaptation data (above), what its hook allows,
+and which members it does (one it does not answers NotImplemented). Anyway Route's engine
+gives every session full access (anyway-control-net's default: a local principal from
+loopback, else an anonymous one) and its hook refuses nothing; its own refusals are its
+patch's limits and Locked while pinned. The engine's face is built with the device core's
+default options: the device manager, the subscription manager and the root block are not
+lockable, so that no session can lock the whole device; the transport object, AnywayDevice and
+AnywayEngine are. The sound card's name rule adds flag 16 and fine state 11 (error code 5) to a
+send's states; Anyway Route's engine never sets them.
 
-What the standard class has no place for is in one extension class, **AnywayRouteSubscriptions**
-(class version 4: version 1 held only GetStates, GetHistory, States and HistoryAdded, whose IDs are unchanged; the members for sends, device states and counters, marked version 2 below, came after it, and no release was tagged with a version 1 that had GetCounters; the members for what the engine sees on the network, marked version 3, came after version 2; the members for health, alerts and the event log, marked version 4, came after version 3), derived
-from OcaAgent (it also answers GetLabel "Anyway Route", GetOwner and GetPath). Its class ID is
-OcaAgent's, `1.2`, followed by the proprietary fields `65535`, the organisation ID in two
-fields, and `1` (see "Provisional", below). Values are in OCP.1's encoding: big-endian
-integers, a string as a 16-bit length and its UTF-8 bytes (the length counts characters, not
-bytes), a boolean as one byte (0 or 1), a list as a 16-bit count and its items. Its SetLabel answers NotImplemented: the label is
-its role, "Anyway Route".
+## AnywayDevice and AnywayEngine
 
-Every number in use, with the class version and the pull request that took it, is in the
-register [aes70-numbers.md](aes70-numbers.md); a new member takes its number there first.
+What the standard class has no place for is in two classes of the device core (anyway-control's
+`anyway-control-face`): **AnywayDevice** (class index 2, role `Anyway Device`), which every
+Anyway device serves, and **AnywayEngine** (class index 3, role `Anyway Engine`), which only a
+device with capability bit 4 serves, as Anyway Route's engine does. Both derive from OcaAgent
+(they also answer GetLabel, their role; GetOwner; GetPath); SetLabel answers NotImplemented. Their
+class IDs are OcaAgent's, `1.2`, followed by the proprietary fields `65535`, the organisation
+ID in two fields (`255.65535` for the placeholder `FF FF FF`), and the class index: AnywayDevice
+`1.2.65535.255.65535.2`, AnywayEngine `1.2.65535.255.65535.3`. Both are class version 1, their
+members at level 3. A method a class does not have answers BadMethod.
+
+Every number, role, wire layout and TXT key is in the device core's register,
+anyway-control's `crates/anyway-control-face/NUMBERS.md` (constants in `src/numbers.rs`,
+`numbers.json` generated from them); a new member takes its number there first.
+[aes70-numbers.md](aes70-numbers.md) keeps the withdrawn rows of Anyway Route's own class,
+AnywayRouteSubscriptions (class index 1, role `Anyway Route`), with where each member went.
+
+Values are in OCP.1's encoding: big-endian integers, a string as a 16-bit length and its UTF-8
+bytes (the length counts characters, not bytes), a boolean as one byte (0 or 1), a list as a
+16-bit count and its items, a device ID as 16 bytes. Two types recur:
+
+- **A time** (AnywayTime): an OcaTime (Negative: boolean; Seconds: u64; Nanoseconds: u32),
+  then its Source (u8): 0 not set, 1 PTP-locked TAI, 2 the system clock. The engine's times
+  are the system clock's, source 2: seconds since 1970, UTC. A time the engine does not know
+  reads 0 with source 0.
+- **A Source** (AnywaySource), who made a change: Kind (u8: 0 the device itself, 1 local,
+  2 anonymous, 3 paired, 4 site member, 5 engine, 6 token, 255 other), Principal (string: the
+  principal's ID, its first 8 bytes in 16 lower-case hex digits, or empty), Name (string), Via
+  (u8, the way in: 0 none, 1 TCP, 2 WebSocket, 3 TLS, 4 WebSocket over TLS, 5 NMOS, 6 local,
+  7 other) and Peer (string: the peer's address and port, or empty). On the engine, a change
+  made over AES70 carries the session's: kind 1 (local) from loopback, else 2 (anonymous); via
+  1 (TCP) or 2 (WebSocket); the peer. The engine's own doing is kind 0 with no name, and what the patch file held
+  at start kind 0 named `patch-file`. When control is authenticated, the principal names who.
+
+**Paged lists.** AnywayEngine's lists that can grow past 64 are read a page at a time:
+`(start: u32, count: u16)` answers `(total: u32, generation: u32, items)`, at most 64 items a
+page (a larger count is taken as 64), from the item numbered `start` (0 the first). The
+generation rises whenever the list changes, and its property is raised with the new
+generation only (a u32), not the list: a controller reads the pages again when it changes, and
+keeps a list only when every page it read has the same generation.
+
+### AnywayDevice (role `Anyway Device`)
 
 | ID | Member | Carries |
 |---|---|---|
-| Method 3.1 | GetStates() | A list of states |
-| Method 3.2 | GetHistory(count: u16) or GetHistory(count: u16, before: u64) | A list of up to count history lines, newest first; with before, only lines whose sequence number is below it. At most 256 KiB of lines per answer (the newest that fit): to read further back, call again with before = the oldest sequence number answered. |
+| Method 3.1 | GetDeviceInfo() | The device info (below) |
+| Method 3.2 | GetStates() | A list of states, one per subscription |
 | Method 3.3 | GetSendStates() | A list of send states |
 | Method 3.4 | GetDeviceStates() | A list of device states; empty when all is well |
-| Method 3.5 | RepickSendGroup(endpoint: u32) | Gives the send a new group, picked as at creation (no send has it, no stream seen announced uses it; the port stays), saved before it answers; answers the new address, `a.b.c.d:port`. ParameterOutOfRange if the endpoint is not a send, DeviceError if the patch file cannot be written (nothing changes). The send states are raised in the call; the endpoints just after it is answered (an object raises only its own events, so the engine's announcer raises them, woken by the call). |
-| Method 3.6 | GetCounters() | A list of receive counts, one per subscription, in the order of GetStates |
-| Property 3.1 | States | Raised as PropertyChanged, with the GetStates list, when a state changes |
-| Property 3.2 | SendStates | Raised as PropertyChanged, with the GetSendStates list, when a send's state, flags, name or address changes |
-| Property 3.3 | DeviceStates | Raised as PropertyChanged, with the GetDeviceStates list, when it changes |
-| Property 3.4 | Counters | Read with GetCounters. Read-only, and never raised as PropertyChanged: it changes with every packet, so a controller reads it when it wants it |
-| Method 3.7 | GetStreamsSeen() | A list of streams seen: every stream the engine sees announced on the network, its own sends' included (class version 3) |
-| Method 3.8 | GetEngines() | A list of engines found: the other AES70 devices the engine finds by DNS-SD (class version 3) |
-| Method 3.9 | GetWebURL() | The address of the engine's own page, `http://a.b.c.d:port/`; empty when it serves none (class version 3) |
-| Property 3.5 | StreamsSeen | Raised as PropertyChanged, with the GetStreamsSeen list, when it changes (class version 3) |
-| Property 3.6 | Engines | Raised as PropertyChanged, with the GetEngines list, when it changes (class version 3) |
-| Property 3.7 | WebURL | Read with GetWebURL. Read-only, and never raised: it is set each time the AES70 server starts, and stays the same while the server runs (class version 3) |
-| Method 3.10 | GetClock() | The engine's PTP clock in its domain (`--domain`): one clock state (class version 3) |
-| Property 3.8 | Clock | Read with GetClock. Read-only; raised as PropertyChanged, with the GetClock value, when anything in it changes but the offset's and the jitter's values (they move with every measurement: a controller reads them when it wants them; a change in whether each is known is raised) (class version 3) |
-| Method 3.11 | GetAlerts() | A list of alerts: those raised now, oldest first (class version 4; see "Health and alerts", below) |
-| Property 3.9 | Alerts | Raised as PropertyChanged, with the GetAlerts list, when an alert is raised or cleared (class version 4) |
-| Method 3.12 | GetHealth() | The health: the clock's, and one link health per subscription in the order of GetStates (class version 4) |
-| Property 3.10 | Health | Read with GetHealth. Read-only, and never raised: it moves every second (class version 4) |
-| Method 3.13 | GetClockHistory(count: u16) | A list of up to count clock points, newest first: one a second, the last 300 (class version 4) |
-| Method 3.14 | GetEvents(count: u16) | A list of up to count events of the event log, newest first (class version 4; see "The event log", below) |
+| Method 3.5 | RepickSendGroup(endpoint: u32) | Gives the send a new group, picked as at creation (no send has it, no stream seen announced uses it; the port stays), saved before it answers; answers the new address, `a.b.c.d:port`. ParameterOutOfRange if the endpoint is not a send, DeviceError if the patch file cannot be written (nothing changes), Locked while pinned. The send states are raised in the call; the endpoints just after it is answered. |
+| Method 3.6 | GetClock() | The engine's PTP clock in its domain (`--domain`) and its settings: one device clock (below) |
+| Method 3.7 | SetClockSettings(domain: u8, priority1: u8, priority2: u8, neverLead: boolean) | A domain over 127 is ParameterOutOfRange; on the engine every other call answers NotImplemented: its domain and priorities are the program's options |
+| Method 3.8 | GetHistory(count: u16) or GetHistory(count: u16, before: u64) | A list of up to count history lines, newest first; with before, only lines whose sequence number is below it. At most 16 KiB of lines per answer, encoded (the newest that fit): to read further back, call again with before = the oldest sequence number answered. |
+| Method 3.9 | GetMyAccess() | The session's access: Role (u8: 1 viewer, 2 operator, 3 admin), PrincipalKind (u8, as a Source's kind), PrincipalName (string), Locked (boolean, the device lock: always false on the engine) |
+| Method 3.10 | GetLatencies() | A list of latencies (EndpointID u32, Kind u8: 1 a receiver's link offset, 2 a send's fixed input latency, Microseconds u32); the engine answers none |
+| Method 3.11 | SetLinkOffset(endpoint: u32, microseconds: u32) | ParameterOutOfRange for an endpoint that is not a subscription; on the engine NotImplemented otherwise (it keeps no link offset) |
+| Method 3.12 | GetPowerLossRestore() | A list of phantom switches (ONo u32, Restore boolean); the engine has none |
+| Method 3.13 | SetPowerLossRestore(ono: u32, restore: boolean) | ParameterOutOfRange for an object that is not a phantom switch: on the engine, every call |
+| Method 3.14 | Restart() | On the engine NotImplemented: its service manager restarts it |
+| Method 3.15 | FactoryReset(device ID: 16 bytes) | ParameterError unless the ID is the device's own; on the engine NotImplemented otherwise: its patch file is its own to reset |
+| Property 3.1 | DeviceInfo | Raised as PropertyChanged, with the GetDeviceInfo value, when the capability bits, the state bits or the limits change; never for the uptime or the time |
+| Property 3.2 | States | Raised as PropertyChanged, with the GetStates list, when a state changes |
+| Property 3.3 | SendStates | Raised as PropertyChanged, with the GetSendStates list, when a send's state, flags, name or address changes |
+| Property 3.4 | DeviceStates | Raised as PropertyChanged, with the GetDeviceStates list, when it changes |
+| Property 3.5 | Clock | Raised as PropertyChanged, with the GetClock value, when anything in it changes but the offset's and the jitter's values (they move with every measurement: a controller reads them when it wants them; a change in whether each is known is raised) |
+| Property 3.6 | PowerLossRestore | Raised whole when it changes; never on the engine |
 | Event 3.1 | HistoryAdded | One history line, each time one is added |
-| Event 3.2 | EventAdded | One event of the event log, each time one is added (class version 4) |
 
-A state:
+The device info (GetDeviceInfo, and the DeviceInfo property):
+
+| Field | Type | Meaning |
+|---|---|---|
+| Core version | u16 | The version of the device core: 1 |
+| Device ID | 16 bytes | The device's ID (below) |
+| Capabilities | u32 | The capability bits: on the engine 0 (sends), 1 (receives), 2 (follows streams by name), 4 (AnywayEngine) and 14 (hosted program), and 3 (page host) while it serves the page |
+| State | u32 | The state bits (unclaimed, device lock and the rest): on the engine, bit 1 (locked) while it is pinned (`--pinned`: every change is refused, Locked), so GetMyAccess says locked too; else 0 |
+| Boot counter, Restart count | u32, u32 | 0 on the engine: not counted yet |
+| Uptime | u64 | Seconds since the engine opened its patch |
+| Time | time | Now, as the device knows it |
+| Max senders, Max receivers | u16, u16 | 16 sends, 32 subscriptions |
+| Max channels per send | u16 | 8 |
+| History size | u16 | The lines the history keeps: 1000 |
+
+**The device ID** is 16 random bytes, made once and kept in the file `device-id` beside the
+patch file, as 32 lower-case hexadecimal digits and a newline; it is never in the patch file. At start the engine reads it; when there is none, or it
+does not read, it makes a new one, writes it, and says so in its first lines (`device ID: ...
+(made and kept in ...)`, or `(the one kept did not read; made and kept in ...)`). With
+`--read-only` or `--pinned` nothing is written beside the patch file: a kept ID is read, and
+when there is none a new one is made for that run only, and said. A send's uid and the device ID are unrelated.
+
+A state (one entry of GetStates, and of the States property):
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -507,107 +599,10 @@ A device state:
 
 | Field | Type | Meaning |
 |---|---|---|
-| Code | u16 | 1 needs a wired network (a send is enabled, the network is not wired and the engine was not started to allow that), 2 no input device (a send is enabled and there is none); 16 to 19 are kept for the sound card, and are defined when sending from it is added |
+| Code | u16 | 1 needs a wired network (a send is enabled, the network is not wired and the engine was not started to allow that), 2 no input device (a send is enabled and there is none); 3 and 4 are the device core's (a device's store fell back to its older copy, or to factory settings), which the engine does not set: its patch file's recovery is said by alerts 7 to 11; 16 to 19 are kept for the sound card, and are defined when sending from it is added |
 | Text | string | "needs a wired network", "no input device" |
 
-Receive counts (one entry of GetCounters):
-
-| Field | Type | Meaning |
-|---|---|---|
-| Endpoint ID | u32 | The subscription |
-| Receiving since | u64 | When it last began receiving, in milliseconds since 1970; 0 = never |
-| Since receiving | counts | From when it last began receiving to now, or to when it stopped if it is not receiving now; all zero if it never has |
-| Since start | counts | Since the engine started |
-
-Counts are seven u64, in this order:
-
-| Count | Meaning |
-|---|---|
-| Received | Packets taken from the stream |
-| Lost | Packets that never arrived (by sequence number; one that turns up late is taken off) |
-| Late | Packets that arrived too late to be kept |
-| Reordered | Packets that arrived after a later one |
-| Resyncs | Times the playout jumped its position to the stream's |
-| Dropouts | Dropouts, as the rule below counts them |
-| Dropout time | Their total length, in milliseconds |
-
-The counts are the engine's own, kept in memory: they go on across the sessions and feeds the
-engine starts for a subscription (a join again, a new map), they are not saved, and they start
-from zero when the engine starts. A subscription removed is forgotten. When a subscription stops
-receiving, and for each subscription when the engine stops, a history line gives its final counts
-(see below). Neither ResetEndpointCounterSet nor anything else resets them.
-
-A history line:
-
-| Field | Type | Meaning |
-|---|---|---|
-| Sequence | u64 | Rises by one for each line |
-| Time | u64 | Milliseconds since 1970 |
-| Endpoint ID | u32 | The subscription it is about; 0 = the engine |
-| Line | string | What happened, for people |
-
-The engine keeps the newest 1000 lines. A line repeated back to back for one subscription is kept
-once.
-
-### What the engine sees on the network (class version 3)
-
-What a controller needs to draw the network as sources and players, from any one engine: the
-streams announced (the sources), the other engines (the players, and where to reach them), and
-the engine's own page. All three are read-only.
-
-A stream seen (one entry of GetStreamsSeen):
-
-| Field | Type | Meaning |
-|---|---|---|
-| Name | string | Its session name (the SDP `s=` line): what a subscription's adaptation data names (`name: `) to receive it |
-| Origin | string | The address in its description's origin (the SDP `o=` line), `a.b.c.d` |
-| Session ID | u64 | The session id in that origin |
-| Host | string | The address the announcement was heard from, `a.b.c.d`: the host that announces it, normally the one that sends it |
-| Destination | string | Where its audio goes, `a.b.c.d:port` (a multicast group, or a unicast address) |
-| Channels | u16 | Its channel count |
-| Encoding | string | Its encoding as SDP names it: `L16`, `L24`, `L20`, `AM824` or `x.anyway-F32` |
-| Sample rate | u32 | In hertz |
-| Packet time | u32 | The audio in one packet, in microseconds (1000 for 1 ms) |
-| Own | boolean | One of this engine's own sends: its session id is a send's, at that send's group and port (the rule by which a send tells its own announcement from another origin's, see "Sends") |
-
-- Every stream of every announcement the engine holds is listed, over SAP or from a RAVENNA
-  device (or from the DNS server it was started with), whether or not a subscription receives
-  it, in the order of name, then host, then destination. One stream described twice in one
-  announcement (its second path, `a=group:DUP`, SMPTE ST 2022-7) is listed once, by its first
-  section. A stream over one of the receive library's limits is not listed (it is not a stream
-  found, see "The state").
-- A stream goes from the list when its announcement is withdrawn or times out, and a new
-  version of the announcement replaces its streams.
-- At most 256 are listed, the first in that order, from at most 1024 announcements held (the
-  send machine's bound; a new announcement past it is not held until one held goes).
-- The list is the engine's view: an engine whose network carries no announcements to it (another
-  subnet, a switch that drops multicast) lists nothing of them.
-
-An engine found (one entry of GetEngines):
-
-| Field | Type | Meaning |
-|---|---|---|
-| Name | string | Its DNS-SD instance name: its device name (a name taken already on the network gets a number, `Studio (2)`) |
-| WebSocket URL | string | `ws://a.b.c.d:port/path`, from its `_ocaws._tcp` service (AES70 over WebSocket, where its page is served too: `http://a.b.c.d:port/`); empty when it offers none |
-| Address | string | `a.b.c.d:port`, from its `_oca._tcp` service (OCP.1 over TCP); empty when it offers none |
-
-- Every AES70 device the engine finds by DNS-SD is listed, in the order of name,
-  but the engine itself. DNS-SD does not say which device is an Anyway Route engine: a
-  controller tells them by the device manager's model, "Anyway Route engine" (object 1). A
-  device found on more than one address is given by its first, as anyway-control-discovery
-  orders them (`DeviceRecord::candidates`: link-local last, then the lowest address).
-- A limit: the engine browses on every IPv4 multicast interface of its computer, not only the
-  `--interface` one, so a device's address may be on another network of that computer (a
-  second interface, a VPN) that the page's browser cannot reach.
-- A device goes from the list when its last service is withdrawn or its records expire. The
-  engine does not list itself, and lists nothing until its own announcement's name is known.
-  When the browse ends (multicast DNS stopped), the list is emptied and a history line says
-  why.
-- At most 256 are listed (anyway-control-discovery's `TableLimits::default`).
-- The list is empty when the engine was started without DNS-SD (`--no-announce`), or could not
-  start multicast DNS (a start line says why).
-
-A clock state (GetClock, and the Clock property):
+A clock state (the first part of a device clock):
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -640,22 +635,138 @@ Anyway Stream's `PtpService::advertised`), the leader's quality while leading (i
 dataset), the offset (`PtpService` gives no offset to the leader) and the steadiness (Anyway
 Stream does not measure it yet). With role 0 only the domain is known.
 
-The WebURL is `http://` and the address and port the web listener is bound to, ending in `/`:
-the `--interface` address and the `--web` port, or with `--web 0` the port the system gave.
-The page's WebSocket is the same address with `ws://`. It is empty, unknown, when the engine
+A device clock (GetClock, and the Clock property) is a clock state (above), then the
+settings: Priority1 (u8), Priority2 (u8), NeverLead (boolean). On the engine they are the
+priorities its own clock announces, 250 and 128 until it says them, and NeverLead false.
+
+A history line (one entry of GetHistory, and the HistoryAdded event's data):
+
+| Field | Type | Meaning |
+|---|---|---|
+| Sequence | u64 | Rises by one for each line |
+| Time | time | When it was added |
+| Endpoint ID | u32 | The subscription or send it is about; 0 = the engine |
+| Line | string | What happened, for people |
+| Source | Source | Who made it (above) |
+
+The engine keeps the newest 1000 lines. A line repeated back to back for one subscription is kept
+once.
+
+### AnywayEngine (role `Anyway Engine`)
+
+What a controller needs to draw the network as sources and players, from any one engine: the
+streams announced (the sources), the other devices (the players, and where to reach them), and
+the engine's own page; and the engine's health. All read-only.
+
+| ID | Member | Carries |
+|---|---|---|
+| Method 3.1 | GetStreamsSeen(start: u32, count: u16) | Paged: the streams seen, every stream the engine sees announced on the network, its own sends' included |
+| Method 3.2 | GetDevicesFound(start: u32, count: u16) | Paged: the devices found, the other AES70 devices the engine finds by DNS-SD |
+| Method 3.3 | GetWebURL() | The address of the engine's own page, `http://a.b.c.d:port/`; empty when it serves none |
+| Method 3.4 | GetAlerts() | A list of alerts: those raised now, oldest first, at most 64 (see "Health and alerts", below) |
+| Method 3.5 | GetHealth() | The health: the clock's, and one link health per subscription in the order of GetStates |
+| Method 3.6 | GetClockHistory(count: u16) | A list of up to count clock points (at most 300), newest first: one a second, the last 300 |
+| Method 3.7 | GetEvents(start: u32, count: u16) | Paged: the event log, newest first (start 0 is the newest; see "The event log", below) |
+| Property 3.1 | StreamsSeen | Raised as PropertyChanged with the list's new generation when the streams seen or the sends change |
+| Property 3.2 | DevicesFound | Raised as PropertyChanged with the list's new generation when the devices found change |
+| Property 3.3 | WebURL | Read with GetWebURL. Read-only, and never raised: it is set each time the AES70 server starts, and stays the same while the server runs |
+| Property 3.4 | Alerts | Raised as PropertyChanged, with the GetAlerts list, when an alert is raised or cleared |
+| Property 3.5 | Health | Read with GetHealth. Read-only, and never raised: it moves every second |
+| Event 3.1 | EventAdded | One event of the event log, each time one is added |
+
+The generation of the events is the newest event's sequence number (as a u32); it has no
+property: a controller is told of each event by EventAdded.
+
+A stream seen (one entry of GetStreamsSeen):
+
+| Field | Type | Meaning |
+|---|---|---|
+| Name | string | Its session name (the SDP `s=` line): what a subscription's adaptation data names (`name: `) to receive it |
+| Origin | string | The address in its description's origin (the SDP `o=` line), `a.b.c.d` |
+| Session ID | u64 | The session id in that origin |
+| Host | string | The address the announcement was heard from, `a.b.c.d`: the host that announces it, normally the one that sends it |
+| Destination | string | Where its audio goes, `a.b.c.d:port` (a multicast group, or a unicast address) |
+| Channels | u16 | Its channel count |
+| Encoding | string | Its encoding as SDP names it: `L16`, `L24`, `L20`, `AM824` or `x.anyway-F32` |
+| Sample rate | u32 | In hertz |
+| Packet time | u32 | The audio in one packet, in microseconds (1000 for 1 ms) |
+| Own | boolean | One of this engine's own sends: its session id is a send's, at that send's group and port (the rule by which a send tells its own announcement from another origin's, see "Sends") |
+
+- Every stream of every announcement the engine holds is listed, over SAP or from a RAVENNA
+  device (or from the DNS server it was started with), whether or not a subscription receives
+  it, in the order of name, then host, then destination. One stream described twice in one
+  announcement (its second path, `a=group:DUP`, SMPTE ST 2022-7) is listed once, by its first
+  section. A stream over one of the receive library's limits is not listed (it is not a stream
+  found, see "The state").
+- A stream goes from the list when its announcement is withdrawn or times out, and a new
+  version of the announcement replaces its streams.
+- Every stream of the announcements held is listed: at most 1024 announcements are held (the
+  send machine's bound). Discovery tells the engine of an announcement once, not at each
+  repeat, so one heard past the bound is kept waiting (up to 1024 of them) and is listed when
+  a held one goes, without being heard again; one waiting that is withdrawn or times out
+  stops waiting. Past that, more refused are not kept and stay unlisted until they change or
+  go. Alert 12 (streams seen full) stands while any waits, for the rest of the run once more
+  were refused than are kept, and while the SAP directory drops sessions (below), saying how
+  many are listed and how many wait.
+- The SAP directory (anyway-stream's) holds at most 1024 sessions and drops a new one past it,
+  counting each repeat of one it dropped again; it names none. Its drops are taken as
+  outstanding while it holds 1024, or while it dropped one in the last 300 s (its own expiry:
+  a session still announcing repeats within it and is dropped again, or, with room, held).
+  Alert 12 stands while they are; it clears when the directory has room and has dropped
+  nothing for 300 s.
+- The list is the engine's view: an engine whose network carries no announcements to it (another
+  subnet, a switch that drops multicast) lists nothing of them.
+
+A device found (one entry of GetDevicesFound):
+
+| Field | Type | Meaning |
+|---|---|---|
+| Name | string | Its DNS-SD instance name: its device name (a name taken already on the network gets a number, `Studio (2)`) |
+| WebSocket URL | string | `ws://a.b.c.d:port/path`, from its `_ocaws._tcp` service (AES70 over WebSocket: on an Anyway Route engine its core listener, port 65001 by default, not its page's); empty when it offers none |
+| Address | string | `a.b.c.d:port`, from its `_oca._tcp` service (OCP.1 over TCP); empty when it offers none |
+| Device ID | 16 bytes | Its TXT `aid=`, from the first of its services that carries the device core's keys; all zero when none does |
+| Capabilities | u32 | Its TXT `caps=`, likewise; 0 when none does |
+
+- Every AES70 device the engine finds by DNS-SD is listed, in the order of name,
+  but the engine itself. A device that announces the device core's TXT keys says what it is
+  by its capability bits (bit 4: it serves AnywayEngine). Anyway Route's engine does not
+  announce them yet (see "Connecting"), so another engine reads its device ID as zero and its
+  capabilities as 0; a controller tells an engine by its objects (the role `Anyway Engine`) or
+  by the device manager's model, "Anyway Route engine" (object 1), and tells two records of one
+  device apart by the device ID GetDeviceInfo gives. A
+  device found on more than one address is given by its first, as anyway-control-discovery
+  orders them (`DeviceRecord::candidates`: link-local last, then the lowest address).
+- A limit: the engine browses on every IPv4 multicast interface of its computer, not only the
+  `--interface` one, so a device's address may be on another network of that computer (a
+  second interface, a VPN) that the page's browser cannot reach.
+- A device goes from the list when its last service is withdrawn or its records expire. The
+  engine does not list itself, and lists nothing until its own announcement's name is known.
+  When the browse ends (multicast DNS stopped), the list is emptied and a history line says
+  why.
+- At most 1024 are listed, the first in that order. The browse holds up to 2048 (counting the
+  engine itself), so that while more than 1024 are found alert 13 (devices found full) stands
+  and says how many were found ("at least" when the browse is full too) and how many are listed;
+  it clears when all are listed again. GetDevicesFound's total is the number listed.
+- The list is empty when the engine was started without DNS-SD (`--no-announce`), or could not
+  start multicast DNS (a start line says why).
+
+The WebURL is `http://` and the address and port the page's listener is bound to, ending in
+`/`: the `--interface` address and the `--web` port, or with `--web 0` the port the system
+gave. The page's own WebSocket is the same address with `ws://`; other pages reach the engine
+at its core listener (the WebSocket URL another engine's GetDevicesFound gives). It is empty, unknown, when the engine
 was started with `--no-web` or its default port 8080 was taken, and when the listener is bound to every interface (`--interface
 0.0.0.0`): no one address is known to reach it. It is set each time the AES70 server starts.
 A server that stopped (its listener failed) is started again by the engine, and may then be
 bound to another port (with `--web 0`); every session ended with the server that stopped, so
 the WebURL is never raised: a controller reads it again when it connects again.
 
-### Health and alerts (class version 4)
+### Health and alerts
 
 The engine keeps a short history, a point a second for the last 5 minutes (300 points), of its
 PTP clock (role, lock, offset, path delay, jitter, the leader followed) and of each subscription
 (lost, late and resyncs in that second, whether it was missing, and its tightest headroom). The
 rings are allocated once per clock and per subscription; nothing is kept per packet, the counts
-are the ones its sessions keep (GetCounters). From them it raises **alerts**, each with
+are the ones its sessions keep (the transport object's counter sets). From them it raises **alerts**, each with
 hysteresis: raised only once its condition has held for the time given, cleared only once the
 opposite has held for the time given, so a condition that comes and goes stays raised. By this
 **provisional** rule (times as sampled, so up to a second longer):
@@ -673,12 +784,17 @@ opposite has held for the time given, so a condition that comes and goes stays r
 | 9 changes not kept | warn | at start, with `--read-only`: changes are kept in memory only, and lost at a restart | not while the engine runs |
 | 10 pinned | info | at start, with `--pinned`: the patch file decides, and changes are refused (Locked) | not while the engine runs |
 | 11 patch edited | warn | at start: the patch file reads whole but does not match its checksum line (edited by hand with the line left in, or damaged and still whole), and is read as it is | not while the engine runs |
+| 12 streams seen full | warn | an announcement is heard while 1024 are held, and is not held (the text says how many are listed and how many wait); or the SAP directory is full, or dropped a session in the last 300 s | none waits (or, once more were refused than wait, not while the engine runs), and the SAP directory has room and has dropped nothing for 300 s |
+| 13 devices found full | warn | more than 1024 devices are found by DNS-SD (the text says how many were found and that the first 1024 are listed) | 1024 or fewer are found |
 
 Kinds 7 to 11 are about the engine (endpoint 0) and its patch file, and stand from the start
 until the engine stops; a start that reads the file whole and as written has none of them but
-the mode's own. Level **info** (pinned) is a choice made when the engine was set up, not a fault:
-it grades nothing and leaves the engine healthy. A page older than these kinds shows them with
-their text, as about the clock (and an info one as a warning).
+the mode's own. Kinds 12 and 13 are about the engine's lists of the network: while one stands,
+its text follows the count (GetAlerts reads it new, and the Alerts property is raised), without
+a new alert. Level **info** (pinned) is a choice made when the engine was set up, not a fault:
+it grades nothing and leaves the engine healthy. The routing page shows kinds 7 to 11 as about
+the patch file, 12 and 13 as about the network, and level info as info; a controller that does
+not know a kind shows its text.
 
 The **headroom** is a second's tightest margin (between the newest frame received and the
 furthest frame a block needed) plus the reach of the player's resampler: how much later the
@@ -727,7 +843,7 @@ An alert (one entry of GetAlerts):
 | Kind | u8 | As the table above |
 | Level | u8 | 0 info, 1 warn, 2 fail |
 | Endpoint ID | u32 | The subscription; 0 = the engine (the clock's alerts) |
-| Since | u64 | When it was raised, in milliseconds since 1970 |
+| Since | time | When it was raised |
 | Text | string | For people: `silence: no packets`, `the PTP leader changed: from ... to ...` |
 
 The health (GetHealth):
@@ -758,7 +874,7 @@ conflict, format mismatch, no output device, no outputs); warn with an alert of 
 found but not yet receiving, or with any loss, late packet or resync in the last 10 s; OK
 otherwise.
 
-A clock point (one entry of GetClockHistory): Time (u64, milliseconds since 1970), Role (u8, as
+A clock point (one entry of GetClockHistory): Time (a time), Role (u8, as
 the clock state's), Locked (boolean), Known (u16: 1 offset, 2 path delay, 4 jitter, 8 leader),
 Offset, Path delay and Jitter (i64 each, nanoseconds), Leader (string, the identity as in the
 clock state).
@@ -767,7 +883,7 @@ What Anyway Stream 0.1.0-beta.3 gives: the path delay and the jitter while follo
 locked, the leader, the role and the lock; not the offset to the leader (see "A clock state"),
 so the offset range stays unknown.
 
-### The event log (class version 4)
+### The event log
 
 Beside the history (lines for people), the engine keeps an **event log**: the newest 256 typed,
 timestamped events, for a program to act on. Its kinds are numbered, and the numbering is
@@ -775,30 +891,33 @@ versioned: each event carries the version it is written in, 1 for now. A later v
 kinds, never renumbers or reuses one, so a controller that meets a kind it does not know shows
 the text and goes on. Version 1:
 
-| Kind | Endpoint | Source | Text (for people) |
+| Kind | Endpoint | Made by | Text (for people) |
 |---|---|---|---|
-| 1 engine started | 0 | `engine` | `engine started, version 0.1.0-alpha.1` |
-| 2 engine stopping | 0 | `engine` | `engine stopping` |
+| 1 engine started | 0 | the engine | `engine started, version 0.1.0-alpha.1` |
+| 2 engine stopping | 0 | the engine | `engine stopping` |
 | 3 route changed | the subscription or send | who made it | `subscription "Desk": added`; also removed, source set, channels mapped, enabled, disabled, renamed, second path added, second path removed, and `in the patch file` for each one read at start |
-| 4 leader changed | 0 | `engine` | `PTP leader changed from <identity> to <identity>` (`none` when none was known) |
-| 5 alert raised | the alert's | `engine` | `alert: <the alert's text>` |
-| 6 alert cleared | the alert's | `engine` | `alert cleared: <the alert's text>` |
+| 4 leader changed | 0 | the engine | `PTP leader changed from <identity> to <identity>` (`none` when none was known) |
+| 5 alert raised | the alert's | the engine | `alert: <the alert's text>` |
+| 6 alert cleared | the alert's | the engine | `alert cleared: <the alert's text>` |
 
-The **source** is opaque to a reader: `aes70` (a controller over AES70, the routing page
-among them: the engine does not yet tell a page's session from another controller's),
-`patch-file` (what the patch file held at start), `engine` (the engine's own doing). No user
-identity is kept; when control is authenticated, a source may name who.
+Each event carries **who made it** as a structured Source (see "AnywayDevice and
+AnywayEngine": kind, principal, name, via, peer), as each history line does. A change over
+AES70 carries the session's (kind 1 local from loopback, else 2 anonymous; via 1 TCP or 2
+WebSocket; the peer's address and port), the routing page's sessions among them; what the patch
+file held at start is kind 0 named `patch-file`; the engine's own doing is kind 0 with no name.
+No user identity is kept yet: no principal ID, no name for a session. When control is
+authenticated, the principal names who.
 
 An event (one entry of GetEvents, and the EventAdded event's data):
 
 | Field | Type | Meaning |
 |---|---|---|
 | Sequence | u64 | Rises by one for each event |
-| Time | u64 | Milliseconds since 1970 |
+| Time | time | When it happened |
 | Version | u8 | The version of the kinds' numbering: 1 |
 | Kind | u16 | As the table above |
 | Endpoint ID | u32 | The subscription or send it is about; 0 = the engine |
-| Source | string | `aes70`, `patch-file`, `engine` |
+| Source | Source | Who made it |
 | Text | string | For people |
 
 The log is in memory only, and starts afresh when the engine starts. At start each subscription and send the patch file holds is one event; a patch
@@ -879,7 +998,7 @@ groups:
 
 A subscription can be receiving, every packet arriving, and still not play steadily: its playout
 jumps its read position to where the stream says it should be (a **resync**, counted in
-GetCounters' Resyncs) when it finds itself far from it. One resync now and then is a clock step
+the endpoint's counter 4, "Resyncs", and in the metrics) when it finds itself far from it. One resync now and then is a clock step
 or a restart. Many in a row are not: the sound device and the stream disagree on time by more
 than the playout can steer (measured on ALSA's `null` device, which has no clock: hundreds a
 second, the audio broken up throughout), and a controller must not show such a subscription as
@@ -894,7 +1013,7 @@ playing cleanly. So, by this **provisional** rule:
   comes 10 to 11 s after the last jump.
 - The States property is raised when the flag is set or cleared, as for every flag, so a
   controller is told without reading the counts.
-- Only the extension says it. The fine state stays receiving (3), and the transport's endpoint
+- Only AnywayDevice says it. The fine state stays receiving (3), and the transport's endpoint
   state stays Running (see "The state", above), so a controller that reads only the standard
   class sees no change.
 - The engine reads the session's counts on every pass (about every 100 ms), so a jump is seen
@@ -909,14 +1028,14 @@ playing cleanly. So, by this **provisional** rule:
 ### Dropouts in the history
 
 A gap too short to make a stream `missing` (about 2 s without packets) can still be heard. The
-engine writes such gaps to the history by this rule, which is **provisional** (the project
-manager's ruling of 2026-12-13; it may change):
+engine writes such gaps to the history by this rule, which is **provisional** (it may change):
 
 - While a subscription is receiving, any gap in which audio was not played for **20 ms or more**
   is a **dropout**: frames the player needed that had not arrived, or packets that never came
   (or came too late to be kept), which the player plays as faded silence. Shorter gaps, and
   losses the playout covered (a packet that came after a later one, but in time, even across
-  two samples), are counted in the loss counts above but are not dropouts and are not written.
+  two samples), are counted in the engine's loss counts (the final counts below, and the metrics) but are not
+  dropouts and are not written.
   How "not played" is measured, and so the threshold in fact, is below.
 - A dropout is written as **one line when it ends**, or when the subscription stops receiving
   first (when it goes `missing`, say), whichever comes first; it is not written again when the
@@ -939,7 +1058,8 @@ manager's ruling of 2026-12-13; it may change):
   in the line. When the packet counts cannot be trusted for a gap (below), the line says why
   instead of a loss count.
 - **At most one dropout line per subscription every 10 s** (a gap ending 10 s or more after
-  the last line is said). A dropout that ends sooner is counted (Dropouts, Dropout time) and
+  the last line is said). A dropout that ends sooner is counted (in the final counts and the metrics'
+  `_dropouts_total` and `_dropout_seconds_total`) and
   folded into the next line said for the subscription, which then ends `; 9 more dropouts since
   the last such line, 270 ms without audio in all, the latest from <time>`; if that next line is
   the final counts, it ends `(the last 9, 270 ms, not said before, the latest from <time>)`.
@@ -1034,9 +1154,10 @@ when it returns), and for the restart a line ending `, the sender restarted` wit
 said of a 200 ms stop in one run: with nothing lost the silence is measured, and reads short).
 
 What is exact and what is left. The packet counts are exact: received, lost, late and
-reordered are Paradiso's `ReceiveCounts`, so a dropout's "N packets lost" and GetCounters' Lost
-are the packets that never came, not an estimate (a test on loopback has a sender lose 300
-known packets: the history line says `300 packets lost` and GetCounters 300). A restart of the
+reordered are Paradiso's `ReceiveCounts`, so a dropout's "N packets lost" and the engine's own count of lost
+packets (in the final counts and the metrics) are the packets that never came, not an estimate
+(a test on loopback has a sender lose 300 known packets: the history line says `300 packets
+lost` and the engine counts 300). A restart of the
 sender (a new SSRC, a new sequence base, a timestamp jump) is not loss in these counts: Paradiso
 tells it apart, and a gap in which it counted one says `, the sender restarted`. What is left:
 
@@ -1058,7 +1179,7 @@ tells it apart, and a gap in which it counted one says `, the sender restarted`.
   packets stopped for 600 ms says that outage, as a restart, at offsets of 10, 70 and 500 ms:
   558 to 589 ms (never longer than they stopped).
 - **A small such jump reads as a dropout that did not happen.** A jump small enough to fit
-  what the gap could hold is written, and counted, as a dropout. As the reviewer measured it
+  what the gap could hold is written, and counted, as a dropout. As measured
   with a general card model at 512-frame blocks, that is about 20 to 60 packets' worth at 20 ms
   passes and 20 to 120 at 50 ms passes when no packets were held back (for example `dropout:
   60 ms without audio from ..., 60 packets lost`), and up to the time packets were held back
@@ -1068,7 +1189,7 @@ tells it apart, and a gap in which it counted one says `, the sender restarted`.
 - **A pause with nothing lost reads short at a large offset.** A sender that pauses with its
   sequence numbers continuous (nothing lost), or whose numbers jump backward, leaves only
   measure 1, the silence played past the newest frame, and at a large link offset that is
-  short by about the offset: 291 ms said of 800 ms heard at a 500 ms offset, in the reviewer's
+  short by about the offset: 291 ms said of 800 ms heard at a 500 ms offset, in a general card
   model.
 - **Partial loss reads as the audio missing, not the time it was broken.** Under random
   partial loss the length is the total audio missing, not the time during which the audio
@@ -1099,48 +1220,28 @@ every packet (the player's; the session's `counts` are already read without one)
 
 ## Provisional
 
-These rules are Anyway Route's choices where neither the AES70 model nor the library it is built on
-settles them. They may change:
+These rules are Anyway Route's choices where neither the AES70 model, the AES70 library it is
+built on, nor the device core's face settles them. They may change:
 
-- the extension's class ID is OcaAgent's (1.2), then 65535, then the reserved byte 0 and the three organisation ID bytes packed into two 16-bit fields, then the class index 1: the layout follows the model's OcaClassAuthorityID (sentinel, reserved, organisation ID); the sentinel value and the packing are not confirmed against the text of the standard
-- ORGANISATION_ID (FF FF FF) is a placeholder, not registered with the IEEE
-- the extension's member IDs and wire layouts are Anyway Route's own, one rule per member below; members added keep the IDs of those before them
-- the extension's method 3.1 GetStates and property 3.1 States
-- the extension's method 3.2 GetHistory and event 3.1 HistoryAdded
-- the extension's method 3.3 GetSendStates and property 3.2 SendStates (class version 2)
-- the extension's method 3.4 GetDeviceStates and property 3.3 DeviceStates (class version 2)
-- the extension's method 3.5 RepickSendGroup (class version 2)
-- the extension's method 3.6 GetCounters and property 3.4 Counters (class version 2)
-- the extension's class version is 4; the members marked version 2 here are the ones added after version 1 (GetStates, GetHistory, States and HistoryAdded), whose IDs are unchanged, those marked version 3 the ones added after version 2, and those marked version 4 (GetAlerts and Alerts, GetHealth and Health, GetClockHistory, GetEvents and EventAdded) the ones added after version 3
-- the extension's method 3.7 GetStreamsSeen and property 3.5 StreamsSeen (class version 3): one entry per stream announced (name, origin address, session id, the host heard from, destination, channels, encoding, sample rate, packet time in microseconds, own), in the order of name, host and destination, a stream described twice in one announcement listed once, at most 256
-- the extension's method 3.8 GetEngines and property 3.6 Engines (class version 3): every AES70 device found by DNS-SD but the engine itself (name, WebSocket URL, OCP.1 TCP address), in the order of name, at most 256; DNS-SD does not tell an Anyway Route engine from another device
-- the extension's method 3.9 GetWebURL and property 3.7 WebURL (class version 3): http://, the address and port the web listener is bound to, then /; empty with --no-web, when the default port 8080 was taken, and when bound to 0.0.0.0; set at each start of the AES70 server; never raised
-- a stream seen is the engine's own when its session id is one of its sends' at that send's group and port
-- the extension's method 3.10 GetClock and property 3.8 Clock (class version 3): the engine's PTP clock in its domain (domain, role 0 no clock 1 leading 2 following 3 alone, locked, a Known bitset 1 leader identity 2 leader quality 4 own identity 8 own dataset 16 offset 32 jitter 64 steadiness 128 timestamping, the leader's identity priority1 class accuracy variance, the own identity and dataset priority1 priority2 class accuracy variance, offset and jitter in nanoseconds, steadiness as an offsetScaledLogVariance, timestamping 1 software 2 hardware); raised when anything but the offset's and the jitter's values changes (a change in whether each is known is raised)
-- the extension's method 3.11 GetAlerts and property 3.9 Alerts (class version 4): the alerts raised now, oldest first (sequence, kind 1 clock unlocked 2 leader changed 3 silence 4 sync lost 5 resyncing 6 margin low 7 patch recovered 8 patch unreadable 9 changes not kept 10 pinned 11 patch edited, level 0 info 1 warn 2 fail, endpoint 0 for the engine, raised at, text); raised when one is raised or cleared; the rules and their times (docs/aes70.md, "Health and alerts") are Anyway Route's own
+- the engine's numbers, roles, wire layouts and TXT keys are the device core's register (anyway-control-face's NUMBERS.md); AnywayRouteSubscriptions (class index 1, role "Anyway Route") is withdrawn and its numbers are never reused
+- the engine's capability bits are 0 (sends), 1 (receives), 2 (follows streams by name), 4 (AnywayEngine) and 14 (hosted program), and 3 (page host) while it serves the page
+- the engine's device ID is 16 random bytes made once and kept in the file device-id beside the patch file, as 32 lower-case hex digits; a file that does not read is replaced by a new ID, which is said
+- the engine's GetDeviceInfo says state bit 1 (locked) while it is pinned and no other, a boot counter and a restart count of 0 (not counted yet), and its limits: 16 sends, 32 subscriptions, 8 channels a send, a history of 1000 lines; GetMaxChannelsPerEndpoint says 64 channels a received stream
+- the engine answers NotImplemented to SetClockSettings, SetLinkOffset, Restart and FactoryReset once the face's own checks pass (a domain over 127, a link offset on what is not a receiver, a wrong device ID are refused first, as the face refuses them), and ParameterOutOfRange to SetPowerLossRestore, having no phantom power to switch: its clock's domain and priorities are the program's options, it keeps no link offset, it has no phantom power, it is restarted by its service manager, and its patch file is its own to reset; GetLatencies answers no entry
+- GetClock's settings are the clock's domain and the priorities its own dataset announces (250 and 128 until it says them), never-lead false
+- times are the system clock's (UTC, source 2), not TAI
+- the engine lists at most 1024 devices found (its browse holds 2048) and holds at most 1024 announcements of streams seen, with up to 1024 more waiting for room; past either, alert 13 (devices found full) or 12 (streams seen full) stands and says the count; alert 12 also stands while the SAP directory is full or dropped a session in the last 300 s
 - an edit refused because the engine is pinned (`anyway-route run --pinned`) answers Locked
-- the extension's method 3.12 GetHealth and property 3.10 Health (class version 4): the clock's path delay now, its offset and jitter ranges and the leader's changes, and per subscription a grade (0 off 1 OK 2 warn 3 fail), its lost, late, resyncs and seconds missing over the last minute, its tightest headroom over the last 10 s and the times it went missing; never raised
-- the extension's method 3.13 GetClockHistory (class version 4): the clock's points, one a second, at most 300, newest first
-- the extension's method 3.14 GetEvents and event 3.2 EventAdded (class version 4): the event log, at most 256 events, newest first, each with the version of the kinds' numbering (1), its kind (1 engine started, 2 engine stopping, 3 route changed, 4 leader changed, 5 alert raised, 6 alert cleared), endpoint, source (aes70, patch-file, engine) and text; a later version only adds kinds
-- the receive counts read by GetCounters, and the rule for a dropout (audio not played for 20 ms or more while receiving, at most one history line every 10 s), are Anyway Route's own
-- a subscription's flag 512 (resyncing): set while receiving when the playout jumped 3 times or more in the last 10 s (a window of 10 to 11 s, as sampled), cleared when no jump is left in that window or when it stops receiving, said in the history both ways
-- the adaptation data formats "anyway-route-stream 1" and "anyway-route-send 1" are Anyway Route's own, not taken from AES70's AES67 adaptation
-- a send's fine state numbers (SendFine's order, 0 disabled to 10 conflict, and 11 halted because another origin announces its name) and flag bits (1 high latency, 2 own clock, 4 packets failing, 8 serving as the PTP master, 16 another origin announces its name) are Anyway Route's own; 11 and 16 are the sound card's, and Anyway Route's engine never sets them
-- the device state codes (1 needs a wired network, 2 no input device; 16 to 19 kept for the card) and their texts are Anyway Route's own
-- the device manager's operational state is NormalOperation with no details when there is no device state, else Fault with the codes as big-endian 16-bit numbers, in code order, as its details
-- a send's re-pick is the extension's method RepickSendGroup (3.5), which gives it a group the engine picks, not one the controller names
-- an output endpoint's map is read as the send's sources: stream channels 1 to n, each once, n at most 8, each port an input port; its external ID given to AddEndpoint is not used, nor its adaptation data unless the host takes a send's address from it (the sound card)
-- a send's adaptation data given to AddEndpoint, for a host that reads it: "anyway-route-send 1", "name: " (not used: the label names the send), then optional "group: " (a.b.c.d or a.b.c.d:port), "port: ", "session: " (1 to 4294967295) and "identity: " (not used), each once; numbers are plain decimal digits (no sign, no leading zero); malformed text is ParameterError; a group that is not multicast or that Paradiso refuses or keeps (224.0.0.0/24 and 224.0.1.0/24, the control blocks; 239.255.255.255 and 224.2.127.254, SAP), a port 0, 319, 320 or 9875, or session 0 is ParameterOutOfRange
-- every call that changes what a controller sees (the transport's endpoint edits and ResetEndpointCounterSet, RepickSendGroup, every device manager setter) asks the face's Access with the request's session before its input is checked; an Access that does not allow locks has the face's objects built not lockable; Anyway Route's engine uses Open, which refuses nothing and allows locks
-- the transport object answers GetOwner and GetPath as anyway-control-device's agents do: the block holding it (the root block, 100), and a path from the root block's member down that leaves the root block out
-- ErrorHalt's error codes are Anyway Route's own: 1 a name conflict, 2 a format the engine cannot play, 3 a send's format the engine cannot send, 4 a send's address another origin announces, 5 a send halted because another origin announces its name (the sound card's, with strict names)
-- a send's endpoint status: disabled reads NotReady, opening Connected, sending Running, an unsendable format ErrorHalt 3, a conflict ErrorHalt 4, a name conflict with strict names ErrorHalt 5, and every other state (no network, needs a wired network, no PTP clock, no input device, an input beyond the device's, failed) Ready
-- GetMaxChannelsPerEndpoint answers one number for both directions, a subscription's 64; a send takes at most 8, and a ninth channel in a send's map is ParameterOutOfRange
-- AddEndpoint does not use the stream mode it is given, in either direction: a subscription's comes from its description, a send's from its stored format
-- a send has no second path: AddEndpoint of an output endpoint with a non-zero redundant set ID is ParameterOutOfRange
-- with two paths, each path's endpoint reads as its subscription's while that path brings the stream, and Ready while it is down and the subscription receives on the other; a second path's endpoint reads NotReady while it is not played; the flags 32 (second path not played), 128 (first path down) and 256 (second path down) are Anyway Route's own
-- an endpoint's counter set ID is its endpoint ID as four big-endian bytes; its counters have IDs 1 to 4
-- a reset's offset is dropped when the counters are of another open of the send (they start from zero at each), and for one counter when it reads below its offset: a counter falls only at a reset or a reopen
-- ResetEndpointCounterSet resets the whole set and does not use its second input
+- an event's source (who made it) is the session's for a change over AES70, the engine itself (kind 0) for its own doing, and the engine itself named patch-file for what the patch file said at start
+- the generation of the streams seen rises when the streams seen or the sends change; that of the devices found when the list changes; that of the events is the newest event's sequence number
 - the controller port is 65000 by default, as Primo Mobile's virtual amp
-- the web listener lets in the pages of the engines found by DNS-SD and its own (anyway-control-net's OriginPolicy::Listed, an OriginList of at most 256, set again at each change of the engines found): each engine's page by address, by its SRV host and by the computer name read from anyway-dns's <computer>-mdns.local, on the port bound, and http://anyway.local:8080 while an engine (this one, or one found that announces itself its holder) holds that name; only hosts that pass the Host rule, not loopback nor localhost, are listed; names that are not ASCII are left out; each origin given to --allow-page is listed too
+- the device core's WebSocket listener is on port 65001 by default (anyway-control-net's WebOptions::device_core: the stateless local-network Origin rule, with the hosts of the --allow-page origins allowed too, GET /sdp/<endpoint>), announced as _ocaws._tcp; the page's listener on 8080 keeps its WebSocket for the engines' own pages and is not announced
+- the page's web listener lets in the pages of the engines found by DNS-SD and its own (anyway-control-net's OriginPolicy::Listed, an OriginList of at most 256, set again at each change of the devices found): each device's announced _ocaws._tcp way by address, by its SRV host and by the computer name read from anyway-dns's <computer>-mdns.local (since the device core, those ways are the devices' 65001 listeners, which serve no page: another engine's page reaches this engine at its own 65001 listener instead), and http://anyway.local:8080 while an engine (this one, or one found that announces itself its holder) holds that name; only hosts that pass the Host rule, not loopback nor localhost, are listed; names that are not ASCII are left out; each origin given to --allow-page is listed too
+
+The face's own rules (the transport object, AnywayDevice and AnywayEngine, the adaptation data,
+the times and sources, the counter sets, the class IDs and the organisation ID) are provisional
+too, and listed in anyway-control's `crates/anyway-control-face/README.md` ("Provisional
+rules", the crate's `PROVISIONAL`); every number, role, wire layout and TXT key is in its
+register, `crates/anyway-control-face/NUMBERS.md`, provisional until 1.0. So are the rules this
+document marks provisional where it states them: `anyway.local`, the alerts and their times,
+the resyncing flag and the dropout rule.

@@ -9,6 +9,63 @@ listed at its end.
 
 ## Unreleased
 
+### Changed (the device core's face)
+
+- **Breaking: the AES70 face is the device core's.** The transport object, the classes beside
+  it, the adaptation data and the send rules move out of `anyway-route-core` into
+  anyway-control's `anyway-control-face`, which every Anyway device serves; the engine is its
+  host. Every edit is one change the face checks (its input, then the session's role, then the
+  host's hook) and the engine applies and saves before it answers.
+- **Breaking: new objects, roles and numbers**, those of the device core's register
+  (anyway-control-face's `NUMBERS.md`): `Streams` (4096) as before, **AnywayDevice** (role
+  `Anyway Device`, 4097, class index 2) and **AnywayEngine** (role `Anyway Engine`, 4098, class
+  index 3), both class version 1. The extension class AnywayRouteSubscriptions (role `Anyway
+  Route`, class index 1) is withdrawn and its numbers are never reused; where each member went
+  is in `docs/aes70-numbers.md`. Controllers find the objects by role.
+- **Breaking: GetCounters and Counters are withdrawn.** A subscription's lost, late, gaps played
+  and resyncs are read from the transport object's standard counter sets
+  (GetEndpointCounterSet). The engine's own counts across sessions stay in its history lines
+  and its metrics.
+- **Breaking: paged lists.** GetStreamsSeen, GetDevicesFound (was GetEngines) and GetEvents take
+  `(start, count)` and answer `(total, generation, items)`, at most 64 items a page; their
+  properties are raised with the new generation only. A device found carries its device ID and
+  capability bits from its TXT record.
+- **Breaking: history lines and events say who made them**, as a structured Source (kind,
+  principal, name, way in, peer) in place of the event's `aes70`, `patch-file` or `engine`, and
+  their times are an OcaTime with its source (the system clock's, UTC). GetHistory answers at
+  most 16 KiB a call.
+- **AnywayDevice's new members**: GetDeviceInfo and DeviceInfo (the device ID, capability bits,
+  limits, uptime), GetMyAccess, GetLatencies and the device core's settings (clock settings,
+  link offset, power-loss restore, restart, factory reset), which the engine does not do.
+  GetClock adds the clock's settings.
+- **A device ID**, 16 random bytes made once and kept in the file `device-id` beside the patch
+  file, said at start when it is made. The capability bits are 0, 1, 2, 4 and 14, and 3 while
+  the engine serves the page.
+- **The device core's WebSocket listener**, on port 65001 (`--ws-port <port>`): AES70 over
+  WebSocket for every controller, letting in any page of the local network, and each send's
+  description at `GET /sdp/<endpoint>`. **Changed:** it is what `_ocaws._tcp` now announces;
+  the page's listener on 8080 keeps its WebSocket for the engine's own page and is no longer
+  announced. The device core's TXT keys are not announced yet.
+- **The routing page reads the new classes**: it finds the objects by role, reads each device's
+  counter sets every 2 s with a new dropout rule (`DROPOUT_RULE` in `page/page.mjs`), reads the
+  paged lists, opens every device at its core listener, once by device ID, and asks each for a
+  10 s keep-alive. Any device with `Anyway Device` is a player; one without `Anyway Engine`
+  shows no health rows. Its copy of the register, `page/numbers.json`, is checked against the
+  face's by a test.
+- **No list of the network stops at a cap unsaid.** The streams seen list every stream of the
+  1024 announcements held (no longer cut at 256), and the devices found the first 1024 (was 256).
+  Past either, a new alert stands and says the count: 12 (streams seen full) and 13 (devices
+  found full). Announcements past the cap wait (up to 1024) and are listed as room comes.
+  Alert 12 also stands while the SAP directory is full or has dropped a session in the last
+  300 s, in place of the one history line said before.
+- **A pinned engine reads as locked**: state bit 1 in GetDeviceInfo, and GetMyAccess says locked.
+- **The history log says who made a line** a controller's change made; a line is left out as the
+  same as the last only when the same source made it.
+- **`--allow-page` applies to the device core's listener too**: the hosts of its origins are let
+  in there beside the local network.
+- **Built against anyway-control from git** (one commit of its main branch) until its next
+  alpha publishes `anyway-control-face`.
+
 ### Added (self-healing: supervision, watchdog, address, storage)
 
 - **Service units**, in `dist/`: a systemd system unit (restarted always, its own user, the

@@ -2,8 +2,9 @@
 // Copyright (C) 2026 Chase Fiore
 
 //! DNS-SD for `anyway-route run`, with anyway-control-discovery: the engine announces its AES70
-//! listeners (OCP.1 over TCP as `_oca._tcp`, the web listener as `_ocaws._tcp`) under its device
-//! name, and browses for the other AES70 devices on the network. `--no-announce` turns both off.
+//! listeners (OCP.1 over TCP as `_oca._tcp`, the device core's WebSocket listener as
+//! `_ocaws._tcp`) under its device name, and browses for the other AES70 devices on the
+//! network. `--no-announce` turns both off. The page's own listener (8080) is not announced.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -11,14 +12,17 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use anyway_control_discovery::net::anyway_dns::driver::MdnsConfig;
+pub use anyway_control_discovery::net::Listener;
 use anyway_control_discovery::net::{
-    announce_server, Announcement, AnnouncementEnd, AnnouncementState, AnywayEngine, BrowseOptions,
-    DeviceBrowser, DeviceEvent, EngineError, ServerAnnounceOptions, SkipReason,
+    Announcement, AnnouncementEnd, AnnouncementState, AnywayEngine, BrowseOptions, DeviceBrowser,
+    DeviceEvent, EngineError, SkipReason,
 };
 use anyway_control_discovery::{DeviceRecord, Transport};
-use anyway_control_net::device::{DeviceHandle, Server};
-use anyway_route::core::network::{FoundEngine, MAX_ENGINES};
+use anyway_route::core::network::{FoundEngine, MAX_ENGINES_COUNTED};
 use tokio::sync::watch;
+
+/// How often the names announced are read again.
+const NAME_POLL: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// What is said, as a history line of the engine.
 pub type Say = Arc<dyn Fn(String) + Send + Sync>;
@@ -49,16 +53,37 @@ impl Dnssd {
         })
     }
 
-    /// Announces `server`'s listeners under its device name, followed as it changes; dropped,
-    /// the services are withdrawn. Says what it is announced as, and what could not be.
-    /// Must be called in a tokio runtime, before the server runs.
-    pub fn announce(&self, server: &Server, handle: &DeviceHandle) -> Announcement {
-        let announcement = announce_server(
-            &self.engine,
-            server,
-            handle,
-            ServerAnnounceOptions::default(),
-        );
+    /// Announces `listeners` (the server's OCP.1 TCP listener and the device core's WebSocket
+    /// listener; not the page's, whose WebSocket is for the engines' own pages) under the names
+    /// `names` gives (the device's name and its model), followed as they change (read every
+    /// second); dropped, the services are withdrawn. Says what it is announced as, and what
+    /// could not be. Must be called in a tokio runtime.
+    pub fn announce(
+        &self,
+        listeners: &[Listener],
+        names: impl Fn() -> (String, String) + Send + 'static,
+    ) -> Arc<Announcement> {
+        let (name, model) = names();
+        let announcement = Arc::new(Announcement::start(&self.engine, &name, &model, listeners));
+        let following = Arc::downgrade(&announcement);
+        tokio::spawn(async move {
+            let mut last = (name, model);
+            loop {
+                tokio::time::sleep(NAME_POLL).await;
+                // Dropped: withdrawn, nothing more to follow.
+                let Some(announcement) = following.upgrade() else {
+                    break;
+                };
+                if announcement.state().stopped {
+                    break;
+                }
+                let now = names();
+                if now != last {
+                    announcement.set_names(&now.0, &now.1);
+                    last = now;
+                }
+            }
+        });
         tokio::spawn(report(
             announcement.subscribe(),
             self.own.clone(),
@@ -73,7 +98,10 @@ impl Dnssd {
         &self,
         told: impl FnMut(Vec<FoundEngine>, Origins) + Send + 'static,
     ) -> tokio::task::JoinHandle<()> {
-        let browser = DeviceBrowser::start(&self.engine, BrowseOptions::default());
+        // Room for more than are listed, so that the alert can say how many are not.
+        let mut options = BrowseOptions::default();
+        options.limits.max_devices = MAX_ENGINES_COUNTED;
+        let browser = DeviceBrowser::start(&self.engine, options);
         tokio::spawn(browse(
             browser,
             self.own.subscribe(),
@@ -258,7 +286,8 @@ fn comings_and_goings(before: &[FoundEngine], after: &[FoundEngine]) -> Vec<Stri
 }
 
 /// The devices held, in the order of name, but this engine's own instance (names that differ
-/// only in ASCII case are one, as anyway-control-discovery holds them), at most `MAX_ENGINES`.
+/// only in ASCII case are one, as anyway-control-discovery holds them): all of them; the core
+/// lists the first `MAX_ENGINES` and says how many more there are.
 pub fn engines(held: &BTreeMap<String, DeviceRecord>, own: Option<&str>) -> Vec<FoundEngine> {
     let mut list: Vec<FoundEngine> = held
         .values()
@@ -266,7 +295,6 @@ pub fn engines(held: &BTreeMap<String, DeviceRecord>, own: Option<&str>) -> Vec<
         .map(found_engine)
         .collect();
     list.sort();
-    list.truncate(MAX_ENGINES);
     list
 }
 
@@ -417,7 +445,11 @@ pub fn found_engine(record: &DeviceRecord) -> FoundEngine {
         IpAddr::V4(a) => format!("{a}:{port}"),
         IpAddr::V6(a) => format!("[{a}]:{port}"),
     };
+    // Its device ID and capability bits, from the first of its ways that carries the Anyway keys.
+    let keys = record.ways().iter().find_map(|w| w.txt().anyway());
     FoundEngine {
+        aid: keys.as_ref().map_or([0; 16], |k| k.aid),
+        caps: keys.as_ref().map_or(0, |k| k.caps),
         name: record.instance().to_string(),
         ws_url: first(Transport::WebSocket)
             .map(|c| {
@@ -609,6 +641,7 @@ mod tests {
                 name: "Kitchen".into(),
                 ws_url: "ws://192.0.2.20:8080/".into(),
                 address: "192.0.2.20:65000".into(),
+                ..FoundEngine::default()
             }
         );
         let tcp_only = record("Amp", [192, 0, 2, 21], &[("_oca._tcp.local.", 65000, None)]);
@@ -663,6 +696,7 @@ mod tests {
             name: name.into(),
             ws_url: ws.into(),
             address: tcp.into(),
+            ..FoundEngine::default()
         };
         let before = vec![e("Desk", "", "192.0.2.12:65000")];
         let after = vec![e("Kitchen", "ws://192.0.2.11:8080/", "192.0.2.11:65000")];

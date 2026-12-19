@@ -59,7 +59,7 @@ async fn main() -> ExitCode {
     });
     let face = control::build(core.clone(), clock.clone());
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let (server, notify) = match control::serve(face, core.clone(), addr).await {
+    let (server, notify) = match control::serve(face, addr).await {
         Ok(served) => served,
         Err(e) => {
             eprintln!("face-on-loopback: cannot listen on {addr}: {e}");
@@ -74,7 +74,7 @@ async fn main() -> ExitCode {
             tokio::time::sleep(Duration::from_millis(100)).await;
             let (now_ms, unix_ms) = clock();
             let waiting = {
-                let mut c = control::lock(&core);
+                let mut c = anyway_route_core::core::lock(&core);
                 c.tick(now_ms, unix_ms);
                 c.take_actions();
                 c.take_send_actions();

@@ -581,7 +581,7 @@ async function main() {
     20000,
   );
   ok(
-    /^Playing with dropouts · \d+ in the last (minute|\d+ s)$/.test(dropping.words) && /resync|lost|dropout/.test(dropping.reason),
+    /^Playing with dropouts · \d+ in the last (minute|\d+ s)$/.test(dropping.words) && /resync|lost|gap/.test(dropping.reason),
     `${dropping.name}: ${dropping.words}; ${dropping.reason}`,
   );
   const own = dropping.name === "Engine A" ? ca : cb;
@@ -590,7 +590,10 @@ async function main() {
     return r && r.size ? [...r.values()][0] : null;
   });
   const m = rises.minute ?? rises;
-  ok(m.resyncs + m.lost + m.dropouts > 0, `its engine's GetCounters agree: ${m.resyncs} resyncs, ${m.lost} lost or late, ${m.dropouts} dropouts in ${Math.round(m.ms)} ms`);
+  ok(
+    m.resyncs + m.lost + m.gaps > 0,
+    `its engine's counter sets agree: ${m.resyncs} resyncs, ${m.lost} lost or late, ${m.gaps} gaps played in ${Math.round(m.ms)} ms`,
+  );
   const dash = await chrome.evaluate(`(() => {
     const key = __card('li.player', ${JSON.stringify(dropping.name)}).dataset.key;
     const w = [...document.querySelectorAll('path.wire')].find((p) => p.dataset.player === key);

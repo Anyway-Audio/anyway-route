@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! The face, driven by a real AES70 controller over TCP on 127.0.0.1: Primo Mobile's
-//! `anyway-control-client` with `anyway-control-net`'s client, not the device-side peer the engine's own tests
-//! use. A bare core, no engine, no sound device, no stream and no multicast: only a listener on
-//! loopback and a client of it. What a person's controller does first: connect, find the objects,
-//! list the endpoints, add one, change its channel map, read the counters and the history, and
-//! hear a new history line announced.
+//! The face, driven by a real AES70 controller over the device core's WebSocket listener on
+//! 127.0.0.1 (as every controller reaches an Anyway device, port 65001 in the program): Primo
+//! Mobile's `anyway-control-client` with `anyway-control-net`'s client, not the device-side peer
+//! the engine's own tests use. A bare core, no engine, no sound device, no stream and no
+//! multicast: only the listeners on loopback and a client. What a person's controller does
+//! first: connect, find the objects by role, list the endpoints, add one, change its channel
+//! map, read the counters and the history, and hear a new history line announced.
 
 #![cfg(unix)]
 
@@ -21,12 +22,13 @@ use anyway_control_client::model::{
 };
 use anyway_control_client::ocp1::{Decode, Params, Reader};
 use anyway_control_client::{generic, Call, Caller, Limits};
-use anyway_control_net::controller::{connect_tcp, Client};
-use anyway_route_core::control::adaptation::{self, Adaptation};
-use anyway_route_core::control::extension::{
-    self, CounterEntry, HistoryEntry, EVENT_HISTORY_ADDED, GET_COUNTERS, GET_HISTORY,
-};
-use anyway_route_core::control::{self, transport, Clock};
+use anyway_control_net::controller::{connect_ws, Client};
+use anyway_control_net::web::WebOptions;
+use anyway_route_core::control::face::adaptation::{self, Adaptation};
+use anyway_route_core::control::face::numbers::{device as d, roles};
+use anyway_route_core::control::face::transport;
+use anyway_route_core::control::face::wire::HistoryEntry;
+use anyway_route_core::control::{self, Clock, Listen};
 use anyway_route_core::core::{lock, Core, NewPatch, Shared};
 use anyway_route_core::send_state::SendRules;
 use anyway_route_core::store::Store;
@@ -58,10 +60,10 @@ async fn soon<T>(what: &str, fut: impl std::future::Future<Output = T>) -> T {
         .unwrap_or_else(|_| panic!("{what}: no outcome in time"))
 }
 
-/// The face on `127.0.0.1:0` over a core with four outputs and no subscription: its address,
-/// the transport's and the extension's object numbers, the core, and the function the engine
-/// calls when notices wait.
-async fn serve(dir: &Folder) -> (SocketAddr, u32, u32, Shared, Box<dyn Fn() + Send>) {
+/// The face on `127.0.0.1:0` over a core with four outputs and no subscription: the device
+/// core's WebSocket URL, the transport's and AnywayDevice's object numbers, the core, and the
+/// function the engine calls when notices wait.
+async fn serve(dir: &Folder) -> (String, u32, u32, Shared, Box<dyn Fn() + Send>) {
     let core = Arc::new(Mutex::new(Core::open_with(
         Store::at(dir.0.join("patch.toml")),
         None,
@@ -84,15 +86,28 @@ async fn serve(dir: &Folder) -> (SocketAddr, u32, u32, Shared, Box<dyn Fn() + Se
         (ms, 1_000 + ms)
     });
     let face = control::build(core.clone(), clock);
-    let (transport, extension) = (face.transport.ono(), face.extension.ono());
+    let (transport, device) = (face.objects.transport.ono(), face.objects.device.ono());
     let local = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
-    let (server, notify) = control::serve(face, core.clone(), local)
-        .await
-        .expect("the face binds on loopback");
-    let addr = server.local_addr();
-    assert!(addr.ip().is_loopback());
-    tokio::spawn(server.run());
-    (addr, transport, extension, core, notify)
+    let served = control::serve_on(
+        face,
+        Listen {
+            tcp: local,
+            web: None,
+            core_web: Some((local, WebOptions::device_core())),
+        },
+    )
+    .await
+    .expect("the face binds on loopback");
+    let ws = served.server.bound()[1].addr;
+    assert!(ws.ip().is_loopback());
+    tokio::spawn(served.server.run());
+    (
+        format!("ws://{ws}/"),
+        transport,
+        device,
+        core,
+        served.notify,
+    )
 }
 
 /// An input endpoint (a subscription) to the stream `name`, taking stream channel 1 to output 1.
@@ -138,17 +153,11 @@ fn map(pairs: &[(u16, u16)]) -> OcaMultiMap<u16, OcaPortID> {
     )
 }
 
-/// The extension's GetHistory, as a controller with no generated proxy for it writes it: a raw
+/// AnywayDevice's GetHistory, as a controller with no generated proxy for it writes it: a raw
 /// call, the answer decoded with the same types the face encodes.
-fn history(extension: u32, count: u16) -> Call<Vec<HistoryEntry>> {
-    Call::new(extension, GET_HISTORY, &(count,), |n, bytes| {
+fn history(device: u32, count: u16) -> Call<Vec<HistoryEntry>> {
+    Call::new(device, d::GET_HISTORY, &(count,), |n, bytes| {
         <(Vec<HistoryEntry>,) as Params>::decode_params(n, bytes).map(|(lines,)| lines)
-    })
-}
-
-fn counters(extension: u32) -> Call<Vec<CounterEntry>> {
-    Call::new(extension, GET_COUNTERS, &(), |n, bytes| {
-        <(Vec<CounterEntry>,) as Params>::decode_params(n, bytes).map(|(c,)| c)
     })
 }
 
@@ -160,8 +169,8 @@ fn a_real_controller_patches_the_face_over_loopback_tcp() {
         .build()
         .unwrap();
     rt.block_on(async {
-        let (addr, transport_ono, extension_ono, core, notify) = serve(&dir).await;
-        let client: Client = soon("connect", connect_tcp(addr, Limits::default()))
+        let (url, transport_ono, device_ono, core, notify) = serve(&dir).await;
+        let client: Client = soon("connect", connect_ws(&url, Limits::default()))
             .await
             .expect("connects");
 
@@ -171,13 +180,13 @@ fn a_real_controller_patches_the_face_over_loopback_tcp() {
             soon("role", client.call(generic::role_of(transport_ono)))
                 .await
                 .unwrap(),
-            transport::ROLE
+            roles::STREAMS
         );
         assert_eq!(
-            soon("role", client.call(generic::role_of(extension_ono)))
+            soon("role", client.call(generic::role_of(device_ono)))
                 .await
                 .unwrap(),
-            extension::ROLE
+            roles::DEVICE
         );
 
         // No endpoint to begin with.
@@ -187,7 +196,7 @@ fn a_real_controller_patches_the_face_over_loopback_tcp() {
         // Hear of new history lines.
         let mut heard = soon(
             "subscribe",
-            client.subscribe(extension_ono, EVENT_HISTORY_ADDED),
+            client.subscribe(device_ono, d::EVENT_HISTORY_ADDED),
         )
         .await
         .expect("subscribes to the history event");
@@ -240,18 +249,17 @@ fn a_real_controller_patches_the_face_over_loopback_tcp() {
             "the change is in the patch file before the answer"
         );
 
-        // GetCounters: one entry for the subscription, nothing received (no engine runs).
-        let counts = soon("counters", client.call(counters(extension_ono)))
+        // The standard counter set of the subscription's endpoint: four counters, nothing
+        // counted (no engine runs).
+        let set = soon("counters", app.get_endpoint_counter_set(1))
             .await
             .expect("counters");
-        assert_eq!(counts.len(), 1);
-        assert_eq!(counts[0].endpoint, 1);
-        assert_eq!(counts[0].since_start.received, 0);
-        assert_eq!(counts[0].since_start.lost, 0);
+        assert_eq!(set.counters.len(), 4);
+        assert!(set.counters.iter().all(|c| c.value == 0), "{set:?}");
 
         // The history says what happened to the subscription (with no engine, that it is
-        // missing), oldest first.
-        let lines = soon("history", client.call(history(extension_ono, 50)))
+        // missing), newest first.
+        let lines = soon("history", client.call(history(device_ono, 50)))
             .await
             .expect("history");
         assert!(
@@ -259,8 +267,8 @@ fn a_real_controller_patches_the_face_over_loopback_tcp() {
             "{lines:?}"
         );
         assert!(
-            lines.windows(2).all(|w| w[0].seq < w[1].seq),
-            "in order: {lines:?}"
+            lines.windows(2).all(|w| w[0].seq > w[1].seq),
+            "newest first: {lines:?}"
         );
         // And it is announced: the engine calls `notify` when notices wait, and here the test
         // is the engine.
@@ -269,8 +277,8 @@ fn a_real_controller_patches_the_face_over_loopback_tcp() {
             .await
             .expect("the connection is open")
             .expect("not lagged");
-        assert_eq!(first.emitter, extension_ono);
-        assert_eq!(first.event, EVENT_HISTORY_ADDED);
+        assert_eq!(first.emitter, device_ono);
+        assert_eq!(first.event, d::EVENT_HISTORY_ADDED);
         let announced =
             HistoryEntry::decode(&mut Reader::new(&first.data)).expect("a history line");
         assert!(

@@ -55,7 +55,11 @@ it loads as it did. Once there is a file at the new place the old one is never l
 
 **The history log.** `anyway-route run` also writes its history, one line per event, to the patch's
 path with the extension `log` (`patch.log` beside `patch.toml`), or to `patch.log` in
-`--log-dir`; with `--read-only` or `--pinned`, only to `--log-dir`. Past 1 MiB the file is renamed
+`--log-dir`; with `--read-only` or `--pinned`, only to `--log-dir`. Each line is the time, the
+endpoint in brackets and the text; a line a controller's change made ends with who made it,
+`(by "<session name>" <principal> via <transport> from <address:port>)`, the parts it has. A
+line the same endpoint's last line already says, made by the same source, is not written again.
+Past 1 MiB the file is renamed
 with `.1` added (`patch.log.1`, replacing an older one) and a new one is started. A log that
 cannot be written is said once in the history; the engine carries on without it.
 
