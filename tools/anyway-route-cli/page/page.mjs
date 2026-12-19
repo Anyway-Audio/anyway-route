@@ -7,11 +7,12 @@
 //
 // Three parts:
 // - pure functions, exported, with no DOM and no engine: reading the
-//   extension's answers (docs/aes70.md, "Anyway Route: the extension"), the
-//   view built from what the engines say, and the calls a connection makes.
-//   page/tests/view.test.mjs tests them under Node;
+//   device core's answers (its AnywayDevice and AnywayEngine objects; the
+//   numbers are anyway-control-face's register, copied in page/numbers.json),
+//   the view built from what the devices say, and the calls a connection
+//   makes. page/tests/view.test.mjs tests them under Node;
 // - `Peer` and `Network`: one anyway-control-web engine (a live mirror) per
-//   Anyway Route engine, each over its own WebSocket; no DOM, so a script can
+//   Anyway device, each over its own WebSocket; no DOM, so a script can
 //   drive them too;
 // - `start()`, the browser part: it draws and takes taps, clicks, drags and
 //   keys. It runs only when there is a `document`.
@@ -22,9 +23,17 @@
 /** The model an Anyway Route engine's device manager reads. */
 export const ROUTE_MODEL = "Anyway Route engine";
 
-/** The extension's role in the root block, and the transport object's. */
-export const EXTENSION_ROLE = "Anyway Route";
+/**
+ * The roles the page finds objects by (object numbers are not contract):
+ * AnywayDevice, on every Anyway device; AnywayEngine, only on an engine
+ * (capability bit 4); the standard transport object.
+ */
+export const DEVICE_ROLE = "Anyway Device";
+export const ENGINE_ROLE = "Anyway Engine";
 export const STREAMS_ROLE = "Streams";
+
+/** The AES70 keep-alive the page asks of each device (AES70-3 6.4): 10 s. */
+export const KEEP_ALIVE_MS = 10000;
 
 /**
  * How often the clock is read again (its offset and jitter are not raised),
@@ -38,8 +47,11 @@ export const DROPOUT_WINDOW_MS = 60000;
 /** Events shown, newest first, across the engines (GetEvents asks each for as many). */
 export const EVENTS_SHOWN = 10;
 
-/** Engines opened at most (GetEngines lists at most 256 devices). */
+/** Devices opened at most. */
 export const MAX_PEERS = 64;
+
+/** The most items one page of a paged list carries (AnywayEngine's GetStreamsSeen, GetDevicesFound, GetEvents). */
+export const PAGE_MAX = 64;
 
 // ---------------------------------------------------------------------
 // Reading OCP.1 values (big-endian; a string is a 16-bit count of
@@ -124,7 +136,7 @@ export class Reader {
   }
 }
 
-/** One subscription's state (GetStates, property 3.1). */
+/** One receiver's state (AnywayDevice GetStates, property 3.2). */
 export function readState(r) {
   return {
     id: r.u32(),
@@ -137,7 +149,7 @@ export function readState(r) {
   };
 }
 
-/** One send's state (GetSendStates, property 3.2). */
+/** One send's state (AnywayDevice GetSendStates, property 3.3). */
 export function readSendState(r) {
   return {
     id: r.u32(),
@@ -150,7 +162,7 @@ export function readSendState(r) {
   };
 }
 
-/** One stream seen (GetStreamsSeen, property 3.5). */
+/** One stream seen (AnywayEngine GetStreamsSeen, a page of it). */
 export function readStreamSeen(r) {
   return {
     name: r.string(),
@@ -166,9 +178,90 @@ export function readStreamSeen(r) {
   };
 }
 
-/** One engine found (GetEngines, property 3.6). */
-export function readEngineFound(r) {
-  return { name: r.string(), wsUrl: r.string(), address: r.string() };
+/** A 16-byte device ID (no count before it: a fixed array) as 32 lower-case hex digits. */
+export function readAid(r) {
+  let out = "";
+  for (let i = 0; i < 16; i++) out += r.u8().toString(16).padStart(2, "0");
+  return out;
+}
+
+/** The device ID a device without one gives: zero. */
+export const NO_AID = "0".repeat(32);
+
+/**
+ * One device found by DNS-SD (AnywayEngine GetDevicesFound, a page of it):
+ * `wsUrl` its core listener's WebSocket, `aid` its device ID (NO_AID when its
+ * TXT has none), `caps` its capability bits.
+ */
+export function readFoundDevice(r) {
+  return { name: r.string(), wsUrl: r.string(), address: r.string(), aid: readAid(r), caps: r.u32() };
+}
+
+/**
+ * TAI less UTC, in seconds (since 2017; IERS Bulletin C): a time whose source
+ * is PTP is TAI, the page shows UTC.
+ */
+export const TAI_UTC_S = 37;
+
+/**
+ * A time (the face's AnywayTime: OcaTime's negative, seconds and
+ * nanoseconds, then its source: 0 not set, 1 PTP TAI, 2 system clock) as
+ * milliseconds since 1970 UTC; 0 when not set or before 1970.
+ */
+export function readTime(r) {
+  const negative = r.bool();
+  const seconds = Number(r.u64());
+  const nanoseconds = r.u32();
+  const source = r.u8();
+  if (negative || source === 0 || !Number.isFinite(seconds)) return 0;
+  const s = source === 1 ? seconds - TAI_UTC_S : seconds;
+  return s > 0 ? s * 1000 + Math.floor(nanoseconds / 1e6) : 0;
+}
+
+/** Who made a change (the face's AnywaySource): kind, principal ID, name, via, peer. */
+export function readSource(r) {
+  return { kind: r.u8(), principal: r.string(), name: r.string(), via: r.u8(), peer: r.string() };
+}
+
+/** A source's kind in words, for one that has no name (the register's source_kind). */
+const SOURCE_KINDS = Object.freeze({
+  0: "the device",
+  1: "local",
+  2: "anonymous",
+  3: "a paired controller",
+  4: "a site member",
+  5: "an engine",
+  6: "a token",
+  255: "other",
+});
+
+/** A source as the page says it: its name, else its kind in words. */
+export function sourceText(source) {
+  if (!source) return "";
+  if (typeof source === "string") return source;
+  if (source.name) return source.name;
+  return SOURCE_KINDS[source.kind] ?? `source ${source.kind}`;
+}
+
+/**
+ * The device's facts (AnywayDevice GetDeviceInfo, property 3.1): the core
+ * version, its ID, capability and state bits, counts, its time and limits.
+ */
+export function readDeviceInfo(r) {
+  return {
+    coreVersion: r.u16(),
+    aid: readAid(r),
+    caps: r.u32(),
+    state: r.u32(),
+    bootCounter: r.u32(),
+    restartCount: r.u32(),
+    uptime: r.u64(),
+    time: readTime(r),
+    maxSenders: r.u16(),
+    maxReceivers: r.u16(),
+    maxChannelsPerSend: r.u16(),
+    historySize: r.u16(),
+  };
 }
 
 /** The Known bits of a clock state. */
@@ -183,7 +276,10 @@ export const KNOWN = Object.freeze({
   timestamping: 128,
 });
 
-/** A clock state (GetClock, property 3.8). */
+/**
+ * A clock (AnywayDevice GetClock, property 3.5): the clock as it runs, then
+ * the settings kept (priority1, priority2, never lead).
+ */
 export function readClock(r) {
   return {
     domain: r.u8(),
@@ -203,35 +299,18 @@ export function readClock(r) {
     jitterNs: r.i64(),
     steadiness: r.u16(),
     timestamping: r.u8(),
+    settings: { priority1: r.u8(), priority2: r.u8(), neverLead: r.bool() },
   };
-}
-
-/** A subscription's counts: seven u64, in this order. */
-function readCounts(r) {
-  const n = () => Number(r.u64());
-  return {
-    received: n(),
-    lost: n(),
-    late: n(),
-    reordered: n(),
-    resyncs: n(),
-    dropouts: n(),
-    dropoutMs: n(),
-  };
-}
-
-/** One subscription's receive counts (GetCounters, property 3.4). */
-export function readCounters(r) {
-  return { id: r.u32(), receivingSince: Number(r.u64()), sinceReceiving: readCounts(r), sinceStart: readCounts(r) };
 }
 
 /**
- * An alert raised (GetAlerts, property 3.9). Kind: 1 clock unlocked, 2 leader changed, 3 silence,
- * 4 sync lost, 5 resyncing, 6 margin low, 7 patch recovered, 8 patch unreadable, 9 changes not
- * kept, 10 pinned, 11 patch edited; level 0 info, 1 warn, 2 fail.
+ * An alert raised (AnywayEngine GetAlerts, property 3.4). Kind: 1 clock unlocked, 2 leader
+ * changed, 3 silence, 4 sync lost, 5 resyncing, 6 margin low, 7 patch recovered, 8 patch
+ * unreadable, 9 changes not kept, 10 pinned, 11 patch edited; level 0 info, 1 warn, 2 fail;
+ * `since` in milliseconds since 1970 (0 not known).
  */
 export function readAlert(r) {
-  return { seq: r.u64(), kind: r.u8(), level: r.u8(), id: r.u32(), since: r.u64(), text: r.string() };
+  return { seq: r.u64(), kind: r.u8(), level: r.u8(), id: r.u32(), since: readTime(r), text: r.string() };
 }
 
 /** One subscription's health, in GetHealth. Grade: 0 off, 1 OK, 2 warn, 3 fail. */
@@ -249,7 +328,7 @@ export function readLinkHealth(r) {
   };
 }
 
-/** The health (GetHealth): Known 1 path delay, 2 offset range, 4 jitter range. */
+/** The health (AnywayEngine GetHealth): Known 1 path delay, 2 offset range, 4 jitter range. */
 export function readHealth(r) {
   return {
     known: r.u16(),
@@ -263,58 +342,116 @@ export function readHealth(r) {
   };
 }
 
-/** One event of the event log (GetEvents). */
+/** One event of the event log (AnywayEngine GetEvents, a page of it): `time` in ms since 1970, `source` structured. */
 export function readEvent(r) {
   return {
     seq: r.u64(),
-    time: r.u64(),
+    time: readTime(r),
     version: r.u8(),
     kind: r.u16(),
     id: r.u32(),
-    source: r.string(),
+    source: readSource(r),
     text: r.string(),
   };
 }
 
-/** GetEvents' one input: how many, a u16. */
-const EVENTS_PARAMS = Uint8Array.of(EVENTS_SHOWN >> 8, EVENTS_SHOWN & 0xff);
+/** A paged method's inputs, (start: u32, count: u16), as bytes. */
+export function pageParams(start, count = PAGE_MAX) {
+  return Uint8Array.of(start >>> 24, (start >>> 16) & 0xff, (start >>> 8) & 0xff, start & 0xff, count >> 8, count & 0xff);
+}
+
+/** A paged answer's three outputs, (total: u32, generation: u32, items), the items read by `item`. */
+export function readPage(item) {
+  return (r) => ({ total: r.u32(), generation: r.u32(), items: r.list(item) });
+}
 
 /**
- * The extension's members this page reads: method index, property ID,
- * reader, and for a method that takes inputs their count and bytes.
+ * The members this page reads, by key: AnywayDevice's (DEVICE) and
+ * AnywayEngine's (ENGINE). Each: `name` and `method` (its index at level 3),
+ * `propertyName` and `property` (its ID; "" for none), `read` (its answer's
+ * reader). A `paged` member is read page by page (pageParams, readPage of
+ * `read`) and its property raises only the list's generation (a u32), on
+ * which the whole list is read again; `pages` caps the pages read (events:
+ * only the newest are shown). page/tests/numbers.test.mjs checks them
+ * against page/numbers.json.
  */
-export const EXTENSION = Object.freeze({
-  states: { method: 1, property: "3.1", read: (r) => r.list(readState) },
-  sendStates: { method: 3, property: "3.2", read: (r) => r.list(readSendState) },
-  streamsSeen: { method: 7, property: "3.5", read: (r) => r.list(readStreamSeen) },
-  engines: { method: 8, property: "3.6", read: (r) => r.list(readEngineFound) },
-  webUrl: { method: 9, property: "3.7", read: (r) => r.string() },
-  clock: { method: 10, property: "3.8", read: readClock },
-  counters: { method: 6, property: "3.4", read: (r) => r.list(readCounters) },
-  alerts: { method: 11, property: "3.9", read: (r) => r.list(readAlert) },
-  health: { method: 12, property: "3.10", read: readHealth },
-  events: { method: 14, property: "", read: (r) => r.list(readEvent), params: [1, EVENTS_PARAMS] },
+export const DEVICE = Object.freeze({
+  deviceInfo: { name: "GetDeviceInfo", method: 1, propertyName: "DeviceInfo", property: "3.1", read: readDeviceInfo },
+  states: { name: "GetStates", method: 2, propertyName: "States", property: "3.2", read: (r) => r.list(readState) },
+  sendStates: {
+    name: "GetSendStates",
+    method: 3,
+    propertyName: "SendStates",
+    property: "3.3",
+    read: (r) => r.list(readSendState),
+  },
+  clock: { name: "GetClock", method: 6, propertyName: "Clock", property: "3.5", read: readClock },
 });
 
-/** An answer's bytes (one output) read by `read`. */
+export const ENGINE = Object.freeze({
+  streamsSeen: {
+    name: "GetStreamsSeen",
+    method: 1,
+    propertyName: "StreamsSeen",
+    property: "3.1",
+    paged: true,
+    read: readStreamSeen,
+  },
+  devicesFound: {
+    name: "GetDevicesFound",
+    method: 2,
+    propertyName: "DevicesFound",
+    property: "3.2",
+    paged: true,
+    read: readFoundDevice,
+  },
+  webUrl: { name: "GetWebURL", method: 3, propertyName: "WebURL", property: "3.3", read: (r) => r.string() },
+  alerts: { name: "GetAlerts", method: 4, propertyName: "Alerts", property: "3.4", read: (r) => r.list(readAlert) },
+  health: { name: "GetHealth", method: 5, propertyName: "Health", property: "3.5", read: readHealth },
+  // Newest first: one page of EVENTS_SHOWN is all the page shows.
+  events: { name: "GetEvents", method: 7, property: "", paged: true, pageSize: EVENTS_SHOWN, pages: 1, read: readEvent },
+});
+
+/** An answer's bytes read by `read`. */
 export function decodeAnswer(bytes, read) {
   const r = new Reader(bytes);
   return read(r);
 }
 
 /**
- * A PropertyChanged notification's data from the extension (which the
- * controller library cannot decode: the class is Anyway Route's): the
- * property's ID and, for one this page reads, its new value as `key`
- * (a key of EXTENSION) and `value`. Null for any other property.
+ * A PropertyChanged notification's data from AnywayDevice or AnywayEngine
+ * (which the controller library cannot decode: the classes are the device
+ * core's), `table` the class's (DEVICE or ENGINE): the property's ID and,
+ * for one this page reads, `key` (a key of the table) and `value`, its new
+ * value, or for a paged list its new generation. Null for any other
+ * property.
  */
-export function decodePropertyChanged(data) {
+export function decodePropertyChanged(data, table) {
   const r = new Reader(data);
   const id = `${r.u16()}.${r.u16()}`;
-  for (const [key, m] of Object.entries(EXTENSION)) {
-    if (m.property === id) return { id, key, value: m.read(r) };
+  for (const [key, m] of Object.entries(table)) {
+    if (m.property === id) return { id, key, value: m.paged ? r.u32() : m.read(r) };
   }
   return { id, key: null, value: null };
+}
+
+/** The receive counters of an endpoint's counter set (the transport object's GetEndpointCounterSet): IDs 1 to 4. */
+export const COUNTER_IDS = Object.freeze({ lost: 1, late: 2, gaps: 3, resyncs: 4 });
+
+/**
+ * A receiver's counts from its counter set, as anyway-control-web gives the
+ * OcaCounterSet (`{ID, Counters: [{ID, Value, ...}]}`): `{id, lost, late,
+ * gaps, resyncs}`; a counter it lacks reads 0. `id` is the endpoint's.
+ */
+export function readCounterSet(id, set) {
+  const out = { id, lost: 0, late: 0, gaps: 0, resyncs: 0 };
+  const counters = set && Array.isArray(set.Counters) ? set.Counters : [];
+  for (const [key, cid] of Object.entries(COUNTER_IDS)) {
+    const c = counters.find((x) => x && x.ID === cid);
+    const v = c ? Number(c.Value) : 0;
+    out[key] = Number.isFinite(v) ? v : 0;
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------
@@ -413,7 +550,7 @@ export const SEND_WORDS = Object.freeze({
   11: "another device announces its name",
 });
 
-/** An endpoint's standard state, for an engine whose extension did not answer. */
+/** An endpoint's standard state, for a device whose AnywayDevice did not answer. */
 const ENDPOINT_WORDS = Object.freeze({
   1: "turned off",
   2: "looking for the stream, or no sound device",
@@ -444,10 +581,14 @@ export function formatHeard(ms) {
  * engine does not know (its Known bit clear) says "unknown"; so does every
  * field of an engine the page cannot reach (`clock` null).
  */
-export function clockRows(clock, reachable = true) {
+export function clockRows(clock, reachable = true, reported = true) {
   const U = "unknown";
-  if (!clock || !reachable) {
-    const why = reachable ? "unknown (not read yet)" : "unknown (not reachable)";
+  if (!clock || !reachable || !reported) {
+    const why = !reachable
+      ? "unknown (not reachable)"
+      : !reported
+        ? "unknown (not reported by this device)"
+        : "unknown (not read yet)";
     return [
       { label: "Clock", value: why },
       { label: "Follows", value: U },
@@ -522,15 +663,17 @@ export function clockHealthRows(health, reachable = true, reported = true) {
   ];
 }
 
-/** The members an older engine (before class version 4) does not have: asked once, then not again. */
-export const NEWER_MEMBERS = Object.freeze(["alerts", "health", "events"]);
-
-/** Whether a refusal says the engine has no such member (an older engine). */
+/**
+ * Whether a refusal says the device has no such member (BadMethod or
+ * NotImplemented): the member is then not asked again on that connection,
+ * and what it would show is hidden or said to be not reported. The page does
+ * not read ClassVersion: a member's own answer says whether it is there.
+ */
 export function memberMissing(error) {
   return /answered (BadMethod|NotImplemented)\b/.test(String(error ?? ""));
 }
 
-/** The reachable engines that do not report `key` (one of NEWER_MEMBERS), by name. */
+/** The reachable devices that answered they do not have member `key`, by name. */
 export function notReported(peers, key) {
   return peers
     .filter((p) => p.reachable && Array.isArray(p.unsupported) && p.unsupported.includes(key))
@@ -545,7 +688,7 @@ export function notReported(peers, key) {
 export function listNote(count, missing, empty, what) {
   if (!missing.length) return count ? "" : empty;
   const who = missing.join(", ");
-  return `${what} not reported by ${who} (an older version of Anyway Route).`;
+  return `${what} not reported by ${who}.`;
 }
 
 /** A link's grade, by GetHealth's number: its key (for the style) and its word. */
@@ -623,7 +766,7 @@ export function eventList(peers, count = EVENTS_SHOWN) {
         key: `${p.key}#${e.seq}`,
         engine: engineName(p),
         time: Number(e.time) || 0,
-        source: e.source,
+        source: sourceText(e.source),
         text: e.text,
       });
     }
@@ -658,7 +801,7 @@ function isStereoMap(map) {
 /**
  * A player's subscriptions on its stereo outputs: every input endpoint whose
  * map gives a stream channel to output 1 or 2, with its stream's name (the
- * extension's state, else its adaptation data), its state and whether it
+ * device's state (AnywayDevice), else its adaptation data), its state and whether it
  * is turned on. Second paths (a redundant set's later endpoints) are left
  * out: they are the same subscription.
  */
@@ -716,58 +859,82 @@ export function stereoOutputs(peer) {
  * When a stream that plays is said to play "with dropouts": what rose
  * between two reads of its counts (CLOCK_POLL_MS apart) at or past these.
  *
+ * The counts are the transport object's per-endpoint counter set
+ * (GetEndpointCounterSet; IDs 1 lost packets, 2 late packets, 3 gaps played,
+ * 4 resyncs). They replace the withdrawn GetCounters, whose counts since the
+ * engine started (the only ones the page used) also had a dropout count, of
+ * gaps of 20 ms or more. The counter set has no such count: a gap played is
+ * any gap, however short, so it is judged like lost packets, not like a
+ * dropout. What changed: a single 20 ms dropout no longer says "with
+ * dropouts" on its own; ten gaps played in one read do.
+ *
  * - `resyncs` 1: a resync is the playout jumping to the stream's position,
  *   which is heard as a skip or a click every time.
- * - `dropouts` 1: the engine counts a dropout only for 20 ms or more without
- *   audio (docs/aes70.md, "Dropouts in the history"): heard every time.
+ * - `gaps` 10: the player played silence where audio was missing, ten times
+ *   in 2 s: heard as crackle.
  * - `lostOrLate` 10: packets that never came, and those that came too late to
  *   be kept (the same to a listener), together. One now and then is played as
- *   a short faded gap that is seldom noticed, and the engine already counts
- *   any 20 ms gap as a dropout. Ten in 2 s is ten such gaps in a short time
- *   (10 ms of audio at 1 ms packets, more at longer ones): heard as crackle.
+ *   a short faded gap that is seldom noticed. Ten in 2 s is ten such gaps in a
+ *   short time (10 ms of audio at 1 ms packets, more at longer ones): heard as
+ *   crackle.
  */
-export const DROPOUT_RULE = Object.freeze({ resyncs: 1, dropouts: 1, lostOrLate: 10 });
+export const DROPOUT_RULE = Object.freeze({ resyncs: 1, gaps: 10, lostOrLate: 10 });
 
 /**
- * What rose between two GetCounters answers `ms` apart, by subscription:
- * `Map(id → {resyncs, lost, dropouts, dropoutMs, ms, dropping})`, where
- * `lost` is lost and late packets together and `dropping` is DROPOUT_RULE's
- * verdict. Taken from the counts since the engine started, which never fall
- * while it runs: a subscription not in both, or whose counts fell (the
- * engine restarted), is left out.
+ * What rose between two reads of the counts (each `[{id, lost, late, gaps,
+ * resyncs}]`, readCounterSet) `ms` apart, by receiver: `Map(id → {resyncs,
+ * lost, gaps, ms, dropping})`, where `lost` is lost and late packets together
+ * and `dropping` is DROPOUT_RULE's verdict. A receiver not in both, or whose
+ * counts fell (they were reset, or the device joined the stream again), is
+ * left out.
  */
 export function counterRises(before, after, ms) {
   const out = new Map();
-  const old = new Map((Array.isArray(before) ? before : []).map((c) => [c.id, c.sinceStart]));
-  for (const c of Array.isArray(after) ? after : []) {
-    const a = old.get(c.id);
+  const old = new Map((Array.isArray(before) ? before : []).map((c) => [c.id, c]));
+  for (const b of Array.isArray(after) ? after : []) {
+    const a = old.get(b.id);
     if (!a) continue;
-    const b = c.sinceStart;
     const d = (k) => b[k] - a[k];
-    if (["received", "lost", "late", "reordered", "resyncs", "dropouts", "dropoutMs"].some((k) => d(k) < 0)) continue;
-    const rise = { resyncs: d("resyncs"), lost: d("lost") + d("late"), dropouts: d("dropouts"), dropoutMs: d("dropoutMs"), ms };
+    if (["lost", "late", "gaps", "resyncs"].some((k) => d(k) < 0)) continue;
+    const rise = { resyncs: d("resyncs"), lost: d("lost") + d("late"), gaps: d("gaps"), ms };
     rise.dropping = meetsDropoutRule(rise);
-    out.set(c.id, rise);
+    out.set(b.id, rise);
   }
   return out;
 }
 
-/** Whether counts that rose (`{resyncs, lost, dropouts}`) meet DROPOUT_RULE. */
+/**
+ * The rises of a run of reads (oldest first, each `{at, entries}`) added up,
+ * pair by pair, by receiver: a pair whose counts fell (a reset) adds nothing,
+ * so a reset in the window loses only its own interval.
+ */
+export function windowRises(reads) {
+  const out = new Map();
+  for (let i = 1; i < reads.length; i++) {
+    for (const [id, r] of counterRises(reads[i - 1].entries, reads[i].entries, reads[i].at - reads[i - 1].at)) {
+      const m = out.get(id) ?? { resyncs: 0, lost: 0, gaps: 0, ms: 0 };
+      out.set(id, { resyncs: m.resyncs + r.resyncs, lost: m.lost + r.lost, gaps: m.gaps + r.gaps, ms: m.ms + r.ms });
+    }
+  }
+  return out;
+}
+
+/** Whether counts that rose (`{resyncs, lost, gaps}`) meet DROPOUT_RULE. */
 function meetsDropoutRule(r) {
-  return r.resyncs >= DROPOUT_RULE.resyncs || r.dropouts >= DROPOUT_RULE.dropouts || r.lost >= DROPOUT_RULE.lostOrLate;
+  return r.resyncs >= DROPOUT_RULE.resyncs || r.gaps >= DROPOUT_RULE.gaps || r.lost >= DROPOUT_RULE.lostOrLate;
 }
 
 /**
  * Whether a subscription's rise says "with dropouts": its last read met DROPOUT_RULE, or the
- * last minute held a resync or a dropout, so that one every few seconds holds the state, not a
- * flicker between it and "Playing". Lost or late packets are judged per read only: the rule's
+ * last minute held a resync, so that one every few seconds holds the state, not a flicker
+ * between it and "Playing". Gaps and lost or late packets are judged per read only: the rule's
  * ten is ten gaps in 2 s, and as many scattered over a minute are seldom heard.
  */
 function withDropouts(rise) {
   if (!rise) return false;
   if (rise.dropping) return true;
   const m = rise.minute;
-  return Boolean(m && (m.resyncs >= DROPOUT_RULE.resyncs || m.dropouts >= DROPOUT_RULE.dropouts));
+  return Boolean(m && m.resyncs >= DROPOUT_RULE.resyncs);
 }
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -784,8 +951,8 @@ function dropoutStatus(name, rise) {
   const parts = [];
   if (m.resyncs) parts.push(plural(m.resyncs, "resync", "resyncs"));
   if (m.lost) parts.push(plural(m.lost, "packet lost", "packets lost"));
-  if (m.dropouts) parts.push(`${plural(m.dropouts, "dropout", "dropouts")} (${m.dropoutMs} ms without audio)`);
-  const total = m.resyncs + m.lost + m.dropouts;
+  if (m.gaps) parts.push(plural(m.gaps, "gap played", "gaps played"));
+  const total = m.resyncs + m.lost + m.gaps;
   return {
     kind: "dropouts",
     words: `Playing with dropouts · ${total} in ${lastSpan(m.ms)}`,
@@ -800,7 +967,7 @@ function dropoutStatus(name, rise) {
  * sound arriving), "silent" (nothing connected) or "unknown" (the page
  * cannot tell: never drawn as connected). Only the engine's word
  * "receiving" (fine state 3), or the standard state Running where the
- * extension did not answer, is "playing".
+ * device's states were not read, is "playing".
  */
 export function playerStatus(sub, reachable) {
   if (!reachable) {
@@ -845,25 +1012,26 @@ export function sourceKey(name, destination) {
 }
 
 /**
- * The view, from the peers (each an engine as the page knows it: `{key,
- * url, served, reachable, identity, isEngine, ports, endpoints, statuses,
- * states, sendStates, streamsSeen, clock, pending, error}`):
+ * The view, from the peers (each a device as the page knows it: `{key,
+ * url, served, reachable, identity, isAnyway, hasEngine, ports, endpoints,
+ * statuses, states, sendStates, streamsSeen, clock, pending, error}`;
+ * `isAnyway`: it has AnywayDevice; `hasEngine`: it has AnywayEngine too):
  *
  * - `sources`: every stream any engine sees announced, and every engine's
  *   send (a send and the stream it announces are one source, by name and
  *   destination), and a stream a player is connected to that no engine sees
  *   (`missing`), sorted by name;
- * - `players`: every peer that is an Anyway Route engine, with its status;
+ * - `players`: every peer that is an Anyway device, with its status;
  * - `wires`: one per player and source it plays, of the player's status
  *   `kind`: a player that is not playing has no "playing" wire;
  * - `clocks`: each engine's clock rows, its clock's health after them;
  * - `alerts`: every engine's alerts, fail first (`alertList`);
  * - `events`: the newest events of all the engines (`eventList`);
- * - `others`: AES70 devices found that are not Anyway Route engines.
+ * - `others`: AES70 devices found that are not Anyway devices (no AnywayDevice object).
  */
 export function buildView(peers) {
   const list = Array.isArray(peers) ? peers : [];
-  const engines = list.filter((p) => p.isEngine === true);
+  const engines = list.filter((p) => p.isAnyway === true);
   const sources = new Map();
   const source = (name, destination) => {
     const key = sourceKey(name, destination);
@@ -994,13 +1162,16 @@ export function buildView(peers) {
     key: p.key,
     name: engineName(p),
     rows: [
-      ...clockRows(p.clock, p.reachable),
-      ...clockHealthRows(p.health, p.reachable, !(p.unsupported ?? []).includes("health")),
+      ...clockRows(p.clock, p.reachable, !(p.unsupported ?? []).includes("clock")),
+      // The health is an engine's (AnywayEngine): a device without one shows none.
+      ...(p.hasEngine === false
+        ? []
+        : clockHealthRows(p.health, p.reachable, !(p.unsupported ?? []).includes("health"))),
     ],
   }));
   clocks.sort((a, b) => a.name.localeCompare(b.name));
   const others = list
-    .filter((p) => p.isEngine === false)
+    .filter((p) => p.isAnyway === false)
     .map((p) => ({ key: p.key, name: (p.identity && (p.identity.name || p.identity.model)) || p.key }));
   const alerts = alertList(engines);
   const events = eventList(engines);
@@ -1301,8 +1472,14 @@ const MAX_DELAY = 2147483647;
 // The device closes a WebSocket that sends a message over 64 KiB.
 const MAX_MESSAGE = 64 * 1024;
 
+/** Each member the page reads, by key, with the object it is on ("device" or "engine"). */
+const MEMBERS = Object.freeze({
+  ...Object.fromEntries(Object.entries(DEVICE).map(([k, m]) => [k, { ...m, on: "device" }])),
+  ...Object.fromEntries(Object.entries(ENGINE).map(([k, m]) => [k, { ...m, on: "engine" }])),
+});
+
 /**
- * One engine the page talks to. `glue` is the anyway-control-web module
+ * One device the page talks to. `glue` is the anyway-control-web module
  * (its `Engine`); `WebSocketImpl` the WebSocket class; `onChange()` is
  * called after anything this peer knows changes.
  */
@@ -1315,7 +1492,7 @@ export class Peer {
     this.now = now;
     this.onChange = onChange;
     this.WebSocketImpl = WebSocketImpl;
-    this.engine = new glue.Engine(now());
+    this.engine = new glue.Engine(now(), { keepAliveMs: KEEP_ALIVE_MS });
     this.sock = null;
     this.timer = null;
     this.clockTimer = null;
@@ -1323,28 +1500,40 @@ export class Peer {
     this.link = { state: "connecting" };
     this.reachable = false;
     this.identity = null;
-    this.isEngine = null;
+    this.isAnyway = null;
+    // The objects found by role: the transport object, AnywayDevice, AnywayEngine (null: none).
     this.streams = null;
-    this.ext = null;
+    this.device = null;
+    this.engineObject = null;
     this.ports = null;
     this.endpoints = null;
     this.statuses = null;
+    this.deviceInfo = null;
     this.states = null;
     this.sendStates = null;
     this.streamsSeen = null;
-    this.engines = null;
+    this.devicesFound = null;
     this.clock = null;
     this.alerts = null;
     this.health = null;
     this.events = null;
     this.webUrl = "";
-    // GetCounters answers, oldest first, `{at, entries}`: the window and one read before it.
+    // A paged list's generation as last read whole, by key; and the read under way, by key.
+    this.generations = new Map();
+    this.paging = new Map();
+    // Counter-set reads, oldest first, `{at, entries}`: the window and one read before it.
     this.counterReads = [];
+    this.countersAsked = false;
     this.rises = null;
     this.pending = "";
     this.error = "";
     this.closedForGood = false;
-    this.subscribed = false;
+    // The objects whose PropertyChanged this session subscribed to (it makes them again on
+    // every new connection).
+    this.subscribed = new Set();
+    // Whether the changes are being applied, and whether a call was made meanwhile (kick).
+    this.driving = false;
+    this.asked = false;
     // One plan at a time: each waits for the one before it (Network.run).
     this.queue = Promise.resolve();
     this.endpointWaiters = [];
@@ -1352,7 +1541,7 @@ export class Peer {
     this.endpointsStale = false;
     // Times a plan's wait for the engine ran out: a plan queued before one is not made.
     this.settleMissed = 0;
-    // Members this engine answered it does not have (NEWER_MEMBERS): not asked again.
+    // Members this device answered it does not have (memberMissing): not asked again.
     this.unsupported = new Set();
   }
 
@@ -1390,7 +1579,18 @@ export class Peer {
     if (want !== undefined && !this.sock) this.openSocket(want);
     this.send();
     let changed = false;
-    for (const c of e.takeChanges()) changed = this.change(c) || changed;
+    // A read asked while the changes are applied (the next page of a list) is sent after
+    // them, so that no change is applied out of its batch's order (see kick).
+    this.driving = true;
+    try {
+      for (const c of e.takeChanges()) changed = this.change(c) || changed;
+    } finally {
+      this.driving = false;
+    }
+    if (this.asked) {
+      this.asked = false;
+      this.send();
+    }
     clearTimeout(this.timer);
     const due = e.nextDeadline();
     if (due !== undefined) {
@@ -1403,6 +1603,12 @@ export class Peer {
       );
     }
     if (changed) this.onChange(this);
+  }
+
+  /** After a call is made: drive now, or, while the changes are applied, send it after them. */
+  kick() {
+    if (this.driving) this.asked = true;
+    else this.drive();
   }
 
   send() {
@@ -1471,19 +1677,26 @@ export class Peer {
           return true;
         }
         return false;
-      case "notification":
-        if (c.ono === this.ext && c.event === "1.1" && Array.isArray(c.data)) {
-          try {
-            const d = decodePropertyChanged(c.data);
-            if (d.key && d.key !== "webUrl" && d.key !== "counters") {
-              this[d.key] = d.value;
-              return true;
-            }
-          } catch {
-            // a value this page cannot read: left as it was
+      case "notification": {
+        if (c.event !== "1.1" || !Array.isArray(c.data)) return false;
+        let table = null;
+        if (this.device !== null && c.ono === this.device) table = DEVICE;
+        else if (this.engineObject !== null && c.ono === this.engineObject) table = ENGINE;
+        if (!table) return false;
+        try {
+          const d = decodePropertyChanged(c.data, table);
+          if (!d.key || d.key === "webUrl") return false;
+          if (table[d.key].paged) {
+            // Only the generation is raised: the list is read again when it moved.
+            if (this.generations.get(d.key) !== d.value) this.readMember(d.key);
+            return false;
           }
+          this[d.key] = d.value;
+          return true;
+        } catch {
+          return false; // a value this page cannot read: left as it was
         }
-        return false;
+      }
       case "answer": {
         const a = this.answers.get(c.request);
         if (!a) return false;
@@ -1503,39 +1716,42 @@ export class Peer {
     }
   }
 
+  /** The object with role `role`, or null. */
+  findRole(role) {
+    try {
+      return this.engine.find(role);
+    } catch {
+      return null;
+    }
+  }
+
   onLive() {
     const e = this.engine;
-    // A new connection may be to a newer engine: each member is asked again.
+    // A new connection may be to a newer device: each member is asked again.
     this.unsupported.clear();
+    this.generations.clear();
+    this.paging.clear();
     this.identity = e.identity();
-    this.isEngine = this.identity.model === ROUTE_MODEL;
-    if (!this.isEngine) return;
-    try {
-      this.streams = e.find(STREAMS_ROLE);
-    } catch {
-      this.streams = null;
-    }
-    try {
-      this.ext = e.find(EXTENSION_ROLE);
-    } catch {
-      this.ext = null;
-    }
+    this.device = this.findRole(DEVICE_ROLE);
+    this.engineObject = this.device === null ? null : this.findRole(ENGINE_ROLE);
+    // An Anyway device has AnywayDevice; any other AES70 device is listed by name and closed.
+    this.isAnyway = this.device !== null;
+    if (!this.isAnyway) return;
+    this.streams = this.findRole(STREAMS_ROLE);
     const t = this.now();
     if (this.streams !== null) {
       const o = e.object(this.streams);
       if (!o || !o.watched) e.watch(this.streams, t);
       this.readStreams();
     }
-    if (this.ext !== null) {
-      // Once: the session makes its subscriptions again on every new connection.
-      if (!this.subscribed) {
-        e.subscribe(this.ext, "1.1", t);
-        this.subscribed = true;
-      }
-      this.readAll();
-      clearInterval(this.clockTimer);
-      this.clockTimer = setInterval(() => this.tick(), CLOCK_POLL_MS);
+    for (const ono of [this.device, this.engineObject]) {
+      if (ono === null || this.subscribed.has(ono)) continue;
+      e.subscribe(ono, "1.1", t);
+      this.subscribed.add(ono);
     }
+    this.readAll();
+    clearInterval(this.clockTimer);
+    this.clockTimer = setInterval(() => this.tick(), CLOCK_POLL_MS);
     queueMicrotask(() => this.drive());
   }
 
@@ -1557,9 +1773,7 @@ export class Peer {
   }
 
   readAll() {
-    for (const key of ["states", "sendStates", "streamsSeen", "engines", "clock", "webUrl", "alerts", "health", "events"]) {
-      this.readExt(key);
-    }
+    for (const key of Object.keys(MEMBERS)) this.readMember(key);
   }
 
   /**
@@ -1568,11 +1782,11 @@ export class Peer {
    * receives.
    */
   tick() {
-    this.readExt("clock");
-    this.readExt("health");
-    this.readExt("events");
-    const receiving = Array.isArray(this.states) && this.states.some((s) => s.fine === 3);
-    if (receiving) this.readExt("counters");
+    this.readMember("clock");
+    this.readMember("health");
+    this.readMember("events");
+    const receiving = Array.isArray(this.states) ? this.states.filter((s) => s.fine === 3).map((s) => s.id) : [];
+    if (receiving.length) this.readCounters(receiving);
     else if (this.counterReads.length || this.rises) {
       this.counterReads = [];
       this.rises = null;
@@ -1580,9 +1794,29 @@ export class Peer {
     }
   }
 
-  /** A GetCounters answer: what rose in the last read, and in the window. */
-  takeCounters(entries) {
+  /**
+   * Reads the counter set of each receiver in `ids` (the transport object's
+   * GetEndpointCounterSet, one call each) and takes them as one read. One
+   * read at a time: a tick while one is under way asks nothing.
+   */
+  readCounters(ids) {
+    if (this.streams === null || !this.reachable || this.countersAsked) return;
+    this.countersAsked = true;
     const at = this.now();
+    Promise.allSettled(ids.map((id) => this.call("GetEndpointCounterSet", [id]))).then((results) => {
+      this.countersAsked = false;
+      if (this.closedForGood) return;
+      const entries = [];
+      results.forEach((r, i) => {
+        if (r.status === "fulfilled") entries.push(readCounterSet(ids[i], (r.value.outputs ?? [])[0]));
+      });
+      this.takeCounters(entries, at);
+      this.onChange(this);
+    });
+  }
+
+  /** A read of the counts, taken at `at`: what rose in the last read, and in the window. */
+  takeCounters(entries, at = this.now()) {
     const reads = this.counterReads;
     reads.push({ at, entries });
     // Keep the newest read at or before the window's start, and those after it.
@@ -1595,22 +1829,63 @@ export class Peer {
     }
     const prev = reads[reads.length - 2];
     const last = counterRises(prev.entries, entries, at - prev.at);
-    const minute = counterRises(reads[0].entries, entries, at - reads[0].at);
+    const minute = windowRises(reads);
     for (const [id, r] of last) if (minute.has(id)) r.minute = minute.get(id);
     this.rises = last;
   }
 
   /**
-   * Reads one of the extension's values into `this[key]`. The answer is
-   * applied as it comes, in order with the changes around it (see change).
+   * Reads member `key` (of DEVICE or ENGINE) into `this[key]`; a paged one
+   * page by page from the first. The answer is applied as it comes, in
+   * order with the changes around it (see change).
    */
-  readExt(key) {
-    if (this.ext === null || !this.reachable || this.unsupported.has(key)) return;
-    const m = EXTENSION[key];
+  readMember(key) {
+    const m = MEMBERS[key];
+    const ono = m.on === "device" ? this.device : this.engineObject;
+    if (ono === null || !this.reachable || this.unsupported.has(key)) return;
+    if (m.paged) {
+      const token = {};
+      this.paging.set(key, token);
+      this.readPage(key, ono, m, token, [], null, 0);
+      return;
+    }
+    this.ask(ono, m, 0, new Uint8Array(0), key, (v) => {
+      this[key] = v;
+      return true;
+    });
+  }
+
+  /**
+   * One page of a paged list from `items.length`. The list is kept when its
+   * total is read, all from one generation; a page of another generation
+   * starts it again; a newer read of the same list (`token`) drops this one.
+   */
+  readPage(key, ono, m, token, items, generation, pages) {
+    const size = m.pageSize ?? PAGE_MAX;
+    this.ask(ono, { ...m, read: readPage(m.read) }, 2, pageParams(items.length, size), key, (page) => {
+      if (this.paging.get(key) !== token) return false;
+      if (generation !== null && page.generation !== generation) {
+        this.readPage(key, ono, m, token, [], null, 0);
+        return false;
+      }
+      const all = items.concat(page.items);
+      const more = all.length < page.total && page.items.length > 0 && (m.pages === undefined || pages + 1 < m.pages);
+      if (more) {
+        this.readPage(key, ono, m, token, all, page.generation, pages + 1);
+        return false;
+      }
+      this.paging.delete(key);
+      this.generations.set(key, page.generation);
+      this[key] = all;
+      return true;
+    });
+  }
+
+  /** Asks method `m` of object `ono` with raw inputs; `take(value)` gets the answer read. */
+  ask(ono, m, count, bytes, key, take) {
     let r;
     try {
-      const [count, bytes] = m.params ?? [0, new Uint8Array(0)];
-      r = this.engine.callRaw(this.ext, 3, m.method, count, bytes, this.now());
+      r = this.engine.callRaw(ono, 3, m.method, count, bytes, this.now());
     } catch {
       return; // the connection went: left as it was
     }
@@ -1622,18 +1897,17 @@ export class Peer {
         } catch {
           return false; // a value this page cannot read: left as it was
         }
-        if (key === "counters") this.takeCounters(v);
-        else this[key] = v;
-        return true;
+        return take(v);
       },
       refused: (c) => {
-        if (!NEWER_MEMBERS.includes(key) || !memberMissing(c.error)) return false;
+        if (!memberMissing(c.error)) return false;
         this.unsupported.add(key);
+        this.paging.delete(key);
         this[key] = null;
         return true;
       },
     });
-    this.drive();
+    this.kick();
   }
 
   /**
@@ -1680,7 +1954,7 @@ export class Peer {
         return;
       }
       this.answers.set(r, { resolve, reject });
-      this.drive();
+      this.kick();
     });
   }
 
@@ -1702,7 +1976,9 @@ export class Peer {
       reachable: this.reachable,
       link: this.link,
       identity: this.identity,
-      isEngine: this.isEngine,
+      isAnyway: this.isAnyway,
+      hasEngine: this.isAnyway ? this.engineObject !== null : null,
+      deviceInfo: this.deviceInfo,
       ports: this.ports,
       endpoints: this.endpoints,
       endpointsStale: this.endpointsStale,
@@ -1778,14 +2054,26 @@ export class Network {
   }
 
   changed(peer) {
-    if (peer.key === this.homeKey) this.follow(peer.engines);
-    if (peer.isEngine === false && !peer.closedForGood) peer.close();
+    if (peer.key === this.homeKey) this.follow(peer.devicesFound, peer.deviceInfo ? peer.deviceInfo.aid : "");
+    if (peer.isAnyway === false && !peer.closedForGood) peer.close();
     this.onChange();
   }
 
-  /** Opens a peer for each local engine found, and closes those no longer listed. */
-  follow(found) {
+  /**
+   * Opens a peer for each local device found (each at its core listener), and closes those no
+   * longer listed. A device is opened once by its device ID: the served device's own entry
+   * (`ownAid`, its GetDeviceInfo ID: it may find itself) and a second entry of one ID are left
+   * out. An entry with no ID (NO_AID) is opened by its URL alone.
+   */
+  follow(found, ownAid = "") {
     if (!Array.isArray(found)) return;
+    const ids = new Set(ownAid && ownAid !== NO_AID ? [ownAid] : []);
+    found = found.filter((f) => {
+      if (!f.aid || f.aid === NO_AID) return true;
+      if (ids.has(f.aid)) return false;
+      ids.add(f.aid);
+      return true;
+    });
     const listed = new Set();
     const ignored = [];
     this.notOpened.clear();
@@ -1869,7 +2157,7 @@ export class Network {
     } finally {
       peer.pending = "";
       // The states may not have been raised yet: read them now.
-      peer.readExt("states");
+      peer.readMember("states");
       this.onChange();
     }
   }
@@ -2147,7 +2435,7 @@ function start() {
   function updateEvent(row, e) {
     text(row.querySelector(".when"), formatHeard(e.time));
     text(row.querySelector(".what"), `${e.engine}: ${e.text}`);
-    text(row.querySelector(".who"), `(${e.source})`);
+    text(row.querySelector(".who"), e.source ? `(${e.source})` : "");
   }
 
   function makeClock(item) {
@@ -2192,7 +2480,7 @@ function start() {
     text(
       ui.others,
       view.others.length
-        ? `Also found, not Anyway Route engines: ${view.others.map((o) => o.name).join(", ")}.`
+        ? `Also found, not Anyway devices: ${view.others.map((o) => o.name).join(", ")}.`
         : "",
     );
     const notes = network.notes();
