@@ -7,7 +7,8 @@ The reference documents for this repository. The [README](../README.md) is the s
 - [routing-page.md](routing-page.md): the routing page, how it is built and checked, and opening it by name.
 - [service.md](service.md): running it as a service (systemd, launchd, read-only and pinned, small devices).
 - [patch-file.md](patch-file.md): the patch file.
-- [aes70.md](aes70.md): the AES70 face, its connections, health and alerts, metrics, and the provisional rules.
+- [aes70.md](aes70.md): the AES70 face, its connections, health and alerts, and the provisional rules.
+- [metrics.md](metrics.md): the Prometheus endpoint (`--metrics`), every metric, who may read it, and [example alert rules](prometheus-alerts.yml).
 - [aes70-numbers.md](aes70-numbers.md): the numbers of the AES70 objects and where each member went.
 - [hardware-test-results.md](hardware-test-results.md): what has been run against hardware.
 - [help-wanted.md](help-wanted.md): what could not be tried.

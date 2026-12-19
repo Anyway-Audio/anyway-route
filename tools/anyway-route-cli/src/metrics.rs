@@ -26,7 +26,7 @@
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyway_control_net::device::IpPrefix;
@@ -42,6 +42,17 @@ pub const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 pub const MAX_CONNECTIONS: usize = 4;
 /// The path served.
 pub const PATH: &str = "/metrics";
+
+/// When the program started: the first call fixes it, so `main` calls it first thing.
+pub fn started() -> (Instant, u64) {
+    static START: OnceLock<(Instant, u64)> = OnceLock::new();
+    *START.get_or_init(|| {
+        let unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        (Instant::now(), unix)
+    })
+}
 
 /// The interfaces' prefixes, read again at most once a second.
 struct Subnets {
@@ -260,7 +271,10 @@ async fn serve_one(mut stream: TcpStream, core: Shared, options: Options) {
     let bytes = match read_request(&head) {
         Asked::Metrics { head } => {
             // Read under the core's lock, written after it is let go.
-            let snap = snapshot(&lock(&core), options);
+            let mut snap = snapshot(&lock(&core), options);
+            let (at, unix) = started();
+            snap.uptime_seconds = at.elapsed().as_secs_f64();
+            snap.start_time_seconds = unix;
             let body = format_metrics(&snap);
             answer(200, "OK", CONTENT_TYPE, body.as_bytes(), head)
         }
