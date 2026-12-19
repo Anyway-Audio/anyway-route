@@ -71,6 +71,8 @@ pub struct Sample {
     pub late: u64,
     /// Packets that came after a later one.
     pub reordered: u64,
+    /// Packets whose sequence number had already arrived (Paradiso looks back 1,024).
+    pub duplicates: u64,
     /// Times the sender restarted, as Paradiso tells them apart from loss (a new SSRC, a new
     /// sequence base, a timestamp jump, or a reset).
     pub restarts: u64,
@@ -102,6 +104,8 @@ pub struct Counts {
     pub lost: u64,
     pub late: u64,
     pub reordered: u64,
+    /// Packets that arrived twice.
+    pub duplicates: u64,
     pub resyncs: u64,
     pub dropouts: u64,
     /// Their total length.
@@ -115,6 +119,7 @@ impl Counts {
             lost: self.lost.saturating_sub(base.lost),
             late: self.late.saturating_sub(base.late),
             reordered: self.reordered.saturating_sub(base.reordered),
+            duplicates: self.duplicates.saturating_sub(base.duplicates),
             resyncs: self.resyncs.saturating_sub(base.resyncs),
             dropouts: self.dropouts.saturating_sub(base.dropouts),
             dropout_ms: self.dropout_ms.saturating_sub(base.dropout_ms),
@@ -296,6 +301,7 @@ struct Watch {
     lost: Kept,
     late: Kept,
     reordered: Kept,
+    duplicates: Kept,
     resyncs: Kept,
     dropouts: u64,
     dropout_ms: u64,
@@ -349,6 +355,7 @@ impl Watch {
             lost: self.lost.total(),
             late: self.late.total(),
             reordered: self.reordered.total(),
+            duplicates: self.duplicates.total(),
             resyncs: self.resyncs.total(),
             dropouts: self.dropouts,
             dropout_ms: self.dropout_ms,
@@ -495,6 +502,7 @@ impl Watch {
         self.lost.take(new_session, s.lost);
         self.late.take(new_session, s.late);
         self.reordered.take(new_session, s.reordered);
+        self.duplicates.take(new_session, s.duplicates);
         self.resyncs.take(new_feed, s.resyncs);
         self.last = Some(Seen {
             now_ms,
