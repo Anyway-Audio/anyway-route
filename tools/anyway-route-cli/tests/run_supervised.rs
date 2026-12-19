@@ -160,6 +160,13 @@ fn an_interface_whose_address_changes_is_followed_and_each_engine_is_let_go() {
     let list = d.join("interfaces");
     let state = d.join("state");
     std::fs::write(&list, "test0 127.0.0.1\n").unwrap();
+    // A patch that names its outputs: a new one needs a sound device to learn them from.
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        state.join("patch.toml"),
+        b"version = 2\nname = \"Example Engine\"\noutputs = [\"Out 1\"]\n",
+    )
+    .unwrap();
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
