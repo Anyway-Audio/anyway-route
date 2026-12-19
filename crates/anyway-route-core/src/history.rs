@@ -2,19 +2,25 @@
 // Copyright (C) 2026 Chase Fiore
 
 //! The event history: the newest thousand events in memory, each also appended to a log file if
-//! there is one. The log is kept under LOG_LIMIT by starting it afresh, the full one renamed with
-//! a ".1" suffix (replacing an older one). A log that cannot be written is said once and left;
-//! the history goes on in memory.
+//! there is one. The ring is the device core's (`anyway_control_face::History`), which the face
+//! serves as AnywayDevice's GetHistory; each line carries who made it (its `Source`: the
+//! session's for an edit over AES70, the engine's own otherwise). The log is kept under
+//! LOG_LIMIT by starting it afresh, the full one renamed with a ".1" suffix (replacing an older
+//! one). A log that cannot be written is said once and left; the history goes on in memory.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+
+use anyway_control_device::model::OcaTime;
+use anyway_control_face::{FaceTime, HistoryLine, Source, TimeSource};
 
 pub const HISTORY_LEN: usize = 1000;
 /// The log file is started afresh, the full one kept as `<log>.1`, before it would pass this.
 pub const LOG_LIMIT: u64 = 1 << 20;
 
+/// One line, as the engine reads it back.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Event {
     pub seq: u64,
@@ -22,11 +28,41 @@ pub struct Event {
     /// 0 = the engine.
     pub subscription: u32,
     pub line: String,
+    /// Who made it.
+    pub source: Source,
+}
+
+impl From<&HistoryLine> for Event {
+    fn from(l: &HistoryLine) -> Event {
+        Event {
+            seq: l.seq,
+            unix_ms: l.time.epoch_ms(),
+            subscription: l.endpoint,
+            line: l.line.clone(),
+            source: l.source.clone(),
+        }
+    }
+}
+
+/// A time of day in Unix milliseconds as the face carries it: from the system clock (UTC, not
+/// TAI), or not set for 0.
+pub fn face_time(mono_ms: u64, unix_ms: u64) -> FaceTime {
+    if unix_ms == 0 {
+        return FaceTime::mono(mono_ms);
+    }
+    FaceTime {
+        mono_ms,
+        time: OcaTime {
+            negative: false,
+            seconds: unix_ms / 1000,
+            nanoseconds: (unix_ms % 1000) as u32 * 1_000_000,
+        },
+        source: TimeSource::System,
+    }
 }
 
 pub struct History {
-    events: VecDeque<Event>,
-    next_seq: u64,
+    ring: anyway_control_face::History,
     file: Option<File>,
     /// The log's path, and how long it is.
     path: Option<PathBuf>,
@@ -34,6 +70,8 @@ pub struct History {
     /// The last line kept for each subscription (0 = the engine), so that one repeated back to
     /// back is kept once.
     last: BTreeMap<u32, String>,
+    /// Who the next lines are made by: the engine itself unless an edit over AES70 is under way.
+    source: Source,
 }
 
 /// "YYYY-MM-DDTHH:MM:SS.mmmZ" from unix milliseconds.
@@ -63,12 +101,12 @@ pub(crate) fn rfc3339(unix_ms: u64) -> String {
 impl History {
     pub fn new(log: Option<&Path>) -> History {
         let mut h = History {
-            events: VecDeque::new(),
-            next_seq: 1,
+            ring: anyway_control_face::History::new(HISTORY_LEN),
             file: None,
             path: None,
             written: 0,
             last: BTreeMap::new(),
+            source: Source::device(),
         };
         if let Some(p) = log {
             match OpenOptions::new().create(true).append(true).open(p) {
@@ -93,17 +131,19 @@ impl History {
     }
 
     fn push(&mut self, unix_ms: u64, subscription: u32, line: String) {
-        let seq = self.next_seq;
-        self.next_seq += 1;
-        if self.events.len() == HISTORY_LEN {
-            self.events.pop_front();
-        }
-        self.events.push_back(Event {
-            seq,
-            unix_ms,
-            subscription,
-            line,
-        });
+        let source = self.source.clone();
+        self.ring
+            .push(face_time(0, unix_ms), subscription, line, source);
+    }
+
+    /// Who the lines added from now on are made by (`Source::device()`: the engine itself).
+    pub fn set_source(&mut self, source: Source) {
+        self.source = source;
+    }
+
+    /// The ring, as the face serves it.
+    pub fn ring(&self) -> &anyway_control_face::History {
+        &self.ring
     }
 
     /// Adds a line, unless it is the one this subscription's last line already says: None then.
@@ -112,7 +152,7 @@ impl History {
         unix_ms: u64,
         subscription: u32,
         line: impl Into<String>,
-    ) -> Option<&Event> {
+    ) -> Option<&HistoryLine> {
         // Text from the network (a stream's name) must not reach a terminal, a log line or a
         // controller as a control character: it could forge lines or move the cursor.
         let line: String = line
@@ -134,7 +174,7 @@ impl History {
             );
         }
         self.push(unix_ms, subscription, line);
-        self.events.back()
+        self.ring.lines().next_back()
     }
 
     /// Appends to the log, starting it afresh first if this would take it past LOG_LIMIT.
@@ -159,16 +199,17 @@ impl History {
 
     /// Newest first.
     pub fn newest(&self, count: usize) -> Vec<Event> {
-        self.events.iter().rev().take(count).cloned().collect()
+        self.ring
+            .lines()
+            .rev()
+            .take(count)
+            .map(Event::from)
+            .collect()
     }
 
     /// Those with a higher seq, oldest first.
     pub fn since(&self, seq: u64) -> Vec<Event> {
-        self.events
-            .iter()
-            .filter(|e| e.seq > seq)
-            .cloned()
-            .collect()
+        self.ring.since(seq).map(Event::from).collect()
     }
 }
 
@@ -260,9 +301,9 @@ mod tests {
         h.add(7, 1, "receiving");
         h.add(8, 1, "failed: socket closed");
         let got: Vec<(u32, &str)> = h
-            .events
-            .iter()
-            .map(|e| (e.subscription, e.line.as_str()))
+            .ring
+            .lines()
+            .map(|e| (e.endpoint, e.line.as_str()))
             .collect();
         assert_eq!(
             got,
@@ -337,6 +378,29 @@ mod tests {
         assert_eq!(said.len(), 1, "{:?}", said);
         assert!(h.newest(1)[0].line.starts_with("1099 "));
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_line_carries_who_made_it_and_its_time() {
+        let mut h = History::new(None);
+        h.add(1_700_000_000_123, 0, "by the engine");
+        let who = Source {
+            kind: 3,
+            principal: "00112233aabbccdd".into(),
+            name: "desk".into(),
+            via: 2,
+            peer: "192.0.2.9:50000".into(),
+        };
+        h.set_source(who.clone());
+        h.add(1_700_000_000_456, 4, "by a controller");
+        h.set_source(Source::device());
+        let lines: Vec<_> = h.ring().lines().collect();
+        assert_eq!(lines[0].source, Source::device());
+        assert_eq!(lines[1].source, who);
+        assert_eq!(lines[1].time.epoch_ms(), 1_700_000_000_456);
+        assert_eq!(lines[1].time.source, TimeSource::System);
+        assert_eq!(h.newest(1)[0].source, who);
+        assert_eq!(h.newest(1)[0].unix_ms, 1_700_000_000_456);
     }
 
     #[test]
