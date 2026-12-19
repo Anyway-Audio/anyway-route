@@ -533,6 +533,7 @@ fn report(
         lost: tally.map_or(0, |t| t.lost),
         late: tally.map_or(0, |t| t.late),
         reordered: tally.map_or(0, |t| t.reordered),
+        duplicates: tally.map_or(0, |t| t.duplicates),
         restarts: tally.map_or(0, |t| t.restarts),
         feed: if player.is_some() {
             held.feed_number
@@ -580,6 +581,7 @@ struct Tally {
     /// Packets too old to store at all.
     late: u64,
     reordered: u64,
+    duplicates: u64,
     /// The sender's restarts Paradiso told apart from loss.
     restarts: u64,
 }
@@ -591,6 +593,7 @@ impl Tally {
             lost: c.lost,
             late: c.too_late,
             reordered: c.reordered,
+            duplicates: c.duplicates,
             restarts: c.restarts(),
         }
     }
