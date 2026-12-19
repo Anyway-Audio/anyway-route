@@ -26,6 +26,7 @@ use crate::send_state::{
     SendRules, SendState,
 };
 use crate::store::{Loaded, Mode, Store};
+use anyway_control_face::{DeviceState as FaceDeviceState, Source as FaceSource};
 
 /// Why an edit was not made.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,6 +154,28 @@ pub struct Core {
     health: Health,
     /// Typed events: route changes, leader changes, alerts, start and stop.
     events: EventLog,
+    /// Who the edit under way is made by: a session's, while the face applies its change
+    /// (`Core::made_by`); the engine itself otherwise.
+    who: FaceSource,
+    /// The device states as the face reads them (code and text), kept beside the send
+    /// machine's.
+    face_states: Vec<FaceDeviceState>,
+    /// The device's ID and capability bits, as the program set them (`Core::set_identity`).
+    identity: Identity,
+    /// When the core was opened (now_ms), for the device's uptime.
+    opened_ms: u64,
+    /// Raised by one each time the streams seen, or the devices found, may have changed: the
+    /// generations AnywayEngine's paged lists carry.
+    seen_generation: u32,
+    found_generation: u32,
+}
+
+/// What a device says of itself in GetDeviceInfo and in its TXT record: its ID (made once,
+/// kept in the state directory by the program) and its capability bits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Identity {
+    pub aid: [u8; 16],
+    pub caps: u32,
 }
 
 // Each subscription and send read from the patch file at start is one event: a patch holds so
@@ -414,6 +437,15 @@ impl Core {
             clock: ClockState::default(),
             health: Health::new(),
             events: EventLog::new(),
+            who: FaceSource::device(),
+            face_states: Vec::new(),
+            identity: Identity {
+                aid: [0; 16],
+                caps: crate::control::ENGINE_CAPS,
+            },
+            opened_ms: now_ms,
+            seen_generation: 0,
+            found_generation: 0,
         };
         core.log(unix_ms, 0, Source::Engine, Kind::EngineStarted);
         match mode {
@@ -437,6 +469,7 @@ impl Core {
         }
         core.apply(now_ms, unix_ms, acts);
         core.apply_sends(unix_ms, send_acts);
+        core.face_states = face_states(core.sends.device_states());
         core
     }
 
@@ -485,7 +518,10 @@ impl Core {
             match act {
                 SendAction::Changed { id, .. } => self.notices.push(Notice::SendStatus(id)),
                 SendAction::Say { id, line } => self.say(unix_ms, id, line),
-                SendAction::Device { .. } => self.notices.push(Notice::Device),
+                SendAction::Device { .. } => {
+                    self.face_states = face_states(self.sends.device_states());
+                    self.notices.push(Notice::Device);
+                }
                 for_runner => self.send_actions.push(for_runner),
             }
         }
@@ -1141,7 +1177,11 @@ impl Core {
 
     /// Adds an event to the event log, with its notice.
     pub fn log(&mut self, unix_ms: u64, endpoint: u32, source: Source, kind: Kind) {
-        let seq = self.events.add(unix_ms, endpoint, source, kind);
+        let who = match source {
+            Source::Aes70 => self.who.clone(),
+            other => other.who(),
+        };
+        let seq = self.events.add_by(unix_ms, endpoint, source, who, kind);
         self.notices.push(Notice::Event(seq));
     }
 
@@ -1343,8 +1383,73 @@ impl Core {
     }
 
     pub fn take_notices(&mut self) -> Vec<Notice> {
-        std::mem::take(&mut self.notices)
+        let notices = std::mem::take(&mut self.notices);
+        // A stream's own flag follows the sends.
+        if notices
+            .iter()
+            .any(|n| matches!(n, Notice::StreamsSeen | Notice::Sends))
+        {
+            self.seen_generation = self.seen_generation.wrapping_add(1);
+        }
+        if notices.iter().any(|n| matches!(n, Notice::Engines)) {
+            self.found_generation = self.found_generation.wrapping_add(1);
+        }
+        notices
     }
+
+    /// Runs `edit` as made by `who` (a session's, from the face): its history lines and events
+    /// carry it. The engine's own changes are made by the engine.
+    pub fn made_by<T>(&mut self, who: FaceSource, edit: impl FnOnce(&mut Core) -> T) -> T {
+        self.who = who.clone();
+        self.history.set_source(who);
+        let out = edit(self);
+        self.who = FaceSource::device();
+        self.history.set_source(FaceSource::device());
+        out
+    }
+
+    /// The device states as the face reads them, in code order.
+    pub fn face_device_states(&self) -> &[FaceDeviceState] {
+        &self.face_states
+    }
+
+    /// Sets the device's ID and capability bits (the program reads the ID from its state
+    /// directory).
+    pub fn set_identity(&mut self, identity: Identity) {
+        self.identity = identity;
+    }
+
+    pub fn identity(&self) -> Identity {
+        self.identity
+    }
+
+    /// When the core was opened (now_ms).
+    pub fn opened_ms(&self) -> u64 {
+        self.opened_ms
+    }
+
+    /// The generations of the streams seen and of the devices found (see `take_notices`).
+    pub fn generations(&self) -> (u32, u32) {
+        (self.seen_generation, self.found_generation)
+    }
+}
+
+/// The text a device state is shown with.
+pub fn device_state_text(d: DeviceState) -> &'static str {
+    match d {
+        DeviceState::NeedsWiredNetwork => "needs a wired network",
+        DeviceState::NoInputDevice => "no input device",
+    }
+}
+
+fn face_states(states: &[DeviceState]) -> Vec<FaceDeviceState> {
+    states
+        .iter()
+        .map(|&d| FaceDeviceState {
+            code: d.code(),
+            text: device_state_text(d).to_string(),
+        })
+        .collect()
 }
 
 /// A subscription as an event names it.

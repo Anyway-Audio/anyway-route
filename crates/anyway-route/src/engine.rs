@@ -1822,11 +1822,12 @@ mod tests {
         assert_eq!(send_ptp_state(Role::Master, false), PtpState::Serving);
     }
 
-    /// The send flags of send 1, as the extension's SendStates carry them.
+    /// The send flags of send 1, as AnywayDevice's SendStates carry them.
     fn send_flags(fake: &Fake) -> u16 {
         let core = lock(&fake.pass.core);
-        let stream = core.patch().sends[0].clone();
-        anyway_route_core::control::extension::send_state_entry(&stream, core.send_state(1)).flags
+        core.send_state(1).map_or(0, |st| {
+            anyway_route_core::control::host::send_flag_bits(&st.flags)
+        })
     }
 
     #[test]

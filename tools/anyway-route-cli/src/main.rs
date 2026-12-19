@@ -16,7 +16,7 @@ use std::time::Duration;
 use anyway_control_net::device::ListenerKind;
 #[cfg(test)]
 use anyway_control_net::web::OriginPolicy;
-use anyway_control_net::web::{OriginList, WebOptions};
+use anyway_control_net::web::{OriginList, SdpSource, WebOptions};
 use anyway_route::core::control;
 use anyway_route::core::core::{lock, Core, NewPatch, Shared};
 use anyway_route::core::patch::Patch;
@@ -157,9 +157,14 @@ struct Run {
     /// the page]
     #[arg(long, conflicts_with = "no_web")]
     web: Option<u16>,
-    /// Serve no routing page, and no AES70 over WebSocket
+    /// Serve no routing page, and no AES70 over WebSocket for the engines' own pages
     #[arg(long)]
     no_web: bool,
+    /// Serve AES70 over WebSocket for every controller (the device core's listener, announced
+    /// as `_ocaws._tcp`) on this port of the --interface address (to the local network only)
+    /// [default: 65001; taken, the engine goes on without it]
+    #[arg(long, value_name = "PORT")]
+    ws_port: Option<u16>,
     /// Serve the routing page's files from this folder (read once, at start), not the page
     /// built into the program
     #[arg(long, conflicts_with = "no_web")]
@@ -409,6 +414,11 @@ impl Run {
     /// The port was not asked for: when it is taken, the engine goes on without the page.
     fn web_is_default(&self) -> bool {
         self.web.is_none()
+    }
+
+    /// The device core's WebSocket port: `--ws-port`, else 65001.
+    fn ws_port(&self) -> u16 {
+        self.ws_port.unwrap_or(control::CORE_WEB_PORT)
     }
 
     /// The send machine's start options.
@@ -753,6 +763,11 @@ fn describe_lines(
         format!("AES70: {}", bound.tcp),
         format!("source (AGPL-3.0-or-later): {SOURCE}"),
     ];
+    if let Some(ws) = bound.core_web {
+        lines.push(format!(
+            "AES70 over WebSocket: ws://{ws}/ (the device core's, for every controller)"
+        ));
+    }
     if let Some(web) = bound.web {
         let port = web.port();
         if let Some(host) = host {
@@ -961,14 +976,24 @@ struct Listening {
     /// The web port was not asked for (`--web`): when it cannot be bound, the engine goes on
     /// without it.
     web_optional: bool,
+    /// The device core's WebSocket listener (`--ws-port`).
+    core_web: Option<SocketAddr>,
+    /// Its port was not asked for: when it cannot be bound, the engine goes on without it.
+    core_web_optional: bool,
 }
 
 impl Listening {
     /// What `cannot listen on` names.
     fn shown(&self) -> String {
-        match &self.web {
-            None => self.tcp.to_string(),
-            Some((web, _)) => format!("{} and {web}", self.tcp),
+        let mut all = vec![self.tcp.to_string()];
+        all.extend(self.web.as_ref().map(|(web, _)| web.to_string()));
+        all.extend(self.core_web.map(|a| a.to_string()));
+        match all.len() {
+            1 => all.remove(0),
+            _ => {
+                let last = all.pop().unwrap_or_default();
+                format!("{} and {last}", all.join(", "))
+            }
         }
     }
 }
@@ -978,6 +1003,8 @@ impl Listening {
 struct Bound {
     tcp: SocketAddr,
     web: Option<SocketAddr>,
+    /// The device core's WebSocket listener.
+    core_web: Option<SocketAddr>,
 }
 
 /// The page's address for the web listener bound at `web`: the address and the port it is
@@ -999,26 +1026,47 @@ async fn start_server(
     dnssd: Option<&dnssd::Dnssd>,
 ) -> std::io::Result<(Running, Bound)> {
     let face = control::build(core.clone(), Arc::new(move || clock.now()));
+    let sdp_core = core.clone();
+    let sdp = SdpSource::new(move |endpoint| control::send_sdp(&sdp_core, endpoint));
     let listen = control::Listen {
         tcp: listening.tcp,
         web: listening.web.clone(),
+        core_web: listening
+            .core_web
+            .map(|addr| (addr, WebOptions::device_core().with_sdp(sdp))),
     };
-    let served = control::serve_on(face, core.clone(), listen).await?;
+    let served = control::serve_on(face, listen).await?;
+    // The web listeners in the order given: the page's, then the device core's.
+    let mut webs = served
+        .server
+        .bound()
+        .iter()
+        .filter(|b| b.kind == ListenerKind::WebSocket)
+        .map(|b| b.addr);
+    let web = listening.web.as_ref().and_then(|_| webs.next());
+    let core_web = listening.core_web.and_then(|_| webs.next());
     let bound = Bound {
         tcp: served.server.local_addr(),
-        web: served
-            .server
-            .bound()
-            .iter()
-            .find(|b| b.kind == ListenerKind::WebSocket)
-            .map(|b| b.addr),
+        web,
+        core_web,
     };
     // The extension's WebURL: the page's address as bound. Set again at each start: a server
     // started again after it stopped may be bound to another port (--web 0), and the sessions
     // that could have been told of it ended with the server that stopped.
     lock(core).set_web_url(page_url(bound.web));
     *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(served.notify);
-    let announcement = dnssd.map(|d| d.announce(&served.server, &served.handle));
+    // The OCP.1 TCP listener and the device core's WebSocket listener; the page's WebSocket is
+    // for the engines' own pages and is not announced.
+    let listeners: Vec<dnssd::Listener> = std::iter::once(dnssd::Listener::tcp(bound.tcp))
+        .chain(bound.core_web.map(|a| dnssd::Listener::websocket(a, None)))
+        .collect();
+    let names_core = core.clone();
+    let announcement = dnssd.map(|d| {
+        d.announce(&listeners, move || {
+            let name = lock(&names_core).patch().name.clone();
+            (name, control::MODEL.to_string())
+        })
+    });
     let run = served.server.run();
     Ok((
         Box::pin(async move {
@@ -1095,6 +1143,25 @@ async fn bind_and_report(
     (out, err): (&mut dyn std::io::Write, &mut dyn std::io::Write),
 ) -> Result<(Running, u64, Bound), String> {
     let mut bound = start_server(core, clock, listening, slot, dnssd).await;
+    if bound.is_err() && listening.core_web_optional {
+        if let Some(core_web) = listening.core_web {
+            let without = Listening {
+                core_web: None,
+                ..listening.clone()
+            };
+            let again = start_server(core, clock, &without, slot, dnssd).await;
+            if again.is_ok() {
+                // Without it, the rest binds: its port was the one in the way.
+                described.push(format!(
+                    "AES70 over WebSocket: port {} of {} is taken, so the device core's WebSocket is not served (--ws-port <port> to choose another)",
+                    core_web.port(),
+                    core_web.ip()
+                ));
+                *listening = without;
+                bound = again;
+            }
+        }
+    }
     if bound.is_err() && listening.web_optional {
         if let Some((web, _)) = listening.web.clone() {
             let without = Listening {
@@ -1392,9 +1459,22 @@ fn session(
     )?;
     adopt_device(&core, run.device.as_deref(), clock.now().1);
     adopt_input_device(&core, run.input_device.as_deref(), clock.now().1);
+    // The device ID, beside the patch file (written only when the store may write there).
+    let dir = path.parent().unwrap_or(std::path::Path::new("."));
+    let (aid, id_line) = anyway_route::core::ident::device_id(dir, mode == Mode::Normal);
+    let page_host = if run.web_port().is_some() {
+        1 << control::face::numbers::caps::PAGE_HOST
+    } else {
+        0
+    };
+    lock(&core).set_identity(anyway_route::core::core::Identity {
+        aid,
+        caps: control::ENGINE_CAPS | page_host,
+    });
     // What is said at start waits until the AES70 address is known, so that the lines naming
     // the devices, the patch file and the address come before the history lines.
     let mut described = Vec::new();
+    described.extend(id_line);
     described.extend(legacy_note);
     described.push(second_line);
     match (&sound, &device_line) {
@@ -1456,6 +1536,8 @@ fn session(
                 (SocketAddr::from((address, port)), options)
             }),
             web_optional: run.web_is_default(),
+            core_web: Some(SocketAddr::from((address, run.ws_port()))),
+            core_web_optional: run.ws_port.is_none(),
         };
         let slot: NotifySlot = Arc::new(Mutex::new(None));
         let host = local_name(host_name().as_deref());
@@ -2043,6 +2125,7 @@ mod tests {
             Bound {
                 tcp: addr,
                 web: None,
+                core_web: None,
             },
             None,
         ));
@@ -2128,6 +2211,8 @@ mod tests {
                     tcp: addr,
                     web: None,
                     web_optional: false,
+                    core_web: None,
+                    core_web_optional: false,
                 },
                 &path,
                 vec!["device: \"Example\"".to_string()],
@@ -2295,6 +2380,8 @@ mod tests {
             tcp: loopback,
             web: Some((loopback, Run::web_options(&page::EMBEDDED, &list))),
             web_optional: false,
+            core_web: None,
+            core_web_optional: false,
         };
         let slot: NotifySlot = Arc::new(Mutex::new(None));
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -2360,6 +2447,8 @@ mod tests {
             tcp: loopback,
             web: Some((loopback, Run::web_options(&page::EMBEDDED, &list))),
             web_optional: false,
+            core_web: None,
+            core_web_optional: false,
         };
         let slot: NotifySlot = Arc::new(Mutex::new(None));
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -2655,6 +2744,7 @@ mod tests {
         let bound = Bound {
             tcp: "192.0.2.10:65000".parse().unwrap(),
             web: Some("192.0.2.10:8080".parse().unwrap()),
+            core_web: None,
         };
         let lines = describe_lines(&core, &path, bound, Some("studio"));
         assert_eq!(lines[1], "AES70: 192.0.2.10:65000");
@@ -2747,6 +2837,8 @@ mod tests {
                 tcp: "127.0.0.1:0".parse().unwrap(),
                 web: Some((web, Run::web_options(&page::EMBEDDED, &OriginList::new()))),
                 web_optional: true,
+                core_web: None,
+                core_web_optional: false,
             };
             let slot: NotifySlot = Arc::new(Mutex::new(None));
             let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -2800,7 +2892,7 @@ mod tests {
             .add(0, 1, "renamed to x\n00:00:00 [engine] forged\x1b[2J")
             .unwrap()
             .clone();
-        let printed = format_line(e.unix_ms, e.subscription, &e.line);
+        let printed = format_line(e.time.epoch_ms(), e.endpoint, &e.line);
         assert!(!printed.chars().any(char::is_control), "{printed:?}");
     }
 

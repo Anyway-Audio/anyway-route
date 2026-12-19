@@ -16,18 +16,20 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyway_control_device::model::object_numbers::SUBSCRIPTION_MANAGER;
 use anyway_control_device::model::{
     oca_media_transport_application as mta, oca_subscription_manager as sm, EventId, MethodId,
-    OcaEvent, OcaEventID, OcaIODirection, OcaMediaStreamCastMode, OcaMediaStreamEndpoint,
-    OcaMediaStreamEndpointCommand as EpCommand, OcaMediaStreamEndpointState as EpState,
-    OcaMediaStreamEndpointStatus, OcaMultiMap, OcaNotificationDeliveryMode, OcaPortID,
-    OcaSecurityType, OcaStatus, PropertyId,
+    OcaCounterSet, OcaEvent, OcaEventID, OcaIODirection, OcaMediaStreamCastMode,
+    OcaMediaStreamEndpoint, OcaMediaStreamEndpointCommand as EpCommand,
+    OcaMediaStreamEndpointState as EpState, OcaMediaStreamEndpointStatus, OcaMultiMap,
+    OcaNotificationDeliveryMode, OcaPortID, OcaSecurityType, OcaStatus, PropertyId,
 };
 use anyway_control_device::ocp1::{
     decode_pdu, encode_pdu, Command, Framer, Params, Pdu, PropertyChangedRaw,
 };
-use anyway_route::core::control::adaptation::{self, Adaptation};
-use anyway_route::core::control::{self, extension, transport};
+use anyway_route::core::control::face::adaptation::{self, Adaptation};
+use anyway_route::core::control::face::transport;
+use anyway_route::core::control::{self};
 use anyway_route::core::core::{lock, Core, Shared};
 use anyway_route::core::core::{NewPatch, NewSend};
+use anyway_route::core::dropouts::Counters;
 use anyway_route::core::patch::{MapEntry, PathEntry, Subscription};
 use anyway_route::core::resolve::Fine;
 use anyway_route::core::send_state::{SendClock, SendFine, SendRules};
@@ -680,7 +682,6 @@ struct Served {
     server: tokio::task::JoinHandle<io::Result<()>>,
     addr: SocketAddr,
     transport: u32,
-    extension: u32,
     sink: TestSink,
     _dns: Option<UdpSocket>,
 }
@@ -709,11 +710,10 @@ fn serve_with(
 ) -> Served {
     let clock = Clock::new();
     let face = control::build(core.clone(), Arc::new(move || clock.now()));
-    let transport = face.transport.ono();
-    let extension = face.extension.ono();
+    let transport = face.objects.transport.ono();
     let local = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let (server, notify) = rt
-        .block_on(control::serve(face, core.clone(), local))
+        .block_on(control::serve(face, local))
         .expect("the face binds");
     let addr = server.local_addr();
     let server = rt.spawn(server.run());
@@ -735,7 +735,6 @@ fn serve_with(
         server,
         addr,
         transport,
-        extension,
         sink,
         _dns: None,
     }
@@ -2037,15 +2036,20 @@ impl Receiving {
             .collect()
     }
 
-    /// Subscription 1's counts, as GetCounters answers over AES70.
-    fn counters(&mut self) -> extension::CounterEntry {
-        let (entries,): (Vec<extension::CounterEntry>,) = self
+    /// Subscription 1's counts, as the engine keeps them; and over AES70, its endpoint's
+    /// standard counter set (the device core withdrew GetCounters) is read: four counters.
+    fn counters(&mut self) -> Counters {
+        let (set,): (OcaCounterSet,) = self
             .controller
-            .call(self.served.extension, extension::GET_COUNTERS, &())
+            .call(
+                self.served.transport,
+                mta::GET_ENDPOINT_COUNTER_SET,
+                &(1u32,),
+            )
             .unwrap();
-        entries
-            .into_iter()
-            .find(|e| e.endpoint == 1)
+        assert_eq!(set.counters.len(), 4, "{set:?}");
+        lock(&self.core)
+            .counters(1)
             .expect("subscription 1 counted")
     }
 }
@@ -2060,7 +2064,7 @@ fn packets_ms(stream: &StreamInfo, packets: u64) -> u64 {
 struct Outcome {
     stream: StreamInfo,
     said: Vec<String>,
-    counted: extension::CounterEntry,
+    counted: Counters,
     trouble_unix_ms: u64,
 }
 

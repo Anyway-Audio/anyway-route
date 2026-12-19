@@ -3,7 +3,8 @@
 
 //! The face served with a web listener (`control::serve_on`) on 127.0.0.1: the page's files over
 //! HTTP, and the face over AES70 on a WebSocket, as the routing page reaches it, beside OCP.1
-//! over TCP. A bare core, no engine, no sound device, no multicast.
+//! over TCP and the device core's WebSocket listener (with its `GET /sdp/<endpoint>`). A bare
+//! core, no engine, no sound device, no multicast.
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -12,8 +13,8 @@ use std::time::Duration;
 use anyway_control_client::{generic, Caller, Limits};
 use anyway_control_net::controller::{connect_tcp, connect_ws};
 use anyway_control_net::device::ListenerKind;
-use anyway_control_net::web::{File, WebOptions};
-use anyway_route_core::control::{self, extension, Clock, Listen};
+use anyway_control_net::web::{File, SdpSource, WebOptions};
+use anyway_route_core::control::{self, Clock, Listen};
 use anyway_route_core::core::{Core, NewPatch};
 use anyway_route_core::send_state::SendRules;
 use anyway_route_core::store::Store;
@@ -87,23 +88,26 @@ fn the_web_listener_serves_the_page_and_the_face_over_websocket() {
         )));
         let clock: Clock = Arc::new(|| (0, 1_000));
         let face = control::build(core.clone(), clock);
-        let extension_ono = face.extension.ono();
+        let device_ono = face.objects.device.ono();
         let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let sdp_core = core.clone();
+        let sdp = SdpSource::new(move |e| control::send_sdp(&sdp_core, e));
         let served = control::serve_on(
             face,
-            core.clone(),
             Listen {
                 tcp: loopback,
                 web: Some((loopback, WebOptions::new(FILES))),
+                core_web: Some((loopback, WebOptions::device_core().with_sdp(sdp))),
             },
         )
         .await
-        .expect("both listeners bind on loopback");
+        .expect("every listener binds on loopback");
         let bound = served.server.bound().to_vec();
-        assert_eq!(bound.len(), 2);
+        assert_eq!(bound.len(), 3);
         assert_eq!(bound[0].kind, ListenerKind::Tcp);
         assert_eq!(bound[1].kind, ListenerKind::WebSocket);
-        let (tcp, web) = (bound[0].addr, bound[1].addr);
+        assert_eq!(bound[2].kind, ListenerKind::WebSocket);
+        let (tcp, web, core_ws) = (bound[0].addr, bound[1].addr, bound[2].addr);
         tokio::spawn(served.server.run());
 
         // The page's file, at / and by its name.
@@ -121,22 +125,43 @@ fn the_web_listener_serves_the_page_and_the_face_over_websocket() {
             .await
             .expect("the WebSocket opens");
         assert_eq!(
-            soon("role", ws.call(generic::role_of(extension_ono)))
+            soon("role", ws.call(generic::role_of(device_ono)))
                 .await
                 .unwrap(),
-            extension::ROLE
+            "Anyway Device"
         );
         let over_tcp = soon("tcp", connect_tcp(tcp, Limits::default()))
             .await
             .expect("connects over TCP");
         assert_eq!(
-            soon("role", over_tcp.call(generic::role_of(extension_ono)))
+            soon("role", over_tcp.call(generic::role_of(device_ono)))
                 .await
                 .unwrap(),
-            extension::ROLE
+            "Anyway Device"
         );
+        // The device core's listener: the same device, no page, and a send's SDP by its
+        // endpoint (none here).
+        let over_core = soon(
+            "core ws",
+            connect_ws(&format!("ws://{core_ws}/"), Limits::default()),
+        )
+        .await
+        .expect("the device core's WebSocket opens");
+        assert_eq!(
+            soon("role", over_core.call(generic::role_of(device_ono)))
+                .await
+                .unwrap(),
+            "Anyway Device"
+        );
+        assert!(soon("get", get(core_ws, "/index.html"))
+            .await
+            .starts_with("HTTP/1.1 404"));
+        assert!(soon("sdp", get(core_ws, "/sdp/1"))
+            .await
+            .starts_with("HTTP/1.1 404"));
         let open = served.handle.with(|d| d.sessions_open()).await;
-        assert_eq!(open, Some(2), "one session each, of one device");
+        assert_eq!(open, Some(3), "one session each, of one device");
+        over_core.close();
         ws.close();
         over_tcp.close();
     });

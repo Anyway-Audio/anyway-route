@@ -24,6 +24,10 @@ pub struct FoundEngine {
     pub ws_url: String,
     /// `a.b.c.d:port`, from its `_oca._tcp` service; empty when it offers none.
     pub address: String,
+    /// Its device ID, from its TXT `aid=`; zero when it announces none.
+    pub aid: [u8; 16],
+    /// Its capability bits, from its TXT `caps=`; 0 when it announces none.
+    pub caps: u32,
 }
 
 /// At most this many streams are listed.

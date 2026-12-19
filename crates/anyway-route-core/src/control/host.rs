@@ -1,325 +1,743 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! The host of the AES70 face: what the face reads and the edits it asks for. Anyway Route's engine
-//! is one host (its `Core`); the sound card's service is to be another, so that one controller
-//! patches both the same way (the card design's stage C1, owner rulings D4 and D12).
-//!
-//! The face holds its host behind a lock and never calls the device while holding it. A host
-//! saves every edit before it returns Ok, so a controller is answered only once the edit is
-//! kept; an edit it refuses changes nothing.
+//! Anyway Route's engine as a host of the device core's face (`anyway_control_face::Host`) and as
+//! an engine (`EngineFacts`): the face reads the patch, the states and the engine's facts
+//! through these, and asks for every edit as one `Change`, which the core applies and saves
+//! before it answers. The face checks the input, the session's role and the hook before the core
+//! sees a change; the core keeps its own rules (the patch's limits, a pinned patch) and answers
+//! a refusal as the face's `Refused`.
 
 use std::net::Ipv4Addr;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
-use super::adaptation::SendAt;
-use crate::core::{Core, NewSend, Notice, Refused};
-use crate::dropouts::Counters;
-use crate::event_log::EventLog;
-use crate::health::Health;
-use crate::history::History;
-use crate::network::{ClockState, FoundEngine, SeenStream};
-use crate::patch::{MapEntry, Patch, Subscription};
-use crate::resolve::State;
-use crate::send_state::{DeviceState, SendState};
+use anyway_control_face::numbers::{caps, clock_role};
+use anyway_control_face::wire::{
+    AlertEntry, ClockEntry, ClockPointEntry, EventEntry, FoundDeviceEntry, HealthEntry,
+    LinkHealthEntry, StreamSeenEntry, WireTime,
+};
+use anyway_control_face::{
+    Applied, Change, ChangeSource, ClockSettings, ClockStatus, DeviceFacts, DeviceLimits,
+    DeviceState as FaceDeviceState, EndpointId, EngineFacts, FaceTime, Fine as FaceFine, History,
+    HostCell, Latency, MapEntry as FaceMap, NewSender, Notice as FaceNotice, Page, Ports,
+    ReceiverConfig, ReceiverStatus, Refused as FaceRefused, SecondPath, SendFine as FaceSendFine,
+    SenderConfig, SenderStatus, StreamFacts, StreamRef,
+};
+use anyway_stream_proto::sdp::Sdp;
 
-/// What the face needs of whoever runs the streams.
-///
-/// The model is Anyway Route's patch: subscriptions (input endpoints), sends (output endpoints), the
-/// outputs (output ports) and the inputs (input ports), and the device's name. A host that
-/// keeps its settings in another form shows them as a patch; the rules a controller sees are
-/// the face's, the same for every host.
-///
-/// A host needs only `anyway-route-core`, not Anyway Route's engine. In practice it embeds a `Core` (as the
-/// tests' `Taking` does) or keeps its own `History` and notice list: the trait hands out the
-/// concrete `History` and `Notice`s the announcer reads, and implementing those apart from a
-/// `Core` means keeping their rules (sequence numbers, which change raises what) by hand.
-pub trait Host: Send {
-    fn patch(&self) -> &Patch;
-    /// A subscription's state; None before it has one.
-    fn state(&self, id: u32) -> Option<&State>;
-    /// A send's state; None before it has one.
-    fn send_state(&self, id: u32) -> Option<&SendState>;
-    /// The device states, in code order.
-    fn device_states(&self) -> &[DeviceState];
-    fn history(&self) -> &History;
-    /// A subscription's receive counts; None if it has none.
-    fn counters(&self, id: u32) -> Option<Counters>;
-    /// What changed since last taken, for the announcer.
-    fn take_notices(&mut self) -> Vec<Notice>;
-    /// Every stream seen announced on the network, in the order the extension lists them,
-    /// each with whether it is one of this host's sends; none for a host that does not say.
-    fn streams_seen(&self) -> Vec<(SeenStream, bool)> {
-        Vec::new()
-    }
-    /// The other AES70 devices found by DNS-SD; none for a host that does not browse.
-    fn engines(&self) -> &[FoundEngine] {
-        &[]
-    }
-    /// The host's own page, `http://a.b.c.d:port/`; empty when it serves none.
-    fn web_url(&self) -> &str {
-        ""
-    }
-    /// The host's PTP clock; None for a host that does not say (read as no clock, domain 0).
-    fn clock(&self) -> Option<&ClockState> {
-        None
-    }
-    /// The host's health history and alerts; None for a host that keeps none (read as no
-    /// alerts and nothing known).
-    fn health(&self) -> Option<&Health> {
-        None
-    }
-    /// The host's event log; None for a host that keeps none (read as empty).
-    fn events(&self) -> Option<&EventLog> {
-        None
-    }
+use crate::core::{lock, Core, NewSend, Notice, Refused, Shared};
+use crate::event_log::{LogEvent, EVENT_LOG_VERSION};
+use crate::health::{identity_text, Alert, Grade};
+use crate::history::face_time;
+use crate::network::{ClockRole, ClockState, Timestamping};
+use crate::patch::{
+    MapEntry, PatchError, PathEntry, SendStream, Subscription, MAX_CHANNELS, MAX_SENDS,
+    MAX_SEND_CHANNELS, MAX_SUBSCRIPTIONS,
+};
+use crate::resolve::{Fine, Flags, State};
+use crate::send_state::{SendFine, SendFlags, SendState};
 
-    /// Renames the device.
-    fn set_name(&mut self, unix_ms: u64, name: String) -> Result<(), Refused>;
+/// The capability bits of an engine: sends and receives AES67, follows streams by name, has
+/// the engine's facts (AnywayEngine), and is a hosted program. The program adds bit 3 when it
+/// serves the page.
+pub const ENGINE_CAPS: u32 = 1 << caps::SENDS
+    | 1 << caps::RECEIVES
+    | 1 << caps::FOLLOWS_BY_NAME
+    | 1 << caps::ENGINE_FACTS
+    | 1 << caps::HOSTED;
 
-    /// Adds a subscription; its id is `patch().next_id()`. Returns the id.
-    fn add(&mut self, now_ms: u64, unix_ms: u64, sub: Subscription) -> Result<u32, Refused>;
-    /// Gives a subscription its second path. Returns the new endpoint.
-    fn add_path(
-        &mut self,
-        now_ms: u64,
-        unix_ms: u64,
-        id: u32,
-        sdp: Option<String>,
-    ) -> Result<u32, Refused>;
-    fn remove(&mut self, now_ms: u64, unix_ms: u64, id: u32) -> Result<(), Refused>;
-    /// Removes a second path, by its endpoint.
-    fn remove_path(&mut self, now_ms: u64, unix_ms: u64, endpoint: u32) -> Result<(), Refused>;
-    fn set_map(
-        &mut self,
-        now_ms: u64,
-        unix_ms: u64,
-        id: u32,
-        map: Vec<MapEntry>,
-    ) -> Result<(), Refused>;
-    fn set_enabled(
-        &mut self,
-        now_ms: u64,
-        unix_ms: u64,
-        id: u32,
-        enabled: bool,
-    ) -> Result<(), Refused>;
-    fn set_label(
-        &mut self,
-        now_ms: u64,
-        unix_ms: u64,
-        id: u32,
-        label: String,
-    ) -> Result<(), Refused>;
-    /// Points a subscription at a stream name, with its description if known.
-    fn set_source(
-        &mut self,
-        now_ms: u64,
-        unix_ms: u64,
-        id: u32,
-        name: String,
-        sdp: Option<String>,
-    ) -> Result<(), Refused>;
+/// What an engine keeps, in GetDeviceInfo; a subscription takes a stream of at most 64
+/// channels, a send at most 8.
+pub const ENGINE_LIMITS: DeviceLimits = DeviceLimits {
+    max_senders: MAX_SENDS as u16,
+    max_receivers: MAX_SUBSCRIPTIONS as u16,
+    max_channels_per_send: MAX_SEND_CHANNELS as u16,
+    max_channels_per_receive: MAX_CHANNELS,
+    history_size: crate::history::HISTORY_LEN as u16,
+};
 
-    /// Whether the host reads what a controller asks of a send's address in its adaptation
-    /// data (`anyway-route-send 1`: group, port, session). False: the face does not read the
-    /// adaptation data given with a new output endpoint, and `at` is always empty.
-    fn takes_send_address(&self) -> bool {
-        false
-    }
-    /// Adds a send, at what `at` asks (each part left out is the host's to pick). Returns its
-    /// id, from `patch().next_id()`.
-    fn add_send_at(
-        &mut self,
-        now_ms: u64,
-        unix_ms: u64,
-        s: NewSend,
-        at: &SendAt,
-    ) -> Result<u32, Refused>;
-    fn remove_send(&mut self, now_ms: u64, unix_ms: u64, id: u32) -> Result<(), Refused>;
-    fn set_send_enabled(
-        &mut self,
-        now_ms: u64,
-        unix_ms: u64,
-        id: u32,
-        on: bool,
-    ) -> Result<(), Refused>;
-    fn rename_send(
-        &mut self,
-        now_ms: u64,
-        unix_ms: u64,
-        id: u32,
-        name: String,
-    ) -> Result<(), Refused>;
-    fn set_send_sources(
-        &mut self,
-        now_ms: u64,
-        unix_ms: u64,
-        id: u32,
-        sources: Vec<u16>,
-    ) -> Result<(), Refused>;
-    /// Gives a send a new group the host picks. Returns it.
-    fn repick_send_group(
-        &mut self,
-        now_ms: u64,
-        unix_ms: u64,
-        id: u32,
-    ) -> Result<Ipv4Addr, Refused>;
+/// The engine's priority2 as a computer's ordinary clock announces it (the device core's
+/// defaults for an engine: priority1 250, priority2 128).
+pub const ENGINE_PRIORITY2: u8 = 128;
+/// An engine's priority1, when its clock has not said its own.
+pub const ENGINE_PRIORITY1: u8 = 250;
+
+/// A clock giving (now_ms, unix_ms): the engine's monotonic milliseconds and the wall clock.
+pub type Clock = Arc<dyn Fn() -> (u64, u64) + Send + Sync>;
+
+/// The core as the face holds it: the shared core and the engine's clock. The face calls the
+/// core only through it, and never calls the device while inside it.
+#[derive(Clone)]
+pub struct CoreCell {
+    pub core: Shared,
+    pub clock: Clock,
 }
 
-/// A host as the face holds it.
-pub type SharedHost = Arc<Mutex<dyn Host>>;
-
-/// Locks a host; a thread that panicked while holding it does not stop the others.
-pub fn lock<H: ?Sized>(host: &Mutex<H>) -> MutexGuard<'_, H> {
-    host.lock().unwrap_or_else(PoisonError::into_inner)
+impl HostCell for CoreCell {
+    fn with<R>(&self, f: impl FnOnce(&mut dyn anyway_control_face::Host) -> R) -> R {
+        let mut guard = lock(&self.core);
+        let (now_ms, unix_ms) = (self.clock)();
+        let mut host = EngineHost {
+            core: &mut guard,
+            now: face_time(now_ms, unix_ms),
+        };
+        f(&mut host)
+    }
 }
 
-/// Anyway Route's engine: the core picks every send's address itself.
-impl Host for Core {
-    fn patch(&self) -> &Patch {
-        Core::patch(self)
+/// The core, with the time the face is called at.
+struct EngineHost<'a> {
+    core: &'a mut Core,
+    now: FaceTime,
+}
+
+/// A refusal of the core as the face answers it.
+pub fn refused(e: Refused) -> FaceRefused {
+    match e {
+        Refused::NotSaved(_) => FaceRefused::NotSaved,
+        // The engine's patch is fixed by its file (--pinned): locked, as a controller's lock would.
+        Refused::Pinned => FaceRefused::Locked,
+        Refused::Patch(PatchError::TooMany | PatchError::TooManySends) => FaceRefused::TooMany,
+        Refused::Patch(
+            PatchError::EmptyName | PatchError::BadText(_) | PatchError::DuplicateSendName,
+        ) => FaceRefused::BadText,
+        Refused::Patch(PatchError::TooLong(_)) => FaceRefused::TooLong,
+        Refused::Patch(PatchError::BadId(_) | PatchError::InputsFixed) => FaceRefused::Failed,
+        Refused::Patch(
+            PatchError::UnknownId(_)
+            | PatchError::UnknownOutput(_)
+            | PatchError::DuplicateOutputInMap(_)
+            | PatchError::BadChannel(_)
+            | PatchError::UnknownSource(_)
+            | PatchError::BadSources
+            | PatchError::BadGroup(_)
+            | PatchError::BadPort,
+        ) => FaceRefused::OutOfRange,
     }
-    fn state(&self, id: u32) -> Option<&State> {
-        Core::state(self, id)
+}
+
+/// A subscription as the face keeps a receiver.
+pub fn receiver_config(s: &Subscription) -> ReceiverConfig {
+    ReceiverConfig {
+        label: s.label.clone(),
+        enabled: s.enabled,
+        stream: StreamRef {
+            name: s.name.clone(),
+            identity: s.identity.clone(),
+            sdp: s.paths.first().and_then(|p| p.sdp.clone()),
+        },
+        map: s
+            .map
+            .iter()
+            .map(|m| FaceMap {
+                channel: m.channel,
+                output: m.output,
+            })
+            .collect(),
+        redundant_set: s.redundant_set,
+        second_path: s.paths.get(1).map(|p| SecondPath {
+            endpoint: EndpointId(p.endpoint),
+            sdp: p.sdp.clone(),
+        }),
     }
-    fn send_state(&self, id: u32) -> Option<&SendState> {
-        Core::send_state(self, id)
+}
+
+fn face_fine(f: Fine) -> FaceFine {
+    match f {
+        Fine::Disabled => FaceFine::Disabled,
+        Fine::Missing => FaceFine::Missing,
+        Fine::Found => FaceFine::Found,
+        Fine::Receiving => FaceFine::Receiving,
+        Fine::Conflict => FaceFine::Conflict,
+        Fine::FormatMismatch => FaceFine::FormatMismatch,
+        Fine::NoOutputDevice => FaceFine::NoOutputDevice,
+        Fine::NoOutputs => FaceFine::NoOutputs,
     }
-    fn device_states(&self) -> &[DeviceState] {
-        Core::device_states(self)
+}
+
+/// A subscription's flags as the register's bits.
+pub fn flag_bits(f: &Flags) -> u16 {
+    [
+        f.unit_replaced,
+        f.renamed,
+        f.clock_holdover,
+        f.clock_changed,
+        f.stream_clock,
+        f.second_path_not_played,
+        f.name_conflict,
+        f.first_path_down,
+        f.second_path_down,
+        f.resyncing,
+    ]
+    .iter()
+    .enumerate()
+    .filter(|(_, on)| **on)
+    .fold(0, |bits, (i, _)| bits | 1 << i)
+}
+
+/// A subscription's state as the face reads a receiver's status.
+pub fn receiver_status(st: &State) -> ReceiverStatus {
+    ReceiverStatus {
+        fine: face_fine(st.fine),
+        flags: flag_bits(&st.flags),
+        last_heard_unix_ms: st.last_heard_unix_ms.unwrap_or(0),
+        delay_ms: st.delay_ms.unwrap_or(0.0),
+        counters: st.counters,
     }
+}
+
+fn face_send_fine(f: SendFine) -> FaceSendFine {
+    match f {
+        SendFine::Disabled => FaceSendFine::Disabled,
+        SendFine::Sending => FaceSendFine::Sending,
+        SendFine::Opening => FaceSendFine::Opening,
+        SendFine::NeedsWired => FaceSendFine::NeedsWired,
+        SendFine::NoNetwork => FaceSendFine::NoNetwork,
+        SendFine::NoClock => FaceSendFine::NoClock,
+        SendFine::NoSource => FaceSendFine::NoSource,
+        SendFine::SourceMissing => FaceSendFine::SourceMissing,
+        SendFine::Failed => FaceSendFine::Failed,
+        SendFine::Unsupported => FaceSendFine::Unsupported,
+        SendFine::Conflict => FaceSendFine::Conflict,
+        SendFine::NameConflict => FaceSendFine::NameConflict,
+    }
+}
+
+/// A send's flags as the register's bits.
+pub fn send_flag_bits(f: &SendFlags) -> u16 {
+    [
+        f.high_latency,
+        f.own_clock,
+        f.packets_failing,
+        f.serving_clock,
+        f.name_taken,
+    ]
+    .iter()
+    .enumerate()
+    .filter(|(_, on)| **on)
+    .fold(0, |bits, (i, _)| bits | 1 << i)
+}
+
+/// A send as the face keeps a sender.
+pub fn sender_config(s: &SendStream) -> SenderConfig {
+    SenderConfig {
+        name: s.name.clone(),
+        enabled: s.enabled,
+        uid: s.uid.clone(),
+        format: anyway_control_face::SendFormat {
+            encoding: s.format.encoding.clone(),
+            sample_rate: s.format.sample_rate,
+            frames_per_packet: s.format.frames_per_packet,
+        },
+        group: s.group,
+        port: s.port,
+        session: u32::try_from(s.session_id).unwrap_or(u32::MAX),
+        sources: s.sources.clone(),
+    }
+}
+
+/// A send's state as the face reads a sender's status.
+pub fn sender_status(st: &SendState) -> SenderStatus {
+    SenderStatus {
+        fine: face_send_fine(st.fine),
+        flags: send_flag_bits(&st.flags),
+        sdp: st.sdp.clone(),
+        counters: st.counters,
+        generation: st.generation,
+    }
+}
+
+fn role_number(r: ClockRole) -> u8 {
+    match r {
+        ClockRole::None => clock_role::NONE,
+        ClockRole::Leading => clock_role::LEADING,
+        ClockRole::Following => clock_role::FOLLOWING,
+        ClockRole::Alone => clock_role::ALONE,
+    }
+}
+
+/// A clock state as the face carries it: unknown fields 0 or empty, their bits clear.
+pub fn clock_entry(c: &ClockState) -> ClockEntry {
+    use anyway_control_face::numbers::clock_known as k;
+    let mut e = ClockEntry {
+        domain: c.domain,
+        role: role_number(c.role),
+        locked: c.locked,
+        ..ClockEntry::default()
+    };
+    if let Some(id) = &c.leader {
+        e.known |= k::LEADER_IDENTITY;
+        e.leader_identity = id.clone();
+    }
+    if let Some(q) = c.leader_quality {
+        e.known |= k::LEADER_QUALITY;
+        (e.leader_priority1, e.leader_class) = (q.priority1, q.class);
+        (e.leader_accuracy, e.leader_variance) = (q.accuracy, q.variance);
+    }
+    if let Some(id) = &c.own_identity {
+        e.known |= k::OWN_IDENTITY;
+        e.own_identity = id.clone();
+    }
+    if let Some(d) = c.own_dataset {
+        e.known |= k::OWN_DATASET;
+        (e.own_priority1, e.own_priority2) = (d.quality.priority1, d.priority2);
+        (e.own_class, e.own_accuracy) = (d.quality.class, d.quality.accuracy);
+        e.own_variance = d.quality.variance;
+    }
+    if let Some(ns) = c.offset_ns {
+        e.known |= k::OFFSET;
+        e.offset_ns = ns;
+    }
+    if let Some(ns) = c.jitter_ns {
+        e.known |= k::JITTER;
+        e.jitter_ns = ns;
+    }
+    if let Some(v) = c.steadiness {
+        e.known |= k::STEADINESS;
+        e.steadiness = v;
+    }
+    if let Some(t) = c.timestamping {
+        e.known |= k::TIMESTAMPING;
+        e.timestamping = match t {
+            Timestamping::Software => 1,
+            Timestamping::Hardware => 2,
+        };
+    }
+    e
+}
+
+/// The engine's clock settings: its domain, and the priorities its clock announces (an
+/// engine's defaults until it says its own). The engine never leads only when its clock is run
+/// that way, which it does not say here.
+pub fn clock_settings(c: &ClockState) -> ClockSettings {
+    ClockSettings {
+        domain: c.domain,
+        priority1: c
+            .own_dataset
+            .map_or(ENGINE_PRIORITY1, |d| d.quality.priority1),
+        priority2: c.own_dataset.map_or(ENGINE_PRIORITY2, |d| d.priority2),
+        never_lead: false,
+    }
+}
+
+fn wire_time(unix_ms: u64) -> WireTime {
+    face_time(0, unix_ms).into()
+}
+
+pub fn alert_entry(a: &Alert) -> AlertEntry {
+    AlertEntry {
+        seq: a.seq,
+        kind: a.kind.number(),
+        level: a.level().number(),
+        endpoint: a.endpoint,
+        since: wire_time(a.since_unix_ms),
+        text: a.text.clone(),
+    }
+}
+
+pub fn event_entry(e: &LogEvent) -> EventEntry {
+    EventEntry {
+        seq: e.seq,
+        time: wire_time(e.unix_ms),
+        version: EVENT_LOG_VERSION,
+        kind: e.kind.number(),
+        endpoint: e.endpoint,
+        source: (&e.who).into(),
+        text: e.kind.text(),
+    }
+}
+
+/// A description as the face reads it: the first stream's channels, the widest stream's, the
+/// encoding, rate and packet time.
+pub fn stream_facts(sdp: &str) -> Option<StreamFacts> {
+    let parsed = Sdp::parse(sdp).ok()?;
+    let streams = parsed.streams();
+    let first = streams.first()?;
+    let packet_time_us = match first.sample_rate {
+        0 => 0,
+        rate => (u64::from(first.frames_per_packet) * 1_000_000 / u64::from(rate)) as u32,
+    };
+    Some(StreamFacts {
+        channels: first.channels,
+        widest: streams.iter().map(|s| s.channels).max().unwrap_or(0),
+        encoding: first.encoding.name().to_string(),
+        sample_rate: first.sample_rate,
+        packet_time_us,
+    })
+}
+
+/// Whether `id` is a send's endpoint (else a subscription's or a path's).
+fn is_send(core: &Core, id: u32) -> bool {
+    core.patch().send(id).is_some()
+}
+
+/// Applies one change to the core, at `now`.
+fn edit(core: &mut Core, now: &FaceTime, change: Change) -> Result<Applied, FaceRefused> {
+    let (now_ms, unix_ms) = (now.mono_ms, now.epoch_ms());
+    let r: Result<Applied, Refused> = {
+        let done = |r: Result<(), Refused>| r.map(|()| Applied::Done);
+        match change {
+            Change::Rename(name) => done(core.set_name(unix_ms, name)),
+            Change::AddReceiver(r) => {
+                let id = core.patch().next_id();
+                let sub = Subscription {
+                    id,
+                    label: r.label,
+                    name: r.stream.name,
+                    identity: r.stream.identity,
+                    enabled: r.enabled,
+                    last_ptp: false,
+                    redundant_set: r.redundant_set,
+                    map: r
+                        .map
+                        .iter()
+                        .map(|m| MapEntry {
+                            output: m.output,
+                            channel: m.channel,
+                        })
+                        .collect(),
+                    paths: vec![PathEntry {
+                        endpoint: id,
+                        sdp: r.stream.sdp,
+                    }],
+                };
+                core.add(now_ms, unix_ms, sub)
+                    .map(|id| Applied::Endpoint(EndpointId(id)))
+            }
+            Change::AddPath { id, sdp } => core
+                .add_path(now_ms, unix_ms, id.0, sdp)
+                .map(|e| Applied::Endpoint(EndpointId(e))),
+            Change::Remove(id) if is_send(core, id.0) => {
+                done(core.remove_send(now_ms, unix_ms, id.0))
+            }
+            Change::Remove(id) => done(core.remove(now_ms, unix_ms, id.0)),
+            Change::RemovePath(endpoint) => done(core.remove_path(now_ms, unix_ms, endpoint.0)),
+            Change::SetMap { id, map } => {
+                let map = map
+                    .iter()
+                    .map(|m| MapEntry {
+                        output: m.output,
+                        channel: m.channel,
+                    })
+                    .collect();
+                done(core.set_map(now_ms, unix_ms, id.0, map))
+            }
+            Change::SetEnabled { id, on } if is_send(core, id.0) => {
+                done(core.set_send_enabled(now_ms, unix_ms, id.0, on))
+            }
+            Change::SetEnabled { id, on } => done(core.set_enabled(now_ms, unix_ms, id.0, on)),
+            Change::SetLabel { id, label } if is_send(core, id.0) => {
+                done(core.rename_send(now_ms, unix_ms, id.0, label))
+            }
+            Change::SetLabel { id, label } => done(core.set_label(now_ms, unix_ms, id.0, label)),
+            Change::SetSource { id, stream } => {
+                done(core.set_source(now_ms, unix_ms, id.0, stream.name, stream.sdp))
+            }
+            Change::AddSender { sender, .. } => {
+                let NewSender {
+                    name,
+                    enabled,
+                    sources,
+                } = sender;
+                let s = NewSend {
+                    name,
+                    sources,
+                    enabled,
+                };
+                core.add_send(now_ms, unix_ms, s)
+                    .map(|id| Applied::Endpoint(EndpointId(id)))
+            }
+            Change::SetSenderSources { id, sources } => {
+                done(core.set_send_sources(now_ms, unix_ms, id.0, sources))
+            }
+            Change::RepickGroup(id) => {
+                core.repick_send_group(now_ms, unix_ms, id.0)
+                    .map(|group: Ipv4Addr| {
+                        let port = core.patch().send(id.0).map_or(0, |s| s.port);
+                        Applied::Destination(format!("{group}:{port}"))
+                    })
+            }
+            // Not kept by the engine: its clock's domain and priorities are the program's
+            // options; it keeps no link offset; it has no phantom power; it is restarted by
+            // its service manager, and its patch file is its own to reset.
+            _ => return Err(FaceRefused::NotImplemented),
+        }
+    };
+    r.map_err(refused)
+}
+
+impl anyway_control_face::Host for EngineHost<'_> {
+    fn info(&self) -> DeviceFacts {
+        let identity = self.core.identity();
+        DeviceFacts {
+            aid: identity.aid,
+            caps: identity.caps,
+            state: 0,
+            boot_counter: 0,
+            restart_count: 0,
+            uptime_s: self.now.mono_ms.saturating_sub(self.core.opened_ms()) / 1000,
+            limits: ENGINE_LIMITS,
+            updating: false,
+        }
+    }
+
+    fn now(&self) -> FaceTime {
+        self.now.clone()
+    }
+
+    fn name(&self) -> &str {
+        &self.core.patch().name
+    }
+
+    fn receivers(&self, f: &mut dyn FnMut(EndpointId, &ReceiverConfig, Option<&ReceiverStatus>)) {
+        for s in &self.core.patch().subscriptions {
+            let status = self.core.state(s.id).map(receiver_status);
+            f(EndpointId(s.id), &receiver_config(s), status.as_ref());
+        }
+    }
+
+    fn senders(&self, f: &mut dyn FnMut(EndpointId, &SenderConfig, Option<&SenderStatus>)) {
+        for s in &self.core.patch().sends {
+            let status = self.core.send_state(s.id).map(sender_status);
+            f(EndpointId(s.id), &sender_config(s), status.as_ref());
+        }
+    }
+
+    fn ports(&self) -> Ports<'_> {
+        Ports {
+            outputs: &self.core.patch().outputs,
+            inputs: &self.core.patch().inputs,
+        }
+    }
+
+    fn device_states(&self) -> &[FaceDeviceState] {
+        self.core.face_device_states()
+    }
+
+    fn clock(&self) -> Option<ClockStatus> {
+        let c = self.core.clock();
+        Some(ClockStatus {
+            entry: clock_entry(c),
+            settings: clock_settings(c),
+        })
+    }
+
+    /// The engine keeps no link offset and does not know a send's input latency: none.
+    fn latencies(&self, _f: &mut dyn FnMut(EndpointId, Latency)) {}
+
+    fn stream_facts(&self, sdp: &str) -> Option<StreamFacts> {
+        stream_facts(sdp)
+    }
+
+    fn apply(
+        &mut self,
+        now: FaceTime,
+        src: &ChangeSource,
+        change: Change,
+    ) -> Result<Applied, FaceRefused> {
+        self.now = now.clone();
+        // Its history lines and events carry who made it.
+        self.core
+            .made_by(src.source(), |core| edit(core, &now, change))
+    }
+
+    fn take_notices(&mut self, out: &mut Vec<FaceNotice>) {
+        for n in self.core.take_notices() {
+            let more: &[FaceNotice] = match n {
+                Notice::Endpoints => &[FaceNotice::Endpoints],
+                // A stream's own flag follows the sends.
+                Notice::Sends => &[FaceNotice::Endpoints, FaceNotice::StreamsSeen],
+                Notice::Status(_) | Notice::SendStatus(_) => &[FaceNotice::Status],
+                Notice::Device => &[FaceNotice::DeviceStates],
+                Notice::History(_) => &[FaceNotice::History],
+                Notice::StreamsSeen => &[FaceNotice::StreamsSeen],
+                Notice::Engines => &[FaceNotice::DevicesFound],
+                Notice::Clock => &[FaceNotice::Clock],
+                Notice::Alerts => &[FaceNotice::Alerts],
+                Notice::Event(_) => &[FaceNotice::Event],
+            };
+            for m in more {
+                if !out.contains(m) {
+                    out.push(*m);
+                }
+            }
+        }
+    }
+
     fn history(&self) -> &History {
-        Core::history(self)
+        self.core.history().ring()
     }
-    fn counters(&self, id: u32) -> Option<Counters> {
-        Core::counters(self, id)
-    }
-    fn take_notices(&mut self) -> Vec<Notice> {
-        Core::take_notices(self)
-    }
-    fn streams_seen(&self) -> Vec<(SeenStream, bool)> {
-        Core::streams_seen(self)
-    }
-    fn engines(&self) -> &[FoundEngine] {
-        Core::engines(self)
-    }
-    fn web_url(&self) -> &str {
-        Core::web_url(self)
-    }
-    fn clock(&self) -> Option<&ClockState> {
-        Some(Core::clock(self))
-    }
-    fn health(&self) -> Option<&Health> {
-        Some(Core::health(self))
-    }
-    fn events(&self) -> Option<&EventLog> {
-        Some(Core::events(self))
-    }
-    fn set_name(&mut self, unix_ms: u64, name: String) -> Result<(), Refused> {
-        Core::set_name(self, unix_ms, name)
-    }
-    fn add(&mut self, now_ms: u64, unix_ms: u64, sub: Subscription) -> Result<u32, Refused> {
-        Core::add(self, now_ms, unix_ms, sub)
-    }
-    fn add_path(
-        &mut self,
-        now_ms: u64,
-        unix_ms: u64,
-        id: u32,
-        sdp: Option<String>,
-    ) -> Result<u32, Refused> {
-        Core::add_path(self, now_ms, unix_ms, id, sdp)
-    }
-    fn remove(&mut self, now_ms: u64, unix_ms: u64, id: u32) -> Result<(), Refused> {
-        Core::remove(self, now_ms, unix_ms, id)
-    }
-    fn remove_path(&mut self, now_ms: u64, unix_ms: u64, endpoint: u32) -> Result<(), Refused> {
-        Core::remove_path(self, now_ms, unix_ms, endpoint)
-    }
-    fn set_map(
-        &mut self,
-        now_ms: u64,
-        unix_ms: u64,
-        id: u32,
-        map: Vec<MapEntry>,
-    ) -> Result<(), Refused> {
-        Core::set_map(self, now_ms, unix_ms, id, map)
-    }
-    fn set_enabled(
-        &mut self,
-        now_ms: u64,
-        unix_ms: u64,
-        id: u32,
-        enabled: bool,
-    ) -> Result<(), Refused> {
-        Core::set_enabled(self, now_ms, unix_ms, id, enabled)
-    }
-    fn set_label(
-        &mut self,
-        now_ms: u64,
-        unix_ms: u64,
-        id: u32,
-        label: String,
-    ) -> Result<(), Refused> {
-        Core::set_label(self, now_ms, unix_ms, id, label)
-    }
-    fn set_source(
-        &mut self,
-        now_ms: u64,
-        unix_ms: u64,
-        id: u32,
-        name: String,
-        sdp: Option<String>,
-    ) -> Result<(), Refused> {
-        Core::set_source(self, now_ms, unix_ms, id, name, sdp)
-    }
-    /// The face never reads a send's address for the engine, so `at` is empty.
-    fn add_send_at(
-        &mut self,
-        now_ms: u64,
-        unix_ms: u64,
-        s: NewSend,
-        _at: &SendAt,
-    ) -> Result<u32, Refused> {
-        Core::add_send(self, now_ms, unix_ms, s)
-    }
-    fn remove_send(&mut self, now_ms: u64, unix_ms: u64, id: u32) -> Result<(), Refused> {
-        Core::remove_send(self, now_ms, unix_ms, id)
-    }
-    fn set_send_enabled(
-        &mut self,
-        now_ms: u64,
-        unix_ms: u64,
-        id: u32,
-        on: bool,
-    ) -> Result<(), Refused> {
-        Core::set_send_enabled(self, now_ms, unix_ms, id, on)
-    }
-    fn rename_send(
-        &mut self,
-        now_ms: u64,
-        unix_ms: u64,
-        id: u32,
-        name: String,
-    ) -> Result<(), Refused> {
-        Core::rename_send(self, now_ms, unix_ms, id, name)
-    }
-    fn set_send_sources(
-        &mut self,
-        now_ms: u64,
-        unix_ms: u64,
-        id: u32,
-        sources: Vec<u16>,
-    ) -> Result<(), Refused> {
-        Core::set_send_sources(self, now_ms, unix_ms, id, sources)
-    }
-    fn repick_send_group(
-        &mut self,
-        now_ms: u64,
-        unix_ms: u64,
-        id: u32,
-    ) -> Result<Ipv4Addr, Refused> {
-        Core::repick_send_group(self, now_ms, unix_ms, id)
+
+    fn engine(&self) -> Option<&dyn EngineFacts> {
+        Some(self)
     }
 }
+
+/// One page of `items` from `start`, at most `count`.
+fn page_of<T: Clone>(items: &[T], start: u32, count: u16, out: &mut Vec<T>) {
+    out.extend(
+        items
+            .iter()
+            .skip(start as usize)
+            .take(usize::from(count))
+            .cloned(),
+    );
+}
+
+impl EngineFacts for EngineHost<'_> {
+    fn streams_seen(&self, start: u32, count: u16, out: &mut Vec<StreamSeenEntry>) -> Page {
+        let all: Vec<StreamSeenEntry> = self
+            .core
+            .streams_seen()
+            .into_iter()
+            .map(|(s, own)| StreamSeenEntry {
+                name: s.name,
+                origin: s.origin.to_string(),
+                session_id: s.session_id,
+                host: s.host.to_string(),
+                destination: format!("{}:{}", s.destination, s.port),
+                channels: s.channels,
+                encoding: s.encoding.to_string(),
+                sample_rate: s.sample_rate,
+                packet_time_us: s.packet_time_us,
+                own,
+            })
+            .collect();
+        page_of(&all, start, count, out);
+        Page {
+            total: all.len() as u32,
+            generation: self.core.generations().0,
+        }
+    }
+
+    fn devices_found(&self, start: u32, count: u16, out: &mut Vec<FoundDeviceEntry>) -> Page {
+        let found = self.core.engines();
+        out.extend(
+            found
+                .iter()
+                .skip(start as usize)
+                .take(usize::from(count))
+                .map(|e| FoundDeviceEntry {
+                    name: e.name.clone(),
+                    ws_url: e.ws_url.clone(),
+                    address: e.address.clone(),
+                    aid: e.aid,
+                    caps: e.caps,
+                }),
+        );
+        Page {
+            total: found.len() as u32,
+            generation: self.core.generations().1,
+        }
+    }
+
+    fn web_url(&self) -> &str {
+        self.core.web_url()
+    }
+
+    fn alerts(&self, out: &mut Vec<AlertEntry>) {
+        out.extend(self.core.health().alerts().iter().map(alert_entry));
+    }
+
+    fn health(&self) -> HealthEntry {
+        let h = self.core.health();
+        let c = h.clock_summary();
+        let mut e = HealthEntry {
+            leader_changes: c.leader_changes,
+            ..HealthEntry::default()
+        };
+        if let Some(d) = c.path_delay_ns {
+            e.known |= 1;
+            e.path_delay_ns = d;
+        }
+        if let Some((lo, hi)) = c.offset_range_ns {
+            e.known |= 2;
+            (e.offset_min_ns, e.offset_max_ns) = (lo, hi);
+        }
+        if let Some((lo, hi)) = c.jitter_range_ns {
+            e.known |= 4;
+            (e.jitter_min_ns, e.jitter_max_ns) = (lo, hi);
+        }
+        e.links = self
+            .core
+            .patch()
+            .subscriptions
+            .iter()
+            .map(|s| {
+                let l = h.link_summary(s.id).unwrap_or_default();
+                LinkHealthEntry {
+                    endpoint: s.id,
+                    grade: l.grade.map_or(0, Grade::number),
+                    known: u16::from(l.headroom_ms.is_some()),
+                    lost: l.lost,
+                    late: l.late,
+                    resyncs: l.resyncs,
+                    missing_seconds: l.missing_s,
+                    headroom_ms: l.headroom_ms.unwrap_or(0.0) as f32,
+                    missing_total: l.missing_total,
+                }
+            })
+            .collect();
+        e
+    }
+
+    fn clock_history(&self, count: u16, out: &mut Vec<ClockPointEntry>) {
+        out.extend(
+            self.core
+                .health()
+                .clock_history()
+                .take(usize::from(count))
+                .map(|p| {
+                    let mut e = ClockPointEntry {
+                        time: wire_time(p.unix_ms),
+                        role: role_number(p.role),
+                        locked: p.locked,
+                        ..ClockPointEntry::default()
+                    };
+                    if let Some(v) = p.offset_ns {
+                        e.known |= 1;
+                        e.offset_ns = v;
+                    }
+                    if let Some(v) = p.path_delay_ns {
+                        e.known |= 2;
+                        e.path_delay_ns = v;
+                    }
+                    if let Some(v) = p.jitter_ns {
+                        e.known |= 4;
+                        e.jitter_ns = v;
+                    }
+                    if let Some(l) = &p.leader {
+                        e.known |= 8;
+                        e.leader = identity_text(l);
+                    }
+                    e
+                }),
+        );
+    }
+
+    fn events(&self, start: u32, count: u16, out: &mut Vec<EventEntry>) -> Page {
+        let log = self.core.events();
+        out.extend(
+            log.newest(usize::MAX)
+                .skip(start as usize)
+                .take(usize::from(count))
+                .map(event_entry),
+        );
+        Page {
+            total: log.len() as u32,
+            generation: log.newest(1).next().map_or(0, |e| e.seq as u32),
+        }
+    }
+
+    fn events_since(&self, seq: u64, out: &mut Vec<EventEntry>) {
+        out.extend(self.core.events().since(seq).map(event_entry));
+    }
+}
+
+/// The core shared with its lock, as the tests and the program hold it.
+pub fn cell(core: Shared, clock: Clock) -> CoreCell {
+    CoreCell { core, clock }
+}
+
+/// For a host that is only the core (a test, say): the core behind a plain mutex.
+pub type SharedCore = Arc<Mutex<Core>>;
