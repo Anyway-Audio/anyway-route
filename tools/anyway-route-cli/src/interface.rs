@@ -24,6 +24,41 @@ pub const CHECK_MS: u64 = 2_000;
 /// The longest interface name taken (Linux allows 15 bytes, Windows' adapter names are longer).
 const MAX_NAME: usize = 256;
 
+/// The first pause between looks while waiting for an address to be there.
+pub const WAIT_FIRST_MS: u64 = 250;
+
+/// The longest pause between looks while waiting: a machine whose network never comes is looked
+/// at this often, not busily.
+pub const WAIT_LONGEST_MS: u64 = 10_000;
+
+/// The pauses between looks while waiting for an address: each twice the one before, up to
+/// [`WAIT_LONGEST_MS`].
+#[derive(Debug)]
+pub struct Backoff {
+    next: u64,
+}
+
+impl Backoff {
+    pub fn new() -> Backoff {
+        Backoff {
+            next: WAIT_FIRST_MS,
+        }
+    }
+
+    /// The pause to make now; the one after it is longer.
+    pub fn pause_ms(&mut self) -> u64 {
+        let now = self.next;
+        self.next = (self.next * 2).min(WAIT_LONGEST_MS);
+        now
+    }
+}
+
+impl Default for Backoff {
+    fn default() -> Backoff {
+        Backoff::new()
+    }
+}
+
 /// What `--interface` was given.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InterfaceArg {
@@ -218,5 +253,15 @@ mod tests {
         let both = listing(&[("eth0", LL), ("eth0", A)]);
         assert_eq!(f.look("eth0", &both), None);
         assert_eq!(f.look("eth0", &both), Some(A));
+    }
+
+    #[test]
+    fn the_wait_for_an_address_backs_off_to_a_ceiling() {
+        let mut b = Backoff::new();
+        let pauses: Vec<u64> = (0..9).map(|_| b.pause_ms()).collect();
+        assert_eq!(
+            pauses,
+            [250, 500, 1_000, 2_000, 4_000, 8_000, 10_000, 10_000, 10_000]
+        );
     }
 }

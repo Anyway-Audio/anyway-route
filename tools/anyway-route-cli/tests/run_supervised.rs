@@ -50,6 +50,74 @@ fn an_address_that_does_not_come_is_waited_for_then_an_error() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// An address that is not there yet is waited for with no end, said once, and taken the moment
+/// the machine holds it: the program does not exit, as it did after a fixed wait. The machine's
+/// interfaces are a file the test writes (`--interfaces-from`); no network is changed.
+#[test]
+fn an_address_that_comes_late_is_waited_for_without_an_end_and_said_once() {
+    use std::io::BufRead;
+    use std::time::{Duration, Instant};
+    let d = dir("late");
+    let list = d.join("interfaces");
+    std::fs::write(&list, "").unwrap();
+    let state = d.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        state.join("patch.toml"),
+        b"version = 2\nname = \"Example Engine\"\noutputs = [\"Out 1\"]\n",
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_anyway-route"))
+        .arg("run")
+        .args(["--interface", "late0", "--interfaces-from"])
+        .arg(&list)
+        .args(["--no-announce", "--no-web", "--state-dir"])
+        .arg(&state)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::fs::File::create(d.join("stderr")).unwrap())
+        .spawn()
+        .expect("the program runs");
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let stdout = child.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout)
+            .lines()
+            .map_while(Result::ok)
+        {
+            let _ = tx.send(line);
+        }
+    });
+    let mut seen: Vec<String> = Vec::new();
+    // Well past the old 60 s default is too long for a test; past several backoff steps is
+    // enough to show it does not end on a short bound: 6 s, with nothing said again.
+    let until = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < until {
+        if let Ok(line) = rx.recv_timeout(Duration::from_millis(200)) {
+            seen.push(line);
+        }
+    }
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "still waiting: {seen:?}"
+    );
+    let waiting = seen.iter().filter(|l| l.contains("waiting")).count();
+    assert_eq!(waiting, 1, "said once: {seen:?}");
+    // The address comes: taken within one pause (at most 10 s).
+    std::fs::write(&list, "late0 127.0.0.1\n").unwrap();
+    let until = Instant::now() + Duration::from_secs(30);
+    let mut came = false;
+    while Instant::now() < until && !came {
+        if let Ok(line) = rx.recv_timeout(Duration::from_millis(200)) {
+            came = line.contains("127.0.0.1 is there");
+            seen.push(line);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(came, "{seen:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn an_interface_name_with_no_address_is_waited_for_then_an_error() {
     let d = dir("name");

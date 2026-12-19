@@ -58,6 +58,9 @@ pub struct Store {
     path: PathBuf,
     mode: Mode,
     unreadable: bool,
+    /// The last load() found the file (and `.previous`) damaged, as opposed to written by a
+    /// newer program: only damage may be set aside by [`Store::start_empty`].
+    damaged: bool,
     /// A patch the next load() gives, in place of reading the file (see [`Store::with_patch`]).
     preloaded: Option<Patch>,
     /// The version of the file the last load() read, when that was older than PATCH_VERSION.
@@ -164,6 +167,7 @@ pub fn adopt_legacy_patch(new: &Path, old: &Path) -> io::Result<bool> {
     let tmp = with_suffix(new, ".tmp");
     copy_synced(old, &tmp)?;
     std::fs::rename(&tmp, new)?;
+    sync_folder(new);
     Ok(true)
 }
 
@@ -317,6 +321,7 @@ impl Store {
             path,
             mode: Mode::Normal,
             unreadable: false,
+            damaged: false,
             preloaded: None,
             migrated: None,
             v1_bytes: Default::default(),
@@ -384,22 +389,53 @@ impl Store {
         if self.path.symlink_metadata().is_err() {
             return Ok(None);
         }
-        for n in 0..DAMAGED_KEPT {
-            let to = if n == 0 {
-                with_suffix(&self.path, ".damaged")
-            } else {
-                with_suffix(&self.path, &format!(".damaged.{n}"))
-            };
-            if to.symlink_metadata().is_ok() {
-                continue;
-            }
-            std::fs::rename(&self.path, &to)?;
-            sync_folder(&self.path);
-            return Ok(Some(to));
+        aside(&self.path)
+    }
+
+    /// After a load gave [`Loaded::Unreadable`] for damage (not for a newer program's file):
+    /// the file, and a damaged `<file>.previous`, are moved aside (renamed to the first free
+    /// `.damaged`, `.damaged.1` ... name, never deleted, the folder synced), and the store
+    /// accepts saves again, so the engine starts empty and takes changes. Returns where the
+    /// files went. When no name is free, or the store is not in Normal mode, or the file is a
+    /// newer program's, nothing is moved and saves stay refused.
+    pub fn start_empty(&mut self) -> io::Result<Vec<PathBuf>> {
+        if self.mode != Mode::Normal {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "nothing is written in this mode",
+            ));
         }
-        Err(io::Error::other(format!(
-            "{DAMAGED_KEPT} damaged copies are kept already; remove them to let one more be kept"
-        )))
+        if !self.unreadable || !self.damaged {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the file is not damaged (it may be a newer program's), so it is left alone",
+            ));
+        }
+        let previous = with_suffix(&self.path, ".previous");
+        let file_here = self.path.symlink_metadata().is_ok();
+        let previous_here = previous.symlink_metadata().is_ok();
+        // Names are checked before anything moves, so a failure leaves both in place.
+        if (file_here && free_aside(&self.path).is_none())
+            || (previous_here && free_aside(&previous).is_none())
+        {
+            return Err(io::Error::other(format!(
+                "{DAMAGED_KEPT} damaged copies are kept already; remove them to let one more be kept"
+            )));
+        }
+        let mut moved = Vec::new();
+        moved.extend(aside(&self.path)?);
+        if let Err(e) = aside(&previous).map(|m| moved.extend(m)) {
+            return Err(io::Error::other(format!(
+                "{e}; the patch file was already moved to {}",
+                moved
+                    .first()
+                    .map_or(String::new(), |m| m.display().to_string())
+            )));
+        }
+        self.unreadable = false;
+        self.damaged = false;
+        self.keep_previous.set(false);
+        Ok(moved)
     }
 
     /// The version of the file the last load() read, when it was older than the current one
@@ -425,6 +461,7 @@ impl Store {
         *self.v1_bytes.get_mut() = None;
         self.v1_taken = false;
         self.edited = None;
+        self.damaged = false;
         if let Some(p) = self.preloaded.take() {
             return Loaded::Patch(p);
         }
@@ -476,10 +513,16 @@ impl Store {
             }
             Read::Absent => {
                 self.unreadable = true;
+                self.damaged = true;
                 Loaded::Unreadable(why)
             }
-            Read::Newer(also) | Read::Damaged(also) => {
+            Read::Newer(also) => {
                 self.unreadable = true;
+                Loaded::Unreadable(format!("{why}; and {also}"))
+            }
+            Read::Damaged(also) => {
+                self.unreadable = true;
+                self.damaged = true;
                 Loaded::Unreadable(format!("{why}; and {also}"))
             }
         }
@@ -565,8 +608,14 @@ impl Store {
         }
         // The patch is saved. If this fails, `.previous` is one save older, and whole; the
         // leftover is removed by the next save.
-        if rotate && std::fs::rename(&previous_tmp, &previous).is_err() {
-            let _ = std::fs::remove_file(&previous_tmp);
+        if rotate {
+            if std::fs::rename(&previous_tmp, &previous).is_err() {
+                let _ = std::fs::remove_file(&previous_tmp);
+            } else {
+                // A hard link shares the file's synced bytes and a copy was synced as made;
+                // this syncs it once more under its final name, before the folder is synced.
+                sync_path(&previous);
+            }
         }
         // Without this the rename may be lost at a power cut on some filesystems, and the old
         // file come back.
@@ -575,6 +624,35 @@ impl Store {
         *self.v1_bytes.borrow_mut() = None;
         Ok(())
     }
+}
+
+/// The first free name for a damaged `file`: `<file>.damaged`, then `.damaged.1` to `.damaged.8`.
+fn free_aside(file: &Path) -> Option<PathBuf> {
+    (0..DAMAGED_KEPT)
+        .map(|n| {
+            if n == 0 {
+                with_suffix(file, ".damaged")
+            } else {
+                with_suffix(file, &format!(".damaged.{n}"))
+            }
+        })
+        .find(|to| to.symlink_metadata().is_err())
+}
+
+/// Renames `file` to its first free damaged name and syncs the folder; None when there is no
+/// file.
+fn aside(file: &Path) -> io::Result<Option<PathBuf>> {
+    if file.symlink_metadata().is_err() {
+        return Ok(None);
+    }
+    let Some(to) = free_aside(file) else {
+        return Err(io::Error::other(format!(
+            "{DAMAGED_KEPT} damaged copies are kept already; remove them to let one more be kept"
+        )));
+    };
+    std::fs::rename(file, &to)?;
+    sync_folder(file);
+    Ok(Some(to))
 }
 
 /// Gives `file` the second name `to` (`.previous.tmp`): a hard link, so no bytes are written
@@ -611,7 +689,12 @@ fn read_patch(path: &Path) -> Read {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Read::Absent,
-        Err(e) => return Read::Damaged(format!("cannot read {at}: {e}")),
+        // Not UTF-8 is damage. Any other failure (permission, a flaky disk) says nothing about
+        // the bytes: the file is left alone, never set aside (see `Read::Newer`).
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+            return Read::Damaged(format!("cannot read {at}: {e}"))
+        }
+        Err(e) => return Read::Newer(format!("cannot read {at}: {e}")),
     };
     let parsed = Patch::parse_file(&text);
     let sum = check_checksum(&text);
@@ -685,18 +768,36 @@ fn check_checksum(text: &str) -> Result<(), String> {
 /// Syncs the folder holding `file`, so that a rename in it is kept. Best effort: a filesystem
 /// that cannot sync a folder has nothing more to do. On Windows a folder is not opened to sync.
 fn sync_folder(file: &Path) {
+    let dir = match file.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    sync_path(dir);
+}
+
+/// Syncs a file or folder, best effort (a descriptor opened for reading may be synced on Unix;
+/// on Windows nothing is done: a folder cannot be opened, and a file was synced as written).
+fn sync_path(path: &Path) {
+    #[cfg(test)]
+    SYNCED.with(|s| s.borrow_mut().push(path.to_path_buf()));
     #[cfg(unix)]
-    {
-        let dir = match file.parent() {
-            Some(d) if !d.as_os_str().is_empty() => d,
-            _ => Path::new("."),
-        };
-        if let Ok(d) = std::fs::File::open(dir) {
-            let _ = d.sync_all();
-        }
+    if let Ok(f) = std::fs::File::open(path) {
+        let _ = f.sync_all();
     }
     #[cfg(not(unix))]
-    let _ = file;
+    let _ = path;
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The paths synced on this thread, for tests.
+    static SYNCED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The paths synced on this thread since the last call.
+#[cfg(test)]
+fn take_synced() -> Vec<PathBuf> {
+    SYNCED.with(|s| std::mem::take(&mut *s.borrow_mut()))
 }
 
 #[cfg(test)]
@@ -1736,5 +1837,133 @@ endpoint = 3
         let mut s = Store::at(d.file());
         assert!(matches!(s.load(), Loaded::Absent));
         s.save(&sample()).unwrap();
+    }
+
+    #[test]
+    fn both_files_bad_start_empty_keeping_both_aside_and_accept_changes() {
+        let d = Dir::new("resetboth");
+        let prev = d.0.join("patch.toml.previous");
+        fs::write(d.file(), b"this is [not toml").unwrap();
+        fs::write(&prev, b"nor [this").unwrap();
+        let mut s = Store::at(d.file());
+        assert!(matches!(s.load(), Loaded::Unreadable(_)));
+        assert!(
+            s.save(&sample()).is_err(),
+            "refused until the start is made empty"
+        );
+        let aside = s.start_empty().unwrap();
+        assert_eq!(aside.len(), 2, "{aside:?}");
+        assert_eq!(
+            fs::read(d.0.join("patch.toml.damaged")).unwrap(),
+            b"this is [not toml"
+        );
+        assert_eq!(
+            fs::read(d.0.join("patch.toml.previous.damaged")).unwrap(),
+            b"nor [this"
+        );
+        assert!(!d.file().exists() && !prev.exists());
+        s.save_change(&sample()).unwrap();
+        match Store::at(d.file()).load() {
+            Loaded::Patch(q) => assert_eq!(q, sample()),
+            _ => panic!("the file is whole"),
+        }
+    }
+
+    #[test]
+    fn a_damaged_file_with_no_previous_copy_can_start_empty() {
+        let d = Dir::new("resetone");
+        fs::write(d.file(), b"this is [not toml").unwrap();
+        let mut s = Store::at(d.file());
+        assert!(matches!(s.load(), Loaded::Unreadable(_)));
+        assert_eq!(s.start_empty().unwrap(), [d.0.join("patch.toml.damaged")]);
+        s.save_change(&sample()).unwrap();
+    }
+
+    #[test]
+    fn a_newer_file_never_starts_empty() {
+        let d = Dir::new("resetnewer");
+        let text = toml::to_string(&sample())
+            .unwrap()
+            .replace("version = 2", "version = 3");
+        fs::write(d.file(), &text).unwrap();
+        let mut s = Store::at(d.file());
+        assert!(matches!(s.load(), Loaded::Unreadable(_)));
+        assert!(s.start_empty().is_err());
+        assert!(s.save(&sample()).is_err());
+        assert_eq!(fs::read_to_string(d.file()).unwrap(), text);
+    }
+
+    #[test]
+    fn starting_empty_keeps_earlier_damaged_copies_and_fails_when_no_name_is_free() {
+        let d = Dir::new("resetmany");
+        fs::write(d.0.join("patch.toml.damaged"), b"older").unwrap();
+        fs::write(d.file(), b"this is [not toml").unwrap();
+        let mut s = Store::at(d.file());
+        assert!(matches!(s.load(), Loaded::Unreadable(_)));
+        assert_eq!(s.start_empty().unwrap(), [d.0.join("patch.toml.damaged.1")]);
+        assert_eq!(fs::read(d.0.join("patch.toml.damaged")).unwrap(), b"older");
+        // No free name: the engine goes on refusing changes, the file where it was.
+        let d = Dir::new("resetfail");
+        fs::write(d.file(), b"this is [not toml").unwrap();
+        for n in 0..DAMAGED_KEPT {
+            let name = if n == 0 {
+                "patch.toml.damaged".to_string()
+            } else {
+                format!("patch.toml.damaged.{n}")
+            };
+            fs::write(d.0.join(name), b"x").unwrap();
+        }
+        let mut s = Store::at(d.file());
+        assert!(matches!(s.load(), Loaded::Unreadable(_)));
+        assert!(s.start_empty().is_err());
+        assert!(s.save(&sample()).is_err());
+        assert_eq!(fs::read(d.file()).unwrap(), b"this is [not toml");
+    }
+
+    #[test]
+    fn the_folder_and_the_previous_copy_are_synced_by_a_save_and_by_setting_aside() {
+        let d = Dir::new("syncs");
+        let s = Store::at(d.file());
+        s.save(&sample()).unwrap();
+        take_synced();
+        s.save(&sample()).unwrap();
+        let synced = take_synced();
+        assert!(
+            synced.contains(&d.0.join("patch.toml.previous")),
+            "{synced:?}"
+        );
+        assert!(synced.contains(&d.0), "{synced:?}");
+        // Setting a damaged file aside syncs the folder after the rename.
+        fs::write(d.file(), b"[damaged").unwrap();
+        let mut s = Store::at(d.file());
+        assert!(matches!(s.load(), Loaded::Recovered(..)));
+        take_synced();
+        s.set_aside_damaged().unwrap();
+        assert!(take_synced().contains(&d.0));
+        // So does bringing a legacy file forward.
+        let d = Dir::new("syncs2");
+        fs::create_dir_all(d.0.join("old")).unwrap();
+        fs::write(d.0.join("old/patch.toml"), b"x").unwrap();
+        take_synced();
+        assert!(adopt_legacy_patch(&d.file(), &d.0.join("old/patch.toml")).unwrap());
+        assert!(take_synced().contains(&d.0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_read_for_permission_is_left_alone_not_set_aside() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = Dir::new("perm");
+        Store::at(d.file()).save(&sample()).unwrap();
+        fs::set_permissions(d.file(), fs::Permissions::from_mode(0o000)).unwrap();
+        // A superuser reads it anyway: nothing to show then.
+        if fs::read(d.file()).is_ok() {
+            return;
+        }
+        let mut s = Store::at(d.file());
+        assert!(matches!(s.load(), Loaded::Unreadable(_)));
+        assert!(s.start_empty().is_err());
+        assert!(d.file().exists() && !d.0.join("patch.toml.damaged").exists());
+        fs::set_permissions(d.file(), fs::Permissions::from_mode(0o644)).unwrap();
     }
 }
