@@ -1,21 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-// The routing page: one module. Sources (streams on the network, and the
-// engines' own sends) on the left, players (Anyway Route engines) on the
-// right, a wire from a source to each player it feeds.
+// The routing page: one module. A crosspoint matrix, every channel on its
+// own: rows are Send (each stream's channels, each engine's inputs), columns
+// are Receive (each engine's outputs, each of its sends' channels).
 //
 // Three parts:
 // - pure functions, exported, with no DOM and no engine: reading the
 //   device core's answers (its AnywayDevice and AnywayEngine objects; the
 //   numbers are anyway-control-face's register, copied in page/numbers.json),
-//   the view built from what the devices say, and the calls a connection
+//   the view built from what the devices say, and the calls a click
 //   makes. page/tests/view.test.mjs tests them under Node;
 // - `Peer` and `Network`: one anyway-control-web engine (a live mirror) per
 //   Anyway device, each over its own WebSocket; no DOM, so a script can
 //   drive them too;
-// - `start()`, the browser part: it draws and takes taps, clicks, drags and
-//   keys. It runs only when there is a `document`.
+// - `start()`, the browser part: it draws and takes clicks, taps and keys. It runs only when there is a `document`.
 //
 // Strings from the network (names, addresses, reasons) are untrusted: they
 // go into the page only as text (textContent, setAttribute), never as markup.
@@ -950,34 +949,46 @@ export function eventList(peers, count = EVENTS_SHOWN) {
 // ---------------------------------------------------------------------
 // The view: what is drawn, from what the engines say.
 
-/** The two outputs a player plays on: output ports 1 and 2. */
-export const STEREO = Object.freeze([1, 2]);
-
 const isOutput = (port) => port && port.Direction === 2;
 
-/** The channel map a connection gives: stream channel 1 to output 1, 2 to 2. */
-export function stereoMap() {
-  return STEREO.map((ch) => [ch, { Direction: 2, Index: ch }]);
-}
+/** A subscription's map entry: stream channel `ch` played on output `index`. */
+export const toOutput = (ch, index) => [ch, { Direction: 2, Index: index }];
 
-/** Whether a map is exactly the stereo map. */
-function isStereoMap(map) {
-  if (!Array.isArray(map) || map.length !== 2) return false;
-  const want = new Set(["1:1", "2:2"]);
-  for (const [ch, port] of map) {
-    if (!isOutput(port) || !want.delete(`${ch}:${port.Index}`)) return false;
-  }
-  return want.size === 0;
+/** A send's map entry: its channel `k` carries input `index`. */
+export const fromInput = (k, index) => [k, { Direction: 1, Index: index }];
+
+/** The most channels a send carries (the engine refuses a ninth). */
+export const SEND_MAX_CHANNELS = 8;
+
+/** A channel map as text that does not depend on the entries' order, to compare two maps. */
+export function mapKey(map) {
+  return (Array.isArray(map) ? map : [])
+    .map(([ch, p]) => `${ch}:${p ? p.Direction : 0}:${p ? p.Index : 0}`)
+    .sort()
+    .join(",");
 }
 
 /**
- * A player's subscriptions on its stereo outputs: every input endpoint whose
- * map gives a stream channel to output 1 or 2, with its stream's name (the
- * device's state (AnywayDevice), else its adaptation data), its state and whether it
- * is turned on. Second paths (a redundant set's later endpoints) are left
- * out: they are the same subscription.
+ * An engine's ports: `{outputs, inputs}`, each `[{index, name}]` by index. A port without a
+ * name is "Out n" or "In n".
  */
-export function stereoSubscriptions(peer) {
+export function portsOf(peer) {
+  const ports = Array.isArray(peer.ports) ? peer.ports : [];
+  const list = (dir, word) =>
+    ports
+      .filter((p) => p && p.ID && p.ID.Direction === dir)
+      .map((p) => ({ index: p.ID.Index, name: p.Role || `${word} ${p.ID.Index}` }))
+      .sort((a, b) => a.index - b.index);
+  return { outputs: list(2, "Out"), inputs: list(1, "In") };
+}
+
+/**
+ * An engine's subscriptions: every input endpoint, with its stream's name (the device's state
+ * (AnywayDevice), else its adaptation data), its map, its state and whether it is turned on.
+ * Second paths (a redundant set's later endpoints) are left out: they are the same
+ * subscription, and the engine plays the first path's map.
+ */
+export function subscriptionsOf(peer) {
   const eps = Array.isArray(peer.endpoints) ? peer.endpoints : [];
   const states = new Map((peer.states ?? []).map((s) => [s.id, s]));
   const statuses = new Map(Array.isArray(peer.statuses) ? peer.statuses : []);
@@ -993,7 +1004,6 @@ export function stereoSubscriptions(peer) {
     if (e.Direction !== 1) continue;
     if (e.RedundantSetID && firstOfSet.get(e.RedundantSetID) !== e.IDInternal) continue;
     const map = Array.isArray(e.ChannelMap) ? e.ChannelMap : [];
-    if (!map.some(([, port]) => isOutput(port) && STEREO.includes(port.Index))) continue;
     const state = states.get(e.IDInternal) ?? null;
     const status = statuses.get(e.IDInternal) ?? null;
     const ad = parseAdaptation(e.AdaptationData);
@@ -1005,7 +1015,6 @@ export function stereoSubscriptions(peer) {
       name,
       destination,
       map,
-      stereo: isStereoMap(map),
       redundant: Boolean(e.RedundantSetID),
       state,
       status,
@@ -1017,14 +1026,27 @@ export function stereoSubscriptions(peer) {
   return out;
 }
 
-/** A player's output ports 1 and 2, by name, or null when it lacks one. */
-export function stereoOutputs(peer) {
-  const ports = Array.isArray(peer.ports) ? peer.ports : [];
-  const names = STEREO.map((i) => {
-    const p = ports.find((q) => q && isOutput(q.ID) && q.ID.Index === i);
-    return p ? p.Role || `Out ${i}` : null;
-  });
-  return names.every((n) => n !== null) ? names : null;
+/**
+ * An engine's sends: `[{id, name, inputs, fine}]`, `inputs` the input each channel carries
+ * (channel 1 first), `fine` its AnywayDevice send state (null when not read).
+ */
+export function sendsOf(peer) {
+  const eps = Array.isArray(peer.endpoints) ? peer.endpoints : [];
+  const states = new Map((peer.sendStates ?? []).map((s) => [s.id, s]));
+  return eps
+    .filter((e) => e.Direction === 2)
+    .map((e) => {
+      const map = (Array.isArray(e.ChannelMap) ? e.ChannelMap : []).slice().sort((a, b) => a[0] - b[0]);
+      const st = states.get(e.IDInternal) ?? null;
+      return {
+        id: e.IDInternal,
+        name: (st && st.name) || e.UserLabel || `Send ${e.IDInternal}`,
+        destination: st ? st.destination : "",
+        inputs: map.map(([, p]) => (p ? p.Index : 0)),
+        fine: st ? st.fine : null,
+      };
+    })
+    .sort((a, b) => a.id - b.id);
 }
 
 /**
@@ -1175,64 +1197,93 @@ export function playerStatus(sub, reachable) {
   return { kind: "unknown", words: "State unknown", reason: "its state has not been read yet" };
 }
 
-/** The order of a player's statuses, worst first, for a player with two subscriptions. */
-const WORST = ["unknown", "nosound", "dropouts", "silent", "playing"];
-
-/** The key of a source: its stream name and destination. */
+/** The key of a stream: its name and destination. */
 export function sourceKey(name, destination) {
   return `${name}\u0000${destination}`;
 }
 
+const SEP = "\u0001";
+/** A row's key: a stream's channel, or an engine's input. */
+export const streamRowKey = (stream, ch) => `s${SEP}${stream}${SEP}${ch}`;
+export const inputRowKey = (engine, index) => `i${SEP}${engine}${SEP}${index}`;
+/** A column's key: an engine's output, or a send's channel (`k` one past its last: a new one). */
+export const outputColKey = (engine, index) => `o${SEP}${engine}${SEP}${index}`;
+export const sendColKey = (engine, sendId, k) => `t${SEP}${engine}${SEP}${sendId}${SEP}${k}`;
+
+/** The value a person reads for one the engine does not know: a dash, never "unknown". */
+export const NONE = "—";
+
+/** A value as shown: one that starts "unknown" is a dash (its words stay for the tooltip). */
+export function shown(value) {
+  return typeof value === "string" && value.startsWith("unknown") ? NONE : value;
+}
+
+/** A send's state as a cell kind: sending plays; off is off; anything else is a problem. */
+function sendKind(fine, reachable) {
+  if (!reachable || fine === null || fine === undefined) return "unknown";
+  if (fine === 0) return "off";
+  return fine === 1 ? "playing" : "nosound";
+}
+
 /**
- * The view, from the peers (each a device as the page knows it: `{key,
- * url, served, reachable, identity, isAnyway, hasEngine, ports, endpoints,
- * statuses, states, sendStates, streamsSeen, clock, pending, error}`;
- * `isAnyway`: it has AnywayDevice; `hasEngine`: it has AnywayEngine too):
+ * A clock in one row: `{state, offset, rank, warning}`. State is one word (Leader, Follower,
+ * Locking, Free-run) or a dash; rank is "n/total" in its domain.
+ */
+export function clockSummary(p, ranking) {
+  const c = p.clock;
+  const none = { state: NONE, offset: NONE, rank: NONE, warning: "" };
+  if (!c || !p.reachable) return none;
+  const state =
+    c.role === 1 ? "Leader" : c.role === 2 ? (c.locked ? "Follower" : "Locking") : c.role === 3 ? "Free-run" : NONE;
+  const offset = c.role === 2 && (c.known & KNOWN.offset) !== 0 ? formatNs(c.offsetNs, true) : NONE;
+  const rank = ranking.byEngine.get(p.key);
+  const total = ranking.totals?.get(c.domain) ?? ranking.total;
+  return {
+    state,
+    offset,
+    rank: rank === undefined ? NONE : `${rank}/${total}`,
+    warning: (ranking.warnings.get(p.key) ?? []).join(" "),
+  };
+}
+
+/**
+ * The view, from the peers (each a device as the page knows it: `{key, url, served,
+ * reachable, identity, isAnyway, hasEngine, ports, endpoints, statuses, states, sendStates,
+ * streamsSeen, clock, pending, error}`; `isAnyway`: it has AnywayDevice; `hasEngine`: it has
+ * AnywayEngine too). Every channel is routed on its own (mono), as on a matrix mixer:
  *
- * - `sources`: every stream any engine sees announced, and every engine's
- *   send (a send and the stream it announces are one source, by name and
- *   destination), and a stream a player is connected to that no engine sees
- *   (`missing`), sorted by name;
- * - `players`: every peer that is an Anyway device, with its status;
- * - `wires`: one per player and source it plays, of the player's status
- *   `kind`: a player that is not playing has no "playing" wire;
- * - `clocks`: each engine's clock rows, its role, rank and quality, its clock's health after
- *   them (`settable`: the page can set its role); then each clock an engine follows that is
- *   no engine's, ranked, with how to set it by hand (`clockRanking`);
- * - `alerts`: every engine's alerts, fail first (`alertList`);
- * - `events`: the newest events of all the engines (`eventList`);
- * - `others`: AES70 devices found that are not Anyway devices (no AnywayDevice object).
+ * - `sends`: the rows, what can be sent, by device (`[{key, name, groups}]`): each engine's
+ *   inputs (a group of kind "inputs"), and every stream an engine sees announced or sends
+ *   (kind "stream"), under the engine that sends it or the address it comes from; a stream a
+ *   receive is connected to that no engine sees is under "Not seen" (`missing`). Each group's
+ *   `channels` are its rows (`{key, n, label, row}`; `row` says what the row is to a plan).
+ * - `receives`: the columns, what can receive, by engine (`[{key, name, blocks, ...}]`): its
+ *   outputs (a block of kind "outputs") and each of its sends' channels (kind "send"), with
+ *   one more column (`grow`) while the send has fewer than 8.
+ * - `routes`: `Map(rowKey → Map(colKey → {kind, words, reason}))`, every route on: a
+ *   subscription's map entries, of its state's kind (playing, dropouts, nosound, off,
+ *   unknown), and each send channel's input.
+ * - `clocks`: each engine's clock in one row (`summary`) and its rows of detail, then each
+ *   clock an engine follows that is no engine's;
+ * - `alerts`, `events`, `others` (AES70 devices found that are not Anyway devices).
  */
 export function buildView(peers) {
   const list = Array.isArray(peers) ? peers : [];
   const engines = list.filter((p) => p.isAnyway === true);
-  const sources = new Map();
-  const source = (name, destination) => {
+  engines.sort((a, b) => Number(Boolean(b.served)) - Number(Boolean(a.served)) || engineName(a).localeCompare(engineName(b)));
+  const streams = new Map();
+  const stream = (name, destination) => {
     const key = sourceKey(name, destination);
-    let s = sources.get(key);
+    let s = streams.get(key);
     if (!s) {
-      s = {
-        key,
-        name,
-        destination,
-        channels: null,
-        encoding: "",
-        sampleRate: 0,
-        hosts: [],
-        sendOf: null,
-        sendWords: "",
-        sending: null,
-        missing: false,
-        stereo: true,
-        feeds: 0,
-      };
-      sources.set(key, s);
+      s = { key, name, destination, channels: null, encoding: "", sampleRate: 0, hosts: [], sendOf: null, sendWords: "", missing: false, used: 0 };
+      streams.set(key, s);
     }
     return s;
   };
   for (const p of engines) {
     for (const st of p.streamsSeen ?? []) {
-      const s = source(st.name, st.destination);
+      const s = stream(st.name, st.destination);
       if (s.channels === null) {
         s.channels = st.channels;
         s.encoding = st.encoding;
@@ -1242,102 +1293,177 @@ export function buildView(peers) {
     }
   }
   for (const p of engines) {
-    const eps = Array.isArray(p.endpoints) ? p.endpoints : [];
-    for (const send of p.sendStates ?? []) {
-      const s = source(send.name, send.destination);
-      s.sendOf = engineName(p);
-      s.sendWords = SEND_WORDS[send.fine] ?? `state ${send.fine}`;
-      s.sending = send.fine === 1;
-      if (s.channels === null) {
-        const ep = eps.find((e) => e.IDInternal === send.id);
-        if (ep && Array.isArray(ep.ChannelMap)) s.channels = ep.ChannelMap.length;
-      }
+    for (const send of sendsOf(p)) {
+      if (!send.destination) continue;
+      const s = stream(send.name, send.destination);
+      s.sendOf = p;
+      s.sendWords = send.fine === null ? "" : (SEND_WORDS[send.fine] ?? `state ${send.fine}`);
+      if (s.channels === null) s.channels = send.inputs.length;
     }
   }
-  const players = [];
-  const wires = [];
+
+  const routes = new Map();
+  const route = (row, col, value) => {
+    let m = routes.get(row);
+    if (!m) routes.set(row, (m = new Map()));
+    m.set(col, value);
+  };
+  const receives = [];
   for (const p of engines) {
-    const outputs = stereoOutputs(p);
-    const subs = stereoSubscriptions(p).filter((s) => s.on);
-    const statuses = subs.map((s) => ({ sub: s, status: playerStatus(s, p.reachable) }));
-    let status;
-    if (!p.reachable) status = playerStatus(null, false);
-    else if (p.endpoints == null) status = { kind: "unknown", words: "State unknown", reason: "reading this engine" };
-    else if (!outputs && p.ports) status = { kind: "silent", words: "Cannot play stereo", reason: "it has fewer than two outputs" };
-    else if (statuses.length === 0) status = playerStatus(null, true);
-    else {
-      const worst = [...statuses].sort((a, b) => WORST.indexOf(a.status.kind) - WORST.indexOf(b.status.kind));
-      status = worst[0].status;
+    const { outputs, inputs } = portsOf(p);
+    const ready = p.reachable && Array.isArray(p.endpoints) && !p.endpointsStale;
+    const blocks = [];
+    if (outputs.length) {
+      blocks.push({
+        key: `${p.key}${SEP}outputs`,
+        kind: "outputs",
+        name: "Out",
+        channels: outputs.map((o) => ({
+          key: outputColKey(p.key, o.index),
+          n: o.index,
+          label: o.name,
+          col: { kind: "output", engine: p.key, index: o.index },
+        })),
+      });
     }
-    const plays = [...new Set(subs.map((s) => s.name))];
-    if (status.kind === "playing" && plays.length) status = { ...status, reason: plays.join(", ") };
+    for (const send of sendsOf(p)) {
+      const channels = send.inputs.map((input, i) => ({
+        key: sendColKey(p.key, send.id, i + 1),
+        n: i + 1,
+        label: String(i + 1),
+        col: { kind: "send", engine: p.key, sendId: send.id, k: i + 1 },
+      }));
+      if (send.inputs.length < SEND_MAX_CHANNELS) {
+        const k = send.inputs.length + 1;
+        channels.push({ key: sendColKey(p.key, send.id, k), n: k, label: "+", col: { kind: "send", engine: p.key, sendId: send.id, k, grow: true } });
+      }
+      const words = send.fine === null ? "" : (SEND_WORDS[send.fine] ?? `state ${send.fine}`);
+      blocks.push({ key: `${p.key}${SEP}send${SEP}${send.id}`, kind: "send", name: send.name, sendId: send.id, words, channels });
+      const kind = sendKind(send.fine, p.reachable);
+      send.inputs.forEach((input, i) => {
+        route(inputRowKey(p.key, input), sendColKey(p.key, send.id, i + 1), {
+          kind,
+          words: words || "state not read",
+          reason: `${send.name} channel ${i + 1}`,
+        });
+      });
+    }
     const notes = [];
-    const player = {
-      key: p.key,
-      name: engineName(p),
-      outputs: outputs ? outputs.join(" + ") : "",
-      canPlay: Boolean(outputs) && p.reachable,
-      status,
-      plays,
-      subscriptions: subs.map((s) => s.id),
-      orphans: orphanIds(p),
-      pending: p.pending ?? "",
-      error: p.error ?? "",
-      served: Boolean(p.served),
-      links: linkHealth(p),
-    };
-    players.push(player);
-    for (const { sub, status: st } of statuses) {
-      let matched = [...sources.values()].filter((s) => s.name === sub.name && !s.missing);
-      // Of two sources of one name, the one its stored description names (the engine keeps
+    for (const sub of subscriptionsOf(p)) {
+      let matched = [...streams.values()].filter((s) => s.name === sub.name && !s.missing);
+      // Of two streams of one name, the one its stored description names (the engine keeps
       // the description of what it hears).
       if (matched.length > 1 && sub.destination) {
         const exact = matched.filter((s) => s.destination === sub.destination);
         if (exact.length) matched = exact;
       }
       if (matched.length === 0) {
-        const s = source(sub.name, "");
+        const s = stream(sub.name, "");
         s.missing = true;
         matched = [s];
       }
-      // Still two: the engine plays one of them, and has not said which. One wire, marked so,
-      // to the first; never a player drawn playing two.
-      const ambiguous = matched.length > 1;
-      if (ambiguous) {
-        matched.sort((a, b) => a.destination.localeCompare(b.destination));
-        notes.push(`one of ${matched.length} sources named ${sub.name}: the page cannot tell which`);
-      }
-      if (sub.state && sub.state.flags & 64) notes.push(`another source carries its name; it stays with the one it hears`);
+      // Still two: the engine plays one of them and has not said which. The route is drawn on
+      // the first, and said so.
+      matched.sort((a, b) => a.destination.localeCompare(b.destination));
       const s = matched[0];
-      s.feeds += 1;
-      wires.push({
-        from: s.key,
-        to: p.key,
-        kind: p.reachable ? st.kind : "unknown",
-        subscription: sub.id,
-        name: sub.name,
-        ambiguous,
-      });
+      const status = sub.on ? playerStatus(sub, p.reachable) : { kind: p.reachable ? "off" : "unknown", words: "Off", reason: "turned off" };
+      let reason = status.reason;
+      if (matched.length > 1) reason += `; one of ${matched.length} streams named ${sub.name}: the page cannot tell which`;
+      if (sub.state && sub.state.flags & 64) reason += "; another stream carries its name";
+      for (const [ch, port] of sub.map) {
+        if (!isOutput(port)) continue;
+        s.used = Math.max(s.used, ch);
+        route(streamRowKey(s.key, ch), outputColKey(p.key, port.Index), { kind: status.kind, words: status.words, reason });
+      }
     }
-    if (notes.length) player.status = { ...status, reason: [status.reason, ...new Set(notes)].join("; ") };
+    const orphans = orphanIds(p);
+    if (orphans.length) notes.push(`${plural(orphans.length, "subscription", "subscriptions")} on no output`);
+    receives.push({
+      key: p.key,
+      name: engineName(p),
+      served: Boolean(p.served),
+      reachable: Boolean(p.reachable),
+      ready,
+      pending: p.pending ?? "",
+      error: p.error ?? "",
+      orphans,
+      notes,
+      links: linkHealth(p),
+      inputs,
+      blocks,
+    });
   }
+
+  // The rows, by device: each engine (its inputs, then the streams it sends), then each other
+  // address, then the streams no engine sees.
+  const devices = new Map();
+  const device = (key, name, order) => {
+    let d = devices.get(key);
+    if (!d) devices.set(key, (d = { key, name, order, groups: [] }));
+    return d;
+  };
+  engines.forEach((p, i) => {
+    const { inputs } = portsOf(p);
+    if (!inputs.length) return;
+    device(p.key, engineName(p), i).groups.push({
+      key: `${p.key}${SEP}inputs`,
+      kind: "inputs",
+      name: "Inputs",
+      detail: "",
+      title: `${engineName(p)}'s inputs`,
+      missing: false,
+      channels: inputs.map((x) => ({ key: inputRowKey(p.key, x.index), n: x.index, label: x.name, row: { kind: "input", engine: p.key, index: x.index } })),
+    });
+  });
   const named = new Map();
-  for (const s of sources.values()) if (!s.missing) named.set(s.name, (named.get(s.name) ?? 0) + 1);
-  for (const s of sources.values()) {
-    s.stereo = s.channels === null || s.channels >= 2;
-    s.shared = !s.missing && named.get(s.name) > 1;
-    s.detail = sourceDetail(s);
+  for (const s of streams.values()) if (!s.missing) named.set(s.name, (named.get(s.name) ?? 0) + 1);
+  const sorted = [...streams.values()].sort((a, b) => a.name.localeCompare(b.name) || a.destination.localeCompare(b.destination));
+  for (const s of sorted) {
+    let d;
+    if (s.missing) d = device("\u0002missing", "Not seen", engines.length + 2);
+    else if (s.sendOf) d = device(s.sendOf.key, engineName(s.sendOf), engines.indexOf(s.sendOf));
+    else {
+      const host = s.hosts[0] || "";
+      d = device(`\u0002host${SEP}${host}`, host || NONE, engines.length);
+    }
+    const count = Math.max(s.channels ?? 0, s.used, s.channels === null ? 1 : 0);
+    const shared = !s.missing && named.get(s.name) > 1;
+    const facts = [];
+    if (s.channels !== null) facts.push(`${s.channels} ch`);
+    if (s.encoding) facts.push(s.encoding);
+    if (s.sampleRate) facts.push(`${s.sampleRate / 1000} kHz`);
+    const title = [s.name];
+    if (s.missing) title.push("not seen on the network");
+    if (s.destination) title.push(s.destination);
+    if (s.hosts.length) title.push(`from ${s.hosts.join(", ")}`);
+    if (s.sendWords) title.push(s.sendWords);
+    if (shared) title.push("another stream has this name: an engine finds a stream by its name, and picks either");
+    d.groups.push({
+      key: s.key,
+      kind: "stream",
+      name: s.name,
+      detail: facts.join(" "),
+      title: title.join(" · "),
+      missing: s.missing,
+      shared,
+      sending: s.sendOf ? s.sendWords === SEND_WORDS[1] : null,
+      channels: Array.from({ length: count }, (_, i) => ({
+        key: streamRowKey(s.key, i + 1),
+        n: i + 1,
+        label: String(i + 1),
+        row: { kind: "stream", name: s.name, channel: i + 1 },
+      })),
+    });
   }
-  const sorted = [...sources.values()].sort(
-    (a, b) => a.name.localeCompare(b.name) || a.destination.localeCompare(b.destination),
-  );
-  players.sort((a, b) => Number(b.served) - Number(a.served) || a.name.localeCompare(b.name));
+  const sends = [...devices.values()].sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+
   const ranking = clockRanking(engines);
   const clocks = engines.map((p) => ({
     key: p.key,
     name: engineName(p),
     settable: p.reachable && p.clock !== null && p.clock !== undefined && p.hasEngine !== false,
     role: p.clock ? clockRole(p.clock) : "auto",
+    summary: clockSummary(p, ranking),
     rows: [
       ...clockRows(p.clock, p.reachable, !(p.unsupported ?? []).includes("clock")),
       ...clockRankRows(p, ranking),
@@ -1356,15 +1482,15 @@ export function buildView(peers) {
   const alerts = alertList(engines);
   const events = eventList(engines);
   return {
-    sources: sorted,
-    players,
-    wires,
+    sends,
+    receives,
+    routes,
     clocks,
     others,
     alerts,
     events,
-    alertsNote: listNote(alerts.length, notReported(engines, "alerts"), "No alerts.", "Alerts"),
-    eventsNote: listNote(events.length, notReported(engines, "events"), "No events yet.", "Events"),
+    alertsNote: listNote(alerts.length, notReported(engines, "alerts"), NONE, "Alerts"),
+    eventsNote: listNote(events.length, notReported(engines, "events"), NONE, "Events"),
   };
 }
 
@@ -1372,29 +1498,11 @@ function engineName(p) {
   return (p.identity && p.identity.name) || p.foundName || p.key;
 }
 
-/** A source's line under its name. */
-function sourceDetail(s) {
-  if (s.missing) return "not seen on the network";
-  const parts = [];
-  if (s.sendOf) parts.push(`${s.sendOf}'s inputs, ${s.sendWords}`);
-  if (s.channels !== null) {
-    let fmt = `${s.channels} ch`;
-    if (s.encoding) fmt += ` ${s.encoding}`;
-    if (s.sampleRate) fmt += ` ${s.sampleRate / 1000} kHz`;
-    parts.push(fmt);
-  }
-  if (!s.sendOf && s.hosts.length) parts.push(`from ${s.hosts.join(", ")}`);
-  if (!s.stereo) parts.push("mono: not playable in this version");
-  // A subscription names a stream by its name alone: of two, the engine picks.
-  if (s.shared) parts.push("another source has this name: a player picks either");
-  return parts.join(" · ");
-}
-
 // ---------------------------------------------------------------------
-// What a connection does, as AES70 calls on the player's transport object.
+// What a click does, as AES70 calls on the engine's transport object.
 
-/** A new subscription to `name` on the stereo outputs, turned on. */
-export function newSubscription(name) {
+/** A new subscription to `name` with the map `map`, turned on. */
+export function newSubscription(name, map) {
   return {
     IDInternal: 0,
     IDExternal: [],
@@ -1404,7 +1512,7 @@ export function newSubscription(name) {
     StreamModeCapabilityIDs: [],
     ClockONo: 0,
     ChannelMapDynamic: true,
-    ChannelMap: stereoMap(),
+    ChannelMap: map,
     AlignmentLevel: 0,
     CurrentStreamMode: { FrameFormat: 0, EncodingType: "", SamplingRate: 0, ChannelCount: 0, PacketTime: 0 },
     SecurityType: 0,
@@ -1416,54 +1524,83 @@ export function newSubscription(name) {
 
 /** Why a stream name cannot be given to an engine, or "". */
 export function nameProblem(name) {
-  if (typeof name !== "string" || name.trim() === "") return "the source has no name";
+  if (typeof name !== "string" || name.trim() === "") return "the stream has no name";
   // eslint-disable-next-line no-control-regex
-  if (/[\u0000-\u001f\u007f]/.test(name)) return "the source's name holds a control character";
-  if (Array.from(name).length > 255) return "the source's name is longer than 255 characters";
+  if (/[\u0000-\u001f\u007f]/.test(name)) return "the stream's name holds a control character";
+  if (Array.from(name).length > 255) return "the stream's name is longer than 255 characters";
   return "";
 }
 
+const NOT_READ = "this engine has not been read yet; try again in a moment";
+const STALE = "this engine's state is being read again; try again in a moment";
+
 /**
- * The calls that make a player play the stream `name` on its outputs 1 and
- * 2, replacing what it played there: `{ops: [{method, args}]}` or
- * `{error}`. One subscription there (with one path) is pointed at the new
- * stream, given the stereo map if it has another, and turned on; with none,
- * one is added; with more, or one of two paths, they are removed and one is
- * added.
+ * The calls that turn one route on or off on an engine: stream `name`'s channel `channel`
+ * played on output `output`. `{ops: [{method, args}]}` (empty when there is nothing to do) or
+ * `{error}`.
+ *
+ * On: the engine's subscription to that stream (the one that has the output already, else one
+ * turned on, else any) gets the entry in its map, in place of whatever that output played in
+ * it, and is turned on; with none, one is added with that entry alone. The subscription that
+ * held the output before (another stream's) loses it, after, so the output is never silent
+ * longer than the engine takes; left with no output, it is removed: the page emptied it. Off:
+ * the entry is taken out; a subscription left with no output is removed.
  */
-export function connectPlan(peer, name) {
+export function routePlan(peer, { name, channel, output }, on) {
   const problem = nameProblem(name);
   if (problem) return { error: problem };
   if (!Array.isArray(peer.endpoints)) return { error: NOT_READ };
   if (peer.endpointsStale) return { error: STALE };
-  if (!stereoOutputs(peer)) return { error: "this player has fewer than two outputs" };
-  const subs = stereoSubscriptions(peer);
-  // A subscription that plays on no output at all is left alone: the engine keeps no mark of
-  // who made one (its description has no field for it), so it may be another controller's,
-  // made a moment ago and given its outputs next.
-  const ops = [];
-  if (subs.length === 1 && !subs[0].redundant) {
-    const s = subs[0];
-    if (s.name !== name) ops.push({ method: "SetEndpointAdaptationData", args: [s.id, streamAdaptation(name)] });
-    if (!s.stereo) ops.push({ method: "SetEndpointChannelMap", args: [s.id, stereoMap()] });
-    // Turned on whatever it was: enabling one that is on changes nothing.
-    ops.push({ method: "ApplyEndpointCommand", args: [s.id, "Start"] });
-    return { ops };
+  if (!Number.isInteger(channel) || channel < 1 || channel > 64) return { error: "no such channel" };
+  if (!portsOf(peer).outputs.some((o) => o.index === output)) return { error: "this engine has no such output" };
+  const subs = subscriptionsOf(peer);
+  const at = ([, p]) => isOutput(p) && p.Index === output;
+  const without = (map) => map.filter((e) => !at(e));
+  const exact = (s) => s.map.some((e) => e[0] === channel && at(e));
+  const shrink = (s, rest) =>
+    rest.length ? { method: "SetEndpointChannelMap", args: [s.id, rest] } : { method: "DeleteEndpoint", args: [s.id] };
+  if (!on) {
+    const s = subs.find((x) => x.name === name && exact(x));
+    if (!s) return { error: "that route is not there" };
+    return { ops: [shrink(s, s.map.filter((e) => !(e[0] === channel && at(e))))] };
   }
-  // `route`: the removal of what the player played, said if the AddEndpoint after it fails.
-  for (const s of subs) ops.push({ method: "DeleteEndpoint", args: [s.id], route: true });
-  ops.push({ method: "AddEndpoint", args: [newSubscription(name), "Running"] });
+  const holder = subs.find((s) => s.map.some(at)) ?? null;
+  if (holder && holder.name === name && exact(holder) && holder.on) return { ops: [] };
+  const mine = subs.filter((s) => s.name === name);
+  const target = holder && holder.name === name ? holder : (mine.find((s) => s.on) ?? mine[0] ?? null);
+  const ops = [];
+  if (target) {
+    ops.push({ method: "SetEndpointChannelMap", args: [target.id, [...without(target.map), toOutput(channel, output)]] });
+    if (!target.on) ops.push({ method: "ApplyEndpointCommand", args: [target.id, "Start"] });
+  } else {
+    ops.push({ method: "AddEndpoint", args: [newSubscription(name, [toOutput(channel, output)]), "Running"] });
+  }
+  if (holder && holder !== target) ops.push(shrink(holder, without(holder.map)));
   return { ops };
 }
 
-const NOT_READ = "this player has not been read yet; try again in a moment";
-const STALE = "this player's state is being read again; try again in a moment";
+/**
+ * The calls that make send `sendId`'s channel `k` carry input `input`: `{ops}` or `{error}`.
+ * `k` one past its last channel adds a channel (at most 8).
+ */
+export function pickPlan(peer, sendId, k, input) {
+  if (!Array.isArray(peer.endpoints)) return { error: NOT_READ };
+  if (peer.endpointsStale) return { error: STALE };
+  const e = peer.endpoints.find((x) => x.Direction === 2 && x.IDInternal === sendId);
+  if (!e) return { error: "that send is gone" };
+  if (!portsOf(peer).inputs.some((x) => x.index === input)) return { error: "this engine has no such input" };
+  const map = (Array.isArray(e.ChannelMap) ? e.ChannelMap : []).slice().sort((a, b) => a[0] - b[0]);
+  if (!Number.isInteger(k) || k < 1 || k > map.length + 1) return { error: "no such channel" };
+  if (k > SEND_MAX_CHANNELS) return { error: `a send carries at most ${SEND_MAX_CHANNELS} channels` };
+  const next = [...map.filter(([ch]) => ch !== k), fromInput(k, input)].sort((a, b) => a[0] - b[0]);
+  if (mapKey(next) === mapKey(map)) return { ops: [] };
+  return { ops: [{ method: "SetEndpointChannelMap", args: [sendId, next] }] };
+}
 
 /**
- * A player's subscriptions that play on no output at all (their channel map empty; a second
+ * An engine's subscriptions that play on no output at all (their channel map empty; a second
  * path's is not its own, so it is left out): made by a controller that has not given them
- * outputs yet, or left when another took their outputs. Shown, and removed only when the
- * person asks (orphanPlan).
+ * outputs yet. Shown, and removed only when the person asks (orphanPlan).
  */
 export function orphanIds(peer) {
   const eps = Array.isArray(peer.endpoints) ? peer.endpoints : [];
@@ -1504,20 +1641,11 @@ export function planShown(endpoints, ops, before) {
       case "SetEndpointAdaptationData":
         return byId.has(id) && named(byId.get(id)) === named({ AdaptationData: value });
       case "SetEndpointChannelMap":
-        return byId.has(id) && JSON.stringify(byId.get(id).ChannelMap) === JSON.stringify(value);
+        return byId.has(id) && mapKey(byId.get(id).ChannelMap) === mapKey(value);
       default:
         return true; // a Start changes the statuses only
     }
   });
-}
-
-/** The calls that stop a player playing `name`: its subscriptions to it removed. */
-export function disconnectPlan(peer, name) {
-  if (!Array.isArray(peer.endpoints)) return { error: NOT_READ };
-  if (peer.endpointsStale) return { error: STALE };
-  const subs = stereoSubscriptions(peer).filter((s) => s.name === name);
-  if (subs.length === 0) return { error: "it does not play that source" };
-  return { ops: subs.map((s) => ({ method: "DeleteEndpoint", args: [s.id] })) };
 }
 
 /** An IPv4 address's four numbers, or null. */
@@ -2339,29 +2467,26 @@ export class Network {
   }
 
   async runNow(peer, makePlan, pending) {
-    if (!peer.reachable) throw new Error("the page cannot reach that player now");
+    if (!peer.reachable) throw new Error("the page cannot reach that engine now");
     const plan = makePlan(peer.snapshot());
     if (plan.error) throw new Error(plan.error);
     peer.pending = pending;
     peer.error = "";
     this.onChange();
     const before = new Set((peer.endpoints ?? []).map((e) => e.IDInternal));
-    let removed = false;
     try {
-      for (const op of plan.ops) {
-        await peer.call(op.method, op.args);
-        if (op.route) removed = true;
-      }
+      for (const op of plan.ops) await peer.call(op.method, op.args);
       // The next plan is made from endpoints that show all this one did, whenever their change
       // comes (before the last answer or after it). If they do not in time, none is made.
-      const shown = await peer.untilEndpoints((eps) => planShown(eps, plan.ops, before), this.settleMs);
-      if (!shown) {
-        peer.settleMissed += 1;
-        peer.error = STILL_WAITING;
+      if (plan.ops.length) {
+        const shown = await peer.untilEndpoints((eps) => planShown(eps, plan.ops, before), this.settleMs);
+        if (!shown) {
+          peer.settleMissed += 1;
+          peer.error = STILL_WAITING;
+        }
       }
     } catch (err) {
       peer.error = refusalText(err && err.message);
-      if (removed) peer.error += "; the old route was removed, so it plays nothing now";
       throw err;
     } finally {
       peer.pending = "";
@@ -2371,17 +2496,42 @@ export class Network {
     }
   }
 
-  /** Makes player `playerKey` play the source named `name`. */
-  connect(playerKey, name) {
-    const peer = this.peer(playerKey);
-    if (!peer || !peer.reachable) return Promise.reject(new Error("the page cannot reach that player now"));
-    return this.run(peer, (snap) => connectPlan(snap, name), `connecting ${name}`);
+  /** The peer of engine `key`, or a refusal when the page cannot reach it. */
+  reach(key) {
+    const peer = this.peer(key);
+    if (!peer || !peer.reachable) throw new Error("the page cannot reach that engine now");
+    return peer;
   }
 
-  /** Removes those of player `playerKey`'s subscriptions `ids` that still play on no output. */
-  removeOrphans(playerKey, ids) {
-    const peer = this.peer(playerKey);
-    if (!peer || !peer.reachable) return Promise.reject(new Error("the page cannot reach that player now"));
+  /**
+   * Turns one route on engine `key` on or off: `route` is `{name, channel, output}`, stream
+   * `name`'s channel played on output `output` (routePlan).
+   */
+  route(key, route, on) {
+    let peer;
+    try {
+      peer = this.reach(key);
+    } catch (e) {
+      return Promise.reject(e);
+    }
+    return this.run(peer, (snap) => routePlan(snap, route, on), `${route.name} ${route.channel} → ${route.output}`);
+  }
+
+  /** Makes send `sendId`'s channel `k` on engine `key` carry input `input` (pickPlan). */
+  pick(key, sendId, k, input) {
+    let peer;
+    try {
+      peer = this.reach(key);
+    } catch (e) {
+      return Promise.reject(e);
+    }
+    return this.run(peer, (snap) => pickPlan(snap, sendId, k, input), `input ${input} → send channel ${k}`);
+  }
+
+  /** Removes those of engine `key`'s subscriptions `ids` that still play on no output. */
+  removeOrphans(key, ids) {
+    const peer = this.peer(key);
+    if (!peer || !peer.reachable) return Promise.reject(new Error("the page cannot reach that engine now"));
     return this.run(peer, (snap) => orphanPlan(snap, ids), "removing subscriptions that play on no output");
   }
 
@@ -2416,13 +2566,6 @@ export class Network {
     }
   }
 
-  /** Stops player `playerKey` playing the source named `name`. */
-  disconnect(playerKey, name) {
-    const peer = this.peer(playerKey);
-    if (!peer || !peer.reachable) return Promise.reject(new Error("the page cannot reach that player now"));
-    return this.run(peer, (snap) => disconnectPlan(snap, name), `disconnecting ${name}`);
-  }
-
   wake() {
     for (const p of this.peers.values()) p.wake();
   }
@@ -2431,58 +2574,86 @@ export class Network {
 // ---------------------------------------------------------------------
 // The browser part.
 
-const MARKS = { playing: "●", dropouts: "≈", nosound: "!", silent: "○", unknown: "?" };
+/** Whether a row can be routed to a column: a stream to an output, an input to its own engine's send. */
+export function routable(row, col) {
+  if (!row || !col) return false;
+  if (row.kind === "stream") return col.kind === "output";
+  return row.kind === "input" && col.kind === "send" && row.engine === col.engine;
+}
+
+/** The link's state in one word. */
+const LINK_WORDS = { live: "Live", waiting: "Lost", closed: "Closed", connecting: "Connecting" };
+
+/** Below this width the matrix gives way to one list per engine (a select per channel). */
+const NARROW = "(max-width: 699px)";
 
 function start() {
   const $ = (id) => document.getElementById(id);
   const ui = {
     link: $("link"),
     linkText: $("link-text"),
-    hint: $("hint"),
-    routing: $("routing"),
-    sources: $("sources"),
-    players: $("players"),
-    wires: $("wires"),
+    status: $("status"),
+    matrix: $("matrix"),
+    lists: $("lists"),
+    emptyRouting: $("empty-routing"),
+    orphans: $("orphans"),
     clocks: $("clocks"),
+    alerts: $("alerts"),
+    emptyAlerts: $("empty-alerts"),
+    events: $("events"),
+    eventsCount: $("events-count"),
+    emptyEvents: $("empty-events"),
     others: $("others"),
     skipped: $("skipped"),
-    emptySources: $("empty-sources"),
-    emptyPlayers: $("empty-players"),
     dialog: $("confirm"),
     dialogText: $("confirm-text"),
-    sourceTemplate: $("source-template"),
-    playerTemplate: $("player-template"),
-    clockTemplate: $("clock-template"),
-    alerts: $("alerts"),
-    events: $("events"),
-    emptyAlerts: $("empty-alerts"),
-    emptyEvents: $("empty-events"),
   };
   const now = () => performance.now();
+  const narrow = typeof window.matchMedia === "function" ? window.matchMedia(NARROW) : { matches: false };
   let network = null;
-  let view = {
-    sources: [],
-    players: [],
-    wires: [],
-    clocks: [],
-    others: [],
-    alerts: [],
-    events: [],
-    alertsNote: "",
-    eventsNote: "",
-  };
-  let selected = null; // a source key
+  let view = null;
   let drawQueued = false;
-  let drag = null;
-  let suppressClick = false;
-  const sourceEls = new Map();
-  const playerEls = new Map();
-  const clockEls = new Map();
-  const alertEls = new Map();
-  const eventEls = new Map();
+  // What is folded, by group key: rows (a device or a stream) and columns (an engine).
+  const folded = new Set(load());
+  const opened = new Set(); // clocks whose details are shown
+  let shape = "";
+  // Each cell's button, by "row\u0003col"; each row and column by key.
+  let cells = new Map();
+  let rows = new Map();
+  let cols = new Map();
 
-  const say = (text) => {
-    if (ui.hint.textContent !== text) ui.hint.textContent = text;
+  function load() {
+    try {
+      const v = JSON.parse(localStorage.getItem("anyway-route-folded") || "[]");
+      return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+    } catch {
+      return [];
+    }
+  }
+  function save() {
+    try {
+      localStorage.setItem("anyway-route-folded", JSON.stringify([...folded]));
+    } catch {
+      // private browsing: folds last for this visit only
+    }
+  }
+
+  const say = (t) => {
+    if (ui.status.textContent !== t) ui.status.textContent = t;
+  };
+  const text = (el, t) => {
+    const v = t ?? "";
+    if (el.textContent !== v) el.textContent = v;
+  };
+  const attr = (el, name, v) => {
+    if (v === null || v === undefined) el.removeAttribute(name);
+    else if (el.getAttribute(name) !== v) el.setAttribute(name, v);
+  };
+  const el = (tag, cls, t) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (t !== undefined) e.textContent = t;
+    return e;
   };
 
   function queueDraw() {
@@ -2494,479 +2665,584 @@ function start() {
     });
   }
 
-  // --- lists, kept by key so that focus stays where it was
+  // --- the matrix
 
-  function keep(container, els, items, make, update) {
-    const seen = new Set();
-    let before = container.firstElementChild;
-    for (const item of items) {
-      let el = els.get(item.key);
-      if (!el) {
-        el = make(item);
-        els.set(item.key, el);
+  /** The columns as drawn: an engine folded is one column standing for all of its own. */
+  function columnsOf(v) {
+    const out = [];
+    for (const d of v.receives) {
+      const all = d.blocks.flatMap((b) => b.channels);
+      if (folded.has(`c:${d.key}`)) out.push({ key: `c:${d.key}`, device: d, fold: all, block: null });
+      else for (const b of d.blocks) for (const c of b.channels) out.push({ key: c.key, device: d, block: b, ch: c });
+    }
+    return out;
+  }
+
+  /** The rows as drawn: headers for each device and stream, a row per channel of what is open. */
+  function rowsOf(v) {
+    const out = [];
+    for (const d of v.sends) {
+      const dKey = `r:${d.key}`;
+      const dFold = folded.has(dKey);
+      out.push({ type: "device", key: dKey, name: d.name, fold: dFold ? d.groups.flatMap((g) => g.channels) : null });
+      if (dFold) continue;
+      for (const g of d.groups) {
+        const gKey = `r:${d.key}\u0001${g.key}`;
+        const gFold = folded.has(gKey);
+        out.push({ type: "group", key: gKey, group: g, fold: gFold ? g.channels : null });
+        if (gFold) continue;
+        for (const c of g.channels) out.push({ type: "channel", key: c.key, group: g, ch: c });
       }
-      update(el, item);
-      seen.add(item.key);
-      if (el !== before) container.insertBefore(el, before);
-      else before = before.nextElementSibling;
-      before = el.nextElementSibling;
     }
-    for (const [key, el] of els) {
-      if (!seen.has(key)) {
-        el.remove();
-        els.delete(key);
+    return out;
+  }
+
+  function routeAt(rowKey, colKey) {
+    const m = view.routes.get(rowKey);
+    return m ? (m.get(colKey) ?? null) : null;
+  }
+
+  function anyRoute(rowChannels, colChannels) {
+    for (const r of rowChannels) {
+      const m = view.routes.get(r.key);
+      if (!m) continue;
+      for (const c of colChannels) if (m.has(c.key)) return true;
+    }
+    return false;
+  }
+
+  function foldButton(key, label, title) {
+    const b = el("button", "fold");
+    b.type = "button";
+    b.dataset.fold = key;
+    b.setAttribute("aria-expanded", folded.has(key) ? "false" : "true");
+    b.append(el("span", "chev", folded.has(key) ? "▸" : "▾"), el("span", "fold-name", label));
+    if (title) b.title = title;
+    return b;
+  }
+
+  function buildMatrix(v, columns, rowList) {
+    const table = ui.matrix;
+    cells = new Map();
+    rows = new Map();
+    cols = new Map();
+    const thead = el("thead");
+    const h1 = el("tr", "h-device");
+    const h2 = el("tr", "h-block");
+    const h3 = el("tr", "h-channel");
+    // The corner, one cell a row (a cell spanning rows would not stay put when the headers stick).
+    const corner = (cls, t) => {
+      const th = el("th", `corner ${cls}`);
+      if (t) th.append(el("span", "axis", t));
+      return th;
+    };
+    h1.append(corner("c1", ""));
+    h2.append(corner("c2", "Receive →"));
+    h3.append(corner("c3", "Send ↓"));
+    for (const d of v.receives) {
+      const fold = folded.has(`c:${d.key}`);
+      const span = fold ? 1 : d.blocks.reduce((n, b) => n + b.channels.length, 0);
+      if (span === 0) continue;
+      const th = el("th", "device");
+      th.colSpan = span;
+      th.scope = "colgroup";
+      th.dataset.engine = d.key;
+      th.append(foldButton(`c:${d.key}`, d.name));
+      h1.append(th);
+      if (fold) {
+        const a = el("th", "blk");
+        const b = el("th", "ch folded");
+        b.dataset.col = `c:${d.key}`;
+        h2.append(a);
+        h3.append(b);
+        continue;
+      }
+      for (const blk of d.blocks) {
+        const th2 = el("th", `blk ${blk.kind}`);
+        th2.append(el("span", "b", blk.name));
+        th2.colSpan = blk.channels.length;
+        th2.scope = "colgroup";
+        if (blk.words) th2.title = `${blk.name}: ${blk.words}`;
+        h2.append(th2);
+        for (const c of blk.channels) {
+          const th3 = el("th", `ch${c.col.grow ? " grow" : ""}`);
+          th3.scope = "col";
+          th3.dataset.col = c.key;
+          th3.title = c.col.grow ? `${blk.name}: add channel ${c.n}` : `${d.name} · ${blk.kind === "outputs" ? c.label : `${blk.name} ${c.n}`}`;
+          th3.append(el("span", "v", c.label));
+          h3.append(th3);
+        }
       }
     }
-  }
-
-  const text = (el, t) => {
-    const v = t ?? "";
-    if (el.textContent !== v) el.textContent = v;
-  };
-
-  function makeSource(item) {
-    const li = ui.sourceTemplate.content.firstElementChild.cloneNode(true);
-    const button = li.querySelector(".card");
-    button.addEventListener("click", () => {
-      if (suppressClick) return;
-      tapSource(li.dataset.key);
-    });
-    button.addEventListener("pointerdown", (ev) => startDrag(ev, li));
-    li.dataset.key = item.key;
-    return li;
-  }
-
-  function updateSource(li, s) {
-    const button = li.querySelector(".card");
-    text(li.querySelector(".name"), s.name);
-    text(li.querySelector(".detail"), s.detail);
-    const feeds = s.feeds === 0 ? "feeds no player" : s.feeds === 1 ? "feeds 1 player" : `feeds ${s.feeds} players`;
-    text(li.querySelector(".feeds"), feeds);
-    li.dataset.missing = s.missing ? "yes" : "no";
-    li.dataset.sending = s.sending === false ? "no" : "yes";
-    const playable = s.stereo && !s.missing;
-    button.disabled = !playable;
-    button.setAttribute("aria-pressed", selected === s.key ? "true" : "false");
-    li.classList.toggle("selected", selected === s.key);
-  }
-
-  function makePlayer(item) {
-    const li = ui.playerTemplate.content.firstElementChild.cloneNode(true);
-    li.dataset.key = item.key;
-    li.querySelector(".card").addEventListener("click", () => tapPlayer(li.dataset.key));
-    li.querySelector(".remove-orphans").addEventListener("click", () => askRemoveOrphans(li.dataset.key));
-    return li;
-  }
-
-  function updatePlayer(li, p) {
-    const card = li.querySelector(".card");
-    text(li.querySelector(".name"), p.name);
-    text(li.querySelector(".detail"), p.outputs ? `plays on ${p.outputs}` : "");
-    text(li.querySelector(".mark"), MARKS[p.status.kind] ?? "?");
-    text(li.querySelector(".words"), p.status.words);
-    text(li.querySelector(".reason"), p.pending ? `${p.status.reason} — ${p.pending}…` : p.status.reason);
-    li.dataset.status = p.status.kind;
-    li.classList.toggle("target", selected !== null && p.canPlay);
-    // Not `disabled`: a player the page cannot use stays in the Tab order, so its state can be read.
-    if (p.canPlay) card.removeAttribute("aria-disabled");
-    else card.setAttribute("aria-disabled", "true");
-    // One Disconnect per source played, each named.
-    const box = li.querySelector(".disconnects");
-    const names = p.canPlay ? p.plays : [];
-    while (box.children.length > names.length) box.lastElementChild.remove();
-    while (box.children.length < names.length) {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "disconnect small";
-      b.addEventListener("click", () => askDisconnect(li.dataset.key, b.dataset.name));
-      box.append(b);
+    thead.append(h1, h2, h3);
+    const tbody = el("tbody");
+    const width = columns.length;
+    for (const r of rowList) {
+      const tr = el("tr", r.type);
+      const th = el("th", "rh");
+      th.scope = "row";
+      if (r.type === "device") {
+        th.append(foldButton(r.key, r.name));
+      } else if (r.type === "group") {
+        const g = r.group;
+        const b = foldButton(r.key, g.name, g.title);
+        if (g.detail) b.append(el("span", "detail", g.detail));
+        if (g.missing) b.append(el("span", "flag", "not seen"));
+        if (g.shared) b.append(el("span", "flag", "≡"));
+        th.append(b);
+        tr.dataset.kind = g.kind;
+      } else {
+        th.append(el("span", "label", r.ch.label));
+        th.title = r.group.kind === "inputs" ? r.ch.label : `${r.group.name} · channel ${r.ch.n}`;
+        th.dataset.row = r.key;
+        rows.set(r.key, r);
+      }
+      tr.append(th);
+      if (r.type !== "channel" && !r.fold) {
+        const td = el("td", "rule");
+        td.colSpan = Math.max(1, width);
+        tr.append(td);
+      } else {
+        for (const c of columns) {
+          const td = el("td");
+          td.dataset.col = c.key;
+          if (r.type !== "channel" || c.fold) {
+            td.className = "sum";
+            td.dataset.rows = r.key;
+          } else if (routable(r.ch.row, c.ch.col)) {
+            const b = el("button", "x");
+            b.type = "button";
+            b.dataset.row = r.key;
+            b.dataset.col = c.key;
+            td.append(b);
+            cells.set(`${r.key}\u0003${c.key}`, b);
+          } else td.className = "na";
+          tr.append(td);
+        }
+      }
+      tbody.append(tr);
     }
-    names.forEach((name, i) => {
-      const b = box.children[i];
-      b.dataset.name = name;
-      text(b, names.length === 1 ? "Disconnect" : `Disconnect ${name}`);
-      b.setAttribute("aria-label", `Disconnect ${name} from ${p.name}`);
-    });
-    const orphans = li.querySelector(".orphans");
-    const n = p.canPlay ? p.orphans.length : 0;
-    orphans.hidden = n === 0;
-    text(
-      li.querySelector(".orphans-text"),
-      n === 1 ? "1 subscription here plays on no output." : `${n} subscriptions here play on no output.`,
-    );
-    li.querySelector(".remove-orphans").setAttribute(
-      "aria-label",
-      `Remove the ${n === 1 ? "subscription" : `${n} subscriptions`} on ${p.name} that play on no output`,
-    );
-    text(li.querySelector(".error"), p.error ? `Not done: ${p.error}.` : "");
-    const links = li.querySelector(".links");
-    links.hidden = p.links.length === 0;
-    keep(links, linkEls(li), p.links, makeLink, updateLink);
-    card.setAttribute(
-      "aria-label",
-      `${p.name}${p.outputs ? `, ${p.outputs}` : ""}: ${p.status.words}, ${p.status.reason}`,
-    );
+    for (const c of columns) cols.set(c.key, c);
+    table.replaceChildren(thead, tbody);
   }
 
-  // Each player's link rows, by player element.
-  const linkMaps = new WeakMap();
-  function linkEls(li) {
-    let m = linkMaps.get(li);
-    if (!m) {
-      m = new Map();
-      linkMaps.set(li, m);
+  function updateMatrix(columns, rowList) {
+    for (const [k, b] of cells) {
+      const [rk, ck] = k.split("\u0003");
+      const r = rows.get(rk);
+      const c = cols.get(ck);
+      const route = routeAt(rk, ck);
+      const d = deviceOf(c);
+      attr(b, "data-kind", route ? route.kind : null);
+      attr(b, "aria-pressed", route ? "true" : "false");
+      const usable = d.ready && !d.pending;
+      attr(b, "aria-disabled", usable ? null : "true");
+      const what = cellWords(r, c);
+      const state = route ? `on, ${route.words.toLowerCase()}${route.reason && route.kind !== "playing" ? ` (${route.reason})` : ""}` : "off";
+      attr(b, "aria-label", `${what}: ${state}`);
+      b.title = `${what}\n${route ? `${route.words}${route.reason ? ` · ${route.reason}` : ""}` : "—"}`;
     }
-    return m;
-  }
-
-  function makeLink() {
-    const row = document.createElement("li");
-    row.className = "link-health";
-    const grade = document.createElement("span");
-    grade.className = "grade";
-    const name = document.createElement("span");
-    name.className = "link-name";
-    const detail = document.createElement("span");
-    detail.className = "link-detail";
-    row.append(grade, " ", name, " ", detail);
-    return row;
-  }
-
-  function updateLink(row, l) {
-    row.dataset.grade = l.grade;
-    text(row.querySelector(".grade"), l.words);
-    text(row.querySelector(".link-name"), l.name);
-    text(row.querySelector(".link-detail"), l.detail);
-  }
-
-  function makeAlert() {
-    const row = document.createElement("li");
-    row.className = "alert";
-    const level = document.createElement("span");
-    level.className = "level";
-    const what = document.createElement("span");
-    what.className = "what";
-    const when = document.createElement("span");
-    when.className = "when";
-    row.append(level, " ", what, " ", when);
-    return row;
-  }
-
-  function updateAlert(row, a) {
-    row.dataset.level = a.level;
-    text(row.querySelector(".level"), a.level.toUpperCase());
-    text(row.querySelector(".what"), `${a.engine}, ${a.about}: ${a.text}`);
-    text(row.querySelector(".when"), `since ${formatHeard(a.since)}`);
-  }
-
-  function makeEvent() {
-    const row = document.createElement("li");
-    row.className = "event";
-    const when = document.createElement("span");
-    when.className = "when";
-    const what = document.createElement("span");
-    what.className = "what";
-    const who = document.createElement("span");
-    who.className = "who";
-    row.append(when, " ", what, " ", who);
-    return row;
-  }
-
-  function updateEvent(row, e) {
-    text(row.querySelector(".when"), formatHeard(e.time));
-    text(row.querySelector(".what"), `${e.engine}: ${e.text}`);
-    text(row.querySelector(".who"), e.source ? `(${e.source})` : "");
-  }
-
-  function makeClock(item) {
-    const li = ui.clockTemplate.content.firstElementChild.cloneNode(true);
-    li.dataset.key = item.key;
-    const select = li.querySelector(".role select");
-    select.addEventListener("change", () => {
-      const name = li.querySelector(".name").textContent;
-      const role = select.value;
-      say(`Setting ${name}'s clock role…`);
-      network
-        .setClockRole(li.dataset.key, role)
-        .then(() => say(`${name}'s clock role is kept.`))
-        .catch((err) => say(`Not set: ${refusalText(err && err.message)}.`))
-        .finally(() => {
-          // Shows the role the engine keeps, whatever was picked.
-          select.blur();
-          draw();
-        });
-    });
-    return li;
-  }
-
-  function updateClock(li, c) {
-    text(li.querySelector(".name"), c.name);
-    const label = li.querySelector(".role");
-    label.hidden = !c.settable;
-    const select = label.querySelector("select");
-    if (c.settable && document.activeElement !== select) select.value = c.role;
-    const dl = li.querySelector("dl");
-    while (dl.children.length < c.rows.length * 2) {
-      dl.append(document.createElement("dt"), document.createElement("dd"));
+    // Folded blocks: a dot where any route inside is on.
+    for (const td of ui.matrix.querySelectorAll("td.sum")) {
+      const r = rowList.find((x) => x.key === td.dataset.rows);
+      const c = columns.find((x) => x.key === td.dataset.col);
+      if (!r || !c) continue;
+      const rch = r.type === "channel" ? [r.ch] : (r.fold ?? []);
+      const cch = c.fold ?? [c.ch];
+      td.classList.toggle("on", anyRoute(rch, cch));
     }
-    c.rows.forEach((row, i) => {
-      text(dl.children[i * 2], row.label);
-      const dd = dl.children[i * 2 + 1];
-      text(dd, row.value);
-      dd.classList.toggle("unknown", row.value.startsWith("unknown"));
-    });
-  }
-
-  function draw() {
-    if (!network) return;
-    view = buildView(network.snapshots());
-    if (selected !== null && !view.sources.some((s) => s.key === selected && s.stereo && !s.missing)) {
-      selected = null;
-      say("The source chosen is gone.");
+    for (const th of ui.matrix.querySelectorAll("th.device")) {
+      const d = view.receives.find((x) => x.key === th.dataset.engine);
+      if (!d) continue;
+      th.classList.toggle("busy", Boolean(d.pending));
+      th.classList.toggle("lost", !d.reachable);
+      const facts = [d.name];
+      if (!d.reachable) facts.push("not reachable");
+      else if (!d.ready) facts.push("being read");
+      if (d.pending) facts.push(`${d.pending}…`);
+      if (d.error) facts.push(`not done: ${d.error}`);
+      for (const l of d.links) facts.push(`${l.words} ${l.name}: ${l.detail}`);
+      th.title = facts.join("\n");
     }
-    keep(ui.sources, sourceEls, view.sources, makeSource, updateSource);
-    keep(ui.players, playerEls, view.players, makePlayer, updatePlayer);
-    keep(ui.clocks, clockEls, view.clocks, makeClock, updateClock);
-    keep(ui.alerts, alertEls, view.alerts, makeAlert, updateAlert);
-    keep(ui.events, eventEls, view.events, makeEvent, updateEvent);
-    ui.emptyAlerts.hidden = view.alertsNote === "";
-    text(ui.emptyAlerts, view.alertsNote);
-    ui.emptyEvents.hidden = view.eventsNote === "";
-    text(ui.emptyEvents, view.eventsNote);
-    ui.emptySources.hidden = view.sources.length > 0;
-    ui.emptyPlayers.hidden = view.players.length > 0;
-    ui.others.hidden = view.others.length === 0;
-    text(
-      ui.others,
-      view.others.length
-        ? `Also found, not Anyway devices: ${view.others.map((o) => o.name).join(", ")}.`
-        : "",
-    );
-    const notes = network.notes();
-    const skipped = [];
-    if (notes.ignored.length) skipped.push(`Not opened, not on the local network: ${notes.ignored.join(", ")}.`);
-    if (notes.notOpened) {
-      skipped.push(
-        `${notes.notOpened} more ${notes.notOpened === 1 ? "device" : "devices"} not opened: the page opens at most ${MAX_PEERS}.`,
-      );
+  }
+
+  /** A column's engine as the view now has it (the columns are kept while their shape is). */
+  function deviceOf(c) {
+    return view.receives.find((x) => x.key === c.device.key) ?? { ...c.device, reachable: false, ready: false };
+  }
+
+  /** A cell in words: "Desk PC 1 → Studio Mac Speakers L". */
+  function cellWords(r, c) {
+    const from = r.group.kind === "inputs" ? `${r.ch.label}` : `${r.group.name} ${r.ch.n}`;
+    const to = c.block.kind === "outputs" ? `${c.device.name} ${c.ch.label}` : `${c.block.name} ${c.ch.col.grow ? `new channel ${c.ch.n}` : c.ch.n}`;
+    return `${from} → ${to}`;
+  }
+
+  function clickCell(b) {
+    const r = rows.get(b.dataset.row);
+    const c = cols.get(b.dataset.col);
+    if (!r || !c) return;
+    const d = deviceOf(c);
+    const what = cellWords(r, c);
+    if (!d.reachable) return say(`${what}: ${d.name} is not reachable`);
+    if (!d.ready) return say(`${what}: ${d.name} is being read; try again in a moment`);
+    const on = routeAt(r.key, c.key) !== null;
+    if (c.ch.col.kind === "send") {
+      if (on) return say(`${what}: a send channel always carries one input; pick another to change it`);
+      act(what, network.pick(d.key, c.ch.col.sendId, c.ch.col.k, r.ch.row.index));
+      return;
     }
-    ui.skipped.hidden = skipped.length === 0;
-    text(ui.skipped, skipped.join(" "));
-    const servedBy = network.peer(network.homeKey);
-    const link = servedBy ? servedBy.link : { state: "connecting" };
-    const words =
-      link.state === "live"
-        ? `Connected to ${engineName(servedBy)}`
-        : link.state === "waiting"
-          ? `Lost the engine that served this page; trying again`
-          : link.state === "closed"
-            ? "Disconnected"
-            : "Connecting";
-    ui.link.dataset.state = link.state;
-    text(ui.linkText, words);
-    drawWires();
+    act(what, network.route(d.key, { name: r.ch.row.name, channel: r.ch.row.channel, output: c.ch.col.index }, !on));
   }
 
-  // --- wires: an SVG under the two columns, a path from a source's right
-  // edge to a player's left edge, and a wider see-through path over it to
-  // tap.
-
-  const SVG = "http://www.w3.org/2000/svg";
-
-  function anchor(el, side, box) {
-    const r = el.getBoundingClientRect();
-    return { x: (side === "right" ? r.right : r.left) - box.left, y: r.top + r.height / 2 - box.top };
+  function act(what, promise) {
+    say(`${what} …`);
+    promise.then(() => say(`${what} · done`)).catch((err) => say(`${what} · not done: ${refusalText(err && err.message)}`));
+    queueDraw();
   }
 
-  function pathFor(a, b) {
-    const dx = Math.max(24, (b.x - a.x) / 2);
-    return `M${a.x.toFixed(1)},${a.y.toFixed(1)} C${(a.x + dx).toFixed(1)},${a.y.toFixed(1)} ${(b.x - dx).toFixed(1)},${b.y.toFixed(1)} ${b.x.toFixed(1)},${b.y.toFixed(1)}`;
+  ui.matrix.addEventListener("click", (ev) => {
+    const fold = ev.target.closest("button.fold");
+    if (fold) {
+      toggleFold(fold.dataset.fold);
+      return;
+    }
+    const b = ev.target.closest("button.x");
+    if (b) clickCell(b);
+  });
+
+  // The row and column under the pointer, marked in their headers.
+  let marked = [];
+  ui.matrix.addEventListener("pointerover", (ev) => {
+    for (const m of marked) m.classList.remove("hl");
+    marked = [];
+    const td = ev.target.closest("td, th.ch");
+    if (!td) return;
+    const col = td.dataset.col;
+    const tr = td.closest("tr");
+    const rh = tr && tr.querySelector("th.rh[data-row]");
+    if (rh && td.tagName === "TD") marked.push(rh);
+    if (col) {
+      const h = ui.matrix.querySelector(`th.ch[data-col="${CSS.escape(col)}"]`);
+      if (h) marked.push(h);
+    }
+    for (const m of marked) m.classList.add("hl");
+  });
+  ui.matrix.addEventListener("pointerleave", () => {
+    for (const m of marked) m.classList.remove("hl");
+    marked = [];
+  });
+
+  function toggleFold(key) {
+    if (folded.has(key)) folded.delete(key);
+    else folded.add(key);
+    save();
+    draw();
+    const again = document.querySelector(`button.fold[data-fold="${CSS.escape(key)}"]`);
+    if (again) again.focus();
   }
 
-  function drawWires() {
-    const box = ui.routing.getBoundingClientRect();
-    ui.wires.setAttribute("width", String(box.width));
-    ui.wires.setAttribute("height", String(box.height));
-    ui.wires.setAttribute("viewBox", `0 0 ${box.width} ${box.height}`);
+  // --- the phone: one select per receive channel
+
+  function optionsFor(v, c) {
+    // `[[group label, [[value, label]]]]`
+    if (c.col.kind === "send") {
+      const d = v.receives.find((x) => x.key === c.col.engine);
+      return [["Inputs", (d ? d.inputs : []).map((i) => [inputRowKey(c.col.engine, i.index), i.name])]];
+    }
+    const out = [];
+    for (const dev of v.sends) {
+      for (const g of dev.groups) {
+        if (g.kind !== "stream") continue;
+        out.push([`${dev.name} · ${g.name}`, g.channels.map((ch) => [ch.key, `${g.name} ${ch.n}`])]);
+      }
+    }
+    return out;
+  }
+
+  function buildLists(v) {
+    rows = new Map();
+    const byRow = new Map();
+    for (const dev of v.sends) for (const g of dev.groups) for (const ch of g.channels) byRow.set(ch.key, { group: g, ch });
+    rows = byRow;
     const parts = [];
-    for (const w of view.wires) {
-      const s = sourceEls.get(w.from);
-      const p = playerEls.get(w.to);
-      if (!s || !p) continue;
-      const d = pathFor(anchor(s.querySelector(".card"), "right", box), anchor(p.querySelector(".card"), "left", box));
-      const line = document.createElementNS(SVG, "path");
-      line.setAttribute("d", d);
-      line.setAttribute("class", `wire ${w.kind}${w.ambiguous ? " ambiguous" : ""}`);
-      line.dataset.player = w.to;
-      const hit = document.createElementNS(SVG, "path");
-      hit.setAttribute("d", d);
-      hit.setAttribute("class", "wire-hit");
-      hit.dataset.player = w.to;
-      hit.dataset.name = w.name;
-      hit.addEventListener("click", () => askDisconnect(w.to, w.name));
-      parts.push(line, hit);
+    for (const d of v.receives) {
+      const sec = el("section", "engine-list");
+      sec.dataset.engine = d.key;
+      sec.append(el("h3", "", d.name));
+      for (const b of d.blocks) {
+        sec.append(el("p", "block-name", b.name));
+        const dl = el("dl", "picks");
+        for (const c of b.channels) {
+          const dt = el("dt", "", c.col.grow ? "+" : c.label);
+          const dd = el("dd");
+          const sel = el("select");
+          sel.dataset.col = c.key;
+          sel.dataset.engine = d.key;
+          sel.setAttribute("aria-label", `${d.name} ${b.kind === "outputs" ? c.label : `${b.name} ${c.col.grow ? `new channel ${c.n}` : c.n}`}`);
+          if (b.kind === "outputs" || c.col.grow) sel.append(new Option(NONE, ""));
+          for (const [label, opts] of optionsFor(v, c)) {
+            const og = document.createElement("optgroup");
+            og.label = label;
+            for (const [value, t] of opts) og.append(new Option(t, value));
+            sel.append(og);
+          }
+          sel._col = c.col;
+          dd.append(sel);
+          dl.append(dt, dd);
+        }
+        sec.append(dl);
+      }
+      parts.push(sec);
     }
-    if (drag && drag.moved) {
-      const line = document.createElementNS(SVG, "path");
-      const a = anchor(drag.li.querySelector(".card"), "right", box);
-      line.setAttribute("d", pathFor(a, { x: drag.x - box.left, y: drag.y - box.top }));
-      line.setAttribute("class", "wire dragging");
-      parts.push(line);
-    }
-    ui.wires.replaceChildren(...parts);
+    ui.lists.replaceChildren(...parts);
   }
 
-  // --- taps
-
-  function sourceName(key) {
-    const s = view.sources.find((q) => q.key === key);
-    return s ? s.name : "";
+  function currentRow(colKey) {
+    for (const [rk, m] of view.routes) if (m.has(colKey)) return rk;
+    return "";
   }
 
-  function tapSource(key) {
-    if (selected === key) {
-      selected = null;
-      say("Nothing chosen.");
-    } else {
-      selected = key;
-      say(`${sourceName(key)} chosen: now tap the player that should play it, or press Escape.`);
+  function updateLists() {
+    for (const sel of ui.lists.querySelectorAll("select")) {
+      const d = view.receives.find((x) => x.key === sel.dataset.engine);
+      const rk = currentRow(sel.dataset.col);
+      if (document.activeElement !== sel) sel.value = rk;
+      const r = rk ? routeAt(rk, sel.dataset.col) : null;
+      attr(sel, "data-kind", r ? r.kind : null);
+      sel.disabled = !d || !d.ready || Boolean(d.pending);
     }
+  }
+
+  ui.lists.addEventListener("change", (ev) => {
+    const sel = ev.target.closest("select");
+    if (!sel) return;
+    const col = sel._col;
+    const d = view.receives.find((x) => x.key === col.engine);
+    const was = currentRow(sel.dataset.col);
+    const label = sel.getAttribute("aria-label");
+    if (col.kind === "send") {
+      const r = rows.get(sel.value);
+      if (!r) return;
+      act(`${r.ch.label} → ${label}`, network.pick(d.key, col.sendId, col.k, r.ch.row.index));
+      return;
+    }
+    if (sel.value === "") {
+      const r = rows.get(was);
+      if (r) act(`${label} off`, network.route(d.key, { name: r.ch.row.name, channel: r.ch.row.channel, output: col.index }, false));
+      return;
+    }
+    const r = rows.get(sel.value);
+    if (r) act(`${r.group.name} ${r.ch.n} → ${label}`, network.route(d.key, { name: r.ch.row.name, channel: r.ch.row.channel, output: col.index }, true));
+  });
+
+  // --- clocks: one row each, details on demand
+
+  function drawClocks(v) {
+    const body = ui.clocks.tBodies[0];
+    const parts = [];
+    for (const c of v.clocks) {
+      const tr = el("tr", "clock");
+      const name = el("th", "name", c.name);
+      name.scope = "row";
+      const role = el("td", "role");
+      if (c.settable) {
+        const sel = el("select");
+        sel.setAttribute("aria-label", `${c.name} clock role`);
+        for (const [value, t] of [["auto", "Auto"], ["primary", "Primary"], ["backup", "Backup"]]) sel.append(new Option(t, value));
+        sel.value = c.role;
+        sel.dataset.key = c.key;
+        role.append(sel);
+      } else role.textContent = NONE;
+      const s = c.summary ?? { state: NONE, offset: NONE, rank: c.rows.find((r) => r.label === "Rank")?.value ?? NONE, warning: "" };
+      const state = el("td", "state", s.state);
+      if (s.warning) {
+        const w = el("span", "warn", " !");
+        w.title = s.warning;
+        state.append(w);
+      }
+      const more = el("td", "more");
+      const b = el("button", "expand", opened.has(c.key) ? "−" : "+");
+      b.type = "button";
+      b.dataset.key = c.key;
+      b.setAttribute("aria-expanded", opened.has(c.key) ? "true" : "false");
+      b.setAttribute("aria-label", `${c.name} clock details`);
+      more.append(b);
+      tr.append(name, role, state, el("td", "num", s.offset), el("td", "num", s.rank), more);
+      parts.push(tr);
+      if (opened.has(c.key)) {
+        const dtr = el("tr", "details");
+        const td = el("td");
+        td.colSpan = 6;
+        const dl = el("dl");
+        for (const row of c.rows) {
+          const dd = el("dd", "", shown(row.value));
+          if (shown(row.value) !== row.value) dd.title = row.value;
+          dl.append(el("dt", "", row.label), dd);
+        }
+        td.append(dl);
+        dtr.append(td);
+        parts.push(dtr);
+      }
+    }
+    // A select being used is not replaced under the person.
+    const active = document.activeElement;
+    if (active && active.tagName === "SELECT" && body.contains(active)) return;
+    const focusKey = active && active.classList && active.classList.contains("expand") ? active.dataset.key : null;
+    body.replaceChildren(...parts);
+    if (focusKey) {
+      const again = body.querySelector(`button.expand[data-key="${CSS.escape(focusKey)}"]`);
+      if (again) again.focus();
+    }
+  }
+
+  ui.clocks.addEventListener("click", (ev) => {
+    const b = ev.target.closest("button.expand");
+    if (!b) return;
+    if (opened.has(b.dataset.key)) opened.delete(b.dataset.key);
+    else opened.add(b.dataset.key);
     draw();
-  }
+  });
 
-  function tapPlayer(key) {
-    const p = view.players.find((q) => q.key === key);
-    if (!p) return;
-    if (!p.canPlay) {
-      say(`${p.name} cannot play a source now: ${p.status.reason}.`);
-      return;
-    }
-    if (selected === null) {
-      say("Tap a source first, then this player.");
-      return;
-    }
-    const name = sourceName(selected);
-    selected = null;
-    connect(p, name);
-  }
-
-  function connect(p, name) {
-    say(`Connecting ${name} to ${p.name}…`);
+  ui.clocks.addEventListener("change", (ev) => {
+    const sel = ev.target.closest("select");
+    if (!sel) return;
+    const c = view.clocks.find((x) => x.key === sel.dataset.key);
+    const name = c ? c.name : "";
+    say(`${name} clock role …`);
     network
-      .connect(p.key, name)
-      .then(() => say(`${p.name} now plays ${name}.`))
-      .catch((err) => say(`${p.name} could not be connected: ${refusalText(err && err.message)}.`));
-    draw();
-  }
+      .setClockRole(sel.dataset.key, sel.value)
+      .then(() => say(`${name} clock role · done`))
+      .catch((err) => say(`${name} clock role · not done: ${refusalText(err && err.message)}`))
+      .finally(() => {
+        sel.blur();
+        draw();
+      });
+  });
 
-  function askDisconnect(playerKey, name) {
-    const p = view.players.find((q) => q.key === playerKey);
-    if (!p) return;
-    ask(playerKey, `Disconnect ${name} from ${p.name}? It stops playing.`, "Disconnect", () => {
-      say(`Disconnecting ${name} from ${p.name}…`);
-      network
-        .disconnect(p.key, name)
-        .then(() => say(`${p.name} no longer plays ${name}.`))
-        .catch((err) => say(`Not disconnected: ${refusalText(err && err.message)}.`));
+  // --- alerts and events
+
+  function drawAlerts(v) {
+    const parts = v.alerts.map((a) => {
+      const li = el("li", "alert");
+      li.dataset.level = a.level;
+      li.append(el("span", "level", a.level.toUpperCase()), el("span", "who", `${a.engine} · ${a.about}`), el("span", "what", a.text), el("span", "when", formatHeard(a.since)));
+      return li;
     });
+    ui.alerts.replaceChildren(...parts);
+    ui.emptyAlerts.hidden = v.alertsNote === "";
+    text(ui.emptyAlerts, v.alertsNote);
   }
 
-  // The person's choice: the page removes no subscription by itself that it did not plan to.
-  function askRemoveOrphans(playerKey) {
-    const p = view.players.find((q) => q.key === playerKey);
-    if (!p || p.orphans.length === 0) return;
-    const ids = [...p.orphans];
-    const what = ids.length === 1 ? "the subscription" : `the ${ids.length} subscriptions`;
-    const question = `Remove ${what} on ${p.name} that play on no output? They play nothing now; another controller may have made them and be about to give them outputs.`;
-    ask(playerKey, question, "Remove", () => {
-      say(`Removing ${what} on ${p.name} that play on no output…`);
-      network
-        .removeOrphans(p.key, ids)
-        .then(() => say(`Removed from ${p.name}.`))
-        .catch((err) => say(`Not removed: ${refusalText(err && err.message)}.`));
+  function drawEvents(v) {
+    const parts = v.events.map((e) => {
+      const li = el("li", "event");
+      li.append(el("span", "when", formatHeard(e.time)), el("span", "what", `${e.engine}: ${e.text}`), el("span", "who", e.source || ""));
+      return li;
     });
+    ui.events.replaceChildren(...parts);
+    text(ui.eventsCount, v.events.length ? String(v.events.length) : "");
+    ui.emptyEvents.hidden = v.eventsNote === "";
+    text(ui.emptyEvents, v.eventsNote);
   }
 
-  function ask(playerKey, question, yes, go) {
+  function drawOrphans(v) {
+    const parts = [];
+    for (const d of v.receives) {
+      if (!d.orphans.length || !d.reachable) continue;
+      const li = el("li");
+      const b = el("button", "small", "Remove");
+      b.type = "button";
+      b.dataset.engine = d.key;
+      b.setAttribute("aria-label", `Remove the ${plural(d.orphans.length, "subscription", "subscriptions")} on ${d.name} that play on no output`);
+      li.append(el("span", "", `${d.name} · ${plural(d.orphans.length, "subscription", "subscriptions")} on no output`), b);
+      parts.push(li);
+    }
+    ui.orphans.replaceChildren(...parts);
+    ui.orphans.hidden = parts.length === 0;
+  }
+
+  ui.orphans.addEventListener("click", (ev) => {
+    const b = ev.target.closest("button");
+    if (!b) return;
+    const d = view.receives.find((x) => x.key === b.dataset.engine);
+    if (!d || !d.orphans.length) return;
+    const ids = [...d.orphans];
+    const what = plural(ids.length, "subscription", "subscriptions");
+    ask(
+      `Remove the ${what} on ${d.name} that play on no output? Another controller may have made them and be about to give them outputs.`,
+      () => act(`${d.name}: remove ${what} on no output`, network.removeOrphans(d.key, ids)),
+    );
+  });
+
+  function ask(question, go) {
     const dialog = ui.dialog;
     if (dialog && typeof dialog.showModal === "function") {
       text(ui.dialogText, question);
-      text(dialog.querySelector("button[value=remove]"), yes);
       dialog.returnValue = "";
       dialog.onclose = () => {
         dialog.onclose = null;
         if (dialog.returnValue === "remove") go();
-        const back = playerEls.get(playerKey);
-        if (back) back.querySelector(".card").focus();
       };
       dialog.showModal();
     } else if (window.confirm(question)) go();
   }
 
-  // --- dragging, with a mouse (a finger taps: dragging would fight scrolling)
+  // --- drawing
 
-  function startDrag(ev, li) {
-    if (ev.pointerType !== "mouse" || ev.button !== 0) return;
-    const button = li.querySelector(".card");
-    if (button.disabled) return;
-    drag = { li, id: ev.pointerId, x0: ev.clientX, y0: ev.clientY, x: ev.clientX, y: ev.clientY, moved: false };
-    button.setPointerCapture(ev.pointerId);
-    button.addEventListener("pointermove", moveDrag);
-    button.addEventListener("pointerup", endDrag);
-    button.addEventListener("pointercancel", cancelDrag);
-  }
-
-  function moveDrag(ev) {
-    if (!drag || ev.pointerId !== drag.id) return;
-    drag.x = ev.clientX;
-    drag.y = ev.clientY;
-    if (!drag.moved && Math.hypot(drag.x - drag.x0, drag.y - drag.y0) > 8) {
-      drag.moved = true;
-      ui.routing.classList.add("dragging");
+  function draw() {
+    if (!network) return;
+    view = buildView(network.snapshots());
+    const small = narrow.matches;
+    const columns = columnsOf(view);
+    const rowList = rowsOf(view);
+    const empty = view.receives.length === 0;
+    ui.emptyRouting.hidden = !empty;
+    ui.matrix.hidden = small || empty;
+    ui.lists.hidden = !small || empty;
+    const sig = JSON.stringify([
+      small,
+      small
+        ? view.receives.map((d) => [d.key, d.name, d.inputs.map((i) => i.name), d.blocks.map((b) => [b.name, b.channels.map((c) => c.key + c.label)])])
+        : null,
+      small ? view.sends.map((d) => [d.name, d.groups.map((g) => [g.key, g.channels.length])]) : null,
+      small ? null : columns.map((c) => c.key + (c.ch ? c.ch.label : "") + c.device.name + (c.block ? c.block.name + (c.block.words ?? "") : "")),
+      small ? null : rowList.map((r) => [r.key, r.type === "group" ? [r.group.name, r.group.detail, r.group.title, r.group.missing, r.group.shared] : r.type === "channel" ? r.ch.label : r.name]),
+    ]);
+    if (sig !== shape) {
+      const active = document.activeElement;
+      const at = active && active.dataset ? { row: active.dataset.row, col: active.dataset.col, fold: active.dataset.fold } : null;
+      if (small) buildLists(view);
+      else buildMatrix(view, columns, rowList);
+      shape = sig;
+      if (at && (at.row || at.fold)) {
+        const sel = at.fold
+          ? `button.fold[data-fold="${CSS.escape(at.fold)}"]`
+          : `button.x[data-row="${CSS.escape(at.row)}"][data-col="${CSS.escape(at.col)}"]`;
+        const again = document.querySelector(sel);
+        if (again) again.focus();
+      }
     }
-    if (drag.moved) drawWires();
+    if (small) updateLists();
+    else updateMatrix(columns, rowList);
+    drawOrphans(view);
+    drawClocks(view);
+    drawAlerts(view);
+    drawEvents(view);
+    ui.others.hidden = view.others.length === 0;
+    text(ui.others, view.others.length ? `Not Anyway devices: ${view.others.map((o) => o.name).join(", ")}` : "");
+    const notes = network.notes();
+    const skipped = [];
+    if (notes.ignored.length) skipped.push(`Not opened, not on the local network: ${notes.ignored.join(", ")}`);
+    if (notes.notOpened) skipped.push(`${notes.notOpened} more not opened (at most ${MAX_PEERS})`);
+    ui.skipped.hidden = skipped.length === 0;
+    text(ui.skipped, skipped.join(" · "));
+    const servedBy = network.peer(network.homeKey);
+    const link = servedBy ? servedBy.link : { state: "connecting" };
+    ui.link.dataset.state = link.state;
+    text(ui.linkText, LINK_WORDS[link.state] ?? "Connecting");
+    ui.link.title = link.state === "live" ? `Connected to ${engineName(servedBy)}` : "";
   }
-
-  function stopDrag(button) {
-    button.removeEventListener("pointermove", moveDrag);
-    button.removeEventListener("pointerup", endDrag);
-    button.removeEventListener("pointercancel", cancelDrag);
-    ui.routing.classList.remove("dragging");
-  }
-
-  function endDrag(ev) {
-    if (!drag || ev.pointerId !== drag.id) return;
-    const d = drag;
-    drag = null;
-    const button = d.li.querySelector(".card");
-    stopDrag(button);
-    if (!d.moved) return;
-    // The click that follows a drag is not a tap.
-    suppressClick = true;
-    setTimeout(() => {
-      suppressClick = false;
-    }, 0);
-    const under = document.elementFromPoint(ev.clientX, ev.clientY);
-    const target = under && under.closest(".player");
-    const p = target && view.players.find((q) => q.key === target.dataset.key);
-    if (p && p.canPlay) connect(p, sourceName(d.li.dataset.key));
-    drawWires();
-  }
-
-  function cancelDrag(ev) {
-    if (!drag || ev.pointerId !== drag.id) return;
-    stopDrag(drag.li.querySelector(".card"));
-    drag = null;
-    drawWires();
-  }
-
-  document.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape" && selected !== null && !(ui.dialog && ui.dialog.open)) {
-      selected = null;
-      say("Nothing chosen.");
-      draw();
-    }
-  });
 
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && network) {
@@ -2974,8 +3250,7 @@ function start() {
       queueDraw();
     }
   });
-  window.addEventListener("resize", () => queueDraw());
-  if (typeof ResizeObserver === "function") new ResizeObserver(() => queueDraw()).observe(ui.routing);
+  if (typeof narrow.addEventListener === "function") narrow.addEventListener("change", () => queueDraw());
   // "last heard" and the retry countdown age even when nothing is raised.
   setInterval(() => queueDraw(), 5000);
 
@@ -2996,7 +3271,8 @@ function start() {
     })
     .catch((e) => {
       ui.link.dataset.state = "closed";
-      text(ui.linkText, `Cannot start: the control engine did not load (${String((e && e.message) || e).slice(0, 120)})`);
+      text(ui.linkText, "Closed");
+      say(`Cannot start: the control engine did not load (${String((e && e.message) || e).slice(0, 120)})`);
     });
 }
 

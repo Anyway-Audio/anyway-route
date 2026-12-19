@@ -64,7 +64,7 @@ card per clock, about thirteen rows, most of them "unknown", one with a paragrap
 
 ```
                        │ Studio Mac              │ Pi 2      │
-                       │ Outputs     │ Send A    │ Outputs   │
+                       │ Out         │ Send A    │ Out       │
                        │ L  R  3  4  │ 1  2  +   │ 1         │
 ───────────────────────┼─────────────┼───────────┼───────────┤
 ▾ Studio Mac           │             │           │           │
@@ -172,6 +172,12 @@ plays a channel of that stream.
   the later channels should do.
 - A subscription finds its stream by name. Two streams of one name are still one choice to
   the engine; the page marks such rows with a "≡" and says it in the tooltip.
+
+## Screenshots
+
+Taken by `page/tests/e2e.mjs` (three engines on loopback, headless Chromium), after its
+steps: [desktop](routing-page-v2-desktop.png), 1280 px wide; [phone](routing-page-v2-phone.png),
+390 px wide. On loopback the engines have no PTP clock, so the clock rows read "—".
 
 ## Not changed
 

@@ -9,6 +9,23 @@ listed at its end.
 
 ## Unreleased
 
+### Changed (the routing page: a mono crosspoint matrix, Swiss style)
+
+- **Every channel is routed on its own, as on a matrix mixer.** The routing page is one
+  crosspoint matrix: rows are **Send** (each stream's channels, by the device that sends it,
+  and each engine's inputs), columns are **Receive** (each engine's outputs, and each of its
+  sends' channels, with a "+" column to add one). One click turns a crosspoint on or off. No
+  stereo pairs and no refusals: an engine with one output has one column. A route is one
+  entry of a subscription's channel map (one subscription per engine and stream); a click
+  that empties a subscription removes it. An input picked for a send's channel is its
+  channel map. Nothing changed in the engine, the patch file (still version 3) or AES70: the
+  maps were already per channel. Design: docs/design/routing-page-v2.md.
+- **"Send" and "Receive"** replace "Source" and "Player" on the page.
+- **Less on the page:** values, not sentences; "—" where a value is not known; clocks one row
+  each (role, state, offset, rank) with their details on demand; alerts one quiet line when
+  there are none; events folded. Below 700 px wide, each engine's receive channels are a list
+  with a picker each, in place of the matrix.
+
 ### Added (clock roles: pinned primary and backup, by quality otherwise)
 
 - **Clock roles.** An engine's clock is automatic (by its true quality), pinned primary or

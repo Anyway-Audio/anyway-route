@@ -222,17 +222,18 @@ table {
 .matrix th.corner {
   left: 0;
   z-index: 3;
-  vertical-align: bottom;
   min-width: calc(28 * var(--u));
-  padding: 0 var(--u) var(--u) 0;
+  padding: 0 var(--u) 0 0;
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.08em;
   color: var(--mute);
 }
 
-.axis {
-  display: block;
+.matrix th.corner.c3 {
+  vertical-align: bottom;
+  padding-bottom: 4px;
+  border-bottom: 2px solid var(--rule);
 }
 
 .matrix th.device {
@@ -250,16 +251,21 @@ table {
   content: " …";
 }
 
-.matrix th.block {
+.matrix th.blk {
   border-left: 1px solid var(--rule);
   padding-left: 4px;
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.08em;
   color: var(--mute);
+}
+
+.matrix th.blk .b {
+  display: block;
+  width: 0;
+  min-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 1px;
 }
 
 .matrix th.ch {
@@ -710,7 +716,12 @@ dialog::backdrop {
     grid-template-columns: calc(6 * var(--u)) minmax(0, 1fr);
   }
 
+  .alerts .level {
+    grid-row: span 3;
+  }
+
   .alerts .who,
+  .alerts .what,
   .alerts .when {
     grid-column: 2;
   }

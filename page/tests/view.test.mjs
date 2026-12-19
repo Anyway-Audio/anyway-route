@@ -546,9 +546,9 @@ test("the Receive columns: each engine's outputs and its sends' channels, one mo
   assert.deepEqual(
     v.receives.map((d) => [d.name, d.blocks.map((blk) => `${blk.name}:${blk.channels.map((x) => x.label).join(",")}`)]),
     [
-      ["Studio Mac", ["Outputs:Speakers L,Speakers R", "Studio Mac:1,2,+"]],
-      ["Desk PC", ["Outputs:Speakers L,Speakers R", "Desk PC:1,2,+"]],
-      ["Kitchen", ["Outputs:HDMI"]],
+      ["Studio Mac", ["Out:Speakers L,Speakers R", "Studio Mac:1,2,+"]],
+      ["Desk PC", ["Out:Speakers L,Speakers R", "Desk PC:1,2,+"]],
+      ["Kitchen", ["Out:HDMI"]],
     ],
   );
   const full = engine("ws://f/", "Full", { endpoints: [send(1, "Eight", [1, 2, 1, 2, 1, 2, 1, 2])] });

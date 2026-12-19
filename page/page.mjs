@@ -1317,7 +1317,7 @@ export function buildView(peers) {
       blocks.push({
         key: `${p.key}${SEP}outputs`,
         kind: "outputs",
-        name: "Outputs",
+        name: "Out",
         channels: outputs.map((o) => ({
           key: outputColKey(p.key, o.index),
           n: o.index,
@@ -2730,11 +2730,15 @@ function start() {
     const h1 = el("tr", "h-device");
     const h2 = el("tr", "h-block");
     const h3 = el("tr", "h-channel");
-    const corner = el("th", "corner");
-    corner.rowSpan = 3;
-    corner.scope = "col";
-    corner.append(el("span", "axis axis-receive", "Receive →"), el("span", "axis axis-send", "Send ↓"));
-    h1.append(corner);
+    // The corner, one cell a row (a cell spanning rows would not stay put when the headers stick).
+    const corner = (cls, t) => {
+      const th = el("th", `corner ${cls}`);
+      if (t) th.append(el("span", "axis", t));
+      return th;
+    };
+    h1.append(corner("c1", ""));
+    h2.append(corner("c2", "Receive →"));
+    h3.append(corner("c3", "Send ↓"));
     for (const d of v.receives) {
       const fold = folded.has(`c:${d.key}`);
       const span = fold ? 1 : d.blocks.reduce((n, b) => n + b.channels.length, 0);
@@ -2746,7 +2750,7 @@ function start() {
       th.append(foldButton(`c:${d.key}`, d.name));
       h1.append(th);
       if (fold) {
-        const a = el("th", "block");
+        const a = el("th", "blk");
         const b = el("th", "ch folded");
         b.dataset.col = `c:${d.key}`;
         h2.append(a);
@@ -2754,7 +2758,8 @@ function start() {
         continue;
       }
       for (const blk of d.blocks) {
-        const th2 = el("th", `block ${blk.kind}`, blk.name);
+        const th2 = el("th", `blk ${blk.kind}`);
+        th2.append(el("span", "b", blk.name));
         th2.colSpan = blk.channels.length;
         th2.scope = "colgroup";
         if (blk.words) th2.title = `${blk.name}: ${blk.words}`;
@@ -2827,7 +2832,7 @@ function start() {
       const r = rows.get(rk);
       const c = cols.get(ck);
       const route = routeAt(rk, ck);
-      const d = c.device;
+      const d = deviceOf(c);
       attr(b, "data-kind", route ? route.kind : null);
       attr(b, "aria-pressed", route ? "true" : "false");
       const usable = d.ready && !d.pending;
@@ -2861,6 +2866,11 @@ function start() {
     }
   }
 
+  /** A column's engine as the view now has it (the columns are kept while their shape is). */
+  function deviceOf(c) {
+    return view.receives.find((x) => x.key === c.device.key) ?? { ...c.device, reachable: false, ready: false };
+  }
+
   /** A cell in words: "Desk PC 1 → Studio Mac Speakers L". */
   function cellWords(r, c) {
     const from = r.group.kind === "inputs" ? `${r.ch.label}` : `${r.group.name} ${r.ch.n}`;
@@ -2872,7 +2882,7 @@ function start() {
     const r = rows.get(b.dataset.row);
     const c = cols.get(b.dataset.col);
     if (!r || !c) return;
-    const d = c.device;
+    const d = deviceOf(c);
     const what = cellWords(r, c);
     if (!d.reachable) return say(`${what}: ${d.name} is not reachable`);
     if (!d.ready) return say(`${what}: ${d.name} is being read; try again in a moment`);
@@ -3196,7 +3206,7 @@ function start() {
         ? view.receives.map((d) => [d.key, d.name, d.inputs.map((i) => i.name), d.blocks.map((b) => [b.name, b.channels.map((c) => c.key + c.label)])])
         : null,
       small ? view.sends.map((d) => [d.name, d.groups.map((g) => [g.key, g.channels.length])]) : null,
-      small ? null : columns.map((c) => c.key + (c.ch ? c.ch.label : "") + c.device.name + (c.block ? c.block.name : "")),
+      small ? null : columns.map((c) => c.key + (c.ch ? c.ch.label : "") + c.device.name + (c.block ? c.block.name + (c.block.words ?? "") : "")),
       small ? null : rowList.map((r) => [r.key, r.type === "group" ? [r.group.name, r.group.detail, r.group.title, r.group.missing, r.group.shared] : r.type === "channel" ? r.ch.label : r.name]),
     ]);
     if (sig !== shape) {
