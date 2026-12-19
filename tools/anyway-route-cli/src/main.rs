@@ -733,14 +733,11 @@ fn open_core(
     (sound, input): (&Result<DeviceSink, String>, &Result<DeviceSource, String>),
     clock: Clock,
 ) -> Result<Shared, String> {
-    let exists = store.path().exists();
+    // With no sound device a new patch has no outputs, and the engine runs headless (the page and
+    // control work, nothing is played): the first device opened later gives it its outputs
+    // (`Core::set_outputs`). A patch file that exists is read as it is.
     let outputs = match sound {
         Ok(sink) => (1..=sink.channels()).map(|n| format!("Out {n}")).collect(),
-        Err(e) if !exists => {
-            return Err(format!(
-            "the sound device cannot be opened ({e}), and a new patch needs it to know the outputs"
-        ))
-        }
         Err(_) => Vec::new(),
     };
     let (now_ms, unix_ms) = clock.now();
@@ -1830,6 +1827,47 @@ mod tests {
         );
         assert_eq!(bring_legacy_patch_forward(&new, None), None);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_new_patch_with_no_sound_device_starts_headless_and_keeps_its_file() {
+        let d = dir("headless");
+        let Command::Run(run) = parse(&["run", "--interface", "192.0.2.10"])
+            .unwrap()
+            .command
+        else {
+            panic!("not run")
+        };
+        let gone: Result<DeviceSink, String> = Err("no sound card".into());
+        let no_input: Result<DeviceSource, String> = Err("no capture card".into());
+        let path = d.0.join("patch.toml");
+        let core = open_core(
+            &run,
+            (None, None),
+            (Store::at(path.clone()), None),
+            (&gone, &no_input),
+            Clock::new(),
+        )
+        .expect("a new patch starts with no sound device");
+        {
+            let c = lock(&core);
+            assert!(c.patch().outputs.is_empty());
+            assert!(c.patch().inputs.is_empty());
+            assert!(c.patch().sends.is_empty());
+        }
+        drop(core);
+        // The file is a real v3 patch, and is read the same on the next start.
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("version = 3"), "{text}");
+        let again = open_core(
+            &run,
+            (None, None),
+            (Store::at(path.clone()), None),
+            (&gone, &no_input),
+            Clock::new(),
+        )
+        .expect("starts again");
+        assert!(lock(&again).patch().outputs.is_empty());
     }
 
     #[test]
