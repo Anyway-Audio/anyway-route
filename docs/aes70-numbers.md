@@ -70,7 +70,6 @@ The rows of the withdrawn class as they were released, kept as the rule asks:
 | 3.13 | GetClockHistory | 4 | #33 |
 | 3.14 | GetEvents | 4 | #33 |
 
-Next free: 3.15.
 
 ### Properties
 
@@ -87,7 +86,6 @@ Next free: 3.15.
 | 3.9 | Alerts | 4 | #33 |
 | 3.10 | Health | 4 | #33 |
 
-Next free: 3.11.
 
 ### Events
 
@@ -96,4 +94,3 @@ Next free: 3.11.
 | 3.1 | HistoryAdded | 1 | #2 |
 | 3.2 | EventAdded | 4 | #33 |
 
-Next free: 3.3.
