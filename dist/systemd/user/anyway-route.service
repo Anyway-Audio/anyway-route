@@ -25,7 +25,8 @@ Restart=always
 RestartSec=1
 TimeoutStartSec=180
 TimeoutStopSec=20
-Environment=ANYWAY_ROUTE_ARGS=--interface eth0
+# Quoted whole: a value with a space needs it (systemd.exec(5)).
+Environment="ANYWAY_ROUTE_ARGS=--interface eth0"
 EnvironmentFile=-%h/.config/anyway-route/service.env
 # The patch at the default place (~/.config/anyway-route/patch.toml), its log beside it.
 ExecStart=%h/.local/bin/anyway-route run $ANYWAY_ROUTE_ARGS

@@ -404,6 +404,7 @@ button:focus-visible {
 }
 
 .link-health[data-grade="off"] .grade,
+.alert[data-level="info"] .level,
 .link-detail,
 .alert .when,
 .event .when,

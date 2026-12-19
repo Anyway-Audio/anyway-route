@@ -13,12 +13,15 @@ listed at its end.
 
 - **Service units**, in `dist/`: a systemd system unit (restarted always, its own user, the
   capabilities for PTP's ports and real-time priority set in the unit in place of `setcap`, the
-  state in `/var/lib/anyway-route`, the log in RAM), a systemd user unit, and a launchd plist.
+  state in `/var/lib/anyway-route`, the log in `/var/log/anyway-route`), a systemd user unit,
+  and a launchd plist.
   How to install each, and the interim way on Windows, in `docs/service.md`.
-- **A watchdog**: the program ends with status 70 when the engine's pass or the main loop has
-  not gone round for `--watchdog` seconds (30; 0 for none), or the engine thread has ended, so
-  that its supervisor starts it again. Under systemd (`Type=notify`) it says `READY=1`,
-  `STATUS=`, `STOPPING=1`, and `WATCHDOG=1` while healthy, with no new dependency.
+- **A watchdog**: the program ends with status 70 when the engine's pass has not been done, or
+  the main loop has not gone round, for `--watchdog` seconds (30; 0 for none), when the engine
+  thread has ended, or when no engine has run for that long between two (an address changed),
+  so that its supervisor starts it again. Under systemd (`Type=notify`) it says `READY=1`,
+  `STATUS=`, `STOPPING=1`, and `WATCHDOG=1` only while healthy by systemd's own period (with
+  `--watchdog 0` too), with no new dependency.
 - **`--interface` takes a name** (`--interface eth0`) as well as an address. **Changed:** at
   start the engine waits up to `--wait-interface` seconds (60; 0 not to wait) for the address,
   saying so, where it used to fail at once. By name it follows the interface's address (a DHCP
@@ -26,22 +29,26 @@ listed at its end.
 - **`--state-dir`**, **`--log-dir`**, **`--read-only`** (changes kept in memory only, said as an
   alert) and **`--pinned`** (the patch file decides; changes answer Locked). See
   `docs/service.md`.
-- **Four alerts about the patch file**, kinds 7 to 10: patch recovered, patch unreadable (fail),
-  changes not kept, pinned. They stand from the start; the routing page shows them as about the
-  patch file.
+- **Five alerts about the patch file**, kinds 7 to 11: patch recovered, patch unreadable
+  (fail), changes not kept, pinned (level 0, **info**, new: not a fault, and grades nothing),
+  patch edited. They stand from the start; the routing page shows them as about the patch file.
 
 ### Changed (the patch file)
 
 - **A damaged patch file is read from `patch.toml.previous`**, where it used to start empty and
   refuse every change: the damaged file is moved aside to `patch.toml.damaged` (never over an
   earlier one), the patch is saved again, and all of it is said on stderr, in the history and
-  as an alert. A file from a newer Anyway Route is still never replaced. See
-  `docs/patch-file.md`, "A damaged file".
+  as an alert. **A missing `patch.toml`** beside a readable previous copy is read from it the
+  same way (a recovery cut short, or a pinned image). An empty start never replaces a previous
+  copy until a person changes the patch. A file from a newer Anyway Route is still never
+  replaced. See `docs/patch-file.md`, "A damaged file" and "A missing file".
 - **A checksum line** ends each saved file (`# crc32 ...`, a TOML comment that older versions
-  read past); a file that does not match it is treated as damaged. Remove the line when editing
-  the file by hand.
-- **Each save syncs** the previous copy and, after the rename, the folder; a temporary left by a
-  failed save is removed.
+  read past). A file that does not match it but still reads whole is read as it is, with a
+  warning (edited by hand with the line left in); one that does not read is damage, as before.
+- **Each save** gives the old file the name `patch.toml.previous` by a hard link renamed into
+  place (no bytes written; a synced copy where links cannot be made), so the previous copy is
+  whole at every moment, and syncs the folder after the rename: two syncs a save. A temporary
+  left by a failed save is removed.
 
 ### Added (network health, alerts, events and metrics)
 

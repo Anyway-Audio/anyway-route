@@ -92,6 +92,10 @@ struct Run {
     /// an error, for a supervisor to start it again. 0: do not wait
     #[arg(long, value_name = "SECONDS", default_value_t = 60)]
     wait_interface: u64,
+    /// For tests: the machine's interfaces are read from this file (a name and an IPv4 address
+    /// on each line), read again at each look, in place of the system's list.
+    #[arg(long, value_name = "FILE", hide = true)]
+    interfaces_from: Option<PathBuf>,
     /// End the program (status 70) when the engine's pass, or the loop that serves AES70, has
     /// not gone round for this long, so that a supervisor starts it again. 0: no watchdog
     #[arg(long, value_name = "SECONDS", default_value_t = 30)]
@@ -1195,6 +1199,31 @@ struct Program {
     notify: supervise::Notify,
     /// The start lines said once, for the first engine only (bringing the old file forward).
     first_lines: Vec<String>,
+    /// `--interfaces-from`, for tests.
+    interfaces_from: Option<PathBuf>,
+}
+
+impl Program {
+    /// The machine's interfaces and their IPv4 addresses.
+    fn interfaces(&self) -> Vec<(String, Ipv4Addr)> {
+        interfaces_listed(self.interfaces_from.as_deref())
+    }
+}
+
+/// The system's interfaces, or those listed in `from` (see `--interfaces-from`): a name and an
+/// address on each line; a line that does not read is skipped.
+fn interfaces_listed(from: Option<&Path>) -> Vec<(String, Ipv4Addr)> {
+    let Some(file) = from else {
+        return anyway_stream::net::interfaces();
+    };
+    std::fs::read_to_string(file)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let (name, addr) = l.trim().split_once(' ')?;
+            Some((name.to_string(), addr.trim().parse().ok()?))
+        })
+        .collect()
 }
 
 fn run(run: Run) -> Result<(), String> {
@@ -1248,6 +1277,7 @@ fn run(run: Run) -> Result<(), String> {
         watchdog,
         notify,
         first_lines,
+        interfaces_from: run.interfaces_from.clone(),
     };
     let mut address = None;
     let mut carried = None;
@@ -1284,7 +1314,7 @@ fn wait_for_address(
     wait_s: u64,
     program: &Program,
 ) -> Result<Option<Ipv4Addr>, String> {
-    let listing = || anyway_stream::net::interfaces();
+    let listing = || program.interfaces();
     if let Some(a) = interface::resolve(arg, &listing()) {
         return Ok(Some(a));
     }
@@ -1333,10 +1363,7 @@ fn session(
     address: Ipv4Addr,
     carried: Option<Patch>,
 ) -> Result<Ended, String> {
-    let local: Vec<Ipv4Addr> = anyway_stream::net::interfaces()
-        .into_iter()
-        .map(|(_, a)| a)
-        .collect();
+    let local: Vec<Ipv4Addr> = program.interfaces().into_iter().map(|(_, a)| a).collect();
     let second_line = second_interface_line(run.second_interface, address, &local)?;
     let path = program.storage.patch.clone();
     let clock = program.clock;
@@ -1418,6 +1445,8 @@ fn session(
         .map_err(|e| e.to_string())?;
     let watchdog = program.watchdog.clone();
     let sd = program.notify.clone();
+    let from = program.interfaces_from.clone();
+    let interfaces = move || interfaces_listed(from.as_deref());
     let ended = rt.block_on(async {
         let addr = SocketAddr::from((address, run.port));
         let mut listening = Listening {
@@ -1569,7 +1598,7 @@ fn session(
             watchdog.beat();
             if let Some((name, f)) = follow.as_mut().filter(|_| clock.now_ms() >= look_at) {
                 look_at = clock.now_ms() + interface::CHECK_MS;
-                if let Some(to) = f.look(name, &anyway_stream::net::interfaces()) {
+                if let Some(to) = f.look(name, &interfaces()) {
                     lock(&core).say(
                         clock.now().1,
                         0,
@@ -1706,6 +1735,84 @@ mod tests {
         assert_eq!(run.interface, InterfaceArg::Name("eth0".into()));
         assert_eq!(run.watchdog_limit(), None);
         assert!(parse(&["run", "--interface", ""]).is_err());
+    }
+
+    /// A unit's `Environment=` lines as systemd reads them (systemd.exec(5)): space-separated
+    /// assignments, each quoted whole or not at all.
+    fn unit_environment(unit: &str) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for line in unit.lines() {
+            let Some(rest) = line.strip_prefix("Environment=") else {
+                continue;
+            };
+            let mut words = Vec::new();
+            let mut rest = rest.trim();
+            while !rest.is_empty() {
+                if let Some(quoted) = rest.strip_prefix('"') {
+                    let end = quoted.find('"').expect("a closing quote");
+                    words.push(&quoted[..end]);
+                    rest = quoted[end + 1..].trim_start();
+                } else {
+                    let end = rest.find(' ').unwrap_or(rest.len());
+                    words.push(&rest[..end]);
+                    rest = rest[end..].trim_start();
+                }
+            }
+            // A word that is no assignment is dropped (systemd logs it as invalid).
+            for w in words {
+                if let Some((k, v)) = w.split_once('=') {
+                    out.push((k.to_string(), v.to_string()));
+                }
+            }
+        }
+        out
+    }
+
+    /// The program's arguments a unit's `ExecStart=` gives, with its default environment (no
+    /// EnvironmentFile): `$NAME` split at spaces, as systemd does.
+    fn unit_argv(unit: &str) -> Vec<String> {
+        let env = unit_environment(unit);
+        let exec = unit
+            .lines()
+            .find_map(|l| l.strip_prefix("ExecStart="))
+            .expect("an ExecStart line");
+        let mut argv = Vec::new();
+        for word in exec.split_whitespace() {
+            if let Some(name) = word.strip_prefix('$') {
+                let value = env
+                    .iter()
+                    .rev()
+                    .find(|(k, _)| k == name)
+                    .map(|(_, v)| v.as_str())
+                    .unwrap_or("");
+                argv.extend(value.split_whitespace().map(str::to_string));
+            } else {
+                argv.push(word.to_string());
+            }
+        }
+        argv
+    }
+
+    #[test]
+    fn each_service_unit_starts_the_program_with_the_arguments_meant() {
+        for unit in [
+            include_str!("../../../dist/systemd/anyway-route.service"),
+            include_str!("../../../dist/systemd/user/anyway-route.service"),
+        ] {
+            let argv = unit_argv(unit);
+            assert!(argv[0].ends_with("/anyway-route"), "{argv:?}");
+            let cli = Cli::try_parse_from(argv.iter().map(String::as_str))
+                .unwrap_or_else(|e| panic!("{argv:?}: {e}"));
+            let Command::Run(run) = cli.command else {
+                panic!("not run: {argv:?}");
+            };
+            assert_eq!(run.interface, InterfaceArg::Name("eth0".into()), "{argv:?}");
+        }
+        // The reader is systemd's: unquoted, the value would end at the space.
+        assert_eq!(
+            unit_environment("Environment=A=--interface eth0\n"),
+            [("A".to_string(), "--interface".to_string())]
+        );
     }
 
     fn run_of(args: &[&str]) -> Box<Run> {

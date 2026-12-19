@@ -1121,7 +1121,7 @@ test("an engine's alerts about its patch file say so, not the clock", () => {
     identity: { name: "Alpha" },
     alerts: [{ seq: 1, kind, level, id: 0, since: 1000, text: "about the patch file" }],
   });
-  const alerts = alertList([engine(7, 1), engine(8, 2), engine(9, 1), engine(10, 1), engine(1, 2)]);
+  const alerts = alertList([engine(7, 1), engine(8, 2), engine(9, 1), engine(10, 0), engine(11, 1), engine(1, 2)]);
   assert.deepEqual(
     alerts.map((x) => [x.level, x.about]),
     [
@@ -1130,6 +1130,7 @@ test("an engine's alerts about its patch file say so, not the clock", () => {
       ["warn", "patch file"],
       ["warn", "patch file"],
       ["warn", "patch file"],
+      ["info", "patch file"],
     ],
   );
   assert.equal(refusalText("the device answered Locked"), "the engine's patch is pinned, or another controller has locked it");

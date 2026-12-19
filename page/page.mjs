@@ -228,7 +228,7 @@ export function readCounters(r) {
 /**
  * An alert raised (GetAlerts, property 3.9). Kind: 1 clock unlocked, 2 leader changed, 3 silence,
  * 4 sync lost, 5 resyncing, 6 margin low, 7 patch recovered, 8 patch unreadable, 9 changes not
- * kept, 10 pinned; level 1 warn, 2 fail.
+ * kept, 10 pinned, 11 patch edited; level 0 info, 1 warn, 2 fail.
  */
 export function readAlert(r) {
   return { seq: r.u64(), kind: r.u8(), level: r.u8(), id: r.u32(), since: r.u64(), text: r.string() };
@@ -583,7 +583,7 @@ export function linkHealth(peer) {
 }
 
 /** The alert kinds about the engine's patch file (7 to 10), which are not the clock's. */
-const PATCH_FILE_ALERTS = new Set([7, 8, 9, 10]);
+const PATCH_FILE_ALERTS = new Set([7, 8, 9, 10, 11]);
 
 /** What an alert of the engine itself (endpoint 0) is about. */
 function engineAlertAbout(kind) {
@@ -601,14 +601,15 @@ export function alertList(peers) {
       out.push({
         key: `${p.key}#${a.seq}`,
         engine: engineName(p),
-        level: a.level === 2 ? "fail" : "warn",
+        level: a.level === 2 ? "fail" : a.level === 0 ? "info" : "warn",
         text: a.text,
         since: Number(a.since) || 0,
         about: a.id ? (sub && sub.name ? sub.name : `subscription ${a.id}`) : engineAlertAbout(a.kind),
       });
     }
   }
-  out.sort((a, b) => Number(b.level === "fail") - Number(a.level === "fail") || b.since - a.since);
+  const rank = { fail: 2, warn: 1, info: 0 };
+  out.sort((a, b) => rank[b.level] - rank[a.level] || b.since - a.since);
   return out;
 }
 
@@ -2125,7 +2126,7 @@ function start() {
 
   function updateAlert(row, a) {
     row.dataset.level = a.level;
-    text(row.querySelector(".level"), a.level === "fail" ? "FAIL" : "WARN");
+    text(row.querySelector(".level"), a.level.toUpperCase());
     text(row.querySelector(".what"), `${a.engine}, ${a.about}: ${a.text}`);
     text(row.querySelector(".when"), `since ${formatHeard(a.since)}`);
   }

@@ -249,28 +249,34 @@ impl Core {
             // A damaged file read from its previous copy: in Normal mode the damaged file is
             // set aside and the copy's patch saved as the file, so that the next start reads it
             // whole. Said first, on the line the program prints to stderr.
-            Loaded::Recovered(p, why) => {
+            Loaded::Recovered(p, mut why) => {
                 let previous = "patch.toml.previous";
+                let head = format!(
+                    "the patch file could not be read ({why}); running on {previous} in its place, so the last change may be lost"
+                );
                 let line = if mode != Mode::Normal {
                     format!(
-                        "the patch file could not be read ({why}); running on {previous} in its place, so the last change may be lost; nothing is written in this mode, so the damaged file is left where it is"
+                        "{head}; nothing is written in this mode, so the damaged file is left where it is"
                     )
                 } else {
                     match store.set_aside_damaged() {
-                        Ok(aside) => match store.save(&p) {
-                            Ok(()) => format!(
-                                "the patch file could not be read ({why}); running on {previous} in its place, so the last change may be lost; the damaged file is kept as {}, and the patch is saved again",
-                                aside.display()
-                            ),
-                            Err(e) => format!(
-                                "the patch file could not be read ({why}); running on {previous} in its place, so the last change may be lost; the damaged file is kept as {}, but the patch could not be saved again: {e}",
-                                aside.display()
-                            ),
-                        },
+                        Ok(aside) => {
+                            let kept = match aside {
+                                Some(a) => format!("the damaged file is kept as {}", a.display()),
+                                None => "there was no file to set aside".to_string(),
+                            };
+                            match store.save(&p) {
+                                Ok(()) => format!("{head}; {kept}, and the patch is saved again"),
+                                Err(e) => format!(
+                                    "{head}; {kept}, but the patch could not be saved again ({e}), so the next start reads {previous} again"
+                                ),
+                            }
+                        }
                         Err(e) => {
                             store.mark_unreadable();
+                            why.push_str("; it could not be set aside, so changes are refused");
                             format!(
-                                "the patch file could not be read ({why}); running on {previous} in its place, so the last change may be lost; the damaged file could not be set aside ({e}), so it is left alone and changes are refused"
+                                "{head}; the damaged file could not be set aside ({e}), so it is left alone and changes are refused"
                             )
                         }
                     }
@@ -284,6 +290,15 @@ impl Core {
         let patch = match loaded {
             Loaded::Recovered(p, _) => p,
             Loaded::Patch(mut p) => {
+                if let Some(why) = store.edited() {
+                    say(
+                        &mut history,
+                        format!(
+                            "the patch file was changed since Anyway Route wrote it ({why}); it is read as it is, and the next save writes a fresh checksum line"
+                        ),
+                    );
+                    standing.push((AlertKind::PatchEdited, why.to_string()));
+                }
                 if let Some(v) = store.migrated_from() {
                     let v1 = if store.v1_copy_taken() {
                         "something already exists at patch.toml.v1, so the version 1 bytes are not copied there"
@@ -490,6 +505,8 @@ impl Core {
         if self.store.store_mode() == Mode::Pinned {
             return Err(Refused::Pinned);
         }
+        // A person's change: the previous copy an empty start left alone may now be replaced.
+        self.store.release_previous();
         self.store
             .save(&copy)
             .map_err(|e| Refused::NotSaved(e.to_string()))?;

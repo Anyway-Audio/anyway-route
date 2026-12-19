@@ -4,16 +4,24 @@
 //! The patch file on disk: written safely, never overwritten when it cannot be read, and read
 //! from its previous copy when it is damaged.
 //!
-//! **A save** writes `<file>.tmp` with a checksum line at its end, syncs it, copies the current
-//! file to `<file>.previous` and syncs that copy, renames the temporary over the file, and
-//! syncs the folder, so that the rename itself survives a power cut.
+//! **A save** writes `<file>.tmp` with a checksum line at its end and syncs it; makes the current
+//! file `<file>.previous` by a second name for it (a hard link, renamed into place: no bytes are
+//! written, and `.previous` is whole at every moment; where links cannot be made, a synced copy
+//! renamed into place); renames the temporary over the file, and syncs the folder, so that the
+//! renames themselves survive a power cut. Two syncs a save.
 //!
-//! **A load** checks the checksum line when there is one (a file without one, written by hand
-//! or by an earlier Anyway Route, is read as it is). A file that cannot be read for damage (it
-//! cannot be read from the disk, is not UTF-8, is not TOML, contradicts itself, or does not
-//! match its checksum) is replaced in memory by `<file>.previous`, when that one can be read:
-//! [`Loaded::Recovered`]. A file written by a newer Anyway Route is not damage: it is never
-//! replaced, and nothing is saved over it.
+//! **A load** reads the file; one that parses and passes its own checks is the patch, and a
+//! checksum line that does not match it only says it was edited by hand (or, rarely, damaged in
+//! a way that left it whole): [`Store::edited`]. A file that cannot be read for damage (it
+//! cannot be read from the disk, is not UTF-8, is not TOML, or contradicts itself), or that is
+//! missing while `<file>.previous` is there, is replaced in memory by `<file>.previous`, when that
+//! one can be read: [`Loaded::Recovered`]. A file written by a newer Anyway Route is not damage:
+//! it is never replaced, and nothing is saved over it (unless it also fails its checksum, which
+//! makes its version number more likely damage than a newer program's).
+//!
+//! **An empty start never replaces a previous copy**: when the file is missing and
+//! `<file>.previous` is there but cannot be read, the engine starts empty and its saves leave
+//! `.previous` alone until the first change a person makes ([`Store::release_previous`]).
 
 use crate::patch::{Patch, ReadError, PATCH_VERSION};
 use std::ffi::OsString;
@@ -55,12 +63,18 @@ pub struct Store {
     /// The bytes of the version 1 file the last load() migrated, until a save has kept them.
     v1_bytes: std::cell::RefCell<Option<Vec<u8>>>,
     v1_taken: bool,
+    /// Saves leave `<file>.previous` alone (an empty start beside a previous copy that could
+    /// not be read), until [`Store::release_previous`].
+    keep_previous: std::cell::Cell<bool>,
+    /// Why the file the last load() read is not as Anyway Route wrote it, when its checksum
+    /// line does not match it.
+    edited: Option<String>,
 }
 
 pub enum Loaded {
     Patch(Patch),
-    /// The file could not be read for damage, and `<file>.previous` could: this is its patch,
-    /// with the reason the file could not be read. The damaged file is still in place; see
+    /// The file could not be read for damage, or is missing, and `<file>.previous` could be
+    /// read: this is its patch, with the reason. A damaged file is still in place; see
     /// [`Store::set_aside_damaged`].
     Recovered(Patch, String),
     Absent,
@@ -302,7 +316,21 @@ impl Store {
             migrated: None,
             v1_bytes: Default::default(),
             v1_taken: false,
+            keep_previous: Default::default(),
+            edited: None,
         }
+    }
+
+    /// Lets saves replace `<file>.previous` again: a person changed the patch.
+    pub fn release_previous(&self) {
+        self.keep_previous.set(false);
+    }
+
+    /// Why the file the last load() read does not match its checksum line, when it does not:
+    /// edited by hand without removing the line (or damaged and still whole). It was read as it
+    /// is, and the next save writes a fresh line.
+    pub fn edited(&self) -> Option<&str> {
+        self.edited.as_deref()
     }
 
     /// The same store, writing as `mode` says.
@@ -330,14 +358,17 @@ impl Store {
 
     /// Moves the damaged file aside after a load gave [`Loaded::Recovered`], to the first free
     /// name of `<file>.damaged`, `<file>.damaged.1` ... `<file>.damaged.8` (an earlier one is
-    /// never overwritten), and syncs the folder. Returns where it went. Nothing is moved in a
-    /// mode other than Normal.
-    pub fn set_aside_damaged(&self) -> io::Result<PathBuf> {
+    /// never overwritten), and syncs the folder. Returns where it went: None when there is no
+    /// file to move (it was missing). Nothing is moved in a mode other than Normal.
+    pub fn set_aside_damaged(&self) -> io::Result<Option<PathBuf>> {
         if self.mode != Mode::Normal {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "nothing is written in this mode",
             ));
+        }
+        if self.path.symlink_metadata().is_err() {
+            return Ok(None);
         }
         for n in 0..DAMAGED_KEPT {
             let to = if n == 0 {
@@ -350,7 +381,7 @@ impl Store {
             }
             std::fs::rename(&self.path, &to)?;
             sync_folder(&self.path);
-            return Ok(to);
+            return Ok(Some(to));
         }
         Err(io::Error::other(format!(
             "{DAMAGED_KEPT} damaged copies are kept already; remove them to let one more be kept"
@@ -379,28 +410,51 @@ impl Store {
         self.migrated = None;
         *self.v1_bytes.get_mut() = None;
         self.v1_taken = false;
+        self.edited = None;
         if let Some(p) = self.preloaded.take() {
             return Loaded::Patch(p);
         }
+        let previous = with_suffix(&self.path, ".previous");
         let why = match read_patch(&self.path) {
-            Read::Patch(p, was, text) => {
+            Read::Patch(p, was, text, edited) => {
                 self.migrated = was;
+                self.edited = edited;
                 if was == Some(1) {
                     *self.v1_bytes.get_mut() = Some(text.into_bytes());
                     self.v1_taken = with_suffix(&self.path, ".v1").symlink_metadata().is_ok();
                 }
                 return Loaded::Patch(p);
             }
-            Read::Absent => return Loaded::Absent,
+            // A missing file beside a previous copy is a save cut short (a damaged file set
+            // aside, then the power lost or the disk full before the patch was written again),
+            // or a file removed by hand: either way the copy is the patch.
+            Read::Absent => match read_patch(&previous) {
+                Read::Absent => return Loaded::Absent,
+                Read::Patch(p, was, ..) => {
+                    self.migrated = was;
+                    return Loaded::Recovered(p, format!("{} is missing", self.path.display()));
+                }
+                Read::Newer(also) => {
+                    self.unreadable = true;
+                    return Loaded::Unreadable(format!(
+                        "{} is missing; and {also}",
+                        self.path.display()
+                    ));
+                }
+                // An empty start, which must not replace the copy someone may still mend.
+                Read::Damaged(_) => {
+                    self.keep_previous.set(true);
+                    return Loaded::Absent;
+                }
+            },
             Read::Newer(why) => {
                 self.unreadable = true;
                 return Loaded::Unreadable(why);
             }
             Read::Damaged(why) => why,
         };
-        let previous = with_suffix(&self.path, ".previous");
         match read_patch(&previous) {
-            Read::Patch(p, was, _) => {
+            Read::Patch(p, was, ..) => {
                 // Brought up to date in memory like the file itself; the version 1 bytes are
                 // the file's to keep, not the previous copy's.
                 self.migrated = was;
@@ -417,9 +471,10 @@ impl Store {
         }
     }
 
-    /// Writes `<file>.tmp` (the patch and its checksum line), syncs it, copies the current file
-    /// to `<file>.previous` and syncs the copy, renames the temporary over the file and syncs the
-    /// folder. A temporary left by a failure is removed. After load() returned Unreadable (or
+    /// Writes `<file>.tmp` (the patch and its checksum line), syncs it, makes the current file
+    /// `<file>.previous` (see the module; not while [`Store::release_previous`] is awaited),
+    /// renames the temporary over the file and syncs the folder. A temporary left by a failure
+    /// is removed. After load() returned Unreadable (or
     /// [`Store::mark_unreadable`]), save() refuses with an error and writes nothing, for the
     /// life of this Store. In a mode other than Normal it writes nothing and returns Ok: the
     /// patch is kept in memory only.
@@ -470,11 +525,10 @@ impl Store {
                 }
             }
         }
-        // Copy, not rename: the patch file must exist at every moment once it has existed.
-        // The copy is synced: it is the way back when the file is damaged. If the copy fails,
-        // the patch file is untouched.
-        if self.path.exists() {
-            if let Err(e) = copy_synced(&self.path, &with_suffix(&self.path, ".previous")) {
+        // A second name, not a rename: the patch file must exist at every moment once it has
+        // existed. If this fails, the patch file is untouched.
+        if self.path.exists() && !self.keep_previous.get() {
+            if let Err(e) = keep_as_previous(&self.path) {
                 let _ = std::fs::remove_file(&tmp);
                 return Err(e);
             }
@@ -492,10 +546,33 @@ impl Store {
     }
 }
 
-/// What reading one file gave.
+/// Makes `file` its own `.previous`: a hard link to it made as `.previous.tmp` and renamed over
+/// `.previous`, so that `.previous` is the old copy or the new one, whole, at every moment, and
+/// no bytes are written (the file's were synced when it was saved). Where a link cannot be made
+/// (a filesystem without them), a copy synced and renamed the same way.
+fn keep_as_previous(file: &Path) -> io::Result<()> {
+    let previous = with_suffix(file, ".previous");
+    let tmp = with_suffix(&previous, ".tmp");
+    // A leftover from a save cut short; a link is not made over it.
+    match std::fs::remove_file(&tmp) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let made = std::fs::hard_link(file, &tmp)
+        .or_else(|_| copy_synced(file, &tmp))
+        .and_then(|()| std::fs::rename(&tmp, &previous));
+    if made.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    made
+}
+
+/// What reading one file gave. Made once per file read, and taken apart at once.
+#[allow(clippy::large_enum_variant)]
 enum Read {
-    /// The patch, the version it was migrated from, and the text.
-    Patch(Patch, Option<u32>, String),
+    /// The patch, the version it was migrated from, the text, and why it does not match its
+    /// checksum line when it does not.
+    Patch(Patch, Option<u32>, String, Option<String>),
     Absent,
     /// Written by a newer Anyway Route: not damage.
     Newer(String),
@@ -511,18 +588,18 @@ fn read_patch(path: &Path) -> Read {
         Err(e) => return Read::Damaged(format!("cannot read {at}: {e}")),
     };
     let parsed = Patch::parse_file(&text);
-    // A newer Anyway Route's file is that, whatever its last line: it is never set aside.
-    if let Err(ReadError::Newer(v)) = parsed {
-        return Read::Newer(format!(
-            "{at} is version {v}, newer than this program understands ({PATCH_VERSION})"
-        ));
-    }
-    if let Err(why) = check_checksum(&text) {
-        return Read::Damaged(format!("{at} {why}"));
-    }
+    let sum = check_checksum(&text);
     match parsed {
-        Ok((p, was)) => Read::Patch(p, was, text),
-        Err(ReadError::Newer(_)) => unreachable!("returned above"),
+        // A newer Anyway Route's file is that, and never set aside; unless it fails its own
+        // checksum too, when the version number is more likely damage than a newer program's.
+        Err(ReadError::Newer(v)) => match sum {
+            Ok(()) => Read::Newer(format!(
+                "{at} is version {v}, newer than this program understands ({PATCH_VERSION})"
+            )),
+            Err(why) => Read::Damaged(format!("{at} says version {v} but {why}")),
+        },
+        // Whole and consistent: read as it is, whatever its checksum line says.
+        Ok((p, was)) => Read::Patch(p, was, text, sum.err().map(|why| format!("{at} {why}"))),
         Err(ReadError::Contradicts(why)) => {
             Read::Damaged(format!("{at} contradicts itself: {why}"))
         }
@@ -566,13 +643,15 @@ fn check_checksum(text: &str) -> Result<(), String> {
     let said = rest
         .get(..8)
         .and_then(|h| u32::from_str_radix(h, 16).ok())
-        .ok_or_else(|| "has a checksum line that cannot be read".to_string())?;
+        .ok_or_else(|| {
+            "has a checksum line that cannot be read: edited by hand, or damaged".to_string()
+        })?;
     let got = crc32(&text.as_bytes()[..start]);
     if got == said {
         Ok(())
     } else {
         Err(format!(
-            "does not match its checksum (crc32 {got:08x}, the file says {said:08x}): damaged, or edited by hand without removing the checksum line"
+            "does not match its checksum line (crc32 {got:08x}, the line says {said:08x}): edited by hand without removing the line, or damaged"
         ))
     }
 }
@@ -1191,25 +1270,28 @@ endpoint = 3
     }
 
     #[test]
-    #[allow(clippy::permissions_set_readonly_false)] // undone so the folder can be removed
-    fn a_failed_previous_copy_leaves_the_patch_file_alone() {
-        let d = Dir::new("prevfail");
+    fn the_previous_copy_is_the_old_file_and_a_leftover_of_it_is_replaced() {
+        let d = Dir::new("prevlink");
         let s = Store::at(d.file());
         s.save(&sample()).unwrap();
         let old = fs::read(d.file()).unwrap();
-        // A read-only .previous cannot be copied over, but could be renamed over.
-        let prev = d.0.join("patch.toml.previous");
-        fs::write(&prev, b"old previous").unwrap();
-        let mut perm = fs::metadata(&prev).unwrap().permissions();
-        perm.set_readonly(true);
-        fs::set_permissions(&prev, perm).unwrap();
+        // A save cut short after its link was made leaves `.previous.tmp`; the next one goes on.
+        fs::write(d.0.join("patch.toml.previous.tmp"), b"left over").unwrap();
         let mut changed = sample();
         changed.name = "Changed".into();
-        assert!(s.save(&changed).is_err());
-        assert_eq!(fs::read(d.file()).unwrap(), old);
-        let mut perm = fs::metadata(&prev).unwrap().permissions();
-        perm.set_readonly(false);
-        fs::set_permissions(&prev, perm).unwrap();
+        s.save(&changed).unwrap();
+        assert_eq!(fs::read(d.0.join("patch.toml.previous")).unwrap(), old);
+        assert!(!d.0.join("patch.toml.previous.tmp").exists());
+        // The file and its previous copy are two files: a third save moves both on.
+        let mut third = sample();
+        third.name = "Third".into();
+        let second = fs::read(d.file()).unwrap();
+        s.save(&third).unwrap();
+        assert_eq!(fs::read(d.0.join("patch.toml.previous")).unwrap(), second);
+        match Store::at(d.file()).load() {
+            Loaded::Patch(p) => assert_eq!(p, third),
+            _ => panic!("saved"),
+        }
     }
 
     #[test]
@@ -1251,22 +1333,187 @@ endpoint = 3
     }
 
     #[test]
-    fn a_file_that_does_not_match_its_checksum_is_damaged() {
+    fn a_whole_file_that_does_not_match_its_checksum_loads_and_says_it_was_edited() {
         let d = Dir::new("sumbad");
         Store::at(d.file()).save(&sample()).unwrap();
         let text = fs::read_to_string(d.file()).unwrap();
-        // A digit flipped: the file still parses, but is not what was written.
-        let flipped = text.replacen("output = 2", "output = 1", 1);
-        assert_ne!(flipped, text);
-        let reason = unreadable_reason(load_text(&d, &flipped));
-        assert!(reason.contains("checksum"), "{reason}");
-        // Without the checksum line it is a file edited by hand, and loads.
-        let hand: String = flipped
+        // Edited by hand, the line kept: the file still parses, but is not what was written.
+        let edited = text.replacen("output = 2", "output = 1", 1);
+        assert_ne!(edited, text);
+        fs::write(d.file(), &edited).unwrap();
+        let mut s = Store::at(d.file());
+        let Loaded::Patch(p) = s.load() else {
+            panic!("read as it is");
+        };
+        assert_eq!(p.subscriptions[0].map[0].output, 1);
+        let why = s.edited().expect("said").to_string();
+        assert!(why.contains("checksum") && why.contains("by hand"), "{why}");
+        // The next save writes a fresh line, and the file reads clean again.
+        s.save(&p).unwrap();
+        let mut s = Store::at(d.file());
+        assert!(matches!(s.load(), Loaded::Patch(_)));
+        assert_eq!(s.edited(), None);
+        // Without the line it is read as it is, and says nothing.
+        let hand: String = edited
             .lines()
             .filter(|l| !l.starts_with(CHECKSUM_PREFIX))
             .map(|l| format!("{l}\n"))
             .collect();
-        assert!(matches!(load_text(&d, &hand), Loaded::Patch(_)));
+        fs::write(d.file(), &hand).unwrap();
+        let mut s = Store::at(d.file());
+        assert!(matches!(s.load(), Loaded::Patch(_)));
+        assert_eq!(s.edited(), None);
+        // A file that no longer parses is damage, line or not: read from the previous copy.
+        let cut = &text[..text.len() / 2];
+        match load_text(&d, cut) {
+            Loaded::Recovered(_, why) => assert!(why.contains("cannot parse"), "{why}"),
+            _ => panic!("damage"),
+        }
+    }
+
+    #[test]
+    fn a_newer_version_that_fails_its_checksum_is_damage() {
+        let d = Dir::new("newersum");
+        let s = Store::at(d.file());
+        s.save(&sample()).unwrap();
+        s.save(&sample()).unwrap();
+        let text = fs::read_to_string(d.file()).unwrap();
+        fs::write(d.file(), text.replacen("version = 2", "version = 7", 1)).unwrap();
+        let mut s = Store::at(d.file());
+        match s.load() {
+            Loaded::Recovered(p, why) => {
+                assert_eq!(p, sample());
+                assert!(
+                    why.contains("version 7") && why.contains("checksum"),
+                    "{why}"
+                );
+            }
+            _ => panic!("read from the previous copy"),
+        }
+    }
+
+    #[test]
+    fn a_missing_file_is_read_from_its_previous_copy() {
+        let d = Dir::new("missing");
+        let s = Store::at(d.file());
+        s.save(&sample()).unwrap();
+        s.save(&sample()).unwrap();
+        fs::remove_file(d.file()).unwrap();
+        let mut s = Store::at(d.file());
+        match s.load() {
+            Loaded::Recovered(p, why) => {
+                assert_eq!(p, sample());
+                assert!(why.contains("missing"), "{why}");
+            }
+            _ => panic!("recovered"),
+        }
+        assert_eq!(s.set_aside_damaged().unwrap(), None, "nothing to set aside");
+        // A newer program's previous copy is not read, and nothing is saved over it.
+        let newer = toml::to_string(&sample())
+            .unwrap()
+            .replace("version = 2", "version = 3");
+        fs::write(d.0.join("patch.toml.previous"), &newer).unwrap();
+        let mut s = Store::at(d.file());
+        assert!(matches!(s.load(), Loaded::Unreadable(_)));
+        assert!(s.save(&sample()).is_err());
+        assert!(!d.file().exists());
+    }
+
+    #[test]
+    fn an_empty_start_beside_a_damaged_previous_copy_leaves_it_until_a_change() {
+        let d = Dir::new("keepprev");
+        let prev = d.0.join("patch.toml.previous");
+        fs::write(&prev, b"version = 2\nname = [half a patc").unwrap();
+        let mut s = Store::at(d.file());
+        assert!(matches!(s.load(), Loaded::Absent));
+        // The new patch, and what the engine learns, are saved; the copy is left alone.
+        s.save(&sample()).unwrap();
+        s.save(&sample()).unwrap();
+        assert_eq!(
+            fs::read(&prev).unwrap(),
+            b"version = 2\nname = [half a patc"
+        );
+        // A change made by a person lets it go.
+        s.release_previous();
+        let mut changed = sample();
+        changed.name = "Changed".into();
+        s.save(&changed).unwrap();
+        match read_patch(&prev) {
+            Read::Patch(q, ..) => assert_eq!(q, sample()),
+            _ => panic!("the file before the change"),
+        }
+    }
+
+    #[test]
+    fn a_recovery_cut_short_at_any_step_still_finds_the_patch() {
+        let first = sample();
+        let mut second = sample();
+        second.name = "Changed".into();
+        // Each step of a recovery, as the power may leave it.
+        type Step = fn(&Dir, &[u8]);
+        let steps: [(&str, Step); 3] = [
+            ("damaged, not yet set aside", |_, _| {}),
+            ("set aside, not yet saved", |d, bad| {
+                fs::remove_file(d.file()).unwrap();
+                fs::write(d.0.join("patch.toml.damaged"), bad).unwrap();
+            }),
+            (
+                "set aside, the save's temporary written but not renamed",
+                |d, bad| {
+                    fs::remove_file(d.file()).unwrap();
+                    fs::write(d.0.join("patch.toml.damaged"), bad).unwrap();
+                    fs::write(d.0.join("patch.toml.tmp"), b"version = 2\nname = \"half").unwrap();
+                },
+            ),
+        ];
+        for (what, step) in steps {
+            let d = Dir::new("cutshort");
+            let bad = damaged_with_previous(&d, &first, &second);
+            step(&d, &bad);
+            let mut s = Store::at(d.file());
+            let Loaded::Recovered(p, _) = s.load() else {
+                panic!("{what}: not recovered");
+            };
+            assert_eq!(p, first, "{what}");
+            // Going on from there ends whole, with the damaged file kept once.
+            s.set_aside_damaged().unwrap();
+            s.save(&p).unwrap();
+            match Store::at(d.file()).load() {
+                Loaded::Patch(q) => assert_eq!(q, first, "{what}"),
+                _ => panic!("{what}: whole again"),
+            }
+            assert_eq!(
+                fs::read(d.0.join("patch.toml.damaged")).unwrap(),
+                bad,
+                "{what}"
+            );
+            assert!(!d.0.join("patch.toml.damaged.1").exists(), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_save_cut_short_at_any_step_leaves_a_whole_patch() {
+        let first = sample();
+        let mut second = sample();
+        second.name = "Changed".into();
+        let d = Dir::new("savecut");
+        let s = Store::at(d.file());
+        s.save(&first).unwrap();
+        let old = fs::read(d.file()).unwrap();
+        // The temporary written; then the link made too; then renamed to .previous too: in
+        // each, the file is the old one, whole.
+        fs::write(d.0.join("patch.toml.tmp"), b"version = 2\nname = \"hal").unwrap();
+        for leftover in ["patch.toml.previous.tmp", "patch.toml.previous"] {
+            fs::write(d.0.join(leftover), &old).unwrap();
+            match Store::at(d.file()).load() {
+                Loaded::Patch(p) => assert_eq!(p, first, "{leftover}"),
+                _ => panic!("{leftover}: whole"),
+            }
+        }
+        s.save(&second).unwrap();
+        assert!(!d.0.join("patch.toml.tmp").exists());
+        assert!(!d.0.join("patch.toml.previous.tmp").exists());
+        assert_eq!(fs::read(d.0.join("patch.toml.previous")).unwrap(), old);
     }
 
     /// Saves `first` then `second`, so that `.previous` holds `first`, and damages the file.
@@ -1294,7 +1541,7 @@ endpoint = 3
         assert!(why.contains("cannot parse"), "{why}");
         // Nothing is written by loading.
         assert_eq!(fs::read(d.file()).unwrap(), bad);
-        let aside = s.set_aside_damaged().unwrap();
+        let aside = s.set_aside_damaged().unwrap().unwrap();
         assert_eq!(aside, d.0.join("patch.toml.damaged"));
         assert_eq!(fs::read(&aside).unwrap(), bad);
         assert!(!d.file().exists());
@@ -1314,7 +1561,7 @@ endpoint = 3
         assert!(matches!(s.load(), Loaded::Recovered(..)));
         assert_eq!(
             s.set_aside_damaged().unwrap(),
-            d.0.join("patch.toml.damaged.1")
+            Some(d.0.join("patch.toml.damaged.1"))
         );
         assert!(d.0.join("patch.toml.damaged").exists());
     }

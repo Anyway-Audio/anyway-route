@@ -423,6 +423,9 @@ struct Pass {
     browser: Option<Box<dyn Discover>>,
     /// When to try starting discovery again.
     browse_at_ms: u64,
+    /// A test's pass that faults every time.
+    #[cfg(test)]
+    fault_each_pass: bool,
     /// The last discovery error said, so that each is said once.
     browse_said: Option<String>,
     /// When to look at the sound device next.
@@ -806,6 +809,10 @@ impl Pass {
     }
 
     fn once(&mut self) {
+        #[cfg(test)]
+        if self.fault_each_pass {
+            panic!("a fault in every pass");
+        }
         self.discover();
         // What the sends' world is now, before the core is asked what to do. Their reports come
         // first, once to the pass: a stall is judged from them, so that a pass held for a second
@@ -904,13 +911,17 @@ impl Pass {
             self.device_said = Some(line);
         }
         while !stop.load(Ordering::Relaxed) {
-            beat.store(self.now_ms(), Ordering::Relaxed);
-            if let Err(panic) = catch_unwind(AssertUnwindSafe(|| self.once())) {
-                self.say(format!(
-                    "the engine recovered from a fault: {}",
-                    panic_text(panic.as_ref())
-                ));
-                std::thread::sleep(Duration::from_millis(self.options.tick_ms));
+            // The beat says a pass was done, not only begun: a pass that faults every time
+            // goes round, but does not beat, and the watchdog ends it.
+            match catch_unwind(AssertUnwindSafe(|| self.once())) {
+                Ok(()) => beat.store(self.now_ms(), Ordering::Relaxed),
+                Err(panic) => {
+                    self.say(format!(
+                        "the engine recovered from a fault: {}",
+                        panic_text(panic.as_ref())
+                    ));
+                    std::thread::sleep(Duration::from_millis(self.options.tick_ms));
+                }
             }
         }
         // Every send is withdrawn, then the sound fades out.
@@ -970,6 +981,8 @@ impl Pass {
             source_lost: false,
             browser: None,
             browse_at_ms: 0,
+            #[cfg(test)]
+            fault_each_pass: false,
             browse_said: None,
             device_at_ms: RETRY_MS,
             device_said: None,
@@ -2057,6 +2070,30 @@ mod tests {
         let path = fake.path.clone();
         fake.pass.run(&stop, &AtomicU64::new(0));
         assert_eq!(path.world().calls, ["close 1 Withdraw"]);
+    }
+
+    #[test]
+    fn a_pass_that_faults_every_time_does_not_beat() {
+        let run = |fault: bool| {
+            let Fake { mut pass, _dir, .. } = Fake::new("faulting", own_clock(), Some(2));
+            pass.fault_each_pass = fault;
+            let stop = Arc::new(AtomicBool::new(false));
+            let beat = Arc::new(AtomicU64::new(u64::MAX));
+            let (s, b) = (stop.clone(), beat.clone());
+            let thread = std::thread::spawn(move || pass.run(&s, &b));
+            std::thread::sleep(Duration::from_millis(100));
+            let first = beat.load(Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(200));
+            let last = beat.load(Ordering::Relaxed);
+            stop.store(true, Ordering::Relaxed);
+            thread.join().unwrap();
+            drop(_dir);
+            (first, last)
+        };
+        let (first, last) = run(true);
+        assert_eq!(first, last, "no pass was done, so no beat after the start");
+        let (first, last) = run(false);
+        assert!(last > first, "a pass done beats: {first} then {last}");
     }
 
     /// A SAP announcement from another origin at `group`, session `id`.

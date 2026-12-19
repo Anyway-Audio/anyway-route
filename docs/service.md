@@ -26,18 +26,31 @@ program does for that, and how to put it under each system's supervisor. The uni
   lock is taken for it) and at the main loop's (the loop that also serves AES70 and the page).
   When either has not gone round for `--watchdog` seconds (30 by default; 0 for none), or the
   engine thread has ended, the program says why, on stderr and in the history when it can, and
-  ends with **status 70**, so that the supervisor starts it again. The watchdog is armed only
-  while an engine runs, not while the program starts, waits for its address or stops.
+  ends with **status 70**, so that the supervisor starts it again. The heartbeat is written when
+  a pass is done, not when it begins: a pass that faults every time (and recovers) does not beat,
+  and is ended too. Between two engines (an address changed) the time with none counts against
+  the same limit, so a stop or a start that hangs is caught as well. Before the first engine (the
+  program starting, or waiting for its address) nothing is judged: that wait has its own bound.
+  With no supervisor (a program started by hand) a watchdog that trips just ends the program;
+  give `--watchdog 0` there if that is not wanted.
+  *Not verified:* on Windows, whether the clock the watchdog reads (`Instant`) goes on counting
+  while the machine sleeps. If it does, the first look after waking finds the heartbeats old and
+  ends the program; on Linux and macOS it does not count sleep.
 - **Speaks systemd's notify protocol.** Under a unit of `Type=notify` the program sends
   `READY=1` once the engine runs, `STATUS=` lines (waiting for an address, running on an
   address, starting again), `STOPPING=1`, and, with `WatchdogSec=`, `WATCHDOG=1` at half that
-  period while its own watchdog finds it healthy: a process whose watchdog thread itself stopped
-  is then ended by systemd. The protocol is one datagram to the Unix socket `$NOTIFY_SOCKET`
+  period, only while the program is healthy by systemd's own period: an engine running with both
+  heartbeats fresh, or a gap between engines shorter than it. None is sent before the first
+  engine, none while it is hung, and none once the watchdog thread itself has stopped, so systemd
+  ends the program in each case. `--watchdog 0` keeps the program from ending itself, not
+  systemd's watchdog: the keep-alives follow the same rule. The protocol is one datagram to the Unix socket `$NOTIFY_SOCKET`
   names; the program writes it itself, with no library. Off systemd nothing is sent.
-- **Recovers its patch file.** A damaged `patch.toml` is read from `patch.toml.previous` (see
-  [patch-file.md](patch-file.md)), said on stderr, in the history and as an alert on the page.
+- **Recovers its patch file.** A damaged or missing `patch.toml` is read from
+  `patch.toml.previous` (see [patch-file.md](patch-file.md)), said on stderr, in the history and
+  as an alert on the page. One edited by hand with its checksum line left in is read as it is,
+  with a warning.
 - **Keeps its state where it is told.** `--state-dir DIR` holds the patch file, its previous
-  copy and its lock; `--log-dir DIR` the history log (a RAM disk, on a small device).
+  copy and its lock; `--log-dir DIR` the history log.
   `--read-only` and `--pinned` write nothing beside the patch file (see below).
 
 ## systemd, as a system service (Linux)
@@ -63,11 +76,16 @@ Put every other option for this machine in `ANYWAY_ROUTE_ARGS` (`--device`, `--n
 | `TimeoutStartSec=180` | Room for `--wait-interface` and the start. |
 | `Wants=`/`After=network-online.target` | Starts after the network is configured, where the system says so; the engine waits for its address anyway. |
 | `DynamicUser=yes`, `SupplementaryGroups=audio` | Its own user, which can open the sound devices (ALSA) and nothing of anyone else's. |
-| `StateDirectory=anyway-route` | `/var/lib/anyway-route`, the `--state-dir`: the only place written to on disk. |
-| `RuntimeDirectory=anyway-route`, `--log-dir /run/anyway-route` | The history log in RAM: the journal keeps the same lines from standard output, so the flash is not written twice. |
+| `StateDirectory=anyway-route` | `/var/lib/anyway-route`, the `--state-dir`: the patch file and its copies. |
+| `LogsDirectory=anyway-route`, `--log-dir /var/log/anyway-route` | The history log, kept across restarts (the watchdog's among them), at most 2 MiB: it is rotated at 1 MiB. On a board whose flash must not be written for it, add `--log-dir /run/anyway-route` to `ANYWAY_ROUTE_ARGS` (RAM, kept across restarts by `RuntimeDirectoryPreserve=restart`, lost at a reboot; the journal has the same lines). |
+| `Environment="ANYWAY_ROUTE_ARGS=--interface eth0"` | A default for a machine with no `/etc/default/anyway-route`. Quoted whole: unquoted, systemd would end the value at the space and the program would be started with no interface. |
 | `AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_SYS_NICE`, `LimitRTPRIO=95` | PTP's ports 319 and 320, and real-time priority for the send and receive threads. This replaces `setcap` on the binary, which had to be done again after every build; a sender without real-time priority under load runs late. |
-| `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, `NoNewPrivileges=yes`, `RestrictAddressFamilies=...` | Nothing else on the machine is written or reachable. |
-| `MemoryMax=256M` | A backstop well above the engine's bounded worst case. |
+| `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, `NoNewPrivileges=yes`, `ProtectKernelTunables=`, `ProtectKernelModules=`, `ProtectKernelLogs=`, `ProtectControlGroups=`, `RestrictNamespaces=`, `LockPersonality=`, `SystemCallArchitectures=native`, `RestrictAddressFamilies=...` | Nothing else on the machine is written or reachable. Not `RestrictRealtime=` (the engine uses real-time priority), and not `ProtectClock=` (it blocks `ntp_adjtime`, which the engine reads the clock's state with, and implies a `DeviceAllow=` that shuts out the sound devices). |
+| `MemoryMax=256M` | A backstop well above the engine's bounded worst case. On a board with 256 MB or less, lower it, with a `MemoryHigh=` under it, in a drop-in. |
+
+Hardware timestamping, when the engine comes to use it, will need `CAP_NET_ADMIN` as well. With
+systemd 254 or later, `RestartSteps=` and `RestartMaxDelaySec=` (in the unit, commented) start a
+fault that keeps coming back more slowly; older releases do not know them.
 
 A system service plays through ALSA directly. On a desktop whose sound goes through PipeWire or
 PulseAudio, use the user service below.
@@ -104,15 +122,18 @@ A user service cannot be given capabilities. Two things then need the system's h
 LaunchAgent: it runs as the logged-in user, with that user's sound devices, from login.
 
 ```sh
-cp dist/launchd/audio.anyway.route.plist ~/Library/LaunchAgents/
-# Edit the interface (en0) and the path to the binary first.
+mkdir -p ~/Library/Logs/anyway-route
+# Edit the interface (en0) and the path to the binary in the file first.
+sed "s|HOME_FOLDER|$HOME|g" dist/launchd/audio.anyway.route.plist > ~/Library/LaunchAgents/audio.anyway.route.plist
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/audio.anyway.route.plist
 launchctl print gui/$(id -u)/audio.anyway.route
 ```
 
 `KeepAlive` starts it again whenever it ends; `ThrottleInterval` 2 s between starts (launchd's
-own default is 10 s). Its output goes to `/tmp/anyway-route.log`; the history log is beside the
-patch file, as without launchd. macOS lets any user bind ports under 1024, so PTP needs no
+own default is 10 s). Its output goes to `~/Library/Logs/anyway-route/output.log` (launchd
+needs the whole path, so the install writes the home folder in; a file in a folder of the
+user's own, not in the shared `/tmp`). launchd does not rotate it; the history log is beside the
+patch file, as without launchd, and is rotated at 1 MiB. macOS lets any user bind ports under 1024, so PTP needs no
 capability here.
 
 **To start at boot, before a login** (a headless Mac), make it a LaunchDaemon: copy it to
@@ -159,8 +180,10 @@ For a device whose storage should not, or cannot, be written:
 - **`--pinned`**: the patch file decides. Changes from controllers are refused (they answer
   Locked, and the page says "the engine's patch is pinned"), nothing is written beside the file,
   and what the engine learns as it runs (a stream's moved address, its identity) is kept in
-  memory only. The page shows an alert ("pinned"). The file must be there (or its previous
-  copy): the program ends with an error otherwise. For an installer's box whose patch is part of
+  memory only. The page lists it among the alerts at level **info** ("pinned"), a choice made
+  when the box was set up, not a fault: it does not make the engine unhealthy, and is not a
+  warning. The file must be there (or its previous copy, which is then read): the program ends
+  with an error otherwise. For an installer's box whose patch is part of
   its image.
 
 Both are for this run only and never saved. Without either, a read-only filesystem still
@@ -171,7 +194,10 @@ refuses each change with the reason, as before.
 What these features cost: the watchdog is one thread that wakes once a second and reads three
 numbers; the engine pass writes one number a round; following an address lists the interfaces
 once every 2 s (one `getifaddrs`) on the main loop; the notify protocol is one datagram per
-state and one every half `WatchdogSec`. A save writes the patch file (a few KB) and its previous
-copy, each synced, and syncs the folder: three syncs per change, at a person's pace, and for
-values the engine learns, at most once a second per subscription and only when they change. No
-dependency was added for any of it.
+state and one every half `WatchdogSec`. A save writes the patch file (a few KB) once and syncs
+it, gives the old file its second name (no bytes written), and syncs the folder: two syncs per
+save, at a person's pace, and for values the engine learns, at most once a second per
+subscription and only when they change. The saves are made under the core's lock (which the
+engine pass and AES70 take too, not the audio threads); how long a sync takes on a given card is
+not measured here, and is one reason the watchdog's limit is generous. No dependency was added
+for any of it.

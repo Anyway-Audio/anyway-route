@@ -668,14 +668,17 @@ opposite has held for the time given, so a condition that comes and goes stays r
 | 4 sync lost | warn | flag 4 (clock holdover: the PTP lock it is timed by is gone) for 2 s | the flag down for 10 s |
 | 5 resyncing | warn | flag 512 is set (see "Resyncing": that rule has its own hysteresis) | the flag is cleared |
 | 6 margin low | warn | receiving, and the headroom under 1 ms in every second for 3 s | 2 ms or more in every second for 10 s; at once when it stops receiving |
-| 7 patch recovered | warn | at start: the patch file was damaged and its previous copy was read in its place (the text says why; see [patch-file.md](patch-file.md)) | not while the engine runs |
+| 7 patch recovered | warn | at start: the patch file was damaged or missing and its previous copy was read in its place (the text says why; see [patch-file.md](patch-file.md)) | not while the engine runs |
 | 8 patch unreadable | fail | at start: neither the patch file nor its previous copy could be read, so the engine runs with an empty patch and refuses changes | not while the engine runs |
 | 9 changes not kept | warn | at start, with `--read-only`: changes are kept in memory only, and lost at a restart | not while the engine runs |
-| 10 pinned | warn | at start, with `--pinned`: the patch file decides, and changes are refused (Locked) | not while the engine runs |
+| 10 pinned | info | at start, with `--pinned`: the patch file decides, and changes are refused (Locked) | not while the engine runs |
+| 11 patch edited | warn | at start: the patch file reads whole but does not match its checksum line (edited by hand with the line left in, or damaged and still whole), and is read as it is | not while the engine runs |
 
-Kinds 7 to 10 are about the engine (endpoint 0) and its patch file, and stand from the start
-until the engine stops; a start that reads the file whole has none of them. A page older than
-these kinds shows them with their text, as about the clock.
+Kinds 7 to 11 are about the engine (endpoint 0) and its patch file, and stand from the start
+until the engine stops; a start that reads the file whole and as written has none of them but
+the mode's own. Level **info** (pinned) is a choice made when the engine was set up, not a fault:
+it grades nothing and leaves the engine healthy. A page older than these kinds shows them with
+their text, as about the clock (and an info one as a warning).
 
 The **headroom** is a second's tightest margin (between the newest frame received and the
 furthest frame a block needed) plus the reach of the player's resampler: how much later the
@@ -722,7 +725,7 @@ An alert (one entry of GetAlerts):
 |---|---|---|
 | Sequence | u64 | Rises by one for each alert raised |
 | Kind | u8 | As the table above |
-| Level | u8 | 1 warn, 2 fail |
+| Level | u8 | 0 info, 1 warn, 2 fail |
 | Endpoint ID | u32 | The subscription; 0 = the engine (the clock's alerts) |
 | Since | u64 | When it was raised, in milliseconds since 1970 |
 | Text | string | For people: `silence: no packets`, `the PTP leader changed: from ... to ...` |
@@ -1114,7 +1117,7 @@ settles them. They may change:
 - the extension's method 3.9 GetWebURL and property 3.7 WebURL (class version 3): http://, the address and port the web listener is bound to, then /; empty with --no-web, when the default port 8080 was taken, and when bound to 0.0.0.0; set at each start of the AES70 server; never raised
 - a stream seen is the engine's own when its session id is one of its sends' at that send's group and port
 - the extension's method 3.10 GetClock and property 3.8 Clock (class version 3): the engine's PTP clock in its domain (domain, role 0 no clock 1 leading 2 following 3 alone, locked, a Known bitset 1 leader identity 2 leader quality 4 own identity 8 own dataset 16 offset 32 jitter 64 steadiness 128 timestamping, the leader's identity priority1 class accuracy variance, the own identity and dataset priority1 priority2 class accuracy variance, offset and jitter in nanoseconds, steadiness as an offsetScaledLogVariance, timestamping 1 software 2 hardware); raised when anything but the offset's and the jitter's values changes (a change in whether each is known is raised)
-- the extension's method 3.11 GetAlerts and property 3.9 Alerts (class version 4): the alerts raised now, oldest first (sequence, kind 1 clock unlocked 2 leader changed 3 silence 4 sync lost 5 resyncing 6 margin low 7 patch recovered 8 patch unreadable 9 changes not kept 10 pinned, level 1 warn 2 fail, endpoint 0 for the engine, raised at, text); raised when one is raised or cleared; the rules and their times (docs/aes70.md, "Health and alerts") are Anyway Route's own
+- the extension's method 3.11 GetAlerts and property 3.9 Alerts (class version 4): the alerts raised now, oldest first (sequence, kind 1 clock unlocked 2 leader changed 3 silence 4 sync lost 5 resyncing 6 margin low 7 patch recovered 8 patch unreadable 9 changes not kept 10 pinned 11 patch edited, level 0 info 1 warn 2 fail, endpoint 0 for the engine, raised at, text); raised when one is raised or cleared; the rules and their times (docs/aes70.md, "Health and alerts") are Anyway Route's own
 - an edit refused because the engine is pinned (`anyway-route run --pinned`) answers Locked
 - the extension's method 3.12 GetHealth and property 3.10 Health (class version 4): the clock's path delay now, its offset and jitter ranges and the leader's changes, and per subscription a grade (0 off 1 OK 2 warn 3 fail), its lost, late, resyncs and seconds missing over the last minute, its tightest headroom over the last 10 s and the times it went missing; never raised
 - the extension's method 3.13 GetClockHistory (class version 4): the clock's points, one a second, at most 300, newest first

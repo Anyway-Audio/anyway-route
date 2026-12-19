@@ -199,10 +199,11 @@ pub enum AlertKind {
     PatchUnreadable,
     ChangesNotKept,
     Pinned,
+    PatchEdited,
 }
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 10] = [
+    pub const ALL: [AlertKind; 11] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -213,6 +214,7 @@ impl AlertKind {
         AlertKind::PatchUnreadable,
         AlertKind::ChangesNotKept,
         AlertKind::Pinned,
+        AlertKind::PatchEdited,
     ];
 
     pub fn number(self) -> u8 {
@@ -227,6 +229,7 @@ impl AlertKind {
             AlertKind::PatchUnreadable => 8,
             AlertKind::ChangesNotKept => 9,
             AlertKind::Pinned => 10,
+            AlertKind::PatchEdited => 11,
         }
     }
 
@@ -243,6 +246,7 @@ impl AlertKind {
             AlertKind::PatchUnreadable => "patch_unreadable",
             AlertKind::ChangesNotKept => "changes_not_kept",
             AlertKind::Pinned => "pinned",
+            AlertKind::PatchEdited => "patch_edited",
         }
     }
 
@@ -251,6 +255,8 @@ impl AlertKind {
             AlertKind::ClockUnlocked | AlertKind::Silence | AlertKind::PatchUnreadable => {
                 Level::Fail
             }
+            // A choice made when the engine was set up, not a fault: said, not warned of.
+            AlertKind::Pinned => Level::Info,
             _ => Level::Warn,
         }
     }
@@ -274,6 +280,9 @@ impl AlertKind {
                 "read-only: changes are kept in memory only, and lost at a restart"
             }
             AlertKind::Pinned => "pinned: the patch file decides, and changes are refused",
+            AlertKind::PatchEdited => {
+                "the patch file was edited by hand (or damaged and still whole): read as it is"
+            }
         }
     }
 }
@@ -281,6 +290,8 @@ impl AlertKind {
 /// How bad an alert, or a link, is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
+    /// Said, not a fault: the engine runs as it was set up to (pinned). Grades nothing.
+    Info,
     Warn,
     Fail,
 }
@@ -288,6 +299,7 @@ pub enum Level {
 impl Level {
     pub fn number(self) -> u8 {
         match self {
+            Level::Info => 0,
             Level::Warn => 1,
             Level::Fail => 2,
         }
@@ -295,6 +307,7 @@ impl Level {
 
     pub fn name(self) -> &'static str {
         match self {
+            Level::Info => "info",
             Level::Warn => "warn",
             Level::Fail => "fail",
         }

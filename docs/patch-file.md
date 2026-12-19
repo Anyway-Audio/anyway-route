@@ -3,10 +3,13 @@
 Anyway Route remembers what it receives and what it sends in one TOML file, `patch.toml`.
 The engine reads the file once, when it starts. Changes made to the file while Anyway Route is
 running are not noticed, and the next save from Anyway Route replaces them. Edit it only with
-Anyway Route stopped. Each save writes a temporary file and syncs it to the disk, copies the
-current file to `patch.toml.previous` and syncs that copy, renames the temporary over
-`patch.toml`, and syncs the folder, so that `patch.toml` is never missing and a power cut leaves
-either the old file or the new one, whole. A temporary left by a save that failed is removed.
+Anyway Route stopped. Each save writes a temporary file and syncs it to the disk; makes the
+current file `patch.toml.previous` by giving it a second name (a hard link, made as
+`patch.toml.previous.tmp` and renamed into place, so no bytes are written for it and
+`.previous` is whole at every moment; on a filesystem without hard links, a synced copy renamed
+the same way); renames the temporary over `patch.toml`; and syncs the folder. A power cut leaves
+either the old file or the new one, whole, and a previous copy, whole. That is two syncs a save.
+A temporary left by a save that failed is removed.
 
 **The checksum line.** A save ends the file with one comment line:
 
@@ -14,13 +17,16 @@ either the old file or the new one, whole. A temporary left by a save that faile
 # crc32 0be1d82b: written by Anyway Route over the lines above; remove this line if you edit the file by hand
 ```
 
-the CRC-32 (the zlib one) of every byte above it. When the file is read, a last line that
-starts with `# crc32 ` is checked, and a file that does not match it is treated as damaged
-(below). A file without the line (written by hand, or by an Anyway Route before it) is read as it
-is. To edit the file by hand, remove the line; the next save writes it again. Being a TOML
-comment, it is read past by every Anyway Route, older ones too. It catches a file changed on its
-way to or from the disk (a flipped bit on a card, a half-written block) that still reads as
-TOML; it is not a signature.
+the CRC-32 (the zlib one) of every byte above it. Being a TOML comment, it is read past by every
+Anyway Route, older ones too. When the file is read, a last line that starts with `# crc32 ` is
+checked. A file that does not match it, but still reads as a patch and passes every check below,
+is read as it is: almost always it was edited by hand with the line left in. Anyway Route says so
+on stderr, in its history and with an alert of level warn ("the patch file was edited by hand
+(or damaged and still whole): read as it is"), and the next save writes a fresh line. A file
+without the line (written by hand, or by an Anyway Route before it) is read as it is, and says
+nothing. Damage that a power cut or a worn card really leaves (a file cut short, a block of
+zeros or of garbage) does not read as a patch, and is treated as damaged (below). It is not a
+signature.
 
 **One engine to a store.** The engine locks the store when it starts (an advisory lock on
 `patch.toml.lock`, beside the file) and keeps the lock until it stops; the system lets it go if
@@ -70,7 +76,7 @@ A field this Anyway Route does not know, in a version 2 file, is read past and d
 save. That is why a field that may not be dropped raises `version` (see Frozen).
 
 **A damaged file.** If the file cannot be read for damage (it cannot be read from the disk, is
-not UTF-8, is not TOML, does not match its checksum line, or contradicts itself: for example two
+not UTF-8, is not TOML, or contradicts itself: for example two
 subscriptions on one output, a repeated id, a channel of 0, two sends with one group, or a send
 that takes an input the device does not have), Anyway Route reads `patch.toml.previous` in its
 place, which holds the patch as it was before the last save: at most the last change is lost.
@@ -80,15 +86,26 @@ it loudly: on stderr at start, in its history, and as an alert ("the patch file 
 engine runs on its previous copy") that stands on the routing page until the engine is started
 again. With `--read-only` or `--pinned` the previous copy is read the same way but nothing is
 moved or written. If the damaged file cannot be moved aside, the engine runs on the previous
-copy's patch and refuses every change, so the damaged file is left alone.
+copy's patch and refuses every change, so the damaged file is left alone; the alert says so.
 
 If the previous copy cannot be read either, or there is none, Anyway Route starts empty, says
 why in its history and with an alert of level fail ("the patch file cannot be read"), refuses
 every change, and never saves over the file.
 
+**A missing file.** If `patch.toml` is not there but `patch.toml.previous` is and can be read,
+Anyway Route runs on the previous copy and saves it as `patch.toml` again, saying so as for a
+damaged file. That is how a recovery cut short (the damaged file moved aside, then the power lost
+or the disk full before the patch was written again) still finds the patch, and how a pinned
+engine whose image holds only the previous copy runs on it. To start afresh, remove
+`patch.toml.previous` too. If the previous copy is there but cannot be read, Anyway Route starts
+with a new patch, and leaves that copy as it is (no save replaces it) until the first change a
+person makes, so that an empty start never takes the place of a copy someone may still mend.
+Each step of a save and of a recovery has been checked to leave one of these states.
+
 **A file from a newer Anyway Route** is not damage: Anyway Route does not read the previous copy
 in its place. It starts empty, says why, and never saves over it, so the newer Anyway Route
-finds it as it left it.
+finds it as it left it. A file that says a newer version but does not match its own checksum
+line is taken for damage: its version number is more likely the damage than a newer program's.
 
 **Channel, output and input numbers start at 1.**
 

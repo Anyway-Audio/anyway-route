@@ -9,16 +9,23 @@
 //! server and the page). When either has not gone round for the limit (`--watchdog`, 30 s by
 //! default), or the engine thread has ended, it says why on stderr and in the history (when the
 //! core can be had without waiting) and ends the program with [`EXIT_HUNG`], so that a supervisor
-//! starts it again with the patch restored. It is armed only while an engine runs: not while the
-//! program starts, waits for its address, or stops.
+//! starts it again with the patch restored. It is armed while an engine runs. Between two
+//! engines (an address changed: the old one stopped, the new one started) the time without one
+//! counts against the same limit, so a stop or a start that hangs is a hang too. Before the first
+//! engine (the program starting, or waiting for its address) nothing is judged: that wait has
+//! its own bound (`--wait-interface`), and systemd's `TimeoutStartSec=`.
 //!
 //! **systemd's notify protocol** (`sd_notify`): one datagram of `KEY=value` lines to the Unix
 //! socket `$NOTIFY_SOCKET` names (a path, or with a leading `@` a Linux abstract name), written
 //! here with the standard library rather than a library. `READY=1` once the engine first runs,
 //! `STATUS=...` for `systemctl status`, `STOPPING=1`, and with `WatchdogSec=` in the unit
 //! (`$WATCHDOG_USEC`) `WATCHDOG=1` at half that period, sent only while the watchdog finds the
-//! engine healthy: a program whose watchdog thread itself stopped is then ended by systemd. With
-//! no `$NOTIFY_SOCKET` (not under systemd, or not on Linux) nothing is sent.
+//! program healthy by systemd's own period: an engine running and both heartbeats within it, or
+//! between engines for less than it. None before the first engine, none when it is hung, and
+//! none once the watchdog thread itself has stopped: systemd then ends the program. With
+//! `--watchdog 0` the program never ends itself, but the keep-alives keep the same rule, so
+//! systemd's watchdog still holds. With no `$NOTIFY_SOCKET` (not under systemd, or not on
+//! Linux) nothing is sent.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -32,6 +39,47 @@ pub const EXIT_HUNG: i32 = 70;
 
 /// How often the watchdog looks.
 const LOOK: Duration = Duration::from_secs(1);
+
+/// What the watchdog sees at one look.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Seen {
+    /// No engine has run yet.
+    Starting,
+    /// An engine runs: whether its thread is alive, and its heartbeat's age.
+    Running { alive: bool, engine_age_ms: u64 },
+    /// Between engines, for this long.
+    Between { for_ms: u64 },
+}
+
+/// One look's verdict: why the program is hung by `limit_ms` (None: not, or no limit), and
+/// whether systemd's keep-alive may be sent (healthy by `keep_alive_limit_ms`, systemd's period).
+pub fn verdict(
+    seen: Seen,
+    main_age_ms: u64,
+    limit_ms: Option<u64>,
+    keep_alive_limit_ms: u64,
+) -> (Option<String>, bool) {
+    let by = |limit: u64| {
+        match seen {
+        Seen::Starting => Some("starting".to_string()),
+        Seen::Running {
+            alive,
+            engine_age_ms,
+        } => judge(alive, engine_age_ms, main_age_ms, limit),
+        Seen::Between { for_ms } => (for_ms > limit).then(|| {
+            format!(
+                "no engine has run for {} s since the last one stopped (stopping it, or starting the next, hangs)",
+                for_ms / 1000
+            )
+        }),
+    }
+    };
+    let hung = match seen {
+        Seen::Starting => None,
+        _ => limit_ms.and_then(by),
+    };
+    (hung, by(keep_alive_limit_ms).is_none())
+}
 
 /// Why the program is hung, or None. Ages in milliseconds.
 pub fn judge(
@@ -148,8 +196,16 @@ struct Armed {
     core: Shared,
 }
 
+/// Where the program is, for the watchdog.
+enum State {
+    Starting,
+    Armed(Armed),
+    /// Since this time on the clock; with the last engine's core, where a hang is said.
+    Between(u64, Shared),
+}
+
 struct Watched {
-    armed: Mutex<Option<Armed>>,
+    state: Mutex<State>,
     /// The main loop's last round, on `clock`.
     main_beat: AtomicU64,
     clock: Clock,
@@ -170,7 +226,7 @@ impl Watchdog {
         clock: Clock,
     ) -> std::io::Result<Watchdog> {
         let watched = Arc::new(Watched {
-            armed: Mutex::new(None),
+            state: Mutex::new(State::Starting),
             main_beat: AtomicU64::new(clock.now_ms()),
             clock,
         });
@@ -186,12 +242,18 @@ impl Watchdog {
     /// Looks at `heartbeat` from now on; `core` is where a hang is said.
     pub fn arm(&self, heartbeat: Heartbeat, core: Shared) {
         self.beat();
-        *self.lock() = Some(Armed { heartbeat, core });
+        *self.lock() = State::Armed(Armed { heartbeat, core });
     }
 
-    /// Stops looking (before the engine is stopped, or between engines).
+    /// Stops looking at the engine (before it is stopped): from now the time until the next
+    /// engine is armed counts against the limit.
     pub fn disarm(&self) {
-        *self.lock() = None;
+        let now = self.watched.clock.now_ms();
+        let mut state = self.lock();
+        if let State::Armed(a) = &*state {
+            let core = a.core.clone();
+            *state = State::Between(now, core);
+        }
     }
 
     /// The main loop went round.
@@ -200,30 +262,43 @@ impl Watchdog {
         self.watched.main_beat.store(now, Ordering::Relaxed);
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Armed>> {
-        self.watched.armed.lock().unwrap_or_else(|p| p.into_inner())
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.watched.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
 
 fn watch(w: &Watched, limit: Option<Duration>, notify: &Notify) {
     let look = notify.keep_alive().map_or(LOOK, |k| k.min(LOOK));
+    let limit_ms = limit.map(|l| l.as_millis() as u64);
+    // systemd's own period (twice the keep-alive's), or the limit when there is no keep-alive.
+    let keep_alive_limit_ms = notify
+        .keep_alive()
+        .map_or(limit_ms.unwrap_or(u64::MAX), |k| 2 * k.as_millis() as u64);
     let mut kept_alive_ms = 0u64;
     loop {
         std::thread::sleep(look);
         let now = w.clock.now_ms();
-        let hung = {
-            let armed = w.armed.lock().unwrap_or_else(|p| p.into_inner());
-            armed.as_ref().and_then(|a| {
-                let limit = limit?;
-                let main_age = now.saturating_sub(w.main_beat.load(Ordering::Relaxed));
-                judge(
-                    a.heartbeat.alive(),
-                    a.heartbeat.age_ms(),
-                    main_age,
-                    limit.as_millis() as u64,
-                )
-                .map(|why| (why, a.core.clone()))
-            })
+        let main_age = now.saturating_sub(w.main_beat.load(Ordering::Relaxed));
+        let (hung, healthy) = {
+            let state = w.state.lock().unwrap_or_else(|p| p.into_inner());
+            let (seen, core) = match &*state {
+                State::Starting => (Seen::Starting, None),
+                State::Armed(a) => (
+                    Seen::Running {
+                        alive: a.heartbeat.alive(),
+                        engine_age_ms: a.heartbeat.age_ms(),
+                    },
+                    Some(a.core.clone()),
+                ),
+                State::Between(since, core) => (
+                    Seen::Between {
+                        for_ms: now.saturating_sub(*since),
+                    },
+                    Some(core.clone()),
+                ),
+            };
+            let (hung, healthy) = verdict(seen, main_age, limit_ms, keep_alive_limit_ms);
+            (hung.zip(core), healthy)
         };
         if let Some((why, core)) = hung {
             let line = format!(
@@ -241,7 +316,7 @@ fn watch(w: &Watched, limit: Option<Duration>, notify: &Notify) {
             std::process::exit(EXIT_HUNG);
         }
         if let Some(k) = notify.keep_alive() {
-            if now.saturating_sub(kept_alive_ms) >= k.as_millis() as u64 {
+            if healthy && now.saturating_sub(kept_alive_ms) >= k.as_millis() as u64 {
                 kept_alive_ms = now;
                 notify.send("WATCHDOG=1");
             }
@@ -270,6 +345,64 @@ mod tests {
         assert!(why.contains("main loop"), "{why}");
         let why = judge(false, 0, 0, 30_000).unwrap();
         assert!(why.contains("ended"), "{why}");
+    }
+
+    #[test]
+    fn keep_alives_only_while_an_engine_runs_or_briefly_between_two() {
+        let run = |age| Seen::Running {
+            alive: true,
+            engine_age_ms: age,
+        };
+        // Before the first engine: never hung, no keep-alive.
+        assert_eq!(
+            verdict(Seen::Starting, 0, Some(30_000), 60_000),
+            (None, false)
+        );
+        // Running and healthy.
+        assert_eq!(verdict(run(100), 100, Some(30_000), 60_000), (None, true));
+        // Hung by the limit: ended; and no keep-alive.
+        let (hung, ka) = verdict(run(31_000), 0, Some(30_000), 60_000);
+        assert!(hung.is_some() && ka);
+        let (hung, ka) = verdict(run(61_000), 0, Some(30_000), 60_000);
+        assert!(hung.is_some() && !ka);
+        // Between engines: fine for a while, then a hang.
+        let between = |ms| Seen::Between { for_ms: ms };
+        assert_eq!(
+            verdict(between(5_000), 0, Some(30_000), 60_000),
+            (None, true)
+        );
+        let (hung, _) = verdict(between(31_000), 0, Some(30_000), 60_000);
+        assert!(hung.unwrap().contains("no engine has run"));
+    }
+
+    #[test]
+    fn with_no_limit_the_keep_alives_still_stop_on_a_hang() {
+        let (hung, ka) = verdict(
+            Seen::Running {
+                alive: true,
+                engine_age_ms: 70_000,
+            },
+            0,
+            None,
+            60_000,
+        );
+        assert_eq!(
+            (hung, ka),
+            (None, false),
+            "never ended by itself; systemd ends it"
+        );
+        let (hung, ka) = verdict(Seen::Between { for_ms: 70_000 }, 0, None, 60_000);
+        assert_eq!((hung, ka), (None, false), "a readdress that hangs too");
+        let (_, ka) = verdict(
+            Seen::Running {
+                alive: false,
+                engine_age_ms: 0,
+            },
+            0,
+            None,
+            60_000,
+        );
+        assert!(!ka, "an ended engine thread");
     }
 
     #[test]
