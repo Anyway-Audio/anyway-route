@@ -26,6 +26,16 @@
 //! | resyncing | warn | flag 512 (rule 18, its own hysteresis) is set | it is cleared |
 //! | margin low | warn | receiving, with a headroom under 1 ms in every second for 3 s | 2 ms or more in every second for 10 s |
 //!
+//! Four more are about the patch file and stand for the engine's life, from its start
+//! ([`Health::stand`]); a restart that reads the file whole clears them:
+//!
+//! | Alert | Level | Raised when |
+//! |---|---|---|
+//! | patch recovered | warn | the patch file was damaged and its previous copy was read in its place |
+//! | patch unreadable | fail | neither the patch file nor its previous copy could be read: an empty patch |
+//! | changes not kept | warn | read-only (`--read-only`): changes are kept in memory only |
+//! | pinned | warn | pinned (`--pinned`): the file decides, and changes are refused |
+//!
 //! The headroom is the tightest margin of a second (between the newest frame received and the
 //! furthest one a block needed) plus the reach of the player's resampler: how much later the
 //! packets could have come before silence was played. A second with no block played moves
@@ -185,16 +195,26 @@ pub enum AlertKind {
     SyncLost,
     Resyncing,
     MarginLow,
+    PatchRecovered,
+    PatchUnreadable,
+    ChangesNotKept,
+    Pinned,
+    PatchEdited,
 }
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 6] = [
+    pub const ALL: [AlertKind; 11] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
         AlertKind::SyncLost,
         AlertKind::Resyncing,
         AlertKind::MarginLow,
+        AlertKind::PatchRecovered,
+        AlertKind::PatchUnreadable,
+        AlertKind::ChangesNotKept,
+        AlertKind::Pinned,
+        AlertKind::PatchEdited,
     ];
 
     pub fn number(self) -> u8 {
@@ -205,6 +225,11 @@ impl AlertKind {
             AlertKind::SyncLost => 4,
             AlertKind::Resyncing => 5,
             AlertKind::MarginLow => 6,
+            AlertKind::PatchRecovered => 7,
+            AlertKind::PatchUnreadable => 8,
+            AlertKind::ChangesNotKept => 9,
+            AlertKind::Pinned => 10,
+            AlertKind::PatchEdited => 11,
         }
     }
 
@@ -217,12 +242,21 @@ impl AlertKind {
             AlertKind::SyncLost => "sync_lost",
             AlertKind::Resyncing => "resyncing",
             AlertKind::MarginLow => "margin_low",
+            AlertKind::PatchRecovered => "patch_recovered",
+            AlertKind::PatchUnreadable => "patch_unreadable",
+            AlertKind::ChangesNotKept => "changes_not_kept",
+            AlertKind::Pinned => "pinned",
+            AlertKind::PatchEdited => "patch_edited",
         }
     }
 
     pub fn level(self) -> Level {
         match self {
-            AlertKind::ClockUnlocked | AlertKind::Silence => Level::Fail,
+            AlertKind::ClockUnlocked | AlertKind::Silence | AlertKind::PatchUnreadable => {
+                Level::Fail
+            }
+            // A choice made when the engine was set up, not a fault: said, not warned of.
+            AlertKind::Pinned => Level::Info,
             _ => Level::Warn,
         }
     }
@@ -236,6 +270,19 @@ impl AlertKind {
             AlertKind::SyncLost => "sync lost: the PTP lock it is timed by is gone",
             AlertKind::Resyncing => "resyncing: the playout keeps jumping",
             AlertKind::MarginLow => "margin low: packets arrive close to when they are played",
+            AlertKind::PatchRecovered => {
+                "the patch file was damaged: the engine runs on its previous copy"
+            }
+            AlertKind::PatchUnreadable => {
+                "the patch file cannot be read: the engine runs with an empty patch"
+            }
+            AlertKind::ChangesNotKept => {
+                "read-only: changes are kept in memory only, and lost at a restart"
+            }
+            AlertKind::Pinned => "pinned: the patch file decides, and changes are refused",
+            AlertKind::PatchEdited => {
+                "the patch file was edited by hand (or damaged and still whole): read as it is"
+            }
         }
     }
 }
@@ -243,6 +290,8 @@ impl AlertKind {
 /// How bad an alert, or a link, is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
+    /// Said, not a fault: the engine runs as it was set up to (pinned). Grades nothing.
+    Info,
     Warn,
     Fail,
 }
@@ -250,6 +299,7 @@ pub enum Level {
 impl Level {
     pub fn number(self) -> u8 {
         match self {
+            Level::Info => 0,
             Level::Warn => 1,
             Level::Fail => 2,
         }
@@ -257,6 +307,7 @@ impl Level {
 
     pub fn name(self) -> &'static str {
         match self {
+            Level::Info => "info",
             Level::Warn => "warn",
             Level::Fail => "fail",
         }
@@ -711,6 +762,14 @@ impl Health {
                 self.clear(kind, l.id, out);
             }
         }
+    }
+
+    /// Raises an alert about the engine (endpoint 0) that stands until the engine stops: the
+    /// patch file's alerts, which no point clears.
+    pub fn stand(&mut self, kind: AlertKind, unix_ms: u64, detail: String) -> Change {
+        let mut out = Vec::with_capacity(1);
+        self.raise(kind, 0, unix_ms, detail, &mut out);
+        out.remove(0)
     }
 
     fn raise(

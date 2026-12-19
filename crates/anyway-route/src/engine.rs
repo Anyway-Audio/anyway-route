@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -117,8 +117,44 @@ impl Default for Clock {
     }
 }
 
+/// What a watchdog reads of the engine thread: when its pass last went round, and whether the
+/// thread is still there. The pass writes one atomic number a round, no more: nothing is
+/// allocated and no lock is taken for it.
+#[derive(Clone)]
+pub struct Heartbeat {
+    /// The engine clock's `now_ms` at the start of the last round.
+    beat: Arc<AtomicU64>,
+    alive: Arc<AtomicBool>,
+    clock: Clock,
+}
+
+impl Heartbeat {
+    /// Milliseconds since the pass last went round.
+    pub fn age_ms(&self) -> u64 {
+        self.clock
+            .now_ms()
+            .saturating_sub(self.beat.load(Ordering::Relaxed))
+    }
+
+    /// The engine thread has not ended (it ends only when the engine is stopped, or by a fault
+    /// no pass caught).
+    pub fn alive(&self) -> bool {
+        self.alive.load(Ordering::Relaxed)
+    }
+}
+
+/// Marks the thread ended when it is dropped, however the thread ends.
+struct Alive(Arc<AtomicBool>);
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
+
 pub struct Engine {
     thread: Option<JoinHandle<()>>,
+    heartbeat: Heartbeat,
     /// The claim on the store, released (after the thread is joined) when the engine is dropped.
     _store: Option<StoreLock>,
     stop: Arc<AtomicBool>,
@@ -387,6 +423,9 @@ struct Pass {
     browser: Option<Box<dyn Discover>>,
     /// When to try starting discovery again.
     browse_at_ms: u64,
+    /// A test's pass that faults every time.
+    #[cfg(test)]
+    fault_each_pass: bool,
     /// The last discovery error said, so that each is said once.
     browse_said: Option<String>,
     /// When to look at the sound device next.
@@ -770,6 +809,10 @@ impl Pass {
     }
 
     fn once(&mut self) {
+        #[cfg(test)]
+        if self.fault_each_pass {
+            panic!("a fault in every pass");
+        }
         self.discover();
         // What the sends' world is now, before the core is asked what to do. Their reports come
         // first, once to the pass: a stall is judged from them, so that a pass held for a second
@@ -858,7 +901,8 @@ impl Pass {
         }
     }
 
-    fn run(mut self, stop: &AtomicBool) {
+    fn run(mut self, stop: &AtomicBool, beat: &AtomicU64) {
+        beat.store(self.now_ms(), Ordering::Relaxed);
         let (now, present) = (self.now_ms(), self.runner.device_present());
         lock(&self.core).device(now, unix_ms(), present);
         if let Some(why) = self.runner.device_error().filter(|_| !present) {
@@ -867,12 +911,17 @@ impl Pass {
             self.device_said = Some(line);
         }
         while !stop.load(Ordering::Relaxed) {
-            if let Err(panic) = catch_unwind(AssertUnwindSafe(|| self.once())) {
-                self.say(format!(
-                    "the engine recovered from a fault: {}",
-                    panic_text(panic.as_ref())
-                ));
-                std::thread::sleep(Duration::from_millis(self.options.tick_ms));
+            // The beat says a pass was done, not only begun: a pass that faults every time
+            // goes round, but does not beat, and the watchdog ends it.
+            match catch_unwind(AssertUnwindSafe(|| self.once())) {
+                Ok(()) => beat.store(self.now_ms(), Ordering::Relaxed),
+                Err(panic) => {
+                    self.say(format!(
+                        "the engine recovered from a fault: {}",
+                        panic_text(panic.as_ref())
+                    ));
+                    std::thread::sleep(Duration::from_millis(self.options.tick_ms));
+                }
             }
         }
         // Every send is withdrawn, then the sound fades out.
@@ -932,6 +981,8 @@ impl Pass {
             source_lost: false,
             browser: None,
             browse_at_ms: 0,
+            #[cfg(test)]
+            fault_each_pass: false,
             browse_said: None,
             device_at_ms: RETRY_MS,
             device_said: None,
@@ -957,8 +1008,13 @@ impl Engine {
         let clock = options.clock;
         // One engine to a store: a second would send the same sessions to the same addresses,
         // and a send's own session id is never a clash.
-        let store = lock(&core).store_path().to_path_buf();
-        let (claim, claim_said) = match StoreLock::take(&store) {
+        let (store, mode) = {
+            let c = lock(&core);
+            (c.store_path().to_path_buf(), c.store_mode())
+        };
+        // A store that writes nothing makes no lock file (it takes one that is there).
+        let create = mode == anyway_route_core::store::Mode::Normal;
+        let (claim, claim_said) = match StoreLock::take_with(&store, create) {
             Ok(claim) => (Some(claim), None),
             Err(e @ LockError::Held(_)) => {
                 return Err(io::Error::new(io::ErrorKind::AlreadyExists, e.to_string()))
@@ -971,11 +1027,21 @@ impl Engine {
         let stop = Arc::new(AtomicBool::new(false));
         let pass = Pass::new(core, runner, sends, options, notify);
         let stopping = stop.clone();
+        let heartbeat = Heartbeat {
+            beat: Arc::new(AtomicU64::new(clock.now_ms())),
+            alive: Arc::new(AtomicBool::new(true)),
+            clock,
+        };
+        let (beat, alive) = (heartbeat.beat.clone(), Alive(heartbeat.alive.clone()));
         let thread = std::thread::Builder::new()
             .name("route-engine".into())
-            .spawn(move || pass.run(&stopping))?;
+            .spawn(move || {
+                let _alive = alive;
+                pass.run(&stopping, &beat)
+            })?;
         Ok(Engine {
             _store: claim,
+            heartbeat,
             thread: Some(thread),
             stop,
             clock,
@@ -985,6 +1051,11 @@ impl Engine {
     /// The engine's clock (`EngineOptions::clock`): the `now_ms` its core is given.
     pub fn now_ms(&self) -> u64 {
         self.clock.now_ms()
+    }
+
+    /// What a watchdog reads: the pass's last round, and whether the thread is there.
+    pub fn heartbeat(&self) -> Heartbeat {
+        self.heartbeat.clone()
     }
 
     /// Withdraws the sends, fades out, joins the thread.
@@ -1997,8 +2068,32 @@ mod tests {
         assert_eq!(fake.calls(), ["open 1 g1"]);
         let stop = AtomicBool::new(true);
         let path = fake.path.clone();
-        fake.pass.run(&stop);
+        fake.pass.run(&stop, &AtomicU64::new(0));
         assert_eq!(path.world().calls, ["close 1 Withdraw"]);
+    }
+
+    #[test]
+    fn a_pass_that_faults_every_time_does_not_beat() {
+        let run = |fault: bool| {
+            let Fake { mut pass, _dir, .. } = Fake::new("faulting", own_clock(), Some(2));
+            pass.fault_each_pass = fault;
+            let stop = Arc::new(AtomicBool::new(false));
+            let beat = Arc::new(AtomicU64::new(u64::MAX));
+            let (s, b) = (stop.clone(), beat.clone());
+            let thread = std::thread::spawn(move || pass.run(&s, &b));
+            std::thread::sleep(Duration::from_millis(100));
+            let first = beat.load(Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(200));
+            let last = beat.load(Ordering::Relaxed);
+            stop.store(true, Ordering::Relaxed);
+            thread.join().unwrap();
+            drop(_dir);
+            (first, last)
+        };
+        let (first, last) = run(true);
+        assert_eq!(first, last, "no pass was done, so no beat after the start");
+        let (first, last) = run(false);
+        assert!(last > first, "a pass done beats: {first} then {last}");
     }
 
     /// A SAP announcement from another origin at `group`, session `id`.
