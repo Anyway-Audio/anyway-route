@@ -89,8 +89,8 @@ tag ruleset "release tags: no move, no deletion" is active for
 The three crates keep the workspace version `0.1.0-alpha.1`; their path
 dependencies on each other carry `version = "=0.1.0-alpha.1"`. They depend
 on `anyway-stream`, `anyway-stream-audio` and `anyway-stream-proto`
-`=0.1.0-beta.3` and on `anyway-control-device`, `-net` and `-client`
-`=0.1.0-alpha.7`, all from crates.io.
+`=0.1.0-beta.4` and on `anyway-control-device`, `-net` and `-client`
+`=0.1.0-alpha.10`, all from crates.io.
 
 The owner publishes from their own machine with their own crates.io token
 (never pasted into a log, a chat, an issue or a file: `cargo login`
