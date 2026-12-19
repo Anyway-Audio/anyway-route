@@ -55,7 +55,9 @@ listed at its end.
 - **No list of the network stops at a cap unsaid.** The streams seen list every stream of the
   1024 announcements held (no longer cut at 256), and the devices found the first 1024 (was 256).
   Past either, a new alert stands and says the count: 12 (streams seen full) and 13 (devices
-  found full).
+  found full). Announcements past the cap wait (up to 1024) and are listed as room comes.
+  Alert 12 also stands while the SAP directory is full or has dropped a session in the last
+  300 s, in place of the one history line said before.
 - **A pinned engine reads as locked**: state bit 1 in GetDeviceInfo, and GetMyAccess says locked.
 - **The history log says who made a line** a controller's change made; a line is left out as the
   same as the last only when the same source made it.

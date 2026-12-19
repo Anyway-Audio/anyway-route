@@ -701,10 +701,19 @@ A stream seen (one entry of GetStreamsSeen):
 - A stream goes from the list when its announcement is withdrawn or times out, and a new
   version of the announcement replaces its streams.
 - Every stream of the announcements held is listed: at most 1024 announcements are held (the
-  send machine's bound). A new announcement past it is not held until one held goes; it is
-  not dropped unsaid: while any is refused, alert 12 (streams seen full) stands and says how
-  many announcements are listed and how many more were heard (each once), and it clears when
-  there is room again.
+  send machine's bound). Discovery tells the engine of an announcement once, not at each
+  repeat, so one heard past the bound is kept waiting (up to 1024 of them) and is listed when
+  a held one goes, without being heard again; one waiting that is withdrawn or times out
+  stops waiting. Past that, more refused are not kept and stay unlisted until they change or
+  go. Alert 12 (streams seen full) stands while any waits, for the rest of the run once more
+  were refused than are kept, and while the SAP directory drops sessions (below), saying how
+  many are listed and how many wait.
+- The SAP directory (anyway-stream's) holds at most 1024 sessions and drops a new one past it,
+  counting each repeat of one it dropped again; it names none. Its drops are taken as
+  outstanding while it holds 1024, or while it dropped one in the last 300 s (its own expiry:
+  a session still announcing repeats within it and is dropped again, or, with room, held).
+  Alert 12 stands while they are; it clears when the directory has room and has dropped
+  nothing for 300 s.
 - The list is the engine's view: an engine whose network carries no announcements to it (another
   subnet, a switch that drops multicast) lists nothing of them.
 
@@ -775,7 +784,7 @@ opposite has held for the time given, so a condition that comes and goes stays r
 | 9 changes not kept | warn | at start, with `--read-only`: changes are kept in memory only, and lost at a restart | not while the engine runs |
 | 10 pinned | info | at start, with `--pinned`: the patch file decides, and changes are refused (Locked) | not while the engine runs |
 | 11 patch edited | warn | at start: the patch file reads whole but does not match its checksum line (edited by hand with the line left in, or damaged and still whole), and is read as it is | not while the engine runs |
-| 12 streams seen full | warn | an announcement is heard while 1024 are held, and is not held (the text says how many are listed and how many more were heard) | an announcement held goes |
+| 12 streams seen full | warn | an announcement is heard while 1024 are held, and is not held (the text says how many are listed and how many wait); or the SAP directory is full, or dropped a session in the last 300 s | none waits (or, once more were refused than wait, not while the engine runs), and the SAP directory has room and has dropped nothing for 300 s |
 | 13 devices found full | warn | more than 1024 devices are found by DNS-SD (the text says how many were found and that the first 1024 are listed) | 1024 or fewer are found |
 
 Kinds 7 to 11 are about the engine (endpoint 0) and its patch file, and stand from the start
@@ -1221,7 +1230,7 @@ built on, nor the device core's face settles them. They may change:
 - the engine answers NotImplemented to SetClockSettings, SetLinkOffset, Restart and FactoryReset once the face's own checks pass (a domain over 127, a link offset on what is not a receiver, a wrong device ID are refused first, as the face refuses them), and ParameterOutOfRange to SetPowerLossRestore, having no phantom power to switch: its clock's domain and priorities are the program's options, it keeps no link offset, it has no phantom power, it is restarted by its service manager, and its patch file is its own to reset; GetLatencies answers no entry
 - GetClock's settings are the clock's domain and the priorities its own dataset announces (250 and 128 until it says them), never-lead false
 - times are the system clock's (UTC, source 2), not TAI
-- the engine lists at most 1024 devices found (its browse holds 2048) and holds at most 1024 announcements of streams seen; past either, alert 13 (devices found full) or 12 (streams seen full) stands and says the count
+- the engine lists at most 1024 devices found (its browse holds 2048) and holds at most 1024 announcements of streams seen, with up to 1024 more waiting for room; past either, alert 13 (devices found full) or 12 (streams seen full) stands and says the count; alert 12 also stands while the SAP directory is full or dropped a session in the last 300 s
 - an edit refused because the engine is pinned (`anyway-route run --pinned`) answers Locked
 - an event's source (who made it) is the session's for a change over AES70, the engine itself (kind 0) for its own doing, and the engine itself named patch-file for what the patch file said at start
 - the generation of the streams seen rises when the streams seen or the sends change; that of the devices found when the list changes; that of the events is the newest event's sequence number

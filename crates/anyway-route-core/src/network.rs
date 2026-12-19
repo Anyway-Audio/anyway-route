@@ -6,7 +6,7 @@
 //! devices it finds by DNS-SD. See
 //! docs/aes70.md, "What the engine sees on the network".
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr};
 
 use crate::patch::SendStream;
@@ -76,16 +76,19 @@ impl SeenStream {
 #[derive(Clone, Debug, Default)]
 pub struct StreamsSeen {
     by_key: BTreeMap<String, Vec<SeenStream>>,
-    /// The announcements not held for want of room, by key (at most `MAX_ANNOUNCEMENTS_SEEN`
-    /// of them), and whether more than that were refused.
-    refused: BTreeSet<String>,
-    refused_past: bool,
+    /// The announcements heard and not held for want of room, with their streams (at most
+    /// `MAX_ANNOUNCEMENTS_SEEN`): discovery tells an announcement once, not at each repeat, so
+    /// one refused is kept here and held when room comes, or dropped at its own withdrawal.
+    waiting: BTreeMap<String, Vec<SeenStream>>,
+    /// More were refused than `waiting` keeps: those are not told again until they change or
+    /// go, so the list may lack them for the rest of the run.
+    lost_some: bool,
 }
 
 impl StreamsSeen {
     /// The streams of the announcement under `key` replace those held under it; a stream of a
     /// name already among them (the same stream's second path, `a=group:DUP`) is not kept.
-    /// Returns whether anything changed.
+    /// With no room, it waits (`counts`). Returns whether the list changed.
     pub fn announced(&mut self, key: &str, streams: Vec<SeenStream>) -> bool {
         let mut kept: Vec<SeenStream> = Vec::new();
         for s in streams {
@@ -97,33 +100,35 @@ impl StreamsSeen {
             return false;
         }
         if !self.by_key.contains_key(key) && self.by_key.len() >= MAX_ANNOUNCEMENTS_SEEN {
-            if self.refused.len() < MAX_ANNOUNCEMENTS_SEEN {
-                self.refused.insert(key.to_string());
-            } else if !self.refused.contains(key) {
-                self.refused_past = true;
+            if self.waiting.contains_key(key) || self.waiting.len() < MAX_ANNOUNCEMENTS_SEEN {
+                self.waiting.insert(key.to_string(), kept);
+            } else {
+                self.lost_some = true;
             }
             return false;
         }
+        self.waiting.remove(key);
         self.by_key.insert(key.to_string(), kept);
         true
     }
 
-    /// The announcement under `key` went. Returns whether it was held.
+    /// The announcement under `key` went (its own withdrawal or time-out). One waiting takes
+    /// the room it leaves. Returns whether the list changed.
     pub fn withdrawn(&mut self, key: &str) -> bool {
-        let held = self.by_key.remove(key).is_some();
-        self.refused.remove(key);
-        if self.by_key.len() < MAX_ANNOUNCEMENTS_SEEN {
-            // Room: a refused one is held when it is next announced.
-            self.refused.clear();
-            self.refused_past = false;
+        self.waiting.remove(key);
+        if self.by_key.remove(key).is_none() {
+            return false;
         }
-        held
+        if let Some((next, streams)) = self.waiting.pop_first() {
+            self.by_key.insert(next, streams);
+        }
+        true
     }
 
-    /// The announcements held; those heard and not held for want of room, each once (0 while
-    /// there is room); and whether there were more of those than are counted.
+    /// The announcements held; those heard and waiting for room, each once; and whether more
+    /// were refused than are kept waiting (true for the rest of the run).
     pub fn counts(&self) -> (usize, usize, bool) {
-        (self.by_key.len(), self.refused.len(), self.refused_past)
+        (self.by_key.len(), self.waiting.len(), self.lost_some)
     }
 
     /// How many streams are held (as `list` would list them).
@@ -359,13 +364,51 @@ mod tests {
             )],
         );
         assert_eq!(seen.counts(), (MAX_ANNOUNCEMENTS_SEEN, 10, false));
-        // Room comes back when one goes, and the count with it.
+        // A held one goes: the first waiting takes its room, without being told again
+        // (discovery tells an announcement once); the others keep waiting.
         assert!(seen.withdrawn("k0"));
-        assert_eq!(seen.counts(), (MAX_ANNOUNCEMENTS_SEEN - 1, 0, false));
+        assert_eq!(seen.counts(), (MAX_ANNOUNCEMENTS_SEEN, 9, false));
+        assert!(seen.list().iter().any(|s| s.name == "S01024"));
+        // One waiting that goes stops waiting; the list does not change.
+        assert!(!seen.withdrawn("k1033"));
+        assert_eq!(seen.counts(), (MAX_ANNOUNCEMENTS_SEEN, 8, false));
+        // Room for all: the waiting ones are held as held ones go.
+        for i in 1..=8 {
+            assert!(seen.withdrawn(&format!("k{i}")));
+        }
+        assert_eq!(seen.counts(), (MAX_ANNOUNCEMENTS_SEEN, 0, false));
+        assert!(seen.withdrawn("k9"));
         assert!(seen.announced(
             "new",
             vec![stream("New", [192, 0, 2, 1], [239, 69, 9, 9], 7)]
         ));
+        assert_eq!(seen.counts(), (MAX_ANNOUNCEMENTS_SEEN, 0, false));
+    }
+
+    #[test]
+    fn more_waiting_than_are_kept_is_said_for_the_run() {
+        let mut seen = StreamsSeen::default();
+        for i in 0..3 * MAX_ANNOUNCEMENTS_SEEN as u64 {
+            seen.announced(
+                &format!("k{i:05}"),
+                vec![stream(
+                    &format!("S{i:05}"),
+                    [192, 0, 2, 1],
+                    [239, 69, 0, 1],
+                    i,
+                )],
+            );
+        }
+        assert_eq!(
+            seen.counts(),
+            (MAX_ANNOUNCEMENTS_SEEN, MAX_ANNOUNCEMENTS_SEEN, true)
+        );
+        for i in 0..2 * MAX_ANNOUNCEMENTS_SEEN as u64 {
+            seen.withdrawn(&format!("k{i:05}"));
+        }
+        // Those not kept waiting are not told again: still said.
+        assert_eq!(seen.counts().1, 0);
+        assert!(seen.counts().2);
     }
 
     #[test]

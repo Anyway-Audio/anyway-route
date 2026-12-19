@@ -3320,7 +3320,7 @@ fn more_announcements_than_are_held_are_counted_and_said() {
     assert_eq!(full.len(), 1, "{full:?}");
     assert!(
         full[0].text.ends_with(&format!(
-            "{MAX_ANNOUNCEMENTS_SEEN} announcements listed, the most; 3 more heard"
+            "{MAX_ANNOUNCEMENTS_SEEN} announcements listed, the most; 3 more heard and waiting"
         )),
         "{}",
         full[0].text
@@ -3338,10 +3338,113 @@ fn more_announcements_than_are_held_are_counted_and_said() {
     );
     let full = alerts_of(&mut p, &mut dev, e, AlertKind::StreamsSeenFull);
     assert_eq!(full.len(), 1, "{full:?}");
-    assert!(full[0].text.ends_with("; 4 more heard"), "{}", full[0].text);
-    // Room again: the alert clears.
+    assert!(
+        full[0].text.ends_with("; 4 more heard and waiting"),
+        "{}",
+        full[0].text
+    );
+    // Discovery tells an announcement once: a held one that ends makes room, and the first
+    // waiting is listed without being told again; the alert stands for the three still waiting.
     lock(&core).seen_withdrawn(2_000, "sap 0");
+    tell(&mut dev, &h);
+    let names: Vec<String> = (0..MAX_ANNOUNCEMENTS_SEEN as u32)
+        .step_by(64)
+        .flat_map(|start| {
+            let (_, _, page): Paged<StreamSeenEntry> = p
+                .call(&mut dev, e, en::GET_STREAMS_SEEN, &(start, 64u16))
+                .unwrap();
+            page.into_iter().map(|s| s.name)
+        })
+        .collect();
+    assert_eq!(names.len(), MAX_ANNOUNCEMENTS_SEEN);
+    assert!(!names.iter().any(|n| n == "S00000"));
+    let full = alerts_of(&mut p, &mut dev, e, AlertKind::StreamsSeenFull);
+    assert_eq!(full.len(), 1, "{full:?}");
+    assert!(
+        full[0].text.ends_with("; 3 more heard and waiting"),
+        "{}",
+        full[0].text
+    );
+    // One waiting that ends stops waiting (its own withdrawal); the others still stand.
+    lock(&core).seen_withdrawn(2_100, "sap one more");
+    let full = alerts_of(&mut p, &mut dev, e, AlertKind::StreamsSeenFull);
+    assert!(
+        full[0].text.ends_with("; 2 more heard and waiting"),
+        "{}",
+        full[0].text
+    );
+    // Room for all: the alert clears only when none waits.
+    lock(&core).seen_withdrawn(2_200, "sap 1");
+    assert_eq!(
+        alerts_of(&mut p, &mut dev, e, AlertKind::StreamsSeenFull).len(),
+        1
+    );
+    lock(&core).seen_withdrawn(2_300, "sap 2");
     assert!(alerts_of(&mut p, &mut dev, e, AlertKind::StreamsSeenFull).is_empty());
+    assert_eq!(
+        streams_seen(&mut p, &mut dev, e).0 as usize,
+        MAX_ANNOUNCEMENTS_SEEN
+    );
+}
+
+#[test]
+fn the_streams_seen_alert_stands_while_the_sap_directory_drops() {
+    use crate::core::{SAP_DROPS_OUTSTANDING_MS, SAP_MAX_SESSIONS};
+    let d = Dir::new("sap-drops");
+    let core = open(&d);
+    let (mut dev, _, _, mut p, h) = rig(&core);
+    let e = engine_ono(&h);
+    let standing =
+        |p: &mut Peer, dev: &mut Device| alerts_of(p, dev, e, AlertKind::StreamsSeenFull);
+    // Room, nothing dropped: no alert.
+    lock(&core).sap_directory(1_000, 1_000, 0, 10);
+    assert!(standing(&mut p, &mut dev).is_empty());
+    // Full: it stands at once, before any drop.
+    lock(&core).sap_directory(2_000, 2_000, 0, SAP_MAX_SESSIONS);
+    let full = standing(&mut p, &mut dev);
+    assert_eq!(full.len(), 1);
+    assert!(
+        full[0].text.contains("SAP directory is full"),
+        "{}",
+        full[0].text
+    );
+    // A drop, then room (a session expired): it stands while a dropped one may still repeat.
+    lock(&core).sap_directory(3_000, 3_000, 4, SAP_MAX_SESSIONS);
+    lock(&core).sap_directory(4_000, 4_000, 4, SAP_MAX_SESSIONS - 1);
+    assert_eq!(standing(&mut p, &mut dev).len(), 1);
+    // A repeat dropped again (the count rises) keeps it up from then.
+    lock(&core).sap_directory(200_000, 200_000, 5, SAP_MAX_SESSIONS - 1);
+    lock(&core).sap_directory(
+        200_000 + SAP_DROPS_OUTSTANDING_MS,
+        200_000 + SAP_DROPS_OUTSTANDING_MS,
+        5,
+        SAP_MAX_SESSIONS - 1,
+    );
+    assert_eq!(standing(&mut p, &mut dev).len(), 1);
+    // Room and no drop for the directory's expiry: nothing dropped still announces. It clears,
+    // and is said in the history.
+    lock(&core).sap_directory(
+        200_001 + SAP_DROPS_OUTSTANDING_MS,
+        200_001 + SAP_DROPS_OUTSTANDING_MS,
+        5,
+        SAP_MAX_SESSIONS - 1,
+    );
+    assert!(standing(&mut p, &mut dev).is_empty());
+    let lines: Vec<String> = lock(&core)
+        .history()
+        .newest(10)
+        .into_iter()
+        .map(|l| l.line)
+        .collect();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("alert cleared: the streams seen")),
+        "{lines:?}"
+    );
+    // Dropping again raises it again.
+    lock(&core).sap_directory(600_000, 600_000, 6, SAP_MAX_SESSIONS - 1);
+    assert_eq!(standing(&mut p, &mut dev).len(), 1);
 }
 
 #[test]

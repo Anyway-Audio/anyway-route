@@ -434,8 +434,6 @@ struct Pass {
     device_said: Option<String>,
     /// The device was lost and has not been opened since: its opening is said as "again".
     device_lost: bool,
-    /// The SAP directory's cap was said.
-    sap_full_said: bool,
     /// The last error said for each subscription's join.
     join_said: BTreeMap<u32, String>,
     events: Vec<StreamEvent>,
@@ -502,13 +500,12 @@ impl Pass {
         if let Err(e) = polled {
             self.say_browse(format!("discovery: {e}"));
         }
-        let dropped = self.browser.as_ref().map_or(0, |b| b.sap_dropped());
-        if dropped > 0 && !self.sap_full_said {
-            self.sap_full_said = true;
-            self.say(format!(
-                "{} SAP sessions are held: new ones are not looked at until some go",
-                anyway_stream::discovery::MAX_SESSIONS
-            ));
+        // The SAP directory's drops: the streams-seen alert stands while they are outstanding
+        // (its raising and clearing are history lines).
+        if let Some(b) = self.browser.as_ref() {
+            let (dropped, sessions) = (b.sap_dropped(), b.sap_sessions());
+            let now = self.now_ms();
+            lock(&self.core).sap_directory(now, unix_ms(), dropped, sessions);
         }
     }
 
@@ -987,7 +984,6 @@ impl Pass {
             device_at_ms: RETRY_MS,
             device_said: None,
             device_lost: false,
-            sap_full_said: false,
             join_said: BTreeMap::new(),
             events: Vec::new(),
         }
