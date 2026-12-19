@@ -10,6 +10,7 @@ use anyway_stream_proto::ptp::ClockIdentity;
 use anyway_stream_proto::sdp::{RefClock, StreamInfo};
 
 use super::*;
+use crate::health::AlertKind;
 use crate::patch::{Format, PathEntry, SEND_PORT};
 use crate::resolve::{Fine, SecondPath};
 use crate::send_state::{Close, SendClock, SendFine, RETRY_MS, STALL_MS};
@@ -294,17 +295,291 @@ fn saving_again_is_said_and_a_new_failure_is_said_again() {
 }
 
 #[test]
-fn an_unreadable_patch_starts_empty_and_says_so() {
+fn an_unreadable_patch_starts_empty_keeps_the_file_aside_and_takes_changes() {
     let d = Dir::new("bad");
     fs::write(d.file(), b"this is [not toml").unwrap();
+    fs::write(d.0.join("patch.toml.previous"), b"nor [this").unwrap();
     let mut c = open(&d);
     assert!(c.patch().subscriptions.is_empty());
-    let newest = c.history().newest(1);
-    assert!(newest[0].line.contains("could not be read"), "{newest:?}");
+    let newest = c.history().newest(5);
+    assert!(
+        newest.iter().any(|e| e.line.contains("could not be read")
+            && e.line.contains("kept as")
+            && e.line.contains("patch.toml.damaged")),
+        "{newest:?}"
+    );
+    // And it stands as an alert of level fail, for the page.
+    let alert = &c.health().alerts()[0];
+    assert_eq!(alert.kind, AlertKind::PatchUnreadable);
+    assert_eq!(alert.level(), crate::health::Level::Fail);
+    assert!(alert.text.contains("cannot parse"), "{}", alert.text);
+    // The bad files are kept, renamed, never deleted.
+    assert_eq!(
+        fs::read(d.0.join("patch.toml.damaged")).unwrap(),
+        b"this is [not toml"
+    );
+    assert_eq!(
+        fs::read(d.0.join("patch.toml.previous.damaged")).unwrap(),
+        b"nor [this"
+    );
+    // Changes are accepted and saved; the next start reads them.
+    c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None))
+        .unwrap();
+    assert_eq!(saved(&d), *c.patch());
+    assert_eq!(open(&d).patch().subscriptions.len(), 1);
+}
+
+#[test]
+fn a_newer_patch_file_still_refuses_changes_and_is_left_alone() {
+    let d = Dir::new("newer-refuse");
+    drop(open(&d));
+    let text: String = fs::read_to_string(d.file())
+        .unwrap()
+        .replace("version = 2", "version = 99")
+        .lines()
+        .filter(|l| !l.starts_with("# crc32"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    fs::write(d.file(), &text).unwrap();
+    let mut c = open(&d);
     let got = c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None));
     assert!(matches!(got, Err(Refused::NotSaved(_))), "{got:?}");
-    assert!(c.patch().subscriptions.is_empty());
+    assert_eq!(fs::read_to_string(d.file()).unwrap(), text);
+    assert!(!d.0.join("patch.toml.damaged").exists());
+}
+
+#[test]
+fn an_unreadable_patch_that_cannot_be_set_aside_refuses_changes() {
+    let d = Dir::new("bad-noaside");
+    fs::write(d.file(), b"this is [not toml").unwrap();
+    for n in 0..crate::store::DAMAGED_KEPT {
+        let name = if n == 0 {
+            "patch.toml.damaged".to_string()
+        } else {
+            format!("patch.toml.damaged.{n}")
+        };
+        fs::write(d.0.join(name), b"x").unwrap();
+    }
+    let mut c = open(&d);
+    let got = c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None));
+    assert!(matches!(got, Err(Refused::NotSaved(_))), "{got:?}");
     assert_eq!(fs::read(d.file()).unwrap(), b"this is [not toml");
+}
+
+#[test]
+fn a_store_that_fell_back_reads_in_the_state_bits() {
+    use anyway_control_face::numbers::st;
+    let fell_back = 1 << st::STORE_FELL_BACK;
+    // Read whole: nothing.
+    let d = Dir::new("st-fine");
+    assert_eq!(open(&d).state_bits(), 0);
+    // Unreadable, running on an empty patch: fell back.
+    let d = Dir::new("st-unreadable");
+    fs::write(d.file(), b"this is [not toml").unwrap();
+    assert_eq!(open(&d).state_bits(), fell_back);
+    // Read from its previous copy: fell back.
+    let d = Dir::new("st-recovered");
+    {
+        let mut c = open(&d);
+        c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None))
+            .unwrap();
+        c.add(2, 2_000, sub(2, "Stream B", &[(2, 1)], None))
+            .unwrap();
+    }
+    fs::write(d.file(), b"version = 2\n[[damaged").unwrap();
+    assert_eq!(open(&d).state_bits(), fell_back);
+    // Pinned and fell back: both.
+    let d = Dir::new("st-pinned-unreadable");
+    fs::write(d.file(), b"this is [not toml").unwrap();
+    assert_eq!(
+        open_in(&d, Mode::Pinned).state_bits(),
+        fell_back | 1 << st::LOCKED
+    );
+}
+
+#[test]
+fn a_damaged_patch_is_read_from_its_previous_copy_set_aside_and_saved_again() {
+    let d = Dir::new("recover");
+    {
+        let mut c = open(&d);
+        c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None))
+            .unwrap();
+        // The second save leaves the first subscription in .previous.
+        c.add(2, 2_000, sub(2, "Stream B", &[(2, 1)], None))
+            .unwrap();
+    }
+    fs::write(d.file(), b"version = 2\n[[damaged").unwrap();
+    let mut c = open(&d);
+    let names: Vec<&str> = c
+        .patch()
+        .subscriptions
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
+    assert_eq!(names, ["Stream A"], "the previous copy's patch");
+    let lines: Vec<String> = c.history().since(0).into_iter().map(|e| e.line).collect();
+    let said = lines
+        .iter()
+        .find(|l| l.starts_with("the patch file could not be read"))
+        .unwrap_or_else(|| panic!("{lines:?}"));
+    assert!(
+        said.contains("patch.toml.previous") && said.contains("damaged"),
+        "{said}"
+    );
+    assert_eq!(
+        fs::read(d.0.join("patch.toml.damaged")).unwrap(),
+        b"version = 2\n[[damaged"
+    );
+    assert_eq!(saved(&d), *c.patch(), "the file is whole again");
+    let alert = &c.health().alerts()[0];
+    assert_eq!(alert.kind, AlertKind::PatchRecovered);
+    assert!(c.take_notices().contains(&Notice::Alerts));
+    // Changes are taken and saved again.
+    assert_eq!(c.add(3, 3_000, sub(3, "Stream C", &[(3, 1)], None)), Ok(3));
+    assert_eq!(saved(&d), *c.patch());
+}
+
+fn open_in(d: &Dir, mode: Mode) -> Core {
+    Core::open(
+        Store::at(d.file()).with_mode(mode),
+        None,
+        "Anyway Route test",
+        None,
+        (1..=4).map(|n| format!("Out {n}")).collect(),
+        true,
+        0,
+        1_000,
+    )
+}
+
+#[test]
+fn a_pinned_patch_refuses_changes_and_writes_nothing() {
+    let d = Dir::new("pinned");
+    open(&d)
+        .add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None))
+        .unwrap();
+    let before = fs::read(d.file()).unwrap();
+    fs::remove_file(d.0.join("patch.toml.previous")).unwrap();
+    let mut c = open_in(&d, Mode::Pinned);
+    let alert = &c.health().alerts()[0];
+    assert_eq!(alert.kind, AlertKind::Pinned);
+    assert_eq!(
+        alert.level(),
+        crate::health::Level::Info,
+        "a choice, not a fault"
+    );
+    let got = c.add(2, 2_000, sub(2, "Stream B", &[(2, 1)], None));
+    assert_eq!(got, Err(Refused::Pinned));
+    assert_eq!(c.remove(2_000, 2_000, 1), Err(Refused::Pinned));
+    assert_eq!(c.patch().subscriptions.len(), 1);
+    assert_eq!(fs::read(d.file()).unwrap(), before);
+    assert!(!d.0.join("patch.toml.previous").exists());
+}
+
+#[test]
+fn a_read_only_patch_takes_changes_in_memory_only() {
+    let d = Dir::new("readonly");
+    open(&d)
+        .add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None))
+        .unwrap();
+    let before = fs::read(d.file()).unwrap();
+    fs::remove_file(d.0.join("patch.toml.previous")).unwrap();
+    let mut c = open_in(&d, Mode::ReadOnly);
+    assert_eq!(c.health().alerts()[0].kind, AlertKind::ChangesNotKept);
+    assert_eq!(c.add(2, 2_000, sub(2, "Stream B", &[(2, 1)], None)), Ok(2));
+    assert_eq!(c.patch().subscriptions.len(), 2);
+    assert_eq!(fs::read(d.file()).unwrap(), before, "nothing written");
+    assert!(!d.0.join("patch.toml.previous").exists());
+}
+
+#[test]
+fn a_pinned_engine_with_only_the_previous_copy_runs_on_it() {
+    let d = Dir::new("pinned-prev");
+    {
+        let mut c = open(&d);
+        c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None))
+            .unwrap();
+        c.add(2, 2_000, sub(2, "Stream B", &[(2, 1)], None))
+            .unwrap();
+    }
+    fs::remove_file(d.file()).unwrap();
+    let prev = fs::read(d.0.join("patch.toml.previous")).unwrap();
+    let Loaded::Patch(held) = Store::at(d.0.join("patch.toml.previous")).load() else {
+        panic!("the previous copy reads");
+    };
+    let c = open_in(&d, Mode::Pinned);
+    assert_eq!(
+        c.patch().subscriptions.len(),
+        1,
+        "the previous copy's patch"
+    );
+    assert_eq!(*c.patch(), held, "as it is: nothing made up");
+    assert!(c
+        .health()
+        .alerts()
+        .iter()
+        .any(|a| a.kind == AlertKind::PatchRecovered && a.text.contains("missing")));
+    assert!(!d.file().exists(), "nothing written");
+    assert_eq!(fs::read(d.0.join("patch.toml.previous")).unwrap(), prev);
+}
+
+#[test]
+fn a_missing_patch_file_is_read_from_its_previous_copy_and_saved_again() {
+    let d = Dir::new("missing");
+    {
+        let mut c = open(&d);
+        c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None))
+            .unwrap();
+        c.add(2, 2_000, sub(2, "Stream B", &[(2, 1)], None))
+            .unwrap();
+    }
+    // A recovery cut short: the damaged file set aside, the patch not yet saved again.
+    fs::rename(d.file(), d.0.join("patch.toml.damaged")).unwrap();
+    let c = open(&d);
+    assert_eq!(c.patch().subscriptions.len(), 1);
+    assert_eq!(saved(&d), *c.patch(), "the file is whole again");
+    let lines: Vec<String> = c.history().since(0).into_iter().map(|e| e.line).collect();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("missing") && l.contains("no file to set aside")),
+        "{lines:?}"
+    );
+    assert!(!d.0.join("patch.toml.damaged.1").exists());
+}
+
+#[test]
+fn an_empty_start_leaves_a_damaged_previous_copy_until_a_change() {
+    let d = Dir::new("empty-keeps");
+    let prev = d.0.join("patch.toml.previous");
+    fs::write(&prev, b"version = 2\n[[half").unwrap();
+    let mut c = open(&d);
+    assert!(c.patch().subscriptions.is_empty());
+    assert!(d.file().exists(), "the new patch is saved");
+    assert_eq!(fs::read(&prev).unwrap(), b"version = 2\n[[half");
+    c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None))
+        .unwrap();
+    assert!(
+        matches!(Store::at(prev.clone()).load(), Loaded::Patch(_)),
+        "replaced at the first change"
+    );
+}
+
+#[test]
+fn a_patch_edited_by_hand_with_its_checksum_line_loads_with_a_warning() {
+    let d = Dir::new("edited");
+    open(&d)
+        .add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None))
+        .unwrap();
+    let text = fs::read_to_string(d.file()).unwrap();
+    fs::write(d.file(), text.replacen("Stream A", "Stream Z", 1)).unwrap();
+    let c = open(&d);
+    assert_eq!(c.patch().subscriptions[0].name, "Stream Z");
+    let alert = &c.health().alerts()[0];
+    assert_eq!(alert.kind, AlertKind::PatchEdited);
+    assert_eq!(alert.level(), crate::health::Level::Warn);
+    assert!(alert.text.contains("checksum"), "{}", alert.text);
+    assert!(!d.0.join("patch.toml.damaged").exists(), "not damage");
 }
 
 #[test]
@@ -1047,10 +1322,20 @@ fn a_newer_version_is_unreadable() {
     let text = fs::read_to_string(open_sends_path(&d))
         .unwrap()
         .replace("version = 2", "version = 3");
+    // No checksum line: with one that fails, a version number is read as damage.
+    let text: String = text
+        .lines()
+        .filter(|l| !l.starts_with("# crc32"))
+        .map(|l| format!("{l}\n"))
+        .collect();
     fs::write(d.file(), &text).unwrap();
     let mut c = open_sends(&d, 2);
     assert!(c.patch().sends.is_empty());
-    assert!(c.history().newest(1)[0].line.contains("could not be read"));
+    assert!(c
+        .history()
+        .newest(5)
+        .iter()
+        .any(|e| e.line.contains("could not be read")));
     assert!(c.set_send_enabled(1, 1_000, 1, false).is_err());
     assert_eq!(fs::read_to_string(d.file()).unwrap(), text);
 }
@@ -1871,4 +2156,160 @@ fn a_left_out_name_with_control_characters_cannot_forge_a_line() {
     let mut c = open(&d);
     c.left_out(2_000, "Rack\n", "\"Rack\u{1b}[2J\" left out");
     assert!(history_for(&c, 0)[0].chars().all(|ch| !ch.is_control()));
+}
+
+#[test]
+fn the_event_log_says_the_start_the_patch_file_and_each_change_with_its_source() {
+    use crate::event_log::{Kind as EventKind, RouteChange, Source};
+    let d = Dir::new("event-log");
+    {
+        let mut c = open(&d);
+        let kinds: Vec<u16> = c.events().newest(10).map(|e| e.kind.number()).collect();
+        assert_eq!(kinds, [1], "a new patch: only the start");
+        c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None))
+            .unwrap();
+        c.set_enabled(2, 1_001, 1, false).unwrap();
+        c.set_source(3, 1_002, 1, "Stream B".into(), None).unwrap();
+        let e: Vec<_> = c.events().newest(3).cloned().collect();
+        assert_eq!(e[0].source, Source::Aes70);
+        assert_eq!(e[0].endpoint, 1);
+        assert_eq!(
+            e[0].kind,
+            EventKind::RouteChanged {
+                change: RouteChange::SourceSet,
+                what: "subscription \"Stream B\"".into()
+            }
+        );
+        assert!(matches!(
+            e[1].kind,
+            EventKind::RouteChanged {
+                change: RouteChange::Disabled,
+                ..
+            }
+        ));
+        assert!(c.take_notices().contains(&Notice::Event(e[0].seq)));
+        // A refused edit is not an event.
+        let before = c.events().len();
+        assert!(c.set_enabled(4, 1_003, 99, true).is_err());
+        assert_eq!(c.events().len(), before);
+        c.remove(5, 1_004, 1).unwrap();
+        let last = c.events().newest(1).next().unwrap().clone();
+        assert_eq!(last.kind.text(), "subscription \"Stream B\": removed");
+        c.add(6, 1_005, sub(2, "Stream C", &[(1, 1)], None))
+            .unwrap();
+        c.stopping(7, 1_006);
+        assert_eq!(
+            c.events().newest(1).next().unwrap().kind,
+            EventKind::EngineStopping
+        );
+    }
+    // Opened again: what the file holds is said as loaded from it.
+    let c = open(&d);
+    let e: Vec<_> = c.events().newest(10).collect();
+    assert_eq!(e.len(), 2);
+    assert_eq!(e[0].source, Source::PatchFile);
+    assert_eq!(
+        e[0].kind.text(),
+        "subscription \"Stream C\": in the patch file"
+    );
+    assert_eq!(e[1].kind, EventKind::EngineStarted);
+}
+
+#[test]
+fn an_alert_is_a_history_line_an_event_and_a_notice() {
+    let d = Dir::new("alert");
+    let mut c = open(&d);
+    c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None))
+        .unwrap();
+    c.take_notices();
+    // Never found: missing from the start, so silence after 5 s.
+    for s in 0..=7u64 {
+        c.tick(s * 1000, 1_000 + s * 1000);
+    }
+    let alerts = c.health().alerts().to_vec();
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].endpoint, 1);
+    let notices = c.take_notices();
+    assert!(notices.contains(&Notice::Alerts));
+    assert!(c
+        .history()
+        .since(0)
+        .iter()
+        .any(|l| l.subscription == 1 && l.line == "alert: silence: no packets"));
+    let event = c.events().newest(1).next().unwrap();
+    assert_eq!(event.kind.number(), 5);
+    // Disabled: cleared at once, said both ways.
+    c.set_enabled(8_000, 9_000, 1, false).unwrap();
+    c.tick(9_000, 10_000);
+    assert!(c.health().alerts().is_empty());
+    assert!(c
+        .history()
+        .since(0)
+        .iter()
+        .any(|l| l.line == "alert cleared: silence: no packets"));
+}
+
+#[test]
+fn a_leader_change_is_a_notice_and_a_full_patch_keeps_the_start_in_the_log() {
+    use crate::network::{ClockRole, ClockState};
+    use crate::patch::MAX_SUBSCRIPTIONS;
+    let d = Dir::new("leader-notice");
+    {
+        let mut c = open(&d);
+        let leader = |id: &str| ClockState {
+            role: ClockRole::Following,
+            locked: true,
+            leader: Some(id.into()),
+            ..ClockState::none(0)
+        };
+        c.set_clock(leader("00-1D-C1-FF-FE-12-34-56"));
+        c.tick(0, 1_000);
+        c.set_clock(leader("00-1D-C1-FF-FE-00-00-01"));
+        c.tick(1_000, 2_000);
+        c.take_notices();
+        c.set_clock(leader("00-1D-C1-FF-FE-12-34-56"));
+        c.tick(2_000, 3_000);
+        assert!(
+            c.take_notices().contains(&Notice::Alerts),
+            "the alert's text changed"
+        );
+        for id in 1..=MAX_SUBSCRIPTIONS as u32 {
+            c.add(3, 4_000, sub(id, &format!("Stream {id}"), &[], None))
+                .unwrap();
+        }
+    }
+    let c = open(&d);
+    let e: Vec<_> = c.events().newest(crate::event_log::EVENT_LOG_LEN).collect();
+    assert_eq!(e.len(), MAX_SUBSCRIPTIONS + 1);
+    assert_eq!(
+        e.last().unwrap().kind,
+        crate::event_log::Kind::EngineStarted
+    );
+}
+
+#[test]
+fn keys_not_announced_stand_as_an_alert_until_good_keys_go_out() {
+    let d = Dir::new("keys-refused");
+    let mut c = open(&d);
+    let standing = |c: &Core| {
+        c.health()
+            .alerts()
+            .iter()
+            .filter(|a| a.kind == AlertKind::KeysNotAnnounced)
+            .count()
+    };
+    c.keys_refused(1_000, None);
+    assert_eq!(standing(&c), 0);
+    c.keys_refused(2_000, Some("fw is not major.minor.build".into()));
+    assert_eq!(standing(&c), 1);
+    assert!(c
+        .history()
+        .newest(5)
+        .iter()
+        .any(|l| l.line.starts_with("alert: DNS-SD does not carry")));
+    // Told again: still one.
+    c.keys_refused(2_500, Some("fw is not major.minor.build".into()));
+    assert_eq!(standing(&c), 1);
+    c.keys_refused(3_000, None);
+    assert_eq!(standing(&c), 0);
 }

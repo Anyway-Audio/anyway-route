@@ -52,7 +52,7 @@ wildcards = "deny"
 allow-wildcard-paths = true
 
 [sources]
-# crates.io only: no other registry, no git.
+# crates.io only: no other registry, no git sources.
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]

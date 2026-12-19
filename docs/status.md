@@ -1,0 +1,17 @@
+# Status: what the engine does and does not do yet
+
+The full list. The [README](../README.md) has the short version.
+
+**The engine runs; the controller app does not exist yet, but its first form, the routing page (below), does.** The program `anyway-route` receives AES67 streams and plays them on one sound device, sends streams from one sound input device, is patched over AES70, remembers the patch in a file and gets each stream back by itself after a restart. What it does not do yet:
+
+- It sends only from a sound device's input; sending from the Mac sound card comes later. A send is refused on Wi-Fi, and on a link whose kind the system does not say, unless the engine is started with `--send-on-wifi` (then it is sent on the engine's own clock and marked high latency). On a wired link it is timed by PTP, in domain 0 unless started with `--domain <n>` (0 to 255, as Anyway Stream's own flag).
+- **When it sends and is alone, it serves a PTP clock.** With a send enabled, on a wired link, and no other PTP clock heard in the chosen domain, Anyway Route serves a PTP clock in that domain at the lowest priority (priority1 and priority2 255) and yields to any other clock that appears. `--no-serve` turns that off (the engine then only follows, and its sends wait for another clock); `--send-own-clock` sends on the engine's own clock and serves none. An engine with no send enabled only follows.
+- A send enabled while a stream of the same PTP domain is being received does not serve until that stream is no longer joined (it is left, or the engine restarts): the clock the receive started only follows.
+- Sending has not been run against hardware yet ([docs/hardware-test-results.md](hardware-test-results.md), "Sending: not yet run on hardware"). In particular no test has used the real thing for the refusal on a real Wi-Fi link, a send timed by a real PTP lock, or a real sound input device.
+- A patch file saved by this version (version 2) cannot be read by an Anyway Route that only knows version 1; `patch.toml.v1`, kept at the first save, is the way back ([docs/patch-file.md](patch-file.md)). One engine runs on a patch file at a time.
+- **A subscription can have a second path** (SMPTE ST 2022-7, a stream sent twice): the engine receives both and plays them as one stream, so either can fail without a gap, and says when one is down. Both paths come in on `--interface` unless `--second-interface <address>` names the interface of the second network. Tested on loopback only, against Anyway Stream's own sender; not yet against a hardware sender or on two real networks.
+- It runs on macOS and Linux (its core builds on Windows, iOS and Android too, but the program has not been run there).
+- Some AES70 details are Anyway Route's own choices and may change (see [docs/aes70.md](aes70.md), "Provisional").
+- Its author has run it against one hardware sender on a small network, for an hour at the longest ([docs/hardware-test-results.md](hardware-test-results.md)), not yet on a larger network or for long.
+
+**Trust: nothing on the network is checked.** There is no login, so anyone on the network can patch the engine over AES70. Announcements and audio are not checked either: anyone on the network can announce a stream and send one. The engine does not move a stream it is receiving to a second source that announces the same name (it says there is a conflict), but while the real sender is silent, a source announcing its name is followed. Run it only on a network you trust.

@@ -27,3 +27,14 @@ path = "fuzz_targets/patch_file.rs"
 test = false
 doc = false
 bench = false
+
+# As the repository's workspace: the device core's crates from anyway-control's main until
+# its next alpha publishes anyway-control-face.
+[patch.crates-io]
+anyway-control-client = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "e75113b870395ed7ed2798578e9be07e1c7c187c" }
+anyway-control-device = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "e75113b870395ed7ed2798578e9be07e1c7c187c" }
+anyway-control-discovery = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "e75113b870395ed7ed2798578e9be07e1c7c187c" }
+anyway-control-face = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "e75113b870395ed7ed2798578e9be07e1c7c187c" }
+anyway-control-model = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "e75113b870395ed7ed2798578e9be07e1c7c187c" }
+anyway-control-net = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "e75113b870395ed7ed2798578e9be07e1c7c187c" }
+anyway-control-web = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "e75113b870395ed7ed2798578e9be07e1c7c187c" }

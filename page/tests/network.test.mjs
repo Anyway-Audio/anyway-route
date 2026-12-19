@@ -1,0 +1,686 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+// The routing page's Peer and Network, over a stand-in for anyway-control-web's Engine:
+// node --test page/tests/
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  DEVICE_ROLE,
+  ENGINE_ROLE,
+  KEEP_ALIVE_MS,
+  MAX_PEERS,
+  NO_AID,
+  Network,
+  PAGE_MAX,
+  Peer,
+  ROUTE_MODEL,
+  STREAMS_ROLE,
+} from "../page.mjs";
+
+// The objects' usual numbers; the page finds them by role (numbers are not contract), so the
+// stand-in gives other ones when asked to.
+const STREAMS = 4096;
+const DEVICE = 4097;
+const ENGINE = 4098;
+
+/**
+ * A stand-in for anyway-control-web's Engine: what the page calls is recorded, and the test
+ * (or `serve`, an engine's patch kept in memory) says what comes back, as changes.
+ */
+class FakeEngine {
+  constructor(now, options) {
+    this.options = options;
+    this.roles = { ...FakeEngine.roles };
+    this.queue = [];
+    this.next = 1;
+    this.calls = [];
+    this.raw = [];
+    this.kick = () => {};
+    this.serve = null;
+    FakeEngine.last = this;
+  }
+  transport() {
+    return undefined;
+  }
+  transmit() {
+    return new Uint8Array(0);
+  }
+  takeChanges() {
+    const out = this.queue;
+    this.queue = [];
+    return out;
+  }
+  nextDeadline() {
+    return undefined;
+  }
+  handleTimeout() {}
+  retryNow() {}
+  close() {}
+  state() {
+    return { state: "live" };
+  }
+  identity() {
+    return this.who ?? { name: "Engine", model: ROUTE_MODEL };
+  }
+  find(role) {
+    if (Object.hasOwn(this.roles, role) && this.roles[role] !== null) return this.roles[role];
+    throw new Error("no such role");
+  }
+  object() {
+    return { watched: false };
+  }
+  watch() {}
+  value() {
+    throw new Error("not watched yet");
+  }
+  subscribe() {}
+  callRaw(ono, level, index, count, bytes) {
+    const id = this.next++;
+    this.raw.push({ id, ono, level, index, count, bytes: [...bytes] });
+    return id;
+  }
+  call(ono, method, args) {
+    const id = this.next++;
+    this.calls.push({ id, method, args });
+    if (this.serve) this.serve(id, method, args);
+    return id;
+  }
+  push(...changes) {
+    this.queue.push(...changes);
+  }
+}
+
+// The roles each new stand-in has (a test may change them before it makes a peer).
+FakeEngine.roles = { [STREAMS_ROLE]: STREAMS, [DEVICE_ROLE]: DEVICE, [ENGINE_ROLE]: ENGINE };
+const glue = { Engine: FakeEngine };
+
+// Every peer and network made, closed when the file is done, so that a failed step leaves no
+// clock timer running.
+const made = [];
+after(() => {
+  for (const m of made) for (const p of m.peers ? m.peers.values() : [m]) p.close();
+});
+const port = (dir, i) => ({ Owner: STREAMS, ID: { Direction: dir, Index: i }, Role: `${dir === 2 ? "Out" : "In"} ${i}` });
+const PORTS = [port(2, 1), port(2, 2), port(1, 1), port(1, 2)];
+const prop = (id, value, state = "current") => ({ type: "property", ono: STREAMS, id, state, value });
+const enc = (s) => Array.from(new TextEncoder().encode(s));
+const adaptation = (name) => enc(`anyway-route-stream 1\nname: ${name}\n`);
+
+// OCP.1 values, written as an engine writes them.
+const u16 = (v) => [(v >> 8) & 0xff, v & 0xff];
+const u32 = (v) => [...u16(Math.floor(v / 65536)), ...u16(v % 65536)];
+const u64 = (v) => {
+  const b = BigInt(v);
+  const out = [];
+  for (let s = 56n; s >= 0n; s -= 8n) out.push(Number((b >> s) & 0xffn));
+  return out;
+};
+const str = (s) => [...u16(Array.from(s).length), ...enc(s)];
+const state = (id, fine, name) => [...u32(id), fine, ...u16(0), ...str(name), ...str(""), ...u64(0), 0, 0, 0, 0];
+const states = (list) => [...u16(list.length), ...list.flat()];
+// A PropertyChanged of AnywayDevice's States (3.2).
+const statesChanged = (list) => ({
+  type: "notification",
+  ono: DEVICE,
+  event: "1.1",
+  data: [...u16(3), ...u16(2), ...states(list), 1],
+});
+// A receiver's counter set as anyway-control-web gives GetEndpointCounterSet's output.
+const counterSet = (id, c) => ({
+  ID: u32(id),
+  Counters: [c.lost, c.late, c.gaps, c.resyncs].map((v, i) => ({ ID: i + 1, Value: v ?? 0, InitialValue: 0, Role: "", Notifiers: [] })),
+});
+// A page of a paged list: total, generation, the items (each already bytes).
+const page = (total, generation, items) => [...u32(total), ...u32(generation), ...u16(items.length), ...items.flat()];
+const found = (name, url, aid = NO_AID) => [
+  ...str(name),
+  ...str(url),
+  ...str(""),
+  ...aid.match(/../g).map((h) => parseInt(h, 16)),
+  ...u32(0),
+];
+
+function livePeer(clock) {
+  const peer = new Peer({
+    url: "ws://127.0.0.1:1/",
+    glue,
+    WebSocketImpl: class {},
+    now: clock ?? (() => 0),
+    onChange: () => {},
+  });
+  const fake = FakeEngine.last;
+  made.push(peer);
+  peer.start();
+  fake.push({ type: "state", state: "live" });
+  peer.drive();
+  return { peer, fake };
+}
+
+// The members' method indexes (level 3), as the page calls them, with their objects.
+const M = {
+  deviceInfo: [DEVICE, 1],
+  states: [DEVICE, 2],
+  clock: [DEVICE, 6],
+  streamsSeen: [ENGINE, 1],
+  devicesFound: [ENGINE, 2],
+  alerts: [ENGINE, 4],
+  health: [ENGINE, 5],
+  events: [ENGINE, 7],
+};
+const rawOf = (fake, [ono, index]) => fake.raw.filter((r) => r.ono === ono && r.index === index && r.level === 3);
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+test("an older GetStates answer never overwrites a newer States change in the same batch", () => {
+  const { peer, fake } = livePeer();
+  const [ask] = rawOf(fake, M.states);
+  // One message holds the answer (read before the change) and then the change.
+  fake.push(
+    { type: "answer", request: ask.id, ok: true, bytes: states([state(2, 1, "Desk")]) },
+    statesChanged([state(2, 3, "Desk")]),
+  );
+  peer.drive();
+  assert.equal(peer.states[0].fine, 3);
+  // The other way round, the answer is the newer: it is kept.
+  peer.readMember("states");
+  const again = rawOf(fake, M.states).at(-1);
+  fake.push(statesChanged([state(2, 3, "Desk")]), { type: "answer", request: again.id, ok: true, bytes: states([state(2, 7, "Desk")]) });
+  peer.drive();
+  assert.equal(peer.states[0].fine, 7);
+  peer.close();
+});
+
+test("a watched value that goes away reads as unknown, not as it was", () => {
+  const { peer, fake } = livePeer();
+  fake.push(prop("3.10", []));
+  peer.drive();
+  assert.deepEqual(peer.endpoints, []);
+  fake.push(prop("3.10", null, "failed"));
+  peer.drive();
+  assert.equal(peer.endpoints, null);
+  peer.close();
+});
+
+test("counters are read while a subscription receives, and the last read and the minute are kept", async () => {
+  let t = 0;
+  const { peer, fake } = livePeer(() => t);
+  const counterCalls = () => fake.calls.filter((c) => c.method === "GetEndpointCounterSet");
+  peer.tick();
+  assert.equal(counterCalls().length, 0, "nothing receives: no counters read");
+  fake.push(statesChanged([state(2, 3, "Desk"), state(5, 1, "Stage")]));
+  peer.drive();
+  // Each read asks the transport object for each receiving endpoint's counter set, one call each.
+  const answer = async (c) => {
+    const n = counterCalls().length;
+    peer.tick();
+    const asked = counterCalls().slice(n);
+    assert.deepEqual(
+      asked.map((x) => x.args),
+      [[2]],
+    );
+    fake.push({ type: "answer", request: asked[0].id, ok: true, outputs: [counterSet(2, c)] });
+    peer.drive();
+    await flush();
+  };
+  await answer({});
+  assert.equal(peer.snapshot().rises.size, 0, "one read: nothing to compare");
+  t = 2000;
+  await answer({ resyncs: 4 });
+  let r = peer.snapshot().rises.get(2);
+  assert.equal(r.dropping, true);
+  assert.equal(r.resyncs, 4);
+  assert.equal(r.minute.resyncs, 4);
+  // Steady for a while: the last read is clean, the minute still holds the 4.
+  for (t = 4000; t <= 50000; t += 2000) await answer({ lost: t / 2000, resyncs: 4 });
+  r = peer.snapshot().rises.get(2);
+  assert.equal(r.dropping, false);
+  assert.equal(r.minute.resyncs, 4);
+  // A minute on, they are out of it.
+  for (; t <= 70000; t += 2000) await answer({ resyncs: 4 });
+  r = peer.snapshot().rises.get(2);
+  assert.equal(r.minute.resyncs, 0);
+  assert.ok(r.minute.ms <= 60000 && r.minute.ms >= 58000, String(r.minute.ms));
+  // A tick while a read is under way asks nothing more.
+  const n = counterCalls().length;
+  peer.tick();
+  peer.tick();
+  assert.equal(counterCalls().length, n + 1);
+  fake.push({ type: "answer", request: counterCalls().at(-1).id, ok: true, outputs: [counterSet(2, { resyncs: 4 })] });
+  peer.drive();
+  await flush();
+  // When nothing receives any more, the counts are dropped.
+  fake.push(statesChanged([state(2, 1, "Desk")]));
+  peer.drive();
+  peer.tick();
+  assert.equal(peer.snapshot().rises, null);
+  peer.close();
+});
+
+test("the page asks each device for a 10 s keep-alive", () => {
+  const { fake } = livePeer();
+  assert.deepEqual(fake.options, { keepAliveMs: KEEP_ALIVE_MS });
+  assert.equal(KEEP_ALIVE_MS, 10000);
+});
+
+test("both objects are found by role, whatever their numbers, and each is subscribed to", () => {
+  const saved = FakeEngine.roles;
+  FakeEngine.roles = { [STREAMS_ROLE]: 7000, [DEVICE_ROLE]: 7001, [ENGINE_ROLE]: 7002 };
+  const subs = [];
+  const { peer, fake } = (() => {
+    const orig = FakeEngine.prototype.subscribe;
+    FakeEngine.prototype.subscribe = function (ono, ev) {
+      subs.push([ono, ev]);
+    };
+    try {
+      return livePeer();
+    } finally {
+      FakeEngine.prototype.subscribe = orig;
+      FakeEngine.roles = saved;
+    }
+  })();
+  assert.deepEqual(subs, [
+    [7001, "1.1"],
+    [7002, "1.1"],
+  ]);
+  assert.ok(rawOf(fake, [7001, 2]).length, "GetStates asked of AnywayDevice");
+  assert.ok(rawOf(fake, [7002, 4]).length, "GetAlerts asked of AnywayEngine");
+  assert.equal(peer.snapshot().hasEngine, true);
+  peer.close();
+});
+
+test("a device with AnywayDevice and no AnywayEngine is read, and nothing of an engine is asked", () => {
+  const saved = FakeEngine.roles;
+  FakeEngine.roles = { [STREAMS_ROLE]: STREAMS, [DEVICE_ROLE]: DEVICE };
+  let made;
+  try {
+    made = livePeer();
+  } finally {
+    FakeEngine.roles = saved;
+  }
+  const { peer, fake } = made;
+  assert.equal(peer.snapshot().isAnyway, true);
+  assert.equal(peer.snapshot().hasEngine, false);
+  assert.ok(rawOf(fake, M.states).length);
+  assert.ok(rawOf(fake, M.clock).length);
+  assert.equal(fake.raw.filter((r) => r.ono === ENGINE).length, 0);
+  peer.tick();
+  assert.equal(fake.raw.filter((r) => r.ono === ENGINE).length, 0);
+  assert.deepEqual(peer.snapshot().unsupported, []);
+  peer.close();
+});
+
+test("a device without AnywayDevice is not an Anyway device, whatever its model says", () => {
+  const saved = FakeEngine.roles;
+  FakeEngine.roles = { [STREAMS_ROLE]: STREAMS };
+  let made;
+  try {
+    made = livePeer();
+  } finally {
+    FakeEngine.roles = saved;
+  }
+  assert.equal(made.peer.snapshot().isAnyway, false);
+  assert.equal(made.fake.raw.length, 0);
+  made.peer.close();
+});
+
+test("a paged list is read page by page, and again from the start when its generation moves", () => {
+  const { peer, fake } = livePeer();
+  const seen = (i) => [...str(`S${i}`), ...str(""), ...u64(i), ...str(""), ...str(""), ...u16(2), ...str("L24"), ...u32(48000), ...u32(1000), 0];
+  const asks = () => rawOf(fake, M.streamsSeen);
+  let [ask] = asks();
+  assert.deepEqual(ask.bytes, [...u32(0), ...u16(PAGE_MAX)]);
+  assert.equal(ask.count, 2);
+  // 70 streams: a first page of 64 asks for the rest.
+  const all = Array.from({ length: 70 }, (_, i) => seen(i));
+  fake.push({ type: "answer", request: ask.id, ok: true, bytes: page(70, 1, all.slice(0, 64)) });
+  peer.drive();
+  assert.equal(peer.streamsSeen, null, "not kept until whole");
+  ask = asks().at(-1);
+  assert.deepEqual(ask.bytes, [...u32(64), ...u16(PAGE_MAX)]);
+  // The list changed meanwhile: its second page is of another generation, so it starts again.
+  fake.push({ type: "answer", request: ask.id, ok: true, bytes: page(70, 2, all.slice(64)) });
+  peer.drive();
+  ask = asks().at(-1);
+  assert.deepEqual(ask.bytes, [...u32(0), ...u16(PAGE_MAX)]);
+  fake.push({ type: "answer", request: ask.id, ok: true, bytes: page(70, 2, all.slice(0, 64)) });
+  peer.drive();
+  fake.push({ type: "answer", request: asks().at(-1).id, ok: true, bytes: page(70, 2, all.slice(64)) });
+  peer.drive();
+  assert.equal(peer.streamsSeen.length, 70);
+  assert.equal(peer.streamsSeen[69].name, "S69");
+  // The property raises the generation: the same one asks nothing; a new one reads it all again.
+  const before = asks().length;
+  const raised = (g) => ({ type: "notification", ono: ENGINE, event: "1.1", data: [...u16(3), ...u16(1), ...u32(g), 1] });
+  fake.push(raised(2));
+  peer.drive();
+  assert.equal(asks().length, before);
+  fake.push(raised(3));
+  peer.drive();
+  assert.equal(asks().length, before + 1);
+  assert.deepEqual(asks().at(-1).bytes, [...u32(0), ...u16(PAGE_MAX)]);
+  // The list held stays until the new one is whole.
+  assert.equal(peer.streamsSeen.length, 70);
+  peer.close();
+});
+
+test("events are one page of the newest", () => {
+  const { peer, fake } = livePeer();
+  const [ask] = rawOf(fake, M.events);
+  assert.deepEqual(ask.bytes, [...u32(0), ...u16(10)]);
+  const ev = [...u64(3), 0, ...u64(1_700_000_000), ...u32(0), 2, 1, ...u16(1), ...u32(0), 1, ...str(""), ...str(""), 6, ...str(""), ...str("engine started")];
+  fake.push({ type: "answer", request: ask.id, ok: true, bytes: page(500, 9, [ev]) });
+  peer.drive();
+  assert.equal(peer.events.length, 1);
+  assert.equal(peer.events[0].time, 1_700_000_000_000);
+  assert.equal(rawOf(fake, M.events).length, 1, "the older pages are not read");
+  peer.close();
+});
+
+// --- the network
+
+function liveNetwork(more = {}) {
+  const net = new Network({ homeUrl: "ws://127.0.0.1:1/", glue, WebSocketImpl: class {}, now: () => 0, onChange: () => {}, ...more });
+  made.push(net);
+  const peer = net.peer("ws://127.0.0.1:1/");
+  const fake = FakeEngine.last;
+  fake.push({ type: "state", state: "live" });
+  peer.drive();
+  return { net, peer, fake };
+}
+
+/** An engine's patch in memory: endpoints changed by the calls, raised just after each answer. */
+/**
+ * An engine's patch in memory: endpoints changed by the calls, raised just after each answer,
+ * as they were just after that call. With `late`, each answer takes 5 ms (a round trip) and the
+ * endpoints come 2 ms after it, so one call's change can arrive while the plan's next call waits.
+ */
+function servePatch(peer, fake, endpoints, { refuse = "", late = false, early = false, silent = false } = {}) {
+  let nextId = 10;
+  const later = (ms, fn) =>
+    setTimeout(() => {
+      fn();
+      peer.drive();
+    }, ms);
+  // `early`: the change comes 2 ms before its answer. `silent`: the change never comes (lost).
+  const answer = (change) => (late || early ? later(5, () => fake.push(change)) : fake.push(change));
+  const control = { silent };
+  const raise = () => {
+    if (control.silent) return;
+    const now = structuredClone(endpoints);
+    later(late ? 7 : early ? 3 : 5, () => fake.push(prop("3.10", now)));
+  };
+  fake.serve = (id, method, args) => {
+    if (method === refuse) {
+      answer({ type: "answer", request: id, ok: false, error: "the device answered BufferOverflow" });
+      return;
+    }
+    if (method === "AddEndpoint") {
+      const ep = { ...args[0], IDInternal: nextId++ };
+      // Mapping outputs in one takes them away from the one that had them.
+      for (const e of endpoints) {
+        e.ChannelMap = e.ChannelMap.filter(([, p]) => !ep.ChannelMap.some(([, q]) => q.Direction === p.Direction && q.Index === p.Index));
+      }
+      endpoints.push(ep);
+    } else if (method === "DeleteEndpoint") {
+      const at = endpoints.findIndex((e) => e.IDInternal === args[0]);
+      if (at >= 0) endpoints.splice(at, 1);
+    } else if (method === "SetEndpointAdaptationData") {
+      endpoints.find((e) => e.IDInternal === args[0]).AdaptationData = args[1];
+    }
+    answer({ type: "answer", request: id, ok: true, outputs: [] });
+    if (method !== "ApplyEndpointCommand") raise();
+  };
+  fake.push(prop("3.1", PORTS), prop("3.10", structuredClone(endpoints)), prop("3.11", []));
+  peer.drive();
+  return control;
+}
+
+test("two quick taps on one player run one after the other, and leave one subscription", async () => {
+  const { net, peer, fake } = liveNetwork();
+  const endpoints = [];
+  servePatch(peer, fake, endpoints);
+  const first = net.connect(peer.key, "Studio desk");
+  const second = net.connect(peer.key, "Kitchen line");
+  await Promise.all([first, second]);
+  assert.deepEqual(
+    fake.calls.map((c) => c.method),
+    ["AddEndpoint", "SetEndpointAdaptationData", "ApplyEndpointCommand"],
+  );
+  const inputs = endpoints.filter((e) => e.Direction === 1);
+  assert.equal(inputs.length, 1);
+  assert.match(new TextDecoder().decode(new Uint8Array(inputs[0].AdaptationData)), /name: Kitchen line/);
+  assert.equal(peer.pending, "");
+  peer.close();
+});
+
+test("the next plan waits for the endpoints raised after the last call, not after the first", async () => {
+  // Remove two, then add: the first removal's change arrives while the add is still waiting.
+  const { net, peer, fake } = liveNetwork();
+  const sub = (id, name, map) => ({ IDInternal: id, Direction: 1, ChannelMap: map, AdaptationData: adaptation(name), RedundantSetID: 0 });
+  const endpoints = [sub(2, "L", [[1, { Direction: 2, Index: 1 }]]), sub(3, "R", [[1, { Direction: 2, Index: 2 }]])];
+  servePatch(peer, fake, endpoints, { late: true });
+  await Promise.all([net.connect(peer.key, "Studio desk"), net.connect(peer.key, "Kitchen line")]);
+  assert.deepEqual(
+    fake.calls.map((c) => c.method),
+    ["DeleteEndpoint", "DeleteEndpoint", "AddEndpoint", "SetEndpointAdaptationData", "ApplyEndpointCommand"],
+  );
+  const inputs = endpoints.filter((e) => e.Direction === 1);
+  assert.equal(inputs.length, 1);
+  assert.match(new TextDecoder().decode(new Uint8Array(inputs[0].AdaptationData)), /name: Kitchen line/);
+});
+
+test("a change that comes before its own answer ends the wait at once", async () => {
+  const { net, peer, fake } = liveNetwork({ settleMs: 1000 });
+  const endpoints = [];
+  servePatch(peer, fake, endpoints, { early: true });
+  const t0 = Date.now();
+  await Promise.all([net.connect(peer.key, "Studio desk"), net.connect(peer.key, "Kitchen line")]);
+  assert.ok(Date.now() - t0 < 500, `took ${Date.now() - t0} ms: it waited for the cap`);
+  assert.deepEqual(
+    fake.calls.map((c) => c.method),
+    ["AddEndpoint", "SetEndpointAdaptationData", "ApplyEndpointCommand"],
+  );
+  assert.equal(endpoints.filter((e) => e.Direction === 1).length, 1);
+});
+
+test("when the engine does not say what it did in time, the next tap is not planned, and a later one is", async () => {
+  const { net, peer, fake } = liveNetwork({ settleMs: 50 });
+  const endpoints = [];
+  const control = servePatch(peer, fake, endpoints, { silent: true });
+  const first = net.connect(peer.key, "Studio desk");
+  const second = net.connect(peer.key, "Kitchen line");
+  await first;
+  await assert.rejects(second, /still waiting for the engine/);
+  assert.match(peer.error, /still waiting for the engine/);
+  assert.deepEqual(
+    fake.calls.map((c) => c.method),
+    ["AddEndpoint"],
+  );
+  // The engine's change comes at last; the person taps again: planned from it.
+  control.silent = false;
+  fake.push(prop("3.10", structuredClone(endpoints)));
+  peer.drive();
+  await net.connect(peer.key, "Kitchen line");
+  assert.deepEqual(
+    fake.calls.map((c) => c.method),
+    ["AddEndpoint", "SetEndpointAdaptationData", "ApplyEndpointCommand"],
+  );
+  assert.equal(peer.error, "");
+});
+
+test("endpoints raised as stale are not planned from", async () => {
+  const { net, peer, fake } = liveNetwork();
+  servePatch(peer, fake, []);
+  fake.push(prop("3.10", [], "stale"));
+  peer.drive();
+  assert.equal(peer.snapshot().endpointsStale, true);
+  await assert.rejects(net.connect(peer.key, "Studio desk"), /being read again/);
+  assert.equal(fake.calls.length, 0);
+  fake.push(prop("3.10", []));
+  peer.drive();
+  assert.equal(peer.snapshot().endpointsStale, false);
+});
+
+test("the subscriptions on no output are removed when the person asks, those only", async () => {
+  const { net, peer, fake } = liveNetwork();
+  const sub = (id, name, map) => ({ IDInternal: id, Direction: 1, ChannelMap: map, AdaptationData: adaptation(name), RedundantSetID: 0 });
+  const endpoints = [sub(2, "Desk", [[1, { Direction: 2, Index: 1 }]]), sub(5, "Stray", []), sub(6, "Stray 2", [])];
+  servePatch(peer, fake, endpoints);
+  await net.removeOrphans(peer.key, [5, 6]);
+  assert.deepEqual(
+    endpoints.map((e) => e.IDInternal),
+    [2],
+  );
+});
+
+test("no plan is made while the player's endpoints are not read yet", async () => {
+  const { net, peer, fake } = liveNetwork();
+  fake.push(prop("3.1", PORTS));
+  peer.drive();
+  await assert.rejects(net.connect(peer.key, "Studio desk"), /not been read yet/);
+  assert.equal(fake.calls.length, 0);
+  peer.close();
+});
+
+test("a connection refused after the old route was removed says that it was removed", async () => {
+  const { net, peer, fake } = liveNetwork();
+  const sub = (id, name, map) => ({ IDInternal: id, Direction: 1, ChannelMap: map, AdaptationData: adaptation(name), RedundantSetID: 0 });
+  servePatch(
+    peer,
+    fake,
+    [sub(2, "L", [[1, { Direction: 2, Index: 1 }]]), sub(3, "R", [[1, { Direction: 2, Index: 2 }]])],
+    { refuse: "AddEndpoint" },
+  );
+  await assert.rejects(net.connect(peer.key, "New"));
+  assert.match(peer.error, /no room for another subscription/);
+  assert.match(peer.error, /the old route was removed/);
+  peer.close();
+});
+
+test("engines found are opened and closed as the served engine's list changes, local ones only", () => {
+  const { net, peer } = liveNetwork();
+  net.follow([
+    { name: "B", wsUrl: "ws://127.0.0.2:8080/", address: "" },
+    { name: "C", wsUrl: "ws://[::1]:8080/", address: "" },
+    { name: "Far", wsUrl: "ws://203.0.113.9:8080/", address: "" },
+  ]);
+  assert.deepEqual([...net.peers.keys()].sort(), ["ws://127.0.0.1:1/", "ws://127.0.0.2:8080/", "ws://[::1]:8080/"]);
+  assert.deepEqual(net.notes().ignored, ["ws://203.0.113.9:8080/"]);
+  net.follow([{ name: "C", wsUrl: "ws://[::1]:8080/", address: "" }]);
+  assert.deepEqual([...net.peers.keys()].sort(), ["ws://127.0.0.1:1/", "ws://[::1]:8080/"]);
+  assert.deepEqual(net.notes().ignored, []);
+  for (const p of net.peers.values()) p.close();
+  assert.equal(peer.closedForGood, true);
+});
+
+test("the served device's devices found are followed, each opened once by its device ID, never itself", () => {
+  const { net, peer, fake } = liveNetwork();
+  const own = "11".repeat(16);
+  const other = "22".repeat(16);
+  // Its own ID, from GetDeviceInfo.
+  const [info] = rawOf(fake, M.deviceInfo);
+  const infoBytes = [...u16(1), ...own.match(/../g).map((h) => parseInt(h, 16)), ...u32(1 << 4), ...u32(0), ...u32(1), ...u32(0), ...u64(5), 0, ...u64(0), ...u32(0), 0, ...u16(4), ...u16(4), ...u16(8), ...u16(32)];
+  fake.push({ type: "answer", request: info.id, ok: true, bytes: infoBytes });
+  peer.drive();
+  const [ask] = rawOf(fake, M.devicesFound);
+  fake.push({
+    type: "answer",
+    request: ask.id,
+    ok: true,
+    bytes: page(4, 1, [
+      found("Me", "ws://127.0.0.1:65001/", own),
+      found("B", "ws://127.0.0.2:65001/", other),
+      found("B again", "ws://127.0.0.3:65001/", other),
+      found("No ID", "ws://127.0.0.4:65001/"),
+    ]),
+  });
+  peer.drive();
+  assert.deepEqual([...net.peers.keys()].sort(), ["ws://127.0.0.1:1/", "ws://127.0.0.2:65001/", "ws://127.0.0.4:65001/"]);
+  for (const p of net.peers.values()) p.close();
+});
+
+test("past the limit, devices are counted as not opened; closed devices that are not engines do not count", () => {
+  const { net } = liveNetwork();
+  const found = Array.from({ length: 70 }, (_, i) => ({ name: `E${i}`, wsUrl: `ws://127.0.1.${i + 1}:8080/`, address: "" }));
+  net.follow(found);
+  assert.equal(net.peers.size, MAX_PEERS);
+  assert.equal(net.notes().notOpened, 70 + 1 - MAX_PEERS);
+  // Ten turn out not to be engines: they are closed, and make room.
+  let n = 0;
+  for (const p of net.peers.values()) {
+    if (p.served || n >= 10) continue;
+    p.isAnyway = false;
+    p.close();
+    n += 1;
+  }
+  net.follow(found);
+  assert.equal(net.notes().notOpened, 0);
+  assert.equal(net.peers.size, 71);
+  for (const p of net.peers.values()) p.close();
+});
+
+test("an address that names an engine off the local network is not opened", () => {
+  const net = new Network({
+    homeUrl: "ws://127.0.0.1:1/",
+    extraUrls: ["ws://127.0.0.2:1/"],
+    ignoredUrls: ["ws://203.0.113.9:1/"],
+    glue,
+    WebSocketImpl: class {},
+    now: () => 0,
+    onChange: () => {},
+  });
+  assert.deepEqual([...net.peers.keys()].sort(), ["ws://127.0.0.1:1/", "ws://127.0.0.2:1/"]);
+  assert.deepEqual(net.notes().ignored, ["ws://203.0.113.9:1/"]);
+  for (const p of net.peers.values()) p.close();
+});
+
+test("a page opened as anyway.local talks to the engine that answers to that name, and opens the rest", () => {
+  const net = new Network({ homeUrl: "ws://anyway.local:8080/", glue, WebSocketImpl: class {}, now: () => 0, onChange: () => {} });
+  made.push(net);
+  const home = net.peer("ws://anyway.local:8080/");
+  assert.ok(home, "the engine that served it, under the name");
+  assert.equal(home.served, true);
+  // That engine lists the others by address (never itself): each opened once.
+  net.follow([
+    { name: "B", wsUrl: "ws://127.0.0.2:8080/", address: "" },
+    { name: "C", wsUrl: "ws://127.0.0.3:8080/", address: "" },
+  ]);
+  assert.deepEqual([...net.peers.keys()].sort(), ["ws://127.0.0.2:8080/", "ws://127.0.0.3:8080/", "ws://anyway.local:8080/"]);
+  assert.equal([...net.peers.values()].filter((p) => p.served).length, 1);
+  for (const p of net.peers.values()) p.close();
+});
+
+test("a member the device answers it does not have is not asked again until it reconnects", () => {
+  const { peer, fake } = livePeer();
+  for (const m of [M.alerts, M.health, M.events]) {
+    const [ask] = rawOf(fake, m);
+    assert.ok(ask, `method ${m} asked at start`);
+    fake.push({ type: "answer", request: ask.id, ok: false, error: "the device answered BadMethod" });
+  }
+  peer.drive();
+  assert.deepEqual(peer.snapshot().unsupported.sort(), ["alerts", "events", "health"]);
+  const before = fake.raw.length;
+  peer.tick();
+  peer.readMember("alerts");
+  assert.ok(
+    fake.raw.slice(before).every((r) => r.ono !== ENGINE || ![4, 5, 7].includes(r.index)),
+    "not asked again",
+  );
+  // NotImplemented says the same, of a device member too.
+  const [clock] = rawOf(fake, M.clock).slice(-1);
+  fake.push({ type: "answer", request: clock.id, ok: false, error: "the device answered NotImplemented" });
+  peer.drive();
+  assert.ok(peer.snapshot().unsupported.includes("clock"));
+  // Another refusal is not taken for a missing member.
+  const [states] = rawOf(fake, M.states).slice(-1);
+  fake.push({ type: "answer", request: states.id, ok: false, error: "the device answered DeviceError" });
+  peer.drive();
+  assert.ok(!peer.snapshot().unsupported.includes("states"));
+  // A new connection asks again.
+  fake.push({ type: "state", state: "connecting" }, { type: "state", state: "live" });
+  peer.drive();
+  assert.deepEqual(peer.snapshot().unsupported, []);
+  assert.ok(rawOf(fake, M.alerts).length > 1);
+  peer.close();
+});

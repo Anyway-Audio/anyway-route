@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! The AES70 face, driven as a controller drives it: through bytes, with Peer, against a core
-//! on a patch file in a temporary folder.
+//! The AES70 face on Anyway Route's engine, driven as a controller drives it: through bytes, with
+//! Peer, against a core on a patch file in a temporary folder. The face's own rules are tested in
+//! anyway-control-face against its VirtualHost; these test what the engine does behind them.
 
 use std::fs;
 use std::net::Ipv4Addr;
@@ -10,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyway_control_device::model::{
-    oca_media_transport_application as mta, oca_network_application as na,
+    oca_media_transport_application as mta, oca_network_application as na, oca_root,
     oca_subscription_manager as sm, EventId, MethodId, OcaClassID, OcaClassIdentification,
     OcaCounter, OcaCounterSet, OcaDeviceGenericState, OcaDeviceOperationalState, OcaEvent,
     OcaEventID, OcaIODirection, OcaMap, OcaMediaFrameFormat, OcaMediaStreamCastMode,
@@ -20,18 +21,19 @@ use anyway_control_device::model::{
 };
 use anyway_control_device::ocp1::{decode_pdu, from_bytes, to_bytes, Pdu, PropertyChangedRaw};
 use anyway_control_device::testing::Peer;
-use anyway_control_device::{Device, Handle};
+use anyway_control_device::{Device, Grant, Principal, Role, Via};
+use anyway_control_face::adaptation::{self, Adaptation};
+use anyway_control_face::numbers::{self, class_index, device as dv, engine as en, roles};
+use anyway_control_face::transport::no_stream_mode;
+use anyway_control_face::wire::*;
 use anyway_stream_proto::pcm::Encoding;
 use anyway_stream_proto::ptp::ClockIdentity;
 use anyway_stream_proto::sdp::{RefClock, StreamInfo};
 
-use super::adaptation::{self, Adaptation};
-use super::extension::{
-    self, DeviceStateEntry, Extension, HistoryEntry, SendStateEntry, StateEntry,
-};
-use super::transport::{self, Transport};
 use super::*;
 use crate::core::{lock, Core, NewPatch, Shared};
+use crate::health::AlertKind;
+use crate::network::{FoundEngine, SeenStream};
 use crate::patch::{MapEntry, Patch, PathEntry, Subscription, SEND_PORT};
 use crate::resolve::{Report, SecondPath, Sighting};
 use crate::send_state::{Announced, LinkKind, PtpState, SendReport, SendRules};
@@ -83,24 +85,35 @@ fn saved(d: &Dir) -> Patch {
     }
 }
 
-type Handles = (Handle<Transport>, Handle<Extension>);
+/// The face's objects and the cell it reaches the core through, for announce.
+type Handles = (face::Face, CoreCell);
 
-/// A device for the core, its clock fixed, with a controller connected: the device, the
-/// transport's and the extension's object numbers, the controller and the handles.
-fn face(core: &Shared) -> (Device, u32, u32, Peer, Handles) {
+/// A device for the core, its clock fixed, with a controller connected (an admin, as
+/// `Peer::connect` grants): the device, the transport's and AnywayDevice's object numbers, the
+/// controller and the handles.
+fn rig(core: &Shared) -> (Device, u32, u32, Peer, Handles) {
     let Face {
         mut device,
-        transport,
-        extension,
+        objects,
+        cell,
     } = build(core.clone(), Arc::new(|| (5, 5_000)));
     let peer = Peer::connect(&mut device);
     (
         device,
-        transport.ono(),
-        extension.ono(),
+        objects.transport.ono(),
+        objects.device.ono(),
         peer,
-        (transport, extension),
+        (objects, cell),
     )
+}
+
+/// AnywayEngine's object number.
+fn engine_ono(h: &Handles) -> u32 {
+    h.0.engine.expect("an engine has AnywayEngine").ono()
+}
+
+fn tell(dev: &mut Device, h: &Handles) {
+    announce(dev, &h.0, &h.1);
 }
 
 fn stream(name: &str) -> StreamInfo {
@@ -146,9 +159,9 @@ fn endpoint(name: &str, map: &[(u16, u16)], set: u16) -> OcaMediaStreamEndpoint 
         channel_map_dynamic: true,
         channel_map: OcaMultiMap(map.iter().map(|&(c, o)| (c, out(o))).collect()),
         alignment_level: 0.0,
-        current_stream_mode: transport::no_stream_mode(),
+        current_stream_mode: no_stream_mode(),
         security_type: anyway_control_device::model::OcaSecurityType::None,
-        stream_cast_mode: anyway_control_device::model::OcaMediaStreamCastMode::Unknown,
+        stream_cast_mode: OcaMediaStreamCastMode::Unknown,
         adaptation_data: adaptation::write(&Adaptation {
             name: name.to_string(),
             identity: None,
@@ -259,11 +272,42 @@ fn changed(all: &[(u32, EventId, Vec<u8>)], emitter: u32) -> Vec<PropertyId> {
         .collect()
 }
 
+/// The new value of a property one emitter raised.
+fn raised<T: anyway_control_device::ocp1::Decode>(
+    all: &[(u32, EventId, Vec<u8>)],
+    emitter: u32,
+    property: PropertyId,
+) -> T {
+    all.iter()
+        .filter(|(e, ev, _)| *e == emitter && *ev == CHANGED)
+        .map(|(_, _, data)| PropertyChangedRaw::parse(data).unwrap())
+        .find(|r| r.property == property)
+        .map(|r| from_bytes(r.value).unwrap())
+        .expect("the property raised")
+}
+
+/// The data of each event `event` one emitter sent.
+fn events_of<T: anyway_control_device::ocp1::Decode>(
+    all: &[(u32, EventId, Vec<u8>)],
+    emitter: u32,
+    event: EventId,
+) -> Vec<T> {
+    all.iter()
+        .filter(|(e, ev, _)| *e == emitter && *ev == event)
+        .map(|(_, _, data)| from_bytes(data).unwrap())
+        .collect()
+}
+
+/// A wire time as Unix milliseconds.
+fn ms(t: &WireTime) -> u64 {
+    t.seconds * 1000 + u64::from(t.nanoseconds) / 1_000_000
+}
+
 #[test]
 fn the_ports_are_the_patch_outputs() {
     let d = Dir::new("ports");
     let core = open(&d);
-    let (mut dev, t, _, mut p, _) = face(&core);
+    let (mut dev, t, _, mut p, _) = rig(&core);
     let (ports,): (Vec<OcaPort>,) = p.call(&mut dev, t, mta::GET_PORTS, &()).unwrap();
     let want: Vec<OcaPort> = (1..=4)
         .map(|n| OcaPort {
@@ -301,7 +345,8 @@ fn the_ports_are_the_patch_outputs() {
 fn the_transport_is_streams_in_the_root_block_and_the_rest_is_not_implemented() {
     let d = Dir::new("label");
     let core = open(&d);
-    let (mut dev, t, _, mut p, _) = face(&core);
+    let (mut dev, t, _, mut p, _) = rig(&core);
+    assert_eq!(t, numbers::objects::STREAMS);
     let (label,): (String,) = p.call(&mut dev, t, na::GET_LABEL, &()).unwrap();
     assert_eq!(label, "Streams");
     let (owner,): (u32,) = p.call(&mut dev, t, na::GET_OWNER, &()).unwrap();
@@ -311,7 +356,7 @@ fn the_transport_is_streams_in_the_root_block_and_the_rest_is_not_implemented() 
     let (role,): (String,) = p
         .call(&mut dev, t, MethodId { level: 1, index: 5 }, &())
         .unwrap();
-    assert_eq!(role, "Streams");
+    assert_eq!(role, roles::STREAMS);
     let got: Result<(), _> = p.call(&mut dev, t, na::SET_LABEL, &("x".to_string(),));
     assert_eq!(got, Err(OcaStatus::NotImplemented));
     let got: Result<(OcaPortID,), _> = p.call(
@@ -327,7 +372,7 @@ fn the_transport_is_streams_in_the_root_block_and_the_rest_is_not_implemented() 
 fn an_added_endpoint_is_in_the_file_and_in_get_endpoints() {
     let d = Dir::new("added");
     let core = open(&d);
-    let (mut dev, t, _, mut p, _) = face(&core);
+    let (mut dev, t, _, mut p, _) = rig(&core);
     let sdp = stream("Stream A").to_sdp();
     let mut ep = endpoint("Stream A", &[(1, 2), (1, 3), (2, 1)], 0);
     ep.adaptation_data = adaptation::write(&Adaptation {
@@ -375,7 +420,7 @@ fn an_added_endpoint_is_in_the_file_and_in_get_endpoints() {
     b.id_external = b"unit-8".to_vec();
     let got = add(&mut p, &mut dev, t, &b, EpState::Ready).unwrap();
     assert_eq!(got.id_internal, 2);
-    assert_eq!(got.current_stream_mode, transport::no_stream_mode());
+    assert_eq!(got.current_stream_mode, no_stream_mode());
     assert_eq!(got.id_external, b"unit-8".to_vec());
     assert_eq!(
         saved(&d).subscriptions[1].identity.as_deref(),
@@ -387,7 +432,7 @@ fn an_added_endpoint_is_in_the_file_and_in_get_endpoints() {
 fn an_endpoint_on_an_unknown_port_is_refused_and_not_stored() {
     let d = Dir::new("unknown-port");
     let core = open(&d);
-    let (mut dev, t, _, mut p, _) = face(&core);
+    let (mut dev, t, _, mut p, _) = rig(&core);
     let mut input_port = endpoint("Stream A", &[], 0);
     input_port.channel_map = OcaMultiMap(vec![(
         1,
@@ -420,7 +465,7 @@ fn an_endpoint_on_an_unknown_port_is_refused_and_not_stored() {
 fn an_output_endpoint_on_output_ports_is_refused() {
     let d = Dir::new("output");
     let core = open(&d);
-    let (mut dev, t, _, mut p, _) = face(&core);
+    let (mut dev, t, _, mut p, _) = rig(&core);
     let mut ep = endpoint("Stream A", &[(1, 1)], 0);
     ep.direction = OcaIODirection::Output;
     assert_eq!(
@@ -434,7 +479,7 @@ fn an_output_endpoint_on_output_ports_is_refused() {
 fn an_endpoint_without_a_stream_name_is_a_parameter_error() {
     let d = Dir::new("no-name");
     let core = open(&d);
-    let (mut dev, t, _, mut p, _) = face(&core);
+    let (mut dev, t, _, mut p, _) = rig(&core);
     for data in [
         b"v=0\r\n".to_vec(),
         b"anyway-route-stream 1\nname: \n".to_vec(),
@@ -460,7 +505,7 @@ fn an_endpoint_without_a_stream_name_is_a_parameter_error() {
 fn a_second_endpoint_in_a_redundant_set_is_a_second_path() {
     let d = Dir::new("second");
     let core = open(&d);
-    let (mut dev, t, _, mut p, _) = face(&core);
+    let (mut dev, t, _, mut p, _) = rig(&core);
     let first = add(
         &mut p,
         &mut dev,
@@ -539,7 +584,7 @@ fn a_second_endpoint_in_a_redundant_set_is_a_second_path() {
 fn a_second_path_naming_another_stream_is_refused() {
     let d = Dir::new("second-other");
     let core = open(&d);
-    let (mut dev, t, _, mut p, _) = face(&core);
+    let (mut dev, t, _, mut p, _) = rig(&core);
     add(
         &mut p,
         &mut dev,
@@ -566,7 +611,7 @@ fn a_second_path_naming_another_stream_is_refused() {
 fn stop_and_disconnect_disables_and_connect_and_start_enables() {
     let d = Dir::new("enable");
     let core = open(&d);
-    let (mut dev, t, _, mut p, _) = face(&core);
+    let (mut dev, t, _, mut p, _) = rig(&core);
     add(
         &mut p,
         &mut dev,
@@ -622,7 +667,7 @@ fn stop_and_disconnect_disables_and_connect_and_start_enables() {
 fn a_new_map_replaces_the_old_one_and_takes_outputs() {
     let d = Dir::new("map");
     let core = open(&d);
-    let (mut dev, t, _, mut p, _) = face(&core);
+    let (mut dev, t, _, mut p, _) = rig(&core);
     add(
         &mut p,
         &mut dev,
@@ -675,7 +720,7 @@ fn a_new_map_replaces_the_old_one_and_takes_outputs() {
 fn the_label_and_the_adaptation_data_are_set_in_the_file() {
     let d = Dir::new("label-data");
     let core = open(&d);
-    let (mut dev, t, _, mut p, _) = face(&core);
+    let (mut dev, t, _, mut p, _) = rig(&core);
     add(
         &mut p,
         &mut dev,
@@ -731,7 +776,7 @@ fn the_label_and_the_adaptation_data_are_set_in_the_file() {
 fn a_deleted_endpoint_is_gone_from_the_file() {
     let d = Dir::new("delete");
     let core = open(&d);
-    let (mut dev, t, _, mut p, _) = face(&core);
+    let (mut dev, t, _, mut p, _) = rig(&core);
     add(
         &mut p,
         &mut dev,
@@ -768,7 +813,7 @@ fn report(counters: [u64; 4]) -> Report {
 fn counters_come_from_the_state_and_a_reset_keeps_an_offset() {
     let d = Dir::new("counters");
     let core = open(&d);
-    let (mut dev, t, _, mut p, _) = face(&core);
+    let (mut dev, t, _, mut p, _) = rig(&core);
     add(
         &mut p,
         &mut dev,
@@ -824,7 +869,7 @@ fn counters_come_from_the_state_and_a_reset_keeps_an_offset() {
 fn an_edit_that_cannot_be_saved_answers_device_error() {
     let d = Dir::new("not-saved");
     let core = open(&d);
-    let (mut dev, t, _, mut p, _) = face(&core);
+    let (mut dev, t, _, mut p, _) = rig(&core);
     add(
         &mut p,
         &mut dev,
@@ -874,11 +919,11 @@ fn an_edit_that_cannot_be_saved_answers_device_error() {
 fn subscribers_are_told_of_endpoints_statuses_and_history() {
     let d = Dir::new("told");
     let core = open(&d);
-    let (mut dev, t, x, mut p, handles) = face(&core);
+    let (mut dev, t, x, mut p, h) = rig(&core);
     subscribe(&mut p, &mut dev, t, CHANGED);
     subscribe(&mut p, &mut dev, x, CHANGED);
-    subscribe(&mut p, &mut dev, x, extension::EVENT_HISTORY_ADDED);
-    announce(&mut dev, handles, &core);
+    subscribe(&mut p, &mut dev, x, dv::EVENT_HISTORY_ADDED);
+    tell(&mut dev, &h);
     notified(&mut p, &mut dev);
 
     // An edit and a state change, through the core.
@@ -900,7 +945,7 @@ fn subscribers_are_told_of_endpoints_statuses_and_history() {
         notified(&mut p, &mut dev).is_empty(),
         "nothing before announce"
     );
-    announce(&mut dev, handles, &core);
+    tell(&mut dev, &h);
     assert!(!lock(&core).has_notices());
     let all = notified(&mut p, &mut dev);
     let on_transport = changed(&all, t);
@@ -912,29 +957,23 @@ fn subscribers_are_told_of_endpoints_statuses_and_history() {
         on_transport.contains(&mta::PROP_ENDPOINT_STATUSES),
         "{on_transport:?}"
     );
-    assert_eq!(changed(&all, x), [extension::PROP_STATES]);
-    let lines: Vec<HistoryEntry> = all
-        .iter()
-        .filter(|(e, ev, _)| *e == x && *ev == extension::EVENT_HISTORY_ADDED)
-        .map(|(_, _, data)| from_bytes(data).unwrap())
+    assert_eq!(changed(&all, x), [dv::PROP_STATES]);
+    let lines: Vec<HistoryEntry> = events_of::<HistoryEntry>(&all, x, dv::EVENT_HISTORY_ADDED)
+        .into_iter()
+        .filter(|e| e.endpoint == 1)
         .collect();
     let want: Vec<HistoryEntry> = lock(&core)
         .history()
+        .ring()
         .since(0)
-        .into_iter()
-        .filter(|e| e.unix_ms >= 1_000 && e.subscription == 1)
-        .map(|e| HistoryEntry {
-            seq: e.seq,
-            unix_ms: e.unix_ms,
-            endpoint: e.subscription,
-            line: e.line,
-        })
+        .map(HistoryEntry::from)
+        .filter(|e| ms(&e.time) >= 1_000 && e.endpoint == 1)
         .collect();
     assert!(!want.is_empty());
     assert_eq!(lines, want);
 
     // Told once: a second announce has nothing to say.
-    announce(&mut dev, handles, &core);
+    tell(&mut dev, &h);
     assert!(notified(&mut p, &mut dev).is_empty());
 }
 
@@ -942,11 +981,11 @@ fn subscribers_are_told_of_endpoints_statuses_and_history() {
 fn a_controllers_own_edit_is_announced_once() {
     let d = Dir::new("once");
     let core = open(&d);
-    let (mut dev, t, _, mut p, handles) = face(&core);
+    let (mut dev, t, _, mut p, h) = rig(&core);
     let mut other = Peer::connect(&mut dev);
     subscribe(&mut p, &mut dev, t, CHANGED);
     subscribe(&mut other, &mut dev, t, CHANGED);
-    announce(&mut dev, handles, &core);
+    tell(&mut dev, &h);
     notified(&mut p, &mut dev);
     notified(&mut other, &mut dev);
 
@@ -964,19 +1003,18 @@ fn a_controllers_own_edit_is_announced_once() {
         let props = changed(got, t);
         assert_eq!(props, [mta::PROP_ENDPOINTS], "{props:?}");
     }
-    let raw = PropertyChangedRaw::parse(&own[0].2).unwrap();
-    let list: Vec<OcaMediaStreamEndpoint> = from_bytes(raw.value).unwrap();
+    let list: Vec<OcaMediaStreamEndpoint> = raised(&own, t, mta::PROP_ENDPOINTS);
     assert_eq!(list, get_endpoints(&mut p, &mut dev, t));
 
     // The core still has the edit's notice; announce raises the statuses only.
     assert!(lock(&core).has_notices());
-    announce(&mut dev, handles, &core);
+    tell(&mut dev, &h);
     let after = changed(&notified(&mut p, &mut dev), t);
     assert_eq!(after, [mta::PROP_ENDPOINT_STATUSES]);
 
     // A change made by local code is announced.
     lock(&core).set_label(3, 3_000, 1, "Stage".into()).unwrap();
-    announce(&mut dev, handles, &core);
+    tell(&mut dev, &h);
     assert_eq!(
         changed(&notified(&mut p, &mut dev), t),
         [mta::PROP_ENDPOINTS]
@@ -987,7 +1025,7 @@ fn a_controllers_own_edit_is_announced_once() {
 fn get_states_and_get_history_decode() {
     let d = Dir::new("states");
     let core = open(&d);
-    let (mut dev, _, x, mut p, _) = face(&core);
+    let (mut dev, _, x, mut p, _) = rig(&core);
     {
         let mut c = lock(&core);
         c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None))
@@ -1008,14 +1046,14 @@ fn get_states_and_get_history_decode() {
             },
         );
     }
-    let (states,): (Vec<StateEntry>,) = p.call(&mut dev, x, extension::GET_STATES, &()).unwrap();
+    let (states,): (Vec<StateEntry>,) = p.call(&mut dev, x, dv::GET_STATES, &()).unwrap();
     assert_eq!(
         states,
         [
             StateEntry {
                 endpoint: 1,
-                fine: 1,
-                flags: 32,
+                fine: numbers::fine::MISSING,
+                flags: numbers::flags::SECOND_PATH_NOT_PLAYED,
                 name: "Stream A".into(),
                 identity: String::new(),
                 last_heard_unix_ms: 1_500,
@@ -1023,7 +1061,7 @@ fn get_states_and_get_history_decode() {
             },
             StateEntry {
                 endpoint: 2,
-                fine: 0,
+                fine: numbers::fine::DISABLED,
                 flags: 0,
                 name: "Stream B".into(),
                 identity: "unit-9".into(),
@@ -1045,60 +1083,266 @@ fn get_states_and_get_history_decode() {
     ];
     assert_eq!(to_bytes(&states[1]).unwrap(), want);
 
-    let (lines,): (Vec<HistoryEntry>,) = p
-        .call(&mut dev, x, extension::GET_HISTORY, &(2u16,))
-        .unwrap();
+    let (lines,): (Vec<HistoryEntry>,) = p.call(&mut dev, x, dv::GET_HISTORY, &(2u16,)).unwrap();
     let newest = lock(&core).history().newest(2);
     assert_eq!(lines.len(), 2);
     assert!(lines[0].seq > lines[1].seq);
     for (got, e) in lines.iter().zip(&newest) {
         assert_eq!(
-            (got.seq, got.unix_ms, got.endpoint, got.line.as_str()),
+            (got.seq, ms(&got.time), got.endpoint, got.line.as_str()),
             (e.seq, e.unix_ms, e.subscription, e.line.as_str())
         );
+        // Times are the system clock's.
+        assert_eq!(got.time.source, numbers::time_source::SYSTEM);
     }
-    let (all,): (Vec<HistoryEntry>,) = p
-        .call(&mut dev, x, extension::GET_HISTORY, &(u16::MAX,))
-        .unwrap();
+    let (all,): (Vec<HistoryEntry>,) = p.call(&mut dev, x, dv::GET_HISTORY, &(u16::MAX,)).unwrap();
     assert_eq!(all.len(), lock(&core).history().since(0).len());
-    let none: Result<(Vec<HistoryEntry>,), _> = p.call(&mut dev, x, extension::GET_HISTORY, &());
+    let none: Result<(Vec<HistoryEntry>,), _> = p.call(&mut dev, x, dv::GET_HISTORY, &());
     assert_eq!(none, Err(OcaStatus::ParameterError));
 }
 
 #[test]
-fn a_subscription_with_no_state_yet_reads_missing() {
-    let state = extension::state_entry(&sub(4, "Stream D", &[], None), None);
-    assert_eq!((state.endpoint, state.fine, state.flags), (4, 1, 0));
+fn a_new_subscription_reads_missing_or_no_outputs() {
+    // The core gives a subscription its state as it is added (the face would read one with
+    // none as Missing): Missing until its stream is found, NoOutputs while it plays nowhere.
+    let d = Dir::new("no-state");
+    let core = open(&d);
+    let (mut dev, _, x, mut p, _) = rig(&core);
+    {
+        let mut c = lock(&core);
+        c.add(1, 1_000, sub(1, "Stream D", &[(1, 1)], None))
+            .unwrap();
+        c.add(1, 1_000, sub(2, "Stream E", &[], None)).unwrap();
+    }
+    let (states,): (Vec<StateEntry>,) = p.call(&mut dev, x, dv::GET_STATES, &()).unwrap();
+    let got: Vec<(u32, u8, u16)> = states
+        .iter()
+        .map(|s| (s.endpoint, s.fine, s.flags))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (1, numbers::fine::MISSING, 0),
+            (2, numbers::fine::NO_OUTPUTS, 0)
+        ]
+    );
 }
 
 #[test]
-fn the_extension_has_a_proprietary_class_id_and_is_an_agent() {
+fn the_device_and_engine_objects_have_the_registers_class_ids_and_are_agents() {
     let d = Dir::new("class");
     let core = open(&d);
-    let (mut dev, _, x, mut p, _) = face(&core);
-    let (id,): (OcaClassIdentification,) = p
-        .call(&mut dev, x, MethodId { level: 1, index: 1 }, &())
-        .unwrap();
-    let o = ORGANISATION_ID;
+    let (mut dev, _, x, mut p, h) = rig(&core);
+    let e = engine_ono(&h);
+    assert_eq!((x, e), (numbers::objects::DEVICE, numbers::objects::ENGINE));
+    for (ono, index, role) in [
+        (x, class_index::DEVICE, roles::DEVICE),
+        (e, class_index::ENGINE, roles::ENGINE),
+    ] {
+        let (id,): (OcaClassIdentification,) = p
+            .call(&mut dev, ono, MethodId { level: 1, index: 1 }, &())
+            .unwrap();
+        assert_eq!(id.class_id, OcaClassID(numbers::class_id(index).to_vec()));
+        assert_eq!(id.class_version, numbers::CLASS_VERSION);
+        assert_eq!(dev.tree().role(ono), Some(role));
+        let (label,): (String,) = p
+            .call(&mut dev, ono, MethodId { level: 2, index: 1 }, &())
+            .unwrap();
+        assert_eq!(label, role);
+    }
+    // The organisation ID placeholder is the register's.
+    let o = numbers::ORGANISATION_ID;
     assert_eq!(
-        id.class_id,
-        OcaClassID(vec![
+        numbers::class_id(class_index::DEVICE),
+        [
             1,
             2,
             0xFFFF,
             u16::from(o[0]),
             (u16::from(o[1]) << 8) | u16::from(o[2]),
-            1
-        ])
+            2
+        ]
     );
-    assert_eq!(id.class_version, 2);
-    assert_eq!(dev.tree().role(x), Some("Anyway Route"));
-    let (label,): (String,) = p
-        .call(&mut dev, x, MethodId { level: 2, index: 1 }, &())
+    // Past their last members.
+    for (ono, index) in [(x, 16), (e, 8)] {
+        let none: Result<(), _> = p.call(&mut dev, ono, MethodId { level: 3, index }, &());
+        assert_eq!(none, Err(OcaStatus::BadMethod), "{ono}");
+    }
+}
+
+fn seen(name: &str, host: [u8; 4], group: [u8; 4], session: u64) -> SeenStream {
+    SeenStream {
+        name: name.into(),
+        origin: Ipv4Addr::from(host),
+        session_id: session,
+        host: std::net::IpAddr::V4(Ipv4Addr::from(host)),
+        destination: Ipv4Addr::from(group),
+        port: SEND_PORT,
+        channels: 2,
+        encoding: "L24",
+        sample_rate: 48_000,
+        packet_time_us: 1_000,
+    }
+}
+
+/// One page of a paged AnywayEngine list: (total, generation, items).
+type Paged<T> = (u32, u32, Vec<T>);
+
+fn streams_seen(p: &mut Peer, dev: &mut Device, e: u32) -> Paged<StreamSeenEntry> {
+    p.call(dev, e, en::GET_STREAMS_SEEN, &(0u32, 64u16))
+        .unwrap()
+}
+
+#[test]
+fn the_streams_seen_are_read_and_raised_with_the_engines_own_marked() {
+    let d = Dir::new("streams-seen");
+    let core = open_sending(&d);
+    let (mut dev, t, _, mut p, h) = rig(&core);
+    let e = engine_ono(&h);
+    subscribe(&mut p, &mut dev, e, CHANGED);
+    tell(&mut dev, &h);
+    notified(&mut p, &mut dev);
+    let (total, _, list) = streams_seen(&mut p, &mut dev, e);
+    assert_eq!((total, list.len()), (0, 0));
+
+    lock(&core).seen_announced(
+        1_000,
+        "sap 192.0.2.20 7",
+        vec![seen("Studio", [192, 0, 2, 20], [239, 69, 3, 4], 7)],
+    );
+    tell(&mut dev, &h);
+    let all = notified(&mut p, &mut dev);
+    assert_eq!(changed(&all, e), [en::PROP_STREAMS_SEEN]);
+    let studio = StreamSeenEntry {
+        name: "Studio".into(),
+        origin: "192.0.2.20".into(),
+        session_id: 7,
+        host: "192.0.2.20".into(),
+        destination: format!("239.69.3.4:{SEND_PORT}"),
+        channels: 2,
+        encoding: "L24".into(),
+        sample_rate: 48_000,
+        packet_time_us: 1_000,
+        own: false,
+    };
+    let (total, generation, list) = streams_seen(&mut p, &mut dev, e);
+    assert_eq!(total, 1);
+    assert_eq!(list, std::slice::from_ref(&studio));
+    // The property raises the list's generation only.
+    let raised_generation: u32 = raised(&all, e, en::PROP_STREAMS_SEEN);
+    assert_eq!(raised_generation, generation, "raised with the generation");
+
+    // The same again is not raised again.
+    lock(&core).seen_announced(
+        1_000,
+        "sap 192.0.2.20 7",
+        vec![seen("Studio", [192, 0, 2, 20], [239, 69, 3, 4], 7)],
+    );
+    tell(&mut dev, &h);
+    assert!(changed(&notified(&mut p, &mut dev), e).is_empty());
+    assert_eq!(streams_seen(&mut p, &mut dev, e).1, generation);
+
+    // A send of this engine, heard announced, is its own: by session id, group and port.
+    add(
+        &mut p,
+        &mut dev,
+        t,
+        &send_ep("Stage mix", &[1, 2]),
+        EpState::Running,
+    )
+    .unwrap();
+    let mine = saved(&d).sends[0].clone();
+    lock(&core).seen_announced(
+        1_000,
+        "sap 192.0.2.10 mine",
+        vec![SeenStream {
+            destination: mine.group,
+            ..seen("Stage mix", [192, 0, 2, 10], [0, 0, 0, 0], mine.session_id)
+        }],
+    );
+    tell(&mut dev, &h);
+    let all = notified(&mut p, &mut dev);
+    assert!(changed(&all, e).contains(&en::PROP_STREAMS_SEEN));
+    let (_, newer, list) = streams_seen(&mut p, &mut dev, e);
+    assert_ne!(newer, generation);
+    let own: Vec<(&str, bool)> = list.iter().map(|s| (s.name.as_str(), s.own)).collect();
+    assert_eq!(own, [("Stage mix", true), ("Studio", false)]);
+    // Paged: one from the second.
+    let (total, _, page): Paged<StreamSeenEntry> = p
+        .call(&mut dev, e, en::GET_STREAMS_SEEN, &(1u32, 1u16))
         .unwrap();
-    assert_eq!(label, "Anyway Route");
-    let none: Result<(), _> = p.call(&mut dev, x, MethodId { level: 3, index: 9 }, &());
-    assert_eq!(none, Err(OcaStatus::BadMethod));
+    assert_eq!(total, 2);
+    assert_eq!(page, std::slice::from_ref(&studio));
+
+    // Withdrawn, it goes.
+    lock(&core).seen_withdrawn(1_000, "sap 192.0.2.20 7");
+    tell(&mut dev, &h);
+    assert!(changed(&notified(&mut p, &mut dev), e).contains(&en::PROP_STREAMS_SEEN));
+    let names: Vec<String> = streams_seen(&mut p, &mut dev, e)
+        .2
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    assert_eq!(names, ["Stage mix"]);
+}
+
+#[test]
+fn the_engines_found_are_read_and_raised_and_the_web_url_is_read() {
+    let d = Dir::new("engines");
+    let core = open(&d);
+    let (mut dev, _, _, mut p, h) = rig(&core);
+    let e = engine_ono(&h);
+    subscribe(&mut p, &mut dev, e, CHANGED);
+    tell(&mut dev, &h);
+    notified(&mut p, &mut dev);
+    let found = |p: &mut Peer, dev: &mut Device| -> Paged<FoundDeviceEntry> {
+        p.call(dev, e, en::GET_DEVICES_FOUND, &(0u32, 64u16))
+            .unwrap()
+    };
+    assert!(found(&mut p, &mut dev).2.is_empty());
+    let (url,): (String,) = p.call(&mut dev, e, en::GET_WEB_URL, &()).unwrap();
+    assert_eq!(url, "", "no web listener");
+
+    let kitchen = FoundEngine {
+        name: "Kitchen".into(),
+        ws_url: "ws://192.0.2.11:8080/".into(),
+        address: "192.0.2.11:65000".into(),
+        aid: [7; 16],
+        caps: 1 << numbers::caps::ENGINE_FACTS,
+    };
+    lock(&core).set_engines(1_000, vec![kitchen.clone()]);
+    tell(&mut dev, &h);
+    let all = notified(&mut p, &mut dev);
+    assert_eq!(changed(&all, e), [en::PROP_DEVICES_FOUND]);
+    let (total, generation, list) = found(&mut p, &mut dev);
+    assert_eq!(total, 1);
+    assert_eq!(
+        list,
+        [FoundDeviceEntry {
+            name: "Kitchen".into(),
+            ws_url: "ws://192.0.2.11:8080/".into(),
+            address: "192.0.2.11:65000".into(),
+            aid: [7; 16],
+            caps: 1 << numbers::caps::ENGINE_FACTS,
+        }]
+    );
+    let raised_generation: u32 = raised(&all, e, en::PROP_DEVICES_FOUND);
+    assert_eq!(raised_generation, generation);
+    // The same list again is not raised; an empty one is.
+    lock(&core).set_engines(1_000, vec![kitchen]);
+    tell(&mut dev, &h);
+    assert!(changed(&notified(&mut p, &mut dev), e).is_empty());
+    lock(&core).set_engines(1_000, Vec::new());
+    tell(&mut dev, &h);
+    assert_eq!(
+        changed(&notified(&mut p, &mut dev), e),
+        [en::PROP_DEVICES_FOUND]
+    );
+    assert_eq!(found(&mut p, &mut dev).0, 0);
+
+    lock(&core).set_web_url("http://192.0.2.10:8080/".into());
+    let (url,): (String,) = p.call(&mut dev, e, en::GET_WEB_URL, &()).unwrap();
+    assert_eq!(url, "http://192.0.2.10:8080/");
 }
 
 #[test]
@@ -1169,7 +1413,7 @@ fn text_over_the_limits_is_refused_and_not_stored() {
     use crate::patch::{MAX_SDP, MAX_TEXT};
     let d = Dir::new("limits");
     let core = open(&d);
-    let (mut dev, t, _, mut p, _) = face(&core);
+    let (mut dev, t, _, mut p, _) = rig(&core);
     let long = "x".repeat(MAX_TEXT + 1);
     let data = |name: &str, identity: Option<&str>, sdp: Option<String>| {
         adaptation::write(&Adaptation {
@@ -1274,7 +1518,7 @@ fn the_largest_patch_answers_get_endpoints_under_a_mebibyte() {
         0,
         1_000,
     )));
-    let (mut dev, t, _, mut p, _) = face(&core);
+    let (mut dev, t, _, mut p, _) = rig(&core);
     {
         let mut c = lock(&core);
         for n in 0..MAX_SUBSCRIPTIONS as u32 {
@@ -1305,11 +1549,12 @@ fn the_largest_patch_answers_get_endpoints_under_a_mebibyte() {
 
 #[test]
 fn an_endpoint_whose_stream_has_too_many_channels_is_refused_and_not_stored() {
+    use crate::patch::MAX_CHANNELS;
     let d = Dir::new("wide");
     let core = open(&d);
-    let (mut dev, t, _, mut p, _) = face(&core);
+    let (mut dev, t, _, mut p, _) = rig(&core);
     let wide = StreamInfo {
-        channels: transport::MAX_CHANNELS + 1,
+        channels: MAX_CHANNELS + 1,
         ..stream("Stream W")
     };
     let mut ep = endpoint("Stream W", &[(1, 1)], 0);
@@ -1345,7 +1590,7 @@ fn an_endpoint_whose_stream_has_too_many_channels_is_refused_and_not_stored() {
     assert_eq!(saved(&d).get(ep.id_internal).unwrap().name, "Stream A");
     // At the most, it is taken.
     let most = StreamInfo {
-        channels: transport::MAX_CHANNELS,
+        channels: MAX_CHANNELS,
         ..stream("Stream M")
     };
     let mut ep = endpoint("Stream M", &[(1, 2)], 0);
@@ -1357,19 +1602,28 @@ fn an_endpoint_whose_stream_has_too_many_channels_is_refused_and_not_stored() {
     assert!(add(&mut p, &mut dev, t, &ep, EpState::Ready).is_ok());
 }
 
+const GET_DEVICE_NAME: MethodId = MethodId { level: 3, index: 4 };
+const SET_DEVICE_NAME: MethodId = MethodId { level: 3, index: 5 };
+
 #[test]
 fn a_device_name_set_over_aes70_is_saved_in_the_patch() {
-    use anyway_control_device::model::object_numbers::DEVICE_MANAGER;
     let d = Dir::new("device-name");
     let core = open(&d);
-    let (mut dev, _, _, mut p, _) = face(&core);
-    let get = MethodId { level: 3, index: 4 };
-    let set = MethodId { level: 3, index: 5 };
-    let (name,): (String,) = p.call(&mut dev, DEVICE_MANAGER, get, &()).unwrap();
+    let (mut dev, _, _, mut p, _) = rig(&core);
+    let (name,): (String,) = p
+        .call(&mut dev, DEVICE_MANAGER, GET_DEVICE_NAME, &())
+        .unwrap();
     assert_eq!(name, "Anyway Route test");
-    let done: Result<(), _> = p.call(&mut dev, DEVICE_MANAGER, set, &("Stage left".to_string(),));
+    let done: Result<(), _> = p.call(
+        &mut dev,
+        DEVICE_MANAGER,
+        SET_DEVICE_NAME,
+        &("Stage left".to_string(),),
+    );
     assert_eq!(done, Ok(()));
-    let (name,): (String,) = p.call(&mut dev, DEVICE_MANAGER, get, &()).unwrap();
+    let (name,): (String,) = p
+        .call(&mut dev, DEVICE_MANAGER, GET_DEVICE_NAME, &())
+        .unwrap();
     assert_eq!(name, "Stage left");
     assert_eq!(saved(&d).name, "Stage left");
     assert_eq!(lock(&core).patch().name, "Stage left");
@@ -1383,21 +1637,28 @@ fn a_device_name_set_over_aes70_is_saved_in_the_patch() {
 
 #[test]
 fn a_device_name_the_patch_cannot_hold_is_refused_and_not_saved() {
-    use anyway_control_device::model::object_numbers::DEVICE_MANAGER;
     let d = Dir::new("device-name-bad");
     let core = open(&d);
-    let (mut dev, _, _, mut p, _) = face(&core);
-    let get = MethodId { level: 3, index: 4 };
-    let set = MethodId { level: 3, index: 5 };
+    let (mut dev, _, _, mut p, _) = rig(&core);
     for (bad, status) in [
         ("", OcaStatus::ParameterError),
         ("   ", OcaStatus::ParameterError),
         ("two\nlines", OcaStatus::ParameterError),
     ] {
-        let got: Result<(), _> = p.call(&mut dev, DEVICE_MANAGER, set, &(bad.to_string(),));
+        let got: Result<(), _> = p.call(
+            &mut dev,
+            DEVICE_MANAGER,
+            SET_DEVICE_NAME,
+            &(bad.to_string(),),
+        );
         assert_eq!(got, Err(status), "{bad:?}");
     }
-    let long: Result<(), _> = p.call(&mut dev, DEVICE_MANAGER, set, &("x".repeat(256),));
+    let long: Result<(), _> = p.call(
+        &mut dev,
+        DEVICE_MANAGER,
+        SET_DEVICE_NAME,
+        &("x".repeat(256),),
+    );
     assert_eq!(long, Err(OcaStatus::ParameterOutOfRange));
     // The manager's other settable items are not Anyway Route's.
     let role: Result<(), _> = p.call(
@@ -1407,39 +1668,43 @@ fn a_device_name_the_patch_cannot_hold_is_refused_and_not_saved() {
         &("Monitor".to_string(),),
     );
     assert_eq!(role, Err(OcaStatus::NotImplemented));
-    let (name,): (String,) = p.call(&mut dev, DEVICE_MANAGER, get, &()).unwrap();
+    let (name,): (String,) = p
+        .call(&mut dev, DEVICE_MANAGER, GET_DEVICE_NAME, &())
+        .unwrap();
     assert_eq!(name, "Anyway Route test");
     assert_eq!(saved(&d).name, "Anyway Route test");
 }
 
 #[test]
 fn a_device_name_that_cannot_be_saved_answers_device_error_and_is_not_kept() {
-    use anyway_control_device::model::object_numbers::DEVICE_MANAGER;
     let d = Dir::new("device-name-not-saved");
     let core = open(&d);
-    let (mut dev, _, _, mut p, _) = face(&core);
-    let get = MethodId { level: 3, index: 4 };
-    let set = MethodId { level: 3, index: 5 };
+    let (mut dev, _, _, mut p, _) = rig(&core);
     d.break_it();
-    let got: Result<(), _> = p.call(&mut dev, DEVICE_MANAGER, set, &("Stage left".to_string(),));
+    let got: Result<(), _> = p.call(
+        &mut dev,
+        DEVICE_MANAGER,
+        SET_DEVICE_NAME,
+        &("Stage left".to_string(),),
+    );
     assert_eq!(got, Err(OcaStatus::DeviceError));
-    let (name,): (String,) = p.call(&mut dev, DEVICE_MANAGER, get, &()).unwrap();
+    let (name,): (String,) = p
+        .call(&mut dev, DEVICE_MANAGER, GET_DEVICE_NAME, &())
+        .unwrap();
     assert_eq!(name, "Anyway Route test");
     assert_eq!(lock(&core).patch().name, "Anyway Route test");
 }
 
 #[test]
 fn setting_the_device_name_it_already_has_writes_no_history() {
-    use anyway_control_device::model::object_numbers::DEVICE_MANAGER;
     let d = Dir::new("device-name-same");
     let core = open(&d);
-    let (mut dev, _, _, mut p, _) = face(&core);
-    let set = MethodId { level: 3, index: 5 };
+    let (mut dev, _, _, mut p, _) = rig(&core);
     let before = lock(&core).history().newest(1);
     let got: Result<(), _> = p.call(
         &mut dev,
         DEVICE_MANAGER,
-        set,
+        SET_DEVICE_NAME,
         &("Anyway Route test".to_string(),),
     );
     assert_eq!(got, Ok(()));
@@ -1447,21 +1712,24 @@ fn setting_the_device_name_it_already_has_writes_no_history() {
 }
 
 #[test]
-fn the_extensions_label_cannot_be_set() {
+fn the_device_and_engine_objects_labels_cannot_be_set() {
     let d = Dir::new("ext-label");
     let core = open(&d);
-    let (mut dev, _, x, mut p, _) = face(&core);
-    let set = MethodId { level: 2, index: 2 };
-    let refused: Result<(), _> = p.call(&mut dev, x, set, &("Other".to_string(),));
-    assert_eq!(refused, Err(OcaStatus::NotImplemented));
-    let (label,): (String,) = p
-        .call(&mut dev, x, MethodId { level: 2, index: 1 }, &())
-        .unwrap();
-    assert_eq!(label, "Anyway Route");
+    let (mut dev, _, x, mut p, h) = rig(&core);
+    let e = engine_ono(&h);
+    for (ono, role) in [(x, roles::DEVICE), (e, roles::ENGINE)] {
+        let set = MethodId { level: 2, index: 2 };
+        let refused: Result<(), _> = p.call(&mut dev, ono, set, &("Other".to_string(),));
+        assert_eq!(refused, Err(OcaStatus::NotImplemented));
+        let (label,): (String,) = p
+            .call(&mut dev, ono, MethodId { level: 2, index: 1 }, &())
+            .unwrap();
+        assert_eq!(label, role);
+    }
 }
 
 #[test]
-fn get_history_answers_at_most_256_kib_and_pages_back_by_sequence() {
+fn get_history_answers_at_most_16_kib_and_pages_back_by_sequence() {
     let d = Dir::new("history-pages");
     let core = open(&d);
     {
@@ -1474,23 +1742,23 @@ fn get_history_answers_at_most_256_kib_and_pages_back_by_sequence() {
             );
         }
     }
-    let (mut dev, _, x, mut p, _) = face(&core);
-    let (first,): (Vec<HistoryEntry>,) = p
-        .call(&mut dev, x, extension::GET_HISTORY, &(u16::MAX,))
-        .unwrap();
+    let (mut dev, _, x, mut p, _) = rig(&core);
+    let (first,): (Vec<HistoryEntry>,) =
+        p.call(&mut dev, x, dv::GET_HISTORY, &(u16::MAX,)).unwrap();
     let size = to_bytes(&first).unwrap().len();
-    assert!(size <= 256 * 1024, "{size}");
-    assert!(first.len() > 100 && first.len() < 1000, "{}", first.len());
+    assert!(size <= 16 * 1024, "{size}");
+    // About 2 KB a line: the newest that fit.
+    assert!(first.len() > 4 && first.len() < 9, "{}", first.len());
     assert!(first[0].line.starts_with("0999 "), "newest first");
     // Page back: lines older than the oldest one answered.
     let before = first.last().unwrap().seq;
     let (next,): (Vec<HistoryEntry>,) = p
-        .call(&mut dev, x, extension::GET_HISTORY, &(u16::MAX, before))
+        .call(&mut dev, x, dv::GET_HISTORY, &(u16::MAX, before))
         .unwrap();
     assert_eq!(next[0].seq, before - 1);
-    assert!(to_bytes(&next).unwrap().len() <= 256 * 1024);
+    assert!(to_bytes(&next).unwrap().len() <= 16 * 1024);
     let (two,): (Vec<HistoryEntry>,) = p
-        .call(&mut dev, x, extension::GET_HISTORY, &(2u16, before))
+        .call(&mut dev, x, dv::GET_HISTORY, &(2u16, before))
         .unwrap();
     assert_eq!(
         two.iter().map(|e| e.seq).collect::<Vec<_>>(),
@@ -1498,20 +1766,47 @@ fn get_history_answers_at_most_256_kib_and_pages_back_by_sequence() {
     );
 }
 
+fn state_with(flags: crate::resolve::Flags, counters: [u64; 4]) -> crate::resolve::State {
+    crate::resolve::State {
+        fine: crate::resolve::Fine::Receiving,
+        flags,
+        last_heard_unix_ms: None,
+        delay_ms: None,
+        counters,
+    }
+}
+
 #[test]
 fn a_name_conflict_is_flag_64() {
-    let s = sub(1, "Stream A", &[(1, 1)], None);
-    let state = crate::resolve::State {
-        fine: crate::resolve::Fine::Receiving,
-        flags: crate::resolve::Flags {
+    let state = state_with(
+        crate::resolve::Flags {
             name_conflict: true,
             ..Default::default()
         },
-        last_heard_unix_ms: None,
-        delay_ms: None,
-        counters: [0; 4],
-    };
-    assert_eq!(extension::state_entry(&s, Some(&state)).flags, 64);
+        [0; 4],
+    );
+    let s = host::receiver_status(&state);
+    assert_eq!(s.flags, numbers::flags::NAME_CONFLICT);
+    assert_eq!(s.flags, 64);
+}
+
+#[test]
+fn resyncing_is_flag_512() {
+    let state = state_with(
+        crate::resolve::Flags {
+            resyncing: true,
+            ..Default::default()
+        },
+        [0, 0, 0, 40],
+    );
+    let s = host::receiver_status(&state);
+    assert_eq!(
+        (s.fine.number(), s.flags),
+        (numbers::fine::RECEIVING, numbers::flags::RESYNCING),
+        "receiving, resyncing"
+    );
+    assert_eq!(s.flags, 512);
+    assert_eq!(s.counters, [0, 0, 0, 40]);
 }
 
 // The send side: sends as output endpoints, the inputs as input ports.
@@ -1566,13 +1861,12 @@ fn send_ep(name: &str, sources: &[u16]) -> OcaMediaStreamEndpoint {
 }
 
 fn send_states(p: &mut Peer, dev: &mut Device, x: u32) -> Vec<SendStateEntry> {
-    let (all,): (Vec<SendStateEntry>,) = p.call(dev, x, extension::GET_SEND_STATES, &()).unwrap();
+    let (all,): (Vec<SendStateEntry>,) = p.call(dev, x, dv::GET_SEND_STATES, &()).unwrap();
     all
 }
 
 fn device_states(p: &mut Peer, dev: &mut Device, x: u32) -> Vec<DeviceStateEntry> {
-    let (all,): (Vec<DeviceStateEntry>,) =
-        p.call(dev, x, extension::GET_DEVICE_STATES, &()).unwrap();
+    let (all,): (Vec<DeviceStateEntry>,) = p.call(dev, x, dv::GET_DEVICE_STATES, &()).unwrap();
     all
 }
 
@@ -1619,7 +1913,7 @@ fn operational_state(p: &mut Peer, dev: &mut Device) -> OcaDeviceOperationalStat
 fn ports_list_outputs_then_sources() {
     let d = Dir::new("send-ports");
     let core = open_sending(&d);
-    let (mut dev, t, _, mut p, _) = face(&core);
+    let (mut dev, t, _, mut p, _) = rig(&core);
     let (ports,): (Vec<OcaPort>,) = p.call(&mut dev, t, mta::GET_PORTS, &()).unwrap();
     let outputs = (1..=4).map(|n| OcaPort {
         owner: t,
@@ -1649,7 +1943,7 @@ fn ports_list_outputs_then_sources() {
 fn max_endpoint_counts_are_16_outputs_and_32_inputs() {
     let d = Dir::new("send-counts");
     let core = open_sending(&d);
-    let (mut dev, t, _, mut p, _) = face(&core);
+    let (mut dev, t, _, mut p, _) = rig(&core);
     // The model's order: MaxOutputCount, then MaxInputCount.
     let counts: (u16, u16) = p
         .call(&mut dev, t, mta::GET_MAX_ENDPOINT_COUNTS, &())
@@ -1661,7 +1955,7 @@ fn max_endpoint_counts_are_16_outputs_and_32_inputs() {
 fn an_output_endpoint_is_added_with_its_pick_and_saved() {
     let d = Dir::new("send-added");
     let core = open_sending(&d);
-    let (mut dev, t, _, mut p, _) = face(&core);
+    let (mut dev, t, _, mut p, _) = rig(&core);
     let got = add(
         &mut p,
         &mut dev,
@@ -1738,7 +2032,7 @@ fn an_output_map_with_a_gap_a_repeat_or_nine_channels_is_refused() {
     use crate::patch::MAX_TEXT;
     let d = Dir::new("send-refused");
     let core = open_sending(&d);
-    let (mut dev, t, _, mut p, _) = face(&core);
+    let (mut dev, t, _, mut p, _) = rig(&core);
     let nine: Vec<u16> = (1..=9).collect();
     for (ep, want) in [
         (
@@ -1834,7 +2128,7 @@ fn an_output_map_with_a_gap_a_repeat_or_nine_channels_is_refused() {
 fn a_send_renamed_by_its_label_is_saved() {
     let d = Dir::new("send-renamed");
     let core = open_sending(&d);
-    let (mut dev, t, _, mut p, _) = face(&core);
+    let (mut dev, t, _, mut p, _) = rig(&core);
     add(
         &mut p,
         &mut dev,
@@ -1960,10 +2254,10 @@ fn a_send_renamed_by_its_label_is_saved() {
 fn send_and_device_states_are_read_and_raised() {
     let d = Dir::new("send-states");
     let core = open_sending(&d);
-    let (mut dev, t, x, mut p, handles) = face(&core);
+    let (mut dev, t, x, mut p, h) = rig(&core);
     subscribe(&mut p, &mut dev, t, CHANGED);
     subscribe(&mut p, &mut dev, x, CHANGED);
-    announce(&mut dev, handles, &core);
+    tell(&mut dev, &h);
     notified(&mut p, &mut dev);
     assert!(send_states(&mut p, &mut dev, x).is_empty());
     assert!(device_states(&mut p, &mut dev, x).is_empty());
@@ -1981,12 +2275,12 @@ fn send_and_device_states_are_read_and_raised() {
         changed(&notified(&mut p, &mut dev), t),
         [mta::PROP_ENDPOINTS]
     );
-    announce(&mut dev, handles, &core);
+    tell(&mut dev, &h);
     let all = notified(&mut p, &mut dev);
     assert_eq!(changed(&all, t), [mta::PROP_ENDPOINT_STATUSES]);
     assert_eq!(
         changed(&all, x),
-        [extension::PROP_SEND_STATES, extension::PROP_DEVICE_STATES]
+        [dv::PROP_SEND_STATES, dv::PROP_DEVICE_STATES]
     );
     let uid = saved(&d).sends[0].uid.clone();
     let at = destination(&core, 1);
@@ -1999,24 +2293,22 @@ fn send_and_device_states_are_read_and_raised() {
         destination: at.clone(),
         sent,
     };
-    // No network yet (4), and no input device: device state 2.
-    assert_eq!(send_states(&mut p, &mut dev, x), [entry(4, 0, 0)]);
+    use numbers::{device_state as ds, send_fine as sf, send_flags as sg};
+    // No network yet, and no input device.
+    assert_eq!(
+        send_states(&mut p, &mut dev, x),
+        [entry(sf::NO_NETWORK, 0, 0)]
+    );
     assert_eq!(
         device_states(&mut p, &mut dev, x),
         [DeviceStateEntry {
-            code: 2,
+            code: ds::NO_INPUT_DEVICE,
             text: "no input device".into()
         }]
     );
     // What was raised is what is read.
-    let raised: Vec<SendStateEntry> = all
-        .iter()
-        .filter(|(e, ev, _)| *e == x && *ev == CHANGED)
-        .map(|(_, _, data)| PropertyChangedRaw::parse(data).unwrap())
-        .find(|r| r.property == extension::PROP_SEND_STATES)
-        .map(|r| from_bytes(r.value).unwrap())
-        .unwrap();
-    assert_eq!(raised, [entry(4, 0, 0)]);
+    let r: Vec<SendStateEntry> = raised(&all, x, dv::PROP_SEND_STATES);
+    assert_eq!(r, [entry(sf::NO_NETWORK, 0, 0)]);
     // The wire layouts.
     #[rustfmt::skip]
     let want: &[u8] = &[
@@ -2042,25 +2334,31 @@ fn send_and_device_states_are_read_and_raised() {
         [0, 2, 0, 2, b'a', b'b']
     );
 
-    // A network, a clock the engine serves itself, an input device: opening, flagged 8.
+    // A network, a clock the engine serves itself, an input device: opening, serving the clock.
     {
         let mut c = lock(&core);
         c.send_link(1, 1_000, LinkKind::Wired);
         c.send_clock(1, 1_000, PtpState::Serving);
         c.send_source(1, 1_000, Some(10));
     }
-    announce(&mut dev, handles, &core);
+    tell(&mut dev, &h);
     let all = notified(&mut p, &mut dev);
-    assert!(changed(&all, x).contains(&extension::PROP_SEND_STATES));
-    assert!(changed(&all, x).contains(&extension::PROP_DEVICE_STATES));
-    assert_eq!(send_states(&mut p, &mut dev, x), [entry(2, 8, 0)]);
+    assert!(changed(&all, x).contains(&dv::PROP_SEND_STATES));
+    assert!(changed(&all, x).contains(&dv::PROP_DEVICE_STATES));
+    assert_eq!(
+        send_states(&mut p, &mut dev, x),
+        [entry(sf::OPENING, sg::SERVING_CLOCK, 0)]
+    );
     assert!(device_states(&mut p, &mut dev, x).is_empty());
     assert_eq!(status(&mut p, &mut dev, t, 1), EpState::Connected);
 
-    // Packets leave: sending (1), the count read; the description is in the adaptation data.
+    // Packets leave: sending, the count read; the description is in the adaptation data.
     lock(&core).send_report(2, 2_000, 1, sent(5, 1));
-    announce(&mut dev, handles, &core);
-    assert_eq!(send_states(&mut p, &mut dev, x), [entry(1, 8, 5)]);
+    tell(&mut dev, &h);
+    assert_eq!(
+        send_states(&mut p, &mut dev, x),
+        [entry(sf::SENDING, sg::SERVING_CLOCK, 5)]
+    );
     assert_eq!(status(&mut p, &mut dev, t, 1), EpState::Running);
     let data = String::from_utf8(
         get_endpoints(&mut p, &mut dev, t)[0]
@@ -2073,7 +2371,7 @@ fn send_and_device_states_are_read_and_raised() {
         "{data:?}"
     );
 
-    // Another origin announces at its address: conflict (10), ErrorHalt 4, nothing moves.
+    // Another origin announces at its address: conflict, ErrorHalt, nothing moves.
     lock(&core).send_announced(
         3,
         3_000,
@@ -2084,70 +2382,74 @@ fn send_and_device_states_are_read_and_raised() {
             port: SEND_PORT,
         },
     );
-    announce(&mut dev, handles, &core);
-    assert!(changed(&notified(&mut p, &mut dev), x).contains(&extension::PROP_SEND_STATES));
-    assert_eq!(send_states(&mut p, &mut dev, x), [entry(10, 0, 5)]);
+    tell(&mut dev, &h);
+    assert!(changed(&notified(&mut p, &mut dev), x).contains(&dv::PROP_SEND_STATES));
+    assert_eq!(
+        send_states(&mut p, &mut dev, x),
+        [entry(sf::CONFLICT, 0, 5)]
+    );
     assert_eq!(
         full_status(&mut p, &mut dev, t, 1),
         OcaMediaStreamEndpointStatus {
             state: EpState::ErrorHalt,
-            error_code: transport::ERROR_SEND_CONFLICT,
+            error_code: numbers::error_halt::SEND_CONFLICT,
         }
     );
     assert_eq!(destination(&core, 1), at);
 
     // The person re-picks: a new address, saved, raised, and the send opens there.
     let (new,): (String,) = p
-        .call(&mut dev, x, extension::REPICK_SEND_GROUP, &(1u32,))
+        .call(&mut dev, x, dv::REPICK_SEND_GROUP, &(1u32,))
         .unwrap();
     assert_ne!(new, at);
     assert_eq!(destination(&core, 1), new);
     let s = &saved(&d).sends[0];
     assert_eq!(format!("{}:{}", s.group, s.port), new);
-    let raised = notified(&mut p, &mut dev);
-    assert_eq!(changed(&raised, x), [extension::PROP_SEND_STATES]);
+    let r = notified(&mut p, &mut dev);
+    assert_eq!(changed(&r, x), [dv::PROP_SEND_STATES]);
     let states = send_states(&mut p, &mut dev, x);
     assert_eq!(
         (states[0].fine, states[0].destination.as_str()),
-        (2, new.as_str())
+        (sf::OPENING, new.as_str())
     );
-    announce(&mut dev, handles, &core);
+    tell(&mut dev, &h);
     let after = notified(&mut p, &mut dev);
     assert!(changed(&after, t).contains(&mta::PROP_ENDPOINTS));
     assert!(changed(&after, t).contains(&mta::PROP_ENDPOINT_STATUSES));
     assert_eq!(status(&mut p, &mut dev, t, 1), EpState::Connected);
     // Only a send is re-picked.
-    let got: Result<(String,), _> = p.call(&mut dev, x, extension::REPICK_SEND_GROUP, &(9u32,));
+    let got: Result<(String,), _> = p.call(&mut dev, x, dv::REPICK_SEND_GROUP, &(9u32,));
     assert_eq!(got, Err(OcaStatus::ParameterOutOfRange));
-    let got: Result<(String,), _> = p.call(&mut dev, x, extension::REPICK_SEND_GROUP, &());
+    let got: Result<(String,), _> = p.call(&mut dev, x, dv::REPICK_SEND_GROUP, &());
     assert_eq!(got, Err(OcaStatus::ParameterError));
 
-    // A network that is not wired, Wi-Fi not allowed: needs wired (3), device state 1.
+    // A network that is not wired, Wi-Fi not allowed: needs wired, device state 1.
     lock(&core).send_link(4, 4_000, LinkKind::Wireless);
-    announce(&mut dev, handles, &core);
-    assert_eq!(send_states(&mut p, &mut dev, x)[0].fine, 3);
+    tell(&mut dev, &h);
+    assert_eq!(send_states(&mut p, &mut dev, x)[0].fine, sf::NEEDS_WIRED);
     assert_eq!(
         device_states(&mut p, &mut dev, x),
         [DeviceStateEntry {
-            code: 1,
+            code: ds::NEEDS_WIRED_NETWORK,
             text: "needs a wired network".into()
         }]
     );
     // Told once.
     notified(&mut p, &mut dev);
-    announce(&mut dev, handles, &core);
+    tell(&mut dev, &h);
     assert!(notified(&mut p, &mut dev).is_empty());
 }
 
 #[test]
 fn a_send_on_a_network_that_is_not_wired_is_flagged_high_latency_when_allowed() {
+    use numbers::{send_fine as sf, send_flags as sg};
     let d = Dir::new("send-wifi");
     let rules = SendRules {
         allow_wifi: true,
         ..SendRules::default()
     };
     let core = open_sending_with(&d, rules);
-    let (mut dev, t, x, mut p, _) = face(&core);
+    let (mut dev, t, x, mut p, _) = rig(&core);
     add(
         &mut p,
         &mut dev,
@@ -2162,14 +2464,20 @@ fn a_send_on_a_network_that_is_not_wired_is_flagged_high_latency_when_allowed() 
         c.send_link(1, 1_000, LinkKind::Wireless);
     }
     let s = &send_states(&mut p, &mut dev, x)[0];
-    // Opening, high latency (1) on its own clock (2).
-    assert_eq!((s.fine, s.flags), (2, 1 | 2));
+    // Opening, high latency on its own clock.
+    assert_eq!(
+        (s.fine, s.flags),
+        (sf::OPENING, sg::HIGH_LATENCY | sg::OWN_CLOCK)
+    );
     assert!(device_states(&mut p, &mut dev, x).is_empty());
-    // Packets failing to leave: 4.
+    // Packets failing to leave.
     let mut r = sent(0, 1);
     r.failed = 3;
     lock(&core).send_report(2, 2_000, 1, r);
-    assert_eq!(send_states(&mut p, &mut dev, x)[0].flags, 1 | 2 | 4);
+    assert_eq!(
+        send_states(&mut p, &mut dev, x)[0].flags,
+        sg::HIGH_LATENCY | sg::OWN_CLOCK | sg::PACKETS_FAILING
+    );
 }
 
 #[test]
@@ -2177,7 +2485,7 @@ fn operational_state_follows_device_states() {
     use anyway_control_device::model::oca_device_manager as dm;
     let d = Dir::new("send-operational");
     let core = open_sending(&d);
-    let (mut dev, t, _, mut p, handles) = face(&core);
+    let (mut dev, t, _, mut p, h) = rig(&core);
     subscribe(&mut p, &mut dev, DEVICE_MANAGER, CHANGED);
     let normal = OcaDeviceOperationalState {
         generic: OcaDeviceGenericState::NormalOperation,
@@ -2195,7 +2503,7 @@ fn operational_state_follows_device_states() {
     )
     .unwrap();
     notified(&mut p, &mut dev);
-    announce(&mut dev, handles, &core);
+    tell(&mut dev, &h);
     assert_eq!(
         changed(&notified(&mut p, &mut dev), DEVICE_MANAGER),
         [dm::PROP_OPERATIONAL_STATE]
@@ -2209,7 +2517,7 @@ fn operational_state_follows_device_states() {
     );
     // Both at once, in code order.
     lock(&core).send_link(1, 1_000, LinkKind::Wireless);
-    announce(&mut dev, handles, &core);
+    tell(&mut dev, &h);
     assert_eq!(
         operational_state(&mut p, &mut dev).details,
         vec![0, 1, 0, 2]
@@ -2221,7 +2529,7 @@ fn operational_state_follows_device_states() {
         c.send_source(2, 2_000, Some(10));
     }
     notified(&mut p, &mut dev);
-    announce(&mut dev, handles, &core);
+    tell(&mut dev, &h);
     assert_eq!(
         changed(&notified(&mut p, &mut dev), DEVICE_MANAGER),
         [dm::PROP_OPERATIONAL_STATE]
@@ -2230,7 +2538,7 @@ fn operational_state_follows_device_states() {
 
     // A device built on a core already in a device state shows it before any announce.
     lock(&core).send_source(3, 3_000, None);
-    let (mut dev2, _, _, mut p2, _) = face(&core);
+    let (mut dev2, _, _, mut p2, _) = rig(&core);
     assert_eq!(
         operational_state(&mut p2, &mut dev2),
         OcaDeviceOperationalState {
@@ -2244,7 +2552,7 @@ fn operational_state_follows_device_states() {
 fn a_controllers_send_edits_survive_a_restart() {
     let d = Dir::new("send-restart");
     let core = open_sending(&d);
-    let (mut dev, t, _, mut p, _) = face(&core);
+    let (mut dev, t, _, mut p, h) = rig(&core);
     add(
         &mut p,
         &mut dev,
@@ -2301,10 +2609,10 @@ fn a_controllers_send_edits_survive_a_restart() {
             (3, OcaIODirection::Output)
         ]
     );
-    drop((dev, p, core));
+    drop((dev, p, h, core));
 
     let core = open(&d);
-    let (mut dev, t, _, mut p, _) = face(&core);
+    let (mut dev, t, _, mut p, _) = rig(&core);
     assert_eq!(get_endpoints(&mut p, &mut dev, t), before);
     let after = lock(&core).patch().clone();
     assert_eq!(after.sends, x.sends);
@@ -2318,7 +2626,7 @@ fn a_controllers_send_edits_survive_a_restart() {
 fn send_counters_are_sent_failed_resyncs_and_source_gaps() {
     let d = Dir::new("send-counters");
     let core = open_sending(&d);
-    let (mut dev, t, _, mut p, _) = face(&core);
+    let (mut dev, t, _, mut p, _) = rig(&core);
     add(
         &mut p,
         &mut dev,
@@ -2414,7 +2722,7 @@ fn send_counters_are_sent_failed_resyncs_and_source_gaps() {
 fn a_send_edit_that_cannot_be_saved_answers_device_error() {
     let d = Dir::new("send-not-saved");
     let core = open_sending(&d);
-    let (mut dev, t, x, mut p, _) = face(&core);
+    let (mut dev, t, x, mut p, _) = rig(&core);
     add(
         &mut p,
         &mut dev,
@@ -2453,7 +2761,7 @@ fn a_send_edit_that_cannot_be_saved_answers_device_error() {
         &(1u32, OcaMultiMap(vec![(1u16, input(2))])),
     );
     assert_eq!(map, Err(OcaStatus::DeviceError));
-    let repick: Result<(String,), _> = p.call(&mut dev, x, extension::REPICK_SEND_GROUP, &(1u32,));
+    let repick: Result<(String,), _> = p.call(&mut dev, x, dv::REPICK_SEND_GROUP, &(1u32,));
     assert_eq!(repick, Err(OcaStatus::DeviceError));
     let deleted: Result<(), _> = p.call(&mut dev, t, mta::DELETE_ENDPOINT, &(1u32,));
     assert_eq!(deleted, Err(OcaStatus::DeviceError));
@@ -2464,7 +2772,7 @@ fn a_send_edit_that_cannot_be_saved_answers_device_error() {
 fn renaming_the_device_leaves_the_send_name() {
     let d = Dir::new("send-device-name");
     let core = open_sending(&d);
-    let (mut dev, t, _, mut p, _) = face(&core);
+    let (mut dev, t, _, mut p, _) = rig(&core);
     add(
         &mut p,
         &mut dev,
@@ -2473,9 +2781,13 @@ fn renaming_the_device_leaves_the_send_name() {
         EpState::Running,
     )
     .unwrap();
-    let set = MethodId { level: 3, index: 5 };
     let () = p
-        .call(&mut dev, DEVICE_MANAGER, set, &("Stage left".to_string(),))
+        .call(
+            &mut dev,
+            DEVICE_MANAGER,
+            SET_DEVICE_NAME,
+            &("Stage left".to_string(),),
+        )
         .unwrap();
     assert_eq!(saved(&d).name, "Stage left");
     assert_eq!(saved(&d).sends[0].name, "Stage mix");
@@ -2495,18 +2807,10 @@ fn every_provisional_rule_is_listed_in_the_documentation() {
 }
 
 #[test]
-fn a_repick_wakes_the_announcer_and_each_change_is_raised_once() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let d = Dir::new("send-repick-wake");
+fn a_repick_raises_the_send_states_at_once_and_each_change_once() {
+    let d = Dir::new("send-repick-once");
     let core = open_sending(&d);
-    let (mut dev, t, x, mut p, handles) = face(&core);
-    let woken = Arc::new(AtomicUsize::new(0));
-    let w = woken.clone();
-    dev.with(handles.1, |e, _| {
-        e.set_wake(Arc::new(move || {
-            w.fetch_add(1, Ordering::SeqCst);
-        }))
-    });
+    let (mut dev, t, x, mut p, h) = rig(&core);
     add(
         &mut p,
         &mut dev,
@@ -2517,17 +2821,19 @@ fn a_repick_wakes_the_announcer_and_each_change_is_raised_once() {
     .unwrap();
     subscribe(&mut p, &mut dev, t, CHANGED);
     subscribe(&mut p, &mut dev, x, CHANGED);
-    announce(&mut dev, handles, &core);
+    tell(&mut dev, &h);
     notified(&mut p, &mut dev);
 
     let (new,): (String,) = p
-        .call(&mut dev, x, extension::REPICK_SEND_GROUP, &(1u32,))
+        .call(&mut dev, x, dv::REPICK_SEND_GROUP, &(1u32,))
         .unwrap();
-    assert_eq!(woken.load(Ordering::SeqCst), 1);
+    // The core has the re-pick's notices: the engine's pass wakes the announcer for them.
+    assert!(lock(&core).has_notices());
     let at_once = notified(&mut p, &mut dev);
-    assert_eq!(changed(&at_once, x), [extension::PROP_SEND_STATES]);
-    // What the wake runs: the endpoints, once, with the new address; the send states not again.
-    announce(&mut dev, handles, &core);
+    assert_eq!(changed(&at_once, x), [dv::PROP_SEND_STATES]);
+    // What the announce raises: the endpoints, once, with the new address; the send states
+    // not again.
+    tell(&mut dev, &h);
     let all = notified(&mut p, &mut dev);
     let on_t: Vec<_> = changed(&all, t)
         .into_iter()
@@ -2542,18 +2848,21 @@ fn a_repick_wakes_the_announcer_and_each_change_is_raised_once() {
     )
     .unwrap();
     assert!(data.contains(&format!("group: {new}\n")), "{data:?}");
-    announce(&mut dev, handles, &core);
+    tell(&mut dev, &h);
     assert!(notified(&mut p, &mut dev).is_empty());
-    // A refused re-pick wakes nothing.
-    let _: Result<(String,), _> = p.call(&mut dev, x, extension::REPICK_SEND_GROUP, &(9u32,));
-    assert_eq!(woken.load(Ordering::SeqCst), 1);
+    // A refused re-pick changes nothing and leaves no notice.
+    let got: Result<(String,), _> = p.call(&mut dev, x, dv::REPICK_SEND_GROUP, &(9u32,));
+    assert_eq!(got, Err(OcaStatus::ParameterOutOfRange));
+    assert!(!lock(&core).has_notices());
 }
 
+/// GetCounters (AnywayRouteSubscriptions 3.6) is withdrawn with its class: the transport's
+/// counter sets carry each endpoint's lost, late, gaps and resyncs, and the receive counts
+/// since receiving and since the start stay the core's own (`Core::counters`), not on the face.
 #[test]
-fn get_counters_answers_each_subscriptions_counts_since_receiving_and_since_start() {
-    let d = Dir::new("counters-ext");
+fn the_cores_counters_are_each_subscriptions_counts_since_receiving_and_since_start() {
+    let d = Dir::new("counters-core");
     let core = open(&d);
-    let (mut dev, _, x, mut p, _) = face(&core);
     let sample = |packets: u64, lost: u64| crate::dropouts::Sample {
         session: 1,
         packets,
@@ -2583,14 +2892,9 @@ fn get_counters_answers_each_subscriptions_counts_since_receiving_and_since_star
         c.report(2, 2_000, 1, heard);
         c.sample(3, 3_000, 1, &sample(110, 4));
     }
-    // After the send side's members (methods 3.3 to 3.5, properties 3.2 and 3.3).
-    assert_eq!(extension::GET_COUNTERS, MethodId { level: 3, index: 6 });
-    assert_eq!(extension::PROP_COUNTERS, PropertyId { level: 3, index: 4 });
-    let (entries,): (Vec<extension::CounterEntry>,) =
-        p.call(&mut dev, x, extension::GET_COUNTERS, &()).unwrap();
-    assert_eq!(entries.len(), 2);
-    let a = &entries[0];
-    assert_eq!((a.endpoint, a.receiving_since_unix_ms), (1, 2_000));
+    let c = lock(&core);
+    let a = c.counters(1).expect("sampled");
+    assert_eq!(a.receiving_since_unix_ms, Some(2_000));
     assert_eq!(
         (
             a.since_start.received,
@@ -2604,15 +2908,607 @@ fn get_counters_answers_each_subscriptions_counts_since_receiving_and_since_star
         (100, 4)
     );
     // One never sampled reads all zero.
+    assert_eq!(c.counters(2).unwrap_or_default(), Default::default());
+}
+
+#[test]
+fn the_clock_is_read_and_raised_when_more_than_its_measured_values_change() {
+    use crate::network::{ClockQuality, ClockRole, ClockState, Timestamping};
+    use numbers::clock_known as k;
+    let d = Dir::new("clock");
+    let core = open(&d);
+    let (mut dev, _, x, mut p, h) = rig(&core);
+    subscribe(&mut p, &mut dev, x, CHANGED);
+    tell(&mut dev, &h);
+    notified(&mut p, &mut dev);
+    let get = |p: &mut Peer, dev: &mut Device| -> DeviceClockEntry {
+        let (c,): (DeviceClockEntry,) = p.call(dev, x, dv::GET_CLOCK, &()).unwrap();
+        c
+    };
+    // No clock in domain 0; the settings an engine announces until its clock says its own.
     assert_eq!(
-        entries[1],
-        extension::CounterEntry {
-            endpoint: 2,
-            ..Default::default()
+        get(&mut p, &mut dev),
+        DeviceClockEntry {
+            clock: ClockEntry::default(),
+            priority1: host::ENGINE_PRIORITY1,
+            priority2: host::ENGINE_PRIORITY2,
+            never_lead: false,
         }
     );
-    // The wire layout: id, receiving since, then seven u64 since receiving and seven since start.
-    let bytes = to_bytes(&entries[1]).unwrap();
-    assert_eq!(bytes.len(), 4 + 8 + 7 * 8 + 7 * 8);
-    assert_eq!(&bytes[..4], &[0, 0, 0, 2]);
+
+    let following = ClockState {
+        domain: 0,
+        role: ClockRole::Following,
+        locked: true,
+        leader: Some("00-1D-C1-FF-FE-12-34-56".into()),
+        leader_quality: Some(ClockQuality {
+            priority1: 128,
+            class: 6,
+            accuracy: 0x21,
+            variance: 0x4e5d,
+        }),
+        own_identity: Some("02-00-00-FF-FE-00-00-01".into()),
+        jitter_ns: Some(812),
+        timestamping: Some(Timestamping::Software),
+        ..ClockState::none(0)
+    };
+    lock(&core).set_clock(following.clone());
+    tell(&mut dev, &h);
+    let all = notified(&mut p, &mut dev);
+    assert_eq!(changed(&all, x), [dv::PROP_CLOCK]);
+    let want = ClockEntry {
+        domain: 0,
+        role: numbers::clock_role::FOLLOWING,
+        locked: true,
+        known: k::LEADER_IDENTITY
+            | k::LEADER_QUALITY
+            | k::OWN_IDENTITY
+            | k::JITTER
+            | k::TIMESTAMPING,
+        leader_identity: "00-1D-C1-FF-FE-12-34-56".into(),
+        leader_priority1: 128,
+        leader_class: 6,
+        leader_accuracy: 0x21,
+        leader_variance: 0x4e5d,
+        own_identity: "02-00-00-FF-FE-00-00-01".into(),
+        jitter_ns: 812,
+        timestamping: 1,
+        ..ClockEntry::default()
+    };
+    let got = get(&mut p, &mut dev);
+    assert_eq!(got.clock, want);
+    let r: DeviceClockEntry = raised(&all, x, dv::PROP_CLOCK);
+    assert_eq!(r, got);
+
+    // A new jitter is read, not raised; losing the lock is raised.
+    lock(&core).set_clock(ClockState {
+        jitter_ns: Some(1_500),
+        ..following.clone()
+    });
+    tell(&mut dev, &h);
+    assert!(changed(&notified(&mut p, &mut dev), x).is_empty());
+    assert_eq!(get(&mut p, &mut dev).clock.jitter_ns, 1_500);
+    lock(&core).set_clock(ClockState {
+        locked: false,
+        jitter_ns: None,
+        ..following
+    });
+    tell(&mut dev, &h);
+    assert_eq!(changed(&notified(&mut p, &mut dev), x), [dv::PROP_CLOCK]);
+    let c = get(&mut p, &mut dev).clock;
+    assert!(!c.locked && c.known & k::JITTER == 0 && c.jitter_ns == 0);
+}
+
+#[test]
+fn alerts_health_clock_history_and_events_are_read_and_raised() {
+    let d = Dir::new("health");
+    let core = open(&d);
+    let (mut dev, _, _, mut p, h) = rig(&core);
+    let e = engine_ono(&h);
+    subscribe(&mut p, &mut dev, e, CHANGED);
+    subscribe(&mut p, &mut dev, e, en::EVENT_EVENT_ADDED);
+    tell(&mut dev, &h);
+    notified(&mut p, &mut dev);
+
+    lock(&core)
+        .add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None))
+        .unwrap();
+    tell(&mut dev, &h);
+    let all = notified(&mut p, &mut dev);
+    let events: Vec<EventEntry> = events_of(&all, e, en::EVENT_EVENT_ADDED);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(
+        (events[0].version, events[0].kind, events[0].endpoint),
+        (1, 3, 1)
+    );
+    // Made by the engine's own code, not a session: the device itself.
+    assert_eq!(events[0].source, SourceEntry::default());
+    assert_eq!(events[0].text, "subscription \"Stream A\": added");
+
+    // Missing from the start: silence after 5 s, raised as the Alerts property.
+    for s in 0..=6u64 {
+        lock(&core).tick(s * 1000, 2_000 + s * 1000);
+    }
+    tell(&mut dev, &h);
+    let all = notified(&mut p, &mut dev);
+    assert!(changed(&all, e).contains(&en::PROP_ALERTS));
+    let (alerts,): (Vec<AlertEntry>,) = p.call(&mut dev, e, en::GET_ALERTS, &()).unwrap();
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(
+        (alerts[0].kind, alerts[0].level, alerts[0].endpoint),
+        (3, 2, 1)
+    );
+    assert_eq!(alerts[0].text, "silence: no packets");
+    let r: Vec<AlertEntry> = raised(&all, e, en::PROP_ALERTS);
+    assert_eq!(r, alerts);
+
+    let (health,): (HealthEntry,) = p.call(&mut dev, e, en::GET_HEALTH, &()).unwrap();
+    assert_eq!(health.links.len(), 1);
+    assert_eq!(health.links[0].endpoint, 1);
+    assert_eq!(health.links[0].grade, 3, "fail");
+    assert_eq!(health.links[0].missing_total, 1);
+    assert_eq!(health.known, 0, "no clock: nothing known");
+
+    let (points,): (Vec<ClockPointEntry>,) = p
+        .call(&mut dev, e, en::GET_CLOCK_HISTORY, &(3u16,))
+        .unwrap();
+    assert_eq!(points.len(), 3);
+    assert!(ms(&points[0].time) > ms(&points[1].time), "newest first");
+
+    let (total, generation, log): Paged<EventEntry> =
+        p.call(&mut dev, e, en::GET_EVENTS, &(0u32, 10u16)).unwrap();
+    let kinds: Vec<u16> = log.iter().map(|e| e.kind).collect();
+    assert_eq!(
+        kinds,
+        [5, 3, 1],
+        "alert raised, route added, engine started"
+    );
+    assert_eq!(total, 3);
+    // The generation is the newest event's sequence number.
+    assert_eq!(u64::from(generation), log[0].seq);
+}
+
+/// An edit over AES70 is made by the session: its history line and its event carry the
+/// session's source (its principal, name and way in); the engine's own doing is the device's.
+#[test]
+fn an_edit_over_aes70_records_the_sessions_source_in_the_history_and_the_event() {
+    let d = Dir::new("source");
+    let core = open(&d);
+    let (mut dev, t, x, _, h) = rig(&core);
+    let e = engine_ono(&h);
+    let grant = Grant::new(
+        Principal::anonymous().with_name("tester"),
+        Role::Operator,
+        Via::Tcp,
+    );
+    let mut p = Peer::connect_as(&mut dev, grant);
+    subscribe(&mut p, &mut dev, x, dv::EVENT_HISTORY_ADDED);
+    subscribe(&mut p, &mut dev, e, en::EVENT_EVENT_ADDED);
+    tell(&mut dev, &h);
+    notified(&mut p, &mut dev);
+
+    add(
+        &mut p,
+        &mut dev,
+        t,
+        &endpoint("Stream A", &[(1, 1)], 0),
+        EpState::Running,
+    )
+    .unwrap();
+    tell(&mut dev, &h);
+    let all = notified(&mut p, &mut dev);
+    let tester = SourceEntry {
+        kind: numbers::source_kind::ANONYMOUS,
+        principal: String::new(),
+        name: "tester".into(),
+        via: numbers::via::TCP,
+        peer: String::new(),
+    };
+    let events: Vec<EventEntry> = events_of(&all, e, en::EVENT_EVENT_ADDED);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].text, "subscription \"Stream A\": added");
+    assert_eq!(events[0].source, tester);
+    let lines: Vec<HistoryEntry> = events_of(&all, x, dv::EVENT_HISTORY_ADDED);
+    let added: Vec<&HistoryEntry> = lines.iter().filter(|l| l.endpoint == 1).collect();
+    assert!(!added.is_empty(), "{lines:?}");
+    assert!(added.iter().all(|l| l.source == tester), "{added:?}");
+    // The core's own ring says the same.
+    let ring = lock(&core).history().newest(1);
+    assert_eq!(ring[0].source.name, "tester");
+
+    // The engine's own change after it is the device's.
+    lock(&core).set_label(3, 3_000, 1, "Stage".into()).unwrap();
+    tell(&mut dev, &h);
+    let all = notified(&mut p, &mut dev);
+    let events: Vec<EventEntry> = events_of(&all, e, en::EVENT_EVENT_ADDED);
+    assert!(!events.is_empty());
+    assert!(events.iter().all(|e| e.source == SourceEntry::default()));
+    let lines: Vec<HistoryEntry> = events_of(&all, x, dv::EVENT_HISTORY_ADDED);
+    assert!(lines.iter().all(|l| l.source == SourceEntry::default()));
+
+    // A viewer is refused before the core is asked, and nothing is said.
+    let mut viewer = Peer::connect_as(
+        &mut dev,
+        Grant::new(Principal::anonymous(), Role::Viewer, Via::Tcp),
+    );
+    let before = lock(&core).patch().clone();
+    assert_eq!(
+        add(
+            &mut viewer,
+            &mut dev,
+            t,
+            &endpoint("Stream B", &[(1, 2)], 0),
+            EpState::Running,
+        ),
+        Err(OcaStatus::PermissionDenied)
+    );
+    assert_eq!(*lock(&core).patch(), before);
+    assert!(!lock(&core).has_notices());
+}
+
+// From the old host tests: the engine as the face's host.
+
+#[test]
+fn anyway_routes_engine_does_not_read_a_sends_adaptation_data() {
+    let d = Dir::new("engine-ignores");
+    let core = open_sending(&d);
+    let (mut dev, t, _, mut p, _) = rig(&core);
+    let with_data = |name: &str, data: &str| OcaMediaStreamEndpoint {
+        adaptation_data: data.as_bytes().to_vec(),
+        ..send_ep(name, &[1, 2])
+    };
+    add(
+        &mut p,
+        &mut dev,
+        t,
+        &with_data("Desk", "not the format"),
+        EpState::Running,
+    )
+    .unwrap();
+    add(
+        &mut p,
+        &mut dev,
+        t,
+        &with_data("Booth", "anyway-route-send 1\nname: D\ngroup: 192.0.2.1\n"),
+        EpState::Running,
+    )
+    .unwrap();
+    assert_eq!(lock(&core).patch().sends.len(), 2);
+}
+
+#[test]
+fn what_get_endpoint_answers_for_a_send_can_be_given_back_as_it_is() {
+    let d = Dir::new("send-round-trip");
+    let core = open_sending(&d);
+    let (mut dev, t, _, mut p, _) = rig(&core);
+    let first = add(
+        &mut p,
+        &mut dev,
+        t,
+        &send_ep("Desk", &[1, 2]),
+        EpState::Running,
+    )
+    .unwrap();
+    let mut again = first.clone();
+    again.user_label = "Desk 2".into();
+    let second = add(&mut p, &mut dev, t, &again, EpState::Running).unwrap();
+    assert_eq!(second.user_label, "Desk 2");
+    // The engine picks its own address: the data given back is not read.
+    let file = saved(&d);
+    assert_eq!(file.sends.len(), 2);
+    assert_ne!(file.sends[0].group, file.sends[1].group);
+}
+
+#[test]
+fn the_engines_own_objects_lock_and_the_managers_and_the_root_block_do_not() {
+    // A controller cannot lock the whole device out of a running engine (the face's default,
+    // lock_everything off); the engine's own objects lock as any object does.
+    let d = Dir::new("lock");
+    let core = open(&d);
+    let (mut dev, t, x, mut p, h) = rig(&core);
+    let e = engine_ono(&h);
+    for ono in [1, 4, 100] {
+        for method in [
+            oca_root::SET_LOCK_NO_READ_WRITE,
+            oca_root::SET_LOCK_NO_WRITE,
+        ] {
+            let r: Result<(), _> = p.call(&mut dev, ono, method, &());
+            assert_eq!(r, Err(OcaStatus::NotImplemented), "{ono} {method:?}");
+        }
+        let (lockable,): (bool,) = p.call(&mut dev, ono, oca_root::GET_LOCKABLE, &()).unwrap();
+        assert!(!lockable, "{ono}");
+    }
+    for ono in [x, e] {
+        let (lockable,): (bool,) = p.call(&mut dev, ono, oca_root::GET_LOCKABLE, &()).unwrap();
+        assert!(lockable, "{ono}");
+    }
+    let r: Result<(), _> = p.call(&mut dev, t, oca_root::SET_LOCK_NO_WRITE, &());
+    assert_eq!(r, Ok(()));
+}
+
+/// The alerts of `kind` GetAlerts answers now.
+fn alerts_of(p: &mut Peer, dev: &mut Device, e: u32, kind: AlertKind) -> Vec<AlertEntry> {
+    let (alerts,): (Vec<AlertEntry>,) = p.call(dev, e, en::GET_ALERTS, &()).unwrap();
+    alerts
+        .into_iter()
+        .filter(|a| a.kind == kind.number())
+        .collect()
+}
+
+#[test]
+fn more_devices_found_than_are_listed_are_counted_and_said() {
+    use crate::network::MAX_ENGINES;
+    let d = Dir::new("engines-cap");
+    let core = open(&d);
+    let (mut dev, _, _, mut p, h) = rig(&core);
+    let e = engine_ono(&h);
+    let device = |i: usize| FoundEngine {
+        name: format!("Device {i:05}"),
+        ..FoundEngine::default()
+    };
+    let over = MAX_ENGINES + 5;
+    lock(&core).set_engines(1_000, (0..over).map(device).collect());
+    tell(&mut dev, &h);
+    // Every page of the list is whole up to the cap, and the last says where it ends.
+    let (total, _, last): Paged<FoundDeviceEntry> = p
+        .call(
+            &mut dev,
+            e,
+            en::GET_DEVICES_FOUND,
+            &(MAX_ENGINES as u32 - 2, 64u16),
+        )
+        .unwrap();
+    assert_eq!(total as usize, MAX_ENGINES);
+    assert_eq!(last.len(), 2);
+    assert_eq!(last[1].name, format!("Device {:05}", MAX_ENGINES - 1));
+    // Not silently: an alert says how many were found and how many are listed.
+    let full = alerts_of(&mut p, &mut dev, e, AlertKind::DevicesFoundFull);
+    assert_eq!(full.len(), 1, "{full:?}");
+    assert!(
+        full[0]
+            .text
+            .ends_with(&format!("{over} found, the first {MAX_ENGINES} listed")),
+        "{}",
+        full[0].text
+    );
+    assert!(lock(&core)
+        .history()
+        .newest(50)
+        .iter()
+        .any(|l| l.line.starts_with("alert: the devices found are more")));
+    // It stands once while the list stays over, its count kept true, and clears when all fit.
+    lock(&core).set_engines(1_000, (0..over + 1).map(device).collect());
+    let full = alerts_of(&mut p, &mut dev, e, AlertKind::DevicesFoundFull);
+    assert_eq!(full.len(), 1);
+    assert!(
+        full[0].text.ends_with(&format!(
+            "{} found, the first {MAX_ENGINES} listed",
+            over + 1
+        )),
+        "{}",
+        full[0].text
+    );
+    lock(&core).set_engines(2_000, (0..MAX_ENGINES).map(device).collect());
+    assert!(alerts_of(&mut p, &mut dev, e, AlertKind::DevicesFoundFull).is_empty());
+    let (total, _, _): Paged<FoundDeviceEntry> = p
+        .call(&mut dev, e, en::GET_DEVICES_FOUND, &(0u32, 0u16))
+        .unwrap();
+    assert_eq!(total as usize, MAX_ENGINES);
+}
+
+#[test]
+fn more_announcements_than_are_held_are_counted_and_said() {
+    use crate::network::MAX_ANNOUNCEMENTS_SEEN;
+    let d = Dir::new("seen-cap");
+    let core = open(&d);
+    let (mut dev, _, _, mut p, h) = rig(&core);
+    let e = engine_ono(&h);
+    let over = MAX_ANNOUNCEMENTS_SEEN + 3;
+    for i in 0..over {
+        let group = [239, 69, (i >> 8) as u8, i as u8];
+        lock(&core).seen_announced(
+            1_000,
+            &format!("sap {i}"),
+            vec![seen(&format!("S{i:05}"), [192, 0, 2, 20], group, i as u64)],
+        );
+    }
+    tell(&mut dev, &h);
+    // Every stream held is listed, past the old 256.
+    let (total, _, _) = streams_seen(&mut p, &mut dev, e);
+    assert_eq!(total as usize, MAX_ANNOUNCEMENTS_SEEN);
+    let full = alerts_of(&mut p, &mut dev, e, AlertKind::StreamsSeenFull);
+    assert_eq!(full.len(), 1, "{full:?}");
+    assert!(
+        full[0].text.ends_with(&format!(
+            "{MAX_ANNOUNCEMENTS_SEEN} announcements listed, the most; 3 more heard and waiting"
+        )),
+        "{}",
+        full[0].text
+    );
+    // One heard again is not counted again; one more is, in the same alert.
+    lock(&core).seen_announced(
+        1_500,
+        &format!("sap {}", over - 1),
+        vec![seen("again", [192, 0, 2, 20], [239, 69, 9, 9], 1)],
+    );
+    lock(&core).seen_announced(
+        1_500,
+        "sap one more",
+        vec![seen("one more", [192, 0, 2, 20], [239, 69, 9, 8], 2)],
+    );
+    let full = alerts_of(&mut p, &mut dev, e, AlertKind::StreamsSeenFull);
+    assert_eq!(full.len(), 1, "{full:?}");
+    assert!(
+        full[0].text.ends_with("; 4 more heard and waiting"),
+        "{}",
+        full[0].text
+    );
+    // Discovery tells an announcement once: a held one that ends makes room, and the first
+    // waiting is listed without being told again; the alert stands for the three still waiting.
+    lock(&core).seen_withdrawn(2_000, "sap 0");
+    tell(&mut dev, &h);
+    let names: Vec<String> = (0..MAX_ANNOUNCEMENTS_SEEN as u32)
+        .step_by(64)
+        .flat_map(|start| {
+            let (_, _, page): Paged<StreamSeenEntry> = p
+                .call(&mut dev, e, en::GET_STREAMS_SEEN, &(start, 64u16))
+                .unwrap();
+            page.into_iter().map(|s| s.name)
+        })
+        .collect();
+    assert_eq!(names.len(), MAX_ANNOUNCEMENTS_SEEN);
+    assert!(!names.iter().any(|n| n == "S00000"));
+    let full = alerts_of(&mut p, &mut dev, e, AlertKind::StreamsSeenFull);
+    assert_eq!(full.len(), 1, "{full:?}");
+    assert!(
+        full[0].text.ends_with("; 3 more heard and waiting"),
+        "{}",
+        full[0].text
+    );
+    // One waiting that ends stops waiting (its own withdrawal); the others still stand.
+    lock(&core).seen_withdrawn(2_100, "sap one more");
+    let full = alerts_of(&mut p, &mut dev, e, AlertKind::StreamsSeenFull);
+    assert!(
+        full[0].text.ends_with("; 2 more heard and waiting"),
+        "{}",
+        full[0].text
+    );
+    // Room for all: the alert clears only when none waits.
+    lock(&core).seen_withdrawn(2_200, "sap 1");
+    assert_eq!(
+        alerts_of(&mut p, &mut dev, e, AlertKind::StreamsSeenFull).len(),
+        1
+    );
+    lock(&core).seen_withdrawn(2_300, "sap 2");
+    assert!(alerts_of(&mut p, &mut dev, e, AlertKind::StreamsSeenFull).is_empty());
+    assert_eq!(
+        streams_seen(&mut p, &mut dev, e).0 as usize,
+        MAX_ANNOUNCEMENTS_SEEN
+    );
+}
+
+#[test]
+fn the_streams_seen_alert_stands_while_the_sap_directory_drops() {
+    use crate::core::{SAP_DROPS_OUTSTANDING_MS, SAP_MAX_SESSIONS};
+    let d = Dir::new("sap-drops");
+    let core = open(&d);
+    let (mut dev, _, _, mut p, h) = rig(&core);
+    let e = engine_ono(&h);
+    let standing =
+        |p: &mut Peer, dev: &mut Device| alerts_of(p, dev, e, AlertKind::StreamsSeenFull);
+    // Room, nothing dropped: no alert.
+    lock(&core).sap_directory(1_000, 1_000, 0, 10);
+    assert!(standing(&mut p, &mut dev).is_empty());
+    // Full: it stands at once, before any drop.
+    lock(&core).sap_directory(2_000, 2_000, 0, SAP_MAX_SESSIONS);
+    let full = standing(&mut p, &mut dev);
+    assert_eq!(full.len(), 1);
+    assert!(
+        full[0].text.contains("SAP directory is full"),
+        "{}",
+        full[0].text
+    );
+    // A drop, then room (a session expired): it stands while a dropped one may still repeat.
+    lock(&core).sap_directory(3_000, 3_000, 4, SAP_MAX_SESSIONS);
+    lock(&core).sap_directory(4_000, 4_000, 4, SAP_MAX_SESSIONS - 1);
+    assert_eq!(standing(&mut p, &mut dev).len(), 1);
+    // A repeat dropped again (the count rises) keeps it up from then.
+    lock(&core).sap_directory(200_000, 200_000, 5, SAP_MAX_SESSIONS - 1);
+    lock(&core).sap_directory(
+        200_000 + SAP_DROPS_OUTSTANDING_MS,
+        200_000 + SAP_DROPS_OUTSTANDING_MS,
+        5,
+        SAP_MAX_SESSIONS - 1,
+    );
+    assert_eq!(standing(&mut p, &mut dev).len(), 1);
+    // Room and no drop for the directory's expiry: nothing dropped still announces. It clears,
+    // and is said in the history.
+    lock(&core).sap_directory(
+        200_001 + SAP_DROPS_OUTSTANDING_MS,
+        200_001 + SAP_DROPS_OUTSTANDING_MS,
+        5,
+        SAP_MAX_SESSIONS - 1,
+    );
+    assert!(standing(&mut p, &mut dev).is_empty());
+    let lines: Vec<String> = lock(&core)
+        .history()
+        .newest(10)
+        .into_iter()
+        .map(|l| l.line)
+        .collect();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("alert cleared: the streams seen")),
+        "{lines:?}"
+    );
+    // Dropping again raises it again.
+    lock(&core).sap_directory(600_000, 600_000, 6, SAP_MAX_SESSIONS - 1);
+    assert_eq!(standing(&mut p, &mut dev).len(), 1);
+}
+
+#[test]
+fn each_flag_is_the_registers_bit() {
+    use crate::resolve::Flags;
+    use crate::send_state::SendFlags;
+    use numbers::{flags as f, send_flags as sf};
+    let one = |set: fn(&mut Flags)| {
+        let mut flags = Flags::default();
+        set(&mut flags);
+        host::flag_bits(&flags)
+    };
+    assert_eq!(one(|x| x.unit_replaced = true), f::UNIT_REPLACED);
+    assert_eq!(one(|x| x.renamed = true), f::RENAMED);
+    assert_eq!(one(|x| x.clock_holdover = true), f::CLOCK_HOLDOVER);
+    assert_eq!(one(|x| x.clock_changed = true), f::CLOCK_CHANGED);
+    assert_eq!(one(|x| x.stream_clock = true), f::STREAM_CLOCK);
+    assert_eq!(
+        one(|x| x.second_path_not_played = true),
+        f::SECOND_PATH_NOT_PLAYED
+    );
+    assert_eq!(one(|x| x.name_conflict = true), f::NAME_CONFLICT);
+    assert_eq!(one(|x| x.first_path_down = true), f::FIRST_PATH_DOWN);
+    assert_eq!(one(|x| x.second_path_down = true), f::SECOND_PATH_DOWN);
+    assert_eq!(one(|x| x.resyncing = true), f::RESYNCING);
+    let send = |set: fn(&mut SendFlags)| {
+        let mut flags = SendFlags::default();
+        set(&mut flags);
+        host::send_flag_bits(&flags)
+    };
+    assert_eq!(send(|x| x.high_latency = true), sf::HIGH_LATENCY);
+    assert_eq!(send(|x| x.own_clock = true), sf::OWN_CLOCK);
+    assert_eq!(send(|x| x.packets_failing = true), sf::PACKETS_FAILING);
+    assert_eq!(send(|x| x.serving_clock = true), sf::SERVING_CLOCK);
+    assert_eq!(send(|x| x.name_taken = true), sf::NAME_TAKEN);
+    assert_eq!(send(|_| {}), 0);
+}
+
+#[test]
+fn a_pinned_engine_reads_as_locked() {
+    use crate::store::Mode;
+    use anyway_control_face::wire::{AccessEntry, DeviceInfoEntry};
+    let d = Dir::new("pinned-locked");
+    let core: Shared = Arc::new(Mutex::new(Core::open(
+        Store::at(d.file()).with_mode(Mode::Pinned),
+        None,
+        "Anyway Route test",
+        None,
+        (1..=4).map(|n| format!("Out {n}")).collect(),
+        true,
+        0,
+        1_000,
+    )));
+    let (mut dev, _, x, mut p, _) = rig(&core);
+    let (info,): (DeviceInfoEntry,) = p.call(&mut dev, x, dv::GET_DEVICE_INFO, &()).unwrap();
+    assert_eq!(info.state, 1 << numbers::st::LOCKED);
+    let (access,): (AccessEntry,) = p.call(&mut dev, x, dv::GET_MY_ACCESS, &()).unwrap();
+    assert!(access.locked);
+    // Not pinned: not locked.
+    let d = Dir::new("unpinned");
+    let core = open(&d);
+    let (mut dev, _, x, mut p, _) = rig(&core);
+    let (info,): (DeviceInfoEntry,) = p.call(&mut dev, x, dv::GET_DEVICE_INFO, &()).unwrap();
+    assert_eq!(info.state, 0);
+    let (access,): (AccessEntry,) = p.call(&mut dev, x, dv::GET_MY_ACCESS, &()).unwrap();
+    assert!(!access.locked);
 }

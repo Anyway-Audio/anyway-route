@@ -16,18 +16,20 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyway_control_device::model::object_numbers::SUBSCRIPTION_MANAGER;
 use anyway_control_device::model::{
     oca_media_transport_application as mta, oca_subscription_manager as sm, EventId, MethodId,
-    OcaEvent, OcaEventID, OcaIODirection, OcaMediaStreamCastMode, OcaMediaStreamEndpoint,
-    OcaMediaStreamEndpointCommand as EpCommand, OcaMediaStreamEndpointState as EpState,
-    OcaMediaStreamEndpointStatus, OcaMultiMap, OcaNotificationDeliveryMode, OcaPortID,
-    OcaSecurityType, OcaStatus, PropertyId,
+    OcaCounterSet, OcaEvent, OcaEventID, OcaIODirection, OcaMediaStreamCastMode,
+    OcaMediaStreamEndpoint, OcaMediaStreamEndpointCommand as EpCommand,
+    OcaMediaStreamEndpointState as EpState, OcaMediaStreamEndpointStatus, OcaMultiMap,
+    OcaNotificationDeliveryMode, OcaPortID, OcaSecurityType, OcaStatus, PropertyId,
 };
 use anyway_control_device::ocp1::{
     decode_pdu, encode_pdu, Command, Framer, Params, Pdu, PropertyChangedRaw,
 };
-use anyway_route::core::control::adaptation::{self, Adaptation};
-use anyway_route::core::control::{self, extension, transport};
+use anyway_route::core::control::face::adaptation::{self, Adaptation};
+use anyway_route::core::control::face::transport;
+use anyway_route::core::control::{self};
 use anyway_route::core::core::{lock, Core, Shared};
 use anyway_route::core::core::{NewPatch, NewSend};
+use anyway_route::core::dropouts::Counters;
 use anyway_route::core::patch::{MapEntry, PathEntry, Subscription};
 use anyway_route::core::resolve::Fine;
 use anyway_route::core::send_state::{SendClock, SendFine, SendRules};
@@ -680,7 +682,6 @@ struct Served {
     server: tokio::task::JoinHandle<io::Result<()>>,
     addr: SocketAddr,
     transport: u32,
-    extension: u32,
     sink: TestSink,
     _dns: Option<UdpSocket>,
 }
@@ -709,11 +710,10 @@ fn serve_with(
 ) -> Served {
     let clock = Clock::new();
     let face = control::build(core.clone(), Arc::new(move || clock.now()));
-    let transport = face.transport.ono();
-    let extension = face.extension.ono();
+    let transport = face.objects.transport.ono();
     let local = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let (server, notify) = rt
-        .block_on(control::serve(face, core.clone(), local))
+        .block_on(control::serve(face, local))
         .expect("the face binds");
     let addr = server.local_addr();
     let server = rt.spawn(server.run());
@@ -735,7 +735,6 @@ fn serve_with(
         server,
         addr,
         transport,
-        extension,
         sink,
         _dns: None,
     }
@@ -1992,6 +1991,8 @@ struct Receiving {
     controller: Controller,
     card: Card,
     core: Shared,
+    /// The endpoint's counter set as last read over AES70 (`counters`).
+    over_aes70: Vec<u64>,
     _dir: Dir,
     _rt: tokio::runtime::Runtime,
 }
@@ -2025,6 +2026,7 @@ impl Receiving {
             controller,
             card,
             core,
+            over_aes70: Vec::new(),
             _dir: dir,
             _rt: rt,
         }
@@ -2037,15 +2039,40 @@ impl Receiving {
             .collect()
     }
 
-    /// Subscription 1's counts, as GetCounters answers over AES70.
-    fn counters(&mut self) -> extension::CounterEntry {
-        let (entries,): (Vec<extension::CounterEntry>,) = self
+    /// Subscription 1's counts, as the engine keeps them; and over AES70, its endpoint's
+    /// standard counter set (the device core withdrew GetCounters), whose values are checked
+    /// against the receiver's counters the engine holds (which only rise: read before and after).
+    fn counters(&mut self) -> Counters {
+        let before = lock(&self.core).state(1).expect("subscription 1").counters;
+        let (set,): (OcaCounterSet,) = self
             .controller
-            .call(self.served.extension, extension::GET_COUNTERS, &())
+            .call(
+                self.served.transport,
+                mta::GET_ENDPOINT_COUNTER_SET,
+                &(1u32,),
+            )
             .unwrap();
-        entries
-            .into_iter()
-            .find(|e| e.endpoint == 1)
+        let after = lock(&self.core).state(1).expect("subscription 1").counters;
+        let roles: Vec<&str> = set.counters.iter().map(|c| c.role.as_str()).collect();
+        assert_eq!(
+            roles,
+            ["Lost packets", "Late packets", "Gaps played", "Resyncs"],
+            "{set:?}"
+        );
+        for (i, c) in set.counters.iter().enumerate() {
+            assert_eq!(c.id, i as u16 + 1);
+            assert!(
+                (before[i]..=after[i]).contains(&c.value),
+                "counter {}: {} over AES70, {} to {} held: {set:?}",
+                c.role,
+                c.value,
+                before[i],
+                after[i]
+            );
+        }
+        self.over_aes70 = set.counters.iter().map(|c| c.value).collect();
+        lock(&self.core)
+            .counters(1)
             .expect("subscription 1 counted")
     }
 }
@@ -2060,7 +2087,9 @@ fn packets_ms(stream: &StreamInfo, packets: u64) -> u64 {
 struct Outcome {
     stream: StreamInfo,
     said: Vec<String>,
-    counted: extension::CounterEntry,
+    counted: Counters,
+    /// Lost packets, late packets, gaps played and resyncs, read over AES70.
+    over_aes70: Vec<u64>,
     trouble_unix_ms: u64,
 }
 
@@ -2104,6 +2133,7 @@ fn after(
         stream: sender.stream.clone(),
         said: engine.dropouts(),
         counted,
+        over_aes70: engine.over_aes70.clone(),
         trouble_unix_ms,
     })
 }
@@ -2197,7 +2227,7 @@ fn assert_one_line(out: &Outcome, ms: std::ops::RangeInclusive<u64>, pattern: &s
 }
 
 #[test]
-fn a_known_loss_is_said_exactly_in_the_history_and_by_get_counters() {
+fn a_known_loss_is_said_exactly_in_the_history_and_by_the_counter_set() {
     let group = Ipv4Addr::new(239, 69, 252, 30);
     let Some(out) = lose_packets("known loss", group, 5150, 300, true) else {
         return;
@@ -2217,6 +2247,9 @@ fn a_known_loss_is_said_exactly_in_the_history_and_by_get_counters() {
     assert_eq!(out.counted.since_start.lost, 300, "{:?}", out.counted);
     assert_eq!(out.counted.since_receiving.lost, 300, "{:?}", out.counted);
     assert_eq!(out.counted.since_start.dropouts, 1, "{:?}", out.counted);
+    // Over AES70, the endpoint's counter set says the same loss, and no resync.
+    assert_eq!(out.over_aes70[0], 300, "lost packets: {:?}", out.over_aes70);
+    assert_eq!(out.over_aes70[3], 0, "resyncs: {:?}", out.over_aes70);
 }
 
 // The dropout rule on loopback (docs/aes70.md, "Dropouts in the history"): gaps of 10 ms,
@@ -2523,4 +2556,34 @@ fn a_second_path_announced_at_a_new_group_is_followed_and_stored() {
         std::fs::read_to_string(&file).is_ok_and(|t| t.contains("239.69.252.43"))
     });
     served.engine.stop();
+}
+
+/// The watchdog's view: the pass goes round many times a second while the engine runs, and the
+/// thread is marked ended once it is stopped.
+#[test]
+fn the_heartbeat_is_fresh_while_running_and_the_thread_is_marked_ended_at_stop() {
+    let dir = Dir::new("heartbeat");
+    let core = dir.core(true);
+    let sink = TestSink::new(OUTPUTS, RATE);
+    let (_dns, lookup) = silent_dns();
+    let interface = Ipv4Addr::LOCALHOST;
+    let engine = Engine::start(
+        core.clone(),
+        Runner::new(interface, opener(&sink)),
+        no_sends(interface),
+        options(interface, lookup),
+        Box::new(|| {}),
+    )
+    .expect("the engine starts");
+    let beat = engine.heartbeat();
+    // Longer than the beat's age may be at the end: it went round after the start.
+    std::thread::sleep(Duration::from_millis(2_500));
+    assert!(beat.alive());
+    assert!(
+        beat.age_ms() < 2_000,
+        "the pass last went round {} ms ago",
+        beat.age_ms()
+    );
+    engine.stop();
+    assert!(!beat.alive(), "the thread ended");
 }
