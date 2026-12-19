@@ -39,10 +39,11 @@ pub const PROVISIONAL: &[&str] = &[
     "the engine's numbers, roles, wire layouts and TXT keys are the device core's register (anyway-control-face's NUMBERS.md); AnywayRouteSubscriptions (class index 1, role \"Anyway Route\") is withdrawn and its numbers are never reused",
     "the engine's capability bits are 0 (sends), 1 (receives), 2 (follows streams by name), 4 (AnywayEngine) and 14 (hosted program), and 3 (page host) while it serves the page",
     "the engine's device ID is 16 random bytes made once and kept in the file device-id beside the patch file, as 32 lower-case hex digits; a file that does not read is replaced by a new ID, which is said",
-    "the engine's GetDeviceInfo says state bit 1 (locked) while it is pinned and no other, a boot counter and a restart count of 0 (not counted yet), and its limits: 16 sends, 32 subscriptions, 8 channels a send, a history of 1000 lines; GetMaxChannelsPerEndpoint says 64 channels a received stream",
+    "the engine's GetDeviceInfo and TXT st= say state bit 1 (locked) while it is pinned and bit 3 (the store fell back) while alert 7 or 8 stands, and no other, a boot counter and a restart count of 0 (not counted yet), and its limits: 16 sends, 32 subscriptions, 8 channels a send, a history of 1000 lines; GetMaxChannelsPerEndpoint says 64 channels a received stream",
     "the engine answers NotImplemented to SetClockSettings, SetLinkOffset, Restart and FactoryReset once the face's own checks pass (a domain over 127, a link offset on what is not a receiver, a wrong device ID are refused first, as the face refuses them), and ParameterOutOfRange to SetPowerLossRestore, having no phantom power to switch: its clock's domain and priorities are the program's options, it keeps no link offset, it has no phantom power, it is restarted by its service manager, and its patch file is its own to reset; GetLatencies answers no entry",
     "GetClock's settings are the clock's domain and the priorities its own dataset announces (250 and 128 until it says them), never-lead false",
     "times are the system clock's (UTC, source 2), not TAI",
+    "the engine's TXT fw= is major.minor.build: the program's major and minor version and ANYWAY_BUILD at build time (CI and publish set it to GITHUB_RUN_NUMBER), 0 without it (a local build); the full version is the device manager's",
     "the engine lists at most 1024 devices found (its browse holds 2048) and holds at most 1024 announcements of streams seen, with up to 1024 more waiting for room; past either, alert 13 (devices found full) or 12 (streams seen full) stands and says the count; alert 12 also stands while the SAP directory is full or dropped a session in the last 300 s",
     "an edit refused because the engine is pinned (`anyway-route run --pinned`) answers Locked",
     "an event's source (who made it) is the session's for a change over AES70, the engine itself (kind 0) for its own doing, and the engine itself named patch-file for what the patch file said at start",
@@ -57,6 +58,27 @@ pub struct Face {
     pub device: Device,
     pub objects: anyway_control_face::Face,
     pub cell: CoreCell,
+}
+
+/// The build number of the firmware version: `ANYWAY_BUILD` when the program was built (a CI
+/// build number, ASCII digits), else 0.
+pub fn build_number() -> u64 {
+    option_env!("ANYWAY_BUILD")
+        .filter(|b| !b.is_empty() && b.len() <= 9 && b.bytes().all(|c| c.is_ascii_digit()))
+        .and_then(|b| b.parse().ok())
+        .unwrap_or(0)
+}
+
+/// The firmware version the device core's TXT `fw=` carries: `major.minor.build`, the crate's
+/// major and minor and the build number. The full version, pre-release included, is the
+/// device manager's version (GetDeviceInfo) and the program's `--version`.
+pub fn firmware() -> String {
+    format!(
+        "{}.{}.{}",
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        env!("CARGO_PKG_VERSION_MINOR"),
+        build_number()
+    )
 }
 
 /// The device manager's model name; DNS-SD names the engine by it when its name is empty.

@@ -317,6 +317,37 @@ fn an_unreadable_patch_starts_empty_and_says_so() {
 }
 
 #[test]
+fn a_store_that_fell_back_reads_in_the_state_bits() {
+    use anyway_control_face::numbers::st;
+    let fell_back = 1 << st::STORE_FELL_BACK;
+    // Read whole: nothing.
+    let d = Dir::new("st-fine");
+    assert_eq!(open(&d).state_bits(), 0);
+    // Unreadable, running on an empty patch: fell back.
+    let d = Dir::new("st-unreadable");
+    fs::write(d.file(), b"this is [not toml").unwrap();
+    assert_eq!(open(&d).state_bits(), fell_back);
+    // Read from its previous copy: fell back.
+    let d = Dir::new("st-recovered");
+    {
+        let mut c = open(&d);
+        c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None))
+            .unwrap();
+        c.add(2, 2_000, sub(2, "Stream B", &[(2, 1)], None))
+            .unwrap();
+    }
+    fs::write(d.file(), b"version = 2\n[[damaged").unwrap();
+    assert_eq!(open(&d).state_bits(), fell_back);
+    // Pinned and fell back: both.
+    let d = Dir::new("st-pinned-unreadable");
+    fs::write(d.file(), b"this is [not toml").unwrap();
+    assert_eq!(
+        open_in(&d, Mode::Pinned).state_bits(),
+        fell_back | 1 << st::LOCKED
+    );
+}
+
+#[test]
 fn a_damaged_patch_is_read_from_its_previous_copy_set_aside_and_saved_again() {
     let d = Dir::new("recover");
     {
@@ -2198,4 +2229,31 @@ fn a_leader_change_is_a_notice_and_a_full_patch_keeps_the_start_in_the_log() {
         e.last().unwrap().kind,
         crate::event_log::Kind::EngineStarted
     );
+}
+
+#[test]
+fn keys_not_announced_stand_as_an_alert_until_good_keys_go_out() {
+    let d = Dir::new("keys-refused");
+    let mut c = open(&d);
+    let standing = |c: &Core| {
+        c.health()
+            .alerts()
+            .iter()
+            .filter(|a| a.kind == AlertKind::KeysNotAnnounced)
+            .count()
+    };
+    c.keys_refused(1_000, None);
+    assert_eq!(standing(&c), 0);
+    c.keys_refused(2_000, Some("fw is not major.minor.build".into()));
+    assert_eq!(standing(&c), 1);
+    assert!(c
+        .history()
+        .newest(5)
+        .iter()
+        .any(|l| l.line.starts_with("alert: DNS-SD does not carry")));
+    // Told again: still one.
+    c.keys_refused(2_500, Some("fw is not major.minor.build".into()));
+    assert_eq!(standing(&c), 1);
+    c.keys_refused(3_000, None);
+    assert_eq!(standing(&c), 0);
 }

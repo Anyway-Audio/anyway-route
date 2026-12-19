@@ -307,7 +307,7 @@ export function readClock(r) {
  * An alert raised (AnywayEngine GetAlerts, property 3.4). Kind: 1 clock unlocked, 2 leader
  * changed, 3 silence, 4 sync lost, 5 resyncing, 6 margin low, 7 patch recovered, 8 patch
  * unreadable, 9 changes not kept, 10 pinned, 11 patch edited, 12 streams seen full, 13 devices
- * found full; level 0 info, 1 warn, 2 fail;
+ * found full, 14 keys not announced; level 0 info, 1 warn, 2 fail;
  * `since` in milliseconds since 1970 (0 not known).
  */
 export function readAlert(r) {
@@ -729,8 +729,11 @@ export function linkHealth(peer) {
 /** The alert kinds about the engine's patch file (7 to 10), which are not the clock's. */
 const PATCH_FILE_ALERTS = new Set([7, 8, 9, 10, 11]);
 
-/** The alert kinds about the engine's lists of the network (12, 13): more than it lists. */
-const NETWORK_ALERTS = new Set([12, 13]);
+/**
+ * The alert kinds about the network: the engine's lists of it full (12, 13), its DNS-SD keys not
+ * announced (14).
+ */
+const NETWORK_ALERTS = new Set([12, 13, 14]);
 
 /** What an alert of the engine itself (endpoint 0) is about. */
 function engineAlertAbout(kind) {

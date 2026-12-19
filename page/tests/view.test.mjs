@@ -1219,8 +1219,8 @@ test("an engine's alerts that a list of the network is full say it is about the 
     alerts: [{ seq: 1, kind, level: 1, id: 0, since: 1000, text: "more than it lists" }],
   });
   assert.deepEqual(
-    alertList([engine(12), engine(13)]).map((x) => x.about),
-    ["network", "network"],
+    alertList([engine(12), engine(13), engine(14)]).map((x) => x.about),
+    ["network", "network", "network"],
   );
 });
 
