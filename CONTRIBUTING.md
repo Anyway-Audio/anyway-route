@@ -13,7 +13,7 @@ file describes how code contributions will work.
 This project is licensed under the GNU Affero General Public License,
 version 3 or later (AGPL-3.0-or-later; [LICENSE](LICENSE)). Anyway Route has made
 no release yet; its source as published here before the change stays under
-MPL-2.0. See the README's "Licence".
+MPL-2.0. See docs/licence.md.
 
 Two things go with every contribution:
 
