@@ -1544,14 +1544,39 @@ impl Core {
         self.identity
     }
 
+    /// Why the device core's TXT keys announced are not this engine's (refused, or a record
+    /// the announcer could not write), or None when they are: alert 14 stands while they are not.
+    pub fn keys_refused(&mut self, unix_ms: u64, why: Option<String>) {
+        let on = why.is_some();
+        let (changes, moved) = self.health.hold(
+            AlertKind::KeysNotAnnounced,
+            on,
+            unix_ms,
+            why.unwrap_or_default(),
+        );
+        self.take_held(unix_ms, changes, moved);
+    }
+
     /// The device core's state bits (GetDeviceInfo, TXT `st=`): a pinned engine refuses every
-    /// change (Locked), whoever asks, so it reads as locked (bit 1); no other is set.
+    /// change (Locked), whoever asks, so it reads as locked (bit 1); while the patch file was
+    /// read from its previous copy, or could not be read and the engine runs on an empty patch
+    /// (the PatchRecovered or PatchUnreadable alert stands), the store fell back (bit 3). No
+    /// other is set.
     pub fn state_bits(&self) -> u32 {
+        use anyway_control_face::numbers::st;
+        let mut bits = 0;
         if self.store_mode() == Mode::Pinned {
-            1 << anyway_control_face::numbers::st::LOCKED
-        } else {
-            0
+            bits |= 1 << st::LOCKED;
         }
+        if self.health.alerts().iter().any(|a| {
+            matches!(
+                a.kind,
+                AlertKind::PatchRecovered | AlertKind::PatchUnreadable
+            )
+        }) {
+            bits |= 1 << st::STORE_FELL_BACK;
+        }
+        bits
     }
 
     /// When the core was opened (now_ms).
