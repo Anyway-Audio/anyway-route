@@ -69,7 +69,8 @@ pub struct History {
     written: u64,
     /// The last line kept for each subscription (0 = the engine), so that one repeated back to
     /// back is kept once.
-    last: BTreeMap<u32, String>,
+    /// Each subscription's last line, and who made it.
+    last: BTreeMap<u32, (Source, String)>,
     /// Who the next lines are made by: the engine itself unless an edit over AES70 is under way.
     source: Source,
 }
@@ -146,7 +147,8 @@ impl History {
         &self.ring
     }
 
-    /// Adds a line, unless it is the one this subscription's last line already says: None then.
+    /// Adds a line, unless this subscription's last line already says it, made by the same
+    /// source: None then.
     pub fn add(
         &mut self,
         unix_ms: u64,
@@ -160,11 +162,20 @@ impl History {
             .chars()
             .map(|c| if c.is_control() { '\u{FFFD}' } else { c })
             .collect();
-        if self.last.get(&subscription) == Some(&line) {
+        if self
+            .last
+            .get(&subscription)
+            .is_some_and(|(who, last)| *who == self.source && *last == line)
+        {
             return None;
         }
-        self.last.insert(subscription, line.clone());
-        let text = format!("{} [{subscription}] {line}\n", rfc3339(unix_ms));
+        self.last
+            .insert(subscription, (self.source.clone(), line.clone()));
+        let text = format!(
+            "{} [{subscription}] {line}{}\n",
+            rfc3339(unix_ms),
+            by(&self.source)
+        );
         if let Err(e) = self.write(text.as_bytes()) {
             self.file = None;
             self.push(
@@ -211,6 +222,35 @@ impl History {
     pub fn since(&self, seq: u64) -> Vec<Event> {
         self.ring.since(seq).map(Event::from).collect()
     }
+}
+
+/// Who made a line, as the log file says it after the line: nothing for the engine itself;
+/// else ` (by <name or kind> <principal> via <transport> from <peer>)`, the parts it has.
+/// Text from the network (a session's name) is sanitised as the line is.
+fn by(source: &Source) -> String {
+    if *source == Source::device() {
+        return String::new();
+    }
+    let clean = |t: &str| -> String {
+        t.chars()
+            .map(|c| if c.is_control() { '\u{FFFD}' } else { c })
+            .collect()
+    };
+    let mut parts = vec![if source.name.is_empty() {
+        format!("a source of kind {}", source.kind)
+    } else {
+        format!("\"{}\"", clean(&source.name))
+    }];
+    if !source.principal.is_empty() {
+        parts.push(clean(&source.principal));
+    }
+    if source.via != 0 {
+        parts.push(format!("via {}", source.via));
+    }
+    if !source.peer.is_empty() {
+        parts.push(format!("from {}", clean(&source.peer)));
+    }
+    format!(" (by {})", parts.join(" "))
 }
 
 #[cfg(test)]
@@ -267,6 +307,35 @@ mod tests {
         h.add(1_700_000_000_123, 7, "hello");
         let text = std::fs::read_to_string(&f).unwrap();
         assert_eq!(text, "2023-11-14T22:13:20.123Z [7] hello\n");
+        std::fs::remove_file(&f).unwrap();
+    }
+
+    #[test]
+    fn the_same_line_by_another_source_is_kept_and_the_log_says_who() {
+        let f =
+            std::env::temp_dir().join(format!("anyway-route-hist-who-{}.log", std::process::id()));
+        let _ = std::fs::remove_file(&f);
+        let mut h = History::new(Some(&f));
+        assert!(h.add(1_700_000_000_123, 7, "disabled").is_some());
+        // The same words by the same source: one line.
+        assert!(h.add(1_700_000_000_124, 7, "disabled").is_none());
+        // By a controller: a line of its own, which the log says it made.
+        h.set_source(Source {
+            kind: 2,
+            principal: "00112233aabbccdd".into(),
+            name: "desk\nx".into(),
+            via: 1,
+            peer: "192.0.2.9:50000".into(),
+        });
+        assert!(h.add(1_700_000_000_125, 7, "disabled").is_some());
+        assert!(h.add(1_700_000_000_126, 7, "disabled").is_none());
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert_eq!(
+            text,
+            "2023-11-14T22:13:20.123Z [7] disabled\n\
+             2023-11-14T22:13:20.125Z [7] disabled \
+             (by \"desk\u{FFFD}x\" 00112233aabbccdd via 1 from 192.0.2.9:50000)\n"
+        );
         std::fs::remove_file(&f).unwrap();
     }
 
