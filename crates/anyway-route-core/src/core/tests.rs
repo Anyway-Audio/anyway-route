@@ -1324,6 +1324,44 @@ fn a_send_edit_is_a_notice_and_the_unknown_send_is_refused() {
 }
 
 #[test]
+fn outputs_are_set_only_while_empty_and_saved() {
+    let d = Dir::new("outputs");
+    let mut c = open_sends(&d, 0);
+    c.patch.outputs.clear();
+    assert_eq!(c.set_outputs(1_000, vec![]), Ok(()));
+    c.set_outputs(1_000, vec!["Out 1".into(), "Out 2".into()])
+        .unwrap();
+    assert_eq!(saved(&d).outputs, vec!["Out 1", "Out 2"]);
+    assert_eq!(
+        c.set_outputs(1_000, vec!["Other".into()]),
+        Err(PatchError::OutputsFixed.into())
+    );
+    // The same names again change nothing.
+    assert_eq!(
+        c.set_outputs(1_000, vec!["Out 1".into(), "Out 2".into()]),
+        Ok(())
+    );
+    let said: Vec<String> = c.history().since(0).into_iter().map(|e| e.line).collect();
+    assert!(
+        said.iter().any(|l| l.contains("2 outputs; saved")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn outputs_are_not_taken_into_a_pinned_patch() {
+    let d = Dir::new("outputs-pinned");
+    drop(open_in(&d, Mode::Normal));
+    let mut c = open_in(&d, Mode::Pinned);
+    c.patch.outputs.clear();
+    assert_eq!(
+        c.set_outputs(1_000, vec!["Out 1".into()]),
+        Err(Refused::Pinned)
+    );
+    assert!(c.patch().outputs.is_empty());
+}
+
+#[test]
 fn inputs_are_set_only_while_empty_and_the_input_device_is_saved() {
     let d = Dir::new("inputs");
     let mut c = open_sends(&d, 0);

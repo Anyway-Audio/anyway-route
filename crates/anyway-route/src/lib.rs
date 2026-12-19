@@ -7,6 +7,8 @@
 
 pub use anyway_route_core as core;
 
+pub mod alsa_quiet;
+pub mod backoff;
 pub mod discover;
 pub mod engine;
 pub mod runner;

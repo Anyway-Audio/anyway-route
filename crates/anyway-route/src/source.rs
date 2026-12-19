@@ -39,6 +39,7 @@ pub struct DeviceSource(pub Input);
 impl DeviceSource {
     /// Opens the default input device, or the one `device_name_part` names.
     pub fn open(device_name_part: Option<&str>) -> Result<DeviceSource, String> {
+        crate::alsa_quiet::quiet_this_thread();
         Input::open(device_name_part)
             .map(DeviceSource)
             .map_err(|e| e.to_string())
