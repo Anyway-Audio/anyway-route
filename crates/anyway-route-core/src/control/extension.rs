@@ -22,6 +22,8 @@ use super::sending::{self, destination};
 use super::transport::refused;
 use super::Clock;
 use crate::dropouts::Counts;
+use crate::event_log::{LogEvent, EVENT_LOG_VERSION};
+use crate::health::{identity_text, Alert, Grade};
 use crate::history::Event;
 use crate::network::{ClockRole, ClockState, Timestamping};
 use crate::patch::{SendStream, Subscription};
@@ -64,7 +66,36 @@ pub const GET_CLOCK: MethodId = MethodId {
 };
 /// Raised when the clock changes in more than its offset's and jitter's values.
 pub const PROP_CLOCK: PropertyId = PropertyId { level: 3, index: 8 };
+/// GetAlerts(): the alerts raised now. Class version 4, Provisional.
+pub const GET_ALERTS: MethodId = MethodId {
+    level: 3,
+    index: 11,
+};
+/// Raised when an alert is raised or cleared.
+pub const PROP_ALERTS: PropertyId = PropertyId { level: 3, index: 9 };
+/// GetHealth(): the clock's and each subscription's health. Class version 4, Provisional.
+pub const GET_HEALTH: MethodId = MethodId {
+    level: 3,
+    index: 12,
+};
+/// Read by GetHealth; never raised (it moves every second).
+pub const PROP_HEALTH: PropertyId = PropertyId {
+    level: 3,
+    index: 10,
+};
+/// GetClockHistory(count): the clock's points, newest first. Class version 4, Provisional.
+pub const GET_CLOCK_HISTORY: MethodId = MethodId {
+    level: 3,
+    index: 13,
+};
+/// GetEvents(count): the event log, newest first. Class version 4, Provisional.
+pub const GET_EVENTS: MethodId = MethodId {
+    level: 3,
+    index: 14,
+};
 pub const EVENT_HISTORY_ADDED: EventId = EventId { level: 3, index: 1 };
+/// One event of the event log, each time one is added. Class version 4, Provisional.
+pub const EVENT_EVENT_ADDED: EventId = EventId { level: 3, index: 2 };
 /// OcaRoot's SetLabel, refused: the extension's label is its role.
 const SET_LABEL: MethodId = MethodId { level: 2, index: 2 };
 /// The most one GetHistory answer carries, encoded: the newest lines that fit.
@@ -281,6 +312,74 @@ static CLOCK: StructDesc = StructDesc {
     ],
 };
 
+static ALERT: StructDesc = StructDesc {
+    name: "AnywayRouteAlert",
+    fields: &[
+        u64_field("Sequence"),
+        field("Kind", TypeDesc::U8),
+        field("Level", TypeDesc::U8),
+        field("EndpointID", TypeDesc::U32),
+        u64_field("Since"),
+        string_field("Text"),
+    ],
+};
+
+static LINK_HEALTH: StructDesc = StructDesc {
+    name: "AnywayRouteLinkHealth",
+    fields: &[
+        field("EndpointID", TypeDesc::U32),
+        field("Grade", TypeDesc::U8),
+        field("Known", TypeDesc::BitSet),
+        u64_field("Lost"),
+        u64_field("Late"),
+        u64_field("Resyncs"),
+        u64_field("MissingSeconds"),
+        field("Headroom", TypeDesc::F32),
+        u64_field("MissingTotal"),
+    ],
+};
+
+static HEALTH: StructDesc = StructDesc {
+    name: "AnywayRouteHealth",
+    fields: &[
+        field("Known", TypeDesc::BitSet),
+        field("PathDelay", TypeDesc::I64),
+        field("OffsetMin", TypeDesc::I64),
+        field("OffsetMax", TypeDesc::I64),
+        field("JitterMin", TypeDesc::I64),
+        field("JitterMax", TypeDesc::I64),
+        u64_field("LeaderChanges"),
+        field("Links", TypeDesc::List(&TypeDesc::Struct(&LINK_HEALTH))),
+    ],
+};
+
+static CLOCK_POINT: StructDesc = StructDesc {
+    name: "AnywayRouteClockPoint",
+    fields: &[
+        u64_field("Time"),
+        field("Role", TypeDesc::U8),
+        field("Locked", TypeDesc::Bool),
+        field("Known", TypeDesc::BitSet),
+        field("Offset", TypeDesc::I64),
+        field("PathDelay", TypeDesc::I64),
+        field("Jitter", TypeDesc::I64),
+        string_field("Leader"),
+    ],
+};
+
+static LOG_EVENT: StructDesc = StructDesc {
+    name: "AnywayRouteEvent",
+    fields: &[
+        u64_field("Sequence"),
+        u64_field("Time"),
+        field("Version", TypeDesc::U8),
+        field("Kind", TypeDesc::U16),
+        field("EndpointID", TypeDesc::U32),
+        string_field("Source"),
+        string_field("Text"),
+    ],
+};
+
 static HISTORY_LINE: StructDesc = StructDesc {
     name: "AnywayRouteHistoryLine",
     fields: &[
@@ -307,7 +406,7 @@ static HISTORY_LINE: StructDesc = StructDesc {
 pub static ANYWAY_ROUTE_SUBSCRIPTIONS: ClassInfo = ClassInfo {
     name: "AnywayRouteSubscriptions",
     class_id: &CLASS_ID,
-    version: 3,
+    version: 4,
     parent: Some(&OCA_AGENT),
     is_abstract: false,
     deprecated: false,
@@ -429,6 +528,37 @@ pub static ANYWAY_ROUTE_SUBSCRIPTIONS: ClassInfo = ClassInfo {
             alias_of: None,
             getter: Some(Getter {
                 method: GET_CLOCK,
+                value: 0,
+                min: None,
+                max: None,
+            }),
+            setter: None,
+        },
+        PropertyInfo {
+            name: "Alerts",
+            id: PROP_ALERTS,
+            type_name: "Vec<AnywayRouteAlert>",
+            ty: TypeDesc::List(&TypeDesc::Struct(&ALERT)),
+            deprecated: false,
+            alias_of: None,
+            getter: Some(Getter {
+                method: GET_ALERTS,
+                value: 0,
+                min: None,
+                max: None,
+            }),
+            setter: None,
+        },
+        PropertyInfo {
+            name: "Health",
+            id: PROP_HEALTH,
+            type_name: "AnywayRouteHealth",
+            ty: TypeDesc::Struct(&HEALTH),
+            deprecated: false,
+            alias_of: None,
+            // Read by GetHealth; not raised.
+            getter: Some(Getter {
+                method: GET_HEALTH,
                 value: 0,
                 min: None,
                 max: None,
@@ -573,15 +703,81 @@ pub static ANYWAY_ROUTE_SUBSCRIPTIONS: ClassInfo = ClassInfo {
             deprecated: false,
             alias_of: None,
         },
+        MethodInfo {
+            name: "GetAlerts",
+            id: GET_ALERTS,
+            inputs: &[],
+            outputs: &[ParamInfo {
+                name: "Alerts",
+                type_name: "Vec<AnywayRouteAlert>",
+                ty: TypeDesc::List(&TypeDesc::Struct(&ALERT)),
+            }],
+            deprecated: false,
+            alias_of: None,
+        },
+        MethodInfo {
+            name: "GetHealth",
+            id: GET_HEALTH,
+            inputs: &[],
+            outputs: &[ParamInfo {
+                name: "Health",
+                type_name: "AnywayRouteHealth",
+                ty: TypeDesc::Struct(&HEALTH),
+            }],
+            deprecated: false,
+            alias_of: None,
+        },
+        MethodInfo {
+            name: "GetClockHistory",
+            id: GET_CLOCK_HISTORY,
+            inputs: &[ParamInfo {
+                name: "Count",
+                type_name: "u16",
+                ty: TypeDesc::U16,
+            }],
+            outputs: &[ParamInfo {
+                name: "Points",
+                type_name: "Vec<AnywayRouteClockPoint>",
+                ty: TypeDesc::List(&TypeDesc::Struct(&CLOCK_POINT)),
+            }],
+            deprecated: false,
+            alias_of: None,
+        },
+        MethodInfo {
+            name: "GetEvents",
+            id: GET_EVENTS,
+            inputs: &[ParamInfo {
+                name: "Count",
+                type_name: "u16",
+                ty: TypeDesc::U16,
+            }],
+            outputs: &[ParamInfo {
+                name: "Events",
+                type_name: "Vec<AnywayRouteEvent>",
+                ty: TypeDesc::List(&TypeDesc::Struct(&LOG_EVENT)),
+            }],
+            deprecated: false,
+            alias_of: None,
+        },
     ],
-    events: &[EventInfo {
-        name: "HistoryAdded",
-        id: EVENT_HISTORY_ADDED,
-        data_type_name: "AnywayRouteHistoryLine",
-        data: TypeDesc::Struct(&HISTORY_LINE),
-        deprecated: false,
-        alias_of: None,
-    }],
+    events: &[
+        EventInfo {
+            name: "HistoryAdded",
+            id: EVENT_HISTORY_ADDED,
+            data_type_name: "AnywayRouteHistoryLine",
+            data: TypeDesc::Struct(&HISTORY_LINE),
+            deprecated: false,
+            alias_of: None,
+        },
+        EventInfo {
+            name: "EventAdded",
+            id: EVENT_EVENT_ADDED,
+            data_type_name: "AnywayRouteEvent",
+            data: TypeDesc::Struct(&LOG_EVENT),
+            deprecated: false,
+            alias_of: None,
+        },
+    ],
 };
 
 /// One subscription's fine state, as GetStates and the States property carry it.
@@ -726,6 +922,222 @@ pub struct HistoryEntry {
     /// The subscription it is about; 0 = the engine.
     pub endpoint: u32,
     pub line: String,
+}
+
+/// One alert raised, as GetAlerts and the Alerts property carry it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AlertEntry {
+    pub seq: u64,
+    /// 1 clock unlocked, 2 leader changed, 3 silence, 4 sync lost, 5 resyncing, 6 margin low.
+    pub kind: u8,
+    /// 1 warn, 2 fail.
+    pub level: u8,
+    /// The subscription; 0 = the engine.
+    pub endpoint: u32,
+    /// When it was raised, in milliseconds since 1970.
+    pub since_unix_ms: u64,
+    pub text: String,
+}
+
+/// One subscription's health, in GetHealth. A field whose bit in `known` is clear reads 0.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LinkHealthEntry {
+    pub endpoint: u32,
+    /// 0 off (disabled), 1 OK, 2 warn, 3 fail; 0 too before its first point.
+    pub grade: u8,
+    /// 1 headroom.
+    pub known: u16,
+    /// Over the last minute.
+    pub lost: u64,
+    pub late: u64,
+    pub resyncs: u64,
+    pub missing_seconds: u64,
+    /// The tightest over the last 10 s, in ms.
+    pub headroom_ms: f32,
+    /// Times it went missing since the engine started.
+    pub missing_total: u64,
+}
+
+/// The health, as GetHealth carries it. A field whose bit in `known` is clear reads 0.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HealthEntry {
+    /// 1 path delay, 2 offset range, 4 jitter range.
+    pub known: u16,
+    pub path_delay_ns: i64,
+    pub offset_min_ns: i64,
+    pub offset_max_ns: i64,
+    pub jitter_min_ns: i64,
+    pub jitter_max_ns: i64,
+    pub leader_changes: u64,
+    /// One per subscription, in the order of GetStates.
+    pub links: Vec<LinkHealthEntry>,
+}
+
+/// One point of the clock's history, in GetClockHistory.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ClockPointEntry {
+    pub unix_ms: u64,
+    /// As the clock state's.
+    pub role: u8,
+    pub locked: bool,
+    /// 1 offset, 2 path delay, 4 jitter, 8 leader.
+    pub known: u16,
+    pub offset_ns: i64,
+    pub path_delay_ns: i64,
+    pub jitter_ns: i64,
+    pub leader: String,
+}
+
+/// One event of the event log, as GetEvents and the EventAdded event carry it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EventEntry {
+    pub seq: u64,
+    pub unix_ms: u64,
+    /// The version of the kinds' numbering (`event_log::EVENT_LOG_VERSION`).
+    pub version: u8,
+    /// 1 engine started, 2 engine stopping, 3 route changed, 4 leader changed, 5 alert raised,
+    /// 6 alert cleared (version 1).
+    pub kind: u16,
+    pub endpoint: u32,
+    /// Who made it: `aes70`, `patch-file`, `engine`.
+    pub source: String,
+    pub text: String,
+}
+
+impl Encode for AlertEntry {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.seq.encode(out)?;
+        self.kind.encode(out)?;
+        self.level.encode(out)?;
+        self.endpoint.encode(out)?;
+        self.since_unix_ms.encode(out)?;
+        self.text.encode(out)
+    }
+}
+
+impl Decode for AlertEntry {
+    fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(AlertEntry {
+            seq: Decode::decode(r)?,
+            kind: Decode::decode(r)?,
+            level: Decode::decode(r)?,
+            endpoint: Decode::decode(r)?,
+            since_unix_ms: Decode::decode(r)?,
+            text: Decode::decode(r)?,
+        })
+    }
+}
+
+impl Encode for LinkHealthEntry {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.endpoint.encode(out)?;
+        self.grade.encode(out)?;
+        self.known.encode(out)?;
+        self.lost.encode(out)?;
+        self.late.encode(out)?;
+        self.resyncs.encode(out)?;
+        self.missing_seconds.encode(out)?;
+        self.headroom_ms.encode(out)?;
+        self.missing_total.encode(out)
+    }
+}
+
+impl Decode for LinkHealthEntry {
+    fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(LinkHealthEntry {
+            endpoint: Decode::decode(r)?,
+            grade: Decode::decode(r)?,
+            known: Decode::decode(r)?,
+            lost: Decode::decode(r)?,
+            late: Decode::decode(r)?,
+            resyncs: Decode::decode(r)?,
+            missing_seconds: Decode::decode(r)?,
+            headroom_ms: Decode::decode(r)?,
+            missing_total: Decode::decode(r)?,
+        })
+    }
+}
+
+impl Encode for HealthEntry {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.known.encode(out)?;
+        self.path_delay_ns.encode(out)?;
+        self.offset_min_ns.encode(out)?;
+        self.offset_max_ns.encode(out)?;
+        self.jitter_min_ns.encode(out)?;
+        self.jitter_max_ns.encode(out)?;
+        self.leader_changes.encode(out)?;
+        self.links.encode(out)
+    }
+}
+
+impl Decode for HealthEntry {
+    fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(HealthEntry {
+            known: Decode::decode(r)?,
+            path_delay_ns: Decode::decode(r)?,
+            offset_min_ns: Decode::decode(r)?,
+            offset_max_ns: Decode::decode(r)?,
+            jitter_min_ns: Decode::decode(r)?,
+            jitter_max_ns: Decode::decode(r)?,
+            leader_changes: Decode::decode(r)?,
+            links: Decode::decode(r)?,
+        })
+    }
+}
+
+impl Encode for ClockPointEntry {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.unix_ms.encode(out)?;
+        self.role.encode(out)?;
+        self.locked.encode(out)?;
+        self.known.encode(out)?;
+        self.offset_ns.encode(out)?;
+        self.path_delay_ns.encode(out)?;
+        self.jitter_ns.encode(out)?;
+        self.leader.encode(out)
+    }
+}
+
+impl Decode for ClockPointEntry {
+    fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(ClockPointEntry {
+            unix_ms: Decode::decode(r)?,
+            role: Decode::decode(r)?,
+            locked: Decode::decode(r)?,
+            known: Decode::decode(r)?,
+            offset_ns: Decode::decode(r)?,
+            path_delay_ns: Decode::decode(r)?,
+            jitter_ns: Decode::decode(r)?,
+            leader: Decode::decode(r)?,
+        })
+    }
+}
+
+impl Encode for EventEntry {
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.seq.encode(out)?;
+        self.unix_ms.encode(out)?;
+        self.version.encode(out)?;
+        self.kind.encode(out)?;
+        self.endpoint.encode(out)?;
+        self.source.encode(out)?;
+        self.text.encode(out)
+    }
+}
+
+impl Decode for EventEntry {
+    fn decode(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(EventEntry {
+            seq: Decode::decode(r)?,
+            unix_ms: Decode::decode(r)?,
+            version: Decode::decode(r)?,
+            kind: Decode::decode(r)?,
+            endpoint: Decode::decode(r)?,
+            source: Decode::decode(r)?,
+            text: Decode::decode(r)?,
+        })
+    }
 }
 
 impl Encode for StateEntry {
@@ -1092,12 +1504,7 @@ pub fn clock_entry(c: &ClockState) -> ClockEntry {
     use clock_known as k;
     let mut e = ClockEntry {
         domain: c.domain,
-        role: match c.role {
-            ClockRole::None => 0,
-            ClockRole::Leading => 1,
-            ClockRole::Following => 2,
-            ClockRole::Alone => 3,
-        },
+        role: role_number(c.role),
         locked: c.locked,
         ..ClockEntry::default()
     };
@@ -1147,6 +1554,131 @@ pub(super) fn clock(core: &dyn Host) -> ClockEntry {
     core.clock()
         .map(clock_entry)
         .unwrap_or_else(|| clock_entry(&ClockState::none(0)))
+}
+
+fn role_number(r: ClockRole) -> u8 {
+    match r {
+        ClockRole::None => 0,
+        ClockRole::Leading => 1,
+        ClockRole::Following => 2,
+        ClockRole::Alone => 3,
+    }
+}
+
+/// The alerts raised now, oldest first.
+pub(super) fn alerts(core: &dyn Host) -> Vec<AlertEntry> {
+    core.health()
+        .map(|h| h.alerts().iter().map(alert_entry).collect())
+        .unwrap_or_default()
+}
+
+pub fn alert_entry(a: &Alert) -> AlertEntry {
+    AlertEntry {
+        seq: a.seq,
+        kind: a.kind.number(),
+        level: a.level().number(),
+        endpoint: a.endpoint,
+        since_unix_ms: a.since_unix_ms,
+        text: a.text.clone(),
+    }
+}
+
+/// The health: the clock's summary, and one entry per subscription in the patch's order.
+pub(super) fn health(core: &dyn Host) -> HealthEntry {
+    let Some(h) = core.health() else {
+        return HealthEntry::default();
+    };
+    let c = h.clock_summary();
+    let mut e = HealthEntry {
+        leader_changes: c.leader_changes,
+        ..HealthEntry::default()
+    };
+    if let Some(d) = c.path_delay_ns {
+        e.known |= 1;
+        e.path_delay_ns = d;
+    }
+    if let Some((lo, hi)) = c.offset_range_ns {
+        e.known |= 2;
+        (e.offset_min_ns, e.offset_max_ns) = (lo, hi);
+    }
+    if let Some((lo, hi)) = c.jitter_range_ns {
+        e.known |= 4;
+        (e.jitter_min_ns, e.jitter_max_ns) = (lo, hi);
+    }
+    e.links = core
+        .patch()
+        .subscriptions
+        .iter()
+        .map(|s| {
+            let l = h.link_summary(s.id).unwrap_or_default();
+            LinkHealthEntry {
+                endpoint: s.id,
+                grade: l.grade.map_or(0, Grade::number),
+                known: u16::from(l.headroom_ms.is_some()),
+                lost: l.lost,
+                late: l.late,
+                resyncs: l.resyncs,
+                missing_seconds: l.missing_s,
+                headroom_ms: l.headroom_ms.unwrap_or(0.0) as f32,
+                missing_total: l.missing_total,
+            }
+        })
+        .collect();
+    e
+}
+
+/// Up to `count` points of the clock's history, newest first.
+fn clock_history(core: &dyn Host, count: u16) -> Vec<ClockPointEntry> {
+    let Some(h) = core.health() else {
+        return Vec::new();
+    };
+    h.clock_history()
+        .take(usize::from(count))
+        .map(|p| {
+            let mut e = ClockPointEntry {
+                unix_ms: p.unix_ms,
+                role: role_number(p.role),
+                locked: p.locked,
+                ..ClockPointEntry::default()
+            };
+            if let Some(v) = p.offset_ns {
+                e.known |= 1;
+                e.offset_ns = v;
+            }
+            if let Some(v) = p.path_delay_ns {
+                e.known |= 2;
+                e.path_delay_ns = v;
+            }
+            if let Some(v) = p.jitter_ns {
+                e.known |= 4;
+                e.jitter_ns = v;
+            }
+            if let Some(l) = &p.leader {
+                e.known |= 8;
+                e.leader = identity_text(l);
+            }
+            e
+        })
+        .collect()
+}
+
+pub fn event_entry(e: &LogEvent) -> EventEntry {
+    EventEntry {
+        seq: e.seq,
+        unix_ms: e.unix_ms,
+        version: EVENT_LOG_VERSION,
+        kind: e.kind.number(),
+        endpoint: e.endpoint,
+        source: e.source.as_str().to_string(),
+        text: e.kind.text(),
+    }
+}
+
+/// Up to `count` events, newest first.
+fn events(core: &dyn Host, count: u16) -> Vec<EventEntry> {
+    core.events()
+        .map(|l| l.newest(usize::from(count)).map(event_entry).collect())
+        .unwrap_or_default()
 }
 
 /// Every subscription's counts; one never counted reads all zero.
@@ -1204,6 +1736,7 @@ pub(super) struct Shown {
     pub seen: Option<Vec<StreamSeenEntry>>,
     pub engines: Option<Vec<EngineEntry>>,
     pub clock: Option<ClockEntry>,
+    pub alerts: Option<Vec<AlertEntry>>,
 }
 
 impl Shown {
@@ -1215,6 +1748,7 @@ impl Shown {
             seen: Some(streams_seen(core)),
             engines: Some(engines(core)),
             clock: Some(clock(core)),
+            alerts: Some(alerts(core)),
         }
     }
 }
@@ -1230,6 +1764,8 @@ pub struct Extension {
     told: Shown,
     /// The sequence number of the last history line raised.
     told_seq: u64,
+    /// The sequence number of the last event of the event log raised.
+    told_event: u64,
     /// Asks for an announce at once (see `serve`); None until served.
     wake: Option<Waker>,
 }
@@ -1247,6 +1783,7 @@ impl Extension {
             access,
             told,
             told_seq: 0,
+            told_event: 0,
             wake: None,
         }
     }
@@ -1261,8 +1798,18 @@ impl Extension {
         self.told_seq
     }
 
+    /// The sequence number of the last event announced.
+    pub(super) fn told_event(&self) -> u64 {
+        self.told_event
+    }
+
     /// Raises what changed since it was last told: called by announce, outside the core's lock.
-    pub(super) fn tell(&mut self, cx: &mut Context<'_>, shown: Shown, lines: Vec<HistoryEntry>) {
+    pub(super) fn tell(
+        &mut self,
+        cx: &mut Context<'_>,
+        shown: Shown,
+        (lines, events): (Vec<HistoryEntry>, Vec<EventEntry>),
+    ) {
         if let Some(states) = shown
             .states
             .filter(|s| self.told.states.as_ref() != Some(s))
@@ -1296,9 +1843,20 @@ impl Extension {
             cx.property_changed(PROP_CLOCK, &clock);
             self.told.clock = Some(clock);
         }
+        if let Some(alerts) = shown
+            .alerts
+            .filter(|a| self.told.alerts.as_ref() != Some(a))
+        {
+            cx.property_changed(PROP_ALERTS, &alerts);
+            self.told.alerts = Some(alerts);
+        }
         for line in lines {
             cx.event(EVENT_HISTORY_ADDED, &line);
             self.told_seq = self.told_seq.max(line.seq);
+        }
+        for event in events {
+            cx.event(EVENT_EVENT_ADDED, &event);
+            self.told_event = self.told_event.max(event.seq);
         }
     }
 }
@@ -1428,6 +1986,30 @@ impl Object for Extension {
                     .map_err(|_| OcaStatus::ParameterError)?;
                 let clock = clock(&*lock(&self.core));
                 output(out, &clock)
+            }
+            GET_ALERTS => {
+                <() as Params>::decode_params(param_count, params)
+                    .map_err(|_| OcaStatus::ParameterError)?;
+                let alerts = alerts(&*lock(&self.core));
+                output(out, &alerts)
+            }
+            GET_HEALTH => {
+                <() as Params>::decode_params(param_count, params)
+                    .map_err(|_| OcaStatus::ParameterError)?;
+                let health = health(&*lock(&self.core));
+                output(out, &health)
+            }
+            GET_CLOCK_HISTORY => {
+                let (count,) = <(u16,) as Params>::decode_params(param_count, params)
+                    .map_err(|_| OcaStatus::ParameterError)?;
+                let points = clock_history(&*lock(&self.core), count);
+                output(out, &points)
+            }
+            GET_EVENTS => {
+                let (count,) = <(u16,) as Params>::decode_params(param_count, params)
+                    .map_err(|_| OcaStatus::ParameterError)?;
+                let events = events(&*lock(&self.core), count);
+                output(out, &events)
             }
             SET_LABEL => Err(OcaStatus::NotImplemented),
             _ if method.level == 3 => Err(OcaStatus::BadMethod),

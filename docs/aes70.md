@@ -438,7 +438,7 @@ sets them.
 ## Anyway Route: the extension
 
 What the standard class has no place for is in one extension class, **AnywayRouteSubscriptions**
-(class version 3: version 1 held only GetStates, GetHistory, States and HistoryAdded, whose IDs are unchanged; the members for sends, device states and counters, marked version 2 below, came after it, and no release was tagged with a version 1 that had GetCounters; the members for what the engine sees on the network, marked version 3, came after version 2), derived
+(class version 4: version 1 held only GetStates, GetHistory, States and HistoryAdded, whose IDs are unchanged; the members for sends, device states and counters, marked version 2 below, came after it, and no release was tagged with a version 1 that had GetCounters; the members for what the engine sees on the network, marked version 3, came after version 2; the members for health, alerts and the event log, marked version 4, came after version 3), derived
 from OcaAgent (it also answers GetLabel "Anyway Route", GetOwner and GetPath). Its class ID is
 OcaAgent's, `1.2`, followed by the proprietary fields `65535`, the organisation ID in two
 fields, and `1` (see "Provisional", below). Values are in OCP.1's encoding: big-endian
@@ -466,7 +466,14 @@ its role, "Anyway Route".
 | Property 3.7 | WebURL | Read with GetWebURL. Read-only, and never raised: it is set each time the AES70 server starts, and stays the same while the server runs (class version 3) |
 | Method 3.10 | GetClock() | The engine's PTP clock in its domain (`--domain`): one clock state (class version 3) |
 | Property 3.8 | Clock | Read with GetClock. Read-only; raised as PropertyChanged, with the GetClock value, when anything in it changes but the offset's and the jitter's values (they move with every measurement: a controller reads them when it wants them; a change in whether each is known is raised) (class version 3) |
+| Method 3.11 | GetAlerts() | A list of alerts: those raised now, oldest first (class version 4; see "Health and alerts", below) |
+| Property 3.9 | Alerts | Raised as PropertyChanged, with the GetAlerts list, when an alert is raised or cleared (class version 4) |
+| Method 3.12 | GetHealth() | The health: the clock's, and one link health per subscription in the order of GetStates (class version 4) |
+| Property 3.10 | Health | Read with GetHealth. Read-only, and never raised: it moves every second (class version 4) |
+| Method 3.13 | GetClockHistory(count: u16) | A list of up to count clock points, newest first: one a second, the last 300 (class version 4) |
+| Method 3.14 | GetEvents(count: u16) | A list of up to count events of the event log, newest first (class version 4; see "The event log", below) |
 | Event 3.1 | HistoryAdded | One history line, each time one is added |
+| Event 3.2 | EventAdded | One event of the event log, each time one is added (class version 4) |
 
 A state:
 
@@ -637,6 +644,187 @@ was started with `--no-web` or its default port 8080 was taken, and when the lis
 A server that stopped (its listener failed) is started again by the engine, and may then be
 bound to another port (with `--web 0`); every session ended with the server that stopped, so
 the WebURL is never raised: a controller reads it again when it connects again.
+
+### Health and alerts (class version 4)
+
+The engine keeps a short history, a point a second for the last 5 minutes (300 points), of its
+PTP clock (role, lock, offset, path delay, jitter, the leader followed) and of each subscription
+(lost, late and resyncs in that second, whether it was missing, and its tightest headroom). The
+rings are allocated once per clock and per subscription; nothing is kept per packet, the counts
+are the ones its sessions keep (GetCounters). From them it raises **alerts**, each with
+hysteresis: raised only once its condition has held for the time given, cleared only once the
+opposite has held for the time given, so a condition that comes and goes stays raised. By this
+**provisional** rule (times as sampled, so up to a second longer):
+
+| Kind | Level | Raised when | Cleared when |
+|---|---|---|---|
+| 1 clock unlocked | fail | a PTP clock runs (role 1, 2 or 3) and is not locked for 10 s | locked, or no clock running, for 10 s |
+| 2 leader changed | warn | the leader followed changes from one known leader to another (the text says from and to) | no further change for 60 s |
+| 3 silence | fail | an enabled subscription is missing (no packet for 2 s) for 5 s | receiving for 5 s; at once when it is disabled or removed |
+| 4 sync lost | warn | flag 4 (clock holdover: the PTP lock it is timed by is gone) for 2 s | the flag down for 10 s |
+| 5 resyncing | warn | flag 512 is set (see "Resyncing": that rule has its own hysteresis) | the flag is cleared |
+| 6 margin low | warn | receiving, and the headroom under 1 ms in every second for 3 s | 2 ms or more in every second for 10 s; at once when it stops receiving |
+
+The **headroom** is a second's tightest margin (between the newest frame received and the
+furthest frame a block needed) plus the reach of the player's resampler: how much later the
+packets could have come before silence was played. A second with no block played moves the
+margin alert neither way.
+
+Each alert raised and cleared is said in the history (`alert: <text>`, `alert cleared: <text>`)
+and in the event log, and raises the Alerts property. The transport's endpoint states and the
+device manager's operational state do not change with them.
+
+An alert (one entry of GetAlerts):
+
+| Field | Type | Meaning |
+|---|---|---|
+| Sequence | u64 | Rises by one for each alert raised |
+| Kind | u8 | As the table above |
+| Level | u8 | 1 warn, 2 fail |
+| Endpoint ID | u32 | The subscription; 0 = the engine (the clock's alerts) |
+| Since | u64 | When it was raised, in milliseconds since 1970 |
+| Text | string | For people: `silence: no packets`, `the PTP leader changed: from ... to ...` |
+
+The health (GetHealth):
+
+| Field | Type | Meaning |
+|---|---|---|
+| Known | u16 | 1 path delay, 2 offset range, 4 jitter range; a field whose bit is clear reads 0 |
+| Path delay | i64 | The mean path delay to the leader now, in nanoseconds (while following) |
+| Offset min, max | i64, i64 | The offset's range over the last minute, in nanoseconds |
+| Jitter min, max | i64, i64 | The jitter's range over the last minute, in nanoseconds |
+| Leader changes | u64 | Since the engine started |
+| Links | list | One link health per subscription, in the order of GetStates |
+
+A link health:
+
+| Field | Type | Meaning |
+|---|---|---|
+| Endpoint ID | u32 | The subscription |
+| Grade | u8 | 0 off (disabled, or no point taken yet), 1 OK, 2 warn, 3 fail |
+| Known | u16 | 1 headroom |
+| Lost, Late, Resyncs | u64 ×3 | Over the last minute |
+| Missing seconds | u64 | Seconds missing over the last minute |
+| Headroom | f32 | The tightest over the last 10 s, in milliseconds |
+| Missing total | u64 | Times it went missing since the engine started |
+
+The **grade**: fail with an alert of level fail on it, or in a state that plays nothing (missing,
+conflict, format mismatch, no output device, no outputs); warn with an alert of level warn, while
+found but not yet receiving, or with any loss, late packet or resync in the last 10 s; OK
+otherwise.
+
+A clock point (one entry of GetClockHistory): Time (u64, milliseconds since 1970), Role (u8, as
+the clock state's), Locked (boolean), Known (u16: 1 offset, 2 path delay, 4 jitter, 8 leader),
+Offset, Path delay and Jitter (i64 each, nanoseconds), Leader (string, the identity as in the
+clock state).
+
+What Anyway Stream 0.1.0-beta.3 gives: the path delay and the jitter while following and
+locked, the leader, the role and the lock; not the offset to the leader (see "A clock state"),
+so the offset range stays unknown.
+
+### The event log (class version 4)
+
+Beside the history (lines for people), the engine keeps an **event log**: the newest 256 typed,
+timestamped events, for a program to act on. Its kinds are numbered, and the numbering is
+versioned: each event carries the version it is written in, 1 for now. A later version only adds
+kinds, never renumbers or reuses one, so a controller that meets a kind it does not know shows
+the text and goes on. Version 1:
+
+| Kind | Endpoint | Source | Text (for people) |
+|---|---|---|---|
+| 1 engine started | 0 | `engine` | `engine started, version 0.1.0-alpha.1` |
+| 2 engine stopping | 0 | `engine` | `engine stopping` |
+| 3 route changed | the subscription or send | who made it | `subscription "Desk": added`; also removed, source set, channels mapped, enabled, disabled, renamed, second path added, second path removed, and `in the patch file` for each one read at start |
+| 4 leader changed | 0 | `engine` | `PTP leader changed from <identity> to <identity>` (`none` when none was known) |
+| 5 alert raised | the alert's | `engine` | `alert: <the alert's text>` |
+| 6 alert cleared | the alert's | `engine` | `alert cleared: <the alert's text>` |
+
+The **source** is opaque to a reader: `aes70` (a controller over AES70, the routing page
+among them: the engine does not yet tell a page's session from another controller's),
+`patch-file` (what the patch file held at start), `engine` (the engine's own doing). No user
+identity is kept; when control is authenticated, a source may name who.
+
+An event (one entry of GetEvents, and the EventAdded event's data):
+
+| Field | Type | Meaning |
+|---|---|---|
+| Sequence | u64 | Rises by one for each event |
+| Time | u64 | Milliseconds since 1970 |
+| Version | u8 | The version of the kinds' numbering: 1 |
+| Kind | u16 | As the table above |
+| Endpoint ID | u32 | The subscription or send it is about; 0 = the engine |
+| Source | string | `aes70`, `patch-file`, `engine` |
+| Text | string | For people |
+
+The log is in memory only, and starts afresh when the engine starts. The metrics (below) do not
+carry it.
+
+### Metrics
+
+With `--metrics <port>`, the engine serves its metrics in the Prometheus text format (version
+0.0.4) at `http://<--interface address>:<port>/metrics`. It is off unless asked for.
+
+**Why its own port.** The web listener of anyway-control-net 0.1.0-alpha.9 serves only a table
+of files fixed at start, so `/metrics` cannot be one of its paths; it is served beside it, under
+the same rules:
+
+- peers on loopback and on the subnet of the `--interface` address only (or link-local to
+  link-local), as `PeerFilter::LocalSubnets`; another peer's connection is closed unanswered;
+- every request's `Host` must be a private, link-local or loopback address, a `.local` name or
+  `localhost` (the rule against DNS rebinding), else 403;
+- a request with an `Origin` (a page's `fetch`) is 403: a scraper sends none;
+- read-only: `GET` and `HEAD` of `/metrics` only (another method 405, another path 404);
+- bounded: one request per connection, its head at most 4 KiB within 5 s, at most 4
+  connections at once.
+
+There is no login, as for control: anyone on the local network can read the metrics.
+
+**Names** follow Prometheus's conventions: the prefix `anyway_route_`, base units (seconds),
+`_total` on counters, `_info` on a series that carries only labels.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `anyway_route_info` | gauge | `version` | 1 |
+| `anyway_route_clock_role` | gauge | `role` (none, leading, following, alone) | 1 for the role now, 0 for the others |
+| `anyway_route_clock_locked` | gauge | | 1 when it has a time to give |
+| `anyway_route_clock_domain` | gauge | | The PTP domain |
+| `anyway_route_clock_offset_seconds` | gauge | | Only when known |
+| `anyway_route_clock_path_delay_seconds` | gauge | | Only when known (following) |
+| `anyway_route_clock_jitter_seconds` | gauge | | Only when known (following and locked) |
+| `anyway_route_clock_leader_changes_total` | counter | | |
+| `anyway_route_subscription_enabled` | gauge | `subscription` | |
+| `anyway_route_subscription_state` | gauge | `subscription`, `state` | 1, for the fine state now (disabled, missing, found, receiving, conflict, format_mismatch, no_output_device, no_outputs) |
+| `anyway_route_subscription_grade` | gauge | `subscription` | 0 off, 1 OK, 2 warn, 3 fail |
+| `anyway_route_subscription_packets_received_total`, `_lost_total`, `_late_total`, `_reordered_total` | counter | `subscription` | Since the engine started |
+| `anyway_route_subscription_resyncs_total`, `_dropouts_total`, `_dropout_seconds_total`, `_missing_total` | counter | `subscription` | Since the engine started |
+| `anyway_route_subscription_headroom_seconds` | gauge | `subscription` | The tightest over the last 10 s, when known |
+| `anyway_route_send_sending` | gauge | `send` | 1 while sending |
+| `anyway_route_send_packets_sent` | gauge | `send` | Since it was last opened, as of its last report |
+| `anyway_route_alerts` | gauge | `kind`, `level` | Alerts raised now |
+| `anyway_route_alerts_raised_total` | counter | `kind` | Since the engine started |
+| `anyway_route_healthy` | gauge | | 1 when no alert of level fail is raised |
+
+**Labels carry no private data by default**: a subscription or send is labelled by its endpoint
+number (`subscription="3"`), never by its stream name, which people often write their own names
+into; the PTP leader's clock identity, often made from a network card's hardware address, is
+left out. `--metrics-names` adds `anyway_route_subscription_info{subscription,name}`,
+`anyway_route_send_info{send,name}` and `anyway_route_clock_leader_info{leader}`, to join on.
+
+Suggested Prometheus alerting rules, matching the engine's own:
+
+```yaml
+groups:
+  - name: anyway-route
+    rules:
+      - alert: AnywayRouteUnhealthy
+        expr: anyway_route_healthy == 0
+        for: 30s
+      - alert: AnywayRouteClockUnlocked
+        expr: anyway_route_clock_locked == 0 and anyway_route_clock_role{role="none"} == 0
+        for: 30s
+      - alert: AnywayRouteLoss
+        expr: increase(anyway_route_subscription_packets_lost_total[5m]) > 0
+```
 
 ### Resyncing
 
@@ -880,6 +1068,11 @@ settles them. They may change:
 - the extension's method 3.9 GetWebURL and property 3.7 WebURL (class version 3): http://, the address and port the web listener is bound to, then /; empty with --no-web, when the default port 8080 was taken, and when bound to 0.0.0.0; set at each start of the AES70 server; never raised
 - a stream seen is the engine's own when its session id is one of its sends' at that send's group and port
 - the extension's method 3.10 GetClock and property 3.8 Clock (class version 3): the engine's PTP clock in its domain (domain, role 0 no clock 1 leading 2 following 3 alone, locked, a Known bitset 1 leader identity 2 leader quality 4 own identity 8 own dataset 16 offset 32 jitter 64 steadiness 128 timestamping, the leader's identity priority1 class accuracy variance, the own identity and dataset priority1 priority2 class accuracy variance, offset and jitter in nanoseconds, steadiness as an offsetScaledLogVariance, timestamping 1 software 2 hardware); raised when anything but the offset's and the jitter's values changes (a change in whether each is known is raised)
+- the extension's class version is 4; the members marked version 4 (GetAlerts and Alerts, GetHealth and Health, GetClockHistory, GetEvents and EventAdded) came after version 3
+- the extension's method 3.11 GetAlerts and property 3.9 Alerts (class version 4): the alerts raised now, oldest first (sequence, kind 1 clock unlocked 2 leader changed 3 silence 4 sync lost 5 resyncing 6 margin low, level 1 warn 2 fail, endpoint 0 for the engine, raised at, text); raised when one is raised or cleared; the rules and their times (docs/aes70.md, "Health and alerts") are Anyway Route's own
+- the extension's method 3.12 GetHealth and property 3.10 Health (class version 4): the clock's path delay now, its offset and jitter ranges and the leader's changes, and per subscription a grade (0 off 1 OK 2 warn 3 fail), its lost, late, resyncs and seconds missing over the last minute, its tightest headroom over the last 10 s and the times it went missing; never raised
+- the extension's method 3.13 GetClockHistory (class version 4): the clock's points, one a second, at most 300, newest first
+- the extension's method 3.14 GetEvents and event 3.2 EventAdded (class version 4): the event log, at most 256 events, newest first, each with the version of the kinds' numbering (1), its kind (1 engine started, 2 engine stopping, 3 route changed, 4 leader changed, 5 alert raised, 6 alert cleared), endpoint, source (aes70, patch-file, engine) and text; a later version only adds kinds
 - the receive counts read by GetCounters, and the rule for a dropout (audio not played for 20 ms or more while receiving, at most one history line every 10 s), are Anyway Route's own
 - a subscription's flag 512 (resyncing): set while receiving when the playout jumped 3 times or more in the last 10 s (a window of 10 to 11 s, as sampled), cleared when no jump is left in that window or when it stops receiving, said in the history both ways
 - the adaptation data formats "anyway-route-stream 1" and "anyway-route-send 1" are Anyway Route's own, not taken from AES70's AES67 adaptation

@@ -237,17 +237,17 @@ pub fn clock_state(domain: u8, service: Option<&PtpService>) -> ClockState {
         domain,
         (status.role, status.locked(), status.identity),
         status.follower.announce.as_ref(),
-        status.follower.jitter_ns,
+        (status.follower.jitter_ns, status.follower.path_delay_ns),
     )
 }
 
 /// `clock_state`'s reading of a status: the role, whether it is locked and this clock's
-/// identity; the followed master's last Announce; the lock's jitter.
+/// identity; the followed master's last Announce; the lock's jitter and the path delay.
 fn clock_from(
     domain: u8,
     (role, locked, identity): (Role, bool, ClockIdentity),
     announce: Option<&Announce>,
-    jitter_ns: f64,
+    (jitter_ns, path_delay_ns): (f64, Option<i64>),
 ) -> ClockState {
     let own = identity.to_string();
     let role = match role {
@@ -277,6 +277,7 @@ fn clock_from(
         own_dataset: None,
         offset_ns: None,
         jitter_ns: (following && locked && jitter_ns.is_finite()).then(|| jitter_ns.round() as i64),
+        path_delay_ns: path_delay_ns.filter(|_| following),
         steadiness: None,
         // Anyway Stream 0.1.0-beta.3 stamps arrivals in software only (in the kernel or after
         // the program wakes).
@@ -1358,7 +1359,12 @@ mod tests {
             steps_removed: 0,
             time_source: 0x20,
         };
-        let following = clock_from(0, (Role::Follower, true, own), Some(&announce), 812.4);
+        let following = clock_from(
+            0,
+            (Role::Follower, true, own),
+            Some(&announce),
+            (812.4, Some(31_000)),
+        );
         assert_eq!(following.role, ClockRole::Following);
         assert!(following.locked);
         assert_eq!(following.leader.as_deref(), Some("00-1D-C1-FF-FE-12-34-56"));
@@ -1376,6 +1382,7 @@ mod tests {
             Some("02-00-00-FF-FE-00-00-01")
         );
         assert_eq!(following.jitter_ns, Some(812));
+        assert_eq!(following.path_delay_ns, Some(31_000));
         assert_eq!(following.timestamping, Some(Timestamping::Software));
         assert_eq!(
             (
@@ -1387,19 +1394,30 @@ mod tests {
             "not given by Anyway Stream yet"
         );
 
-        let locking = clock_from(0, (Role::Follower, false, own), Some(&announce), 812.4);
+        let locking = clock_from(
+            0,
+            (Role::Follower, false, own),
+            Some(&announce),
+            (812.4, None),
+        );
         assert_eq!(locking.jitter_ns, None, "no jitter before the lock");
 
-        let leading = clock_from(3, (Role::Master, true, own), None, 0.0);
+        let leading = clock_from(3, (Role::Master, true, own), None, (0.0, Some(9)));
         assert_eq!((leading.domain, leading.role), (3, ClockRole::Leading));
         assert_eq!(leading.leader, leading.own_identity, "it leads itself");
+        assert_eq!(leading.path_delay_ns, None, "no path delay while leading");
         assert_eq!(
             leading.leader_quality, None,
             "its own dataset, not known yet"
         );
         assert_eq!(leading.jitter_ns, None);
 
-        let alone = clock_from(0, (Role::Listening, false, own), Some(&announce), 5.0);
+        let alone = clock_from(
+            0,
+            (Role::Listening, false, own),
+            Some(&announce),
+            (5.0, None),
+        );
         assert_eq!(alone.role, ClockRole::Alone);
         assert_eq!((alone.leader, alone.leader_quality), (None, None));
 

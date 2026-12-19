@@ -12,6 +12,11 @@ import {
   ROUTE_MODEL,
   buildView,
   clockRows,
+  clockHealthRows,
+  linkHealth,
+  alertList,
+  eventList,
+  EVENTS_SHOWN,
   connectPlan,
   decodeAnswer,
   decodePropertyChanged,
@@ -955,4 +960,153 @@ test("subscriptions that play on no output are counted on their player, and remo
   const mapped = { ...p, endpoints: [sub(2, "Old"), sub(5, "Stray")] };
   assert.match(orphanPlan(mapped, [5]).error, /none of them/);
   assert.deepEqual(buildView([engine("ws://a/", "A", { endpoints: [sub(2, "Old")] })]).players[0].orphans, []);
+});
+
+// --- health, alerts and events
+
+const writeLink = (w, l) =>
+  w
+    .u32(l.id)
+    .u8(l.grade)
+    .u16(l.known ?? 0)
+    .u64(l.lost ?? 0)
+    .u64(l.late ?? 0)
+    .u64(l.resyncs ?? 0)
+    .u64(l.missingSeconds ?? 0)
+    .f32(l.headroomMs ?? 0)
+    .u64(l.missingTotal ?? 0);
+
+test("the health, alerts and events are read as the engine writes them", () => {
+  const health = new Writer()
+    .u16(1 | 4)
+    .i64(31_000)
+    .i64(0)
+    .i64(0)
+    .i64(400)
+    .i64(900)
+    .u64(2)
+    .list([{ id: 3, grade: 2, known: 1, lost: 7, headroomMs: 1.5 }], writeLink)
+    .bytes();
+  const h = decodeAnswer(health, EXTENSION.health.read);
+  assert.equal(h.pathDelayNs, 31_000);
+  assert.equal(h.leaderChanges, 2);
+  assert.deepEqual(h.links[0], {
+    id: 3,
+    grade: 2,
+    known: 1,
+    lost: 7,
+    late: 0,
+    resyncs: 0,
+    missingSeconds: 0,
+    headroomMs: 1.5,
+    missingTotal: 0,
+  });
+  const alerts = new Writer()
+    .list([1], (w) => w.u64(4).u8(3).u8(2).u32(3).u64(1_700_000_000_000).string("silence: no packets"))
+    .bytes();
+  assert.deepEqual(decodeAnswer(alerts, EXTENSION.alerts.read), [
+    { seq: 4, kind: 3, level: 2, id: 3, since: 1_700_000_000_000, text: "silence: no packets" },
+  ]);
+  const events = new Writer()
+    .list([1], (w) => w.u64(9).u64(1_700_000_000_000).u8(1).u16(3).u32(3).string("aes70").string("subscription \"Desk\": added"))
+    .bytes();
+  const e = decodeAnswer(events, EXTENSION.events.read)[0];
+  assert.equal(e.source, "aes70");
+  assert.equal(e.kind, 3);
+  assert.equal(e.version, 1);
+  // GetEvents takes one input, the count.
+  assert.deepEqual([...EXTENSION.events.params[1]], [0, EVENTS_SHOWN]);
+  assert.equal(EXTENSION.events.params[0], 1);
+  // The Alerts property, raised.
+  const raised = new Writer().u16(3).u16(9).bytes().concat(alerts);
+  const d = decodePropertyChanged(raised);
+  assert.equal(d.key, "alerts");
+  assert.equal(d.value[0].text, "silence: no packets");
+});
+
+test("the clock's health adds the path delay, the jitter's range and the leader's changes", () => {
+  const by = Object.fromEntries(
+    clockHealthRows({ known: 1 | 4, pathDelayNs: 31_000, jitterMinNs: 400, jitterMaxNs: 900, leaderChanges: 2 }).map((r) => [
+      r.label,
+      r.value,
+    ]),
+  );
+  assert.equal(by["Path delay"], "31.0 µs");
+  assert.equal(by["Jitter, last minute"], "400 ns to 900 ns");
+  assert.equal(by["Leader changes"], "2");
+  assert.ok(clockHealthRows(null).every((r) => r.value === "unknown"));
+  assert.ok(clockHealthRows({ known: 0 }, false).every((r) => r.value === "unknown"));
+});
+
+test("each enabled link is graded OK, WARN or FAIL in words", () => {
+  const peer = {
+    key: "ws://192.0.2.1:8080/",
+    reachable: true,
+    states: [
+      { id: 1, fine: 3, name: "Desk" },
+      { id: 2, fine: 1, name: "Stage" },
+      { id: 3, fine: 0, name: "Off" },
+    ],
+    health: {
+      links: [
+        { id: 1, grade: 1, known: 1, lost: 0, late: 0, resyncs: 0, missingSeconds: 0, headroomMs: 4.25 },
+        { id: 2, grade: 3, known: 0, lost: 1, late: 2, resyncs: 0, missingSeconds: 12, headroomMs: 0 },
+        { id: 3, grade: 0, known: 0, lost: 0, late: 0, resyncs: 0, missingSeconds: 0, headroomMs: 0 },
+      ],
+    },
+  };
+  const links = linkHealth(peer);
+  assert.equal(links.length, 2, "a disabled subscription is not listed");
+  assert.equal(links[0].words, "OK");
+  assert.equal(links[0].detail, "nothing lost in the last minute; headroom 4.3 ms");
+  assert.equal(links[1].words, "FAIL");
+  assert.equal(links[1].grade, "fail");
+  assert.equal(links[1].detail, "1 packet lost, 2 late, missing 12 s in the last minute");
+  assert.deepEqual(linkHealth({ ...peer, reachable: false }), []);
+  const v = buildView([{ ...peer, isEngine: true, endpoints: [], identity: { name: "Studio" } }]);
+  assert.deepEqual(v.players[0].links.map((l) => l.words), ["OK", "FAIL"]);
+});
+
+test("alerts are listed fail first and events newest first across the engines", () => {
+  const a = {
+    key: "a",
+    reachable: true,
+    identity: { name: "Alpha" },
+    states: [{ id: 2, fine: 1, name: "Stage" }],
+    alerts: [
+      { seq: 1, kind: 5, level: 1, id: 2, since: 3000, text: "resyncing" },
+      { seq: 2, kind: 3, level: 2, id: 2, since: 1000, text: "silence: no packets" },
+    ],
+    events: [
+      { seq: 1, time: 1000, source: "engine", text: "engine started" },
+      { seq: 2, time: 5000, source: "aes70", text: "subscription \"Stage\": added" },
+    ],
+  };
+  const b = {
+    key: "b",
+    reachable: true,
+    identity: { name: "Beta" },
+    alerts: [{ seq: 1, kind: 1, level: 2, id: 0, since: 2000, text: "the PTP clock is not locked" }],
+    events: [{ seq: 1, time: 3000, source: "engine", text: "engine started" }],
+  };
+  const alerts = alertList([a, b]);
+  assert.deepEqual(
+    alerts.map((x) => [x.engine, x.level, x.about]),
+    [
+      ["Beta", "fail", "clock"],
+      ["Alpha", "fail", "Stage"],
+      ["Alpha", "warn", "Stage"],
+    ],
+  );
+  const events = eventList([a, b]);
+  assert.deepEqual(
+    events.map((x) => [x.engine, x.time]),
+    [
+      ["Alpha", 5000],
+      ["Beta", 3000],
+      ["Alpha", 1000],
+    ],
+  );
+  assert.equal(eventList([a, b], 1).length, 1);
+  assert.deepEqual(alertList([{ ...a, reachable: false }]), []);
 });

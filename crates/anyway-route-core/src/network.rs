@@ -165,6 +165,8 @@ pub struct ClockState {
     pub own_dataset: Option<Dataset>,
     pub offset_ns: Option<i64>,
     pub jitter_ns: Option<i64>,
+    /// The mean path delay to the leader, as measured now, while following.
+    pub path_delay_ns: Option<i64>,
     /// offsetScaledLogVariance, measured.
     pub steadiness: Option<u16>,
     pub timestamping: Option<Timestamping>,
@@ -179,12 +181,13 @@ impl ClockState {
         }
     }
 
-    /// Whether `other` differs in more than the values of the offset and the jitter (whether
-    /// each is known still counts): what a controller is told of.
+    /// Whether `other` differs in more than the values of the offset, the jitter and the path
+    /// delay (whether each is known still counts): what a controller is told of.
     pub fn changed_from(&self, other: &ClockState) -> bool {
         let shape = |c: &ClockState| ClockState {
             offset_ns: c.offset_ns.map(|_| 0),
             jitter_ns: c.jitter_ns.map(|_| 0),
+            path_delay_ns: c.path_delay_ns.map(|_| 0),
             ..c.clone()
         };
         shape(self) != shape(other)
