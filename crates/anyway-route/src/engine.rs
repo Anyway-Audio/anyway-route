@@ -787,11 +787,16 @@ impl Pass {
             // Let go, so that the runner can stop a clock started to serve.
             self.send_ptp = None;
         }
-        // A role changed while the clock runs and something holds it (this, a send, a join)
-        // takes effect when it is next started: Anyway Stream 0.1.0-beta.4 cannot change a
-        // running clock's priority1. The clock's own dataset shows the priority1 in force.
+        // Where a running clock's priority1 can be changed (runner::stream_set_priority1), the
+        // clock takes its role while it runs, once locked (take_roles). In this build it cannot
+        // (Anyway Stream 0.1.0-beta.4): a role changed while something holds the clock (this, a
+        // send, a join) takes effect when it is next started. The clock's own dataset shows the
+        // priority1 in force either way.
         self.runner.set_clock_pin(pin);
         self.runner.keep_serving(serves.then_some(domain));
+        if let Some(line) = self.runner.take_roles() {
+            self.say(line);
+        }
         if self.send_ptp.is_none() && due && serves {
             match self.runner.ptp_service(domain) {
                 Ok(service) => self.send_ptp = Some(service),

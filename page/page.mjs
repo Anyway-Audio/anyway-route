@@ -752,7 +752,7 @@ export function clockRankRows(p, ranking) {
   const ownKnown = (c.known & KNOWN.ownDataset) !== 0;
   let roleText = ROLE_WORDS[role];
   if (ownKnown && c.own.priority1 !== c.settings.priority1) {
-    roleText += `; its clock still announces priority1 ${c.own.priority1}: the role applies when its clock next starts (when no send or stream holds it, or when the engine restarts)`;
+    roleText += `; its clock still announces priority1 ${c.own.priority1}: the role is taken once its clock has locked, or, on an engine that cannot change a running clock, when its clock next starts (when no send or stream holds it, or when the engine restarts)`;
   }
   const rank = ranking.byEngine.get(p.key);
   const rows = [

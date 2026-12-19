@@ -400,10 +400,17 @@ sends wait for another clock), nor with `--send-own-clock`, which times the send
 engine's own clock and runs no PTP clock for them. A send enabled while a stream of the same
 domain is received keeps the clock the receive started, which only follows, until no join of
 that domain is held (the stream is left, or the engine restarts); disabling the last send stops
-a clock started to serve once nothing else uses it (a pinned one runs on). **A role changed
-while the clock runs takes effect when the clock is next started**: once no send or received
-stream holds it, or at the engine's restart: Anyway Stream 0.1.0-beta.4, which this engine is built on, cannot
-change a running clock's priority1. Meanwhile the clock's own dataset (GetClock's own
+a clock started to serve once nothing else uses it (a pinned one runs on). **A pinned clock that
+starts, or comes back, takes the lead only once it has locked** (the owner's ruling): it starts
+automatic, follows the clock serving until it is locked to it (or serves, if it hears none), and
+then takes its role, carrying the time it follows, so nothing on the network steps; a role that
+lowers a clock (unpinned, or primary to backup) is taken at once. **Waiting:** that needs Anyway
+Stream's run-time priority1 (Anyway-Audio/anyway-stream#110, in its next beta). This build uses
+0.1.0-beta.4, which cannot change a running clock's priority1, so until then a pinned clock is
+started pinned (and a returning primary can step the network to its own time), and a role
+changed while the clock runs takes effect when the clock is next started: once no send or
+received stream holds it, or at the engine's restart. The engine is ready for it: one function
+(`runner::stream_set_priority1`) changes when the release is used. Meanwhile the clock's own dataset (GetClock's own
 priority1) shows the value in force and the settings show the role kept. Serving has been tested
 only against a simulated clock (the engine's tests), not on a network: opening the PTP ports
 (319 and 320) needs the privilege to bind ports below 1024.

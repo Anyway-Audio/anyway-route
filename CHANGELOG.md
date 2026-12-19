@@ -18,9 +18,14 @@ listed at its end.
   (AnywayDevice SetClockSettings, priority1 1, 2 or 250; anything else is ParameterOutOfRange)
   and kept in the patch file. Setting it writes a history line and an event of the new kind 7,
   "clock role set", which takes the event log to version 2. A pinned engine runs its clock
-  even with no send enabled. A role changed while the clock runs takes effect when the clock
-  is next started (no send or received stream holds it, or the engine restarts): Anyway Stream
-  0.1.0-beta.4 cannot change a running clock's priority1. An engine started with `--no-serve`
+  even with no send enabled. A pinned clock takes the lead only once locked (the owner's
+  ruling): it starts automatic, follows the clock serving until locked (or serves, alone), then
+  takes its role carrying the time on, so nothing steps; a role that lowers it is taken at once.
+  **Waiting** for Anyway Stream's run-time priority1 (anyway-stream#110, its next beta): with
+  0.1.0-beta.4, which this build uses, a pinned clock starts pinned, and a role changed while
+  the clock runs takes effect when it is next started (no send or received stream holds it, or
+  the engine restarts). Only `runner::stream_set_priority1` changes when the release is used;
+  the rest is in place and tested against clocks on the loopback. An engine started with `--no-serve`
   or `--send-own-clock` refuses a pinned role (NotImplemented) and reports itself automatic.
 - **The patch file is version 3** (**Breaking** for going back: docs/patch-file.md, Versions).
   Version 3 adds `clock_role`, written only when pinned (`primary` or `backup`); in a version 3
