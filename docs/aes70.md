@@ -446,6 +446,9 @@ integers, a string as a 16-bit length and its UTF-8 bytes (the length counts cha
 bytes), a boolean as one byte (0 or 1), a list as a 16-bit count and its items. Its SetLabel answers NotImplemented: the label is
 its role, "Anyway Route".
 
+Every number in use, with the class version and the pull request that took it, is in the
+register [aes70-numbers.md](aes70-numbers.md); a new member takes its number there first.
+
 | ID | Member | Carries |
 |---|---|---|
 | Method 3.1 | GetStates() | A list of states |
