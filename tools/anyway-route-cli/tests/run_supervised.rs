@@ -173,7 +173,7 @@ fn an_interface_whose_address_changes_is_followed_and_each_engine_is_let_go() {
         .args(["--no-announce", "--no-web", "--port", &port, "--state-dir"])
         .arg(&state)
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::fs::File::create(d.join("stderr")).unwrap())
         .spawn()
         .expect("the program runs");
     let (tx, rx) = std::sync::mpsc::channel::<String>();
@@ -202,7 +202,8 @@ fn an_interface_whose_address_changes_is_followed_and_each_engine_is_let_go() {
                 Err(_) => break,
             }
         }
-        panic!("not said: {want}\n{}", seen.join("\n"));
+        let stderr = std::fs::read_to_string(d.join("stderr")).unwrap_or_default();
+        panic!("not said: {want}\n{}\nstderr:\n{stderr}", seen.join("\n"));
     };
     wait_for("AES70: 127.0.0.1");
     let mut counts = Vec::new();
