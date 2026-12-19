@@ -23,7 +23,8 @@ NotifyAccess=main
 WatchdogSec=60
 Restart=always
 RestartSec=1
-TimeoutStartSec=180
+# The engine waits for its address with no end (--wait-interface).
+TimeoutStartSec=infinity
 TimeoutStopSec=20
 # Quoted whole: a value with a space needs it (systemd.exec(5)).
 Environment="ANYWAY_ROUTE_ARGS=--interface eth0"

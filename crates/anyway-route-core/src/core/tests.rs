@@ -295,14 +295,17 @@ fn saving_again_is_said_and_a_new_failure_is_said_again() {
 }
 
 #[test]
-fn an_unreadable_patch_starts_empty_and_says_so() {
+fn an_unreadable_patch_starts_empty_keeps_the_file_aside_and_takes_changes() {
     let d = Dir::new("bad");
     fs::write(d.file(), b"this is [not toml").unwrap();
+    fs::write(d.0.join("patch.toml.previous"), b"nor [this").unwrap();
     let mut c = open(&d);
     assert!(c.patch().subscriptions.is_empty());
     let newest = c.history().newest(5);
     assert!(
-        newest.iter().any(|e| e.line.contains("could not be read")),
+        newest.iter().any(|e| e.line.contains("could not be read")
+            && e.line.contains("kept as")
+            && e.line.contains("patch.toml.damaged")),
         "{newest:?}"
     );
     // And it stands as an alert of level fail, for the page.
@@ -310,9 +313,56 @@ fn an_unreadable_patch_starts_empty_and_says_so() {
     assert_eq!(alert.kind, AlertKind::PatchUnreadable);
     assert_eq!(alert.level(), crate::health::Level::Fail);
     assert!(alert.text.contains("cannot parse"), "{}", alert.text);
+    // The bad files are kept, renamed, never deleted.
+    assert_eq!(
+        fs::read(d.0.join("patch.toml.damaged")).unwrap(),
+        b"this is [not toml"
+    );
+    assert_eq!(
+        fs::read(d.0.join("patch.toml.previous.damaged")).unwrap(),
+        b"nor [this"
+    );
+    // Changes are accepted and saved; the next start reads them.
+    c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None))
+        .unwrap();
+    assert_eq!(saved(&d), *c.patch());
+    assert_eq!(open(&d).patch().subscriptions.len(), 1);
+}
+
+#[test]
+fn a_newer_patch_file_still_refuses_changes_and_is_left_alone() {
+    let d = Dir::new("newer-refuse");
+    drop(open(&d));
+    let text: String = fs::read_to_string(d.file())
+        .unwrap()
+        .replace("version = 2", "version = 99")
+        .lines()
+        .filter(|l| !l.starts_with("# crc32"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    fs::write(d.file(), &text).unwrap();
+    let mut c = open(&d);
     let got = c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None));
     assert!(matches!(got, Err(Refused::NotSaved(_))), "{got:?}");
-    assert!(c.patch().subscriptions.is_empty());
+    assert_eq!(fs::read_to_string(d.file()).unwrap(), text);
+    assert!(!d.0.join("patch.toml.damaged").exists());
+}
+
+#[test]
+fn an_unreadable_patch_that_cannot_be_set_aside_refuses_changes() {
+    let d = Dir::new("bad-noaside");
+    fs::write(d.file(), b"this is [not toml").unwrap();
+    for n in 0..crate::store::DAMAGED_KEPT {
+        let name = if n == 0 {
+            "patch.toml.damaged".to_string()
+        } else {
+            format!("patch.toml.damaged.{n}")
+        };
+        fs::write(d.0.join(name), b"x").unwrap();
+    }
+    let mut c = open(&d);
+    let got = c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None));
+    assert!(matches!(got, Err(Refused::NotSaved(_))), "{got:?}");
     assert_eq!(fs::read(d.file()).unwrap(), b"this is [not toml");
 }
 
@@ -1272,6 +1322,12 @@ fn a_newer_version_is_unreadable() {
     let text = fs::read_to_string(open_sends_path(&d))
         .unwrap()
         .replace("version = 2", "version = 3");
+    // No checksum line: with one that fails, a version number is read as damage.
+    let text: String = text
+        .lines()
+        .filter(|l| !l.starts_with("# crc32"))
+        .map(|l| format!("{l}\n"))
+        .collect();
     fs::write(d.file(), &text).unwrap();
     let mut c = open_sends(&d, 2);
     assert!(c.patch().sends.is_empty());

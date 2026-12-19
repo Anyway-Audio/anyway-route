@@ -8,9 +8,10 @@ program does for that, and how to put it under each system's supervisor. The uni
 ## What the program does
 
 - **Waits for its network.** `--interface` takes an IPv4 address or an interface's name
-  (`eth0`, `en0`, `Ethernet`, as the system lists it). At start the engine waits up to
-  `--wait-interface` seconds (60 by default) for the address to be there, says once that it is
-  waiting, and then starts; if it never comes, the program ends with an error, for the
+  (`eth0`, `en0`, `Ethernet`, as the system lists it). At start the engine waits for the
+  address to be there with no end, says once that it is waiting, looks at longer and longer
+  intervals (250 ms doubling to 10 s), and starts the moment it is there. `--wait-interface
+  SECONDS` bounds the wait: if the address never comes, the program ends with an error, for the
   supervisor to start it again. `--wait-interface 0` does not wait. Loopback is not taken by
   name: give `127.0.0.1`.
 - **Follows its address.** Given a name, the engine takes the interface's address and looks at
@@ -78,7 +79,7 @@ Put every other option for this machine in `ANYWAY_ROUTE_ARGS` (`--device`, `--n
 |---|---|
 | `Restart=always`, `RestartSec=1`, `StartLimitIntervalSec=0` | Started again a second after any end (a crash, status 70, no address), and never given up on; each start says why in the journal. |
 | `Type=notify`, `WatchdogSec=60` | systemd knows when the engine runs, and ends it if its keep-alives stop. |
-| `TimeoutStartSec=180` | Room for `--wait-interface` and the start. |
+| `TimeoutStartSec=infinity` | The engine waits for its address with no end, and says `READY=1` only once it runs; a start timeout would end the wait. |
 | `Wants=`/`After=network-online.target` | Starts after the network is configured, where the system says so; the engine waits for its address anyway. |
 | `DynamicUser=yes`, `SupplementaryGroups=audio` | Its own user, which can open the sound devices (ALSA) and nothing of anyone else's. |
 | `StateDirectory=anyway-route` | `/var/lib/anyway-route`, the `--state-dir`: the patch file and its copies. |

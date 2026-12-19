@@ -93,9 +93,14 @@ again. With `--read-only` or `--pinned` the previous copy is read the same way b
 moved or written. If the damaged file cannot be moved aside, the engine runs on the previous
 copy's patch and refuses every change, so the damaged file is left alone; the alert says so.
 
-If the previous copy cannot be read either, or there is none, Anyway Route starts empty, says
-why in its history and with an alert of level fail ("the patch file cannot be read"), refuses
-every change, and never saves over the file.
+If the previous copy cannot be read either, or there is none, Anyway Route starts empty and
+takes changes: the damaged file, and a damaged previous copy, are renamed aside (to
+`patch.toml.damaged` and `patch.toml.previous.damaged`, or the `.1` to `.8` names, never over an
+earlier one and never deleted; the folder is synced after each rename), and a new patch is
+saved. It says why in its history and with an alert of level fail ("the patch file cannot be
+read"). If the files cannot be renamed aside (no free name, or a read-only folder), or with
+`--read-only` or `--pinned`, the file is left alone and every change is refused, and the history
+says why. A file from a newer Anyway Route is never moved: see below.
 
 **A missing file.** If `patch.toml` is not there but `patch.toml.previous` is and can be read,
 Anyway Route runs on the previous copy and saves it as `patch.toml` again, saying so as for a

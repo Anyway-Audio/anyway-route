@@ -88,10 +88,12 @@ struct Run {
     #[arg(long, value_parser = interface::parse)]
     interface: InterfaceArg,
     /// At start, wait this long for the --interface address to be there (a machine starting
-    /// before its network), saying so, instead of failing at once; then the program ends with
-    /// an error, for a supervisor to start it again. 0: do not wait
-    #[arg(long, value_name = "SECONDS", default_value_t = 60)]
-    wait_interface: u64,
+    /// before its network), saying so once, instead of failing at once; then the program ends
+    /// with an error, for a supervisor to start it again. Not given: wait with no end, looking
+    /// at longer and longer intervals (up to 10 s), and start the moment the address is there.
+    /// 0: do not wait
+    #[arg(long, value_name = "SECONDS")]
+    wait_interface: Option<u64>,
     /// For tests: the machine's interfaces are read from this file (a name and an IPv4 address
     /// on each line), read again at each look, in place of the system's list.
     #[arg(long, value_name = "FILE", hide = true)]
@@ -1418,7 +1420,7 @@ fn run(run: Run) -> Result<(), String> {
 /// while waiting; an error once the wait is over.
 fn wait_for_address(
     arg: &InterfaceArg,
-    wait_s: u64,
+    wait_s: Option<u64>,
     program: &Program,
 ) -> Result<Option<Ipv4Addr>, String> {
     let listing = || program.interfaces();
@@ -1429,7 +1431,7 @@ fn wait_for_address(
         InterfaceArg::Address(a) => format!("the address {a} is not on this machine"),
         InterfaceArg::Name(n) => format!("the interface {n} has no IPv4 address"),
     };
-    if wait_s == 0 {
+    if wait_s == Some(0) {
         // As before the wait: an address is tried as given (binding it then fails, and says
         // so); a name with no address has nothing to try.
         return match arg {
@@ -1437,13 +1439,23 @@ fn wait_for_address(
             InterfaceArg::Name(_) => Err(format!("--interface: {what}")),
         };
     }
-    println!("interface: {what} yet; waiting up to {wait_s} s for it");
+    match wait_s {
+        Some(s) => println!("interface: {what} yet; waiting up to {s} s for it"),
+        None => println!("interface: {what} yet; waiting for it, however long it takes"),
+    }
     program
         .notify
         .send(&format!("STATUS=waiting for an address on {arg}"));
     let began = program.clock.now_ms();
+    let mut backoff = interface::Backoff::new();
     loop {
-        std::thread::sleep(Duration::from_millis(500));
+        // In slices, so that a stop is heard within a quarter second however long the pause.
+        let mut left = backoff.pause_ms();
+        while left > 0 && !program.stop.load(Ordering::SeqCst) {
+            let slice = left.min(250);
+            std::thread::sleep(Duration::from_millis(slice));
+            left -= slice;
+        }
         if program.stop.load(Ordering::SeqCst) {
             return Ok(None);
         }
@@ -1454,9 +1466,9 @@ fn wait_for_address(
             );
             return Ok(Some(a));
         }
-        if program.clock.now_ms() - began >= wait_s * 1000 {
+        if let Some(s) = wait_s.filter(|s| program.clock.now_ms() - began >= s * 1000) {
             return Err(format!(
-                "--interface: {what} after {wait_s} s of waiting (--wait-interface); ending, for a supervisor to start the program again"
+                "--interface: {what} after {s} s of waiting (--wait-interface); ending, for a supervisor to start the program again"
             ));
         }
     }
@@ -1829,7 +1841,7 @@ mod tests {
             run.interface,
             InterfaceArg::Address(Ipv4Addr::new(192, 0, 2, 10))
         );
-        assert_eq!((run.wait_interface, run.watchdog), (60, 30));
+        assert_eq!((run.wait_interface, run.watchdog), (None, 30));
         assert_eq!(run.watchdog_limit(), Some(Duration::from_secs(30)));
         assert_eq!(run.mode(), Mode::Normal);
         assert_eq!(run.second_interface, None);

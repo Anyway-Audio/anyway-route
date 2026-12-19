@@ -9,6 +9,15 @@ listed at its end.
 
 ## Unreleased
 
+### Changed (self-healing)
+
+- **A patch file and its previous copy that are both unreadable no longer leave the engine
+  refusing every change.** The bad files are renamed aside (`patch.toml.damaged`, never
+  deleted), the engine starts empty and takes changes. The folder is synced after each such
+  rename and after bringing a legacy file forward, and `patch.toml.previous` is synced after a
+  save. **Changed:** `--wait-interface` is not bounded by default (it was 60 s): the engine waits
+  for its address until it comes. The unit files' `TimeoutStartSec` is `infinity` for that.
+
 ### Changed (the device core's face)
 
 - **Breaking: the AES70 face is the device core's.** The transport object, the classes beside
@@ -88,8 +97,8 @@ listed at its end.
   `STATUS=`, `STOPPING=1`, and `WATCHDOG=1` only while healthy by half systemd's period (with
   `--watchdog 0` too, so systemd ends a hung program within one `WatchdogSec`), with no new dependency.
 - **`--interface` takes a name** (`--interface eth0`) as well as an address. **Changed:** at
-  start the engine waits up to `--wait-interface` seconds (60; 0 not to wait) for the address,
-  saying so, where it used to fail at once. By name it follows the interface's address (a DHCP
+  start the engine waits for the address (with no end by default, looking at longer and longer
+  intervals; `--wait-interface SECONDS` bounds it, 0 not to wait), saying so once, where it used to fail at once. By name it follows the interface's address (a DHCP
   renewal, a link-local fallback) and starts the engine again on the new one.
 - **`--state-dir`**, **`--log-dir`**, **`--read-only`** (changes kept in memory only, said as an
   alert) and **`--pinned`** (the patch file decides; changes answer Locked). See
