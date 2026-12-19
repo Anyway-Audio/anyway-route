@@ -9,6 +9,40 @@ listed at its end.
 
 ## Unreleased
 
+### Added (clock roles: pinned primary and backup, by quality otherwise)
+
+- **Clock roles.** An engine's clock is automatic (by its true quality), pinned primary or
+  pinned backup. A pinned primary announces priority1 1 and a pinned backup 2, so they lead
+  ahead of every clock left at a default, whatever its quality: Dante units at 249, computers
+  at 250, the IEEE 1588 default of 128. The role is set from the routing page or over AES70
+  (AnywayDevice SetClockSettings, priority1 1, 2 or 250; anything else is ParameterOutOfRange)
+  and kept in the patch file. Setting it writes a history line and an event of the new kind 7,
+  "clock role set", which takes the event log to version 2. A pinned engine runs its clock
+  even with no send enabled. A role changed while the clock runs takes effect when the clock
+  is next started (no send or received stream holds it, or the engine restarts): Anyway Stream
+  0.1.0-beta.4 cannot change a running clock's priority1. An engine started with `--no-serve`
+  or `--send-own-clock` refuses a pinned role (NotImplemented) and reports itself automatic.
+- **The patch file: `clock_role`, a compatible addition to version 2** (docs/patch-file.md).
+  It is optional and written only when pinned (`primary` or `backup`). A file without it is
+  automatic, and so is any value this Anyway Route does not know, so the field adds no rule
+  that refuses a file. Added with a new golden file and a new fixture
+  (`tests/golden/v2/clock-role.toml`, `tests/fixtures/v2/clock-role.toml`), and the fixture
+  is also a fuzz seed. Known limit: an earlier Anyway Route drops the field at its next save,
+  so the engine goes back to automatic.
+- **Serving by quality (F19).** With a send enabled, the send domain's clock now serves by its
+  true quality (Anyway Stream's `serve_by_quality`: priority1 250, clockClass 248). Before, it
+  served as a clock of last resort at priority1 255. A Dante unit (249) or a clock at the
+  default 128 still leads it, and a clock of last resort now follows it.
+- **The clock property carries the engine's own dataset**: the priorities and true quality its
+  clock announces, from Anyway Stream's `PtpService::advertised`.
+- **The routing page ranks the clocks.** Each engine's clock shows its role, its rank among the
+  clocks the page sees (in best master clock order) and its true quality, with a role
+  selector. There is one primary and one backup: pinning a role the page sees another engine
+  holding sets that engine to automatic first. A clock an engine follows that is not an engine
+  (a Dante unit, the Anyway grandmaster appliance) is listed with its rank and how to set it by
+  hand. The page warns when two engines are pinned to one role, and when another clock
+  announces a pin's priority1.
+
 ### Changed (self-healing)
 
 - **A patch file and its previous copy that are both unreadable no longer leave the engine

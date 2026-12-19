@@ -3019,7 +3019,7 @@ fn alerts_health_clock_history_and_events_are_read_and_raised() {
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(
         (events[0].version, events[0].kind, events[0].endpoint),
-        (1, 3, 1)
+        (crate::event_log::EVENT_LOG_VERSION, 3, 1)
     );
     // Made by the engine's own code, not a session: the device itself.
     assert_eq!(events[0].source, SourceEntry::default());
@@ -3511,4 +3511,125 @@ fn a_pinned_engine_reads_as_locked() {
     assert_eq!(info.state, 0);
     let (access,): (AccessEntry,) = p.call(&mut dev, x, dv::GET_MY_ACCESS, &()).unwrap();
     assert!(!access.locked);
+}
+
+#[test]
+fn a_clock_role_is_set_over_aes70_as_its_priority1_and_kept_in_the_patch() {
+    use crate::event_log::Kind;
+    use crate::patch::ClockPin;
+    let d = Dir::new("clock-role");
+    let core = open(&d);
+    let (mut dev, _, x, mut p, _) = rig(&core);
+    let set = |p: &mut Peer, dev: &mut Device, settings: (u8, u8, u8, bool)| {
+        p.call::<_, ()>(dev, x, dv::SET_CLOCK_SETTINGS, &settings)
+    };
+    let kept = |p: &mut Peer, dev: &mut Device| {
+        let (c,): (DeviceClockEntry,) = p.call(dev, x, dv::GET_CLOCK, &()).unwrap();
+        c.priority1
+    };
+    assert_eq!(kept(&mut p, &mut dev), host::ENGINE_PRIORITY1);
+
+    // Pinned primary: priority1 1, saved, said in the history and the event log.
+    assert_eq!(set(&mut p, &mut dev, (0, 1, 128, false)), Ok(()));
+    assert_eq!(saved(&d).clock_role, ClockPin::Primary);
+    assert_eq!(kept(&mut p, &mut dev), 1);
+    let line = lock(&core).history().newest(1).pop().unwrap();
+    assert!(
+        line.line.contains("pinned primary (priority1 1)"),
+        "{}",
+        line.line
+    );
+    let event = lock(&core).events().newest(1).next().cloned().unwrap();
+    assert_eq!(
+        event.kind,
+        Kind::ClockRoleSet {
+            from: ClockPin::Auto,
+            to: ClockPin::Primary
+        }
+    );
+    assert_eq!(event.kind.number(), 7);
+
+    // Backup, then automatic again (the engine's own 250): the file says nothing of it then.
+    assert_eq!(set(&mut p, &mut dev, (0, 2, 128, false)), Ok(()));
+    assert_eq!(saved(&d).clock_role, ClockPin::Backup);
+    assert_eq!(set(&mut p, &mut dev, (0, 250, 128, false)), Ok(()));
+    assert_eq!(saved(&d).clock_role, ClockPin::Auto);
+    assert!(!fs::read_to_string(d.file()).unwrap().contains("clock_role"));
+    assert_eq!(kept(&mut p, &mut dev), host::ENGINE_PRIORITY1);
+
+    // Anything else is out of range, and changes nothing: another priority1, another domain,
+    // another priority2, never leading.
+    for bad in [
+        (0, 3, 128, false),
+        (0, 128, 128, false),
+        (1, 1, 128, false),
+        (0, 1, 127, false),
+        (0, 1, 128, true),
+    ] {
+        assert_eq!(
+            set(&mut p, &mut dev, bad),
+            Err(OcaStatus::ParameterOutOfRange),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(saved(&d).clock_role, ClockPin::Auto);
+}
+
+#[test]
+fn a_pinned_patch_refuses_a_clock_role() {
+    use crate::store::Mode;
+    let d = Dir::new("clock-role-pinned");
+    let core: Shared = Arc::new(Mutex::new(Core::open(
+        Store::at(d.file()).with_mode(Mode::Pinned),
+        None,
+        "Anyway Route test",
+        None,
+        (1..=4).map(|n| format!("Out {n}")).collect(),
+        true,
+        0,
+        1_000,
+    )));
+    let (mut dev, _, x, mut p, _) = rig(&core);
+    let got: Result<(), _> = p.call(
+        &mut dev,
+        x,
+        dv::SET_CLOCK_SETTINGS,
+        &(0u8, 1u8, 128u8, false),
+    );
+    assert!(got.is_err());
+    assert_eq!(lock(&core).patch().clock_role, crate::patch::ClockPin::Auto);
+}
+
+#[test]
+fn an_engine_that_serves_no_clock_refuses_a_pin_and_reports_none() {
+    let d = Dir::new("clock-role-no-serve");
+    let core = open(&d);
+    let (mut dev, _, x, mut p, _) = rig(&core);
+    lock(&core)
+        .set_clock_pin(1_000, crate::patch::ClockPin::Backup)
+        .unwrap();
+    lock(&core).set_clock_servable(false);
+    let (c,): (DeviceClockEntry,) = p.call(&mut dev, x, dv::GET_CLOCK, &()).unwrap();
+    assert_eq!(
+        c.priority1,
+        host::ENGINE_PRIORITY1,
+        "a kept pin it cannot honour is not reported"
+    );
+    let got: Result<(), _> = p.call(
+        &mut dev,
+        x,
+        dv::SET_CLOCK_SETTINGS,
+        &(0u8, 1u8, 128u8, false),
+    );
+    assert_eq!(got, Err(OcaStatus::NotImplemented));
+    assert_eq!(saved(&d).clock_role, crate::patch::ClockPin::Backup);
+    // Automatic is always taken.
+    let got: Result<(), _> = p.call(
+        &mut dev,
+        x,
+        dv::SET_CLOCK_SETTINGS,
+        &(0u8, 250u8, 128u8, false),
+    );
+    assert_eq!(got, Ok(()));
+    assert_eq!(saved(&d).clock_role, crate::patch::ClockPin::Auto);
 }

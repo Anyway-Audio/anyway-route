@@ -1,0 +1,13 @@
+version = 2
+name = "Golden Engine"
+outputs = [
+    "Out 1",
+    "Out 2",
+]
+inputs = []
+default_send_decided = false
+last_id = 0
+clock_role = "primary"
+subscription = []
+send = []
+# crc32 f12aadd8: written by Anyway Route over the lines above; remove this line if you edit the file by hand

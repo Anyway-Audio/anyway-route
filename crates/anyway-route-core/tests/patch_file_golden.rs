@@ -17,7 +17,7 @@
 //!    diff, and check the fixtures still load.
 
 use anyway_route_core::patch::{
-    Format, MapEntry, Patch, PathEntry, SendStream, Subscription, PATCH_VERSION,
+    ClockPin, Format, MapEntry, Patch, PathEntry, SendStream, Subscription, PATCH_VERSION,
 };
 use anyway_route_core::store::{Loaded, Store};
 use std::fs;
@@ -193,6 +193,15 @@ fn the_version_2_bytes_written_for_a_migrated_version_1_file_are_pinned() {
     check_golden("migrated-from-v1.toml", &saved(&v1_migrated(), "mig"));
 }
 
+/// A compatible addition to version 2: a pinned clock role (`clock_role`, which an automatic
+/// engine does not write).
+#[test]
+fn the_version_2_bytes_written_for_a_clock_role_are_pinned() {
+    let mut p = v2_minimal();
+    p.clock_role = ClockPin::Primary;
+    check_golden("clock-role.toml", &saved(&p, "role"));
+}
+
 #[test]
 fn every_fixture_of_every_version_loads() {
     let mut seen = 0;
@@ -272,6 +281,10 @@ fn the_version_2_fixtures_hold_their_values() {
     let min = read("minimal.toml");
     assert_eq!((min.name.as_str(), min.outputs.len()), ("Golden Engine", 2));
     assert!(!min.default_send_decided && min.sends.is_empty());
+    let role = read("clock-role.toml");
+    assert_eq!(role.clock_role, ClockPin::Primary);
+    assert_eq!(min.clock_role, ClockPin::Auto);
+    assert_eq!(full.clock_role, ClockPin::Auto);
     let mig = read("migrated-from-v1.toml");
     assert_eq!((mig.subscriptions.len(), mig.sends.len()), (1, 0));
     assert!(mig.default_send_decided);
@@ -283,6 +296,11 @@ const PINS: &[(&str, usize, &str)] = &[
         "v1/receive-only.toml",
         393,
         "dd33fa844f18a2145489ddf16dc688806ee6bb7b4ad897939d30d80fc744e511",
+    ),
+    (
+        "v2/clock-role.toml",
+        289,
+        "6fc22b1fcc44ce9ba0ba8f59bdaa19bd28028759b2fa2bd4a568cbca3c8ff4d9",
     ),
     (
         "v2/full.toml",

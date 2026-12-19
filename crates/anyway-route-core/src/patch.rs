@@ -54,6 +54,16 @@ pub struct Patch {
     /// The highest endpoint ID ever present in the file; subscriptions and sends share it.
     #[serde(default)]
     pub last_id: u32,
+    /// The engine's clock role: `auto` (by its true quality; the default, not written), or
+    /// pinned `primary` or `backup`, which lead ahead of every clock left automatic. A file
+    /// without it (any version) is automatic, and so is any value this Anyway Route does not
+    /// know: a compatible addition to version 2 adds no rule that refuses a file.
+    #[serde(
+        default,
+        skip_serializing_if = "ClockPin::is_auto",
+        deserialize_with = "lenient_pin"
+    )]
+    pub clock_role: ClockPin,
     #[serde(default, rename = "subscription")]
     pub subscriptions: Vec<Subscription>,
     #[serde(default, rename = "send")]
@@ -62,6 +72,77 @@ pub struct Patch {
 
 fn decided_by_default() -> bool {
     true
+}
+
+/// A clock role as the file gives it: `primary` or `backup`, else automatic, whatever it is.
+fn lenient_pin<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ClockPin, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Given {
+        Text(String),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Given::deserialize(d)? {
+        Given::Text(t) if t == "primary" => ClockPin::Primary,
+        Given::Text(t) if t == "backup" => ClockPin::Backup,
+        _ => ClockPin::Auto,
+    })
+}
+
+/// priority1 a pinned primary announces: 1, ahead of every clock at a default (Dante units in
+/// AES67 mode 249, computers by quality 250, the 1588 default 128) whatever its quality, which
+/// IEEE 1588-2019 9.3.4 compares only after priority1. 0 is left free, so a person can still
+/// set a clock above Anyway's pins by hand.
+pub const PRIMARY_PRIORITY1: u8 = 1;
+/// priority1 a pinned backup announces: 2, behind the primary and ahead of everything else.
+pub const BACKUP_PRIORITY1: u8 = 2;
+
+/// An engine's clock role, as the patch keeps it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClockPin {
+    /// Ranked by its true quality behind any pinned clock: priority1 250, a computer's.
+    #[default]
+    Auto,
+    /// Leads whenever it runs: priority1 [`PRIMARY_PRIORITY1`].
+    Primary,
+    /// Leads when the primary is gone: priority1 [`BACKUP_PRIORITY1`].
+    Backup,
+}
+
+impl ClockPin {
+    pub fn is_auto(&self) -> bool {
+        *self == ClockPin::Auto
+    }
+
+    /// The priority1 the role announces; None for `Auto`, which serves by quality at the
+    /// engine's own priority1.
+    pub fn priority1(self) -> Option<u8> {
+        match self {
+            ClockPin::Auto => None,
+            ClockPin::Primary => Some(PRIMARY_PRIORITY1),
+            ClockPin::Backup => Some(BACKUP_PRIORITY1),
+        }
+    }
+
+    /// The role that announces `priority1`, with `auto` the engine's own priority1 for `Auto`;
+    /// None for any other value (a role this engine does not keep).
+    pub fn from_priority1(priority1: u8, auto: u8) -> Option<ClockPin> {
+        match priority1 {
+            PRIMARY_PRIORITY1 => Some(ClockPin::Primary),
+            BACKUP_PRIORITY1 => Some(ClockPin::Backup),
+            p if p == auto => Some(ClockPin::Auto),
+            _ => None,
+        }
+    }
+
+    pub fn words(self) -> &'static str {
+        match self {
+            ClockPin::Auto => "automatic (by quality)",
+            ClockPin::Primary => "pinned primary",
+            ClockPin::Backup => "pinned backup",
+        }
+    }
 }
 
 /// A stream the engine sends: what it is, where it goes and which inputs it carries.
@@ -303,6 +384,7 @@ impl Patch {
             inputs: Vec::new(),
             default_send_decided: false,
             last_id: 0,
+            clock_role: ClockPin::Auto,
             subscriptions: Vec::new(),
             sends: Vec::new(),
         }
@@ -1257,5 +1339,37 @@ mod tests {
         ));
         let (p, was) = Patch::parse_file("version = 1\nname = \"n\"\noutputs = []\n").unwrap();
         assert_eq!((p.version, was), (PATCH_VERSION, Some(1)));
+    }
+
+    #[test]
+    fn a_clock_role_is_kept_and_any_role_not_known_reads_as_automatic() {
+        let base = "version = 2\nname = \"n\"\noutputs = []\n";
+        for (line, want) in [
+            ("", ClockPin::Auto),
+            ("clock_role = \"auto\"\n", ClockPin::Auto),
+            ("clock_role = \"primary\"\n", ClockPin::Primary),
+            ("clock_role = \"backup\"\n", ClockPin::Backup),
+            // A role a later Anyway Route may add, or a value of another type: not a refusal.
+            ("clock_role = \"tertiary\"\n", ClockPin::Auto),
+            ("clock_role = 3\n", ClockPin::Auto),
+            ("clock_role = { x = 1 }\n", ClockPin::Auto),
+        ] {
+            let (p, _) = Patch::parse_file(&format!("{base}{line}")).unwrap();
+            assert_eq!(p.clock_role, want, "{line}");
+        }
+        let mut p = patch();
+        p.clock_role = ClockPin::Backup;
+        let text = toml::to_string(&p).unwrap();
+        assert!(text.contains("clock_role = \"backup\""), "{text}");
+        assert_eq!(
+            Patch::parse_file(&text).unwrap().0.clock_role,
+            ClockPin::Backup
+        );
+        assert_eq!(
+            [ClockPin::Auto, ClockPin::Primary, ClockPin::Backup].map(ClockPin::priority1),
+            [None, Some(PRIMARY_PRIORITY1), Some(BACKUP_PRIORITY1)]
+        );
+        assert_eq!(ClockPin::from_priority1(250, 250), Some(ClockPin::Auto));
+        assert_eq!(ClockPin::from_priority1(128, 250), None);
     }
 }

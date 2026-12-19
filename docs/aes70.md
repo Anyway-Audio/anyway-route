@@ -371,25 +371,42 @@ the same address to receivers (a new machine address makes it a new session to t
 knows a session by its origin). Another origin's announcement is a clash
 when any of its streams is at a send's group and port, not only its first.
 
-**The PTP clock the sends are timed by.** In short: when sending and alone on a wired link,
-Anyway Route serves a PTP clock at the lowest priority in the chosen domain and yields to any other
-clock; `--no-serve` turns that off. In full: while the engine has an enabled send timed by PTP,
-its clock of the send domain (`--domain`, 0 by default) follows the best master it hears and, when it hears
-none, serves the domain itself as a clock of last resort: priority1 and priority2 255, so that
-any other master on the network outranks it, and only on a link the system says is wired
-(never on Wi-Fi, nor on a link whose kind the system does not say; there it only follows).
-While it serves, each send it times is flagged 8 ("the engine serves as the PTP master"); when
-another master appears the clock follows it and the flag goes. The engine serves nothing when
-it only receives (no send enabled; a stream it receives is timed by a clock that follows
-only; a stream that names traceable time and no domain is timed in the engine's domain), nor when it was started with `--no-serve` (every clock follows only; sends wait for
-another clock), nor with `--send-own-clock`, which times the sends by the engine's
-own clock and runs no PTP clock for them. A send enabled while a stream of the same domain is
-received keeps the clock the receive started, which only follows, until no join of that
-domain is held (the stream is left, or the engine restarts); disabling the last send stops a
-clock started to serve once nothing else uses it. Serving has been tested only against a
-simulated clock (the engine's tests; what Anyway Route asks of Paradiso is its `serve_if_alone`, whose
-clock of last resort has priorities 255), not on a network: opening the PTP ports (319 and 320)
-needs the privilege to bind ports below 1024.
+**The PTP clock the sends are timed by.** In short: when sending on a wired link, Anyway Route
+serves a PTP clock in the chosen domain that announces its true quality and leads only when no
+better clock is heard, unless the engine's clock is pinned as primary or backup, which leads
+ahead of every clock left automatic; `--no-serve` turns serving off. In full: while the engine
+has an enabled send timed by PTP, or a pinned clock role, its clock of the send domain
+(`--domain`, 0 by default) takes part in the best master clock algorithm in its clock role (the
+patch's `clock_role`, set with SetClockSettings, below):
+
+- **automatic** (the default): serves by its true quality (Anyway Stream's `serve_by_quality`:
+  priority1 250, priority2 128, clockClass 248, accuracy and variance unknown until measured),
+  so any clock at a lower priority1 leads (a Dante unit in AES67 mode at 249, a clock at the
+  default 128 such as the Anyway grandmaster appliance), and among computers the quality, then
+  the identity, decides; a clock of last resort (255) follows it;
+- **pinned primary**: serves at priority1 1, so it leads whenever it runs, whatever its quality
+  (IEEE 1588-2019 9.3.4 compares priority1 first);
+- **pinned backup**: serves at priority1 2: it leads when the primary is gone, and yields to it
+  when it returns.
+
+Only on a link the system says is wired (never on Wi-Fi, nor on a link whose kind the system
+does not say; there it only follows). A pinned engine runs its clock with no send enabled; an
+automatic one serves nothing when it only receives (a stream it receives is timed by a clock
+that follows only; a stream that names traceable time and no domain is timed in the engine's
+domain). While it serves, each send it times is flagged 8 ("the engine serves as the PTP
+master"); when a better master appears the clock follows it and the flag goes. Nothing serves
+when the engine was started with `--no-serve` (every clock follows only, whatever the role;
+sends wait for another clock), nor with `--send-own-clock`, which times the sends by the
+engine's own clock and runs no PTP clock for them. A send enabled while a stream of the same
+domain is received keeps the clock the receive started, which only follows, until no join of
+that domain is held (the stream is left, or the engine restarts); disabling the last send stops
+a clock started to serve once nothing else uses it (a pinned one runs on). **A role changed
+while the clock runs takes effect when the clock is next started**: once no send or received
+stream holds it, or at the engine's restart: Anyway Stream 0.1.0-beta.4, which this engine is built on, cannot
+change a running clock's priority1. Meanwhile the clock's own dataset (GetClock's own
+priority1) shows the value in force and the settings show the role kept. Serving has been tested
+only against a simulated clock (the engine's tests), not on a network: opening the PTP ports
+(319 and 320) needs the privilege to bind ports below 1024.
 
 Two known limits. An input device that stops delivering audio without reporting a failure is
 not seen as lost: the send goes on sending silence, shown as Sending, with its source gaps
@@ -542,7 +559,7 @@ keeps a list only when every page it read has the same generation.
 | Method 3.4 | GetDeviceStates() | A list of device states; empty when all is well |
 | Method 3.5 | RepickSendGroup(endpoint: u32) | Gives the send a new group, picked as at creation (no send has it, no stream seen announced uses it; the port stays), saved before it answers; answers the new address, `a.b.c.d:port`. ParameterOutOfRange if the endpoint is not a send, DeviceError if the patch file cannot be written (nothing changes), Locked while pinned. The send states are raised in the call; the endpoints just after it is answered. |
 | Method 3.6 | GetClock() | The engine's PTP clock in its domain (`--domain`) and its settings: one device clock (below) |
-| Method 3.7 | SetClockSettings(domain: u8, priority1: u8, priority2: u8, neverLead: boolean) | A domain over 127 is ParameterOutOfRange; on the engine every other call answers NotImplemented: its domain and priorities are the program's options |
+| Method 3.7 | SetClockSettings(domain: u8, priority1: u8, priority2: u8, neverLead: boolean) | Sets the engine's clock role by the priority1 it announces: 1 pinned primary, 2 pinned backup, 250 automatic (by quality); saved in the patch (`clock_role`), with a history line and an event (kind 7). The domain must be the engine's (`--domain`), priority2 128 and neverLead false; any other value is ParameterOutOfRange. A domain over 127 is ParameterOutOfRange (the face's check). Refused as locked when the patch is pinned; a pinned role is NotImplemented on an engine started with `--no-serve` or `--send-own-clock`, which serves no clock (its settings then say automatic, whatever the file keeps) |
 | Method 3.8 | GetHistory(count: u16) or GetHistory(count: u16, before: u64) | A list of up to count history lines, newest first; with before, only lines whose sequence number is below it. At most 16 KiB of lines per answer, encoded (the newest that fit): to read further back, call again with before = the oldest sequence number answered. |
 | Method 3.9 | GetMyAccess() | The session's access: Role (u8: 1 viewer, 2 operator, 3 admin), PrincipalKind (u8, as a Source's kind), PrincipalName (string), Locked (boolean, the device lock: always false on the engine) |
 | Method 3.10 | GetLatencies() | A list of latencies (EndpointID u32, Kind u8: 1 a receiver's link offset, 2 a send's fixed input latency, Microseconds u32); the engine answers none |
@@ -898,7 +915,7 @@ so the offset range stays unknown.
 
 Beside the history (lines for people), the engine keeps an **event log**: the newest 256 typed,
 timestamped events, for a program to act on. Its kinds are numbered, and the numbering is
-versioned: each event carries the version it is written in, 1 for now. A later version only adds
+versioned: each event carries the version it is written in, 2 for now. A later version only adds
 kinds, never renumbers or reuses one, so a controller that meets a kind it does not know shows
 the text and goes on. Version 1:
 
@@ -910,6 +927,12 @@ the text and goes on. Version 1:
 | 4 leader changed | 0 | the engine | `PTP leader changed from <identity> to <identity>` (`none` when none was known) |
 | 5 alert raised | the alert's | the engine | `alert: <the alert's text>` |
 | 6 alert cleared | the alert's | the engine | `alert cleared: <the alert's text>` |
+
+Version 2 adds:
+
+| Kind | Endpoint | Made by | Text (for people) |
+|---|---|---|---|
+| 7 clock role set | 0 | who made it | `clock role set to pinned primary (priority1 1), was automatic (by quality)` |
 
 Each event carries **who made it** as a structured Source (see "AnywayDevice and
 AnywayEngine": kind, principal, name, via, peer), as each history line does. A change over
@@ -1238,7 +1261,7 @@ built on, nor the device core's face settles them. They may change:
 - the engine's capability bits are 0 (sends), 1 (receives), 2 (follows streams by name), 4 (AnywayEngine) and 14 (hosted program), and 3 (page host) while it serves the page
 - the engine's device ID is 16 random bytes made once and kept in the file device-id beside the patch file, as 32 lower-case hex digits; a file that does not read is replaced by a new ID, which is said
 - the engine's GetDeviceInfo and TXT st= say state bit 1 (locked) while it is pinned and bit 3 (the store fell back) while alert 7 or 8 stands, and no other, a boot counter and a restart count of 0 (not counted yet), and its limits: 16 sends, 32 subscriptions, 8 channels a send, a history of 1000 lines; GetMaxChannelsPerEndpoint says 64 channels a received stream
-- the engine answers NotImplemented to SetClockSettings, SetLinkOffset, Restart and FactoryReset once the face's own checks pass (a domain over 127, a link offset on what is not a receiver, a wrong device ID are refused first, as the face refuses them), and ParameterOutOfRange to SetPowerLossRestore, having no phantom power to switch: its clock's domain and priorities are the program's options, it keeps no link offset, it has no phantom power, it is restarted by its service manager, and its patch file is its own to reset; GetLatencies answers no entry
+- the engine takes SetClockSettings only as a clock role (priority1 1 pinned primary, 2 pinned backup, 250 automatic, in its own domain, priority2 128, may lead; anything else is ParameterOutOfRange; a pinned role on an engine that serves no clock, started with --no-serve or --send-own-clock, is NotImplemented, and its GetClock settings then say automatic), and answers NotImplemented to SetLinkOffset, Restart and FactoryReset once the face's own checks pass (a domain over 127, a link offset on what is not a receiver, a wrong device ID are refused first, as the face refuses them), and ParameterOutOfRange to SetPowerLossRestore, having no phantom power to switch: its clock's domain is the program's option, it keeps no link offset, it has no phantom power, it is restarted by its service manager, and its patch file is its own to reset; GetLatencies answers no entry
 - GetClock's settings are the clock's domain and the priorities its own dataset announces (250 and 128 until it says them), never-lead false
 - times are the system clock's (UTC, source 2), not TAI
 - the engine's TXT fw= is major.minor.build: the program's major and minor version and ANYWAY_BUILD at build time (CI and publish set it to GITHUB_RUN_NUMBER), 0 without it (a local build); the full version is the device manager's

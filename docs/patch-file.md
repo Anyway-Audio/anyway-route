@@ -201,6 +201,7 @@ which CI runs for 60 s on a seed corpus made from the fixtures.
 | `inputs` | One name per input of the input device, fixed when the device was first chosen. A send's `sources` count these from 1. Empty when the file came from version 1 and no input device has been chosen since. |
 | `default_send_decided` | Whether the default send has been settled (see The default send). A file without it reads as `true`. |
 | `last_id` | The highest ID ever used, by a subscription's endpoint or by a send. New IDs start above it, so an ID is never reused, and a send's `id` is never a subscription's. If it is missing or too low, Anyway Route raises it to the highest ID in the file. |
+| `clock_role` | The engine's clock role: `auto` (by its true quality, priority1 250; the default, and not written), `primary` (pinned, priority1 1: leads whenever it runs) or `backup` (pinned, priority1 2: leads when the primary is gone). Set from the routing page or over AES70 (SetClockSettings). A file without it, of any version, is `auto`, and so is any value this Anyway Route does not know (no file is refused for it). A compatible addition to version 2: an earlier Anyway Route drops it at its next save, and the engine is automatic again. |
 
 ## `[[subscription]]` (at most 32)
 
