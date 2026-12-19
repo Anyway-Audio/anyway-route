@@ -209,6 +209,19 @@ fn allowed_page(text: &str) -> Result<String, String> {
         .map_err(|e| format!("not an origin a page has (http://host[:port]): {e}"))
 }
 
+/// The host of an origin `--allow-page` took (`http://host[:port]`), as the device core's
+/// listener allows a host: a name, an IPv4 literal, or an IPv6 literal in brackets.
+fn origin_host(origin: &str) -> Option<String> {
+    let rest = origin.strip_prefix("http://").unwrap_or(origin);
+    let rest = rest.split('/').next()?;
+    let host = if rest.starts_with('[') {
+        &rest[..=rest.find(']')?]
+    } else {
+        rest.split(':').next()?
+    };
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
 /// The lines said at start for the --allow-page origins: one each, with a warning when its
 /// host is not of the local network by the web listener's `Host` rule.
 fn allow_page_lines(allowed: &[String]) -> Vec<String> {
@@ -980,6 +993,9 @@ struct Listening {
     core_web: Option<SocketAddr>,
     /// Its port was not asked for: when it cannot be bound, the engine goes on without it.
     core_web_optional: bool,
+    /// The hosts of the --allow-page origins: its stateless rule lets in any page of the local
+    /// network, and these too.
+    core_web_hosts: Vec<String>,
 }
 
 impl Listening {
@@ -1031,9 +1047,14 @@ async fn start_server(
     let listen = control::Listen {
         tcp: listening.tcp,
         web: listening.web.clone(),
-        core_web: listening
-            .core_web
-            .map(|addr| (addr, WebOptions::device_core().with_sdp(sdp))),
+        core_web: listening.core_web.map(|addr| {
+            let options = WebOptions::device_core().with_sdp(sdp);
+            let options = listening
+                .core_web_hosts
+                .iter()
+                .fold(options, |o, host| o.allow_host(host));
+            (addr, options)
+        }),
     };
     let served = control::serve_on(face, listen).await?;
     // The web listeners in the order given: the page's, then the device core's.
@@ -1538,6 +1559,7 @@ fn session(
             web_optional: run.web_is_default(),
             core_web: Some(SocketAddr::from((address, run.ws_port()))),
             core_web_optional: run.ws_port.is_none(),
+            core_web_hosts: run.allow_page.iter().filter_map(|o| origin_host(o)).collect(),
         };
         let slot: NotifySlot = Arc::new(Mutex::new(None));
         let host = local_name(host_name().as_deref());
@@ -1597,12 +1619,13 @@ fn session(
             })
         };
         claimer = stand_for_anyway_local(&core, clock, dnssd.as_deref(), &listening, held);
-        // The devices found, for the extension's Engines; the engine's pass tells controllers.
+        // The devices found, for AnywayEngine's GetDevicesFound; the engine's pass tells
+        // controllers.
         let browsing = dnssd.as_ref().map(|d| {
             let core = core.clone();
             let (admit, say_all) = (admit.clone(), say_all.clone());
             d.browse(move |found, origins| {
-                lock(&core).set_engines(found);
+                lock(&core).set_engines(clock.now().1, found);
                 let said = lock_admit(&admit).set_found(origins);
                 say_all(said);
             })
@@ -2213,6 +2236,7 @@ mod tests {
                     web_optional: false,
                     core_web: None,
                     core_web_optional: false,
+                    core_web_hosts: Vec::new(),
                 },
                 &path,
                 vec!["device: \"Example\"".to_string()],
@@ -2382,6 +2406,7 @@ mod tests {
             web_optional: false,
             core_web: None,
             core_web_optional: false,
+            core_web_hosts: Vec::new(),
         };
         let slot: NotifySlot = Arc::new(Mutex::new(None));
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -2429,6 +2454,79 @@ mod tests {
     }
 
     #[test]
+    fn an_allowed_pages_host_is_taken_from_its_origin() {
+        assert_eq!(
+            origin_host("http://Studio.example:8080").as_deref(),
+            Some("studio.example")
+        );
+        assert_eq!(
+            origin_host("http://198.51.100.7").as_deref(),
+            Some("198.51.100.7")
+        );
+        assert_eq!(
+            origin_host("http://[2001:db8::7]:80").as_deref(),
+            Some("[2001:db8::7]")
+        );
+        assert_eq!(
+            origin_host("studio.local:65080").as_deref(),
+            Some("studio.local")
+        );
+        assert_eq!(origin_host("http://"), None);
+    }
+
+    #[test]
+    fn the_device_cores_listener_lets_in_local_pages_and_the_allowed_ones() {
+        let d = dir("core-web-allow");
+        let core: Shared = Arc::new(Mutex::new(Core::open(
+            Store::at(d.0.join("patch.toml")),
+            None,
+            "Anyway Route test",
+            None,
+            vec!["Out 1".into()],
+            true,
+            0,
+            1_000,
+        )));
+        let loopback = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
+        let listening = Listening {
+            tcp: loopback,
+            web: None,
+            web_optional: false,
+            core_web: Some(loopback),
+            core_web_optional: false,
+            core_web_hosts: ["http://studio.example:8080"]
+                .iter()
+                .filter_map(|o| origin_host(o))
+                .collect(),
+        };
+        let slot: NotifySlot = Arc::new(Mutex::new(None));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (running, bound) = start_server(&core, Clock::new(), &listening, &slot, None)
+                .await
+                .expect("binds on loopback");
+            let ws = bound.core_web.expect("the device core's listener");
+            let serving = tokio::spawn(running);
+            let patience = Duration::from_secs(20);
+            let host = ws.to_string();
+            for (origin, let_in) in [
+                ("http://studio.local:8080", true),
+                ("http://studio.example:8080", true),
+                ("http://elsewhere.example", false),
+            ] {
+                let head = tokio::time::timeout(patience, upgrade_as(ws, &host, origin))
+                    .await
+                    .unwrap();
+                assert_eq!(head.starts_with("HTTP/1.1 101"), let_in, "{origin}: {head}");
+            }
+            serving.abort();
+        });
+    }
+
+    #[test]
     fn the_web_listener_lets_in_the_pages_of_engines_found_and_no_other() {
         let d = dir("origins");
         let core: Shared = Arc::new(Mutex::new(Core::open(
@@ -2449,6 +2547,7 @@ mod tests {
             web_optional: false,
             core_web: None,
             core_web_optional: false,
+            core_web_hosts: Vec::new(),
         };
         let slot: NotifySlot = Arc::new(Mutex::new(None));
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -2839,6 +2938,7 @@ mod tests {
                 web_optional: true,
                 core_web: None,
                 core_web_optional: false,
+            core_web_hosts: Vec::new(),
             };
             let slot: NotifySlot = Arc::new(Mutex::new(None));
             let (mut out, mut err) = (Vec::new(), Vec::new());

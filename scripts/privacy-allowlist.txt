@@ -84,7 +84,7 @@ match studio-mdns-12.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented 
 match studio-mdns-2.local tools/anyway-route-cli/src/dnssd.rs 3 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match studio-mdns.local tools/anyway-route-cli/src/dnssd.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match studio.local tools/anyway-route-cli/src/dnssd.rs 3 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
-match studio.local tools/anyway-route-cli/src/main.rs 9 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match studio.local tools/anyway-route-cli/src/main.rs 12 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match tcp-mdns.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match 169.254.2.20 tools/anyway-route-cli/src/dnssd.rs 1 -- an invented link-local address (no machine's): the origins test needs local addresses, since public, documentation and loopback ones are refused
 match 169.254.2.21 tools/anyway-route-cli/src/dnssd.rs 1 -- an invented link-local address (no machine's): the origins test needs local addresses, since public, documentation and loopback ones are refused
