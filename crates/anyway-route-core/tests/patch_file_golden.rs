@@ -9,10 +9,12 @@
 //!    Each fixture's length and SHA-256 are pinned in `PINS` below, so a fixture cannot be
 //!    edited, or regenerated, without a test failing. The pins are never changed; a new
 //!    fixture adds a line.
-//! 2. What this Anyway Route writes for the version 2 patches below, byte for byte, in
-//!    `tests/golden/v2/`. If a test here fails, the format changed. That is not allowed for
-//!    version 2 except by a compatible addition (see the document), and then the golden files
-//!    grow by that addition only. The goldens (not the fixtures) are what
+//! 2. What this Anyway Route writes for the patches below, byte for byte, in
+//!    `tests/golden/v3/` (version 3: the version it writes). If a test here fails, the format
+//!    changed. That is not allowed for version 3 except by a compatible addition (see the
+//!    document), and then the golden files grow by that addition only. The version 2 goldens
+//!    became the `tests/fixtures/v2/` files they already matched, which are only loaded and
+//!    migrated now. The goldens (not the fixtures) are what
 //!    `UPDATE_GOLDEN=1 cargo test -p anyway-route-core --test patch_file_golden` rewrites: read the
 //!    diff, and check the fixtures still load.
 
@@ -54,14 +56,14 @@ fn saved(patch: &Patch, tag: &str) -> Vec<u8> {
 }
 
 /// A patch made for the first time, before any input is known.
-fn v2_minimal() -> Patch {
+fn v3_minimal() -> Patch {
     Patch::new("Golden Engine", None, vec!["Out 1".into(), "Out 2".into()])
 }
 
 /// Every field of the format, used: two subscriptions (one redundant, with an identity, text
 /// that needs escaping and a second path with no description), two sends (one in a format this
 /// Anyway Route cannot send, which is kept as it is).
-fn v2_full() -> Patch {
+fn v3_full() -> Patch {
     let mut p = Patch::new(
         "Golden \"Engine\" \u{e9}",
         Some("Example Interface"),
@@ -151,10 +153,12 @@ fn v2_full() -> Patch {
         },
     })
     .unwrap();
+    // New in version 3.
+    p.clock_role = ClockPin::Backup;
     p
 }
 
-/// The version 1 fixture, read and written as version 2.
+/// The version 1 fixture, read and written as version 3.
 fn v1_migrated() -> Patch {
     let text = fs::read_to_string(fixtures().join("v1/receive-only.toml")).unwrap();
     let (p, was) = Patch::parse_file(&text).unwrap();
@@ -162,9 +166,17 @@ fn v1_migrated() -> Patch {
     p
 }
 
+/// The version 2 fixture that uses every field, read and written as version 3.
+fn v2_migrated() -> Patch {
+    let text = fs::read_to_string(fixtures().join("v2/full.toml")).unwrap();
+    let (p, was) = Patch::parse_file(&text).unwrap();
+    assert_eq!(was, Some(2));
+    p
+}
+
 fn check_golden(name: &str, bytes: &[u8]) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/golden/v2")
+        .join("tests/golden/v3")
         .join(name);
     if std::env::var_os("UPDATE_GOLDEN").is_some() {
         fs::write(&path, bytes).unwrap();
@@ -173,31 +185,36 @@ fn check_golden(name: &str, bytes: &[u8]) {
     assert_eq!(
         String::from_utf8_lossy(bytes),
         String::from_utf8_lossy(&want),
-        "the version 2 file written for {name} changed: the format is frozen (docs/patch-file.md)"
+        "the version 3 file written for {name} changed: the format is frozen (docs/patch-file.md)"
     );
     assert_eq!(bytes, &want[..]);
 }
 
 #[test]
-fn the_version_2_bytes_written_for_a_new_patch_are_pinned() {
-    check_golden("minimal.toml", &saved(&v2_minimal(), "min"));
+fn the_version_3_bytes_written_for_a_new_patch_are_pinned() {
+    check_golden("minimal.toml", &saved(&v3_minimal(), "min"));
 }
 
 #[test]
-fn the_version_2_bytes_written_for_every_field_are_pinned() {
-    check_golden("full.toml", &saved(&v2_full(), "full"));
+fn the_version_3_bytes_written_for_every_field_are_pinned() {
+    check_golden("full.toml", &saved(&v3_full(), "full"));
 }
 
 #[test]
-fn the_version_2_bytes_written_for_a_migrated_version_1_file_are_pinned() {
+fn the_version_3_bytes_written_for_a_migrated_version_1_file_are_pinned() {
     check_golden("migrated-from-v1.toml", &saved(&v1_migrated(), "mig"));
 }
 
-/// A compatible addition to version 2: a pinned clock role (`clock_role`, which an automatic
-/// engine does not write).
 #[test]
-fn the_version_2_bytes_written_for_a_clock_role_are_pinned() {
-    let mut p = v2_minimal();
+fn the_version_3_bytes_written_for_a_migrated_version_2_file_are_pinned() {
+    check_golden("migrated-from-v2.toml", &saved(&v2_migrated(), "mig2"));
+}
+
+/// New in version 3: a pinned clock role (`clock_role`, which an automatic engine does not
+/// write).
+#[test]
+fn the_version_3_bytes_written_for_a_clock_role_are_pinned() {
+    let mut p = v3_minimal();
     p.clock_role = ClockPin::Primary;
     check_golden("clock-role.toml", &saved(&p, "role"));
 }
@@ -241,7 +258,7 @@ fn every_fixture_of_every_version_loads() {
             seen += 1;
         }
     }
-    assert!(seen >= 4, "the fixtures are missing");
+    assert!(seen >= 8, "the fixtures are missing");
 }
 
 /// Every golden is what a save writes: read and written again it is the same bytes, and
@@ -249,7 +266,7 @@ fn every_fixture_of_every_version_loads() {
 /// compatible field addition cannot fail on a file nobody may edit.
 #[test]
 fn every_golden_round_trips_byte_for_byte() {
-    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/v2");
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/v3");
     for file in fs::read_dir(golden).unwrap() {
         let file = file.unwrap().path();
         let want = fs::read(&file).unwrap();
@@ -281,13 +298,36 @@ fn the_version_2_fixtures_hold_their_values() {
     let min = read("minimal.toml");
     assert_eq!((min.name.as_str(), min.outputs.len()), ("Golden Engine", 2));
     assert!(!min.default_send_decided && min.sends.is_empty());
-    let role = read("clock-role.toml");
-    assert_eq!(role.clock_role, ClockPin::Primary);
+    // Version 2 has no clock role: every version 2 file is automatic.
     assert_eq!(min.clock_role, ClockPin::Auto);
     assert_eq!(full.clock_role, ClockPin::Auto);
     let mig = read("migrated-from-v1.toml");
     assert_eq!((mig.subscriptions.len(), mig.sends.len()), (1, 0));
     assert!(mig.default_send_decided);
+}
+
+/// What the frozen version 3 fixtures hold, as a later Anyway Route must still read it.
+#[test]
+fn the_version_3_fixtures_hold_their_values() {
+    let read = |n: &str| {
+        let t = fs::read_to_string(fixtures().join("v3").join(n)).unwrap();
+        let (p, was) = Patch::parse_file(&t).unwrap();
+        assert_eq!(was, None, "{n}");
+        p
+    };
+    let full = read("full.toml");
+    assert_eq!(full.clock_role, ClockPin::Backup);
+    assert_eq!(
+        (full.subscriptions.len(), full.sends.len(), full.last_id),
+        (2, 2, 5)
+    );
+    assert_eq!(read("clock-role.toml").clock_role, ClockPin::Primary);
+    let min = read("minimal.toml");
+    assert_eq!(min.clock_role, ClockPin::Auto);
+    assert!(!min.default_send_decided && min.sends.is_empty());
+    let mig = read("migrated-from-v2.toml");
+    assert_eq!((mig.subscriptions.len(), mig.sends.len()), (2, 2));
+    assert_eq!(mig.clock_role, ClockPin::Auto);
 }
 
 /// The frozen fixtures: path under `tests/fixtures/`, length, SHA-256. Never changed.
@@ -296,11 +336,6 @@ const PINS: &[(&str, usize, &str)] = &[
         "v1/receive-only.toml",
         393,
         "dd33fa844f18a2145489ddf16dc688806ee6bb7b4ad897939d30d80fc744e511",
-    ),
-    (
-        "v2/clock-role.toml",
-        289,
-        "6fc22b1fcc44ce9ba0ba8f59bdaa19bd28028759b2fa2bd4a568cbca3c8ff4d9",
     ),
     (
         "v2/full.toml",
@@ -316,6 +351,26 @@ const PINS: &[(&str, usize, &str)] = &[
         "v2/minimal.toml",
         156,
         "66955b94fb7c91923899f7547bfc5c53bf5a5512c06980884a5af0f6aa7b8b74",
+    ),
+    (
+        "v3/clock-role.toml",
+        289,
+        "e2b0768dd04acf484cf335f569183ac63451e6f018f4b1ce2a88e652131f64c8",
+    ),
+    (
+        "v3/full.toml",
+        1469,
+        "b517a4f4c06732c92426dc490542a99dc6c28e7ca545dd97308808bfab7ffd56",
+    ),
+    (
+        "v3/migrated-from-v2.toml",
+        1447,
+        "8d2bbd6cc72719691eda1dd6f60bddd4ade575878802848d9910567be0bba285",
+    ),
+    (
+        "v3/minimal.toml",
+        266,
+        "2c1b8401bccee15bae21693e9bdc81210a648a025f6bdec0071d13c8458a1524",
     ),
 ];
 

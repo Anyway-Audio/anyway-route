@@ -352,15 +352,21 @@ impl Core {
                     standing.push((AlertKind::PatchEdited, why.to_string()));
                 }
                 if let Some(v) = store.migrated_from() {
-                    let v1 = if store.v1_copy_taken() {
-                        "something already exists at patch.toml.v1, so the version 1 bytes are not copied there"
+                    let copy = if store.old_copy_taken() {
+                        format!("something already exists at patch.toml.v{v}, so the version {v} bytes are not copied there")
                     } else {
-                        "and with the first save the version 1 bytes are copied, once, to patch.toml.v1"
+                        format!("and with the first save the version {v} bytes are copied, once, to patch.toml.v{v}")
+                    };
+                    // What a version 1 file lacks is sends; a version 2 file, clock roles.
+                    let lacks = if v < 2 {
+                        "with no sends"
+                    } else {
+                        "with the clock role automatic"
                     };
                     say(
                         &mut history,
                         format!(
-                            "the patch file is version {v}; read as version {}, with no sends, and written so with the next save (the old file is kept as patch.toml.previous; {v1})",
+                            "the patch file is version {v}; read as version {}, {lacks}, and written so with the next save (the old file is kept as patch.toml.previous; {copy})",
                             p.version
                         ),
                     );

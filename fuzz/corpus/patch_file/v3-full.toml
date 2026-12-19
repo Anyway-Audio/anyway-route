@@ -1,4 +1,4 @@
-version = 2
+version = 3
 name = 'Golden "Engine" é'
 device = "Example Interface"
 outputs = [
@@ -15,6 +15,7 @@ inputs = [
 ]
 default_send_decided = true
 last_id = 5
+clock_role = "backup"
 
 [[subscription]]
 id = 1
@@ -94,4 +95,4 @@ sources = [
 encoding = "L16"
 sample_rate = 96000
 frames_per_packet = 96
-# crc32 aa4fe604: written by Anyway Route over the lines above; remove this line if you edit the file by hand
+# crc32 3c6559dd: written by Anyway Route over the lines above; remove this line if you edit the file by hand

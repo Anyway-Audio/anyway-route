@@ -11,7 +11,7 @@ use anyway_stream_proto::sdp::{RefClock, StreamInfo};
 
 use super::*;
 use crate::health::AlertKind;
-use crate::patch::{Format, PathEntry, SEND_PORT};
+use crate::patch::{Format, PathEntry, PATCH_VERSION, SEND_PORT};
 use crate::resolve::{Fine, SecondPath};
 use crate::send_state::{Close, SendClock, SendFine, RETRY_MS, STALL_MS};
 
@@ -335,7 +335,7 @@ fn a_newer_patch_file_still_refuses_changes_and_is_left_alone() {
     drop(open(&d));
     let text: String = fs::read_to_string(d.file())
         .unwrap()
-        .replace("version = 2", "version = 99")
+        .replace("version = 3", "version = 99")
         .lines()
         .filter(|l| !l.starts_with("# crc32"))
         .map(|l| format!("{l}\n"))
@@ -1018,7 +1018,7 @@ fn a_new_store_gets_one_default_send_of_inputs_1_and_2() {
     let d = Dir::new("default2");
     let c = open_sends(&d, 4);
     let p = c.patch();
-    assert_eq!(p.version, 2);
+    assert_eq!(p.version, PATCH_VERSION);
     assert_eq!(p.input_device.as_deref(), Some("Example Input"));
     assert_eq!(p.inputs, vec!["In 1", "In 2", "In 3", "In 4"]);
     assert_eq!(p.sends.len(), 1);
@@ -1067,7 +1067,7 @@ fn a_version_1_file_gets_no_default_send() {
     fs::write(d.file(), VERSION_1_FILE).unwrap();
     let mut c = open_sends(&d, 2);
     assert!(c.patch().sends.is_empty());
-    assert_eq!(c.patch().version, 2);
+    assert_eq!(c.patch().version, PATCH_VERSION);
     assert_eq!(c.patch().subscriptions.len(), 1);
     assert!(c.patch().inputs.is_empty());
     assert!(c
@@ -1078,12 +1078,45 @@ fn a_version_1_file_gets_no_default_send() {
     // The file is still version 1 until something is saved.
     assert_eq!(fs::read_to_string(d.file()).unwrap(), VERSION_1_FILE);
     c.set_label(1, 1_000, 1, "Desk 2".into()).unwrap();
-    assert_eq!(saved(&d).version, 2);
+    assert_eq!(saved(&d).version, PATCH_VERSION);
     assert_eq!(
         fs::read_to_string(d.0.join("patch.toml.previous")).unwrap(),
         VERSION_1_FILE
     );
     assert!(saved(&d).sends.is_empty());
+}
+
+#[test]
+fn a_version_2_file_is_said_migrated_keeps_its_sends_and_is_copied_to_v2() {
+    let d = Dir::new("v2core");
+    let v2 = include_str!("../../tests/fixtures/v2/full.toml");
+    fs::write(d.file(), v2).unwrap();
+    let mut c = open_sends(&d, 3);
+    assert_eq!(c.patch().version, PATCH_VERSION);
+    assert_eq!(
+        (c.patch().sends.len(), c.patch().subscriptions.len()),
+        (2, 2)
+    );
+    assert_eq!(c.patch().clock_role, crate::patch::ClockPin::Auto);
+    let said: Vec<String> = c
+        .history()
+        .since(0)
+        .iter()
+        .map(|e| e.line.clone())
+        .collect();
+    assert!(
+        said.iter().any(|l| l.contains("version 2")
+            && l.contains("clock role automatic")
+            && l.contains("patch.toml.v2")),
+        "{said:?}"
+    );
+    assert_eq!(fs::read_to_string(d.file()).unwrap(), v2);
+    c.set_clock_pin(1_000, crate::patch::ClockPin::Primary)
+        .unwrap();
+    assert_eq!(saved(&d).version, PATCH_VERSION);
+    assert_eq!(saved(&d).clock_role, crate::patch::ClockPin::Primary);
+    assert_eq!(fs::read_to_string(d.0.join("patch.toml.v2")).unwrap(), v2);
+    assert!(!d.0.join("patch.toml.v1").exists());
 }
 
 #[test]
@@ -1321,7 +1354,7 @@ fn a_newer_version_is_unreadable() {
     let d = Dir::new("v3");
     let text = fs::read_to_string(open_sends_path(&d))
         .unwrap()
-        .replace("version = 2", "version = 3");
+        .replace("version = 3", "version = 4");
     // No checksum line: with one that fails, a version number is read as damage.
     let text: String = text
         .lines()

@@ -65,9 +65,10 @@ pub struct Store {
     preloaded: Option<Patch>,
     /// The version of the file the last load() read, when that was older than PATCH_VERSION.
     migrated: Option<u32>,
-    /// The bytes of the version 1 file the last load() migrated, until a save has kept them.
-    v1_bytes: std::cell::RefCell<Option<Vec<u8>>>,
-    v1_taken: bool,
+    /// The version and bytes of the older file (version 1 or 2) the last load() migrated,
+    /// until a save has kept them as `<file>.v<N>`.
+    old_bytes: std::cell::RefCell<Option<(u32, Vec<u8>)>>,
+    old_taken: bool,
     /// Saves leave `<file>.previous` alone (an empty start beside a previous copy that could
     /// not be read), until a [`Store::save_change`] succeeds.
     keep_previous: std::cell::Cell<bool>,
@@ -324,8 +325,8 @@ impl Store {
             damaged: false,
             preloaded: None,
             migrated: None,
-            v1_bytes: Default::default(),
-            v1_taken: false,
+            old_bytes: Default::default(),
+            old_taken: false,
             keep_previous: Default::default(),
             #[cfg(test)]
             fail_rename: Default::default(),
@@ -441,11 +442,11 @@ impl Store {
     /// The version of the file the last load() read, when it was older than the current one
     /// and the patch was brought up to date in memory; the file itself is rewritten by the
     /// next save, which keeps the old file as `.previous`.
-    /// Whether something already exists at `<file>.v1`, where the first save after a migration
-    /// would keep the version 1 bytes; it is then left alone and they are not kept. Looked at
-    /// by the last load() of a version 1 file.
-    pub fn v1_copy_taken(&self) -> bool {
-        self.v1_taken
+    /// Whether something already exists at `<file>.v<N>` (N the version the last load() read,
+    /// 1 or 2), where the first save after a migration would keep that file's exact bytes; it
+    /// is then left alone and they are not kept. Looked at by the last load() of an older file.
+    pub fn old_copy_taken(&self) -> bool {
+        self.old_taken
     }
 
     pub fn migrated_from(&self) -> Option<u32> {
@@ -458,8 +459,8 @@ impl Store {
 
     pub fn load(&mut self) -> Loaded {
         self.migrated = None;
-        *self.v1_bytes.get_mut() = None;
-        self.v1_taken = false;
+        *self.old_bytes.get_mut() = None;
+        self.old_taken = false;
         self.edited = None;
         self.damaged = false;
         if let Some(p) = self.preloaded.take() {
@@ -470,9 +471,11 @@ impl Store {
             Read::Patch(p, was, text, edited) => {
                 self.migrated = was;
                 self.edited = edited;
-                if was == Some(1) {
-                    *self.v1_bytes.get_mut() = Some(text.into_bytes());
-                    self.v1_taken = with_suffix(&self.path, ".v1").symlink_metadata().is_ok();
+                if let Some(v) = was {
+                    self.old_taken = with_suffix(&self.path, &format!(".v{v}"))
+                        .symlink_metadata()
+                        .is_ok();
+                    *self.old_bytes.get_mut() = Some((v, text.into_bytes()));
                 }
                 return Loaded::Patch(p);
             }
@@ -506,8 +509,8 @@ impl Store {
         };
         match read_patch(&previous) {
             Read::Patch(p, was, ..) => {
-                // Brought up to date in memory like the file itself; the version 1 bytes are
-                // the file's to keep, not the previous copy's.
+                // Brought up to date in memory like the file itself; the older version's bytes
+                // are the file's to keep, not the previous copy's.
                 self.migrated = was;
                 Loaded::Recovered(p, why)
             }
@@ -560,22 +563,23 @@ impl Store {
             let _ = std::fs::remove_file(&tmp);
             return Err(e);
         }
-        // The first save after a migration keeps the version 1 bytes, once, for good: an
-        // existing copy is never touched. A failure fails the save like a failed previous copy.
-        // Written like the patch file (temporary, sync, rename), so the copy is whole or absent.
-        if let Some(bytes) = self.v1_bytes.borrow().as_ref() {
-            let v1 = with_suffix(&self.path, ".v1");
-            if v1.symlink_metadata().is_err() {
-                let v1_tmp = with_suffix(&v1, ".tmp");
+        // The first save after a migration keeps the older file's bytes (as `.v1` or `.v2`),
+        // once, for good: an existing copy is never touched. A failure fails the save like a
+        // failed previous copy. Written like the patch file (temporary, sync, rename), so the
+        // copy is whole or absent.
+        if let Some((version, bytes)) = self.old_bytes.borrow().as_ref() {
+            let old = with_suffix(&self.path, &format!(".v{version}"));
+            if old.symlink_metadata().is_err() {
+                let old_tmp = with_suffix(&old, ".tmp");
                 let written = (|| {
-                    let mut f = std::fs::File::create(&v1_tmp)?;
+                    let mut f = std::fs::File::create(&old_tmp)?;
                     f.write_all(bytes)?;
                     f.sync_all()?;
                     drop(f);
-                    std::fs::rename(&v1_tmp, &v1)
+                    std::fs::rename(&old_tmp, &old)
                 })();
                 if let Err(e) = written {
-                    let _ = std::fs::remove_file(&v1_tmp);
+                    let _ = std::fs::remove_file(&old_tmp);
                     let _ = std::fs::remove_file(&tmp);
                     return Err(e);
                 }
@@ -621,7 +625,7 @@ impl Store {
         // file come back.
         sync_folder(&self.path);
         // Kept now; a later save does not write it again, even if the copy was removed.
-        *self.v1_bytes.borrow_mut() = None;
+        *self.old_bytes.borrow_mut() = None;
         Ok(())
     }
 }
@@ -995,7 +999,7 @@ mod tests {
         let d = Dir::new("ver");
         let text = toml::to_string(&sample())
             .unwrap()
-            .replace("version = 2", "version = 3");
+            .replace("version = 3", "version = 4");
         fs::write(d.file(), &text).unwrap();
         let mut s = Store::at(d.file());
         assert!(matches!(s.load(), Loaded::Unreadable(_)));
@@ -1032,7 +1036,7 @@ endpoint = 3
 "#;
 
     #[test]
-    fn a_version_1_file_is_read_and_saved_as_version_2() {
+    fn a_version_1_file_is_read_and_saved_as_the_current_version() {
         let d = Dir::new("v1");
         fs::write(d.file(), VERSION_1).unwrap();
         let mut s = Store::at(d.file());
@@ -1040,7 +1044,7 @@ endpoint = 3
             panic!("a version 1 file must load");
         };
         assert_eq!(s.migrated_from(), Some(1));
-        assert_eq!(p.version, 2);
+        assert_eq!(p.version, PATCH_VERSION);
         // What the file stored is what the patch holds.
         assert_eq!(p.name, "Example Engine");
         assert_eq!(p.device.as_deref(), Some("Example Interface"));
@@ -1072,7 +1076,7 @@ endpoint = 3
             VERSION_1
         );
         let text = fs::read_to_string(d.file()).unwrap();
-        assert!(text.starts_with("version = 2\n"), "{text}");
+        assert!(text.starts_with("version = 3\n"), "{text}");
         let mut again = Store::at(d.file());
         assert_eq!(again.migrated_from(), None);
         match again.load() {
@@ -1170,7 +1174,7 @@ endpoint = 3
         let Loaded::Patch(p) = load_text(&d, toml) else {
             panic!("the example does not load");
         };
-        assert_eq!((p.version, p.sends.len(), p.subscriptions.len()), (2, 1, 2));
+        assert_eq!((p.version, p.sends.len(), p.subscriptions.len()), (3, 1, 2));
         assert_eq!(p.sends[0].sources, vec![1, 2]);
     }
 
@@ -1272,14 +1276,14 @@ endpoint = 3
         let Loaded::Patch(p) = s.load() else {
             panic!("not loaded");
         };
-        assert!(s.v1_copy_taken());
+        assert!(s.old_copy_taken());
         s.save(&p).unwrap();
         assert_eq!(fs::read(d.0.join("patch.toml.v1")).unwrap(), b"not ours");
         let d2 = Dir::new("v1free");
         fs::write(d2.file(), VERSION_1).unwrap();
         let mut s = Store::at(d2.file());
         s.load();
-        assert!(!s.v1_copy_taken());
+        assert!(!s.old_copy_taken());
     }
 
     #[test]
@@ -1293,6 +1297,186 @@ endpoint = 3
         };
         s.save(&p).unwrap();
         assert!(!d.0.join("patch.toml.v1").exists());
+    }
+
+    /// A version 2 file as Anyway Route 0.1 wrote it: the frozen fixture that uses every field.
+    const VERSION_2: &str = include_str!("../tests/fixtures/v2/full.toml");
+
+    #[test]
+    fn a_version_2_file_is_read_and_saved_as_version_3_with_everything_it_had() {
+        let d = Dir::new("v2");
+        fs::write(d.file(), VERSION_2).unwrap();
+        let mut s = Store::at(d.file());
+        let Loaded::Patch(p) = s.load() else {
+            panic!("a version 2 file must load");
+        };
+        assert_eq!(s.migrated_from(), Some(2));
+        assert_eq!(p.version, PATCH_VERSION);
+        // Every field the file stored is what the patch holds: the same patch as the file
+        // read field by field, with only the version raised and the clock role automatic.
+        let mut as_written: Patch = toml::from_str(VERSION_2).unwrap();
+        assert_eq!(as_written.version, 2);
+        as_written.version = PATCH_VERSION;
+        as_written.validate().unwrap();
+        assert_eq!(p, as_written);
+        assert_eq!(p.clock_role, crate::patch::ClockPin::Auto);
+        assert_eq!((p.subscriptions.len(), p.sends.len(), p.last_id), (2, 2, 5));
+        assert!(p.default_send_decided);
+        // The first save leaves the version 2 file as .previous and .v2, and writes version 3.
+        s.save(&p).unwrap();
+        assert_eq!(
+            fs::read_to_string(d.0.join("patch.toml.previous")).unwrap(),
+            VERSION_2
+        );
+        assert_eq!(
+            fs::read_to_string(d.0.join("patch.toml.v2")).unwrap(),
+            VERSION_2
+        );
+        assert!(!d.0.join("patch.toml.v1").exists());
+        let text = fs::read_to_string(d.file()).unwrap();
+        assert!(text.starts_with("version = 3\n"), "{text}");
+        let mut again = Store::at(d.file());
+        match again.load() {
+            Loaded::Patch(q) => assert_eq!(q, p),
+            _ => panic!("not loaded"),
+        }
+        assert_eq!(again.migrated_from(), None);
+    }
+
+    #[test]
+    fn a_version_2_file_gets_no_default_send_and_no_clock_role() {
+        let d = Dir::new("v2nosend");
+        // A version 2 file with no sends and not decided, and a clock role an unreleased
+        // build may have written: read as version 2 reads any field it does not know.
+        let text = toml::to_string(&sample())
+            .unwrap()
+            .replace("version = 3", "version = 2")
+            + "clock_role = \"primary\"\n";
+        fs::write(d.file(), &text).unwrap();
+        let mut s = Store::at(d.file());
+        let Loaded::Patch(p) = s.load() else {
+            panic!("a version 2 file must load");
+        };
+        assert_eq!(p.clock_role, crate::patch::ClockPin::Auto);
+        assert!(p.sends.is_empty());
+        s.save(&p).unwrap();
+        let saved = fs::read_to_string(d.file()).unwrap();
+        assert!(
+            !saved.contains("[[send]]") && !saved.contains("clock_role"),
+            "{saved}"
+        );
+    }
+
+    #[test]
+    fn the_first_save_after_a_migration_keeps_the_version_2_bytes_once() {
+        let d = Dir::new("v2copy");
+        let v2 = d.0.join("patch.toml.v2");
+        fs::write(d.file(), VERSION_2).unwrap();
+        let mut s = Store::at(d.file());
+        let Loaded::Patch(p) = s.load() else {
+            panic!("not loaded");
+        };
+        assert!(!v2.exists(), "nothing is written by loading");
+        s.save(&p).unwrap();
+        assert_eq!(fs::read(&v2).unwrap(), VERSION_2.as_bytes());
+        // A later save, and a second migration, leave the copy alone.
+        fs::write(&v2, b"kept").unwrap();
+        s.save(&p).unwrap();
+        assert_eq!(fs::read(&v2).unwrap(), b"kept");
+        fs::write(d.file(), VERSION_2.replace("Stage left", "Other")).unwrap();
+        let mut s2 = Store::at(d.file());
+        let Loaded::Patch(q) = s2.load() else {
+            panic!("not loaded");
+        };
+        s2.save(&q).unwrap();
+        assert_eq!(fs::read(&v2).unwrap(), b"kept");
+    }
+
+    #[test]
+    fn the_version_2_copy_is_whole_or_absent() {
+        let d = Dir::new("v2atomic");
+        let v2 = d.0.join("patch.toml.v2");
+        fs::write(d.file(), VERSION_2).unwrap();
+        let mut s = Store::at(d.file());
+        let Loaded::Patch(p) = s.load() else {
+            panic!("not loaded");
+        };
+        fs::create_dir(d.0.join("patch.toml.v2.tmp")).unwrap();
+        assert!(s.save(&p).is_err());
+        assert!(!v2.exists());
+        assert_eq!(fs::read_to_string(d.file()).unwrap(), VERSION_2);
+        fs::remove_dir(d.0.join("patch.toml.v2.tmp")).unwrap();
+        fs::write(d.0.join("patch.toml.v2.tmp"), b"half").unwrap();
+        s.save(&p).unwrap();
+        assert_eq!(fs::read(&v2).unwrap(), VERSION_2.as_bytes());
+        assert!(!d.0.join("patch.toml.v2.tmp").exists());
+    }
+
+    #[test]
+    fn something_already_at_the_version_2_copy_is_noticed_and_left_alone() {
+        let d = Dir::new("v2taken");
+        fs::write(d.0.join("patch.toml.v2"), b"not ours").unwrap();
+        // A .v1 copy says nothing about a version 2 file.
+        fs::write(d.0.join("patch.toml.v1"), b"old").unwrap();
+        fs::write(d.file(), VERSION_2).unwrap();
+        let mut s = Store::at(d.file());
+        let Loaded::Patch(p) = s.load() else {
+            panic!("not loaded");
+        };
+        assert!(s.old_copy_taken());
+        s.save(&p).unwrap();
+        assert_eq!(fs::read(d.0.join("patch.toml.v2")).unwrap(), b"not ours");
+        assert_eq!(fs::read(d.0.join("patch.toml.v1")).unwrap(), b"old");
+        let d2 = Dir::new("v2free");
+        fs::write(d2.0.join("patch.toml.v1"), b"old").unwrap();
+        fs::write(d2.file(), VERSION_2).unwrap();
+        let mut s = Store::at(d2.file());
+        s.load();
+        assert!(!s.old_copy_taken());
+    }
+
+    #[test]
+    fn a_version_1_file_leaves_a_v1_copy_and_no_v2_copy() {
+        let d = Dir::new("v1notv2");
+        fs::write(d.file(), VERSION_1).unwrap();
+        let mut s = Store::at(d.file());
+        let Loaded::Patch(p) = s.load() else {
+            panic!("not loaded");
+        };
+        s.save(&p).unwrap();
+        assert_eq!(
+            fs::read(d.0.join("patch.toml.v1")).unwrap(),
+            VERSION_1.as_bytes()
+        );
+        assert!(!d.0.join("patch.toml.v2").exists());
+    }
+
+    /// The way back to an Anyway Route that knows only version 2: the `.v2` copy is the
+    /// version 2 file, byte for byte, and reads as one (here, as this Route reads it: a
+    /// version 2 file with every field it had).
+    #[test]
+    fn the_way_back_to_version_2_is_the_v2_copy() {
+        let d = Dir::new("v2back");
+        fs::write(d.file(), VERSION_2).unwrap();
+        let mut s = Store::at(d.file());
+        let Loaded::Patch(mut p) = s.load() else {
+            panic!("not loaded");
+        };
+        p.clock_role = crate::patch::ClockPin::Primary;
+        s.save(&p).unwrap();
+        // What an Anyway Route that knows only version 2 finds: a newer file, which it does
+        // not read and does not overwrite (here: the same rule, one version up).
+        let newer = fs::read_to_string(d.file()).unwrap();
+        assert!(newer.starts_with("version = 3\n") && newer.contains("clock_role = \"primary\""));
+        // Copying .v2 back gives it its file again.
+        fs::copy(d.0.join("patch.toml.v2"), d.file()).unwrap();
+        let mut back = Store::at(d.file());
+        let Loaded::Patch(q) = back.load() else {
+            panic!("not loaded");
+        };
+        assert_eq!(back.migrated_from(), Some(2));
+        assert_eq!(q.subscriptions, p.subscriptions);
+        assert_eq!(q.clock_role, crate::patch::ClockPin::Auto);
     }
 
     #[test]
@@ -1521,7 +1705,7 @@ endpoint = 3
         s.save(&sample()).unwrap();
         s.save(&sample()).unwrap();
         let text = fs::read_to_string(d.file()).unwrap();
-        fs::write(d.file(), text.replacen("version = 2", "version = 7", 1)).unwrap();
+        fs::write(d.file(), text.replacen("version = 3", "version = 7", 1)).unwrap();
         let mut s = Store::at(d.file());
         match s.load() {
             Loaded::Recovered(p, why) => {
@@ -1554,7 +1738,7 @@ endpoint = 3
         // A newer program's previous copy is not read, and nothing is saved over it.
         let newer = toml::to_string(&sample())
             .unwrap()
-            .replace("version = 2", "version = 3");
+            .replace("version = 3", "version = 4");
         fs::write(d.0.join("patch.toml.previous"), &newer).unwrap();
         let mut s = Store::at(d.file());
         assert!(matches!(s.load(), Loaded::Unreadable(_)));
@@ -1761,7 +1945,7 @@ endpoint = 3
         s.save(&sample()).unwrap();
         let text = toml::to_string(&sample())
             .unwrap()
-            .replace("version = 2", "version = 3");
+            .replace("version = 3", "version = 4");
         fs::write(d.file(), &text).unwrap();
         let mut s = Store::at(d.file());
         assert!(matches!(s.load(), Loaded::Unreadable(_)));
@@ -1884,7 +2068,7 @@ endpoint = 3
         let d = Dir::new("resetnewer");
         let text = toml::to_string(&sample())
             .unwrap()
-            .replace("version = 2", "version = 3");
+            .replace("version = 3", "version = 4");
         fs::write(d.file(), &text).unwrap();
         let mut s = Store::at(d.file());
         assert!(matches!(s.load(), Loaded::Unreadable(_)));

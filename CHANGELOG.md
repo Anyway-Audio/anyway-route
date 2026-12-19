@@ -22,13 +22,16 @@ listed at its end.
   is next started (no send or received stream holds it, or the engine restarts): Anyway Stream
   0.1.0-beta.4 cannot change a running clock's priority1. An engine started with `--no-serve`
   or `--send-own-clock` refuses a pinned role (NotImplemented) and reports itself automatic.
-- **The patch file: `clock_role`, a compatible addition to version 2** (docs/patch-file.md).
-  It is optional and written only when pinned (`primary` or `backup`). A file without it is
-  automatic, and so is any value this Anyway Route does not know, so the field adds no rule
-  that refuses a file. Added with a new golden file and a new fixture
-  (`tests/golden/v2/clock-role.toml`, `tests/fixtures/v2/clock-role.toml`), and the fixture
-  is also a fuzz seed. Known limit: an earlier Anyway Route drops the field at its next save,
-  so the engine goes back to automatic.
+- **The patch file is version 3** (**Breaking** for going back: docs/patch-file.md, Versions).
+  Version 3 adds `clock_role`, written only when pinned (`primary` or `backup`); in a version 3
+  file any other value refuses the file. It raised the version, by the owner's ruling, so that
+  an Anyway Route that knows only version 2 refuses the file rather than drop a pin someone
+  chose. A version 1 or 2 file is read as before, with the clock role automatic, and the first
+  save writes version 3 and keeps the old bytes, once, as `patch.toml.v2` (or `.v1`, as
+  before); copying that back is the way to an older Anyway Route. The goldens moved to
+  `tests/golden/v3/` (adding a pinned role and a migrated version 2 file), version 3 fixtures
+  are in `tests/fixtures/v3/` and seed the fuzzer, and `store.rs` tests the migration from
+  version 2 as thoroughly as the one from version 1.
 - **Serving by quality (F19).** With a send enabled, the send domain's clock now serves by its
   true quality (Anyway Stream's `serve_by_quality`: priority1 250, clockClass 248). Before, it
   served as a clock of last resort at priority1 255. A Dante unit (249) or a clock at the

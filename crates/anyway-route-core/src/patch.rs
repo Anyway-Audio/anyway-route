@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
 
-pub const PATCH_VERSION: u32 = 2;
+pub const PATCH_VERSION: u32 = 3;
+/// The first version that holds `clock_role`: a pin the user chose must not be dropped by an
+/// Anyway Route that does not know it, so it raised the version (docs/patch-file.md, Frozen).
+pub const CLOCK_ROLE_VERSION: u32 = 3;
 pub const MAX_SUBSCRIPTIONS: usize = 32;
 /// The most sends a patch may hold.
 pub const MAX_SENDS: usize = 16;
@@ -55,9 +58,9 @@ pub struct Patch {
     #[serde(default)]
     pub last_id: u32,
     /// The engine's clock role: `auto` (by its true quality; the default, not written), or
-    /// pinned `primary` or `backup`, which lead ahead of every clock left automatic. A file
-    /// without it (any version) is automatic, and so is any value this Anyway Route does not
-    /// know: a compatible addition to version 2 adds no rule that refuses a file.
+    /// pinned `primary` or `backup`, which lead ahead of every clock left automatic. New in
+    /// version 3, where any other value refuses the file; a version 1 or 2 file is automatic
+    /// (a `clock_role` key in one is a field version 2 does not know, read past).
     #[serde(
         default,
         skip_serializing_if = "ClockPin::is_auto",
@@ -75,6 +78,8 @@ fn decided_by_default() -> bool {
 }
 
 /// A clock role as the file gives it: `primary` or `backup`, else automatic, whatever it is.
+/// Lenient so that a version 2 file holding the key still parses; [`Patch::parse_file`] then
+/// refuses a version 3 file whose value is not a role, and drops it from an older one.
 fn lenient_pin<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ClockPin, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
@@ -364,6 +369,24 @@ impl Patch {
         let mut p: Patch = toml::from_str(text).map_err(|e| ReadError::Syntax(e.to_string()))?;
         if p.version > PATCH_VERSION {
             return Err(ReadError::Newer(p.version));
+        }
+        if p.version < CLOCK_ROLE_VERSION {
+            // Not a field of that version: read past, as version 2 reads any field it does
+            // not know.
+            p.clock_role = ClockPin::Auto;
+        } else {
+            #[derive(Deserialize)]
+            struct RoleOnly {
+                #[serde(default)]
+                #[allow(dead_code)]
+                clock_role: ClockPin,
+            }
+            toml::from_str::<RoleOnly>(text).map_err(|e| {
+                ReadError::Contradicts(format!(
+                    "clock_role: must be \"auto\", \"primary\" or \"backup\" ({})",
+                    e.message()
+                ))
+            })?;
         }
         p.validate().map_err(ReadError::Contradicts)?;
         let was = p.migrate();
@@ -1038,13 +1061,13 @@ mod tests {
     }
 
     #[test]
-    fn a_version_1_patch_migrates_to_2_and_keeps_what_it_had() {
+    fn a_version_1_patch_migrates_and_keeps_what_it_had() {
         let mut p = patch();
         p.version = 1;
         p.add(sub(1, "a", &[(1, 1)])).unwrap();
         let before = p.clone();
         assert_eq!(p.migrate(), Some(1));
-        assert_eq!(p.version, 2);
+        assert_eq!(p.version, PATCH_VERSION);
         assert_eq!(p.subscriptions, before.subscriptions);
         assert_eq!(p.outputs, before.outputs);
         assert_eq!(p.last_id, before.last_id);
@@ -1330,8 +1353,8 @@ mod tests {
             Err(ReadError::Syntax(_))
         ));
         assert!(matches!(
-            Patch::parse_file("version = 3\nname = \"n\"\noutputs = []\n"),
-            Err(ReadError::Newer(3))
+            Patch::parse_file("version = 4\nname = \"n\"\noutputs = []\n"),
+            Err(ReadError::Newer(4))
         ));
         assert!(matches!(
             Patch::parse_file("version = 2\nname = \"n\"\noutputs = []\nlast_id = 0\n[[subscription]]\nid = 1\nlabel = \"l\"\nname = \"s\"\nenabled = true\nlast_ptp = false\nredundant_set = 0\n[[subscription.map]]\noutput = 1\nchannel = 1\n"),
@@ -1342,20 +1365,45 @@ mod tests {
     }
 
     #[test]
-    fn a_clock_role_is_kept_and_any_role_not_known_reads_as_automatic() {
-        let base = "version = 2\nname = \"n\"\noutputs = []\n";
+    fn a_clock_role_is_read_from_version_3_and_read_past_in_an_older_file() {
+        let v3 = "version = 3\nname = \"n\"\noutputs = []\n";
         for (line, want) in [
             ("", ClockPin::Auto),
             ("clock_role = \"auto\"\n", ClockPin::Auto),
             ("clock_role = \"primary\"\n", ClockPin::Primary),
             ("clock_role = \"backup\"\n", ClockPin::Backup),
-            // A role a later Anyway Route may add, or a value of another type: not a refusal.
-            ("clock_role = \"tertiary\"\n", ClockPin::Auto),
-            ("clock_role = 3\n", ClockPin::Auto),
-            ("clock_role = { x = 1 }\n", ClockPin::Auto),
         ] {
-            let (p, _) = Patch::parse_file(&format!("{base}{line}")).unwrap();
-            assert_eq!(p.clock_role, want, "{line}");
+            let (p, was) = Patch::parse_file(&format!("{v3}{line}")).unwrap();
+            assert_eq!((p.clock_role, was), (want, None), "{line}");
+        }
+        // In version 3 a value that is not a role refuses the file: it is never dropped.
+        for line in [
+            "clock_role = \"tertiary\"\n",
+            "clock_role = \"Primary\"\n",
+            "clock_role = 1\n",
+            "clock_role = { x = 1 }\n",
+        ] {
+            match Patch::parse_file(&format!("{v3}{line}")) {
+                Err(ReadError::Contradicts(why)) => assert!(why.starts_with("clock_role"), "{why}"),
+                other => panic!("{line}: {other:?}"),
+            }
+        }
+        // Version 1 and 2 do not have the field: whatever it holds is read past, as version 2
+        // reads past any field it does not know, and the engine is automatic.
+        for version in [1, 2] {
+            for line in [
+                "clock_role = \"primary\"\n",
+                "clock_role = \"tertiary\"\n",
+                "clock_role = 3\n",
+            ] {
+                let text = format!("version = {version}\nname = \"n\"\noutputs = []\n{line}");
+                let (p, was) = Patch::parse_file(&text).unwrap();
+                assert_eq!(
+                    (p.clock_role, p.version, was),
+                    (ClockPin::Auto, 3, Some(version)),
+                    "{text}"
+                );
+            }
         }
         let mut p = patch();
         p.clock_role = ClockPin::Backup;
