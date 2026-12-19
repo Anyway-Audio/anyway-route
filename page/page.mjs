@@ -752,7 +752,7 @@ export function clockRankRows(p, ranking) {
   const ownKnown = (c.known & KNOWN.ownDataset) !== 0;
   let roleText = ROLE_WORDS[role];
   if (ownKnown && c.own.priority1 !== c.settings.priority1) {
-    roleText += `; its clock still announces priority1 ${c.own.priority1}, until it next starts`;
+    roleText += `; its clock still announces priority1 ${c.own.priority1}: the role applies when its clock next starts (when no send or stream holds it, or when the engine restarts)`;
   }
   const rank = ranking.byEngine.get(p.key);
   const rows = [
@@ -2373,25 +2373,34 @@ export class Network {
   }
 
   /**
-   * Sets engine `key`'s clock role ("auto", "primary" or "backup"). One primary and one backup:
-   * an engine this page sees holding the role asked is set to automatic first, so the two
-   * never both hold it (a controller elsewhere could still make two; the page warns of that).
+   * Sets engine `key`'s clock role ("auto", "primary" or "backup"). One primary and one backup
+   * per domain: the engine asked is set first, then any other engine this page sees holding
+   * that role in the same domain is set to automatic. Set in that order, a failure leaves the
+   * old holder pinned (two pins, which the page warns of, never none). Each engine's kept role
+   * is taken as set when its answer comes, before the clock is read again, so a second quick
+   * change plans from it.
    */
   async setClockRole(key, role) {
     const peer = this.peer(key);
     if (!peer || !peer.reachable || !peer.clock) throw new Error("the page cannot reach that engine now");
     if (!(role in CLOCK_ROLE)) throw new Error(`no clock role ${role}`);
-    const settings = (p, priority1) =>
-      p.setClockSettings(p.clock.domain, priority1, p.clock.settings.priority2, p.clock.settings.neverLead);
-    if (role !== "auto") {
-      for (const other of this.peers.values()) {
-        if (other !== peer && other.reachable && other.clock && clockRole(other.clock) === role) {
-          await settings(other, CLOCK_ROLE.auto);
+    const set = async (p, priority1) => {
+      const s = p.clock.settings;
+      await p.setClockSettings(p.clock.domain, priority1, s.priority2, s.neverLead);
+      if (p.clock) p.clock = { ...p.clock, settings: { ...p.clock.settings, priority1 } };
+    };
+    try {
+      await set(peer, CLOCK_ROLE[role]);
+      if (role !== "auto") {
+        for (const other of this.peers.values()) {
+          const same =
+            other !== peer && other.reachable && other.clock && other.clock.domain === peer.clock.domain;
+          if (same && clockRole(other.clock) === role) await set(other, CLOCK_ROLE.auto);
         }
       }
+    } finally {
+      this.onChange();
     }
-    await settings(peer, CLOCK_ROLE[role]);
-    this.onChange();
   }
 
   /** Stops player `playerKey` playing the source named `name`. */
@@ -2667,7 +2676,12 @@ function start() {
       network
         .setClockRole(li.dataset.key, role)
         .then(() => say(`${name}'s clock role is kept.`))
-        .catch((err) => say(`Not set: ${refusalText(err && err.message)}.`));
+        .catch((err) => say(`Not set: ${refusalText(err && err.message)}.`))
+        .finally(() => {
+          // Shows the role the engine keeps, whatever was picked.
+          select.blur();
+          draw();
+        });
     });
     return li;
   }

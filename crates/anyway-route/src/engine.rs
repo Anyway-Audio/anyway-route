@@ -780,7 +780,7 @@ impl Pass {
         let (enabled, pin) = {
             let core = lock(&self.core);
             let patch = core.patch();
-            (patch.sends.iter().any(|s| s.enabled), patch.clock_role)
+            (patch.sends.iter().any(|s| s.enabled), core.clock_pin())
         };
         let serves = enabled || !pin.is_auto();
         if !serves {

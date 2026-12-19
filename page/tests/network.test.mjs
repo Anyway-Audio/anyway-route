@@ -685,36 +685,42 @@ test("a member the device answers it does not have is not asked again until it r
   peer.close();
 });
 
-test("a clock role is set with SetClockSettings, and the engine holding it is set to automatic first", async () => {
+test("a clock role is set with SetClockSettings, then the engine that held it is set to automatic", async () => {
   const { net, peer, fake } = liveNetwork();
-  const clock = (priority1) => ({ domain: 0, settings: { priority1, priority2: 128, neverLead: false } });
+  const clock = (priority1, domain = 0) => ({ domain, settings: { priority1, priority2: 128, neverLead: false } });
   peer.clock = clock(250);
-  // Another engine the page sees, pinned primary now.
   const { peer: other, fake: otherFake } = livePeer();
   other.clock = clock(1);
   net.peers.set("ws://other/", other);
+  // A primary in another domain is not this domain's: left alone.
+  const { peer: far, fake: farFake } = livePeer();
+  far.clock = clock(1, 110);
+  net.peers.set("ws://far/", far);
   const setOn = (f) => f.raw.filter((r) => r.ono === DEVICE && r.level === 3 && r.index === 7);
   const done = net.setClockRole(peer.key, "primary");
   await flush();
-  // The old primary first: automatic (250), its domain and priority2 kept.
-  const first = setOn(otherFake);
-  assert.deepEqual(first.map((r) => [r.count, r.bytes]), [[4, [0, 250, 128, 0]]]);
-  assert.equal(setOn(fake).length, 0, "the new primary waits for the old one to let go");
-  otherFake.push({ type: "answer", request: first[0].id, ok: true, bytes: [] });
-  other.drive();
-  await flush();
-  const second = setOn(fake);
-  assert.deepEqual(second.map((r) => r.bytes), [[0, 1, 128, 0]]);
+  // The new primary first, so a failure never leaves none.
+  const first = setOn(fake);
+  assert.deepEqual(first.map((r) => [r.count, r.bytes]), [[4, [0, 1, 128, 0]]]);
+  assert.equal(setOn(otherFake).length, 0);
   const before = rawOf(fake, M.clock).length;
-  fake.push({ type: "answer", request: second[0].id, ok: true, bytes: [] });
+  fake.push({ type: "answer", request: first[0].id, ok: true, bytes: [] });
   peer.drive();
-  await done;
-  // The clock is read again once kept.
+  await flush();
+  // Kept at once, and the clock read again.
+  assert.equal(peer.clock.settings.priority1, 1);
   assert.equal(rawOf(fake, M.clock).length, before + 1);
+  const second = setOn(otherFake);
+  assert.deepEqual(second.map((r) => r.bytes), [[0, 250, 128, 0]]);
+  otherFake.push({ type: "answer", request: second[0].id, ok: true, bytes: [] });
+  other.drive();
+  await done;
+  assert.equal(other.clock.settings.priority1, 250);
+  assert.equal(setOn(farFake).length, 0);
 
-  // A refusal is said, and nothing more is asked.
+  // Refused: the old holder is not touched, and the refusal is said.
   peer.clock = clock(250);
-  other.clock = clock(250);
+  other.clock = clock(2);
   const refused = net.setClockRole(peer.key, "backup");
   await flush();
   const third = setOn(fake).at(-1);
@@ -722,5 +728,8 @@ test("a clock role is set with SetClockSettings, and the engine holding it is se
   fake.push({ type: "answer", request: third.id, ok: false, error: "ParameterOutOfRange" });
   peer.drive();
   await assert.rejects(refused, /ParameterOutOfRange/);
+  assert.equal(setOn(otherFake).length, 1, "the backup that held it was left as it was");
+  assert.equal(other.clock.settings.priority1, 2);
+  assert.equal(peer.clock.settings.priority1, 250);
   await assert.rejects(net.setClockRole(peer.key, "leader"), /no clock role/);
 });

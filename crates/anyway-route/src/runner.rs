@@ -2361,7 +2361,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_clock_role_changed_restarts_the_clock_once_nothing_holds_it() {
+    fn each_clock_role_is_asked_for_as_its_config() {
         let sink = TestSink::new(2, RATE);
         let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
         let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2385,6 +2385,51 @@ pub(crate) mod tests {
         assert!(runner.ptp_service(0).is_err());
         assert_eq!(asked.lock().unwrap()[2], (0, Serve::Never));
         assert_eq!(runner.running_role(0), None);
+    }
+
+    /// A PtpStart that starts real clocks on loopback only (own group and high ports, time to
+    /// live 0: nothing leaves this machine), recording the priority1 each serves at.
+    fn loopback_ptp(asked: Arc<std::sync::Mutex<Vec<Serve>>>) -> PtpStart {
+        Box::new(move |_, config| {
+            asked.lock().unwrap().push(config.serve);
+            let network = anyway_stream::ptp_service::TestNetwork {
+                group: Ipv4Addr::new(239, 255, 80, 77),
+                event_port: 42_170,
+                general_port: 42_171,
+                link: Some(anyway_stream::net::LinkKind::Wired),
+            };
+            PtpService::start_for_test(Ipv4Addr::LOCALHOST, config, network)
+        })
+    }
+
+    #[test]
+    fn a_role_changed_while_the_clock_is_held_waits_and_is_taken_once_let_go() {
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        runner.set_ptp_start(loopback_ptp(asked.clone()));
+        runner.keep_serving(Some(0));
+        let held = runner.ptp_service(0).expect("a loopback clock starts");
+        assert_eq!(runner.running_role(0), Some(ClockPin::Auto));
+        assert_eq!(held.advertised().map(|a| a.priority1), Some(250));
+        // Pinned while something holds it: it runs on as started, and is not started again.
+        runner.set_clock_pin(ClockPin::Primary);
+        runner.keep_serving(Some(0));
+        let again = runner.ptp_service(0).unwrap();
+        assert!(Arc::ptr_eq(&held, &again));
+        assert_eq!(runner.running_role(0), Some(ClockPin::Auto));
+        drop(again);
+        // Let go: the next pass stops it, and the next ask starts it pinned.
+        drop(held);
+        runner.keep_serving(Some(0));
+        assert_eq!(runner.running_role(0), None);
+        let pinned = runner.ptp_service(0).unwrap();
+        assert_eq!(runner.running_role(0), Some(ClockPin::Primary));
+        assert_eq!(pinned.advertised().map(|a| a.priority1), Some(1));
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [Serve::ByQuality, Serve::Prefer { priority1: 1 }]
+        );
     }
 
     #[test]

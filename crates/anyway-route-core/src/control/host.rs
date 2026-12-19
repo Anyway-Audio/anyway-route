@@ -97,6 +97,8 @@ pub fn refused(e: Refused) -> FaceRefused {
         Refused::NotSaved(_) => FaceRefused::NotSaved,
         // The engine's patch is fixed by its file (--pinned): locked, as a controller's lock would.
         Refused::Pinned => FaceRefused::Locked,
+        // A pin the engine could not honour: it runs no clock that may serve.
+        Refused::CannotServe => FaceRefused::NotImplemented,
         Refused::Patch(PatchError::TooMany | PatchError::TooManySends) => FaceRefused::TooMany,
         Refused::Patch(
             PatchError::EmptyName | PatchError::BadText(_) | PatchError::DuplicateSendName,
@@ -536,7 +538,7 @@ impl anyway_control_face::Host for EngineHost<'_> {
         let c = self.core.clock();
         Some(ClockStatus {
             entry: clock_entry(c),
-            settings: clock_settings(c, self.core.patch().clock_role),
+            settings: clock_settings(c, self.core.clock_pin()),
         })
     }
 

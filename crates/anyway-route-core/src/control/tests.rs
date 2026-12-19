@@ -3599,3 +3599,37 @@ fn a_pinned_patch_refuses_a_clock_role() {
     assert!(got.is_err());
     assert_eq!(lock(&core).patch().clock_role, crate::patch::ClockPin::Auto);
 }
+
+#[test]
+fn an_engine_that_serves_no_clock_refuses_a_pin_and_reports_none() {
+    let d = Dir::new("clock-role-no-serve");
+    let core = open(&d);
+    let (mut dev, _, x, mut p, _) = rig(&core);
+    lock(&core)
+        .set_clock_pin(1_000, crate::patch::ClockPin::Backup)
+        .unwrap();
+    lock(&core).set_clock_servable(false);
+    let (c,): (DeviceClockEntry,) = p.call(&mut dev, x, dv::GET_CLOCK, &()).unwrap();
+    assert_eq!(
+        c.priority1,
+        host::ENGINE_PRIORITY1,
+        "a kept pin it cannot honour is not reported"
+    );
+    let got: Result<(), _> = p.call(
+        &mut dev,
+        x,
+        dv::SET_CLOCK_SETTINGS,
+        &(0u8, 1u8, 128u8, false),
+    );
+    assert_eq!(got, Err(OcaStatus::NotImplemented));
+    assert_eq!(saved(&d).clock_role, crate::patch::ClockPin::Backup);
+    // Automatic is always taken.
+    let got: Result<(), _> = p.call(
+        &mut dev,
+        x,
+        dv::SET_CLOCK_SETTINGS,
+        &(0u8, 250u8, 128u8, false),
+    );
+    assert_eq!(got, Ok(()));
+    assert_eq!(saved(&d).clock_role, crate::patch::ClockPin::Auto);
+}

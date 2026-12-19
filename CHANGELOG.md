@@ -19,7 +19,9 @@ listed at its end.
   and kept in the patch file. Setting it writes a history line and an event of the new kind 7,
   "clock role set", which takes the event log to version 2. A pinned engine runs its clock
   even with no send enabled. A role changed while the clock runs takes effect when the clock
-  is next started: Anyway Stream 0.1.0-beta.4 cannot change a running clock's priority1.
+  is next started (no send or received stream holds it, or the engine restarts): Anyway Stream
+  0.1.0-beta.4 cannot change a running clock's priority1. An engine started with `--no-serve`
+  or `--send-own-clock` refuses a pinned role (NotImplemented) and reports itself automatic.
 - **The patch file: `clock_role`, a compatible addition to version 2** (docs/patch-file.md).
   It is optional and written only when pinned (`primary` or `backup`). A file without it is
   automatic, and so is any value this Anyway Route does not know, so the field adds no rule

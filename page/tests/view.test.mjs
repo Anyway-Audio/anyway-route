@@ -761,7 +761,7 @@ test("a role kept but not yet in force, two primaries and a hand-set pin are sai
   const r = clockRanking([a, b]);
   const rows = clockRankRows(a, r);
   const role = rows.find((x) => x.label === "Role").value;
-  assert.equal(role, "pinned primary; its clock still announces priority1 250, until it next starts");
+  assert.match(role, /^pinned primary; its clock still announces priority1 250: the role applies when its clock next starts/);
   const warnings = rows.filter((x) => x.label === "Warning").map((x) => x.value);
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /A and B are both pinned primary/);

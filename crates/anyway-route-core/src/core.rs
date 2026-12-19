@@ -38,6 +38,9 @@ pub enum Refused {
     NotSaved(String),
     /// The engine is pinned (`--pinned`): the patch file decides, and nothing was changed.
     Pinned,
+    /// A pinned clock role, on an engine that serves no clock (`--no-serve` or
+    /// `--send-own-clock`); nothing was changed.
+    CannotServe,
 }
 
 impl std::fmt::Display for Refused {
@@ -45,6 +48,10 @@ impl std::fmt::Display for Refused {
         match self {
             Refused::Patch(e) => e.fmt(f),
             Refused::NotSaved(why) => write!(f, "the patch could not be saved: {why}"),
+            Refused::CannotServe => write!(
+                f,
+                "this engine serves no PTP clock (--no-serve or --send-own-clock), so its clock cannot be pinned"
+            ),
             Refused::Pinned => write!(
                 f,
                 "the patch is pinned (--pinned): the patch file decides, and changes are refused"
@@ -151,6 +158,9 @@ pub struct Core {
     /// The engine's own page, `http://a.b.c.d:port/`; empty when it serves none.
     web_url: String,
     /// The engine's PTP clock, as the engine last read it.
+    /// Whether this engine can serve a clock at all (not `--no-serve`, not
+    /// `--send-own-clock`): a pinned role is refused when it cannot.
+    clock_servable: bool,
     clock: ClockState,
     /// The clock's and the subscriptions' recent history, and the alerts.
     health: Health,
@@ -500,6 +510,7 @@ impl Core {
             engines: Vec::new(),
             web_url: String::new(),
             clock: ClockState::default(),
+            clock_servable: true,
             health: Health::new(),
             events: EventLog::new(),
             who: FaceSource::device(),
@@ -1040,6 +1051,9 @@ impl Core {
         if pin == from {
             return Ok(());
         }
+        if !pin.is_auto() && !self.clock_servable {
+            return Err(Refused::CannotServe);
+        }
         let mut copy = self.patch.clone();
         copy.clock_role = pin;
         self.commit(unix_ms, copy)?;
@@ -1048,6 +1062,23 @@ impl Core {
         self.log(unix_ms, 0, Source::Aes70, kind);
         self.notices.push(Notice::Clock);
         Ok(())
+    }
+
+    /// Whether this engine can serve a clock at all: false when started with `--no-serve` or
+    /// `--send-own-clock`, so that a pinned role, which it could not honour, is refused. Set
+    /// before the engine starts; true by default.
+    pub fn set_clock_servable(&mut self, servable: bool) {
+        self.clock_servable = servable;
+    }
+
+    /// The clock role in force: the patch's, or automatic on an engine that serves no clock
+    /// (a role kept in the file is then not honoured, and not reported as if it were).
+    pub fn clock_pin(&self) -> ClockPin {
+        if self.clock_servable {
+            self.patch.clock_role
+        } else {
+            ClockPin::Auto
+        }
     }
 
     /// The sound device the program was told to use, when it is not the one the patch names: it
