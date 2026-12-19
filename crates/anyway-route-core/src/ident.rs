@@ -67,7 +67,7 @@ pub fn device_id(dir: &std::path::Path, write: bool) -> ([u8; 16], Option<String
             )),
         );
     }
-    let line = match std::fs::write(&path, format!("{}\n", hex(&aid))) {
+    let line = match write_whole(&path, format!("{}\n", hex(&aid)).as_bytes()) {
         Ok(()) => format!(
             "device ID: {} ({why}made and kept in {})",
             hex(&aid),
@@ -80,6 +80,25 @@ pub fn device_id(dir: &std::path::Path, write: bool) -> ([u8; 16], Option<String
         ),
     };
     (aid, Some(line))
+}
+
+/// Writes `bytes` to `path` whole or not at all: to a file beside it, flushed to disk, then
+/// renamed over it, so a crash leaves the old file or the new one, never a part.
+fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut part = path.as_os_str().to_owned();
+    part.push(".new");
+    let part = std::path::PathBuf::from(part);
+    let written = (|| {
+        let mut f = std::fs::File::create(&part)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        std::fs::rename(&part, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    written
 }
 
 /// 32 lowercase hexadecimal digits.
@@ -132,6 +151,25 @@ mod tests {
         let (again, said) = device_id(&d, true);
         assert_eq!(again, first);
         assert_eq!(said, None);
+        // Written whole by a rename: no part file is left beside it.
+        let left: Vec<_> = std::fs::read_dir(&d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, [std::ffi::OsString::from(DEVICE_ID_FILE)]);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_device_id_that_cannot_be_written_leaves_no_part_and_is_said() {
+        let d = scratch("unwritable");
+        // A folder where the file would go: the rename fails after the part is written.
+        std::fs::create_dir(d.join(DEVICE_ID_FILE)).unwrap();
+        std::fs::write(d.join(DEVICE_ID_FILE).join("x"), "").unwrap();
+        let (aid, said) = device_id(&d, true);
+        assert_ne!(aid, [0; 16]);
+        assert!(said.is_some_and(|l| l.contains("cannot be kept")));
+        assert!(!d.join(format!("{DEVICE_ID_FILE}.new")).exists());
         std::fs::remove_dir_all(&d).unwrap();
     }
 
