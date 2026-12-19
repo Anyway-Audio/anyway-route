@@ -2,6 +2,22 @@
 
 What has been run against real hardware, and what has not. Each entry says what was done and what was seen; nothing here is a guarantee for other networks.
 
+## 2026-12-19: AMWA nmos-testing, IS-04 (software only, no hardware)
+
+**Setup.** AMWA `nmos-testing` at commit `017b7d8`, non-interactive (`nmos-test.py suite`), on
+one Linux machine, in a network namespace holding only loopback (so nothing reached any network):
+multicast DNS-SD on loopback, its mock registries on loopback. The engine (`anyway-route run
+--interface 127.0.0.1 --nmos 3299 --nmos-allow-origin '*'`) headless on the machine's default
+sound device, with the one default send (not sending: no PTP clock in the namespace) and two
+outputs (one Receiver). `--nmos-allow-origin '*'` because the tool sends `Origin: null` with
+every request and checks the CORS answer; with the default, listed-origins policy the tool
+cannot start (every request 403), as designed.
+
+| Suite | Pass | Fail | Other |
+|---|---|---|---|
+| IS-04-01 Node API | 48 | 0 | Not Implemented 11: test_13 and test_14 (IS-05 not yet served), test_19_01 (no `attached_network_device`: no LLDP), test_27_1 to 27_8 (BCP-004-01 receiver capabilities, next phase). Could Not Test 1: test_20_01 (the send was not sending, so its `manifest_href` answered 404). Test Disabled 10: authorization tests (7; not supported), unicast DNS-SD (2; not supported), test_12 (not for v1.3 nodes). Manual 1: test_22. |
+| IS-04-03 Node API (Peer to Peer) | 17 | 0 | Test Disabled 7 (authorization). Manual 1: test_02. |
+
 ## 2026-12-13: first run against a hardware sender
 
 **Setup.** The engine (`anyway-route run`, built from main after pull request 3, on `anyway-control-device` 0.1.0-alpha.4 and Paradiso 0.1.0-alpha.3) on a Mac laptop, playing on the built-in speakers. The sender was a Dante AVIO USB-C adapter in AES67 mode, sending a two-channel L24 48 kHz stream with 1 ms packets, announced over SAP; it was also the PTP grandmaster. One managed switch between them. The laptop was wired through a 2.5 Gb USB adapter, and on 6 GHz Wi-Fi to the same network for the Wi-Fi run. A second stream, a 1 kHz tone at -80 dBFS from `paradiso send` on the same laptop, stood in for a sender that can be stopped and started. The engine was patched with `scripts/bench.py`.

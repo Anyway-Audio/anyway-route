@@ -55,13 +55,20 @@ pub fn started() -> (Instant, u64) {
 }
 
 /// The interfaces' prefixes, read again at most once a second.
-struct Subnets {
+pub(crate) struct Subnets {
     read: Option<Instant>,
     prefixes: Vec<IpPrefix>,
 }
 
 impl Subnets {
-    fn get(&mut self) -> &[IpPrefix] {
+    pub(crate) fn new() -> Subnets {
+        Subnets {
+            read: None,
+            prefixes: Vec::new(),
+        }
+    }
+
+    pub(crate) fn get(&mut self) -> &[IpPrefix] {
         if self
             .read
             .is_none_or(|at| at.elapsed() >= Duration::from_secs(1))
@@ -99,7 +106,7 @@ pub fn peer_allowed(peer: IpAddr, local: IpAddr, subnets: &[IpPrefix]) -> bool {
 
 /// An IPv4 literal as browsers and the web listener read one: four decimal parts, no leading
 /// zero.
-fn strict_v4(text: &str) -> Option<Ipv4Addr> {
+pub(crate) fn strict_v4(text: &str) -> Option<Ipv4Addr> {
     let parts: Vec<&str> = text.split('.').collect();
     if parts.len() != 4 {
         return None;

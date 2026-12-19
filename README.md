@@ -28,7 +28,7 @@ Control is [AES70](https://www.aes.org/standards/) throughout, using the standar
 
 The full list, with the flags and the limits, is in [docs/status.md](docs/status.md).
 
-**Trust: nothing on the network is checked.** There is no login, so anyone on the network can patch the engine over AES70, and announcements and audio are not checked either. Run it only on a network you trust (the full statement is in [docs/status.md](docs/status.md)).
+**Trust: nothing on the network is checked.** There is no login, so anyone on the network can patch the engine over AES70, and announcements and audio are not checked either. Run it only on a network you trust (the full statement is in [docs/status.md](docs/status.md)). NMOS (`--nmos`, off by default) has no TLS and no authorization either, and its registration is not authenticated ([docs/nmos.md](docs/nmos.md)).
 
 ## Install and quick start
 
@@ -57,6 +57,7 @@ anyway-route run --interface <interface address or name>
 - [docs/service.md](docs/service.md): running it as a service.
 - [docs/status.md](docs/status.md), [docs/help-wanted.md](docs/help-wanted.md), [docs/hardware-test-results.md](docs/hardware-test-results.md).
 - [docs/aes70.md](docs/aes70.md) and [docs/patch-file.md](docs/patch-file.md): the AES70 face and the patch file.
+- [docs/nmos.md](docs/nmos.md): the engine as an AMWA NMOS node (`--nmos`).
 - [docs/design](docs/design): the designs the project is built from; [docs/engine-receive-open-items.md](docs/engine-receive-open-items.md) is what the first build decided and left open.
 - The [wiki](https://github.com/Anyway-Audio/anyway-route/wiki): guides.
 - [CHANGELOG.md](CHANGELOG.md), including how to upgrade from Cielo, this program's earlier name ("Renamed").

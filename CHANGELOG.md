@@ -9,6 +9,23 @@ listed at its end.
 
 ## Unreleased
 
+### Added (NMOS: the engine as an IS-04 node)
+
+- **`--nmos [PORT]`** (off by default; port 3212): the engine serves the AMWA NMOS IS-04 v1.3
+  Node API on its own port of the `--interface` address: one Node and Device, a Source, Flow
+  and Sender per send, a Receiver per output pair ("Out 1-2", ...), with BCP-002-01 group hints
+  and BCP-002-02 asset tags. The resources are computed from the patch; a change made from the
+  page or over AES70 shows, with a new version, within 250 ms. IDs are kept across restarts,
+  renames and format changes.
+- **Registration** with an NMOS registry given with `--nmos-registry` or found by multicast DNS
+  on the `--interface` (IS-04 "Behaviour: Registration": order, heartbeats, failover, backoff,
+  unregistration on stop), and **peer-to-peer** advertisement (`_nmos-node._tcp`) while none
+  holds the node. `--nmos-allow`, `--nmos-allow-origin` and `--nmos-dev` widen what is let in.
+- No TLS and no authorization (said in the README's trust line). IS-05 connection management
+  comes next. See docs/nmos.md.
+- Built on Anyway Control's `anyway-control-nmos`, pinned to a commit of its main until its
+  first release on crates.io (deny.toml lets in that one git source).
+
 ### Added (clock roles: pinned primary and backup, by quality otherwise)
 
 - **Clock roles.** An engine's clock is automatic (by its true quality), pinned primary or
