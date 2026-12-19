@@ -1545,6 +1545,11 @@ const STALE = "this engine's state is being read again; try again in a moment";
  * held the output before (another stream's) loses it, after, so the output is never silent
  * longer than the engine takes; left with no output, it is removed: the page emptied it. Off:
  * the entry is taken out; a subscription left with no output is removed.
+ *
+ * A two-path subscription (ST 2022-7) is planned on its first path's ID, which is the
+ * subscription's: the engine keeps one map for both paths (a second path's own map is ignored)
+ * and DeleteEndpoint on that ID removes the subscription with both its paths (only a second
+ * path's ID removes that path alone; patch.rs remove_path).
  */
 export function routePlan(peer, { name, channel, output }, on) {
   const problem = nameProblem(name);
@@ -2617,7 +2622,8 @@ function start() {
   const folded = new Set(load());
   const opened = new Set(); // clocks whose details are shown
   let shape = "";
-  // Each cell's button, by "row\u0003col"; each row and column by key.
+  // Each cell's button with its row and column keys (never joined: a key holds a stream's name,
+  // which may hold any character); each row and column by key.
   let cells = new Map();
   let rows = new Map();
   let cols = new Map();
@@ -2815,7 +2821,7 @@ function start() {
             b.dataset.row = r.key;
             b.dataset.col = c.key;
             td.append(b);
-            cells.set(`${r.key}\u0003${c.key}`, b);
+            cells.set(b, { rk: r.key, ck: c.key });
           } else td.className = "na";
           tr.append(td);
         }
@@ -2827,8 +2833,7 @@ function start() {
   }
 
   function updateMatrix(columns, rowList) {
-    for (const [k, b] of cells) {
-      const [rk, ck] = k.split("\u0003");
+    for (const [b, { rk, ck }] of cells) {
       const r = rows.get(rk);
       const c = cols.get(ck);
       const route = routeAt(rk, ck);
@@ -2895,9 +2900,15 @@ function start() {
     act(what, network.route(d.key, { name: r.ch.row.name, channel: r.ch.row.channel, output: c.ch.col.index }, !on));
   }
 
-  function act(what, promise) {
+  function act(what, promise, after) {
     say(`${what} …`);
-    promise.then(() => say(`${what} · done`)).catch((err) => say(`${what} · not done: ${refusalText(err && err.message)}`));
+    promise
+      .then(() => say(`${what} · done`))
+      .catch((err) => say(`${what} · not done: ${refusalText(err && err.message)}`))
+      .finally(() => {
+        if (after) after();
+        queueDraw();
+      });
     queueDraw();
   }
 
@@ -3019,22 +3030,32 @@ function start() {
     if (!sel) return;
     const col = sel._col;
     const d = view.receives.find((x) => x.key === col.engine);
+    // Whatever happens, the picker then shows what the engine keeps, not what was picked.
+    const done = () => sel.blur();
+    if (!d || !d.ready) {
+      say(`${sel.getAttribute("aria-label")}: the engine cannot be changed now`);
+      done();
+      return;
+    }
     const was = currentRow(sel.dataset.col);
     const label = sel.getAttribute("aria-label");
     if (col.kind === "send") {
       const r = rows.get(sel.value);
-      if (!r) return;
-      act(`${r.ch.label} → ${label}`, network.pick(d.key, col.sendId, col.k, r.ch.row.index));
+      if (!r) return done();
+      act(`${r.ch.label} → ${label}`, network.pick(d.key, col.sendId, col.k, r.ch.row.index), done);
       return;
     }
     if (sel.value === "") {
       const r = rows.get(was);
-      if (r) act(`${label} off`, network.route(d.key, { name: r.ch.row.name, channel: r.ch.row.channel, output: col.index }, false));
+      if (!r) return done();
+      act(`${label} off`, network.route(d.key, { name: r.ch.row.name, channel: r.ch.row.channel, output: col.index }, false), done);
       return;
     }
     const r = rows.get(sel.value);
-    if (r) act(`${r.group.name} ${r.ch.n} → ${label}`, network.route(d.key, { name: r.ch.row.name, channel: r.ch.row.channel, output: col.index }, true));
+    if (!r) return done();
+    act(`${r.group.name} ${r.ch.n} → ${label}`, network.route(d.key, { name: r.ch.row.name, channel: r.ch.row.channel, output: col.index }, true), done);
   });
+
 
   // --- clocks: one row each, details on demand
 
@@ -3158,8 +3179,15 @@ function start() {
       li.append(el("span", "", `${d.name} · ${plural(d.orphans.length, "subscription", "subscriptions")} on no output`), b);
       parts.push(li);
     }
+    // The Remove button a person is on keeps the focus across the redraw.
+    const active = document.activeElement;
+    const focusKey = active && ui.orphans.contains(active) ? active.dataset.engine : null;
     ui.orphans.replaceChildren(...parts);
     ui.orphans.hidden = parts.length === 0;
+    if (focusKey) {
+      const again = [...ui.orphans.querySelectorAll("button")].find((x) => x.dataset.engine === focusKey);
+      if (again) again.focus();
+    }
   }
 
   ui.orphans.addEventListener("click", (ev) => {
@@ -3211,11 +3239,17 @@ function start() {
     ]);
     if (sig !== shape) {
       const active = document.activeElement;
-      const at = active && active.dataset ? { row: active.dataset.row, col: active.dataset.col, fold: active.dataset.fold } : null;
+      const at =
+        active && active.dataset
+          ? { row: active.dataset.row, col: active.dataset.col, fold: active.dataset.fold, select: active.tagName === "SELECT" }
+          : null;
       if (small) buildLists(view);
       else buildMatrix(view, columns, rowList);
       shape = sig;
-      if (at && (at.row || at.fold)) {
+      if (at && at.select && at.col) {
+        const again = [...ui.lists.querySelectorAll("select")].find((x) => x.dataset.col === at.col);
+        if (again) again.focus();
+      } else if (at && (at.row || at.fold)) {
         const sel = at.fold
           ? `button.fold[data-fold="${CSS.escape(at.fold)}"]`
           : `button.x[data-row="${CSS.escape(at.row)}"][data-col="${CSS.escape(at.col)}"]`;

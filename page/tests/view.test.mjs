@@ -948,6 +948,32 @@ test("of two paths, the first is planned for, and a two-path subscription keeps 
   ]);
 });
 
+test("a two-path subscription is changed and removed by its first path's ID, both paths with it", () => {
+  // The engine keeps one map for both paths, and DeleteEndpoint on the subscription's ID
+  // removes both (a second path's ID removes that path only).
+  const p = engine("ws://a/", "A", {
+    endpoints: [sub(2, "Two", [toOutput(1, 1)], { RedundantSetID: 4 }), sub(3, "Two", [toOutput(1, 1)], { RedundantSetID: 4 })],
+  });
+  assert.deepEqual(routePlan(p, { name: "Two", channel: 1, output: 1 }, false).ops, [{ method: "DeleteEndpoint", args: [2] }]);
+  assert.deepEqual(ops(routePlan(p, { name: "Other", channel: 1, output: 1 }, true)), [
+    ["AddEndpoint", "new"],
+    ["DeleteEndpoint", 2],
+  ]);
+});
+
+test("a stream whose name holds the characters the page's keys are made with keeps its own rows and routes", () => {
+  const odd = "a\u0001b\u0003c\u0000d";
+  const p = engine("ws://a/", "A", { endpoints: [sub(2, odd, [toOutput(2, 1)])] });
+  const v = buildView([p]);
+  const g = v.sends.find((d) => d.name === "Not seen").groups[0];
+  assert.equal(g.name, odd);
+  assert.deepEqual(
+    routeList(v).map((r) => r.slice(0, 2)),
+    [[`${odd} 2`, "A Speakers L"]],
+  );
+  assert.equal(g.channels[1].row.name, odd);
+});
+
 test("an engine not read yet, or being read again, is not planned for", () => {
   const r = { name: "S", channel: 1, output: 1 };
   assert.match(routePlan(engine("ws://a/", "A", { endpoints: null }), r, true).error, /not been read yet/);
