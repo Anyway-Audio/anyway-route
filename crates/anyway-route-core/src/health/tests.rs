@@ -307,3 +307,107 @@ fn alerts_are_counted_by_kind_and_numbered() {
         assert_eq!(usize::from(k.number()), i + 1);
     }
 }
+
+#[test]
+fn margin_low_needs_its_whole_time_held_a_second_between_the_thresholds_breaks_it() {
+    let mut h = Health::new();
+    let clock = locked(LEADER_A);
+    let l = [link(5, Fine::Receiving)];
+    run(&mut h, 0, 0, &clock, &l);
+    // Headroom = margin + 2 ms of reach (96 frames at 48 kHz).
+    let step = |h: &mut Health, s: u64, headroom_ms: f64| {
+        h.margin(5, Some(headroom_ms - 2.0), 96, 48_000);
+        run(h, s, s, &clock, &l)
+    };
+    let mut all = Vec::new();
+    for (s, ms) in [(1, 0.5), (2, 1.5), (3, 0.5), (4, 0.5)] {
+        all.extend(step(&mut h, s, ms));
+    }
+    assert!(
+        raised(&all).is_empty(),
+        "1.5 ms in the second second broke the 3 s"
+    );
+    for (s, ms) in [(5, 0.5), (6, 0.5)] {
+        all.extend(step(&mut h, s, ms));
+    }
+    assert_eq!(
+        raised(&all),
+        [(AlertKind::MarginLow, 5)],
+        "3 s held from second 3"
+    );
+    // Raised: 2.5 ms, then 1.5 ms for 9 s, then 2.5 ms: marginal all along, not cleared.
+    let mut all = step(&mut h, 7, 2.5);
+    for s in 8..=16 {
+        all.extend(step(&mut h, s, 1.5));
+    }
+    all.extend(step(&mut h, 17, 2.5));
+    assert!(cleared(&all).is_empty());
+    // A second with no block played gives no reading and breaks nothing.
+    for s in 18..=26 {
+        all.extend(step(&mut h, s, 2.5));
+    }
+    all.extend(run(&mut h, 27, 27, &clock, &l));
+    all.extend(step(&mut h, 28, 2.5));
+    assert_eq!(cleared(&all), [(AlertKind::MarginLow, 5)]);
+}
+
+#[test]
+fn a_found_second_breaks_silence_on_its_way() {
+    let mut h = Health::new();
+    let clock = locked(LEADER_A);
+    let mut c = run(&mut h, 0, 2, &clock, &[link(7, Fine::Missing)]);
+    c.extend(run(&mut h, 3, 3, &clock, &[link(7, Fine::Found)]));
+    c.extend(run(&mut h, 4, 7, &clock, &[link(7, Fine::Missing)]));
+    assert!(raised(&c).is_empty(), "missing again from 4 s: not yet 5 s");
+    c.extend(run(&mut h, 8, 9, &clock, &[link(7, Fine::Missing)]));
+    assert_eq!(raised(&c), [(AlertKind::Silence, 7)]);
+}
+
+#[test]
+fn a_second_leader_change_while_raised_says_the_newest() {
+    let mut h = Health::new();
+    run(&mut h, 0, 1, &locked(LEADER_A), &[]);
+    let c = run(&mut h, 2, 2, &locked(LEADER_B), &[]);
+    assert_eq!(raised(&c), [(AlertKind::LeaderChanged, 0)]);
+    let c = run(&mut h, 3, 3, &locked(LEADER_A), &[]);
+    assert!(raised(&c).is_empty(), "still the one alert");
+    assert!(matches!(c[..], [Change::LeaderChanged { .. }]));
+    let a = &h.alerts()[0];
+    assert!(
+        a.text.ends_with(&format!("from {LEADER_B} to {LEADER_A}")),
+        "{}",
+        a.text
+    );
+}
+
+#[test]
+fn the_summaries_are_windowed_on_the_monotonic_clock_not_the_wall_clock() {
+    let mut h = Health::new();
+    let mut l = link(8, Fine::Receiving);
+    let clock = locked(LEADER_A);
+    h.tick(0, 1_700_000_000_000, &clock, std::slice::from_ref(&l));
+    l.since_start.lost = 3;
+    h.tick(1_000, 1_700_000_001_000, &clock, std::slice::from_ref(&l));
+    // The wall clock steps back an hour: the points are still a second apart.
+    h.tick(2_000, 1_699_996_402_000, &clock, std::slice::from_ref(&l));
+    assert_eq!(h.link_summary(8).unwrap().lost, 3);
+    assert_eq!(h.clock_summary().jitter_range_ns, Some((800, 800)));
+    // And stepped forward a day: the minute is still the last 60 points' worth.
+    h.tick(3_000, 1_700_086_403_000, &clock, std::slice::from_ref(&l));
+    assert_eq!(h.link_summary(8).unwrap().lost, 3);
+}
+
+#[test]
+fn a_point_is_due_once_a_second_and_a_link_point_stays_small() {
+    let mut h = Health::new();
+    assert!(h.due(0));
+    h.tick(0, 0, &locked(LEADER_A), &[]);
+    assert!(!h.due(999));
+    assert!(h.due(1_000));
+    // A margin given before the first point opens the subscription's ring.
+    h.margin(9, Some(1.0), 0, 48_000);
+    h.tick(1_000, 1_000, &locked(LEADER_A), &[link(9, Fine::Receiving)]);
+    assert_eq!(h.link_summary(9).unwrap().headroom_ms, Some(1.0));
+    assert!(std::mem::size_of::<LinkPoint>() <= 32);
+    assert!(std::mem::size_of::<ClockPoint>() <= 80);
+}

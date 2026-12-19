@@ -1963,3 +1963,41 @@ fn an_alert_is_a_history_line_an_event_and_a_notice() {
         .iter()
         .any(|l| l.line == "alert cleared: silence: no packets"));
 }
+
+#[test]
+fn a_leader_change_is_a_notice_and_a_full_patch_keeps_the_start_in_the_log() {
+    use crate::network::{ClockRole, ClockState};
+    use crate::patch::MAX_SUBSCRIPTIONS;
+    let d = Dir::new("leader-notice");
+    {
+        let mut c = open(&d);
+        let leader = |id: &str| ClockState {
+            role: ClockRole::Following,
+            locked: true,
+            leader: Some(id.into()),
+            ..ClockState::none(0)
+        };
+        c.set_clock(leader("00-1D-C1-FF-FE-12-34-56"));
+        c.tick(0, 1_000);
+        c.set_clock(leader("00-1D-C1-FF-FE-00-00-01"));
+        c.tick(1_000, 2_000);
+        c.take_notices();
+        c.set_clock(leader("00-1D-C1-FF-FE-12-34-56"));
+        c.tick(2_000, 3_000);
+        assert!(
+            c.take_notices().contains(&Notice::Alerts),
+            "the alert's text changed"
+        );
+        for id in 1..=MAX_SUBSCRIPTIONS as u32 {
+            c.add(3, 4_000, sub(id, &format!("Stream {id}"), &[], None))
+                .unwrap();
+        }
+    }
+    let c = open(&d);
+    let e: Vec<_> = c.events().newest(crate::event_log::EVENT_LOG_LEN).collect();
+    assert_eq!(e.len(), MAX_SUBSCRIPTIONS + 1);
+    assert_eq!(
+        e.last().unwrap().kind,
+        crate::event_log::Kind::EngineStarted
+    );
+}

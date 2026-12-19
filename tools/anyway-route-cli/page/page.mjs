@@ -498,9 +498,9 @@ export function clockRows(clock, reachable = true) {
  * the path delay now, the jitter's range over the last minute, and the
  * leader's changes since the engine started.
  */
-export function clockHealthRows(health, reachable = true) {
-  const U = "unknown";
-  if (!health || !reachable) {
+export function clockHealthRows(health, reachable = true, reported = true) {
+  const U = reported ? "unknown" : "unknown (not reported by this engine)";
+  if (!health || !reachable || !reported) {
     return [
       { label: "Path delay", value: U },
       { label: "Jitter, last minute", value: U },
@@ -516,6 +516,32 @@ export function clockHealthRows(health, reachable = true) {
     },
     { label: "Leader changes", value: String(health.leaderChanges) },
   ];
+}
+
+/** The members an older engine (before class version 4) does not have: asked once, then not again. */
+export const NEWER_MEMBERS = Object.freeze(["alerts", "health", "events"]);
+
+/** Whether a refusal says the engine has no such member (an older engine). */
+export function memberMissing(error) {
+  return /answered (BadMethod|NotImplemented)\b/.test(String(error ?? ""));
+}
+
+/** The reachable engines that do not report `key` (one of NEWER_MEMBERS), by name. */
+export function notReported(peers, key) {
+  return peers
+    .filter((p) => p.reachable && Array.isArray(p.unsupported) && p.unsupported.includes(key))
+    .map(engineName)
+    .sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * What an empty, or partly reported, list says: `empty` when every engine
+ * reported and there is nothing, else which engines do not report it.
+ */
+export function listNote(count, missing, empty, what) {
+  if (!missing.length) return count ? "" : empty;
+  const who = missing.join(", ");
+  return `${what} not reported by ${who} (an older version of Anyway Route).`;
 }
 
 /** A link's grade, by GetHealth's number: its key (for the style) and its word. */
@@ -954,13 +980,28 @@ export function buildView(peers) {
   const clocks = engines.map((p) => ({
     key: p.key,
     name: engineName(p),
-    rows: [...clockRows(p.clock, p.reachable), ...clockHealthRows(p.health, p.reachable)],
+    rows: [
+      ...clockRows(p.clock, p.reachable),
+      ...clockHealthRows(p.health, p.reachable, !(p.unsupported ?? []).includes("health")),
+    ],
   }));
   clocks.sort((a, b) => a.name.localeCompare(b.name));
   const others = list
     .filter((p) => p.isEngine === false)
     .map((p) => ({ key: p.key, name: (p.identity && (p.identity.name || p.identity.model)) || p.key }));
-  return { sources: sorted, players, wires, clocks, others, alerts: alertList(engines), events: eventList(engines) };
+  const alerts = alertList(engines);
+  const events = eventList(engines);
+  return {
+    sources: sorted,
+    players,
+    wires,
+    clocks,
+    others,
+    alerts,
+    events,
+    alertsNote: listNote(alerts.length, notReported(engines, "alerts"), "No alerts.", "Alerts"),
+    eventsNote: listNote(events.length, notReported(engines, "events"), "No events yet.", "Events"),
+  };
 }
 
 function engineName(p) {
@@ -1298,6 +1339,8 @@ export class Peer {
     this.endpointsStale = false;
     // Times a plan's wait for the engine ran out: a plan queued before one is not made.
     this.settleMissed = 0;
+    // Members this engine answered it does not have (NEWER_MEMBERS): not asked again.
+    this.unsupported = new Set();
   }
 
   start() {
@@ -1434,7 +1477,7 @@ export class Peer {
         this.answers.delete(c.request);
         // A value read is applied here, in the batch's order: an answer then a change after
         // it leave the change, whatever the promises' timing.
-        if (a.apply) return c.ok ? a.apply(c) : false;
+        if (a.apply) return c.ok ? a.apply(c) : a.refused ? a.refused(c) : false;
         if (c.ok) a.resolve(c);
         else a.reject(new Error(c.error || "refused"));
         return false;
@@ -1449,6 +1492,8 @@ export class Peer {
 
   onLive() {
     const e = this.engine;
+    // A new connection may be to a newer engine: each member is asked again.
+    this.unsupported.clear();
     this.identity = e.identity();
     this.isEngine = this.identity.model === ROUTE_MODEL;
     if (!this.isEngine) return;
@@ -1547,7 +1592,7 @@ export class Peer {
    * applied as it comes, in order with the changes around it (see change).
    */
   readExt(key) {
-    if (this.ext === null || !this.reachable) return;
+    if (this.ext === null || !this.reachable || this.unsupported.has(key)) return;
     const m = EXTENSION[key];
     let r;
     try {
@@ -1566,6 +1611,12 @@ export class Peer {
         }
         if (key === "counters") this.takeCounters(v);
         else this[key] = v;
+        return true;
+      },
+      refused: (c) => {
+        if (!NEWER_MEMBERS.includes(key) || !memberMissing(c.error)) return false;
+        this.unsupported.add(key);
+        this[key] = null;
         return true;
       },
     });
@@ -1650,6 +1701,7 @@ export class Peer {
       alerts: this.alerts,
       health: this.health,
       events: this.events,
+      unsupported: [...this.unsupported],
       rises: this.rises,
       pending: this.pending,
       error: this.error,
@@ -1867,7 +1919,17 @@ function start() {
   };
   const now = () => performance.now();
   let network = null;
-  let view = { sources: [], players: [], wires: [], clocks: [], others: [], alerts: [], events: [] };
+  let view = {
+    sources: [],
+    players: [],
+    wires: [],
+    clocks: [],
+    others: [],
+    alerts: [],
+    events: [],
+    alertsNote: "",
+    eventsNote: "",
+  };
   let selected = null; // a source key
   let drawQueued = false;
   let drag = null;
@@ -2107,8 +2169,10 @@ function start() {
     keep(ui.clocks, clockEls, view.clocks, makeClock, updateClock);
     keep(ui.alerts, alertEls, view.alerts, makeAlert, updateAlert);
     keep(ui.events, eventEls, view.events, makeEvent, updateEvent);
-    ui.emptyAlerts.hidden = view.alerts.length > 0;
-    ui.emptyEvents.hidden = view.events.length > 0;
+    ui.emptyAlerts.hidden = view.alertsNote === "";
+    text(ui.emptyAlerts, view.alertsNote);
+    ui.emptyEvents.hidden = view.eventsNote === "";
+    text(ui.emptyEvents, view.eventsNote);
     ui.emptySources.hidden = view.sources.length > 0;
     ui.emptyPlayers.hidden = view.players.length > 0;
     ui.others.hidden = view.others.length === 0;

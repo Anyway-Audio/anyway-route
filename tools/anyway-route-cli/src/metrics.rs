@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use anyway_control_net::device::IpPrefix;
 use anyway_route::core::core::{lock, Shared};
-use anyway_route::core::metrics::{render, Options, CONTENT_TYPE};
+use anyway_route::core::metrics::{format as format_metrics, snapshot, Options, CONTENT_TYPE};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
@@ -259,7 +259,9 @@ async fn serve_one(mut stream: TcpStream, core: Shared, options: Options) {
     };
     let bytes = match read_request(&head) {
         Asked::Metrics { head } => {
-            let body = render(&lock(&core), options);
+            // Read under the core's lock, written after it is let go.
+            let snap = snapshot(&lock(&core), options);
+            let body = format_metrics(&snap);
             answer(200, "OK", CONTENT_TYPE, body.as_bytes(), head)
         }
         Asked::Refused(status, reason) => answer(status, reason, "text/plain", b"", false),

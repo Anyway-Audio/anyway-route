@@ -17,6 +17,9 @@ import {
   alertList,
   eventList,
   EVENTS_SHOWN,
+  memberMissing,
+  notReported,
+  listNote,
   connectPlan,
   decodeAnswer,
   decodePropertyChanged,
@@ -1109,4 +1112,23 @@ test("alerts are listed fail first and events newest first across the engines", 
   );
   assert.equal(eventList([a, b], 1).length, 1);
   assert.deepEqual(alertList([{ ...a, reachable: false }]), []);
+});
+
+test("an older engine's missing members are said, not taken for an empty list", () => {
+  assert.ok(memberMissing("the device answered BadMethod"));
+  assert.ok(memberMissing("the device answered NotImplemented"));
+  assert.ok(!memberMissing("the device answered Timeout"));
+  assert.ok(!memberMissing(undefined));
+  const old = { key: "o", reachable: true, isEngine: true, identity: { name: "Old" }, unsupported: ["alerts", "health", "events"] };
+  const now = { key: "n", reachable: true, isEngine: true, identity: { name: "New" }, alerts: [], events: [], unsupported: [] };
+  assert.deepEqual(notReported([old, now], "alerts"), ["Old"]);
+  assert.equal(listNote(0, [], "No alerts.", "Alerts"), "No alerts.");
+  assert.equal(listNote(2, [], "No alerts.", "Alerts"), "");
+  assert.equal(listNote(0, ["Old"], "No alerts.", "Alerts"), "Alerts not reported by Old (an older version of Anyway Route).");
+  const v = buildView([{ ...old, endpoints: [] }]);
+  assert.equal(v.alertsNote, "Alerts not reported by Old (an older version of Anyway Route).");
+  assert.equal(v.eventsNote, "Events not reported by Old (an older version of Anyway Route).");
+  const rows = Object.fromEntries(v.clocks[0].rows.map((r) => [r.label, r.value]));
+  assert.equal(rows["Path delay"], "unknown (not reported by this engine)");
+  assert.equal(buildView([{ ...now, endpoints: [] }]).alertsNote, "No alerts.");
 });

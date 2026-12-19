@@ -29,9 +29,28 @@
 //! The headroom is the tightest margin of a second (between the newest frame received and the
 //! furthest one a block needed) plus the reach of the player's resampler: how much later the
 //! packets could have come before silence was played. A second with no block played moves
-//! neither way. All of these numbers are provisional.
+//! neither way; a second between 1 and 2 ms agrees with the alert as it stands, so it stops a
+//! raise or a clear on its way (each needs its whole time held without a break). For silence,
+//! likewise, a second neither missing nor receiving (found, say) agrees with it as it stands.
+//!
+//! **Why these numbers** (all provisional):
+//! - Clock unlocked, 10 s: a best-master election, or a leader's restart, unlocks a follower for
+//!   a few seconds as a matter of course; an alert should mean it did not settle.
+//! - Leader changed, held 60 s: a change is worth seeing, but once is enough; a further change
+//!   within the minute holds it again rather than raising another.
+//! - Silence, 5 s on top of rule 9's 2 s: a sender that restarts, or a switch port that comes
+//!   back, is missing for a few seconds; 7 s in all with no packet is a stream that went.
+//! - Sync lost, 2 s up, 10 s down: holdover plays on, so it is a warning; quick to say, slow to
+//!   take back, as the lock tends to come and go before it holds.
+//! - Margin low, under 1 ms, back at 2 ms: 1 ms is one AES67 packet time (the default), so under
+//!   it one late packet more is a gap; 2 ms, two packets, is a clear margin again, and the gap
+//!   between them keeps a link that sits at the edge from raising and clearing by turns.
+//!
+//! **Cost.** Each subscription keeps HISTORY_POINTS points of 32 bytes (about 9.4 KiB); the
+//! clock keeps HISTORY_POINTS of 80 bytes (about 23.4 KiB) once. A point is taken once a second,
+//! and costs one step for each subscription.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::dropouts::Counts;
 use crate::network::{ClockRole, ClockState};
@@ -118,6 +137,10 @@ impl<T: Copy + Default> Ring<T> {
 /// One point of the clock's history.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ClockPoint {
+    /// When it was taken on the engine's monotonic clock, which the summaries' windows are
+    /// measured on (a step of the wall clock does not stretch or shrink them).
+    pub at_ms: u64,
+    /// When it was taken, in milliseconds since 1970 (for people, and GetClockHistory).
     pub unix_ms: u64,
     pub role: ClockRole,
     pub locked: bool,
@@ -128,17 +151,28 @@ pub struct ClockPoint {
     pub leader: Option<[u8; 8]>,
 }
 
-/// One point of a subscription's history: what happened in the second before it.
+/// One point of a subscription's history: what happened in the second before it. Kept small
+/// (32 bytes), since each subscription keeps HISTORY_POINTS of them: a second's counts fit a
+/// u32 (they saturate there), and a headroom an f32.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LinkPoint {
-    pub unix_ms: u64,
-    pub lost: u64,
-    pub late: u64,
-    pub resyncs: u64,
+    /// When it was taken on the engine's monotonic clock (see [`ClockPoint::at_ms`]).
+    pub at_ms: u64,
+    pub lost: u32,
+    pub late: u32,
+    pub resyncs: u32,
+    /// Its tightest headroom in the second, in ms; NaN when no block was played (see
+    /// [`LinkPoint::headroom`]).
+    pub headroom_ms: f32,
     /// It was missing (fine state Missing) at the point.
     pub missing: bool,
+}
+
+impl LinkPoint {
     /// Its tightest headroom in the second, in ms; None when no block was played.
-    pub headroom_ms: Option<f64>,
+    pub fn headroom(&self) -> Option<f64> {
+        (!self.headroom_ms.is_nan()).then_some(f64::from(self.headroom_ms))
+    }
 }
 
 /// What an alert is about. Numbered for the wire (the extension's Alerts); new kinds take new
@@ -464,7 +498,14 @@ impl Health {
         }
     }
 
+    /// Whether [`Health::tick`] takes a point at `now_ms`: the caller can leave building its
+    /// inputs until it does.
+    pub fn due(&self, now_ms: u64) -> bool {
+        self.next_point_ms.is_none_or(|at| now_ms >= at)
+    }
+
     /// A subscription's tightest headroom in a pass: its margin, in ms, and its player's reach.
+    /// A subscription not seen yet gets its ring here (the next point forgets it if it went).
     pub fn margin(&mut self, id: u32, margin_ms: Option<f64>, reach_frames: u32, rate: u32) {
         let (Some(margin), true) = (margin_ms, rate > 0) else {
             return;
@@ -473,13 +514,12 @@ impl Health {
         if !headroom.is_finite() {
             return;
         }
-        if let Some(link) = self.links.get_mut(&id) {
-            link.headroom_ms = Some(link.headroom_ms.map_or(headroom, |h| h.min(headroom)));
-        }
+        let link = self.links.entry(id).or_insert_with(Link::new);
+        link.headroom_ms = Some(link.headroom_ms.map_or(headroom, |h| h.min(headroom)));
     }
 
-    /// Called on every pass; takes a point once SAMPLE_MS have passed since the last, and says
-    /// what the alerts did. Subscriptions not in `links` are forgotten, their alerts cleared.
+    /// Takes a point if one is due ([`Health::due`]: SAMPLE_MS since the last), and says what
+    /// the alerts did. Subscriptions not in `links` are forgotten, their alerts cleared.
     pub fn tick(
         &mut self,
         now_ms: u64,
@@ -487,20 +527,17 @@ impl Health {
         clock: &ClockState,
         links: &[LinkInput],
     ) -> Vec<Change> {
-        if self.next_point_ms.is_some_and(|at| now_ms < at) {
-            // A new subscription gets its ring before its first margin.
-            for l in links {
-                self.links.entry(l.id).or_insert_with(Link::new);
-            }
+        if !self.due(now_ms) {
             return Vec::new();
         }
         self.next_point_ms = Some(now_ms + SAMPLE_MS);
         let mut changes = Vec::new();
         self.clock_point(now_ms, unix_ms, clock, &mut changes);
+        let present: BTreeSet<u32> = links.iter().map(|l| l.id).collect();
         let gone: Vec<u32> = self
             .links
             .keys()
-            .filter(|id| !links.iter().any(|l| l.id == **id))
+            .filter(|id| !present.contains(id))
             .copied()
             .collect();
         for id in gone {
@@ -518,6 +555,7 @@ impl Health {
     fn clock_point(&mut self, now_ms: u64, unix_ms: u64, c: &ClockState, out: &mut Vec<Change>) {
         let leader = c.leader.as_deref().and_then(identity_bytes);
         self.clock.push(ClockPoint {
+            at_ms: now_ms,
             unix_ms,
             role: c.role,
             locked: c.locked,
@@ -573,18 +611,20 @@ impl Health {
     }
 
     fn link_point(&mut self, now_ms: u64, unix_ms: u64, l: &LinkInput, out: &mut Vec<Change>) {
+        let second =
+            |now: u64, then: u64| u32::try_from(now.saturating_sub(then)).unwrap_or(u32::MAX);
         let link = self.links.entry(l.id).or_insert_with(Link::new);
         let c = l.since_start;
         let last = link.last.unwrap_or(c);
         let missing = l.enabled && l.fine == Fine::Missing;
         let headroom = link.headroom_ms.take();
         link.history.push(LinkPoint {
-            unix_ms,
-            lost: c.lost.saturating_sub(last.lost),
-            late: c.late.saturating_sub(last.late),
-            resyncs: c.resyncs.saturating_sub(last.resyncs),
+            at_ms: now_ms,
+            lost: second(c.lost, last.lost),
+            late: second(c.late, last.late),
+            resyncs: second(c.resyncs, last.resyncs),
+            headroom_ms: headroom.map_or(f32::NAN, |h| h as f32),
             missing,
-            headroom_ms: headroom,
         });
         link.last = Some(c);
         if missing && !link.was_missing {
@@ -607,16 +647,25 @@ impl Health {
                 }
             }
         } else {
+            // A second neither missing nor receiving (found, or a state that plays nothing)
+            // agrees with the alert as it stands: it stops a change on its way, so a raise
+            // or a clear needs its whole time held without a break.
             let silence = match l.fine {
                 Fine::Missing => Some(true),
                 Fine::Receiving => Some(false),
-                _ => None,
+                _ => Some(link.silence.raised),
             };
-            let margin = match headroom.filter(|_| receiving) {
-                Some(h) if h < MARGIN_LOW_MS => Some(true),
-                Some(h) if h >= MARGIN_OK_MS => Some(false),
-                _ => None,
-            };
+            // Likewise a headroom between the two thresholds; only a second with no block
+            // played moves it neither way (it gives no reading).
+            let margin = headroom.filter(|_| receiving).map(|h| {
+                if h < MARGIN_LOW_MS {
+                    true
+                } else if h >= MARGIN_OK_MS {
+                    false
+                } else {
+                    link.margin_low.raised
+                }
+            });
             let margin = if receiving { margin } else { Some(false) };
             let rules = [
                 (
@@ -728,25 +777,25 @@ impl Health {
     }
 
     pub fn clock_summary(&self) -> ClockSummary {
-        let newest = self.clock.newest().map_or(0, |p| p.unix_ms);
-        let recent: Vec<&ClockPoint> = self
+        let newest = self.clock.newest().map_or(0, |p| p.at_ms);
+        let widen = |r: Option<(i64, i64)>, v: Option<i64>| match (r, v) {
+            (r, None) => r,
+            (None, Some(v)) => Some((v, v)),
+            (Some((lo, hi)), Some(v)) => Some((v.min(lo), v.max(hi))),
+        };
+        let (mut offset, mut jitter) = (None, None);
+        for p in self
             .clock
             .newest_first()
-            .take_while(|p| newest.saturating_sub(p.unix_ms) < SUMMARY_MS)
-            .collect();
-        let range = |f: fn(&ClockPoint) -> Option<i64>| {
-            recent
-                .iter()
-                .filter_map(|p| f(p))
-                .fold(None, |r, v| match r {
-                    None => Some((v, v)),
-                    Some((lo, hi)) => Some((v.min(lo), v.max(hi))),
-                })
-        };
+            .take_while(|p| newest.saturating_sub(p.at_ms) < SUMMARY_MS)
+        {
+            offset = widen(offset, p.offset_ns);
+            jitter = widen(jitter, p.jitter_ns);
+        }
         ClockSummary {
             path_delay_ns: self.clock.newest().and_then(|p| p.path_delay_ns),
-            offset_range_ns: range(|p| p.offset_ns),
-            jitter_range_ns: range(|p| p.jitter_ns),
+            offset_range_ns: offset,
+            jitter_range_ns: jitter,
             leader_changes: self.leader_changes,
         }
     }
@@ -754,7 +803,7 @@ impl Health {
     /// A subscription's summary and grade; None for one not seen yet.
     pub fn link_summary(&self, id: u32) -> Option<LinkSummary> {
         let link = self.links.get(&id)?;
-        let newest = link.history.newest().map_or(0, |p| p.unix_ms);
+        let newest = link.history.newest().map_or(0, |p| p.at_ms);
         let mut s = LinkSummary {
             id,
             missing_total: link.missing_total,
@@ -762,18 +811,20 @@ impl Health {
         };
         let (mut recent_counts, mut any) = (0, false);
         for p in link.history.newest_first() {
-            let age = newest.saturating_sub(p.unix_ms);
+            let age = newest.saturating_sub(p.at_ms);
             if age >= SUMMARY_MS {
                 break;
             }
             any = true;
-            s.lost += p.lost;
-            s.late += p.late;
-            s.resyncs += p.resyncs;
+            let (lost, late, resyncs) =
+                (u64::from(p.lost), u64::from(p.late), u64::from(p.resyncs));
+            s.lost += lost;
+            s.late += late;
+            s.resyncs += resyncs;
             s.missing_s += u64::from(p.missing);
             if age < RECENT_MS {
-                recent_counts += p.lost + p.late + p.resyncs;
-                if let Some(h) = p.headroom_ms {
+                recent_counts += lost + late + resyncs;
+                if let Some(h) = p.headroom() {
                     s.headroom_ms = Some(s.headroom_ms.map_or(h, |m: f64| m.min(h)));
                 }
             }

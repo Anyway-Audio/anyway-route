@@ -668,7 +668,37 @@ opposite has held for the time given, so a condition that comes and goes stays r
 The **headroom** is a second's tightest margin (between the newest frame received and the
 furthest frame a block needed) plus the reach of the player's resampler: how much later the
 packets could have come before silence was played. A second with no block played moves the
-margin alert neither way.
+margin alert neither way. A second between 1 and 2 ms agrees with the margin alert as it stands,
+so it stops a raise or a clear on its way: each needs its whole time held without a break.
+Likewise for silence, a second neither missing nor receiving (found, or a state that plays
+nothing) stops a raise or a clear on its way.
+
+**Why these numbers** (provisional, like the rest):
+
+- Clock unlocked, 10 s: a best-master election, or the leader's restart, unlocks a follower for a
+  few seconds as a matter of course; the alert means it did not settle.
+- Leader changed, held 60 s: a change is worth seeing once; a further change within the minute
+  holds the one alert again (its text says the newest change, and Alerts is raised) rather than
+  raising another.
+- Silence, 5 s on top of the 2 s that make a subscription missing: a sender that restarts, or a
+  switch port that comes back, is missing for a few seconds; 7 s in all with no packet is a
+  stream that went.
+- Sync lost, 2 s up and 10 s down: holdover plays on, so it is a warning, quick to say and slow to
+  take back, since a lock tends to come and go before it holds.
+- Margin low, under 1 ms and back at 2 ms: 1 ms is one packet time at AES67's default, so under
+  it one packet later is a gap; 2 ms, two packets, is a clear margin again, and the band between
+  keeps a link that sits at the edge from raising and clearing by turns.
+
+The summaries' windows ("the last minute", "the last 10 s") are measured on the engine's
+monotonic clock, so a step of the wall clock does not stretch or shrink them; the times given
+(Since, a clock point's Time) are wall-clock times.
+
+**What it costs.** Each subscription keeps 300 points of 32 bytes (about 9.4 KiB); the clock keeps
+300 points of 80 bytes (about 23.4 KiB) once; the event log at most 256 events of about 100 bytes
+and their texts (tens of KiB at most). So the most a patch holds, 32 subscriptions, take about
+0.3 MiB in all, and a device with 4 about 60 KiB. A point is taken once a second, at one step for each subscription;
+the engine's other passes (20 a second) do not touch the history. These figures are worked out
+from the layouts, not measured. A smaller ring for small devices is a later choice.
 
 Each alert raised and cleared is said in the history (`alert: <text>`, `alert cleared: <text>`)
 and in the event log, and raises the Alerts property. The transport's endpoint states and the
@@ -756,8 +786,8 @@ An event (one entry of GetEvents, and the EventAdded event's data):
 | Source | string | `aes70`, `patch-file`, `engine` |
 | Text | string | For people |
 
-The log is in memory only, and starts afresh when the engine starts. The metrics (below) do not
-carry it.
+The log is in memory only, and starts afresh when the engine starts. At start each subscription and send the patch file holds is one event; a patch
+holds at most 32 and 16, so the start stays in the log behind them. The metrics (below) do not carry it.
 
 ### Metrics
 
@@ -771,11 +801,15 @@ the same rules:
 - peers on loopback and on the subnet of the `--interface` address only (or link-local to
   link-local), as `PeerFilter::LocalSubnets`; another peer's connection is closed unanswered;
 - every request's `Host` must be a private, link-local or loopback address, a `.local` name or
-  `localhost` (the rule against DNS rebinding), else 403;
+  `localhost` (the rule against DNS rebinding), else 403. This is the set the web listener lets
+  in as Anyway Route runs it (it lists no other names). A scrape target must be written so: an
+  address, or the engine's `.local` name, not a name from a DNS server (such as `engine.example.com`),
+  which gets 403;
 - a request with an `Origin` (a page's `fetch`) is 403: a scraper sends none;
 - read-only: `GET` and `HEAD` of `/metrics` only (another method 405, another path 404);
 - bounded: one request per connection, its head at most 4 KiB within 5 s, at most 4
-  connections at once.
+  connections at once. The figures are read under the engine's lock in one go and written out
+  after it is let go.
 
 There is no login, as for control: anyone on the local network can read the metrics.
 
@@ -820,7 +854,7 @@ groups:
         expr: anyway_route_healthy == 0
         for: 30s
       - alert: AnywayRouteClockUnlocked
-        expr: anyway_route_clock_locked == 0 and anyway_route_clock_role{role="none"} == 0
+        expr: anyway_route_clock_locked == 0 and on(instance, job) anyway_route_clock_role{role="none"} == 0
         for: 30s
       - alert: AnywayRouteLoss
         expr: increase(anyway_route_subscription_packets_lost_total[5m]) > 0
@@ -1062,13 +1096,12 @@ settles them. They may change:
 - the extension's method 3.4 GetDeviceStates and property 3.3 DeviceStates (class version 2)
 - the extension's method 3.5 RepickSendGroup (class version 2)
 - the extension's method 3.6 GetCounters and property 3.4 Counters (class version 2)
-- the extension's class version is 3; the members marked version 2 here are the ones added after version 1 (GetStates, GetHistory, States and HistoryAdded), whose IDs are unchanged, and those marked version 3 the ones added after version 2
+- the extension's class version is 4; the members marked version 2 here are the ones added after version 1 (GetStates, GetHistory, States and HistoryAdded), whose IDs are unchanged, those marked version 3 the ones added after version 2, and those marked version 4 (GetAlerts and Alerts, GetHealth and Health, GetClockHistory, GetEvents and EventAdded) the ones added after version 3
 - the extension's method 3.7 GetStreamsSeen and property 3.5 StreamsSeen (class version 3): one entry per stream announced (name, origin address, session id, the host heard from, destination, channels, encoding, sample rate, packet time in microseconds, own), in the order of name, host and destination, a stream described twice in one announcement listed once, at most 256
 - the extension's method 3.8 GetEngines and property 3.6 Engines (class version 3): every AES70 device found by DNS-SD but the engine itself (name, WebSocket URL, OCP.1 TCP address), in the order of name, at most 256; DNS-SD does not tell an Anyway Route engine from another device
 - the extension's method 3.9 GetWebURL and property 3.7 WebURL (class version 3): http://, the address and port the web listener is bound to, then /; empty with --no-web, when the default port 8080 was taken, and when bound to 0.0.0.0; set at each start of the AES70 server; never raised
 - a stream seen is the engine's own when its session id is one of its sends' at that send's group and port
 - the extension's method 3.10 GetClock and property 3.8 Clock (class version 3): the engine's PTP clock in its domain (domain, role 0 no clock 1 leading 2 following 3 alone, locked, a Known bitset 1 leader identity 2 leader quality 4 own identity 8 own dataset 16 offset 32 jitter 64 steadiness 128 timestamping, the leader's identity priority1 class accuracy variance, the own identity and dataset priority1 priority2 class accuracy variance, offset and jitter in nanoseconds, steadiness as an offsetScaledLogVariance, timestamping 1 software 2 hardware); raised when anything but the offset's and the jitter's values changes (a change in whether each is known is raised)
-- the extension's class version is 4; the members marked version 4 (GetAlerts and Alerts, GetHealth and Health, GetClockHistory, GetEvents and EventAdded) came after version 3
 - the extension's method 3.11 GetAlerts and property 3.9 Alerts (class version 4): the alerts raised now, oldest first (sequence, kind 1 clock unlocked 2 leader changed 3 silence 4 sync lost 5 resyncing 6 margin low, level 1 warn 2 fail, endpoint 0 for the engine, raised at, text); raised when one is raised or cleared; the rules and their times (docs/aes70.md, "Health and alerts") are Anyway Route's own
 - the extension's method 3.12 GetHealth and property 3.10 Health (class version 4): the clock's path delay now, its offset and jitter ranges and the leader's changes, and per subscription a grade (0 off 1 OK 2 warn 3 fail), its lost, late, resyncs and seconds missing over the last minute, its tightest headroom over the last 10 s and the times it went missing; never raised
 - the extension's method 3.13 GetClockHistory (class version 4): the clock's points, one a second, at most 300, newest first

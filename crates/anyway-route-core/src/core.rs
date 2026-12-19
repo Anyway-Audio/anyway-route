@@ -149,6 +149,12 @@ pub struct Core {
     events: EventLog,
 }
 
+// Each subscription and send read from the patch file at start is one event: a patch holds so
+// few that the start stays in the log behind them.
+const _: () = assert!(
+    crate::patch::MAX_SUBSCRIPTIONS + crate::patch::MAX_SENDS < crate::event_log::EVENT_LOG_LEN / 4
+);
+
 /// Remembered values (descriptions, identities, the clock) of one subscription are saved at most
 /// this often; the newest wait in memory, and are saved when it is up.
 pub const REMEMBER_SAVE_MS: u64 = 1_000;
@@ -995,6 +1001,10 @@ impl Core {
     /// Takes a point of the health history when one is due, and says what the alerts did: a
     /// history line and an event each, and the Alerts notice.
     fn health_tick(&mut self, now_ms: u64, unix_ms: u64) {
+        // The inputs are built only for a pass that takes a point (one a second).
+        if !self.health.due(now_ms) {
+            return;
+        }
         let links: Vec<LinkInput> = self
             .patch
             .subscriptions
@@ -1036,6 +1046,8 @@ impl Core {
                     };
                     self.say(unix_ms, 0, kind.text());
                     self.log(unix_ms, 0, Source::Engine, kind);
+                    // A change while the alert is still raised changes its text.
+                    self.notices.push(Notice::Alerts);
                 }
             }
         }
