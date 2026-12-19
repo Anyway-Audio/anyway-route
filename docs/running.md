@@ -1,0 +1,32 @@
+# Running the engine
+
+Building and running `anyway-route`, and patching it from a terminal. The [README](../README.md) has the short version.
+
+Building needs Rust 1.88 or later, a C compiler and, on Linux, the ALSA development files (Fedora: `sudo dnf install gcc pkgconf-pkg-config alsa-lib-devel git`; Debian and Ubuntu: `libasound2-dev` in place of `alsa-lib-devel`, not tried). On macOS, Xcode's command line tools.
+
+```sh
+cargo build --release -p anyway-route-cli        # makes target/release/anyway-route
+
+anyway-route devices                             # the output and input devices
+anyway-route run --interface <interface address or name> [--device <part of its name>] [--input-device <part of its name>] [--send-on-wifi] [--send-own-clock] [--second-interface <interface address>] [--patch <file>]
+```
+
+Where the `anyway` command is installed, `anyway route devices` and `anyway route run ...` run the same program (`anyway` hands any command it does not know to the program `anyway-<command>`).
+
+Upgrading from Cielo (this program's earlier name): see the CHANGELOG, under "Renamed".
+
+`anyway-route run` names the outputs of a new patch from the sound device ("Out 1", "Out 2", ...) and its inputs from the input device ("In 1", "In 2", ...), gives a new patch one send of inputs 1 and 2 named after the computer, says where its patch file is and where AES70 listens (port 65000 unless `--port` says otherwise), and prints each line of its history as it happens, until Ctrl-C. `--device` and `--input-device` are saved to the patch when they differ from it. `--send-on-wifi`, `--send-own-clock` and `--second-interface` are for this run only, never saved. At Ctrl-C every send is withdrawn, so receivers are told at once that it went. Add `--dns-server <ip:port> --dns-domain <domain>` to find streams without multicast. It serves the routing page and AES70 over WebSocket on port 8080 of the `--interface` address, to the local network only (`--web <port>` for another port, `--no-web` for none, `--page <dir>` to serve a folder of the page's files in place of the page built in; see [docs/aes70.md](aes70.md), "Connecting"). The engine announces itself by DNS-SD (multicast DNS: `_oca._tcp`, and `_ocaws._tcp` unless `--no-web`) under its device name, and says the other AES70 devices it finds; `--no-announce` turns that off. The patch file is described in [docs/patch-file.md](patch-file.md). With `--metrics <port>` it also serves its metrics in the Prometheus text format at `/metrics` on that port, read-only and to the local network only; the alerts it raises and its event log are read over AES70 and shown on the routing page (see [docs/aes70.md](aes70.md), "Health and alerts" and "Metrics").
+
+**As a service.** Running it under a supervisor (the interface's name in place of its address, the watchdog, the state and log folders, read-only and pinned, the systemd units and the launchd plist) is in [service.md](service.md) and [dist/](../dist).
+
+Any AES70 controller can patch it. `scripts/bench.py` does it from a terminal with AES70py, a Python AES70 controller library (Python 3.12 or newer; the `promise` package; `AES70PY` may name a source tree):
+
+```sh
+scripts/bench.py <interface address> list
+scripts/bench.py <interface address> add "Stage box" 1:1 2:2     # stream channel : output
+scripts/bench.py <interface address> states
+scripts/bench.py <interface address> counters    # lost, late, gaps played, resyncs
+scripts/bench.py <interface address> history 20
+```
+
+`map`, `enable`, `disable` and `delete` take a subscription's number. Stop the sender and the line `[1] missing` appears within a few seconds; start it and the stream is back. Restart `anyway-route run` and it plays again with no further command.

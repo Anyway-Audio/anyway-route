@@ -27,7 +27,7 @@ the network can patch the engine over AES70, and announcements and audio
 are not checked either; anyone can announce a stream and send one. The
 engine is to be run only on a network you trust. Reports that the engine
 bounds such a case badly (a table that grows without limit, a stream
-taken over against the rules in the README) are in scope.
+taken over against the rules in docs/status.md) are in scope.
 
 ## Supported versions
 
