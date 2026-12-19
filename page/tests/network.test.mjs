@@ -427,6 +427,15 @@ function servePatch(peer, fake, endpoints, { refuse = "", late = false, early = 
       if (at >= 0) endpoints.splice(at, 1);
     } else if (method === "SetEndpointAdaptationData") {
       endpoints.find((e) => e.IDInternal === args[0]).AdaptationData = args[1];
+    } else if (method === "SetEndpointChannelMap") {
+      const ep = endpoints.find((e) => e.IDInternal === args[0]);
+      ep.ChannelMap = args[1];
+      if (ep.Direction === 1) {
+        for (const e of endpoints) {
+          if (e === ep || e.Direction !== 1) continue;
+          e.ChannelMap = e.ChannelMap.filter(([, p]) => !args[1].some(([, q]) => q.Direction === p.Direction && q.Index === p.Index));
+        }
+      }
     }
     answer({ type: "answer", request: id, ok: true, outputs: [] });
     if (method !== "ApplyEndpointCommand") raise();
@@ -436,16 +445,20 @@ function servePatch(peer, fake, endpoints, { refuse = "", late = false, early = 
   return control;
 }
 
-test("two quick taps on one player run one after the other, and leave one subscription", async () => {
+const studio = { name: "Studio desk", channel: 1, output: 1 };
+const kitchen = { name: "Kitchen line", channel: 1, output: 1 };
+
+test("two quick clicks on one output run one after the other, and leave one subscription", async () => {
   const { net, peer, fake } = liveNetwork();
   const endpoints = [];
   servePatch(peer, fake, endpoints);
-  const first = net.connect(peer.key, "Studio desk");
-  const second = net.connect(peer.key, "Kitchen line");
+  const first = net.route(peer.key, studio, true);
+  const second = net.route(peer.key, kitchen, true);
   await Promise.all([first, second]);
+  // The second takes the output from the first, which is left on none and removed.
   assert.deepEqual(
     fake.calls.map((c) => c.method),
-    ["AddEndpoint", "SetEndpointAdaptationData", "ApplyEndpointCommand"],
+    ["AddEndpoint", "AddEndpoint", "DeleteEndpoint"],
   );
   const inputs = endpoints.filter((e) => e.Direction === 1);
   assert.equal(inputs.length, 1);
@@ -455,19 +468,27 @@ test("two quick taps on one player run one after the other, and leave one subscr
 });
 
 test("the next plan waits for the endpoints raised after the last call, not after the first", async () => {
-  // Remove two, then add: the first removal's change arrives while the add is still waiting.
+  // Add, then remove: the add's change arrives while the removal is still waiting.
   const { net, peer, fake } = liveNetwork();
   const sub = (id, name, map) => ({ IDInternal: id, Direction: 1, ChannelMap: map, AdaptationData: adaptation(name), RedundantSetID: 0 });
   const endpoints = [sub(2, "L", [[1, { Direction: 2, Index: 1 }]]), sub(3, "R", [[1, { Direction: 2, Index: 2 }]])];
   servePatch(peer, fake, endpoints, { late: true });
-  await Promise.all([net.connect(peer.key, "Studio desk"), net.connect(peer.key, "Kitchen line")]);
+  await Promise.all([net.route(peer.key, studio, true), net.route(peer.key, kitchen, true)]);
+  // Planned from what the first did: the second removes Studio desk's subscription, not L again.
   assert.deepEqual(
-    fake.calls.map((c) => c.method),
-    ["DeleteEndpoint", "DeleteEndpoint", "AddEndpoint", "SetEndpointAdaptationData", "ApplyEndpointCommand"],
+    fake.calls.map((c) => [c.method, c.args[0] && c.args[0].IDInternal === 0 ? "new" : c.args[0]]),
+    [
+      ["AddEndpoint", "new"],
+      ["DeleteEndpoint", 2],
+      ["AddEndpoint", "new"],
+      ["DeleteEndpoint", 10],
+    ],
   );
   const inputs = endpoints.filter((e) => e.Direction === 1);
-  assert.equal(inputs.length, 1);
-  assert.match(new TextDecoder().decode(new Uint8Array(inputs[0].AdaptationData)), /name: Kitchen line/);
+  assert.deepEqual(
+    inputs.map((e) => new TextDecoder().decode(new Uint8Array(e.AdaptationData)).match(/name: (.*)/)[1]),
+    ["R", "Kitchen line"],
+  );
 });
 
 test("a change that comes before its own answer ends the wait at once", async () => {
@@ -475,21 +496,21 @@ test("a change that comes before its own answer ends the wait at once", async ()
   const endpoints = [];
   servePatch(peer, fake, endpoints, { early: true });
   const t0 = Date.now();
-  await Promise.all([net.connect(peer.key, "Studio desk"), net.connect(peer.key, "Kitchen line")]);
+  await Promise.all([net.route(peer.key, studio, true), net.route(peer.key, kitchen, true)]);
   assert.ok(Date.now() - t0 < 500, `took ${Date.now() - t0} ms: it waited for the cap`);
   assert.deepEqual(
     fake.calls.map((c) => c.method),
-    ["AddEndpoint", "SetEndpointAdaptationData", "ApplyEndpointCommand"],
+    ["AddEndpoint", "AddEndpoint", "DeleteEndpoint"],
   );
   assert.equal(endpoints.filter((e) => e.Direction === 1).length, 1);
 });
 
-test("when the engine does not say what it did in time, the next tap is not planned, and a later one is", async () => {
+test("when the engine does not say what it did in time, the next click is not planned, and a later one is", async () => {
   const { net, peer, fake } = liveNetwork({ settleMs: 50 });
   const endpoints = [];
   const control = servePatch(peer, fake, endpoints, { silent: true });
-  const first = net.connect(peer.key, "Studio desk");
-  const second = net.connect(peer.key, "Kitchen line");
+  const first = net.route(peer.key, studio, true);
+  const second = net.route(peer.key, kitchen, true);
   await first;
   await assert.rejects(second, /still waiting for the engine/);
   assert.match(peer.error, /still waiting for the engine/);
@@ -497,14 +518,14 @@ test("when the engine does not say what it did in time, the next tap is not plan
     fake.calls.map((c) => c.method),
     ["AddEndpoint"],
   );
-  // The engine's change comes at last; the person taps again: planned from it.
+  // The engine's change comes at last; the person clicks again: planned from it.
   control.silent = false;
   fake.push(prop("3.10", structuredClone(endpoints)));
   peer.drive();
-  await net.connect(peer.key, "Kitchen line");
+  await net.route(peer.key, kitchen, true);
   assert.deepEqual(
     fake.calls.map((c) => c.method),
-    ["AddEndpoint", "SetEndpointAdaptationData", "ApplyEndpointCommand"],
+    ["AddEndpoint", "AddEndpoint", "DeleteEndpoint"],
   );
   assert.equal(peer.error, "");
 });
@@ -515,7 +536,7 @@ test("endpoints raised as stale are not planned from", async () => {
   fake.push(prop("3.10", [], "stale"));
   peer.drive();
   assert.equal(peer.snapshot().endpointsStale, true);
-  await assert.rejects(net.connect(peer.key, "Studio desk"), /being read again/);
+  await assert.rejects(net.route(peer.key, studio, true), /being read again/);
   assert.equal(fake.calls.length, 0);
   fake.push(prop("3.10", []));
   peer.drive();
@@ -534,30 +555,55 @@ test("the subscriptions on no output are removed when the person asks, those onl
   );
 });
 
-test("no plan is made while the player's endpoints are not read yet", async () => {
+test("no plan is made while the engine's endpoints are not read yet", async () => {
   const { net, peer, fake } = liveNetwork();
   fake.push(prop("3.1", PORTS));
   peer.drive();
-  await assert.rejects(net.connect(peer.key, "Studio desk"), /not been read yet/);
+  await assert.rejects(net.route(peer.key, studio, true), /not been read yet/);
   assert.equal(fake.calls.length, 0);
   peer.close();
 });
 
-test("a connection refused after the old route was removed says that it was removed", async () => {
+test("a route refused leaves the old route as it was, and says why", async () => {
   const { net, peer, fake } = liveNetwork();
   const sub = (id, name, map) => ({ IDInternal: id, Direction: 1, ChannelMap: map, AdaptationData: adaptation(name), RedundantSetID: 0 });
-  servePatch(
-    peer,
-    fake,
-    [sub(2, "L", [[1, { Direction: 2, Index: 1 }]]), sub(3, "R", [[1, { Direction: 2, Index: 2 }]])],
-    { refuse: "AddEndpoint" },
-  );
-  await assert.rejects(net.connect(peer.key, "New"));
+  const endpoints = [sub(2, "L", [[1, { Direction: 2, Index: 1 }]]), sub(3, "R", [[1, { Direction: 2, Index: 2 }]])];
+  servePatch(peer, fake, endpoints, { refuse: "AddEndpoint" });
+  await assert.rejects(net.route(peer.key, { name: "New", channel: 1, output: 1 }, true));
   assert.match(peer.error, /no room for another subscription/);
-  assert.match(peer.error, /the old route was removed/);
+  // The new route is asked for first: refused, the old one is never touched.
+  assert.deepEqual(
+    fake.calls.map((c) => c.method),
+    ["AddEndpoint"],
+  );
+  assert.deepEqual(
+    endpoints.map((e) => e.IDInternal),
+    [2, 3],
+  );
   peer.close();
 });
 
+test("a send's channel is given another input, and a channel added, with SetEndpointChannelMap", async () => {
+  const { net, peer, fake } = liveNetwork();
+  const send = { IDInternal: 1, Direction: 2, UserLabel: "Desk", ChannelMap: [[1, { Direction: 1, Index: 1 }], [2, { Direction: 1, Index: 2 }]], AdaptationData: [], RedundantSetID: 0 };
+  const endpoints = [send];
+  servePatch(peer, fake, endpoints);
+  await net.pick(peer.key, 1, 2, 1);
+  await net.pick(peer.key, 1, 3, 2);
+  assert.deepEqual(
+    fake.calls.map((c) => c.method),
+    ["SetEndpointChannelMap", "SetEndpointChannelMap"],
+  );
+  assert.deepEqual(send.ChannelMap.map(([k, p]) => [k, p.Index]), [
+    [1, 1],
+    [2, 1],
+    [3, 2],
+  ]);
+  // The one already there: nothing is called.
+  await net.pick(peer.key, 1, 1, 1);
+  assert.equal(fake.calls.length, 2);
+  peer.close();
+});
 test("engines found are opened and closed as the served engine's list changes, local ones only", () => {
   const { net, peer } = liveNetwork();
   net.follow([

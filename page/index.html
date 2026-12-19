@@ -20,87 +20,53 @@
     <span id="link-text" role="status" aria-live="polite">Connecting</span>
   </p>
 </header>
+<p class="status" id="status" role="status" aria-live="polite"></p>
 <main>
-  <p class="hint" id="hint" role="status" aria-live="polite">Tap a source, then the player that should play it. Tap a line to disconnect it.</p>
-  <section class="routing" id="routing" aria-label="Routing">
-    <svg class="wires" id="wires" aria-hidden="true" focusable="false"></svg>
-    <div class="column sources-column">
-      <h2 id="sources-heading">Sources</h2>
-      <ul class="cards" id="sources" aria-labelledby="sources-heading"></ul>
-      <p class="empty" id="empty-sources">No stream seen on the network yet.</p>
-    </div>
-    <div class="gutter" aria-hidden="true"></div>
-    <div class="column players-column">
-      <h2 id="players-heading">Players</h2>
-      <ul class="cards" id="players" aria-labelledby="players-heading"></ul>
-      <p class="empty" id="empty-players">No Anyway Route engine reached yet.</p>
+  <section class="block" aria-labelledby="routing-heading">
+    <h2 id="routing-heading">Routing</h2>
+    <div class="body">
+      <div class="matrix-wrap"><table class="matrix" id="matrix" aria-labelledby="routing-heading"></table></div>
+      <div class="lists" id="lists" hidden></div>
+      <p class="empty" id="empty-routing" hidden>—</p>
+      <ul class="orphans" id="orphans" hidden></ul>
     </div>
   </section>
-  <section class="alerts-section" aria-labelledby="alerts-heading">
-    <h2 id="alerts-heading">Alerts</h2>
-    <ul class="alerts" id="alerts" aria-live="polite"></ul>
-    <p class="empty" id="empty-alerts">No alerts.</p>
-  </section>
-  <section class="clocks-section" aria-labelledby="clocks-heading">
+  <section class="block" aria-labelledby="clocks-heading">
     <h2 id="clocks-heading">Clocks</h2>
-    <ul class="clocks" id="clocks"></ul>
+    <div class="body">
+      <table class="clocks" id="clocks" aria-labelledby="clocks-heading">
+        <thead><tr><th scope="col">Clock</th><th scope="col">Role</th><th scope="col">State</th><th scope="col" class="num">Offset</th><th scope="col" class="num">Rank</th><th scope="col"><span class="sr">Details</span></th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
   </section>
-  <section class="events-section" aria-labelledby="events-heading">
-    <h2 id="events-heading">Events</h2>
-    <ul class="events" id="events" aria-label="Events, newest first"></ul>
-    <p class="empty" id="empty-events">No events yet.</p>
+  <section class="block" aria-labelledby="alerts-heading">
+    <h2 id="alerts-heading">Alerts</h2>
+    <div class="body">
+      <ul class="alerts" id="alerts" aria-live="polite"></ul>
+      <p class="empty" id="empty-alerts">—</p>
+    </div>
   </section>
-  <p class="others" id="others" hidden></p>
-  <p class="others" id="skipped" role="status" hidden></p>
+  <details class="block events-block">
+    <summary><h2>Events <span class="count" id="events-count"></span></h2></summary>
+    <div class="body">
+      <ul class="events" id="events" aria-label="Events, newest first"></ul>
+      <p class="empty" id="empty-events">—</p>
+    </div>
+  </details>
+  <p class="quiet" id="others" hidden></p>
+  <p class="quiet" id="skipped" role="status" hidden></p>
 </main>
 <dialog id="confirm" aria-labelledby="confirm-text">
   <form method="dialog">
     <p id="confirm-text"></p>
     <div class="dialog-buttons">
-      <button type="submit" value="keep" autofocus>Keep it</button>
-      <button type="submit" value="remove" class="danger">Disconnect</button>
+      <button type="submit" value="keep" autofocus>Keep</button>
+      <button type="submit" value="remove" class="danger">Remove</button>
     </div>
   </form>
 </dialog>
-<noscript><p class="notice">This page needs JavaScript and WebAssembly.</p></noscript>
-<template id="source-template">
-  <li class="source">
-    <button type="button" class="card" aria-pressed="false">
-      <span class="name"></span>
-      <span class="detail"></span>
-      <span class="feeds"></span>
-    </button>
-  </li>
-</template>
-<template id="player-template">
-  <li class="player" data-status="unknown">
-    <button type="button" class="card">
-      <span class="name"></span>
-      <span class="detail"></span>
-      <span class="status"><span class="mark" aria-hidden="true"></span> <span class="words"></span></span>
-      <span class="reason"></span>
-      <!-- The level meter goes here once the engine reports a player's level. -->
-      <span class="meter-slot" hidden></span>
-    </button>
-    <ul class="links" aria-label="Link health" hidden></ul>
-    <div class="disconnects"></div>
-    <p class="orphans" hidden><span class="orphans-text"></span> <button type="button" class="remove-orphans small">Remove</button></p>
-    <p class="error" role="alert"></p>
-  </li>
-</template>
-<template id="clock-template">
-  <li class="clock">
-    <h3 class="name"></h3>
-    <label class="role" hidden>Clock role
-      <select>
-        <option value="auto">Automatic (by quality)</option>
-        <option value="primary">Pinned primary</option>
-        <option value="backup">Pinned backup</option>
-      </select>
-    </label>
-    <dl></dl>
-  </li>
-</template>
-<footer class="source-link"><a href="https://github.com/Anyway-Audio/anyway-route">Source (AGPL)</a></footer>
+<noscript><p class="status">This page needs JavaScript and WebAssembly.</p></noscript>
+<footer class="foot"><a href="https://github.com/Anyway-Audio/anyway-route">Source (AGPL)</a></footer>
 </body>
 </html>
