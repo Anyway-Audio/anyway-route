@@ -23,8 +23,8 @@ NotifyAccess=main
 WatchdogSec=60
 Restart=always
 RestartSec=1
-# Up to --wait-interface (60 s) waiting for the network, then the start.
-TimeoutStartSec=180
+# The engine waits for its address with no end (--wait-interface); READY=1 comes once it runs.
+TimeoutStartSec=infinity
 # Withdrawing the sends and saying goodbye on multicast DNS takes about 2 s.
 TimeoutStopSec=20
 

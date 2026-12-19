@@ -215,8 +215,8 @@ pub fn lock(shared: &Shared) -> MutexGuard<'_, Core> {
 }
 
 impl Core {
-    /// Loads the patch. Absent: a new patch from the arguments, saved. Unreadable: an empty
-    /// patch in memory, a loud history line, and no saving. A patch with no inputs.
+    /// Loads the patch. Absent: a new patch from the arguments, saved. Unreadable: the bad file is kept aside, and an empty
+    /// patch takes changes (a newer program's file: an empty patch in memory, and no saving). A patch with no inputs.
     #[allow(clippy::too_many_arguments)]
     pub fn open(
         store: Store,
@@ -417,16 +417,62 @@ impl Core {
                 p
             }
             Loaded::Unreadable(why) => {
-                say(
-                    &mut history,
-                    format!(
-                        "the patch file could not be read ({why}); starting with an empty patch and leaving the file alone"
-                    ),
-                );
-                standing.push((AlertKind::PatchUnreadable, why));
+                // Damage (not a newer program's file): the bad files are kept aside, renamed,
+                // and the engine starts empty and takes changes. Anything else, or a failed
+                // rename, leaves the file alone and changes are refused.
+                let line = match store.start_empty() {
+                    Ok(moved) => {
+                        let kept: Vec<String> =
+                            moved.iter().map(|m| m.display().to_string()).collect();
+                        Ok(format!(
+                            "the patch file could not be read ({why}); starting with an empty patch that takes changes; the bad file is kept as {}",
+                            kept.join(" and ")
+                        ))
+                    }
+                    Err(e) => Err(e),
+                };
                 let mut p = fresh(&new);
-                // Nothing is saved, so nothing is decided.
-                p.default_send_decided = true;
+                match line {
+                    Ok(line) => {
+                        say(&mut history, line);
+                        let mut settled = p.clone();
+                        let lines = settle_default_send(
+                            &mut settled,
+                            &send_name,
+                            inputs_known,
+                            &BTreeSet::new(),
+                            pick_start,
+                        );
+                        match store.save(&settled) {
+                            Ok(()) => {
+                                p = settled;
+                                for line in lines {
+                                    say(&mut history, line);
+                                }
+                            }
+                            Err(e) => say(
+                                &mut history,
+                                format!("the new patch could not be saved: {e}"),
+                            ),
+                        }
+                    }
+                    Err(e) => {
+                        let outcome = if store.store_mode() == Mode::Normal {
+                            "changes are refused"
+                        } else {
+                            "nothing is written in this mode (changes are kept in memory only, or refused when pinned)"
+                        };
+                        say(
+                            &mut history,
+                            format!(
+                                "the patch file could not be read ({why}); starting with an empty patch and leaving the file alone ({e}); {outcome}"
+                            ),
+                        );
+                        // Nothing is saved, so nothing is decided.
+                        p.default_send_decided = true;
+                    }
+                }
+                standing.push((AlertKind::PatchUnreadable, why));
                 p
             }
         };
