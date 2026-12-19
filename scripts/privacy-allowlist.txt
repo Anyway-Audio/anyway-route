@@ -62,6 +62,7 @@ match -main.local tools/anyway-route-cli/src/claim.rs 1 -- an invented host name
 match -mdns.local crates/anyway-route-core/src/control/mod.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match -mdns.local docs/aes70.md 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match -mdns.local tools/anyway-route-cli/src/dnssd.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match studio-a.local tools/anyway-route-cli/src/nmos/tests.rs 1 -- an invented host name: the NMOS listener's Host rule takes .local names
 match a.b-mdns.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match a.b.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match amp.local tools/anyway-route-cli/src/dnssd.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
