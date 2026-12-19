@@ -9,6 +9,40 @@ listed at its end.
 
 ## Unreleased
 
+### Added (self-healing: supervision, watchdog, address, storage)
+
+- **Service units**, in `dist/`: a systemd system unit (restarted always, its own user, the
+  capabilities for PTP's ports and real-time priority set in the unit in place of `setcap`, the
+  state in `/var/lib/anyway-route`, the log in RAM), a systemd user unit, and a launchd plist.
+  How to install each, and the interim way on Windows, in `docs/service.md`.
+- **A watchdog**: the program ends with status 70 when the engine's pass or the main loop has
+  not gone round for `--watchdog` seconds (30; 0 for none), or the engine thread has ended, so
+  that its supervisor starts it again. Under systemd (`Type=notify`) it says `READY=1`,
+  `STATUS=`, `STOPPING=1`, and `WATCHDOG=1` while healthy, with no new dependency.
+- **`--interface` takes a name** (`--interface eth0`) as well as an address. **Changed:** at
+  start the engine waits up to `--wait-interface` seconds (60; 0 not to wait) for the address,
+  saying so, where it used to fail at once. By name it follows the interface's address (a DHCP
+  renewal, a link-local fallback) and starts the engine again on the new one.
+- **`--state-dir`**, **`--log-dir`**, **`--read-only`** (changes kept in memory only, said as an
+  alert) and **`--pinned`** (the patch file decides; changes answer Locked). See
+  `docs/service.md`.
+- **Four alerts about the patch file**, kinds 7 to 10: patch recovered, patch unreadable (fail),
+  changes not kept, pinned. They stand from the start; the routing page shows them as about the
+  patch file.
+
+### Changed (the patch file)
+
+- **A damaged patch file is read from `patch.toml.previous`**, where it used to start empty and
+  refuse every change: the damaged file is moved aside to `patch.toml.damaged` (never over an
+  earlier one), the patch is saved again, and all of it is said on stderr, in the history and
+  as an alert. A file from a newer Anyway Route is still never replaced. See
+  `docs/patch-file.md`, "A damaged file".
+- **A checksum line** ends each saved file (`# crc32 ...`, a TOML comment that older versions
+  read past); a file that does not match it is treated as damaged. Remove the line when editing
+  the file by hand.
+- **Each save syncs** the previous copy and, after the rename, the folder; a temporary left by a
+  failed save is removed.
+
 ### Added (network health, alerts, events and metrics)
 
 - **Network health.** The engine keeps a short history, a point a second for the last 5
