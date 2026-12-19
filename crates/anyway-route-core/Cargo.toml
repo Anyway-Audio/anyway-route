@@ -17,6 +17,7 @@ anyway-stream-proto = "=0.1.0-beta.3"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 anyway-control-device = "=0.1.0-alpha.9"
+anyway-control-face = { version = "=0.1.0-alpha.9", features = ["std", "engine"] }
 anyway-control-net = { version = "=0.1.0-alpha.9", features = ["device", "web"] }
 tokio = { version = "1", features = ["rt", "sync"] }
 
