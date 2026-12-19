@@ -215,7 +215,7 @@ which CI runs for 60 s on a seed corpus made from the fixtures.
 | `version` | File format version. This is 3. A larger number is refused; 1 and 2 are migrated (see Versions). |
 | `name` | The engine's name, shown by the AES70 device manager. |
 | `device` | Part of the sound device's name. Left out means the default output. `anyway-route run` without `--device` opens this one; with a `--device` that differs, it opens that one and saves it here, with a history line. |
-| `outputs` | One name per output of the device, fixed when the device was first chosen. |
+| `outputs` | One name per output of the device, fixed when the device was first chosen. Empty in a patch made while there was no sound device (an engine with none runs headless: the page and control work, nothing is played): the first device opened later gives it its outputs, once, and they are saved. A patch that already has outputs keeps them, and a pinned patch is never changed. |
 | `input_device` | Part of the sound input device's name. Left out means the default input. |
 | `inputs` | One name per input of the input device, fixed when the device was first chosen. A send's `sources` count these from 1. Empty when the file came from version 1 and no input device has been chosen since. |
 | `default_send_decided` | Whether the default send has been settled (see The default send). A file without it reads as `true`. |

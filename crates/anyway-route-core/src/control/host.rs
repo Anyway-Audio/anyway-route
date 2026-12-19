@@ -104,7 +104,9 @@ pub fn refused(e: Refused) -> FaceRefused {
             PatchError::EmptyName | PatchError::BadText(_) | PatchError::DuplicateSendName,
         ) => FaceRefused::BadText,
         Refused::Patch(PatchError::TooLong(_)) => FaceRefused::TooLong,
-        Refused::Patch(PatchError::BadId(_) | PatchError::InputsFixed) => FaceRefused::Failed,
+        Refused::Patch(
+            PatchError::BadId(_) | PatchError::InputsFixed | PatchError::OutputsFixed,
+        ) => FaceRefused::Failed,
         Refused::Patch(
             PatchError::UnknownId(_)
             | PatchError::UnknownOutput(_)

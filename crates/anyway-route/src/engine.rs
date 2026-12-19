@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::backoff::Backoff;
 use anyway_route_core::core::{lock, Core, Shared};
 use anyway_route_core::network::{
     ClockQuality, ClockRole, ClockState, Dataset, SeenStream, Timestamping,
@@ -428,8 +429,11 @@ struct Pass {
     options: EngineOptions,
     notify: Box<dyn Fn() + Send>,
     link_of: LinkOf,
-    /// When to look at the link and open a missing input device next.
+    /// When to look at the link next.
     send_at_ms: u64,
+    /// When to open a missing input device next, and how long to wait after the next miss.
+    source_at_ms: u64,
+    source_backoff: Backoff,
     /// What the core was last told of the link, the clock and the input device.
     link_told: Option<LinkKind>,
     /// What the core was last told of the send domain's clock, holding a short loss.
@@ -458,8 +462,9 @@ struct Pass {
     fault_each_pass: bool,
     /// The last discovery error said, so that each is said once.
     browse_said: Option<String>,
-    /// When to look at the sound device next.
+    /// When to look at the sound device next, and how long to wait after the next miss.
     device_at_ms: u64,
+    device_backoff: Backoff,
     /// The last device error said.
     device_said: Option<String>,
     /// The device was lost and has not been opened since: its opening is said as "again".
@@ -540,11 +545,15 @@ impl Pass {
     }
 
     /// A failed sound device is dropped on the pass that sees it, and said; a missing one is
-    /// opened every RETRY_MS.
+    /// opened again after RETRY_MS, then after longer waits to a cap (`Backoff`), and said once
+    /// when it is not there and once when it is.
     fn check_device(&mut self) {
         let now = self.now_ms();
         if let Some(why) = self.runner.drop_failed() {
             self.device_lost = true;
+            // A device that was there is asked for soon.
+            self.device_backoff.reset();
+            self.device_at_ms = now + RETRY_MS;
             let line = format!("output device lost: {why}");
             self.device_said = Some(line.clone());
             let mut core = lock(&self.core);
@@ -557,8 +566,10 @@ impl Pass {
         self.device_at_ms = now + RETRY_MS;
         let mut changed = false;
         let mut line = None;
+        let was_missing = !self.runner.device_present();
         if self.runner.open_if_missing() {
             changed = true;
+            self.device_backoff.reset();
             let again = if self.device_lost { " again" } else { "" };
             self.device_lost = false;
             line = Some(match self.runner.outputs() {
@@ -571,6 +582,9 @@ impl Pass {
             .filter(|_| !self.runner.device_present())
         {
             line = Some(format!("no output device: {why}"));
+            if was_missing {
+                self.device_at_ms = now + self.device_backoff.wait_ms();
+            }
         }
         if let Some(line) = line.filter(|l| self.device_said.as_ref() != Some(l)) {
             self.device_said = Some(line.clone());
@@ -579,7 +593,18 @@ impl Pass {
         }
         if changed {
             let now = self.now_ms();
-            lock(&self.core).device(now, unix_ms(), true);
+            let mut core = lock(&self.core);
+            // A patch made while there was no sound device takes the outputs of the first one
+            // opened (a hand-written or earlier patch keeps the ones it has).
+            if core.patch().outputs.is_empty() {
+                if let Some(n) = self.runner.outputs().filter(|n| *n > 0) {
+                    let names = (1..=n).map(|k| format!("Out {k}")).collect();
+                    if let Err(e) = core.set_outputs(unix_ms(), names) {
+                        core.say(unix_ms(), 0, format!("the outputs could not be saved: {e}"));
+                    }
+                }
+            }
+            core.device(now, unix_ms(), true);
         }
     }
 
@@ -727,7 +752,15 @@ impl Pass {
         if due {
             self.send_at_ms = now + RETRY_MS;
         }
-        let check = self.sends.check_source(due);
+        // A missing input device is asked for after longer waits, as the sound device is.
+        let source_due = now >= self.source_at_ms;
+        let check = self.sends.check_source(source_due);
+        if check.channels.is_some() {
+            self.source_backoff.reset();
+            self.source_at_ms = now + RETRY_MS;
+        } else if source_due {
+            self.source_at_ms = now + self.source_backoff.wait_ms();
+        }
         if let Some(why) = &check.lost {
             self.source_lost = true;
             self.say_source(format!("input device lost: {why}"));
@@ -1019,6 +1052,8 @@ impl Pass {
             notify,
             link_of: Box::new(net::link_kind),
             send_at_ms: 0,
+            source_at_ms: 0,
+            source_backoff: Backoff::new(),
             link_told: None,
             ptp_hold: LockHold::default(),
             held_opens: BTreeMap::new(),
@@ -1036,6 +1071,7 @@ impl Pass {
             fault_each_pass: false,
             browse_said: None,
             device_at_ms: RETRY_MS,
+            device_backoff: Backoff::new(),
             device_said: None,
             device_lost: false,
             join_said: BTreeMap::new(),
@@ -1669,6 +1705,10 @@ mod tests {
         sent: u64,
         channels: Option<usize>,
         lost: Option<String>,
+        /// Why the input device cannot be opened, while `channels` is None.
+        source_error: Option<String>,
+        /// What each look at the input device was asked: whether it may open.
+        source_asks: Vec<bool>,
     }
 
     /// The send path's side of the fake world.
@@ -1735,11 +1775,14 @@ mod tests {
                 })
                 .collect()
         }
-        fn check_source(&mut self, _open: bool) -> SourceCheck {
+        fn check_source(&mut self, open: bool) -> SourceCheck {
             let mut w = self.world();
+            w.source_asks.push(open);
             let lost = w.lost.take();
+            let channels = if lost.is_some() { None } else { w.channels };
             SourceCheck {
-                channels: if lost.is_some() { None } else { w.channels },
+                channels,
+                error: w.source_error.clone().filter(|_| channels.is_none()),
                 lost,
                 ..SourceCheck::default()
             }
@@ -1828,6 +1871,7 @@ mod tests {
         /// One pass, with the link and the input device looked at now.
         fn pass(&mut self) {
             self.pass.send_at_ms = 0;
+            self.pass.source_at_ms = 0;
             self.pass.once();
         }
 
@@ -1954,6 +1998,7 @@ mod tests {
         fake.pass();
         asked.lock().unwrap().clear();
         fake.pass.send_at_ms = 0;
+        fake.pass.source_at_ms = 0;
         fake.pass();
         assert!(
             asked.lock().unwrap().is_empty(),
@@ -1989,6 +2034,7 @@ mod tests {
         fake.pass();
         asked.lock().unwrap().clear();
         fake.pass.send_at_ms = 0;
+        fake.pass.source_at_ms = 0;
         fake.pass();
         assert!(
             asked.lock().unwrap().is_empty(),
@@ -2010,6 +2056,7 @@ mod tests {
         fake.pass.runner.set_may_serve(false);
         fake.pass();
         fake.pass.send_at_ms = 0;
+        fake.pass.source_at_ms = 0;
         fake.pass();
         let asked = asked.lock().unwrap();
         assert!(!asked.is_empty(), "no clock asked for");
@@ -2128,6 +2175,174 @@ mod tests {
             said.iter().any(|l| l.contains("a test fault in an open")),
             "{said:?}"
         );
+    }
+
+    /// A pass with no engine to hear, a patch of `outputs`, and a sound device opener of the
+    /// test's own.
+    fn headless(tag: &str, outputs: &[&str], opener: SinkOpener) -> (Pass, FakePath, Dir) {
+        let dir = Dir::new(tag);
+        let core = Core::open_with(
+            Store::at(dir.0.join("patch.toml")),
+            None,
+            NewPatch {
+                name: "Anyway Route test".into(),
+                device: None,
+                outputs: outputs.iter().map(|o| o.to_string()).collect(),
+                input_device: None,
+                inputs: Vec::new(),
+                send_name: "Example Send".into(),
+            },
+            own_clock(),
+            false,
+            0,
+            1_000,
+        );
+        let path = FakePath::default();
+        let options = EngineOptions {
+            interface: EXAMPLE,
+            lookup: Lookup::Multicast,
+            discovery: None,
+            tick_ms: 1,
+            clock: Clock::new(),
+            sends: own_clock(),
+        };
+        let mut pass = Pass::new(
+            Arc::new(std::sync::Mutex::new(core)),
+            Runner::new(EXAMPLE, opener),
+            Box::new(path.clone()),
+            options,
+            Box::new(|| {}),
+        );
+        pass.browse_at_ms = u64::MAX;
+        (pass, path, dir)
+    }
+
+    fn pass_lines(pass: &Pass) -> Vec<String> {
+        lock(&pass.core)
+            .history()
+            .since(0)
+            .into_iter()
+            .filter(|e| e.subscription == 0)
+            .map(|e| e.line)
+            .collect()
+    }
+
+    #[test]
+    fn a_missing_sound_device_is_asked_for_after_longer_waits_and_said_once() {
+        let tries = Arc::new(AtomicU64::new(0));
+        let asked = tries.clone();
+        let opener: SinkOpener = Box::new(move || {
+            asked.fetch_add(1, Ordering::Relaxed);
+            Err("ALSA: no sound card".to_string())
+        });
+        let (mut pass, _path, _dir) = headless("device-backoff", &[], opener);
+        let mut waits = Vec::new();
+        for _ in 0..7 {
+            pass.device_at_ms = 0;
+            pass.check_device();
+            waits.push(pass.device_at_ms - pass.now_ms());
+        }
+        // Each wait is the planned one, less the little time the pass itself took.
+        let planned = [5_000u64, 10_000, 20_000, 40_000, 60_000, 60_000, 60_000];
+        for (got, want) in waits.iter().zip(planned) {
+            assert!(*got <= want && want - *got < 500, "{waits:?}");
+        }
+        // One try when the runner was made, then one each time the wait was up.
+        assert_eq!(tries.load(Ordering::Relaxed), 8);
+        let said: Vec<String> = pass_lines(&pass)
+            .into_iter()
+            .filter(|l| l.contains("no output device"))
+            .collect();
+        assert_eq!(said, ["no output device: ALSA: no sound card"]);
+    }
+
+    #[test]
+    fn a_sound_device_that_appears_is_said_and_gives_a_headless_patch_its_outputs() {
+        let present = Arc::new(AtomicBool::new(false));
+        let up = present.clone();
+        let sink = TestSink::new(2, 48_000);
+        let opener: SinkOpener = Box::new(move || {
+            if up.load(Ordering::Relaxed) {
+                Ok(Box::new(sink.clone()) as Box<dyn Sink>)
+            } else {
+                Err("no sound card".to_string())
+            }
+        });
+        let (mut pass, _path, dir) = headless("device-appears", &[], opener);
+        for _ in 0..3 {
+            pass.device_at_ms = 0;
+            pass.check_device();
+        }
+        assert!(lock(&pass.core).patch().outputs.is_empty());
+        present.store(true, Ordering::Relaxed);
+        pass.device_at_ms = 0;
+        pass.check_device();
+        assert_eq!(lock(&pass.core).patch().outputs, ["Out 1", "Out 2"]);
+        let lines = pass_lines(&pass);
+        assert!(
+            lines.iter().any(|l| l == "output device opened: 2 outputs"),
+            "{lines:?}"
+        );
+        let saved = std::fs::read_to_string(dir.0.join("patch.toml")).unwrap();
+        assert!(saved.contains("\"Out 2\""), "{saved}");
+        // The wait is the first again once it is there.
+        assert_eq!(pass.device_backoff, Backoff::new());
+    }
+
+    #[test]
+    fn a_patch_that_has_outputs_keeps_them_when_a_device_appears() {
+        let sink = TestSink::new(4, 48_000);
+        let up = Arc::new(AtomicBool::new(false));
+        let present = up.clone();
+        let opener: SinkOpener = Box::new(move || {
+            if present.load(Ordering::Relaxed) {
+                Ok(Box::new(sink.clone()) as Box<dyn Sink>)
+            } else {
+                Err("no sound card".to_string())
+            }
+        });
+        let (mut pass, _path, _dir) = headless("device-keeps", &["A", "B"], opener);
+        up.store(true, Ordering::Relaxed);
+        pass.device_at_ms = 0;
+        pass.check_device();
+        assert_eq!(lock(&pass.core).patch().outputs, ["A", "B"]);
+    }
+
+    #[test]
+    fn a_missing_input_device_is_asked_for_after_longer_waits_and_said_once() {
+        let opener: SinkOpener = Box::new(|| Err("none".to_string()));
+        let (mut pass, path, _dir) = headless("source-backoff", &[], opener);
+        path.world().source_error = Some("no capture card".to_string());
+        let mut asks = 0;
+        let mut waits = Vec::new();
+        for _ in 0..6 {
+            pass.source_at_ms = 0;
+            pass.check_sends();
+            asks += 1;
+            waits.push(pass.source_at_ms - pass.now_ms());
+        }
+        let planned = [5_000u64, 10_000, 20_000, 40_000, 60_000, 60_000];
+        for (got, want) in waits.iter().zip(planned) {
+            assert!(*got <= want && want - *got < 500, "{waits:?}");
+        }
+        // Passes between the tries do not ask to open.
+        pass.check_sends();
+        assert_eq!(path.world().source_asks.last(), Some(&false));
+        assert_eq!(
+            path.world().source_asks.iter().filter(|a| **a).count(),
+            asks
+        );
+        let said: Vec<String> = pass_lines(&pass)
+            .into_iter()
+            .filter(|l| l.contains("no input device"))
+            .collect();
+        assert_eq!(said, ["no input device: no capture card"]);
+        // It appears: said, and the wait is the first again.
+        path.world().source_error = None;
+        path.world().channels = Some(2);
+        pass.source_at_ms = 0;
+        pass.check_sends();
+        assert_eq!(pass.source_backoff, Backoff::new());
     }
 
     #[test]

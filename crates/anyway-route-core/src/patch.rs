@@ -256,6 +256,8 @@ pub enum PatchError {
     DuplicateSendName,
     /// The inputs are already set, and are fixed.
     InputsFixed,
+    /// The outputs are already set, and are fixed.
+    OutputsFixed,
     /// A send's group is not an IPv4 multicast address.
     BadGroup(Ipv4Addr),
     /// A send's port is 0.
@@ -286,6 +288,7 @@ impl std::fmt::Display for PatchError {
             PatchError::BadSources => write!(f, "a send takes 1 to {MAX_SEND_CHANNELS} sources"),
             PatchError::DuplicateSendName => write!(f, "another send has this name"),
             PatchError::InputsFixed => write!(f, "the inputs are already set"),
+            PatchError::OutputsFixed => write!(f, "the outputs are already set"),
             PatchError::BadGroup(g) => write!(f, "{g} is not a multicast group"),
             PatchError::BadPort => write!(f, "the port is 0"),
         }

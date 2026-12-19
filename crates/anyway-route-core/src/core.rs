@@ -1113,6 +1113,34 @@ impl Core {
         Ok(())
     }
 
+    /// The names of the sound device's outputs, set once: only while the patch has none (a
+    /// subscription's map counts them, so they are not changed under it). A patch made while
+    /// there was no sound device takes the outputs of the first one opened. The same names again
+    /// change nothing. Saved, with a history line; refused in a pinned patch, which is the
+    /// file's alone.
+    pub fn set_outputs(&mut self, unix_ms: u64, names: Vec<String>) -> Result<(), Refused> {
+        if names != self.patch.outputs && !self.patch.outputs.is_empty() {
+            return Err(PatchError::OutputsFixed.into());
+        }
+        for n in &names {
+            check_text("output", n)?;
+        }
+        if names == self.patch.outputs {
+            return Ok(());
+        }
+        let count = names.len();
+        let mut copy = self.patch.clone();
+        copy.outputs = names;
+        self.commit(unix_ms, copy)?;
+        self.notices.push(Notice::Endpoints);
+        self.say(
+            unix_ms,
+            0,
+            format!("the sound device has {count} outputs; saved"),
+        );
+        Ok(())
+    }
+
     /// The names of the sound input device's inputs, set once: only while the patch has none (a
     /// send's sources count them, so they are not changed under it). The same names again
     /// change nothing. Saved, with a history line. In a store whose default send is not yet
