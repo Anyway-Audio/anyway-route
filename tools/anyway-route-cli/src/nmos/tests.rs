@@ -186,7 +186,10 @@ fn a_head_is_read_under_the_host_origin_and_size_rules() {
         ),
         Err(400)
     );
-    assert_eq!(read_head("GET * HTTP/1.1\r\nHost: 192.0.2.10", &o), Err(400));
+    assert_eq!(
+        read_head("GET * HTTP/1.1\r\nHost: 192.0.2.10", &o),
+        Err(400)
+    );
     // Every page, when asked for.
     let any = Options {
         cors: Cors::Any,

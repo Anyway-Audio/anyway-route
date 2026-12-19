@@ -28,7 +28,7 @@ tokio = { version = "1", features = ["rt", "sync"] }
 # pinned to a commit of Anyway Control's main; it becomes `=0.1.0-alpha.11` (or the release
 # that first publishes it) before this crate is published again (cargo publish refuses a git
 # dependency). deny.toml lets in this one git source.
-anyway-control-nmos = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "56b84395199318743d4332847783bcda20cf251e" }
+anyway-control-nmos = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "56b84395199318743d4332847783bcda20cf251e", version = "=0.1.0-alpha.10" }
 serde_json = "1"
 
 # Already in the lock file (through other crates); here for flock on a Unix system.
