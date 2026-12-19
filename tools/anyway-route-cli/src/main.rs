@@ -1788,6 +1788,7 @@ fn session(
 }
 
 fn main() -> ExitCode {
+    let _ = metrics::started();
     match Cli::parse().command {
         Command::Devices => devices(),
         Command::Run(r) => match run(*r) {
@@ -2400,6 +2401,15 @@ mod tests {
                 "{answer}"
             );
             assert!(answer.contains("anyway_route_clock_role{role=\"none\"} 1\n"));
+            assert!(answer.contains("anyway_route_uptime_seconds "), "{answer}");
+            assert!(
+                !answer.contains("anyway_route_start_time_seconds 0\n"),
+                "{answer}"
+            );
+            assert!(
+                answer.contains("anyway_route_patch_state{state=\"ok\"} 1\n"),
+                "{answer}"
+            );
             let page = request_all(addr, &get("Origin: http://127.0.0.1:8080\r\n")).await;
             assert!(page.starts_with("HTTP/1.1 403 "), "{page}");
             let rebound = request_all(
