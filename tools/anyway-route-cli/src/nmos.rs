@@ -7,7 +7,7 @@
 //! docs/nmos.md.
 //!
 //! The resources are the core's (`anyway_route::core::nmos`), computed from the patch at each
-//! [`Node::apply`]; this module holds only what NMOS itself keeps: the resources' versions,
+//! [`Node::apply_now`]; this module holds only what NMOS itself keeps: the resources' versions,
 //! the registration state (`anyway_control_nmos::registration::Registrar`) and, from the
 //! Connection API, the staged parameters.
 //!
@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 
 use anyway_control_net::device::IpPrefix;
 use anyway_route::core::core::{lock, Core, Shared};
-use anyway_route::core::nmos::model::api::NodeResources;
+use anyway_route::core::nmos::connection::{snapshot, sync, Served, Snapshot, Synced};
 use anyway_route::core::nmos::model::api::{
     Api, Applied, HttpResponse, Request, TransportFileAnswer,
 };
@@ -49,7 +49,7 @@ use anyway_route::core::nmos::model::registration::{
     Answer, Call, Event, Registrar, Registry, Skipped,
 };
 use anyway_route::core::nmos::model::{TaiTime, Uuid};
-use anyway_route::core::nmos::{describe, NodeSettings, Versions};
+use anyway_route::core::nmos::{NodeSettings, Versions};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, Semaphore};
@@ -153,9 +153,23 @@ pub struct Node {
     pub ver: [u8; 6],
     /// The registries known: those given and those found, by name.
     pub registries: BTreeMap<String, (SocketAddr, u32)>,
-    /// What [`Node::apply`] last told: lines for the history.
+    /// What [`Node::apply_now`] last told: lines for the history.
     pub said: Vec<String>,
+    /// The Senders and Receivers on the Connection API.
+    pub served: Served,
+    /// The CORS policy (the handler is made anew when a Sender or Receiver goes).
+    pub cors: Cors,
+    /// Moves with each change the Connection API's face applies.
+    pub edits: Arc<AtomicU64>,
+    /// Wakes the refresh (after a request: an activation may be scheduled sooner).
+    pub wake: Arc<tokio::sync::Notify>,
 }
+
+/// How many snapshots in a row a refresh pass lets go as stale before it applies one anyway.
+pub const STALE_TRIES: usize = 3;
+
+/// Makes the Connection API's face for a request from a peer (none: a scheduled activation).
+pub type FaceFn = Arc<dyn Fn(Option<SocketAddr>) -> Box<dyn Face + Send> + Send + Sync>;
 
 /// The node, shared by the listener, the refresh and the registration.
 pub type Shared_ = Arc<Mutex<Node>>;
@@ -177,21 +191,38 @@ fn kind_index(r: &anyway_route::core::nmos::model::is04::Registration) -> usize 
 }
 
 impl Node {
-    /// The node of this engine as it is now, at TAI time `now`.
-    pub fn new(core: &Core, settings: NodeSettings, cors: Cors, now: TaiTime) -> Node {
-        let mut resources = describe(core, &settings);
+    /// The node of this engine as it is now, at TAI time `now`. `edits` moves with each change
+    /// the Connection API's face applies (shared with the face).
+    pub fn new(
+        core: &Core,
+        settings: NodeSettings,
+        cors: Cors,
+        now: TaiTime,
+        edits: Arc<AtomicU64>,
+    ) -> Node {
+        let snap = snapshot(core, &settings);
+        let mut resources = snap.resources.clone();
         let changes = Versions::carry(None, &mut resources, now);
         let mut registrar = Registrar::new(resources.node.clone());
         for r in changes.changed.into_iter().skip(1) {
             registrar.set(r);
         }
+        let mut api = Api::new(resources, cors.clone());
+        let mut served = Served::default();
+        // The same resources again: their versions stay; the Connection API is filled.
+        let _ = sync(&mut api, &mut served, &cors, snap, now);
+        let _ = api.take_changed();
         Node {
-            api: Api::new(resources, cors),
+            api,
             registrar,
             settings,
             ver: [0; 6],
             registries: BTreeMap::new(),
             said: Vec::new(),
+            served,
+            cors,
+            edits,
+            wake: Default::default(),
         }
     }
 
@@ -200,17 +231,40 @@ impl Node {
     /// changed.
     #[cfg(test)]
     pub fn refresh(&mut self, core: &Core, now: TaiTime) -> bool {
-        let next = describe(core, &self.settings);
-        self.apply(next, now)
+        let seen = self.edits.load(Ordering::SeqCst);
+        let snap = snapshot(core, &self.settings);
+        self.apply(snap, seen, now)
     }
 
     /// The same, with the resources already described (so the core's lock is not held with
     /// the node's: the listener holds the node's lock while its face takes the core's, so the
     /// core's must never be held while the node's is taken).
-    pub fn apply(&mut self, mut next: NodeResources, now: TaiTime) -> bool {
-        let changes = Versions::carry(Some(self.api.resources()), &mut next, now);
-        let changed = !changes.is_empty();
-        *self.api.resources_mut() = next;
+    ///
+    /// `seen` is `edits` as it was before the snapshot was taken: if the face changed the patch
+    /// since, the snapshot may be older than what IS-05 set, and is let go (the next pass,
+    /// [`REFRESH`] later, reads it again).
+    #[cfg(test)]
+    pub fn apply(&mut self, snap: Snapshot, seen: u64, now: TaiTime) -> bool {
+        if self.is_stale(seen) {
+            return false;
+        }
+        self.apply_now(snap, now)
+    }
+
+    /// Whether a snapshot taken when `edits` was `seen` may be older than what IS-05 set.
+    pub fn is_stale(&self, seen: u64) -> bool {
+        self.edits.load(Ordering::SeqCst) != seen
+    }
+
+    /// Brings the node in line with a snapshot of the core, whatever its age. A snapshot is
+    /// taken under the core's lock alone (never the core's then the node's: the listener holds
+    /// the node's lock while its face takes the core's), or, after [`STALE_TRIES`] - 1 stale
+    /// ones in a row, under the node's lock then the core's, when it cannot be stale. Returns
+    /// whether anything changed.
+    pub fn apply_now(&mut self, snap: Snapshot, now: TaiTime) -> bool {
+        let Synced { changes, queued } =
+            sync(&mut self.api, &mut self.served, &self.cors, snap, now);
+        let mut changed = !changes.is_empty();
         for id in changes.removed {
             self.registrar.remove(id);
             // A removed resource changes its kind's list; the ID tells no kind, so every
@@ -219,12 +273,24 @@ impl Node {
                 *v = v.wrapping_add(1);
             }
         }
-        for r in changes.changed {
+        let from_is05 = queued.into_iter().chain(self.api.take_changed());
+        for r in changes.changed.into_iter().chain(from_is05) {
+            changed = true;
             let k = kind_index(&r);
             self.ver[k] = self.ver[k].wrapping_add(1);
             self.registrar.set(r);
         }
         changed
+    }
+
+    /// Registers again what the Connection API changed (an activation), without waiting for
+    /// the next pass.
+    pub fn take_activated(&mut self) {
+        for r in self.api.take_changed() {
+            let k = kind_index(&r);
+            self.ver[k] = self.ver[k].wrapping_add(1);
+            self.registrar.set(r);
+        }
     }
 
     /// The TXT records of the peer-to-peer advertisement (`_nmos-node._tcp`).
@@ -293,8 +359,10 @@ impl Node {
 
 /// The caller's side of the Connection API: in this version, no Sender or Receiver is served
 /// on it, so nothing reaches the face.
+#[cfg(test)]
 pub struct NoConnections;
 
+#[cfg(test)]
 impl Face for NoConnections {
     fn read_transport_file(
         &mut self,
@@ -580,22 +648,36 @@ async fn serve_one(
     mut stream: TcpStream,
     node: Shared_,
     options: Arc<Options>,
-    face: Arc<dyn Fn(SocketAddr) -> Box<dyn Face + Send> + Send + Sync>,
+    face: FaceFn,
     peer: SocketAddr,
 ) {
     let answer = match tokio::time::timeout(READ_TIMEOUT, read_request(&mut stream, &options)).await
     {
         Ok(Ok((head, body))) => {
-            let req = Request {
-                method: &head.method,
-                target: &head.target,
-                origin: head.origin.as_deref(),
-                request_headers: head.request_headers.as_deref(),
-                body: &body,
-            };
-            let mut face = DynFace(face(peer));
-            let mut n = lock_node(&node);
-            n.api.handle(&req, tai_now(), &mut face)
+            // Off the runtime's threads: the face may save the patch (a file write).
+            let node = node.clone();
+            let work = tokio::task::spawn_blocking(move || {
+                let req = Request {
+                    method: &head.method,
+                    target: &head.target,
+                    origin: head.origin.as_deref(),
+                    request_headers: head.request_headers.as_deref(),
+                    body: &body,
+                };
+                let mut face = DynFace(face(Some(peer)));
+                let mut n = lock_node(&node);
+                let answer = n.api.handle(&req, tai_now(), &mut face);
+                n.take_activated();
+                // A scheduled activation (202) may be due before the refresh's next pass.
+                if answer.status == 202 {
+                    n.wake.notify_one();
+                }
+                answer
+            });
+            match work.await {
+                Ok(a) => a,
+                Err(_) => refusal(500),
+            }
         }
         // The connection closed or failed: nothing to answer, nothing refused.
         Ok(Err(0)) => return,
@@ -631,12 +713,7 @@ fn leave(per_peer: &PerPeer, ip: IpAddr) {
 
 /// Serves the NMOS APIs on `listener` until the task is dropped. `face` gives the Connection
 /// API's face for a request from a peer.
-pub async fn serve(
-    listener: TcpListener,
-    node: Shared_,
-    options: Options,
-    face: Arc<dyn Fn(SocketAddr) -> Box<dyn Face + Send> + Send + Sync>,
-) {
+pub async fn serve(listener: TcpListener, node: Shared_, options: Options, face: FaceFn) {
     let places = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let per_peer: PerPeer = Arc::new(Mutex::new(std::collections::HashMap::new()));
     let subnets = Arc::new(Mutex::new(Subnets::new()));
@@ -1044,21 +1121,74 @@ pub async fn refresh(
     mdns: Option<Mdns>,
     say: Arc<dyn Fn(String) + Send + Sync>,
     mut stop: watch::Receiver<bool>,
+    face: FaceFn,
 ) {
-    let settings = lock_node(&node).settings.clone();
+    let (settings, edits, wake) = {
+        let n = lock_node(&node);
+        (n.settings.clone(), n.edits.clone(), n.wake.clone())
+    };
     while !*stop.borrow() {
-        // The core's lock alone, then the node's alone (see `Node::apply`).
-        let next = describe(&lock(&core), &settings);
-        let lines = {
+        let mut lines = {
             let mut n = lock_node(&node);
-            n.apply(next, tai_now());
-            discovery.step(&mut n, mdns.as_ref())
+            let now = tai_now();
+            // Scheduled activations that are due (the face takes the core's lock: node, then
+            // core, as the listener does).
+            let mut scheduled = DynFace(face(None));
+            let lines: Vec<String> = n
+                .api
+                .poll(now, &mut scheduled)
+                .into_iter()
+                .filter_map(|a| {
+                    a.result.err().map(|e| {
+                        format!(
+                            "NMOS: the scheduled activation of {} failed: {}",
+                            a.id, e.error
+                        )
+                    })
+                })
+                .collect();
+            n.take_activated();
+            lines
         };
+        // The core's lock alone, then the node's (see `Node::apply`); a snapshot taken across
+        // an activation is taken again, up to STALE_TRIES times.
+        for tries in 1..=STALE_TRIES {
+            let mut n = if tries < STALE_TRIES {
+                let seen = edits.load(Ordering::SeqCst);
+                let snap = snapshot(&lock(&core), &settings);
+                let mut n = lock_node(&node);
+                if n.is_stale(seen) {
+                    continue;
+                }
+                n.apply_now(snap, tai_now());
+                n
+            } else {
+                // The last try: the node's lock, then the core's (the listener's order), so no
+                // activation can come between the snapshot and its use.
+                let mut n = lock_node(&node);
+                let snap = snapshot(&lock(&core), &settings);
+                n.apply_now(snap, tai_now());
+                n
+            };
+            lines.extend(discovery.step(&mut n, mdns.as_ref()));
+            break;
+        }
         for l in lines {
             say(l);
         }
+        // Until the next pass, or a scheduled activation due sooner.
+        let wait = {
+            let n = lock_node(&node);
+            n.api.next_deadline().map_or(REFRESH, |d| {
+                // Past already: at once.
+                d.checked_sub(tai_now())
+                    .map_or(Duration::ZERO, |d| d.as_duration())
+                    .min(REFRESH)
+            })
+        };
         tokio::select! {
-            _ = tokio::time::sleep(REFRESH) => {}
+            _ = tokio::time::sleep(wait.max(Duration::from_millis(1))) => {}
+            _ = wake.notified() => {}
             _ = stop.changed() => {}
         }
     }
@@ -1073,6 +1203,8 @@ pub async fn refresh(
 #[derive(Clone, Debug)]
 pub struct Start {
     pub settings: NodeSettings,
+    /// Shared with the Connection API's face: moves with each change it applies.
+    pub edits: Arc<AtomicU64>,
     pub options: Options,
     pub registries: Vec<SocketAddr>,
     pub development: bool,
@@ -1114,7 +1246,7 @@ pub async fn start(
     core: &Shared,
     start: Start,
     mdns: Option<Mdns>,
-    face: Arc<dyn Fn(SocketAddr) -> Box<dyn Face + Send> + Send + Sync>,
+    face: FaceFn,
     say: Arc<dyn Fn(String) + Send + Sync>,
 ) -> std::io::Result<Running> {
     let mut settings = start.settings;
@@ -1127,10 +1259,11 @@ pub async fn start(
         settings,
         start.options.cors.clone(),
         tai_now(),
+        start.edits.clone(),
     )));
     let discovery = Discovery::new(&start.registries, start.development, &name);
     let (stop, stopping) = watch::channel(false);
-    let serving = tokio::spawn(serve(listener, node.clone(), start.options, face));
+    let serving = tokio::spawn(serve(listener, node.clone(), start.options, face.clone()));
     let refreshing = tokio::spawn(refresh(
         node.clone(),
         core.clone(),
@@ -1138,6 +1271,7 @@ pub async fn start(
         mdns,
         say.clone(),
         stopping.clone(),
+        face.clone(),
     ));
     let registering = tokio::spawn(register(node.clone(), Instant::now(), say, stopping));
     Ok(Running {

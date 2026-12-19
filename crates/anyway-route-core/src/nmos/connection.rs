@@ -1,0 +1,968 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! IS-05 v1.1 and v1.2: each Sender and Receiver on the Connection API, read from the patch
+//! like the IS-04 resources, and the face that applies an activation to the patch.
+//!
+//! - **A Receiver** (an output pair) is activated with a transport file (an SDP): the
+//!   subscription that holds only this pair is pointed at the SDP's stream, its channels mapped
+//!   to the pair's outputs (channel 1 to the first, 2 to the second); if none holds only this
+//!   pair, a new subscription is made, which takes the pair's outputs from any other. The first
+//!   leg's `multicast_ip`, `destination_port` and `source_ip`, where they differ from the SDP,
+//!   are written into it (the subscription keeps the SDP as received from IS-05); the second
+//!   leg is shown, not applied. With no transport file, the SDP of the subscription already
+//!   there is used; with none there, a Receiver can be parked (`master_enable` false: IS-05's
+//!   parameters are kept and shown; parked with a transport file, a disabled subscription keeps
+//!   it) but not enabled (400: the engine needs the stream's format). A one-channel stream takes
+//!   the pair's first output only. An activation is one edit of the patch: all of it or none.
+//!   `master_enable` false disables the subscription (or, if it also feeds other outputs, takes
+//!   this pair's outputs from it).
+//! - **A Sender** (a send) is enabled and disabled (`master_enable`), and sent to another
+//!   multicast group and port (`destination_ip`, `destination_port`: one that can be sent to and
+//!   no other send uses). Its `source_port` is shown as its destination port and not applied:
+//!   the stream is sent from a port the system picks, which the engine does not read yet.
+//!
+//! An activation is made as a change from NMOS: the history says so, with the peer.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use anyway_control_device::{Grant, Principal, Role, Via};
+use anyway_control_face::Source as FaceSource;
+use anyway_control_nmos::api::{Api, Applied, Cors, Face, NodeResources, TransportFileAnswer};
+use anyway_control_nmos::is04::Registration;
+use anyway_control_nmos::is05::{
+    Connection, Constraint, Constraints, IpOrAuto, NmosError, PortOrAuto, ReceiverLeg,
+    ReceiverStaged, SenderLeg, SenderStaged, TransportFile,
+};
+use anyway_control_nmos::{TaiTime, Uuid};
+use anyway_stream_proto::sdp::{Sdp, StreamInfo};
+
+use super::{
+    describe, holder, ids, receiver_firsts, receiver_id, receiver_label, Changes, NodeSettings,
+    Versions,
+};
+use crate::core::{lock, Core, Refused, Shared};
+use crate::patch::{MapEntry, PathEntry, SendStream, Subscription, MAX_SDP};
+
+/// The RTP port a Receiver shows when nothing is received (RFC 3551's default for RTP).
+pub const DEFAULT_RTP_PORT: u16 = 5004;
+
+/// The node as the core is now: the IS-04 resources, and each Sender's and Receiver's active
+/// IS-05 parameters (no `receiver_id` or `sender_id`: those only IS-05 sets) and constraints.
+/// Taken under the core's lock alone.
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    pub resources: NodeResources,
+    pub senders: Vec<(Uuid, SenderStaged, Constraints)>,
+    pub receivers: Vec<(Uuid, ReceiverStaged, Constraints)>,
+}
+
+/// The addresses of a Receiver's legs: the `--interface`, and the `--second-interface`.
+pub fn leg_addresses(settings: &NodeSettings) -> Vec<IpAddr> {
+    std::iter::once(settings.address)
+        .chain(settings.second_address)
+        .map(IpAddr::V4)
+        .collect()
+}
+
+/// Takes the snapshot (no Sender or Receiver on the Connection API unless it is served).
+pub fn snapshot(core: &Core, settings: &NodeSettings) -> Snapshot {
+    let resources = describe(core, settings);
+    if !settings.connection_api {
+        return Snapshot {
+            resources,
+            senders: Vec::new(),
+            receivers: Vec::new(),
+        };
+    }
+    let ids = ids(core);
+    let patch = core.patch();
+    let senders = resources
+        .senders
+        .iter()
+        .filter_map(|s| {
+            let send = patch
+                .sends
+                .iter()
+                .find(|x| ids.sender(&x.uid) == s.core.id)?;
+            Some((
+                s.core.id,
+                sender_active(settings, send),
+                sender_constraints(settings, send),
+            ))
+        })
+        .collect();
+    let outputs = patch.outputs.len();
+    let receivers = receiver_firsts(outputs)
+        .map(|first| {
+            (
+                receiver_id(&ids, first),
+                receiver_active(core, settings, first),
+                receiver_constraints(settings),
+            )
+        })
+        .collect();
+    Snapshot {
+        resources,
+        senders,
+        receivers,
+    }
+}
+
+// ---- Senders. ----
+
+/// A send's parameters as active now.
+pub fn sender_active(settings: &NodeSettings, send: &SendStream) -> SenderStaged {
+    let leg = SenderLeg {
+        source_ip: Some(IpOrAuto::Ip(IpAddr::V4(settings.address))),
+        destination_ip: Some(IpOrAuto::Ip(IpAddr::V4(send.group))),
+        destination_port: Some(PortOrAuto::Port(send.port)),
+        // Not the port the stream is sent from (the system picks it; not read yet): see the
+        // notes.
+        source_port: Some(PortOrAuto::Port(send.port)),
+        rtp_enabled: Some(true),
+        ..SenderLeg::default()
+    };
+    SenderStaged {
+        receiver_id: None,
+        master_enable: send.enabled,
+        transport_params: vec![leg],
+    }
+}
+
+/// A send's constraints: its interface; any destination and `source_port` (checked by the
+/// face); `rtp_enabled` true.
+pub fn sender_constraints(settings: &NodeSettings, _send: &SendStream) -> Constraints {
+    let mut leg = BTreeMap::new();
+    leg.insert(
+        "source_ip".to_string(),
+        Constraint::addresses(&[IpAddr::V4(settings.address)]),
+    );
+    for k in ["destination_ip", "destination_port", "source_port"] {
+        leg.insert(k.to_string(), Constraint::any());
+    }
+    // A send is on or off by `master_enable`; its one leg is not turned off alone.
+    leg.insert(
+        "rtp_enabled".to_string(),
+        Constraint::one_of([serde_json::Value::Bool(true)]),
+    );
+    Constraints(vec![leg])
+}
+
+/// Checks a Sender's staged parameters: a multicast group that can be sent to, a port that
+/// can; `rtp_enabled` not false. `source_port` is not checked: the port the stream is sent
+/// from is the system's, so it is ignored (a value kept in `/staged` from `/active` would
+/// otherwise refuse a change of destination port).
+pub fn check_destination(staged: &SenderStaged, _send: &SendStream) -> Result<(), NmosError> {
+    use anyway_control_face::adaptation::{sendable_group, sendable_port};
+    for leg in &staged.transport_params {
+        if leg.rtp_enabled == Some(false) {
+            return Err(NmosError::bad_request(
+                "a send's leg is not turned off alone: master_enable turns the send off",
+            ));
+        }
+        match leg.destination_ip {
+            Some(IpOrAuto::Ip(IpAddr::V4(g))) if !sendable_group(g) => {
+                return Err(NmosError::bad_request(format!(
+                    "{g}: a send goes to a multicast group outside the control blocks and SAP's"
+                )))
+            }
+            Some(IpOrAuto::Ip(IpAddr::V6(_))) => {
+                return Err(NmosError::bad_request(
+                    "a send goes to an IPv4 multicast group",
+                ))
+            }
+            _ => {}
+        }
+        if let Some(PortOrAuto::Port(p)) = leg.destination_port {
+            if !sendable_port(p) {
+                return Err(NmosError::bad_request(format!(
+                    "{p}: not a port a send can use (0, PTP's 319 and 320, SAP's 9875)"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---- Receivers. ----
+
+/// The first stream an SDP describes, if it reads.
+fn first_stream(sdp: &str) -> Option<StreamInfo> {
+    Sdp::parse(sdp).ok()?.streams().into_iter().next()
+}
+
+fn receiver_leg(interface: IpAddr, stream: Option<&StreamInfo>, used: bool) -> ReceiverLeg {
+    let (multicast_ip, source_ip, port) = match stream {
+        Some(s) => (
+            s.destination
+                .is_multicast()
+                .then_some(IpAddr::V4(s.destination)),
+            s.source.map(IpAddr::V4),
+            s.port,
+        ),
+        None => (None, None, DEFAULT_RTP_PORT),
+    };
+    ReceiverLeg {
+        interface_ip: Some(IpOrAuto::Ip(interface)),
+        multicast_ip: Some(multicast_ip),
+        source_ip: Some(source_ip),
+        destination_port: Some(PortOrAuto::Port(port)),
+        rtp_enabled: Some(used),
+        ..ReceiverLeg::default()
+    }
+}
+
+/// The Receiver of the pair starting at output `first`, as active now: its subscription's
+/// state and stream (one leg per interface; the second used while the subscription has a
+/// second path).
+pub fn receiver_active(core: &Core, settings: &NodeSettings, first: u16) -> ReceiverStaged {
+    let held = held_by(core.patch(), first);
+    let sdp = held
+        .and_then(|s| s.paths.first())
+        .and_then(|p| p.sdp.clone());
+    let transport_params = leg_addresses(settings)
+        .into_iter()
+        .enumerate()
+        .map(|(i, at)| {
+            let path = held.and_then(|s| s.paths.get(i));
+            let stream = path.and_then(|p| p.sdp.as_deref()).and_then(first_stream);
+            receiver_leg(at, stream.as_ref(), path.is_some())
+        })
+        .collect();
+    ReceiverStaged {
+        sender_id: None,
+        master_enable: held.is_some_and(|s| s.enabled),
+        transport_file: match sdp {
+            Some(d) => TransportFile::sdp(d),
+            None => TransportFile::default(),
+        },
+        transport_params,
+    }
+}
+
+/// A Receiver's constraints: its interface on each leg.
+pub fn receiver_constraints(settings: &NodeSettings) -> Constraints {
+    let addrs: Vec<[IpAddr; 1]> = leg_addresses(settings).into_iter().map(|a| [a]).collect();
+    let legs: Vec<&[IpAddr]> = addrs.iter().map(|a| a.as_slice()).collect();
+    Constraints::rtp_receiver(&legs)
+}
+
+/// The stream a transport file describes, checked: an SDP the engine can receive.
+pub fn read_sdp(file: &TransportFile) -> Result<(String, StreamInfo), NmosError> {
+    let data = file
+        .data
+        .as_deref()
+        .ok_or_else(|| NmosError::bad_request("the transport file has no data"))?;
+    if file.kind.as_deref().is_some_and(|k| k != "application/sdp") {
+        return Err(NmosError::bad_request(
+            "the transport file's type is not application/sdp",
+        ));
+    }
+    if data.len() > MAX_SDP {
+        return Err(NmosError::bad_request(format!(
+            "the transport file is longer than {MAX_SDP} bytes"
+        )));
+    }
+    let stream = first_stream(data).ok_or_else(|| {
+        NmosError::bad_request("the transport file is not an SDP of an RTP stream the engine reads")
+    })?;
+    if stream.channels == 0 || stream.name.is_empty() {
+        return Err(NmosError::bad_request(
+            "the transport file's stream has no channels or no session name",
+        ));
+    }
+    Ok((data.to_string(), stream))
+}
+
+/// The legs a transport file gives: its stream's addresses on the first leg, on the first
+/// interface (a second leg, the `--second-interface`, is left to the handler: not received).
+pub fn transport_file_legs(
+    settings: &NodeSettings,
+    file: &TransportFile,
+) -> Result<Vec<ReceiverLeg>, NmosError> {
+    let (_, s) = read_sdp(file)?;
+    Ok(vec![ReceiverLeg {
+        interface_ip: Some(IpOrAuto::Ip(settings.address.into())),
+        multicast_ip: Some(
+            s.destination
+                .is_multicast()
+                .then_some(IpAddr::V4(s.destination)),
+        ),
+        source_ip: Some(s.source.map(IpAddr::V4)),
+        destination_port: Some(PortOrAuto::Port(s.port)),
+        rtp_enabled: Some(true),
+        ..ReceiverLeg::default()
+    }])
+}
+
+/// Checks a stream can be received: a multicast group outside the control blocks and SAP's
+/// groups (or a unicast destination), a port other than 0, PTP's and SAP's.
+pub fn check_receivable(s: &StreamInfo) -> Result<(), NmosError> {
+    use anyway_control_face::adaptation::{sendable_group, sendable_port};
+    if s.destination.is_multicast() && !sendable_group(s.destination) {
+        return Err(NmosError::bad_request(format!(
+            "{}: not a group the engine joins (a control block or SAP's)",
+            s.destination
+        )));
+    }
+    if !sendable_port(s.port) {
+        return Err(NmosError::bad_request(format!(
+            "{}: not a port the engine receives on (0, PTP's 319 and 320, SAP's 9875)",
+            s.port
+        )));
+    }
+    Ok(())
+}
+
+/// The SDP with the leg's `multicast_ip`, `destination_port` and `source_ip` written in, where
+/// they differ from it: only its `c=` address, its `m=` port and its `a=source-filter` line
+/// change, so the rest is kept as received. An SDP of more than one media section is not
+/// rewritten (400 if it would need to be). The result is checked as `read_sdp` checks a file.
+pub fn with_leg(sdp: &str, leg: Option<&ReceiverLeg>) -> Result<String, NmosError> {
+    let s = first_stream(sdp).ok_or_else(|| NmosError::bad_request("the SDP does not read"))?;
+    let Some(leg) = leg else {
+        check_receivable(&s)?;
+        return Ok(sdp.to_string());
+    };
+    let group = match leg.multicast_ip {
+        Some(Some(IpAddr::V4(g))) if g != s.destination => {
+            if !g.is_multicast() {
+                return Err(NmosError::bad_request(format!(
+                    "{g} is not a multicast group"
+                )));
+            }
+            Some(g)
+        }
+        Some(Some(IpAddr::V6(_))) => {
+            return Err(NmosError::bad_request("IPv6 streams are not received"))
+        }
+        _ => None,
+    };
+    let port = match leg.destination_port {
+        Some(PortOrAuto::Port(p)) if p != s.port => Some(p),
+        _ => None,
+    };
+    let source: Option<Option<Ipv4Addr>> = match leg.source_ip {
+        Some(Some(IpAddr::V4(a))) if s.source != Some(a) => Some(Some(a)),
+        Some(Some(IpAddr::V6(_))) => {
+            return Err(NmosError::bad_request("IPv6 sources are not received"))
+        }
+        Some(None) if s.source.is_some() => Some(None),
+        _ => None,
+    };
+    if group.is_none() && port.is_none() && source.is_none() {
+        check_receivable(&s)?;
+        return Ok(sdp.to_string());
+    }
+    if sdp.lines().filter(|l| l.starts_with("m=")).count() > 1 {
+        return Err(NmosError::bad_request(
+            "an SDP of more than one stream is not rewritten: give a transport file instead",
+        ));
+    }
+    let dest = group.unwrap_or(s.destination);
+    let src = source.unwrap_or(s.source);
+    let eol = if sdp.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out: Vec<String> = Vec::new();
+    let mut filtered = false;
+    for line in sdp.lines() {
+        if let Some(rest) = line.strip_prefix("c=IN IP4 ") {
+            // A multicast group needs its TTL (RFC 4566); a unicast address has none.
+            let suffix = match rest.find('/') {
+                Some(i) if dest.is_multicast() => rest[i..].to_string(),
+                None if dest.is_multicast() => "/32".to_string(),
+                _ => String::new(),
+            };
+            out.push(format!("c=IN IP4 {dest}{suffix}"));
+        } else if let Some(rest) = line.strip_prefix("m=") {
+            let mut words: Vec<&str> = rest.split(' ').collect();
+            let p = port.map(|p| p.to_string());
+            if let (Some(p), Some(w)) = (p.as_deref(), words.get_mut(1)) {
+                *w = p;
+            }
+            out.push(format!("m={}", words.join(" ")));
+        } else if line.starts_with("a=source-filter:") {
+            filtered = true;
+            if let Some(a) = src {
+                out.push(format!("a=source-filter: incl IN IP4 {dest} {a}"));
+            }
+        } else {
+            out.push(line.to_string());
+        }
+    }
+    if let (false, Some(a)) = (filtered, src) {
+        // The media section's last attribute (one media section: the end), so the fields
+        // keep RFC 4566's order.
+        out.push(format!("a=source-filter: incl IN IP4 {dest} {a}"));
+    }
+    let mut text = out.join(eol);
+    text.push_str(eol);
+    let back = first_stream(&text)
+        .filter(|b| b.destination == dest && b.source == src && b.port == port.unwrap_or(s.port))
+        .ok_or_else(|| {
+            NmosError::bad_request("the SDP could not be rewritten with these parameters")
+        })?;
+    check_receivable(&back)?;
+    if text.len() > MAX_SDP {
+        return Err(NmosError::bad_request(format!(
+            "the SDP is longer than {MAX_SDP} bytes"
+        )));
+    }
+    Ok(text)
+}
+
+/// A parked Receiver's parameters as IS-05 set them, `auto` resolved: nothing is received,
+/// and `/active` shows what was asked.
+pub fn parked(settings: &NodeSettings, params: &ReceiverStaged) -> ReceiverStaged {
+    let mut p = params.clone();
+    for (leg, at) in p.transport_params.iter_mut().zip(leg_addresses(settings)) {
+        if matches!(leg.interface_ip, Some(IpOrAuto::Auto) | None) {
+            leg.interface_ip = Some(IpOrAuto::Ip(at));
+        }
+        if matches!(leg.destination_port, Some(PortOrAuto::Auto) | None) {
+            leg.destination_port = Some(PortOrAuto::Port(DEFAULT_RTP_PORT));
+        }
+    }
+    p
+}
+
+/// Whether the Connection API's `/active` (`api`) still stands for the core (`core`): the same
+/// but for `sender_id`, or a parked Receiver with nothing in the patch.
+pub fn receiver_stands(core: &ReceiverStaged, api: &ReceiverStaged) -> bool {
+    same_receiver(core, api)
+        || (!core.master_enable
+            && core.transport_file.data.is_none()
+            && !api.master_enable
+            && api.transport_file.data.is_none())
+}
+
+fn refused(e: Refused) -> NmosError {
+    match e {
+        Refused::Patch(p) => NmosError::bad_request(p.to_string()),
+        other => NmosError::internal(other.to_string()),
+    }
+}
+
+/// The outputs of the pair starting at `first`, of `outputs`.
+fn pair(first: u16, outputs: usize) -> Vec<u16> {
+    if usize::from(first) < outputs {
+        vec![first, first + 1]
+    } else {
+        vec![first]
+    }
+}
+
+/// The subscription a Receiver stands for: the one holding its outputs, else one parked for it
+/// over IS-05 (disabled, no outputs, the Receiver's label).
+pub fn held_by(patch: &crate::patch::Patch, first: u16) -> Option<&Subscription> {
+    let label = receiver_label(first, patch.outputs.len());
+    holder(patch, first).or_else(|| {
+        patch
+            .subscriptions
+            .iter()
+            .find(|s| !s.enabled && s.map.is_empty() && s.label == label)
+    })
+}
+
+/// The SDP a Receiver's activation would receive (the staged file, else the held
+/// subscription's), the leg written in and checked; none if there is neither.
+pub fn receiver_sdp(
+    core: &Core,
+    first: u16,
+    params: &ReceiverStaged,
+) -> Result<Option<String>, NmosError> {
+    let held = held_by(core.patch(), first);
+    let base = match &params.transport_file.data {
+        Some(_) => Some(read_sdp(&params.transport_file)?.0),
+        None => held
+            .and_then(|s| s.paths.first())
+            .and_then(|p| p.sdp.clone()),
+    };
+    base.map(|b| with_leg(&b, params.transport_params.first()))
+        .transpose()
+}
+
+/// Applies a Receiver's parameters to the patch in one edit (see the module's notes): all of
+/// it, or (refused) none of it.
+pub fn activate_receiver(
+    core: &mut Core,
+    (now_ms, unix_ms): (u64, u64),
+    first: u16,
+    params: &ReceiverStaged,
+) -> Result<(), NmosError> {
+    let outputs = core.patch().outputs.len();
+    let pair = pair(first, outputs);
+    let held = held_by(core.patch(), first).cloned();
+    let only_this = |s: &Subscription| s.map.iter().all(|m| pair.contains(&m.output));
+    if !params.master_enable {
+        // Off: nothing is received here. The map is kept, no output is taken from anyone, and
+        // a held SDP is not checked (one that could not be received now is still let go).
+        let file = match params.transport_file.data {
+            Some(_) => receiver_sdp(core, first, params)?,
+            None => None,
+        };
+        return match (held, file) {
+            // It feeds other outputs too: this pair's are taken from it.
+            (Some(s), _) if !only_this(&s) => {
+                let map = s
+                    .map
+                    .iter()
+                    .copied()
+                    .filter(|m| !pair.contains(&m.output))
+                    .collect();
+                core.set_map(now_ms, unix_ms, s.id, map).map_err(refused)
+            }
+            (Some(s), file) => {
+                let mut sub = Subscription {
+                    enabled: false,
+                    ..s
+                };
+                if let Some(sdp) = file {
+                    sub.name = first_stream(&sdp)
+                        .ok_or_else(|| NmosError::bad_request("the SDP does not read"))?
+                        .name;
+                    if let Some(p) = sub.paths.first_mut() {
+                        p.sdp = Some(sdp);
+                    }
+                }
+                core.replace_subscription(now_ms, unix_ms, sub)
+                    .map_err(refused)
+            }
+            // Parked with a file: kept by a disabled subscription that takes no output.
+            (None, Some(sdp)) => {
+                let name = first_stream(&sdp)
+                    .ok_or_else(|| NmosError::bad_request("the SDP does not read"))?
+                    .name;
+                let id = core.patch().next_id();
+                core.add(
+                    now_ms,
+                    unix_ms,
+                    Subscription {
+                        id,
+                        label: receiver_label(first, outputs),
+                        name,
+                        identity: None,
+                        enabled: false,
+                        last_ptp: false,
+                        redundant_set: 0,
+                        map: Vec::new(),
+                        paths: vec![PathEntry {
+                            endpoint: id,
+                            sdp: Some(sdp),
+                        }],
+                    },
+                )
+                .map(|_| ())
+                .map_err(refused)
+            }
+            (None, None) => Ok(()),
+        };
+    }
+    let Some(sdp) = receiver_sdp(core, first, params)? else {
+        return match held {
+            // Held by name only (no SDP kept): enabled as it is.
+            Some(s) => core
+                .set_enabled(now_ms, unix_ms, s.id, true)
+                .map_err(refused),
+            None => Err(NmosError::bad_request(
+                "nothing is received here yet: a transport file (SDP) is needed",
+            )),
+        };
+    };
+    let stream =
+        first_stream(&sdp).ok_or_else(|| NmosError::bad_request("the SDP does not read"))?;
+    let channels = stream.channels.min(pair.len() as u16);
+    let map: Vec<MapEntry> = (0..channels)
+        .map(|i| MapEntry {
+            output: first + i,
+            channel: i + 1,
+        })
+        .collect();
+    match held.filter(only_this) {
+        Some(s) => {
+            let mut paths = s.paths.clone();
+            if let Some(p) = paths.first_mut() {
+                p.sdp = Some(sdp);
+            }
+            core.replace_subscription(
+                now_ms,
+                unix_ms,
+                Subscription {
+                    name: stream.name.clone(),
+                    enabled: true,
+                    map,
+                    paths,
+                    ..s
+                },
+            )
+            .map_err(refused)
+        }
+        None => {
+            let id = core.patch().next_id();
+            core.add(
+                now_ms,
+                unix_ms,
+                Subscription {
+                    id,
+                    label: receiver_label(first, outputs),
+                    name: stream.name.clone(),
+                    identity: None,
+                    enabled: true,
+                    last_ptp: false,
+                    redundant_set: 0,
+                    map,
+                    paths: vec![PathEntry {
+                        endpoint: id,
+                        sdp: Some(sdp),
+                    }],
+                },
+            )
+            .map(|_| ())
+            .map_err(refused)
+        }
+    }
+}
+
+/// Applies a Sender's parameters in one edit: its destination (`auto`: the one it has), and
+/// enabled or not.
+pub fn activate_sender(
+    core: &mut Core,
+    (now_ms, unix_ms): (u64, u64),
+    send: u32,
+    params: &SenderStaged,
+) -> Result<(), NmosError> {
+    let current = core
+        .patch()
+        .send(send)
+        .ok_or_else(|| NmosError::not_found("no such send"))?
+        .clone();
+    check_destination(params, &current)?;
+    let leg = params.transport_params.first();
+    let group = match leg.and_then(|l| l.destination_ip) {
+        Some(IpOrAuto::Ip(IpAddr::V4(g))) => g,
+        _ => current.group,
+    };
+    let port = match leg.and_then(|l| l.destination_port) {
+        Some(PortOrAuto::Port(p)) => p,
+        _ => current.port,
+    };
+    core.route_send_to(now_ms, unix_ms, send, (group, port), params.master_enable)
+        .map_err(refused)
+}
+
+// ---- The face. ----
+
+/// Clocks: the engine's (`now_ms`, `unix_ms`), and TAI.
+pub type Now = Arc<dyn Fn() -> (u64, u64) + Send + Sync>;
+pub type Tai = Arc<dyn Fn() -> TaiTime + Send + Sync>;
+
+/// The Connection API's face on the engine's core. Every change it applies moves `edits`
+/// (after the core's lock is let go), so a snapshot taken across it is known to be stale.
+pub struct CoreFace {
+    pub core: Shared,
+    pub settings: NodeSettings,
+    pub now: Now,
+    pub tai: Tai,
+    pub edits: Arc<AtomicU64>,
+    /// Who the history names: NMOS, and the peer (none for a scheduled activation).
+    pub who: FaceSource,
+}
+
+impl CoreFace {
+    /// The history's source for a change from NMOS, from `peer`.
+    pub fn source(peer: Option<SocketAddr>) -> FaceSource {
+        let grant = Grant::new(Principal::anonymous(), Role::Operator, Via::Nmos);
+        FaceSource::of(&match peer {
+            Some(p) => grant.with_peer(p),
+            None => grant,
+        })
+    }
+
+    fn send_of(&self, core: &Core, id: Uuid) -> Option<u32> {
+        let ids = ids(core);
+        core.patch()
+            .sends
+            .iter()
+            .find(|s| ids.sender(&s.uid) == id)
+            .map(|s| s.id)
+    }
+
+    fn first_of(&self, core: &Core, id: Uuid) -> Option<u16> {
+        let ids = ids(core);
+        receiver_firsts(core.patch().outputs.len()).find(|&f| receiver_id(&ids, f) == id)
+    }
+}
+
+impl Face for CoreFace {
+    fn check_sender(&mut self, id: Uuid, staged: &SenderStaged) -> Result<(), NmosError> {
+        let c = lock(&self.core);
+        let send = self
+            .send_of(&c, id)
+            .and_then(|s| c.patch().send(s).cloned())
+            .ok_or_else(|| NmosError::not_found("no such Sender"))?;
+        check_destination(staged, &send)
+    }
+
+    /// What staging can tell now: the SDP the activation would receive, with the legs written
+    /// in, reads and can be received (a bad group or port is 400 when staged, not when a
+    /// scheduled activation comes due).
+    fn check_receiver(&mut self, id: Uuid, staged: &ReceiverStaged) -> Result<(), NmosError> {
+        let c = lock(&self.core);
+        let first = self
+            .first_of(&c, id)
+            .ok_or_else(|| NmosError::not_found("no such Receiver"))?;
+        // Off, with no new file, whatever is held is let go unchecked (see
+        // `activate_receiver`); the legs given are still checked.
+        let off = !staged.master_enable && staged.transport_file.data.is_none();
+        if off || receiver_sdp(&c, first, staged)?.is_none() {
+            // Nothing to write the legs into: a group given must still be one to join.
+            if let Some(leg) = staged.transport_params.first() {
+                use anyway_control_face::adaptation::{sendable_group, sendable_port};
+                if let Some(Some(ip)) = leg.multicast_ip {
+                    match ip {
+                        IpAddr::V4(g) if g.is_multicast() && sendable_group(g) => {}
+                        _ => {
+                            return Err(NmosError::bad_request(format!(
+                                "{ip}: not a multicast group the engine joins"
+                            )))
+                        }
+                    }
+                }
+                if let Some(PortOrAuto::Port(p)) = leg.destination_port {
+                    if !sendable_port(p) {
+                        return Err(NmosError::bad_request(format!(
+                            "{p}: not a port the engine receives on"
+                        )));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn read_transport_file(
+        &mut self,
+        _id: Uuid,
+        file: &TransportFile,
+    ) -> Result<Vec<ReceiverLeg>, NmosError> {
+        transport_file_legs(&self.settings, file)
+    }
+
+    fn activate_sender(
+        &mut self,
+        id: Uuid,
+        params: &SenderStaged,
+        _due: TaiTime,
+    ) -> Result<Applied<SenderStaged>, NmosError> {
+        let now = (self.now)();
+        let applied = {
+            let mut c = lock(&self.core);
+            let send = self
+                .send_of(&c, id)
+                .ok_or_else(|| NmosError::not_found("no such Sender"))?;
+            let before = c.patch().send(send).cloned();
+            c.made_by(self.who.clone(), |c| activate_sender(c, now, send, params))?;
+            let after = c.patch().send(send).cloned();
+            if before != after {
+                // Moved before the core's lock goes: a snapshot taken after this sees it.
+                self.edits.fetch_add(1, Ordering::SeqCst);
+            }
+            after.map(|s| sender_active(&self.settings, &s))
+        };
+        let mut params_now = applied.ok_or_else(|| NmosError::not_found("no such Sender"))?;
+        params_now.receiver_id = params.receiver_id;
+        Ok(Applied {
+            params: params_now,
+            at: (self.tai)(),
+        })
+    }
+
+    fn activate_receiver(
+        &mut self,
+        id: Uuid,
+        params: &ReceiverStaged,
+        _due: TaiTime,
+    ) -> Result<Applied<ReceiverStaged>, NmosError> {
+        let now = (self.now)();
+        let result = {
+            let mut c = lock(&self.core);
+            let first = self
+                .first_of(&c, id)
+                .ok_or_else(|| NmosError::not_found("no such Receiver"))?;
+            let before = c.patch().subscriptions.clone();
+            let r = c.made_by(self.who.clone(), |c| {
+                activate_receiver(c, now, first, params)
+            });
+            if c.patch().subscriptions != before {
+                self.edits.fetch_add(1, Ordering::SeqCst);
+            }
+            r.map(|()| {
+                let now = receiver_active(&c, &self.settings, first);
+                // Parked with nothing in the patch: IS-05's parameters are what is shown.
+                if !params.master_enable && now.transport_file.data.is_none() {
+                    parked(&self.settings, params)
+                } else {
+                    now
+                }
+            })
+        };
+        let mut params_now = result?;
+        params_now.sender_id = params.sender_id;
+        Ok(Applied {
+            params: params_now,
+            at: (self.tai)(),
+        })
+    }
+
+    fn sender_transport_file(&self, id: Uuid) -> Option<TransportFileAnswer> {
+        let c = lock(&self.core);
+        let send = self.send_of(&c, id)?;
+        let sdp = c.send_state(send)?.sdp.clone()?;
+        Some(TransportFileAnswer::Sdp(sdp.into_bytes()))
+    }
+}
+
+/// The parameters as active, `id` fields aside: what tells a change made elsewhere.
+pub fn same_receiver(a: &ReceiverStaged, b: &ReceiverStaged) -> bool {
+    let mut a = a.clone();
+    a.sender_id = b.sender_id;
+    &a == b
+}
+
+/// The same for a Sender.
+pub fn same_sender(a: &SenderStaged, b: &SenderStaged) -> bool {
+    let mut a = a.clone();
+    a.receiver_id = b.receiver_id;
+    &a == b
+}
+
+// ---- Keeping the Connection API in line with the core. ----
+
+/// The Senders and Receivers on the Connection API.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Served {
+    pub senders: BTreeSet<Uuid>,
+    pub receivers: BTreeSet<Uuid>,
+}
+
+/// What [`sync`] did: the resources whose versions moved (to register again), and the
+/// registrations the handler had queued, when the handler was made anew.
+#[derive(Debug, Default)]
+pub struct Synced {
+    pub changes: Changes,
+    pub queued: Vec<Registration>,
+}
+
+/// Brings `api` in line with a snapshot at TAI time `now`: the IS-04 resources (versions
+/// carried; `receiver_id` and `sender_id` kept while what IS-05 set is still what is active),
+/// and the Connection API (a Sender or Receiver added; its `/active` set again when it was
+/// changed from elsewhere, its staging left alone). When a Sender or Receiver is gone, the
+/// handler is made anew (it has no way to drop one), keeping the others' staging; the
+/// registrations it had queued are returned.
+pub fn sync(
+    api: &mut Api,
+    served: &mut Served,
+    cors: &Cors,
+    snap: Snapshot,
+    now: TaiTime,
+) -> Synced {
+    let Snapshot {
+        mut resources,
+        senders,
+        receivers,
+    } = snap;
+    for (id, active, _) in &senders {
+        if let Some(a) = api
+            .sender_active(*id)
+            .filter(|a| same_sender(active, &a.params))
+        {
+            if let Some(s) = resources.senders.iter_mut().find(|s| s.core.id == *id) {
+                // Parked (not enabled): subscribed to nothing (IS-04's subscription names only
+                // what is active; the handler names what was staged).
+                s.subscription.receiver_id =
+                    a.params.receiver_id.filter(|_| a.params.master_enable);
+            }
+        }
+    }
+    for (id, active, _) in &receivers {
+        if let Some(a) = api
+            .receiver_active(*id)
+            .filter(|a| receiver_stands(active, &a.params))
+        {
+            if let Some(r) = resources.receivers.iter_mut().find(|r| r.core.id == *id) {
+                r.subscription.sender_id = a.params.sender_id.filter(|_| a.params.master_enable);
+            }
+        }
+    }
+    let changes = Versions::carry(Some(api.resources()), &mut resources, now);
+    let next = Served {
+        senders: senders.iter().map(|s| s.0).collect(),
+        receivers: receivers.iter().map(|r| r.0).collect(),
+    };
+    let mut queued = Vec::new();
+    if !(served.senders.is_subset(&next.senders) && served.receivers.is_subset(&next.receivers)) {
+        queued = api.take_changed();
+        let mut fresh = Api::new(resources.clone(), cors.clone());
+        for (id, _, _) in &senders {
+            if let (Some(c), Some(a)) = (api.sender(*id), api.sender_active(*id)) {
+                let _ = fresh.add_sender(*id, c.clone(), a.params.clone());
+            }
+        }
+        for (id, _, _) in &receivers {
+            if let (Some(c), Some(a)) = (api.receiver(*id), api.receiver_active(*id)) {
+                let _ = fresh.add_receiver(*id, c.clone(), a.params.clone());
+            }
+        }
+        *api = fresh;
+        served.senders.retain(|id| next.senders.contains(id));
+        served.receivers.retain(|id| next.receivers.contains(id));
+    } else {
+        *api.resources_mut() = resources;
+    }
+    for (id, active, constraints) in senders {
+        if !served.senders.contains(&id) {
+            if let Ok(c) = Connection::new(active.clone(), constraints) {
+                if api.add_sender(id, c, active).is_ok() {
+                    served.senders.insert(id);
+                }
+            }
+            continue;
+        }
+        // A change from elsewhere: /active follows; what a controller staged (and any
+        // activation pending) is left as it is (IS-05 keeps staged apart from active).
+        if api
+            .sender(id)
+            .is_some_and(|c| c.constraints() != &constraints)
+        {
+            if let Some(c) = api.sender_mut(id) {
+                let _ = c.set_constraints(constraints);
+            }
+        }
+        if api
+            .sender_active(id)
+            .is_some_and(|a| !same_sender(&active, &a.params))
+        {
+            api.set_sender_active(id, active, now);
+        }
+    }
+    for (id, active, constraints) in receivers {
+        if !served.receivers.contains(&id) {
+            if let Ok(c) = Connection::new(active.clone(), constraints) {
+                if api.add_receiver(id, c, active).is_ok() {
+                    served.receivers.insert(id);
+                }
+            }
+            continue;
+        }
+        let differs = api
+            .receiver_active(id)
+            .is_some_and(|a| !receiver_stands(&active, &a.params));
+        if differs {
+            api.set_receiver_active(id, active, now);
+        }
+    }
+    Synced { changes, queued }
+}

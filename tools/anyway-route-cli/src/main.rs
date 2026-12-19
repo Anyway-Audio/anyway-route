@@ -1546,7 +1546,8 @@ async fn start_nmos(
         own_clock: run.send_own_clock,
         aes70_tcp: Some(bound.tcp.port()),
         aes70_ws: bound.core_web.map(|a| a.port()),
-        connection_api: false,
+        connection_api: true,
+        second_address: run.second_interface.filter(|s| *s != address),
     };
     let cors = if run.nmos_allow_origin.iter().any(|o| o == "*") {
         lines.push("NMOS: every browser page may use the NMOS APIs (--nmos-allow-origin '*'): not for production".into());
@@ -1562,7 +1563,22 @@ async fn start_nmos(
         cors,
         names: hostname.into_iter().collect(),
     };
+    let edits = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let face: nmos::FaceFn = {
+        let (core, settings, edits) = (core.clone(), settings.clone(), edits.clone());
+        Arc::new(move |peer| {
+            Box::new(anyway_route::core::nmos::connection::CoreFace {
+                core: core.clone(),
+                settings: settings.clone(),
+                now: Arc::new(move || clock.now()),
+                tai: Arc::new(nmos::tai_now),
+                edits: edits.clone(),
+                who: anyway_route::core::nmos::connection::CoreFace::source(peer),
+            })
+        })
+    };
     let start = nmos::Start {
+        edits,
         settings,
         options,
         registries: run.nmos_registry.clone(),
@@ -1581,8 +1597,6 @@ async fn start_nmos(
             .map_err(|e| lines.push(format!("NMOS: cannot start multicast DNS on {address}: {e}; only the registries given are used")))
             .ok()
     };
-    let face: Arc<dyn Fn(SocketAddr) -> Box<dyn nmos::Face + Send> + Send + Sync> =
-        Arc::new(|_| Box::new(nmos::NoConnections));
     let running = nmos::start(core, start, mdns, face, say.clone())
         .await
         .map_err(|e| format!("cannot serve NMOS on {address}:{port}: {e}"))?;

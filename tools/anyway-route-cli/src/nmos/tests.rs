@@ -67,6 +67,7 @@ fn settings(port: u16) -> NodeSettings {
         aes70_tcp: None,
         aes70_ws: None,
         connection_api: false,
+        second_address: None,
     }
 }
 
@@ -211,6 +212,7 @@ fn a_refresh_registers_only_what_changed_and_moves_the_peer_to_peer_counters() {
         settings(DEFAULT_PORT),
         Cors::default(),
         t(100),
+        Default::default(),
     );
     assert!(!node.refresh(&lock(&core), t(101)));
     assert_eq!(node.ver, [0; 6]);
@@ -247,7 +249,7 @@ async fn http(to: SocketAddr, request: &str) -> (u16, Vec<u8>) {
     (status, out[end + 4..].to_vec())
 }
 
-fn no_face() -> Arc<dyn Fn(SocketAddr) -> Box<dyn Face + Send> + Send + Sync> {
+fn no_face() -> FaceFn {
     Arc::new(|_| Box::new(NoConnections))
 }
 
@@ -262,6 +264,7 @@ async fn the_node_api_is_served_on_loopback_under_the_listeners_rules() {
         settings(at.port()),
         Cors::default(),
         tai_now(),
+        Default::default(),
     )));
     let task = tokio::spawn(serve(listener, node.clone(), Options::default(), no_face()));
 
@@ -401,6 +404,7 @@ async fn the_node_registers_in_order_heartbeats_and_registers_changes() {
         settings(DEFAULT_PORT),
         Cors::default(),
         tai_now(),
+        Default::default(),
     )));
     {
         let mut n = lock_node(&node);
@@ -440,12 +444,15 @@ async fn the_node_registers_in_order_heartbeats_and_registers_changes() {
 
     // A change made elsewhere (a subscription's state): registered again, alone.
     let before = seen.lock().unwrap().len();
-    {
+    // The core's lock alone, then the node's (the order the listener needs).
+    let node_settings = lock_node(&node).settings.clone();
+    let snap = {
         let mut c = lock(&core);
         let send = c.patch().sends[0].id;
         c.set_send_enabled(0, 1_000, send, false).unwrap();
-        lock_node(&node).refresh(&c, tai_now());
-    }
+        snapshot(&c, &node_settings)
+    };
+    lock_node(&node).apply_now(snap, tai_now());
     until("the sender again", || {
         kinds(&seen.lock().unwrap()[before..]) == ["sender"]
     })
@@ -489,6 +496,7 @@ async fn a_registry_that_does_not_answer_is_said_and_the_node_backs_off() {
         settings(DEFAULT_PORT),
         Cors::default(),
         tai_now(),
+        Default::default(),
     )));
     lock_node(&node).set_registries(vec![("dead".to_string(), (dead, 0))]);
     let lines = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -547,6 +555,7 @@ async fn with_no_registry_the_node_advertises_itself_and_withdraws_once_register
         settings(DEFAULT_PORT),
         Cors::default(),
         tai_now(),
+        Default::default(),
     );
     let mut discovery = Discovery::new(&[], false, "Studio A");
     let browse = other
@@ -712,6 +721,7 @@ async fn one_peer_holds_at_most_its_share_of_the_places_and_the_next_is_told_503
         settings(at.port()),
         Cors::default(),
         tai_now(),
+        Default::default(),
     )));
     let task = tokio::spawn(serve(listener, node, Options::default(), no_face()));
     // Idle connections, each holding a place while its head is awaited.
@@ -781,6 +791,7 @@ async fn a_stop_ends_within_its_budget_when_the_registry_does_not_answer_deletes
     let core = core(&d);
     let (registry, reg_task) = registry_that_hangs_on_delete().await;
     let start = Start {
+        edits: Default::default(),
         settings: settings(0),
         options: Options::default(),
         registries: vec![registry],
@@ -809,6 +820,7 @@ async fn a_running_node_dropped_without_stop_lets_its_port_go() {
     let d = Dir::new("dropped");
     let core = core(&d);
     let mut start = Start {
+        edits: Default::default(),
         settings: settings(0),
         options: Options::default(),
         registries: Vec::new(),
@@ -828,4 +840,85 @@ async fn a_running_node_dropped_without_stop_lets_its_port_go() {
         .await
         .unwrap();
     assert_eq!(again.at, at);
+}
+
+fn core_face(core: &Shared, settings: &NodeSettings, edits: Arc<AtomicU64>) -> FaceFn {
+    let (core, settings) = (core.clone(), settings.clone());
+    Arc::new(move |peer| {
+        Box::new(anyway_route::core::nmos::connection::CoreFace {
+            core: core.clone(),
+            settings: settings.clone(),
+            now: Arc::new(|| (0, 5_000)),
+            tai: Arc::new(tai_now),
+            edits: edits.clone(),
+            who: anyway_route::core::nmos::connection::CoreFace::source(peer),
+        })
+    })
+}
+
+#[tokio::test]
+async fn a_receiver_is_patched_over_http_and_the_change_is_registered_and_kept() {
+    const DESK: &str = "v=0\r\no=- 1 1 IN IP4 192.0.2.20\r\ns=Desk A\r\nc=IN IP4 239.69.1.2/32\r\nt=0 0\r\nm=audio 5004 RTP/AVP 98\r\na=rtpmap:98 L24/48000/2\r\na=ptime:1\r\na=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-12-34-56:0\r\na=mediaclk:direct=0\r\n";
+    let d = Dir::new("is05http");
+    let core = core(&d);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let mut s = settings(at.port());
+    s.connection_api = true;
+    let edits: Arc<AtomicU64> = Default::default();
+    let node = Arc::new(Mutex::new(Node::new(
+        &lock(&core),
+        s.clone(),
+        Cors::default(),
+        tai_now(),
+        edits.clone(),
+    )));
+    let rx = lock_node(&node).api.resources().receivers[0].core.id;
+    let task = tokio::spawn(serve(
+        listener,
+        node.clone(),
+        Options::default(),
+        core_face(&core, &s, edits.clone()),
+    ));
+    let body = serde_json::json!({
+        "sender_id": null,
+        "master_enable": true,
+        "activation": {"mode": "activate_immediate"},
+        "transport_file": {"data": DESK, "type": "application/sdp"},
+    })
+    .to_string();
+    let (status, answer) = http(
+        at,
+        &format!(
+            "PATCH /x-nmos/connection/v1.1/single/receivers/{rx}/staged HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&answer));
+    assert_eq!(lock(&core).patch().subscriptions[0].name, "Desk A");
+    assert_eq!(edits.load(Ordering::SeqCst), 1);
+    // The history says NMOS made it, from the peer (via 5 is NMOS in the device core's numbers:
+    // anyway_control_face::numbers::via::NMOS).
+    {
+        let c = lock(&core);
+        let last = c.history().ring().lines().next_back().unwrap().clone();
+        assert_eq!(last.source.via, 5, "{last:?}");
+        assert!(last.source.peer.starts_with("127.0.0.1:"), "{last:?}");
+    }
+    // The IS-04 Receiver follows at once.
+    let r = lock_node(&node).api.resources().receivers[0].clone();
+    assert!(r.subscription.active);
+    // A snapshot taken before the activation is let go; the next one keeps what IS-05 set.
+    let stale_seen = 0;
+    let snap = anyway_route::core::nmos::connection::snapshot(&lock(&core), &s);
+    assert!(!lock_node(&node).apply(snap, stale_seen, tai_now()));
+    let snap = anyway_route::core::nmos::connection::snapshot(&lock(&core), &s);
+    lock_node(&node).apply_now(snap, tai_now());
+    assert!(
+        lock_node(&node).api.resources().receivers[0]
+            .subscription
+            .active
+    );
+    task.abort();
 }

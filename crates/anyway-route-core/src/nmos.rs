@@ -91,6 +91,8 @@ pub struct NodeSettings {
     pub aes70_ws: Option<u16>,
     /// The IS-05 Connection API is served (its controls are listed).
     pub connection_api: bool,
+    /// The `--second-interface` address, when one is given: a Receiver's second leg.
+    pub second_address: Option<Ipv4Addr>,
 }
 
 impl NodeSettings {
@@ -573,6 +575,8 @@ pub fn stand_in_mac(aid: &[u8; 16]) -> [u8; 6] {
     m[0] = (m[0] & 0xfc) | 0x02;
     m
 }
+
+pub mod connection;
 
 #[cfg(test)]
 mod tests;

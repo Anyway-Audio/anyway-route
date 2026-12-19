@@ -9,6 +9,16 @@ listed at its end.
 
 ## Unreleased
 
+### Added (NMOS: IS-05 connection management)
+
+- **The IS-05 Connection API** (v1.1 and v1.2) on the `--nmos` port: a controller routes a
+  stream to an output pair by giving its Receiver the stream's SDP (a subscription is made or
+  re-pointed, saved and in the history as made over NMOS), parks it, or enables and disables a
+  send and sends it to another multicast group and port. Immediate and scheduled activations.
+  A Receiver with nothing to receive can be parked but not enabled without an SDP. A Sender's
+  `source_port` is shown as its destination port (the engine does not read the port it sends
+  from yet). See docs/nmos.md, "Connection management".
+
 ### Added (NMOS: the engine as an IS-04 node)
 
 - **`--nmos [PORT]`** (off by default; port 3212): the engine serves the AMWA NMOS IS-04 v1.3
