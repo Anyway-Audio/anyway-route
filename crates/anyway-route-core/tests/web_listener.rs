@@ -15,8 +15,8 @@ use anyway_control_net::controller::{connect_tcp, connect_ws};
 use anyway_control_net::device::ListenerKind;
 use anyway_control_net::web::{File, SdpSource, WebOptions};
 use anyway_route_core::control::{self, Clock, Listen};
-use anyway_route_core::core::{Core, NewPatch};
-use anyway_route_core::send_state::SendRules;
+use anyway_route_core::core::{lock, Core, NewPatch};
+use anyway_route_core::send_state::{LinkKind, PtpState, SendReport, SendRules};
 use anyway_route_core::store::Store;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -164,5 +164,93 @@ fn the_web_listener_serves_the_page_and_the_face_over_websocket() {
         over_core.close();
         ws.close();
         over_tcp.close();
+    });
+}
+
+#[test]
+fn the_device_cores_listener_gives_an_open_sends_description() {
+    let dir = folder("sdp");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        // A new patch with an input device gets one send, of inputs 1 and 2.
+        let core = Arc::new(Mutex::new(Core::open_with(
+            Store::at(dir.0.join("patch.toml")),
+            None,
+            NewPatch {
+                name: "SDP test".into(),
+                device: None,
+                outputs: vec!["Out 1".into()],
+                input_device: Some("Example Input".into()),
+                inputs: vec!["In 1".into(), "In 2".into()],
+                send_name: "Stage mix".into(),
+            },
+            SendRules::default(),
+            true,
+            0,
+            1_000,
+        )));
+        let id = lock(&core).patch().sends[0].id;
+        let clock: Clock = Arc::new(|| (0, 1_000));
+        let face = control::build(core.clone(), clock);
+        let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let sdp_core = core.clone();
+        let sdp = SdpSource::new(move |e| control::send_sdp(&sdp_core, e));
+        let served = control::serve_on(
+            face,
+            Listen {
+                tcp: loopback,
+                web: None,
+                core_web: Some((loopback, WebOptions::device_core().with_sdp(sdp))),
+            },
+        )
+        .await
+        .expect("binds on loopback");
+        let core_ws = served.server.bound()[1].addr;
+        tokio::spawn(served.server.run());
+        let path = format!("/sdp/{id}");
+        // Not open yet: none.
+        assert!(soon("sdp", get(core_ws, &path))
+            .await
+            .starts_with("HTTP/1.1 404"));
+        // Opened (as the runner reports an open path), its description is served.
+        let description = "v=0\r\no=- 1 1 IN IP4 192.0.2.10\r\ns=Stage mix\r\n";
+        {
+            let mut c = lock(&core);
+            c.send_link(1, 1_000, LinkKind::Wired);
+            c.send_clock(1, 1_000, PtpState::Serving);
+            c.send_source(1, 1_000, Some(2));
+            c.send_report(
+                2,
+                2_000,
+                id,
+                SendReport {
+                    open: true,
+                    sent: 5,
+                    failed: 0,
+                    resyncs: 0,
+                    source_gaps: 0,
+                    sdp: Some(description.into()),
+                    died: None,
+                    generation: 1,
+                },
+            );
+            assert!(c.send_state(id).and_then(|s| s.sdp.as_ref()).is_some());
+        }
+        let answer = soon("sdp", get(core_ws, &path)).await;
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        assert!(
+            answer
+                .to_ascii_lowercase()
+                .contains("content-type: application/sdp"),
+            "{answer}"
+        );
+        assert!(answer.ends_with(description), "{answer}");
+        // Another endpoint, or none, is not found.
+        assert!(soon("sdp", get(core_ws, &format!("/sdp/{}", id + 1)))
+            .await
+            .starts_with("HTTP/1.1 404"));
     });
 }

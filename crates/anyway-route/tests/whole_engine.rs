@@ -1991,6 +1991,8 @@ struct Receiving {
     controller: Controller,
     card: Card,
     core: Shared,
+    /// The endpoint's counter set as last read over AES70 (`counters`).
+    over_aes70: Vec<u64>,
     _dir: Dir,
     _rt: tokio::runtime::Runtime,
 }
@@ -2024,6 +2026,7 @@ impl Receiving {
             controller,
             card,
             core,
+            over_aes70: Vec::new(),
             _dir: dir,
             _rt: rt,
         }
@@ -2037,8 +2040,10 @@ impl Receiving {
     }
 
     /// Subscription 1's counts, as the engine keeps them; and over AES70, its endpoint's
-    /// standard counter set (the device core withdrew GetCounters) is read: four counters.
+    /// standard counter set (the device core withdrew GetCounters), whose values are checked
+    /// against the receiver's counters the engine holds (which only rise: read before and after).
     fn counters(&mut self) -> Counters {
+        let before = lock(&self.core).state(1).expect("subscription 1").counters;
         let (set,): (OcaCounterSet,) = self
             .controller
             .call(
@@ -2047,7 +2052,25 @@ impl Receiving {
                 &(1u32,),
             )
             .unwrap();
-        assert_eq!(set.counters.len(), 4, "{set:?}");
+        let after = lock(&self.core).state(1).expect("subscription 1").counters;
+        let roles: Vec<&str> = set.counters.iter().map(|c| c.role.as_str()).collect();
+        assert_eq!(
+            roles,
+            ["Lost packets", "Late packets", "Gaps played", "Resyncs"],
+            "{set:?}"
+        );
+        for (i, c) in set.counters.iter().enumerate() {
+            assert_eq!(c.id, i as u16 + 1);
+            assert!(
+                (before[i]..=after[i]).contains(&c.value),
+                "counter {}: {} over AES70, {} to {} held: {set:?}",
+                c.role,
+                c.value,
+                before[i],
+                after[i]
+            );
+        }
+        self.over_aes70 = set.counters.iter().map(|c| c.value).collect();
         lock(&self.core)
             .counters(1)
             .expect("subscription 1 counted")
@@ -2065,6 +2088,8 @@ struct Outcome {
     stream: StreamInfo,
     said: Vec<String>,
     counted: Counters,
+    /// Lost packets, late packets, gaps played and resyncs, read over AES70.
+    over_aes70: Vec<u64>,
     trouble_unix_ms: u64,
 }
 
@@ -2108,6 +2133,7 @@ fn after(
         stream: sender.stream.clone(),
         said: engine.dropouts(),
         counted,
+        over_aes70: engine.over_aes70.clone(),
         trouble_unix_ms,
     })
 }
@@ -2201,7 +2227,7 @@ fn assert_one_line(out: &Outcome, ms: std::ops::RangeInclusive<u64>, pattern: &s
 }
 
 #[test]
-fn a_known_loss_is_said_exactly_in_the_history_and_by_get_counters() {
+fn a_known_loss_is_said_exactly_in_the_history_and_by_the_counter_set() {
     let group = Ipv4Addr::new(239, 69, 252, 30);
     let Some(out) = lose_packets("known loss", group, 5150, 300, true) else {
         return;
@@ -2221,6 +2247,9 @@ fn a_known_loss_is_said_exactly_in_the_history_and_by_get_counters() {
     assert_eq!(out.counted.since_start.lost, 300, "{:?}", out.counted);
     assert_eq!(out.counted.since_receiving.lost, 300, "{:?}", out.counted);
     assert_eq!(out.counted.since_start.dropouts, 1, "{:?}", out.counted);
+    // Over AES70, the endpoint's counter set says the same loss, and no resync.
+    assert_eq!(out.over_aes70[0], 300, "lost packets: {:?}", out.over_aes70);
+    assert_eq!(out.over_aes70[3], 0, "resyncs: {:?}", out.over_aes70);
 }
 
 // The dropout rule on loopback (docs/aes70.md, "Dropouts in the history"): gaps of 10 ms,
