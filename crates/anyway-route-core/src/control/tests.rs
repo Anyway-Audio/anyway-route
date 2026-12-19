@@ -32,6 +32,7 @@ use anyway_stream_proto::sdp::{RefClock, StreamInfo};
 
 use super::*;
 use crate::core::{lock, Core, NewPatch, Shared};
+use crate::health::AlertKind;
 use crate::network::{FoundEngine, SeenStream};
 use crate::patch::{MapEntry, Patch, PathEntry, Subscription, SEND_PORT};
 use crate::resolve::{Report, SecondPath, Sighting};
@@ -1205,6 +1206,7 @@ fn the_streams_seen_are_read_and_raised_with_the_engines_own_marked() {
     assert_eq!((total, list.len()), (0, 0));
 
     lock(&core).seen_announced(
+        1_000,
         "sap 192.0.2.20 7",
         vec![seen("Studio", [192, 0, 2, 20], [239, 69, 3, 4], 7)],
     );
@@ -1232,6 +1234,7 @@ fn the_streams_seen_are_read_and_raised_with_the_engines_own_marked() {
 
     // The same again is not raised again.
     lock(&core).seen_announced(
+        1_000,
         "sap 192.0.2.20 7",
         vec![seen("Studio", [192, 0, 2, 20], [239, 69, 3, 4], 7)],
     );
@@ -1250,6 +1253,7 @@ fn the_streams_seen_are_read_and_raised_with_the_engines_own_marked() {
     .unwrap();
     let mine = saved(&d).sends[0].clone();
     lock(&core).seen_announced(
+        1_000,
         "sap 192.0.2.10 mine",
         vec![SeenStream {
             destination: mine.group,
@@ -1271,7 +1275,7 @@ fn the_streams_seen_are_read_and_raised_with_the_engines_own_marked() {
     assert_eq!(page, std::slice::from_ref(&studio));
 
     // Withdrawn, it goes.
-    lock(&core).seen_withdrawn("sap 192.0.2.20 7");
+    lock(&core).seen_withdrawn(1_000, "sap 192.0.2.20 7");
     tell(&mut dev, &h);
     assert!(changed(&notified(&mut p, &mut dev), e).contains(&en::PROP_STREAMS_SEEN));
     let names: Vec<String> = streams_seen(&mut p, &mut dev, e)
@@ -1306,7 +1310,7 @@ fn the_engines_found_are_read_and_raised_and_the_web_url_is_read() {
         aid: [7; 16],
         caps: 1 << numbers::caps::ENGINE_FACTS,
     };
-    lock(&core).set_engines(vec![kitchen.clone()]);
+    lock(&core).set_engines(1_000, vec![kitchen.clone()]);
     tell(&mut dev, &h);
     let all = notified(&mut p, &mut dev);
     assert_eq!(changed(&all, e), [en::PROP_DEVICES_FOUND]);
@@ -1325,10 +1329,10 @@ fn the_engines_found_are_read_and_raised_and_the_web_url_is_read() {
     let raised_generation: u32 = raised(&all, e, en::PROP_DEVICES_FOUND);
     assert_eq!(raised_generation, generation);
     // The same list again is not raised; an empty one is.
-    lock(&core).set_engines(vec![kitchen]);
+    lock(&core).set_engines(1_000, vec![kitchen]);
     tell(&mut dev, &h);
     assert!(changed(&notified(&mut p, &mut dev), e).is_empty());
-    lock(&core).set_engines(Vec::new());
+    lock(&core).set_engines(1_000, Vec::new());
     tell(&mut dev, &h);
     assert_eq!(
         changed(&notified(&mut p, &mut dev), e),
@@ -3220,4 +3224,188 @@ fn the_engines_own_objects_lock_and_the_managers_and_the_root_block_do_not() {
     }
     let r: Result<(), _> = p.call(&mut dev, t, oca_root::SET_LOCK_NO_WRITE, &());
     assert_eq!(r, Ok(()));
+}
+
+/// The alerts of `kind` GetAlerts answers now.
+fn alerts_of(p: &mut Peer, dev: &mut Device, e: u32, kind: AlertKind) -> Vec<AlertEntry> {
+    let (alerts,): (Vec<AlertEntry>,) = p.call(dev, e, en::GET_ALERTS, &()).unwrap();
+    alerts
+        .into_iter()
+        .filter(|a| a.kind == kind.number())
+        .collect()
+}
+
+#[test]
+fn more_devices_found_than_are_listed_are_counted_and_said() {
+    use crate::network::MAX_ENGINES;
+    let d = Dir::new("engines-cap");
+    let core = open(&d);
+    let (mut dev, _, _, mut p, h) = rig(&core);
+    let e = engine_ono(&h);
+    let device = |i: usize| FoundEngine {
+        name: format!("Device {i:05}"),
+        ..FoundEngine::default()
+    };
+    let over = MAX_ENGINES + 5;
+    lock(&core).set_engines(1_000, (0..over).map(device).collect());
+    tell(&mut dev, &h);
+    // Every page of the list is whole up to the cap, and the last says where it ends.
+    let (total, _, last): Paged<FoundDeviceEntry> = p
+        .call(
+            &mut dev,
+            e,
+            en::GET_DEVICES_FOUND,
+            &(MAX_ENGINES as u32 - 2, 64u16),
+        )
+        .unwrap();
+    assert_eq!(total as usize, MAX_ENGINES);
+    assert_eq!(last.len(), 2);
+    assert_eq!(last[1].name, format!("Device {:05}", MAX_ENGINES - 1));
+    // Not silently: an alert says how many were found and how many are listed.
+    let full = alerts_of(&mut p, &mut dev, e, AlertKind::DevicesFoundFull);
+    assert_eq!(full.len(), 1, "{full:?}");
+    assert!(
+        full[0]
+            .text
+            .ends_with(&format!("{over} found, the first {MAX_ENGINES} listed")),
+        "{}",
+        full[0].text
+    );
+    assert!(lock(&core)
+        .history()
+        .newest(50)
+        .iter()
+        .any(|l| l.line.starts_with("alert: the devices found are more")));
+    // It stands once while the list stays over, its count kept true, and clears when all fit.
+    lock(&core).set_engines(1_000, (0..over + 1).map(device).collect());
+    let full = alerts_of(&mut p, &mut dev, e, AlertKind::DevicesFoundFull);
+    assert_eq!(full.len(), 1);
+    assert!(
+        full[0].text.ends_with(&format!(
+            "{} found, the first {MAX_ENGINES} listed",
+            over + 1
+        )),
+        "{}",
+        full[0].text
+    );
+    lock(&core).set_engines(2_000, (0..MAX_ENGINES).map(device).collect());
+    assert!(alerts_of(&mut p, &mut dev, e, AlertKind::DevicesFoundFull).is_empty());
+    let (total, _, _): Paged<FoundDeviceEntry> = p
+        .call(&mut dev, e, en::GET_DEVICES_FOUND, &(0u32, 0u16))
+        .unwrap();
+    assert_eq!(total as usize, MAX_ENGINES);
+}
+
+#[test]
+fn more_announcements_than_are_held_are_counted_and_said() {
+    use crate::network::MAX_ANNOUNCEMENTS_SEEN;
+    let d = Dir::new("seen-cap");
+    let core = open(&d);
+    let (mut dev, _, _, mut p, h) = rig(&core);
+    let e = engine_ono(&h);
+    let over = MAX_ANNOUNCEMENTS_SEEN + 3;
+    for i in 0..over {
+        let group = [239, 69, (i >> 8) as u8, i as u8];
+        lock(&core).seen_announced(
+            1_000,
+            &format!("sap {i}"),
+            vec![seen(&format!("S{i:05}"), [192, 0, 2, 20], group, i as u64)],
+        );
+    }
+    tell(&mut dev, &h);
+    // Every stream held is listed, past the old 256.
+    let (total, _, _) = streams_seen(&mut p, &mut dev, e);
+    assert_eq!(total as usize, MAX_ANNOUNCEMENTS_SEEN);
+    let full = alerts_of(&mut p, &mut dev, e, AlertKind::StreamsSeenFull);
+    assert_eq!(full.len(), 1, "{full:?}");
+    assert!(
+        full[0].text.ends_with(&format!(
+            "{MAX_ANNOUNCEMENTS_SEEN} announcements listed, the most; 3 more heard"
+        )),
+        "{}",
+        full[0].text
+    );
+    // One heard again is not counted again; one more is, in the same alert.
+    lock(&core).seen_announced(
+        1_500,
+        &format!("sap {}", over - 1),
+        vec![seen("again", [192, 0, 2, 20], [239, 69, 9, 9], 1)],
+    );
+    lock(&core).seen_announced(
+        1_500,
+        "sap one more",
+        vec![seen("one more", [192, 0, 2, 20], [239, 69, 9, 8], 2)],
+    );
+    let full = alerts_of(&mut p, &mut dev, e, AlertKind::StreamsSeenFull);
+    assert_eq!(full.len(), 1, "{full:?}");
+    assert!(full[0].text.ends_with("; 4 more heard"), "{}", full[0].text);
+    // Room again: the alert clears.
+    lock(&core).seen_withdrawn(2_000, "sap 0");
+    assert!(alerts_of(&mut p, &mut dev, e, AlertKind::StreamsSeenFull).is_empty());
+}
+
+#[test]
+fn each_flag_is_the_registers_bit() {
+    use crate::resolve::Flags;
+    use crate::send_state::SendFlags;
+    use numbers::{flags as f, send_flags as sf};
+    let one = |set: fn(&mut Flags)| {
+        let mut flags = Flags::default();
+        set(&mut flags);
+        host::flag_bits(&flags)
+    };
+    assert_eq!(one(|x| x.unit_replaced = true), f::UNIT_REPLACED);
+    assert_eq!(one(|x| x.renamed = true), f::RENAMED);
+    assert_eq!(one(|x| x.clock_holdover = true), f::CLOCK_HOLDOVER);
+    assert_eq!(one(|x| x.clock_changed = true), f::CLOCK_CHANGED);
+    assert_eq!(one(|x| x.stream_clock = true), f::STREAM_CLOCK);
+    assert_eq!(
+        one(|x| x.second_path_not_played = true),
+        f::SECOND_PATH_NOT_PLAYED
+    );
+    assert_eq!(one(|x| x.name_conflict = true), f::NAME_CONFLICT);
+    assert_eq!(one(|x| x.first_path_down = true), f::FIRST_PATH_DOWN);
+    assert_eq!(one(|x| x.second_path_down = true), f::SECOND_PATH_DOWN);
+    assert_eq!(one(|x| x.resyncing = true), f::RESYNCING);
+    let send = |set: fn(&mut SendFlags)| {
+        let mut flags = SendFlags::default();
+        set(&mut flags);
+        host::send_flag_bits(&flags)
+    };
+    assert_eq!(send(|x| x.high_latency = true), sf::HIGH_LATENCY);
+    assert_eq!(send(|x| x.own_clock = true), sf::OWN_CLOCK);
+    assert_eq!(send(|x| x.packets_failing = true), sf::PACKETS_FAILING);
+    assert_eq!(send(|x| x.serving_clock = true), sf::SERVING_CLOCK);
+    assert_eq!(send(|x| x.name_taken = true), sf::NAME_TAKEN);
+    assert_eq!(send(|_| {}), 0);
+}
+
+#[test]
+fn a_pinned_engine_reads_as_locked() {
+    use crate::store::Mode;
+    use anyway_control_face::wire::{AccessEntry, DeviceInfoEntry};
+    let d = Dir::new("pinned-locked");
+    let core: Shared = Arc::new(Mutex::new(Core::open(
+        Store::at(d.file()).with_mode(Mode::Pinned),
+        None,
+        "Anyway Route test",
+        None,
+        (1..=4).map(|n| format!("Out {n}")).collect(),
+        true,
+        0,
+        1_000,
+    )));
+    let (mut dev, _, x, mut p, _) = rig(&core);
+    let (info,): (DeviceInfoEntry,) = p.call(&mut dev, x, dv::GET_DEVICE_INFO, &()).unwrap();
+    assert_eq!(info.state, 1 << numbers::st::LOCKED);
+    let (access,): (AccessEntry,) = p.call(&mut dev, x, dv::GET_MY_ACCESS, &()).unwrap();
+    assert!(access.locked);
+    // Not pinned: not locked.
+    let d = Dir::new("unpinned");
+    let core = open(&d);
+    let (mut dev, _, x, mut p, _) = rig(&core);
+    let (info,): (DeviceInfoEntry,) = p.call(&mut dev, x, dv::GET_DEVICE_INFO, &()).unwrap();
+    assert_eq!(info.state, 0);
+    let (access,): (AccessEntry,) = p.call(&mut dev, x, dv::GET_MY_ACCESS, &()).unwrap();
+    assert!(!access.locked);
 }

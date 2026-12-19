@@ -1211,6 +1211,19 @@ test("an engine's alerts about its patch file say so, not the clock", () => {
   assert.equal(refusalText("the device answered Locked"), "the engine's patch is pinned, or another controller has locked it");
 });
 
+test("an engine's alerts that a list of the network is full say it is about the network", () => {
+  const engine = (kind) => ({
+    key: `k${kind}`,
+    reachable: true,
+    identity: { name: "Alpha" },
+    alerts: [{ seq: 1, kind, level: 1, id: 0, since: 1000, text: "more than it lists" }],
+  });
+  assert.deepEqual(
+    alertList([engine(12), engine(13)]).map((x) => x.about),
+    ["network", "network"],
+  );
+});
+
 test("a device's missing members are said, not taken for an empty list", () => {
   assert.ok(memberMissing("the device answered BadMethod"));
   assert.ok(memberMissing("the device answered NotImplemented"));

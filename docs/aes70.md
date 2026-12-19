@@ -41,7 +41,8 @@ Who may connect:
   the local network: an `http://` origin whose host passes the Host rule above, on any port
   (anyway-control-net's stateless local-network Origin rule, `OriginPolicy::LocalNetwork`). It
   keeps no list: an `https` origin and `Origin: null` are refused, and so is a page whose host
-  is not of the local network (a web site's);
+  is not of the local network (a web site's), unless it is the host of an `--allow-page`
+  origin (below), which this listener lets in too, on any port;
 - **on the page's listener**, the WebSocket is opened only by pages on a list
   (anyway-control-net's `OriginPolicy::Listed`, on an `OriginList` of at most 256): the
   engine's own page (its origin is the request's `Host`), and the origins below. The list is
@@ -555,7 +556,7 @@ The device info (GetDeviceInfo, and the DeviceInfo property):
 | Core version | u16 | The version of the device core: 1 |
 | Device ID | 16 bytes | The device's ID (below) |
 | Capabilities | u32 | The capability bits: on the engine 0 (sends), 1 (receives), 2 (follows streams by name), 4 (AnywayEngine) and 14 (hosted program), and 3 (page host) while it serves the page |
-| State | u32 | The state bits (unclaimed, device lock and the rest): 0 on the engine |
+| State | u32 | The state bits (unclaimed, device lock and the rest): on the engine, bit 1 (locked) while it is pinned (`--pinned`: every change is refused, Locked), so GetMyAccess says locked too; else 0 |
 | Boot counter, Restart count | u32, u32 | 0 on the engine: not counted yet |
 | Uptime | u64 | Seconds since the engine opened its patch |
 | Time | time | Now, as the device knows it |
@@ -699,8 +700,11 @@ A stream seen (one entry of GetStreamsSeen):
   found, see "The state").
 - A stream goes from the list when its announcement is withdrawn or times out, and a new
   version of the announcement replaces its streams.
-- At most 256 are listed, the first in that order, from at most 1024 announcements held (the
-  send machine's bound; a new announcement past it is not held until one held goes).
+- Every stream of the announcements held is listed: at most 1024 announcements are held (the
+  send machine's bound). A new announcement past it is not held until one held goes; it is
+  not dropped unsaid: while any is refused, alert 12 (streams seen full) stands and says how
+  many announcements are listed and how many more were heard (each once), and it clears when
+  there is room again.
 - The list is the engine's view: an engine whose network carries no announcements to it (another
   subnet, a switch that drops multicast) lists nothing of them.
 
@@ -730,7 +734,10 @@ A device found (one entry of GetDevicesFound):
   engine does not list itself, and lists nothing until its own announcement's name is known.
   When the browse ends (multicast DNS stopped), the list is emptied and a history line says
   why.
-- At most 256 are listed (anyway-control-discovery's `TableLimits::default`).
+- At most 1024 are listed, the first in that order. The browse holds up to 2048 (counting the
+  engine itself), so that while more than 1024 are found alert 13 (devices found full) stands
+  and says how many were found ("at least" when the browse is full too) and how many are listed;
+  it clears when all are listed again. GetDevicesFound's total is the number listed.
 - The list is empty when the engine was started without DNS-SD (`--no-announce`), or could not
   start multicast DNS (a start line says why).
 
@@ -768,12 +775,17 @@ opposite has held for the time given, so a condition that comes and goes stays r
 | 9 changes not kept | warn | at start, with `--read-only`: changes are kept in memory only, and lost at a restart | not while the engine runs |
 | 10 pinned | info | at start, with `--pinned`: the patch file decides, and changes are refused (Locked) | not while the engine runs |
 | 11 patch edited | warn | at start: the patch file reads whole but does not match its checksum line (edited by hand with the line left in, or damaged and still whole), and is read as it is | not while the engine runs |
+| 12 streams seen full | warn | an announcement is heard while 1024 are held, and is not held (the text says how many are listed and how many more were heard) | an announcement held goes |
+| 13 devices found full | warn | more than 1024 devices are found by DNS-SD (the text says how many were found and that the first 1024 are listed) | 1024 or fewer are found |
 
 Kinds 7 to 11 are about the engine (endpoint 0) and its patch file, and stand from the start
 until the engine stops; a start that reads the file whole and as written has none of them but
-the mode's own. Level **info** (pinned) is a choice made when the engine was set up, not a fault:
+the mode's own. Kinds 12 and 13 are about the engine's lists of the network: while one stands,
+its text follows the count (GetAlerts reads it new, and the Alerts property is raised), without
+a new alert. Level **info** (pinned) is a choice made when the engine was set up, not a fault:
 it grades nothing and leaves the engine healthy. The routing page shows kinds 7 to 11 as about
-the patch file and level info as info; a controller that does not know a kind shows its text.
+the patch file, 12 and 13 as about the network, and level info as info; a controller that does
+not know a kind shows its text.
 
 The **headroom** is a second's tightest margin (between the newest frame received and the
 furthest frame a block needed) plus the reach of the player's resampler: how much later the
@@ -1205,15 +1217,16 @@ built on, nor the device core's face settles them. They may change:
 - the engine's numbers, roles, wire layouts and TXT keys are the device core's register (anyway-control-face's NUMBERS.md); AnywayRouteSubscriptions (class index 1, role "Anyway Route") is withdrawn and its numbers are never reused
 - the engine's capability bits are 0 (sends), 1 (receives), 2 (follows streams by name), 4 (AnywayEngine) and 14 (hosted program), and 3 (page host) while it serves the page
 - the engine's device ID is 16 random bytes made once and kept in the file device-id beside the patch file, as 32 lower-case hex digits; a file that does not read is replaced by a new ID, which is said
-- the engine's GetDeviceInfo says no state bits, a boot counter and a restart count of 0 (not counted yet), and its limits: 16 sends, 32 subscriptions, 8 channels a send, a history of 1000 lines; GetMaxChannelsPerEndpoint says 64 channels a received stream
+- the engine's GetDeviceInfo says state bit 1 (locked) while it is pinned and no other, a boot counter and a restart count of 0 (not counted yet), and its limits: 16 sends, 32 subscriptions, 8 channels a send, a history of 1000 lines; GetMaxChannelsPerEndpoint says 64 channels a received stream
 - the engine answers NotImplemented to SetClockSettings, SetLinkOffset, Restart and FactoryReset once the face's own checks pass (a domain over 127, a link offset on what is not a receiver, a wrong device ID are refused first, as the face refuses them), and ParameterOutOfRange to SetPowerLossRestore, having no phantom power to switch: its clock's domain and priorities are the program's options, it keeps no link offset, it has no phantom power, it is restarted by its service manager, and its patch file is its own to reset; GetLatencies answers no entry
 - GetClock's settings are the clock's domain and the priorities its own dataset announces (250 and 128 until it says them), never-lead false
 - times are the system clock's (UTC, source 2), not TAI
+- the engine lists at most 1024 devices found (its browse holds 2048) and holds at most 1024 announcements of streams seen; past either, alert 13 (devices found full) or 12 (streams seen full) stands and says the count
 - an edit refused because the engine is pinned (`anyway-route run --pinned`) answers Locked
 - an event's source (who made it) is the session's for a change over AES70, the engine itself (kind 0) for its own doing, and the engine itself named patch-file for what the patch file said at start
 - the generation of the streams seen rises when the streams seen or the sends change; that of the devices found when the list changes; that of the events is the newest event's sequence number
 - the controller port is 65000 by default, as Primo Mobile's virtual amp
-- the device core's WebSocket listener is on port 65001 by default (anyway-control-net's WebOptions::device_core: the stateless local-network Origin rule, GET /sdp/<endpoint>), announced as _ocaws._tcp; the page's listener on 8080 keeps its WebSocket for the engines' own pages and is not announced
+- the device core's WebSocket listener is on port 65001 by default (anyway-control-net's WebOptions::device_core: the stateless local-network Origin rule, with the hosts of the --allow-page origins allowed too, GET /sdp/<endpoint>), announced as _ocaws._tcp; the page's listener on 8080 keeps its WebSocket for the engines' own pages and is not announced
 - the page's web listener lets in the pages of the engines found by DNS-SD and its own (anyway-control-net's OriginPolicy::Listed, an OriginList of at most 256, set again at each change of the devices found): each device's announced _ocaws._tcp way by address, by its SRV host and by the computer name read from anyway-dns's <computer>-mdns.local (since the device core, those ways are the devices' 65001 listeners, which serve no page: another engine's page reaches this engine at its own 65001 listener instead), and http://anyway.local:8080 while an engine (this one, or one found that announces itself its holder) holds that name; only hosts that pass the Host rule, not loopback nor localhost, are listed; names that are not ASCII are left out; each origin given to --allow-page is listed too
 
 The face's own rules (the transport object, AnywayDevice and AnywayEngine, the adaptation data,

@@ -203,7 +203,7 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
         if let Some(key) = streams.first().map(|a| a.key.clone()) {
             core.send_announced_streams(now_ms, unix_ms, &key, std::mem::take(streams));
             // Every stream of the announcement, for a controller to draw.
-            core.seen_announced(&key, std::mem::take(seen));
+            core.seen_announced(unix_ms, &key, std::mem::take(seen));
         }
     };
     for event in events.drain(..) {
@@ -245,7 +245,7 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
             StreamEvent::Lost { .. } => {
                 core.send_withdrawn(now_ms, unix_ms, &key);
                 core.lost(now_ms, unix_ms, &key);
-                core.seen_withdrawn(&key);
+                core.seen_withdrawn(unix_ms, &key);
             }
             // A stream over one of the receive library's limits (a sample rate above 384 kHz, a
             // receive buffer past 64 MiB): not a sighting, since it cannot be received, but said,

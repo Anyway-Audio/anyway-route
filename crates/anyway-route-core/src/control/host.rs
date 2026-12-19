@@ -157,22 +157,22 @@ fn face_fine(f: Fine) -> FaceFine {
 
 /// A subscription's flags as the register's bits.
 pub fn flag_bits(f: &Flags) -> u16 {
+    use anyway_control_face::numbers::flags as n;
     [
-        f.unit_replaced,
-        f.renamed,
-        f.clock_holdover,
-        f.clock_changed,
-        f.stream_clock,
-        f.second_path_not_played,
-        f.name_conflict,
-        f.first_path_down,
-        f.second_path_down,
-        f.resyncing,
+        (f.unit_replaced, n::UNIT_REPLACED),
+        (f.renamed, n::RENAMED),
+        (f.clock_holdover, n::CLOCK_HOLDOVER),
+        (f.clock_changed, n::CLOCK_CHANGED),
+        (f.stream_clock, n::STREAM_CLOCK),
+        (f.second_path_not_played, n::SECOND_PATH_NOT_PLAYED),
+        (f.name_conflict, n::NAME_CONFLICT),
+        (f.first_path_down, n::FIRST_PATH_DOWN),
+        (f.second_path_down, n::SECOND_PATH_DOWN),
+        (f.resyncing, n::RESYNCING),
     ]
     .iter()
-    .enumerate()
-    .filter(|(_, on)| **on)
-    .fold(0, |bits, (i, _)| bits | 1 << i)
+    .filter(|(on, _)| *on)
+    .fold(0, |bits, (_, bit)| bits | bit)
 }
 
 /// A subscription's state as the face reads a receiver's status.
@@ -205,17 +205,17 @@ fn face_send_fine(f: SendFine) -> FaceSendFine {
 
 /// A send's flags as the register's bits.
 pub fn send_flag_bits(f: &SendFlags) -> u16 {
+    use anyway_control_face::numbers::send_flags as n;
     [
-        f.high_latency,
-        f.own_clock,
-        f.packets_failing,
-        f.serving_clock,
-        f.name_taken,
+        (f.high_latency, n::HIGH_LATENCY),
+        (f.own_clock, n::OWN_CLOCK),
+        (f.packets_failing, n::PACKETS_FAILING),
+        (f.serving_clock, n::SERVING_CLOCK),
+        (f.name_taken, n::NAME_TAKEN),
     ]
     .iter()
-    .enumerate()
-    .filter(|(_, on)| **on)
-    .fold(0, |bits, (i, _)| bits | 1 << i)
+    .filter(|(on, _)| *on)
+    .fold(0, |bits, (_, bit)| bits | bit)
 }
 
 /// A send as the face keeps a sender.
@@ -472,7 +472,12 @@ impl anyway_control_face::Host for EngineHost<'_> {
         DeviceFacts {
             aid: identity.aid,
             caps: identity.caps,
-            state: 0,
+            // A pinned engine refuses every change (Locked), whoever asks: it reads as locked.
+            state: if self.core.store_mode() == crate::store::Mode::Pinned {
+                1 << anyway_control_face::numbers::st::LOCKED
+            } else {
+                0
+            },
             boot_counter: 0,
             restart_count: 0,
             uptime_s: self.now.mono_ms.saturating_sub(self.core.opened_ms()) / 1000,
@@ -573,39 +578,25 @@ impl anyway_control_face::Host for EngineHost<'_> {
     }
 }
 
-/// One page of `items` from `start`, at most `count`.
-fn page_of<T: Clone>(items: &[T], start: u32, count: u16, out: &mut Vec<T>) {
-    out.extend(
-        items
-            .iter()
-            .skip(start as usize)
-            .take(usize::from(count))
-            .cloned(),
-    );
-}
-
 impl EngineFacts for EngineHost<'_> {
     fn streams_seen(&self, start: u32, count: u16, out: &mut Vec<StreamSeenEntry>) -> Page {
-        let all: Vec<StreamSeenEntry> = self
+        let (page, total) = self
             .core
-            .streams_seen()
-            .into_iter()
-            .map(|(s, own)| StreamSeenEntry {
-                name: s.name,
-                origin: s.origin.to_string(),
-                session_id: s.session_id,
-                host: s.host.to_string(),
-                destination: format!("{}:{}", s.destination, s.port),
-                channels: s.channels,
-                encoding: s.encoding.to_string(),
-                sample_rate: s.sample_rate,
-                packet_time_us: s.packet_time_us,
-                own,
-            })
-            .collect();
-        page_of(&all, start, count, out);
+            .streams_seen_page(start as usize, usize::from(count));
+        out.extend(page.into_iter().map(|(s, own)| StreamSeenEntry {
+            name: s.name,
+            origin: s.origin.to_string(),
+            session_id: s.session_id,
+            host: s.host.to_string(),
+            destination: format!("{}:{}", s.destination, s.port),
+            channels: s.channels,
+            encoding: s.encoding.to_string(),
+            sample_rate: s.sample_rate,
+            packet_time_us: s.packet_time_us,
+            own,
+        }));
         Page {
-            total: all.len() as u32,
+            total: total as u32,
             generation: self.core.generations().0,
         }
     }

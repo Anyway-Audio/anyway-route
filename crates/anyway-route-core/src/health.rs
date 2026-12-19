@@ -200,10 +200,12 @@ pub enum AlertKind {
     ChangesNotKept,
     Pinned,
     PatchEdited,
+    StreamsSeenFull,
+    DevicesFoundFull,
 }
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 11] = [
+    pub const ALL: [AlertKind; 13] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -215,6 +217,8 @@ impl AlertKind {
         AlertKind::ChangesNotKept,
         AlertKind::Pinned,
         AlertKind::PatchEdited,
+        AlertKind::StreamsSeenFull,
+        AlertKind::DevicesFoundFull,
     ];
 
     pub fn number(self) -> u8 {
@@ -230,6 +234,8 @@ impl AlertKind {
             AlertKind::ChangesNotKept => 9,
             AlertKind::Pinned => 10,
             AlertKind::PatchEdited => 11,
+            AlertKind::StreamsSeenFull => 12,
+            AlertKind::DevicesFoundFull => 13,
         }
     }
 
@@ -247,6 +253,8 @@ impl AlertKind {
             AlertKind::ChangesNotKept => "changes_not_kept",
             AlertKind::Pinned => "pinned",
             AlertKind::PatchEdited => "patch_edited",
+            AlertKind::StreamsSeenFull => "streams_seen_full",
+            AlertKind::DevicesFoundFull => "devices_found_full",
         }
     }
 
@@ -282,6 +290,12 @@ impl AlertKind {
             AlertKind::Pinned => "pinned: the patch file decides, and changes are refused",
             AlertKind::PatchEdited => {
                 "the patch file was edited by hand (or damaged and still whole): read as it is"
+            }
+            AlertKind::StreamsSeenFull => {
+                "the streams seen are more than the engine lists: some are not listed"
+            }
+            AlertKind::DevicesFoundFull => {
+                "the devices found are more than the engine lists: some are not listed"
             }
         }
     }
@@ -770,6 +784,35 @@ impl Health {
         let mut out = Vec::with_capacity(1);
         self.raise(kind, 0, unix_ms, detail, &mut out);
         out.remove(0)
+    }
+
+    /// Raises an alert about the engine (endpoint 0) while `on`, once, and clears it when not:
+    /// for a condition the engine itself tells, not a point sampled (a list at its cap). While
+    /// it stands, a new `detail` replaces its text (a count that moved) and `true` is returned:
+    /// the alerts changed, though none was raised or cleared.
+    pub fn hold(
+        &mut self,
+        kind: AlertKind,
+        on: bool,
+        unix_ms: u64,
+        detail: String,
+    ) -> (Vec<Change>, bool) {
+        let mut out = Vec::new();
+        let text = format!("{}: {detail}", kind.words());
+        let standing = self
+            .alerts
+            .iter_mut()
+            .find(|a| a.kind == kind && a.endpoint == 0);
+        match (on, standing) {
+            (true, None) => self.raise(kind, 0, unix_ms, detail, &mut out),
+            (true, Some(a)) if a.text != text => {
+                a.text = text;
+                return (out, true);
+            }
+            (false, Some(_)) => self.clear(kind, 0, &mut out),
+            _ => {}
+        }
+        (out, false)
     }
 
     fn raise(

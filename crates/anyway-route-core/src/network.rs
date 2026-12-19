@@ -6,13 +6,17 @@
 //! devices it finds by DNS-SD. See
 //! docs/aes70.md, "What the engine sees on the network".
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr};
 
 use crate::patch::SendStream;
 
-/// At most this many devices found are kept (anyway-control-discovery's `TableLimits::default`).
-pub const MAX_ENGINES: usize = 256;
+/// At most this many devices found are listed (AnywayEngine's GetDevicesFound, paged). More
+/// are counted, up to `MAX_ENGINES_COUNTED`, and said by an alert while the list is short of them.
+pub const MAX_ENGINES: usize = 1024;
+/// The most devices the browser holds (its table's `max_devices`), counting this engine's own
+/// instance: past `MAX_ENGINES`, only for the count the alert gives.
+pub const MAX_ENGINES_COUNTED: usize = 2 * MAX_ENGINES;
 
 /// One AES70 device found by DNS-SD: where a controller reaches it. DNS-SD does not say which is
 /// an Anyway Route engine; a controller tells them by the device manager's model.
@@ -30,10 +34,9 @@ pub struct FoundEngine {
     pub caps: u32,
 }
 
-/// At most this many streams are listed.
-pub const MAX_STREAMS_SEEN: usize = 256;
 /// At most this many announcements are held (the send machine's bound, `MAX_ANNOUNCED`); a new
-/// one past it is not held until one held goes.
+/// one past it is not held until one held goes, and is counted (`StreamsSeen::refused`), so
+/// that the list never stops short unsaid. Every stream of the announcements held is listed.
 pub const MAX_ANNOUNCEMENTS_SEEN: usize = crate::send_state::MAX_ANNOUNCED;
 
 /// One stream the engine sees announced, as discovery reported it.
@@ -73,6 +76,10 @@ impl SeenStream {
 #[derive(Clone, Debug, Default)]
 pub struct StreamsSeen {
     by_key: BTreeMap<String, Vec<SeenStream>>,
+    /// The announcements not held for want of room, by key (at most `MAX_ANNOUNCEMENTS_SEEN`
+    /// of them), and whether more than that were refused.
+    refused: BTreeSet<String>,
+    refused_past: bool,
 }
 
 impl StreamsSeen {
@@ -90,6 +97,11 @@ impl StreamsSeen {
             return false;
         }
         if !self.by_key.contains_key(key) && self.by_key.len() >= MAX_ANNOUNCEMENTS_SEEN {
+            if self.refused.len() < MAX_ANNOUNCEMENTS_SEEN {
+                self.refused.insert(key.to_string());
+            } else if !self.refused.contains(key) {
+                self.refused_past = true;
+            }
             return false;
         }
         self.by_key.insert(key.to_string(), kept);
@@ -98,11 +110,32 @@ impl StreamsSeen {
 
     /// The announcement under `key` went. Returns whether it was held.
     pub fn withdrawn(&mut self, key: &str) -> bool {
-        self.by_key.remove(key).is_some()
+        let held = self.by_key.remove(key).is_some();
+        self.refused.remove(key);
+        if self.by_key.len() < MAX_ANNOUNCEMENTS_SEEN {
+            // Room: a refused one is held when it is next announced.
+            self.refused.clear();
+            self.refused_past = false;
+        }
+        held
     }
 
-    /// Every stream held, in the order of name, then host, then destination, at most
-    /// `MAX_STREAMS_SEEN`.
+    /// The announcements held; those heard and not held for want of room, each once (0 while
+    /// there is room); and whether there were more of those than are counted.
+    pub fn counts(&self) -> (usize, usize, bool) {
+        (self.by_key.len(), self.refused.len(), self.refused_past)
+    }
+
+    /// How many streams are held (as `list` would list them).
+    pub fn len(&self) -> usize {
+        self.by_key.values().map(Vec::len).sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_key.values().all(Vec::is_empty)
+    }
+
+    /// Every stream held, in the order of name, then host, then destination.
     pub fn list(&self) -> Vec<&SeenStream> {
         let mut all: Vec<&SeenStream> = self.by_key.values().flatten().collect();
         all.sort_by(|a, b| {
@@ -114,7 +147,6 @@ impl StreamsSeen {
                 b.session_id,
             ))
         });
-        all.truncate(MAX_STREAMS_SEEN);
         all
     }
 }
@@ -300,7 +332,7 @@ mod tests {
     }
 
     #[test]
-    fn the_list_and_the_announcements_held_are_bounded() {
+    fn the_announcements_held_are_bounded_and_those_past_it_counted() {
         let mut seen = StreamsSeen::default();
         for i in 0..MAX_ANNOUNCEMENTS_SEEN as u64 + 10 {
             let group = [239, 69, (i >> 8) as u8, i as u8];
@@ -310,11 +342,26 @@ mod tests {
             );
         }
         assert_eq!(seen.by_key.len(), MAX_ANNOUNCEMENTS_SEEN);
+        // Every stream held is listed, and those not held are counted, not dropped unsaid.
         let list = seen.list();
-        assert_eq!(list.len(), MAX_STREAMS_SEEN);
+        assert_eq!(list.len(), MAX_ANNOUNCEMENTS_SEEN);
         assert_eq!(list[0].name, "S00000");
-        // Room comes back when one goes.
+        assert_eq!(seen.counts(), (MAX_ANNOUNCEMENTS_SEEN, 10, false));
+        // Each refused announcement is counted once, however often it is heard again.
+        let i = MAX_ANNOUNCEMENTS_SEEN as u64;
+        seen.announced(
+            &format!("k{i}"),
+            vec![stream(
+                &format!("S{i:05}"),
+                [192, 0, 2, 1],
+                [239, 69, 4, 0],
+                i,
+            )],
+        );
+        assert_eq!(seen.counts(), (MAX_ANNOUNCEMENTS_SEEN, 10, false));
+        // Room comes back when one goes, and the count with it.
         assert!(seen.withdrawn("k0"));
+        assert_eq!(seen.counts(), (MAX_ANNOUNCEMENTS_SEEN - 1, 0, false));
         assert!(seen.announced(
             "new",
             vec![stream("New", [192, 0, 2, 1], [239, 69, 9, 9], 7)]

@@ -15,7 +15,9 @@ use crate::event_log::{EventLog, Kind, RouteChange, Source};
 use crate::health::{identity_text, AlertKind, Change, Health, LinkInput};
 use crate::history::History;
 use crate::ident::{new_session_id, new_uid, random_u64};
-use crate::network::{ClockState, FoundEngine, SeenStream, StreamsSeen, MAX_ENGINES};
+use crate::network::{
+    ClockState, FoundEngine, SeenStream, StreamsSeen, MAX_ENGINES, MAX_ENGINES_COUNTED,
+};
 use crate::patch::{
     check_sdp, check_text, Format, MapEntry, Patch, PatchError, SendStream, Subscription, MAX_TEXT,
     SEND_PORT,
@@ -770,7 +772,7 @@ impl Core {
         self.commit(unix_ms, copy)?;
         self.route_send(unix_ms, id, RouteChange::Added);
         self.upsert_send(now_ms, unix_ms, id);
-        self.notices.push(Notice::Sends);
+        self.sends_changed();
         Ok(id)
     }
 
@@ -782,7 +784,7 @@ impl Core {
         self.route(unix_ms, id, Source::Aes70, RouteChange::Removed, what);
         let acts = self.sends.remove(now_ms, id);
         self.apply_sends(unix_ms, acts);
-        self.notices.push(Notice::Sends);
+        self.sends_changed();
         Ok(())
     }
 
@@ -807,7 +809,7 @@ impl Core {
         self.commit(unix_ms, copy)?;
         self.route_send(unix_ms, id, what);
         self.upsert_send(now_ms, unix_ms, id);
-        self.notices.push(Notice::Sends);
+        self.sends_changed();
         Ok(())
     }
 
@@ -1029,7 +1031,7 @@ impl Core {
             for id in ids {
                 self.upsert_send(now_ms, unix_ms, id);
             }
-            self.notices.push(Notice::Sends);
+            self.sends_changed();
         }
         Ok(())
     }
@@ -1318,21 +1320,46 @@ impl Core {
 
     /// The streams of the announcement under `key` (all of them, as discovery found them):
     /// they replace what was held under it, for `streams_seen`.
-    pub fn seen_announced(&mut self, key: &str, streams: Vec<SeenStream>) {
+    pub fn seen_announced(&mut self, unix_ms: u64, key: &str, streams: Vec<SeenStream>) {
         if self.seen.announced(key, streams) {
-            self.notices.push(Notice::StreamsSeen);
+            self.seen_changed();
         }
+        self.seen_full(unix_ms);
     }
 
     /// The announcement under `key` was withdrawn or timed out.
-    pub fn seen_withdrawn(&mut self, key: &str) {
+    pub fn seen_withdrawn(&mut self, unix_ms: u64, key: &str) {
         if self.seen.withdrawn(key) {
-            self.notices.push(Notice::StreamsSeen);
+            self.seen_changed();
         }
+        self.seen_full(unix_ms);
     }
 
-    /// Every stream seen announced, in the order of name, host and destination, at most
-    /// `network::MAX_STREAMS_SEEN`, each with whether it is one of this engine's sends.
+    /// The streams seen changed, or the sends (a stream's own flag follows them): their
+    /// generation rises now, and controllers are told at the next pass.
+    fn seen_changed(&mut self) {
+        self.seen_generation = self.seen_generation.wrapping_add(1);
+        self.notices.push(Notice::StreamsSeen);
+    }
+
+    fn sends_changed(&mut self) {
+        self.seen_generation = self.seen_generation.wrapping_add(1);
+        self.notices.push(Notice::Sends);
+    }
+
+    /// The streams-seen alert stands while announcements are refused for want of room.
+    fn seen_full(&mut self, unix_ms: u64) {
+        let (held, refused, past) = self.seen.counts();
+        let more = if past { "more than " } else { "" };
+        let detail = format!("{held} announcements listed, the most; {more}{refused} more heard");
+        let (changes, moved) =
+            self.health
+                .hold(AlertKind::StreamsSeenFull, refused > 0, unix_ms, detail);
+        self.take_held(unix_ms, changes, moved);
+    }
+
+    /// Every stream seen announced, in the order of name, host and destination, each with
+    /// whether it is one of this engine's sends.
     pub fn streams_seen(&self) -> Vec<(SeenStream, bool)> {
         self.seen
             .list()
@@ -1341,13 +1368,62 @@ impl Core {
             .collect()
     }
 
-    /// The other AES70 devices found by DNS-SD, as the browser says them now (in name order),
-    /// at most `network::MAX_ENGINES`.
-    pub fn set_engines(&mut self, mut engines: Vec<FoundEngine>) {
+    /// One page of the streams seen, from `start`, at most `count`, and how many there are:
+    /// only the page is copied, and none to count them.
+    pub fn streams_seen_page(
+        &self,
+        start: usize,
+        count: usize,
+    ) -> (Vec<(SeenStream, bool)>, usize) {
+        let total = self.seen.len();
+        if count == 0 || start >= total {
+            return (Vec::new(), total);
+        }
+        let page = self
+            .seen
+            .list()
+            .into_iter()
+            .skip(start)
+            .take(count)
+            .map(|s| (s.clone(), s.is_one_of(&self.patch.sends)))
+            .collect();
+        (page, total)
+    }
+
+    /// The other AES70 devices found by DNS-SD, as the browser says them now (in name order).
+    /// The first `network::MAX_ENGINES` are listed; while more are found, an alert says how
+    /// many (at least, when the browser's table is full too).
+    pub fn set_engines(&mut self, unix_ms: u64, mut engines: Vec<FoundEngine>) {
+        let found = engines.len();
         engines.truncate(MAX_ENGINES);
         if engines != self.engines {
             self.engines = engines;
+            self.found_generation = self.found_generation.wrapping_add(1);
             self.notices.push(Notice::Engines);
+        }
+        let at_least = if found + 1 >= MAX_ENGINES_COUNTED {
+            "at least "
+        } else {
+            ""
+        };
+        let detail = format!("{at_least}{found} found, the first {MAX_ENGINES} listed");
+        let (changes, moved) = self.health.hold(
+            AlertKind::DevicesFoundFull,
+            found > MAX_ENGINES,
+            unix_ms,
+            detail,
+        );
+        self.take_held(unix_ms, changes, moved);
+    }
+
+    /// What `Health::hold` did: an alert raised or cleared is said; a count that moved in one
+    /// standing is told to controllers only.
+    fn take_held(&mut self, unix_ms: u64, changes: Vec<Change>, moved: bool) {
+        for change in changes {
+            self.take_change(unix_ms, change);
+        }
+        if moved {
+            self.notices.push(Notice::Alerts);
         }
     }
 
@@ -1383,18 +1459,7 @@ impl Core {
     }
 
     pub fn take_notices(&mut self) -> Vec<Notice> {
-        let notices = std::mem::take(&mut self.notices);
-        // A stream's own flag follows the sends.
-        if notices
-            .iter()
-            .any(|n| matches!(n, Notice::StreamsSeen | Notice::Sends))
-        {
-            self.seen_generation = self.seen_generation.wrapping_add(1);
-        }
-        if notices.iter().any(|n| matches!(n, Notice::Engines)) {
-            self.found_generation = self.found_generation.wrapping_add(1);
-        }
-        notices
+        std::mem::take(&mut self.notices)
     }
 
     /// Runs `edit` as made by `who` (a session's, from the face): its history lines and events

@@ -18,7 +18,7 @@ use anyway_control_discovery::net::{
     DeviceEvent, EngineError, SkipReason,
 };
 use anyway_control_discovery::{DeviceRecord, Transport};
-use anyway_route::core::network::{FoundEngine, MAX_ENGINES};
+use anyway_route::core::network::{FoundEngine, MAX_ENGINES_COUNTED};
 use tokio::sync::watch;
 
 /// How often the names announced are read again.
@@ -98,7 +98,10 @@ impl Dnssd {
         &self,
         told: impl FnMut(Vec<FoundEngine>, Origins) + Send + 'static,
     ) -> tokio::task::JoinHandle<()> {
-        let browser = DeviceBrowser::start(&self.engine, BrowseOptions::default());
+        // Room for more than are listed, so that the alert can say how many are not.
+        let mut options = BrowseOptions::default();
+        options.limits.max_devices = MAX_ENGINES_COUNTED;
+        let browser = DeviceBrowser::start(&self.engine, options);
         tokio::spawn(browse(
             browser,
             self.own.subscribe(),
@@ -283,7 +286,8 @@ fn comings_and_goings(before: &[FoundEngine], after: &[FoundEngine]) -> Vec<Stri
 }
 
 /// The devices held, in the order of name, but this engine's own instance (names that differ
-/// only in ASCII case are one, as anyway-control-discovery holds them), at most `MAX_ENGINES`.
+/// only in ASCII case are one, as anyway-control-discovery holds them): all of them; the core
+/// lists the first `MAX_ENGINES` and says how many more there are.
 pub fn engines(held: &BTreeMap<String, DeviceRecord>, own: Option<&str>) -> Vec<FoundEngine> {
     let mut list: Vec<FoundEngine> = held
         .values()
@@ -291,7 +295,6 @@ pub fn engines(held: &BTreeMap<String, DeviceRecord>, own: Option<&str>) -> Vec<
         .map(found_engine)
         .collect();
     list.sort();
-    list.truncate(MAX_ENGINES);
     list
 }
 
