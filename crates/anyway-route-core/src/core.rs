@@ -19,8 +19,8 @@ use crate::network::{
     ClockState, FoundEngine, SeenStream, StreamsSeen, MAX_ENGINES, MAX_ENGINES_COUNTED,
 };
 use crate::patch::{
-    check_sdp, check_text, Format, MapEntry, Patch, PatchError, SendStream, Subscription, MAX_TEXT,
-    SEND_PORT,
+    check_sdp, check_text, ClockPin, Format, MapEntry, Patch, PatchError, SendStream, Subscription,
+    MAX_TEXT, SEND_PORT,
 };
 use crate::resolve::{Action, Fine, Report, Resolver, Sighting, State};
 use crate::send_state::{
@@ -982,6 +982,25 @@ impl Core {
             0,
             format!("the engine is now named \"{name}\" (was \"{old}\"); saved"),
         );
+        Ok(())
+    }
+
+    /// The engine's clock role (auto, or pinned primary or backup): saved, with a history line
+    /// and an event ([`Kind::ClockRoleSet`]), and controllers told of the clock. The same role
+    /// again changes nothing. Refused, changing nothing, when the patch is pinned or the save
+    /// fails. The engine applies it to its clock at its next pass.
+    pub fn set_clock_pin(&mut self, unix_ms: u64, pin: ClockPin) -> Result<(), Refused> {
+        let from = self.patch.clock_role;
+        if pin == from {
+            return Ok(());
+        }
+        let mut copy = self.patch.clone();
+        copy.clock_role = pin;
+        self.commit(unix_ms, copy)?;
+        let kind = Kind::ClockRoleSet { from, to: pin };
+        self.say(unix_ms, 0, format!("{}; saved", kind.text()));
+        self.log(unix_ms, 0, Source::Aes70, kind);
+        self.notices.push(Notice::Clock);
         Ok(())
     }
 

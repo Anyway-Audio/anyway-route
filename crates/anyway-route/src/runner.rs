@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyway_route_core::dropouts::Sample;
+use anyway_route_core::patch::ClockPin;
 use anyway_route_core::resolve::{Action, PathState, Report, SecondPath, StreamClockWhy};
 use anyway_stream::net::local_now_ns;
 use anyway_stream::playout::Playout;
@@ -28,6 +29,17 @@ use anyway_stream::resample::TAPS;
 use anyway_stream_audio::{AddError, FeedConfig, FeedId, PlayerStats};
 
 use crate::sink::Sink;
+
+/// How a domain's clock is started: following only (`None`), or serving in a clock role.
+pub fn ptp_config(domain: u8, role: Option<ClockPin>) -> PtpConfig {
+    match role {
+        None => PtpConfig::follow(domain),
+        Some(pin) => match pin.priority1() {
+            None => PtpConfig::serve_by_quality(domain),
+            Some(priority1) => PtpConfig::prefer(domain, priority1),
+        },
+    }
+}
 
 /// Starts a PTP clock on an interface: `PtpService::start_with`, except in tests.
 pub type PtpStart = Box<dyn Fn(Ipv4Addr, PtpConfig) -> std::io::Result<PtpService> + Send>;
@@ -95,13 +107,15 @@ pub struct Runner {
     /// Why there is no sink.
     device_error: Option<String>,
     held: BTreeMap<u32, Held>,
-    /// One per domain, started by the first join or send that names it, with whether it may
-    /// serve. Kept while the runner lives, except one whose serving no longer matches
-    /// `serve` and that nothing else holds (see keep_serving).
-    ptp: BTreeMap<u8, (Arc<PtpService>, bool)>,
-    /// The domain whose clock may serve when no other master is heard: the sends', while
-    /// the engine has an enabled send timed by PTP. Every other domain follows only.
+    /// One per domain, started by the first join or send that names it, with the role it
+    /// serves in (None: it follows only). Kept while the runner lives, except one whose role
+    /// no longer matches `serve` and `pin` and that nothing else holds (see keep_serving).
+    ptp: BTreeMap<u8, (Arc<PtpService>, Option<ClockPin>)>,
+    /// The domain whose clock may serve: the sends', while the engine has an enabled send
+    /// timed by PTP or a pinned clock role. Every other domain follows only.
     serve: Option<u8>,
+    /// The clock role the serving domain's clock is started in (see set_clock_pin).
+    pin: ClockPin,
     /// False: no clock serves, whatever keep_serving says (`--no-serve`).
     may_serve: bool,
     /// The engine's PTP domain, for streams that name traceable time and no domain.
@@ -609,6 +623,7 @@ impl Runner {
             held: BTreeMap::new(),
             ptp: BTreeMap::new(),
             serve: None,
+            pin: ClockPin::Auto,
             may_serve: true,
             domain: 0,
             ptp_start: Box::new(PtpService::start_with),
@@ -675,39 +690,54 @@ impl Runner {
 
     /// The PTP service of a domain, started if this is the first join or send to name it. The
     /// receive side and the send side share it. The domain `keep_serving` names is started to
-    /// serve as a clock of last resort when no other master is heard, on a wired link only
-    /// (`PtpConfig::serve_if_alone`: priority 255, so any other master outranks it); every
-    /// other domain is started to follow only.
+    /// serve in the clock role `set_clock_pin` gave, on a wired link only: automatic serves by
+    /// its true quality (`PtpConfig::serve_by_quality`: priority1 250, behind any clock at a
+    /// lower priority1, ahead of clocks of last resort); pinned primary and backup serve by
+    /// preference at priority1 1 and 2 (`PtpConfig::prefer`), ahead of every clock left
+    /// automatic. Every other domain is started to follow only.
     pub fn ptp_service(&mut self, domain: u8) -> Result<Arc<PtpService>, String> {
         if let Some((service, _)) = self.ptp.get(&domain) {
             return Ok(service.clone());
         }
-        let serves = self.serve == Some(domain);
-        let config = if serves {
-            PtpConfig::serve_if_alone(domain)
-        } else {
-            PtpConfig::follow(domain)
-        };
+        let role = (self.serve == Some(domain)).then_some(self.pin);
+        let config = ptp_config(domain, role);
         let service = (self.ptp_start)(self.interface, config)
             .map_err(|e| format!("PTP in domain {domain} could not start: {e}"))?;
         let service = Arc::new(service);
-        self.ptp.insert(domain, (service.clone(), serves));
+        self.ptp.insert(domain, (service.clone(), role));
         Ok(service)
     }
 
-    /// Which domain's clock may serve when alone (None: none may), told at every pass. A
-    /// service started the other way is stopped once nothing uses it (no join of its domain is
-    /// held and no send is timed by it), and is started again as asked by the next join or send
-    /// that needs it. While something uses it, it runs on as it was started: a send enabled
-    /// while a stream of its domain is received serves only once no join of that domain is
-    /// held at a pass (or the engine restarts).
+    /// Which domain's clock may serve (None: none may), told at every pass. A service started
+    /// another way (following only, or in another role) is stopped once nothing uses it (no
+    /// join of its domain is held and no send is timed by it), and is started again as asked by
+    /// the next join or send that needs it. While something uses it, it runs on as it was
+    /// started: a send enabled while a stream of its domain is received serves only once no
+    /// join of that domain is held at a pass (or the engine restarts); so does a clock role
+    /// changed meanwhile, which the clock's own dataset shows until then.
     pub fn keep_serving(&mut self, domain: Option<u8>) {
         let domain = domain.filter(|_| self.may_serve);
         self.serve = domain;
+        let pin = self.pin;
         let joined: Vec<u8> = self.held.values().filter_map(|h| h.domain).collect();
-        self.ptp.retain(|d, (service, serves)| {
-            *serves == (domain == Some(*d)) || Arc::strong_count(service) > 1 || joined.contains(d)
+        self.ptp.retain(|d, (service, role)| {
+            *role == (domain == Some(*d)).then_some(pin)
+                || Arc::strong_count(service) > 1
+                || joined.contains(d)
         });
+    }
+
+    /// The clock role the serving domain's clock is started in, from the patch; told at every
+    /// pass, before keep_serving, which restarts a clock started in another role once nothing
+    /// uses it.
+    pub fn set_clock_pin(&mut self, pin: ClockPin) {
+        self.pin = pin;
+    }
+
+    /// The clock role the running service of `domain` was started in: None when it follows
+    /// only or none runs.
+    pub fn running_role(&self, domain: u8) -> Option<ClockPin> {
+        self.ptp.get(&domain).and_then(|(_, role)| *role)
     }
 
     /// Whether any clock may serve (false: `--no-serve`, every clock follows only). Set before
@@ -2285,7 +2315,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_clock_that_serves_is_paradisos_clock_of_last_resort_and_nothing_more() {
+    fn the_clock_that_serves_by_default_serves_by_its_true_quality() {
         let sink = TestSink::new(2, RATE);
         let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
         let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2293,15 +2323,14 @@ pub(crate) mod tests {
         runner.keep_serving(Some(0));
         assert!(runner.ptp_service(0).is_err());
         let config = asked.lock().unwrap()[0];
-        // Serve only when no other master is heard, on a wired link: never a preferred
-        // master (Serve::Prefer, or the older PtpOptions with grandmaster set).
-        assert_eq!(config.serve, Serve::IfAlone);
+        // Automatic: by its true quality at a computer's priority1 (F19), on a wired link.
+        assert_eq!(config.serve, Serve::ByQuality);
         assert_eq!(config.domain, 0);
         // No identity of its own (one unique to the run), and no time of its own.
         assert!(config.identity.is_none() && config.own_time.is_none());
-        // What Paradiso runs for IfAlone is ClockConfig::last_resort (its docs; the mapping
-        // itself is private to the service): priority1 and priority2 255, behind any clock.
-        let last = anyway_stream::ordinary_clock::ClockConfig::last_resort(
+        // What Anyway Stream runs for ByQuality is ClockConfig::by_quality: priority1 250,
+        // behind a Dante unit's 249 and the default 128, ahead of a clock of last resort.
+        let by_quality = anyway_stream::ordinary_clock::ClockConfig::by_quality(
             0,
             anyway_stream::proto::ptp::PortIdentity {
                 clock: ClockIdentity([0; 8]),
@@ -2309,8 +2338,53 @@ pub(crate) mod tests {
             },
             false,
         );
-        assert_eq!((last.priority1, last.priority2), (255, 255));
-        assert_eq!(anyway_stream::ordinary_clock::LAST_RESORT_PRIORITY, 255);
+        assert_eq!((by_quality.priority1, by_quality.priority2), (250, 128));
+        assert_eq!(
+            anyway_stream::ordinary_clock::COMPUTER_PRIORITY1,
+            anyway_route_core::control::host::ENGINE_PRIORITY1
+        );
+    }
+
+    #[test]
+    fn a_pinned_clock_serves_by_preference_at_its_roles_priority1() {
+        assert_eq!(ptp_config(4, None).serve, Serve::Never);
+        assert_eq!(ptp_config(4, Some(ClockPin::Auto)).serve, Serve::ByQuality);
+        assert_eq!(
+            ptp_config(4, Some(ClockPin::Primary)).serve,
+            Serve::Prefer { priority1: 1 }
+        );
+        assert_eq!(
+            ptp_config(4, Some(ClockPin::Backup)).serve,
+            Serve::Prefer { priority1: 2 }
+        );
+        assert_eq!(ptp_config(4, Some(ClockPin::Backup)).domain, 4);
+    }
+
+    #[test]
+    fn a_clock_role_changed_restarts_the_clock_once_nothing_holds_it() {
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        runner.set_ptp_start(recording_ptp(asked.clone()));
+        runner.set_clock_pin(ClockPin::Primary);
+        runner.keep_serving(Some(0));
+        assert!(runner.ptp_service(0).is_err());
+        runner.set_clock_pin(ClockPin::Backup);
+        runner.keep_serving(Some(0));
+        assert!(runner.ptp_service(0).is_err());
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [
+                (0, Serve::Prefer { priority1: 1 }),
+                (0, Serve::Prefer { priority1: 2 })
+            ]
+        );
+        // With serving off, a pin changes nothing: it follows.
+        runner.set_may_serve(false);
+        runner.keep_serving(Some(0));
+        assert!(runner.ptp_service(0).is_err());
+        assert_eq!(asked.lock().unwrap()[2], (0, Serve::Never));
+        assert_eq!(runner.running_role(0), None);
     }
 
     #[test]
@@ -2343,7 +2417,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_send_domain_may_serve_when_alone_and_every_other_domain_follows() {
+    fn the_send_domain_may_serve_and_every_other_domain_follows() {
         let sink = TestSink::new(2, RATE);
         let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
         let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2359,7 +2433,7 @@ pub(crate) mod tests {
             *asked.lock().unwrap(),
             [
                 (0, Serve::Never),
-                (0, Serve::IfAlone),
+                (0, Serve::ByQuality),
                 (5, Serve::Never),
                 (0, Serve::Never)
             ]

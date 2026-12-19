@@ -684,3 +684,43 @@ test("a member the device answers it does not have is not asked again until it r
   assert.ok(rawOf(fake, M.alerts).length > 1);
   peer.close();
 });
+
+test("a clock role is set with SetClockSettings, and the engine holding it is set to automatic first", async () => {
+  const { net, peer, fake } = liveNetwork();
+  const clock = (priority1) => ({ domain: 0, settings: { priority1, priority2: 128, neverLead: false } });
+  peer.clock = clock(250);
+  // Another engine the page sees, pinned primary now.
+  const { peer: other, fake: otherFake } = livePeer();
+  other.clock = clock(1);
+  net.peers.set("ws://other/", other);
+  const setOn = (f) => f.raw.filter((r) => r.ono === DEVICE && r.level === 3 && r.index === 7);
+  const done = net.setClockRole(peer.key, "primary");
+  await flush();
+  // The old primary first: automatic (250), its domain and priority2 kept.
+  const first = setOn(otherFake);
+  assert.deepEqual(first.map((r) => [r.count, r.bytes]), [[4, [0, 250, 128, 0]]]);
+  assert.equal(setOn(fake).length, 0, "the new primary waits for the old one to let go");
+  otherFake.push({ type: "answer", request: first[0].id, ok: true, bytes: [] });
+  other.drive();
+  await flush();
+  const second = setOn(fake);
+  assert.deepEqual(second.map((r) => r.bytes), [[0, 1, 128, 0]]);
+  const before = rawOf(fake, M.clock).length;
+  fake.push({ type: "answer", request: second[0].id, ok: true, bytes: [] });
+  peer.drive();
+  await done;
+  // The clock is read again once kept.
+  assert.equal(rawOf(fake, M.clock).length, before + 1);
+
+  // A refusal is said, and nothing more is asked.
+  peer.clock = clock(250);
+  other.clock = clock(250);
+  const refused = net.setClockRole(peer.key, "backup");
+  await flush();
+  const third = setOn(fake).at(-1);
+  assert.deepEqual(third.bytes, [0, 2, 128, 0]);
+  fake.push({ type: "answer", request: third.id, ok: false, error: "ParameterOutOfRange" });
+  peer.drive();
+  await assert.rejects(refused, /ParameterOutOfRange/);
+  await assert.rejects(net.setClockRole(peer.key, "leader"), /no clock role/);
+});

@@ -640,6 +640,157 @@ export function clockRows(clock, reachable = true, reported = true) {
 }
 
 /**
+ * The clock roles an engine keeps, as the priority1 SetClockSettings takes
+ * and GetClock's settings give: pinned primary 1, pinned backup 2, and
+ * automatic (by quality) the engine's own 250. Anyway Route's patch.rs and
+ * the design note (aes-coordination notes/clock-ranking-design.md) say why.
+ */
+export const CLOCK_ROLE = Object.freeze({ primary: 1, backup: 2, auto: 250 });
+
+/** The role an engine's clock settings keep: "primary", "backup" or "auto". */
+export function clockRole(clock) {
+  const p = clock && clock.settings ? clock.settings.priority1 : null;
+  return p === CLOCK_ROLE.primary ? "primary" : p === CLOCK_ROLE.backup ? "backup" : "auto";
+}
+
+const ROLE_WORDS = { primary: "pinned primary", backup: "pinned backup", auto: "automatic (by quality)" };
+
+/** Audinate's OUI, which a Dante device's clock identity starts with. */
+const DANTE_OUI = "00-1D-C1";
+
+/** How a person sets a clock Anyway cannot set, by its identity. */
+export function handSetHint(identity) {
+  return identity.toUpperCase().startsWith(DANTE_OUI)
+    ? "a Dante device: Anyway cannot set it. To pin it, make it Preferred Leader in Dante Controller."
+    : "not an Anyway engine: Anyway cannot set it. Set its priority1 by hand (the Anyway grandmaster appliance: PTP_PRIORITY1 in its site.env, 1 for primary, 2 for backup).";
+}
+
+/**
+ * Every clock the page knows of, ranked as the best master clock algorithm
+ * ranks them (IEEE 1588-2019 9.3.4: priority1, class, accuracy, variance,
+ * priority2, identity; lower wins): each reachable engine's own dataset
+ * (one that only follows has none and is not ranked), and each leader an
+ * engine follows that is not an engine (its priority2 is not in the clock
+ * property, so it ranks after an equal clock whose priority2 is known).
+ * Gives `{ ranked: [{identity, engineKey, name, p1, rank}], byEngine:
+ * Map(key -> rank), total, others: [{identity, rank, quality, hint}],
+ * warnings: Map(key -> [text]) }`. Only clocks some engine sees are here:
+ * a clock no engine hears is not.
+ */
+export function clockRanking(engines) {
+  const all = new Map();
+  for (const p of engines) {
+    const c = p.clock;
+    if (!c || !p.reachable) continue;
+    if ((c.known & KNOWN.ownDataset) !== 0 && (c.known & KNOWN.ownIdentity) !== 0) {
+      const o = c.own;
+      all.set(o.identity, {
+        identity: o.identity,
+        engineKey: p.key,
+        name: engineName(p),
+        tuple: [o.priority1, o.clockClass, o.accuracy, o.variance, o.priority2],
+        quality: o,
+      });
+    }
+  }
+  for (const p of engines) {
+    const c = p.clock;
+    if (!c || !p.reachable || c.role !== 2) continue;
+    const both = KNOWN.leaderIdentity | KNOWN.leaderQuality;
+    if ((c.known & both) !== both || all.has(c.leader.identity)) continue;
+    const l = c.leader;
+    all.set(l.identity, {
+      identity: l.identity,
+      engineKey: null,
+      name: l.identity,
+      tuple: [l.priority1, l.clockClass, l.accuracy, l.variance, 256],
+      quality: l,
+    });
+  }
+  const ranked = [...all.values()].sort((a, b) => {
+    for (let i = 0; i < a.tuple.length; i++) if (a.tuple[i] !== b.tuple[i]) return a.tuple[i] - b.tuple[i];
+    return a.identity < b.identity ? -1 : a.identity > b.identity ? 1 : 0;
+  });
+  ranked.forEach((r, i) => (r.rank = i + 1));
+  const byEngine = new Map(ranked.filter((r) => r.engineKey !== null).map((r) => [r.engineKey, r.rank]));
+  const others = ranked
+    .filter((r) => r.engineKey === null)
+    .map((r) => ({ identity: r.identity, rank: r.rank, quality: r.quality, hint: handSetHint(r.identity) }));
+  const warnings = new Map();
+  const warn = (key, text) => warnings.set(key, [...(warnings.get(key) ?? []), text]);
+  for (const role of ["primary", "backup"]) {
+    const pinned = engines.filter((p) => p.reachable && p.clock && clockRole(p.clock) === role);
+    if (pinned.length > 1) {
+      const names = pinned.map(engineName).join(" and ");
+      for (const p of pinned) {
+        warn(p.key, `${names} are both pinned ${role}: the better quality, then the lower identity, wins. Set one to another role.`);
+      }
+    }
+  }
+  for (const o of others) {
+    if (o.quality.priority1 > CLOCK_ROLE.backup) continue;
+    for (const p of engines) {
+      if (p.reachable && p.clock && clockRole(p.clock) !== "auto") {
+        warn(p.key, `${o.identity} announces priority1 ${o.quality.priority1}, as a pinned clock does: it ranks with the pins by its quality. ${o.hint}`);
+      }
+    }
+  }
+  return { ranked, byEngine, total: ranked.length, others, warnings };
+}
+
+/**
+ * An engine's clock role and rank, as rows to add under its clock: the role
+ * kept (and the priority1 in force, if its clock has not taken the role
+ * yet), its rank among the clocks the page knows of, its true quality, and
+ * any warning (two pins of one role; another clock announcing a pin's
+ * priority1).
+ */
+export function clockRankRows(p, ranking) {
+  const c = p.clock;
+  if (!c || !p.reachable) return [];
+  const role = clockRole(c);
+  const ownKnown = (c.known & KNOWN.ownDataset) !== 0;
+  let roleText = ROLE_WORDS[role];
+  if (ownKnown && c.own.priority1 !== c.settings.priority1) {
+    roleText += `; its clock still announces priority1 ${c.own.priority1}, until it next starts`;
+  }
+  const rank = ranking.byEngine.get(p.key);
+  const rows = [
+    { label: "Role", value: roleText },
+    {
+      label: "Rank",
+      value: rank === undefined ? "unknown (its clock only follows, or has not said its own)" : `${rank} of ${ranking.total} clocks seen`,
+    },
+    {
+      label: "Quality",
+      value: ownKnown
+        ? `class ${c.own.clockClass}, accuracy ${hex(c.own.accuracy, 2)}, variance ${hex(c.own.variance, 4)} (priority1 ${c.own.priority1}, priority2 ${c.own.priority2})`
+        : "unknown",
+    },
+  ];
+  for (const w of ranking.warnings.get(p.key) ?? []) rows.push({ label: "Warning", value: w });
+  return rows;
+}
+
+/** A clock the page sees but cannot set (no engine's), as an entry of the clock list. */
+export function otherClockItem(o) {
+  const q = o.quality;
+  return {
+    key: `clock:${o.identity}`,
+    name: `Other clock ${o.identity}`,
+    settable: false,
+    rows: [
+      { label: "Rank", value: `${o.rank}` },
+      {
+        label: "Quality",
+        value: `class ${q.clockClass}, accuracy ${hex(q.accuracy, 2)}, variance ${hex(q.variance, 4)} (priority1 ${q.priority1})`,
+      },
+      { label: "Set by", value: o.hint },
+    ],
+  };
+}
+
+/**
  * A computer's clock health (GetHealth), as rows to add under its clock:
  * the path delay now, the jitter's range over the last minute, and the
  * leader's changes since the engine started.
@@ -1032,7 +1183,9 @@ export function sourceKey(name, destination) {
  * - `players`: every peer that is an Anyway device, with its status;
  * - `wires`: one per player and source it plays, of the player's status
  *   `kind`: a player that is not playing has no "playing" wire;
- * - `clocks`: each engine's clock rows, its clock's health after them;
+ * - `clocks`: each engine's clock rows, its role, rank and quality, its clock's health after
+ *   them (`settable`: the page can set its role); then each clock an engine follows that is
+ *   no engine's, ranked, with how to set it by hand (`clockRanking`);
  * - `alerts`: every engine's alerts, fail first (`alertList`);
  * - `events`: the newest events of all the engines (`eventList`);
  * - `others`: AES70 devices found that are not Anyway devices (no AnywayDevice object).
@@ -1166,11 +1319,15 @@ export function buildView(peers) {
     (a, b) => a.name.localeCompare(b.name) || a.destination.localeCompare(b.destination),
   );
   players.sort((a, b) => Number(b.served) - Number(a.served) || a.name.localeCompare(b.name));
+  const ranking = clockRanking(engines);
   const clocks = engines.map((p) => ({
     key: p.key,
     name: engineName(p),
+    settable: p.reachable && p.clock !== null && p.clock !== undefined && p.hasEngine !== false,
+    role: p.clock ? clockRole(p.clock) : "auto",
     rows: [
       ...clockRows(p.clock, p.reachable, !(p.unsupported ?? []).includes("clock")),
+      ...clockRankRows(p, ranking),
       // The health is an engine's (AnywayEngine): a device without one shows none.
       ...(p.hasEngine === false
         ? []
@@ -1178,6 +1335,8 @@ export function buildView(peers) {
     ],
   }));
   clocks.sort((a, b) => a.name.localeCompare(b.name));
+  // The clocks no engine is (a Dante unit, the grandmaster appliance), after the engines'.
+  clocks.push(...ranking.others.map(otherClockItem));
   const others = list
     .filter((p) => p.isAnyway === false)
     .map((p) => ({ key: p.key, name: (p.identity && (p.identity.name || p.identity.model)) || p.key }));
@@ -1966,6 +2125,35 @@ export class Peer {
     });
   }
 
+  /**
+   * AnywayDevice SetClockSettings (method 3.7): domain, priority1, priority2, never lead.
+   * Resolves when the engine has kept it; the clock is read again then.
+   */
+  setClockSettings(domain, priority1, priority2, neverLead) {
+    return new Promise((resolve, reject) => {
+      if (this.device === null || !this.reachable) {
+        reject(new Error("the page cannot reach that engine now"));
+        return;
+      }
+      const bytes = new Uint8Array([domain, priority1, priority2, neverLead ? 1 : 0]);
+      let r;
+      try {
+        r = this.engine.callRaw(this.device, 3, 7, 4, bytes, this.now());
+      } catch (err) {
+        reject(err);
+        return;
+      }
+      this.answers.set(r, {
+        resolve: (c) => {
+          this.readMember("clock");
+          resolve(c);
+        },
+        reject,
+      });
+      this.kick();
+    });
+  }
+
   /** After a hidden tab is shown again: what is due, and a retry at once if waiting. */
   wake() {
     if (this.closedForGood) return;
@@ -2182,6 +2370,28 @@ export class Network {
     const peer = this.peer(playerKey);
     if (!peer || !peer.reachable) return Promise.reject(new Error("the page cannot reach that player now"));
     return this.run(peer, (snap) => orphanPlan(snap, ids), "removing subscriptions that play on no output");
+  }
+
+  /**
+   * Sets engine `key`'s clock role ("auto", "primary" or "backup"). One primary and one backup:
+   * an engine this page sees holding the role asked is set to automatic first, so the two
+   * never both hold it (a controller elsewhere could still make two; the page warns of that).
+   */
+  async setClockRole(key, role) {
+    const peer = this.peer(key);
+    if (!peer || !peer.reachable || !peer.clock) throw new Error("the page cannot reach that engine now");
+    if (!(role in CLOCK_ROLE)) throw new Error(`no clock role ${role}`);
+    const settings = (p, priority1) =>
+      p.setClockSettings(p.clock.domain, priority1, p.clock.settings.priority2, p.clock.settings.neverLead);
+    if (role !== "auto") {
+      for (const other of this.peers.values()) {
+        if (other !== peer && other.reachable && other.clock && clockRole(other.clock) === role) {
+          await settings(other, CLOCK_ROLE.auto);
+        }
+      }
+    }
+    await settings(peer, CLOCK_ROLE[role]);
+    this.onChange();
   }
 
   /** Stops player `playerKey` playing the source named `name`. */
@@ -2449,11 +2659,25 @@ function start() {
   function makeClock(item) {
     const li = ui.clockTemplate.content.firstElementChild.cloneNode(true);
     li.dataset.key = item.key;
+    const select = li.querySelector(".role select");
+    select.addEventListener("change", () => {
+      const name = li.querySelector(".name").textContent;
+      const role = select.value;
+      say(`Setting ${name}'s clock role…`);
+      network
+        .setClockRole(li.dataset.key, role)
+        .then(() => say(`${name}'s clock role is kept.`))
+        .catch((err) => say(`Not set: ${refusalText(err && err.message)}.`));
+    });
     return li;
   }
 
   function updateClock(li, c) {
     text(li.querySelector(".name"), c.name);
+    const label = li.querySelector(".role");
+    label.hidden = !c.settable;
+    const select = label.querySelector("select");
+    if (c.settable && document.activeElement !== select) select.value = c.role;
     const dl = li.querySelector("dl");
     while (dl.children.length < c.rows.length * 2) {
       dl.append(document.createElement("dt"), document.createElement("dd"));

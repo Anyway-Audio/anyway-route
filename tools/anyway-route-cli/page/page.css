@@ -566,3 +566,14 @@ dialog p {
     transition: border-color 0.15s;
   }
 }
+
+.clock .role:not([hidden]) {
+  display: block;
+  margin: 0.2rem 0 0.4rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.clock .role select {
+  margin-left: 0.4rem;
+}

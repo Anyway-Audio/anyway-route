@@ -18,7 +18,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyway_route_core::core::{lock, Core, Shared};
-use anyway_route_core::network::{ClockQuality, ClockRole, ClockState, SeenStream, Timestamping};
+use anyway_route_core::network::{
+    ClockQuality, ClockRole, ClockState, Dataset, SeenStream, Timestamping,
+};
 use anyway_route_core::resolve::{Action, Sighting, RETRY_MS};
 use anyway_route_core::send_state::{
     Announced, ClockChange, Close, LinkKind, PtpState, SendAction, SendClock, SendReport,
@@ -69,8 +71,8 @@ pub fn send_link(interface: Ipv4Addr, kind: net::LinkKind) -> LinkKind {
 }
 
 /// What the clock service says of PTP, as the send machine takes it. While the engine has an
-/// enabled send timed by PTP, the send domain's service may serve as a clock of last resort
-/// (`PtpConfig::serve_if_alone`: priority 255, on a wired link only) when it hears no other
+/// enabled send timed by PTP or a pinned clock role, the send domain's service may serve (by its
+/// true quality, or pinned at priority1 1 or 2; on a wired link only) when it hears no better
 /// master: it is then Master, which is Serving here. Otherwise it follows a locked master, or
 /// has no lock (listening, or following without a lock yet).
 pub fn send_ptp_state(role: Role, locked: bool) -> PtpState {
@@ -261,20 +263,48 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
     flush(core, &mut streams, &mut seen, &mut sighting);
 }
 
-/// The engine's clock in `domain`, from its running PTP service (Anyway Stream's `status`).
-/// What that does not give stays unknown: the own dataset (`PtpService::advertised`, in a later
-/// Anyway Stream), the offset to the leader and the measured steadiness.
+/// The engine's clock in `domain`, from its running PTP service (Anyway Stream's `status`), with
+/// the dataset it announces when it serves (`PtpService::advertised`: its priorities and its
+/// true quality; none for a clock that only follows). What that does not give stays unknown:
+/// the offset to the leader and the measured steadiness.
 pub fn clock_state(domain: u8, service: Option<&PtpService>) -> ClockState {
     let Some(service) = service else {
         return ClockState::none(domain);
     };
     let status = service.status();
-    clock_from(
+    let mut state = clock_from(
         domain,
         (status.role, status.locked(), status.identity),
         status.follower.announce.as_ref(),
         (status.follower.jitter_ns, status.follower.path_delay_ns),
-    )
+    );
+    state.own_dataset = service.advertised().map(|a| {
+        own_dataset(
+            (a.priority1, a.priority2),
+            (
+                a.quality.clock_class,
+                a.quality.clock_accuracy,
+                a.quality.offset_scaled_log_variance,
+            ),
+        )
+    });
+    state
+}
+
+/// The dataset a clock announces: (priority1, priority2) and (class, accuracy, variance).
+fn own_dataset(
+    (priority1, priority2): (u8, u8),
+    (class, accuracy, variance): (u8, u8, u16),
+) -> Dataset {
+    Dataset {
+        quality: ClockQuality {
+            priority1,
+            class,
+            accuracy,
+            variance,
+        },
+        priority2,
+    }
 }
 
 /// `clock_state`'s reading of a status: the role, whether it is locked and this clock's
@@ -735,24 +765,34 @@ impl Pass {
         self.check_send_clock(due);
     }
 
-    /// The clock of the send domain: its service is started, to serve when alone, once the patch
-    /// holds an enabled send (tried again every RETRY_MS), and what it says goes to the core when
-    /// it changes. A new grandmaster followed is a slew to the sends.
+    /// The clock of the send domain: its service is started, to serve in the patch's clock
+    /// role, once the patch holds an enabled send or a pinned role (tried again every
+    /// RETRY_MS), and what it says goes to the core when it changes. A new grandmaster followed
+    /// is a slew to the sends.
     fn check_send_clock(&mut self, due: bool) {
-        // The send domain's clock may serve when alone only while a send is enabled; with the
-        // sends on the engine's own clock (`--send-own-clock`), or none enabled, every clock
-        // the engine runs follows only.
+        // The send domain's clock may serve only while a send is enabled or the clock is pinned
+        // (primary or backup: it is to lead, sends or not); with the sends on the engine's own
+        // clock (`--send-own-clock`), or neither, every clock the engine runs follows only.
         let SendClock::Ptp { domain } = self.options.sends.clock else {
             self.runner.keep_serving(None);
             return;
         };
-        let enabled = lock(&self.core).patch().sends.iter().any(|s| s.enabled);
-        if !enabled {
+        let (enabled, pin) = {
+            let core = lock(&self.core);
+            let patch = core.patch();
+            (patch.sends.iter().any(|s| s.enabled), patch.clock_role)
+        };
+        let serves = enabled || !pin.is_auto();
+        if !serves {
             // Let go, so that the runner can stop a clock started to serve.
             self.send_ptp = None;
         }
-        self.runner.keep_serving(enabled.then_some(domain));
-        if self.send_ptp.is_none() && due && enabled {
+        // A role changed while the clock runs and something holds it (this, a send, a join)
+        // takes effect when it is next started: Anyway Stream 0.1.0-beta.4 cannot change a
+        // running clock's priority1. The clock's own dataset shows the priority1 in force.
+        self.runner.set_clock_pin(pin);
+        self.runner.keep_serving(serves.then_some(domain));
+        if self.send_ptp.is_none() && due && serves {
             match self.runner.ptp_service(domain) {
                 Ok(service) => self.send_ptp = Some(service),
                 Err(why) => {
@@ -1073,7 +1113,7 @@ mod tests {
     use std::path::PathBuf;
 
     use anyway_route_core::core::Core;
-    use anyway_route_core::patch::{MapEntry, PathEntry, Subscription};
+    use anyway_route_core::patch::{ClockPin, MapEntry, PathEntry, Subscription};
     use anyway_route_core::resolve::{Fine, Report};
     use anyway_route_core::store::Store;
     use anyway_stream::browse::StreamEvent;
@@ -1458,7 +1498,7 @@ mod tests {
                 following.steadiness
             ),
             (None, None, None),
-            "not given by Anyway Stream yet"
+            "not read from the status: the own dataset comes from the service"
         );
 
         let locking = clock_from(
@@ -1489,6 +1529,19 @@ mod tests {
         assert_eq!((alone.leader, alone.leader_quality), (None, None));
 
         assert_eq!(clock_state(7, None), ClockState::none(7));
+        // A computer serving by quality, as Anyway Stream advertises it.
+        assert_eq!(
+            own_dataset((250, 128), (248, 0xfe, 0xffff)),
+            Dataset {
+                quality: ClockQuality {
+                    priority1: 250,
+                    class: 248,
+                    accuracy: 0xfe,
+                    variance: 0xffff
+                },
+                priority2: 128
+            }
+        );
     }
 
     #[test]
@@ -1864,21 +1917,21 @@ mod tests {
     }
 
     #[test]
-    fn an_enabled_send_timed_by_ptp_serves_its_domain_when_alone() {
+    fn an_enabled_send_timed_by_ptp_serves_its_domain_by_quality() {
         let rules = SendRules {
             allow_wifi: false,
             clock: SendClock::Ptp { domain: 0 },
         };
         let (mut fake, asked) = recording("serve-if-alone", rules);
         fake.pass();
-        assert_eq!(asked.lock().unwrap().first(), Some(&(0, Serve::IfAlone)));
+        assert_eq!(asked.lock().unwrap().first(), Some(&(0, Serve::ByQuality)));
         // A receive in that domain shares the clock the sends asked for.
         assert!(fake.pass.runner.ptp_service(0).is_err());
         assert!(asked
             .lock()
             .unwrap()
             .iter()
-            .all(|a| *a == (0, Serve::IfAlone)));
+            .all(|a| *a == (0, Serve::ByQuality)));
         // With no enabled send the engine only receives, and follows.
         let now = fake.pass.now_ms();
         lock(&fake.pass.core)
@@ -1891,6 +1944,42 @@ mod tests {
         assert!(
             asked.lock().unwrap().is_empty(),
             "the send side asked again"
+        );
+        assert!(fake.pass.runner.ptp_service(0).is_err());
+        assert_eq!(*asked.lock().unwrap(), [(0, Serve::Never)]);
+    }
+
+    #[test]
+    fn a_pinned_clock_serves_its_domain_with_no_send_enabled() {
+        let rules = SendRules {
+            allow_wifi: false,
+            clock: SendClock::Ptp { domain: 0 },
+        };
+        let (mut fake, asked) = recording("pinned-serves", rules);
+        let now = fake.pass.now_ms();
+        lock(&fake.pass.core)
+            .set_send_enabled(now, 1_000, 1, false)
+            .unwrap();
+        lock(&fake.pass.core)
+            .set_clock_pin(1_000, ClockPin::Primary)
+            .unwrap();
+        fake.pass();
+        assert_eq!(
+            asked.lock().unwrap().first(),
+            Some(&(0, Serve::Prefer { priority1: 1 }))
+        );
+        // Unpinned, with no send: nothing serves; a receive follows.
+        lock(&fake.pass.core)
+            .set_clock_pin(1_000, ClockPin::Auto)
+            .unwrap();
+        fake.pass();
+        asked.lock().unwrap().clear();
+        fake.pass.send_at_ms = 0;
+        fake.pass();
+        assert!(
+            asked.lock().unwrap().is_empty(),
+            "{:?}",
+            asked.lock().unwrap()
         );
         assert!(fake.pass.runner.ptp_service(0).is_err());
         assert_eq!(*asked.lock().unwrap(), [(0, Serve::Never)]);
