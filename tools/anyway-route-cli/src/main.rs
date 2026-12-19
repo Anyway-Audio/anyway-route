@@ -21,8 +21,9 @@ use anyway_route::core::control;
 use anyway_route::core::core::{lock, Core, NewPatch, Shared};
 use anyway_route::core::resolve::RETRY_MS;
 use anyway_route::core::send_state::{SendClock, SendRules};
+use anyway_route::core::patch::Patch;
 use anyway_route::core::store::{
-    adopt_legacy_patch, default_path, legacy_default_path, Loaded, Store,
+    adopt_legacy_patch, default_path, legacy_default_path, Loaded, Mode, Store,
 };
 use anyway_route::engine::{Clock, Engine, EngineOptions};
 use anyway_route::runner::{Runner, SinkOpener};
@@ -34,8 +35,12 @@ use clap::{Args, Parser, Subcommand};
 
 mod claim;
 mod dnssd;
+mod interface;
 mod metrics;
 mod page;
+mod supervise;
+
+use interface::InterfaceArg;
 
 /// Where this program's source is: AGPL-3.0-or-later section 13 asks that
 /// users who control it over a network are offered the source of the version
@@ -76,9 +81,21 @@ enum Command {
 
 #[derive(Args)]
 struct Run {
-    /// The address of the network interface that carries the audio; AES70 listens on it too
-    #[arg(long)]
-    interface: Ipv4Addr,
+    /// The network interface that carries the audio, by its IPv4 address or its name (as the
+    /// system lists it: `eth0`, `en0`, `Ethernet`); AES70 listens on it too. By name, the
+    /// engine takes the interface's address and follows it when it changes (a DHCP renewal, a
+    /// link-local fallback), starting again on the new one
+    #[arg(long, value_parser = interface::parse)]
+    interface: InterfaceArg,
+    /// At start, wait this long for the --interface address to be there (a machine starting
+    /// before its network), saying so, instead of failing at once; then the program ends with
+    /// an error, for a supervisor to start it again. 0: do not wait
+    #[arg(long, value_name = "SECONDS", default_value_t = 60)]
+    wait_interface: u64,
+    /// End the program (status 70) when the engine's pass, or the loop that serves AES70, has
+    /// not gone round for this long, so that a supervisor starts it again. 0: no watchdog
+    #[arg(long, value_name = "SECONDS", default_value_t = 30)]
+    watchdog: u64,
     /// The address of the network interface a subscription's second path (SMPTE ST 2022-7)
     /// comes in on, normally on a second network; the --interface address when not given. Not
     /// saved: only for this run
@@ -110,8 +127,24 @@ struct Run {
     #[arg(long)]
     no_serve: bool,
     /// The patch file (the default place for this system when not given)
-    #[arg(long)]
+    #[arg(long, conflicts_with = "state_dir")]
     patch: Option<PathBuf>,
+    /// The folder for the engine's state: the patch file (`patch.toml`), its previous copy and
+    /// its lock. In place of --patch
+    #[arg(long, value_name = "DIR")]
+    state_dir: Option<PathBuf>,
+    /// The folder for the history log (`patch.log`), a RAM disk on a small device, say [default:
+    /// beside the patch file; none with --read-only or --pinned]
+    #[arg(long, value_name = "DIR")]
+    log_dir: Option<PathBuf>,
+    /// Write nothing beside the patch file: changes are made and used, but kept in memory only,
+    /// and lost at a restart (said on the page as an alert)
+    #[arg(long, conflicts_with = "pinned")]
+    read_only: bool,
+    /// The patch file decides: changes from controllers are refused (answered Locked), and
+    /// nothing is written beside it. The file must be there
+    #[arg(long)]
+    pinned: bool,
     /// The AES70 port
     #[arg(long, default_value_t = 65000)]
     port: u16,
@@ -153,6 +186,9 @@ struct Run {
     /// The domain whose sessions the DNS server lists
     #[arg(long, requires = "dns_server")]
     dns_domain: Option<String>,
+    /// The `--page` folder's files, once read.
+    #[arg(skip)]
+    page_loaded: std::cell::OnceCell<Result<page::Loaded, String>>,
 }
 
 /// An origin given to --allow-page, as the web listener's list takes it (`http://host[:port]`,
@@ -317,7 +353,50 @@ fn lock_admit(admit: &Mutex<Admit>) -> std::sync::MutexGuard<'_, Admit> {
 /// The port the routing page is served on when `--web` does not say.
 const DEFAULT_WEB_PORT: u16 = 8080;
 
+/// Where the engine keeps its state, and what it may write there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Storage {
+    patch: PathBuf,
+    /// The history log; None for none.
+    log: Option<PathBuf>,
+    mode: Mode,
+}
+
 impl Run {
+    /// What the store may write: `--read-only`, `--pinned`, or everything.
+    fn mode(&self) -> Mode {
+        if self.pinned {
+            Mode::Pinned
+        } else if self.read_only {
+            Mode::ReadOnly
+        } else {
+            Mode::Normal
+        }
+    }
+
+    /// The patch file and the history log: `--patch`, else `--state-dir`'s `patch.toml`, else
+    /// `default`; the log in `--log-dir`, else beside the patch file, except in a mode that
+    /// writes nothing.
+    fn storage(&self, default: impl FnOnce() -> PathBuf) -> Storage {
+        let patch = match (&self.patch, &self.state_dir) {
+            (Some(p), _) => p.clone(),
+            (None, Some(d)) => d.join("patch.toml"),
+            (None, None) => default(),
+        };
+        let mode = self.mode();
+        let log = match &self.log_dir {
+            Some(d) => Some(d.join("patch.log")),
+            None if mode == Mode::Normal => Some(log_path(&patch)),
+            None => None,
+        };
+        Storage { patch, log, mode }
+    }
+
+    /// The watchdog's limit; None for `--watchdog 0`.
+    fn watchdog_limit(&self) -> Option<Duration> {
+        (self.watchdog > 0).then(|| Duration::from_secs(self.watchdog))
+    }
+
     /// The web listener's port: `--web`, else [`DEFAULT_WEB_PORT`]; none with `--no-web`.
     fn web_port(&self) -> Option<u16> {
         (!self.no_web).then(|| self.web.unwrap_or(DEFAULT_WEB_PORT))
@@ -367,7 +446,13 @@ impl Run {
                 vec![said.to_string()],
             ));
         };
-        let loaded = page::load(dir).map_err(|e| format!("--page: {e}"))?;
+        // Read once for the program: an engine started again on a new address serves the
+        // same files, and the folder's bytes (kept for the program's life) are not read again.
+        let loaded = self
+            .page_loaded
+            .get_or_init(|| page::load(dir))
+            .as_ref()
+            .map_err(|e| format!("--page: {e}"))?;
         let mut lines = vec![format!(
             "page: {} files from {}",
             loaded.files.len(),
@@ -615,7 +700,7 @@ fn devices() -> ExitCode {
 fn open_core(
     run: &Run,
     (device, input_device): (Option<&str>, Option<&str>),
-    store: Store,
+    (store, log): (Store, Option<&Path>),
     (sound, input): (&Result<DeviceSink, String>, &Result<DeviceSource, String>),
     clock: Clock,
 ) -> Result<Shared, String> {
@@ -630,7 +715,6 @@ fn open_core(
         Err(_) => Vec::new(),
     };
     let (now_ms, unix_ms) = clock.now();
-    let log = log_path(store.path());
     let new = NewPatch {
         name: run.name.clone(),
         device: device.map(str::to_string),
@@ -643,7 +727,7 @@ fn open_core(
     };
     Ok(Arc::new(Mutex::new(Core::open_with(
         store,
-        Some(&log),
+        log,
         new,
         run.send_rules(),
         sound.is_ok(),
@@ -766,7 +850,7 @@ fn log_path(patch: &Path) -> PathBuf {
 /// The device the patch file names, if it can be read and names one.
 fn stored_device(patch: &Path) -> Option<String> {
     match Store::at(patch.to_path_buf()).load() {
-        Loaded::Patch(p) => p.device,
+        Loaded::Patch(p) | Loaded::Recovered(p, _) => p.device,
         Loaded::Absent | Loaded::Unreadable(_) => None,
     }
 }
@@ -774,7 +858,7 @@ fn stored_device(patch: &Path) -> Option<String> {
 /// The input device the patch file names, if it can be read and names one.
 fn stored_input_device(patch: &Path) -> Option<String> {
     match Store::at(patch.to_path_buf()).load() {
-        Loaded::Patch(p) => p.input_device,
+        Loaded::Patch(p) | Loaded::Recovered(p, _) => p.input_device,
         Loaded::Absent | Loaded::Unreadable(_) => None,
     }
 }
@@ -1093,32 +1177,184 @@ fn second_interface_line(
     }
 }
 
+/// How one engine's run ended.
+enum Ended {
+    /// Asked to stop (Ctrl-C, SIGTERM).
+    Stopped,
+    /// The named interface's address changed to this: the engine is started again on it. In
+    /// read-only mode, with the patch it held, which no file keeps.
+    Readdressed(Ipv4Addr, Option<Patch>),
+}
+
+/// What carries from one engine's run to the next, within one program.
+struct Program {
+    storage: Storage,
+    clock: Clock,
+    stop: Arc<AtomicBool>,
+    watchdog: supervise::Watchdog,
+    notify: supervise::Notify,
+    /// The start lines said once, for the first engine only (bringing the old file forward).
+    first_lines: Vec<String>,
+}
+
 fn run(run: Run) -> Result<(), String> {
+    let storage = run.storage(default_path);
+    // Without --patch or --state-dir, a patch file kept where Cielo kept it (this program's old
+    // name) is copied to the new place once, and the old file is left alone. Said in the start
+    // lines. Not in a mode that writes nothing.
+    let legacy_note = if run.patch.is_none() && run.state_dir.is_none() && storage.mode == Mode::Normal
+    {
+        bring_legacy_patch_forward(&storage.patch, legacy_default_path().as_deref())
+    } else {
+        None
+    };
+    if storage.mode == Mode::Pinned && !storage.patch.exists() {
+        let mut previous = storage.patch.as_os_str().to_owned();
+        previous.push(".previous");
+        if !Path::new(&previous).exists() {
+            return Err(format!(
+                "--pinned: there is no patch file at {} to pin",
+                storage.patch.display()
+            ));
+        }
+    }
+    let mut first_lines: Vec<String> = legacy_note.into_iter().collect();
+    if let Some(dir) = &run.log_dir {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            first_lines.push(format!(
+                "history log: the folder {} cannot be made ({e}); no log is written",
+                dir.display()
+            ));
+        }
+    }
+    match storage.mode {
+        Mode::Normal => {}
+        Mode::ReadOnly => first_lines.push(
+            "read-only (--read-only): nothing is written beside the patch file; changes are kept in memory only".to_string(),
+        ),
+        Mode::Pinned => first_lines.push(
+            "pinned (--pinned): the patch file decides; changes from controllers are refused, and nothing is written beside it".to_string(),
+        ),
+    }
+    let clock = Clock::new();
+    let stop = on_ctrl_c().map_err(|e| format!("cannot catch Ctrl-C: {e}"))?;
+    let notify = supervise::Notify::from_env();
+    let watchdog = supervise::Watchdog::start(run.watchdog_limit(), notify.clone(), clock)
+        .map_err(|e| format!("cannot start the watchdog: {e}"))?;
+    let mut program = Program {
+        storage,
+        clock,
+        stop,
+        watchdog,
+        notify,
+        first_lines,
+    };
+    let mut address = None;
+    let mut carried = None;
+    loop {
+        let at = match address.take() {
+            Some(a) => a,
+            None => match wait_for_address(&run.interface, run.wait_interface, &program)? {
+                Some(a) => a,
+                None => return Ok(()),
+            },
+        };
+        match session(&run, &mut program, at, carried.take())? {
+            Ended::Stopped => return Ok(()),
+            Ended::Readdressed(to, patch) => {
+                println!(
+                    "interface {}: its address changed from {at} to {to}; starting the engine again on it",
+                    run.interface
+                );
+                program.notify.send(&format!("STATUS=starting again on {to}"));
+                address = Some(to);
+                carried = patch;
+            }
+        }
+    }
+}
+
+/// The address to start on: the `--interface` address when the machine holds it, or the named
+/// interface's address; waited for up to `wait_s` seconds, said once. None if a stop is asked
+/// while waiting; an error once the wait is over.
+fn wait_for_address(
+    arg: &InterfaceArg,
+    wait_s: u64,
+    program: &Program,
+) -> Result<Option<Ipv4Addr>, String> {
+    let listing = || anyway_stream::net::interfaces();
+    if let Some(a) = interface::resolve(arg, &listing()) {
+        return Ok(Some(a));
+    }
+    let what = match arg {
+        InterfaceArg::Address(a) => format!("the address {a} is not on this machine"),
+        InterfaceArg::Name(n) => format!("the interface {n} has no IPv4 address"),
+    };
+    if wait_s == 0 {
+        // As before the wait: an address is tried as given (binding it then fails, and says
+        // so); a name with no address has nothing to try.
+        return match arg {
+            InterfaceArg::Address(a) => Ok(Some(*a)),
+            InterfaceArg::Name(_) => Err(format!("--interface: {what}")),
+        };
+    }
+    println!("interface: {what} yet; waiting up to {wait_s} s for it");
+    program
+        .notify
+        .send(&format!("STATUS=waiting for an address on {arg}"));
+    let began = program.clock.now_ms();
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        if program.stop.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        if let Some(a) = interface::resolve(arg, &listing()) {
+            println!("interface {arg}: {a} is there after {} s", (program.clock.now_ms() - began) / 1000);
+            return Ok(Some(a));
+        }
+        if program.clock.now_ms() - began >= wait_s * 1000 {
+            return Err(format!(
+                "--interface: {what} after {wait_s} s of waiting (--wait-interface); ending, for a supervisor to start the program again"
+            ));
+        }
+    }
+}
+
+/// One engine's run on `address`, until a stop is asked or the named interface's address
+/// changes.
+fn session(
+    run: &Run,
+    program: &mut Program,
+    address: Ipv4Addr,
+    carried: Option<Patch>,
+) -> Result<Ended, String> {
     let local: Vec<Ipv4Addr> = anyway_stream::net::interfaces()
         .into_iter()
         .map(|(_, a)| a)
         .collect();
-    let second_line = second_interface_line(run.second_interface, run.interface, &local)?;
-    let path = run.patch.clone().unwrap_or_else(default_path);
-    // Without --patch, a patch file kept where Cielo kept it (this program's old name) is copied
-    // to the new place once, and the old file is left alone. Said in the start lines.
-    let legacy_note = if run.patch.is_none() {
-        bring_legacy_patch_forward(&path, legacy_default_path().as_deref())
-    } else {
-        None
+    let second_line = second_interface_line(run.second_interface, address, &local)?;
+    let path = program.storage.patch.clone();
+    let clock = program.clock;
+    let stop = program.stop.clone();
+    let legacy_note = std::mem::take(&mut program.first_lines);
+    let mode = program.storage.mode;
+    // The devices the patch names: the carried patch's, else the file's.
+    let (stored_output, stored_input) = match &carried {
+        Some(p) => (p.device.clone(), p.input_device.clone()),
+        None => (stored_device(&path), stored_input_device(&path)),
     };
-    let clock = Clock::new();
-    let device = device_to_open(run.device.as_deref(), stored_device(&path).as_deref());
+    let device = device_to_open(run.device.as_deref(), stored_output.as_deref());
     let (sound, device_line) = probe(device.as_deref());
-    let input_device = device_to_open(
-        run.input_device.as_deref(),
-        stored_input_device(&path).as_deref(),
-    );
+    let input_device = device_to_open(run.input_device.as_deref(), stored_input.as_deref());
     let input = probe_input(input_device.as_deref());
+    let mut store = Store::at(path.clone()).with_mode(mode);
+    if let Some(p) = carried {
+        store = store.with_patch(p);
+    }
     let core = open_core(
-        &run,
+        run,
         (device.as_deref(), input_device.as_deref()),
-        Store::at(path.clone()),
+        (store, program.storage.log.as_deref()),
         (&sound, &input),
         clock,
     )?;
@@ -1167,7 +1403,6 @@ fn run(run: Run) -> Result<(), String> {
             }
         }
     };
-    let stop = on_ctrl_c().map_err(|e| format!("cannot catch Ctrl-C: {e}"))?;
     // The anyway.local election: stopped (its goodbye sent) after the runtime, before the
     // Dnssd, whose multicast DNS it announces its candidacy on.
     let mut claimer: Option<claim::net::Claimer> = None;
@@ -1176,13 +1411,15 @@ fn run(run: Run) -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
-    rt.block_on(async {
-        let addr = SocketAddr::from((run.interface, run.port));
+    let watchdog = program.watchdog.clone();
+    let sd = program.notify.clone();
+    let ended = rt.block_on(async {
+        let addr = SocketAddr::from((address, run.port));
         let mut listening = Listening {
             tcp: addr,
             web: web.map(|options| {
                 let port = run.web_port().unwrap_or(DEFAULT_WEB_PORT);
-                (SocketAddr::from((run.interface, port)), options)
+                (SocketAddr::from((address, port)), options)
             }),
             web_optional: run.web_is_default(),
         };
@@ -1219,7 +1456,7 @@ fn run(run: Run) -> Result<(), String> {
         say_all(said);
         let metrics = match run.metrics {
             Some(port) => {
-                let at = SocketAddr::from((run.interface, port));
+                let at = SocketAddr::from((address, port));
                 let listener = metrics::bind(at)
                     .await
                     .map_err(|e| format!("cannot serve the metrics on {at}: {e}"))?;
@@ -1292,9 +1529,9 @@ fn run(run: Run) -> Result<(), String> {
             ))
         };
         let first = sound.ok();
-        let mut sends = SessionSends::new(run.interface, source_opener(input.ok(), input_device));
+        let mut sends = SessionSends::new(address, source_opener(input.ok(), input_device));
         sends.set_domain(run.domain);
-        let mut runner = Runner::new(run.interface, opener(first, device.clone()));
+        let mut runner = Runner::new(address, opener(first, device.clone()));
         runner.set_domain(run.domain);
         runner.set_may_serve(!run.no_serve);
         runner.set_second_interface(run.second_interface);
@@ -1303,7 +1540,7 @@ fn run(run: Run) -> Result<(), String> {
             runner,
             Box::new(sends),
             EngineOptions {
-                interface: run.interface,
+                interface: address,
                 lookup: run.lookup(),
                 discovery: None,
                 tick_ms: 50,
@@ -1313,11 +1550,37 @@ fn run(run: Run) -> Result<(), String> {
             notify,
         )
         .map_err(|e| format!("cannot start the engine: {e}"))?;
+        watchdog.arm(engine.heartbeat(), core.clone());
+        sd.send(&format!("READY=1\nSTATUS=running on {address}"));
+        // A named interface is followed; an address given is not.
+        let mut follow = match &run.interface {
+            InterfaceArg::Name(n) => Some((n.clone(), interface::Follow::new(address))),
+            InterfaceArg::Address(_) => None,
+        };
+        let mut look_at = clock.now_ms() + interface::CHECK_MS;
+        let mut moved = None;
         while !stop.load(Ordering::SeqCst) {
             seen = print_new(&core, seen);
+            watchdog.beat();
+            if let Some((name, f)) = follow.as_mut().filter(|_| clock.now_ms() >= look_at) {
+                look_at = clock.now_ms() + interface::CHECK_MS;
+                if let Some(to) = f.look(name, &anyway_stream::net::interfaces()) {
+                    lock(&core).say(
+                        clock.now().1,
+                        0,
+                        format!("interface {name}: the address changed from {address} to {to}; the engine starts again on it"),
+                    );
+                    moved = Some(to);
+                    break;
+                }
+            }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        println!("stopping");
+        watchdog.disarm();
+        if moved.is_none() {
+            println!("stopping");
+            sd.send("STOPPING=1");
+        }
         // The engine first: it withdraws the sends and fades the sound out.
         engine.stop();
         print_new(&core, seen);
@@ -1334,7 +1597,7 @@ fn run(run: Run) -> Result<(), String> {
             browsing.abort();
             let _ = browsing.await;
         }
-        Ok::<(), String>(())
+        Ok::<Option<Ipv4Addr>, String>(moved)
     })?;
     if let Some(c) = claimer.take() {
         c.stop();
@@ -1344,7 +1607,15 @@ fn run(run: Run) -> Result<(), String> {
     // DNS-SD started), the same happens as `run`'s locals are dropped: the runtime, declared
     // after it, first, with every task's handle.
     drop(dnssd);
-    Ok(())
+    Ok(match ended {
+        None => Ended::Stopped,
+        // Only a read-only engine's patch is carried: any other is in its file, or (a file
+        // that could not be read) must be read again, never saved over.
+        Some(to) => Ended::Readdressed(
+            to,
+            (mode == Mode::ReadOnly).then(|| lock(&core).patch().clone()),
+        ),
+    })
 }
 
 fn main() -> ExitCode {
@@ -1396,7 +1667,13 @@ mod tests {
         let Command::Run(run) = cli.command else {
             panic!("not run")
         };
-        assert_eq!(run.interface, Ipv4Addr::new(192, 0, 2, 10));
+        assert_eq!(
+            run.interface,
+            InterfaceArg::Address(Ipv4Addr::new(192, 0, 2, 10))
+        );
+        assert_eq!((run.wait_interface, run.watchdog), (60, 30));
+        assert_eq!(run.watchdog_limit(), Some(Duration::from_secs(30)));
+        assert_eq!(run.mode(), Mode::Normal);
         assert_eq!(run.second_interface, None);
         assert_eq!(run.port, 65000);
         assert_eq!(run.name, "Anyway Route engine");
@@ -1411,6 +1688,63 @@ mod tests {
             panic!("not run")
         };
         assert!(quiet.no_announce);
+    }
+
+    #[test]
+    fn the_interface_may_be_named() {
+        let Command::Run(run) = parse(&["run", "--interface", "eth0", "--watchdog", "0"])
+            .unwrap()
+            .command
+        else {
+            panic!("not run")
+        };
+        assert_eq!(run.interface, InterfaceArg::Name("eth0".into()));
+        assert_eq!(run.watchdog_limit(), None);
+        assert!(parse(&["run", "--interface", ""]).is_err());
+    }
+
+    fn run_of(args: &[&str]) -> Box<Run> {
+        let mut all = vec!["run", "--interface", "192.0.2.10"];
+        all.extend_from_slice(args);
+        match parse(&all).unwrap().command {
+            Command::Run(run) => run,
+            _ => panic!("not run"),
+        }
+    }
+
+    #[test]
+    fn the_state_and_log_folders_and_the_modes_say_where_the_files_are() {
+        let default = || PathBuf::from("/default/patch.toml");
+        let plain = run_of(&[]).storage(default);
+        assert_eq!(plain.patch, PathBuf::from("/default/patch.toml"));
+        assert_eq!(plain.log, Some(PathBuf::from("/default/patch.log")));
+        assert_eq!(plain.mode, Mode::Normal);
+
+        let state = run_of(&["--state-dir", "/state"]).storage(default);
+        assert_eq!(state.patch, PathBuf::from("/state/patch.toml"));
+        assert_eq!(state.log, Some(PathBuf::from("/state/patch.log")));
+
+        let logged = run_of(&["--state-dir", "/state", "--log-dir", "/ram"]).storage(default);
+        assert_eq!(logged.log, Some(PathBuf::from("/ram/patch.log")));
+
+        // A mode that writes nothing keeps no log beside the patch file, only one asked for.
+        let ro = run_of(&["--patch", "/image/patch.toml", "--read-only"]).storage(default);
+        assert_eq!(
+            (ro.patch.clone(), ro.log.clone(), ro.mode),
+            (PathBuf::from("/image/patch.toml"), None, Mode::ReadOnly)
+        );
+        let pinned = run_of(&["--pinned", "--log-dir", "/ram"]).storage(default);
+        assert_eq!(pinned.mode, Mode::Pinned);
+        assert_eq!(pinned.log, Some(PathBuf::from("/ram/patch.log")));
+
+        let base = ["run", "--interface", "192.0.2.10"];
+        let with = |extra: &[&str]| {
+            let mut all = base.to_vec();
+            all.extend_from_slice(extra);
+            parse(&all)
+        };
+        assert!(with(&["--read-only", "--pinned"]).is_err());
+        assert!(with(&["--patch", "/p.toml", "--state-dir", "/s"]).is_err());
     }
 
     #[test]

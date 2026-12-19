@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::dropouts::{Counters, Dropouts, Sample};
 use crate::event_log::{EventLog, Kind, RouteChange, Source};
-use crate::health::{identity_text, Change, Health, LinkInput};
+use crate::health::{identity_text, AlertKind, Change, Health, LinkInput};
 use crate::history::History;
 use crate::ident::{new_session_id, new_uid, random_u64};
 use crate::network::{ClockState, FoundEngine, SeenStream, StreamsSeen, MAX_ENGINES};
@@ -25,7 +25,7 @@ use crate::send_state::{
     Announced, ClockChange, DeviceState, LinkKind, PtpState, SendAction, SendMachine, SendReport,
     SendRules, SendState,
 };
-use crate::store::{Loaded, Store};
+use crate::store::{Loaded, Mode, Store};
 
 /// Why an edit was not made.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,6 +33,8 @@ pub enum Refused {
     Patch(PatchError),
     /// The patch could not be saved (the reason); nothing was changed.
     NotSaved(String),
+    /// The engine is pinned (`--pinned`): the patch file decides, and nothing was changed.
+    Pinned,
 }
 
 impl std::fmt::Display for Refused {
@@ -40,6 +42,10 @@ impl std::fmt::Display for Refused {
         match self {
             Refused::Patch(e) => e.fmt(f),
             Refused::NotSaved(why) => write!(f, "the patch could not be saved: {why}"),
+            Refused::Pinned => write!(
+                f,
+                "the patch is pinned (--pinned): the patch file decides, and changes are refused"
+            ),
         }
     }
 }
@@ -236,7 +242,47 @@ impl Core {
         // list with the default device is "not asked for", and says nothing.
         let inputs_known = new.input_device.is_some() || !new.inputs.is_empty();
         let send_name = clean_send_name(&new.send_name);
-        let patch = match store.load() {
+        let mode = store.store_mode();
+        // The patch file's alerts, raised once the core is made.
+        let mut standing: Vec<(AlertKind, String)> = Vec::new();
+        let loaded = match store.load() {
+            // A damaged file read from its previous copy: in Normal mode the damaged file is
+            // set aside and the copy's patch saved as the file, so that the next start reads it
+            // whole. Said first, on the line the program prints to stderr.
+            Loaded::Recovered(p, why) => {
+                let previous = "patch.toml.previous";
+                let line = if mode != Mode::Normal {
+                    format!(
+                        "the patch file could not be read ({why}); running on {previous} in its place, so the last change may be lost; nothing is written in this mode, so the damaged file is left where it is"
+                    )
+                } else {
+                    match store.set_aside_damaged() {
+                        Ok(aside) => match store.save(&p) {
+                            Ok(()) => format!(
+                                "the patch file could not be read ({why}); running on {previous} in its place, so the last change may be lost; the damaged file is kept as {}, and the patch is saved again",
+                                aside.display()
+                            ),
+                            Err(e) => format!(
+                                "the patch file could not be read ({why}); running on {previous} in its place, so the last change may be lost; the damaged file is kept as {}, but the patch could not be saved again: {e}",
+                                aside.display()
+                            ),
+                        },
+                        Err(e) => {
+                            store.mark_unreadable();
+                            format!(
+                                "the patch file could not be read ({why}); running on {previous} in its place, so the last change may be lost; the damaged file could not be set aside ({e}), so it is left alone and changes are refused"
+                            )
+                        }
+                    }
+                };
+                say(&mut history, line);
+                standing.push((AlertKind::PatchRecovered, why));
+                Loaded::Patch(p)
+            }
+            other => other,
+        };
+        let patch = match loaded {
+            Loaded::Recovered(p, _) => p,
             Loaded::Patch(mut p) => {
                 if let Some(v) = store.migrated_from() {
                     let v1 = if store.v1_copy_taken() {
@@ -255,7 +301,8 @@ impl Core {
                 // A store made without inputs known takes them when a later start knows them.
                 // Memory follows the disk: the settled patch replaces the loaded one only
                 // once it is saved, so a send that was not saved is never in use.
-                if !p.default_send_decided && inputs_known {
+                // A pinned patch is the file's: nothing is added to it.
+                if !p.default_send_decided && inputs_known && mode != Mode::Pinned {
                     let mut settled = p.clone();
                     if settled.inputs.is_empty() {
                         // The device and its inputs go together.
@@ -319,6 +366,7 @@ impl Core {
                         "the patch file could not be read ({why}); starting with an empty patch and leaving the file alone"
                     ),
                 );
+                standing.push((AlertKind::PatchUnreadable, why));
                 let mut p = fresh(&new);
                 // Nothing is saved, so nothing is decided.
                 p.default_send_decided = true;
@@ -353,6 +401,15 @@ impl Core {
             events: EventLog::new(),
         };
         core.log(unix_ms, 0, Source::Engine, Kind::EngineStarted);
+        match mode {
+            Mode::Normal => {}
+            Mode::ReadOnly => standing.push((AlertKind::ChangesNotKept, String::new())),
+            Mode::Pinned => standing.push((AlertKind::Pinned, String::new())),
+        }
+        for (kind, detail) in standing {
+            let change = core.health.stand(kind, unix_ms, detail);
+            core.take_change(unix_ms, change);
+        }
         let loaded: Vec<(u32, String)> = core
             .patch
             .subscriptions
@@ -377,6 +434,11 @@ impl Core {
     /// Where the patch file is.
     pub fn store_path(&self) -> &Path {
         self.store.path()
+    }
+
+    /// What the store may write.
+    pub fn store_mode(&self) -> Mode {
+        self.store.store_mode()
     }
 
     pub fn patch(&self) -> &Patch {
@@ -425,6 +487,9 @@ impl Core {
 
     /// Saves a changed copy of the patch; only if that works does it replace the patch.
     fn commit(&mut self, unix_ms: u64, copy: Patch) -> Result<(), Refused> {
+        if self.store.store_mode() == Mode::Pinned {
+            return Err(Refused::Pinned);
+        }
         self.store
             .save(&copy)
             .map_err(|e| Refused::NotSaved(e.to_string()))?;
@@ -1026,29 +1091,34 @@ impl Core {
             .collect();
         let changes = self.health.tick(now_ms, unix_ms, &self.clock, &links);
         for change in changes {
-            match change {
-                Change::Raised(a) => {
-                    self.say(unix_ms, a.endpoint, format!("alert: {}", a.text));
-                    let kind = Kind::AlertRaised { text: a.text };
-                    self.log(unix_ms, a.endpoint, Source::Engine, kind);
-                    self.notices.push(Notice::Alerts);
-                }
-                Change::Cleared(a) => {
-                    self.say(unix_ms, a.endpoint, format!("alert cleared: {}", a.text));
-                    let kind = Kind::AlertCleared { text: a.text };
-                    self.log(unix_ms, a.endpoint, Source::Engine, kind);
-                    self.notices.push(Notice::Alerts);
-                }
-                Change::LeaderChanged { from, to } => {
-                    let kind = Kind::LeaderChanged {
-                        from: from.map(|f| identity_text(&f)),
-                        to: to.map(|t| identity_text(&t)).unwrap_or_default(),
-                    };
-                    self.say(unix_ms, 0, kind.text());
-                    self.log(unix_ms, 0, Source::Engine, kind);
-                    // A change while the alert is still raised changes its text.
-                    self.notices.push(Notice::Alerts);
-                }
+            self.take_change(unix_ms, change);
+        }
+    }
+
+    /// Says what an alert did: a history line and an event, and the Alerts notice.
+    fn take_change(&mut self, unix_ms: u64, change: Change) {
+        match change {
+            Change::Raised(a) => {
+                self.say(unix_ms, a.endpoint, format!("alert: {}", a.text));
+                let kind = Kind::AlertRaised { text: a.text };
+                self.log(unix_ms, a.endpoint, Source::Engine, kind);
+                self.notices.push(Notice::Alerts);
+            }
+            Change::Cleared(a) => {
+                self.say(unix_ms, a.endpoint, format!("alert cleared: {}", a.text));
+                let kind = Kind::AlertCleared { text: a.text };
+                self.log(unix_ms, a.endpoint, Source::Engine, kind);
+                self.notices.push(Notice::Alerts);
+            }
+            Change::LeaderChanged { from, to } => {
+                let kind = Kind::LeaderChanged {
+                    from: from.map(|f| identity_text(&f)),
+                    to: to.map(|t| identity_text(&t)).unwrap_or_default(),
+                };
+                self.say(unix_ms, 0, kind.text());
+                self.log(unix_ms, 0, Source::Engine, kind);
+                // A change while the alert is still raised changes its text.
+                self.notices.push(Notice::Alerts);
             }
         }
     }

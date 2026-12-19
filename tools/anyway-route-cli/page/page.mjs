@@ -225,7 +225,11 @@ export function readCounters(r) {
   return { id: r.u32(), receivingSince: Number(r.u64()), sinceReceiving: readCounts(r), sinceStart: readCounts(r) };
 }
 
-/** An alert raised (GetAlerts, property 3.9). Kind: 1 clock unlocked, 2 leader changed, 3 silence, 4 sync lost, 5 resyncing, 6 margin low; level 1 warn, 2 fail. */
+/**
+ * An alert raised (GetAlerts, property 3.9). Kind: 1 clock unlocked, 2 leader changed, 3 silence,
+ * 4 sync lost, 5 resyncing, 6 margin low, 7 patch recovered, 8 patch unreadable, 9 changes not
+ * kept, 10 pinned; level 1 warn, 2 fail.
+ */
 export function readAlert(r) {
   return { seq: r.u64(), kind: r.u8(), level: r.u8(), id: r.u32(), since: r.u64(), text: r.string() };
 }
@@ -578,6 +582,14 @@ export function linkHealth(peer) {
   return out;
 }
 
+/** The alert kinds about the engine's patch file (7 to 10), which are not the clock's. */
+const PATCH_FILE_ALERTS = new Set([7, 8, 9, 10]);
+
+/** What an alert of the engine itself (endpoint 0) is about. */
+function engineAlertAbout(kind) {
+  return PATCH_FILE_ALERTS.has(kind) ? "patch file" : "clock";
+}
+
 /** The alerts of every engine (`{key, engine, level, text, since, about}`), fail first, then newest. */
 export function alertList(peers) {
   const out = [];
@@ -592,7 +604,7 @@ export function alertList(peers) {
         level: a.level === 2 ? "fail" : "warn",
         text: a.text,
         since: Number(a.since) || 0,
-        about: a.id ? (sub && sub.name ? sub.name : `subscription ${a.id}`) : "clock",
+        about: a.id ? (sub && sub.name ? sub.name : `subscription ${a.id}`) : engineAlertAbout(a.kind),
       });
     }
   }
@@ -1272,7 +1284,7 @@ export function refusalText(error) {
     BufferOverflow: "the engine has no room for another subscription",
     DeviceError: "the engine could not save its patch",
     NotImplemented: "the engine does not do that",
-    Locked: "another controller has locked it",
+    Locked: "the engine's patch is pinned, or another controller has locked it",
     Timeout: "the engine did not answer in time",
   };
   const m = /answered ([A-Za-z]+)/.exec(text);
