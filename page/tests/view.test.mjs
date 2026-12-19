@@ -16,6 +16,10 @@ import {
   buildView,
   clockRows,
   clockHealthRows,
+  clockRanking,
+  clockRankRows,
+  clockRole,
+  CLOCK_ROLE,
   linkHealth,
   alertList,
   eventList,
@@ -675,6 +679,107 @@ test("leading and alone are said; an engine not reached says unknown everywhere"
   assert.ok(lost.every((r) => r.value.startsWith("unknown")));
 });
 
+/** A clock property as GetClock reads it: `own` serving with these, or null; `leader` followed. */
+function clockOf({ id, own = null, settings = 250, leader = null, domain = 0 }) {
+  const known =
+    KNOWN.ownIdentity | (own ? KNOWN.ownDataset : 0) | (leader ? KNOWN.leaderIdentity | KNOWN.leaderQuality : 0);
+  const [p1, cls, acc, v, p2] = own ?? [0, 0, 0, 0, 0];
+  return {
+    domain,
+    role: leader ? 2 : 1,
+    locked: true,
+    known,
+    leader: leader ?? { identity: "", priority1: 0, clockClass: 0, accuracy: 0, variance: 0 },
+    own: { identity: id, priority1: p1, priority2: p2, clockClass: cls, accuracy: acc, variance: v },
+    offsetNs: 0,
+    jitterNs: 0,
+    steadiness: 0,
+    timestamping: 1,
+    settings: { priority1: settings, priority2: 128, neverLead: false },
+  };
+}
+
+const COMPUTER = [250, 248, 0xfe, 0xffff, 128];
+const DANTE = { identity: "00-1D-C1-FF-FE-12-34-56", priority1: 249, clockClass: 248, accuracy: 0xfe, variance: 0xffff };
+
+test("clocks are ranked as the best master clock algorithm ranks them, pins first", () => {
+  const a = engine("ws://a/", "A", { clock: clockOf({ id: "02-00-00-FF-FE-00-00-01", own: COMPUTER, leader: DANTE }) });
+  const b = engine("ws://b/", "B", {
+    clock: clockOf({ id: "02-00-00-FF-FE-00-00-09", own: [1, 248, 0xfe, 0xffff, 128], settings: CLOCK_ROLE.primary }),
+  });
+  const c = engine("ws://c/", "C", {
+    clock: clockOf({ id: "02-00-00-FF-FE-00-00-05", own: [2, 248, 0xfe, 0xffff, 128], settings: CLOCK_ROLE.backup }),
+  });
+  const r = clockRanking([a, b, c]);
+  // B (pinned primary) beats C (backup), both beat the Dante unit (249), which beats A (250),
+  // whatever the identities.
+  assert.deepEqual(
+    r.ranked.map((x) => x.name),
+    ["B", "C", "00-1D-C1-FF-FE-12-34-56", "A"],
+  );
+  assert.equal(r.total, 4);
+  assert.equal(r.byEngine.get("ws://a/"), 4);
+  assert.equal(r.others.length, 1);
+  assert.match(r.others[0].hint, /Preferred Leader in Dante Controller/);
+  assert.equal(clockRole(b.clock), "primary");
+  assert.equal(clockRole(a.clock), "auto");
+  const rows = Object.fromEntries(clockRankRows(b, r).map((x) => [x.label, x.value]));
+  assert.equal(rows.Role, "pinned primary");
+  assert.equal(rows.Rank, "1 of 4 clocks seen in domain 0");
+  assert.equal(rows.Quality, "class 248, accuracy 0xFE, variance 0xFFFF (priority1 1, priority2 128)");
+  // In the view: the engines' clocks, then the other clock, with how to set it by hand.
+  const v = buildView([a, b, c]);
+  assert.deepEqual(
+    v.clocks.map((x) => x.name),
+    ["A", "B", "C", "Other clock 00-1D-C1-FF-FE-12-34-56"],
+  );
+  assert.equal(v.clocks[3].settable, false);
+  assert.equal(v.clocks[1].role, "primary");
+});
+
+test("among clocks alike the true quality decides, then the identity", () => {
+  const better = engine("ws://a/", "A", { clock: clockOf({ id: "02-00-00-FF-FE-00-00-09", own: [250, 248, 0xfe, 0x4000, 128] }) });
+  const worse = engine("ws://b/", "B", { clock: clockOf({ id: "02-00-00-FF-FE-00-00-01", own: COMPUTER }) });
+  assert.deepEqual(
+    clockRanking([worse, better]).ranked.map((x) => x.name),
+    ["A", "B"],
+  );
+  // An appliance at 128 that is no engine leads every automatic engine.
+  const appliance = { identity: "D8-3A-DD-FF-FE-00-00-01", priority1: 128, clockClass: 248, accuracy: 0xfe, variance: 0xffff };
+  const following = engine("ws://c/", "C", { clock: clockOf({ id: "02-00-00-FF-FE-00-00-03", own: COMPUTER, leader: appliance }) });
+  const r = clockRanking([following]);
+  assert.equal(r.ranked[0].identity, appliance.identity);
+  assert.match(r.others[0].hint, /PTP_PRIORITY1 in its site.env/);
+});
+
+test("a role kept but not yet in force, two primaries and a hand-set pin are said", () => {
+  // Kept as primary, still announcing 250 (its clock starts in the role next time).
+  const a = engine("ws://a/", "A", { clock: clockOf({ id: "02-00-00-FF-FE-00-00-01", own: COMPUTER, settings: 1 }) });
+  const b = engine("ws://b/", "B", {
+    clock: clockOf({ id: "02-00-00-FF-FE-00-00-02", own: [1, 248, 0xfe, 0xffff, 128], settings: 1 }),
+  });
+  const r = clockRanking([a, b]);
+  const rows = clockRankRows(a, r);
+  const role = rows.find((x) => x.label === "Role").value;
+  assert.match(role, /^pinned primary; its clock still announces priority1 250: the role is taken once its clock has locked/);
+  const warnings = rows.filter((x) => x.label === "Warning").map((x) => x.value);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /A and B are both pinned primary/);
+  // A Dante unit set as Preferred Leader by hand, announcing 1 (UNVERIFIED value), beside a pin.
+  const dante = { ...DANTE, priority1: 1 };
+  const c = engine("ws://c/", "C", {
+    clock: clockOf({ id: "02-00-00-FF-FE-00-00-03", own: [2, 248, 0xfe, 0xffff, 128], settings: 2, leader: dante }),
+  });
+  const w = clockRankRows(c, clockRanking([c])).filter((x) => x.label === "Warning");
+  assert.equal(w.length, 1);
+  assert.match(w[0].value, /announces priority1 1, as a pinned clock does/);
+  // An engine that only follows has no rank of its own.
+  const follower = engine("ws://d/", "D", { clock: clockOf({ id: "02-00-00-FF-FE-00-00-04", leader: DANTE }) });
+  const fr = Object.fromEntries(clockRankRows(follower, clockRanking([follower])).map((x) => [x.label, x.value]));
+  assert.match(fr.Rank, /^unknown/);
+  assert.equal(fr.Quality, "unknown");
+});
+
 test("nanoseconds are said in a fitting unit", () => {
   assert.equal(formatNs(0), "0 ns");
   assert.equal(formatNs(999), "999 ns");
@@ -1264,4 +1369,35 @@ test("a device with AnywayDevice and no AnywayEngine plays and sends; the engine
   assert.ok(!labels.includes("Path delay"));
   assert.equal(v.alertsNote, "No alerts.");
   assert.equal(v.eventsNote, "No events yet.");
+});
+
+test("each PTP domain is ranked on its own, and pins in two domains are not a collision", () => {
+  const pin = (key, name, id, domain, leader = null) =>
+    engine(key, name, {
+      clock: clockOf({ id, own: [1, 248, 0xfe, 0xffff, 128], settings: CLOCK_ROLE.primary, domain, leader }),
+    });
+  const a = pin("ws://a/", "A", "02-00-00-FF-FE-00-00-01", 0);
+  const b = pin("ws://b/", "B", "02-00-00-FF-FE-00-00-02", 110);
+  const c = engine("ws://c/", "C", { clock: clockOf({ id: "02-00-00-FF-FE-00-00-03", own: COMPUTER, domain: 110 }) });
+  // A hand-set clock at priority1 1 that an engine of domain 110 follows: domain 0's pin is not warned.
+  const d = engine("ws://d/", "D", {
+    clock: clockOf({ id: "02-00-00-FF-FE-00-00-04", leader: { ...DANTE, priority1: 1 }, domain: 110 }),
+  });
+  const r = clockRanking([a, b, c, d]);
+  assert.equal(r.byEngine.get("ws://a/"), 1);
+  assert.equal(r.byEngine.get("ws://b/"), 1);
+  assert.equal(r.byEngine.get("ws://c/"), 3);
+  assert.deepEqual([...r.totals], [[0, 1], [110, 3]]);
+  const rows = (p) => clockRankRows(p, r);
+  assert.equal(rows(a).find((x) => x.label === "Rank").value, "1 of 1 clocks seen in domain 0");
+  assert.equal(rows(c).find((x) => x.label === "Rank").value, "3 of 3 clocks seen in domain 110");
+  assert.equal(rows(a).filter((x) => x.label === "Warning").length, 0, "one primary per domain");
+  const bw = rows(b).filter((x) => x.label === "Warning").map((x) => x.value);
+  assert.equal(bw.length, 1);
+  assert.match(bw[0], /announces priority1 1, as a pinned clock does/);
+  // Two primaries in one domain are.
+  const e = pin("ws://e/", "E", "02-00-00-FF-FE-00-00-05", 110);
+  const r2 = clockRanking([a, b, e]);
+  assert.match(clockRankRows(e, r2).find((x) => x.label === "Warning").value, /B and E are both pinned primary in domain 110/);
+  assert.equal(clockRankRows(a, r2).filter((x) => x.label === "Warning").length, 0);
 });

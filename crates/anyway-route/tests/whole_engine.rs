@@ -1927,12 +1927,12 @@ fn a_new_store_sends_the_default_stream_at_once() {
         let core = lock(&migrated);
         assert!(core.patch().sends.is_empty(), "a send was made");
         assert!(core.send_state(2).is_none() && core.send_state(1).is_none());
-        assert_eq!(core.patch().version, 2);
+        assert_eq!(core.patch().version, 3);
     }
     engine.stop();
     let saved = std::fs::read_to_string(old.0.join("patch.toml")).unwrap();
     assert!(
-        saved.contains("version = 2") && !saved.contains("[[send]]"),
+        saved.contains("version = 3") && !saved.contains("[[send]]"),
         "{saved}"
     );
 }

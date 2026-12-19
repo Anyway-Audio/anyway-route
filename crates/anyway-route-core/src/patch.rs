@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
 
-pub const PATCH_VERSION: u32 = 2;
+pub const PATCH_VERSION: u32 = 3;
+/// The first version that holds `clock_role`: a pin the user chose must not be dropped by an
+/// Anyway Route that does not know it, so it raised the version (docs/patch-file.md, Frozen).
+pub const CLOCK_ROLE_VERSION: u32 = 3;
 pub const MAX_SUBSCRIPTIONS: usize = 32;
 /// The most sends a patch may hold.
 pub const MAX_SENDS: usize = 16;
@@ -54,6 +57,16 @@ pub struct Patch {
     /// The highest endpoint ID ever present in the file; subscriptions and sends share it.
     #[serde(default)]
     pub last_id: u32,
+    /// The engine's clock role: `auto` (by its true quality; the default, not written), or
+    /// pinned `primary` or `backup`, which lead ahead of every clock left automatic. New in
+    /// version 3, where any other value refuses the file; a version 1 or 2 file is automatic
+    /// (a `clock_role` key in one is a field version 2 does not know, read past).
+    #[serde(
+        default,
+        skip_serializing_if = "ClockPin::is_auto",
+        deserialize_with = "lenient_pin"
+    )]
+    pub clock_role: ClockPin,
     #[serde(default, rename = "subscription")]
     pub subscriptions: Vec<Subscription>,
     #[serde(default, rename = "send")]
@@ -62,6 +75,79 @@ pub struct Patch {
 
 fn decided_by_default() -> bool {
     true
+}
+
+/// A clock role as the file gives it: `primary` or `backup`, else automatic, whatever it is.
+/// Lenient so that a version 2 file holding the key still parses; [`Patch::parse_file`] then
+/// refuses a version 3 file whose value is not a role, and drops it from an older one.
+fn lenient_pin<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ClockPin, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Given {
+        Text(String),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Given::deserialize(d)? {
+        Given::Text(t) if t == "primary" => ClockPin::Primary,
+        Given::Text(t) if t == "backup" => ClockPin::Backup,
+        _ => ClockPin::Auto,
+    })
+}
+
+/// priority1 a pinned primary announces: 1, ahead of every clock at a default (Dante units in
+/// AES67 mode 249, computers by quality 250, the 1588 default 128) whatever its quality, which
+/// IEEE 1588-2019 9.3.4 compares only after priority1. 0 is left free, so a person can still
+/// set a clock above Anyway's pins by hand.
+pub const PRIMARY_PRIORITY1: u8 = 1;
+/// priority1 a pinned backup announces: 2, behind the primary and ahead of everything else.
+pub const BACKUP_PRIORITY1: u8 = 2;
+
+/// An engine's clock role, as the patch keeps it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClockPin {
+    /// Ranked by its true quality behind any pinned clock: priority1 250, a computer's.
+    #[default]
+    Auto,
+    /// Leads whenever it runs: priority1 [`PRIMARY_PRIORITY1`].
+    Primary,
+    /// Leads when the primary is gone: priority1 [`BACKUP_PRIORITY1`].
+    Backup,
+}
+
+impl ClockPin {
+    pub fn is_auto(&self) -> bool {
+        *self == ClockPin::Auto
+    }
+
+    /// The priority1 the role announces; None for `Auto`, which serves by quality at the
+    /// engine's own priority1.
+    pub fn priority1(self) -> Option<u8> {
+        match self {
+            ClockPin::Auto => None,
+            ClockPin::Primary => Some(PRIMARY_PRIORITY1),
+            ClockPin::Backup => Some(BACKUP_PRIORITY1),
+        }
+    }
+
+    /// The role that announces `priority1`, with `auto` the engine's own priority1 for `Auto`;
+    /// None for any other value (a role this engine does not keep).
+    pub fn from_priority1(priority1: u8, auto: u8) -> Option<ClockPin> {
+        match priority1 {
+            PRIMARY_PRIORITY1 => Some(ClockPin::Primary),
+            BACKUP_PRIORITY1 => Some(ClockPin::Backup),
+            p if p == auto => Some(ClockPin::Auto),
+            _ => None,
+        }
+    }
+
+    pub fn words(self) -> &'static str {
+        match self {
+            ClockPin::Auto => "automatic (by quality)",
+            ClockPin::Primary => "pinned primary",
+            ClockPin::Backup => "pinned backup",
+        }
+    }
 }
 
 /// A stream the engine sends: what it is, where it goes and which inputs it carries.
@@ -284,6 +370,24 @@ impl Patch {
         if p.version > PATCH_VERSION {
             return Err(ReadError::Newer(p.version));
         }
+        if p.version < CLOCK_ROLE_VERSION {
+            // Not a field of that version: read past, as version 2 reads any field it does
+            // not know.
+            p.clock_role = ClockPin::Auto;
+        } else {
+            #[derive(Deserialize)]
+            struct RoleOnly {
+                #[serde(default)]
+                #[allow(dead_code)]
+                clock_role: ClockPin,
+            }
+            toml::from_str::<RoleOnly>(text).map_err(|e| {
+                ReadError::Contradicts(format!(
+                    "clock_role: must be \"auto\", \"primary\" or \"backup\" ({})",
+                    e.message()
+                ))
+            })?;
+        }
         p.validate().map_err(ReadError::Contradicts)?;
         let was = p.migrate();
         Ok((p, was))
@@ -303,6 +407,7 @@ impl Patch {
             inputs: Vec::new(),
             default_send_decided: false,
             last_id: 0,
+            clock_role: ClockPin::Auto,
             subscriptions: Vec::new(),
             sends: Vec::new(),
         }
@@ -956,13 +1061,13 @@ mod tests {
     }
 
     #[test]
-    fn a_version_1_patch_migrates_to_2_and_keeps_what_it_had() {
+    fn a_version_1_patch_migrates_and_keeps_what_it_had() {
         let mut p = patch();
         p.version = 1;
         p.add(sub(1, "a", &[(1, 1)])).unwrap();
         let before = p.clone();
         assert_eq!(p.migrate(), Some(1));
-        assert_eq!(p.version, 2);
+        assert_eq!(p.version, PATCH_VERSION);
         assert_eq!(p.subscriptions, before.subscriptions);
         assert_eq!(p.outputs, before.outputs);
         assert_eq!(p.last_id, before.last_id);
@@ -1248,8 +1353,8 @@ mod tests {
             Err(ReadError::Syntax(_))
         ));
         assert!(matches!(
-            Patch::parse_file("version = 3\nname = \"n\"\noutputs = []\n"),
-            Err(ReadError::Newer(3))
+            Patch::parse_file("version = 4\nname = \"n\"\noutputs = []\n"),
+            Err(ReadError::Newer(4))
         ));
         assert!(matches!(
             Patch::parse_file("version = 2\nname = \"n\"\noutputs = []\nlast_id = 0\n[[subscription]]\nid = 1\nlabel = \"l\"\nname = \"s\"\nenabled = true\nlast_ptp = false\nredundant_set = 0\n[[subscription.map]]\noutput = 1\nchannel = 1\n"),
@@ -1257,5 +1362,62 @@ mod tests {
         ));
         let (p, was) = Patch::parse_file("version = 1\nname = \"n\"\noutputs = []\n").unwrap();
         assert_eq!((p.version, was), (PATCH_VERSION, Some(1)));
+    }
+
+    #[test]
+    fn a_clock_role_is_read_from_version_3_and_read_past_in_an_older_file() {
+        let v3 = "version = 3\nname = \"n\"\noutputs = []\n";
+        for (line, want) in [
+            ("", ClockPin::Auto),
+            ("clock_role = \"auto\"\n", ClockPin::Auto),
+            ("clock_role = \"primary\"\n", ClockPin::Primary),
+            ("clock_role = \"backup\"\n", ClockPin::Backup),
+        ] {
+            let (p, was) = Patch::parse_file(&format!("{v3}{line}")).unwrap();
+            assert_eq!((p.clock_role, was), (want, None), "{line}");
+        }
+        // In version 3 a value that is not a role refuses the file: it is never dropped.
+        for line in [
+            "clock_role = \"tertiary\"\n",
+            "clock_role = \"Primary\"\n",
+            "clock_role = 1\n",
+            "clock_role = { x = 1 }\n",
+        ] {
+            match Patch::parse_file(&format!("{v3}{line}")) {
+                Err(ReadError::Contradicts(why)) => assert!(why.starts_with("clock_role"), "{why}"),
+                other => panic!("{line}: {other:?}"),
+            }
+        }
+        // Version 1 and 2 do not have the field: whatever it holds is read past, as version 2
+        // reads past any field it does not know, and the engine is automatic.
+        for version in [1, 2] {
+            for line in [
+                "clock_role = \"primary\"\n",
+                "clock_role = \"tertiary\"\n",
+                "clock_role = 3\n",
+            ] {
+                let text = format!("version = {version}\nname = \"n\"\noutputs = []\n{line}");
+                let (p, was) = Patch::parse_file(&text).unwrap();
+                assert_eq!(
+                    (p.clock_role, p.version, was),
+                    (ClockPin::Auto, 3, Some(version)),
+                    "{text}"
+                );
+            }
+        }
+        let mut p = patch();
+        p.clock_role = ClockPin::Backup;
+        let text = toml::to_string(&p).unwrap();
+        assert!(text.contains("clock_role = \"backup\""), "{text}");
+        assert_eq!(
+            Patch::parse_file(&text).unwrap().0.clock_role,
+            ClockPin::Backup
+        );
+        assert_eq!(
+            [ClockPin::Auto, ClockPin::Primary, ClockPin::Backup].map(ClockPin::priority1),
+            [None, Some(PRIMARY_PRIORITY1), Some(BACKUP_PRIORITY1)]
+        );
+        assert_eq!(ClockPin::from_priority1(250, 250), Some(ClockPin::Auto));
+        assert_eq!(ClockPin::from_priority1(128, 250), None);
     }
 }

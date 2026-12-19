@@ -1704,6 +1704,8 @@ fn session(
         let mut runner = Runner::new(address, opener(first, device.clone()));
         runner.set_domain(run.domain);
         runner.set_may_serve(!run.no_serve);
+        // A pinned clock role is refused when no clock may serve.
+        lock(&core).set_clock_servable(!run.no_serve && !run.send_own_clock);
         runner.set_second_interface(run.second_interface);
         let engine = Engine::start(
             core.clone(),

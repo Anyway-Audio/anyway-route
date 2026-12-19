@@ -21,6 +21,12 @@
 //! | alert raised | 5 | the alert's | `engine` | `alert: <the alert's text>` |
 //! | alert cleared | 6 | the alert's | `engine` | `alert cleared: <the alert's text>` |
 //!
+//! Version 2 adds:
+//!
+//! | Kind | Number | Endpoint | Source | Text (for people) |
+//! |---|---|---|---|---|
+//! | clock role set | 7 | 0 | who made it | `clock role set to pinned primary (priority1 1), was automatic (by quality)` |
+//!
 //! **Sources** ([`Source`]) say how a change came: `aes70` (a controller over AES70, the routing
 //! page among them), `patch-file` (read from the patch file at start), `engine` (the engine's
 //! own doing). Each event also keeps who made it ([`LogEvent::who`], the device core's
@@ -31,7 +37,7 @@
 use std::collections::VecDeque;
 
 /// The version of the kinds' numbering.
-pub const EVENT_LOG_VERSION: u8 = 1;
+pub const EVENT_LOG_VERSION: u8 = 2;
 /// Events kept, newest first.
 pub const EVENT_LOG_LEN: usize = 256;
 
@@ -109,6 +115,11 @@ pub enum Kind {
     AlertCleared {
         text: String,
     },
+    /// The engine's clock role was set (version 2).
+    ClockRoleSet {
+        from: crate::patch::ClockPin,
+        to: crate::patch::ClockPin,
+    },
 }
 
 impl Kind {
@@ -121,6 +132,7 @@ impl Kind {
             Kind::LeaderChanged { .. } => 4,
             Kind::AlertRaised { .. } => 5,
             Kind::AlertCleared { .. } => 6,
+            Kind::ClockRoleSet { .. } => 7,
         }
     }
 
@@ -136,6 +148,16 @@ impl Kind {
             ),
             Kind::AlertRaised { text } => format!("alert: {text}"),
             Kind::AlertCleared { text } => format!("alert cleared: {text}"),
+            Kind::ClockRoleSet { from, to } => {
+                let priority1 = to
+                    .priority1()
+                    .map_or("by quality".to_string(), |p| format!("priority1 {p}"));
+                format!(
+                    "clock role set to {} ({priority1}), was {}",
+                    to.words(),
+                    from.words()
+                )
+            }
         }
     }
 }

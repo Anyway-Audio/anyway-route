@@ -31,8 +31,8 @@ use crate::health::{identity_text, Alert, Grade};
 use crate::history::face_time;
 use crate::network::{ClockRole, ClockState, Timestamping};
 use crate::patch::{
-    MapEntry, PatchError, PathEntry, SendStream, Subscription, MAX_CHANNELS, MAX_SENDS,
-    MAX_SEND_CHANNELS, MAX_SUBSCRIPTIONS,
+    ClockPin, MapEntry, PatchError, PathEntry, SendStream, Subscription, BACKUP_PRIORITY1,
+    MAX_CHANNELS, MAX_SENDS, MAX_SEND_CHANNELS, MAX_SUBSCRIPTIONS, PRIMARY_PRIORITY1,
 };
 use crate::resolve::{Fine, Flags, State};
 use crate::send_state::{SendFine, SendFlags, SendState};
@@ -97,6 +97,8 @@ pub fn refused(e: Refused) -> FaceRefused {
         Refused::NotSaved(_) => FaceRefused::NotSaved,
         // The engine's patch is fixed by its file (--pinned): locked, as a controller's lock would.
         Refused::Pinned => FaceRefused::Locked,
+        // A pin the engine could not honour: it runs no clock that may serve.
+        Refused::CannotServe => FaceRefused::NotImplemented,
         Refused::Patch(PatchError::TooMany | PatchError::TooManySends) => FaceRefused::TooMany,
         Refused::Patch(
             PatchError::EmptyName | PatchError::BadText(_) | PatchError::DuplicateSendName,
@@ -306,15 +308,20 @@ pub fn clock_entry(c: &ClockState) -> ClockEntry {
     e
 }
 
-/// The engine's clock settings: its domain, and the priorities its clock announces (an
-/// engine's defaults until it says its own). The engine never leads only when its clock is run
-/// that way, which it does not say here.
-pub fn clock_settings(c: &ClockState) -> ClockSettings {
+/// The engine's clock settings as kept: its domain, the priority1 its role announces (the
+/// patch's `clock_role`: [`PRIMARY_PRIORITY1`], [`BACKUP_PRIORITY1`], or for automatic the
+/// engine's own, as its clock says it or [`ENGINE_PRIORITY1`]) and its priority2. What the clock
+/// announces now is in the clock entry's own dataset: the two differ until the engine applies
+/// a role just set. The engine never leads only when its clock is run that way, which it does
+/// not say here.
+pub fn clock_settings(c: &ClockState, pin: ClockPin) -> ClockSettings {
+    let own = c.own_dataset.map(|d| d.quality.priority1);
+    let auto = own
+        .filter(|p| ![PRIMARY_PRIORITY1, BACKUP_PRIORITY1].contains(p))
+        .unwrap_or(ENGINE_PRIORITY1);
     ClockSettings {
         domain: c.domain,
-        priority1: c
-            .own_dataset
-            .map_or(ENGINE_PRIORITY1, |d| d.quality.priority1),
+        priority1: pin.priority1().unwrap_or(auto),
         priority2: c.own_dataset.map_or(ENGINE_PRIORITY2, |d| d.priority2),
         never_lead: false,
     }
@@ -457,9 +464,22 @@ fn edit(core: &mut Core, now: &FaceTime, change: Change) -> Result<Applied, Face
                         Applied::Destination(format!("{group}:{port}"))
                     })
             }
-            // Not kept by the engine: its clock's domain and priorities are the program's
-            // options; it keeps no link offset; it has no phantom power; it is restarted by
-            // its service manager, and its patch file is its own to reset.
+            // The clock's role, as the priority1 it announces: pinned primary, pinned backup or
+            // automatic (the engine's own). The domain is the program's option and the
+            // priority2 the engine's own: only the values in force are taken with it, and it
+            // may always lead (`never_lead` false); any other value is out of range.
+            Change::SetClock(s) => {
+                let c = core.clock();
+                let pin = ClockPin::from_priority1(s.priority1, ENGINE_PRIORITY1)
+                    .filter(|_| s.domain == c.domain)
+                    .filter(|_| s.priority2 == ENGINE_PRIORITY2 && !s.never_lead);
+                match pin {
+                    Some(pin) => done(core.set_clock_pin(unix_ms, pin)),
+                    None => return Err(FaceRefused::OutOfRange),
+                }
+            }
+            // Not kept by the engine: it keeps no link offset; it has no phantom power; it is
+            // restarted by its service manager, and its patch file is its own to reset.
             _ => return Err(FaceRefused::NotImplemented),
         }
     };
@@ -518,7 +538,7 @@ impl anyway_control_face::Host for EngineHost<'_> {
         let c = self.core.clock();
         Some(ClockStatus {
             entry: clock_entry(c),
-            settings: clock_settings(c),
+            settings: clock_settings(c, self.core.clock_pin()),
         })
     }
 

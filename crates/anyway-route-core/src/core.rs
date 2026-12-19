@@ -19,8 +19,8 @@ use crate::network::{
     ClockState, FoundEngine, SeenStream, StreamsSeen, MAX_ENGINES, MAX_ENGINES_COUNTED,
 };
 use crate::patch::{
-    check_sdp, check_text, Format, MapEntry, Patch, PatchError, SendStream, Subscription, MAX_TEXT,
-    SEND_PORT,
+    check_sdp, check_text, ClockPin, Format, MapEntry, Patch, PatchError, SendStream, Subscription,
+    MAX_TEXT, SEND_PORT,
 };
 use crate::resolve::{Action, Fine, Report, Resolver, Sighting, State};
 use crate::send_state::{
@@ -38,6 +38,9 @@ pub enum Refused {
     NotSaved(String),
     /// The engine is pinned (`--pinned`): the patch file decides, and nothing was changed.
     Pinned,
+    /// A pinned clock role, on an engine that serves no clock (`--no-serve` or
+    /// `--send-own-clock`); nothing was changed.
+    CannotServe,
 }
 
 impl std::fmt::Display for Refused {
@@ -45,6 +48,10 @@ impl std::fmt::Display for Refused {
         match self {
             Refused::Patch(e) => e.fmt(f),
             Refused::NotSaved(why) => write!(f, "the patch could not be saved: {why}"),
+            Refused::CannotServe => write!(
+                f,
+                "this engine serves no PTP clock (--no-serve or --send-own-clock), so its clock cannot be pinned"
+            ),
             Refused::Pinned => write!(
                 f,
                 "the patch is pinned (--pinned): the patch file decides, and changes are refused"
@@ -150,6 +157,9 @@ pub struct Core {
     engines: Vec<FoundEngine>,
     /// The engine's own page, `http://a.b.c.d:port/`; empty when it serves none.
     web_url: String,
+    /// Whether this engine can serve a clock at all (not `--no-serve`, not
+    /// `--send-own-clock`): a pinned role is refused when it cannot.
+    clock_servable: bool,
     /// The engine's PTP clock, as the engine last read it.
     clock: ClockState,
     /// The clock's and the subscriptions' recent history, and the alerts.
@@ -342,15 +352,25 @@ impl Core {
                     standing.push((AlertKind::PatchEdited, why.to_string()));
                 }
                 if let Some(v) = store.migrated_from() {
-                    let v1 = if store.v1_copy_taken() {
-                        "something already exists at patch.toml.v1, so the version 1 bytes are not copied there"
+                    // Only what the next save does: a patch read from the previous copy keeps
+                    // no older bytes.
+                    let copy = if store.old_copy_taken() {
+                        format!("; something already exists at patch.toml.v{v}, so the version {v} bytes are not copied there")
+                    } else if store.old_copy_pending() {
+                        format!("; and with the first save the version {v} bytes are copied, once, to patch.toml.v{v}")
                     } else {
-                        "and with the first save the version 1 bytes are copied, once, to patch.toml.v1"
+                        String::new()
+                    };
+                    // What a version 1 file lacks is sends; a version 2 file, clock roles.
+                    let lacks = if v < 2 {
+                        "with no sends"
+                    } else {
+                        "with the clock role automatic"
                     };
                     say(
                         &mut history,
                         format!(
-                            "the patch file is version {v}; read as version {}, with no sends, and written so with the next save (the old file is kept as patch.toml.previous; {v1})",
+                            "the patch file is version {v}; read as version {}, {lacks}, and written so with the next save (the old file is kept as patch.toml.previous{copy})",
                             p.version
                         ),
                     );
@@ -500,6 +520,7 @@ impl Core {
             engines: Vec::new(),
             web_url: String::new(),
             clock: ClockState::default(),
+            clock_servable: true,
             health: Health::new(),
             events: EventLog::new(),
             who: FaceSource::device(),
@@ -1029,6 +1050,46 @@ impl Core {
             format!("the engine is now named \"{name}\" (was \"{old}\"); saved"),
         );
         Ok(())
+    }
+
+    /// The engine's clock role (auto, or pinned primary or backup): saved, with a history line
+    /// and an event ([`Kind::ClockRoleSet`]), and controllers told of the clock. The same role
+    /// again changes nothing. Refused, changing nothing, when the patch is pinned or the save
+    /// fails. The engine applies it to its clock at its next pass.
+    pub fn set_clock_pin(&mut self, unix_ms: u64, pin: ClockPin) -> Result<(), Refused> {
+        // Refused first: a pin already in the file is not one this engine honours either.
+        if !pin.is_auto() && !self.clock_servable {
+            return Err(Refused::CannotServe);
+        }
+        let from = self.patch.clock_role;
+        if pin == from {
+            return Ok(());
+        }
+        let mut copy = self.patch.clone();
+        copy.clock_role = pin;
+        self.commit(unix_ms, copy)?;
+        let kind = Kind::ClockRoleSet { from, to: pin };
+        self.say(unix_ms, 0, format!("{}; saved", kind.text()));
+        self.log(unix_ms, 0, Source::Aes70, kind);
+        self.notices.push(Notice::Clock);
+        Ok(())
+    }
+
+    /// Whether this engine can serve a clock at all: false when started with `--no-serve` or
+    /// `--send-own-clock`, so that a pinned role, which it could not honour, is refused. Set
+    /// before the engine starts; true by default.
+    pub fn set_clock_servable(&mut self, servable: bool) {
+        self.clock_servable = servable;
+    }
+
+    /// The clock role in force: the patch's, or automatic on an engine that serves no clock
+    /// (a role kept in the file is then not honoured, and not reported as if it were).
+    pub fn clock_pin(&self) -> ClockPin {
+        if self.clock_servable {
+            self.patch.clock_role
+        } else {
+            ClockPin::Auto
+        }
     }
 
     /// The sound device the program was told to use, when it is not the one the patch names: it

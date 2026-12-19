@@ -11,9 +11,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use anyway_route_core::control::host::ENGINE_PRIORITY1;
 use anyway_route_core::dropouts::Sample;
+use anyway_route_core::patch::ClockPin;
 use anyway_route_core::resolve::{Action, PathState, Report, SecondPath, StreamClockWhy};
+use anyway_stream::follower::LockState;
 use anyway_stream::net::local_now_ns;
+use anyway_stream::ordinary_clock::Role;
 use anyway_stream::playout::Playout;
 use anyway_stream::playout::{LinkOffset, MAX_OFFSET_MS};
 use anyway_stream::proto::ptp::ClockIdentity;
@@ -28,6 +32,60 @@ use anyway_stream::resample::TAPS;
 use anyway_stream_audio::{AddError, FeedConfig, FeedId, PlayerStats};
 
 use crate::sink::Sink;
+
+/// How a domain's clock is started: following only (`None`), or serving in a clock role.
+pub fn ptp_config(domain: u8, role: Option<ClockPin>) -> PtpConfig {
+    match role {
+        None => PtpConfig::follow(domain),
+        Some(pin) => match pin.priority1() {
+            None => PtpConfig::serve_by_quality(domain),
+            Some(priority1) => PtpConfig::prefer(domain, priority1),
+        },
+    }
+}
+
+/// Changes a running clock's priority1 and announces it at once, without starting it again:
+/// Anyway Stream's `PtpService::set_priority1` (Anyway-Audio/anyway-stream#110). Err says why
+/// it was not taken.
+pub type SetPriority1 = Box<dyn Fn(&PtpService, u8) -> Result<(), String> + Send>;
+
+/// How this build changes a running clock's priority1, if it can. **Waiting**: Anyway Stream
+/// 0.1.0-beta.4, which this build uses, has no way to, so this is None and a clock role is taken
+/// only when the clock is started (pinned from the start, which can step the network when a
+/// primary comes back). Once a release with #110 is used, this becomes
+/// `Some(Box::new(|s, p| s.set_priority1(p).map_err(|e| e.to_string())))` and nothing else
+/// changes: a pinned clock then starts automatic, follows the clock serving until it is locked
+/// (or serves, if it hears no one), and only then takes its role (see `Runner::take_roles`).
+pub fn stream_set_priority1() -> Option<SetPriority1> {
+    None
+}
+
+/// Whether a clock running at `priority1` may take `target` now. Lowering it (a larger number:
+/// unpinned, or primary to backup) is taken at once: the clock it now ranks behind takes over
+/// carrying the time on. Raising it is taken only once the clock serves (it heard no better
+/// clock) or follows locked: it then takes the lead carrying the time it follows, so nothing on
+/// the network steps. Listening, or following not yet locked, it waits: the owner's ruling on a
+/// returning primary (F45: "once locked", no timer).
+pub fn may_take_role(priority1: u8, target: u8, role: Role, locked: bool) -> bool {
+    target >= priority1
+        || match role {
+            Role::Master => true,
+            Role::Follower => locked,
+            // Listening, or a role a later Anyway Stream adds: wait.
+            _ => false,
+        }
+}
+
+/// A domain's running clock.
+struct Clock {
+    service: Arc<PtpService>,
+    /// The role it was started in: None when it follows only.
+    started: Option<ClockPin>,
+    /// The role it announces now: `started`, or the one `take_roles` gave it since.
+    taken: Option<ClockPin>,
+    /// What `take_roles` last said of it, not said again.
+    said: Option<String>,
+}
 
 /// Starts a PTP clock on an interface: `PtpService::start_with`, except in tests.
 pub type PtpStart = Box<dyn Fn(Ipv4Addr, PtpConfig) -> std::io::Result<PtpService> + Send>;
@@ -95,18 +153,24 @@ pub struct Runner {
     /// Why there is no sink.
     device_error: Option<String>,
     held: BTreeMap<u32, Held>,
-    /// One per domain, started by the first join or send that names it, with whether it may
-    /// serve. Kept while the runner lives, except one whose serving no longer matches
-    /// `serve` and that nothing else holds (see keep_serving).
-    ptp: BTreeMap<u8, (Arc<PtpService>, bool)>,
-    /// The domain whose clock may serve when no other master is heard: the sends', while
-    /// the engine has an enabled send timed by PTP. Every other domain follows only.
+    /// One per domain, started by the first join or send that names it, with the role it
+    /// serves in (None: it follows only). Kept while the runner lives, except one started in a
+    /// role that no longer matches `serve` and `pin` and that nothing else holds (see
+    /// keep_serving).
+    ptp: BTreeMap<u8, Clock>,
+    /// The domain whose clock may serve: the sends', while the engine has an enabled send
+    /// timed by PTP or a pinned clock role. Every other domain follows only.
     serve: Option<u8>,
+    /// The clock role the serving domain's clock is started in (see set_clock_pin).
+    pin: ClockPin,
     /// False: no clock serves, whatever keep_serving says (`--no-serve`).
     may_serve: bool,
     /// The engine's PTP domain, for streams that name traceable time and no domain.
     domain: u8,
     ptp_start: PtpStart,
+    /// How a running clock's priority1 is changed (see stream_set_priority1): None, and a role
+    /// is taken only when a clock starts.
+    set_priority1: Option<SetPriority1>,
     /// Lines from `reports` for the engine to say; see take_notes.
     notes: Vec<(u32, String)>,
     /// What the last `reports` counted; see take_samples.
@@ -609,9 +673,11 @@ impl Runner {
             held: BTreeMap::new(),
             ptp: BTreeMap::new(),
             serve: None,
+            pin: ClockPin::Auto,
             may_serve: true,
             domain: 0,
             ptp_start: Box::new(PtpService::start_with),
+            set_priority1: stream_set_priority1(),
             notes: Vec::new(),
             samples: Vec::new(),
         };
@@ -665,7 +731,7 @@ impl Runner {
 
     /// The PTP clock running in `domain`, if one is (none is started for asking).
     pub fn running_ptp(&self, domain: u8) -> Option<Arc<PtpService>> {
-        self.ptp.get(&domain).map(|(service, _)| service.clone())
+        self.ptp.get(&domain).map(|c| c.service.clone())
     }
 
     /// The engine's PTP domain (see `set_domain`).
@@ -675,39 +741,133 @@ impl Runner {
 
     /// The PTP service of a domain, started if this is the first join or send to name it. The
     /// receive side and the send side share it. The domain `keep_serving` names is started to
-    /// serve as a clock of last resort when no other master is heard, on a wired link only
-    /// (`PtpConfig::serve_if_alone`: priority 255, so any other master outranks it); every
-    /// other domain is started to follow only.
+    /// serve, on a wired link only; every other domain is started to follow only. Automatic
+    /// serves by its true quality (`PtpConfig::serve_by_quality`: priority1 250, behind any
+    /// clock at a lower priority1, ahead of clocks of last resort); pinned primary and backup
+    /// serve at priority1 1 and 2, ahead of every clock left automatic. Where a running clock's
+    /// priority1 can be changed (`stream_set_priority1`), a pinned clock is started automatic
+    /// and takes its role in `take_roles`, once locked; where it cannot (this build), it is
+    /// started pinned (`PtpConfig::prefer`).
     pub fn ptp_service(&mut self, domain: u8) -> Result<Arc<PtpService>, String> {
-        if let Some((service, _)) = self.ptp.get(&domain) {
-            return Ok(service.clone());
+        if let Some(clock) = self.ptp.get(&domain) {
+            return Ok(clock.service.clone());
         }
-        let serves = self.serve == Some(domain);
-        let config = if serves {
-            PtpConfig::serve_if_alone(domain)
-        } else {
-            PtpConfig::follow(domain)
-        };
+        let started = self.start_role(domain);
+        let config = ptp_config(domain, started);
         let service = (self.ptp_start)(self.interface, config)
             .map_err(|e| format!("PTP in domain {domain} could not start: {e}"))?;
         let service = Arc::new(service);
-        self.ptp.insert(domain, (service.clone(), serves));
+        self.ptp.insert(
+            domain,
+            Clock {
+                service: service.clone(),
+                started,
+                taken: started,
+                said: None,
+            },
+        );
         Ok(service)
     }
 
-    /// Which domain's clock may serve when alone (None: none may), told at every pass. A
-    /// service started the other way is stopped once nothing uses it (no join of its domain is
-    /// held and no send is timed by it), and is started again as asked by the next join or send
-    /// that needs it. While something uses it, it runs on as it was started: a send enabled
-    /// while a stream of its domain is received serves only once no join of that domain is
-    /// held at a pass (or the engine restarts).
+    /// The role a clock of `domain` is started in now: None (following only) unless it is the
+    /// serving domain; automatic where the role can be taken later, else the pinned role.
+    fn start_role(&self, domain: u8) -> Option<ClockPin> {
+        (self.serve == Some(domain)).then_some(if self.set_priority1.is_some() {
+            ClockPin::Auto
+        } else {
+            self.pin
+        })
+    }
+
+    /// Which domain's clock may serve (None: none may), told at every pass. A service started
+    /// another way (following only, or, where a running clock's role cannot be changed, in
+    /// another role) is stopped once nothing uses it (no join of its domain is held and no send
+    /// is timed by it), and is started again as asked by the next join or send that needs it.
+    /// While something uses it, it runs on as it was started: a send enabled while a stream of
+    /// its domain is received serves only once no join of that domain is held at a pass (or the
+    /// engine restarts); so, in this build, does a clock role changed meanwhile, which the
+    /// clock's own dataset shows until then.
     pub fn keep_serving(&mut self, domain: Option<u8>) {
         let domain = domain.filter(|_| self.may_serve);
         self.serve = domain;
+        let wanted: BTreeMap<u8, Option<ClockPin>> =
+            self.ptp.keys().map(|d| (*d, self.start_role(*d))).collect();
         let joined: Vec<u8> = self.held.values().filter_map(|h| h.domain).collect();
-        self.ptp.retain(|d, (service, serves)| {
-            *serves == (domain == Some(*d)) || Arc::strong_count(service) > 1 || joined.contains(d)
+        self.ptp.retain(|d, clock| {
+            clock.started == wanted[d]
+                || Arc::strong_count(&clock.service) > 1
+                || joined.contains(d)
         });
+    }
+
+    /// Whether the holder of `held`, the serving domain's running clock, should let it go so
+    /// that it is started again in the role the patch now gives: only where a running clock's
+    /// role cannot be changed (this build), only for a clock started to serve in another role,
+    /// and only when nothing but the runner and that holder holds it (no send timed by it, no
+    /// join of its domain). The next pass then stops it and the next ask starts it in the new
+    /// role, which can step the network to the new clock's time.
+    pub fn should_restart_for_role(&self, domain: u8, held: &Arc<PtpService>) -> bool {
+        let Some(clock) = self.ptp.get(&domain) else {
+            return false;
+        };
+        clock.started.is_some()
+            && clock.started != self.start_role(domain)
+            && Arc::ptr_eq(&clock.service, held)
+            && Arc::strong_count(held) == 2
+            && !self.held.values().any(|h| h.domain == Some(domain))
+    }
+
+    /// The clock role the serving domain's clock is in, from the patch; told at every pass,
+    /// before keep_serving, which (where a running clock's role cannot be changed) restarts a
+    /// clock started in another role once nothing uses it.
+    pub fn set_clock_pin(&mut self, pin: ClockPin) {
+        self.pin = pin;
+    }
+
+    /// Gives the serving domain's running clock the patch's role, where a running clock's
+    /// priority1 can be changed: at once when it lowers the clock, and once the clock serves or
+    /// follows locked when it raises it ([`may_take_role`]). Called at every pass after
+    /// keep_serving; does nothing where it cannot be changed (this build), or with no serving
+    /// clock running. Returns a line to say when a change was refused (once per reason).
+    pub fn take_roles(&mut self) -> Option<String> {
+        let set = self.set_priority1.as_ref()?;
+        let domain = self.serve?;
+        let pin = self.pin;
+        let clock = self.ptp.get_mut(&domain)?;
+        if clock.started.is_none() || clock.taken == Some(pin) {
+            return None;
+        }
+        let priority1 = |p: ClockPin| p.priority1().unwrap_or(ENGINE_PRIORITY1);
+        let now = priority1(clock.taken.unwrap_or(ClockPin::Auto));
+        let target = priority1(pin);
+        let status = clock.service.status();
+        let locked = status.follower.state == LockState::Locked;
+        if !may_take_role(now, target, status.role, locked) {
+            return None;
+        }
+        match set(&clock.service, target) {
+            Ok(()) => {
+                clock.taken = Some(pin);
+                clock.said = None;
+                None
+            }
+            Err(why) => {
+                let line = format!(
+                    "the clock in domain {domain} could not take the role {} (priority1 {target}): {why}",
+                    pin.words()
+                );
+                (clock.said.as_deref() != Some(line.as_str())).then(|| {
+                    clock.said = Some(line.clone());
+                    line
+                })
+            }
+        }
+    }
+
+    /// The clock role the running service of `domain` is in now: None when it follows only or
+    /// none runs.
+    pub fn running_role(&self, domain: u8) -> Option<ClockPin> {
+        self.ptp.get(&domain).and_then(|c| c.taken)
     }
 
     /// Whether any clock may serve (false: `--no-serve`, every clock follows only). Set before
@@ -726,6 +886,13 @@ impl Runner {
     #[cfg(test)]
     pub(crate) fn set_ptp_start(&mut self, start: PtpStart) {
         self.ptp_start = start;
+    }
+
+    /// Changes running clocks' priority1 with `set` from now on (None: never), in place of
+    /// `stream_set_priority1`.
+    #[cfg(test)]
+    pub(crate) fn set_priority1_with(&mut self, set: Option<SetPriority1>) {
+        self.set_priority1 = set;
     }
 
     /// Stops a subscription's session, removing its feed, which fades.
@@ -859,7 +1026,7 @@ impl Runner {
             let ptp = held
                 .domain
                 .and_then(|d| self.ptp.get(&d))
-                .map(|p| p.0.clone());
+                .map(|c| c.service.clone());
             if let (Some(until), Some(sink)) = (held.wait_until_ns, self.sink.as_deref_mut()) {
                 let locked = ptp.as_ref().is_some_and(|p| p.clock().is_some());
                 if locked || now_ns >= until {
@@ -892,7 +1059,10 @@ impl Runner {
         self.held
             .iter_mut()
             .map(|(id, held)| {
-                let service = held.domain.and_then(|d| ptp.get(&d)).map(|p| p.0.clone());
+                let service = held
+                    .domain
+                    .and_then(|d| ptp.get(&d))
+                    .map(|c| c.service.clone());
                 (*id, report(held, service.as_deref(), now_ns, device_rate).1)
             })
             .collect()
@@ -2285,7 +2455,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_clock_that_serves_is_paradisos_clock_of_last_resort_and_nothing_more() {
+    fn the_clock_that_serves_by_default_serves_by_its_true_quality() {
         let sink = TestSink::new(2, RATE);
         let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
         let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2293,15 +2463,14 @@ pub(crate) mod tests {
         runner.keep_serving(Some(0));
         assert!(runner.ptp_service(0).is_err());
         let config = asked.lock().unwrap()[0];
-        // Serve only when no other master is heard, on a wired link: never a preferred
-        // master (Serve::Prefer, or the older PtpOptions with grandmaster set).
-        assert_eq!(config.serve, Serve::IfAlone);
+        // Automatic: by its true quality at a computer's priority1 (F19), on a wired link.
+        assert_eq!(config.serve, Serve::ByQuality);
         assert_eq!(config.domain, 0);
         // No identity of its own (one unique to the run), and no time of its own.
         assert!(config.identity.is_none() && config.own_time.is_none());
-        // What Paradiso runs for IfAlone is ClockConfig::last_resort (its docs; the mapping
-        // itself is private to the service): priority1 and priority2 255, behind any clock.
-        let last = anyway_stream::ordinary_clock::ClockConfig::last_resort(
+        // What Anyway Stream runs for ByQuality is ClockConfig::by_quality: priority1 250,
+        // behind a Dante unit's 249 and the default 128, ahead of a clock of last resort.
+        let by_quality = anyway_stream::ordinary_clock::ClockConfig::by_quality(
             0,
             anyway_stream::proto::ptp::PortIdentity {
                 clock: ClockIdentity([0; 8]),
@@ -2309,8 +2478,291 @@ pub(crate) mod tests {
             },
             false,
         );
-        assert_eq!((last.priority1, last.priority2), (255, 255));
-        assert_eq!(anyway_stream::ordinary_clock::LAST_RESORT_PRIORITY, 255);
+        assert_eq!((by_quality.priority1, by_quality.priority2), (250, 128));
+        assert_eq!(
+            anyway_stream::ordinary_clock::COMPUTER_PRIORITY1,
+            anyway_route_core::control::host::ENGINE_PRIORITY1
+        );
+    }
+
+    #[test]
+    fn a_pinned_clock_serves_by_preference_at_its_roles_priority1() {
+        assert_eq!(ptp_config(4, None).serve, Serve::Never);
+        assert_eq!(ptp_config(4, Some(ClockPin::Auto)).serve, Serve::ByQuality);
+        assert_eq!(
+            ptp_config(4, Some(ClockPin::Primary)).serve,
+            Serve::Prefer { priority1: 1 }
+        );
+        assert_eq!(
+            ptp_config(4, Some(ClockPin::Backup)).serve,
+            Serve::Prefer { priority1: 2 }
+        );
+        assert_eq!(ptp_config(4, Some(ClockPin::Backup)).domain, 4);
+    }
+
+    #[test]
+    fn each_clock_role_is_asked_for_as_its_config() {
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        runner.set_ptp_start(recording_ptp(asked.clone()));
+        runner.set_clock_pin(ClockPin::Primary);
+        runner.keep_serving(Some(0));
+        assert!(runner.ptp_service(0).is_err());
+        runner.set_clock_pin(ClockPin::Backup);
+        runner.keep_serving(Some(0));
+        assert!(runner.ptp_service(0).is_err());
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [
+                (0, Serve::Prefer { priority1: 1 }),
+                (0, Serve::Prefer { priority1: 2 })
+            ]
+        );
+        // With serving off, a pin changes nothing: it follows.
+        runner.set_may_serve(false);
+        runner.keep_serving(Some(0));
+        assert!(runner.ptp_service(0).is_err());
+        assert_eq!(asked.lock().unwrap()[2], (0, Serve::Never));
+        assert_eq!(runner.running_role(0), None);
+    }
+
+    /// A PtpStart that starts real clocks on loopback only (own group and high ports, time to
+    /// live 0: nothing leaves this machine), recording the priority1 each serves at.
+    fn loopback_ptp(asked: Arc<std::sync::Mutex<Vec<Serve>>>) -> PtpStart {
+        loopback_ptp_on(asked, 42_170)
+    }
+
+    /// As loopback_ptp, on `port` and the next (each test its own, as tests run at once).
+    fn loopback_ptp_on(asked: Arc<std::sync::Mutex<Vec<Serve>>>, port: u16) -> PtpStart {
+        Box::new(move |_, config| {
+            asked.lock().unwrap().push(config.serve);
+            let network = anyway_stream::ptp_service::TestNetwork {
+                group: Ipv4Addr::new(239, 255, 80, 77),
+                event_port: port,
+                general_port: port + 1,
+                link: Some(anyway_stream::net::LinkKind::Wired),
+            };
+            PtpService::start_for_test(Ipv4Addr::LOCALHOST, config, network)
+        })
+    }
+
+    #[test]
+    fn a_role_that_raises_a_clock_waits_for_it_to_serve_or_lock_and_one_that_lowers_it_does_not() {
+        use anyway_stream::ordinary_clock::Role::{Follower, Listening, Master};
+        // Raised (automatic to pinned, backup to primary): only serving, or following locked.
+        for (now, target) in [(250, 1), (250, 2), (2, 1)] {
+            assert!(!may_take_role(now, target, Listening, false));
+            assert!(!may_take_role(now, target, Follower, false));
+            assert!(may_take_role(now, target, Follower, true));
+            assert!(may_take_role(now, target, Master, false));
+        }
+        // Lowered (unpinned, primary to backup) or the same: at once, whatever it does.
+        for (now, target) in [(1, 250), (2, 250), (1, 2), (250, 250)] {
+            for role in [Listening, Follower, Master] {
+                assert!(may_take_role(now, target, role, false));
+            }
+        }
+    }
+
+    /// A setter that records each priority1 asked for, answering `answer`.
+    fn recording_setter(
+        set: Arc<std::sync::Mutex<Vec<u8>>>,
+        answer: Arc<std::sync::Mutex<Result<(), String>>>,
+    ) -> SetPriority1 {
+        Box::new(move |_, p| {
+            set.lock().unwrap().push(p);
+            answer.lock().unwrap().clone()
+        })
+    }
+
+    #[test]
+    fn this_build_cannot_change_a_running_clocks_role_and_starts_it_pinned() {
+        // The seam: None until a release of Anyway Stream with set_priority1 is used.
+        assert!(stream_set_priority1().is_none());
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
+        runner.set_clock_pin(ClockPin::Primary);
+        runner.keep_serving(Some(0));
+        assert_eq!(runner.start_role(0), Some(ClockPin::Primary));
+        assert_eq!(runner.take_roles(), None);
+    }
+
+    /// Where a running clock's role can be changed: a pinned clock starts automatic, alone on
+    /// the loopback it listens and then serves, and only then is it pinned; unpinned, or moved
+    /// down to backup, it is changed at once; it is never started again for a role.
+    #[test]
+    fn a_pinned_clock_starts_automatic_and_takes_its_role_once_it_serves() {
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        runner.set_ptp_start(loopback_ptp_on(asked.clone(), 42_174));
+        let set = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let answer = Arc::new(std::sync::Mutex::new(Ok(())));
+        runner.set_priority1_with(Some(recording_setter(set.clone(), answer.clone())));
+        runner.set_clock_pin(ClockPin::Primary);
+        runner.keep_serving(Some(0));
+        let held = runner.ptp_service(0).expect("a loopback clock starts");
+        assert_eq!(*asked.lock().unwrap(), [Serve::ByQuality]);
+        assert_eq!(runner.running_role(0), Some(ClockPin::Auto));
+        // Not before it serves: polled as the engine does, every 50 ms.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let serving = held.status().role == Role::Master;
+            assert_eq!(runner.take_roles(), None);
+            if serving {
+                break;
+            }
+            assert!(set.lock().unwrap().is_empty(), "pinned before it served");
+            assert!(std::time::Instant::now() < deadline, "it never served");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(*set.lock().unwrap(), [1]);
+        assert_eq!(runner.running_role(0), Some(ClockPin::Primary));
+        // Taken once.
+        assert_eq!(runner.take_roles(), None);
+        assert_eq!(*set.lock().unwrap(), [1]);
+        // Moved down and unpinned: at once, and the clock runs on.
+        runner.set_clock_pin(ClockPin::Backup);
+        runner.keep_serving(Some(0));
+        assert_eq!(runner.take_roles(), None);
+        runner.set_clock_pin(ClockPin::Auto);
+        runner.keep_serving(Some(0));
+        assert_eq!(runner.take_roles(), None);
+        assert_eq!(*set.lock().unwrap(), [1, 2, 250]);
+        assert_eq!(runner.running_role(0), Some(ClockPin::Auto));
+        assert!(
+            !runner.should_restart_for_role(0, &held),
+            "never let go for a role"
+        );
+        drop(held);
+        runner.keep_serving(Some(0));
+        assert!(runner.running_ptp(0).is_some(), "not stopped for a role");
+        assert_eq!(asked.lock().unwrap().len(), 1, "never started again");
+        // A change the clock refuses is said once, and tried again at each pass.
+        *answer.lock().unwrap() = Err("refused for a test".into());
+        runner.set_clock_pin(ClockPin::Backup);
+        let said = runner.take_roles().expect("said");
+        assert!(
+            said.contains("backup") && said.contains("refused for a test"),
+            "{said}"
+        );
+        assert_eq!(runner.take_roles(), None);
+        assert_eq!(runner.running_role(0), Some(ClockPin::Auto));
+        *answer.lock().unwrap() = Ok(());
+        assert_eq!(runner.take_roles(), None);
+        assert_eq!(runner.running_role(0), Some(ClockPin::Backup));
+        assert_eq!(*set.lock().unwrap(), [1, 2, 250, 2, 2, 2]);
+    }
+
+    /// The owner's ruling (F45): a primary that comes back while the backup serves follows
+    /// it until locked, and only then takes the lead. Two clocks on the loopback: the backup,
+    /// serving at priority1 2, and the engine's, pinned primary.
+    #[test]
+    fn a_returning_primary_follows_the_backup_until_locked_and_then_takes_its_role() {
+        let network = anyway_stream::ptp_service::TestNetwork {
+            group: Ipv4Addr::new(239, 255, 80, 77),
+            event_port: 42_178,
+            general_port: 42_179,
+            link: Some(anyway_stream::net::LinkKind::Wired),
+        };
+        let backup =
+            PtpService::start_for_test(Ipv4Addr::LOCALHOST, PtpConfig::prefer(0, 2), network)
+                .expect("the backup starts");
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while backup.status().role != Role::Master {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the backup never served"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        runner.set_ptp_start(loopback_ptp_on(asked.clone(), 42_178));
+        let set = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let answer = Arc::new(std::sync::Mutex::new(Ok(())));
+        runner.set_priority1_with(Some(recording_setter(set.clone(), answer)));
+        runner.set_clock_pin(ClockPin::Primary);
+        runner.keep_serving(Some(0));
+        let primary = runner.ptp_service(0).expect("a loopback clock starts");
+        assert_eq!(*asked.lock().unwrap(), [Serve::ByQuality]);
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        let mut followed = false;
+        loop {
+            let status = primary.status();
+            let locked = status.follower.state == LockState::Locked;
+            followed |= status.role == Role::Follower;
+            // Never served on its own: the backup is better than automatic.
+            assert_ne!(status.role, Role::Master, "it served before it was pinned");
+            assert_eq!(runner.take_roles(), None);
+            if locked {
+                break;
+            }
+            assert!(set.lock().unwrap().is_empty(), "pinned before it locked");
+            assert!(std::time::Instant::now() < deadline, "it never locked");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(followed);
+        assert_eq!(*set.lock().unwrap(), [1]);
+        assert_eq!(runner.running_role(0), Some(ClockPin::Primary));
+    }
+
+    #[test]
+    fn the_engines_hold_alone_is_let_go_for_a_new_role_and_no_other_hold_is() {
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        runner.set_ptp_start(loopback_ptp_on(asked.clone(), 42_182));
+        runner.set_clock_pin(ClockPin::Primary);
+        runner.keep_serving(Some(0));
+        let engine_hold = runner.ptp_service(0).unwrap();
+        // Same role: kept.
+        assert!(!runner.should_restart_for_role(0, &engine_hold));
+        runner.set_clock_pin(ClockPin::Backup);
+        runner.keep_serving(Some(0));
+        // A send timed by it holds it too: not let go.
+        let send_hold = engine_hold.clone();
+        assert!(!runner.should_restart_for_role(0, &engine_hold));
+        drop(send_hold);
+        assert!(runner.should_restart_for_role(0, &engine_hold));
+        // Let go: stopped at the next pass, and started again as backup.
+        drop(engine_hold);
+        runner.keep_serving(Some(0));
+        let again = runner.ptp_service(0).unwrap();
+        assert_eq!(again.advertised().map(|a| a.priority1), Some(2));
+        assert_eq!(runner.running_role(0), Some(ClockPin::Backup));
+    }
+
+    #[test]
+    fn a_role_changed_while_the_clock_is_held_waits_and_is_taken_once_let_go() {
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        runner.set_ptp_start(loopback_ptp(asked.clone()));
+        runner.keep_serving(Some(0));
+        let held = runner.ptp_service(0).expect("a loopback clock starts");
+        assert_eq!(runner.running_role(0), Some(ClockPin::Auto));
+        assert_eq!(held.advertised().map(|a| a.priority1), Some(250));
+        // Pinned while something holds it: it runs on as started, and is not started again.
+        runner.set_clock_pin(ClockPin::Primary);
+        runner.keep_serving(Some(0));
+        let again = runner.ptp_service(0).unwrap();
+        assert!(Arc::ptr_eq(&held, &again));
+        assert_eq!(runner.running_role(0), Some(ClockPin::Auto));
+        drop(again);
+        // Let go: the next pass stops it, and the next ask starts it pinned.
+        drop(held);
+        runner.keep_serving(Some(0));
+        assert_eq!(runner.running_role(0), None);
+        let pinned = runner.ptp_service(0).unwrap();
+        assert_eq!(runner.running_role(0), Some(ClockPin::Primary));
+        assert_eq!(pinned.advertised().map(|a| a.priority1), Some(1));
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [Serve::ByQuality, Serve::Prefer { priority1: 1 }]
+        );
     }
 
     #[test]
@@ -2343,7 +2795,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_send_domain_may_serve_when_alone_and_every_other_domain_follows() {
+    fn the_send_domain_may_serve_and_every_other_domain_follows() {
         let sink = TestSink::new(2, RATE);
         let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
         let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2359,7 +2811,7 @@ pub(crate) mod tests {
             *asked.lock().unwrap(),
             [
                 (0, Serve::Never),
-                (0, Serve::IfAlone),
+                (0, Serve::ByQuality),
                 (5, Serve::Never),
                 (0, Serve::Never)
             ]

@@ -91,6 +91,13 @@
 <template id="clock-template">
   <li class="clock">
     <h3 class="name"></h3>
+    <label class="role" hidden>Clock role
+      <select>
+        <option value="auto">Automatic (by quality)</option>
+        <option value="primary">Pinned primary</option>
+        <option value="backup">Pinned backup</option>
+      </select>
+    </label>
     <dl></dl>
   </li>
 </template>
