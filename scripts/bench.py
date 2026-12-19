@@ -10,7 +10,7 @@ Usage: bench.py HOST [--port N] COMMAND
   map ID CHANNEL:OUTPUT...              replace what a subscription plays on
   enable ID | disable ID | delete ID
   states                                the fine states the engine keeps
-  counters                              what each subscription has received and lost
+  counters                              each endpoint's counter set (lost, late, gaps, resyncs)
   history [N]                           the engine's last N history lines (default 20)
 
 Channels and outputs count from 1. HOST and --port are where the engine listens (65000
@@ -41,14 +41,16 @@ import time
 import unicodedata
 
 TRANSPORT_ROLE = "Streams"
-EXTENSION_ROLE = "Anyway Route"
+DEVICE_ROLE = "Anyway Device"
 PATIENCE = 5.0
 
 # OcaMediaTransportApplication methods (level 3).
 GET_ENDPOINTS, GET_ENDPOINT_STATUSES, ADD_ENDPOINT = 21, 23, 25
 DELETE_ENDPOINT, APPLY_ENDPOINT_COMMAND, SET_ENDPOINT_CHANNEL_MAP = 26, 27, 30
-# The Anyway Route extension's methods (level 3).
-GET_STATES, GET_HISTORY, GET_COUNTERS = 1, 2, 6
+GET_ENDPOINT_COUNTER_SETS = 34
+# AnywayDevice's methods (level 3), from the device core's register (anyway-control-face's
+# NUMBERS.md).
+GET_STATES, GET_HISTORY = 2, 8
 # OcaRoot.GetRole (level 1).
 GET_ROLE = 5
 
@@ -220,7 +222,7 @@ class Engine:
                 self.device = RemoteDevice(connect(host=host, port=port))
         except OSError as e:
             raise Refused("cannot reach %s:%d: %s" % (host, port, e))
-        self.transport = self.extension = None
+        self.transport = self.anyway = None
 
     async def call(self, ono, level, index, count=0, params=b"", answers=True):
         """One command with raw parameters; the raw parameters of the answer, if it has any
@@ -244,7 +246,7 @@ class Engine:
         return (await self.call(ono, 1, GET_ROLE, 0)).string()
 
     async def find(self):
-        """The transport and extension objects, found by role in the root block (100)."""
+        """The transport and AnywayDevice objects, found by role in the root block (100)."""
         try:
             with contextlib.redirect_stdout(io.StringIO()):
                 members = await asyncio.wait_for(self.device.Root.GetMembers(), PATIENCE)
@@ -257,11 +259,11 @@ class Engine:
             role = await self.role_of(ono)
             if role == TRANSPORT_ROLE:
                 self.transport = ono
-            elif role == EXTENSION_ROLE:
-                self.extension = ono
-        if self.transport is None or self.extension is None:
-            raise Refused("this does not look like an Anyway Route engine: no objects with the roles "
-                          "'%s' and '%s' in its root block" % (TRANSPORT_ROLE, EXTENSION_ROLE))
+            elif role == DEVICE_ROLE:
+                self.anyway = ono
+        if self.transport is None or self.anyway is None:
+            raise Refused("this does not look like an Anyway device: no objects with the roles "
+                          "'%s' and '%s' in its root block" % (TRANSPORT_ROLE, DEVICE_ROLE))
 
 
 # --- the commands ------------------------------------------------------------------------
@@ -324,7 +326,7 @@ async def cmd_delete(engine, args):
 
 
 async def cmd_states(engine, args):
-    r = await engine.call(engine.extension, 3, GET_STATES)
+    r = await engine.call(engine.anyway, 3, GET_STATES)
     count = r.u16()
     for _ in range(count):
         endpoint_id, fine, flags = r.u32(), r.u8(), r.u16()
@@ -338,41 +340,60 @@ async def cmd_states(engine, args):
         print("no subscriptions")
 
 
-def read_counts(r):
-    """Seven u64: received, lost, late, reordered, resyncs, dropouts, dropout time (ms)."""
-    received, lost, late, reordered, resyncs, dropouts, dropout_ms = (r.u64() for _ in range(7))
-    return "%d received, %d lost, %d late, %d reordered, %d resyncs, %d dropouts (%.2f s)" % (
-        received, lost, late, reordered, resyncs, dropouts, dropout_ms / 1000)
-
-
 async def cmd_counters(engine, args):
-    states = await engine.call(engine.extension, 3, GET_STATES)
+    endpoints = await engine.call(engine.transport, 3, GET_ENDPOINTS)
     names = {}
-    for _ in range(states.u16()):
-        endpoint_id = states.u32()
-        states.u8(); states.u16()
-        names[endpoint_id] = states.string()
-        states.string(); states.u64(); states.f32()
-    r = await engine.call(engine.extension, 3, GET_COUNTERS)
+    for _ in range(endpoints.u16()):
+        e = read_endpoint(endpoints)
+        names[e["id"]] = e["name"]
+    r = await engine.call(engine.transport, 3, GET_ENDPOINT_COUNTER_SETS)
     count = r.u16()
     for _ in range(count):
-        endpoint_id, since = r.u32(), r.u64()
-        receiving, total = read_counts(r), read_counts(r)
-        print("[%d] %s  %s" % (endpoint_id, names.get(endpoint_id, "?"),
-                               "began receiving " + clock(since) + " UTC" if since else "never received"))
-        print("    since it began receiving: %s" % receiving)
-        print("    since the engine started: %s" % total)
+        endpoint_id = r.u32()
+        r.blob()                                # the counter set's ID
+        counters = []
+        for _ in range(r.u16()):
+            r.u16()                             # the counter's ID
+            value = r.u64()
+            r.u64()                             # its initial value
+            role = r.string()
+            for _ in range(r.u16()):            # its notifiers
+                r.u32()
+            counters.append("%d %s" % (value, role.lower()))
+        print("[%d] %s  %s" % (endpoint_id, names.get(endpoint_id, "?"), ", ".join(counters)))
     if count == 0:
-        print("no subscriptions")
+        print("no endpoints")
+
+
+def read_time(r):
+    """An AnywayTime: an OcaTime (negative, seconds, nanoseconds), then its source (0 not set,
+    1 PTP-locked TAI, 2 the system clock). Milliseconds since 1970 UTC; 0 when not set."""
+    negative, seconds, nanoseconds, source = r.u8(), r.u64(), r.u32(), r.u8()
+    if negative or source == 0:
+        return 0
+    if source == 1:
+        seconds -= 37                           # TAI less UTC, since 2017
+    return seconds * 1000 + nanoseconds // 1000000
+
+
+def read_source(r):
+    """An AnywaySource: kind, principal, name, via, peer; said as its name, else its peer."""
+    kind, _principal, name, _via, peer = r.u8(), r.string(), r.string(), r.u8(), r.string()
+    if name:
+        return name
+    if kind == 0:
+        return "engine"
+    return peer or "kind %d" % kind
 
 
 async def cmd_history(engine, args):
-    r = await engine.call(engine.extension, 3, GET_HISTORY, 1, u16(args.count))
+    r = await engine.call(engine.anyway, 3, GET_HISTORY, 1, u16(args.count))
     lines = []
     for _ in range(r.u16()):
         r.u64()
-        when, who, line = r.u64(), r.u32(), r.string()
-        lines.append("%s [%s] %s" % (clock(when), "engine" if who == 0 else who, line))
+        when, who, line, source = read_time(r), r.u32(), r.string(), read_source(r)
+        lines.append("%s [%s] %s  (by %s)" % (
+            clock(when) if when else "--:--:--", "engine" if who == 0 else who, line, source))
     print("\n".join(reversed(lines)))     # the engine answers newest first
 
 
