@@ -56,8 +56,13 @@ pub struct Patch {
     pub last_id: u32,
     /// The engine's clock role: `auto` (by its true quality; the default, not written), or
     /// pinned `primary` or `backup`, which lead ahead of every clock left automatic. A file
-    /// without it (any version) is automatic.
-    #[serde(default, skip_serializing_if = "ClockPin::is_auto")]
+    /// without it (any version) is automatic, and so is any value this Anyway Route does not
+    /// know: a compatible addition to version 2 adds no rule that refuses a file.
+    #[serde(
+        default,
+        skip_serializing_if = "ClockPin::is_auto",
+        deserialize_with = "lenient_pin"
+    )]
     pub clock_role: ClockPin,
     #[serde(default, rename = "subscription")]
     pub subscriptions: Vec<Subscription>,
@@ -67,6 +72,21 @@ pub struct Patch {
 
 fn decided_by_default() -> bool {
     true
+}
+
+/// A clock role as the file gives it: `primary` or `backup`, else automatic, whatever it is.
+fn lenient_pin<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ClockPin, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Given {
+        Text(String),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Given::deserialize(d)? {
+        Given::Text(t) if t == "primary" => ClockPin::Primary,
+        Given::Text(t) if t == "backup" => ClockPin::Backup,
+        _ => ClockPin::Auto,
+    })
 }
 
 /// priority1 a pinned primary announces: 1, ahead of every clock at a default (Dante units in
@@ -1319,5 +1339,37 @@ mod tests {
         ));
         let (p, was) = Patch::parse_file("version = 1\nname = \"n\"\noutputs = []\n").unwrap();
         assert_eq!((p.version, was), (PATCH_VERSION, Some(1)));
+    }
+
+    #[test]
+    fn a_clock_role_is_kept_and_any_role_not_known_reads_as_automatic() {
+        let base = "version = 2\nname = \"n\"\noutputs = []\n";
+        for (line, want) in [
+            ("", ClockPin::Auto),
+            ("clock_role = \"auto\"\n", ClockPin::Auto),
+            ("clock_role = \"primary\"\n", ClockPin::Primary),
+            ("clock_role = \"backup\"\n", ClockPin::Backup),
+            // A role a later Anyway Route may add, or a value of another type: not a refusal.
+            ("clock_role = \"tertiary\"\n", ClockPin::Auto),
+            ("clock_role = 3\n", ClockPin::Auto),
+            ("clock_role = { x = 1 }\n", ClockPin::Auto),
+        ] {
+            let (p, _) = Patch::parse_file(&format!("{base}{line}")).unwrap();
+            assert_eq!(p.clock_role, want, "{line}");
+        }
+        let mut p = patch();
+        p.clock_role = ClockPin::Backup;
+        let text = toml::to_string(&p).unwrap();
+        assert!(text.contains("clock_role = \"backup\""), "{text}");
+        assert_eq!(
+            Patch::parse_file(&text).unwrap().0.clock_role,
+            ClockPin::Backup
+        );
+        assert_eq!(
+            [ClockPin::Auto, ClockPin::Primary, ClockPin::Backup].map(ClockPin::priority1),
+            [None, Some(PRIMARY_PRIORITY1), Some(BACKUP_PRIORITY1)]
+        );
+        assert_eq!(ClockPin::from_priority1(250, 250), Some(ClockPin::Auto));
+        assert_eq!(ClockPin::from_priority1(128, 250), None);
     }
 }
