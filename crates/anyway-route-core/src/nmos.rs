@@ -133,17 +133,34 @@ pub fn receiver_label(first: u16, outputs: usize) -> String {
     }
 }
 
-/// Which Receiver (its first output) output `output` belongs to.
+/// Which Receiver (its first output) output `output` belongs to (0 for 0, which is no output).
 pub fn receiver_of(output: u16) -> u16 {
-    output - (output + 1) % 2
+    output.saturating_sub(1 - output % 2)
 }
 
-/// The subscription that holds output `first`, if any: the one the Receiver of that pair is.
+/// The subscription the Receiver of the pair starting at output `first` is: the one that holds
+/// output `first`, else the one that holds `first + 1` (a mono subscription on the pair's
+/// second output), else none.
 pub fn holder(patch: &Patch, first: u16) -> Option<&Subscription> {
-    patch
-        .subscriptions
-        .iter()
-        .find(|s| s.map.iter().any(|m| m.output == first))
+    let holding = |output: u16| {
+        patch
+            .subscriptions
+            .iter()
+            .find(|s| s.map.iter().any(|m| m.output == output))
+    };
+    holding(first).or_else(|| first.checked_add(1).and_then(holding))
+}
+
+/// A send's audio bit depth, for the encodings IS-04 raw audio can describe here (L16, L24);
+/// none for another, whose send is left out of the node.
+fn bit_depth(encoding: &str) -> Option<u32> {
+    if encoding.eq_ignore_ascii_case("L16") {
+        Some(16)
+    } else if encoding.eq_ignore_ascii_case("L24") {
+        Some(24)
+    } else {
+        None
+    }
 }
 
 /// Where a send's SDP is served: the Connection API's transport file when it is served, else
@@ -256,6 +273,9 @@ pub fn describe(core: &Core, settings: &NodeSettings) -> NodeResources {
     };
     let (mut sources, mut flows, mut senders) = (Vec::new(), Vec::new(), Vec::new());
     for send in &patch.sends {
+        let Some(bit_depth) = bit_depth(&send.format.encoding) else {
+            continue;
+        };
         let (source_id, flow_id, id) = (
             ids.source(&send.uid),
             ids.flow(&send.uid),
@@ -287,11 +307,6 @@ pub fn describe(core: &Core, settings: &NodeSettings) -> NodeResources {
         });
         let mut c = core_of(flow_id, send.name.clone());
         tag_hint(&mut c, &send.name, SEND_ROLE);
-        let bit_depth = if send.format.encoding.eq_ignore_ascii_case("L16") {
-            16
-        } else {
-            24
-        };
         flows.push(Flow {
             core: c,
             grain_rate: None,
@@ -324,13 +339,9 @@ pub fn describe(core: &Core, settings: &NodeSettings) -> NodeResources {
         });
     }
 
-    // A subscription can take a second path (ST 2022-7): every Receiver has two legs, on the
-    // two interfaces, or twice on the one.
-    let bindings: Vec<String> = match interface_names.as_slice() {
-        [] => Vec::new(),
-        [one] => vec![one.clone(), one.clone()],
-        [one, two, ..] => vec![one.clone(), two.clone()],
-    };
+    // A subscription can take a second path (ST 2022-7) on the second interface: a Receiver is
+    // bound to each interface the engine has (one leg each); a Sender sends on the first only.
+    let bindings: Vec<String> = interface_names.iter().take(2).cloned().collect();
     let outputs = patch.outputs.len();
     let receivers: Vec<Receiver> = receiver_firsts(outputs)
         .map(|first| {

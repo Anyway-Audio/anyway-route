@@ -12,7 +12,7 @@ keywords = ["aes67", "aes70", "audio", "routing", "patch"]
 categories = ["multimedia::audio", "network-programming"]
 # The AMWA schemas the tests check against (Apache-2.0, with their own LICENSE and NOTICE) stay
 # in the repository.
-exclude = ["tests/fixtures/amwa"]
+exclude = ["tests/amwa-schemas"]
 
 [dependencies]
 anyway-stream-proto = "=0.1.0-beta.4"
@@ -43,5 +43,5 @@ anyway-control-client = "=0.1.0-alpha.10"
 anyway-control-net = { version = "=0.1.0-alpha.10", features = ["controller", "device", "web"] }
 tokio = { version = "1", features = ["rt", "net", "time"] }
 # A JSON Schema validator (draft-04 to 2020-12), MIT OR Apache-2.0: every NMOS resource the
-# engine writes is checked against the AMWA schemas in tests/fixtures/amwa.
+# engine writes is checked against the AMWA schemas in tests/amwa-schemas.
 boon = "0.6.1"

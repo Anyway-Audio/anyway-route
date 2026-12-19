@@ -1503,6 +1503,7 @@ async fn start_nmos(
     address: Ipv4Addr,
     port: u16,
     bound: &Bound,
+    shared_mdns: Option<nmos::Mdns>,
 ) -> Result<nmos::Running, String> {
     use anyway_route::core::nmos::{stand_in_mac, NodeInterface, NodeSettings};
     let say: Arc<dyn Fn(String) + Send + Sync> = {
@@ -1512,6 +1513,7 @@ async fn start_nmos(
     let aid = lock(core).identity().aid;
     let listed = interfaces_listed(None);
     let mut lines = Vec::new();
+    let mut index = 0u8;
     let mut interface = |addr: Ipv4Addr| {
         let name = listed
             .iter()
@@ -1521,8 +1523,12 @@ async fn start_nmos(
             lines.push(format!(
                 "NMOS: the hardware address of {name} cannot be read here: a stand-in, locally administered address is listed"
             ));
-            stand_in_mac(&aid)
+            // The interface's index in the last byte: two stand-ins never share a port_id.
+            let mut mac = stand_in_mac(&aid);
+            mac[5] ^= index;
+            mac
         });
+        index += 1;
         NodeInterface { name, mac }
     };
     let mut interfaces = vec![interface(address)];
@@ -1562,11 +1568,14 @@ async fn start_nmos(
         registries: run.nmos_registry.clone(),
         development: run.nmos_dev,
     };
-    // Multicast DNS for NMOS on the --interface only (loopback too, when that is the
-    // interface): registries are looked for, and the node advertised, where its media is.
+    // Multicast DNS for NMOS: the engine's own (the AES70 announcements'), so one responder
+    // runs; on loopback, which that one leaves out, or when it did not start, one of its own on
+    // the --interface only.
     let mdns = if run.no_announce {
         lines.push("NMOS: registries not looked for by DNS-SD, no peer-to-peer advertisement (--no-announce)".into());
         None
+    } else if let Some(m) = shared_mdns.filter(|_| !address.is_loopback()) {
+        Some(m)
     } else {
         nmos::start_mdns(address)
             .map_err(|e| lines.push(format!("NMOS: cannot start multicast DNS on {address}: {e}; only the registries given are used")))
@@ -1767,7 +1776,10 @@ fn session(
             None => None,
         };
         let nmos = match run.nmos {
-            Some(port) => Some(start_nmos(run, &core, clock, address, port, &bound).await?),
+            Some(port) => {
+                let shared = dnssd.as_ref().map(|d| d.engine.mdns().clone());
+                Some(start_nmos(run, &core, clock, address, port, &bound, shared).await?)
+            }
             None => None,
         };
         let held = {

@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 
 use anyway_control_net::device::IpPrefix;
 use anyway_route::core::core::{lock, Core, Shared};
+use anyway_route::core::nmos::model::api::NodeResources;
 use anyway_route::core::nmos::model::api::{
     Api, Applied, HttpResponse, Request, TransportFileAnswer,
 };
@@ -51,7 +52,7 @@ use anyway_route::core::nmos::model::{TaiTime, Uuid};
 use anyway_route::core::nmos::{describe, NodeSettings, Versions};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Semaphore;
+use tokio::sync::{watch, Semaphore};
 
 use crate::metrics::{peer_allowed, strict_v4, Subnets};
 
@@ -62,6 +63,8 @@ pub const MAX_BODY_BYTES: usize = 192 * 1024;
 pub const READ_TIMEOUT: Duration = Duration::from_secs(5);
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 pub const MAX_CONNECTIONS: usize = 8;
+/// At most this many of them from one address, so one host cannot hold every place.
+pub const MAX_PER_PEER: usize = 4;
 /// How often the resources are computed again from the patch.
 pub const REFRESH: Duration = Duration::from_millis(250);
 /// The longest answer read from a registry (its status line is all that is used).
@@ -195,8 +198,16 @@ impl Node {
     /// Computes the resources again from the engine at TAI time `now`: what changed gets a new
     /// version and is registered again, what is gone is unregistered. Returns whether anything
     /// changed.
+    #[cfg(test)]
     pub fn refresh(&mut self, core: &Core, now: TaiTime) -> bool {
-        let mut next = describe(core, &self.settings);
+        let next = describe(core, &self.settings);
+        self.apply(next, now)
+    }
+
+    /// The same, with the resources already described (so the core's lock is not held with
+    /// the node's: the listener holds the node's lock while its face takes the core's, so the
+    /// core's must never be held while the node's is taken).
+    pub fn apply(&mut self, mut next: NodeResources, now: TaiTime) -> bool {
         let changes = Versions::carry(Some(self.api.resources()), &mut next, now);
         let changed = !changes.is_empty();
         *self.api.resources_mut() = next;
@@ -230,8 +241,10 @@ impl Node {
         txt
     }
 
-    /// Sets the registries: those given (priority 0, before any found) and those found.
-    pub fn set_registries(&mut self, registries: BTreeMap<String, (SocketAddr, u32)>) {
+    /// Sets the registries, in the order to try them at equal priority: those given first
+    /// (priority 0), then those found. The registrar's sort by priority is stable, so a found
+    /// registry that also announces priority 0 still comes after the given ones.
+    pub fn set_registries(&mut self, registries: Vec<(String, (SocketAddr, u32))>) {
         let list = registries
             .iter()
             .map(|(name, (_, pri))| Registry {
@@ -239,7 +252,7 @@ impl Node {
                 pri: *pri,
             })
             .collect();
-        self.registries = registries;
+        self.registries = registries.into_iter().collect();
         self.registrar.set_registries(list);
     }
 
@@ -378,8 +391,15 @@ pub fn read_head(head: &str, options: &Options) -> Result<Head, u16> {
     }
     let (mut host, mut origin, mut acrh, mut length) = (Vec::new(), None, None, None);
     for line in lines {
+        // A bare CR or LF inside a line is refused, not taken into a value.
+        if line.contains(['\r', '\n']) {
+            return Err(400);
+        }
         let (name, value) = line.split_once(':').ok_or(400u16)?;
-        let value = value.trim();
+        if name.is_empty() || !name.bytes().all(is_token) {
+            return Err(400);
+        }
+        let value = value.trim_matches([' ', '\t']);
         match name.to_ascii_lowercase().as_str() {
             "host" => host.push(value),
             "origin" => {
@@ -389,7 +409,10 @@ pub fn read_head(head: &str, options: &Options) -> Result<Head, u16> {
             }
             "access-control-request-headers" => acrh = Some(value.to_string()),
             "content-length" => {
-                let n: usize = value.parse().map_err(|_| 400u16)?;
+                if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(400);
+                }
+                let n: usize = value.parse().map_err(|_| 413u16)?;
                 if length.replace(n).is_some_and(|m| m != n) {
                     return Err(400);
                 }
@@ -421,6 +444,11 @@ pub fn read_head(head: &str, options: &Options) -> Result<Head, u16> {
         request_headers: acrh,
         content_length,
     })
+}
+
+/// A header name's characters (RFC 9110 `tchar`).
+fn is_token(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
 }
 
 /// The Host rule against DNS rebinding: an IP literal (a rebinding attack needs a name),
@@ -478,6 +506,7 @@ fn reason(status: u16) -> &'static str {
         423 => "Locked",
         500 => "Internal Server Error",
         501 => "Not Implemented",
+        503 => "Service Unavailable",
         _ => "",
     }
 }
@@ -568,8 +597,10 @@ async fn serve_one(
             let mut n = lock_node(&node);
             n.api.handle(&req, tai_now(), &mut face)
         }
-        // The connection closed or failed: nothing to answer.
-        Ok(Err(0)) | Err(_) => {
+        // The connection closed or failed: nothing to answer, nothing refused.
+        Ok(Err(0)) => return,
+        // Too slow: a bound.
+        Err(_) => {
             REFUSED.fetch_add(1, Ordering::Relaxed);
             return;
         }
@@ -586,6 +617,18 @@ async fn serve_one(
     .await;
 }
 
+type PerPeer = Arc<Mutex<std::collections::HashMap<IpAddr, usize>>>;
+
+fn leave(per_peer: &PerPeer, ip: IpAddr) {
+    let mut c = per_peer.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(n) = c.get_mut(&ip) {
+        *n -= 1;
+        if *n == 0 {
+            c.remove(&ip);
+        }
+    }
+}
+
 /// Serves the NMOS APIs on `listener` until the task is dropped. `face` gives the Connection
 /// API's face for a request from a peer.
 pub async fn serve(
@@ -595,6 +638,7 @@ pub async fn serve(
     face: Arc<dyn Fn(SocketAddr) -> Box<dyn Face + Send> + Send + Sync>,
 ) {
     let places = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let per_peer: PerPeer = Arc::new(Mutex::new(std::collections::HashMap::new()));
     let subnets = Arc::new(Mutex::new(Subnets::new()));
     let options = Arc::new(options);
     loop {
@@ -613,14 +657,36 @@ pub async fn serve(
             REFUSED.fetch_add(1, Ordering::Relaxed);
             continue;
         }
-        let Ok(place) = places.clone().try_acquire_owned() else {
+        let from_peer = {
+            let mut c = per_peer.lock().unwrap_or_else(|p| p.into_inner());
+            let n = c.entry(peer.ip()).or_insert(0);
+            *n += 1;
+            *n
+        };
+        let place = places.clone().try_acquire_owned();
+        let Ok(place) = place.map_err(|_| ()).and_then(|p| {
+            if from_peer <= MAX_PER_PEER {
+                Ok(p)
+            } else {
+                Err(())
+            }
+        }) else {
+            // Full: a 503 if the socket takes it at once (never waited on), and closed.
             REFUSED.fetch_add(1, Ordering::Relaxed);
+            let _ = stream.try_write(&write_answer(&refusal(503)));
+            leave(&per_peer, peer.ip());
             continue;
         };
-        let (node, options, face) = (node.clone(), options.clone(), face.clone());
+        let (node, options, face, per_peer) = (
+            node.clone(),
+            options.clone(),
+            face.clone(),
+            per_peer.clone(),
+        );
         tokio::spawn(async move {
             serve_one(stream, node, options, face, peer).await;
             drop(place);
+            leave(&per_peer, peer.ip());
         });
     }
 }
@@ -669,7 +735,12 @@ pub async fn call_registry(to: SocketAddr, call: &Call) -> Answer {
 /// Drives the registration: makes each call the registrar asks for, and waits until its next
 /// wake or a short while. Lines for the history go to `say`. Runs until the task is dropped,
 /// or, once the registrar is shut down, until it has unregistered.
-pub async fn register(node: Shared_, start: Instant, say: Arc<dyn Fn(String) + Send + Sync>) {
+pub async fn register(
+    node: Shared_,
+    start: Instant,
+    say: Arc<dyn Fn(String) + Send + Sync>,
+    stop: watch::Receiver<bool>,
+) {
     loop {
         let call = {
             let mut n = lock_node(&node);
@@ -681,7 +752,7 @@ pub async fn register(node: Shared_, start: Instant, say: Arc<dyn Fn(String) + S
         match call {
             Some((to, call)) => {
                 let answer = match to {
-                    Some(to) => call_registry(to, &call).await,
+                    Some(to) => call_stopping(to, call, stop.clone()).await,
                     None => Answer::Failed,
                 };
                 let lines = {
@@ -715,12 +786,31 @@ pub async fn register(node: Shared_, start: Instant, say: Arc<dyn Fn(String) + S
     }
 }
 
+/// The longest one call may take once the node is stopping: the unregistration must fit in
+/// [`UNREGISTER_WAIT`], and what it does not reach the registry's garbage collection removes.
+pub const STOPPING_CALL: Duration = Duration::from_millis(400);
+
+/// Makes a call, cut to [`STOPPING_CALL`] once `stop` is set (also while it is in flight).
+async fn call_stopping(to: SocketAddr, mut call: Call, mut stop: watch::Receiver<bool>) -> Answer {
+    if *stop.borrow() {
+        call.timeout = call.timeout.min(STOPPING_CALL);
+        return call_registry(to, &call).await;
+    }
+    let cut = async {
+        let _ = stop.wait_for(|s| *s).await;
+        tokio::time::sleep(STOPPING_CALL).await;
+    };
+    tokio::select! {
+        a = call_registry(to, &call) => a,
+        _ = cut => Answer::Failed,
+    }
+}
+
 // ---- DNS-SD: registries found, and the peer-to-peer advertisement. ----
 
 use anyway_control_discovery::net::anyway_dns::browser::BrowseEvent;
-use anyway_control_discovery::net::anyway_dns::driver::{
-    BrowseHandle, Mdns, Registration as Advert,
-};
+pub use anyway_control_discovery::net::anyway_dns::driver::Mdns;
+use anyway_control_discovery::net::anyway_dns::driver::{BrowseHandle, Registration as Advert};
 use anyway_control_discovery::net::anyway_dns::responder::ServiceSpec;
 use anyway_control_discovery::net::anyway_dns::sd::ServiceType;
 use anyway_control_discovery::net::anyway_dns::Txt;
@@ -742,7 +832,7 @@ pub struct Discovery {
     development: bool,
     instance: String,
     skipped_said: std::collections::BTreeSet<String>,
-    last: Option<BTreeMap<String, (SocketAddr, u32)>>,
+    last: Option<Vec<(String, (SocketAddr, u32))>>,
 }
 
 impl Discovery {
@@ -829,8 +919,13 @@ impl Discovery {
                 }
             }
         }
-        let mut all = self.found.clone();
-        all.extend(self.given.clone());
+        let mut all: Vec<_> = self.given.clone().into_iter().collect();
+        all.extend(
+            self.found
+                .iter()
+                .filter(|(name, _)| !self.given.contains_key(*name))
+                .map(|(n, r)| (n.clone(), *r)),
+        );
         if self.last.as_ref() != Some(&all) {
             node.set_registries(all.clone());
             self.last = Some(all);
@@ -853,11 +948,13 @@ impl Discovery {
                         Err(e) => said.push(format!("NMOS: cannot advertise peer-to-peer: {e}")),
                     },
                     Some(true) => {
+                        // Kept as told only once told: a failed update is tried again next pass.
                         if let Some((a, t)) = self.advert.as_mut() {
                             if let Ok(record) = txt_record(&txt) {
-                                let _ = a.update(Some(record), None);
+                                if a.update(Some(record), None).is_ok() {
+                                    *t = txt;
+                                }
                             }
-                            *t = txt;
                         }
                     }
                     Some(false) => {}
@@ -871,6 +968,15 @@ impl Discovery {
             }
         }
         said
+    }
+}
+
+impl Discovery {
+    /// Withdraws the peer-to-peer advertisement, if it is up (at stop).
+    pub fn withdraw(&mut self) -> Option<String> {
+        let (a, _) = self.advert.take()?;
+        a.unregister();
+        Some("NMOS: peer-to-peer advertisement withdrawn (stopping)".into())
     }
 }
 
@@ -937,19 +1043,27 @@ pub async fn refresh(
     mut discovery: Discovery,
     mdns: Option<Mdns>,
     say: Arc<dyn Fn(String) + Send + Sync>,
+    mut stop: watch::Receiver<bool>,
 ) {
-    loop {
+    let settings = lock_node(&node).settings.clone();
+    while !*stop.borrow() {
+        // The core's lock alone, then the node's alone (see `Node::apply`).
+        let next = describe(&lock(&core), &settings);
         let lines = {
-            let c = lock(&core);
             let mut n = lock_node(&node);
-            n.refresh(&c, tai_now());
-            drop(c);
+            n.apply(next, tai_now());
             discovery.step(&mut n, mdns.as_ref())
         };
         for l in lines {
             say(l);
         }
-        tokio::time::sleep(REFRESH).await;
+        tokio::select! {
+            _ = tokio::time::sleep(REFRESH) => {}
+            _ = stop.changed() => {}
+        }
+    }
+    if let Some(l) = discovery.withdraw() {
+        say(l);
     }
 }
 
@@ -968,9 +1082,26 @@ pub struct Start {
 pub struct Running {
     pub node: Shared_,
     pub at: SocketAddr,
-    serving: tokio::task::JoinHandle<()>,
-    refreshing: tokio::task::JoinHandle<()>,
-    registering: tokio::task::JoinHandle<()>,
+    stop: watch::Sender<bool>,
+    serving: Option<tokio::task::JoinHandle<()>>,
+    refreshing: Option<tokio::task::JoinHandle<()>>,
+    registering: Option<tokio::task::JoinHandle<()>>,
+}
+
+/// Dropped without [`Running::stop`] (an early return): every task is ended at once, so the
+/// port is let go and nothing goes on heartbeating; nothing is unregistered.
+impl Drop for Running {
+    fn drop(&mut self) {
+        for t in [
+            &mut self.serving,
+            &mut self.refreshing,
+            &mut self.registering,
+        ] {
+            if let Some(t) = t.take() {
+                t.abort();
+            }
+        }
+    }
 }
 
 /// The longest a stop waits to unregister.
@@ -998,6 +1129,7 @@ pub async fn start(
         tai_now(),
     )));
     let discovery = Discovery::new(&start.registries, start.development, &name);
+    let (stop, stopping) = watch::channel(false);
     let serving = tokio::spawn(serve(listener, node.clone(), start.options, face));
     let refreshing = tokio::spawn(refresh(
         node.clone(),
@@ -1005,34 +1137,41 @@ pub async fn start(
         discovery,
         mdns,
         say.clone(),
+        stopping.clone(),
     ));
-    let registering = tokio::spawn(register(node.clone(), Instant::now(), say));
+    let registering = tokio::spawn(register(node.clone(), Instant::now(), say, stopping));
     Ok(Running {
         node,
         at,
-        serving,
-        refreshing,
-        registering,
+        stop,
+        serving: Some(serving),
+        refreshing: Some(refreshing),
+        registering: Some(registering),
     })
 }
 
 impl Running {
     /// Unregisters (children first, the node last; at most [`UNREGISTER_WAIT`]), withdraws
     /// the advertisement and stops serving.
-    pub async fn stop(self) {
-        self.refreshing.abort();
-        let _ = self.refreshing.await;
-        lock_node(&self.node).registrar.shutdown();
-        let mut registering = self.registering;
-        if tokio::time::timeout(UNREGISTER_WAIT, &mut registering)
-            .await
-            .is_err()
-        {
-            registering.abort();
-            let _ = registering.await;
+    pub async fn stop(mut self) {
+        let _ = self.stop.send(true);
+        // The refresh ends its pass and withdraws the advertisement.
+        if let Some(mut t) = self.refreshing.take() {
+            if tokio::time::timeout(STOPPING_CALL, &mut t).await.is_err() {
+                t.abort();
+            }
         }
-        self.serving.abort();
-        let _ = self.serving.await;
+        lock_node(&self.node).registrar.shutdown();
+        if let Some(mut t) = self.registering.take() {
+            if tokio::time::timeout(UNREGISTER_WAIT, &mut t).await.is_err() {
+                t.abort();
+                let _ = t.await;
+            }
+        }
+        if let Some(t) = self.serving.take() {
+            t.abort();
+            let _ = t.await;
+        }
     }
 }
 

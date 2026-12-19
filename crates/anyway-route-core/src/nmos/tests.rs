@@ -15,12 +15,12 @@ use crate::patch::{MapEntry, PathEntry};
 use crate::send_state::SendRules;
 use crate::store::Store;
 
-// ---- The AMWA schemas (tests/fixtures/amwa), with boon (draft-04, `$ref` across files). ----
+// ---- The AMWA schemas (tests/amwa-schemas), with boon (draft-04, `$ref` across files). ----
 
 pub const IS04: &str = "is-04-v1.3.3";
 
 fn fixtures() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/amwa")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/amwa-schemas")
 }
 
 pub struct Validator {
@@ -392,6 +392,93 @@ fn a_receiver_is_whichever_subscription_holds_its_first_output() {
     assert_eq!(holder(c.patch(), 3).map(|s| s.id), Some(id));
     assert_eq!(holder(c.patch(), 1).map(|s| s.id), None);
     assert_eq!((receiver_of(1), receiver_of(2), receiver_of(5)), (1, 1, 5));
+    assert_eq!((receiver_of(0), receiver_of(u16::MAX)), (0, u16::MAX));
+}
+
+#[test]
+fn a_mono_subscription_on_the_pairs_second_output_is_its_receiver() {
+    let d = Dir::new("mono");
+    let mut c = open(&d, 4);
+    let id = subscribe(&mut c, "Talkback", &[4]);
+    assert_eq!(holder(c.patch(), 3).map(|s| s.id), Some(id));
+    assert!(describe(&c, &settings()).receivers[1].subscription.active);
+    // The first output's holder comes first when two share the pair.
+    let first = subscribe(&mut c, "Program", &[3]);
+    assert_eq!(holder(c.patch(), 3).map(|s| s.id), Some(first));
+}
+
+#[test]
+fn a_receiver_is_bound_to_each_interface_and_a_sender_to_the_first() {
+    let d = Dir::new("bindings");
+    let c = open(&d, 2);
+    let r = describe(&c, &settings());
+    assert_eq!(r.receivers[0].interface_bindings, ["en0"]);
+    assert_eq!(r.senders[0].interface_bindings, ["en0"]);
+    let mut s = settings();
+    s.interfaces.push(NodeInterface {
+        name: "en1".into(),
+        mac: [0x02, 0, 0, 0, 0, 0x02],
+    });
+    let r = describe(&c, &s);
+    assert_eq!(r.receivers[0].interface_bindings, ["en0", "en1"]);
+    assert_eq!(r.senders[0].interface_bindings, ["en0"]);
+}
+
+#[test]
+fn a_send_of_an_encoding_raw_audio_cannot_describe_is_left_out() {
+    let d = Dir::new("encoding");
+    let c = open(&d, 2);
+    assert_eq!(bit_depth("AM824"), None);
+    assert_eq!((bit_depth("l16"), bit_depth("L24")), (Some(16), Some(24)));
+    assert_eq!(describe(&c, &settings()).flows[0].bit_depth, 24);
+}
+
+#[test]
+fn the_ptp_clock_names_its_grandmaster_and_meets_the_schema() {
+    use crate::network::{ClockQuality, ClockRole, ClockState};
+    let d = Dir::new("clock");
+    let mut c = open(&d, 2);
+    c.set_clock(ClockState {
+        role: ClockRole::Following,
+        locked: true,
+        leader: Some("00-1D-C1-FF-FE-12-34-56".into()),
+        leader_quality: Some(ClockQuality {
+            priority1: 128,
+            class: 6,
+            accuracy: 0x21,
+            variance: 0x4e5d,
+        }),
+        ..ClockState::default()
+    });
+    let r = describe(&c, &settings());
+    let v = serde_json::to_value(&r.node).unwrap();
+    assert_eq!(
+        v["clocks"][0],
+        json!({"name": "clk0", "ref_type": "ptp", "traceable": true, "version": "IEEE1588-2008",
+               "gmid": "00-1d-c1-ff-fe-12-34-56", "locked": true})
+    );
+    check_is04(&r);
+    // Leading: its own identity; a class other than 6 is not traceable.
+    c.set_clock(ClockState {
+        role: ClockRole::Leading,
+        locked: true,
+        own_identity: Some("02-00-00-FF-FE-00-00-01".into()),
+        ..ClockState::default()
+    });
+    let v = serde_json::to_value(describe(&c, &settings()).node).unwrap();
+    assert_eq!(v["clocks"][0]["gmid"], "02-00-00-ff-fe-00-00-01");
+    assert_eq!(v["clocks"][0]["traceable"], false);
+    // An identity that does not read: clk0 stays, internal.
+    c.set_clock(ClockState {
+        role: ClockRole::Following,
+        leader: Some("not a clock".into()),
+        ..ClockState::default()
+    });
+    let v = serde_json::to_value(describe(&c, &settings()).node).unwrap();
+    assert_eq!(
+        v["clocks"][0],
+        json!({"name": "clk0", "ref_type": "internal"})
+    );
 }
 
 #[test]

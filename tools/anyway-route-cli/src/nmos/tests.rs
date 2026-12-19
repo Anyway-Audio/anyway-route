@@ -405,13 +405,13 @@ async fn the_node_registers_in_order_heartbeats_and_registers_changes() {
     {
         let mut n = lock_node(&node);
         n.registrar.set_heartbeat_interval(Duration::from_secs(1));
-        n.set_registries(BTreeMap::from([("given".to_string(), (at, 0))]));
+        n.set_registries(vec![("given".to_string(), (at, 0))]);
     }
     let lines = Arc::new(Mutex::new(Vec::<String>::new()));
     let said = lines.clone();
     let say: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |l| said.lock().unwrap().push(l));
     let start = Instant::now();
-    let task = tokio::spawn(register(node.clone(), start, say));
+    let task = tokio::spawn(register(node.clone(), start, say, watch::channel(false).1));
 
     let kinds = |seen: &[(String, String, Value)]| -> Vec<String> {
         seen.iter()
@@ -490,11 +490,16 @@ async fn a_registry_that_does_not_answer_is_said_and_the_node_backs_off() {
         Cors::default(),
         tai_now(),
     )));
-    lock_node(&node).set_registries(BTreeMap::from([("dead".to_string(), (dead, 0))]));
+    lock_node(&node).set_registries(vec![("dead".to_string(), (dead, 0))]);
     let lines = Arc::new(Mutex::new(Vec::<String>::new()));
     let said = lines.clone();
     let say: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |l| said.lock().unwrap().push(l));
-    let task = tokio::spawn(register(node.clone(), Instant::now(), say));
+    let task = tokio::spawn(register(
+        node.clone(),
+        Instant::now(),
+        say,
+        watch::channel(false).1,
+    ));
     let deadline = Instant::now() + Duration::from_secs(10);
     while !lines
         .lock()
@@ -631,7 +636,12 @@ async fn with_no_registry_the_node_advertises_itself_and_withdraws_once_register
     // Registered: the advertisement is withdrawn.
     let node = Arc::new(Mutex::new(node));
     let say: Arc<dyn Fn(String) + Send + Sync> = Arc::new(|_| {});
-    let task = tokio::spawn(register(node.clone(), Instant::now(), say));
+    let task = tokio::spawn(register(
+        node.clone(),
+        Instant::now(),
+        say,
+        watch::channel(false).1,
+    ));
     until("registered", || lock_node(&node).registrar.is_registered()).await;
     let said = discovery.step(&mut lock_node(&node), Some(&ours));
     assert!(said.iter().any(|l| l.contains("withdrawn")), "{said:?}");
@@ -650,4 +660,172 @@ async fn with_no_registry_the_node_advertises_itself_and_withdraws_once_register
     }
     task.abort();
     reg_task.abort();
+}
+
+#[test]
+fn a_head_with_a_bare_line_break_a_bad_name_or_a_signed_length_is_refused() {
+    let o = Options::default();
+    let ok = "GET / HTTP/1.1\r\nHost: 192.0.2.10";
+    assert!(read_head(ok, &o).is_ok());
+    for bad in [
+        "GET / HTTP/1.1\r\nHost: 192.0.2.10\nX-Injected: 1",
+        "GET / HTTP/1.1\r\nHost: 192.0.2.10\rX: 1",
+        "GET / HTTP/1.1\r\nHost: 192.0.2.10\r\nBad Name: 1",
+        "GET / HTTP/1.1\r\nHost: 192.0.2.10\r\n: empty",
+        "POST / HTTP/1.1\r\nHost: 192.0.2.10\r\nContent-Length: +5",
+        "POST / HTTP/1.1\r\nHost: 192.0.2.10\r\nContent-Length: ",
+        "POST / HTTP/1.1\r\nHost: 192.0.2.10\r\nContent-Length: 0x10",
+    ] {
+        assert_eq!(read_head(bad, &o), Err(400), "{bad:?}");
+    }
+    // A length past usize: too large, not malformed.
+    assert_eq!(
+        read_head(
+            "POST / HTTP/1.1\r\nHost: 192.0.2.10\r\nContent-Length: 99999999999999999999999",
+            &o
+        ),
+        Err(413)
+    );
+    // `Origin: null` (a sandboxed page, a file) is a page like any other: refused unless `*`.
+    let listed = Options {
+        cors: Cors::Listed(vec!["http://controller.example".into()]),
+        ..Options::default()
+    };
+    let null = "GET / HTTP/1.1\r\nHost: 192.0.2.10\r\nOrigin: null";
+    assert_eq!(read_head(null, &listed), Err(403));
+    assert_eq!(read_head(null, &Options::default()), Err(403));
+    let any = Options {
+        cors: Cors::Any,
+        ..Options::default()
+    };
+    assert!(read_head(null, &any).is_ok());
+}
+
+#[tokio::test]
+async fn one_peer_holds_at_most_its_share_of_the_places_and_the_next_is_told_503() {
+    let d = Dir::new("perpeer");
+    let core = core(&d);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let node = Arc::new(Mutex::new(Node::new(
+        &lock(&core),
+        settings(at.port()),
+        Cors::default(),
+        tai_now(),
+    )));
+    let task = tokio::spawn(serve(listener, node, Options::default(), no_face()));
+    // Idle connections, each holding a place while its head is awaited.
+    let mut idle = Vec::new();
+    for _ in 0..MAX_PER_PEER {
+        idle.push(TcpStream::connect(at).await.unwrap());
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Read before sending: closing a socket with a request unread resets it, so the 503 is
+    // best effort for a client that has already sent.
+    let mut over = TcpStream::connect(at).await.unwrap();
+    let mut answer = Vec::new();
+    over.read_to_end(&mut answer).await.unwrap();
+    assert!(answer.starts_with(b"HTTP/1.1 503 "), "{answer:?}");
+    // One goes: a place is free again.
+    drop(idle.pop());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let (status, _) = http(
+        at,
+        "GET /x-nmos/node/v1.3/self HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    )
+    .await;
+    assert_eq!(status, 200);
+    task.abort();
+}
+
+/// A registry on loopback that registers and heartbeats but never answers a `DELETE`.
+async fn registry_that_hangs_on_delete() -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let at = l.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let mut held = Vec::new();
+        loop {
+            let Ok((mut s, _)) = l.accept().await else {
+                return;
+            };
+            let mut buf = vec![0u8; 65536];
+            let mut got = 0;
+            // Enough of the request to read its method and path.
+            while !buf[..got].windows(4).any(|w| w == b"\r\n\r\n") && got < buf.len() {
+                match s.read(&mut buf[got..]).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => got += n,
+                }
+            }
+            let head = String::from_utf8_lossy(&buf[..got]).to_string();
+            if head.starts_with("DELETE") {
+                held.push(s);
+                continue;
+            }
+            let status = if head.contains("/resource ") {
+                "201 Created"
+            } else {
+                "200 OK"
+            };
+            let _ = s
+                .write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n").as_bytes())
+                .await;
+        }
+    });
+    (at, task)
+}
+
+#[tokio::test]
+async fn a_stop_ends_within_its_budget_when_the_registry_does_not_answer_deletes() {
+    let d = Dir::new("hungstop");
+    let core = core(&d);
+    let (registry, reg_task) = registry_that_hangs_on_delete().await;
+    let start = Start {
+        settings: settings(0),
+        options: Options::default(),
+        registries: vec![registry],
+        development: false,
+    };
+    let mut start = start;
+    start.settings.address = Ipv4Addr::LOCALHOST;
+    let say: Arc<dyn Fn(String) + Send + Sync> = Arc::new(|_| {});
+    let running = super::start(&core, start, None, no_face(), say)
+        .await
+        .unwrap();
+    let node = running.node.clone();
+    until("registered", || lock_node(&node).registrar.is_registered()).await;
+    let began = Instant::now();
+    running.stop().await;
+    let took = began.elapsed();
+    assert!(
+        took < UNREGISTER_WAIT + STOPPING_CALL + Duration::from_millis(500),
+        "stop took {took:?}"
+    );
+    reg_task.abort();
+}
+
+#[tokio::test]
+async fn a_running_node_dropped_without_stop_lets_its_port_go() {
+    let d = Dir::new("dropped");
+    let core = core(&d);
+    let mut start = Start {
+        settings: settings(0),
+        options: Options::default(),
+        registries: Vec::new(),
+        development: false,
+    };
+    start.settings.address = Ipv4Addr::LOCALHOST;
+    let say: Arc<dyn Fn(String) + Send + Sync> = Arc::new(|_| {});
+    let running = super::start(&core, start.clone(), None, no_face(), say.clone())
+        .await
+        .unwrap();
+    let at = running.at;
+    drop(running);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // The same port can be served again at once.
+    start.settings.port = at.port();
+    let again = super::start(&core, start, None, no_face(), say)
+        .await
+        .unwrap();
+    assert_eq!(again.at, at);
 }
