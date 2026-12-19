@@ -92,3 +92,17 @@ match 169.254.2.23 tools/anyway-route-cli/src/dnssd.rs 1 -- an invented link-loc
 match 169.254.2.24 tools/anyway-route-cli/src/dnssd.rs 1 -- an invented link-local address (no machine's): the origins test needs local addresses, since public, documentation and loopback ones are refused
 match 169.254.2.20 tools/anyway-route-cli/src/main.rs 1 -- an invented link-local address (no machine's): an --allow-page origin of the local network, said without a warning
 match 192.168.1.1 tools/anyway-route-cli/src/main.rs 1 -- a router's address, invented, for the test that a page no engine announced is refused
+
+# The metrics listener's tests (tools/anyway-route-cli/src/metrics.rs).
+match 10.0.0.1 tools/anyway-route-cli/src/metrics.rs 1 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
+match 100.64.0.1 tools/anyway-route-cli/src/metrics.rs 1 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
+match 169.254.2.30 tools/anyway-route-cli/src/metrics.rs 5 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
+match 169.254.2.31 tools/anyway-route-cli/src/metrics.rs 1 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
+match 172.16.0.1 tools/anyway-route-cli/src/metrics.rs 1 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
+match 192.168.0.010 tools/anyway-route-cli/src/metrics.rs 1 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
+match 192.168.0.1 tools/anyway-route-cli/src/metrics.rs 1 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
+match a.b.local tools/anyway-route-cli/src/metrics.rs 1 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
+match fd00::1 tools/anyway-route-cli/src/metrics.rs 1 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
+match fe80::1 tools/anyway-route-cli/src/metrics.rs 1 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
+match fe80::1%eth0 tools/anyway-route-cli/src/metrics.rs 1 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
+match kitchen.local tools/anyway-route-cli/src/metrics.rs 2 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused

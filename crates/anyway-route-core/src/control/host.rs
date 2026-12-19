@@ -15,6 +15,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use super::adaptation::SendAt;
 use crate::core::{Core, NewSend, Notice, Refused};
 use crate::dropouts::Counters;
+use crate::event_log::EventLog;
+use crate::health::Health;
 use crate::history::History;
 use crate::network::{ClockState, FoundEngine, SeenStream};
 use crate::patch::{MapEntry, Patch, Subscription};
@@ -60,6 +62,15 @@ pub trait Host: Send {
     }
     /// The host's PTP clock; None for a host that does not say (read as no clock, domain 0).
     fn clock(&self) -> Option<&ClockState> {
+        None
+    }
+    /// The host's health history and alerts; None for a host that keeps none (read as no
+    /// alerts and nothing known).
+    fn health(&self) -> Option<&Health> {
+        None
+    }
+    /// The host's event log; None for a host that keeps none (read as empty).
+    fn events(&self) -> Option<&EventLog> {
         None
     }
 
@@ -198,6 +209,12 @@ impl Host for Core {
     }
     fn clock(&self) -> Option<&ClockState> {
         Some(Core::clock(self))
+    }
+    fn health(&self) -> Option<&Health> {
+        Some(Core::health(self))
+    }
+    fn events(&self) -> Option<&EventLog> {
+        Some(Core::events(self))
     }
     fn set_name(&mut self, unix_ms: u64, name: String) -> Result<(), Refused> {
         Core::set_name(self, unix_ms, name)

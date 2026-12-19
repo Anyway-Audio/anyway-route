@@ -452,3 +452,32 @@ test("a page opened as anyway.local talks to the engine that answers to that nam
   assert.equal([...net.peers.values()].filter((p) => p.served).length, 1);
   for (const p of net.peers.values()) p.close();
 });
+
+test("an older engine's BadMethod for alerts, health and events stops their reads until it reconnects", () => {
+  const { peer, fake } = livePeer();
+  for (const index of [11, 12, 14]) {
+    const [ask] = rawOf(fake, index);
+    assert.ok(ask, `method ${index} asked at start`);
+    fake.push({ type: "answer", request: ask.id, ok: false, error: "the device answered BadMethod" });
+  }
+  peer.drive();
+  assert.deepEqual(peer.snapshot().unsupported.sort(), ["alerts", "events", "health"]);
+  const before = fake.raw.length;
+  peer.tick();
+  peer.readExt("alerts");
+  assert.ok(
+    fake.raw.slice(before).every((r) => ![11, 12, 14].includes(r.index)),
+    "not asked again",
+  );
+  // Another refusal (a timeout, say) is not taken for a missing member.
+  const [clock] = rawOf(fake, 10).slice(-1);
+  fake.push({ type: "answer", request: clock.id, ok: false, error: "the device answered BadMethod" });
+  peer.drive();
+  assert.ok(!peer.snapshot().unsupported.includes("clock"));
+  // A new connection asks again.
+  fake.push({ type: "state", state: "connecting" }, { type: "state", state: "live" });
+  peer.drive();
+  assert.deepEqual(peer.snapshot().unsupported, []);
+  assert.ok(fake.raw.slice(before).some((r) => r.index === 11));
+  peer.close();
+});

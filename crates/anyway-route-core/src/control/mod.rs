@@ -49,12 +49,16 @@ pub const PROVISIONAL: &[&str] = &[
     "the extension's method 3.4 GetDeviceStates and property 3.3 DeviceStates (class version 2)",
     "the extension's method 3.5 RepickSendGroup (class version 2)",
     "the extension's method 3.6 GetCounters and property 3.4 Counters (class version 2)",
-    "the extension's class version is 3; the members marked version 2 here are the ones added after version 1 (GetStates, GetHistory, States and HistoryAdded), whose IDs are unchanged, and those marked version 3 the ones added after version 2",
+    "the extension's class version is 4; the members marked version 2 here are the ones added after version 1 (GetStates, GetHistory, States and HistoryAdded), whose IDs are unchanged, those marked version 3 the ones added after version 2, and those marked version 4 (GetAlerts and Alerts, GetHealth and Health, GetClockHistory, GetEvents and EventAdded) the ones added after version 3",
     "the extension's method 3.7 GetStreamsSeen and property 3.5 StreamsSeen (class version 3): one entry per stream announced (name, origin address, session id, the host heard from, destination, channels, encoding, sample rate, packet time in microseconds, own), in the order of name, host and destination, a stream described twice in one announcement listed once, at most 256",
     "the extension's method 3.8 GetEngines and property 3.6 Engines (class version 3): every AES70 device found by DNS-SD but the engine itself (name, WebSocket URL, OCP.1 TCP address), in the order of name, at most 256; DNS-SD does not tell an Anyway Route engine from another device",
     "the extension's method 3.9 GetWebURL and property 3.7 WebURL (class version 3): http://, the address and port the web listener is bound to, then /; empty with --no-web, when the default port 8080 was taken, and when bound to 0.0.0.0; set at each start of the AES70 server; never raised",
     "a stream seen is the engine's own when its session id is one of its sends' at that send's group and port",
     "the extension's method 3.10 GetClock and property 3.8 Clock (class version 3): the engine's PTP clock in its domain (domain, role 0 no clock 1 leading 2 following 3 alone, locked, a Known bitset 1 leader identity 2 leader quality 4 own identity 8 own dataset 16 offset 32 jitter 64 steadiness 128 timestamping, the leader's identity priority1 class accuracy variance, the own identity and dataset priority1 priority2 class accuracy variance, offset and jitter in nanoseconds, steadiness as an offsetScaledLogVariance, timestamping 1 software 2 hardware); raised when anything but the offset's and the jitter's values changes (a change in whether each is known is raised)",
+    "the extension's method 3.11 GetAlerts and property 3.9 Alerts (class version 4): the alerts raised now, oldest first (sequence, kind 1 clock unlocked 2 leader changed 3 silence 4 sync lost 5 resyncing 6 margin low, level 1 warn 2 fail, endpoint 0 for the engine, raised at, text); raised when one is raised or cleared; the rules and their times (docs/aes70.md, \"Health and alerts\") are Anyway Route's own",
+    "the extension's method 3.12 GetHealth and property 3.10 Health (class version 4): the clock's path delay now, its offset and jitter ranges and the leader's changes, and per subscription a grade (0 off 1 OK 2 warn 3 fail), its lost, late, resyncs and seconds missing over the last minute, its tightest headroom over the last 10 s and the times it went missing; never raised",
+    "the extension's method 3.13 GetClockHistory (class version 4): the clock's points, one a second, at most 300, newest first",
+    "the extension's method 3.14 GetEvents and event 3.2 EventAdded (class version 4): the event log, at most 256 events, newest first, each with the version of the kinds' numbering (1), its kind (1 engine started, 2 engine stopping, 3 route changed, 4 leader changed, 5 alert raised, 6 alert cleared), endpoint, source (aes70, patch-file, engine) and text; a later version only adds kinds",
     "the receive counts read by GetCounters, and the rule for a dropout (audio not played for 20 ms or more while receiving, at most one history line every 10 s), are Anyway Route's own",
     "a subscription's flag 512 (resyncing): set while receiving when the playout jumped 3 times or more in the last 10 s (a window of 10 to 11 s, as sampled), cleared when no jump is left in that window or when it stops receiving, said in the history both ways",
     "the adaptation data formats \"anyway-route-stream 1\" and \"anyway-route-send 1\" are Anyway Route's own, not taken from AES70's AES67 adaptation",
@@ -250,8 +254,8 @@ pub fn announce<H: Host>(
     core: &Mutex<H>,
 ) {
     let (transport, extension) = face;
-    let since = dev.with(extension, |x, _| x.told_seq());
-    let (shown, device, lines, (seen, engines, clock)) = {
+    let (since, since_event) = dev.with(extension, |x, _| (x.told_seq(), x.told_event()));
+    let (shown, device, lines, (seen, engines, clock), (alerts, events)) = {
         let mut guard = lock(core);
         let core: &mut H = &mut guard;
         let notices = core.take_notices();
@@ -291,6 +295,17 @@ pub fn announce<H: Host>(
             .iter()
             .any(|n| matches!(n, Notice::Clock))
             .then(|| extension::clock(core));
+        let alerts = notices
+            .iter()
+            .any(|n| matches!(n, Notice::Alerts))
+            .then(|| extension::alerts(core));
+        let events: Vec<_> = if notices.iter().any(|n| matches!(n, Notice::Event(_))) {
+            core.events()
+                .map(|l| l.since(since_event).map(extension::event_entry).collect())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let lines: Vec<_> = if notices.iter().any(|n| matches!(n, Notice::History(_))) {
             core.history()
                 .since(since)
@@ -300,7 +315,13 @@ pub fn announce<H: Host>(
         } else {
             Vec::new()
         };
-        (shown, device, lines, (seen, engines, clock))
+        (
+            shown,
+            device,
+            lines,
+            (seen, engines, clock),
+            (alerts, events),
+        )
     };
     let mut told = extension::Shown::default();
     if let Some((endpoints, statuses, states, sends)) = shown {
@@ -316,13 +337,15 @@ pub fn announce<H: Host>(
     told.seen = seen;
     told.engines = engines;
     told.clock = clock;
+    told.alerts = alerts;
     let any = told.states.is_some()
         || told.device.is_some()
         || told.seen.is_some()
         || told.engines.is_some()
-        || told.clock.is_some();
-    if any || !lines.is_empty() {
-        dev.with(extension, |x, cx| x.tell(cx, told, lines));
+        || told.clock.is_some()
+        || told.alerts.is_some();
+    if any || !lines.is_empty() || !events.is_empty() {
+        dev.with(extension, |x, cx| x.tell(cx, told, (lines, events)));
     }
 }
 

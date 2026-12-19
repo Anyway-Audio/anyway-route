@@ -9,6 +9,32 @@ listed at its end.
 
 ## Unreleased
 
+### Added (network health, alerts, events and metrics)
+
+- **Network health.** The engine keeps a short history, a point a second for the last 5
+  minutes, of its PTP clock (role, lock, offset, path delay, jitter, the leader) and of each
+  subscription (lost, late, resyncs, missing, its tightest headroom), in rings allocated once;
+  nothing is kept per packet.
+- **Alerts with hysteresis**: clock unlocked, leader changed, silence on a subscription, sync
+  lost, resyncing, and margin low (headroom under 1 ms). Each is said in the history and raised
+  over AES70 (the extension's new GetAlerts and Alerts). The times and thresholds are in
+  `docs/aes70.md`, "Health and alerts", and are provisional.
+- **An event log**: the newest 256 typed events (engine started and stopping, route changes
+  with who made them, `aes70` or `patch-file`, leader changes, alerts raised and cleared), with
+  a versioned numbering of kinds, read with GetEvents and raised as EventAdded. See
+  `docs/aes70.md`, "The event log".
+- The extension is **class version 4**: GetAlerts (3.11) and Alerts (3.9), GetHealth (3.12)
+  and Health (3.10), GetClockHistory (3.13), GetEvents (3.14) and EventAdded (event 3.2), all
+  provisional.
+- **The routing page** shows, under each player, each link's health as OK, WARN or FAIL with
+  its losses and headroom; under each clock, the path delay, the jitter's range and the
+  leader's changes; and lists the alerts (fail first) and the newest events.
+- **`--metrics <port>`** serves the engine's metrics in the Prometheus text format at
+  `/metrics` on that port of the `--interface` address: read-only, to the local network only,
+  with the web listener's Host rule, and refusing browser pages (an `Origin`). Off unless asked
+  for. Labels carry endpoint numbers, not stream names or clock identities;
+  `--metrics-names` adds those. The names are in `docs/aes70.md`, "Metrics".
+
 ### Renamed
 
 - **Cielo is now Anyway Route**, a part of Anyway Audio. The repository is

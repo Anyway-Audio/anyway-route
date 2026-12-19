@@ -1872,3 +1872,132 @@ fn a_left_out_name_with_control_characters_cannot_forge_a_line() {
     c.left_out(2_000, "Rack\n", "\"Rack\u{1b}[2J\" left out");
     assert!(history_for(&c, 0)[0].chars().all(|ch| !ch.is_control()));
 }
+
+#[test]
+fn the_event_log_says_the_start_the_patch_file_and_each_change_with_its_source() {
+    use crate::event_log::{Kind as EventKind, RouteChange, Source};
+    let d = Dir::new("event-log");
+    {
+        let mut c = open(&d);
+        let kinds: Vec<u16> = c.events().newest(10).map(|e| e.kind.number()).collect();
+        assert_eq!(kinds, [1], "a new patch: only the start");
+        c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None))
+            .unwrap();
+        c.set_enabled(2, 1_001, 1, false).unwrap();
+        c.set_source(3, 1_002, 1, "Stream B".into(), None).unwrap();
+        let e: Vec<_> = c.events().newest(3).cloned().collect();
+        assert_eq!(e[0].source, Source::Aes70);
+        assert_eq!(e[0].endpoint, 1);
+        assert_eq!(
+            e[0].kind,
+            EventKind::RouteChanged {
+                change: RouteChange::SourceSet,
+                what: "subscription \"Stream B\"".into()
+            }
+        );
+        assert!(matches!(
+            e[1].kind,
+            EventKind::RouteChanged {
+                change: RouteChange::Disabled,
+                ..
+            }
+        ));
+        assert!(c.take_notices().contains(&Notice::Event(e[0].seq)));
+        // A refused edit is not an event.
+        let before = c.events().len();
+        assert!(c.set_enabled(4, 1_003, 99, true).is_err());
+        assert_eq!(c.events().len(), before);
+        c.remove(5, 1_004, 1).unwrap();
+        let last = c.events().newest(1).next().unwrap().clone();
+        assert_eq!(last.kind.text(), "subscription \"Stream B\": removed");
+        c.add(6, 1_005, sub(2, "Stream C", &[(1, 1)], None))
+            .unwrap();
+        c.stopping(7, 1_006);
+        assert_eq!(
+            c.events().newest(1).next().unwrap().kind,
+            EventKind::EngineStopping
+        );
+    }
+    // Opened again: what the file holds is said as loaded from it.
+    let c = open(&d);
+    let e: Vec<_> = c.events().newest(10).collect();
+    assert_eq!(e.len(), 2);
+    assert_eq!(e[0].source, Source::PatchFile);
+    assert_eq!(
+        e[0].kind.text(),
+        "subscription \"Stream C\": in the patch file"
+    );
+    assert_eq!(e[1].kind, EventKind::EngineStarted);
+}
+
+#[test]
+fn an_alert_is_a_history_line_an_event_and_a_notice() {
+    let d = Dir::new("alert");
+    let mut c = open(&d);
+    c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None))
+        .unwrap();
+    c.take_notices();
+    // Never found: missing from the start, so silence after 5 s.
+    for s in 0..=7u64 {
+        c.tick(s * 1000, 1_000 + s * 1000);
+    }
+    let alerts = c.health().alerts().to_vec();
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].endpoint, 1);
+    let notices = c.take_notices();
+    assert!(notices.contains(&Notice::Alerts));
+    assert!(c
+        .history()
+        .since(0)
+        .iter()
+        .any(|l| l.subscription == 1 && l.line == "alert: silence: no packets"));
+    let event = c.events().newest(1).next().unwrap();
+    assert_eq!(event.kind.number(), 5);
+    // Disabled: cleared at once, said both ways.
+    c.set_enabled(8_000, 9_000, 1, false).unwrap();
+    c.tick(9_000, 10_000);
+    assert!(c.health().alerts().is_empty());
+    assert!(c
+        .history()
+        .since(0)
+        .iter()
+        .any(|l| l.line == "alert cleared: silence: no packets"));
+}
+
+#[test]
+fn a_leader_change_is_a_notice_and_a_full_patch_keeps_the_start_in_the_log() {
+    use crate::network::{ClockRole, ClockState};
+    use crate::patch::MAX_SUBSCRIPTIONS;
+    let d = Dir::new("leader-notice");
+    {
+        let mut c = open(&d);
+        let leader = |id: &str| ClockState {
+            role: ClockRole::Following,
+            locked: true,
+            leader: Some(id.into()),
+            ..ClockState::none(0)
+        };
+        c.set_clock(leader("00-1D-C1-FF-FE-12-34-56"));
+        c.tick(0, 1_000);
+        c.set_clock(leader("00-1D-C1-FF-FE-00-00-01"));
+        c.tick(1_000, 2_000);
+        c.take_notices();
+        c.set_clock(leader("00-1D-C1-FF-FE-12-34-56"));
+        c.tick(2_000, 3_000);
+        assert!(
+            c.take_notices().contains(&Notice::Alerts),
+            "the alert's text changed"
+        );
+        for id in 1..=MAX_SUBSCRIPTIONS as u32 {
+            c.add(3, 4_000, sub(id, &format!("Stream {id}"), &[], None))
+                .unwrap();
+        }
+    }
+    let c = open(&d);
+    let e: Vec<_> = c.events().newest(crate::event_log::EVENT_LOG_LEN).collect();
+    assert_eq!(e.len(), MAX_SUBSCRIPTIONS + 1);
+    assert_eq!(
+        e.last().unwrap().kind,
+        crate::event_log::Kind::EngineStarted
+    );
+}

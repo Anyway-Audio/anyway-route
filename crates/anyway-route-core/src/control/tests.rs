@@ -1093,7 +1093,7 @@ fn the_extension_has_a_proprietary_class_id_and_is_an_agent() {
             1
         ])
     );
-    assert_eq!(id.class_version, 3);
+    assert_eq!(id.class_version, 4);
     assert_eq!(dev.tree().role(x), Some("Anyway Route"));
     let (label,): (String,) = p
         .call(&mut dev, x, MethodId { level: 2, index: 1 }, &())
@@ -1104,7 +1104,7 @@ fn the_extension_has_a_proprietary_class_id_and_is_an_agent() {
         x,
         MethodId {
             level: 3,
-            index: 11,
+            index: 15,
         },
         &(),
     );
@@ -2887,4 +2887,72 @@ fn the_clock_is_read_and_raised_when_more_than_its_measured_values_change() {
     );
     let c = get(&mut p, &mut dev);
     assert!(!c.locked && c.known & k::JITTER == 0 && c.jitter_ns == 0);
+}
+
+#[test]
+fn alerts_health_clock_history_and_events_are_read_and_raised() {
+    use extension::{AlertEntry, ClockPointEntry, EventEntry, HealthEntry};
+    let d = Dir::new("health");
+    let core = open(&d);
+    let (mut dev, _, x, mut p, handles) = face(&core);
+    subscribe(&mut p, &mut dev, x, CHANGED);
+    subscribe(&mut p, &mut dev, x, extension::EVENT_EVENT_ADDED);
+    announce(&mut dev, handles, &core);
+    notified(&mut p, &mut dev);
+
+    lock(&core)
+        .add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None))
+        .unwrap();
+    announce(&mut dev, handles, &core);
+    let all = notified(&mut p, &mut dev);
+    let events: Vec<EventEntry> = all
+        .iter()
+        .filter(|(e, ev, _)| *e == x && *ev == extension::EVENT_EVENT_ADDED)
+        .map(|(_, _, data)| from_bytes(data).unwrap())
+        .collect();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(
+        (events[0].version, events[0].kind, events[0].endpoint),
+        (1, 3, 1)
+    );
+    assert_eq!(events[0].source, "aes70");
+    assert_eq!(events[0].text, "subscription \"Stream A\": added");
+
+    // Missing from the start: silence after 5 s, raised as the Alerts property.
+    for s in 0..=6u64 {
+        lock(&core).tick(s * 1000, 2_000 + s * 1000);
+    }
+    announce(&mut dev, handles, &core);
+    let all = notified(&mut p, &mut dev);
+    assert!(changed(&all, x).contains(&extension::PROP_ALERTS));
+    let (alerts,): (Vec<AlertEntry>,) = p.call(&mut dev, x, extension::GET_ALERTS, &()).unwrap();
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(
+        (alerts[0].kind, alerts[0].level, alerts[0].endpoint),
+        (3, 2, 1)
+    );
+    assert_eq!(alerts[0].text, "silence: no packets");
+
+    let (health,): (HealthEntry,) = p.call(&mut dev, x, extension::GET_HEALTH, &()).unwrap();
+    assert_eq!(health.links.len(), 1);
+    assert_eq!(health.links[0].endpoint, 1);
+    assert_eq!(health.links[0].grade, 3, "fail");
+    assert_eq!(health.links[0].missing_total, 1);
+    assert_eq!(health.known, 0, "no clock: nothing known");
+
+    let (points,): (Vec<ClockPointEntry>,) = p
+        .call(&mut dev, x, extension::GET_CLOCK_HISTORY, &(3u16,))
+        .unwrap();
+    assert_eq!(points.len(), 3);
+    assert!(points[0].unix_ms > points[1].unix_ms, "newest first");
+
+    let (log,): (Vec<EventEntry>,) = p
+        .call(&mut dev, x, extension::GET_EVENTS, &(10u16,))
+        .unwrap();
+    let kinds: Vec<u16> = log.iter().map(|e| e.kind).collect();
+    assert_eq!(
+        kinds,
+        [5, 3, 1],
+        "alert raised, route added, engine started"
+    );
 }

@@ -26,7 +26,7 @@ anyway-control-net = { version = "=0.1.0-alpha.9", features = ["web"] }
 anyway-control-discovery = { version = "=0.1.0-alpha.9", features = ["server-web"] }
 clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3", features = ["termination"] }
-tokio = { version = "1", features = ["rt", "time", "macros", "sync"] }
+tokio = { version = "1", features = ["rt", "time", "macros", "sync", "net", "io-util"] }
 
 [target.'cfg(unix)'.dependencies]
 # Already in the lock file; here to give SIGPIPE back its default in `anyway-route devices`.

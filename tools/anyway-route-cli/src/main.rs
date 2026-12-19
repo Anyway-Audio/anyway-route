@@ -34,6 +34,7 @@ use clap::{Args, Parser, Subcommand};
 
 mod claim;
 mod dnssd;
+mod metrics;
 mod page;
 
 /// Where this program's source is: AGPL-3.0-or-later section 13 asks that
@@ -131,6 +132,14 @@ struct Run {
     /// --no-announce). May be given more than once. Not saved: only for this run
     #[arg(long, value_name = "ORIGIN", value_parser = allowed_page, conflicts_with = "no_web")]
     allow_page: Vec<String>,
+    /// Serve the engine's metrics in the Prometheus text format at /metrics on this port of the
+    /// --interface address: read-only, to the local network only. Not served when not given
+    #[arg(long, value_name = "PORT")]
+    metrics: Option<u16>,
+    /// Also give the stream names and the PTP leader's clock identity in the metrics (left out
+    /// by default: they may carry private names and hardware addresses)
+    #[arg(long, requires = "metrics")]
+    metrics_names: bool,
     /// Do not announce the engine by DNS-SD (multicast DNS), nor browse for the other AES70
     /// devices on the network
     #[arg(long)]
@@ -1208,6 +1217,25 @@ fn run(run: Run) -> Result<(), String> {
         };
         let said = lock_admit(&admit).set_web(bound.web);
         say_all(said);
+        let metrics = match run.metrics {
+            Some(port) => {
+                let at = SocketAddr::from((run.interface, port));
+                let listener = metrics::bind(at)
+                    .await
+                    .map_err(|e| format!("cannot serve the metrics on {at}: {e}"))?;
+                let at = listener.local_addr().unwrap_or(at);
+                lock(&core).say(
+                    clock.now().1,
+                    0,
+                    format!("metrics: http://{at}{} (Prometheus text format; read-only, to the local network only)", metrics::PATH),
+                );
+                let options = anyway_route::core::metrics::Options {
+                    names: run.metrics_names,
+                };
+                Some(tokio::spawn(metrics::serve(listener, core.clone(), options)))
+            }
+            None => None,
+        };
         let held = {
             let (admit, say_all) = (admit.clone(), say_all.clone());
             Box::new(move |held: bool| {
@@ -1298,6 +1326,10 @@ fn run(run: Run) -> Result<(), String> {
         // engine they hold (the Dnssd, the announcement, the browser), are dropped now.
         serving.abort();
         let _ = serving.await;
+        if let Some(metrics) = metrics {
+            metrics.abort();
+            let _ = metrics.await;
+        }
         if let Some(browsing) = browsing {
             browsing.abort();
             let _ = browsing.await;
@@ -1705,6 +1737,97 @@ mod tests {
             answer.push(byte[0]);
         }
         String::from_utf8_lossy(&answer).into_owned()
+    }
+
+    #[test]
+    fn the_metrics_are_served_read_only_on_their_own_port() {
+        let d = dir("metrics");
+        let core: Shared = Arc::new(Mutex::new(Core::open(
+            Store::at(d.0.join("patch.toml")),
+            None,
+            "Anyway Route test",
+            None,
+            vec!["Out 1".into()],
+            true,
+            0,
+            1_000,
+        )));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let listener = metrics::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+                .await
+                .unwrap();
+            let addr = listener.local_addr().unwrap();
+            let task = tokio::spawn(metrics::serve(listener, core.clone(), Default::default()));
+            let get = |extra: &str| format!("GET /metrics HTTP/1.1\r\nHost: {addr}\r\n{extra}\r\n");
+            let answer = request_all(addr, &get("")).await;
+            assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+            assert!(
+                answer.contains("Content-Type: text/plain; version=0.0.4; charset=utf-8\r\n"),
+                "{answer}"
+            );
+            assert!(
+                answer.contains("\r\n\r\n# HELP anyway_route_info "),
+                "{answer}"
+            );
+            assert!(answer.contains("anyway_route_clock_role{role=\"none\"} 1\n"));
+            let page = request_all(addr, &get("Origin: http://127.0.0.1:8080\r\n")).await;
+            assert!(page.starts_with("HTTP/1.1 403 "), "{page}");
+            let rebound = request_all(
+                addr,
+                "GET /metrics HTTP/1.1\r\nHost: metrics.example\r\n\r\n",
+            )
+            .await;
+            assert!(rebound.starts_with("HTTP/1.1 403 "), "{rebound}");
+            let other = request_all(addr, &format!("GET / HTTP/1.1\r\nHost: {addr}\r\n\r\n")).await;
+            assert!(other.starts_with("HTTP/1.1 404 "), "{other}");
+            let post = request_all(
+                addr,
+                &format!("POST /metrics HTTP/1.1\r\nHost: {addr}\r\n\r\n"),
+            )
+            .await;
+            assert!(post.starts_with("HTTP/1.1 405 "), "{post}");
+            assert!(post.contains("Allow: GET, HEAD\r\n"), "{post}");
+            let head = request_all(
+                addr,
+                &format!("HEAD /metrics HTTP/1.1\r\nHost: {addr}\r\n\r\n"),
+            )
+            .await;
+            assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+            assert!(head.ends_with("\r\n\r\n"), "no body: {head}");
+            task.abort();
+        });
+    }
+
+    /// Sends `head` to `addr`; the whole answer, to the close.
+    async fn request_all(addr: SocketAddr, head: &str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(head.as_bytes()).await.unwrap();
+        let mut answer = Vec::new();
+        s.read_to_end(&mut answer).await.unwrap();
+        String::from_utf8_lossy(&answer).into_owned()
+    }
+
+    #[test]
+    fn metrics_names_needs_metrics() {
+        let base = ["run", "--interface", "127.0.0.1"];
+        assert!(parse(&[&base[..], &["--metrics-names"]].concat()).is_err());
+        let Command::Run(r) =
+            parse(&[&base[..], &["--metrics", "9100", "--metrics-names"]].concat())
+                .unwrap()
+                .command
+        else {
+            panic!("not run");
+        };
+        assert_eq!((r.metrics, r.metrics_names), (Some(9100), true));
+        let Command::Run(r) = parse(&base).unwrap().command else {
+            panic!("not run");
+        };
+        assert_eq!(r.metrics, None, "off unless asked for");
     }
 
     #[test]

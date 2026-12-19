@@ -367,6 +367,74 @@ button:focus-visible {
   pointer-events: none;
 }
 
+/* --- link health, alerts and events: each grade and level in a word as well as a colour */
+
+.links {
+  list-style: none;
+  margin: 0.35rem 0 0;
+  padding: 0;
+  font-size: 0.85rem;
+}
+
+.link-health {
+  margin-top: 0.15rem;
+}
+
+.grade,
+.alert .level {
+  display: inline-block;
+  min-width: 2.6rem;
+  font-weight: 600;
+  font-size: 0.75rem;
+  letter-spacing: 0.02em;
+}
+
+.link-health[data-grade="ok"] .grade {
+  color: var(--playing);
+}
+
+.link-health[data-grade="warn"] .grade,
+.alert[data-level="warn"] .level {
+  color: var(--dropouts);
+}
+
+.link-health[data-grade="fail"] .grade,
+.alert[data-level="fail"] .level {
+  color: var(--danger);
+}
+
+.link-health[data-grade="off"] .grade,
+.link-detail,
+.alert .when,
+.event .when,
+.event .who {
+  color: var(--muted);
+}
+
+.alerts-section,
+.events-section {
+  margin-top: 1.5rem;
+}
+
+.alerts,
+.events {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 0.9rem;
+}
+
+.alert,
+.event {
+  padding: 0.3rem 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.alert[data-level="fail"] {
+  font-weight: 600;
+}
+
 /* --- clocks */
 
 .clocks-section {

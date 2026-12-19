@@ -35,6 +35,9 @@ export const CLOCK_POLL_MS = 2000;
 /** The window the count beside "Playing with dropouts" covers. */
 export const DROPOUT_WINDOW_MS = 60000;
 
+/** Events shown, newest first, across the engines (GetEvents asks each for as many). */
+export const EVENTS_SHOWN = 10;
+
 /** Engines opened at most (GetEngines lists at most 256 devices). */
 export const MAX_PEERS = 64;
 
@@ -222,7 +225,60 @@ export function readCounters(r) {
   return { id: r.u32(), receivingSince: Number(r.u64()), sinceReceiving: readCounts(r), sinceStart: readCounts(r) };
 }
 
-/** The extension's members this page reads: method index, property ID, reader. */
+/** An alert raised (GetAlerts, property 3.9). Kind: 1 clock unlocked, 2 leader changed, 3 silence, 4 sync lost, 5 resyncing, 6 margin low; level 1 warn, 2 fail. */
+export function readAlert(r) {
+  return { seq: r.u64(), kind: r.u8(), level: r.u8(), id: r.u32(), since: r.u64(), text: r.string() };
+}
+
+/** One subscription's health, in GetHealth. Grade: 0 off, 1 OK, 2 warn, 3 fail. */
+export function readLinkHealth(r) {
+  return {
+    id: r.u32(),
+    grade: r.u8(),
+    known: r.u16(),
+    lost: r.u64(),
+    late: r.u64(),
+    resyncs: r.u64(),
+    missingSeconds: r.u64(),
+    headroomMs: r.f32(),
+    missingTotal: r.u64(),
+  };
+}
+
+/** The health (GetHealth): Known 1 path delay, 2 offset range, 4 jitter range. */
+export function readHealth(r) {
+  return {
+    known: r.u16(),
+    pathDelayNs: r.i64(),
+    offsetMinNs: r.i64(),
+    offsetMaxNs: r.i64(),
+    jitterMinNs: r.i64(),
+    jitterMaxNs: r.i64(),
+    leaderChanges: r.u64(),
+    links: r.list(readLinkHealth),
+  };
+}
+
+/** One event of the event log (GetEvents). */
+export function readEvent(r) {
+  return {
+    seq: r.u64(),
+    time: r.u64(),
+    version: r.u8(),
+    kind: r.u16(),
+    id: r.u32(),
+    source: r.string(),
+    text: r.string(),
+  };
+}
+
+/** GetEvents' one input: how many, a u16. */
+const EVENTS_PARAMS = Uint8Array.of(EVENTS_SHOWN >> 8, EVENTS_SHOWN & 0xff);
+
+/**
+ * The extension's members this page reads: method index, property ID,
+ * reader, and for a method that takes inputs their count and bytes.
+ */
 export const EXTENSION = Object.freeze({
   states: { method: 1, property: "3.1", read: (r) => r.list(readState) },
   sendStates: { method: 3, property: "3.2", read: (r) => r.list(readSendState) },
@@ -231,6 +287,9 @@ export const EXTENSION = Object.freeze({
   webUrl: { method: 9, property: "3.7", read: (r) => r.string() },
   clock: { method: 10, property: "3.8", read: readClock },
   counters: { method: 6, property: "3.4", read: (r) => r.list(readCounters) },
+  alerts: { method: 11, property: "3.9", read: (r) => r.list(readAlert) },
+  health: { method: 12, property: "3.10", read: readHealth },
+  events: { method: 14, property: "", read: (r) => r.list(readEvent), params: [1, EVENTS_PARAMS] },
 });
 
 /** An answer's bytes (one output) read by `read`. */
@@ -432,6 +491,132 @@ export function clockRows(clock, reachable = true) {
         : U,
     },
   ];
+}
+
+/**
+ * A computer's clock health (GetHealth), as rows to add under its clock:
+ * the path delay now, the jitter's range over the last minute, and the
+ * leader's changes since the engine started.
+ */
+export function clockHealthRows(health, reachable = true, reported = true) {
+  const U = reported ? "unknown" : "unknown (not reported by this engine)";
+  if (!health || !reachable || !reported) {
+    return [
+      { label: "Path delay", value: U },
+      { label: "Jitter, last minute", value: U },
+      { label: "Leader changes", value: U },
+    ];
+  }
+  const has = (bit) => (health.known & bit) !== 0;
+  return [
+    { label: "Path delay", value: has(1) ? formatNs(health.pathDelayNs) : U },
+    {
+      label: "Jitter, last minute",
+      value: has(4) ? `${formatNs(health.jitterMinNs)} to ${formatNs(health.jitterMaxNs)}` : U,
+    },
+    { label: "Leader changes", value: String(health.leaderChanges) },
+  ];
+}
+
+/** The members an older engine (before class version 4) does not have: asked once, then not again. */
+export const NEWER_MEMBERS = Object.freeze(["alerts", "health", "events"]);
+
+/** Whether a refusal says the engine has no such member (an older engine). */
+export function memberMissing(error) {
+  return /answered (BadMethod|NotImplemented)\b/.test(String(error ?? ""));
+}
+
+/** The reachable engines that do not report `key` (one of NEWER_MEMBERS), by name. */
+export function notReported(peers, key) {
+  return peers
+    .filter((p) => p.reachable && Array.isArray(p.unsupported) && p.unsupported.includes(key))
+    .map(engineName)
+    .sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * What an empty, or partly reported, list says: `empty` when every engine
+ * reported and there is nothing, else which engines do not report it.
+ */
+export function listNote(count, missing, empty, what) {
+  if (!missing.length) return count ? "" : empty;
+  const who = missing.join(", ");
+  return `${what} not reported by ${who} (an older version of Anyway Route).`;
+}
+
+/** A link's grade, by GetHealth's number: its key (for the style) and its word. */
+export const GRADES = Object.freeze({
+  0: { grade: "off", words: "Off" },
+  1: { grade: "ok", words: "OK" },
+  2: { grade: "warn", words: "WARN" },
+  3: { grade: "fail", words: "FAIL" },
+});
+
+/**
+ * Each enabled subscription's health on an engine (`{key, id, name, grade,
+ * words, detail}`), from its states and GetHealth; none for an engine the
+ * page cannot reach or has not read yet.
+ */
+export function linkHealth(peer) {
+  if (!peer.reachable || !peer.health || !Array.isArray(peer.health.links)) return [];
+  const states = new Map((peer.states ?? []).map((s) => [s.id, s]));
+  const out = [];
+  for (const h of peer.health.links) {
+    const state = states.get(h.id);
+    if (!state || state.fine === 0) continue;
+    const g = GRADES[h.grade] ?? GRADES[0];
+    const parts = [];
+    if (h.lost) parts.push(`${plural(h.lost, "packet", "packets")} lost`);
+    if (h.late) parts.push(`${h.late} late`);
+    if (h.resyncs) parts.push(plural(h.resyncs, "resync", "resyncs"));
+    if (h.missingSeconds) parts.push(`missing ${h.missingSeconds} s`);
+    let detail = parts.length ? `${parts.join(", ")} in the last minute` : "nothing lost in the last minute";
+    if (h.known & 1) detail += `; headroom ${h.headroomMs.toFixed(1)} ms`;
+    if (h.grade === 0) detail = "not graded yet";
+    out.push({ key: `${peer.key}#${h.id}`, id: h.id, name: state.name || `subscription ${h.id}`, ...g, detail });
+  }
+  return out;
+}
+
+/** The alerts of every engine (`{key, engine, level, text, since, about}`), fail first, then newest. */
+export function alertList(peers) {
+  const out = [];
+  for (const p of peers) {
+    if (!p.reachable || !Array.isArray(p.alerts)) continue;
+    const states = new Map((p.states ?? []).map((s) => [s.id, s]));
+    for (const a of p.alerts) {
+      const sub = a.id ? states.get(a.id) : null;
+      out.push({
+        key: `${p.key}#${a.seq}`,
+        engine: engineName(p),
+        level: a.level === 2 ? "fail" : "warn",
+        text: a.text,
+        since: Number(a.since) || 0,
+        about: a.id ? (sub && sub.name ? sub.name : `subscription ${a.id}`) : "clock",
+      });
+    }
+  }
+  out.sort((a, b) => Number(b.level === "fail") - Number(a.level === "fail") || b.since - a.since);
+  return out;
+}
+
+/** The newest `count` events of every engine together (`{key, engine, time, source, text}`), newest first. */
+export function eventList(peers, count = EVENTS_SHOWN) {
+  const out = [];
+  for (const p of peers) {
+    if (!p.reachable || !Array.isArray(p.events)) continue;
+    for (const e of p.events) {
+      out.push({
+        key: `${p.key}#${e.seq}`,
+        engine: engineName(p),
+        time: Number(e.time) || 0,
+        source: e.source,
+        text: e.text,
+      });
+    }
+  }
+  out.sort((a, b) => b.time - a.time);
+  return out.slice(0, count);
 }
 
 // ---------------------------------------------------------------------
@@ -658,7 +843,9 @@ export function sourceKey(name, destination) {
  * - `players`: every peer that is an Anyway Route engine, with its status;
  * - `wires`: one per player and source it plays, of the player's status
  *   `kind`: a player that is not playing has no "playing" wire;
- * - `clocks`: each engine's clock rows;
+ * - `clocks`: each engine's clock rows, its clock's health after them;
+ * - `alerts`: every engine's alerts, fail first (`alertList`);
+ * - `events`: the newest events of all the engines (`eventList`);
  * - `others`: AES70 devices found that are not Anyway Route engines.
  */
 export function buildView(peers) {
@@ -742,6 +929,7 @@ export function buildView(peers) {
       pending: p.pending ?? "",
       error: p.error ?? "",
       served: Boolean(p.served),
+      links: linkHealth(p),
     };
     players.push(player);
     for (const { sub, status: st } of statuses) {
@@ -789,12 +977,31 @@ export function buildView(peers) {
     (a, b) => a.name.localeCompare(b.name) || a.destination.localeCompare(b.destination),
   );
   players.sort((a, b) => Number(b.served) - Number(a.served) || a.name.localeCompare(b.name));
-  const clocks = engines.map((p) => ({ key: p.key, name: engineName(p), rows: clockRows(p.clock, p.reachable) }));
+  const clocks = engines.map((p) => ({
+    key: p.key,
+    name: engineName(p),
+    rows: [
+      ...clockRows(p.clock, p.reachable),
+      ...clockHealthRows(p.health, p.reachable, !(p.unsupported ?? []).includes("health")),
+    ],
+  }));
   clocks.sort((a, b) => a.name.localeCompare(b.name));
   const others = list
     .filter((p) => p.isEngine === false)
     .map((p) => ({ key: p.key, name: (p.identity && (p.identity.name || p.identity.model)) || p.key }));
-  return { sources: sorted, players, wires, clocks, others };
+  const alerts = alertList(engines);
+  const events = eventList(engines);
+  return {
+    sources: sorted,
+    players,
+    wires,
+    clocks,
+    others,
+    alerts,
+    events,
+    alertsNote: listNote(alerts.length, notReported(engines, "alerts"), "No alerts.", "Alerts"),
+    eventsNote: listNote(events.length, notReported(engines, "events"), "No events yet.", "Events"),
+  };
 }
 
 function engineName(p) {
@@ -1114,6 +1321,9 @@ export class Peer {
     this.streamsSeen = null;
     this.engines = null;
     this.clock = null;
+    this.alerts = null;
+    this.health = null;
+    this.events = null;
     this.webUrl = "";
     // GetCounters answers, oldest first, `{at, entries}`: the window and one read before it.
     this.counterReads = [];
@@ -1129,6 +1339,8 @@ export class Peer {
     this.endpointsStale = false;
     // Times a plan's wait for the engine ran out: a plan queued before one is not made.
     this.settleMissed = 0;
+    // Members this engine answered it does not have (NEWER_MEMBERS): not asked again.
+    this.unsupported = new Set();
   }
 
   start() {
@@ -1265,7 +1477,7 @@ export class Peer {
         this.answers.delete(c.request);
         // A value read is applied here, in the batch's order: an answer then a change after
         // it leave the change, whatever the promises' timing.
-        if (a.apply) return c.ok ? a.apply(c) : false;
+        if (a.apply) return c.ok ? a.apply(c) : a.refused ? a.refused(c) : false;
         if (c.ok) a.resolve(c);
         else a.reject(new Error(c.error || "refused"));
         return false;
@@ -1280,6 +1492,8 @@ export class Peer {
 
   onLive() {
     const e = this.engine;
+    // A new connection may be to a newer engine: each member is asked again.
+    this.unsupported.clear();
     this.identity = e.identity();
     this.isEngine = this.identity.model === ROUTE_MODEL;
     if (!this.isEngine) return;
@@ -1330,12 +1544,20 @@ export class Peer {
   }
 
   readAll() {
-    for (const key of ["states", "sendStates", "streamsSeen", "engines", "clock", "webUrl"]) this.readExt(key);
+    for (const key of ["states", "sendStates", "streamsSeen", "engines", "clock", "webUrl", "alerts", "health", "events"]) {
+      this.readExt(key);
+    }
   }
 
-  /** Every CLOCK_POLL_MS: the clock, and the counts while a subscription receives. */
+  /**
+   * Every CLOCK_POLL_MS: the clock, the health and the newest events (none
+   * of them raised as they move), and the counts while a subscription
+   * receives.
+   */
   tick() {
     this.readExt("clock");
+    this.readExt("health");
+    this.readExt("events");
     const receiving = Array.isArray(this.states) && this.states.some((s) => s.fine === 3);
     if (receiving) this.readExt("counters");
     else if (this.counterReads.length || this.rises) {
@@ -1370,11 +1592,12 @@ export class Peer {
    * applied as it comes, in order with the changes around it (see change).
    */
   readExt(key) {
-    if (this.ext === null || !this.reachable) return;
+    if (this.ext === null || !this.reachable || this.unsupported.has(key)) return;
     const m = EXTENSION[key];
     let r;
     try {
-      r = this.engine.callRaw(this.ext, 3, m.method, 0, new Uint8Array(0), this.now());
+      const [count, bytes] = m.params ?? [0, new Uint8Array(0)];
+      r = this.engine.callRaw(this.ext, 3, m.method, count, bytes, this.now());
     } catch {
       return; // the connection went: left as it was
     }
@@ -1388,6 +1611,12 @@ export class Peer {
         }
         if (key === "counters") this.takeCounters(v);
         else this[key] = v;
+        return true;
+      },
+      refused: (c) => {
+        if (!NEWER_MEMBERS.includes(key) || !memberMissing(c.error)) return false;
+        this.unsupported.add(key);
+        this[key] = null;
         return true;
       },
     });
@@ -1469,6 +1698,10 @@ export class Peer {
       sendStates: this.sendStates,
       streamsSeen: this.streamsSeen,
       clock: this.clock,
+      alerts: this.alerts,
+      health: this.health,
+      events: this.events,
+      unsupported: [...this.unsupported],
       rises: this.rises,
       pending: this.pending,
       error: this.error,
@@ -1679,10 +1912,24 @@ function start() {
     sourceTemplate: $("source-template"),
     playerTemplate: $("player-template"),
     clockTemplate: $("clock-template"),
+    alerts: $("alerts"),
+    events: $("events"),
+    emptyAlerts: $("empty-alerts"),
+    emptyEvents: $("empty-events"),
   };
   const now = () => performance.now();
   let network = null;
-  let view = { sources: [], players: [], wires: [], clocks: [], others: [] };
+  let view = {
+    sources: [],
+    players: [],
+    wires: [],
+    clocks: [],
+    others: [],
+    alerts: [],
+    events: [],
+    alertsNote: "",
+    eventsNote: "",
+  };
   let selected = null; // a source key
   let drawQueued = false;
   let drag = null;
@@ -1690,6 +1937,8 @@ function start() {
   const sourceEls = new Map();
   const playerEls = new Map();
   const clockEls = new Map();
+  const alertEls = new Map();
+  const eventEls = new Map();
 
   const say = (text) => {
     if (ui.hint.textContent !== text) ui.hint.textContent = text;
@@ -1809,10 +2058,83 @@ function start() {
       `Remove the ${n === 1 ? "subscription" : `${n} subscriptions`} on ${p.name} that play on no output`,
     );
     text(li.querySelector(".error"), p.error ? `Not done: ${p.error}.` : "");
+    const links = li.querySelector(".links");
+    links.hidden = p.links.length === 0;
+    keep(links, linkEls(li), p.links, makeLink, updateLink);
     card.setAttribute(
       "aria-label",
       `${p.name}${p.outputs ? `, ${p.outputs}` : ""}: ${p.status.words}, ${p.status.reason}`,
     );
+  }
+
+  // Each player's link rows, by player element.
+  const linkMaps = new WeakMap();
+  function linkEls(li) {
+    let m = linkMaps.get(li);
+    if (!m) {
+      m = new Map();
+      linkMaps.set(li, m);
+    }
+    return m;
+  }
+
+  function makeLink() {
+    const row = document.createElement("li");
+    row.className = "link-health";
+    const grade = document.createElement("span");
+    grade.className = "grade";
+    const name = document.createElement("span");
+    name.className = "link-name";
+    const detail = document.createElement("span");
+    detail.className = "link-detail";
+    row.append(grade, " ", name, " ", detail);
+    return row;
+  }
+
+  function updateLink(row, l) {
+    row.dataset.grade = l.grade;
+    text(row.querySelector(".grade"), l.words);
+    text(row.querySelector(".link-name"), l.name);
+    text(row.querySelector(".link-detail"), l.detail);
+  }
+
+  function makeAlert() {
+    const row = document.createElement("li");
+    row.className = "alert";
+    const level = document.createElement("span");
+    level.className = "level";
+    const what = document.createElement("span");
+    what.className = "what";
+    const when = document.createElement("span");
+    when.className = "when";
+    row.append(level, " ", what, " ", when);
+    return row;
+  }
+
+  function updateAlert(row, a) {
+    row.dataset.level = a.level;
+    text(row.querySelector(".level"), a.level === "fail" ? "FAIL" : "WARN");
+    text(row.querySelector(".what"), `${a.engine}, ${a.about}: ${a.text}`);
+    text(row.querySelector(".when"), `since ${formatHeard(a.since)}`);
+  }
+
+  function makeEvent() {
+    const row = document.createElement("li");
+    row.className = "event";
+    const when = document.createElement("span");
+    when.className = "when";
+    const what = document.createElement("span");
+    what.className = "what";
+    const who = document.createElement("span");
+    who.className = "who";
+    row.append(when, " ", what, " ", who);
+    return row;
+  }
+
+  function updateEvent(row, e) {
+    text(row.querySelector(".when"), formatHeard(e.time));
+    text(row.querySelector(".what"), `${e.engine}: ${e.text}`);
+    text(row.querySelector(".who"), `(${e.source})`);
   }
 
   function makeClock(item) {
@@ -1845,6 +2167,12 @@ function start() {
     keep(ui.sources, sourceEls, view.sources, makeSource, updateSource);
     keep(ui.players, playerEls, view.players, makePlayer, updatePlayer);
     keep(ui.clocks, clockEls, view.clocks, makeClock, updateClock);
+    keep(ui.alerts, alertEls, view.alerts, makeAlert, updateAlert);
+    keep(ui.events, eventEls, view.events, makeEvent, updateEvent);
+    ui.emptyAlerts.hidden = view.alertsNote === "";
+    text(ui.emptyAlerts, view.alertsNote);
+    ui.emptyEvents.hidden = view.eventsNote === "";
+    text(ui.emptyEvents, view.eventsNote);
     ui.emptySources.hidden = view.sources.length > 0;
     ui.emptyPlayers.hidden = view.players.length > 0;
     ui.others.hidden = view.others.length === 0;

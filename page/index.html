@@ -36,9 +36,19 @@
       <p class="empty" id="empty-players">No Anyway Route engine reached yet.</p>
     </div>
   </section>
+  <section class="alerts-section" aria-labelledby="alerts-heading">
+    <h2 id="alerts-heading">Alerts</h2>
+    <ul class="alerts" id="alerts" aria-live="polite"></ul>
+    <p class="empty" id="empty-alerts">No alerts.</p>
+  </section>
   <section class="clocks-section" aria-labelledby="clocks-heading">
     <h2 id="clocks-heading">Clocks</h2>
     <ul class="clocks" id="clocks"></ul>
+  </section>
+  <section class="events-section" aria-labelledby="events-heading">
+    <h2 id="events-heading">Events</h2>
+    <ul class="events" id="events" aria-label="Events, newest first"></ul>
+    <p class="empty" id="empty-events">No events yet.</p>
   </section>
   <p class="others" id="others" hidden></p>
   <p class="others" id="skipped" role="status" hidden></p>
@@ -72,6 +82,7 @@
       <!-- The level meter goes here once the engine reports a player's level. -->
       <span class="meter-slot" hidden></span>
     </button>
+    <ul class="links" aria-label="Link health" hidden></ul>
     <div class="disconnects"></div>
     <p class="orphans" hidden><span class="orphans-text"></span> <button type="button" class="remove-orphans small">Remove</button></p>
     <p class="error" role="alert"></p>
