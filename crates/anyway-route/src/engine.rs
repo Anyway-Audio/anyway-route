@@ -599,8 +599,12 @@ impl Pass {
             if core.patch().outputs.is_empty() {
                 if let Some(n) = self.runner.outputs().filter(|n| *n > 0) {
                     let names = (1..=n).map(|k| format!("Out {k}")).collect();
-                    if let Err(e) = core.set_outputs(unix_ms(), names) {
-                        core.say(unix_ms(), 0, format!("the outputs could not be saved: {e}"));
+                    match core.set_outputs(unix_ms(), names) {
+                        // A pinned patch is the file's alone: nothing is said at each open.
+                        Ok(()) | Err(anyway_route_core::core::Refused::Pinned) => {}
+                        Err(e) => {
+                            core.say(unix_ms(), 0, format!("the outputs could not be saved: {e}"))
+                        }
                     }
                 }
             }
