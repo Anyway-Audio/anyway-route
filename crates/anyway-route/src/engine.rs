@@ -793,6 +793,15 @@ impl Pass {
         // send, a join) takes effect when it is next started. The clock's own dataset shows the
         // priority1 in force either way.
         self.runner.set_clock_pin(pin);
+        // This engine's own hold alone keeps a clock in a role it no longer has: let it go, so
+        // that keep_serving stops it and it is started again in the new role.
+        if self
+            .send_ptp
+            .as_ref()
+            .is_some_and(|held| self.runner.should_restart_for_role(domain, held))
+        {
+            self.send_ptp = None;
+        }
         self.runner.keep_serving(serves.then_some(domain));
         if let Some(line) = self.runner.take_roles() {
             self.say(line);

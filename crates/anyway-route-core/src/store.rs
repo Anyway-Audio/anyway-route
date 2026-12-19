@@ -449,6 +449,12 @@ impl Store {
         self.old_taken
     }
 
+    /// Whether the next save keeps the older file's bytes as `<file>.v<N>`: the last load()
+    /// read an older file itself (not its previous copy), and nothing is at that path yet.
+    pub fn old_copy_pending(&self) -> bool {
+        self.old_bytes.borrow().is_some() && !self.old_taken
+    }
+
     pub fn migrated_from(&self) -> Option<u32> {
         self.migrated
     }

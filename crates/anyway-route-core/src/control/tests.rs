@@ -3623,6 +3623,14 @@ fn an_engine_that_serves_no_clock_refuses_a_pin_and_reports_none() {
     );
     assert_eq!(got, Err(OcaStatus::NotImplemented));
     assert_eq!(saved(&d).clock_role, crate::patch::ClockPin::Backup);
+    // The role the file already keeps is refused too, not taken as done.
+    let got: Result<(), _> = p.call(
+        &mut dev,
+        x,
+        dv::SET_CLOCK_SETTINGS,
+        &(0u8, 2u8, 128u8, false),
+    );
+    assert_eq!(got, Err(OcaStatus::NotImplemented));
     // Automatic is always taken.
     let got: Result<(), _> = p.call(
         &mut dev,

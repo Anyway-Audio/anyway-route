@@ -955,7 +955,7 @@ An event (one entry of GetEvents, and the EventAdded event's data):
 |---|---|---|
 | Sequence | u64 | Rises by one for each event |
 | Time | time | When it happened |
-| Version | u8 | The version of the kinds' numbering: 1 |
+| Version | u8 | The version of the kinds' numbering: 2 (kind 7 added) |
 | Kind | u16 | As the table above |
 | Endpoint ID | u32 | The subscription or send it is about; 0 = the engine |
 | Source | Source | Who made it |
@@ -1269,7 +1269,7 @@ built on, nor the device core's face settles them. They may change:
 - the engine's device ID is 16 random bytes made once and kept in the file device-id beside the patch file, as 32 lower-case hex digits; a file that does not read is replaced by a new ID, which is said
 - the engine's GetDeviceInfo and TXT st= say state bit 1 (locked) while it is pinned and bit 3 (the store fell back) while alert 7 or 8 stands, and no other, a boot counter and a restart count of 0 (not counted yet), and its limits: 16 sends, 32 subscriptions, 8 channels a send, a history of 1000 lines; GetMaxChannelsPerEndpoint says 64 channels a received stream
 - the engine takes SetClockSettings only as a clock role (priority1 1 pinned primary, 2 pinned backup, 250 automatic, in its own domain, priority2 128, may lead; anything else is ParameterOutOfRange; a pinned role on an engine that serves no clock, started with --no-serve or --send-own-clock, is NotImplemented, and its GetClock settings then say automatic), and answers NotImplemented to SetLinkOffset, Restart and FactoryReset once the face's own checks pass (a domain over 127, a link offset on what is not a receiver, a wrong device ID are refused first, as the face refuses them), and ParameterOutOfRange to SetPowerLossRestore, having no phantom power to switch: its clock's domain is the program's option, it keeps no link offset, it has no phantom power, it is restarted by its service manager, and its patch file is its own to reset; GetLatencies answers no entry
-- GetClock's settings are the clock's domain and the priorities its own dataset announces (250 and 128 until it says them), never-lead false
+- GetClock's settings are the clock's domain, the priority1 of the role kept (1 pinned primary, 2 pinned backup, else 250; on an engine that serves no clock, 250), priority2 128 and never-lead false; the priorities the clock announces now are in its own dataset
 - times are the system clock's (UTC, source 2), not TAI
 - the engine's TXT fw= is major.minor.build: the program's major and minor version and ANYWAY_BUILD at build time (CI and publish set it to GITHUB_RUN_NUMBER), 0 without it (a local build); the full version is the device manager's
 - the engine lists at most 1024 devices found (its browse holds 2048) and holds at most 1024 announcements of streams seen, with up to 1024 more waiting for room; past either, alert 13 (devices found full) or 12 (streams seen full) stands and says the count; alert 12 also stands while the SAP directory is full or dropped a session in the last 300 s

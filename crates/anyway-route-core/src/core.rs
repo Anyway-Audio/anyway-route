@@ -157,10 +157,10 @@ pub struct Core {
     engines: Vec<FoundEngine>,
     /// The engine's own page, `http://a.b.c.d:port/`; empty when it serves none.
     web_url: String,
-    /// The engine's PTP clock, as the engine last read it.
     /// Whether this engine can serve a clock at all (not `--no-serve`, not
     /// `--send-own-clock`): a pinned role is refused when it cannot.
     clock_servable: bool,
+    /// The engine's PTP clock, as the engine last read it.
     clock: ClockState,
     /// The clock's and the subscriptions' recent history, and the alerts.
     health: Health,
@@ -352,10 +352,14 @@ impl Core {
                     standing.push((AlertKind::PatchEdited, why.to_string()));
                 }
                 if let Some(v) = store.migrated_from() {
+                    // Only what the next save does: a patch read from the previous copy keeps
+                    // no older bytes.
                     let copy = if store.old_copy_taken() {
-                        format!("something already exists at patch.toml.v{v}, so the version {v} bytes are not copied there")
+                        format!("; something already exists at patch.toml.v{v}, so the version {v} bytes are not copied there")
+                    } else if store.old_copy_pending() {
+                        format!("; and with the first save the version {v} bytes are copied, once, to patch.toml.v{v}")
                     } else {
-                        format!("and with the first save the version {v} bytes are copied, once, to patch.toml.v{v}")
+                        String::new()
                     };
                     // What a version 1 file lacks is sends; a version 2 file, clock roles.
                     let lacks = if v < 2 {
@@ -366,7 +370,7 @@ impl Core {
                     say(
                         &mut history,
                         format!(
-                            "the patch file is version {v}; read as version {}, {lacks}, and written so with the next save (the old file is kept as patch.toml.previous; {copy})",
+                            "the patch file is version {v}; read as version {}, {lacks}, and written so with the next save (the old file is kept as patch.toml.previous{copy})",
                             p.version
                         ),
                     );
@@ -1053,12 +1057,13 @@ impl Core {
     /// again changes nothing. Refused, changing nothing, when the patch is pinned or the save
     /// fails. The engine applies it to its clock at its next pass.
     pub fn set_clock_pin(&mut self, unix_ms: u64, pin: ClockPin) -> Result<(), Refused> {
+        // Refused first: a pin already in the file is not one this engine honours either.
+        if !pin.is_auto() && !self.clock_servable {
+            return Err(Refused::CannotServe);
+        }
         let from = self.patch.clock_role;
         if pin == from {
             return Ok(());
-        }
-        if !pin.is_auto() && !self.clock_servable {
-            return Err(Refused::CannotServe);
         }
         let mut copy = self.patch.clone();
         copy.clock_role = pin;

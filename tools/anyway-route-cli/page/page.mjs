@@ -672,10 +672,13 @@ export function handSetHint(identity) {
  * (one that only follows has none and is not ranked), and each leader an
  * engine follows that is not an engine (its priority2 is not in the clock
  * property, so it ranks after an equal clock whose priority2 is known).
- * Gives `{ ranked: [{identity, engineKey, name, p1, rank}], byEngine:
- * Map(key -> rank), total, others: [{identity, rank, quality, hint}],
- * warnings: Map(key -> [text]) }`. Only clocks some engine sees are here:
- * a clock no engine hears is not.
+ * Each PTP domain is its own network of clocks: clocks are ranked within
+ * their domain, and the warnings look only at one domain.
+ * Gives `{ ranked: [{identity, engineKey, name, domain, rank}], byEngine:
+ * Map(key -> rank), total (clocks of the first engine's domain, as before),
+ * totals: Map(domain -> clocks), others: [{identity, domain, rank, quality,
+ * hint}], warnings: Map(key -> [text]) }`. Only clocks some engine sees are
+ * here: a clock no engine hears is not.
  */
 export function clockRanking(engines) {
   const all = new Map();
@@ -684,10 +687,11 @@ export function clockRanking(engines) {
     if (!c || !p.reachable) continue;
     if ((c.known & KNOWN.ownDataset) !== 0 && (c.known & KNOWN.ownIdentity) !== 0) {
       const o = c.own;
-      all.set(o.identity, {
+      all.set(`${c.domain}/${o.identity}`, {
         identity: o.identity,
         engineKey: p.key,
         name: engineName(p),
+        domain: c.domain,
         tuple: [o.priority1, o.clockClass, o.accuracy, o.variance, o.priority2],
         quality: o,
       });
@@ -697,45 +701,54 @@ export function clockRanking(engines) {
     const c = p.clock;
     if (!c || !p.reachable || c.role !== 2) continue;
     const both = KNOWN.leaderIdentity | KNOWN.leaderQuality;
-    if ((c.known & both) !== both || all.has(c.leader.identity)) continue;
+    if ((c.known & both) !== both || all.has(`${c.domain}/${c.leader.identity}`)) continue;
     const l = c.leader;
-    all.set(l.identity, {
+    all.set(`${c.domain}/${l.identity}`, {
       identity: l.identity,
       engineKey: null,
       name: l.identity,
+      domain: c.domain,
       tuple: [l.priority1, l.clockClass, l.accuracy, l.variance, 256],
       quality: l,
     });
   }
   const ranked = [...all.values()].sort((a, b) => {
+    if (a.domain !== b.domain) return a.domain - b.domain;
     for (let i = 0; i < a.tuple.length; i++) if (a.tuple[i] !== b.tuple[i]) return a.tuple[i] - b.tuple[i];
     return a.identity < b.identity ? -1 : a.identity > b.identity ? 1 : 0;
   });
-  ranked.forEach((r, i) => (r.rank = i + 1));
+  const totals = new Map();
+  for (const r of ranked) {
+    totals.set(r.domain, (totals.get(r.domain) ?? 0) + 1);
+    r.rank = totals.get(r.domain);
+  }
   const byEngine = new Map(ranked.filter((r) => r.engineKey !== null).map((r) => [r.engineKey, r.rank]));
   const others = ranked
     .filter((r) => r.engineKey === null)
-    .map((r) => ({ identity: r.identity, rank: r.rank, quality: r.quality, hint: handSetHint(r.identity) }));
+    .map((r) => ({ identity: r.identity, domain: r.domain, rank: r.rank, quality: r.quality, hint: handSetHint(r.identity) }));
   const warnings = new Map();
   const warn = (key, text) => warnings.set(key, [...(warnings.get(key) ?? []), text]);
   for (const role of ["primary", "backup"]) {
     const pinned = engines.filter((p) => p.reachable && p.clock && clockRole(p.clock) === role);
-    if (pinned.length > 1) {
-      const names = pinned.map(engineName).join(" and ");
-      for (const p of pinned) {
-        warn(p.key, `${names} are both pinned ${role}: the better quality, then the lower identity, wins. Set one to another role.`);
+    for (const domain of new Set(pinned.map((p) => p.clock.domain))) {
+      const here = pinned.filter((p) => p.clock.domain === domain);
+      if (here.length < 2) continue;
+      const names = here.map(engineName).join(" and ");
+      for (const p of here) {
+        warn(p.key, `${names} are both pinned ${role} in domain ${domain}: the better quality, then the lower identity, wins. Set one to another role.`);
       }
     }
   }
   for (const o of others) {
     if (o.quality.priority1 > CLOCK_ROLE.backup) continue;
     for (const p of engines) {
-      if (p.reachable && p.clock && clockRole(p.clock) !== "auto") {
+      if (p.reachable && p.clock && p.clock.domain === o.domain && clockRole(p.clock) !== "auto") {
         warn(p.key, `${o.identity} announces priority1 ${o.quality.priority1}, as a pinned clock does: it ranks with the pins by its quality. ${o.hint}`);
       }
     }
   }
-  return { ranked, byEngine, total: ranked.length, others, warnings };
+  const first = ranked[0];
+  return { ranked, byEngine, total: first ? totals.get(first.domain) : 0, totals, others, warnings };
 }
 
 /**
@@ -759,7 +772,7 @@ export function clockRankRows(p, ranking) {
     { label: "Role", value: roleText },
     {
       label: "Rank",
-      value: rank === undefined ? "unknown (its clock only follows, or has not said its own)" : `${rank} of ${ranking.total} clocks seen`,
+      value: rank === undefined ? "unknown (its clock only follows, or has not said its own)" : `${rank} of ${ranking.totals?.get(p.clock.domain) ?? ranking.total} clocks seen in domain ${p.clock.domain}`,
     },
     {
       label: "Quality",

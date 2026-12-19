@@ -800,6 +800,23 @@ impl Runner {
         });
     }
 
+    /// Whether the holder of `held`, the serving domain's running clock, should let it go so
+    /// that it is started again in the role the patch now gives: only where a running clock's
+    /// role cannot be changed (this build), only for a clock started to serve in another role,
+    /// and only when nothing but the runner and that holder holds it (no send timed by it, no
+    /// join of its domain). The next pass then stops it and the next ask starts it in the new
+    /// role, which can step the network to the new clock's time.
+    pub fn should_restart_for_role(&self, domain: u8, held: &Arc<PtpService>) -> bool {
+        let Some(clock) = self.ptp.get(&domain) else {
+            return false;
+        };
+        clock.started.is_some()
+            && clock.started != self.start_role(domain)
+            && Arc::ptr_eq(&clock.service, held)
+            && Arc::strong_count(held) == 2
+            && !self.held.values().any(|h| h.domain == Some(domain))
+    }
+
     /// The clock role the serving domain's clock is in, from the patch; told at every pass,
     /// before keep_serving, which (where a running clock's role cannot be changed) restarts a
     /// clock started in another role once nothing uses it.
@@ -2614,6 +2631,10 @@ pub(crate) mod tests {
         assert_eq!(runner.take_roles(), None);
         assert_eq!(*set.lock().unwrap(), [1, 2, 250]);
         assert_eq!(runner.running_role(0), Some(ClockPin::Auto));
+        assert!(
+            !runner.should_restart_for_role(0, &held),
+            "never let go for a role"
+        );
         drop(held);
         runner.keep_serving(Some(0));
         assert!(runner.running_ptp(0).is_some(), "not stopped for a role");
@@ -2686,6 +2707,32 @@ pub(crate) mod tests {
         assert!(followed);
         assert_eq!(*set.lock().unwrap(), [1]);
         assert_eq!(runner.running_role(0), Some(ClockPin::Primary));
+    }
+
+    #[test]
+    fn the_engines_hold_alone_is_let_go_for_a_new_role_and_no_other_hold_is() {
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        runner.set_ptp_start(loopback_ptp_on(asked.clone(), 42_182));
+        runner.set_clock_pin(ClockPin::Primary);
+        runner.keep_serving(Some(0));
+        let engine_hold = runner.ptp_service(0).unwrap();
+        // Same role: kept.
+        assert!(!runner.should_restart_for_role(0, &engine_hold));
+        runner.set_clock_pin(ClockPin::Backup);
+        runner.keep_serving(Some(0));
+        // A send timed by it holds it too: not let go.
+        let send_hold = engine_hold.clone();
+        assert!(!runner.should_restart_for_role(0, &engine_hold));
+        drop(send_hold);
+        assert!(runner.should_restart_for_role(0, &engine_hold));
+        // Let go: stopped at the next pass, and started again as backup.
+        drop(engine_hold);
+        runner.keep_serving(Some(0));
+        let again = runner.ptp_service(0).unwrap();
+        assert_eq!(again.advertised().map(|a| a.priority1), Some(2));
+        assert_eq!(runner.running_role(0), Some(ClockPin::Backup));
     }
 
     #[test]

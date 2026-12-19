@@ -1,0 +1,35 @@
+version = 2
+name = "Example Engine"
+device = "Example Interface"
+outputs = [
+    "Out 1",
+    "Out 2",
+]
+inputs = []
+default_send_decided = true
+last_id = 3
+send = []
+
+[[subscription]]
+id = 1
+label = "Stage left"
+name = "Example Stage"
+identity = "abc"
+enabled = true
+last_ptp = true
+redundant_set = 0
+
+[[subscription.map]]
+output = 2
+channel = 1
+
+[[subscription.path]]
+endpoint = 1
+sdp = """
+v=0\r
+s=Example Stage\r
+"""
+
+[[subscription.path]]
+endpoint = 3
+# crc32 3c380f25: written by Anyway Route over the lines above; remove this line if you edit the file by hand

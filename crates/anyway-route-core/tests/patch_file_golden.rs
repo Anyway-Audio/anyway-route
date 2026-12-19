@@ -12,9 +12,9 @@
 //! 2. What this Anyway Route writes for the patches below, byte for byte, in
 //!    `tests/golden/v3/` (version 3: the version it writes). If a test here fails, the format
 //!    changed. That is not allowed for version 3 except by a compatible addition (see the
-//!    document), and then the golden files grow by that addition only. The version 2 goldens
-//!    became the `tests/fixtures/v2/` files they already matched, which are only loaded and
-//!    migrated now. The goldens (not the fixtures) are what
+//!    document), and then the golden files grow by that addition only. The version 2 goldens,
+//!    as page-engine builds wrote them (with the checksum line), are kept as
+//!    `tests/fixtures/v2/checksummed-*.toml`, which are only loaded and migrated now. The goldens (not the fixtures) are what
 //!    `UPDATE_GOLDEN=1 cargo test -p anyway-route-core --test patch_file_golden` rewrites: read the
 //!    diff, and check the fixtures still load.
 
@@ -258,7 +258,7 @@ fn every_fixture_of_every_version_loads() {
             seen += 1;
         }
     }
-    assert!(seen >= 8, "the fixtures are missing");
+    assert!(seen >= 11, "the fixtures are missing");
 }
 
 /// Every golden is what a save writes: read and written again it is the same bytes, and
@@ -306,6 +306,32 @@ fn the_version_2_fixtures_hold_their_values() {
     assert!(mig.default_send_decided);
 }
 
+/// A version 2 file a page-engine build wrote ends in a checksum line: it loads as written by
+/// Anyway Route (not as edited by hand), is migrated, and holds what the same file without the
+/// line holds.
+#[test]
+fn a_checksummed_version_2_file_loads_unedited_and_migrates() {
+    for (with, without) in [
+        ("checksummed-full.toml", "full.toml"),
+        ("checksummed-minimal.toml", "minimal.toml"),
+        ("checksummed-migrated-from-v1.toml", "migrated-from-v1.toml"),
+    ] {
+        let text = fs::read_to_string(fixtures().join("v2").join(with)).unwrap();
+        assert!(text.contains("\n# crc32 "), "{with}");
+        let d = Dir::new("crc");
+        let copy = d.0.join("patch.toml");
+        fs::write(&copy, &text).unwrap();
+        let mut store = Store::at(copy);
+        let Loaded::Patch(p) = store.load() else {
+            panic!("{with} does not load");
+        };
+        assert_eq!(store.edited(), None, "{with}");
+        assert_eq!(store.migrated_from(), Some(2), "{with}");
+        let plain = fs::read_to_string(fixtures().join("v2").join(without)).unwrap();
+        assert_eq!(p, Patch::parse_file(&plain).unwrap().0, "{with}");
+    }
+}
+
 /// What the frozen version 3 fixtures hold, as a later Anyway Route must still read it.
 #[test]
 fn the_version_3_fixtures_hold_their_values() {
@@ -336,6 +362,21 @@ const PINS: &[(&str, usize, &str)] = &[
         "v1/receive-only.toml",
         393,
         "dd33fa844f18a2145489ddf16dc688806ee6bb7b4ad897939d30d80fc744e511",
+    ),
+    (
+        "v2/checksummed-full.toml",
+        1447,
+        "38a25bcadea00d1821f5957e6b1ddceae9d9b4c31c80aee9f56df03b073bc25c",
+    ),
+    (
+        "v2/checksummed-migrated-from-v1.toml",
+        567,
+        "66f13c3515f110c652f524520fc3aa48602db3132c4de8b85ca2d5ee4b39d490",
+    ),
+    (
+        "v2/checksummed-minimal.toml",
+        266,
+        "63a27b164dcd66a2e502ec0f0363b8e922c2dd11111459974df5435a6312e2ab",
     ),
     (
         "v2/full.toml",
