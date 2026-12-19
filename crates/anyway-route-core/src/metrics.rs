@@ -20,6 +20,7 @@ use crate::dropouts::Counts;
 use crate::health::{AlertKind, Level};
 use crate::network::ClockRole;
 use crate::resolve::Fine;
+use crate::store::Mode;
 
 /// The Content-Type of the answer.
 pub const CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
@@ -79,6 +80,18 @@ fn fine_name(f: Fine) -> &'static str {
     }
 }
 
+/// How the patch file stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PatchState {
+    /// Read as it was written (or new).
+    #[default]
+    Ok,
+    /// Read from its previous copy (the PatchRecovered alert stands).
+    Recovered,
+    /// Neither could be read: the engine runs on an empty patch (the PatchUnreadable alert).
+    Unreadable,
+}
+
 /// One subscription, as the metrics read it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SubscriptionSnapshot {
@@ -86,6 +99,8 @@ pub struct SubscriptionSnapshot {
     /// Its stream name; only with [`Options::names`].
     pub name: Option<String>,
     pub enabled: bool,
+    /// The silence alert stands for it.
+    pub silent: bool,
     pub fine: Option<Fine>,
     /// The grade's number: 0 off (or no point yet), 1 OK, 2 warn, 3 fail.
     pub grade: u8,
@@ -102,12 +117,22 @@ pub struct SendSnapshot {
     pub name: Option<String>,
     pub sending: bool,
     pub sent: u64,
+    pub failed: u64,
+    pub resyncs: u64,
+    /// Packets the source had too little audio for: the send was late with them.
+    pub source_gaps: u64,
 }
 
 /// What the metrics say, read from the core in one go (under its lock) so that the text can be
 /// written after the lock is let go. Each subscription's summary is worked out once.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
+    /// Seconds since the program started, and when it did (unix seconds). Not the core's to
+    /// know: whoever serves the text sets them; [`snapshot`] leaves them 0.
+    pub uptime_seconds: f64,
+    pub start_time_seconds: u64,
+    pub patch: PatchState,
+    pub patch_mode: Mode,
     pub role: ClockRole,
     pub locked: bool,
     pub domain: u8,
@@ -140,6 +165,10 @@ pub fn snapshot(core: &Core, options: Options) -> Snapshot {
                 id: s.id,
                 name: names.then(|| s.name.clone()),
                 enabled: s.enabled,
+                silent: health
+                    .alerts()
+                    .iter()
+                    .any(|a| a.kind == AlertKind::Silence && a.endpoint == s.id),
                 fine: core.state(s.id).map(|st| st.fine),
                 grade: summary
                     .as_ref()
@@ -162,10 +191,30 @@ pub fn snapshot(core: &Core, options: Options) -> Snapshot {
                 name: names.then(|| s.name.clone()),
                 sending: st.is_some_and(|st| st.fine == crate::send_state::SendFine::Sending),
                 sent: st.map_or(0, |st| st.counters[0]),
+                failed: st.map_or(0, |st| st.counters[1]),
+                resyncs: st.map_or(0, |st| st.counters[2]),
+                source_gaps: st.map_or(0, |st| st.counters[3]),
             }
         })
         .collect();
+    let patch = if health
+        .alerts()
+        .iter()
+        .any(|a| a.kind == AlertKind::PatchUnreadable)
+    {
+        PatchState::Unreadable
+    } else if health
+        .alerts()
+        .iter()
+        .any(|a| a.kind == AlertKind::PatchRecovered)
+    {
+        PatchState::Recovered
+    } else {
+        PatchState::Ok
+    };
     let mut snap = Snapshot {
+        patch,
+        patch_mode: core.store_mode(),
         role: clock.role,
         locked: clock.locked,
         domain: clock.domain,
@@ -193,6 +242,9 @@ pub fn render(core: &Core, options: Options) -> String {
 
 /// A counter family: its name, its help and how its value is read.
 type Counter = (&'static str, &'static str, fn(&SubscriptionSnapshot) -> f64);
+
+/// A send's counter family, as [`Counter`] is a subscription's.
+type SendCounter = (&'static str, &'static str, fn(&SendSnapshot) -> u64);
 
 /// The text of a snapshot.
 pub fn format(snap: &Snapshot) -> String {
@@ -331,7 +383,19 @@ pub fn format(snap: &Snapshot) -> String {
         for s in subs {
             o.sample("anyway_route_subscription_grade", &label(s.id), s.grade);
         }
-        let counts: [Counter; 8] = [
+        o.family(
+            "anyway_route_subscription_silent",
+            "gauge",
+            "1 while the silence alert stands for the subscription (enabled, no packet for 2 s, held 5 s).",
+        );
+        for s in subs {
+            o.sample(
+                "anyway_route_subscription_silent",
+                &label(s.id),
+                u8::from(s.silent),
+            );
+        }
+        let counts: [Counter; 9] = [
             (
                 "anyway_route_subscription_packets_received_total",
                 "Packets taken from the stream since the engine started.",
@@ -351,6 +415,11 @@ pub fn format(snap: &Snapshot) -> String {
                 "anyway_route_subscription_packets_reordered_total",
                 "Packets that arrived after a later one since the engine started.",
                 |s| s.counts.reordered as f64,
+            ),
+            (
+                "anyway_route_subscription_packets_duplicated_total",
+                "Packets whose sequence number had already arrived (among the last 1,024), since the engine started.",
+                |s| s.counts.duplicates as f64,
             ),
             (
                 "anyway_route_subscription_resyncs_total",
@@ -423,18 +492,83 @@ pub fn format(snap: &Snapshot) -> String {
                 u8::from(s.sending),
             );
         }
-        o.family(
-            "anyway_route_send_packets_sent",
-            "gauge",
-            "Packets sent since the send was last opened, as of its last report.",
-        );
-        for s in sends {
-            o.sample(
-                "anyway_route_send_packets_sent",
-                &format!("send=\"{}\"", s.id),
-                s.sent,
-            );
+        let send_counts: [SendCounter; 4] = [
+            (
+                "anyway_route_send_packets_sent_total",
+                "Packets sent since the send was last opened, as of its last report.",
+                |s| s.sent,
+            ),
+            (
+                "anyway_route_send_packets_failed_total",
+                "Packets that failed to leave since the send was last opened.",
+                |s| s.failed,
+            ),
+            (
+                "anyway_route_send_late_total",
+                "Packets the source had too little audio for (sent late, or as silence) since the send was last opened.",
+                |s| s.source_gaps,
+            ),
+            (
+                "anyway_route_send_resyncs_total",
+                "Times the send jumped its position to the clock's since it was last opened.",
+                |s| s.resyncs,
+            ),
+        ];
+        for (name, help, value) in send_counts {
+            o.family(name, "counter", help);
+            for s in sends {
+                o.sample(name, &format!("send=\"{}\"", s.id), value(s));
+            }
         }
+    }
+
+    o.family(
+        "anyway_route_uptime_seconds",
+        "gauge",
+        "Seconds since the program started.",
+    );
+    o.sample("anyway_route_uptime_seconds", "", snap.uptime_seconds);
+    o.family(
+        "anyway_route_start_time_seconds",
+        "gauge",
+        "When the program started, in seconds since the Unix epoch: a change is a restart.",
+    );
+    o.sample(
+        "anyway_route_start_time_seconds",
+        "",
+        snap.start_time_seconds,
+    );
+    o.family(
+        "anyway_route_patch_state",
+        "gauge",
+        "1 for how the patch file stands now: ok, recovered (read from its previous copy) or unreadable (an empty patch).",
+    );
+    for (state, name) in [
+        (PatchState::Ok, "ok"),
+        (PatchState::Recovered, "recovered"),
+        (PatchState::Unreadable, "unreadable"),
+    ] {
+        o.sample(
+            "anyway_route_patch_state",
+            &format!("state=\"{name}\""),
+            u8::from(snap.patch == state),
+        );
+    }
+    o.family(
+        "anyway_route_patch_mode",
+        "gauge",
+        "1 for what the engine may do with the patch file: normal, read_only or pinned.",
+    );
+    for (mode, name) in [
+        (Mode::Normal, "normal"),
+        (Mode::ReadOnly, "read_only"),
+        (Mode::Pinned, "pinned"),
+    ] {
+        o.sample(
+            "anyway_route_patch_mode",
+            &format!("mode=\"{name}\""),
+            u8::from(snap.patch_mode == mode),
+        );
     }
 
     o.family(

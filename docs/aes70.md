@@ -966,74 +966,8 @@ holds at most 32 and 16, so the start stays in the log behind them. The metrics 
 
 ### Metrics
 
-With `--metrics <port>`, the engine serves its metrics in the Prometheus text format (version
-0.0.4) at `http://<--interface address>:<port>/metrics`. It is off unless asked for.
-
-**Why its own port.** The web listener of anyway-control-net 0.1.0-alpha.9 serves only a table
-of files fixed at start, so `/metrics` cannot be one of its paths; it is served beside it, under
-the same rules:
-
-- peers on loopback and on the subnet of the `--interface` address only (or link-local to
-  link-local), as `PeerFilter::LocalSubnets`; another peer's connection is closed unanswered;
-- every request's `Host` must be a private, link-local or loopback address, a `.local` name or
-  `localhost` (the rule against DNS rebinding), else 403. This is the set the web listener lets
-  in as Anyway Route runs it (it lists no other names). A scrape target must be written so: an
-  address, or the engine's `.local` name, not a name from a DNS server (such as `engine.example.com`),
-  which gets 403;
-- a request with an `Origin` (a page's `fetch`) is 403: a scraper sends none;
-- read-only: `GET` and `HEAD` of `/metrics` only (another method 405, another path 404);
-- bounded: one request per connection, its head at most 4 KiB within 5 s, at most 4
-  connections at once. The figures are read under the engine's lock in one go and written out
-  after it is let go.
-
-There is no login, as for control: anyone on the local network can read the metrics.
-
-**Names** follow Prometheus's conventions: the prefix `anyway_route_`, base units (seconds),
-`_total` on counters, `_info` on a series that carries only labels.
-
-| Metric | Type | Labels | Meaning |
-|---|---|---|---|
-| `anyway_route_info` | gauge | `version` | 1 |
-| `anyway_route_clock_role` | gauge | `role` (none, leading, following, alone) | 1 for the role now, 0 for the others |
-| `anyway_route_clock_locked` | gauge | | 1 when it has a time to give |
-| `anyway_route_clock_domain` | gauge | | The PTP domain |
-| `anyway_route_clock_offset_seconds` | gauge | | Only when known |
-| `anyway_route_clock_path_delay_seconds` | gauge | | Only when known (following) |
-| `anyway_route_clock_jitter_seconds` | gauge | | Only when known (following and locked) |
-| `anyway_route_clock_leader_changes_total` | counter | | |
-| `anyway_route_subscription_enabled` | gauge | `subscription` | |
-| `anyway_route_subscription_state` | gauge | `subscription`, `state` | 1, for the fine state now (disabled, missing, found, receiving, conflict, format_mismatch, no_output_device, no_outputs) |
-| `anyway_route_subscription_grade` | gauge | `subscription` | 0 off, 1 OK, 2 warn, 3 fail |
-| `anyway_route_subscription_packets_received_total`, `_lost_total`, `_late_total`, `_reordered_total` | counter | `subscription` | Since the engine started |
-| `anyway_route_subscription_resyncs_total`, `_dropouts_total`, `_dropout_seconds_total`, `_missing_total` | counter | `subscription` | Since the engine started |
-| `anyway_route_subscription_headroom_seconds` | gauge | `subscription` | The tightest over the last 10 s, when known |
-| `anyway_route_send_sending` | gauge | `send` | 1 while sending |
-| `anyway_route_send_packets_sent` | gauge | `send` | Since it was last opened, as of its last report |
-| `anyway_route_alerts` | gauge | `kind`, `level` | Alerts raised now |
-| `anyway_route_alerts_raised_total` | counter | `kind` | Since the engine started |
-| `anyway_route_healthy` | gauge | | 1 when no alert of level fail is raised |
-
-**Labels carry no private data by default**: a subscription or send is labelled by its endpoint
-number (`subscription="3"`), never by its stream name, which people often write their own names
-into; the PTP leader's clock identity, often made from a network card's hardware address, is
-left out. `--metrics-names` adds `anyway_route_subscription_info{subscription,name}`,
-`anyway_route_send_info{send,name}` and `anyway_route_clock_leader_info{leader}`, to join on.
-
-Suggested Prometheus alerting rules, matching the engine's own:
-
-```yaml
-groups:
-  - name: anyway-route
-    rules:
-      - alert: AnywayRouteUnhealthy
-        expr: anyway_route_healthy == 0
-        for: 30s
-      - alert: AnywayRouteClockUnlocked
-        expr: anyway_route_clock_locked == 0 and on(instance, job) anyway_route_clock_role{role="none"} == 0
-        for: 30s
-      - alert: AnywayRouteLoss
-        expr: increase(anyway_route_subscription_packets_lost_total[5m]) > 0
-```
+With `--metrics <port>` the engine serves Prometheus metrics at `/metrics`, on a port of its own. What it serves, its
+rules and example alert rules are in [metrics.md](metrics.md).
 
 ### Resyncing
 

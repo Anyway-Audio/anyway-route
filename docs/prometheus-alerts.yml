@@ -1,0 +1,93 @@
+# Example Prometheus alert rules for Anyway Route (see metrics.md). Thresholds are starting
+# points. Check with: promtool check rules docs/prometheus-alerts.yml
+groups:
+  - name: anyway-route
+    rules:
+      # An enabled subscription heard no packet for 2 s, and stayed so for 5 s (the engine's
+      # own silence alert).
+      - alert: AnywayRouteSilence
+        expr: anyway_route_subscription_silent == 1
+        for: 10s
+        labels:
+          severity: critical
+        annotations:
+          summary: "No audio on subscription {{ $labels.subscription }} of {{ $labels.instance }}"
+
+      # The clock has no time to give, and is not simply absent by choice (role none: no
+      # stream needs it).
+      - alert: AnywayRouteClockUnlocked
+        expr: >
+          anyway_route_clock_locked == 0
+          and on (instance, job) anyway_route_clock_role{role="none"} == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "PTP clock not locked on {{ $labels.instance }}"
+
+      # The leader changed more than twice in ten minutes.
+      - alert: AnywayRouteClockLeaderFlapping
+        expr: increase(anyway_route_clock_leader_changes_total[10m]) > 2
+        labels:
+          severity: warning
+        annotations:
+          summary: "PTP leader changing on {{ $labels.instance }}"
+
+      # Lost packets over 0.1 % of those that arrived, over five minutes.
+      - alert: AnywayRouteLoss
+        expr: >
+          increase(anyway_route_subscription_packets_lost_total[5m])
+          > 0.001 * clamp_min(increase(anyway_route_subscription_packets_received_total[5m]), 1000)
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Packet loss on subscription {{ $labels.subscription }} of {{ $labels.instance }}"
+
+      # The tightest headroom is under 0.5 ms (set it against the link offset in use): late
+      # packets are close.
+      - alert: AnywayRouteMarginLow
+        expr: anyway_route_subscription_headroom_seconds < 0.0005
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Headroom low on subscription {{ $labels.subscription }} of {{ $labels.instance }}"
+
+      - alert: AnywayRouteLatePackets
+        expr: increase(anyway_route_subscription_packets_late_total[5m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Late packets on subscription {{ $labels.subscription }} of {{ $labels.instance }}"
+
+      - alert: AnywayRouteSendFailing
+        expr: >
+          increase(anyway_route_send_packets_failed_total[5m]) > 0
+          or increase(anyway_route_send_late_total[5m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Send {{ $labels.send }} of {{ $labels.instance }} is failing or late"
+
+      - alert: AnywayRoutePatchUnreadable
+        expr: anyway_route_patch_state{state="unreadable"} == 1
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} runs on an empty patch: its file could not be read"
+
+      - alert: AnywayRouteRestarted
+        expr: changes(anyway_route_start_time_seconds[15m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} restarted"
+
+      - alert: AnywayRouteDown
+        expr: up{job=~".*anyway-route.*"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} cannot be scraped"

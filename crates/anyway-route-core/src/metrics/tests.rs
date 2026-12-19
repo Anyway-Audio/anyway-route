@@ -137,3 +137,273 @@ fn names_are_given_only_when_asked_for_and_escaped() {
     assert!(text.contains("anyway_route_clock_leader_info{leader=\"00-1D-C1-FF-FE-12-34-56\"} 1\n"));
     assert_eq!(escape("a\\b\nc\""), "a\\\\b\\nc\\\"");
 }
+
+/// A strict reader of the text format (0.0.4): the first thing a scraper would refuse. Each
+/// family has one HELP and one TYPE, both before its samples and together; a sample's name is
+/// the family's; a counter's name ends in `_total`; label names and values are well formed; a
+/// series appears once; a value is a number. Returns the samples as (name, labels, value).
+type Sample = (String, Vec<(String, String)>, f64);
+
+fn parse_strict(text: &str) -> Vec<Sample> {
+    assert!(text.ends_with('\n'), "ends with a line feed");
+    let mut helped = std::collections::BTreeSet::new();
+    let mut kinds = std::collections::BTreeMap::new();
+    let mut current: Option<String> = None;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    let name_ok = |n: &str| {
+        !n.is_empty()
+            && !n.as_bytes()[0].is_ascii_digit()
+            && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    };
+    for line in text.lines() {
+        assert!(!line.is_empty(), "no blank lines");
+        if let Some(rest) = line.strip_prefix("# HELP ") {
+            let (name, help) = rest.split_once(' ').expect(line);
+            assert!(name_ok(name) && !help.is_empty(), "{line}");
+            assert!(helped.insert(name.to_string()), "one HELP: {name}");
+            current = Some(name.to_string());
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("# TYPE ") {
+            let (name, kind) = rest.split_once(' ').expect(line);
+            assert_eq!(current.as_deref(), Some(name), "TYPE follows its HELP");
+            assert!(["gauge", "counter"].contains(&kind), "{line}");
+            if kind == "counter" {
+                assert!(name.ends_with("_total"), "a counter ends in _total: {name}");
+            } else {
+                assert!(
+                    !name.ends_with("_total"),
+                    "only a counter ends in _total: {name}"
+                );
+            }
+            assert!(kinds.insert(name.to_string(), kind.to_string()).is_none());
+            continue;
+        }
+        assert!(!line.starts_with('#'), "{line}");
+        let (series, value) = line.rsplit_once(' ').expect(line);
+        let value: f64 = value.parse().expect(line);
+        assert!(value.is_finite(), "{line}");
+        let (name, labels) = match series.split_once('{') {
+            None => (series, Vec::new()),
+            Some((n, rest)) => {
+                let inner = rest.strip_suffix('}').expect(line);
+                let mut labels = Vec::new();
+                let mut chars = inner.chars().peekable();
+                while chars.peek().is_some() {
+                    let mut k = String::new();
+                    while let Some(&c) = chars.peek() {
+                        if c == '=' {
+                            break;
+                        }
+                        k.push(c);
+                        chars.next();
+                    }
+                    assert!(name_ok(&k) && !k.contains(':'), "{line}");
+                    assert_eq!(chars.next(), Some('='), "{line}");
+                    assert_eq!(chars.next(), Some('"'), "{line}");
+                    let mut v = String::new();
+                    loop {
+                        match chars.next().expect(line) {
+                            '"' => break,
+                            '\\' => match chars.next().expect(line) {
+                                '\\' => v.push('\\'),
+                                '"' => v.push('"'),
+                                'n' => v.push('\n'),
+                                c => panic!("bad escape {c}: {line}"),
+                            },
+                            c => v.push(c),
+                        }
+                    }
+                    labels.push((k, v));
+                    match chars.next() {
+                        None => break,
+                        Some(',') => {}
+                        c => panic!("{c:?}: {line}"),
+                    }
+                }
+                (n, labels)
+            }
+        };
+        assert!(name_ok(name), "{line}");
+        assert_eq!(
+            current.as_deref(),
+            Some(name),
+            "samples follow their family: {line}"
+        );
+        assert!(kinds.contains_key(name), "TYPE before samples: {line}");
+        assert!(
+            seen.insert(series.to_string()),
+            "one sample per series: {line}"
+        );
+        out.push((name.to_string(), labels, value));
+    }
+    assert_eq!(helped.len(), kinds.len());
+    out
+}
+
+fn value(
+    samples: &[(String, Vec<(String, String)>, f64)],
+    name: &str,
+    labels: &[(&str, &str)],
+) -> Option<f64> {
+    samples
+        .iter()
+        .find(|(n, l, _)| {
+            n == name
+                && l.len() == labels.len()
+                && labels
+                    .iter()
+                    .all(|(k, v)| l.iter().any(|(lk, lv)| lk == k && lv == v))
+        })
+        .map(|s| s.2)
+}
+
+#[test]
+fn the_whole_text_passes_a_strict_parser_with_and_without_names() {
+    let d = Dir::new("strict");
+    let c = core(&d);
+    for names in [false, true] {
+        let samples = parse_strict(&render(&c, Options { names }));
+        assert!(value(&samples, "anyway_route_healthy", &[]).is_some());
+    }
+    // An empty patch too, and a snapshot filled with the awkward values.
+    parse_strict(&format(&Snapshot::default()));
+    let snap = Snapshot {
+        subscriptions: vec![SubscriptionSnapshot {
+            id: 7,
+            name: Some("a\\b\"c\nd".into()),
+            fine: Some(Fine::Receiving),
+            ..Default::default()
+        }],
+        leader: Some("x\"y".into()),
+        ..Default::default()
+    };
+    let samples = parse_strict(&format(&snap));
+    let info = samples
+        .iter()
+        .find(|s| s.0 == "anyway_route_subscription_info")
+        .unwrap();
+    assert_eq!(info.1[1].1, "a\\b\"c\nd", "the escapes read back");
+}
+
+#[test]
+fn each_receive_has_duplicates_and_silence_and_each_send_its_failures() {
+    let snap = Snapshot {
+        uptime_seconds: 12.5,
+        start_time_seconds: 1_800_000_000,
+        patch: PatchState::Recovered,
+        patch_mode: crate::store::Mode::Pinned,
+        subscriptions: vec![SubscriptionSnapshot {
+            id: 2,
+            silent: true,
+            fine: Some(Fine::Missing),
+            counts: Counts {
+                duplicates: 9,
+                ..Counts::default()
+            },
+            ..Default::default()
+        }],
+        sends: vec![SendSnapshot {
+            id: 4,
+            sending: true,
+            sent: 100,
+            failed: 3,
+            resyncs: 2,
+            source_gaps: 5,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let s = parse_strict(&format(&snap));
+    let sub = [("subscription", "2")];
+    assert_eq!(
+        value(
+            &s,
+            "anyway_route_subscription_packets_duplicated_total",
+            &sub
+        ),
+        Some(9.0)
+    );
+    assert_eq!(
+        value(&s, "anyway_route_subscription_silent", &sub),
+        Some(1.0)
+    );
+    let send = [("send", "4")];
+    assert_eq!(
+        value(&s, "anyway_route_send_packets_sent_total", &send),
+        Some(100.0)
+    );
+    assert_eq!(
+        value(&s, "anyway_route_send_packets_failed_total", &send),
+        Some(3.0)
+    );
+    assert_eq!(value(&s, "anyway_route_send_late_total", &send), Some(5.0));
+    assert_eq!(
+        value(&s, "anyway_route_send_resyncs_total", &send),
+        Some(2.0)
+    );
+    assert_eq!(value(&s, "anyway_route_uptime_seconds", &[]), Some(12.5));
+    assert_eq!(
+        value(&s, "anyway_route_start_time_seconds", &[]),
+        Some(1_800_000_000.0)
+    );
+    assert_eq!(
+        value(&s, "anyway_route_patch_state", &[("state", "recovered")]),
+        Some(1.0)
+    );
+    assert_eq!(
+        value(&s, "anyway_route_patch_state", &[("state", "ok")]),
+        Some(0.0)
+    );
+    assert_eq!(
+        value(&s, "anyway_route_patch_state", &[("state", "unreadable")]),
+        Some(0.0)
+    );
+    assert_eq!(
+        value(&s, "anyway_route_patch_mode", &[("mode", "pinned")]),
+        Some(1.0)
+    );
+    assert_eq!(
+        value(&s, "anyway_route_patch_mode", &[("mode", "normal")]),
+        Some(0.0)
+    );
+}
+
+#[test]
+fn the_snapshot_reads_silence_and_the_patch_state_from_the_core() {
+    let d = Dir::new("silent");
+    let c = core(&d);
+    // The fixture runs 6 s with the subscription missing: the silence alert stands for it.
+    let snap = snapshot(&c, Options::default());
+    assert!(snap.subscriptions[0].silent);
+    assert_eq!(snap.patch, PatchState::Ok);
+    assert_eq!(snap.patch_mode, crate::store::Mode::Normal);
+}
+
+#[test]
+fn series_stay_within_the_patch_s_limits() {
+    // 32 subscriptions and 16 sends is the most a patch holds; the text stays small and every
+    // label value is a number or one of a fixed set.
+    let snap = Snapshot {
+        subscriptions: (1..=32)
+            .map(|id| SubscriptionSnapshot {
+                id,
+                fine: Some(Fine::Receiving),
+                headroom_ms: Some(1.0),
+                ..Default::default()
+            })
+            .collect(),
+        sends: (1..=16)
+            .map(|id| SendSnapshot {
+                id,
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let text = format(&snap);
+    let s = parse_strict(&text);
+    assert!(s.len() < 1_000, "{} series", s.len());
+    assert!(text.len() < 64 * 1024, "{} bytes", text.len());
+}
