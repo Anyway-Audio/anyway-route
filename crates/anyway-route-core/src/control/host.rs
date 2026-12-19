@@ -472,12 +472,7 @@ impl anyway_control_face::Host for EngineHost<'_> {
         DeviceFacts {
             aid: identity.aid,
             caps: identity.caps,
-            // A pinned engine refuses every change (Locked), whoever asks: it reads as locked.
-            state: if self.core.store_mode() == crate::store::Mode::Pinned {
-                1 << anyway_control_face::numbers::st::LOCKED
-            } else {
-                0
-            },
+            state: self.core.state_bits(),
             boot_counter: 0,
             restart_count: 0,
             uptime_s: self.now.mono_ms.saturating_sub(self.core.opened_ms()) / 1000,

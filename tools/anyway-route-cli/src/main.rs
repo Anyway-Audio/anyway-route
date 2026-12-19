@@ -1032,6 +1032,18 @@ fn page_url(web: Option<SocketAddr>) -> String {
         .unwrap_or_default()
 }
 
+/// The device core's TXT keys of this engine: its device ID and capability bits as
+/// GetDeviceInfo gives them, its state bits, and its firmware version (`major.minor.build`).
+fn anyway_keys(core: &anyway_route::core::core::Core) -> dnssd::AnywayKeys {
+    let identity = core.identity();
+    dnssd::AnywayKeys::new(
+        identity.aid,
+        identity.caps,
+        core.state_bits(),
+        control::firmware(),
+    )
+}
+
 /// Builds the control face and serves it; the engine's notices go to it through `slot`. With
 /// `dnssd`, the server's listeners are announced while it runs.
 async fn start_server(
@@ -1082,11 +1094,16 @@ async fn start_server(
         .chain(bound.core_web.map(|a| dnssd::Listener::websocket(a, None)))
         .collect();
     let names_core = core.clone();
+    let keys_core = core.clone();
     let announcement = dnssd.map(|d| {
-        d.announce(&listeners, move || {
-            let name = lock(&names_core).patch().name.clone();
-            (name, control::MODEL.to_string())
-        })
+        d.announce(
+            &listeners,
+            move || {
+                let name = lock(&names_core).patch().name.clone();
+                (name, control::MODEL.to_string())
+            },
+            move || anyway_keys(&lock(&keys_core)),
+        )
     });
     let run = served.server.run();
     Ok((
@@ -2451,6 +2468,52 @@ mod tests {
             assert!(head.starts_with("HTTP/1.1 4"), "{head}");
             serving.abort();
         });
+    }
+
+    #[test]
+    fn the_engines_txt_keys_are_its_identity_state_and_firmware() {
+        let d = dir("txt-keys");
+        let mut core = Core::open(
+            Store::at(d.0.join("patch.toml")),
+            None,
+            "Anyway Route test",
+            None,
+            vec!["Out 1".into()],
+            true,
+            0,
+            1_000,
+        );
+        core.set_identity(anyway_route::core::core::Identity {
+            aid: [9; 16],
+            caps: control::ENGINE_CAPS,
+        });
+        let keys = anyway_keys(&core);
+        assert_eq!(keys.aid, [9; 16]);
+        assert_eq!(keys.caps, control::ENGINE_CAPS);
+        assert_eq!(keys.st, 0);
+        // major.minor.build, build from ANYWAY_BUILD at build time (0 without it).
+        assert_eq!(
+            keys.fw,
+            format!(
+                "{}.{}.{}",
+                env!("CARGO_PKG_VERSION_MAJOR"),
+                env!("CARGO_PKG_VERSION_MINOR"),
+                control::build_number()
+            )
+        );
+        assert_eq!(keys.validate(), Ok(()));
+        // Pinned: locked.
+        let pinned = Core::open(
+            Store::at(d.0.join("pinned.toml")).with_mode(anyway_route::core::store::Mode::Pinned),
+            None,
+            "Anyway Route test",
+            None,
+            vec!["Out 1".into()],
+            true,
+            0,
+            1_000,
+        );
+        assert_eq!(anyway_keys(&pinned).st, 1 << 1);
     }
 
     #[test]

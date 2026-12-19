@@ -17,6 +17,7 @@ use anyway_control_discovery::net::{
     Announcement, AnnouncementEnd, AnnouncementState, AnywayEngine, BrowseOptions, DeviceBrowser,
     DeviceEvent, EngineError, SkipReason,
 };
+pub use anyway_control_discovery::AnywayKeys;
 use anyway_control_discovery::{DeviceRecord, Transport};
 use anyway_route::core::network::{FoundEngine, MAX_ENGINES_COUNTED};
 use tokio::sync::watch;
@@ -46,26 +47,46 @@ impl Dnssd {
     /// could not.
     pub fn start(say: Say) -> Result<Dnssd, String> {
         let engine = AnywayEngine::start(MdnsConfig::default()).map_err(|e| e.to_string())?;
-        Ok(Dnssd {
+        Ok(Dnssd::on(engine, say))
+    }
+
+    /// On a multicast DNS engine already started (a test's, on loopback).
+    pub fn on(engine: AnywayEngine, say: Say) -> Dnssd {
+        Dnssd {
             engine,
             own: Arc::new(watch::channel(None).0),
             say,
-        })
+        }
     }
 
     /// Announces `listeners` (the server's OCP.1 TCP listener and the device core's WebSocket
     /// listener; not the page's, whose WebSocket is for the engines' own pages) under the names
-    /// `names` gives (the device's name and its model), followed as they change (read every
-    /// second); dropped, the services are withdrawn. Says what it is announced as, and what
-    /// could not be. Must be called in a tokio runtime.
+    /// `names` gives (the device's name and its model), with the device core's TXT keys `keys`
+    /// gives (`anyway`, `aid`, `caps`, `st`, `fw`) on every service; both are followed as they
+    /// change (read every second: a change of the keys updates the records in place). Dropped,
+    /// the services are withdrawn. Says what it is announced as, and what could not be. Must be
+    /// called in a tokio runtime.
     pub fn announce(
         &self,
         listeners: &[Listener],
         names: impl Fn() -> (String, String) + Send + 'static,
+        keys: impl Fn() -> AnywayKeys + Send + 'static,
     ) -> Arc<Announcement> {
         let (name, model) = names();
-        let announcement = Arc::new(Announcement::start(&self.engine, &name, &model, listeners));
+        let mut told = keys();
+        let announcement =
+            match Announcement::start_with(&self.engine, &name, &model, listeners, Some(&told)) {
+                Ok(a) => a,
+                Err(e) => {
+                    (self.say)(format!(
+                        "DNS-SD: the device core's keys are not announced ({e}): {told:?}"
+                    ));
+                    Announcement::start(&self.engine, &name, &model, listeners)
+                }
+            };
+        let announcement = Arc::new(announcement);
         let following = Arc::downgrade(&announcement);
+        let say = self.say.clone();
         tokio::spawn(async move {
             let mut last = (name, model);
             loop {
@@ -81,6 +102,17 @@ impl Dnssd {
                 if now != last {
                     announcement.set_names(&now.0, &now.1);
                     last = now;
+                }
+                // The state bits (a lock) or the capability bits changed: the records are
+                // updated in place (at most ten times a minute, the latest winning).
+                let now = keys();
+                if now != told {
+                    if let Err(e) = announcement.set_anyway(Some(&now)) {
+                        say(format!(
+                            "DNS-SD: the device core's keys are not updated ({e})"
+                        ));
+                    }
+                    told = now;
                 }
             }
         });
@@ -951,5 +983,101 @@ mod tests {
             "bounded: {:?}",
             t.elapsed()
         );
+    }
+
+    /// Two engines on multicast DNS on loopback (anyway-dns's test network: a group and port of
+    /// this test's own, a time to live of 0, nothing sent off the machine): each announces the
+    /// device core's keys and finds the other with its device ID and capability bits; a change
+    /// of the state bits is announced in place and found.
+    #[tokio::test]
+    async fn two_engines_find_each_others_device_id_and_capabilities() {
+        use anyway_dns::driver::{Mdns, MdnsConfig, TestNetwork};
+        use anyway_dns::Name;
+        use std::sync::Mutex;
+
+        let port = 20_000 + (std::process::id() % 20_000) as u16;
+        let network = TestNetwork {
+            group: "239.255.70.72".parse().unwrap(),
+            port,
+        };
+        let engine = |host: &str, seed: u64| {
+            let mut config = MdnsConfig::default();
+            config.host = Some(Name::new(host).unwrap());
+            config.seed = Some(seed);
+            AnywayEngine::new(
+                Mdns::start_for_test(config, network).expect("multicast DNS on loopback"),
+            )
+        };
+        type Found = Arc<Mutex<Vec<FoundEngine>>>;
+        let start =
+            |host: &str, seed: u64, name: &'static str, tcp: u16, keys: Arc<Mutex<AnywayKeys>>| {
+                let (say, _) = sayer();
+                let d = Dnssd::on(engine(host, seed), say);
+                let listeners = [
+                    Listener::tcp(SocketAddr::from((Ipv4Addr::LOCALHOST, tcp))),
+                    Listener::websocket(SocketAddr::from((Ipv4Addr::LOCALHOST, tcp + 1)), None),
+                ];
+                let announcement = d.announce(
+                    &listeners,
+                    move || (name.to_string(), "Anyway Route engine".to_string()),
+                    move || keys.lock().unwrap().clone(),
+                );
+                let found: Found = Arc::default();
+                let f = found.clone();
+                let browse = d.browse(move |list, _| *f.lock().unwrap() = list);
+                (d, announcement, browse, found)
+            };
+        let keys =
+            |aid: u8, caps: u32| Arc::new(Mutex::new(AnywayKeys::new([aid; 16], caps, 0, "0.1.7")));
+        let (a_keys, b_keys) = (keys(0xa1, 0b1_0111), keys(0xb2, 0b1000_0000_0000_0011));
+        let a = start("engine-a.example", 1, "Engine A", 41_000, a_keys.clone());
+        let b = start("engine-b.example", 2, "Engine B", 42_000, b_keys.clone());
+
+        let seen = |found: &Found, name: &str| {
+            found
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|e| e.name == name)
+                .cloned()
+        };
+        async fn until(what: &str, done: impl Fn() -> bool, found: [&Found; 2]) {
+            let t = std::time::Instant::now();
+            while !done() {
+                assert!(
+                    t.elapsed() < std::time::Duration::from_secs(20),
+                    "{what}: not within 20 s; A found {:?}, B found {:?}",
+                    found[0].lock().unwrap(),
+                    found[1].lock().unwrap()
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        }
+        until(
+            "each finds the other with its keys",
+            || {
+                seen(&a.3, "Engine B").is_some_and(|e| e.aid == [0xb2; 16])
+                    && seen(&b.3, "Engine A").is_some_and(|e| e.aid == [0xa1; 16])
+            },
+            [&a.3, &b.3],
+        )
+        .await;
+        assert_eq!(seen(&a.3, "Engine B").unwrap().caps, 0b1000_0000_0000_0011);
+        assert_eq!(seen(&b.3, "Engine A").unwrap().caps, 0b1_0111);
+        assert!(seen(&a.3, "Engine A").is_none(), "not itself");
+        // Its address and WebSocket URL as announced.
+        let b_seen = seen(&a.3, "Engine B").unwrap();
+        assert_eq!(b_seen.address, "127.0.0.1:42000");
+        assert_eq!(b_seen.ws_url, "ws://127.0.0.1:42001/");
+
+        // B's capabilities change (it serves the page now): updated in place, found by A.
+        b_keys.lock().unwrap().caps |= 1 << 3;
+        until(
+            "A finds B's new capabilities",
+            || seen(&a.3, "Engine B").is_some_and(|e| e.caps == 0b1000_0000_0000_1011),
+            [&a.3, &b.3],
+        )
+        .await;
+        drop((a, b));
     }
 }

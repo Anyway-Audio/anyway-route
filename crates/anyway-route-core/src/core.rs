@@ -1544,6 +1544,16 @@ impl Core {
         self.identity
     }
 
+    /// The device core's state bits (GetDeviceInfo, TXT `st=`): a pinned engine refuses every
+    /// change (Locked), whoever asks, so it reads as locked (bit 1); no other is set.
+    pub fn state_bits(&self) -> u32 {
+        if self.store_mode() == Mode::Pinned {
+            1 << anyway_control_face::numbers::st::LOCKED
+        } else {
+            0
+        }
+    }
+
     /// When the core was opened (now_ms).
     pub fn opened_ms(&self) -> u64 {
         self.opened_ms

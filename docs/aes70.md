@@ -80,10 +80,15 @@ Who may connect:
 
 The engine announces itself by DNS-SD (multicast DNS), with anyway-control-discovery: OCP.1 over
 TCP as `_oca._tcp` and the core listener as `_ocaws._tcp` (path `/`), under its device name,
-followed when the name changes. The device core's TXT keys (`anyway=`, `aid=`, `caps=`, `st=`,
-`fw=`; see the register) are not in these announcements yet: the announcer of the
-anyway-control commit the engine is built on cannot add them, so another engine reads this
-one's device ID and capability bits as zero. It also browses for the other AES70 devices on the
+followed when the name changes. Both carry the device core's TXT keys (see the register):
+`anyway=1`; `aid=`, the device ID (the `device-id` file); `caps=`, the capability bits
+GetDeviceInfo gives; `st=`, the state bits (bit 1, locked, while the engine is pinned); and
+`fw=`, the firmware version as `major.minor.build`: the program's major and minor version and
+the build number, `ANYWAY_BUILD` when it was built (a CI build number), else 0. The full
+version, pre-release included (`0.1.0-alpha.1`), is the device manager's version and
+`anyway-route --version`. The keys are read every second and, when the state or capability bits
+change, the records are updated in place (anyway-control-discovery's `set_anyway`: no goodbye,
+at most ten updates a minute, the latest winning). It also browses for the other AES70 devices on the
 network (GetDevicesFound, below). `--no-announce` turns both off.
 
 ### anyway.local
@@ -729,11 +734,10 @@ A device found (one entry of GetDevicesFound):
 
 - Every AES70 device the engine finds by DNS-SD is listed, in the order of name,
   but the engine itself. A device that announces the device core's TXT keys says what it is
-  by its capability bits (bit 4: it serves AnywayEngine). Anyway Route's engine does not
-  announce them yet (see "Connecting"), so another engine reads its device ID as zero and its
-  capabilities as 0; a controller tells an engine by its objects (the role `Anyway Engine`) or
-  by the device manager's model, "Anyway Route engine" (object 1), and tells two records of one
-  device apart by the device ID GetDeviceInfo gives. A
+  by its capability bits (bit 4: it serves AnywayEngine); Anyway Route's engine announces them
+  (see "Connecting"). A device that does not is listed with a device ID of zero and
+  capabilities 0; a controller tells it by its objects (the role `Anyway Engine`) or by the
+  device manager's model. A
   device found on more than one address is given by its first, as anyway-control-discovery
   orders them (`DeviceRecord::candidates`: link-local last, then the lowest address).
 - A limit: the engine browses on every IPv4 multicast interface of its computer, not only the
@@ -1230,6 +1234,7 @@ built on, nor the device core's face settles them. They may change:
 - the engine answers NotImplemented to SetClockSettings, SetLinkOffset, Restart and FactoryReset once the face's own checks pass (a domain over 127, a link offset on what is not a receiver, a wrong device ID are refused first, as the face refuses them), and ParameterOutOfRange to SetPowerLossRestore, having no phantom power to switch: its clock's domain and priorities are the program's options, it keeps no link offset, it has no phantom power, it is restarted by its service manager, and its patch file is its own to reset; GetLatencies answers no entry
 - GetClock's settings are the clock's domain and the priorities its own dataset announces (250 and 128 until it says them), never-lead false
 - times are the system clock's (UTC, source 2), not TAI
+- the engine's TXT fw= is major.minor.build: the program's major and minor version and ANYWAY_BUILD at build time (a CI build number), 0 without it; the full version is the device manager's
 - the engine lists at most 1024 devices found (its browse holds 2048) and holds at most 1024 announcements of streams seen, with up to 1024 more waiting for room; past either, alert 13 (devices found full) or 12 (streams seen full) stands and says the count; alert 12 also stands while the SAP directory is full or dropped a session in the last 300 s
 - an edit refused because the engine is pinned (`anyway-route run --pinned`) answers Locked
 - an event's source (who made it) is the session's for a change over AES70, the engine itself (kind 0) for its own doing, and the engine itself named patch-file for what the patch file said at start
