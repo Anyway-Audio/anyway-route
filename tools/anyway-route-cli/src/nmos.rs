@@ -1128,28 +1128,33 @@ pub async fn refresh(
         (n.settings.clone(), n.edits.clone(), n.wake.clone())
     };
     while !*stop.borrow() {
-        let mut lines = {
-            let mut n = lock_node(&node);
-            let now = tai_now();
-            // Scheduled activations that are due (the face takes the core's lock: node, then
-            // core, as the listener does).
-            let mut scheduled = DynFace(face(None));
-            let lines: Vec<String> = n
-                .api
-                .poll(now, &mut scheduled)
-                .into_iter()
-                .filter_map(|a| {
-                    a.result.err().map(|e| {
-                        format!(
-                            "NMOS: the scheduled activation of {} failed: {}",
-                            a.id, e.error
-                        )
+        // Scheduled activations that are due (the face takes the core's lock: node, then
+        // core, as the listener does). Off the runtime's thread, as the listener's are: the
+        // face may save the patch, and waits for a send it reopened (`REOPEN_WAIT`).
+        let due = {
+            let (node, face) = (node.clone(), face.clone());
+            tokio::task::spawn_blocking(move || {
+                let mut n = lock_node(&node);
+                let now = tai_now();
+                let mut scheduled = DynFace(face(None));
+                let lines: Vec<String> = n
+                    .api
+                    .poll(now, &mut scheduled)
+                    .into_iter()
+                    .filter_map(|a| {
+                        a.result.err().map(|e| {
+                            format!(
+                                "NMOS: the scheduled activation of {} failed: {}",
+                                a.id, e.error
+                            )
+                        })
                     })
-                })
-                .collect();
-            n.take_activated();
-            lines
+                    .collect();
+                n.take_activated();
+                lines
+            })
         };
+        let mut lines = due.await.unwrap_or_default();
         // The core's lock alone, then the node's (see `Node::apply`); a snapshot taken across
         // an activation is taken again, up to STALE_TRIES times.
         for tries in 1..=STALE_TRIES {

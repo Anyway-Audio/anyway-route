@@ -46,6 +46,7 @@ use super::{
 };
 use crate::core::{lock, Core, Refused, Shared};
 use crate::patch::{MapEntry, PathEntry, SendStream, Subscription, MAX_SDP};
+use crate::send_state::SendFine;
 
 /// The RTP port a Receiver shows when nothing is received (RFC 3551's default for RTP).
 pub const DEFAULT_RTP_PORT: u16 = 5004;
@@ -773,6 +774,7 @@ impl Face for CoreFace {
             after.map(|s| sender_active(&self.settings, &s))
         };
         let mut params_now = applied.ok_or_else(|| NmosError::not_found("no such Sender"))?;
+        wait_reopened(&self.core, id, self);
         params_now.receiver_id = params.receiver_id;
         Ok(Applied {
             params: params_now,
@@ -822,6 +824,34 @@ impl Face for CoreFace {
         let send = self.send_of(&c, id)?;
         let sdp = c.send_state(send)?.sdp.clone()?;
         Some(TransportFileAnswer::Sdp(sdp.into_bytes()))
+    }
+}
+
+/// The longest an activation waits for its send to reopen (see [`wait_reopened`]). Well under
+/// a controller's patience (AMWA nmos-testing gives an answer 1 s); a send opens in tens of
+/// milliseconds.
+pub const REOPEN_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// IS-05: an immediate activation answers "only once the transport parameters have been
+/// applied to the underlying sender". A send the activation reopened is Opening, with no
+/// description, until the engine's runner reports it sending (tens of milliseconds); until
+/// then its transport file is 404. So the activation waits, the core's lock not held, for the
+/// send to leave Opening, at most [`REOPEN_WAIT`]. A send that cannot open (disabled, no
+/// network, no clock) is not Opening, and is not waited for. A scheduled activation waits the
+/// same way, so `/active` and the transport file change together.
+fn wait_reopened(core: &Shared, id: Uuid, face: &CoreFace) {
+    let until = std::time::Instant::now() + REOPEN_WAIT;
+    loop {
+        let opening = {
+            let c = lock(core);
+            face.send_of(&c, id)
+                .and_then(|s| c.send_state(s))
+                .is_some_and(|st| st.fine == SendFine::Opening && st.sdp.is_none())
+        };
+        if !opening || std::time::Instant::now() >= until {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
     }
 }
 
