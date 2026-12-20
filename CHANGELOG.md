@@ -45,6 +45,20 @@ listed at its end.
   inputs is made there, one select a channel, and a new send is made there (its name, how many
   channels, the first input).
 
+### Changed (the virtual card follow-ups)
+
+- **The Linux card is also heard on the speakers.** With `--card virtual` on PipeWire, the
+  card's outputs are also played to the default sound output, as the engine played before the
+  card (its first two outputs, left and right): a stream "Anyway Route (*engine name*) to
+  speakers", which can be moved to another output in the sound settings.
+  `anyway-route run --no-speakers` turns it off (for the service, in `service.env`). The
+  `pw-loopback` step the docs gave before is no longer needed (with it, the sound is doubled:
+  remove it or use `--no-speakers`).
+- **The start-up lines no longer say "device: not available (a virtual card); trying again"**
+  with `--card virtual` or `--card null`: they name the card, and nothing of a device.
+- **The routing page's Clocks have no "+":** a clock's name opens its view, which has every
+  detail (as it did before); the row keeps role, state, offset and rank.
+
 ### Changed (the routing page's matrix)
 
 - **The matrix's columns are outputs only.** A send's channels are no longer Receive columns,
