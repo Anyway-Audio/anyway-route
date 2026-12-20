@@ -89,8 +89,15 @@ tag ruleset "release tags: no move, no deletion" is active for
 The three crates keep the workspace version `0.1.0-alpha.1`; their path
 dependencies on each other carry `version = "=0.1.0-alpha.1"`. They depend
 on `anyway-stream`, `anyway-stream-audio` and `anyway-stream-proto`
-`=0.1.0-beta.4` and on `anyway-control-device`, `-net` and `-client`
-`=0.1.0-alpha.10`, all from crates.io.
+`=0.1.0-beta.5` and on `anyway-control-device`, `-face`, `-net`,
+`-client`, `-discovery` and `-web` `=0.1.0-beta.1`, all from crates.io.
+
+**Blocked until Anyway Control publishes `anyway-control-nmos`.**
+`anyway-route-core` takes it from Anyway Control's git at a pinned commit
+(56b8439, version 0.1.0-alpha.10); deny.toml lets in that one git source.
+crates.io refuses a crate with a git dependency, so Route cannot publish
+until `anyway-control-nmos` is on crates.io and the pin moves to it (then
+the git source leaves deny.toml).
 
 The owner publishes from their own machine with their own crates.io token
 (never pasted into a log, a chat, an issue or a file: `cargo login`

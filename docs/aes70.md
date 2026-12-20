@@ -404,14 +404,15 @@ a clock started to serve once nothing else uses it (a pinned one runs on). **A p
 starts, or comes back, takes the lead only once it has locked** (the owner's ruling): it starts
 automatic, follows the clock serving until it is locked to it (or serves, if it hears none), and
 then takes its role, carrying the time it follows, so nothing on the network steps; a role that
-lowers a clock (unpinned, or primary to backup) is taken at once. **Waiting:** that needs Anyway
-Stream's run-time priority1 (Anyway-Audio/anyway-stream#110, in its next beta). This build uses
-0.1.0-beta.4, which cannot change a running clock's priority1, so until then a pinned clock is
-started pinned (and a returning primary can step the network to its own time), and a role
-changed while the clock runs takes effect when the clock is next started: once no send or
-received stream holds it, or at the engine's restart. The engine is ready for it: one function
-(`runner::stream_set_priority1`) changes when the release is used. Meanwhile the clock's own dataset (GetClock's own
-priority1) shows the value in force and the settings show the role kept. Serving has been tested
+lowers a clock (unpinned, or primary to backup) is taken at once. This uses Anyway Stream's
+run-time priority1 (`PtpService::set_priority1`, Anyway-Audio/anyway-stream#110, in 0.1.0-beta.5),
+so a role changed while the clock runs is taken while it runs; the clock is never restarted for
+a role. Since that release every clock that may serve keeps one identity, made from the network
+card's hardware address, across restarts (anyway-stream#111), so a pinned clock starting
+automatic is still the same clock to other gear. A second program serving from the same card
+on the same machine (`anyway card`, another engine) takes the next lasting identity (FF-FD in
+place of FF-FE, in the order they start). Until the clock has taken its role, the clock's own
+dataset (GetClock's own priority1) shows the value in force and the settings show the role kept. Serving has been tested
 only against a simulated clock (the engine's tests), not on a network: opening the PTP ports
 (319 and 320) needs the privilege to bind ports below 1024.
 
