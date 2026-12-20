@@ -105,11 +105,12 @@ fn ptp_never_opens_the_send_on_its_own_clock_and_holds_no_ptp_socket() {
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut held: Vec<u16> = Vec::new();
     let began = Instant::now();
-    // Until the default send is sending, and a moment more (several engine passes).
+    // Until the default send has opened (on loopback it sends where the system lets multicast
+    // out of loopback; Windows does not), and a moment more (several engine passes).
     let mut sending_at = None;
     while began.elapsed() < Duration::from_secs(20) {
         if let Ok(line) = rx.recv_timeout(Duration::from_millis(50)) {
-            if line.contains("sending to") && sending_at.is_none() {
+            if line.contains("timed by its own clock") && sending_at.is_none() {
                 sending_at = Some(Instant::now());
             }
             seen.push(line);
@@ -134,7 +135,7 @@ fn ptp_never_opens_the_send_on_its_own_clock_and_holds_no_ptp_socket() {
     }
     let _ = std::fs::remove_dir_all(&state);
     let all = seen.join("\n");
-    assert!(sending_at.is_some(), "the default send never sent:\n{all}");
+    assert!(sending_at.is_some(), "the default send never opened:\n{all}");
     assert!(all.contains("ptp: never (--ptp never)"), "{all}");
     assert!(all.contains("timed by its own clock"), "{all}");
     assert!(!all.contains("PTP in domain"), "PTP was tried:\n{all}");
