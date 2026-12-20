@@ -65,7 +65,7 @@ it, when the set of packages changed. Nothing is kept in git but the workflow, t
 public key, so there is no history of binaries to grow, and the repository can be remade from
 the releases at any time. Free, and with no account beyond GitHub's.
 
-**It publishes nothing until the signing key exists** (below). A user adds it with:
+The signing key's fingerprint: `E013 795F 7B52 6971 474A  F4A6 93A2 C6F3 F159 C694` (Ed25519, no expiry). A user adds the repository with:
 
     sudo install -d -m 0755 /etc/apt/keyrings
     curl -fsSL https://anyway-audio.github.io/apt/anyway-archive-keyring.gpg | sudo tee /etc/apt/keyrings/anyway-archive-keyring.gpg >/dev/null
@@ -103,7 +103,8 @@ keyring that is deleted afterwards:
 
 Then: commit `anyway-archive-keyring.asc` to the root of Anyway-Audio/apt (the push runs the
 workflow, which checks the secret's key is that one and publishes), and put the fingerprint in
-this page and in `docs/getting-started/linux.md` and `raspberry-pi.md` so users can check it.
+this page and in `docs/getting-started/linux.md` and `raspberry-pi.md` so users can check it
+(done: the key above, made by the owner on 2026-12-20).
 The workflow runs `make-repo.sh` (from anyway-route's `main`) unsigned, and signs the
 `Release` in a separate step that runs only gpg, so no code from another repository runs while
 the key is loaded.

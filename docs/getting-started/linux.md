@@ -43,6 +43,20 @@ The routing page, in a browser on a phone or computer on this network:
 
 Anyway Route now starts by itself when the computer starts, even before you log in.
 
+### Or with apt
+
+On Debian, Ubuntu or another apt system, instead of the install line (a package that updates with the system, and starts as your service from boot; `sudo` asks for your password). It uses the sound device, not the Anyway Route sound card below: for the card, use the install line.
+
+```
+sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://anyway-audio.github.io/apt/anyway-archive-keyring.gpg | sudo tee /etc/apt/keyrings/anyway-archive-keyring.gpg >/dev/null
+printf 'Types: deb\nURIs: https://anyway-audio.github.io/apt\nSuites: stable\nComponents: main\nSigned-By: /etc/apt/keyrings/anyway-archive-keyring.gpg\n' | sudo tee /etc/apt/sources.list.d/anyway.sources
+sudo apt update
+sudo apt install anyway-route
+```
+
+To check the key first: `gpg --show-keys /etc/apt/keyrings/anyway-archive-keyring.gpg` shows the fingerprint `E013 795F 7B52 6971 474A  F4A6 93A2 C6F3 F159 C694`. Its routing page's address: `journalctl --user -u anyway-route -o cat | grep 'web:'`. Remove it with `sudo apt remove anyway-route`.
+
 ## 2. Check it is running
 
 Open the first address (the one with numbers) in your browser. You should see the routing page, with this computer's name on it.
