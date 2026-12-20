@@ -24,19 +24,22 @@ http://192.0.2.10:8080/
 
 `http://anyway.local:8080/` and the computer's name (`http://studio-pi.local:8080/`) also work in many browsers, but not all (see [Troubleshooting](#troubleshooting)). Any Anyway Route computer's page shows the whole network.
 
-You should see:
+You should see a grid, the **Routing** matrix:
 
-- every **Anyway Route computer**, by its name;
-- under **Send**, the streams on the network: your Dante device's AES67 flow, and each Anyway Route computer's own send;
-- under **Receive**, the outputs of each Anyway Route computer (its speakers or audio interface).
+- along the top, under **Receive**, every **Anyway Route computer** by its name, with its outputs (its speakers or audio interface) as columns. A computer with no sound device, a Raspberry Pi with no audio interface say, has one column marked "—": it can be seen, but nothing can play on it;
+- down the side, under **Send**, every device that sends: your Dante device's AES67 flow, listed under the device's name or its address (a number such as `192.0.2.20`) with one row per channel, and each Anyway Route computer with its inputs and its own send (one with no inputs says "no inputs").
+
+Click any computer's name to open it: its sends, its clock, its health. A phone or a narrow window shows the same as lists: each computer's outputs, then everything that sends.
 
 The streams can take up to a minute to appear: devices announce them every 30 seconds or so.
 
 ## 3. Make a route
 
-Each row is a channel that is sent; each column is an output that can play it. Click (or tap) the square where a channel of your Dante device's stream meets an output of the computer you want to hear it on. Do the same for the second channel and the second output, for stereo.
+Each row is a channel that is sent; each column is an output that can play it. Click the square where a channel of your Dante device's stream meets an output of the computer you want to hear it on. Do the same for the second channel and the second output, for stereo.
 
-The square turns solid when the computer is playing it.
+The square turns solid when the computer is playing it. A red square or outline means it is routed but not playing well; hold the pointer over it to see why.
+
+On a phone, each computer's outputs are listed with a picker beside each: pick your Dante device's channel 1 for the first output and channel 2 for the second.
 
 ## 4. Hear it
 
@@ -46,7 +49,7 @@ Now try:
 
 - **Restart** that computer. When it is back, it plays the same stream again by itself, with no page open.
 - **Unplug** the sender's network cable for a few seconds and plug it back in. The route comes back by itself.
-- **Click the square again** to remove the route.
+- **Click the square again** (on a phone, pick "—") to remove the route.
 
 ## Troubleshooting
 
