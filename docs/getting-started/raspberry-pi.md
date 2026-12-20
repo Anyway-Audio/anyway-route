@@ -6,7 +6,7 @@ For a Raspberry Pi 4 or 5. The Pi becomes a player you can route audio to, and i
 
 - A Raspberry Pi 4 or 5, its power supply, and a microSD card (16 GB or more).
 - An Ethernet cable from the Pi to your audio network's switch.
-- A way to hear it: a USB audio interface, or HDMI audio. (The Pi 5 has no headphone jack; the Pi 4's jack works but sounds poor.)
+- A way to hear it, if it should play: a USB audio interface, or HDMI audio. (The Pi 5 has no headphone jack; the Pi 4's jack works but sounds poor.) A Pi that only routes and serves the page needs none.
 - Another computer, to prepare the card with **Raspberry Pi Imager** (free, from raspberrypi.com/software).
 
 ## 1. Prepare the card
@@ -53,6 +53,14 @@ The routing page, in a browser on a phone or computer on this network:
 **Write down or bookmark the first address** (yours will have other numbers). The names are easier, but some phones, ChromeOS, and Chrome with *Use secure DNS* turned on cannot open them; the address always works.
 
 Anyway Route now starts by itself whenever the Pi starts. You can close the terminal.
+
+**Its sound card.** On *Raspberry Pi OS Lite* the installer sets the engine to `--card null`: no sound card, so the Pi receives, sends and serves the page and plays nothing (no messages about a missing sound device). To play on a USB interface or HDMI, run the install line again with `--card device` at its end:
+
+```
+curl -fsSL https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scripts/install.sh | sh -s -- --card device
+```
+
+On the desktop *Raspberry Pi OS*, whose sound runs on PipeWire, it gets the Anyway Route sound card, as on a Linux desktop ([Linux: the Anyway Route sound card](linux.md#the-anyway-route-sound-card)). An update of a Pi installed before the sound card changes no card when PipeWire is not running.
 
 ## 4. Check it is running
 

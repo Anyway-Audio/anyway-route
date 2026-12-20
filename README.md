@@ -38,12 +38,13 @@ The full list, with the flags and the limits, is in [docs/status.md](docs/status
 curl -fsSL https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scripts/install.sh | sh
 ```
 
-downloads the prebuilt program from the newest release, checks it against the release's `SHA256SUMS`, installs it in `~/.local/bin`, starts it as a service of your user (systemd or launchd) and prints the routing page's address. Read it first if you like: [scripts/install.sh](scripts/install.sh) (`--help`).
+downloads the prebuilt program from the newest release, checks it against the release's `SHA256SUMS`, installs it in `~/.local/bin`, starts it as a service of your user (systemd or launchd) and prints the routing page's address. On a Linux desktop whose sound runs on PipeWire it installs the program with the engine's own sound card, "Anyway Route", in the system's sound settings (`--card virtual`); on a machine without PipeWire (a server, Raspberry Pi OS Lite) the engine uses no sound card (`--card null`); `--card device` uses the sound device. See [docs/virtual-card.md](docs/virtual-card.md). Read the script first if you like: [scripts/install.sh](scripts/install.sh) (`--help`).
 
 **To build it from source**: building needs Rust 1.88 or later, a C compiler and, on Linux, the ALSA development files (Fedora: `sudo dnf install gcc pkgconf-pkg-config alsa-lib-devel git`; Debian and Ubuntu: `libasound2-dev` in place of `alsa-lib-devel`, not tried). On macOS, Xcode's command line tools.
 
 ```sh
 cargo build --release -p anyway-route-cli        # makes target/release/anyway-route
+cargo build --release -p anyway-route-cli --features pipewire   # with the Linux sound card (needs PipeWire's and libclang's development files)
 
 anyway-route devices                             # the output and input devices
 anyway-route                                     # the same as `anyway-route run`
