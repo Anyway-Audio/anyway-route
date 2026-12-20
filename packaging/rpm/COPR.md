@@ -26,7 +26,7 @@ At <https://copr.fedorainfracloud.org/>, *Log In* (the Fedora account), then *Ne
 - **Project name:** `anyway-route`.
 - **Chroots:** every `fedora-NN-x86_64` and `fedora-NN-aarch64` offered (not rawhide), and
   `epel-9-x86_64` and `epel-9-aarch64`. Everything the build needs on EL9 (rust, cargo,
-  clang-devel, pipewire-devel, python3.11) is in AppStream.
+  alsa-lib-devel, python3.11) is in AppStream.
 - **Enable internet access during builds:** on. The build downloads the crates with cargo
   (`--locked`, so exactly those of `Cargo.lock`).
 - **Follow Fedora branching:** on (a new Fedora release gets its chroot by itself).

@@ -107,8 +107,10 @@ install made by the line first (`... | sh -s -- --uninstall`, above; your routin
 sudo dnf install ./anyway-route-<version>-x86_64-unknown-linux-gnu.rpm
 ```
 
-It starts Anyway Route as your service, from boot, as the install line does; on a desktop
-with PipeWire, with the Anyway Route sound card. Remove it with `sudo dnf remove anyway-route`.
+It starts Anyway Route as your service, from boot, as the install line does, playing through
+your sound device. It has **no Anyway Route sound card** (as the Debian package): on a
+desktop, for the card, use the install line instead. Remove it with
+`sudo dnf remove anyway-route`.
 More: [the RPM package](../packaging/rpm.md).
 
 With updates through `dnf upgrade`, from the Fedora COPR repository (**after the owner's

@@ -542,7 +542,7 @@ jobs:
   # The RPM package (packaging/rpm/anyway-route.spec, docs/packaging/rpm.md) for Fedora, and
   # RHEL 9 and its rebuilds: built from the source RPM (packaging/rpm/make-srpm.sh, as the
   # Fedora COPR builds it) in AlmaLinux 9, whose glibc (2.34) is the oldest of them, so the
-  # one package installs on each. Both programs, plain and PipeWire, are in it.
+  # one package installs on each. The plain program, as the .deb (no virtual sound card).
   # Released as anyway-route-<version>-<target>.rpm, and the source RPM as
   # anyway-route-<version>.src.rpm.
   rpm:
@@ -867,9 +867,8 @@ jobs:
           sh packaging/debian/test-apt.sh /tmp/repo "$VERSION"
 
   # The RPM package installed with dnf and removed, in clean containers: Fedora and AlmaLinux 9
-  # (RHEL 9's rebuild), on x86-64 and arm64 (packaging/rpm/test-rpm.sh): the program, the link
-  # to the plain program, the file capabilities, the units (systemd-analyze verify), the link
-  # moving to the PipeWire program when pipewire-libs is installed and back when it is removed.
+  # (RHEL 9's rebuild), on x86-64 and arm64 (packaging/rpm/test-rpm.sh): the program (not
+  # linked to libpipewire), the file capabilities, the units (systemd-analyze verify).
   rpm-test:
     name: dnf on ${{ matrix.image }} (${{ matrix.target }})
     needs: [version, checksums]
@@ -989,7 +988,7 @@ jobs:
 
           - Linux x86-64 and arm64 (glibc 2.35 or later; Raspberry Pi OS 64-bit), macOS on Apple silicon: \`scripts/install.sh\` downloads, checks, installs and starts it.
           - Debian 12 and later, Ubuntu 22.04 and later, Raspberry Pi OS 64-bit: the packages \`anyway-route-$VERSION-<target>.deb\`, also through the apt repository (docs/packaging/apt.md) once it is live.
-          - Fedora, RHEL 9, AlmaLinux 9, Rocky Linux 9 (x86-64, arm64): the package \`anyway-route-$VERSION-<target>.rpm\` (\`sudo dnf install ./anyway-route-$VERSION-<target>.rpm\`), with the program with the virtual sound card where PipeWire is installed; also through the Fedora COPR (docs/packaging/rpm.md) once it is set up. The source package: \`anyway-route-$VERSION.src.rpm\`.
+          - Fedora, RHEL 9, AlmaLinux 9, Rocky Linux 9 (x86-64, arm64): the package \`anyway-route-$VERSION-<target>.rpm\` (\`sudo dnf install ./anyway-route-$VERSION-<target>.rpm\`), the plain program as the .deb (no virtual sound card); also through the Fedora COPR (docs/packaging/rpm.md) once it is set up. The source package: \`anyway-route-$VERSION.src.rpm\`.
           - Arch Linux: the AUR package \`anyway-route-bin\` (packaging/aur/PUBLISHING.md) once it is published.
           - Alpine, containers, small boards (x86-64, arm64): \`anyway-route-$VERSION-<arch>-unknown-linux-musl.tar.gz\`, a static program with no library to install and no virtual card; \`scripts/install.sh\` picks it on a musl system.
           - Linux \`-pipewire\` archives: the same program with the virtual sound card (\`--card virtual\`), for a desktop whose sound server is PipeWire (libpipewire 0.3.49 or later). \`scripts/install.sh\` picks it where PipeWire runs.

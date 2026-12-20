@@ -12,9 +12,9 @@ listed at its end.
 ### Added (more Linux packages)
 
 - **An RPM package for Fedora, RHEL 9, AlmaLinux 9 and Rocky Linux 9**, x86-64 and arm64:
-  `anyway-route-<version>-<target>.rpm` in each release, and its source package. It holds the
-  plain program and the one with the virtual sound card, and runs the second where PipeWire's
-  library is installed; installed with sudo, it starts the engine as that user's service, as
+  `anyway-route-<version>-<target>.rpm` in each release, and its source package. The plain
+  program, as the Debian package: no virtual sound card (on a desktop, the card comes from the
+  install line). Installed with sudo, it starts the engine as that user's service, as
   `install.sh` does. A Fedora COPR repository for `dnf copr enable` is described, not set up
   yet. See docs/packaging/rpm.md.
 - **The AUR package `anyway-route-bin`** for Arch Linux (packaging/aur/), from the release's

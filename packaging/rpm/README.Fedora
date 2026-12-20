@@ -1,23 +1,21 @@
 Anyway Route on Fedora, RHEL, AlmaLinux and Rocky Linux
 =======================================================
 
-The program is /usr/bin/anyway-route, a link to one of two in /usr/libexec/anyway-route:
-anyway-route-pipewire (with the Anyway Route sound card, --card virtual) where PipeWire's
-library (pipewire-libs) is installed, anyway-route (the plain program) where it is not. The
-link is made again when pipewire-libs is installed or removed.
+The program is /usr/bin/anyway-route: the plain program, as the Debian package's. It has
+no virtual sound card (no PipeWire): the engine plays through the sound device by default
+(--card device; on a desktop, PipeWire's ALSA device), or --card null. The Anyway Route
+sound card on a desktop comes only from the install line (scripts/install.sh), which
+installs the program built with PipeWire; use that or this package, not both.
 
 Two systemd units come with it:
 
 * The user service (/usr/lib/systemd/user/anyway-route.service), the default. Installed
   with sudo, the package enables and starts it for that user, and lets it run from boot
-  (loginctl enable-linger). On a desktop whose sound server is PipeWire, and where that
-  user has no ~/.config/anyway-route/service.env yet, it writes one with
-  ANYWAY_ROUTE_ARGS=--card virtual: the engine's own sound card, "Anyway Route", among the
-  system's outputs and inputs. Any other user:
+  (loginctl enable-linger). It plays through that user's sound. Any other user:
       systemctl --user enable --now anyway-route
       sudo loginctl enable-linger "$USER"      # from boot, before a login
   Options for it: ANYWAY_ROUTE_ARGS=... in ~/.config/anyway-route/service.env (--card
-  virtual, null or device, --interface ...).
+  null or device, --interface ...).
   What it says, with the routing page's address:
       journalctl --user -u anyway-route -o cat | grep 'web:'
 
@@ -29,7 +27,7 @@ Two systemd units come with it:
       sudo systemctl enable --now anyway-route
   Options: ANYWAY_ROUTE_ARGS=... in /etc/default/anyway-route.
 
-The package gives both programs PTP's ports 319 and 320 and real-time priority as file
+The package gives the program PTP's ports 319 and 320 and real-time priority as file
 capabilities (cap_net_bind_service, cap_sys_nice). Real-time priority for the user service
 also needs the user's limit, for example "@audio - rtprio 95" in
 /etc/security/limits.d/audio.conf with the user in the audio group.
@@ -37,8 +35,7 @@ also needs the user's limit, for example "@audio - rtprio 95" in
 In a container whose capability bounding set lacks CAP_SYS_NICE (Docker's and Podman's
 default), the kernel refuses to start a program with that file capability ("Operation not
 permitted"): there, remove it with
-    sudo setcap -r /usr/libexec/anyway-route/anyway-route
-    sudo setcap -r /usr/libexec/anyway-route/anyway-route-pipewire
+    sudo setcap -r /usr/bin/anyway-route
 (PTP's ports then need the container to allow binding them).
 
 Firewall: the package does not change it. firewalld (Fedora's and RHEL's):
