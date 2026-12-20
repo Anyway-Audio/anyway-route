@@ -43,6 +43,8 @@ fn main() {
   <string>{numeric}</string>
   <key>NSLocalNetworkUsageDescription</key>
   <string>Anyway Route sends and receives AES67 audio, follows PTP time, finds the other audio devices and serves its routing page on your local network.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Anyway Route sends the sound of your input device (a microphone or a line input) as AES67 audio when a send uses it.</string>
   <key>NSBonjourServices</key>
   <array>
     <string>_oca._tcp</string>

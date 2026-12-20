@@ -23,7 +23,8 @@ It installs:
 Its postinstall sets up and starts the launchd agent for the user signed in at the screen,
 the same agent `scripts/install.sh` makes (`~/Library/LaunchAgents/audio.anyway.route.plist`,
 output in `~/Library/Logs/anyway-route/output.log`), but running `/usr/local/bin/anyway-route`.
-Another user of the Mac runs `/usr/local/share/anyway-route/start-agent.sh` once. Remove it
+It replaces an agent made by `scripts/install.sh` (same label; it says so); that program, in
+`~/.local/bin`, is left where it was. Another user of the Mac runs `/usr/local/share/anyway-route/start-agent.sh` once. Remove it
 all with `sudo sh /usr/local/share/anyway-route/uninstall.sh` (each user's patch, in
 `~/Library/Application Support/Anyway Route`, is kept).
 
@@ -31,7 +32,8 @@ A LaunchAgent, not a LaunchDaemon: the engine plays to the signed-in user's soun
 keeps that user's patch, and is what Local Network privacy (below) can be granted to by that
 user. A daemon at boot is in docs/service.md, by hand.
 
-Tried on every release run and on each pull request that changes the packaging, unsigned
+Tried on every release run and on each pull request that changes the packaging or
+`build.rs`, unsigned
 there: `installer -pkg` on a macOS runner, the program's version and its embedded Info.plist,
 the receipt, the agent, then `uninstall.sh` leaving nothing (release.yml, "pkg on
 macos-latest"). Not tried yet: a signed and notarized package (no secrets yet), or a package
@@ -87,6 +89,13 @@ What follows for Anyway Route:
   `_http._tcp`, `_netaudio-arc._udp`, `_netaudio-cmc._udp`, `_nmos-node._tcp`,
   `_nmos-register._tcp`). The release build checks it is there (`launchctl plist
   __TEXT,__info_plist`). A minimal `.app` wrapper is therefore not needed.
+- `AssociatedBundleIdentifiers` (in the launchd property list) names an app to be an agent's
+  responsible code. Anyway Route has no app: the executable, with its embedded Info.plist, is
+  its own, so the property is not set.
+- The program reads its input device for sends, so the embedded Info.plist also has
+  `NSMicrophoneUsageDescription`, and the signed program the entitlement
+  `com.apple.security.device.audio-input` (`packaging/macos/entitlements.plist`): under the
+  hardened runtime, Core Audio input is refused without it.
 - The engine runs for a long time and retries, so the short-lifespan bug above does not apply.
 - With only the ad-hoc signature (install.sh's program today), macOS identifies the program by
   its code hash, which changes at each release: the alert may come again after each update.

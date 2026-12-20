@@ -16,6 +16,12 @@ src=/usr/local/share/anyway-route/launchd/$label.plist
 plist="$HOME/Library/LaunchAgents/$label.plist"
 uid=$(id -u)
 
+# scripts/install.sh's agent has the same label: this one replaces it (its program in
+# ~/.local/bin stays, unused; remove it with install.sh --uninstall before, or rm after).
+if [ -f "$plist" ] && ! grep -q "<string>$bin</string>" "$plist"; then
+  echo "Replacing the Anyway Route agent of an earlier install (scripts/install.sh) with this one."
+  echo "  Its program is left where it was; remove it by hand if it is not used."
+fi
 mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs/anyway-route"
 home_escaped=$(printf '%s' "$HOME" | sed 's/[&|\\]/\\&/g')
 sed -e "s|HOME_FOLDER|$home_escaped|g" -e "s|PROGRAM_PATH|$bin|g" "$src" >"$plist.new"
