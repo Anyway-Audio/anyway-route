@@ -26,7 +26,7 @@ use anyway_control_client::generated::calls::oca_device_manager;
 use anyway_control_client::generated::events::oca_root::PROPERTY_CHANGED;
 use anyway_control_client::generated::OcaMediaTransportApplicationProxy;
 use anyway_control_client::model::{
-    OcaMediaStreamEndpointCommand, OcaMediaStreamEndpointState, OcaMultiMap, OcaStatus,
+    OcaMediaStreamEndpointCommand, OcaMediaStreamEndpointState, OcaMultiMap,
 };
 use anyway_control_client::ocp1::{Decode, Encode, Params};
 use anyway_control_client::{generic, Call, Caller, Error, Limits};
@@ -40,7 +40,7 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
 use crate::api::CoreError;
-use crate::model::{self, Device};
+use anyway_route::core::view::{self as model, Device};
 
 /// The keep-alive interval: a device silent for three of them is lost.
 pub const KEEP_ALIVE_MS: u32 = 10_000;
@@ -272,35 +272,10 @@ impl Control {
         &self,
         id: &str,
         output: u16,
-        option: Option<crate::api::FeedOption>,
+        option: Option<model::FeedOption>,
     ) -> Result<(), CoreError> {
         self.write(id, move |devices, d| {
-            let list = model::engines(devices);
-            let i = list
-                .iter()
-                .position(|e| e.id == d.id)
-                .ok_or(CoreError::NotFound)?;
-            let r = model::routing(&list);
-            let name_of = |key: &str| {
-                r.streams
-                    .iter()
-                    .find(|s| s.key == key)
-                    .map(|s| s.name.clone())
-                    .or_else(|| model::stream_name(key))
-            };
-            Ok(match option {
-                Some(o) => {
-                    let name = name_of(&o.stream).ok_or(CoreError::NotFound)?;
-                    model::route_plan(d, &name, o.channel, output, true)
-                }
-                None => match r.routes.get(&(i, output)) {
-                    None => Ok(Vec::new()),
-                    Some((key, ch)) => {
-                        let name = name_of(key).ok_or(CoreError::NotFound)?;
-                        model::route_plan(d, &name, *ch, output, false)
-                    }
-                },
-            })
+            model::feed_plan(devices, d, output, option.as_ref()).ok_or(CoreError::NotFound)
         })
     }
 
@@ -350,26 +325,12 @@ impl Drop for Settle {
     }
 }
 
-/// A refused call in words (the page's `refusalText`); a lost connection or no answer is
-/// Unreachable.
+/// A refused call in the page's words (`view::refusal_text`); a lost connection or no answer
+/// is Unreachable.
 pub fn refusal(e: Error) -> CoreError {
     let words = match e {
         Error::Timeout | Error::Closed(_) | Error::TaskEnded => return CoreError::Unreachable,
-        Error::Status(s) => match s {
-            OcaStatus::ParameterOutOfRange => "the engine refused it (out of range)".to_string(),
-            OcaStatus::ParameterError => "the engine refused it (a bad name or value)".to_string(),
-            OcaStatus::BufferOverflow => {
-                "the engine has no room for another subscription".to_string()
-            }
-            OcaStatus::DeviceError => "the engine could not save its patch".to_string(),
-            OcaStatus::NotImplemented => "the engine does not do that".to_string(),
-            OcaStatus::Locked => {
-                "the engine's patch is pinned, or another controller has locked it".to_string()
-            }
-            OcaStatus::Timeout => "the engine did not answer in time".to_string(),
-            OcaStatus::PermissionDenied => "the engine does not let this phone change it".into(),
-            other => format!("the engine answered {other:?}"),
-        },
+        Error::Status(s) => model::refusal_text(s),
         other => format!("{other}"),
     };
     CoreError::Refused { reason: words }

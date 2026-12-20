@@ -15,10 +15,10 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use anyway_route::core::view::streams::key_of;
 use anyway_route::discover;
 use anyway_route::sink::TestSink;
 use anyway_route_mobile::listen::{Listener, HISTORY_FILE, STATS_FILE, STATS_HEADER};
-use anyway_route_mobile::streams::key_of;
 use anyway_route_mobile::{CoreConfig, CoreError, MobileCore, Options};
 use anyway_stream::clock::ClockModel;
 use anyway_stream::net;
@@ -238,7 +238,7 @@ fn a_stream_announced_is_listed_played_counted_exported_and_stopped() {
     // One channel: both ears.
     core.listen(id.clone(), vec![1]).unwrap();
     card.until("receiving", || {
-        core.stats().is_some_and(|s| s.state == "receiving")
+        core.stats().is_some_and(|s| s.state == "playing")
     });
     heard(card.levels());
     let s = core.stats().unwrap();
@@ -264,7 +264,7 @@ fn a_stream_announced_is_listed_played_counted_exported_and_stopped() {
     // store is one engine's at a time: it would not start otherwise).
     core.listen(id.clone(), vec![1, 2]).unwrap();
     card.until("receiving again", || {
-        core.stats().is_some_and(|s| s.state == "receiving")
+        core.stats().is_some_and(|s| s.state == "playing")
     });
     heard(card.levels());
 
@@ -272,11 +272,11 @@ fn a_stream_announced_is_listed_played_counted_exported_and_stopped() {
     core.set_audio_active(false);
     card.until("waiting for the output", || {
         core.stats()
-            .is_some_and(|s| s.state == "waiting for the sound output")
+            .is_some_and(|s| s.state == "this computer has no sound device")
     });
     core.set_audio_active(true);
     card.until("receiving after the interruption", || {
-        core.stats().is_some_and(|s| s.state == "receiving")
+        core.stats().is_some_and(|s| s.state == "playing")
     });
     heard(card.levels());
 
@@ -295,7 +295,7 @@ fn a_stream_announced_is_listed_played_counted_exported_and_stopped() {
     assert_eq!(lines.next(), Some(STATS_HEADER));
     let rows: Vec<&str> = lines.collect();
     assert!(rows.len() >= 2, "{csv}");
-    assert!(rows.iter().any(|r| r.contains("\"receiving\"")), "{csv}");
+    assert!(rows.iter().any(|r| r.contains("\"playing\"")), "{csv}");
     let history = std::fs::read_to_string(dir.0.join(HISTORY_FILE)).unwrap();
     assert!(!history.is_empty());
 
@@ -338,7 +338,7 @@ fn listening_to_a_stream_that_names_ptp_opens_no_ptp_socket() {
     let mut held = Vec::new();
     card.until("receiving", || {
         held.extend(udp_ports().into_iter().filter(|p| *p == 319 || *p == 320));
-        listener.stats().is_some_and(|s| s.state == "receiving")
+        listener.stats().is_some_and(|s| s.state == "playing")
     });
     heard(card.levels());
     let began = Instant::now();

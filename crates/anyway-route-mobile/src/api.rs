@@ -2,13 +2,23 @@
 // Copyright (C) 2026 Chase Fiore
 
 //! The records, enums and error the app sees (aes-coordination
-//! `notes/mobile/2026-12-20-ios-core-api.md`). Numbers: channels, outputs and inputs 1-based
+//! `notes/mobile/2026-12-20-ios-core-api.md`).
+//!
+//! The device and stream records are anyway-route-core's (`view`), the one routing model every
+//! controller shares; they are declared again here only for UniFFI (`uniffi::remote`), which
+//! the compiler holds to the originals field for field. `ListenStats` and `CoreError` are the
+//! phone's own. Numbers: channels, outputs and inputs 1-based
 //! `u16`; send ids `u32` (the engine's own); counters `u64`; times in ms and rates in ppm as
 //! `f64`. Names from the network come through as they are: any length, any script, possibly
 //! empty; trimming and "(no name)" are the app's.
 
+pub use anyway_route::core::view::{
+    DeviceDetail, DeviceKind, DeviceRow, FeedGroup, FeedOption, Health, OutputPick, SendPick,
+    StreamRow,
+};
+
 /// What a device is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
+#[uniffi::remote(Enum)]
 pub enum DeviceKind {
     /// An Anyway Route engine (it has AnywayEngine): patched from the phone.
     Engine,
@@ -19,7 +29,7 @@ pub enum DeviceKind {
 }
 
 /// A device's health, as one word: red in the app only for `Attention`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
+#[uniffi::remote(Enum)]
 pub enum Health {
     Fine,
     Attention,
@@ -27,7 +37,7 @@ pub enum Health {
 }
 
 /// One device in the list.
-#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+#[uniffi::remote(Record)]
 pub struct DeviceRow {
     /// The core's key for the device: stable while the core runs; not to be parsed.
     pub id: String,
@@ -44,7 +54,7 @@ pub struct DeviceRow {
 }
 
 /// One choice of what feeds an output: stream `stream`'s channel `channel` (1-based).
-#[derive(Clone, Debug, PartialEq, Eq, Hash, uniffi::Record)]
+#[uniffi::remote(Record)]
 pub struct FeedOption {
     /// A stream id, as in [`StreamRow::id`].
     pub stream: String,
@@ -54,14 +64,14 @@ pub struct FeedOption {
 }
 
 /// The choices from one stream, in channel order.
-#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+#[uniffi::remote(Record)]
 pub struct FeedGroup {
     pub stream: String,
     pub options: Vec<FeedOption>,
 }
 
 /// One receive channel (an output) of an engine and what can feed it.
-#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+#[uniffi::remote(Record)]
 pub struct OutputPick {
     pub output: u16,
     pub label: String,
@@ -71,7 +81,7 @@ pub struct OutputPick {
 }
 
 /// One channel of a send and the inputs it can carry.
-#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+#[uniffi::remote(Record)]
 pub struct SendPick {
     pub send: u32,
     pub send_name: String,
@@ -84,7 +94,7 @@ pub struct SendPick {
 }
 
 /// A device opened.
-#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+#[uniffi::remote(Record)]
 pub struct DeviceDetail {
     pub row: DeviceRow,
     pub outputs: Vec<OutputPick>,
@@ -93,7 +103,7 @@ pub struct DeviceDetail {
 }
 
 /// A stream on the network.
-#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+#[uniffi::remote(Record)]
 pub struct StreamRow {
     /// The core's key for the stream: its destination and name. Not to be parsed.
     pub id: String,
@@ -109,7 +119,8 @@ pub struct StreamRow {
 /// fields) or 0 (the counts).
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct ListenStats {
-    /// "starting", "receiving", "missing", "stopped: ..." and the like.
+    /// The subscription's state in the routing page's words ("playing", "the stream is not seen
+    /// on the network" and the rest); "starting" before the engine has said.
     pub state: String,
     pub received: u64,
     pub lost: u64,

@@ -1,17 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! The routing model: what the phone knows of each device in, rows and pickers out; a pick in,
-//! the AES70 calls out. No I/O. It is the routing page's logic (`page/page.mjs`: `portsOf`,
-//! `subscriptionsOf`, `sendsOf`, `buildView`'s streams and routes, `routePlan`, `pickPlan`)
-//! written again in Rust, so that a pick on the phone makes the same change as the same click on
-//! the page; `model/tests.rs` holds the page's cases.
+//! The routing model, one copy for every controller of Anyway Route engines (the phone's core
+//! today; the routing page and the desktop next): what a controller knows of each device in,
+//! rows and pickers out; a pick in, the AES70 calls out. No I/O.
+//!
+//! It is the routing page's logic (`page/page.mjs`: `portsOf`, `subscriptionsOf`, `sendsOf`,
+//! `buildView`'s streams and routes, `routePlan`, `pickPlan`, `refusalText`), so that a pick
+//! anywhere makes the same change as the same click on the page; `view/tests.rs` holds the
+//! page's cases. [`streams`] lists the streams on the network from the same mirrors.
+//!
+//! Numbers: channels, outputs and inputs are 1-based `u16`; send ids `u32` (the engine's own);
+//! counters `u64`; times in ms and rates in ppm as `f64`. Names from the network come through
+//! as they are: any length, any script, possibly empty.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyway_control_client::model::{
+use anyway_control_device::model::{
     OcaIODirection, OcaMediaStreamCastMode, OcaMediaStreamEndpoint, OcaMediaStreamEndpointState,
-    OcaMediaStreamEndpointStatus, OcaMultiMap, OcaPort, OcaPortID, OcaSecurityType,
+    OcaMediaStreamEndpointStatus, OcaMultiMap, OcaPort, OcaPortID, OcaSecurityType, OcaStatus,
 };
 use anyway_control_face::adaptation::{self, Adaptation};
 use anyway_control_face::numbers::{caps, clock_role, st};
@@ -21,9 +28,142 @@ use anyway_control_face::wire::{
     SendStateEntry, StateEntry, StreamSeenEntry,
 };
 
-use crate::api::{
-    DeviceDetail, DeviceKind, DeviceRow, FeedGroup, FeedOption, Health, OutputPick, SendPick,
-};
+pub mod streams;
+
+// ---------------------------------------------------------------------
+// What a controller shows.
+/// What a device is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DeviceKind {
+    /// An Anyway Route engine (it has AnywayEngine): patched from the phone.
+    Engine,
+    /// Any other AES70 device.
+    Aes70,
+    /// A Dante device an engine found by Dante's own DNS-SD; no AES70.
+    Dante,
+}
+
+/// A device's health, as one word: red in the app only for `Attention`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Health {
+    Fine,
+    Attention,
+    Unknown,
+}
+
+/// One device in the list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeviceRow {
+    /// The core's key for the device: stable while the core runs; not to be parsed.
+    pub id: String,
+    pub name: String,
+    pub kind: DeviceKind,
+    pub health: Health,
+    /// The clock role kept: "Auto", "Primary", "Backup"; "" when not known.
+    pub clock_role: String,
+    /// The clock as it runs: "Leader", "Follower", "Locking", "Free-run", "Idle"; "" when not
+    /// known.
+    pub clock_state: String,
+    /// The phone's connection to it is up (for a Dante device: an engine lists it).
+    pub reachable: bool,
+}
+
+/// One choice of what feeds an output: stream `stream`'s channel `channel` (1-based).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FeedOption {
+    /// A stream id, as in [`StreamRow::id`].
+    pub stream: String,
+    pub channel: u16,
+    /// As the routing page labels it: the stream's name and the channel.
+    pub label: String,
+}
+
+/// The choices from one stream, in channel order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FeedGroup {
+    pub stream: String,
+    pub options: Vec<FeedOption>,
+}
+
+/// One receive channel (an output) of an engine and what can feed it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutputPick {
+    pub output: u16,
+    pub label: String,
+    /// What feeds it now; None for nothing.
+    pub current: Option<FeedOption>,
+    pub groups: Vec<FeedGroup>,
+}
+
+/// One channel of a send and the inputs it can carry.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SendPick {
+    pub send: u32,
+    pub send_name: String,
+    pub channel: u16,
+    /// The input it carries now (a send channel always carries one; None only when the map
+    /// does not say).
+    pub current: Option<u16>,
+    /// The engine's inputs, by index.
+    pub inputs: Vec<u16>,
+}
+
+/// A device opened.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeviceDetail {
+    pub row: DeviceRow,
+    pub outputs: Vec<OutputPick>,
+    pub sends: Vec<SendPick>,
+    pub alerts: Vec<String>,
+}
+
+/// A stream on the network.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StreamRow {
+    /// The core's key for the stream: its destination and name. Not to be parsed.
+    pub id: String,
+    pub name: String,
+    /// The address it is announced from ("" when not known).
+    pub origin: String,
+    /// "L24 48 kHz" and the like ("" when not known).
+    pub format: String,
+    pub channels: u16,
+}
+
+// ---------------------------------------------------------------------
+// The model.
+
+/// A subscription's fine state in the page's words (`FINE_WORDS`).
+pub fn fine_text(fine: crate::resolve::Fine) -> &'static str {
+    use crate::resolve::Fine;
+    match fine {
+        Fine::Disabled => "turned off",
+        Fine::Missing => "the stream is not seen on the network",
+        Fine::Found => "the stream is found, not playing yet",
+        Fine::Receiving => "playing",
+        Fine::Conflict => "two sources on the network carry its name",
+        Fine::FormatMismatch => "its format cannot be played here",
+        Fine::NoOutputDevice => "this computer has no sound device",
+        Fine::NoOutputs => "no outputs are given to it",
+    }
+}
+
+/// A refusal by an engine in words (the page's `refusalText`), one short line.
+pub fn refusal_text(status: OcaStatus) -> String {
+    match status {
+        OcaStatus::ParameterOutOfRange => "the engine refused it (out of range)".to_string(),
+        OcaStatus::ParameterError => "the engine refused it (a bad name or value)".to_string(),
+        OcaStatus::BufferOverflow => "the engine has no room for another subscription".to_string(),
+        OcaStatus::DeviceError => "the engine could not save its patch".to_string(),
+        OcaStatus::NotImplemented => "the engine does not do that".to_string(),
+        OcaStatus::Locked => {
+            "the engine's patch is pinned, or another controller has locked it".to_string()
+        }
+        OcaStatus::Timeout => "the engine did not answer in time".to_string(),
+        OcaStatus::PermissionDenied => "the engine does not let this controller change it".into(),
+        other => format!("the engine answered {other:?}"),
+    }
+}
 
 /// The most channels a send carries (the engine refuses a ninth).
 pub const SEND_MAX_CHANNELS: u16 = 8;
@@ -763,6 +903,35 @@ pub fn routing(engines: &[&Device]) -> Routing {
             .then_with(|| a.destination.cmp(&b.destination))
     });
     Routing { streams, routes }
+}
+
+/// What a pick on the phone list asks of engine `d` (one of `devices`): output `output` fed
+/// by `option`, a stream's channel (routePlan on), or by nothing (routePlan off of what feeds it
+/// now; nothing to do when nothing does). None when `d` is not an engine of `devices`, or the
+/// stream is not known.
+pub fn feed_plan(
+    devices: &[Device],
+    d: &Device,
+    output: u16,
+    option: Option<&FeedOption>,
+) -> Option<Plan> {
+    let list = engines(devices);
+    let i = list.iter().position(|e| e.id == d.id)?;
+    let r = routing(&list);
+    let name_of = |key: &str| {
+        r.streams
+            .iter()
+            .find(|s| s.key == key)
+            .map(|s| s.name.clone())
+            .or_else(|| stream_name(key))
+    };
+    Some(match option {
+        Some(o) => route_plan(d, &name_of(&o.stream)?, o.channel, output, true),
+        None => match r.routes.get(&(i, output)) {
+            None => Ok(Vec::new()),
+            Some((key, ch)) => route_plan(d, &name_of(key)?, *ch, output, false),
+        },
+    })
 }
 
 /// The label of a stream's channel, as the page's phone list gives it.

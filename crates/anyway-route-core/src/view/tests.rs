@@ -7,7 +7,8 @@
 //! change for the same pick. Each test names the page test it ports.
 
 use super::*;
-use anyway_control_client::model::{OcaMediaStreamEndpointState as EpState, OcaPort};
+use anyway_control_device::model::OcaStatus as Status;
+use anyway_control_device::model::{OcaMediaStreamEndpointState as EpState, OcaPort};
 
 fn port(dir: OcaIODirection, i: u16, role: &str) -> OcaPort {
     OcaPort {
@@ -783,4 +784,69 @@ fn adaptation_is_read_as_the_page_reads_it() {
         parse_adaptation(with_sdp).unwrap().destination,
         "239.1.2.4:5004"
     );
+}
+
+#[test]
+fn refusals_are_said_as_the_page_says_them() {
+    assert_eq!(
+        refusal_text(Status::Locked),
+        "the engine's patch is pinned, or another controller has locked it"
+    );
+    assert_eq!(
+        refusal_text(Status::BufferOverflow),
+        "the engine has no room for another subscription"
+    );
+}
+
+#[test]
+fn fine_states_are_said_as_the_page_says_them() {
+    use crate::resolve::Fine;
+    // page.mjs FINE_WORDS, by fine number.
+    let page = [
+        (Fine::Disabled, "turned off"),
+        (Fine::Missing, "the stream is not seen on the network"),
+        (Fine::Found, "the stream is found, not playing yet"),
+        (Fine::Receiving, "playing"),
+        (Fine::Conflict, "two sources on the network carry its name"),
+        (Fine::FormatMismatch, "its format cannot be played here"),
+        (Fine::NoOutputDevice, "this computer has no sound device"),
+        (Fine::NoOutputs, "no outputs are given to it"),
+    ];
+    for (f, words) in page {
+        assert_eq!(fine_text(f), words);
+    }
+}
+
+#[test]
+fn a_feed_pick_is_route_plan_on_and_nothing_is_route_plan_off_of_what_fed_it() {
+    let a = with(
+        engine("192.0.2.1:65000", "A"),
+        vec![sub(2, "Desk", stereo())],
+    );
+    let devices = vec![a.clone()];
+    let d = detail(&devices, "192.0.2.1:65000").unwrap();
+    let current = d.outputs[0].current.clone().unwrap();
+    // Nothing on output 1: Desk's channel 1 comes off it.
+    assert_eq!(
+        feed_plan(&devices, &a, 1, None).unwrap().unwrap(),
+        vec![Call::SetMap {
+            id: 2,
+            map: vec![to_output(2, 2)]
+        }]
+    );
+    // What feeds it already: nothing to do.
+    assert_eq!(
+        feed_plan(&devices, &a, 1, Some(&current)).unwrap().unwrap(),
+        vec![]
+    );
+    // An output nothing feeds, set to nothing: nothing to do.
+    let b = with(engine("192.0.2.1:65000", "A"), vec![]);
+    assert_eq!(
+        feed_plan(std::slice::from_ref(&b), &b, 1, None)
+            .unwrap()
+            .unwrap(),
+        vec![]
+    );
+    // Not an engine of the list given.
+    assert!(feed_plan(&[], &a, 1, None).is_none());
 }

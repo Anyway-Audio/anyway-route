@@ -234,20 +234,11 @@ impl Running {
     }
 }
 
-/// The state as one word or line.
+/// The state in the routing page's words (anyway-route-core `view::fine_text`); "starting"
+/// before the engine has said.
 fn state_word(fine: Option<Fine>) -> String {
-    match fine {
-        None => "starting",
-        Some(Fine::Receiving) => "receiving",
-        Some(Fine::Found) => "starting",
-        Some(Fine::Missing) => "missing",
-        Some(Fine::Disabled) => "stopped",
-        Some(Fine::Conflict) => "stopped: another stream of that name",
-        Some(Fine::FormatMismatch) => "stopped: a format the phone cannot play",
-        Some(Fine::NoOutputDevice) => "waiting for the sound output",
-        Some(Fine::NoOutputs) => "stopped: no outputs",
-    }
-    .to_string()
+    fine.map_or("starting", anyway_route::core::view::fine_text)
+        .to_string()
 }
 
 fn csv_line(unix_ms: u64, stream: &str, s: &ListenStats) -> String {
@@ -579,7 +570,7 @@ mod tests {
     #[test]
     fn the_csv_names_the_counts_as_cielo_does() {
         let s = ListenStats {
-            state: "receiving".into(),
+            state: "playing".into(),
             received: 10,
             lost: 1,
             late: 0,
@@ -597,7 +588,7 @@ mod tests {
         let line = csv_line(5, "239.69.0.1:5004|Desk", &s);
         assert_eq!(
             line,
-            "5,\"239.69.0.1:5004|Desk\",\"receiving\",10,1,0,0,0,0,0,0,,0.000,2.500,,-1.250\n"
+            "5,\"239.69.0.1:5004|Desk\",\"playing\",10,1,0,0,0,0,0,0,,0.000,2.500,,-1.250\n"
         );
         assert_eq!(STATS_HEADER.split(',').count(), line.split(',').count());
     }

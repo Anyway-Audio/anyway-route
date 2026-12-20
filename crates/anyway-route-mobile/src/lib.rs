@@ -4,11 +4,11 @@
 //! The core of the Anyway Audio phone app, for Swift through UniFFI (aes-coordination
 //! `notes/mobile/2026-12-20-ios-core-api.md`): one object, [`MobileCore`].
 //!
-//! - [`model`]: the routing model, pure: mirrors in, rows and picks out; a pick in, the AES70
-//!   calls the routing page makes for the same click out.
+//! - The routing model is anyway-route-core's `view` (shared with every controller): mirrors
+//!   in, rows and picks out; a pick in, the AES70 calls the routing page makes out.
 //! - [`control`]: the AES70 mirrors (OCP.1 over TCP) and the writes.
 //! - [`listen`]: Route's engine playing one stream into the phone's sound output, packet-timed.
-//! - [`streams`]: SAP and the engines' StreamsSeen.
+//! - [`streams`]: SAP heard on the phone's interface.
 //!
 //! Reads come from memory and never wait on the network; writes wait for the engine, 3 s at
 //! most. The core runs its own Tokio runtime. Dropping the object stops everything.
@@ -18,7 +18,6 @@ uniffi::setup_scaffolding!();
 pub mod api;
 pub mod control;
 pub mod listen;
-pub mod model;
 pub mod streams;
 
 use std::net::Ipv4Addr;
@@ -28,6 +27,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 pub use api::*;
+
+use anyway_route::core::view;
 
 /// What the core is started with.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -219,12 +220,12 @@ impl MobileCore {
 
     /// Every device known, by name.
     pub fn devices(&self) -> Vec<DeviceRow> {
-        model::rows(&self.control.snapshot())
+        view::rows(&self.control.snapshot())
     }
 
     /// One device, opened.
     pub fn device(&self, id: String) -> Option<DeviceDetail> {
-        model::detail(&self.control.snapshot(), &id)
+        view::detail(&self.control.snapshot(), &id)
     }
 
     /// Output `output` of engine `device` fed by `option`; None: by nothing.
@@ -256,13 +257,13 @@ impl MobileCore {
 
     /// Every stream: what the engines know, then what only SAP announces.
     pub fn streams(&self) -> Vec<StreamRow> {
-        streams::rows(&self.control.snapshot(), &self.heard())
+        view::streams::rows(&self.control.snapshot(), &self.heard())
     }
 
     /// Plays `channels` of stream `stream`: one channel in both ears, two as left and right.
     /// Stops what played before.
     pub fn listen(&self, stream: String, channels: Vec<u16>) -> Result<(), CoreError> {
-        let info = streams::description(&self.control.snapshot(), &self.heard(), &stream)
+        let info = view::streams::description(&self.control.snapshot(), &self.heard(), &stream)
             .ok_or(CoreError::NotFound)?;
         self.listener.listen(&stream, &info, &channels)
     }
