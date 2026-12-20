@@ -408,9 +408,15 @@ clock has received nothing at all on its ports, not even its own messages back (
 loopback is on, and a firewall that drops PTP drops that copy too: checked against firewalld),
 or (b) a stream announced from another address names another grandmaster of its domain in its
 `ts-refclk` and the clock has heard no other clock's Announce, Sync, Follow_Up or Delay_Resp.
-It may lead again (its clock is started again, to serve by its role) once it hears another
-clock, or, for (b), once no stream names another grandmaster; the joins of that domain are
-joined again on the new clock. Nothing serves
+A pinned clock is demoted by (a) only: (b)'s stream may be stale or from another network.
+The sends timed by the old clock are told at once that there is no lock, so they close and it
+stops serving; the joins of that domain are joined again on the new clock. It may lead again
+(its clock is started again, to serve by its role) once it hears other clocks (three of their
+messages, the last within 5 s), or, for (b), once no stream names another grandmaster; and an
+automatic clock is tried again to serve now and then (30 s after it was kept, doubling to
+5 min while it is kept again), since on a network with no other clock an opened firewall is
+otherwise not seen. A restart to lead again waits the same time since the last restart.
+Nothing serves
 when the engine was started with `--no-serve` (every clock follows only, whatever the role;
 sends wait for another clock), nor with `--send-own-clock`, which times the sends by the
 engine's own clock and runs no PTP clock for them. A send enabled while a stream of the same

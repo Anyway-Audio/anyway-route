@@ -964,7 +964,7 @@ export function clockRanking(engines) {
 function rivalWarning(leader, domain) {
   const followed = leader.followers.length ? `${leader.followers.join(", ")} follow${leader.followers.length === 1 ? "s" : ""} ${leader.name}` : `${leader.name} leads`;
   const rank = leader.rank === undefined ? "" : ` (rank ${leader.rank})`;
-  return `A second master in domain ${domain}: ${followed}${rank}, the grandmaster, and this clock does not hear it or is not heard by it. A firewall that does not let PTP (UDP 319 and 320) in does this.`;
+  return `A second master in domain ${domain}: ${followed}${rank}, the grandmaster, while this clock serves too, or is followed by another engine. Most often one of the two does not hear the other: a firewall that does not let PTP (UDP 319 and 320) in does this. During a handover it lasts a moment.`;
 }
 
 /**
@@ -1029,6 +1029,7 @@ export function otherClockItem(o, dante = "", leaders = new Map()) {
         value: `class ${q.clockClass}, accuracy ${hex(q.accuracy, 2)}, variance ${hex(q.variance, 4)} (priority1 ${q.priority1})`,
       },
       { label: "Set by", value: o.hint },
+      ...(state === "Rival" ? [{ label: "Warning", value: rivalWarning(leader, o.domain) }] : []),
     ],
   };
 }
@@ -1510,7 +1511,7 @@ export function clockSummary(p, ranking) {
   if (c.role === 1) {
     const leader = ranking.leaders?.get(c.domain);
     const own = (c.known & KNOWN.ownIdentity) !== 0 ? c.own.identity : null;
-    if (leader && leader.identity !== own) {
+    if (leader && own !== null && leader.identity !== own) {
       state = "Rival";
       warnings.push(rivalWarning(leader, c.domain));
     } else if (rank !== undefined && rank !== 1) {

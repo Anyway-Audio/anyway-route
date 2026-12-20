@@ -866,6 +866,9 @@ test("the Leader is the grandmaster the engines follow; a clock that serves besi
   const r4 = clockRanking([laptop, lead]);
   assert.equal(clockSummary(lead, r4).state, "Leader");
   assert.equal(clockSummary(laptop, r4).state, "Rival");
+  // A clock whose own identity is not known is not said to be a rival.
+  const unknown = { ...laptop, clock: { ...laptop.clock, known: laptop.clock.known & ~KNOWN.ownIdentity } };
+  assert.equal(clockSummary(unknown, r).state, "Leader");
 });
 
 test("a clock's row has no details of its own: its name opens its view, which has them all", () => {

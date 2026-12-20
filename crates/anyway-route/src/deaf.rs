@@ -117,7 +117,13 @@ pub struct Hearing {
     foreign_at_ms: Option<u64>,
     /// Since when it has been the master, while it is.
     master_since_ms: Option<u64>,
+    /// Other clocks' messages counted at the first reading of this clock.
+    foreign_base: u64,
 }
+
+/// Other clocks' messages a clock kept from leading must hear (within DEAF_MS of the last) before
+/// it may lead again: one stray datagram is not hearing the network.
+pub const HEARD_AGAIN: u64 = 3;
 
 /// What the engine should do with its send domain's clock.
 #[derive(Debug, PartialEq, Eq)]
@@ -146,6 +152,10 @@ pub enum Heard {
     Others,
     /// No stream names another grandmaster any more.
     NoOtherGrandmaster,
+    /// Not heard, but tried again: the engine starts a clock kept from leading again to serve,
+    /// now and then, to see whether it still hears nothing (a firewall opened on a network with
+    /// no other clock is otherwise never seen).
+    TryAgain,
 }
 
 impl Hearing {
@@ -157,6 +167,7 @@ impl Hearing {
             *self = Hearing {
                 service,
                 started_ms: now_ms,
+                foreign_base: foreign,
                 ..Hearing::default()
             };
         }
@@ -181,21 +192,31 @@ impl Hearing {
             .is_some_and(|at| now_ms.saturating_sub(at) < DEAF_MS)
     }
 
+    /// Whether it hears other clocks: HEARD_AGAIN of their messages since it was first read,
+    /// the last within DEAF_MS.
+    fn hears_others(&self, now_ms: u64) -> bool {
+        self.others_lately(now_ms) && self.foreign.saturating_sub(self.foreign_base) >= HEARD_AGAIN
+    }
+
     /// The verdict now. `kept` is why the clock is already kept from leading, if it is; `other`
     /// is a grandmaster in its domain that a stream on the network names (see
     /// [`TimedBy::other_grandmaster`]); `loopback_judged` is whether a clock that receives
-    /// nothing at all, its own messages included, is judged deaf (Linux). A clock kept because
-    /// nothing came in at all may lead again only once another clock's messages come in: no
-    /// stream naming another grandmaster does not make it hear.
+    /// nothing at all, its own messages included, is judged deaf (Linux); `pinned` is whether
+    /// the clock is pinned primary or backup, which the second sign (a stream naming another
+    /// grandmaster, which may be stale or from another network) does not demote: only
+    /// receiving nothing at all does. A clock kept because nothing came in at all may lead
+    /// again only once another clock's messages come in: no stream naming another grandmaster
+    /// does not make it hear (the engine also tries it again now and then; see engine.rs).
     pub fn verdict(
         &self,
         kept: Option<Deaf>,
         other: Option<ClockIdentity>,
         loopback_judged: bool,
+        pinned: bool,
         now_ms: u64,
     ) -> Verdict {
         if let Some(why) = kept {
-            if self.others_lately(now_ms) {
+            if self.hears_others(now_ms) {
                 return Verdict::MayLead(Heard::Others);
             }
             if other.is_none() && matches!(why, Deaf::Unheard(_)) {
@@ -216,7 +237,7 @@ impl Hearing {
         }
         let others_since_serving = self.foreign_at_ms.is_some_and(|at| at >= since);
         match other {
-            Some(gm) if !others_since_serving && !self.others_lately(now_ms) => {
+            Some(gm) if !pinned && !others_since_serving && !self.others_lately(now_ms) => {
                 Verdict::FollowOnly(Deaf::Unheard(gm))
             }
             _ => Verdict::Stay,
@@ -242,7 +263,7 @@ pub fn deaf_line(why: Deaf, domain: u8) -> String {
         ),
     };
     format!(
-        "the engine's clock does not lead, and follows only: {what}. PTP from the network does not reach it, so it cannot tell whether a better master is there; a firewall that does not let UDP 319 and 320 in does this (firewalld: firewall-cmd --permanent --add-port=319-320/udp, then firewall-cmd --reload). It may lead again once it hears another clock"
+        "the engine's clock does not lead, and follows only: {what}. PTP from the network does not reach it, so it cannot tell whether a better master is there; a firewall that does not let UDP 319 and 320 in does this (firewalld: firewall-cmd --permanent --add-port=319-320/udp, then firewall-cmd --reload). It may lead again once it hears another clock, and it is tried again now and then (from 30 s apart to 5 min)"
     )
 }
 
@@ -254,6 +275,9 @@ pub fn heard_line(why: Heard, domain: u8) -> String {
         ),
         Heard::NoOtherGrandmaster => format!(
             "no stream on the network names another grandmaster in PTP domain {domain} now: the engine's clock is started again, to lead if it hears no better one"
+        ),
+        Heard::TryAgain => format!(
+            "the engine's clock in PTP domain {domain} is started again to see whether it hears the network now: it leads if it does and hears no better clock, and follows only again if it does not"
         ),
     }
 }
@@ -287,14 +311,18 @@ mod tests {
     fn a_clock_that_receives_nothing_at_all_is_kept_from_leading_on_linux_only() {
         let mut h = Hearing::default();
         serve(&mut h, 0, 4_000, |_| counts(0, 0));
-        assert_eq!(h.verdict(None, None, true, 4_000), Verdict::Stay, "not yet");
+        assert_eq!(
+            h.verdict(None, None, true, false, 4_000),
+            Verdict::Stay,
+            "not yet"
+        );
         serve(&mut h, 5_000, 5_000, |_| counts(0, 0));
         assert_eq!(
-            h.verdict(None, None, true, 5_000),
+            h.verdict(None, None, true, false, 5_000),
             Verdict::FollowOnly(Deaf::NothingReceived)
         );
         // Where loopback is not judged, nothing received alone is no sign.
-        assert_eq!(h.verdict(None, None, false, 5_000), Verdict::Stay);
+        assert_eq!(h.verdict(None, None, false, false, 5_000), Verdict::Stay);
     }
 
     #[test]
@@ -302,7 +330,7 @@ mod tests {
         // A lone master on a network with no other clock: its own Announces come back.
         let mut h = Hearing::default();
         serve(&mut h, 0, 20_000, |t| counts(t / 100, 0));
-        assert_eq!(h.verdict(None, None, true, 20_000), Verdict::Stay);
+        assert_eq!(h.verdict(None, None, true, false, 20_000), Verdict::Stay);
     }
 
     #[test]
@@ -311,11 +339,16 @@ mod tests {
         // Its own messages come back (no firewall on loopback), nothing of the grandmaster.
         serve(&mut h, 0, 6_000, |t| counts(t / 100, 0));
         assert_eq!(
-            h.verdict(None, Some(gm(1)), true, 6_000),
+            h.verdict(None, Some(gm(1)), true, false, 6_000),
             Verdict::FollowOnly(Deaf::Unheard(gm(1)))
         );
+        // A pinned clock is not demoted on that sign alone.
+        assert_eq!(
+            h.verdict(None, Some(gm(1)), true, true, 6_000),
+            Verdict::Stay
+        );
         // With no stream naming another grandmaster, it leads.
-        assert_eq!(h.verdict(None, None, true, 6_000), Verdict::Stay);
+        assert_eq!(h.verdict(None, None, true, false, 6_000), Verdict::Stay);
     }
 
     #[test]
@@ -323,7 +356,10 @@ mod tests {
         // It hears another (worse) clock's Announces: the master choice is made on what it hears.
         let mut h = Hearing::default();
         serve(&mut h, 0, 10_000, |t| counts(t / 100, t / 1_000));
-        assert_eq!(h.verdict(None, Some(gm(1)), true, 10_000), Verdict::Stay);
+        assert_eq!(
+            h.verdict(None, Some(gm(1)), true, false, 10_000),
+            Verdict::Stay
+        );
     }
 
     #[test]
@@ -332,7 +368,10 @@ mod tests {
         for t in (0..=20_000).step_by(1_000) {
             h.read(1, &counts(0, 0), false, t);
         }
-        assert_eq!(h.verdict(None, Some(gm(1)), true, 20_000), Verdict::Stay);
+        assert_eq!(
+            h.verdict(None, Some(gm(1)), true, false, 20_000),
+            Verdict::Stay
+        );
     }
 
     #[test]
@@ -342,24 +381,36 @@ mod tests {
         h.read(2, &counts(0, 0), false, 10_000);
         let unheard = Some(Deaf::Unheard(gm(1)));
         let nothing = Some(Deaf::NothingReceived);
-        assert_eq!(h.verdict(unheard, Some(gm(1)), true, 10_000), Verdict::Stay);
         assert_eq!(
-            h.verdict(unheard, None, true, 10_000),
+            h.verdict(unheard, Some(gm(1)), true, false, 10_000),
+            Verdict::Stay
+        );
+        assert_eq!(
+            h.verdict(unheard, None, true, false, 10_000),
             Verdict::MayLead(Heard::NoOtherGrandmaster)
         );
         // Kept because nothing came in at all: no stream naming a grandmaster is no hearing.
-        assert_eq!(h.verdict(nothing, None, true, 10_000), Verdict::Stay);
+        assert_eq!(h.verdict(nothing, None, true, false, 10_000), Verdict::Stay);
+        // One stray message is not hearing the network.
+        h.read(2, &counts(1, 1), false, 10_500);
+        assert_eq!(
+            h.verdict(unheard, Some(gm(1)), true, false, 10_500),
+            Verdict::Stay
+        );
         // The firewall is opened: the grandmaster's Announces come in.
-        h.read(2, &counts(3, 2), false, 11_000);
+        h.read(2, &counts(3, 3), false, 11_000);
         for kept in [unheard, nothing] {
             assert_eq!(
-                h.verdict(kept, Some(gm(1)), true, 11_000),
+                h.verdict(kept, Some(gm(1)), true, false, 11_000),
                 Verdict::MayLead(Heard::Others)
             );
         }
         // And once they stop for DEAF_MS, it is kept as it was.
         h.read(2, &counts(3, 2), false, 16_000);
-        assert_eq!(h.verdict(nothing, Some(gm(1)), true, 16_000), Verdict::Stay);
+        assert_eq!(
+            h.verdict(nothing, Some(gm(1)), true, false, 16_000),
+            Verdict::Stay
+        );
     }
 
     #[test]
@@ -368,7 +419,7 @@ mod tests {
         serve(&mut h, 0, 10_000, |_| counts(0, 0));
         // Started again (another service): it has not served yet.
         h.read(9, &counts(0, 0), false, 11_000);
-        assert_eq!(h.verdict(None, None, true, 11_000), Verdict::Stay);
+        assert_eq!(h.verdict(None, None, true, false, 11_000), Verdict::Stay);
         assert_eq!(h.started_ms(), 11_000);
     }
 
@@ -500,7 +551,7 @@ mod tests {
             assert!(counts.own_announces > 0, "{counts:?}");
             assert!(counts.received > 0, "{counts:?}");
             let now = began.elapsed().as_millis() as u64;
-            assert_eq!(hearing.verdict(None, None, true, now), Verdict::Stay);
+            assert_eq!(hearing.verdict(None, None, true, false, now), Verdict::Stay);
         }
 
         /// The best master choice, as the engine's clock makes it: serving alone, it gives way
@@ -530,7 +581,7 @@ mod tests {
             // And while it follows, it hears it: never found deaf.
             let now = began.elapsed().as_millis() as u64;
             assert!(now >= gave_way);
-            assert_eq!(hearing.verdict(None, None, true, now), Verdict::Stay);
+            assert_eq!(hearing.verdict(None, None, true, false, now), Verdict::Stay);
             assert!(foreign_heard(&ours.receive_counts()) > 0);
         }
 
@@ -550,7 +601,8 @@ mod tests {
             let mut hearing = Hearing::default();
             let began = Instant::now();
             watch(&clock, &mut hearing, began, 30, "found deaf", |h, now| {
-                h.verdict(None, None, true, now) == Verdict::FollowOnly(Deaf::NothingReceived)
+                h.verdict(None, None, true, false, now)
+                    == Verdict::FollowOnly(Deaf::NothingReceived)
             });
             assert_eq!(clock.receive_counts().received, 0);
         }
