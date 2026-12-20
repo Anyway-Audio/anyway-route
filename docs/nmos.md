@@ -100,8 +100,28 @@ Times are TAI read from the system clock.
   or port 0, 319, 320 or 9875 is refused when staged (400).
 - With no transport file, the subscription's own SDP is used. With no
   subscription and no transport file, a Receiver can be **parked** (the parameters are kept and
-  shown, nothing is received) but **not enabled** (400: the engine needs the stream's format,
-  which only an SDP gives).
+  shown, nothing is received). **Enabled** with transport parameters only (IS-05 lets a
+  controller connect so), the engine looks for the stream's transport file, since only an SDP
+  gives its format:
+  1. With a `sender_id`, while the node is registered: the Sender is read from the registry's
+     Query API (`/x-nmos/query/v1.3/senders/{id}`) and its `manifest_href` fetched. The Query
+     API is looked for at each `_nmos-query._tcp` found by DNS-SD on the registry's host, then at
+     the registry's own address (many registries serve every API on one port). Both requests
+     together are given at most 2 s; the core's lock is not held meanwhile (the NMOS node's is,
+     so other NMOS requests wait). The file is used only if its stream is at the
+     `multicast_ip`, `destination_port` and `source_ip` given (those not null or `auto`): if it
+     is elsewhere, the `sender_id` and the parameters disagree, and the file is not used for a
+     stream at another address.
+  2. Else the stream discovery holds (SAP, RAVENNA: the first stream of each announcement) at
+     the `multicast_ip` given, and at the `destination_port` and `source_ip` where given (a
+     stream with no source filter is from its origin's address); the newest sighting is taken.
+  3. If neither has one: **500**, "no transport file was given and none was found for
+     `group:port`", with what each step found, and nothing changes. IS-05 gives 500 for a
+     failure not caused by the request's schema or the constraints. No format is ever assumed
+     (an assumed L24/48 kHz/2 channels would play noise from any other stream).
+
+  The file found is used as a file given, the parameters given written into it as above; it is
+  what `/active` shows.
 - `master_enable` false disables the subscription, keeping its map (a held SDP is not checked
   again: a Receiver can always be turned off); if it also feeds other outputs, this pair's
   outputs are taken from it instead. Parked with a transport file and nothing held, a disabled
@@ -154,7 +174,10 @@ Times are TAI read from the system clock.
   today. Registries that ask for HTTPS or authorization are skipped.
 - **Registration is not authenticated** either way: a host that announces `_nmos-register._tcp`
   with a better priority receives the node's registration. In a plant, give the registry with
-  `--nmos-registry`; on a small network, nothing protects it.
+  `--nmos-registry`; on a small network, nothing protects it. The same holds for the transport
+  file a Receiver given only parameters takes from the registry: the engine fetches whatever
+  `http://` URL the registry gives as the Sender's `manifest_href` (one GET, at most 64 KiB,
+  within the 2 s), and a `_nmos-query._tcp` on the registry's host is believed.
 - Not yet: unicast DNS-SD, IS-09, BCP-004-01 receiver capabilities, IS-08, BCP-008, IS-12; the
   routing page as an NMOS controller; a Receiver's second leg applied; the `sender_id` kept in
   the patch file (it is kept while the engine runs); a transport file for a send that is not

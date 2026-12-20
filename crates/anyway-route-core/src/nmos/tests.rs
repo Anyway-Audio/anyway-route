@@ -559,6 +559,7 @@ mod is05 {
         api: Api,
         served: Served,
         edits: Arc<AtomicU64>,
+        find: Option<Arc<dyn FindTransportFile>>,
         _dir: Dir,
     }
 
@@ -580,6 +581,7 @@ mod is05 {
                 api,
                 served,
                 edits: Arc::new(AtomicU64::new(0)),
+                find: None,
                 _dir: d,
             }
         }
@@ -592,6 +594,7 @@ mod is05 {
                 tai: Arc::new(|| t(20)),
                 edits: self.edits.clone(),
                 who: CoreFace::source(Some("192.0.2.99:40000".parse().unwrap())),
+                find: self.find.clone(),
             }
         }
 
@@ -756,7 +759,8 @@ mod is05 {
             &target,
             Some(json!({"master_enable": true, "activation": immediate()})),
         );
-        assert!((400..500).contains(&s), "{s} {body}");
+        // No transport file, none held and no group to look for one at: IS-05's 500.
+        assert_eq!(s, 500, "{body}");
         let (s, _) = n.call(
             "PATCH",
             &target,
@@ -936,13 +940,15 @@ mod is05 {
         let r = &n.api.resources().receivers[0];
         assert_eq!(r.subscription.sender_id, None);
         assert!(!r.subscription.active);
-        // Enabled with no transport file: nothing to receive, refused; still parked.
+        // Enabled with no transport file: none is found for 239.69.3.3:5030, refused (500);
+        // still parked.
         let (s, _) = n.call(
             "PATCH",
             &format!("/x-nmos/connection/v1.2/single/receivers/{rx}/staged"),
             Some(json!({"master_enable": true, "activation": immediate()})),
         );
-        assert!((400..500).contains(&s));
+        assert_eq!(s, 500);
+        assert!(lock(&n.core).patch().subscriptions.is_empty());
     }
 
     #[test]
@@ -953,7 +959,7 @@ mod is05 {
         let (s, b) = n.call("PATCH", &target, Some(json!({"master_enable": true, "sender_id": "8d1d7b7c-0b3c-4d63-9f2c-6f9d5a0e1b11", "transport_params": [{"multicast_ip": "233.252.0.1"}]})));
         assert_eq!(s, 200, "{b}");
         let (s, b) = n.call("PATCH", &target, Some(json!({"activation": immediate()})));
-        assert_eq!(s, 400, "{b}");
+        assert_eq!(s, 500, "{b}");
         let (s, b) = n.call("PATCH", &target, Some(json!({"master_enable": false})));
         assert_eq!(s, 200, "{b}");
         let (s, b) = n.call("PATCH", &target, Some(json!({"activation": immediate()})));
@@ -1472,5 +1478,261 @@ mod is05 {
             *lines.last().unwrap(),
             "a=source-filter: incl IN IP4 239.69.9.9 192.0.2.21"
         );
+    }
+
+    // ---- A Receiver given transport parameters and no transport file. ----
+
+    const SENDER: &str = "8d1d7b7c-0b3c-4d63-9f2c-6f9d5a0e1b11";
+
+    /// A registry that knows one Sender's transport file (or says why not), and notes whether
+    /// it was asked with the core's lock held.
+    struct FakeRegistry {
+        answer: Result<String, String>,
+        core: Shared,
+        calls: std::sync::atomic::AtomicUsize,
+        asked_locked: std::sync::atomic::AtomicBool,
+        asked_for: Mutex<Vec<Uuid>>,
+    }
+
+    impl FakeRegistry {
+        fn new(n: &Node, answer: Result<&str, &str>) -> Arc<FakeRegistry> {
+            Arc::new(FakeRegistry {
+                answer: answer.map(str::to_string).map_err(str::to_string),
+                core: n.core.clone(),
+                calls: Default::default(),
+                asked_locked: Default::default(),
+                asked_for: Default::default(),
+            })
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl FindTransportFile for FakeRegistry {
+        fn sender_sdp(&self, sender: Uuid) -> Result<String, String> {
+            use std::sync::atomic::Ordering::SeqCst;
+            self.calls.fetch_add(1, SeqCst);
+            if self.core.try_lock().is_err() {
+                self.asked_locked.store(true, SeqCst);
+            }
+            self.asked_for.lock().unwrap().push(sender);
+            self.answer.clone()
+        }
+    }
+
+    fn sighted(c: &mut crate::core::Core, sdp: &str, key: &str) {
+        let stream = anyway_stream_proto::sdp::Sdp::parse(sdp).unwrap().streams()[0].clone();
+        c.found(
+            0,
+            1_500,
+            crate::resolve::Sighting {
+                stream,
+                key: key.into(),
+                identity: None,
+                second: None,
+            },
+        );
+    }
+
+    fn params_only(sender: Option<&str>, leg: Value) -> Value {
+        json!({"sender_id": sender, "master_enable": true, "activation": immediate(),
+               "transport_params": [leg]})
+    }
+
+    #[test]
+    fn a_receiver_given_a_sender_id_and_no_sdp_takes_the_senders_file_from_the_registry() {
+        let mut n = Node::new("viareg", 2);
+        let reg = FakeRegistry::new(&n, Ok(DESK));
+        n.find = Some(reg.clone());
+        let rx = n.receiver(0);
+        let (s, body) = n.call(
+            "PATCH",
+            &format!("/x-nmos/connection/v1.1/single/receivers/{rx}/staged"),
+            Some(params_only(
+                Some(SENDER),
+                json!({"multicast_ip": "239.69.1.2", "destination_port": 5004}),
+            )),
+        );
+        assert_eq!(s, 200, "{body}");
+        assert_eq!(reg.calls(), 1);
+        assert_eq!(
+            reg.asked_for.lock().unwrap()[0].to_string(),
+            SENDER,
+            "the Sender named is asked for"
+        );
+        assert!(
+            !reg.asked_locked.load(std::sync::atomic::Ordering::SeqCst),
+            "the registry is asked with the core's lock let go"
+        );
+        {
+            let c = lock(&n.core);
+            let sub = &c.patch().subscriptions[0];
+            assert!(sub.enabled);
+            assert_eq!(sub.name, "Desk A");
+            // The Sender's file as the registry gave it: its source filter kept, though the
+            // staged source_ip was null.
+            assert_eq!(sub.paths[0].sdp.as_deref(), Some(DESK));
+        }
+        let (_, active) = n.call(
+            "GET",
+            &format!("/x-nmos/connection/v1.1/single/receivers/{rx}/active"),
+            None,
+        );
+        assert_eq!(active["sender_id"], SENDER);
+        assert_eq!(active["transport_file"]["data"], DESK);
+        assert_eq!(active["transport_params"][0]["source_ip"], "192.0.2.20");
+    }
+
+    #[test]
+    fn a_registry_file_at_another_group_or_port_is_not_used_and_discovery_is_asked_instead() {
+        let mut n = Node::new("regclash", 2);
+        let reg = FakeRegistry::new(&n, Ok(DESK));
+        n.find = Some(reg.clone());
+        let rx = n.receiver(0);
+        let target = format!("/x-nmos/connection/v1.1/single/receivers/{rx}/staged");
+        let at_other = params_only(
+            Some(SENDER),
+            json!({"multicast_ip": "239.69.9.9", "destination_port": 5004}),
+        );
+        let (s, body) = n.call("PATCH", &target, Some(at_other.clone()));
+        assert_eq!(s, 500, "{body}");
+        let error = body["error"].as_str().unwrap();
+        assert!(error.contains("239.69.9.9:5004"), "{error}");
+        assert!(error.contains("239.69.1.2:5004"), "{error}");
+        assert!(lock(&n.core).patch().subscriptions.is_empty());
+        // The same with the port only.
+        let other_port = params_only(Some(SENDER), json!({"destination_port": 5006}));
+        let (s, body) = n.call("PATCH", &target, Some(other_port));
+        assert_eq!(s, 500, "{body}");
+        assert!(lock(&n.core).patch().subscriptions.is_empty());
+        // A stream found at the group given is taken in its place.
+        let desk_b = DESK
+            .replace("Desk A", "Desk B")
+            .replace("239.69.1.2", "239.69.9.9");
+        sighted(&mut lock(&n.core), &desk_b, "sap 192.0.2.20 2");
+        let (s, body) = n.call("PATCH", &target, Some(at_other));
+        assert_eq!(s, 200, "{body}");
+        let c = lock(&n.core);
+        assert_eq!(c.patch().subscriptions[0].name, "Desk B");
+    }
+
+    #[test]
+    fn a_receiver_given_only_a_group_and_port_takes_the_stream_discovery_found_there() {
+        let mut n = Node::new("viadisc", 2);
+        let rx = n.receiver(0);
+        let target = format!("/x-nmos/connection/v1.2/single/receivers/{rx}/staged");
+        let other = DESK
+            .replace("Desk A", "Desk C")
+            .replace("239.69.1.2", "239.69.7.7");
+        sighted(&mut lock(&n.core), &other, "sap 192.0.2.21 1");
+        sighted(&mut lock(&n.core), DESK, "sap 192.0.2.20 1");
+        // Another port, or another source, at the group: not that stream.
+        for leg in [
+            json!({"multicast_ip": "239.69.1.2", "destination_port": 5006}),
+            json!({"multicast_ip": "239.69.1.2", "source_ip": "192.0.2.99"}),
+        ] {
+            let (s, body) = n.call("PATCH", &target, Some(params_only(None, leg)));
+            assert_eq!(s, 500, "{body}");
+            assert!(lock(&n.core).patch().subscriptions.is_empty());
+        }
+        let (s, body) = n.call(
+            "PATCH",
+            &target,
+            Some(params_only(
+                None,
+                json!({"multicast_ip": "239.69.1.2", "destination_port": 5004,
+                       "source_ip": "192.0.2.20"}),
+            )),
+        );
+        assert_eq!(s, 200, "{body}");
+        let c = lock(&n.core);
+        let sub = &c.patch().subscriptions[0];
+        assert!(sub.enabled);
+        assert_eq!(sub.name, "Desk A");
+        let held = anyway_stream_proto::sdp::Sdp::parse(sub.paths[0].sdp.as_deref().unwrap())
+            .unwrap()
+            .streams()[0]
+            .clone();
+        let found = anyway_stream_proto::sdp::Sdp::parse(DESK)
+            .unwrap()
+            .streams()[0]
+            .clone();
+        assert_eq!(
+            held, found,
+            "the stream as discovery found it: no format assumed"
+        );
+    }
+
+    #[test]
+    fn a_receiver_with_no_file_given_and_none_found_is_500_and_says_where_it_looked() {
+        let mut n = Node::new("nofile", 2);
+        let reg = FakeRegistry::new(&n, Err("Sender not known to the registry"));
+        n.find = Some(reg.clone());
+        let rx = n.receiver(0);
+        let (s, body) = n.call(
+            "PATCH",
+            &format!("/x-nmos/connection/v1.1/single/receivers/{rx}/staged"),
+            Some(params_only(
+                Some(SENDER),
+                json!({"multicast_ip": "239.69.3.3", "destination_port": 5030}),
+            )),
+        );
+        assert_eq!(s, 500, "{body}");
+        let error = body["error"].as_str().unwrap();
+        assert!(
+            error.contains("no transport file was given and none was found for 239.69.3.3:5030"),
+            "{error}"
+        );
+        assert!(
+            error.contains("Sender not known to the registry"),
+            "{error}"
+        );
+        assert_eq!(reg.calls(), 1);
+        // Nothing changed, and no format was guessed.
+        assert!(lock(&n.core).patch().subscriptions.is_empty());
+        n.sync(30);
+        let (_, active) = n.call(
+            "GET",
+            &format!("/x-nmos/connection/v1.1/single/receivers/{rx}/active"),
+            None,
+        );
+        assert_eq!(active["master_enable"], false);
+        assert_eq!(active["transport_file"]["data"], Value::Null);
+    }
+
+    #[test]
+    fn parking_given_parameters_only_asks_no_registry_and_is_still_allowed() {
+        let mut n = Node::new("parknoask", 2);
+        let reg = FakeRegistry::new(&n, Ok(DESK));
+        n.find = Some(reg.clone());
+        let rx = n.receiver(0);
+        let (s, body) = n.call(
+            "PATCH",
+            &format!("/x-nmos/connection/v1.2/single/receivers/{rx}/staged"),
+            Some(json!({"sender_id": SENDER, "master_enable": false, "activation": immediate(),
+                        "transport_params": [{"multicast_ip": "239.69.3.3", "destination_port": 5030}]})),
+        );
+        assert_eq!(s, 200, "{body}");
+        assert_eq!(reg.calls(), 0);
+        assert!(lock(&n.core).patch().subscriptions.is_empty());
+        // A file given, or one held, is used as before: the registry is not asked.
+        let (s, body) = n.call(
+            "PATCH",
+            &format!("/x-nmos/connection/v1.2/single/receivers/{rx}/staged"),
+            Some(
+                json!({"sender_id": SENDER, "master_enable": true, "activation": immediate(),
+                        "transport_file": {"data": DESK, "type": "application/sdp"}}),
+            ),
+        );
+        assert_eq!(s, 200, "{body}");
+        let (s, body) = n.call(
+            "PATCH",
+            &format!("/x-nmos/connection/v1.2/single/receivers/{rx}/staged"),
+            Some(json!({"master_enable": true, "activation": immediate()})),
+        );
+        assert_eq!(s, 200, "{body}");
+        assert_eq!(reg.calls(), 0);
     }
 }

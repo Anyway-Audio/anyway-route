@@ -790,12 +790,14 @@ async fn a_stop_ends_within_its_budget_when_the_registry_does_not_answer_deletes
     let d = Dir::new("hungstop");
     let core = core(&d);
     let (registry, reg_task) = registry_that_hangs_on_delete().await;
+    let query_apis = QueryApis::default();
     let start = Start {
         edits: Default::default(),
         settings: settings(0),
         options: Options::default(),
         registries: vec![registry],
         development: false,
+        query_apis: query_apis.clone(),
     };
     let mut start = start;
     start.settings.address = Ipv4Addr::LOCALHOST;
@@ -805,6 +807,11 @@ async fn a_stop_ends_within_its_budget_when_the_registry_does_not_answer_deletes
         .unwrap();
     let node = running.node.clone();
     until("registered", || lock_node(&node).registrar.is_registered()).await;
+    // Registered: the face may ask the registry's own address for its Query API.
+    until("the Query API known", || {
+        *query_apis.lock().unwrap() == [registry]
+    })
+    .await;
     let began = Instant::now();
     running.stop().await;
     let took = began.elapsed();
@@ -825,6 +832,7 @@ async fn a_running_node_dropped_without_stop_lets_its_port_go() {
         options: Options::default(),
         registries: Vec::new(),
         development: false,
+        query_apis: Default::default(),
     };
     start.settings.address = Ipv4Addr::LOCALHOST;
     let say: Arc<dyn Fn(String) + Send + Sync> = Arc::new(|_| {});
@@ -852,6 +860,7 @@ fn core_face(core: &Shared, settings: &NodeSettings, edits: Arc<AtomicU64>) -> F
             tai: Arc::new(tai_now),
             edits: edits.clone(),
             who: anyway_route::core::nmos::connection::CoreFace::source(peer),
+            find: None,
         })
     })
 }
@@ -921,4 +930,165 @@ async fn a_receiver_is_patched_over_http_and_the_change_is_registered_and_kept()
             .active
     );
     task.abort();
+}
+
+// ---- The Query API: a Sender's transport file for a Receiver given none. ----
+
+const SENDER: &str = "8d1d7b7c-0b3c-4d63-9f2c-6f9d5a0e1b11";
+const DESK_SDP: &str = "v=0\r\no=- 1 1 IN IP4 192.0.2.20\r\ns=Desk A\r\nc=IN IP4 239.69.1.2/32\r\nt=0 0\r\nm=audio 5004 RTP/AVP 98\r\na=rtpmap:98 L24/48000/2\r\na=ptime:1\r\na=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-12-34-56:0\r\na=mediaclk:direct=0\r\n";
+
+/// A blocking HTTP server on loopback: each request's path is noted and answered by `answer`
+/// (the whole answer, head and body; none: the connection is held open, unanswered).
+fn fake_http(
+    answer: impl Fn(&str, u16) -> Option<String> + Send + 'static,
+) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let at = l.local_addr().unwrap();
+    let paths: Arc<Mutex<Vec<String>>> = Default::default();
+    let seen = paths.clone();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for s in l.incoming() {
+            let Ok(mut s) = s else { return };
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                match s.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                }
+            }
+            let text = String::from_utf8_lossy(&buf).to_string();
+            let path = text.split(' ').nth(1).unwrap_or("").to_string();
+            seen.lock().unwrap().push(path.clone());
+            match answer(&path, at.port()) {
+                Some(a) => {
+                    let _ = s.write_all(a.as_bytes());
+                }
+                None => held.push(s),
+            }
+        }
+    });
+    (at, paths)
+}
+
+fn ok_json(body: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+fn chunked(body: &str) -> String {
+    let (a, b) = body.split_at(body.len() / 2);
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/sdp\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{a}\r\n{:x}\r\n{b}\r\n0\r\n\r\n",
+        a.len(),
+        b.len()
+    )
+}
+
+fn sender_json(port: u16) -> String {
+    serde_json::json!({
+        "id": SENDER,
+        "transport": "urn:x-nmos:transport:rtp.mcast",
+        "manifest_href": format!("http://127.0.0.1:{port}/x-nmos/connection/v1.1/single/senders/{SENDER}/transportfile"),
+    })
+    .to_string()
+}
+
+fn soon() -> Instant {
+    Instant::now() + Duration::from_secs(2)
+}
+
+#[test]
+fn a_senders_transport_file_is_read_through_the_query_api_and_its_manifest_href() {
+    let (at, paths) = fake_http(|path, port| {
+        if path == format!("/x-nmos/query/v1.3/senders/{SENDER}") {
+            Some(ok_json(&sender_json(port)))
+        } else if path.ends_with("/transportfile") {
+            Some(chunked(DESK_SDP))
+        } else {
+            Some("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".into())
+        }
+    });
+    let sender: Uuid = SENDER.parse().unwrap();
+    let sdp = query_sender_sdp(&[at], sender, soon()).unwrap();
+    assert_eq!(sdp, DESK_SDP);
+    assert_eq!(
+        *paths.lock().unwrap(),
+        [
+            format!("/x-nmos/query/v1.3/senders/{SENDER}"),
+            format!("/x-nmos/connection/v1.1/single/senders/{SENDER}/transportfile"),
+        ]
+    );
+}
+
+#[test]
+fn the_query_apis_tried_are_those_found_on_the_registrys_host_then_the_registry_itself() {
+    let registry: SocketAddr = "192.0.2.40:8010".parse().unwrap();
+    let found: Vec<SocketAddr> = vec![
+        "192.0.2.41:8011".parse().unwrap(),
+        "192.0.2.40:8020".parse().unwrap(),
+        "192.0.2.40:8010".parse().unwrap(),
+    ];
+    // Another host's is not this registry's; the registry's own address comes last, once.
+    let want: Vec<SocketAddr> = vec!["192.0.2.40:8020".parse().unwrap(), registry];
+    assert_eq!(query_candidates(registry, found.iter().copied()), want);
+    assert_eq!(query_candidates(registry, std::iter::empty()), [registry]);
+    // One that does not answer is passed over for the next.
+    let closed = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let (at, _) = fake_http(|path, port| {
+        Some(if path.starts_with("/x-nmos/query/") {
+            ok_json(&sender_json(port))
+        } else {
+            chunked(DESK_SDP)
+        })
+    });
+    let sdp = query_sender_sdp(&[closed, at], SENDER.parse().unwrap(), soon()).unwrap();
+    assert_eq!(sdp, DESK_SDP);
+}
+
+#[test]
+fn a_sender_unknown_or_without_a_manifest_or_a_silent_registry_is_an_error_within_the_wait() {
+    let sender: Uuid = SENDER.parse().unwrap();
+    let (unknown, _) =
+        fake_http(|_, _| Some("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".into()));
+    let e = query_sender_sdp(&[unknown], sender, soon()).unwrap_err();
+    assert!(e.contains("404"), "{e}");
+    let (no_manifest, _) = fake_http(|_, _| {
+        Some(ok_json(
+            &serde_json::json!({"id": SENDER, "transport": "urn:x-nmos:transport:rtp", "manifest_href": null})
+                .to_string(),
+        ))
+    });
+    let e = query_sender_sdp(&[no_manifest], sender, soon()).unwrap_err();
+    assert!(e.contains("manifest_href"), "{e}");
+    let (silent, _) = fake_http(|_, _| None);
+    let began = Instant::now();
+    let e = query_sender_sdp(
+        &[silent],
+        sender,
+        Instant::now() + Duration::from_millis(300),
+    )
+    .unwrap_err();
+    assert!(
+        began.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        began.elapsed()
+    );
+    assert!(e.contains("in time"), "{e}");
+    // Not registered: nothing is asked.
+    let finder = RegistryFinder {
+        apis: Default::default(),
+        wait: QUERY_WAIT,
+    };
+    use anyway_route::core::nmos::connection::FindTransportFile;
+    let e = finder.sender_sdp(sender).unwrap_err();
+    assert!(e.contains("not registered"), "{e}");
+    assert!(QUERY_WAIT <= Duration::from_secs(2));
 }

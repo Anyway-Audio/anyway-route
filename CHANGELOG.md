@@ -11,6 +11,14 @@ listed at its end.
 
 ### Fixed (NMOS, from a test against a real registry)
 
+- **Changed: an IS-05 Receiver enabled with transport parameters and no transport file looks
+  for the file** instead of refusing with 400. With a `sender_id`, while registered, the
+  Sender's `manifest_href` is read through the registry's Query API (at most 2 s, used only if
+  the stream is at the group and port given); else the stream discovery holds at the group,
+  port and source given. If neither has one, the answer is 500 (IS-05's code for a failure not
+  caused by the request), saying where it looked; no format is assumed. Parking with
+  parameters only is allowed as before. See docs/nmos.md.
+
 - **An IS-05 activation of a Sender answers once its send has reopened**, so the transport file
   read right after it is the new one. It answered at once, and the transport file was 404 for
   the tens of milliseconds the send took to open again (AMWA nmos-testing IS-05-01 test_25 and

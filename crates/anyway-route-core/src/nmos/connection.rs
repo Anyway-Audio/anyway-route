@@ -13,7 +13,12 @@
 //!   leg is shown, not applied. With no transport file, the SDP of the subscription already
 //!   there is used; with none there, a Receiver can be parked (`master_enable` false: IS-05's
 //!   parameters are kept and shown; parked with a transport file, a disabled subscription keeps
-//!   it) but not enabled (400: the engine needs the stream's format). A one-channel stream takes
+//!   it). Enabled with no transport file and none held, the file is looked for (see
+//!   [`FindTransportFile`]): the `sender_id`'s, from the registry this node is registered with,
+//!   used only if it agrees with the group, port and source given; else the stream discovery
+//!   (SAP, RAVENNA) holds at the group, port and source given. If neither has one, the
+//!   activation is refused with 500 (IS-05: a failure not caused by the schema or the
+//!   constraints) and nothing changes: no format is assumed. A one-channel stream takes
 //!   the pair's first output only. An activation is one edit of the patch: all of it or none.
 //!   `master_enable` false disables the subscription (or, if it also feeds other outputs, takes
 //!   this pair's outputs from it).
@@ -568,8 +573,11 @@ pub fn activate_receiver(
             Some(s) => core
                 .set_enabled(now_ms, unix_ms, s.id, true)
                 .map_err(refused),
-            None => Err(NmosError::bad_request(
-                "nothing is received here yet: a transport file (SDP) is needed",
+            // The face looks for a file first (`CoreFace::find_file`); this is reached only
+            // when the subscription it saw went meanwhile. Not the schema's or the
+            // constraints' fault: 500.
+            None => Err(NmosError::internal(
+                "nothing is received here yet and no transport file was given",
             )),
         };
     };
@@ -627,6 +635,95 @@ pub fn activate_receiver(
     }
 }
 
+/// Where a Receiver enabled with transport parameters and no transport file (and none held)
+/// looks for one before discovery: the registry this node is registered with. The engine's
+/// program gives one; with none, only discovery is asked.
+pub trait FindTransportFile: Send + Sync {
+    /// The transport file (an SDP) of the NMOS Sender `sender`, as its `manifest_href` gives it,
+    /// read through the registry's Query API; or why there is none (not registered, the Sender
+    /// not known, no answer in time). Called with the core's lock let go; the implementation
+    /// bounds its time (the caller holds the NMOS node's lock throughout).
+    fn sender_sdp(&self, sender: Uuid) -> Result<String, String>;
+}
+
+/// What a Receiver given no transport file asks for, from its first leg: what was given, not
+/// null or `auto`.
+#[derive(Clone, Copy, Debug, Default)]
+struct Wanted {
+    group: Option<Ipv4Addr>,
+    port: Option<u16>,
+    source: Option<Ipv4Addr>,
+}
+
+impl Wanted {
+    fn of(leg: Option<&ReceiverLeg>) -> Wanted {
+        let v4 = |a: Option<Option<IpAddr>>| match a {
+            Some(Some(IpAddr::V4(a))) => Some(a),
+            _ => None,
+        };
+        Wanted {
+            group: leg.and_then(|l| v4(l.multicast_ip)),
+            port: leg.and_then(|l| match l.destination_port {
+                Some(PortOrAuto::Port(p)) => Some(p),
+                _ => None,
+            }),
+            source: leg.and_then(|l| v4(l.source_ip)),
+        }
+    }
+
+    /// Where it was looked for: `239.69.3.3:5030`, `239.69.3.3 (any port)`, `port 5030`.
+    fn place(&self) -> String {
+        let at = match (self.group, self.port) {
+            (Some(g), Some(p)) => format!("{g}:{p}"),
+            (Some(g), None) => format!("{g} (any port)"),
+            (None, Some(p)) => format!("port {p}"),
+            (None, None) => "any group and port".into(),
+        };
+        match self.source {
+            Some(a) => format!("{at} from {a}"),
+            None => at,
+        }
+    }
+
+    /// Where the stream is, if it is not where the leg asks: a group, port or source filter
+    /// that differs from one given.
+    fn clash(&self, s: &StreamInfo) -> Option<String> {
+        let group = self.group.is_some_and(|g| g != s.destination);
+        let port = self.port.is_some_and(|p| p != s.port);
+        let source = self
+            .source
+            .is_some_and(|a| s.source.is_some_and(|f| f != a));
+        (group || port || source).then(|| {
+            let from = s.source.map(|a| format!(" from {a}")).unwrap_or_default();
+            format!("{}:{}{from}", s.destination, s.port)
+        })
+    }
+}
+
+/// The parameters with a transport file found for them: the first leg's null and `auto`
+/// fields filled from it, as a transport file given in the request fills them, so only what
+/// was given is written into it.
+fn with_found(params: &ReceiverStaged, sdp: String, s: &StreamInfo) -> ReceiverStaged {
+    let mut p = params.clone();
+    p.transport_file = TransportFile::sdp(sdp);
+    if let Some(leg) = p.transport_params.first_mut() {
+        if !matches!(leg.multicast_ip, Some(Some(_))) {
+            leg.multicast_ip = Some(
+                s.destination
+                    .is_multicast()
+                    .then_some(IpAddr::V4(s.destination)),
+            );
+        }
+        if !matches!(leg.source_ip, Some(Some(_))) {
+            leg.source_ip = Some(s.source.map(IpAddr::V4));
+        }
+        if !matches!(leg.destination_port, Some(PortOrAuto::Port(_))) {
+            leg.destination_port = Some(PortOrAuto::Port(s.port));
+        }
+    }
+    p
+}
+
 /// Applies a Sender's parameters in one edit: its destination (`auto`: the one it has), and
 /// enabled or not.
 pub fn activate_sender(
@@ -670,6 +767,9 @@ pub struct CoreFace {
     pub edits: Arc<AtomicU64>,
     /// Who the history names: NMOS, and the peer (none for a scheduled activation).
     pub who: FaceSource,
+    /// The registry asked for a Sender's transport file (see [`FindTransportFile`]); none:
+    /// discovery only.
+    pub find: Option<Arc<dyn FindTransportFile>>,
 }
 
 impl CoreFace {
@@ -694,6 +794,64 @@ impl CoreFace {
     fn first_of(&self, core: &Core, id: Uuid) -> Option<u16> {
         let ids = ids(core);
         receiver_firsts(core.patch().outputs.len()).find(|&f| receiver_id(&ids, f) == id)
+    }
+
+    /// For a Receiver enabled with no transport file and none held: the parameters with one
+    /// found (see the module's notes), or 500 saying where it was looked for. None: nothing
+    /// to find (parked, a file given, or a subscription held). The registry is asked with the
+    /// core's lock let go; a change made meanwhile is met by the activation, which takes the
+    /// lock again and uses the file found as a file given.
+    fn find_file(
+        &self,
+        id: Uuid,
+        params: &ReceiverStaged,
+    ) -> Result<Option<ReceiverStaged>, NmosError> {
+        if !params.master_enable || params.transport_file.data.is_some() {
+            return Ok(None);
+        }
+        {
+            let c = lock(&self.core);
+            let first = self
+                .first_of(&c, id)
+                .ok_or_else(|| NmosError::not_found("no such Receiver"))?;
+            if held_by(c.patch(), first).is_some() {
+                return Ok(None);
+            }
+        }
+        let want = Wanted::of(params.transport_params.first());
+        let mut why = Vec::new();
+        if let (Some(sender), Some(find)) = (params.sender_id, &self.find) {
+            match find.sender_sdp(sender).map(|sdp| (first_stream(&sdp), sdp)) {
+                Ok((Some(s), sdp)) => match want.clash(&s) {
+                    None => return Ok(Some(with_found(params, sdp, &s))),
+                    // The Sender is not where the parameters say: one of the two is wrong,
+                    // and which cannot be told, so its format is not used for another stream.
+                    Some(at) => why.push(format!(
+                        "the registry's transport file for Sender {sender} is for {at}, not {} as given",
+                        want.place()
+                    )),
+                },
+                Ok((None, _)) => why.push(format!(
+                    "the registry's transport file for Sender {sender} is not an SDP the engine reads"
+                )),
+                Err(e) => why.push(format!("Sender {sender}: {e}")),
+            }
+        }
+        match want.group {
+            Some(g) => {
+                let found = lock(&self.core).sighted_at(g, want.port, want.source);
+                if let Some(s) = found {
+                    return Ok(Some(with_found(params, s.to_sdp(), &s)));
+                }
+                why.push("discovery (SAP, RAVENNA) holds no stream there".into());
+            }
+            None => why.push("no multicast_ip was given to look for a stream at".into()),
+        }
+        Err(NmosError::internal(format!(
+            "no transport file was given and none was found for {}: {}",
+            want.place(),
+            why.join("; ")
+        )))
     }
 }
 
@@ -788,6 +946,8 @@ impl Face for CoreFace {
         params: &ReceiverStaged,
         _due: TaiTime,
     ) -> Result<Applied<ReceiverStaged>, NmosError> {
+        let found = self.find_file(id, params)?;
+        let params = found.as_ref().unwrap_or(params);
         let now = (self.now)();
         let result = {
             let mut c = lock(&self.core);
