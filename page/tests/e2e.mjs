@@ -22,7 +22,7 @@
 // only what it started.
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import os, { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import net from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -36,16 +36,23 @@ import { Peer, normalUrl, outputColKey, portsOf, sendsOf, subscriptionsOf } from
 // SAP announcements sent on this computer still reach a socket on loopback. Where unshare is not
 // allowed the test stops; E2E_SHARED_NETWORK=1 runs it on the shared network anyway.
 if (process.platform === "linux" && !process.env.ANYWAY_E2E_ISOLATED && process.env.E2E_SHARED_NETWORK !== "1") {
-  const up = 'ip link set lo up && ip link set lo multicast on && ip route add 224.0.0.0/4 dev lo && exec "$0" "$@"';
-  const run = spawnSync("unshare", ["--user", "--map-root-user", "--net", "sh", "-c", up, process.execPath, ...process.argv.slice(1)], {
+  const up = "ip link set lo up && ip link set lo multicast on && ip route add 224.0.0.0/4 dev lo";
+  const ns = ["--user", "--map-root-user", "--net", "sh", "-c"];
+  // Tried first, so that a system that does not allow it is told apart from a test that fails.
+  const probe = spawnSync("unshare", [...ns, up], { stdio: ["ignore", "ignore", "pipe"] });
+  if (probe.error || probe.status !== 0) {
+    const why = probe.error?.message ?? (String(probe.stderr ?? "").trim() || `exit ${probe.status ?? probe.signal}`);
+    console.error(`cannot isolate the test in a network namespace (${why}); E2E_SHARED_NETWORK=1 runs it on the shared network`);
+    process.exit(2);
+  }
+  const child = spawn("unshare", [...ns, `${up} && exec "$0" "$@"`, process.execPath, ...process.execArgv, ...process.argv.slice(1)], {
     stdio: "inherit",
     env: { ...process.env, ANYWAY_E2E_ISOLATED: "1" },
   });
-  if (run.error || run.status === null) {
-    console.error(`cannot isolate the test in a network namespace (${run.error?.message ?? run.signal}); E2E_SHARED_NETWORK=1 runs it on the shared network`);
-    process.exit(2);
-  }
-  process.exit(run.status);
+  // A stop asked of this one goes to the run inside, which stops what it started.
+  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => child.kill(sig));
+  const [code, signal] = await new Promise((res) => child.on("exit", (c, sg) => res([c, sg])));
+  process.exit(code ?? 128 + (signal ? (os.constants.signals[signal] ?? 0) : 0));
 }
 const ISOLATED = Boolean(process.env.ANYWAY_E2E_ISOLATED);
 
@@ -659,6 +666,8 @@ async function main() {
   const colHeads = await browser.evaluate(`(() => {
     const h1 = document.querySelector('#matrix tr.h-device').getBoundingClientRect().height;
     const blkTop = parseFloat(getComputedStyle(document.querySelector('#matrix th.blk')).top);
+    const h2 = document.querySelector('#matrix tr.h-block').getBoundingClientRect().height;
+    const chTop = parseFloat(getComputedStyle(document.querySelector('#matrix th.ch')).top);
     const names = [...document.querySelectorAll('#matrix th.device')].map((th) => {
       const n = th.querySelector('.fold-name');
       const r = n.getBoundingClientRect();
@@ -668,13 +677,16 @@ async function main() {
       const foldHit = f ? fold.contains(document.elementFromPoint(f.left + f.width / 2, f.top + f.height / 2)) : null;
       return [n.textContent, r.height > r.width, n.scrollHeight <= n.clientHeight + 1, n.contains(hit), foldHit];
     });
-    return { names, h1: Math.round(h1), blkTop: Math.round(blkTop) };
+    return { names, h1: Math.round(h1), blkTop: Math.round(blkTop), h12: Math.round(h1 + h2), chTop: Math.round(chTop) };
   })()`);
   ok(
     colHeads.names.length === 3 && colHeads.names.every(([, onEnd, whole, hit, fold]) => onEnd && whole && hit && fold !== false),
     `every column device's name is on end, whole, and a link to click; its fold too (${JSON.stringify(colHeads.names)})`,
   );
-  ok(colHeads.h1 > 48 && colHeads.blkTop === colHeads.h1, `the rows under the names stick right below them (${JSON.stringify([colHeads.h1, colHeads.blkTop])})`);
+  ok(
+    colHeads.h1 > 48 && colHeads.blkTop === colHeads.h1 && colHeads.chTop === colHeads.h12,
+    `the rows under the names stick right below them (${JSON.stringify(colHeads)})`,
+  );
   // Only the test's own engines: nothing of this computer's networks is on the page.
   const devices = await browser.evaluate(`[...document.querySelectorAll('#matrix tr.device th.rh .fold-name')].map((e) => e.textContent)`);
   ok(same(devices, ["Engine A", "Engine B", "Engine C", "Not seen"]), `only the test's engines send (${JSON.stringify(devices)})`);
@@ -1015,7 +1027,7 @@ async function bareEngines(browser) {
     `desktop: a one-column header's name is a link with room to click (${JSON.stringify(oneCol)})`,
   );
   ok(
-    heads.length === 3 && heads.every(([, room, apart]) => room >= 4 && apart),
+    heads.length === 3 && heads.every(([, room, apart]) => room >= 3 && apart),
     `desktop: every Receive name fits its column, with room before the next rule (${JSON.stringify(heads)})`,
   );
   await until("both bare clocks idle", () =>

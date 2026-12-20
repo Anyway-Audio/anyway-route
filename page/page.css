@@ -281,8 +281,10 @@ table {
   text-decoration: line-through;
 }
 
-.matrix th.device.busy .fold-name::after {
-  content: " …";
+/* Busy: the name greys (its title says what is under way); a mark added to it would lengthen it,
+   and the row with it. */
+.matrix th.device.busy .fold-name {
+  color: var(--mute);
 }
 
 .matrix th.blk {
