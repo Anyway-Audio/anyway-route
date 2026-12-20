@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! `anyway-route run --no-announce` announces nothing on multicast DNS: no DNS-SD, no NMOS
-//! advertisement, and no RAVENNA listing of its sends. Where the system lists a process's
-//! sockets (Linux), the program never holds one on UDP 5353 while its default send is open.
-//! Loopback only, no privilege.
+//! `anyway-route run --discovery sap` keeps off multicast DNS altogether: no RAVENNA browse
+//! (streams are looked for over SAP alone), no RAVENNA listing of its sends, no DNS-SD and no
+//! NMOS advertisement. Where the system lists a process's sockets (Linux), the program never
+//! holds one on UDP 5353 while its default send is open. Loopback only, no privilege.
+//!
+//! `--no-announce` alone lists nothing but still browses for RAVENNA sessions, so it opens
+//! UDP 5353; that it lists nothing is proved without a socket on it, by `listing_for`'s unit
+//! test in src/main.rs.
 
 use std::io::BufRead;
 use std::process::{Command, Stdio};
@@ -65,7 +69,7 @@ fn udp_ports_of(pid: u32) -> Vec<u16> {
 }
 
 #[test]
-fn no_announce_lists_no_send_and_holds_no_multicast_dns_socket() {
+fn discovery_sap_lists_no_send_and_holds_no_multicast_dns_socket() {
     let state =
         std::env::temp_dir().join(format!("anyway-route-no-announce-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&state);
@@ -74,7 +78,7 @@ fn no_announce_lists_no_send_and_holds_no_multicast_dns_socket() {
     let ws_port = free_port(port);
     let mut child = Command::new(env!("CARGO_BIN_EXE_anyway-route"))
         .arg("run")
-        .args(["--interface", "127.0.0.1", "--no-announce", "--no-web"])
+        .args(["--interface", "127.0.0.1", "--discovery", "sap", "--no-web"])
         .args(["--card", "null", "--ptp", "never", "--domain", "123"])
         .args([
             "--port",
@@ -134,8 +138,16 @@ fn no_announce_lists_no_send_and_holds_no_multicast_dns_socket() {
     );
     assert!(
         all.contains(
-            "sends are announced over SAP only, not listed the RAVENNA way (--no-announce)"
+            "sends are announced over SAP only, not listed the RAVENNA way (--discovery sap)"
         ),
+        "{all}"
+    );
+    assert!(
+        all.contains("DNS-SD: not announced, not browsing (--discovery sap)"),
+        "{all}"
+    );
+    assert!(
+        all.contains("RAVENNA sessions are not looked for: SAP only"),
         "{all}"
     );
     assert!(

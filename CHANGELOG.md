@@ -22,9 +22,11 @@ listed at its end.
   DNS responder, the AES70 announcements' (one responder per engine). A send that cannot be
   listed is still announced over SAP, and the engine says why once; on every interface
   (`--interface 0.0.0.0`) sends are not listed, and that is said.
-- **Changed: `--no-announce` keeps the engine off multicast DNS altogether**: besides DNS-SD and
-  NMOS, its sends are not listed, and streams are looked for over SAP only (no RAVENNA
-  sessions), so UDP 5353 is not opened.
+- **`--no-announce` also leaves the sends unlisted.** It still looks for RAVENNA sessions.
+- **Added: `--discovery sap`** (values `all`, the default, and `sap`): streams are looked for over
+  SAP only, and the engine keeps off multicast DNS altogether, so UDP 5353 is never opened: no
+  RAVENNA sessions found, no sends listed, no DNS-SD, no NMOS registries looked for by DNS-SD.
+  For a small or quiet network, and for the tests, which all run with it.
 - **A subscription with no description says `missing: not announced yet; still looking`**
   while no stream of its name is announced, in place of a bare `missing`. It keeps looking for
   as long as it is enabled, and joins the first sighting, however late.

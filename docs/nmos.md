@@ -22,6 +22,7 @@ anyway-route run --interface en0 --nmos 3300       # another port
 | `--nmos-allow-origin ORIGIN` | Let the browser page of this origin use the APIs. `*` lets every page in: said at start, not for production. Repeatable. |
 | `--nmos-dev` | Also use registries that announce a development priority (`pri` 100 and over). |
 | `--no-announce` | No DNS-SD for NMOS either: only the registries given with `--nmos-registry` are used, and no peer-to-peer advertisement. |
+| `--discovery sap` | The same for NMOS (nothing on multicast DNS at all). |
 
 What NMOS does is said in the engine's history, each line starting `NMOS:`: the node's ID and
 address, each registry found, skipped (and why), registered with, failed; the peer-to-peer

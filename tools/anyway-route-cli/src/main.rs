@@ -93,6 +93,16 @@ enum CardArg {
     Null,
 }
 
+/// `--discovery`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+enum DiscoveryArg {
+    /// SAP and RAVENNA (multicast DNS), as always.
+    #[default]
+    All,
+    /// SAP only; nothing on multicast DNS.
+    Sap,
+}
+
 /// `--ptp`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 enum PtpArg {
@@ -266,11 +276,19 @@ struct Run {
     #[arg(long, requires = "nmos")]
     nmos_dev: bool,
     /// Do not announce the engine by DNS-SD (multicast DNS), nor browse for the other AES70
-    /// devices on the network (nor, with --nmos, for NMOS registries); its sends are not listed
-    /// the RAVENNA way, and streams are looked for over SAP only (no RAVENNA sessions): nothing
-    /// is sent to, or heard on, multicast DNS
+    /// devices on the network (nor, with --nmos, for NMOS registries), and do not list its sends
+    /// the RAVENNA way. Streams are still looked for, RAVENNA sessions included (see
+    /// --discovery)
     #[arg(long)]
     no_announce: bool,
+    /// How streams are looked for. `all`: SAP announcements, and RAVENNA sessions over multicast
+    /// DNS. `sap`: SAP announcements only, and nothing on multicast DNS at all (UDP 5353 is
+    /// never opened): no RAVENNA sessions found, no sends listed the RAVENNA way, no DNS-SD
+    /// (as --no-announce), no NMOS registries looked for by DNS-SD. For a small or quiet
+    /// network, and for tests. With --dns-server, which uses no multicast, it changes nothing
+    /// but the DNS-SD and the listing
+    #[arg(long, value_enum, default_value_t = DiscoveryArg::All)]
+    discovery: DiscoveryArg,
     /// The engine's name, for a new patch [default: the computer's name, as the default send's]
     #[arg(long)]
     name: Option<String>,
@@ -1293,15 +1311,15 @@ fn page_url(web: Option<SocketAddr>) -> String {
         .unwrap_or_default()
 }
 
-/// The device core's TXT keys of this engine: its device ID and capability bits as
-/// GetDeviceInfo gives them, its state bits, and its firmware version (`major.minor.build`).
 /// The listing of the sends the RAVENNA way, or why there is none (a line to say once). None
-/// with `--no-announce`, which announces nothing on multicast DNS. On `shared`, the engine's own
+/// with `--no-announce`, which announces nothing on multicast DNS, and with `--discovery sap`,
+/// which keeps the engine off multicast DNS altogether. On `shared`, the engine's own
 /// multicast DNS; on loopback, which that one leaves out, on one of its own on loopback only.
 /// None on every interface (`--interface 0.0.0.0`): the describe server listens on one address,
 /// and a listing on every interface would point at it from interfaces it does not serve.
 fn listing_for(
     no_announce: bool,
+    discovery: DiscoveryArg,
     address: Ipv4Addr,
     shared: Option<nmos::Mdns>,
 ) -> Result<anyway_route::listing::Listing, String> {
@@ -1309,6 +1327,9 @@ fn listing_for(
     const SAP_ONLY: &str = "sends are announced over SAP only, not listed the RAVENNA way";
     if no_announce {
         return Err(format!("{SAP_ONLY} (--no-announce)"));
+    }
+    if discovery == DiscoveryArg::Sap {
+        return Err(format!("{SAP_ONLY} (--discovery sap)"));
     }
     if address.is_unspecified() {
         return Err(format!(
@@ -1327,6 +1348,8 @@ fn listing_for(
     listing.map_err(|e| format!("{SAP_ONLY}: {e}"))
 }
 
+/// The device core's TXT keys of this engine: its device ID and capability bits as
+/// GetDeviceInfo gives them, its state bits, and its firmware version (`major.minor.build`).
 fn anyway_keys(core: &anyway_route::core::core::Core) -> dnssd::AnywayKeys {
     let identity = core.identity();
     dnssd::AnywayKeys::new(
@@ -1988,8 +2011,15 @@ async fn start_nmos(
     // Multicast DNS for NMOS: the engine's own (the AES70 announcements'), so one responder
     // runs; on loopback, which that one leaves out, or when it did not start, one of its own on
     // the --interface only.
-    let mdns = if run.no_announce {
-        lines.push("NMOS: registries not looked for by DNS-SD, no peer-to-peer advertisement (--no-announce)".into());
+    let mdns = if run.no_announce || run.discovery == DiscoveryArg::Sap {
+        let why = if run.no_announce {
+            "--no-announce"
+        } else {
+            "--discovery sap"
+        };
+        lines.push(format!(
+            "NMOS: registries not looked for by DNS-SD, no peer-to-peer advertisement ({why})"
+        ));
         None
     } else if let Some(m) = shared_mdns.filter(|_| !address.is_loopback()) {
         Some(m)
@@ -2134,8 +2164,13 @@ fn session(
         }
     }
     // Declared before the runtime, so dropped after it, on every way out of `run`.
-    let dnssd = if run.no_announce {
-        described.push("DNS-SD: not announced, not browsing (--no-announce)".to_string());
+    let dnssd = if run.no_announce || run.discovery == DiscoveryArg::Sap {
+        let why = if run.no_announce {
+            "--no-announce"
+        } else {
+            "--discovery sap"
+        };
+        described.push(format!("DNS-SD: not announced, not browsing ({why})"));
         None
     } else {
         let say: dnssd::Say = {
@@ -2327,7 +2362,7 @@ fn session(
         // not at its next SAP announcement (up to 30 s on). On the engine's own multicast DNS
         // (the AES70 announcements'), so one responder runs, as for NMOS.
         let shared = dnssd.as_ref().map(|d| d.engine.mdns().clone());
-        match listing_for(run.no_announce, address, shared) {
+        match listing_for(run.no_announce, run.discovery, address, shared) {
             Ok(listing) => sends.set_listing(listing),
             Err(why) => lock(&core).say(clock.now().1, 0, why),
         }
@@ -2352,9 +2387,10 @@ fn session(
             EngineOptions {
                 interface: address,
                 lookup: run.lookup(),
-                // --no-announce: nothing on multicast DNS, so SAP alone (no RAVENNA browse).
-                discovery: (run.no_announce && matches!(run.lookup(), Lookup::Multicast))
-                    .then(anyway_route::discover::SapOnly::starter),
+                // --discovery sap: nothing on multicast DNS, so SAP alone (no RAVENNA browse).
+                discovery: (run.discovery == DiscoveryArg::Sap
+                    && matches!(run.lookup(), Lookup::Multicast))
+                .then(anyway_route::discover::SapOnly::starter),
                 tick_ms: 50,
                 clock,
                 sends: run.send_rules(),
@@ -2490,12 +2526,23 @@ mod tests {
 
     #[test]
     fn sends_are_listed_only_when_announcing_and_on_one_address() {
-        let no = listing_for(true, Ipv4Addr::LOCALHOST, None).err().unwrap();
+        let all = DiscoveryArg::All;
+        // --no-announce alone: nothing listed (streams are still looked for).
+        let no = listing_for(true, all, Ipv4Addr::LOCALHOST, None)
+            .err()
+            .unwrap();
         assert_eq!(
             no,
             "sends are announced over SAP only, not listed the RAVENNA way (--no-announce)"
         );
-        let every = listing_for(false, Ipv4Addr::UNSPECIFIED, None)
+        let sap = listing_for(false, DiscoveryArg::Sap, Ipv4Addr::LOCALHOST, None)
+            .err()
+            .unwrap();
+        assert_eq!(
+            sap,
+            "sends are announced over SAP only, not listed the RAVENNA way (--discovery sap)"
+        );
+        let every = listing_for(false, all, Ipv4Addr::UNSPECIFIED, None)
             .err()
             .unwrap();
         assert!(
@@ -2503,10 +2550,24 @@ mod tests {
             "{every}"
         );
         // A real interface with no engine multicast DNS: none started for the listing alone.
-        let none = listing_for(false, Ipv4Addr::new(192, 0, 2, 1), None)
+        let none = listing_for(false, all, Ipv4Addr::new(192, 0, 2, 1), None)
             .err()
             .unwrap();
         assert!(none.ends_with("multicast DNS did not start"), "{none}");
+    }
+
+    #[test]
+    fn discovery_is_all_unless_sap_is_asked_for() {
+        let Some(Command::Run(run)) = parse(&["run"]).unwrap().command else {
+            panic!("not run");
+        };
+        assert_eq!(run.discovery, DiscoveryArg::All);
+        assert!(!run.no_announce);
+        let Some(Command::Run(sap)) = parse(&["run", "--discovery", "sap"]).unwrap().command else {
+            panic!("not run");
+        };
+        assert_eq!(sap.discovery, DiscoveryArg::Sap);
+        assert!(parse(&["run", "--discovery", "none"]).is_err());
     }
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {

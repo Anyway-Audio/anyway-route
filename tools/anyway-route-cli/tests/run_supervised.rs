@@ -46,6 +46,8 @@ fn an_address_that_does_not_come_is_waited_for_then_an_error() {
         "--wait-interface",
         "1",
         "--no-announce",
+        "--discovery",
+        "sap",
         "--patch",
         patch.to_str().unwrap(),
     ]);
@@ -81,7 +83,13 @@ fn an_address_that_comes_late_is_waited_for_without_an_end_and_said_once() {
         .arg("run")
         .args(["--interface", "late0", "--interfaces-from"])
         .arg(&list)
-        .args(["--no-announce", "--no-web", "--state-dir"])
+        .args([
+            "--no-announce",
+            "--discovery",
+            "sap",
+            "--no-web",
+            "--state-dir",
+        ])
         .arg(&state)
         .stdout(std::process::Stdio::piped())
         .stderr(std::fs::File::create(d.join("stderr")).unwrap())
@@ -138,6 +146,8 @@ fn an_interface_name_with_no_address_is_waited_for_then_an_error() {
         "--wait-interface",
         "1",
         "--no-announce",
+        "--discovery",
+        "sap",
         "--patch",
         patch.to_str().unwrap(),
     ]);
@@ -157,6 +167,8 @@ fn a_pinned_engine_needs_its_patch_file() {
         "--interface",
         "127.0.0.1",
         "--no-announce",
+        "--discovery",
+        "sap",
         "--pinned",
         "--state-dir",
         d.to_str().unwrap(),
@@ -188,6 +200,8 @@ fn a_damaged_patch_file_is_read_from_its_previous_copy_and_said_on_stderr() {
         "--interface",
         "127.0.0.1",
         "--no-announce",
+        "--discovery",
+        "sap",
         "--no-web",
         "--port",
         &port,
@@ -250,7 +264,15 @@ fn an_interface_whose_address_changes_is_followed_and_each_engine_is_let_go() {
         .arg("run")
         .args(["--interface", "test0", "--interfaces-from"])
         .arg(&list)
-        .args(["--no-announce", "--no-web", "--port", &port, "--state-dir"])
+        .args([
+            "--no-announce",
+            "--discovery",
+            "sap",
+            "--no-web",
+            "--port",
+            &port,
+            "--state-dir",
+        ])
         .arg(&state)
         .stdout(std::process::Stdio::piped())
         .stderr(std::fs::File::create(d.join("stderr")).unwrap())
