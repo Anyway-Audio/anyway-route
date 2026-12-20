@@ -216,7 +216,7 @@ dependencies = [
 
 [[package]]
 name = "anyway-route"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "alsa-sys",
  "anyway-control-device",
@@ -229,7 +229,7 @@ dependencies = [
 
 [[package]]
 name = "anyway-route-cli"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "anyway-control-discovery",
  "anyway-control-net",
@@ -247,7 +247,7 @@ dependencies = [
 
 [[package]]
 name = "anyway-route-core"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "anyway-control-client",
  "anyway-control-device",
@@ -265,7 +265,7 @@ dependencies = [
 
 [[package]]
 name = "anyway-route-page"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "anyway-control-web",
 ]
@@ -676,7 +676,7 @@ dependencies = [
 
 [[package]]
 name = "face-on-loopback"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "anyway-route-core",
  "tokio",
