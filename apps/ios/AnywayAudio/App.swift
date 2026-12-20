@@ -7,6 +7,7 @@ import SwiftUI
 struct AnywayAudioApp: App {
     @State private var devices: DevicesModel
     @State private var listen: ListenModel
+    private let browser: Browser
 
     init() {
         let core: RouteCore = FakeCore()
@@ -19,6 +20,8 @@ struct AnywayAudioApp: App {
             listen.listen(row, channel: 1)
         }
         _listen = State(initialValue: listen)
+        browser = Browser(core: core)
+        browser.start()
     }
 
     var body: some Scene {

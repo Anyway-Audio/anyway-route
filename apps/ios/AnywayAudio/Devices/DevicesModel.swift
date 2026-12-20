@@ -45,6 +45,17 @@ final class DevicesModel {
         name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "(no name)" : name
     }
 
+    /// Mirrors the AES70 device at `host`:`port` (one Bonjour does not find: another network,
+    /// say). False, and nothing asked of the core, for no host or a port that is not 1 to 65535.
+    @discardableResult
+    func addAddress(host: String, port: String) -> Bool {
+        let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !host.isEmpty, let port = UInt16(port.trimmingCharacters(in: .whitespaces)), port > 0
+        else { return false }
+        core.addAddress(host: host, port: port)
+        return true
+    }
+
     func pickFeed(device: String, output: UInt16, option: FeedOption?) {
         attempt(device) { () throws(CoreError) in try core.setFeed(device: device, output: output, option: option) }
     }

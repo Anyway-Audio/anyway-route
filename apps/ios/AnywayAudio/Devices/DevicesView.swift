@@ -8,6 +8,7 @@ struct DevicesView: View {
     let model: DevicesModel
     /// Opened at launch with `-open-device <id>` (screenshots and hand checks).
     @State private var path: [String] = UserDefaults.standard.string(forKey: "open-device").map { [$0] } ?? []
+    @State private var adding = false
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -18,6 +19,10 @@ struct DevicesView: View {
             }
             .listStyle(.plain)
             .navigationTitle("Devices")
+            .toolbar {
+                Button("Add by address", systemImage: "plus") { adding = true }
+            }
+            .sheet(isPresented: $adding) { AddAddressView(model: model) }
             .navigationDestination(for: String.self) { id in
                 DeviceDetailView(model: model, id: id)
             }
