@@ -18,7 +18,8 @@
 //! machine's sound card, or PipeWire's own when there is none), and PipeWire converts between
 //! the graph's rate and theirs, 48 kHz. A direction with no channels has no node. Neither is
 //! made the default output or input by WirePlumber on its own ([`SESSION_PRIORITY`]); a
-//! person may choose either.
+//! person may choose either. Both are at unity gain each time they are made: WirePlumber
+//! keeps no volume for them (`state.restore-props = false`).
 //!
 //! The outputs are rendered through a [`Guard`], which holds them back 5 ms (the card's delay is
 //! that much more), so that a feed that breaks off or jumps (a cable pulled or plugged in, a new
@@ -31,7 +32,9 @@
 //! (*engine name*): network to speakers"), which WirePlumber
 //! links to the default sink and which a person can move to another output, as any program's
 //! sound. It goes with the outputs' node (it is taken down first, so it never falls back to
-//! another source). The engine renders once; programs recording the outputs are not affected.
+//! another source). Its capture side is at unity gain as the card's nodes are; its playing
+//! side's volume is a person's, which WirePlumber remembers, 100 % at first.
+//! The engine renders once; programs recording the outputs are not affected.
 //! `anyway-route run --no-speakers` leaves it out.
 //!
 //! Not the card bridge's `PwCard` (anyway-card-bridge): that card drives its graph from the
@@ -144,7 +147,8 @@ fn description(side: Side, name: &str) -> String {
     }
 }
 
-/// The properties of a node: its class, its names, its priority and the cycle it asks for.
+/// The properties of a node: its class, its names, its priority, the cycle it asks for, and
+/// that WirePlumber keeps no volume for it ([`RESTORE_PROPS`]).
 fn node_props(side: Side, name: &str, channels: usize) -> pw::properties::PropertiesBox {
     let (class, node) = match side {
         Side::Outputs => ("Audio/Source", "anyway_route.outputs"),
@@ -164,8 +168,19 @@ fn node_props(side: Side, name: &str, channels: usize) -> pw::properties::Proper
         "node.rate" => format!("1/{RATE}"),
         *pw::keys::NODE_ALWAYS_PROCESS => "true",
         *pw::keys::AUDIO_CHANNELS => channels.to_string(),
+        RESTORE_PROPS => "false",
     }
 }
+
+/// The node property that tells WirePlumber 0.5 (`node/state-stream.lua`) neither to give a
+/// node the volume it remembers for it, nor its default one, nor to remember what a person
+/// sets: the card's nodes are at unity gain (1.0, 0 dB) each time they are made, as a sound
+/// card's digital path is, which is PipeWire's own default. Without it WirePlumber gave the
+/// "to network" sink the volume it remembered for it (on one laptop 40 %, -23.88 dB: every
+/// send was that much quieter). A person may still change it in the sound settings while the
+/// node is there; it is at unity again when the node is made again. (Setting the volume from
+/// here once the node is in the graph does not do instead: WirePlumber sets it later.)
+const RESTORE_PROPS: &str = "state.restore-props";
 
 /// The oldest PipeWire the outputs are played to the speakers on: 0.3.64, the first with
 /// `target.object` (Debian 12 has 0.3.65).
@@ -208,7 +223,9 @@ fn spa_string(words: &str) -> String {
 /// The arguments of PipeWire's loopback module that plays a card of `channels` outputs, named
 /// `name`, to the default sound output: its first two outputs as left and right (its one as
 /// mono). The capture side takes only the card's outputs node, and is never moved to another
-/// source (not at first, not when the node goes).
+/// source (not at first, not when the node goes); WirePlumber keeps no volume for it, so it
+/// copies at unity. The playing side's volume is a person's, as any program's sound is:
+/// WirePlumber gives it its default (100 %) at first and remembers what a person sets.
 fn speakers_args(name: &str, channels: usize) -> String {
     let (capture, playback) = match channels {
         1 => ("[ MONO ]", "[ MONO ]"),
@@ -221,7 +238,7 @@ fn speakers_args(name: &str, channels: usize) -> String {
         "{{ node.description = {description} \
            capture.props = {{ node.name = \"anyway_route.speakers.capture\" \
              target.object = \"anyway_route.outputs\" node.target = \"anyway_route.outputs\" \
-             node.dont-reconnect = true \
+             node.dont-reconnect = true state.restore-props = false \
              node.dont-fallback = true node.dont-move = true stream.dont-remix = true \
              audio.channels = {wide} audio.position = {capture} }} \
            playback.props = {{ node.name = \"{SPEAKERS_NODE}\" media.role = \"Music\" \
@@ -739,6 +756,7 @@ mod tests {
         );
         assert_eq!(source.get("node.nick"), source.get("node.description"));
         for props in [&sink, &source] {
+            assert_eq!(props.get("state.restore-props"), Some("false"));
             assert_eq!(props.get("priority.session"), Some("-1"));
             assert_eq!(props.get("priority.driver"), Some("-1"));
         }
@@ -774,6 +792,14 @@ mod tests {
         );
         assert!(two.contains("node.dont-reconnect = true"), "{two}");
         assert!(two.contains("node.dont-fallback = true"), "{two}");
+        // Only the capture side keeps no volume: the playing side's is a person's.
+        assert_eq!(
+            two.matches("state.restore-props = false").count(),
+            1,
+            "{two}"
+        );
+        let playback = two.split("playback.props").nth(1).unwrap();
+        assert!(!playback.contains("state.restore-props"), "{two}");
         assert!(
             two.contains(&format!("node.name = \"{SPEAKERS_NODE}\"")),
             "{two}"

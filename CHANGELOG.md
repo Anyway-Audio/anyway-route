@@ -9,6 +9,17 @@ listed at its end.
 
 ## Unreleased
 
+### Fixed (the virtual sound card on Linux)
+
+- **The card is at unity gain (100 %, 0 dB) both ways each time it is made.** WirePlumber
+  gave the "to network" sink the volume it remembered for it, 40 % (-23.88 dB) on one laptop,
+  so everything sent was that much quieter (a -20 dBFS tone arrived at -43.88). Both nodes,
+  and the capture side of the speakers' loopback, now carry `state.restore-props = false`:
+  WirePlumber 0.5 neither applies a remembered or default volume to them nor remembers a new
+  one. A person can still turn them down; they are at 100 % again when the card is made again.
+  Nothing to do after upgrading. The speakers' playing side keeps its volume as any program's
+  sound does. See docs/virtual-card.md.
+
 ### Fixed (NMOS, from a test against a real registry)
 
 - **Changed: an IS-05 Receiver enabled with transport parameters and no transport file looks
