@@ -35,8 +35,10 @@ listed at its end.
 ### Changed (the routing page's cells)
 
 - **Every cell of the matrix is a 24 px square, the same in every column.** A device's name
-  wider than its columns widened them before; it is now cut short with "…", and its header's
-  tooltip says it whole. A folded device's row draws its cells square too.
+  wider than its columns widened them before. Device names over the columns now stand on end,
+  as the channels' do (as in Dante Controller and Q-SYS), in full, with the fold under them; a
+  name past 160 px is cut short with "…", and its header's tooltip says it whole. A folded
+  device's row draws its cells square too.
 
 ### Fixed (a computer on one network twice)
 
