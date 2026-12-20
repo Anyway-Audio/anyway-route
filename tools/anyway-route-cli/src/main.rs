@@ -149,6 +149,12 @@ struct Run {
     /// differs (`device` when neither says)
     #[arg(long, value_enum)]
     card: Option<CardArg>,
+    /// With `--card virtual` on Linux, the card's outputs are not also played to the default
+    /// sound output (by default they are, as the sound device played them; a person can move
+    /// that stream, "Anyway Route ... to speakers", to another output). Not saved: only for
+    /// this run
+    #[arg(long)]
+    no_speakers: bool,
     /// Send on a network that is not wired (Wi-Fi, or a link whose kind is not known), on the
     /// engine's own clock, marked high latency. Not saved: only for this run
     #[arg(long)]
@@ -989,10 +995,11 @@ fn card_count(core: &Shared, outputs: bool) -> anyway_route::card::Count {
 
 /// The openers of a virtual card's outputs and inputs, with the counts the patch has at each
 /// open. The system's card where this build has it; else the null card, and that is said.
-fn card_openers(core: &Shared, kind: CardKind) -> (SinkOpener, SourceOpener) {
+fn card_openers(core: &Shared, kind: CardKind, speakers: bool) -> (SinkOpener, SourceOpener) {
     let (outputs, inputs) = (card_count(core, true), card_count(core, false));
     if kind == CardKind::Virtual {
-        if let Some(openers) = system_card_openers(core, outputs.clone(), inputs.clone()) {
+        if let Some(openers) = system_card_openers(core, outputs.clone(), inputs.clone(), speakers)
+        {
             return openers;
         }
         let mut core = lock(core);
@@ -1011,18 +1018,20 @@ fn card_openers(core: &Shared, kind: CardKind) -> (SinkOpener, SourceOpener) {
 const SYSTEM_CARD_MISSING: &str = "the system's virtual sound card is not in this build (on Linux it needs the feature pipewire): the null card runs in its place, heard by nothing";
 
 /// The system's own virtual card, where this build has one: on Linux with the feature
-/// `pipewire`, two PipeWire nodes named after the engine (see anyway_route::pipewire_card).
+/// `pipewire`, two PipeWire nodes named after the engine (see anyway_route::pipewire_card),
+/// the outputs also played to the default sound output with `speakers`.
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 fn system_card_openers(
     core: &Shared,
     outputs: anyway_route::card::Count,
     inputs: anyway_route::card::Count,
+    speakers: bool,
 ) -> Option<(SinkOpener, SourceOpener)> {
     use anyway_route::pipewire_card as pw;
     let named = core.clone();
     let name: pw::Name = Arc::new(move || pw::card_name(&lock(&named).patch().name));
     Some((
-        pw::sink_opener(name.clone(), outputs),
+        pw::sink_opener(name.clone(), outputs, speakers),
         pw::source_opener(name, inputs),
     ))
 }
@@ -1034,8 +1043,63 @@ fn system_card_openers(
     _core: &Shared,
     _outputs: anyway_route::card::Count,
     _inputs: anyway_route::card::Count,
+    _speakers: bool,
 ) -> Option<(SinkOpener, SourceOpener)> {
     None
+}
+
+/// Whether this build's `--card virtual` plays its outputs to the speakers (where it has the
+/// system's card).
+const SYSTEM_CARD_SPEAKERS: bool = cfg!(all(target_os = "linux", feature = "pipewire"));
+
+/// Why a device was not probed: a virtual card was asked for (the patch gives its outputs and
+/// inputs), so none was opened at start.
+const NOT_PROBED: &str = "not opened at start";
+
+/// What is said at start of the sound: the card in force, or the devices as probed. With a
+/// card nothing is said of the devices, which are not opened; a device not probed because the
+/// card asked for was refused (a pinned patch keeps the device) is opened as the engine starts.
+fn sound_lines<S, I: DescribedSource>(
+    card: Option<CardKind>,
+    (sound, device_line): (&Result<S, String>, Option<&str>),
+    input: &Result<I, String>,
+    speakers: bool,
+) -> Vec<String> {
+    if let Some(kind) = card {
+        let mut line = format!("sound card: {}", kind.words());
+        if kind == CardKind::Virtual && SYSTEM_CARD_SPEAKERS {
+            line.push_str(if speakers {
+                "; its outputs also play to the default sound output (--no-speakers: not)"
+            } else {
+                "; its outputs are not played to the speakers (--no-speakers)"
+            });
+        }
+        return vec![line];
+    }
+    let mut lines = Vec::new();
+    match (sound, device_line) {
+        (Ok(_), Some(line)) => lines.push(line.to_string()),
+        (Err(e), _) if e == NOT_PROBED => lines.push("device: opened as the engine starts".into()),
+        (Err(e), _) => lines.push(format!("device: not available ({e}); trying again")),
+        _ => {}
+    }
+    match input {
+        Ok(source) => lines.push(format!("input device: {}", source.described())),
+        Err(e) if e == NOT_PROBED => lines.push("input device: opened as the engine starts".into()),
+        Err(e) => lines.push(format!("input device: not available ({e}); trying again")),
+    }
+    lines
+}
+
+/// A sound input that says what it is (the device's description).
+trait DescribedSource {
+    fn described(&self) -> String;
+}
+
+impl DescribedSource for DeviceSource {
+    fn described(&self) -> String {
+        self.description().to_string()
+    }
 }
 
 /// The device to open: the one given, else the one the patch names.
@@ -1851,17 +1915,12 @@ fn session(
     let mut card = run.card.map_or(stored_card, CardArg::kind);
     let device = device_to_open(run.device.as_deref(), stored_output.as_deref());
     let input_device = device_to_open(run.input_device.as_deref(), stored_input.as_deref());
-    let virtual_card: Result<DeviceSink, String> = Err("a virtual card".into());
-    let virtual_input: Result<DeviceSource, String> = Err("a virtual card".into());
     let ((sound, device_line), input) = match card {
         None => (
             probe(device.as_deref()),
             probe_input(input_device.as_deref()),
         ),
-        Some(kind) => (
-            (virtual_card, Some(format!("sound card: {}", kind.words()))),
-            virtual_input,
-        ),
+        Some(_) => ((Err(NOT_PROBED.into()), None), Err(NOT_PROBED.into())),
     };
     let mut store = Store::at(path.clone()).with_mode(mode);
     if let Some(p) = carried {
@@ -1905,15 +1964,12 @@ fn session(
     described.extend(id_line);
     described.extend(legacy_note);
     described.push(second_line);
-    match (&sound, &device_line) {
-        (Ok(_), Some(line)) => described.push(line.clone()),
-        (Err(e), _) => described.push(format!("device: not available ({e}); trying again")),
-        _ => {}
-    }
-    match &input {
-        Ok(source) => described.push(format!("input device: {}", source.description())),
-        Err(e) => described.push(format!("input device: not available ({e}); trying again")),
-    }
+    described.extend(sound_lines(
+        card,
+        (&sound, device_line.as_deref()),
+        &input,
+        !run.no_speakers,
+    ));
     let origin_list = OriginList::with_limit(ORIGIN_LIMIT);
     let (web, page_lines) = run.page(&origin_list)?;
     described.extend(page_lines);
@@ -2098,7 +2154,7 @@ fn session(
                 opener(first, device.clone()),
                 source_opener(input.ok(), input_device),
             ),
-            Some(kind) => card_openers(&core, kind),
+            Some(kind) => card_openers(&core, kind, !run.no_speakers),
         };
         let mut sends = SessionSends::new(address, source_open);
         sends.set_domain(run.domain);
@@ -2658,6 +2714,93 @@ mod tests {
         assert_eq!(stored_input_device(&path).as_deref(), Some("Example Mic"));
         let newest = lock(&core).history().newest(1);
         assert!(newest[0].line.contains("Example Mic"), "{newest:?}");
+    }
+
+    struct Mic;
+    impl DescribedSource for Mic {
+        fn described(&self) -> String {
+            "\"Example Mic\"".into()
+        }
+    }
+
+    #[test]
+    fn a_card_says_the_card_and_nothing_of_a_device_not_available() {
+        let (sound, input) = (
+            Err::<(), _>(NOT_PROBED.to_string()),
+            Err::<Mic, _>(NOT_PROBED.to_string()),
+        );
+        for kind in [CardKind::Virtual, CardKind::Null] {
+            for speakers in [true, false] {
+                let lines = sound_lines(Some(kind), (&sound, None), &input, speakers);
+                assert_eq!(lines.len(), 1, "{lines:?}");
+                assert!(
+                    lines[0].starts_with(&format!("sound card: {}", kind.words())),
+                    "{lines:?}"
+                );
+                assert!(
+                    !lines[0].contains("not available") && !lines[0].contains("trying again"),
+                    "{lines:?}"
+                );
+            }
+        }
+        let null = sound_lines(Some(CardKind::Null), (&sound, None), &input, true);
+        assert!(!null[0].contains("speakers"), "{null:?}");
+        if SYSTEM_CARD_SPEAKERS {
+            let on = sound_lines(Some(CardKind::Virtual), (&sound, None), &input, true);
+            assert!(
+                on[0].ends_with(
+                    "its outputs also play to the default sound output (--no-speakers: not)"
+                ),
+                "{on:?}"
+            );
+            let off = sound_lines(Some(CardKind::Virtual), (&sound, None), &input, false);
+            assert!(
+                off[0].ends_with("not played to the speakers (--no-speakers)"),
+                "{off:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_device_says_what_it_opened_or_why_not() {
+        let opened = sound_lines(
+            None,
+            (&Ok::<(), String>(()), Some("device: \"Example\"")),
+            &Ok::<Mic, String>(Mic),
+            true,
+        );
+        assert_eq!(
+            opened,
+            ["device: \"Example\"", "input device: \"Example Mic\""]
+        );
+        let missing = sound_lines(
+            None,
+            (&Err::<(), _>("no such device".to_string()), None),
+            &Err::<Mic, _>("none".to_string()),
+            true,
+        );
+        assert_eq!(
+            missing,
+            [
+                "device: not available (no such device); trying again",
+                "input device: not available (none); trying again"
+            ]
+        );
+        // A card asked for and refused (a pinned patch keeps the device): not probed, opened as
+        // the engine starts.
+        let refused = sound_lines(
+            None,
+            (&Err::<(), _>(NOT_PROBED.to_string()), None),
+            &Err::<Mic, _>(NOT_PROBED.to_string()),
+            true,
+        );
+        assert_eq!(
+            refused,
+            [
+                "device: opened as the engine starts",
+                "input device: opened as the engine starts"
+            ]
+        );
     }
 
     #[test]

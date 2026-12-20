@@ -3889,7 +3889,6 @@ function start() {
   let drawQueued = false;
   // What is folded, by group key: rows (a device or a stream) and columns (an engine).
   const folded = new Set(load());
-  const opened = new Set(); // clocks whose details are shown
   let shape = "";
   // Each cell's button with its row and column keys (never joined: a key holds a stream's name,
   // which may hold any character); each row and column by key.
@@ -4429,7 +4428,7 @@ function start() {
   });
 
 
-  // --- clocks: one row each, details on demand
+  // --- clocks: one row each; its name opens its view, which has every detail
 
   function drawClocks(v) {
     const body = ui.clocks.tBodies[0];
@@ -4458,48 +4457,14 @@ function start() {
         w.title = s.warning;
         state.append(w);
       }
-      const more = el("td", "more");
-      const b = el("button", "expand", opened.has(c.key) ? "−" : "+");
-      b.type = "button";
-      b.dataset.key = c.key;
-      b.setAttribute("aria-expanded", opened.has(c.key) ? "true" : "false");
-      b.setAttribute("aria-label", `${c.name} clock details`);
-      more.append(b);
-      tr.append(name, role, state, el("td", "num", s.offset), el("td", "num", s.rank), more);
+      tr.append(name, role, state, el("td", "num", s.offset), el("td", "num", s.rank));
       parts.push(tr);
-      if (opened.has(c.key)) {
-        const dtr = el("tr", "details");
-        const td = el("td");
-        td.colSpan = 6;
-        const dl = el("dl");
-        for (const row of c.rows) {
-          const dd = el("dd", "", shown(row.value));
-          if (shown(row.value) !== row.value) dd.title = row.value;
-          dl.append(el("dt", "", row.label), dd);
-        }
-        td.append(dl);
-        dtr.append(td);
-        parts.push(dtr);
-      }
     }
     // A select being used is not replaced under the person.
     const active = document.activeElement;
     if (active && active.tagName === "SELECT" && body.contains(active)) return;
-    const focusKey = active && active.classList && active.classList.contains("expand") ? active.dataset.key : null;
     body.replaceChildren(...parts);
-    if (focusKey) {
-      const again = body.querySelector(`button.expand[data-key="${CSS.escape(focusKey)}"]`);
-      if (again) again.focus();
-    }
   }
-
-  ui.clocks.addEventListener("click", (ev) => {
-    const b = ev.target.closest("button.expand");
-    if (!b) return;
-    if (opened.has(b.dataset.key)) opened.delete(b.dataset.key);
-    else opened.add(b.dataset.key);
-    draw();
-  });
 
   ui.clocks.addEventListener("change", (ev) => {
     const sel = ev.target.closest("select");

@@ -541,12 +541,6 @@ table.clocks .num {
   text-align: right;
 }
 
-table.clocks td.more {
-  width: calc(3 * var(--u));
-  padding: 0;
-  text-align: right;
-}
-
 table.clocks select {
   border: 0;
   border-bottom: 1px solid var(--line);
@@ -558,36 +552,6 @@ table.clocks select {
   color: var(--red);
   font-weight: 700;
   cursor: help;
-}
-
-button.expand {
-  border: 0;
-  background: none;
-  width: calc(3 * var(--u));
-  height: calc(3 * var(--u));
-  cursor: pointer;
-  font-size: 15px;
-}
-
-tr.details td {
-  padding: var(--u) 0 calc(2 * var(--u)) !important;
-  white-space: normal !important;
-  height: auto !important;
-}
-
-tr.details dl {
-  margin: 0;
-  display: grid;
-  grid-template-columns: var(--label) minmax(0, 1fr);
-  gap: 4px calc(2 * var(--u));
-}
-
-tr.details dt {
-  color: var(--mute);
-}
-
-tr.details dd {
-  margin: 0;
 }
 
 /* --- alerts and events */
@@ -1010,9 +974,5 @@ dialog::backdrop {
 
   .device-table {
     overflow-x: auto;
-  }
-
-  tr.details dl {
-    grid-template-columns: minmax(0, 1fr);
   }
 }
