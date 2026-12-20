@@ -699,7 +699,7 @@ ClearEvents (Operate), which change only what every controller shows.
 | ID | Member | Carries |
 |---|---|---|
 | Method 3.1 | GetStreamsSeen(start: u32, count: u16) | Paged: the streams seen, every stream the engine sees announced on the network, its own sends' included |
-| Method 3.2 | GetDevicesFound(start: u32, count: u16) | Paged: the devices found, the other AES70 devices the engine finds by DNS-SD |
+| Method 3.2 | GetDevicesFound(start: u32, count: u16) | Paged: the devices found, the other AES70 devices the engine finds by DNS-SD, and the Dante devices it finds by Dante's DNS-SD |
 | Method 3.3 | GetWebURL() | The address of the engine's own page, `http://a.b.c.d:port/`; empty when it serves none |
 | Method 3.4 | GetAlerts() | A list of alerts: those raised now, oldest first, at most 64 (see "Health and alerts", below) |
 | Method 3.5 | GetHealth() | The health: the clock's, and one link health per subscription in the order of GetStates |
@@ -769,9 +769,9 @@ A device found (one entry of GetDevicesFound):
 |---|---|---|
 | Name | string | Its DNS-SD instance name: its device name (a name taken already on the network gets a number, `Studio (2)`) |
 | WebSocket URL | string | `ws://a.b.c.d:port/path`, from its `_ocaws._tcp` service (AES70 over WebSocket: on an Anyway Route engine its core listener, port 65001 by default, not its page's); empty when it offers none |
-| Address | string | `a.b.c.d:port`, from its `_oca._tcp` service (OCP.1 over TCP); empty when it offers none |
-| Device ID | 16 bytes | Its TXT `aid=`, from the first of its services that carries the device core's keys; all zero when none does |
-| Capabilities | u32 | Its TXT `caps=`, likewise; 0 when none does |
+| Address | string | `a.b.c.d:port`, from its `_oca._tcp` service (OCP.1 over TCP); empty when it offers none. A Dante device's is its bare address, `a.b.c.d` |
+| Device ID | 16 bytes | Its TXT `aid=`, from the first of its services that carries the device core's keys; all zero when none does. A Dante device's is its cmc `id=` (below) then 8 zero bytes |
+| Capabilities | u32 | Its TXT `caps=`, likewise; 0 when none does. A Dante device's is bit 16 alone |
 
 - Every AES70 device the engine finds by DNS-SD is listed, in the order of name,
   but the engine itself. A device that announces the device core's TXT keys says what it is
@@ -781,6 +781,21 @@ A device found (one entry of GetDevicesFound):
   device manager's model. A
   device found on more than one address is given by its first, as anyway-control-discovery
   orders them (`DeviceRecord::candidates`: link-local last, then the lowest address).
+- **Dante devices** are listed too, each with capability bit 16 (the register's `DANTE_FOUND`,
+  set by the engine and never announced in TXT), whether or not it sends an AES67 stream: every
+  Dante device announces Dante's own services `_netaudio-arc._udp` and `_netaudio-cmc._udp` by
+  multicast DNS, and the engine browses for both and resolves them, with its own multicast DNS.
+  It sends nothing else to a Dante device, and nothing of Dante's own protocols (no ARC, no
+  CMC). Such an entry is named by its instance name (the device's name in Dante Controller);
+  its WebSocket URL is empty (it has no AES70); its Address is the address it is found at with
+  no port (IPv4 before IPv6, a routable one before a link-local one, then the lowest); its
+  Device ID is the 8 bytes of its cmc TXT `id=` (16 hex digits: the device's EUI-64, which
+  its PTP clock takes as its identity; the two were not compared on the bench) then 8 zero
+  bytes, all zero when it gives none. One found on two interfaces, or by both services, is
+  one entry. The TXT's `mf=`, `model=` and arc's `router_vers=` have no field: the engine says
+  them in its history line when it finds the device (`found by DNS-SD: Dante device "Name"
+  (Audinate DIOUSBC, version 4.0.2) at a.b.c.d`). A controller that does not know bit 16 sees a
+  device with no way to open it, as the register's rule (unknown bits ignored) has it.
 - A limit: the engine browses on every IPv4 multicast interface of its computer, not only the
   `--interface` one, so a device's address may be on another network of that computer (a
   second interface, a VPN) that the page's browser cannot reach.
@@ -1218,6 +1233,7 @@ built on, nor the device core's face settles them. They may change:
 - GetClock's settings are the clock's domain, the priority1 of the role kept (1 pinned primary, 2 pinned backup, else 250; on an engine that serves no clock, 250), priority2 128 and never-lead false; the priorities the clock announces now are in its own dataset
 - times are the system clock's (UTC, source 2), not TAI
 - the engine's TXT fw= is major.minor.build: the program's major and minor version and ANYWAY_BUILD at build time (CI and publish set it to GITHUB_RUN_NUMBER), 0 without it (a local build); the full version is the device manager's
+- a Dante device found by `_netaudio-arc._udp` or `_netaudio-cmc._udp` is a DevicesFound entry with capability bit 16 alone, no WebSocket URL, its bare address, and its cmc `id=` then 8 zero bytes as its Device ID
 - the engine lists at most 1024 devices found (its browse holds 2048) and holds at most 1024 announcements of streams seen, with up to 1024 more waiting for room; past either, alert 13 (devices found full) or 12 (streams seen full) stands and says the count; alert 12 also stands while the SAP directory is full or dropped a session in the last 300 s
 - the engine's MetricsURL is said only when `--metrics` listens on one address (its own interface's, or a given one), not on every address; acknowledged alerts and the events' cutoff are kept in memory, per run, as the alerts and the log are
 - an edit refused because the engine is pinned (`anyway-route run --pinned`) answers Locked

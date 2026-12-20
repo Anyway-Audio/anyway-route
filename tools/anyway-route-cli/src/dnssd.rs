@@ -136,8 +136,8 @@ impl Dnssd {
         announcement
     }
 
-    /// Browses for AES70 devices; `told` gets the list each time it changes (this engine left
-    /// out), and it is said who comes and goes.
+    /// Browses for AES70 devices, and for Dante devices (`crate::dante`); `told` gets the list
+    /// each time it changes (this engine left out), and it is said who comes and goes.
     pub fn browse(
         &self,
         told: impl FnMut(Vec<FoundEngine>, Origins) + Send + 'static,
@@ -146,9 +146,12 @@ impl Dnssd {
         let mut options = BrowseOptions::default();
         options.limits.max_devices = MAX_ENGINES_COUNTED;
         let browser = DeviceBrowser::start(&self.engine, options);
+        // And the Dante devices, by Dante's own DNS-SD (browse and resolve only).
+        let dante = crate::dante::start(self.engine.mdns(), self.say.clone());
         tokio::spawn(browse(
             browser,
             self.own.subscribe(),
+            dante,
             self.say.clone(),
             told,
         ))
@@ -247,17 +250,23 @@ impl Events for DeviceBrowser {
 }
 
 /// The browse: the devices held, and the list told each time it changes, but not before this
-/// engine's own name is known. When the browse ends, an empty list is told: nothing found is
-/// kept that would not be kept up to date.
+/// engine's own name is known. The Dante devices `dante` lists (each with capability bit 16) are
+/// told in the same list, in the order of name. When the browse ends, an empty list is told:
+/// nothing found is kept that would not be kept up to date.
 async fn browse(
     mut events: impl Events,
     mut own: watch::Receiver<Own>,
+    mut dante: watch::Receiver<Vec<FoundEngine>>,
     say: Say,
     mut told: impl FnMut(Vec<FoundEngine>, Origins),
 ) {
     let mut held: BTreeMap<String, DeviceRecord> = BTreeMap::new();
+    // The AES70 devices last told (what is said of comings and goings), and the whole list.
     let mut last: Vec<FoundEngine> = Vec::new();
+    let mut last_told: Vec<FoundEngine> = Vec::new();
     let mut last_origins = Origins::default();
+    // Whether the Dante browse may still change its list (its sender not dropped).
+    let mut dante_open = true;
     loop {
         tokio::select! {
             event = events.next() => match event {
@@ -276,7 +285,7 @@ async fn browse(
                             say(line);
                         }
                     }
-                    if !last.is_empty() || last_origins != Origins::default() {
+                    if !last_told.is_empty() || last_origins != Origins::default() {
                         told(Vec::new(), Origins::default());
                     }
                     return;
@@ -285,18 +294,25 @@ async fn browse(
             changed = own.changed() => if changed.is_err() {
                 return;
             },
+            changed = dante.changed(), if dante_open => if changed.is_err() {
+                dante_open = false;
+            },
         }
         let Some(me) = own.borrow().clone() else {
             continue;
         };
         let list = engines(&held, me.as_deref());
         let found_origins = origins(&held, me.as_deref());
-        if list != last || found_origins != last_origins {
+        let mut whole = list.clone();
+        whole.extend(dante.borrow_and_update().iter().cloned());
+        whole.sort();
+        if whole != last_told || found_origins != last_origins {
             for line in comings_and_goings(&last, &list) {
                 say(line);
             }
-            told(list.clone(), found_origins.clone());
+            told(whole.clone(), found_origins.clone());
             last = list;
+            last_told = whole;
             last_origins = found_origins;
         }
     }
@@ -778,11 +794,61 @@ mod tests {
         (Arc::new(move |line| l.lock().unwrap().push(line)), lines)
     }
 
+    /// A Dante browse that never finds one (its sender dropped).
+    fn no_dante() -> watch::Receiver<Vec<FoundEngine>> {
+        watch::channel(Vec::new()).1
+    }
+
     /// Lets the spawned tasks run until each is waiting again.
     async fn settle() {
         for _ in 0..50 {
             tokio::task::yield_now().await;
         }
+    }
+
+    #[tokio::test]
+    async fn the_dante_devices_are_told_in_the_same_list_in_the_order_of_name() {
+        use anyway_route::core::network::CAP_DANTE_FOUND;
+        let (events, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (_own, own_rx) = watch::channel::<Own>(Some(None));
+        let (dante_tx, dante_rx) = watch::channel(Vec::new());
+        let (say, lines) = sayer();
+        let lists: Arc<std::sync::Mutex<Vec<Vec<FoundEngine>>>> = Arc::default();
+        let l = lists.clone();
+        let _task = tokio::spawn(browse(Fake(rx), own_rx, dante_rx, say, move |list, _| {
+            l.lock().unwrap().push(list)
+        }));
+        events.send(DeviceEvent::Found(tcp("Kitchen", 11))).unwrap();
+        settle().await;
+        let avio = |name: &str, last: u8| FoundEngine {
+            name: name.into(),
+            address: format!("192.0.2.{last}"),
+            caps: CAP_DANTE_FOUND,
+            ..FoundEngine::default()
+        };
+        dante_tx.send_replace(vec![avio("AVIOUSBC-0d0e0f", 44), avio("Mixer", 50)]);
+        settle().await;
+        let last = lists.lock().unwrap().last().cloned().unwrap();
+        let names: Vec<&str> = last.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["AVIOUSBC-0d0e0f", "Kitchen", "Mixer"]);
+        assert_eq!(last[0], avio("AVIOUSBC-0d0e0f", 44));
+        // The AES70 browse's lines say nothing of them (the Dante browse says its own).
+        assert!(
+            lines.lock().unwrap().iter().all(|l| !l.contains("AVIO")),
+            "{:?}",
+            lines.lock().unwrap()
+        );
+        // Gone from the Dante browse: gone from the list.
+        dante_tx.send_replace(vec![]);
+        settle().await;
+        let last = lists.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(last.len(), 1);
+        // Its sender dropped: the list stays as it is, and the browse goes on.
+        drop(dante_tx);
+        events.send(DeviceEvent::Found(tcp("Desk", 12))).unwrap();
+        settle().await;
+        let last = lists.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(last.len(), 2);
     }
 
     fn tcp(name: &str, last: u8) -> DeviceRecord {
@@ -800,7 +866,7 @@ mod tests {
         let (say, lines) = sayer();
         let lists: Arc<std::sync::Mutex<Vec<Vec<String>>>> = Arc::default();
         let l = lists.clone();
-        let task = tokio::spawn(browse(Fake(rx), own_rx, say, move |list, _| {
+        let task = tokio::spawn(browse(Fake(rx), own_rx, no_dante(), say, move |list, _| {
             l.lock()
                 .unwrap()
                 .push(list.into_iter().map(|e| e.name).collect())
@@ -960,7 +1026,7 @@ mod tests {
         let lists: Arc<std::sync::Mutex<Vec<Vec<String>>>> = Arc::default();
         let l = lists.clone();
         let (say, _) = sayer();
-        let _task = tokio::spawn(browse(Fake(rx), own_rx, say, move |list, _| {
+        let _task = tokio::spawn(browse(Fake(rx), own_rx, no_dante(), say, move |list, _| {
             l.lock()
                 .unwrap()
                 .push(list.into_iter().map(|e| e.name).collect())
@@ -1114,5 +1180,78 @@ mod tests {
         )
         .await;
         drop((a, b));
+    }
+
+    /// A Dante device announced on loopback (anyway-dns's test network, nothing sent off the
+    /// machine): a `_netaudio-arc._udp` service with the TXT an AVIO announces, as a stand-in.
+    /// The engine's browse finds it and lists it with the Dante bit and its bare address, and
+    /// says its maker, model and version.
+    #[tokio::test]
+    async fn a_dante_device_announced_on_loopback_is_found() {
+        use anyway_dns::driver::{Mdns, MdnsConfig, TestNetwork};
+        use anyway_dns::responder::ServiceSpec;
+        use anyway_dns::{Name, Txt};
+        use anyway_route::core::network::CAP_DANTE_FOUND;
+        use std::sync::Mutex;
+
+        let port = 20_000 + ((std::process::id() + 7_919) % 20_000) as u16;
+        let network = TestNetwork {
+            group: "239.255.70.73".parse().unwrap(),
+            port,
+        };
+        let mdns = |host: &str, seed: u64| {
+            let mut config = MdnsConfig::default();
+            config.host = Some(Name::new(host).unwrap());
+            config.seed = Some(seed);
+            Mdns::start_for_test(config, network).expect("multicast DNS on loopback")
+        };
+        // The stand-in AVIO: only its DNS-SD; nothing listens on its port.
+        let avio = mdns("avio-stand-in.example", 3);
+        let mut spec = ServiceSpec::new("AVIOUSBC-0d0e0f", crate::dante::service_type(), 4440);
+        spec.txt = Txt::new(
+            [
+                "model=DIOUSBC",
+                "mf=Audinate",
+                "router_info=DIOUSBC",
+                "router_vers=4.0.2",
+                "arcp_min=0.2.4",
+                "arcp_vers=2.7.41",
+            ]
+            .iter()
+            .map(|s| s.as_bytes()),
+        )
+        .unwrap();
+        let _registration = avio.register(spec).expect("registered");
+
+        let (say, lines) = sayer();
+        let d = Dnssd::on(AnywayEngine::new(mdns("engine-c.example", 4)), say);
+        // No announcement of its own: its own name is known to be none.
+        d.own.send_replace(Some(None));
+        let found: Arc<Mutex<Vec<FoundEngine>>> = Arc::default();
+        let f = found.clone();
+        let _browse = d.browse(move |list, _| *f.lock().unwrap() = list);
+        let t = std::time::Instant::now();
+        let listed = loop {
+            let now = found.lock().unwrap().clone();
+            if let Some(e) = now.iter().find(|e| e.name == "AVIOUSBC-0d0e0f") {
+                break e.clone();
+            }
+            assert!(
+                t.elapsed() < std::time::Duration::from_secs(20),
+                "not found within 20 s: {now:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        };
+        assert_eq!(listed.caps, CAP_DANTE_FOUND);
+        assert_eq!(listed.ws_url, "");
+        assert_eq!(listed.address, "127.0.0.1", "its bare address");
+        assert!(
+            lines.lock().unwrap().iter().any(|l| l
+                == "found by DNS-SD: Dante device \"AVIOUSBC-0d0e0f\" (Audinate DIOUSBC, version 4.0.2) at 127.0.0.1"),
+            "{:?}",
+            lines.lock().unwrap()
+        );
+        avio.shutdown();
+        drop(d);
     }
 }

@@ -18,6 +18,12 @@ pub const MAX_ENGINES: usize = 1024;
 /// instance: past `MAX_ENGINES`, only for the count the alert gives.
 pub const MAX_ENGINES_COUNTED: usize = 2 * MAX_ENGINES;
 
+/// The capability bit (16, the device core register's `DANTE_FOUND`) an engine sets on a device
+/// found for a Dante device it found only by Dante's own DNS-SD (`_netaudio-arc._udp`): it has no
+/// AES70, so its WebSocket URL is empty, and its address is its bare address (`a.b.c.d`, no
+/// port). Never announced in TXT.
+pub const CAP_DANTE_FOUND: u32 = 1 << anyway_control_face::numbers::caps::DANTE_FOUND;
+
 /// One AES70 device found by DNS-SD: where a controller reaches it. DNS-SD does not say which is
 /// an Anyway Route engine; a controller tells them by the device manager's model.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -26,7 +32,8 @@ pub struct FoundEngine {
     pub name: String,
     /// `ws://a.b.c.d:port/path`, from its `_ocaws._tcp` service; empty when it offers none.
     pub ws_url: String,
-    /// `a.b.c.d:port`, from its `_oca._tcp` service; empty when it offers none.
+    /// `a.b.c.d:port`, from its `_oca._tcp` service; empty when it offers none. A Dante device
+    /// (`CAP_DANTE_FOUND`) gives its bare address, `a.b.c.d`.
     pub address: String,
     /// Its device ID, from its TXT `aid=`; zero when it announces none.
     pub aid: [u8; 16],

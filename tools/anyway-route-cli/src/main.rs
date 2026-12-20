@@ -34,6 +34,7 @@ use anyway_stream::browse::Lookup;
 use clap::{Args, Parser, Subcommand};
 
 mod claim;
+mod dante;
 mod dnssd;
 mod interface;
 mod metrics;
