@@ -25,6 +25,22 @@ listed at its end.
   each (role, state, offset, rank) with their details on demand; alerts one quiet line when
   there are none; events folded. Below 700 px wide, each engine's receive channels are a list
   with a picker each, in place of the matrix.
+- **A device opens.** An engine's name (in the matrix's headers, or in Clocks) opens it in
+  place of the page (`#device=...`; back with the crumb, Escape or the browser): its name,
+  each send's name, channel count, address (a new one, picked by the engine) and on/off, each
+  subscription's label and on/off, and the clock role, each changed over AES70 and said done
+  or not done; its facts (version, device ID, address, page, uptime, device-wide faults, your
+  access), its inputs and outputs, the clock in full with its last five minutes, and its
+  history. Turning a send or a subscription off, dropping a send's channels and a new address
+  ask first: what receives them goes silent. A viewer, a pinned engine or one being read shows
+  the controls disabled, saying why. An address streams come from (an AVIO, any AES67
+  sender) and a clock that is no engine's open read-only. What the engine cannot change yet
+  (channel labels, a chosen address or port, latency, the PTP domain) is not on the page.
+- **Clear, for alerts and events.** Alerts: Clear acknowledges those standing, which then sit
+  under "n acknowledged" (never hidden without a trace) until their text changes or they are
+  raised again; an alert that ended stays listed, greyed, until cleared. Events: Clear hides
+  those shown; newer ones come as before, and the engine's log is untouched. Both are kept by
+  this browser (AES70 has no place for them yet; see the design).
 ### Added (NMOS: IS-05 connection management)
 
 - **The IS-05 Connection API** (v1.1 and v1.2) on the `--nmos` port: a controller routes a

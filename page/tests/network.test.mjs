@@ -279,9 +279,13 @@ test("both objects are found by role, whatever their numbers, and each is subscr
       FakeEngine.roles = saved;
     }
   })();
+  // Their PropertyChanged, AnywayDevice's HistoryAdded (3.1), and the device manager's
+  // PropertyChanged (its name, its operational state).
   assert.deepEqual(subs, [
     [7001, "1.1"],
     [7002, "1.1"],
+    [7001, "3.1"],
+    [1, "1.1"],
   ]);
   assert.ok(rawOf(fake, [7001, 2]).length, "GetStates asked of AnywayDevice");
   assert.ok(rawOf(fake, [7002, 4]).length, "GetAlerts asked of AnywayEngine");
@@ -778,4 +782,47 @@ test("a clock role is set with SetClockSettings, then the engine that held it is
   assert.equal(other.clock.settings.priority1, 2);
   assert.equal(peer.clock.settings.priority1, 250);
   await assert.rejects(net.setClockRole(peer.key, "leader"), /no clock role/);
+});
+
+// --- a device view's reads and edits
+
+test("a history line added makes the page read the newest lines again", () => {
+  const { peer, fake } = livePeer();
+  const before = rawOf(fake, [DEVICE, 8]).length;
+  assert.ok(before >= 1, "GetHistory asked at the connection");
+  assert.deepEqual(rawOf(fake, [DEVICE, 8])[0].bytes, [0, 20], "the newest 20 lines");
+  fake.push({ type: "notification", ono: DEVICE, event: "3.1", data: [1, 2, 3] });
+  peer.drive();
+  assert.equal(rawOf(fake, [DEVICE, 8]).length, before + 1);
+  peer.close();
+});
+
+test("the engine's name, changed by any controller, is taken from the device manager", () => {
+  const { peer, fake } = livePeer();
+  fake.push({ type: "notification", ono: 1, event: "1.1", id: "3.4", property: "DeviceName", value: "Renamed" });
+  peer.drive();
+  assert.equal(peer.snapshot().identity.name, "Renamed");
+  peer.close();
+});
+
+test("a new address for a send is asked of AnywayDevice and answered", async () => {
+  const { peer, fake } = livePeer();
+  const p = peer.repickSend(258);
+  const [r] = rawOf(fake, [DEVICE, 5]);
+  assert.deepEqual(r.bytes, [0, 0, 1, 2]);
+  assert.equal(r.count, 1);
+  fake.push({ type: "answer", request: r.id, ok: true, bytes: [0, 15, ...new TextEncoder().encode("239.69.1.2:5004")] });
+  peer.drive();
+  assert.equal(await p, "239.69.1.2:5004");
+  peer.close();
+});
+
+test("the clock's last points and the operational state are read only while a view shows the engine", () => {
+  const { peer, fake } = livePeer();
+  assert.equal(rawOf(fake, [ENGINE, 6]).length, 0);
+  assert.ok(!fake.calls.some((c) => c.method === "GetOperationalState"));
+  peer.showDetail(true);
+  assert.deepEqual(rawOf(fake, [ENGINE, 6])[0].bytes, [1, 44], "300 points");
+  assert.ok(fake.calls.some((c) => c.method === "GetOperationalState"));
+  peer.close();
 });

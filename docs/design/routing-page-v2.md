@@ -173,11 +173,122 @@ plays a channel of that stream.
 - A subscription finds its stream by name. Two streams of one name are still one choice to
   the engine; the page marks such rows with a "≡" and says it in the tooltip.
 
+## A device opened (added 2026-12-19, after the maintainer saw v2 live)
+
+> "Visually it looks great! I'd now want to be able to click into devices and edit them. Also
+> need a clear on events and warnings"
+
+**Where.** An engine's name in the matrix's column or row headers, or in Clocks, is a link
+to `#device=engine:<its WebSocket URL>`; the page then shows that device in place of its
+sections (the same grid, type and hairlines; nothing new), under a crumb "Routing / Name".
+Back: the crumb, Escape, or the browser's Back. The chevron beside a header's name still
+folds it. An address streams are announced from opens `#device=host:<address>`, and a clock
+that is no engine's (Clocks) `#device=clock:<identity>`: both read-only.
+
+**An engine, top to bottom:**
+
+| Block | What it shows | What can be changed, and how |
+|---|---|---|
+| Device | Name; model, version, device ID, address (its AES70 WebSocket), page, uptime, state (Normal, or Fault and the device states' texts), access (Viewer, Operator, Admin), "Pinned" when it is | The name: the device manager's SetDeviceName (admin). Kept in the patch's `name`; every controller is told (the page subscribes to the device manager's PropertyChanged) |
+| Sends | Name, channels, address, on, state | Name: SetEndpointUserLabel (admin). Channels 1 to 8: SetEndpointChannelMap; fewer drop the last channels (asks first), each one more carries the input after the one before. Address: "New", AnywayDevice RepickSendGroup (asks first; the engine picks it). On: ApplyEndpointCommand Start/Stop (off asks first) |
+| Receives | Each subscription: stream, label, outputs it plays on, delay, on, state | Label: SetEndpointUserLabel (admin). On: ApplyEndpointCommand (off asks first). Which stream and which outputs: the matrix |
+| Inputs, Outputs | Number and name of each | Nothing (below) |
+| Clock | Role, then the clock in full (Clocks' details), domain, priority2, never lead, the health, and the last five minutes summed up (seconds locked, path delay and jitter ranges) | Role: SetClockSettings (admin), as in Clocks |
+| History | The newest 20 history lines, each about its send or subscription, and who made it | Nothing |
+
+Every edit is said in the status line, "… · done" or "… · not done: <the engine's refusal in
+words>", and the view is drawn again from what the engine then says. A field being typed in is
+not redrawn under the person; Enter or leaving it applies, Escape puts back the engine's value.
+The only questions are before what makes something go silent: a send or subscription off,
+fewer channels, a new address. Controls the session may not use are drawn disabled with the
+reason in their tooltip and one line "Read only · <why>": not reachable, being read, pinned
+(the device info's state bit 1), locked (GetMyAccess), viewer; an operator sees the name, the
+labels and the clock role disabled ("needs admin"), as the face's `Change::need()` has them.
+
+**Third-party devices** open read-only: the address, the name an engine found there by DNS-SD
+(if any), and every stream announced from it (channels, format, destination, which engines see
+it). Their clock cannot be tied to an address by what the engines say, so it reads "—"; a clock
+that is no engine's opens from Clocks with its rank, quality, how to set it and which engines
+follow it.
+
+**What is read only for the view.** The clock's last points (AnywayEngine GetClockHistory) and
+the device manager's operational state are read only while a view shows that engine, and the
+uptime is read again every 2 s then (DeviceInfo is not raised for it). The history, the device
+states and the access are read for every engine (the history again on each HistoryAdded).
+
+### What the engine cannot change yet (left off the page)
+
+| Wanted | Why not | What it would take |
+|---|---|---|
+| Channel labels (input and output names) | The patch holds them (`inputs`, `outputs`, one name each) and GetPorts reads them, but the transport object answers SetPortName NotImplemented | The standard OcaMediaTransportApplication SetPortName as a new face `Change` (anyway-control-face), the engine saving it into `outputs`/`inputs` (same fields, same meaning: no patch version change). The page then makes the names fields |
+| A send's address and port of one's choosing | AES70: the engine picks the group (RepickSendGroup) and keeps port 5004; it reads no address from AddEndpoint's adaptation data (`Host::takes_send_address` false) | The engine taking a send's address over AES70 as the sound card's host does. (IS-05 can already set it, over NMOS, not AES70) |
+| A receive's latency or buffer | SetLinkOffset answers NotImplemented: the engine keeps no link offset; its delay is shown read-only | A link offset in the engine's player and the patch (a version 4 field: one a person chooses) |
+| The PTP domain, priority2, never lead | SetClockSettings takes only the engine's `--domain`, priority2 128 and never lead false; the domain is a start option | Shown read-only |
+| A metrics link | The engine does not say its `--metrics` port over AES70 | A property beside WebURL |
+| A second path (ST 2022-7) | AddEndpoint with a redundant set ID works; the page has no place to give the second address yet | A row action under Receives |
+
+### AES70 coverage (what the engine serves, where the page uses it)
+
+| Member | Where on the page |
+|---|---|
+| Transport: GetPorts, GetEndpoints, GetEndpointStatuses (watched) | The matrix; Inputs, Outputs, Sends, Receives |
+| AddEndpoint, DeleteEndpoint, SetEndpointChannelMap | The matrix (routes, a send's inputs); a send's channel count |
+| ApplyEndpointCommand | Start: a route's subscription turned on (matrix); Start and Stop: a send's and a subscription's On |
+| SetEndpointUserLabel | A send's name, a subscription's label |
+| GetEndpointCounterSet | Dropouts (each crosspoint's state) |
+| SetEndpointAdaptationData | Not used: a route makes or empties a subscription rather than re-pointing one |
+| ResetEndpointCounterSet | Not shown: the page shows rises, not totals, so a reset would change nothing seen |
+| Device manager: identity, SetDeviceName, DeviceName raised | Device: Name |
+| GetOperationalState (and its PropertyChanged) | Device: State, with the device states |
+| AnywayDevice GetDeviceInfo | Device: device ID, uptime, Pinned |
+| GetStates, GetSendStates | Crosspoint states; Sends, Receives: State, Delay |
+| GetDeviceStates | Device: State ("Fault: needs a wired network") |
+| RepickSendGroup | Sends: Address, "New" |
+| GetClock, SetClockSettings | Clocks; Clock (role; domain, priority2 and never lead shown, see above) |
+| GetHistory, HistoryAdded | History |
+| GetMyAccess | Device: Access; disabled controls |
+| GetLatencies, SetLinkOffset, Get/SetPowerLossRestore, Restart, FactoryReset | Not shown: the engine holds none or answers NotImplemented. They are device classes' members (latencies, phantom power, a restart, a reset), for hardware that does them; the page can show them for such a device later |
+| AnywayEngine GetStreamsSeen, GetDevicesFound, GetWebURL | Matrix rows; engines opened; Device: Page; a third-party device's name |
+| GetAlerts, GetHealth, GetEvents, EventAdded | Alerts; link grades in tooltips; Clock (health); Events |
+| GetClockHistory | Clock: the last five minutes (while the view shows it) |
+
+## Clear, for alerts and events
+
+**Alerts.** One small "Clear" under the list (shown when something can be cleared):
+acknowledges every alert standing, as its text reads then, and drops the ended ones. An
+acknowledged alert never vanishes silently: it sits under a quiet "n acknowledged +" (a click
+opens them, greyed). It comes back to the list when its text changes (its condition did: a
+newer leader change, a new count) or when it is raised again (a new alert, a new number). An
+alert that stops being raised while the page watches stays listed, greyed, with when it began
+and ended, until Clear (at most 32 kept). An engine the page cannot read resolves none of its
+alerts. An alert is known by the engine's device ID, its number and when it was raised, so a
+second address of one engine agrees, and an engine that restarts and numbers alerts again does
+not inherit an old acknowledgement.
+
+**Events.** "Clear" (in the opened Events) sets a cutoff per engine at its newest event, its
+number and time: an event at or before both is not shown. Newer events show as before; an
+engine that restarts (numbers from 1 again, later times) shows its new ones. The engine's log
+(the F35 event log) is not touched and every other controller sees all of it.
+
+**Kept by this browser, for now.** Both are in the browser's localStorage
+(`anyway-route-alerts`, `anyway-route-events-cleared`), by the engine's device ID: they last
+across reloads, and another browser does not see them. AES70 has no place for them: the face
+(anyway-control-face 0.1.0-alpha.10, and beta.1) has no member to acknowledge an alert or to
+keep a cutoff, and a host cannot add one. Keeping them on the engine, so every browser agrees,
+is a face addition, AnywayEngine class version 2, numbered in anyway-control's NUMBERS.md
+first: AcknowledgeAlert(sequence u64, text string) with the acknowledged set in GetAlerts (a
+flag per alert) and the Alerts property raised; ClearEvents() keeping the newest sequence as
+a cutoff (a property, raised), which GetEvents reports and the log itself never loses; both
+Operate. The engine keeps them in memory (alerts and events are already per run). The page
+would use them when the engine has them and fall back to the browser when it answers
+BadMethod, as it does for every member.
+
 ## Screenshots
 
 Taken by `page/tests/e2e.mjs` (three engines on loopback, headless Chromium), after its
 steps: [desktop](routing-page-v2-desktop.png), 1280 px wide; [phone](routing-page-v2-phone.png),
-390 px wide. On loopback the engines have no PTP clock, so the clock rows read "—".
+390 px wide; an engine opened after its edits, [desktop](routing-page-v2-device.png) and
+[phone](routing-page-v2-device-phone.png). On loopback the engines have no PTP clock, so the clock rows read "—".
 
 ## Not changed
 

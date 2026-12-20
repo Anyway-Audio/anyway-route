@@ -364,6 +364,11 @@ table {
   color: var(--mute);
 }
 
+/* A device's header: the chevron folds it, its name opens it. */
+.fold + .fold-name {
+  margin-left: 4px;
+}
+
 .fold .fold-name {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -616,6 +621,160 @@ tr.details dd {
   color: var(--mute);
 }
 
+/* --- the quiet controls: Clear, acknowledged, a device's links */
+
+button.text {
+  border: 0;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--mute);
+}
+
+button.text:hover,
+button.text[aria-expanded="true"] {
+  color: var(--fg);
+}
+
+button.text:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.tools {
+  margin: var(--u) 0 0;
+  display: flex;
+  gap: calc(2 * var(--u));
+  line-height: 24px;
+}
+
+.alerts.resolved li,
+.alerts.acked li,
+.alerts.resolved li .level,
+.alerts.acked li .level {
+  color: var(--mute);
+}
+
+a.dev {
+  color: inherit;
+  text-decoration: none;
+}
+
+a.dev:hover {
+  text-decoration: underline;
+}
+
+/* --- a device opened: the page's grid and type, nothing new */
+
+.crumb {
+  margin: 0 0 var(--u);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--mute);
+}
+
+.crumb a {
+  color: inherit;
+}
+
+dl.facts {
+  margin: 0;
+  display: grid;
+  grid-template-columns: calc(20 * var(--u)) minmax(0, 1fr);
+  max-width: calc(90 * var(--u));
+}
+
+dl.facts dt,
+dl.facts dd {
+  margin: 0;
+  min-height: calc(3 * var(--u));
+  padding: 4px 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+dl.facts dt {
+  color: var(--mute);
+}
+
+dl.facts dd.problem,
+table.grid td.problem {
+  color: var(--red);
+}
+
+dl.facts a {
+  color: inherit;
+}
+
+table.grid {
+  width: 100%;
+  max-width: calc(120 * var(--u));
+}
+
+table.grid th,
+table.grid td {
+  text-align: left;
+  font-weight: 400;
+  height: calc(4 * var(--u));
+  padding: 0 calc(2 * var(--u)) 0 0;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+table.grid thead th {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--mute);
+  border-bottom: 2px solid var(--rule);
+  height: calc(3 * var(--u));
+}
+
+table.grid .num {
+  text-align: right;
+}
+
+table.grid td.wrap {
+  white-space: normal;
+}
+
+input.edit,
+table.grid select,
+dl.facts select {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: none;
+  padding: 2px 0;
+}
+
+input.edit {
+  width: 100%;
+  min-width: calc(16 * var(--u));
+}
+
+input.edit:hover:not(:disabled),
+input.edit:focus {
+  border-bottom-color: var(--fg);
+}
+
+input.edit:disabled,
+table.grid select:disabled,
+dl.facts select:disabled {
+  border-bottom-color: transparent;
+  opacity: 1;
+}
+
+input[type="checkbox"] {
+  margin: 0;
+  accent-color: var(--fg);
+}
+
 /* --- the dialog */
 
 dialog {
@@ -732,6 +891,14 @@ dialog::backdrop {
 
   .events .who {
     display: none;
+  }
+
+  dl.facts {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  }
+
+  .device-table {
+    overflow-x: auto;
   }
 
   tr.details dl {

@@ -31,6 +31,9 @@ export const DEVICE_ROLE = "Anyway Device";
 export const ENGINE_ROLE = "Anyway Engine";
 export const STREAMS_ROLE = "Streams";
 
+/** The device manager: AES70's fixed object 1 (the device's name, its operational state). */
+export const DEVICE_MANAGER = 1;
+
 /** The AES70 keep-alive the page asks of each device (AES70-3 6.4): 10 s. */
 export const KEEP_ALIVE_MS = 10000;
 
@@ -355,6 +358,44 @@ export function readEvent(r) {
   };
 }
 
+/** One history line (AnywayDevice GetHistory, and its HistoryAdded event). */
+export function readHistoryLine(r) {
+  return { seq: r.u64(), time: readTime(r), id: r.u32(), line: r.string(), source: readSource(r) };
+}
+
+/** The session's access (AnywayDevice GetMyAccess): role 1 viewer, 2 operator, 3 admin; the device lock. */
+export function readMyAccess(r) {
+  return { role: r.u8(), kind: r.u8(), name: r.string(), locked: r.bool() };
+}
+
+/** A device state (AnywayDevice GetDeviceStates): a device-wide fault, its code and text. */
+export function readDeviceState(r) {
+  return { code: r.u16(), text: r.string() };
+}
+
+/** One clock point (AnywayEngine GetClockHistory): Known 1 offset, 2 path delay, 4 jitter, 8 leader. */
+export function readClockPoint(r) {
+  return {
+    time: readTime(r),
+    role: r.u8(),
+    locked: r.bool(),
+    known: r.u16(),
+    offsetNs: r.i64(),
+    pathDelayNs: r.i64(),
+    jitterNs: r.i64(),
+    leader: r.string(),
+  };
+}
+
+/** The history lines a device view shows. */
+export const HISTORY_SHOWN = 20;
+
+/** The clock points read for a device view: the engine keeps 300, one a second. */
+export const CLOCK_POINTS = 300;
+
+/** A u16 as the bytes of a one-input call. */
+const u16Bytes = (n) => Uint8Array.of(n >> 8, n & 0xff);
+
 /** A paged method's inputs, (start: u32, count: u16), as bytes. */
 export function pageParams(start, count = PAGE_MAX) {
   return Uint8Array.of(start >>> 24, (start >>> 16) & 0xff, (start >>> 8) & 0xff, start & 0xff, count >> 8, count & 0xff);
@@ -385,7 +426,18 @@ export const DEVICE = Object.freeze({
     property: "3.3",
     read: (r) => r.list(readSendState),
   },
+  deviceStates: {
+    name: "GetDeviceStates",
+    method: 4,
+    propertyName: "DeviceStates",
+    property: "3.4",
+    read: (r) => r.list(readDeviceState),
+  },
   clock: { name: "GetClock", method: 6, propertyName: "Clock", property: "3.5", read: readClock },
+  // Read again on each HistoryAdded (event 3.1); the newest HISTORY_SHOWN lines.
+  history: { name: "GetHistory", method: 8, property: "", params: u16Bytes(HISTORY_SHOWN), read: (r) => r.list(readHistoryLine) },
+  // Not raised: read at each connection.
+  access: { name: "GetMyAccess", method: 9, property: "", read: readMyAccess },
 });
 
 export const ENGINE = Object.freeze({
@@ -408,6 +460,15 @@ export const ENGINE = Object.freeze({
   webUrl: { name: "GetWebURL", method: 3, propertyName: "WebURL", property: "3.3", read: (r) => r.string() },
   alerts: { name: "GetAlerts", method: 4, propertyName: "Alerts", property: "3.4", read: (r) => r.list(readAlert) },
   health: { name: "GetHealth", method: 5, propertyName: "Health", property: "3.5", read: readHealth },
+  // Read only while a device view shows the engine (Peer.showDetail).
+  clockHistory: {
+    name: "GetClockHistory",
+    method: 6,
+    property: "",
+    onDemand: true,
+    params: u16Bytes(CLOCK_POINTS),
+    read: (r) => r.list(readClockPoint),
+  },
   // Newest first: one page of EVENTS_SHOWN is all the page shows.
   events: { name: "GetEvents", method: 7, property: "", paged: true, pageSize: EVENTS_SHOWN, pages: 1, read: readEvent },
 });
@@ -912,8 +973,14 @@ export function alertList(peers) {
     const states = new Map((p.states ?? []).map((s) => [s.id, s]));
     for (const a of p.alerts) {
       const sub = a.id ? states.get(a.id) : null;
+      const eid = engineId(p);
       out.push({
         key: `${p.key}#${a.seq}`,
+        // What this browser keeps of it (acknowledged, resolved) by: the engine's device ID, the
+        // alert's number and when it was raised (an engine that restarts numbers them again).
+        id: `${eid}#${a.seq}#${Number(a.since) || 0}`,
+        engineId: eid,
+        engineKey: p.key,
         engine: engineName(p),
         level: a.level === 2 ? "fail" : a.level === 0 ? "info" : "warn",
         text: a.text,
@@ -927,12 +994,17 @@ export function alertList(peers) {
   return out;
 }
 
-/** The newest `count` events of every engine together (`{key, engine, time, source, text}`), newest first. */
-export function eventList(peers, count = EVENTS_SHOWN) {
+/**
+ * The newest `count` events of every engine together (`{key, engine, time, source, text}`),
+ * newest first; those at or before their engine's cutoff (clearEvents) left out.
+ */
+export function eventList(peers, count = EVENTS_SHOWN, cutoffs = {}) {
   const out = [];
   for (const p of peers) {
     if (!p.reachable || !Array.isArray(p.events)) continue;
+    const cut = cutoffs ? cutoffs[engineId(p)] : null;
     for (const e of p.events) {
+      if (cut && (Number(e.seq) || 0) <= cut.seq && (Number(e.time) || 0) <= cut.time) continue;
       out.push({
         key: `${p.key}#${e.seq}`,
         engine: engineName(p),
@@ -1265,9 +1337,10 @@ export function clockSummary(p, ranking) {
  *   unknown), and each send channel's input.
  * - `clocks`: each engine's clock in one row (`summary`) and its rows of detail, then each
  *   clock an engine follows that is no engine's;
- * - `alerts`, `events`, `others` (AES70 devices found that are not Anyway devices).
+ * - `alerts`, `events` (those after `eventCutoffs`, see clearEvents), `others` (AES70 devices
+ *   found that are not Anyway devices).
  */
-export function buildView(peers) {
+export function buildView(peers, { eventCutoffs = {} } = {}) {
   const list = Array.isArray(peers) ? peers : [];
   const engines = list.filter((p) => p.isAnyway === true);
   engines.sort((a, b) => Number(Boolean(b.served)) - Number(Boolean(a.served)) || engineName(a).localeCompare(engineName(b)));
@@ -1480,7 +1553,7 @@ export function buildView(peers) {
     .filter((p) => p.isAnyway === false)
     .map((p) => ({ key: p.key, name: (p.identity && (p.identity.name || p.identity.model)) || p.key }));
   const alerts = alertList(engines);
-  const events = eventList(engines);
+  const events = eventList(engines, EVENTS_SHOWN, eventCutoffs);
   return {
     sends,
     receives,
@@ -1647,10 +1720,455 @@ export function planShown(endpoints, ops, before) {
         return byId.has(id) && named(byId.get(id)) === named({ AdaptationData: value });
       case "SetEndpointChannelMap":
         return byId.has(id) && mapKey(byId.get(id).ChannelMap) === mapKey(value);
+      case "SetEndpointUserLabel":
+        return byId.has(id) && (byId.get(id).UserLabel ?? "") === value;
       default:
         return true; // a Start changes the statuses only
     }
   });
+}
+
+// ---------------------------------------------------------------------
+// A device, opened: what it is, and what of it the engine lets a person change.
+
+/** Seconds as the two largest units ("1 d 2 h", "4 min 10 s"); a dash when not known. */
+export function formatUptime(seconds) {
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) return NONE;
+  const units = [
+    [86400, "d"],
+    [3600, "h"],
+    [60, "min"],
+    [1, "s"],
+  ];
+  let s = Math.floor(seconds);
+  const parts = [];
+  for (const [n, word] of units) {
+    if (parts.length === 0 && s < n && n > 1) continue;
+    const q = Math.floor(s / n);
+    s -= q * n;
+    parts.push(`${q} ${word}`);
+    if (parts.length === 2) break;
+  }
+  return parts.join(" ");
+}
+
+/**
+ * Why `text` cannot be a name, or "": empty (only spaces), a control character, or longer than
+ * 255 characters (`bytes`: 255 bytes of UTF-8, the device name's limit, SetDeviceName).
+ * `empty`: an empty text is allowed (a subscription's label).
+ */
+export function labelProblem(text, { bytes = false, empty = false } = {}) {
+  if (typeof text !== "string") return "a name must be text";
+  if (!empty && text.trim() === "") return "a name cannot be empty";
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(text)) return "a name cannot hold a control character";
+  if (bytes && ENCODER.encode(text).length > 255) return "a name holds at most 255 bytes";
+  if (Array.from(text).length > 255) return "a name holds at most 255 characters";
+  return "";
+}
+
+const ROUTE_KINDS = ["engine", "host", "clock"];
+
+/** The page's address for a device opened: `#device=<kind>:<id>`. */
+export function deviceHash(kind, id) {
+  return `#device=${encodeURIComponent(`${kind}:${id}`)}`;
+}
+
+/** The device a page address opens (`{kind, id}`), or null. */
+export function deviceRoute(hash) {
+  const m = /^#device=(.+)$/.exec(String(hash ?? ""));
+  if (!m) return null;
+  let v;
+  try {
+    v = decodeURIComponent(m[1]);
+  } catch {
+    return null;
+  }
+  const at = v.indexOf(":");
+  const kind = v.slice(0, at);
+  if (at < 1 || !ROUTE_KINDS.includes(kind)) return null;
+  return { kind, id: v.slice(at + 1) };
+}
+
+/** The state bit "locked" of GetDeviceInfo (bit 1): the engine is pinned. */
+const STATE_LOCKED = 1 << 1;
+
+/** GetMyAccess's role, in one word. */
+const ACCESS_WORDS = Object.freeze({ 1: "Viewer", 2: "Operator", 3: "Admin" });
+
+/** OcaDeviceGenericState (GetOperationalState), by number or name. */
+const OPERATIONAL = Object.freeze({ 0: "Normal", 1: "Initializing", 2: "Updating", 3: "Fault", 4: "Shutdown" });
+function operationalWord(v) {
+  if (v === null || v === undefined) return "";
+  if (typeof v === "number") return OPERATIONAL[v] ?? `state ${v}`;
+  const s = String(v);
+  return s === "NormalOperation" ? "Normal" : s;
+}
+
+const capital = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
+
+/** The host and port of a URL, or the URL. */
+function hostOf(url) {
+  try {
+    return new URL(url).host;
+  } catch {
+    return String(url ?? "");
+  }
+}
+
+/**
+ * An engine opened (`key`, one of `peers`), or null: `{kind: "engine", key, name, reachable,
+ * ready, locked, canOperate, canAdminister, editable, why, adminWhy, fault, facts: [{label,
+ * value, href?}], inputs, outputs, sends, receives, history, clock}`. What it can be asked to
+ * change follows its access (GetMyAccess: a viewer changes nothing, an operator routes, an
+ * admin also renames and sets the clock) and its patch (pinned: nothing); `why` and
+ * `adminWhy` say what holds a control back.
+ */
+export function engineDetail(peers, key, ranking = null) {
+  const list = Array.isArray(peers) ? peers : [];
+  const p = list.find((x) => x.key === key && x.isAnyway === true);
+  if (!p) return null;
+  const info = p.deviceInfo ?? null;
+  const access = p.access ?? null;
+  // Pinned (`--pinned`): the patch file decides. The device lock (GetMyAccess's Locked) is apart.
+  const locked = Boolean(info && info.state & STATE_LOCKED);
+  const ready = Boolean(p.reachable && Array.isArray(p.endpoints) && !p.endpointsStale);
+  const role = access ? access.role : 3;
+  let why = "";
+  if (!p.reachable) why = "not reachable";
+  else if (!ready) why = "being read";
+  else if (locked) why = "pinned";
+  else if (access && access.locked) why = "locked";
+  else if (role < 2) why = "viewer";
+  const canOperate = why === "";
+  const canAdminister = canOperate && role >= 3;
+  const adminWhy = why || (role < 3 ? "needs admin" : "");
+  const id = p.identity ?? {};
+  const states = Array.isArray(p.deviceStates) ? p.deviceStates : null;
+  const op = operationalWord(p.operational);
+  let state = NONE;
+  if (states && states.length) state = `Fault: ${states.map((s) => s.text || `state ${s.code}`).join(", ")}`;
+  else if (op && op !== "Normal") state = op;
+  else if (states || op) state = "Normal";
+  const facts = [
+    { label: "Model", value: id.model || NONE },
+    { label: "Version", value: id.version || NONE },
+    { label: "Device ID", value: info && info.aid && info.aid !== NO_AID ? info.aid : NONE },
+    { label: "Address", value: hostOf(p.url) || NONE },
+    p.webUrl ? { label: "Page", value: p.webUrl, href: p.webUrl } : { label: "Page", value: NONE },
+    { label: "Uptime", value: info ? formatUptime(info.uptime) : NONE },
+    { label: "State", value: p.reachable ? state : NONE },
+    { label: "Access", value: access ? (ACCESS_WORDS[access.role] ?? `role ${access.role}`) : NONE },
+  ];
+  if (locked) facts.push({ label: "Patch", value: "Pinned" });
+  const { inputs, outputs } = portsOf(p);
+  const outName = new Map(outputs.map((o) => [o.index, o.name]));
+  const sends = sendsOf(p).map((s) => ({
+    id: s.id,
+    name: s.name,
+    channels: s.inputs.length,
+    destination: s.destination || NONE,
+    on: s.fine === null ? true : s.fine !== 0,
+    words: s.fine === null ? NONE : capital(SEND_WORDS[s.fine] ?? `state ${s.fine}`),
+    problem: s.fine !== null && s.fine !== 0 && s.fine !== 1 && s.fine !== 2,
+  }));
+  const labels = new Map((Array.isArray(p.endpoints) ? p.endpoints : []).map((e) => [e.IDInternal, e.UserLabel ?? ""]));
+  const receives = subscriptionsOf(p).map((s) => {
+    const status = s.on ? playerStatus(s, p.reachable) : { kind: "off", words: "Off", reason: "turned off" };
+    const map = s.map
+      .filter(([, port]) => isOutput(port))
+      .sort((a, b) => a[1].Index - b[1].Index || a[0] - b[0])
+      .map(([ch, port]) => `${ch} → ${outName.get(port.Index) ?? `Out ${port.Index}`}`);
+    const delay = s.state && s.state.delay > 0 ? `${s.state.delay.toFixed(1)} ms` : NONE;
+    return {
+      id: s.id,
+      name: s.name || `subscription ${s.id}`,
+      label: labels.get(s.id) ?? "",
+      outputs: map.join(", ") || NONE,
+      delay,
+      on: s.on,
+      words: status.words,
+      problem: status.kind === "nosound" || status.kind === "dropouts",
+    };
+  });
+  const about = new Map([...sends.map((s) => [s.id, s.name]), ...receives.map((r) => [r.id, r.name])]);
+  const history = (Array.isArray(p.history) ? p.history : []).map((h) => ({
+    seq: h.seq,
+    time: Number(h.time) || 0,
+    about: h.id ? (about.get(h.id) ?? `endpoint ${h.id}`) : "engine",
+    text: h.line,
+    who: sourceText(h.source),
+  }));
+  const rank = ranking ?? clockRanking(list.filter((x) => x.isAnyway === true));
+  const reported = (k) => !(p.unsupported ?? []).includes(k);
+  const clock = {
+    settable: canAdminister && Boolean(p.clock) && p.hasEngine !== false,
+    role: p.clock ? clockRole(p.clock) : "auto",
+    rows: [
+      ...clockRows(p.clock, p.reachable, reported("clock")),
+      // The role is the select above the rows: its row only when it says more (not taken yet).
+      ...clockRankRows(p, rank).filter((r) => r.label !== "Role" || r.value.includes(";")),
+      ...(p.clock && p.reachable
+        ? [
+            { label: "Domain", value: String(p.clock.domain) },
+            { label: "Priority2", value: String(p.clock.settings.priority2) },
+            { label: "Never lead", value: p.clock.settings.neverLead ? "yes" : "no" },
+          ]
+        : []),
+      ...(p.hasEngine === false ? [] : clockHealthRows(p.health, p.reachable, reported("health"))),
+      ...clockHistoryRows(p.clockHistory),
+    ],
+  };
+  return {
+    kind: "engine",
+    key: p.key,
+    name: engineName(p),
+    reachable: Boolean(p.reachable),
+    ready,
+    locked,
+    canOperate,
+    canAdminister,
+    editable: canOperate,
+    why,
+    adminWhy,
+    fault: Boolean(states && states.length),
+    facts,
+    inputs,
+    outputs,
+    sends,
+    receives,
+    history,
+    clock,
+  };
+}
+
+/**
+ * A device that is not an engine, by the address its streams are announced from: what the
+ * engines know of it, read-only (`{kind: "host", key, name, editable: false, facts, streams}`):
+ * its name when an engine found it by DNS-SD at that address, and every stream announced from
+ * it, with the engines that see it.
+ */
+export function hostDetail(peers, host) {
+  const engines = (Array.isArray(peers) ? peers : []).filter((p) => p.isAnyway === true && p.reachable);
+  let name = "";
+  for (const p of engines) {
+    for (const f of p.devicesFound ?? []) {
+      if (!name && f.address && f.address.split(":")[0] === host) name = f.name;
+    }
+  }
+  const streams = new Map();
+  for (const p of engines) {
+    for (const st of p.streamsSeen ?? []) {
+      if (st.host !== host) continue;
+      const k = sourceKey(st.name, st.destination);
+      let s = streams.get(k);
+      if (!s) {
+        s = {
+          name: st.name,
+          channels: st.channels,
+          format: [st.encoding, st.sampleRate ? `${st.sampleRate / 1000} kHz` : ""].filter(Boolean).join(" ") || NONE,
+          destination: st.destination || NONE,
+          seen: [],
+        };
+        streams.set(k, s);
+      }
+      if (!s.seen.includes(engineName(p))) s.seen.push(engineName(p));
+    }
+  }
+  const out = [...streams.values()]
+    .sort((a, b) => a.name.localeCompare(b.name) || a.destination.localeCompare(b.destination))
+    .map(({ seen, ...s }) => ({ ...s, seenBy: seen.join(", ") }));
+  return {
+    kind: "host",
+    key: `host:${host}`,
+    name: name || host,
+    editable: false,
+    facts: [
+      { label: "Address", value: host || NONE },
+      { label: "Name", value: name || NONE },
+      { label: "Streams", value: String(out.length) },
+      { label: "Clock", value: NONE },
+    ],
+    streams: out,
+  };
+}
+
+/** The clock's last points (GetClockHistory), summed up as rows; none when there are none. */
+export function clockHistoryRows(points) {
+  // None, or no clock ran in them: nothing to sum up.
+  if (!Array.isArray(points) || !points.some((x) => x.role !== 0)) return [];
+  const n = points.length;
+  const span = `last ${n} s`;
+  const range = (bit, field, fmt) => {
+    const vs = points.filter((x) => (x.known & bit) !== 0).map((x) => x[field]);
+    if (!vs.length) return NONE;
+    return `${fmt(Math.min(...vs))} to ${fmt(Math.max(...vs))}`;
+  };
+  return [
+    { label: capital(span), value: `locked ${points.filter((x) => x.locked).length} s of ${n}` },
+    { label: `Path delay, ${span}`, value: range(2, "pathDelayNs", (v) => formatNs(v)) },
+    { label: `Jitter, ${span}`, value: range(4, "jitterNs", (v) => formatNs(v)) },
+  ];
+}
+
+/** The endpoint `id` of direction `dir` (1 a subscription, 2 a send), or a refusal. */
+function endpointOf(peer, id, dir) {
+  if (!Array.isArray(peer.endpoints)) return { error: NOT_READ };
+  if (peer.endpointsStale) return { error: STALE };
+  const e = peer.endpoints.find((x) => x.IDInternal === id && (dir === 0 || x.Direction === dir));
+  return e ? { e } : { error: dir === 2 ? "that send is gone" : "that subscription is gone" };
+}
+
+/** The calls that rename send `id`: `{ops}` or `{error}`. A send's name is its label, one to a send. */
+export function sendNamePlan(peer, id, name) {
+  const problem = labelProblem(name);
+  if (problem) return { error: problem };
+  const { e, error } = endpointOf(peer, id, 2);
+  if (error) return { error };
+  if (e.UserLabel === name) return { ops: [] };
+  if (peer.endpoints.some((x) => x.Direction === 2 && x.IDInternal !== id && x.UserLabel === name)) {
+    return { error: "another send has that name" };
+  }
+  return { ops: [{ method: "SetEndpointUserLabel", args: [id, name] }] };
+}
+
+/** The calls that set subscription `id`'s label (empty allowed): `{ops}` or `{error}`. */
+export function subLabelPlan(peer, id, label) {
+  const problem = labelProblem(label, { empty: true });
+  if (problem) return { error: problem };
+  const { e, error } = endpointOf(peer, id, 1);
+  if (error) return { error };
+  if ((e.UserLabel ?? "") === label) return { ops: [] };
+  return { ops: [{ method: "SetEndpointUserLabel", args: [id, label] }] };
+}
+
+/**
+ * The calls that give send `id` `n` channels (1 to 8): fewer drop the last ones; each one more
+ * carries the input after the one before it (after the last input, the first again).
+ */
+export function sendChannelsPlan(peer, id, n) {
+  if (!Number.isInteger(n) || n < 1 || n > SEND_MAX_CHANNELS) return { error: `a send carries 1 to ${SEND_MAX_CHANNELS} channels` };
+  const { e, error } = endpointOf(peer, id, 2);
+  if (error) return { error };
+  const inputs = portsOf(peer).inputs;
+  if (!inputs.length) return { error: "this engine has no inputs" };
+  const map = (Array.isArray(e.ChannelMap) ? e.ChannelMap : []).slice().sort((a, b) => a[0] - b[0]);
+  if (n === map.length) return { ops: [] };
+  let next = map.slice(0, n);
+  const at = (index) => Math.max(0, inputs.findIndex((x) => x.index === index));
+  for (let k = next.length + 1; k <= n; k++) {
+    const last = next.length ? next[next.length - 1][1].Index : inputs[inputs.length - 1].index;
+    next = [...next, fromInput(k, inputs[(at(last) + 1) % inputs.length].index)];
+  }
+  return { ops: [{ method: "SetEndpointChannelMap", args: [id, next] }] };
+}
+
+/** The call that turns send or subscription `id` on or off: `{ops}` or `{error}`. */
+export function enablePlan(peer, id, on) {
+  const { error } = endpointOf(peer, id, 0);
+  if (error) return { error: "that send or subscription is gone" };
+  return { ops: [{ method: "ApplyEndpointCommand", args: [id, on ? "Start" : "Stop"] }] };
+}
+
+// ---------------------------------------------------------------------
+// Alerts acknowledged and resolved, events cleared: kept by this browser (docs/design).
+
+/** The most resolved alerts kept. */
+export const RESOLVED_KEPT = 32;
+
+/** An engine's ID for what this browser keeps of it: its device ID, else its address. */
+export function engineId(p) {
+  const aid = p && p.deviceInfo ? p.deviceInfo.aid : "";
+  return aid && aid !== NO_AID ? aid : p.key;
+}
+
+/**
+ * The book of alerts this browser keeps: `acked` (alert ID → the text acknowledged), `resolved`
+ * (alerts that went while the page watched, newest first, until cleared) and `standing` (the
+ * alerts last seen, by ID). Read from its saved text (saveAlertBook); anything else is empty.
+ */
+export function loadAlertBook(text) {
+  const book = { acked: new Map(), resolved: [], standing: new Map() };
+  let v;
+  try {
+    v = JSON.parse(text ?? "null");
+  } catch {
+    return book;
+  }
+  if (!v || typeof v !== "object") return book;
+  if (v.acked && typeof v.acked === "object" && !Array.isArray(v.acked)) {
+    for (const [k, t] of Object.entries(v.acked)) if (typeof t === "string") book.acked.set(k, t);
+  }
+  if (Array.isArray(v.resolved)) {
+    book.resolved = v.resolved
+      .filter((a) => a && typeof a.id === "string" && typeof a.text === "string")
+      .slice(0, RESOLVED_KEPT);
+  }
+  if (Array.isArray(v.standing)) {
+    for (const a of v.standing) if (a && typeof a.id === "string" && typeof a.engineId === "string") book.standing.set(a.id, a);
+  }
+  return book;
+}
+
+/** The book as text, to keep. */
+export function saveAlertBook(book) {
+  return JSON.stringify({ acked: Object.fromEntries(book.acked), resolved: book.resolved, standing: [...book.standing.values()] });
+}
+
+/**
+ * Takes the alerts standing now (alertList), of the engines read now (`read`, their engineId):
+ * an alert seen before that one of them no longer raises is resolved (at `now`); an
+ * acknowledgement of an alert gone is dropped. An engine not read now changes nothing.
+ */
+export function observeAlerts(book, alerts, read, now) {
+  const current = new Map(alerts.map((a) => [a.id, a]));
+  for (const [id, a] of book.standing) {
+    if (current.has(id) || !read.has(a.engineId)) continue;
+    book.standing.delete(id);
+    book.acked.delete(id);
+    book.resolved.unshift({ ...a, ended: now });
+  }
+  book.resolved = book.resolved.slice(0, RESOLVED_KEPT);
+  for (const [id, a] of current) book.standing.set(id, a);
+  for (const id of [...book.acked.keys()]) {
+    const engine = id.split("#").slice(0, -2).join("#");
+    if (!book.standing.has(id) && read.has(engine)) book.acked.delete(id);
+  }
+}
+
+/**
+ * The alerts as the page lists them: `standing` (not acknowledged, or acknowledged with
+ * another text: its condition changed), `acknowledged` (still standing) and `resolved`.
+ */
+export function alertSections(book, alerts) {
+  const standing = [];
+  const acknowledged = [];
+  for (const a of alerts) (book.acked.get(a.id) === a.text ? acknowledged : standing).push(a);
+  return { standing, acknowledged, resolved: book.resolved };
+}
+
+/** Clear: every alert standing is acknowledged as it reads now, and the resolved are dropped. */
+export function clearAlerts(book, alerts) {
+  for (const a of alerts) book.acked.set(a.id, a.text);
+  book.resolved = [];
+}
+
+/**
+ * Clear for events: for each engine read, a cutoff at its newest event (`{engineId: {seq,
+ * time}}`). An event at or before both its engine's cutoff number and time is not shown; the
+ * engine keeps its log. A cutoff never moves back.
+ */
+export function clearEvents(peers, cutoffs) {
+  const out = { ...(cutoffs ?? {}) };
+  for (const p of peers) {
+    if (!p.reachable || !Array.isArray(p.events) || !p.events.length) continue;
+    const id = engineId(p);
+    const seq = Math.max(...p.events.map((e) => Number(e.seq) || 0));
+    const time = Math.max(...p.events.map((e) => Number(e.time) || 0));
+    const was = out[id];
+    out[id] = was ? { seq: Math.max(seq, was.seq), time: Math.max(time, was.time) } : { seq, time };
+  }
+  return out;
 }
 
 /** An IPv4 address's four numbers, or null. */
@@ -1830,6 +2348,14 @@ export class Peer {
     this.alerts = null;
     this.health = null;
     this.events = null;
+    this.deviceStates = null;
+    this.history = null;
+    this.access = null;
+    this.clockHistory = null;
+    this.operational = null;
+    // Whether a device view shows this engine: its clock's last points and its operational state
+    // are read only then (showDetail).
+    this.wantDetail = false;
     this.webUrl = "";
     // A paged list's generation as last read whole, by key; and the read under way, by key.
     this.generations = new Map();
@@ -1991,6 +2517,11 @@ export class Peer {
         }
         return false;
       case "notification": {
+        if (c.ono === this.device && this.device !== null && c.event === "3.1") {
+          this.readMember("history"); // HistoryAdded: the newest lines are read again
+          return false;
+        }
+        if (c.ono === DEVICE_MANAGER && c.event === "1.1") return this.managerChanged(c);
         if (c.event !== "1.1" || !Array.isArray(c.data)) return false;
         let table = null;
         if (this.device !== null && c.ono === this.device) table = DEVICE;
@@ -2005,6 +2536,7 @@ export class Peer {
             return false;
           }
           this[d.key] = d.value;
+          if (d.key === "deviceStates" && this.wantDetail) this.readOperational();
           return true;
         } catch {
           return false; // a value this page cannot read: left as it was
@@ -2057,12 +2589,22 @@ export class Peer {
       if (!o || !o.watched) e.watch(this.streams, t);
       this.readStreams();
     }
-    for (const ono of [this.device, this.engineObject]) {
-      if (ono === null || this.subscribed.has(ono)) continue;
-      e.subscribe(ono, "1.1", t);
-      this.subscribed.add(ono);
+    for (const [ono, event] of [
+      [this.device, "1.1"],
+      [this.engineObject, "1.1"],
+      [this.device, "3.1"],
+      [DEVICE_MANAGER, "1.1"],
+    ]) {
+      if (ono === null || this.subscribed.has(`${ono}/${event}`)) continue;
+      try {
+        e.subscribe(ono, event, t);
+      } catch {
+        continue; // tried again at the next connection
+      }
+      this.subscribed.add(`${ono}/${event}`);
     }
     this.readAll();
+    if (this.wantDetail) this.readOperational();
     clearInterval(this.clockTimer);
     this.clockTimer = setInterval(() => this.tick(), CLOCK_POLL_MS);
     queueMicrotask(() => this.drive());
@@ -2086,7 +2628,44 @@ export class Peer {
   }
 
   readAll() {
-    for (const key of Object.keys(MEMBERS)) this.readMember(key);
+    for (const [key, m] of Object.entries(MEMBERS)) if (!m.onDemand || this.wantDetail) this.readMember(key);
+  }
+
+  /** The device manager's PropertyChanged: its name (3.4) or its operational state (3.17). */
+  managerChanged(c) {
+    if (c.id === "3.4" && typeof c.value === "string") {
+      this.identity = { ...(this.identity ?? {}), name: c.value };
+      return true;
+    }
+    if (c.id === "3.17") {
+      this.operational = c.value && typeof c.value === "object" ? (c.value.Generic ?? null) : (c.value ?? null);
+      return true;
+    }
+    return false;
+  }
+
+  /** A device view shows this engine (`on`) or no longer: what only it shows is read from now on. */
+  showDetail(on) {
+    if (this.wantDetail === on) return;
+    this.wantDetail = on;
+    if (!on) return;
+    this.readMember("clockHistory");
+    this.readOperational();
+  }
+
+  /** The device manager's operational state (GetOperationalState), into `operational`. */
+  readOperational() {
+    if (!this.reachable || this.unsupported.has("operational")) return;
+    this.callOn(DEVICE_MANAGER, "GetOperationalState", []).then(
+      (c) => {
+        const v = (c.outputs ?? [])[0];
+        this.operational = v && typeof v === "object" ? (v.Generic ?? null) : (v ?? null);
+        this.onChange(this);
+      },
+      (err) => {
+        if (memberMissing(err && err.message)) this.unsupported.add("operational");
+      },
+    );
   }
 
   /**
@@ -2098,6 +2677,11 @@ export class Peer {
     this.readMember("clock");
     this.readMember("health");
     this.readMember("events");
+    if (this.wantDetail) {
+      this.readMember("clockHistory");
+      // Its uptime is never raised: read while a view shows it.
+      this.readMember("deviceInfo");
+    }
     const receiving = Array.isArray(this.states) ? this.states.filter((s) => s.fine === 3).map((s) => s.id) : [];
     if (receiving.length) this.readCounters(receiving);
     else if (this.counterReads.length || this.rises) {
@@ -2162,7 +2746,8 @@ export class Peer {
       this.readPage(key, ono, m, token, [], null, 0);
       return;
     }
-    this.ask(ono, m, 0, new Uint8Array(0), key, (v) => {
+    const params = m.params ?? new Uint8Array(0);
+    this.ask(ono, m, m.params ? 1 : 0, params, key, (v) => {
       this[key] = v;
       return true;
     });
@@ -2254,14 +2839,16 @@ export class Peer {
 
   /** A method of the transport object, by name, with its inputs; resolves to its answer. */
   call(method, args) {
+    if (this.streams === null) return Promise.reject(new Error("this engine has no transport object"));
+    return this.callOn(this.streams, method, args);
+  }
+
+  /** A method of object `ono`, by name, with its inputs; resolves to its answer. */
+  callOn(ono, method, args) {
     return new Promise((resolve, reject) => {
-      if (this.streams === null) {
-        reject(new Error("this engine has no transport object"));
-        return;
-      }
       let r;
       try {
-        r = this.engine.call(this.streams, method, args, this.now());
+        r = this.engine.call(ono, method, args, this.now());
       } catch (err) {
         reject(err);
         return;
@@ -2300,6 +2887,50 @@ export class Peer {
     });
   }
 
+  /**
+   * AnywayDevice RepickSendGroup (method 3.5): send `id` gets a new address, which the engine
+   * picks. Resolves to the new address, `a.b.c.d:port`; the send states are read again.
+   */
+  repickSend(id) {
+    return new Promise((resolve, reject) => {
+      if (this.device === null || !this.reachable) {
+        reject(new Error("the page cannot reach that engine now"));
+        return;
+      }
+      const bytes = Uint8Array.of(id >>> 24, (id >>> 16) & 0xff, (id >>> 8) & 0xff, id & 0xff);
+      let r;
+      try {
+        r = this.engine.callRaw(this.device, 3, 5, 1, bytes, this.now());
+      } catch (err) {
+        reject(err);
+        return;
+      }
+      this.answers.set(r, {
+        resolve: (c) => {
+          let address = "";
+          try {
+            address = decodeAnswer(c.bytes, (x) => x.string());
+          } catch {
+            // the address is read with the send states
+          }
+          this.readMember("sendStates");
+          resolve(address);
+        },
+        reject,
+      });
+      this.kick();
+    });
+  }
+
+  /** The device's name (the device manager's SetDeviceName): the engine's name, kept in its patch. */
+  rename(name) {
+    return this.callOn(DEVICE_MANAGER, "SetDeviceName", [name]).then((c) => {
+      this.identity = { ...(this.identity ?? {}), name };
+      this.onChange(this);
+      return c;
+    });
+  }
+
   /** After a hidden tab is shown again: what is due, and a retry at once if waiting. */
   wake() {
     if (this.closedForGood) return;
@@ -2332,6 +2963,13 @@ export class Peer {
       alerts: this.alerts,
       health: this.health,
       events: this.events,
+      deviceStates: this.deviceStates,
+      history: this.history,
+      access: this.access,
+      clockHistory: this.clockHistory,
+      operational: this.operational,
+      webUrl: this.webUrl,
+      devicesFound: this.devicesFound,
       unsupported: [...this.unsupported],
       rises: this.rises,
       pending: this.pending,
@@ -2571,6 +3209,47 @@ export class Network {
     }
   }
 
+  /**
+   * Runs an edit of engine `key` made by `makePlan(snapshot)` (sendNamePlan, subLabelPlan,
+   * sendChannelsPlan, enablePlan), after any plan already running there.
+   */
+  edit(key, makePlan, pending) {
+    let peer;
+    try {
+      peer = this.reach(key);
+    } catch (e) {
+      return Promise.reject(e);
+    }
+    return this.run(peer, makePlan, pending);
+  }
+
+  /** Renames engine `key` (the device manager's SetDeviceName, kept in its patch). */
+  async renameEngine(key, name) {
+    const problem = labelProblem(name, { bytes: true });
+    if (problem) throw new Error(problem);
+    const peer = this.reach(key);
+    try {
+      await peer.rename(name);
+    } finally {
+      this.onChange();
+    }
+  }
+
+  /** Gives send `id` of engine `key` a new address, which the engine picks; resolves to it. */
+  async repickSend(key, id) {
+    const peer = this.reach(key);
+    try {
+      return await peer.repickSend(id);
+    } finally {
+      this.onChange();
+    }
+  }
+
+  /** Only engine `key` is shown in a device view (none: ""): what only a view shows is read for it. */
+  showDetail(key) {
+    for (const p of this.peers.values()) p.showDetail(p.key === key);
+  }
+
   wake() {
     for (const p of this.peers.values()) p.wake();
   }
@@ -2612,6 +3291,16 @@ function start() {
     skipped: $("skipped"),
     dialog: $("confirm"),
     dialogText: $("confirm-text"),
+    dialogYes: $("confirm-yes"),
+    overview: $("overview"),
+    device: $("device"),
+    alertsResolved: $("alerts-resolved"),
+    alertsTools: $("alerts-tools"),
+    alertsClear: $("alerts-clear"),
+    alertsAcked: $("alerts-acked"),
+    alertsAckedList: $("alerts-acked-list"),
+    eventsTools: $("events-tools"),
+    eventsClear: $("events-clear"),
   };
   const now = () => performance.now();
   const narrow = typeof window.matchMedia === "function" ? window.matchMedia(NARROW) : { matches: false };
@@ -2637,12 +3326,34 @@ function start() {
     }
   }
   function save() {
+    keep("anyway-route-folded", JSON.stringify([...folded]));
+  }
+  // What this browser keeps (docs/design/routing-page-v2.md, "Clear"): in private browsing, for
+  // this visit only.
+  function kept(name) {
     try {
-      localStorage.setItem("anyway-route-folded", JSON.stringify([...folded]));
+      return localStorage.getItem(name);
     } catch {
-      // private browsing: folds last for this visit only
+      return null;
     }
   }
+  function keep(name, value) {
+    try {
+      if (localStorage.getItem(name) !== value) localStorage.setItem(name, value);
+    } catch {
+      // not kept
+    }
+  }
+  const book = loadAlertBook(kept("anyway-route-alerts"));
+  let ackedOpen = false;
+  let cutoffs = (() => {
+    try {
+      const v = JSON.parse(kept("anyway-route-events-cleared") || "{}");
+      return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+    } catch {
+      return {};
+    }
+  })();
 
   const say = (t) => {
     if (ui.status.textContent !== t) ui.status.textContent = t;
@@ -2690,7 +3401,7 @@ function start() {
     for (const d of v.sends) {
       const dKey = `r:${d.key}`;
       const dFold = folded.has(dKey);
-      out.push({ type: "device", key: dKey, name: d.name, fold: dFold ? d.groups.flatMap((g) => g.channels) : null });
+      out.push({ type: "device", key: dKey, device: d.key, name: d.name, fold: dFold ? d.groups.flatMap((g) => g.channels) : null });
       if (dFold) continue;
       for (const g of d.groups) {
         const gKey = `r:${d.key}\u0001${g.key}`;
@@ -2727,6 +3438,27 @@ function start() {
     return b;
   }
 
+  /** A device's header: a fold button (the chevron) and its name, which opens it. */
+  function deviceHead(key, label, href) {
+    const b = el("button", "fold");
+    b.type = "button";
+    b.dataset.fold = key;
+    b.setAttribute("aria-expanded", folded.has(key) ? "false" : "true");
+    b.setAttribute("aria-label", `${folded.has(key) ? "Unfold" : "Fold"} ${label}`);
+    b.append(el("span", "chev", folded.has(key) ? "▸" : "▾"));
+    const name = el(href ? "a" : "span", href ? "dev fold-name" : "fold-name", label);
+    if (href) name.href = href;
+    return [b, name];
+  }
+
+  /** Where a row's device opens: an engine, or an address streams come from; none for "Not seen". */
+  function rowDeviceHref(v, key) {
+    if (v.receives.some((d) => d.key === key)) return deviceHash("engine", key);
+    const host = `\u0002host${SEP}`;
+    if (key.startsWith(host) && key.length > host.length) return deviceHash("host", key.slice(host.length));
+    return null;
+  }
+
   function buildMatrix(v, columns, rowList) {
     const table = ui.matrix;
     cells = new Map();
@@ -2753,7 +3485,7 @@ function start() {
       th.colSpan = span;
       th.scope = "colgroup";
       th.dataset.engine = d.key;
-      th.append(foldButton(`c:${d.key}`, d.name));
+      th.append(...deviceHead(`c:${d.key}`, d.name, deviceHash("engine", d.key)));
       h1.append(th);
       if (fold) {
         const a = el("th", "blk");
@@ -2788,7 +3520,7 @@ function start() {
       const th = el("th", "rh");
       th.scope = "row";
       if (r.type === "device") {
-        th.append(foldButton(r.key, r.name));
+        th.append(...deviceHead(r.key, r.name, rowDeviceHref(v, r.device)));
       } else if (r.type === "group") {
         const g = r.group;
         const b = foldButton(r.key, g.name, g.title);
@@ -2903,7 +3635,7 @@ function start() {
   function act(what, promise, after) {
     say(`${what} …`);
     promise
-      .then(() => say(`${what} · done`))
+      .then((r) => say(`${what} · ${typeof r === "string" && r ? r : "done"}`))
       .catch((err) => say(`${what} · not done: ${refusalText(err && err.message)}`))
       .finally(() => {
         if (after) after();
@@ -3064,8 +3796,11 @@ function start() {
     const parts = [];
     for (const c of v.clocks) {
       const tr = el("tr", "clock");
-      const name = el("th", "name", c.name);
+      const name = el("th", "name");
       name.scope = "row";
+      const link = el("a", "dev", c.name);
+      link.href = c.key.startsWith("clock:") ? deviceHash("clock", c.key.slice(6)) : deviceHash("engine", c.key);
+      name.append(link);
       const role = el("td", "role");
       if (c.settable) {
         const sel = el("select");
@@ -3143,17 +3878,52 @@ function start() {
 
   // --- alerts and events
 
-  function drawAlerts(v) {
-    const parts = v.alerts.map((a) => {
-      const li = el("li", "alert");
-      li.dataset.level = a.level;
-      li.append(el("span", "level", a.level.toUpperCase()), el("span", "who", `${a.engine} · ${a.about}`), el("span", "what", a.text), el("span", "when", formatHeard(a.since)));
-      return li;
-    });
-    ui.alerts.replaceChildren(...parts);
-    ui.emptyAlerts.hidden = v.alertsNote === "";
-    text(ui.emptyAlerts, v.alertsNote);
+  function alertItem(a, ended) {
+    const li = el("li", "alert");
+    li.dataset.level = a.level;
+    const when = ended ? `${formatHeard(a.since)}–${formatHeard(a.ended)}` : formatHeard(a.since);
+    li.append(el("span", "level", a.level.toUpperCase()), el("span", "who", `${a.engine} · ${a.about}`), el("span", "what", a.text), el("span", "when", when));
+    if (ended) li.title = `ended ${formatHeard(a.ended)}`;
+    return li;
   }
+
+  /** The engines whose alerts were read now (their engineId): only theirs can be resolved. */
+  function alertsRead() {
+    const out = new Set();
+    for (const p of network.snapshots()) if (p.isAnyway && p.reachable && Array.isArray(p.alerts)) out.add(engineId(p));
+    return out;
+  }
+
+  function drawAlerts(v) {
+    observeAlerts(book, v.alerts, alertsRead(), Date.now());
+    keep("anyway-route-alerts", saveAlertBook(book));
+    const s = alertSections(book, v.alerts);
+    ui.alerts.replaceChildren(...s.standing.map((a) => alertItem(a, false)));
+    ui.alertsResolved.replaceChildren(...s.resolved.map((a) => alertItem(a, true)));
+    ui.alertsAckedList.replaceChildren(...s.acknowledged.map((a) => alertItem(a, false)));
+    const any = s.standing.length + s.resolved.length + s.acknowledged.length > 0;
+    // A note (an engine that does not report alerts) is said whatever is listed.
+    const note = v.alertsNote && v.alertsNote !== NONE ? v.alertsNote : any ? "" : NONE;
+    ui.emptyAlerts.hidden = note === "";
+    text(ui.emptyAlerts, note);
+    ui.alertsClear.hidden = s.standing.length + s.resolved.length === 0;
+    ui.alertsAcked.hidden = s.acknowledged.length === 0;
+    text(ui.alertsAcked, `${s.acknowledged.length} acknowledged ${ackedOpen ? "−" : "+"}`);
+    attr(ui.alertsAcked, "aria-expanded", ackedOpen ? "true" : "false");
+    ui.alertsAckedList.hidden = !ackedOpen || s.acknowledged.length === 0;
+    ui.alertsTools.hidden = ui.alertsClear.hidden && ui.alertsAcked.hidden;
+  }
+
+  ui.alertsClear.addEventListener("click", () => {
+    clearAlerts(book, view ? view.alerts : []);
+    keep("anyway-route-alerts", saveAlertBook(book));
+    say("Alerts cleared");
+    draw();
+  });
+  ui.alertsAcked.addEventListener("click", () => {
+    ackedOpen = !ackedOpen;
+    draw();
+  });
 
   function drawEvents(v) {
     const parts = v.events.map((e) => {
@@ -3165,7 +3935,15 @@ function start() {
     text(ui.eventsCount, v.events.length ? String(v.events.length) : "");
     ui.emptyEvents.hidden = v.eventsNote === "";
     text(ui.emptyEvents, v.eventsNote);
+    ui.eventsTools.hidden = v.events.length === 0;
   }
+
+  ui.eventsClear.addEventListener("click", () => {
+    cutoffs = clearEvents(network.snapshots().filter((p) => p.isAnyway), cutoffs);
+    keep("anyway-route-events-cleared", JSON.stringify(cutoffs));
+    say("Events cleared");
+    draw();
+  });
 
   function drawOrphans(v) {
     const parts = [];
@@ -3203,24 +3981,394 @@ function start() {
     );
   });
 
-  function ask(question, go) {
+  /** A question before something that interrupts audio; `yes` names the button that goes on. */
+  function ask(question, go, yes = "Remove", no = () => {}) {
     const dialog = ui.dialog;
     if (dialog && typeof dialog.showModal === "function") {
       text(ui.dialogText, question);
+      text(ui.dialogYes, yes);
       dialog.returnValue = "";
       dialog.onclose = () => {
         dialog.onclose = null;
         if (dialog.returnValue === "remove") go();
+        else no();
       };
       dialog.showModal();
     } else if (window.confirm(question)) go();
+    else no();
   }
+
+  // --- a device opened (#device=...): the same grid and type as the page
+
+  let shownDetail = "";
+
+  /** A titled block of the page's grid, its body the nodes given. */
+  function block(title, ...body) {
+    const sec = el("section", "block");
+    sec.append(el("h2", "", title));
+    const b = el("div", "body");
+    b.append(...body);
+    sec.append(b);
+    return sec;
+  }
+
+  /** A list of facts, `[{label, value, href?, node?, problem?}]`. */
+  function facts(rows) {
+    const dl = el("dl", "facts");
+    for (const r of rows) {
+      const dd = el("dd", r.problem ? "problem" : "");
+      if (r.node) dd.append(r.node);
+      else if (r.href) {
+        const a = el("a", "", r.value);
+        a.href = r.href;
+        dd.append(a);
+      } else {
+        dd.textContent = shown(r.value);
+        if (shown(r.value) !== r.value) dd.title = r.value;
+      }
+      dl.append(el("dt", "", r.label), dd);
+    }
+    return dl;
+  }
+
+  /** A table: `head` the column titles ("#" before one makes it a number), `rows` arrays of cells. */
+  function grid(label, head, rows) {
+    const wrap = el("div", "device-table");
+    const t = el("table", "grid");
+    t.setAttribute("aria-label", label);
+    const tr = el("tr");
+    for (const h of head) {
+      const th = el("th", h.startsWith("#") ? "num" : "", h.replace(/^#/, ""));
+      th.scope = "col";
+      tr.append(th);
+    }
+    const thead = el("thead");
+    thead.append(tr);
+    const tbody = el("tbody");
+    for (const r of rows) {
+      const row = el("tr");
+      r.forEach((c, i) => {
+        const td = el("td", head[i].startsWith("#") ? "num" : "");
+        if (c instanceof Node) td.append(c);
+        else if (c && typeof c === "object") {
+          td.textContent = c.text;
+          if (c.problem) td.classList.add("problem");
+          if (c.title) td.title = c.title;
+          if (c.wrap) td.classList.add("wrap");
+        } else td.textContent = c ?? NONE;
+        row.append(td);
+      });
+      tbody.append(row);
+    }
+    t.append(thead, tbody);
+    wrap.append(t);
+    return wrap;
+  }
+
+  /** A text field that applies on Enter or when left; Escape puts back what the engine has. */
+  function field(value, label, edit, data, disabledWhy) {
+    const i = el("input", "edit");
+    i.type = "text";
+    i.value = value;
+    i.dataset.was = value;
+    i.dataset.edit = edit;
+    Object.assign(i.dataset, data);
+    i.setAttribute("aria-label", label);
+    i.spellcheck = false;
+    if (disabledWhy) {
+      i.disabled = true;
+      i.title = disabledWhy;
+    }
+    return i;
+  }
+
+  function checkbox(on, label, edit, data, disabledWhy) {
+    const c = el("input");
+    c.type = "checkbox";
+    c.checked = on;
+    c.dataset.edit = edit;
+    Object.assign(c.dataset, data);
+    c.setAttribute("aria-label", label);
+    if (disabledWhy) {
+      c.disabled = true;
+      c.title = disabledWhy;
+    }
+    return c;
+  }
+
+  const WHY = {
+    "not reachable": "the page cannot reach this engine now",
+    "being read": "this engine is being read",
+    pinned: "pinned: its patch file decides, and changes are refused",
+    locked: "locked by another controller",
+    viewer: "your access is viewer: changes need an operator",
+    "needs admin": "your access is operator: this needs an admin",
+  };
+
+  function engineView(d) {
+    const op = d.canOperate ? "" : WHY[d.why] ?? d.why;
+    const admin = d.canAdminister ? "" : WHY[d.adminWhy] ?? d.adminWhy;
+    const parts = [];
+    const head = [{ label: "Name", node: field(d.name, "Engine name", "name", {}, admin) }, ...d.facts];
+    const state = head.find((f) => f.label === "State");
+    if (state && d.fault) state.problem = true;
+    const intro = [facts(head)];
+    if (d.why) intro.unshift(el("p", "quiet", `Read only · ${d.why}`));
+    parts.push(block("Device", ...intro));
+
+    const sendRows = d.sends.map((x) => {
+      const ch = el("select");
+      ch.dataset.edit = "send-ch";
+      ch.dataset.id = String(x.id);
+      ch.dataset.was = String(x.channels);
+      ch.setAttribute("aria-label", `${x.name} channels`);
+      for (let n = 1; n <= SEND_MAX_CHANNELS; n++) ch.append(new Option(String(n), String(n)));
+      ch.value = String(x.channels);
+      if (op) {
+        ch.disabled = true;
+        ch.title = op;
+      }
+      const addr = el("span", "");
+      addr.append(el("span", "", x.destination), document.createTextNode(" "));
+      const again = el("button", "text", "New");
+      again.type = "button";
+      again.dataset.edit = "repick";
+      again.dataset.id = String(x.id);
+      again.dataset.name = x.name;
+      again.setAttribute("aria-label", `New address for ${x.name}`);
+      if (op) {
+        again.disabled = true;
+        again.title = op;
+      }
+      addr.append(again);
+      return [
+        field(x.name, `${x.name} name`, "send-name", { id: String(x.id) }, admin),
+        ch,
+        addr,
+        checkbox(x.on, `${x.name} on`, "send-on", { id: String(x.id), name: x.name }, op),
+        { text: x.words, problem: x.problem },
+      ];
+    });
+    parts.push(block("Sends", d.sends.length ? grid("Sends", ["Name", "#Ch", "Address", "On", "State"], sendRows) : el("p", "empty", NONE)));
+
+    const recRows = d.receives.map((x) => [
+      x.name,
+      field(x.label, `${x.name} label`, "sub-label", { id: String(x.id) }, admin),
+      { text: x.outputs, wrap: true },
+      { text: x.delay },
+      checkbox(x.on, `${x.name} on`, "sub-on", { id: String(x.id), name: x.name }, op),
+      { text: x.words, problem: x.problem },
+    ]);
+    parts.push(
+      block("Receives", d.receives.length ? grid("Receives", ["Stream", "Label", "Outputs", "#Delay", "On", "State"], recRows) : el("p", "empty", NONE)),
+    );
+
+    const ports = (list) => (list.length ? facts(list.map((x) => ({ label: String(x.index), value: x.name }))) : el("p", "empty", NONE));
+    parts.push(block("Inputs", ports(d.inputs)));
+    parts.push(block("Outputs", ports(d.outputs)));
+
+    const role = el("select");
+    role.dataset.edit = "clock-role";
+    role.setAttribute("aria-label", `${d.name} clock role`);
+    for (const [value, t] of [["auto", "Auto"], ["primary", "Primary"], ["backup", "Backup"]]) role.append(new Option(t, value));
+    role.value = d.clock.role;
+    if (!d.clock.settable) {
+      role.disabled = true;
+      role.title = admin || "this engine's clock is not read yet";
+    }
+    parts.push(block("Clock", facts([{ label: "Role", node: role }, ...d.clock.rows])));
+
+    const hist = el("ul", "events");
+    hist.setAttribute("aria-label", "History, newest first");
+    for (const h of d.history) {
+      const li = el("li", "event");
+      li.append(el("span", "when", formatHeard(h.time)), el("span", "what", `${h.about}: ${h.text}`), el("span", "who", h.who));
+      hist.append(li);
+    }
+    parts.push(block("History", d.history.length ? hist : el("p", "empty", NONE)));
+    return parts;
+  }
+
+  function hostView(d) {
+    const rows = d.streams.map((x) => [x.name, String(x.channels), x.format, x.destination, x.seenBy]);
+    return [
+      block("Device", el("p", "quiet", "Read only · not an Anyway engine"), facts(d.facts)),
+      block("Streams", rows.length ? grid("Streams", ["Name", "#Ch", "Format", "Destination", "Seen by"], rows) : el("p", "empty", NONE)),
+    ];
+  }
+
+  function clockView(v, identity) {
+    const c = v.clocks.find((x) => x.key === `clock:${identity}`);
+    const follow = network
+      .snapshots()
+      .filter((p) => p.isAnyway && p.reachable && p.clock && p.clock.role === 2 && p.clock.leader.identity === identity)
+      .map((p) => (p.identity && p.identity.name) || p.key);
+    return [
+      block(
+        "Clock",
+        el("p", "quiet", "Read only · not an Anyway engine"),
+        facts([{ label: "Identity", value: identity }, ...(c ? c.rows : []), { label: "Followed by", value: follow.join(", ") || NONE }]),
+      ),
+    ];
+  }
+
+  /** The device the address opens, drawn in place of the page; false when none is open. */
+  function drawDevice(v) {
+    const route = deviceRoute(location.hash);
+    const key = route && route.kind === "engine" ? route.id : "";
+    if (key !== shownDetail) {
+      shownDetail = key;
+      network.showDetail(key);
+    }
+    ui.overview.hidden = Boolean(route);
+    ui.device.hidden = !route;
+    if (!route) {
+      if (ui.device.firstChild) ui.device.replaceChildren();
+      return;
+    }
+    // A field being edited is not replaced under the person.
+    const active = document.activeElement;
+    if (active && ui.device.contains(active) && (active.tagName === "INPUT" || active.tagName === "SELECT") && active.type !== "checkbox") return;
+    let name = route.id;
+    let parts;
+    if (route.kind === "engine") {
+      const d = engineDetail(network.snapshots(), route.id);
+      parts = d ? engineView(d) : [block("Device", el("p", "empty", "Not found"))];
+      if (d) name = d.name;
+    } else if (route.kind === "host") {
+      const d = hostDetail(network.snapshots(), route.id);
+      parts = hostView(d);
+      name = d.name;
+    } else {
+      parts = clockView(v, route.id);
+      name = `Clock ${route.id}`;
+    }
+    const crumb = el("p", "crumb");
+    const back = el("a", "", "Routing");
+    back.href = "#";
+    crumb.append(back, document.createTextNode(` / ${name}`));
+    const focusKey = active && ui.device.contains(active) ? (active.dataset.edit ?? "") + (active.dataset.id ?? "") : "";
+    ui.device.replaceChildren(crumb, ...parts);
+    if (focusKey) {
+      const again = [...ui.device.querySelectorAll("[data-edit]")].find((x) => (x.dataset.edit ?? "") + (x.dataset.id ?? "") === focusKey);
+      if (again) again.focus();
+    }
+  }
+
+  /** The engine the device view shows, or "". */
+  const openEngine = () => {
+    const r = deviceRoute(location.hash);
+    return r && r.kind === "engine" ? r.id : "";
+  };
+
+  function deviceEdit(t) {
+    const key = openEngine();
+    if (!key) return;
+    const id = Number(t.dataset.id);
+    const d = engineDetail(network.snapshots(), key);
+    if (!d) return;
+    const done = () => {
+      t.blur();
+      draw();
+    };
+    switch (t.dataset.edit) {
+      case "name": {
+        if (t.value === t.dataset.was) return;
+        act(`${d.name} renamed`, network.renameEngine(key, t.value), done);
+        return;
+      }
+      case "send-name": {
+        if (t.value === t.dataset.was) return;
+        act(`${t.dataset.was} renamed`, network.edit(key, (p) => sendNamePlan(p, id, t.value), "renaming a send"), done);
+        return;
+      }
+      case "sub-label": {
+        if (t.value === t.dataset.was) return;
+        act(`${d.name} label`, network.edit(key, (p) => subLabelPlan(p, id, t.value), "a label"), done);
+        return;
+      }
+      case "send-ch": {
+        const n = Number(t.value);
+        const was = Number(t.dataset.was);
+        const s = d.sends.find((x) => x.id === id);
+        const go = () => act(`${s ? s.name : "send"}: ${n} ch`, network.edit(key, (p) => sendChannelsPlan(p, id, n), "channels"), done);
+        if (n < was) {
+          const which = n + 1 === was ? `channel ${was}` : `channels ${n + 1} to ${was}`;
+          ask(`Drop ${which} of ${s ? s.name : "this send"}? What receives ${n + 1 === was ? "it" : "them"} goes silent.`, go, "Drop", () => {
+            t.value = t.dataset.was;
+          });
+        } else go();
+        return;
+      }
+      case "send-on":
+      case "sub-on": {
+        const on = t.checked;
+        const what = `${t.dataset.name} ${on ? "on" : "off"}`;
+        const go = () => act(what, network.edit(key, (p) => enablePlan(p, id, on), what), done);
+        if (on) go();
+        else {
+          const q =
+            t.dataset.edit === "send-on"
+              ? `Turn ${t.dataset.name} off? Everything that receives it goes silent.`
+              : `Turn ${t.dataset.name} off? Its outputs go silent.`;
+          ask(q, go, "Turn off", () => {
+            t.checked = true;
+          });
+        }
+        return;
+      }
+      case "clock-role": {
+        act(`${d.name} clock role`, network.setClockRole(key, t.value), done);
+        return;
+      }
+      default:
+    }
+  }
+
+  ui.device.addEventListener("change", (ev) => {
+    const t = ev.target.closest("[data-edit]");
+    if (t && t.tagName !== "BUTTON") deviceEdit(t);
+  });
+  ui.device.addEventListener("keydown", (ev) => {
+    const t = ev.target;
+    if (!(t instanceof HTMLInputElement) || t.type !== "text") return;
+    if (ev.key === "Enter") t.blur();
+    else if (ev.key === "Escape") {
+      t.value = t.dataset.was;
+      t.blur();
+    }
+  });
+  ui.device.addEventListener("click", (ev) => {
+    const b = ev.target.closest("button[data-edit='repick']");
+    if (!b) return;
+    const key = openEngine();
+    const id = Number(b.dataset.id);
+    ask(
+      `Give ${b.dataset.name} a new address? What receives it goes silent until it follows the new one.`,
+      () =>
+        act(
+          `${b.dataset.name}: new address`,
+          network.repickSend(key, id),
+        ),
+      "New address",
+    );
+  });
+  window.addEventListener("hashchange", () => {
+    draw();
+    window.scrollTo(0, 0);
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && deviceRoute(location.hash) && !(ui.dialog && ui.dialog.open) && !(ev.target instanceof HTMLInputElement)) {
+      location.hash = "";
+    }
+  });
 
   // --- drawing
 
   function draw() {
     if (!network) return;
-    view = buildView(network.snapshots());
+    view = buildView(network.snapshots(), { eventCutoffs: cutoffs });
+    drawDevice(view);
     const small = narrow.matches;
     const columns = columnsOf(view);
     const rowList = rowsOf(view);
