@@ -11,7 +11,9 @@
 
 use std::process::Command;
 
-/// What the engine needs let in: `(what firewall-cmd queries, what it is, to open it)`.
+/// What the engine needs let in: `(what firewall-cmd queries, what it is, to open it)`. A need
+/// with a firewalld service of its own (`ptp`, `mdns`) is let in by that service too
+/// ([`service_of`]).
 pub fn needed(tcp: &[u16]) -> Vec<(String, String, String)> {
     let mut list = vec![
         (
@@ -37,6 +39,9 @@ pub fn needed(tcp: &[u16]) -> Vec<(String, String, String)> {
             format!("--add-port={port}/udp"),
         ));
     }
+    let mut tcp = tcp.to_vec();
+    tcp.sort_unstable();
+    tcp.dedup();
     for port in tcp {
         list.push((
             format!("--query-port={port}/tcp"),
@@ -45,6 +50,16 @@ pub fn needed(tcp: &[u16]) -> Vec<(String, String, String)> {
         ));
     }
     list
+}
+
+/// The firewalld service that lets a need in as well as its port: `ptp` (319-320/udp) and
+/// `mdns` (5353/udp), as firewalld ships them.
+pub fn service_of(query: &str) -> Option<&'static str> {
+    match query {
+        "--query-port=319/udp" | "--query-port=320/udp" => Some("ptp"),
+        "--query-port=5353/udp" => Some("mdns"),
+        _ => None,
+    }
 }
 
 /// The line for a zone that lets in none of `missing` (each `(what, to open it)`), or None
@@ -99,14 +114,24 @@ pub fn check(interface: Option<&str>, tcp: &[u16]) -> Option<String> {
         .or_else(|| run(&["--get-default-zone"]).filter(|(ok, _)| *ok))?
         .1;
     let zone_arg = format!("--zone={zone}");
+    // A zone whose target accepts everything (`trusted`) lets everything in; its queries say
+    // no all the same. The target is read from the permanent configuration only.
+    if run(&["--permanent", &zone_arg, "--get-target"])
+        .is_some_and(|(ok, target)| ok && target == "ACCEPT")
+    {
+        return None;
+    }
+    // Only a clear "no" (status 1): an error says nothing of the zone.
+    let no = |query: &str| {
+        Command::new("firewall-cmd")
+            .args([zone_arg.as_str(), query])
+            .output()
+            .is_ok_and(|o| o.status.code() == Some(1))
+    };
     let missing: Vec<(String, String)> = needed(tcp)
         .into_iter()
-        // Only a clear "no" (status 1): an error says nothing of the zone.
         .filter(|(query, _, _)| {
-            Command::new("firewall-cmd")
-                .args([zone_arg.as_str(), query.as_str()])
-                .output()
-                .is_ok_and(|o| o.status.code() == Some(1))
+            no(query) && service_of(query).is_none_or(|s| no(&format!("--query-service={s}")))
         })
         .map(|(_, what, open)| (what, open))
         .collect();
@@ -142,5 +167,11 @@ mod tests {
         assert!(queries.contains(&"--query-protocol=igmp".to_string()));
         assert!(queries.contains(&"--query-port=65001/tcp".to_string()));
         assert!(queries.contains(&"--query-port=9875/udp".to_string()));
+        // A port given twice (the page's and the WebSocket's, say) is queried once.
+        let twice: Vec<String> = needed(&[8080, 8080]).into_iter().map(|n| n.0).collect();
+        assert_eq!(twice.iter().filter(|q| q.contains("8080")).count(), 1);
+        assert_eq!(service_of("--query-port=319/udp"), Some("ptp"));
+        assert_eq!(service_of("--query-port=5353/udp"), Some("mdns"));
+        assert_eq!(service_of("--query-protocol=igmp"), None);
     }
 }
