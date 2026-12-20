@@ -14,6 +14,9 @@
 //! address is gone and the new one not yet listed, is no change. An interface with no address at
 //! all (a cable pulled) is no change either: the engine waits for it as it did before, and goes
 //! on on the address that comes back if it is the same one.
+//!
+//! **Not given.** With no `--interface` the program chooses one itself ([`choose`]), once, at
+//! start, and then follows it by its name as if it had been given.
 
 use std::fmt;
 use std::net::Ipv4Addr;
@@ -62,6 +65,9 @@ impl Default for Backoff {
 /// What `--interface` was given.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InterfaceArg {
+    /// Not given (`auto`): the program chooses one at start ([`choose`]) and from then on
+    /// follows it by its name.
+    Auto,
     /// An address: used as it is, never changed.
     Address(Ipv4Addr),
     /// An interface's name: its address is taken, and followed.
@@ -71,6 +77,7 @@ pub enum InterfaceArg {
 impl fmt::Display for InterfaceArg {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            InterfaceArg::Auto => write!(f, "auto"),
             InterfaceArg::Address(a) => write!(f, "{a}"),
             InterfaceArg::Name(n) => write!(f, "{n}"),
         }
@@ -79,12 +86,15 @@ impl fmt::Display for InterfaceArg {
 
 /// Reads `--interface`: an IPv4 address when it is one, else a name.
 pub fn parse(text: &str) -> Result<InterfaceArg, String> {
+    if text == "auto" {
+        return Ok(InterfaceArg::Auto);
+    }
     if let Ok(a) = text.parse::<Ipv4Addr>() {
         return Ok(InterfaceArg::Address(a));
     }
     if text.is_empty() || text.len() > MAX_NAME || text.chars().any(char::is_control) {
         return Err(
-            "give an IPv4 address, or the name of a network interface (as the system lists it)"
+            "give an IPv4 address, the name of a network interface (as the system lists it), or auto"
                 .to_string(),
         );
     }
@@ -120,11 +130,160 @@ pub fn pick(current: Option<Ipv4Addr>, held: &[Ipv4Addr]) -> Option<Ipv4Addr> {
 /// holds it (every address, and loopback, are always there); a name gives [`pick`]'s choice.
 pub fn resolve(arg: &InterfaceArg, listing: &[(String, Ipv4Addr)]) -> Option<Ipv4Addr> {
     match arg {
+        // Chosen before any address is asked for (see `choose`).
+        InterfaceArg::Auto => None,
         InterfaceArg::Address(a) => {
             (a.is_unspecified() || a.is_loopback() || listing.iter().any(|(_, held)| held == a))
                 .then_some(*a)
         }
         InterfaceArg::Name(n) => pick(None, &addresses_of(n, listing)),
+    }
+}
+
+/// The start of the names of interfaces that are never chosen by themselves, compared without
+/// regard to case: containers, virtual machines, VPNs and tunnels, bridges, Apple's own links.
+const NOT_CHOSEN_PREFIXES: &[&str] = &[
+    "lo",
+    "docker",
+    "br-",
+    "veth",
+    "virbr",
+    "vmnet",
+    "vboxnet",
+    "tailscale",
+    "tun",
+    "tap",
+    "wg",
+    "zt",
+    "utun",
+    "awdl",
+    "llw",
+    "bridge",
+    "podman",
+    "cni",
+    "flannel",
+    "lxc",
+    "lxd",
+    "incus",
+    "ham",
+    "anpi",
+    "gif",
+    "stf",
+    "ap1",
+    "vethernet",
+    "zerotier",
+    "nordlynx",
+    "proton",
+    "ipsec",
+];
+
+/// Words in a name that mark it as virtual wherever they are (Windows' adapter names).
+const NOT_CHOSEN_WORDS: &[&str] = &[
+    "virtual",
+    "vmware",
+    "virtualbox",
+    "hyper-v",
+    "loopback",
+    "pseudo",
+    "wsl",
+    "vpn",
+    "tailscale",
+];
+
+/// Whether an interface may be chosen by itself: not a virtual one by its name, and an address
+/// that is not loopback, unspecified, multicast or in the shared range 100.64.0.0/10 that
+/// carrier NAT and Tailscale use.
+pub fn may_be_chosen(name: &str, address: Ipv4Addr) -> bool {
+    let lower = name.to_ascii_lowercase();
+    // Linux's and macOS's loopback (lo, lo0), not Windows' "Local Area Connection".
+    let loopback_name = lower
+        .strip_prefix("lo")
+        .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit()));
+    let [a, b, _, _] = address.octets();
+    let shared = a == 100 && (b & 0xC0) == 0x40;
+    !(address.is_loopback()
+        || address.is_unspecified()
+        || address.is_multicast()
+        || address.is_broadcast()
+        || shared
+        || loopback_name
+        || NOT_CHOSEN_PREFIXES.iter().any(|p| lower.starts_with(p))
+        || NOT_CHOSEN_WORDS.iter().any(|w| lower.contains(w)))
+}
+
+/// The interface to use when `--interface` is not given, of those in `listing`: of the ones that
+/// [`may_be_chosen`], a wired one first (audio wants a cable), then the one the machine's
+/// default route leaves by (`default_route`, the address it would send from), then a routable
+/// address before a link-local one, then the system's order. None when no interface may be.
+pub fn choose(
+    listing: &[(String, Ipv4Addr)],
+    wired: impl Fn(Ipv4Addr) -> bool,
+    default_route: Option<Ipv4Addr>,
+) -> Option<(String, Ipv4Addr)> {
+    listing
+        .iter()
+        .enumerate()
+        .filter(|(_, (n, a))| may_be_chosen(n, *a))
+        .min_by_key(|(i, (_, a))| (!wired(*a), default_route != Some(*a), a.is_link_local(), *i))
+        .map(|(_, (n, a))| (n.clone(), *a))
+}
+
+/// How long the interface chosen by itself may have no address before another is taken.
+pub const AUTO_MISSING_MS: u64 = 30_000;
+
+/// With `--interface auto`: looks again at each look whether a better interface than the one
+/// chosen has come (a machine that came up on Wi-Fi and is cabled later, a dock plugged in, a
+/// USB adapter whose address comes after Wi-Fi's at boot), and says when to move to it: when
+/// [`choose`] now picks another interface and either it is wired and the one in use is not, or
+/// the one in use has had no address for [`AUTO_MISSING_MS`]. Two looks running must agree on
+/// it, as for an address change.
+#[derive(Debug, Default)]
+pub struct Rechoose {
+    pending: Option<String>,
+    missing_since: Option<u64>,
+}
+
+impl Rechoose {
+    pub fn new() -> Rechoose {
+        Rechoose::default()
+    }
+
+    /// One look at `now_ms`: the interface in use (`current`, `current_wired` while it holds
+    /// an address) and [`choose`]'s pick now (`best`, `best_wired`). Some(the pick) to move to.
+    pub fn look(
+        &mut self,
+        now_ms: u64,
+        current: &str,
+        current_wired: Option<bool>,
+        best: Option<(String, Ipv4Addr)>,
+        best_wired: bool,
+    ) -> Option<(String, Ipv4Addr)> {
+        match current_wired {
+            Some(_) => self.missing_since = None,
+            None => {
+                self.missing_since.get_or_insert(now_ms);
+            }
+        }
+        let gone = self
+            .missing_since
+            .is_some_and(|t| now_ms.saturating_sub(t) >= AUTO_MISSING_MS);
+        let better = match &best {
+            Some((n, _)) if n != current => (best_wired && current_wired != Some(true)) || gone,
+            _ => false,
+        };
+        if !better {
+            self.pending = None;
+            return None;
+        }
+        let (name, address) = best.expect("better has one");
+        if self.pending.as_deref() == Some(name.as_str()) {
+            self.pending = None;
+            self.missing_since = None;
+            Some((name, address))
+        } else {
+            self.pending = Some(name);
+            None
+        }
     }
 }
 
@@ -253,6 +412,95 @@ mod tests {
         let both = listing(&[("eth0", LL), ("eth0", A)]);
         assert_eq!(f.look("eth0", &both), None);
         assert_eq!(f.look("eth0", &both), Some(A));
+    }
+
+    #[test]
+    fn auto_is_its_own_word() {
+        assert_eq!(parse("auto"), Ok(InterfaceArg::Auto));
+        assert_eq!(InterfaceArg::Auto.to_string(), "auto");
+        assert_eq!(resolve(&InterfaceArg::Auto, &listing(&[("eth0", A)])), None);
+    }
+
+    #[test]
+    fn virtual_interfaces_and_shared_addresses_are_never_chosen() {
+        let shared = Ipv4Addr::from_bits(0x6440_0001);
+        for (n, a) in [
+            ("lo", Ipv4Addr::LOCALHOST),
+            ("docker0", A),
+            ("virbr0", A),
+            ("tailscale0", A),
+            ("utun3", A),
+            ("bridge0", LL),
+            ("vEthernet (WSL)", A),
+            ("VirtualBox Host-Only Network", A),
+            ("Loopback Pseudo-Interface 1", A),
+            ("eth0", shared),
+        ] {
+            assert!(!may_be_chosen(n, a), "{n} {a}");
+        }
+        for n in [
+            "eth0", "enp3s0", "end0", "en0", "wlan0", "wlp2s0", "Ethernet", "Wi-Fi",
+        ] {
+            assert!(may_be_chosen(n, A), "{n}");
+        }
+        let l = listing(&[("lo", Ipv4Addr::LOCALHOST), ("docker0", A)]);
+        assert_eq!(choose(&l, |_| true, None), None);
+        assert_eq!(choose(&[], |_| true, None), None);
+    }
+
+    #[test]
+    fn a_wired_interface_comes_first_then_the_default_route_then_routable() {
+        let c = Ipv4Addr::new(198, 51, 100, 7);
+        let l = listing(&[("wlan0", B), ("eth0", LL), ("eth1", A), ("docker0", c)]);
+        let wired = |a: Ipv4Addr| a == A || a == LL;
+        // Two wired: the default route's, else the routable one.
+        assert_eq!(choose(&l, wired, Some(LL)), Some(("eth0".into(), LL)));
+        assert_eq!(choose(&l, wired, Some(B)), Some(("eth1".into(), A)));
+        assert_eq!(choose(&l, wired, None), Some(("eth1".into(), A)));
+        // None wired (a laptop on Wi-Fi): the default route's.
+        let l = listing(&[("wlan0", B), ("wlan1", c)]);
+        assert_eq!(choose(&l, |_| false, Some(c)), Some(("wlan1".into(), c)));
+        // No default route either: the system's order.
+        assert_eq!(choose(&l, |_| false, None), Some(("wlan0".into(), B)));
+    }
+
+    #[test]
+    fn auto_moves_to_a_wired_interface_that_comes_later_once_two_looks_agree() {
+        let mut r = Rechoose::new();
+        let eth = Some(("eth0".to_string(), A));
+        // On Wi-Fi, the pick is Wi-Fi itself: nothing to do.
+        assert_eq!(
+            r.look(0, "wlan0", Some(false), Some(("wlan0".into(), B)), false),
+            None
+        );
+        // A cable: the first look waits, the second moves.
+        assert_eq!(r.look(2_000, "wlan0", Some(false), eth.clone(), true), None);
+        assert_eq!(r.look(4_000, "wlan0", Some(false), eth.clone(), true), eth);
+        // On a wired one, another wired one is no reason to move.
+        assert_eq!(
+            r.look(6_000, "eth0", Some(true), Some(("eth1".into(), B)), true),
+            None
+        );
+        assert_eq!(
+            r.look(8_000, "eth0", Some(true), Some(("eth1".into(), B)), true),
+            None
+        );
+    }
+
+    #[test]
+    fn auto_moves_off_an_interface_that_lost_its_address_for_long() {
+        let mut r = Rechoose::new();
+        let wifi = Some(("wlan0".to_string(), B));
+        assert_eq!(r.look(0, "eth0", None, wifi.clone(), false), None);
+        assert_eq!(r.look(10_000, "eth0", None, wifi.clone(), false), None);
+        // Back in time: the wait starts again.
+        assert_eq!(
+            r.look(12_000, "eth0", Some(true), wifi.clone(), false),
+            None
+        );
+        assert_eq!(r.look(14_000, "eth0", None, wifi.clone(), false), None);
+        assert_eq!(r.look(44_000, "eth0", None, wifi.clone(), false), None);
+        assert_eq!(r.look(46_000, "eth0", None, wifi.clone(), false), wifi);
     }
 
     #[test]

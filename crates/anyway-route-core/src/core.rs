@@ -93,6 +93,8 @@ pub enum Notice {
     Alerts,
     /// An event with this sequence number was added to the event log (see `Core::events`).
     Event(u64),
+    /// The names of the outputs or the inputs changed.
+    Ports,
 }
 
 /// What a new patch is made of when there is no patch file yet.
@@ -157,6 +159,7 @@ pub struct Core {
     engines: Vec<FoundEngine>,
     /// The engine's own page, `http://a.b.c.d:port/`; empty when it serves none.
     web_url: String,
+    metrics_url: String,
     /// Whether this engine can serve a clock at all (not `--no-serve`, not
     /// `--send-own-clock`): a pinned role is refused when it cannot.
     clock_servable: bool,
@@ -519,6 +522,7 @@ impl Core {
             seen: StreamsSeen::default(),
             engines: Vec::new(),
             web_url: String::new(),
+            metrics_url: String::new(),
             clock: ClockState::default(),
             clock_servable: true,
             health: Health::new(),
@@ -1209,6 +1213,59 @@ impl Core {
         Ok(())
     }
 
+    /// Names one output (`output` true) or input, counted from 1: the patch's `outputs` or
+    /// `inputs` (the same fields, so no new patch version), saved, with a history line, and
+    /// controllers told of the ports. The name it already has changes nothing and says nothing.
+    /// Refused, changing nothing, for an empty name or text the patch cannot hold, a port the
+    /// engine does not have, a pinned patch, or a save that fails.
+    pub fn set_port_name(
+        &mut self,
+        unix_ms: u64,
+        output: bool,
+        index: u16,
+        name: String,
+    ) -> Result<(), Refused> {
+        let kind = if output { "output" } else { "input" };
+        let names = if output {
+            &self.patch.outputs
+        } else {
+            &self.patch.inputs
+        };
+        let Some(i) = usize::from(index)
+            .checked_sub(1)
+            .filter(|i| *i < names.len())
+        else {
+            let unknown = if output {
+                PatchError::UnknownOutput(index)
+            } else {
+                PatchError::UnknownSource(index)
+            };
+            return Err(unknown.into());
+        };
+        if names[i] == name {
+            return Ok(());
+        }
+        if name.trim().is_empty() {
+            return Err(PatchError::EmptyText(kind).into());
+        }
+        check_text(kind, &name)?;
+        let mut copy = self.patch.clone();
+        let slot = if output {
+            &mut copy.outputs[i]
+        } else {
+            &mut copy.inputs[i]
+        };
+        let old = std::mem::replace(slot, name.clone());
+        self.commit(unix_ms, copy)?;
+        self.notices.push(Notice::Ports);
+        self.say(
+            unix_ms,
+            0,
+            format!("{kind} {index} is now named \"{name}\" (was \"{old}\"); saved"),
+        );
+        Ok(())
+    }
+
     /// The names of the sound device's outputs, set once: only while the patch has none (a
     /// subscription's map counts them, so they are not changed under it). A patch made while
     /// there was no sound device takes the outputs of the first one opened. The same names again
@@ -1725,6 +1782,17 @@ impl Core {
 
     pub fn web_url(&self) -> &str {
         &self.web_url
+    }
+
+    /// Where the engine serves its metrics (`--metrics`), `http://a.b.c.d:port/metrics`, for
+    /// AnywayEngine's MetricsURL; empty when it serves none.
+    pub fn set_metrics_url(&mut self, url: String) {
+        self.metrics_url = url;
+    }
+
+    /// The engine's metrics URL, empty when it serves none.
+    pub fn metrics_url(&self) -> &str {
+        &self.metrics_url
     }
 
     /// The engine's PTP clock as read now; controllers are told when it changes in more than

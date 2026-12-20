@@ -826,3 +826,53 @@ test("the clock's last points and the operational state are read only while a vi
   assert.ok(fake.calls.some((c) => c.method === "GetOperationalState"));
   peer.close();
 });
+
+test("AnywayEngine version 2: its acknowledgements, cutoff and metrics address are read, and asked of it", async () => {
+  const { peer, fake } = livePeer();
+  const [acks] = rawOf(fake, [ENGINE, 9]);
+  const [cut] = rawOf(fake, [ENGINE, 11]);
+  const [url] = rawOf(fake, [ENGINE, 12]);
+  assert.ok(acks && cut && url, "read at start");
+  const time = [0, ...u64(1000), ...u32(0), 2];
+  fake.push(
+    { type: "answer", request: acks.id, ok: true, bytes: [...u16(1), ...u64(4), ...str("silence")] },
+    { type: "answer", request: cut.id, ok: true, bytes: [...u64(7), ...time] },
+    { type: "answer", request: url.id, ok: true, bytes: str("http://192.0.2.10:9100/metrics") },
+  );
+  peer.drive();
+  const s = peer.snapshot();
+  assert.deepEqual(s.acknowledgedAlerts, [{ seq: 4, text: "silence" }]);
+  assert.equal(s.eventsCleared.seq, 7);
+  assert.equal(s.metricsUrl, "http://192.0.2.10:9100/metrics");
+  // AcknowledgeAlert: method 3.8, (seq, text); then the list is read again.
+  const done = peer.acknowledgeAlert(5, "clock");
+  const [ack] = rawOf(fake, [ENGINE, 8]);
+  assert.deepEqual(ack.bytes, [...u64(5), ...str("clock")]);
+  assert.equal(ack.count, 2);
+  fake.push({ type: "answer", request: ack.id, ok: true, bytes: [] });
+  peer.drive();
+  await done;
+  assert.equal(rawOf(fake, [ENGINE, 9]).length, 2, "read again");
+  // ClearEvents answered BadMethod (an engine that reads the cutoff but has no call): the
+  // browser keeps it from now on.
+  const cleared = peer.clearEvents();
+  const [clear] = rawOf(fake, [ENGINE, 10]);
+  assert.equal(clear.count, 0);
+  fake.push({ type: "answer", request: clear.id, ok: false, error: "the device answered BadMethod" });
+  peer.drive();
+  await assert.rejects(cleared);
+  assert.ok(peer.snapshot().unsupported.includes("eventsCleared"));
+  assert.equal(peer.snapshot().eventsCleared, null);
+  peer.close();
+});
+
+test("a channel is named with the transport object's SetPortName", async () => {
+  const { peer, fake } = livePeer();
+  const p = peer.setPortName(true, 2, "Speakers R");
+  const call = fake.calls.find((c) => c.method === "SetPortName");
+  assert.deepEqual(call.args, [{ Direction: 2, Index: 2 }, "Speakers R"]);
+  fake.push({ type: "answer", request: call.id, ok: true });
+  peer.drive();
+  await p;
+  peer.close();
+});
