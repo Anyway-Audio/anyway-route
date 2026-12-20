@@ -259,9 +259,20 @@ table {
   text-overflow: ellipsis;
 }
 
-/* Over one column the name has no room to lose to an indent. */
+/* Over one column the name has no room to lose to an indent or a wide gap: what there is of it
+   stays a link to its device. */
+.matrix th.device.one {
+  padding-right: 4px;
+}
+
 .matrix th.device .dh .fold-name.alone {
   margin-left: 0;
+  flex: 1 0 0;
+}
+
+/* The clip would cut a focus ring drawn outside: it is drawn inside. */
+.matrix th.device .dh :focus-visible {
+  outline-offset: -2px;
 }
 
 .matrix th.device.lost .fold-name {
@@ -473,6 +484,13 @@ table {
 .matrix tr.device > td.na::before {
   background: var(--hl);
   border-color: transparent;
+}
+
+/* Its dot in the middle of that square. */
+.matrix tr.device > td.sum.on::after {
+  position: absolute;
+  left: calc(50% - 3px);
+  bottom: 9px;
 }
 
 /* A crosspoint: empty when off; a square when on, solid when it plays, red when there is a

@@ -9,21 +9,21 @@ import { readFile } from "node:fs/promises";
 
 const css = await readFile(new URL("../page.css", import.meta.url), "utf8");
 
-/** The declarations of the rule whose selector list is exactly `selector`. */
+/** The declarations of every rule whose selector list is exactly `selector`, the last winning. */
 function rule(selector) {
-  // A rule starts after a blank line or a comment, never on a later line of a selector list.
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const found = new RegExp(`(?:\\n\\n|\\*/\\n)${escaped} \\{`).exec(css);
-  assert.ok(found, `no rule for ${selector}`);
-  const at = found.index;
-  const body = css.slice(css.indexOf("{", at) + 1, css.indexOf("}", at));
-  return Object.fromEntries(
-    body
-      .split(";")
-      .map((d) => d.trim())
-      .filter((d) => d && !d.startsWith("/*"))
-      .map((d) => [d.slice(0, d.indexOf(":")).trim(), d.slice(d.indexOf(":") + 1).trim()]),
-  );
+  // Comments out first; a rule starts at the file's start or after a block's end, never on a
+  // later line of a selector list (whatever its indent, inside @media too).
+  const bare = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\n/g, "\\s*");
+  const found = [...bare.matchAll(new RegExp(`(?<=^|[{}])\\s*${escaped}\\s*\\{([^}]*)\\}`, "g"))];
+  assert.ok(found.length > 0, `no rule for ${selector}`);
+  const declarations = {};
+  for (const [, body] of found) {
+    for (const d of body.split(";").map((x) => x.trim()).filter(Boolean)) {
+      declarations[d.slice(0, d.indexOf(":")).trim()] = d.slice(d.indexOf(":") + 1).trim();
+    }
+  }
+  return declarations;
 }
 
 const CELL = "calc(3 * var(--u))";

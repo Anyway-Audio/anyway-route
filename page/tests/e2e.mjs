@@ -439,7 +439,7 @@ const SQUARES = `(() => {
     const device = td.parentElement.classList.contains('device');
     const h = device ? parseFloat(getComputedStyle(td, '::before').height) : r.height;
     sizes.add(r1(r.width));
-    if (Math.abs(r.width - h) > 1) bad.push([td.parentElement.className, td.dataset.col, r1(r.width), r1(h)]);
+    if (Math.abs(r.width - h) > 1 || r.height < h - 1) bad.push([td.parentElement.className, td.dataset.col, r1(r.width), r1(h)]);
   }
   for (const th of document.querySelectorAll('#matrix th.ch')) sizes.add(r1(th.getBoundingClientRect().width));
   return { ok: sizes.size === 1 && bad.length === 0, sizes: [...sizes], bad: bad.slice(0, 5) };
@@ -966,6 +966,16 @@ async function bareEngines(browser) {
       return [th.querySelector('.fold-name').textContent, Math.round(t.right - n.right), n.right < next];
     });
   })()`);
+  // Over one column, what shows of the name is still a link a pointer can hit.
+  const oneCol = await browser.evaluate(`[...document.querySelectorAll('#matrix th.device.one a.dev')].map((a) => {
+    const r = a.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return [a.textContent, Math.round(r.width), Math.round(r.height), a.contains(hit)];
+  })`);
+  ok(
+    oneCol.length === 2 && oneCol.every(([, w, h, hit]) => w >= 12 && h >= 12 && hit),
+    `desktop: a one-column header's name is a link with room to click (${JSON.stringify(oneCol)})`,
+  );
   ok(
     heads.length === 3 && heads.every(([, room, apart]) => room >= 4 && apart),
     `desktop: every Receive name fits its column, with room before the next rule (${JSON.stringify(heads)})`,

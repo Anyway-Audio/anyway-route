@@ -4095,6 +4095,7 @@ function start() {
       const span = d.blocks.reduce((n, b) => n + b.channels.length, 0);
       const th = el("th", "device");
       th.colSpan = fold || span === 0 ? 1 : span;
+      if (th.colSpan === 1) th.classList.add("one");
       th.scope = "colgroup";
       th.dataset.engine = d.key;
       if (span === 0) {
