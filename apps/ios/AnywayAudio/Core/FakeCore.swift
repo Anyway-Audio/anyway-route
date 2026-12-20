@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+import Foundation
+
+/// A core with made-up devices and streams, for building the screens before the real core
+/// exists, for the Simulator (launch argument -fake-core) and for tests. Names and addresses are
+/// invented.
+final class FakeCore: RouteCore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var rows: [DeviceRow]
+    private var details: [String: DeviceDetail]
+    private var locked: Set<String> = []
+    private let streamRows: [StreamRow]
+    private var listening: (stream: String, channels: [UInt16])?
+    private var ticks: UInt64 = 0
+    private weak var observer: CoreObserver?
+    /// Every call that changes something, as text, for tests.
+    private(set) var calls: [String] = []
+
+    init() {
+        streamRows = [
+            StreamRow(id: "s-stage", name: "Stage out", origin: "Stage engine", format: "48 kHz L24", channels: 2),
+            StreamRow(id: "s-dante", name: "Dante 8x8 1-8", origin: "Dante 8x8", format: "48 kHz L24", channels: 8),
+            StreamRow(id: "s-booth", name: "Booth mix", origin: "Booth engine", format: "48 kHz L24", channels: 2),
+        ]
+        let groups = streamRows.map { s in
+            FeedGroup(stream: s.name, options: (1...s.channels).map {
+                FeedOption(stream: s.id, channel: $0, label: "\(s.name) · \($0)")
+            })
+        }
+        func outputs(_ n: UInt16) -> [OutputPick] {
+            (1...n).map { OutputPick(output: $0, label: "out \($0)", current: nil, groups: groups) }
+        }
+        let stage = DeviceRow(id: "d-stage", name: "Stage engine", kind: .engine, health: .fine, clockRole: "leader", clockState: "locked", reachable: true)
+        let booth = DeviceRow(id: "d-booth", name: "Booth engine", kind: .engine, health: .fine, clockRole: "follower", clockState: "locked", reachable: true)
+        let lobby = DeviceRow(id: "d-lobby", name: "Lobby engine", kind: .engine, health: .attention, clockRole: "follower", clockState: "no clock", reachable: true)
+        let amp = DeviceRow(id: "d-amp", name: "Amp", kind: .aes70, health: .unknown, clockRole: "—", clockState: "—", reachable: true)
+        let dante = DeviceRow(id: "d-dante", name: "Dante 8x8", kind: .dante, health: .unknown, clockRole: "—", clockState: "—", reachable: true)
+        rows = [stage, booth, lobby, amp, dante]
+        details = [
+            stage.id: DeviceDetail(row: stage, outputs: outputs(4), sends: [
+                SendPick(send: 1, sendName: "Stage out", channel: 1, current: 1, inputs: [1, 2]),
+                SendPick(send: 1, sendName: "Stage out", channel: 2, current: 2, inputs: [1, 2]),
+            ], alerts: []),
+            booth.id: DeviceDetail(row: booth, outputs: outputs(2), sends: [], alerts: []),
+            lobby.id: DeviceDetail(row: lobby, outputs: outputs(2), sends: [], alerts: ["No sound arriving on out 1"]),
+            amp.id: DeviceDetail(row: amp, outputs: [], sends: [], alerts: []),
+            dante.id: DeviceDetail(row: dante, outputs: [], sends: [], alerts: []),
+        ]
+        locked = [booth.id]
+    }
+
+    func devices() -> [DeviceRow] { lock.withLock { rows } }
+
+    func device(id: String) -> DeviceDetail? { lock.withLock { details[id] } }
+
+    func setFeed(device: String, output: UInt16, option: FeedOption?) throws(CoreError) {
+        try change(device, "setFeed \(device) \(output) \(option?.label ?? "—")") { (d: DeviceDetail) throws(CoreError) -> DeviceDetail in
+            guard let i = d.outputs.firstIndex(where: { $0.output == output }) else { throw .notFound }
+            var outputs = d.outputs
+            let o = outputs[i]
+            outputs[i] = OutputPick(output: o.output, label: o.label, current: option, groups: o.groups)
+            return DeviceDetail(row: d.row, outputs: outputs, sends: d.sends, alerts: d.alerts)
+        }
+    }
+
+    func setSendInput(device: String, send: UInt32, channel: UInt16, input: UInt16?) throws(CoreError) {
+        try change(device, "setSendInput \(device) \(send).\(channel) \(input.map(String.init) ?? "—")") { (d: DeviceDetail) throws(CoreError) -> DeviceDetail in
+            guard let i = d.sends.firstIndex(where: { $0.send == send && $0.channel == channel }) else { throw .notFound }
+            var sends = d.sends
+            let s = sends[i]
+            sends[i] = SendPick(send: s.send, sendName: s.sendName, channel: s.channel, current: input, inputs: s.inputs)
+            return DeviceDetail(row: d.row, outputs: d.outputs, sends: sends, alerts: d.alerts)
+        }
+    }
+
+    func addAddress(host: String, port: UInt16) {
+        lock.withLock { calls.append("addAddress \(host) \(port)") }
+    }
+
+    func streams() -> [StreamRow] { streamRows }
+
+    func listen(stream: String, channels: [UInt16]) throws(CoreError) {
+        guard streamRows.contains(where: { $0.id == stream }) else { throw .notFound }
+        lock.withLock {
+            listening = (stream, channels)
+            ticks = 0
+            calls.append("listen \(stream) \(channels)")
+        }
+        notify()
+    }
+
+    func stop() {
+        lock.withLock {
+            listening = nil
+            calls.append("stop")
+        }
+        notify()
+    }
+
+    func stats() -> ListenStats? {
+        lock.withLock {
+            guard listening != nil else { return nil }
+            ticks += 1
+            return ListenStats(state: "receiving", received: ticks * 1000, lost: 0, late: 0, duplicated: 0,
+                               reordered: 0, dropouts: 0, underrunFrames: 0, resyncs: 0,
+                               jitterMs: 0.4, longestDropoutMs: 0, delayMs: 92, marginMs: 31, rateCorrectionPpm: -3.2)
+        }
+    }
+
+    func exportFiles() throws(CoreError) -> [URL] { [] }
+
+    func setObserver(_ observer: CoreObserver?) { lock.withLock { self.observer = observer } }
+
+    // Test hooks.
+
+    /// Marks a device reachable or not, as a lost connection would.
+    func setReachable(id: String, _ reachable: Bool) {
+        lock.withLock {
+            guard let d = details[id] else { return }
+            let r = d.row
+            let row = DeviceRow(id: r.id, name: r.name, kind: r.kind, health: r.health, clockRole: r.clockRole, clockState: r.clockState, reachable: reachable)
+            details[id] = DeviceDetail(row: row, outputs: d.outputs, sends: d.sends, alerts: d.alerts)
+            rows = rows.map { $0.id == id ? row : $0 }
+        }
+        notify()
+    }
+
+    /// Adds a device with the given name, for tests of names from the network.
+    func addDevice(name: String) -> String {
+        let id = "d-\(UUID().uuidString)"
+        let row = DeviceRow(id: id, name: name, kind: .aes70, health: .unknown, clockRole: "—", clockState: "—", reachable: true)
+        lock.withLock {
+            rows.append(row)
+            details[id] = DeviceDetail(row: row, outputs: [], sends: [], alerts: [])
+        }
+        notify()
+        return id
+    }
+
+    private func change(_ id: String, _ call: String, _ edit: (DeviceDetail) throws(CoreError) -> DeviceDetail) throws(CoreError) {
+        lock.lock()
+        calls.append(call)
+        guard let d = details[id] else { lock.unlock(); throw .notFound }
+        guard d.row.reachable else { lock.unlock(); throw .unreachable }
+        guard !locked.contains(id) else { lock.unlock(); throw .refused("locked") }
+        do {
+            details[id] = try edit(d)
+        } catch {
+            lock.unlock()
+            throw error
+        }
+        lock.unlock()
+        notify()
+    }
+
+    private func notify() {
+        let o = lock.withLock { observer }
+        o?.coreChanged()
+    }
+}
