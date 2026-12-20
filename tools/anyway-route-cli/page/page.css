@@ -240,8 +240,39 @@ table {
   font-weight: 700;
   border-left: 1px solid var(--rule);
   padding-left: 4px;
-  /* Room before the next device's rule: a name wider than its columns widens them. */
+  /* Room before the next device's rule. */
   padding-right: var(--u);
+}
+
+/* The header never widens its columns: a long name is cut short, and said whole in the title. */
+.matrix th.device .dh {
+  display: flex;
+  align-items: baseline;
+  width: 0;
+  min-width: 100%;
+  overflow: hidden;
+}
+
+.matrix th.device .dh .fold-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Over one column the name has no room to lose to an indent or a wide gap: what there is of it
+   stays a link to its device. */
+.matrix th.device.one {
+  padding-right: 4px;
+}
+
+.matrix th.device .dh .fold-name.alone {
+  margin-left: 0;
+  flex: 1 0 0;
+}
+
+/* The clip would cut a focus ring drawn outside: it is drawn inside. */
+.matrix th.device .dh :focus-visible {
+  outline-offset: -2px;
 }
 
 .matrix th.device.lost .fold-name {
@@ -423,6 +454,43 @@ table {
   height: 6px;
   border-radius: 50%;
   background: var(--fg);
+}
+
+/* A folded device's row is taller than a channel's: its cells keep the square, at the foot of the
+   row under the device's rule. */
+.matrix tr.device > td.sum,
+.matrix tr.device > td.na {
+  position: relative;
+  vertical-align: bottom;
+  padding-bottom: 9px;
+  border-color: transparent;
+  border-top: 1px solid var(--rule);
+  background: none;
+}
+
+.matrix tr.device > td.sum::before,
+.matrix tr.device > td.na::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: calc(3 * var(--u));
+  border: 1px solid var(--line);
+  border-right-width: 0;
+  pointer-events: none;
+}
+
+.matrix tr.device > td.na::before {
+  background: var(--hl);
+  border-color: transparent;
+}
+
+/* Its dot in the middle of that square. */
+.matrix tr.device > td.sum.on::after {
+  position: absolute;
+  left: calc(50% - 3px);
+  bottom: 9px;
 }
 
 /* A crosspoint: empty when off; a square when on, solid when it plays, red when there is a
