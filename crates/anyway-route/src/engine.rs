@@ -824,10 +824,10 @@ impl Pass {
             // Let go, so that the runner can stop a clock started to serve.
             self.send_ptp = None;
         }
-        // Where a running clock's priority1 can be changed (runner::stream_set_priority1), the
-        // clock takes its role while it runs, once locked (take_roles). In this build it cannot
-        // (Anyway Stream 0.1.0-beta.4): a role changed while something holds the clock (this, a
-        // send, a join) takes effect when it is next started. The clock's own dataset shows the
+        // The clock takes its role while it runs, once it serves or follows locked (take_roles,
+        // with Anyway Stream's set_priority1: runner::stream_set_priority1). Without a setter
+        // (never in this build) a role changed while something holds the clock (this, a send, a
+        // join) would take effect when it is next started. The clock's own dataset shows the
         // priority1 in force either way.
         self.runner.set_clock_pin(pin);
         // This engine's own hold alone keeps a clock in a role it no longer has: let it go, so
@@ -2027,10 +2027,8 @@ mod tests {
             .set_clock_pin(1_000, ClockPin::Primary)
             .unwrap();
         fake.pass();
-        assert_eq!(
-            asked.lock().unwrap().first(),
-            Some(&(0, Serve::Prefer { priority1: 1 }))
-        );
+        // Started automatic: it takes its role once it serves or follows locked (take_roles).
+        assert_eq!(asked.lock().unwrap().first(), Some(&(0, Serve::ByQuality)));
         // Unpinned, with no send: nothing serves; a receive follows.
         lock(&fake.pass.core)
             .set_clock_pin(1_000, ClockPin::Auto)
