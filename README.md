@@ -75,7 +75,7 @@ Anyway Route is built on two libraries: [Anyway Stream](https://github.com/Anywa
 
 ## Licence, security, contributing
 
-Copyright (C) 2026 Chase Fiore. From its first release on (`0.1.0-alpha.1`) this project is licensed under the GNU Affero General Public License, version 3, or (at your option) any later version: AGPL-3.0-or-later ([LICENSE](LICENSE)). Anyway Route has published no release; its source before the change (up to commit `b3767e5`) stays under the Mozilla Public License 2.0. The full statement, including what the AGPL asks of you and the source offer, is in [docs/licence.md](docs/licence.md). Commercial licences: [COMMERCIAL.md](COMMERCIAL.md). The project's names: [TRADEMARKS.md](TRADEMARKS.md).
+Copyright (C) 2026 Chase Fiore. From its first release on (`0.1.0-alpha.1`) this project is licensed under the GNU Affero General Public License, version 3, or (at your option) any later version: AGPL-3.0-or-later ([LICENSE](LICENSE)). Its first release, 0.1.0-alpha.1, was already under it; its source before the change (up to commit `b3767e5`) stays under the Mozilla Public License 2.0. The full statement, including what the AGPL asks of you and the source offer, is in [docs/licence.md](docs/licence.md). Commercial licences: [COMMERCIAL.md](COMMERCIAL.md). The project's names: [TRADEMARKS.md](TRADEMARKS.md).
 
 - Security: [SECURITY.md](SECURITY.md).
 - Contributing: [CONTRIBUTING.md](CONTRIBUTING.md), under the [Contributor Licence Agreement](CLA.md) and the Developer Certificate of Origin.

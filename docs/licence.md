@@ -4,13 +4,13 @@ The full licence statement. A short version is in the [README](../README.md).
 
 Copyright (C) 2026 Chase Fiore.
 
-**From its first release on** (`0.1.0-alpha.1`, as `Cargo.toml` has it now,
-and every release after it), this project is licensed under the GNU Affero
+**From its first release on** (`0.1.0-alpha.1`, published to crates.io on
+2026-12-18, and every release after it), this project is licensed under the GNU Affero
 General Public License, version 3, or (at your option) any later version:
 AGPL-3.0-or-later. The text is in [LICENSE](../LICENSE).
 
 **Releases already published keep the licence they were published under.**
-Anyway Route has published no release. Its source as published in this repository
+Anyway Route published no release before the change. Its source as published in this repository
 before the change (up to commit `b3767e5`) was under the Mozilla Public
 License 2.0, and stays so. This change does not alter or withdraw that
 licence: anyone may keep using, changing and shipping that source under it.

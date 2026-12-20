@@ -1,13 +1,14 @@
 # Releasing
 
-How an Anyway Route release is made and what is checked first. Anyway Route is in alpha
-and has made no release yet: no tag exists, and nothing is on crates.io
-until the owner makes the first publish below. Three crates are
+How an Anyway Route release is made and what is checked first. Anyway Route is in alpha.
+`0.1.0-alpha.1` (2026-12-18) was published to crates.io only, with no programs;
+`0.1.0-alpha.2` is the first release with programs (the GitHub release below) and is not
+on crates.io, since `anyway-route-core` takes `anyway-control-nmos` from git (see "First
+publish" below). Three crates are
 published, `anyway-route-core`, `anyway-route` and `anyway-route-cli`
 (the program `anyway-route`); `face-on-loopback` (a bench tool) and
-`anyway-route-fuzz` keep `publish = false`. This page is the policy that
-applies from the first release, in the shape of Anyway Stream's
-`docs/RELEASING.md`.
+`anyway-route-fuzz` keep `publish = false`. This page is the policy, in the shape of
+Anyway Stream's `docs/RELEASING.md`.
 
 ## What a pull request must pass
 
@@ -84,15 +85,19 @@ is never deleted; a mistake is fixed by a new version and a new tag. The
 tag ruleset "release tags: no move, no deletion" is active for
 `refs/tags/v*` and has no bypass actors.
 
-## First publish: 0.1.0-alpha.1
+## First publish: 0.1.0-alpha.1 (done 2026-12-18)
 
-The three crates keep the workspace version `0.1.0-alpha.1`; their path
-dependencies on each other carry `version = "=0.1.0-alpha.1"`. They depend
+Kept as the record of how it was made, and as the steps for the next publish (with its
+version).
+
+The three crates carry the workspace version (`0.1.0-alpha.2` now); their path
+dependencies on each other carry `version = "=<that version>"`. They depend
 on `anyway-stream`, `anyway-stream-audio` and `anyway-stream-proto`
 `=0.1.0-beta.5` and on `anyway-control-device`, `-face`, `-net`,
 `-client`, `-discovery` and `-web` `=0.1.0-beta.1`, all from crates.io.
 
-**Blocked until Anyway Control publishes `anyway-control-nmos`.**
+**The next publish is blocked until Anyway Control publishes `anyway-control-nmos`**
+(and the `anyway-control-*` crates now taken from its git, commit ae5e215, are released).
 `anyway-route-core` takes it from Anyway Control's git at a pinned commit
 (56b8439, version 0.1.0-alpha.10); deny.toml lets in that one git source.
 crates.io refuses a crate with a git dependency, so Route cannot publish
@@ -186,7 +191,7 @@ with no release; so does a run by hand (`workflow_dispatch`).
 The user's guides ([getting-started](getting-started/README.md)) fetch the install
 scripts from `main`
 (`https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scripts/install.sh`),
-so the scripts must be on `main` before the first release is announced.
+so the scripts must be on `main` before a release is announced.
 
 Not yet:
 

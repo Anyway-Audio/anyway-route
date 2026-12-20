@@ -1,8 +1,6 @@
 # Getting started with Anyway Route
 
-Anyway Route lets you patch network audio from a web page: you pick a stream on the left, pick a computer on the right, and that computer plays it. It works with AES67 devices, including Dante devices with AES67 turned on.
-
-> **Before the first release.** These steps install a published release. Anyway Route's first release (0.1.0-alpha.1) is being prepared; until it is on the [releases page](https://github.com/Anyway-Audio/anyway-route/releases), the install command says that no release has a build yet.
+Anyway Route lets you patch network audio from a web page: in a grid of every channel sent and every output that can play it, you click where the two meet, and that computer plays it. It works with AES67 devices, including Dante devices with AES67 turned on.
 
 ## What you need
 

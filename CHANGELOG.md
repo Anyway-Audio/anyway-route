@@ -9,6 +9,15 @@ listed at its end.
 
 ## Unreleased
 
+## 0.1.0-alpha.2 (2026-12-19)
+
+The first release with programs: `anyway-route` for Linux x86-64 and arm64 (a
+Raspberry Pi with the 64-bit Raspberry Pi OS), macOS on Apple silicon and Windows
+x86-64 (not supported, try only), each installed with one command
+(`docs/getting-started`). It serves the routing page. Not published to crates.io:
+`anyway-route-core` takes `anyway-control-nmos` from Anyway Control's git, which
+crates.io refuses (`docs/RELEASING.md`); the crates there stay at 0.1.0-alpha.1.
+
 ### Changed (the routing page: a mono crosspoint matrix, Swiss style)
 
 - **Every channel is routed on its own, as on a matrix mixer.** The routing page is one
@@ -97,6 +106,33 @@ listed at its end.
 - **The history log on a first run.** The log beside a new patch file could not be opened
   because its folder did not exist yet ("logging is off" until the next start); the folder is
   now made first.
+- **Windows**: `anyway-route-core` builds on Windows (`libc` is now a
+  Unix-only dependency).
+- **Windows**: the patch file saved under the old name and place
+  (`%APPDATA%\Cielo\patch.toml`) is brought forward to
+  `%APPDATA%\Anyway Route\patch.toml` on first run. It failed with "Access
+  is denied" (os error 5): the copy was synced to disk through a handle
+  opened for reading only, which Windows refuses. Linux and macOS are
+  unchanged.
+- **Windows**: a second engine on one patch file is refused, as on Linux
+  and macOS; on Windows there was no lock and both ran. The lock is the
+  `.lock` file beside the patch file, held open with no sharing.
+- A new CI job, "Windows (not required)", runs the workspace's tests on
+  Windows.
+- A stream whose sender falls silent for more than 2 s while another
+  announcement carries its name (a spare that does not send, say) is played
+  again about 2 s after the other is found silent, once the sender is back.
+  The engine tries the other address, and now goes back to the first at
+  once; it waited 30 s before. After that first return, two silent
+  addresses are still tried in turn at most every 30 s. The history says
+  "back to" and the address for the return.
+- A newer session from the same announcer and name that goes away gives
+  back the session it replaced, when that one is still announced. Before,
+  the replaced session was forgotten until its sender changed its
+  description, so one announcement with a forged origin could hide a real
+  stream from the engine for good; now only while the forged one lasts
+  (300 s after its last packet). A new version of a replaced session no
+  longer replaces the newer one.
 
 ### Changed (dependencies)
 
@@ -107,6 +143,13 @@ listed at its end.
   until Anyway Control's next release. With Stream beta.5 every PTP message is sent at
   version 2.1 (controlField 0), and a clock that serves by quality keeps the network card's
   identity across restarts, as one serving by preference did.
+
+- `anyway-control-device`, `anyway-control-net` and
+  `anyway-control-client` move to `=0.1.0-alpha.8` (no change to their API),
+  the release that publishes `anyway-control-discovery`;
+  `anyway-control-net` now with its feature `web`, which brings
+  `tokio-tungstenite` 0.30.0 and `httparse`. `anyway-route-cli` depends on
+  `anyway-control-net` itself, for the web listener's options.
 
 ### Added (NMOS: IS-05 connection management)
 
@@ -316,132 +359,7 @@ listed at its end.
   for. Labels carry endpoint numbers, not stream names or clock identities;
   `--metrics-names` adds those. The names are in `docs/aes70.md`, "Metrics".
 
-### Renamed
-
-- **Cielo is now Anyway Route**, a part of Anyway Audio. The repository is
-  Anyway-Audio/anyway-route (the old address redirects). The crates are
-  renamed, and none was ever published: `cielo` is `anyway-route`,
-  `cielo-core` is `anyway-route-core`, `cielo-cli` is `anyway-route-cli`
-  (the program `cielo` is now `anyway-route`, and `anyway route ...` runs it
-  once the `anyway` command is installed), and the fuzz package `cielo-fuzz`
-  is `anyway-route-fuzz`. Rust code names them `anyway_route` and
-  `anyway_route_core`. The AES70 extension classes are renamed to match
-  (`CieloState` is `AnywayRouteState`, and so on). `face-on-loopback` keeps
-  its name.
-
-### Publishing
-
-- **First publish to crates.io, `0.1.0-alpha.1`**: `anyway-route-core`,
-  `anyway-route` and `anyway-route-cli` (the program `anyway-route`;
-  install with `cargo install anyway-route-cli --version 0.1.0-alpha.1`).
-  `face-on-loopback` stays unpublished. How it is made, and how later
-  releases are published by trusted publishing, is in `docs/RELEASING.md`.
-
-### Changed (dependencies)
-
-- `anyway-control-device`, `anyway-control-net` and
-  `anyway-control-client` move to `=0.1.0-alpha.8` (no change to their API),
-  the release that publishes `anyway-control-discovery`;
-  `anyway-control-net` now with its feature `web`, which brings
-  `tokio-tungstenite` 0.30.0 and `httparse`. `anyway-route-cli` depends on
-  `anyway-control-net` itself, for the web listener's options.
-
-- The dependencies move to the new names: `paradiso` is `anyway-stream`,
-  `paradiso-audio` is `anyway-stream-audio` and `paradiso-proto` is
-  `anyway-stream-proto`, all `=0.1.0-beta.3` (from beta.2); `aes70-device`,
-  `aes70-net` and `aes70-controller` are `anyway-control-device`,
-  `anyway-control-net` and `anyway-control-client`, `=0.1.0-alpha.7` (from
-  alpha.6). Rust code names them `anyway_stream`, `anyway_stream_audio`,
-  `anyway_stream_proto`, `anyway_control_device`, `anyway_control_net` and
-  `anyway_control_client`. Anyway Stream 0.1.0-beta.3 marks more types
-  `#[non_exhaustive]` and widens its resampler to 96 taps, so a feed's
-  resampler reach is now read from the player's own resampler
-  (`Playout::reach_ahead`) for the stream and device rates, so a stream
-  that is halved to be played (96 kHz to 48 kHz, say) no longer counts a
-  late margin the resampler could still cover as a dropout.
-
-### Changed (names a user or a script sees)
-
-Each old name below is still accepted for one release; the new one is what
-is written or looked for first.
-
-- **Patch file place.** The default moves from `Cielo/patch.toml` to
-  `Anyway Route/patch.toml` (macOS Application Support, Windows `%APPDATA%`)
-  and from `cielo/` to `anyway-route/` (Linux, under `$XDG_CONFIG_HOME` or
-  `~/.config`). With no `--patch`, a file only at the old place is copied to
-  the new place at the first start, said once in the start lines, and the old
-  file is left where it was. A patch file saved by an earlier build loads
-  unchanged: its contents carry no name.
-- **Adaptation data.** The first lines `cielo-stream 1` and `cielo-send 1`
-  become `anyway-route-stream 1` and `anyway-route-send 1`. The engine writes
-  the new ones and reads both. Controller scripts may keep the old lines; the
-  change is only visible to one that compares what it reads back.
-- **Environment variables.** `ANYWAY_ROUTE_REQUIRE_MULTICAST` and
-  `ANYWAY_ROUTE_PRIVACY_DENYLIST` replace `CIELO_REQUIRE_MULTICAST` and
-  `CIELO_PRIVACY_DENYLIST`. The old ones are read when the new is not set,
-  with a warning on stderr.
-- **AES70 identity.** The device's model is "Anyway Route engine" (was
-  "Cielo engine"), its manufacturer "Anyway Audio" (was "Cielo"), and the
-  extension's role and label "Anyway Route" (was "Cielo"). A controller that
-  finds the extension by role must look for the new one. The class ID on the
-  wire is unchanged.
-- **Names shown.** The default engine name of `run` is "Anyway Route engine",
-  and the name of a send on a computer with no host name is "Anyway Route".
-  The engine thread is `route-engine` and each send's `route-send-N` (a Linux
-  thread name holds 15 characters).
-- **The program** is `anyway-route`; `anyway route ...` runs it where the
-  `anyway` command is installed (git-style dispatch). No program named
-  `cielo` is installed any more.
-
-### Changed (licence)
-
-- **Cielo is licensed under AGPL-3.0-or-later** (the GNU Affero General
-  Public License, version 3 or later) from its first release on, not
-  MPL-2.0. Its source as published in this repository before the change
-  stays under MPL-2.0. What the AGPL asks of someone who ships Cielo or
-  serves a changed version over a network: the README's "Licence".
-  Commercial licences, under conditions that keep AES70 control open:
-  `COMMERCIAL.md`. New: `CLA.md` (a contributor licence agreement, signed
-  by adding a GitHub login to `CLA-SIGNATURES`, checked by a new CI job,
-  "CLA signatures"), `TRADEMARKS.md` (what "Cielo compatible" requires).
-  Every source file's header is now `SPDX-License-Identifier:
-  AGPL-3.0-or-later` and a copyright line; `scripts/check-mpl-notice.sh` is
-  now `scripts/check-licence-notice.sh`. `cielo run` prints a line
-  `source (AGPL-3.0-or-later): <address>` after the AES70 address, and
-  `cielo --help` ends with the same offer of the source.
-
-### Fixed
-
-- `cielo devices | head` ends quietly; it panicked about a broken pipe.
-- **Windows**: `anyway-route-core` builds on Windows (`libc` is now a
-  Unix-only dependency).
-- **Windows**: the patch file saved under the old name and place
-  (`%APPDATA%\Cielo\patch.toml`) is brought forward to
-  `%APPDATA%\Anyway Route\patch.toml` on first run. It failed with "Access
-  is denied" (os error 5): the copy was synced to disk through a handle
-  opened for reading only, which Windows refuses. Linux and macOS are
-  unchanged.
-- **Windows**: a second engine on one patch file is refused, as on Linux
-  and macOS; on Windows there was no lock and both ran. The lock is the
-  `.lock` file beside the patch file, held open with no sharing.
-- A new CI job, "Windows (not required)", runs the workspace's tests on
-  Windows.
-- A stream whose sender falls silent for more than 2 s while another
-  announcement carries its name (a spare that does not send, say) is played
-  again about 2 s after the other is found silent, once the sender is back.
-  The engine tries the other address, and now goes back to the first at
-  once; it waited 30 s before. After that first return, two silent
-  addresses are still tried in turn at most every 30 s. The history says
-  "back to" and the address for the return.
-- A newer session from the same announcer and name that goes away gives
-  back the session it replaced, when that one is still announced. Before,
-  the replaced session was forgotten until its sender changed its
-  description, so one announcement with a forged origin could hide a real
-  stream from the engine for good; now only while the forged one lasts
-  (300 s after its last packet). A new version of a replaced session no
-  longer replaces the newer one.
-
-### Changed
+### Changed (the routing page on by default, and who may open it)
 
 - **A new port is open by default: TCP 8080, the routing page and its
   WebSocket.** `anyway-route run` now serves them on port 8080 of the
@@ -470,47 +388,7 @@ is written or looked for first.
   anyway-control pin is now `=0.1.0-alpha.9`, and the page built in is
   rebuilt with it.
 
-- Cielo is built on Primo Mobile 0.1.0-alpha.6 (`aes70-device`, `aes70-net`, and for
-  the tests `aes70-controller`, each pinned at `=0.1.0-alpha.6`; it was on alpha.5). No
-  source change was needed. On the wire, the four OCP.1 encodings the release corrects
-  (variants, 2D arrays and lists, unsized arrays) are not used by Cielo's face. What a
-  controller sees: the root block (object 100) has an empty role, not "Root"; a
-  subscriber context over 4 bytes is refused; a PDU with no messages is refused. Find the
-  face's objects by role in the root block, as before. What a controller can lock is
-  unchanged: aes70-device now makes the device manager, the subscription manager and the
-  root block lockable, and Cielo keeps them not lockable, as before, so no controller can
-  lock the whole device; the engine's own objects lock as before.
-- `cielo run` prints the lines naming the devices, the patch file and the AES70 address
-  before the history made while opening the patch (it printed the history first). A
-  message that the patch file could not be read still goes to stderr, first.
-- Cielo is built on Paradiso 0.1.0-beta.2 (`paradiso`, `paradiso-audio`
-  and `paradiso-proto`, each pinned at `=0.1.0-beta.2`; it was on
-  0.1.0-beta.1). Nothing in Cielo's own API changed with it. What the
-  move changes on the network is in the next two entries; Paradiso's
-  CHANGELOG, under 0.1.0-beta.2, has the rest.
-- **On the wire: PTP version 2.1.** Every PTP message Cielo's clock sends
-  now has 0x12 as the header's second octet (IEEE 1588-2019,
-  minorVersionPTP 1): Delay_Req while it follows a master, and Announce,
-  Sync, Follow_Up and Delay_Resp while it serves as the master of last
-  resort. It was
-  2.0 before. This is Paradiso's default from beta.2, and Cielo keeps it:
-  Paradiso tried 2.1 with Dante AVIO adapters on Linux and macOS (an
-  AVIO's grandmaster answered its 2.1 Delay_Reqs, and AVIOs followed
-  Paradiso serving at 2.1). Other makers' gear at 2.1 is untested; gear
-  that drops 2.1 messages would not lock to Cielo's clock or answer it.
-  2.0 and 2.1 messages are both taken. Two kinds of incoming PTP message
-  are now dropped, by the follower and by the serving clock alike: any
-  message whose majorSdoId (the high nibble of the first octet) is not 0
-  (IEEE 1588-2019 7.1.3.1), and an Announce, Sync, Follow_Up or
-  Delay_Resp marked as from an alternate master (flagField bit
-  alternateMasterFlag; 1588 9.3.2.2 e). Before, both were used.
-- **On the wire: a source filter in each send's description.** A send's
-  SDP, and so its SAP announcement, carries
-  `a=source-filter: incl IN IP4 <group> <sender address>` (RFC 4570;
-  ST 2110-10 clause 8.4), added by Paradiso beta.2. A receiver that
-  honours it takes the stream from Cielo's address only.
-
-### Added
+### Added (the routing page, DNS-SD, one name for every page, a second path)
 
 - **`http://anyway.local:8080/` reaches some engine** (provisional;
   `docs/aes70.md`, "anyway.local"). Each engine serving its page on port
@@ -673,6 +551,146 @@ is written or looked for first.
   subscription's while that path brings the stream and Ready while it is
   down; the second path's reads NotReady only while it is not played. Tested on loopback only, against
   Anyway Stream's own two-leg sender. `docs/aes70.md`, "A second path".
+
+## 0.1.0-alpha.1 (2026-12-18)
+
+Published to crates.io only (`anyway-route-core`, `anyway-route`,
+`anyway-route-cli`); no programs were built for it.
+
+### Renamed
+
+- **Cielo is now Anyway Route**, a part of Anyway Audio. The repository is
+  Anyway-Audio/anyway-route (the old address redirects). The crates are
+  renamed, and none was ever published: `cielo` is `anyway-route`,
+  `cielo-core` is `anyway-route-core`, `cielo-cli` is `anyway-route-cli`
+  (the program `cielo` is now `anyway-route`, and `anyway route ...` runs it
+  once the `anyway` command is installed), and the fuzz package `cielo-fuzz`
+  is `anyway-route-fuzz`. Rust code names them `anyway_route` and
+  `anyway_route_core`. The AES70 extension classes are renamed to match
+  (`CieloState` is `AnywayRouteState`, and so on). `face-on-loopback` keeps
+  its name.
+
+### Publishing
+
+- **First publish to crates.io, `0.1.0-alpha.1`**: `anyway-route-core`,
+  `anyway-route` and `anyway-route-cli` (the program `anyway-route`;
+  install with `cargo install anyway-route-cli --version 0.1.0-alpha.1`).
+  `face-on-loopback` stays unpublished. How it is made, and how later
+  releases are published by trusted publishing, is in `docs/RELEASING.md`.
+
+### Changed (dependencies)
+
+- The dependencies move to the new names: `paradiso` is `anyway-stream`,
+  `paradiso-audio` is `anyway-stream-audio` and `paradiso-proto` is
+  `anyway-stream-proto`, all `=0.1.0-beta.3` (from beta.2); `aes70-device`,
+  `aes70-net` and `aes70-controller` are `anyway-control-device`,
+  `anyway-control-net` and `anyway-control-client`, `=0.1.0-alpha.7` (from
+  alpha.6). Rust code names them `anyway_stream`, `anyway_stream_audio`,
+  `anyway_stream_proto`, `anyway_control_device`, `anyway_control_net` and
+  `anyway_control_client`. Anyway Stream 0.1.0-beta.3 marks more types
+  `#[non_exhaustive]` and widens its resampler to 96 taps, so a feed's
+  resampler reach is now read from the player's own resampler
+  (`Playout::reach_ahead`) for the stream and device rates, so a stream
+  that is halved to be played (96 kHz to 48 kHz, say) no longer counts a
+  late margin the resampler could still cover as a dropout.
+
+### Changed (names a user or a script sees)
+
+Each old name below is still accepted for one release; the new one is what
+is written or looked for first.
+
+- **Patch file place.** The default moves from `Cielo/patch.toml` to
+  `Anyway Route/patch.toml` (macOS Application Support, Windows `%APPDATA%`)
+  and from `cielo/` to `anyway-route/` (Linux, under `$XDG_CONFIG_HOME` or
+  `~/.config`). With no `--patch`, a file only at the old place is copied to
+  the new place at the first start, said once in the start lines, and the old
+  file is left where it was. A patch file saved by an earlier build loads
+  unchanged: its contents carry no name.
+- **Adaptation data.** The first lines `cielo-stream 1` and `cielo-send 1`
+  become `anyway-route-stream 1` and `anyway-route-send 1`. The engine writes
+  the new ones and reads both. Controller scripts may keep the old lines; the
+  change is only visible to one that compares what it reads back.
+- **Environment variables.** `ANYWAY_ROUTE_REQUIRE_MULTICAST` and
+  `ANYWAY_ROUTE_PRIVACY_DENYLIST` replace `CIELO_REQUIRE_MULTICAST` and
+  `CIELO_PRIVACY_DENYLIST`. The old ones are read when the new is not set,
+  with a warning on stderr.
+- **AES70 identity.** The device's model is "Anyway Route engine" (was
+  "Cielo engine"), its manufacturer "Anyway Audio" (was "Cielo"), and the
+  extension's role and label "Anyway Route" (was "Cielo"). A controller that
+  finds the extension by role must look for the new one. The class ID on the
+  wire is unchanged.
+- **Names shown.** The default engine name of `run` is "Anyway Route engine",
+  and the name of a send on a computer with no host name is "Anyway Route".
+  The engine thread is `route-engine` and each send's `route-send-N` (a Linux
+  thread name holds 15 characters).
+- **The program** is `anyway-route`; `anyway route ...` runs it where the
+  `anyway` command is installed (git-style dispatch). No program named
+  `cielo` is installed any more.
+
+### Changed (licence)
+
+- **Cielo is licensed under AGPL-3.0-or-later** (the GNU Affero General
+  Public License, version 3 or later) from its first release on, not
+  MPL-2.0. Its source as published in this repository before the change
+  stays under MPL-2.0. What the AGPL asks of someone who ships Cielo or
+  serves a changed version over a network: the README's "Licence".
+  Commercial licences, under conditions that keep AES70 control open:
+  `COMMERCIAL.md`. New: `CLA.md` (a contributor licence agreement, signed
+  by adding a GitHub login to `CLA-SIGNATURES`, checked by a new CI job,
+  "CLA signatures"), `TRADEMARKS.md` (what "Cielo compatible" requires).
+  Every source file's header is now `SPDX-License-Identifier:
+  AGPL-3.0-or-later` and a copyright line; `scripts/check-mpl-notice.sh` is
+  now `scripts/check-licence-notice.sh`. `cielo run` prints a line
+  `source (AGPL-3.0-or-later): <address>` after the AES70 address, and
+  `cielo --help` ends with the same offer of the source.
+
+### Fixed
+
+- `cielo devices | head` ends quietly; it panicked about a broken pipe.
+
+### Changed
+
+- Cielo is built on Primo Mobile 0.1.0-alpha.6 (`aes70-device`, `aes70-net`, and for
+  the tests `aes70-controller`, each pinned at `=0.1.0-alpha.6`; it was on alpha.5). No
+  source change was needed. On the wire, the four OCP.1 encodings the release corrects
+  (variants, 2D arrays and lists, unsized arrays) are not used by Cielo's face. What a
+  controller sees: the root block (object 100) has an empty role, not "Root"; a
+  subscriber context over 4 bytes is refused; a PDU with no messages is refused. Find the
+  face's objects by role in the root block, as before. What a controller can lock is
+  unchanged: aes70-device now makes the device manager, the subscription manager and the
+  root block lockable, and Cielo keeps them not lockable, as before, so no controller can
+  lock the whole device; the engine's own objects lock as before.
+- `cielo run` prints the lines naming the devices, the patch file and the AES70 address
+  before the history made while opening the patch (it printed the history first). A
+  message that the patch file could not be read still goes to stderr, first.
+- Cielo is built on Paradiso 0.1.0-beta.2 (`paradiso`, `paradiso-audio`
+  and `paradiso-proto`, each pinned at `=0.1.0-beta.2`; it was on
+  0.1.0-beta.1). Nothing in Cielo's own API changed with it. What the
+  move changes on the network is in the next two entries; Paradiso's
+  CHANGELOG, under 0.1.0-beta.2, has the rest.
+- **On the wire: PTP version 2.1.** Every PTP message Cielo's clock sends
+  now has 0x12 as the header's second octet (IEEE 1588-2019,
+  minorVersionPTP 1): Delay_Req while it follows a master, and Announce,
+  Sync, Follow_Up and Delay_Resp while it serves as the master of last
+  resort. It was
+  2.0 before. This is Paradiso's default from beta.2, and Cielo keeps it:
+  Paradiso tried 2.1 with Dante AVIO adapters on Linux and macOS (an
+  AVIO's grandmaster answered its 2.1 Delay_Reqs, and AVIOs followed
+  Paradiso serving at 2.1). Other makers' gear at 2.1 is untested; gear
+  that drops 2.1 messages would not lock to Cielo's clock or answer it.
+  2.0 and 2.1 messages are both taken. Two kinds of incoming PTP message
+  are now dropped, by the follower and by the serving clock alike: any
+  message whose majorSdoId (the high nibble of the first octet) is not 0
+  (IEEE 1588-2019 7.1.3.1), and an Announce, Sync, Follow_Up or
+  Delay_Resp marked as from an alternate master (flagField bit
+  alternateMasterFlag; 1588 9.3.2.2 e). Before, both were used.
+- **On the wire: a source filter in each send's description.** A send's
+  SDP, and so its SAP announcement, carries
+  `a=source-filter: incl IN IP4 <group> <sender address>` (RFC 4570;
+  ST 2110-10 clause 8.4), added by Paradiso beta.2. A receiver that
+  honours it takes the stream from Cielo's address only.
+
+### Added
 
 - The patch file, version 2, is frozen from the first beta (`docs/patch-file.md`, "Frozen"):
   what never changes, what may be added without a new version, and how a version 3 would be
