@@ -128,3 +128,6 @@ match chase@anyway.audio packaging/aur/bump.sh 1 -- writes the AUR Maintainer li
 match chase@anyway.audio packaging/rpm/COPR.md 1 -- the project address the owner signs up to Fedora with; the commit identity
 match chase@anyway.audio packaging/aur/PUBLISHING.md 1 -- the project address the owner signs up to the AUR with; the commit identity
 match aur@aur.archlinux.org packaging/aur/PUBLISHING.md 1 -- the AUR's public git address (ssh://aur@aur.archlinux.org/...), not a person
+
+# The commercial-enquiry address, owner-approved on 2026-12-17 (also on anyway.audio).
+match licensing@anyway.audio COMMERCIAL.md 2 -- the commercial-licensing contact address, owner-approved

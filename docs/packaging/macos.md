@@ -36,8 +36,11 @@ Tried on every release run and on each pull request that changes the packaging o
 `build.rs`, unsigned
 there: `installer -pkg` on a macOS runner, the program's version and its embedded Info.plist,
 the receipt, the agent, then `uninstall.sh` leaving nothing (release.yml, "pkg on
-macos-latest"). Not tried yet: a signed and notarized package (no secrets yet), or a package
-opened by a person on a Mac.
+macos-latest"). Signed and notarized on the release runs of `0.1.0-alpha.4` and `0.1.0-alpha.5`: the .pkg
+was signed with the Developer ID Installer certificate, `notarytool` returned Accepted, the
+ticket was stapled, and `spctl --assess --type install` gave "accepted" and
+"source=Notarized Developer ID" (release.yml, "macOS notarization of the package"). Not
+tried yet: a package opened by a person on a Mac.
 
 ## Local Network privacy (macOS 15 and later)
 
