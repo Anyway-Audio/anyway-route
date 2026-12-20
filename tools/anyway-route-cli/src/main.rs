@@ -1793,7 +1793,11 @@ fn session(
             Arc::new(move |line: String| lock(&core).say(clock.now().1, 0, line))
         };
         match dnssd::Dnssd::start(say) {
-            Ok(d) => Some(Arc::new(d)),
+            Ok(d) => {
+                // A Dante device on two networks is listed at its address nearest this one.
+                *d.near.lock().unwrap_or_else(|p| p.into_inner()) = Some(address);
+                Some(Arc::new(d))
+            }
             Err(e) => {
                 described.push(format!(
                     "DNS-SD: not announced, not browsing: cannot start multicast DNS: {e}"

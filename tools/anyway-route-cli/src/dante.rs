@@ -19,7 +19,7 @@
 //! `cmcp_min`, `process`) is left alone.
 
 use std::collections::BTreeMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
 use anyway_control_discovery::net::anyway_dns::browser::{BrowseEvent, ServiceInfo};
@@ -89,7 +89,7 @@ fn eui64(txt: &Txt) -> Option<[u8; 8]> {
     let Some(Some(bytes)) = txt.get("id") else {
         return None;
     };
-    if bytes.len() != 16 {
+    if bytes.len() != 16 || !bytes.iter().all(u8::is_ascii_hexdigit) {
         return None;
     }
     let text = std::str::from_utf8(bytes).ok()?;
@@ -123,9 +123,14 @@ pub fn seen(info: &ServiceInfo) -> Seen {
 }
 
 /// The Dante devices held, by instance name (ASCII case folded), interface and service: one
-/// seen on two interfaces, or by both services, is one device.
+/// seen on two interfaces, or by both services, is one device (two of one name with different
+/// cmc `id=`s are two). `near` is the engine's own interface address, which a device's addresses
+/// are ranked by ([`address_rank`]).
 #[derive(Clone, Debug, Default)]
-pub struct Held(BTreeMap<(String, u32, bool), Seen>);
+pub struct Held {
+    records: BTreeMap<(String, u32, bool), Seen>,
+    pub near: Option<Ipv4Addr>,
+}
 
 impl Held {
     /// Takes one event of the browse. Returns whether anything held changed.
@@ -138,7 +143,7 @@ impl Held {
                     is_cmc(&info.service),
                 );
                 let s = seen(&info);
-                self.0.insert(key, s.clone()) != Some(s)
+                self.records.insert(key, s.clone()) != Some(s)
             }
             BrowseEvent::Lost {
                 instance,
@@ -152,18 +157,29 @@ impl Held {
 
     /// `instance` of `service` is no longer reached on `interface`. Returns whether it was held.
     pub fn lost(&mut self, instance: &str, interface: u32, service: &ServiceType) -> bool {
-        self.0
+        self.records
             .remove(&(instance.to_ascii_lowercase(), interface, is_cmc(service)))
             .is_some()
     }
 
     /// Each device once, in the order of name, with every address it is seen at (in
-    /// [`best_address`]'s order); each value from the first record (by interface, arc before
-    /// cmc) that has it.
+    /// [`address_rank`]'s order, an IPv6 link-local one left out: it has no scope a browser can
+    /// use); each value from the first record (by interface, arc before cmc) that has it. Records
+    /// are one device by their cmc `id=` where one on that interface gives it, else by name.
     pub fn devices(&self) -> Vec<Seen> {
+        // The id each (name, interface) gives, from its cmc record.
+        let ids: BTreeMap<(&str, u32), [u8; 8]> = self
+            .records
+            .iter()
+            .filter_map(|((n, i, _), s)| s.id.map(|id| ((n.as_str(), *i), id)))
+            .collect();
         let mut out: Vec<(String, Seen)> = Vec::new();
-        for ((folded, _, _), s) in &self.0 {
-            match out.iter_mut().find(|(f, _)| f == folded) {
+        for ((folded, interface, _), s) in &self.records {
+            let key = match ids.get(&(folded.as_str(), *interface)) {
+                Some(id) => format!("id:{id:02x?}"),
+                None => format!("name:{folded}"),
+            };
+            match out.iter_mut().find(|(f, _)| *f == key) {
                 Some((_, d)) => {
                     for a in &s.addresses {
                         if !d.addresses.contains(a) {
@@ -181,15 +197,19 @@ impl Held {
                     }
                     d.id = d.id.or(s.id);
                 }
-                None => out.push((folded.clone(), s.clone())),
+                None => out.push((key, s.clone())),
             }
         }
-        out.into_iter()
+        let mut devices: Vec<Seen> = out
+            .into_iter()
             .map(|(_, mut d)| {
-                d.addresses.sort_by_key(|a| address_rank(*a));
+                d.addresses.retain(|a| !is_v6_link_local(*a));
+                d.addresses.sort_by_key(|a| address_rank(*a, self.near));
                 d
             })
-            .collect()
+            .collect();
+        devices.sort_by(|a, b| a.name.cmp(&b.name));
+        devices
     }
 
     /// The devices as DevicesFound lists them.
@@ -198,28 +218,30 @@ impl Held {
     }
 }
 
-/// The order addresses are given in: IPv4 before IPv6, a routable one before a link-local one,
-/// then the lowest.
-fn address_rank(a: IpAddr) -> (u8, IpAddr) {
-    let rank = match a {
-        IpAddr::V4(v4) if !v4.is_link_local() => 0,
-        IpAddr::V4(_) => 1,
-        IpAddr::V6(v6) if (v6.segments()[0] & 0xffc0) != 0xfe80 => 2,
-        IpAddr::V6(_) => 3,
-    };
-    (rank, a)
+fn is_v6_link_local(a: IpAddr) -> bool {
+    matches!(a, IpAddr::V6(v6) if (v6.segments()[0] & 0xffc0) == 0xfe80)
 }
 
-/// The address a device is listed at: the first in [`address_rank`]'s order.
-pub fn best_address(addresses: &[IpAddr]) -> Option<IpAddr> {
-    addresses.iter().copied().min_by_key(|a| address_rank(*a))
+/// The order addresses are given in: IPv4 before IPv6, a routable one before a link-local one;
+/// among IPv4 ones, the one sharing the most leading bits with `near` (the engine's own
+/// interface address: a redundant Dante device's primary address, not its secondary one, when
+/// the engine is on the primary network); then the lowest.
+fn address_rank(a: IpAddr, near: Option<Ipv4Addr>) -> (u8, std::cmp::Reverse<u32>, IpAddr) {
+    let (rank, shared) = match a {
+        IpAddr::V4(v4) => {
+            let shared = near.map_or(0, |n| (u32::from(v4) ^ u32::from(n)).leading_zeros());
+            (u8::from(v4.is_link_local()), shared)
+        }
+        IpAddr::V6(_) => (2, 0),
+    };
+    (rank, std::cmp::Reverse(shared), a)
 }
 
 /// One device as a DevicesFound entry: its name, no WebSocket URL (it has no AES70), its bare
 /// address, its cmc `id=` then 8 zero bytes as its device ID (all zero without one), capability
 /// bit 16. None while no address is known.
 pub fn found(d: &Seen) -> Option<FoundEngine> {
-    let address = best_address(&d.addresses)?;
+    let address = d.addresses.first()?;
     let mut aid = [0u8; 16];
     if let Some(id) = d.id {
         aid[..8].copy_from_slice(&id);
@@ -236,7 +258,11 @@ pub fn found(d: &Seen) -> Option<FoundEngine> {
 /// What is said when a Dante device is found, moves or goes.
 pub fn comings_and_goings(before: &[Seen], after: &[Seen]) -> Vec<String> {
     let mut lines = Vec::new();
-    let at = |d: &Seen| best_address(&d.addresses).map_or_else(String::new, |a| a.to_string());
+    let at = |d: &Seen| {
+        d.addresses
+            .first()
+            .map_or_else(String::new, |a| a.to_string())
+    };
     for d in after {
         match before.iter().find(|b| b.name.eq_ignore_ascii_case(&d.name)) {
             Some(b) if at(b) == at(d) => {}
@@ -278,11 +304,15 @@ pub fn comings_and_goings(before: &[Seen], after: &[Seen]) -> Vec<String> {
 /// Starts the browse for Dante devices on `mdns`; the list goes to the receiver returned each
 /// time it changes. When the browse cannot start, it is said and the sender is dropped (the
 /// receiver then reads an empty list that never changes).
-pub fn start(mdns: &Mdns, say: Say) -> watch::Receiver<Vec<FoundEngine>> {
+///
+/// `near` is the engine's own interface address, by which a device's addresses are ranked.
+/// A limit: the browse holds anyway-dns's default 256 instances over both services and every
+/// interface, so about 128 Dante devices on one interface; past it new ones are not listed.
+pub fn start(mdns: &Mdns, near: Option<Ipv4Addr>, say: Say) -> watch::Receiver<Vec<FoundEngine>> {
     let (tx, rx) = watch::channel(Vec::new());
     match mdns.browse(vec![service_type(), cmc_type()]) {
         Ok(handle) => {
-            tokio::spawn(follow(handle, tx, say));
+            tokio::spawn(follow(handle, near, tx, say));
         }
         Err(e) => say(format!("DNS-SD: not browsing for Dante devices: {e}")),
     }
@@ -290,9 +320,19 @@ pub fn start(mdns: &Mdns, say: Say) -> watch::Receiver<Vec<FoundEngine>> {
 }
 
 /// Reads the browse's events every `POLL` until no one reads the list. Each change of what is
-/// held is told and said.
-async fn follow(handle: BrowseHandle, tx: watch::Sender<Vec<FoundEngine>>, say: Say) {
-    let mut held = Held::default();
+/// held is told and said. When multicast DNS stops, the handle gives no more events (the same
+/// as none waiting): the list is kept until the AES70 browse, which ends then, drops the
+/// receiver, and this ends within one poll.
+async fn follow(
+    handle: BrowseHandle,
+    near: Option<Ipv4Addr>,
+    tx: watch::Sender<Vec<FoundEngine>>,
+    say: Say,
+) {
+    let mut held = Held {
+        near,
+        ..Held::default()
+    };
     let mut last: Vec<Seen> = Vec::new();
     while !tx.is_closed() {
         let mut changed = false;
@@ -323,7 +363,7 @@ mod tests {
 
     /// The `_netaudio-arc._udp` records of three Dante AVIO adapters, as recorded on the bench
     /// (Audinate firmware 4.0.2; `avahi-browse -rpt _netaudio-arc._udp`), their names and
-    /// addresses changed to documentation ones. Instance, host, address, port, TXT.
+    /// addresses changed to documentation ones.
     /// Instance, host, address, port, TXT.
     type Record = (
         &'static str,
@@ -511,10 +551,63 @@ mod tests {
             .unwrap();
         assert_eq!(
             d.addresses,
-            [v4, ll, v6],
-            "routable IPv4, link-local, then IPv6"
+            [v4, ll],
+            "routable IPv4, then link-local; an IPv6 link-local one left out"
         );
         assert!(held.found().iter().any(|f| f.address == "192.0.2.44"));
+    }
+
+    #[test]
+    fn a_device_on_two_networks_is_listed_at_its_address_nearest_the_engines() {
+        // A redundant device: primary 198.51.100.44, secondary 192.0.2.44 (numerically lower).
+        let primary = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 44));
+        let secondary = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 44));
+        let t = RECORDED[1].4;
+        let mut held = Held {
+            near: Some(Ipv4Addr::new(198, 51, 100, 10)),
+            ..Held::default()
+        };
+        held.take(BrowseEvent::Found(info(
+            "Stage",
+            "s.example",
+            &[primary],
+            4440,
+            t,
+            2,
+        )));
+        held.take(BrowseEvent::Found(info(
+            "Stage",
+            "s.example",
+            &[secondary],
+            4440,
+            t,
+            3,
+        )));
+        assert_eq!(held.found()[0].address, "198.51.100.44");
+        held.near = None;
+        assert_eq!(
+            held.found()[0].address,
+            "192.0.2.44",
+            "with none near: the lowest"
+        );
+    }
+
+    #[test]
+    fn two_devices_of_one_name_with_different_ids_are_two() {
+        let mut held = Held::default();
+        let mut a = cmc(2);
+        let mut b = cmc(3);
+        b.addresses = vec![IpAddr::V4(Ipv4Addr::new(192, 0, 2, 200))];
+        b.txt = Txt::new([&b"id=001dc1fffe0a0b0d"[..]]).unwrap();
+        held.take(BrowseEvent::Found(a.clone()));
+        held.take(BrowseEvent::Found(b));
+        assert_eq!(held.found().len(), 2);
+        // The same id on both interfaces: one.
+        a.interface = IfIndex(3);
+        let mut held2 = Held::default();
+        held2.take(BrowseEvent::Found(cmc(2)));
+        held2.take(BrowseEvent::Found(a));
+        assert_eq!(held2.found().len(), 1);
     }
 
     #[test]

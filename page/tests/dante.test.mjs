@@ -170,7 +170,7 @@ test("a Dante device is listed at its address even where an engine is (a Dante V
   const p = engine({ devicesFound: [dvs], streamsSeen: [] });
   assert.deepEqual(foundDevices([p], [p]), [{ host: "192.0.2.124", name: "Pi 1 DVS", dante: true, clock: "" }]);
   const v = buildView([p]);
-  assert.deepEqual(v.sends.map((d) => d.name), ["Pi 1 route engine", "Pi 1 DVS"]);
+  assert.deepEqual(v.sends.map((d) => [d.name, d.note]), [["Pi 1 route engine", "no inputs"], ["Pi 1 DVS", "no streams"]]);
 });
 
 test("a Dante entry with no address is not listed", () => {

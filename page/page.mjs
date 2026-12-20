@@ -1632,9 +1632,11 @@ export function buildView(peers, { eventCutoffs = {} } = {}) {
     if (f.dante) danteHosts.add(f.host);
     if (f.dante && f.clock && f.name) danteClocks.set(f.clock, f.name);
   }
+  // An engine's own address: Dante software there (a Dante Virtual Soundcard) is not told to turn on AES67.
+  const engineHosts = new Set(engines.map((p) => addressHost(p.url ?? p.key)));
   const hostDevice = (host) => {
     const d = device(`\u0002host${SEP}${host}`, hostNames.get(host) || host || NONE, engines.length, host ? "host" : "none");
-    d.dante = danteHosts.has(host);
+    d.dante = danteHosts.has(host) && !engineHosts.has(host);
     return d;
   };
   for (const host of hostNames.keys()) hostDevice(host);

@@ -788,14 +788,21 @@ A device found (one entry of GetDevicesFound):
   It sends nothing else to a Dante device, and nothing of Dante's own protocols (no ARC, no
   CMC). Such an entry is named by its instance name (the device's name in Dante Controller);
   its WebSocket URL is empty (it has no AES70); its Address is the address it is found at with
-  no port (IPv4 before IPv6, a routable one before a link-local one, then the lowest); its
+  no port (IPv4 before IPv6, a routable one before a link-local one, then the one sharing the
+  most leading bits with the engine's `--interface` address, so that a device on two Dante
+  networks is given at its address on the engine's, then the lowest; an IPv6 link-local
+  address is never given); its
   Device ID is the 8 bytes of its cmc TXT `id=` (16 hex digits: the device's EUI-64, which
   its PTP clock takes as its identity; the two were not compared on the bench) then 8 zero
   bytes, all zero when it gives none. One found on two interfaces, or by both services, is
-  one entry. The TXT's `mf=`, `model=` and arc's `router_vers=` have no field: the engine says
+  one entry; two of one name with different `id=`s are two. A device announcing bit 16 in
+  its own TXT does not keep it: the bit is the engine's. The TXT's `mf=`, `model=` and arc's `router_vers=` have no field: the engine says
   them in its history line when it finds the device (`found by DNS-SD: Dante device "Name"
   (Audinate DIOUSBC, version 4.0.2) at a.b.c.d`). A controller that does not know bit 16 sees a
-  device with no way to open it, as the register's rule (unknown bits ignored) has it.
+  device with no way to open it, as the register's rule (unknown bits ignored) has it. A limit:
+  the browse holds 256 instances (anyway-dns's default) over both services and every
+  interface, about 128 Dante devices on one interface; past it new ones are not listed, and
+  nothing says so yet. Dante devices count toward the 1024 listed and alert 13.
 - A limit: the engine browses on every IPv4 multicast interface of its computer, not only the
   `--interface` one, so a device's address may be on another network of that computer (a
   second interface, a VPN) that the page's browser cannot reach.

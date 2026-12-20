@@ -38,6 +38,8 @@ pub type Own = Option<Option<String>>;
 /// DNS for every handle (see `Drop`).
 pub struct Dnssd {
     pub engine: AnywayEngine,
+    /// The engine's own interface address, by which a Dante device's addresses are ranked.
+    pub near: std::sync::Mutex<Option<std::net::Ipv4Addr>>,
     own: Arc<watch::Sender<Own>>,
     say: Say,
 }
@@ -54,6 +56,7 @@ impl Dnssd {
     pub fn on(engine: AnywayEngine, say: Say) -> Dnssd {
         Dnssd {
             engine,
+            near: std::sync::Mutex::new(None),
             own: Arc::new(watch::channel(None).0),
             say,
         }
@@ -147,7 +150,11 @@ impl Dnssd {
         options.limits.max_devices = MAX_ENGINES_COUNTED;
         let browser = DeviceBrowser::start(&self.engine, options);
         // And the Dante devices, by Dante's own DNS-SD (browse and resolve only).
-        let dante = crate::dante::start(self.engine.mdns(), self.say.clone());
+        let dante = crate::dante::start(
+            self.engine.mdns(),
+            *self.near.lock().unwrap_or_else(|p| p.into_inner()),
+            self.say.clone(),
+        );
         tokio::spawn(browse(
             browser,
             self.own.subscribe(),
@@ -509,7 +516,10 @@ pub fn found_engine(record: &DeviceRecord) -> FoundEngine {
     let keys = record.ways().iter().find_map(|w| w.txt().anyway());
     FoundEngine {
         aid: keys.as_ref().map_or([0; 16], |k| k.aid),
-        caps: keys.as_ref().map_or(0, |k| k.caps),
+        // Bit 16 is the engine's own mark for a Dante device, never taken from a TXT record.
+        caps: keys.as_ref().map_or(0, |k| {
+            k.caps & !anyway_route::core::network::CAP_DANTE_FOUND
+        }),
         name: record.instance().to_string(),
         ws_url: first(Transport::WebSocket)
             .map(|c| {
