@@ -1,0 +1,423 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+use std::path::PathBuf;
+
+use super::*;
+use crate::network::ClockState;
+use crate::patch::{MapEntry, PathEntry, Subscription};
+use crate::store::Store;
+
+struct Dir(PathBuf);
+impl Dir {
+    fn new(tag: &str) -> Dir {
+        let d = std::env::temp_dir().join(format!(
+            "anyway-route-core-metrics-{}-{tag}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        Dir(d)
+    }
+}
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn core(d: &Dir) -> Core {
+    let mut c = Core::open(
+        Store::at(d.0.join("patch.toml")),
+        None,
+        "Metrics test",
+        None,
+        vec!["Out 1".into(), "Out 2".into()],
+        true,
+        0,
+        1_000,
+    );
+    c.add(
+        1,
+        1_000,
+        Subscription {
+            id: 1,
+            label: "label 1".into(),
+            name: "Alice's \"desk\"".into(),
+            identity: None,
+            enabled: true,
+            last_ptp: true,
+            redundant_set: 0,
+            map: vec![MapEntry {
+                output: 1,
+                channel: 1,
+            }],
+            paths: vec![PathEntry {
+                endpoint: 1,
+                sdp: None,
+            }],
+        },
+    )
+    .unwrap();
+    c.set_clock(ClockState {
+        role: ClockRole::Following,
+        locked: true,
+        leader: Some("00-1D-C1-FF-FE-12-34-56".into()),
+        jitter_ns: Some(1_500),
+        path_delay_ns: Some(42_000),
+        ..ClockState::none(0)
+    });
+    for s in 0..=6u64 {
+        c.tick(s * 1000, 1_000 + s * 1000);
+    }
+    c
+}
+
+/// Every line is a comment or `name{labels} value`, every family has HELP and TYPE first,
+/// and every name has the prefix.
+fn check_format(text: &str) {
+    let mut typed = std::collections::BTreeSet::new();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("# TYPE ") {
+            let (name, kind) = rest.split_once(' ').unwrap();
+            assert!(["gauge", "counter"].contains(&kind), "{line}");
+            assert!(
+                typed.insert(name.to_string()),
+                "one TYPE per family: {name}"
+            );
+            continue;
+        }
+        if line.starts_with("# HELP ") {
+            continue;
+        }
+        let name_end = line.find(['{', ' ']).unwrap();
+        let name = &line[..name_end];
+        assert!(name.starts_with("anyway_route_"), "{line}");
+        assert!(typed.contains(name), "a sample before its TYPE: {line}");
+        let value = line.rsplit(' ').next().unwrap();
+        assert!(value.parse::<f64>().is_ok(), "{line}");
+    }
+}
+
+#[test]
+fn the_metrics_are_in_the_text_format_with_no_names_by_default() {
+    let d = Dir::new("plain");
+    let c = core(&d);
+    let text = render(&c, Options::default());
+    check_format(&text);
+    assert!(text.contains("anyway_route_clock_locked 1\n"));
+    assert!(text.contains("anyway_route_clock_role{role=\"following\"} 1\n"));
+    assert!(text.contains("anyway_route_clock_path_delay_seconds 0.000042\n"));
+    assert!(text.contains("anyway_route_clock_jitter_seconds 0.0000015\n"));
+    assert!(
+        !text.contains("anyway_route_clock_offset_seconds"),
+        "not known: left out"
+    );
+    assert!(text.contains("anyway_route_subscription_packets_lost_total{subscription=\"1\"} 0\n"));
+    assert!(
+        text.contains("anyway_route_subscription_state{subscription=\"1\",state=\"missing\"} 1\n")
+    );
+    assert!(text.contains("anyway_route_alerts{kind=\"silence\",level=\"fail\"} 1\n"));
+    assert!(text.contains("anyway_route_alerts_raised_total{kind=\"silence\"} 1\n"));
+    assert!(text.contains("anyway_route_subscription_missing_total{subscription=\"1\"} 1\n"));
+    assert!(text.contains("anyway_route_healthy 0\n"));
+    assert!(!text.contains("Alice"), "no stream name");
+    assert!(!text.contains("00-1D"), "no clock identity");
+}
+
+#[test]
+fn names_are_given_only_when_asked_for_and_escaped() {
+    let d = Dir::new("names");
+    let c = core(&d);
+    let text = render(&c, Options { names: true });
+    check_format(&text);
+    assert!(text.contains(
+        "anyway_route_subscription_info{subscription=\"1\",name=\"Alice's \\\"desk\\\"\"} 1\n"
+    ));
+    assert!(text.contains("anyway_route_clock_leader_info{leader=\"00-1D-C1-FF-FE-12-34-56\"} 1\n"));
+    assert_eq!(escape("a\\b\nc\""), "a\\\\b\\nc\\\"");
+}
+
+/// A strict reader of the text format (0.0.4): the first thing a scraper would refuse. Each
+/// family has one HELP and one TYPE, both before its samples and together; a sample's name is
+/// the family's; a counter's name ends in `_total`; label names and values are well formed; a
+/// series appears once; a value is a number. Returns the samples as (name, labels, value).
+type Sample = (String, Vec<(String, String)>, f64);
+
+fn parse_strict(text: &str) -> Vec<Sample> {
+    assert!(text.ends_with('\n'), "ends with a line feed");
+    let mut helped = std::collections::BTreeSet::new();
+    let mut kinds = std::collections::BTreeMap::new();
+    let mut current: Option<String> = None;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    let name_ok = |n: &str| {
+        !n.is_empty()
+            && !n.as_bytes()[0].is_ascii_digit()
+            && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    };
+    for line in text.lines() {
+        assert!(!line.is_empty(), "no blank lines");
+        if let Some(rest) = line.strip_prefix("# HELP ") {
+            let (name, help) = rest.split_once(' ').expect(line);
+            assert!(name_ok(name) && !help.is_empty(), "{line}");
+            assert!(helped.insert(name.to_string()), "one HELP: {name}");
+            current = Some(name.to_string());
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("# TYPE ") {
+            let (name, kind) = rest.split_once(' ').expect(line);
+            assert_eq!(current.as_deref(), Some(name), "TYPE follows its HELP");
+            assert!(["gauge", "counter"].contains(&kind), "{line}");
+            if kind == "counter" {
+                assert!(name.ends_with("_total"), "a counter ends in _total: {name}");
+            } else {
+                assert!(
+                    !name.ends_with("_total"),
+                    "only a counter ends in _total: {name}"
+                );
+            }
+            assert!(kinds.insert(name.to_string(), kind.to_string()).is_none());
+            continue;
+        }
+        assert!(!line.starts_with('#'), "{line}");
+        let (series, value) = line.rsplit_once(' ').expect(line);
+        let value: f64 = value.parse().expect(line);
+        assert!(value.is_finite(), "{line}");
+        let (name, labels) = match series.split_once('{') {
+            None => (series, Vec::new()),
+            Some((n, rest)) => {
+                let inner = rest.strip_suffix('}').expect(line);
+                let mut labels = Vec::new();
+                let mut chars = inner.chars().peekable();
+                while chars.peek().is_some() {
+                    let mut k = String::new();
+                    while let Some(&c) = chars.peek() {
+                        if c == '=' {
+                            break;
+                        }
+                        k.push(c);
+                        chars.next();
+                    }
+                    assert!(name_ok(&k) && !k.contains(':'), "{line}");
+                    assert_eq!(chars.next(), Some('='), "{line}");
+                    assert_eq!(chars.next(), Some('"'), "{line}");
+                    let mut v = String::new();
+                    loop {
+                        match chars.next().expect(line) {
+                            '"' => break,
+                            '\\' => match chars.next().expect(line) {
+                                '\\' => v.push('\\'),
+                                '"' => v.push('"'),
+                                'n' => v.push('\n'),
+                                c => panic!("bad escape {c}: {line}"),
+                            },
+                            c => v.push(c),
+                        }
+                    }
+                    labels.push((k, v));
+                    match chars.next() {
+                        None => break,
+                        Some(',') => {}
+                        c => panic!("{c:?}: {line}"),
+                    }
+                }
+                (n, labels)
+            }
+        };
+        assert!(name_ok(name), "{line}");
+        assert_eq!(
+            current.as_deref(),
+            Some(name),
+            "samples follow their family: {line}"
+        );
+        assert!(kinds.contains_key(name), "TYPE before samples: {line}");
+        assert!(
+            seen.insert(series.to_string()),
+            "one sample per series: {line}"
+        );
+        out.push((name.to_string(), labels, value));
+    }
+    assert_eq!(helped.len(), kinds.len());
+    out
+}
+
+fn value(samples: &[Sample], name: &str, labels: &[(&str, &str)]) -> Option<f64> {
+    samples
+        .iter()
+        .find(|(n, l, _)| {
+            n == name
+                && l.len() == labels.len()
+                && labels
+                    .iter()
+                    .all(|(k, v)| l.iter().any(|(lk, lv)| lk == k && lv == v))
+        })
+        .map(|s| s.2)
+}
+
+#[test]
+fn the_whole_text_passes_a_strict_parser_with_and_without_names() {
+    let d = Dir::new("strict");
+    let c = core(&d);
+    for names in [false, true] {
+        let samples = parse_strict(&render(&c, Options { names }));
+        assert!(value(&samples, "anyway_route_healthy", &[]).is_some());
+    }
+    // An empty patch too, and a snapshot filled with the awkward values.
+    parse_strict(&format(&Snapshot::default()));
+    let snap = Snapshot {
+        subscriptions: vec![SubscriptionSnapshot {
+            id: 7,
+            name: Some("a\\b\"c\nd".into()),
+            fine: Some(Fine::Receiving),
+            ..Default::default()
+        }],
+        leader: Some("x\"y".into()),
+        ..Default::default()
+    };
+    let samples = parse_strict(&format(&snap));
+    let info = samples
+        .iter()
+        .find(|s| s.0 == "anyway_route_subscription_info")
+        .unwrap();
+    assert_eq!(info.1[1].1, "a\\b\"c\nd", "the escapes read back");
+}
+
+#[test]
+fn each_receive_has_duplicates_and_silence_and_each_send_its_failures() {
+    let snap = Snapshot {
+        uptime_seconds: 12.5,
+        start_time_seconds: 1_800_000_000,
+        patch: PatchState::Recovered,
+        patch_mode: crate::store::Mode::Pinned,
+        subscriptions: vec![SubscriptionSnapshot {
+            id: 2,
+            silent: true,
+            fine: Some(Fine::Missing),
+            counts: Counts {
+                duplicates: 9,
+                ..Counts::default()
+            },
+            ..Default::default()
+        }],
+        sends: vec![SendSnapshot {
+            id: 4,
+            sending: true,
+            sent: 100,
+            failed: 3,
+            resyncs: 2,
+            source_gaps: 5,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let s = parse_strict(&format(&snap));
+    let sub = [("subscription", "2")];
+    assert_eq!(
+        value(
+            &s,
+            "anyway_route_subscription_packets_duplicated_total",
+            &sub
+        ),
+        Some(9.0)
+    );
+    assert_eq!(
+        value(&s, "anyway_route_subscription_silent", &sub),
+        Some(1.0)
+    );
+    let send = [("send", "4")];
+    assert_eq!(
+        value(&s, "anyway_route_send_packets_sent_total", &send),
+        Some(100.0)
+    );
+    assert_eq!(
+        value(&s, "anyway_route_send_packets_failed_total", &send),
+        Some(3.0)
+    );
+    assert_eq!(
+        value(&s, "anyway_route_send_packets_late_total", &send),
+        Some(5.0)
+    );
+    assert_eq!(
+        value(&s, "anyway_route_send_resyncs_total", &send),
+        Some(2.0)
+    );
+    assert_eq!(value(&s, "anyway_route_uptime_seconds", &[]), Some(12.5));
+    assert_eq!(
+        value(&s, "anyway_route_start_time_seconds", &[]),
+        Some(1_800_000_000.0)
+    );
+    assert_eq!(
+        value(&s, "anyway_route_patch_state", &[("state", "recovered")]),
+        Some(1.0)
+    );
+    assert_eq!(
+        value(&s, "anyway_route_patch_state", &[("state", "ok")]),
+        Some(0.0)
+    );
+    assert_eq!(
+        value(&s, "anyway_route_patch_state", &[("state", "unreadable")]),
+        Some(0.0)
+    );
+    assert_eq!(
+        value(&s, "anyway_route_patch_mode", &[("mode", "pinned")]),
+        Some(1.0)
+    );
+    assert_eq!(
+        value(&s, "anyway_route_patch_mode", &[("mode", "normal")]),
+        Some(0.0)
+    );
+}
+
+#[test]
+fn the_snapshot_reads_silence_and_the_patch_state_from_the_core() {
+    let d = Dir::new("silent");
+    let c = core(&d);
+    // The fixture runs 6 s with the subscription missing: the silence alert stands for it.
+    let snap = snapshot(&c, Options::default());
+    assert!(snap.subscriptions[0].silent);
+    assert_eq!(snap.patch, PatchState::Ok);
+    assert_eq!(snap.patch_mode, crate::store::Mode::Normal);
+}
+
+#[test]
+fn series_stay_within_the_patch_s_limits() {
+    // 32 subscriptions and 16 sends is the most a patch holds; the text stays small and every
+    // label value is a number or one of a fixed set.
+    let snap = Snapshot {
+        subscriptions: (1..=32)
+            .map(|id| SubscriptionSnapshot {
+                id,
+                fine: Some(Fine::Receiving),
+                headroom_ms: Some(1.0),
+                counts: Counts {
+                    received: u64::MAX,
+                    lost: u64::MAX,
+                    late: u64::MAX,
+                    reordered: u64::MAX,
+                    duplicates: u64::MAX,
+                    resyncs: u64::MAX,
+                    dropouts: u64::MAX,
+                    dropout_ms: u64::MAX,
+                },
+                missing_total: u64::MAX,
+                ..Default::default()
+            })
+            .collect(),
+        sends: (1..=16)
+            .map(|id| SendSnapshot {
+                id,
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let text = format(&snap);
+    let s = parse_strict(&text);
+    assert!(s.len() < 1_000, "{} series", s.len());
+    assert!(text.len() < 64 * 1024, "{} bytes", text.len());
+    assert!(
+        !text.contains("anyway_route_uptime_seconds"),
+        "not set: left out"
+    );
+}

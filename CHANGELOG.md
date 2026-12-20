@@ -9,6 +9,554 @@ listed at its end.
 
 ## Unreleased
 
+## 0.1.0-alpha.2 (2026-12-19)
+
+The first release with programs: `anyway-route` for Linux x86-64 and arm64 (a
+Raspberry Pi with the 64-bit Raspberry Pi OS), macOS on Apple silicon and Windows
+x86-64 (not supported, try only), each installed with one command
+(`docs/getting-started`). It serves the routing page. Not published to crates.io:
+`anyway-route-core` takes `anyway-control-nmos` from Anyway Control's git, which
+crates.io refuses (`docs/RELEASING.md`); the crates there stay at 0.1.0-alpha.1.
+
+### Changed (the routing page: a mono crosspoint matrix, Swiss style)
+
+- **Every channel is routed on its own, as on a matrix mixer.** The routing page is one
+  crosspoint matrix: rows are **Send** (each stream's channels, by the device that sends it,
+  and each engine's inputs), columns are **Receive** (each engine's outputs, and each of its
+  sends' channels, with a "+" column to add one). One click turns a crosspoint on or off. No
+  stereo pairs and no refusals: an engine with one output has one column. A route is one
+  entry of a subscription's channel map (one subscription per engine and stream); a click
+  that empties a subscription removes it. An input picked for a send's channel is its
+  channel map. Nothing changed in the engine, the patch file (still version 3) or AES70: the
+  maps were already per channel. Design: docs/design/routing-page-v2.md.
+- **"Send" and "Receive"** replace "Source" and "Player" on the page.
+- **Less on the page:** values, not sentences; "—" where a value is not known; clocks one row
+  each (role, state, offset, rank) with their details on demand; alerts one quiet line when
+  there are none; events folded. Below 700 px wide, each engine's receive channels are a list
+  with a picker each, in place of the matrix.
+- **A device opens.** An engine's name (in the matrix's headers, or in Clocks) opens it in
+  place of the page (`#device=...`; back with the crumb, Escape or the browser): its name,
+  each send's name, channel count, address (a new one, picked by the engine) and on/off, each
+  subscription's label and on/off, and the clock role, each changed over AES70 and said done
+  or not done; its facts (version, device ID, address, page, uptime, device-wide faults, your
+  access), its inputs and outputs, the clock in full with its last five minutes, and its
+  history. Turning a send or a subscription off, renaming a send, changing its channel count
+  and a new address ask first: what receives them goes silent, at least briefly. A viewer, a pinned engine or one being read shows
+  the controls disabled, saying why. An address streams come from (an AVIO, any AES67
+  sender) and a clock that is no engine's open read-only. What the engine cannot change yet
+  (channel labels, a chosen address or port, latency, the PTP domain) is not on the page.
+- **Every device found is on the page, on the desktop and on a phone.** An engine with no
+  outputs, inputs or sends (no sound device) is a Receive column that routes nothing and a
+  Send device saying "no inputs"; each AES70 device found by DNS-SD and each address streams
+  come from is a Send device, saying "no streams" when it sends none. On a phone the Send
+  side is listed under the receive pickers, and every device's name is a link (44 px tall)
+  that opens it. A Dante device with no AES67 flow announces nothing and is not listed.
+- **A clock that runs no PTP says "Idle"** (GetClock's role 0: the engine starts its PTP clock
+  for its first stream received or sent, or when pinned), not a dash.
+- **Clear, for alerts and events.** Alerts: Clear acknowledges those standing, which then sit
+  under "n acknowledged" (never hidden without a trace) until their text changes or they are
+  raised again; an alert that ended stays listed, greyed, until cleared. Events: Clear hides
+  those shown; newer ones come as before, and the engine's log is untouched. Both are kept by
+  this browser (AES70 has no place for them yet; see the design).
+
+### Added (the device view's gaps closed)
+
+- **Channel names.** An engine's inputs and outputs are named in its device view (Administer),
+  over AES70 with the transport object's SetPortName: kept in the patch file (`inputs`,
+  `outputs`; no version change), said in the history, and raised (Ports) so every page's
+  matrix headers follow.
+- **Alerts and events cleared on the engine.** AnywayEngine is class version 2:
+  AcknowledgeAlert and ClearEvents (Operate) keep what was acknowledged and the events'
+  cutoff on the engine, so every browser agrees; the log is never cut. The page uses them,
+  and keeps its own (localStorage) only for an engine without them.
+- **A second path (SMPTE ST 2022-7)** for a receive: the device view's "Path 2" gives one
+  (`a.b.c.d:port`, AddEndpoint in the subscription's redundant set) or removes it
+  (DeleteEndpoint), and its state says which path is down. Subscriptions the page makes now
+  have a redundant set of their own; an older one is made again in one to take a second path.
+- **A metrics link.** AnywayEngine's MetricsURL (read-only) says where `--metrics` serves;
+  the device view links it.
+
+### Added (installing it as a user)
+
+- **Prebuilt programs and install scripts.** `.github/workflows/release.yml` builds
+  `anyway-route` for Linux x86-64 and arm64 (glibc 2.35 or later, Raspberry Pi OS 64-bit
+  included), macOS on Apple silicon and Windows x86-64 on each tag, with `SHA256SUMS`, and makes
+  the GitHub release (docs/RELEASING.md, "Programs"). `scripts/install.sh` (Linux, macOS)
+  downloads and checks the program, installs it in `~/.local/bin`, gives it its two rights with
+  one `sudo setcap` (Linux; it says why first; `--no-sudo` prints the line instead), opens the
+  firewall where firewalld runs, starts it as a systemd user service with lingering or a launchd
+  agent, and prints the page's address; `--uninstall` removes it and keeps the patch.
+  `scripts/install.ps1` does the same on Windows with a scheduled task at logon (Windows is not
+  supported yet).
+- **Guides for users**, one per computer: [docs/getting-started](docs/getting-started/README.md).
+
+### Changed (first-run defaults)
+
+- **`anyway-route` with no command runs the engine** (`run` with every option at its default).
+- **`--interface` may be left out** (`auto`): the program chooses one at start, a wired one
+  first, then the one the default route leaves by, never loopback, a container's, a VM's, a
+  VPN's or a bridge's, says which, and follows it by its name. The user unit
+  (`dist/systemd/user`) and the launchd plist no longer name an interface.
+- **A new patch is named after the computer** (its host name; on a Mac its computer name), not
+  "Anyway Route engine", so that two engines installed with no options are told apart.
+  `--name` still names it; a patch that exists keeps its name.
+
+### Fixed
+
+- **The history log on a first run.** The log beside a new patch file could not be opened
+  because its folder did not exist yet ("logging is off" until the next start); the folder is
+  now made first.
+- **Windows**: `anyway-route-core` builds on Windows (`libc` is now a
+  Unix-only dependency).
+- **Windows**: the patch file saved under the old name and place
+  (`%APPDATA%\Cielo\patch.toml`) is brought forward to
+  `%APPDATA%\Anyway Route\patch.toml` on first run. It failed with "Access
+  is denied" (os error 5): the copy was synced to disk through a handle
+  opened for reading only, which Windows refuses. Linux and macOS are
+  unchanged.
+- **Windows**: a second engine on one patch file is refused, as on Linux
+  and macOS; on Windows there was no lock and both ran. The lock is the
+  `.lock` file beside the patch file, held open with no sharing.
+- A new CI job, "Windows (not required)", runs the workspace's tests on
+  Windows.
+- A stream whose sender falls silent for more than 2 s while another
+  announcement carries its name (a spare that does not send, say) is played
+  again about 2 s after the other is found silent, once the sender is back.
+  The engine tries the other address, and now goes back to the first at
+  once; it waited 30 s before. After that first return, two silent
+  addresses are still tried in turn at most every 30 s. The history says
+  "back to" and the address for the return.
+- A newer session from the same announcer and name that goes away gives
+  back the session it replaced, when that one is still announced. Before,
+  the replaced session was forgotten until its sender changed its
+  description, so one announcement with a forged origin could hide a real
+  stream from the engine for good; now only while the forged one lasts
+  (300 s after its last packet). A new version of a replaced session no
+  longer replaces the newer one.
+
+### Changed (dependencies)
+
+- Anyway Stream `=0.1.0-beta.5` (from beta.4) and Anyway Control `=0.1.0-beta.1` (from
+  alpha.10), all from crates.io; `anyway-control-nmos` stays pinned to Anyway Control's git
+  (commit 56b8439) until it is published. `anyway-control-model`, `-ocp1`, `-device` and `-face` are
+  taken from Anyway Control's git (commit ae5e215) for SetPortName and AnywayEngine version 2,
+  until Anyway Control's next release. With Stream beta.5 every PTP message is sent at
+  version 2.1 (controlField 0), and a clock that serves by quality keeps the network card's
+  identity across restarts, as one serving by preference did.
+
+- `anyway-control-device`, `anyway-control-net` and
+  `anyway-control-client` move to `=0.1.0-alpha.8` (no change to their API),
+  the release that publishes `anyway-control-discovery`;
+  `anyway-control-net` now with its feature `web`, which brings
+  `tokio-tungstenite` 0.30.0 and `httparse`. `anyway-route-cli` depends on
+  `anyway-control-net` itself, for the web listener's options.
+
+### Added (NMOS: IS-05 connection management)
+
+- **The IS-05 Connection API** (v1.1 and v1.2) on the `--nmos` port: a controller routes a
+  stream to an output pair by giving its Receiver the stream's SDP (a subscription is made or
+  re-pointed, saved and in the history as made over NMOS), parks it, or enables and disables a
+  send and sends it to another multicast group and port. Immediate and scheduled activations.
+  A Receiver with nothing to receive can be parked but not enabled without an SDP. A Sender's
+  `source_port` is shown as its destination port (the engine does not read the port it sends
+  from yet). See docs/nmos.md, "Connection management".
+
+### Added (NMOS: the engine as an IS-04 node)
+
+- **`--nmos [PORT]`** (off by default; port 3212): the engine serves the AMWA NMOS IS-04 v1.3
+  Node API on its own port of the `--interface` address: one Node and Device, a Source, Flow
+  and Sender per send, a Receiver per output pair ("Out 1-2", ...), with BCP-002-01 group hints
+  and BCP-002-02 asset tags. The resources are computed from the patch; a change made from the
+  page or over AES70 shows, with a new version, within 250 ms. IDs are kept across restarts,
+  renames and format changes.
+- **Registration** with an NMOS registry given with `--nmos-registry` or found by multicast DNS
+  on the `--interface` (IS-04 "Behaviour: Registration": order, heartbeats, failover, backoff,
+  unregistration on stop), and **peer-to-peer** advertisement (`_nmos-node._tcp`) while none
+  holds the node. `--nmos-allow`, `--nmos-allow-origin` and `--nmos-dev` widen what is let in.
+- No TLS and no authorization (said in the README's trust line). IS-05 connection management
+  comes next. See docs/nmos.md.
+- Built on Anyway Control's `anyway-control-nmos`, pinned to a commit of its main until its
+  first release on crates.io (deny.toml lets in that one git source).
+
+### Added (clock roles: pinned primary and backup, by quality otherwise)
+
+- **Clock roles.** An engine's clock is automatic (by its true quality), pinned primary or
+  pinned backup. A pinned primary announces priority1 1 and a pinned backup 2, so they lead
+  ahead of every clock left at a default, whatever its quality: Dante units at 249, computers
+  at 250, the IEEE 1588 default of 128. The role is set from the routing page or over AES70
+  (AnywayDevice SetClockSettings, priority1 1, 2 or 250; anything else is ParameterOutOfRange)
+  and kept in the patch file. Setting it writes a history line and an event of the new kind 7,
+  "clock role set", which takes the event log to version 2. A pinned engine runs its clock
+  even with no send enabled. A pinned clock takes the lead only once locked (the owner's
+  ruling): it starts automatic, follows the clock serving until locked (or serves, alone), then
+  takes its role carrying the time on, so nothing steps; a role that lowers it is taken at once.
+  This uses Anyway Stream 0.1.0-beta.5's run-time priority1 (anyway-stream#110): a role
+  changed while the clock runs is taken while it runs, and the clock is never restarted for a
+  role. Tested against two clocks on the loopback with Stream's own setter. An engine started with `--no-serve`
+  or `--send-own-clock` refuses a pinned role (NotImplemented) and reports itself automatic.
+- **The patch file is version 3** (**Breaking** for going back: docs/patch-file.md, Versions).
+  Version 3 adds `clock_role`, written only when pinned (`primary` or `backup`); in a version 3
+  file any other value refuses the file. It raised the version, by the owner's ruling, so that
+  an Anyway Route that knows only version 2 refuses the file rather than drop a pin someone
+  chose. A version 1 or 2 file is read as before, with the clock role automatic, and the first
+  save writes version 3 and keeps the old bytes, once, as `patch.toml.v2` (or `.v1`, as
+  before); copying that back is the way to an older Anyway Route. The goldens moved to
+  `tests/golden/v3/` (adding a pinned role and a migrated version 2 file), version 3 fixtures
+  are in `tests/fixtures/v3/` and seed the fuzzer, and `store.rs` tests the migration from
+  version 2 as thoroughly as the one from version 1.
+- **Serving by quality (F19).** With a send enabled, the send domain's clock now serves by its
+  true quality (Anyway Stream's `serve_by_quality`: priority1 250, clockClass 248). Before, it
+  served as a clock of last resort at priority1 255. A Dante unit (249) or a clock at the
+  default 128 still leads it, and a clock of last resort now follows it.
+- **The clock property carries the engine's own dataset**: the priorities and true quality its
+  clock announces, from Anyway Stream's `PtpService::advertised`.
+- **The routing page ranks the clocks.** Each engine's clock shows its role, its rank among the
+  clocks the page sees (in best master clock order) and its true quality, with a role
+  selector. There is one primary and one backup: pinning a role the page sees another engine
+  holding sets that engine to automatic first. A clock an engine follows that is not an engine
+  (a Dante unit, the Anyway grandmaster appliance) is listed with its rank and how to set it by
+  hand. The page warns when two engines are pinned to one role, and when another clock
+  announces a pin's priority1.
+
+### Changed (self-healing)
+
+- **A patch file and its previous copy that are both unreadable no longer leave the engine
+  refusing every change.** The bad files are renamed aside (`patch.toml.damaged`, never
+  deleted), the engine starts empty and takes changes. The folder is synced after each such
+  rename and after bringing a legacy file forward, and `patch.toml.previous` is synced after a
+  save. **Changed:** `--wait-interface` is not bounded by default (it was 60 s): the engine waits
+  for its address until it comes. The unit files' `TimeoutStartSec` is `infinity` for that.
+
+### Changed (the device core's face)
+
+- **Breaking: the AES70 face is the device core's.** The transport object, the classes beside
+  it, the adaptation data and the send rules move out of `anyway-route-core` into
+  anyway-control's `anyway-control-face`, which every Anyway device serves; the engine is its
+  host. Every edit is one change the face checks (its input, then the session's role, then the
+  host's hook) and the engine applies and saves before it answers.
+- **Breaking: new objects, roles and numbers**, those of the device core's register
+  (anyway-control-face's `NUMBERS.md`): `Streams` (4096) as before, **AnywayDevice** (role
+  `Anyway Device`, 4097, class index 2) and **AnywayEngine** (role `Anyway Engine`, 4098, class
+  index 3), both class version 1. The extension class AnywayRouteSubscriptions (role `Anyway
+  Route`, class index 1) is withdrawn and its numbers are never reused; where each member went
+  is in `docs/aes70-numbers.md`. Controllers find the objects by role.
+- **Breaking: GetCounters and Counters are withdrawn.** A subscription's lost, late, gaps played
+  and resyncs are read from the transport object's standard counter sets
+  (GetEndpointCounterSet). The engine's own counts across sessions stay in its history lines
+  and its metrics.
+- **Breaking: paged lists.** GetStreamsSeen, GetDevicesFound (was GetEngines) and GetEvents take
+  `(start, count)` and answer `(total, generation, items)`, at most 64 items a page; their
+  properties are raised with the new generation only. A device found carries its device ID and
+  capability bits from its TXT record.
+- **Breaking: history lines and events say who made them**, as a structured Source (kind,
+  principal, name, way in, peer) in place of the event's `aes70`, `patch-file` or `engine`, and
+  their times are an OcaTime with its source (the system clock's, UTC). GetHistory answers at
+  most 16 KiB a call.
+- **AnywayDevice's new members**: GetDeviceInfo and DeviceInfo (the device ID, capability bits,
+  limits, uptime), GetMyAccess, GetLatencies and the device core's settings (clock settings,
+  link offset, power-loss restore, restart, factory reset), which the engine does not do.
+  GetClock adds the clock's settings.
+- **A device ID**, 16 random bytes made once and kept in the file `device-id` beside the patch
+  file, said at start when it is made. The capability bits are 0, 1, 2, 4 and 14, and 3 while
+  the engine serves the page.
+- **The device core's WebSocket listener**, on port 65001 (`--ws-port <port>`): AES70 over
+  WebSocket for every controller, letting in any page of the local network, and each send's
+  description at `GET /sdp/<endpoint>`. **Changed:** it is what `_ocaws._tcp` now announces;
+  the page's listener on 8080 keeps its WebSocket for the engine's own page and is no longer
+  announced.
+- **The device core's TXT keys are announced** on `_oca._tcp` and `_ocaws._tcp`: `anyway=1`,
+  the device ID, the capability bits, the state bits (locked while pinned) and `fw=` as
+  `major.minor.build` (the build from `ANYWAY_BUILD` at build time, which the CI and publish
+  workflows set to `GITHUB_RUN_NUMBER`; 0 for a local build), updated in place
+  when the bits change. `st=` and GetDeviceInfo set bit 3 (the store fell back) while the patch
+  file was read from its previous copy or could not be read. Keys that cannot be announced
+  raise alert 14 (keys not announced) until good keys go out. Devices found carry the device ID
+  and capability bits they announce.
+- **The routing page reads the new classes**: it finds the objects by role, reads each device's
+  counter sets every 2 s with a new dropout rule (`DROPOUT_RULE` in `page/page.mjs`), reads the
+  paged lists, opens every device at its core listener, once by device ID, and asks each for a
+  10 s keep-alive. Any device with `Anyway Device` is a player; one without `Anyway Engine`
+  shows no health rows. Its copy of the register, `page/numbers.json`, is checked against the
+  face's by a test.
+- **No list of the network stops at a cap unsaid.** The streams seen list every stream of the
+  1024 announcements held (no longer cut at 256), and the devices found the first 1024 (was 256).
+  Past either, a new alert stands and says the count: 12 (streams seen full) and 13 (devices
+  found full). Announcements past the cap wait (up to 1024) and are listed as room comes.
+  Alert 12 also stands while the SAP directory is full or has dropped a session in the last
+  300 s, in place of the one history line said before.
+- **A pinned engine reads as locked**: state bit 1 in GetDeviceInfo, and GetMyAccess says locked.
+- **The history log says who made a line** a controller's change made; a line is left out as the
+  same as the last only when the same source made it.
+- **`--allow-page` applies to the device core's listener too**: the hosts of its origins are let
+  in there beside the local network.
+- **Built against anyway-control from git** (one commit of its main branch) until its next
+  alpha publishes `anyway-control-face`.
+
+### Added (self-healing: supervision, watchdog, address, storage)
+
+- **Service units**, in `dist/`: a systemd system unit (restarted always, its own user, the
+  capabilities for PTP's ports and real-time priority set in the unit in place of `setcap`, the
+  state in `/var/lib/anyway-route`, the log in RAM in `/run/anyway-route`, kept across
+  restarts), a systemd user unit, and a launchd plist.
+  How to install each, and the interim way on Windows, in `docs/service.md`.
+- **A watchdog**: the program ends with status 70 when the engine's pass has not been done, or
+  the main loop has not gone round, for `--watchdog` seconds (30; 0 for none), when the engine
+  thread has ended, or when no engine has run for that long between two (an address changed),
+  so that its supervisor starts it again. Under systemd (`Type=notify`) it says `READY=1`,
+  `STATUS=`, `STOPPING=1`, and `WATCHDOG=1` only while healthy by half systemd's period (with
+  `--watchdog 0` too, so systemd ends a hung program within one `WatchdogSec`), with no new dependency.
+- **`--interface` takes a name** (`--interface eth0`) as well as an address. **Changed:** at
+  start the engine waits for the address (with no end by default, looking at longer and longer
+  intervals; `--wait-interface SECONDS` bounds it, 0 not to wait), saying so once, where it used to fail at once. By name it follows the interface's address (a DHCP
+  renewal, a link-local fallback) and starts the engine again on the new one.
+- **`--state-dir`**, **`--log-dir`**, **`--read-only`** (changes kept in memory only, said as an
+  alert) and **`--pinned`** (the patch file decides; changes answer Locked). See
+  `docs/service.md`.
+- **Five alerts about the patch file**, kinds 7 to 11: patch recovered, patch unreadable
+  (fail), changes not kept, pinned (level 0, **info**, new: not a fault, and grades nothing),
+  patch edited. They stand from the start; the routing page shows them as about the patch file.
+
+### Changed (the patch file)
+
+- **A damaged patch file is read from `patch.toml.previous`**, where it used to start empty and
+  refuse every change: the damaged file is moved aside to `patch.toml.damaged` (never over an
+  earlier one), the patch is saved again, and all of it is said on stderr, in the history and
+  as an alert. **A missing `patch.toml`** beside a readable previous copy is read from it the
+  same way (a recovery cut short, or a pinned image). An empty start never replaces a previous
+  copy until a person changes the patch. A file from a newer Anyway Route is still never
+  replaced. See `docs/patch-file.md`, "A damaged file" and "A missing file".
+- **A checksum line** ends each saved file (`# crc32 ...`, a TOML comment that older versions
+  read past). A file that does not match it but still reads whole is read as it is, with a
+  warning (edited by hand with the line left in); one that does not read is damage, as before.
+- **Each save** gives the old file the name `patch.toml.previous` by a hard link renamed into
+  place (no bytes written; a synced copy where links cannot be made), so the previous copy is
+  whole at every moment, and syncs the folder after the rename: two syncs a save. A temporary
+  left by a failed save is removed.
+
+### Added (network health, alerts, events and metrics)
+
+- **Network health.** The engine keeps a short history, a point a second for the last 5
+  minutes, of its PTP clock (role, lock, offset, path delay, jitter, the leader) and of each
+  subscription (lost, late, resyncs, missing, its tightest headroom), in rings allocated once;
+  nothing is kept per packet.
+- **Alerts with hysteresis**: clock unlocked, leader changed, silence on a subscription, sync
+  lost, resyncing, and margin low (headroom under 1 ms). Each is said in the history and raised
+  over AES70 (the extension's new GetAlerts and Alerts). The times and thresholds are in
+  `docs/aes70.md`, "Health and alerts", and are provisional.
+- **An event log**: the newest 256 typed events (engine started and stopping, route changes
+  with who made them, `aes70` or `patch-file`, leader changes, alerts raised and cleared), with
+  a versioned numbering of kinds, read with GetEvents and raised as EventAdded. See
+  `docs/aes70.md`, "The event log".
+- The extension is **class version 4**: GetAlerts (3.11) and Alerts (3.9), GetHealth (3.12)
+  and Health (3.10), GetClockHistory (3.13), GetEvents (3.14) and EventAdded (event 3.2), all
+  provisional.
+- **The routing page** shows, under each player, each link's health as OK, WARN or FAIL with
+  its losses and headroom; under each clock, the path delay, the jitter's range and the
+  leader's changes; and lists the alerts (fail first) and the newest events.
+- **`--metrics <port>`** serves the engine's metrics in the Prometheus text format at
+  `/metrics` on that port of the `--interface` address: read-only, to the local network only,
+  with the web listener's Host rule, and refusing browser pages (an `Origin`). Off unless asked
+  for. Labels carry endpoint numbers, not stream names or clock identities;
+  `--metrics-names` adds those. The names are in `docs/aes70.md`, "Metrics".
+
+### Changed (the routing page on by default, and who may open it)
+
+- **A new port is open by default: TCP 8080, the routing page and its
+  WebSocket.** `anyway-route run` now serves them on port 8080 of the
+  `--interface` address unless `--no-web` is given (before, only with
+  `--web <port>`). An existing install opens this port at upgrade: a
+  firewall that allows the engine by port needs 8080 too, or `--no-web`.
+  The page is answered only to peers of the interface's subnet and
+  loopback, under the Host and origin rules below.
+
+- **Control comes only from pages served by engines.** The web listener
+  lets in its own page and the pages of the engines it finds by DNS-SD
+  (anyway-control-net 0.1.0-alpha.9's `OriginPolicy::Listed` on an
+  `OriginList` of at most 256, set again in one `set_lossy` at each change
+  of the engines found: each engine's page by address, by its SRV host and
+  by the computer's `.local` name; and `anyway.local:8080` while this
+  engine holds that name or an engine found announces that it does), on
+  the port the listener is bound to. Only hosts of the local network are
+  listed, by the same rule as the Host check less loopback (private and
+  link-local addresses, `.local` names): an engine announced with a
+  public, loopback or `localhost` address or SRV host is left out and
+  said once in the history. Before, any page of the local network could open it
+  (`OriginPolicy::LocalNetwork`): a router's page now gets 403. Origins
+  left out (the list full, a name that is not ASCII) are said in the
+  history. DNS-SD is not authenticated:
+  a host that announces itself as an engine is let in. Every
+  anyway-control pin is now `=0.1.0-alpha.9`, and the page built in is
+  rebuilt with it.
+
+### Added (the routing page, DNS-SD, one name for every page, a second path)
+
+- **`http://anyway.local:8080/` reaches some engine** (provisional;
+  `docs/aes70.md`, "anyway.local"). Each engine serving its page on port
+  8080 stands (an `_http._tcp` service with `anyway-route=1`); the one
+  with the lowest name claims `anyway.local` after 3 s, while no other
+  announces that it holds it, through a multicast DNS responder of its
+  own on its interface (probing and conflicts as RFC 6762 §8 and §9). A
+  holder keeps the name until it stops; then the next claims (5.6 s
+  measured on two engines on one laptop). A claim lost to holders that
+  were announced then or in the 5 s before is tried again as soon as they
+  have all gone (two halves of a network rejoining), not after 5 minutes.
+  An engine stands under its DNS-SD instance name (clipped to 63 bytes as
+  `_oca._tcp`'s); a name the responder refuses is said once, and tried
+  again every 60 s. Any host on the network can
+  answer `anyway.local` or announce itself its holder, and so take or
+  block the name (see `docs/aes70.md`). anyway-dns needed no change.
+
+- **`--allow-page <origin>`** (`anyway-route run`, repeatable, for this
+  run only) lets a page DNS-SD does not find open the engine's WebSocket:
+  the origin (`http://host[:port]`, checked as well formed) is kept on the
+  web listener's list whatever DNS-SD finds. For engines on loopback, with
+  `--no-announce`, or on a network that drops multicast. Each one is said
+  at start, in the history, with a warning when its host is not of the
+  local network by the Host rule. `page/tests/e2e.mjs` passes the serving
+  engine's origin to the others.
+
+- **The routing page is built into the program, and on by default.**
+  `anyway-route run` serves it on port 8080 of the `--interface` address
+  (`--web <port>` for another, `--no-web` for none; `--page <dir>` still
+  serves a folder in its place) and prints its link at start, by the
+  computer's `.local` name and by address. Port 8080 taken, and not asked
+  for, the engine says so and goes on without the page. The built page is
+  checked in (`tools/anyway-route-cli/page`, included with
+  `include_bytes!`), since `cargo install` cannot build WebAssembly with
+  wasm-bindgen; `scripts/page.sh --embed` writes it and `--check`, a new CI
+  job, builds it again from the source and fails when a byte differs. The
+  build is reproducible (toolchain 1.88, the wasm-bindgen CLI of the
+  version in Cargo.lock, source paths remapped, `gzip -n`). Before, the
+  page needed `--web <port> --page <dir>` and a page built by hand.
+
+- **The routing page** (`page/`, built by `scripts/page.sh` into
+  `target/page`, served by `anyway-route run --web <port> --page <dir>`;
+  README, "The routing page"). Sources (the streams the engines see
+  announced and each engine's send of its inputs) on the left, players
+  (Anyway Route engines, by their device manager's model) on the right, a
+  line from each source to every player it feeds. Tap a source, then a
+  player, to make that player play it on its outputs 1 and 2 in place of
+  what it played there (its one subscription there is pointed at the new
+  stream; with none, one is added); drag with a mouse; tap a line, or a
+  player's Disconnect button, and confirm to remove it. Stereo pairs only.
+  Each player says playing; playing with dropouts, with their count over
+  the last minute and each counter in words (GetCounters, read every 2 s
+  while a subscription receives: a resync, a dropout, or ten packets lost
+  or late in the last 2 s, held while the minute had a resync or dropout); no sound arriving (with the engine's reason);
+  silent; or state unknown (an engine the page cannot reach, its lines
+  dotted: never shown as playing); each computer shows its PTP clock, each
+  field it does not know as "unknown". One live AES70 connection per
+  engine (anyway-control-web's `Engine`, over WebSocket), opened from the
+  serving engine's GetEngines list, plus any named in the page's address
+  (`?engine=ws://...`); only local hosts (loopback, private, link-local,
+  `.local`) are opened, any other said and left. Changes run one at a time
+  per player, each from endpoints that show what the last one did (none
+  from stale ones; if the engine has not said within 1.5 s, a tap made
+  meanwhile is not carried out); a subscription that plays on no output
+  is left alone, whoever made it, and counted on its player, with a Remove
+  button that asks first. Plain HTML, CSS and one module beside the
+  WebAssembly module; nothing loaded from the internet; no secure-context
+  feature. No level meter yet. New crate `anyway-route-page` (not
+  published): the module, anyway-control-web `=0.1.0-alpha.8` with feature
+  `wasm`, so that `Cargo.lock` fixes it and wasm-bindgen; new profile
+  `wasm-release`. Tests: `node --test page/tests/*.test.mjs` (CI, Linux
+  job) and `page/tests/e2e.mjs` (three engines on loopback and a headless
+  Chrome or Firefox, checked by the engines' AES70 state; run by hand).
+
+- **A subscription that resyncs says so** (Provisional; `docs/aes70.md`,
+  "Resyncing"): flag 512 of a subscription's state, set while it is
+  receiving when its playout jumped 3 times or more in the last 10 s (a
+  window of 10 to 11 s, as sampled), with the history line `resyncing: N
+  resyncs in the last 10 s`. It is held until no jump is left in the window
+  (`no longer resyncing: no resyncs in the last 10 s`), so a playout that
+  jumps every few seconds does not flap, and cleared when it stops
+  receiving. A new session while receiving is counted on top of the old
+  one's jumps still in the window. The endpoint state stays Running. States
+  is raised both ways, so a controller sees a stream that is received but
+  broken up without polling GetCounters. Found on ALSA's `null` device,
+  which has no clock: thousands of resyncs a minute with every packet
+  received, while the state said only receiving. In the core, resolver
+  rule 18 and `Flags::resyncing`.
+
+- **The engine announces itself by DNS-SD** (gate C-B-05), with
+  `anyway-control-discovery` `=0.1.0-alpha.8` (feature `server-web`, over
+  `anyway-dns`'s own responder beside the system's): OCP.1 over TCP as
+  `_oca._tcp` and, with `--web`, the WebSocket as `_ocaws._tcp`, on the
+  `--interface` address, under the device name, followed when it is
+  renamed, withdrawn when the program stops (multicast DNS is stopped on
+  every way out once started, an error included, so the goodbyes go out
+  before it ends). It browses for the other AES70
+  devices on the network and says in the history who is found (with the
+  WebSocket URL and TCP address) and who goes; it lists nothing until its
+  own announced name is known (so it never lists itself), and empties the
+  list when the browse ends. `--no-announce` turns both off; when
+  multicast DNS cannot start, a start line says why and the engine runs
+  on. Tested by unit tests of the list, its lines, and the announcement's
+  and the browse's tasks over a fake browse.
+
+- **`anyway-route run --web <port>`** serves a web listener on that port
+  of the `--interface` address (anyway-control-net's, feature `web`): the
+  routing page's files from `--page <dir>` (read once at start, from
+  memory after; `.gz` files served gzipped; symbolic links left out, not
+  followed; without `--page`, a page that says how to get the real one) and AES70 over WebSocket at `/`, one more
+  session of the same device. Peers: loopback and the local subnet
+  (anyway-control-net's default). The WebSocket opens for any `http://`
+  page of the local network (`OriginPolicy::LocalNetwork`), so that a page
+  served by one engine reaches the others: anyway-control-net takes a list
+  of allowed origins only once, at start, while engines come and go
+  (Provisional). A start line gives the page's address. In the core,
+  `control::serve_on` serves the face on a `control::Listen` (TCP and an
+  optional web listener) and answers a `control::Served`, with the device's
+  handle.
+
+- **What the routing page needs, on the extension** (class version 3,
+  Provisional; `docs/aes70.md`, "What the engine sees on the network"):
+  GetStreamsSeen and StreamsSeen (every stream the engine sees announced,
+  its own sends marked, raised when the list changes), GetEngines and
+  Engines (the other AES70 devices found by DNS-SD, with their WebSocket
+  URL and TCP address, raised when the list changes), GetWebURL (the
+  engine's own page) and GetClock and Clock (the engine's PTP clock: role,
+  leader, own dataset, offset, jitter, steadiness, timestamping, each
+  marked known or unknown). The engine fills them from what discovery and the
+  DNS-SD browse report, from the web listener's address, and, at each pass,
+  from the status of the PTP clock running in its domain (role, lock,
+  leader identity and quality, own identity, jitter; timestamping is
+  software; the own dataset, the offset and the steadiness read unknown
+  until Anyway Stream gives them); in the core,
+  `Core::seen_announced`, `seen_withdrawn`, `streams_seen`, `set_engines`,
+  `set_web_url` and `set_clock` (module `network`), and `Host` gains
+  `streams_seen`, `engines`, `web_url` and `clock`, with defaults that say
+  nothing. A host that matches every `Notice` must add `StreamsSeen`,
+  `Engines` and `Clock`.
+
+- **A second path is played** (SMPTE ST 2022-7). A subscription with two
+  paths (two endpoints with one redundant set ID) is received on both and
+  played as one stream, whichever copy of each packet comes first, so one
+  path failing is neither heard nor counted as loss. Until now only the
+  first path was played. The second path comes in on `--interface`, or on
+  the new `anyway-route run --second-interface <address>` (for this run
+  only; 0.0.0.0 and the --interface address are refused, an address the
+  machine does not have yet is said at start and tried until it has). The
+  second path follows the sender: the second section of an `a=group:DUP`
+  announcement when there is one (stored once it brings the stream), else
+  the stored address with the format of the first path as announced now.
+  A second path that cannot be taken at the join is tried again (5 s,
+  doubling to 60 s) while one path plays; when the first path's interface
+  cannot be used, the second plays alone. On the extension, flag 32 now
+  means "second path not played" (its description cannot be read, or
+  Anyway Stream refuses the two as one stream; the history says why), and
+  flags 128 and 256 say "first path down" and "second path down" (nothing
+  from it for 1 s while the other brings the stream; the history says when
+  it brings packets that disagree). Each path's endpoint reads as the
+  subscription's while that path brings the stream and Ready while it is
+  down; the second path's reads NotReady only while it is not played. Tested on loopback only, against
+  Anyway Stream's own two-leg sender. `docs/aes70.md`, "A second path".
+
+## 0.1.0-alpha.1 (2026-12-18)
+
+Published to crates.io only (`anyway-route-core`, `anyway-route`,
+`anyway-route-cli`); no programs were built for it.
+
 ### Renamed
 
 - **Cielo is now Anyway Route**, a part of Anyway Audio. The repository is
@@ -99,33 +647,6 @@ is written or looked for first.
 ### Fixed
 
 - `cielo devices | head` ends quietly; it panicked about a broken pipe.
-- **Windows**: `anyway-route-core` builds on Windows (`libc` is now a
-  Unix-only dependency).
-- **Windows**: the patch file saved under the old name and place
-  (`%APPDATA%\Cielo\patch.toml`) is brought forward to
-  `%APPDATA%\Anyway Route\patch.toml` on first run. It failed with "Access
-  is denied" (os error 5): the copy was synced to disk through a handle
-  opened for reading only, which Windows refuses. Linux and macOS are
-  unchanged.
-- **Windows**: a second engine on one patch file is refused, as on Linux
-  and macOS; on Windows there was no lock and both ran. The lock is the
-  `.lock` file beside the patch file, held open with no sharing.
-- A new CI job, "Windows (not required)", runs the workspace's tests on
-  Windows.
-- A stream whose sender falls silent for more than 2 s while another
-  announcement carries its name (a spare that does not send, say) is played
-  again about 2 s after the other is found silent, once the sender is back.
-  The engine tries the other address, and now goes back to the first at
-  once; it waited 30 s before. After that first return, two silent
-  addresses are still tried in turn at most every 30 s. The history says
-  "back to" and the address for the return.
-- A newer session from the same announcer and name that goes away gives
-  back the session it replaced, when that one is still announced. Before,
-  the replaced session was forgotten until its sender changed its
-  description, so one announcement with a forged origin could hide a real
-  stream from the engine for good; now only while the forged one lasts
-  (300 s after its last packet). A new version of a replaced session no
-  longer replaces the newer one.
 
 ### Changed
 
@@ -170,29 +691,6 @@ is written or looked for first.
   honours it takes the stream from Cielo's address only.
 
 ### Added
-
-- **A second path is played** (SMPTE ST 2022-7). A subscription with two
-  paths (two endpoints with one redundant set ID) is received on both and
-  played as one stream, whichever copy of each packet comes first, so one
-  path failing is neither heard nor counted as loss. Until now only the
-  first path was played. The second path comes in on `--interface`, or on
-  the new `anyway-route run --second-interface <address>` (for this run
-  only; 0.0.0.0 and the --interface address are refused, an address the
-  machine does not have yet is said at start and tried until it has). The
-  second path follows the sender: the second section of an `a=group:DUP`
-  announcement when there is one (stored once it brings the stream), else
-  the stored address with the format of the first path as announced now.
-  A second path that cannot be taken at the join is tried again (5 s,
-  doubling to 60 s) while one path plays; when the first path's interface
-  cannot be used, the second plays alone. On the extension, flag 32 now
-  means "second path not played" (its description cannot be read, or
-  Anyway Stream refuses the two as one stream; the history says why), and
-  flags 128 and 256 say "first path down" and "second path down" (nothing
-  from it for 1 s while the other brings the stream; the history says when
-  it brings packets that disagree). Each path's endpoint reads as the
-  subscription's while that path brings the stream and Ready while it is
-  down; the second path's reads NotReady only while it is not played. Tested on loopback only, against
-  Anyway Stream's own two-leg sender. `docs/aes70.md`, "A second path".
 
 - The patch file, version 2, is frozen from the first beta (`docs/patch-file.md`, "Frozen"):
   what never changes, what may be added without a new version, and how a version 3 would be

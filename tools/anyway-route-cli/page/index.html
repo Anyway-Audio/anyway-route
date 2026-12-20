@@ -1,0 +1,79 @@
+<!doctype html>
+<!--
+  SPDX-License-Identifier: AGPL-3.0-or-later
+  Copyright (C) 2026 Chase Fiore
+-->
+<html lang="en" data-page="routing">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Anyway Route</title>
+<link rel="stylesheet" href="page.css">
+<script type="module" src="page.mjs"></script>
+</head>
+<body>
+<header class="top">
+  <h1>Anyway Route</h1>
+  <p class="link" id="link" data-state="connecting">
+    <span class="lamp" aria-hidden="true"></span>
+    <span id="link-text" role="status" aria-live="polite">Connecting</span>
+  </p>
+</header>
+<p class="status" id="status" role="status" aria-live="polite"></p>
+<main>
+<div id="overview">
+  <section class="block" aria-labelledby="routing-heading">
+    <h2 id="routing-heading">Routing</h2>
+    <div class="body">
+      <div class="matrix-wrap"><table class="matrix" id="matrix" aria-labelledby="routing-heading"></table></div>
+      <div class="lists" id="lists" hidden></div>
+      <p class="empty" id="empty-routing" hidden>—</p>
+      <ul class="orphans" id="orphans" hidden></ul>
+    </div>
+  </section>
+  <section class="block" aria-labelledby="clocks-heading">
+    <h2 id="clocks-heading">Clocks</h2>
+    <div class="body">
+      <table class="clocks" id="clocks" aria-labelledby="clocks-heading">
+        <thead><tr><th scope="col">Clock</th><th scope="col">Role</th><th scope="col">State</th><th scope="col" class="num">Offset</th><th scope="col" class="num">Rank</th><th scope="col"><span class="sr">Details</span></th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+  <section class="block" aria-labelledby="alerts-heading">
+    <h2 id="alerts-heading">Alerts</h2>
+    <div class="body">
+      <ul class="alerts" id="alerts" aria-live="polite"></ul>
+      <ul class="alerts resolved" id="alerts-resolved" aria-label="Alerts ended"></ul>
+      <p class="empty" id="empty-alerts">—</p>
+      <p class="tools" id="alerts-tools" hidden><button type="button" class="text" id="alerts-clear">Clear</button><button type="button" class="text" id="alerts-acked" aria-expanded="false" aria-controls="alerts-acked-list"></button></p>
+      <ul class="alerts acked" id="alerts-acked-list" aria-label="Alerts acknowledged" hidden></ul>
+    </div>
+  </section>
+  <details class="block events-block">
+    <summary><h2>Events <span class="count" id="events-count"></span></h2></summary>
+    <div class="body">
+      <ul class="events" id="events" aria-label="Events, newest first"></ul>
+      <p class="empty" id="empty-events">—</p>
+      <p class="tools" id="events-tools" hidden><button type="button" class="text" id="events-clear">Clear</button></p>
+    </div>
+  </details>
+  <p class="quiet" id="others" hidden></p>
+  <p class="quiet" id="skipped" role="status" hidden></p>
+</div>
+<div id="device" hidden></div>
+</main>
+<dialog id="confirm" aria-labelledby="confirm-text">
+  <form method="dialog">
+    <p id="confirm-text"></p>
+    <div class="dialog-buttons">
+      <button type="submit" value="keep" autofocus>Keep</button>
+      <button type="submit" value="remove" class="danger" id="confirm-yes">Remove</button>
+    </div>
+  </form>
+</dialog>
+<noscript><p class="status">This page needs JavaScript and WebAssembly.</p></noscript>
+<footer class="foot"><a href="https://github.com/Anyway-Audio/anyway-route">Source (AGPL)</a></footer>
+</body>
+</html>

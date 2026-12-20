@@ -30,8 +30,14 @@ pub trait Discover: Send {
         None
     }
 
-    /// How many new SAP sessions were dropped because the directory was full.
+    /// How many new SAP sessions were dropped because the directory was full (it counts each
+    /// repeat of one it cannot hold again).
     fn sap_dropped(&self) -> u64 {
+        0
+    }
+
+    /// How many SAP sessions the directory holds.
+    fn sap_sessions(&self) -> usize {
         0
     }
 }
@@ -47,6 +53,10 @@ impl Discover for Browser {
 
     fn sap_dropped(&self) -> u64 {
         Browser::sap_dropped(self)
+    }
+
+    fn sap_sessions(&self) -> usize {
+        Browser::sap_sessions(self)
     }
 }
 
@@ -120,6 +130,10 @@ impl Discover for SapOnly {
 
     fn sap_dropped(&self) -> u64 {
         self.directory.dropped()
+    }
+
+    fn sap_sessions(&self) -> usize {
+        self.directory.sessions().len()
     }
 }
 
@@ -198,6 +212,14 @@ fn probe() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{require_multicast, REQUIRE_MULTICAST, REQUIRE_MULTICAST_LEGACY};
+
+    #[test]
+    fn the_cores_sap_directory_bounds_are_anyway_streams() {
+        use anyway_route_core::core::{SAP_DROPS_OUTSTANDING_MS, SAP_MAX_SESSIONS};
+        use anyway_stream::discovery::{EXPIRY_NS, MAX_SESSIONS};
+        assert_eq!(SAP_MAX_SESSIONS, MAX_SESSIONS);
+        assert_eq!(SAP_DROPS_OUTSTANDING_MS as i64 * 1_000_000, EXPIRY_NS);
+    }
 
     fn env(pairs: &[(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
         let pairs = pairs.to_vec();

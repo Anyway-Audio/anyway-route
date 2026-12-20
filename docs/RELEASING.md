@@ -1,13 +1,14 @@
 # Releasing
 
-How an Anyway Route release is made and what is checked first. Anyway Route is in alpha
-and has made no release yet: no tag exists, and nothing is on crates.io
-until the owner makes the first publish below. Three crates are
+How an Anyway Route release is made and what is checked first. Anyway Route is in alpha.
+`0.1.0-alpha.1` (2026-12-18) was published to crates.io only, with no programs;
+`0.1.0-alpha.2` is the first release with programs (the GitHub release below) and is not
+on crates.io, since `anyway-route-core` takes `anyway-control-nmos` from git (see "First
+publish" below). Three crates are
 published, `anyway-route-core`, `anyway-route` and `anyway-route-cli`
 (the program `anyway-route`); `face-on-loopback` (a bench tool) and
-`anyway-route-fuzz` keep `publish = false`. This page is the policy that
-applies from the first release, in the shape of Anyway Stream's
-`docs/RELEASING.md`.
+`anyway-route-fuzz` keep `publish = false`. This page is the policy, in the shape of
+Anyway Stream's `docs/RELEASING.md`.
 
 ## What a pull request must pass
 
@@ -84,13 +85,24 @@ is never deleted; a mistake is fixed by a new version and a new tag. The
 tag ruleset "release tags: no move, no deletion" is active for
 `refs/tags/v*` and has no bypass actors.
 
-## First publish: 0.1.0-alpha.1
+## First publish: 0.1.0-alpha.1 (done 2026-12-18)
 
-The three crates keep the workspace version `0.1.0-alpha.1`; their path
-dependencies on each other carry `version = "=0.1.0-alpha.1"`. They depend
+Kept as the record of how it was made, and as the steps for the next publish (with its
+version).
+
+The three crates carry the workspace version (`0.1.0-alpha.2` now); their path
+dependencies on each other carry `version = "=<that version>"`. They depend
 on `anyway-stream`, `anyway-stream-audio` and `anyway-stream-proto`
-`=0.1.0-beta.3` and on `anyway-control-device`, `-net` and `-client`
-`=0.1.0-alpha.7`, all from crates.io.
+`=0.1.0-beta.5` and on `anyway-control-device`, `-face`, `-net`,
+`-client`, `-discovery` and `-web` `=0.1.0-beta.1`, all from crates.io.
+
+**The next publish is blocked until Anyway Control publishes `anyway-control-nmos`**
+(and the `anyway-control-*` crates now taken from its git, commit ae5e215, are released).
+`anyway-route-core` takes it from Anyway Control's git at a pinned commit
+(56b8439, version 0.1.0-alpha.10); deny.toml lets in that one git source.
+crates.io refuses a crate with a git dependency, so Route cannot publish
+until `anyway-control-nmos` is on crates.io and the pin moves to it (then
+the git source leaves deny.toml).
 
 The owner publishes from their own machine with their own crates.io token
 (never pasted into a log, a chat, an issue or a file: `cargo login`
@@ -156,6 +168,38 @@ prompts for it, or it is `CARGO_REGISTRY_TOKEN` in the owner's own shell).
    pushing it.
 5. Do not revoke the token before the trusted publishers below are set
    up and the first later publish has been made through the workflow.
+
+## Programs (the GitHub release)
+
+A release's prebuilt programs are made by `.github/workflows/release.yml`, on the
+pushed tag `v<version>`, independently of crates.io (so a release can have programs
+before or without the crates). It checks the tag against the workspace version,
+builds `anyway-route` (`-p anyway-route-cli`, `--locked`) for
+`x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` (on Ubuntu 22.04, so glibc
+2.35 or later: Debian 12, Raspberry Pi OS 64-bit, Ubuntu 22.04, current Fedora),
+`aarch64-apple-darwin` and `x86_64-pc-windows-msvc` (the C runtime linked in), each on
+a native runner; packs each with `LICENSE`, `README.md`, `CHANGELOG.md`,
+`COMMERCIAL.md`, `TRADEMARKS.md`, `THIRD-PARTY-NOTICES.txt`
+(`scripts/third-party-notices.py`) and `dist/` (the service files the install
+scripts put in place); writes `SHA256SUMS`; runs `scripts/install.sh` against the
+files on Linux x86-64 and arm64 and macOS, and `scripts/install.ps1` on Windows,
+including the refusal of a changed archive; then creates the tag's GitHub release, a
+pre-release when the version has a pre-release part. A pull request that changes the
+workflow, an install script, the notices script or `dist/` runs the same dry run,
+with no release; so does a run by hand (`workflow_dispatch`).
+
+The user's guides ([getting-started](getting-started/README.md)) fetch the install
+scripts from `main`
+(`https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scripts/install.sh`),
+so the scripts must be on `main` before a release is announced.
+
+Not yet:
+
+- **macOS signing and notarization.** The Mac program has only the linker's ad-hoc
+  signature. Installed by `install.sh` (curl does not quarantine it) it runs; a copy
+  downloaded with a browser is stopped by Gatekeeper. The workflow's "macOS signing"
+  step says what signing with a Developer ID and notarizing would add.
+- **Windows** is labelled not supported in the release note and the guides.
 
 ## Trusted publishing
 

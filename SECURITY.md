@@ -27,11 +27,12 @@ the network can patch the engine over AES70, and announcements and audio
 are not checked either; anyone can announce a stream and send one. The
 engine is to be run only on a network you trust. Reports that the engine
 bounds such a case badly (a table that grows without limit, a stream
-taken over against the rules in the README) are in scope.
+taken over against the rules in docs/status.md) are in scope.
 
 ## Supported versions
 
-Anyway Route is alpha (`0.1.0-alpha.1`) and its crates are not published. Fixes
+Anyway Route is alpha (`0.1.0-alpha.2`, the newest release with programs; its
+crates on crates.io are at `0.1.0-alpha.1`). Fixes
 go to `main`; there are no backports.
 
 ## What to expect

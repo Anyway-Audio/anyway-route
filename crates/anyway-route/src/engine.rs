@@ -10,14 +10,18 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::backoff::Backoff;
 use anyway_route_core::core::{lock, Core, Shared};
+use anyway_route_core::network::{
+    ClockQuality, ClockRole, ClockState, Dataset, SeenStream, Timestamping,
+};
 use anyway_route_core::resolve::{Action, Sighting, RETRY_MS};
 use anyway_route_core::send_state::{
     Announced, ClockChange, Close, LinkKind, PtpState, SendAction, SendClock, SendReport,
@@ -27,7 +31,8 @@ use anyway_route_core::store::{LockError, StoreLock};
 use anyway_stream::browse::{Browser, Lookup, StreamEvent};
 use anyway_stream::net::{self, local_now_ns};
 use anyway_stream::ordinary_clock::Role;
-use anyway_stream::proto::ptp::ClockIdentity;
+use anyway_stream::proto::ptp::{Announce, ClockIdentity};
+use anyway_stream::proto::sdp::StreamInfo;
 use anyway_stream::ptp_service::PtpService;
 
 use crate::discover::{Discover, DiscoveryStart};
@@ -67,8 +72,8 @@ pub fn send_link(interface: Ipv4Addr, kind: net::LinkKind) -> LinkKind {
 }
 
 /// What the clock service says of PTP, as the send machine takes it. While the engine has an
-/// enabled send timed by PTP, the send domain's service may serve as a clock of last resort
-/// (`PtpConfig::serve_if_alone`: priority 255, on a wired link only) when it hears no other
+/// enabled send timed by PTP or a pinned clock role, the send domain's service may serve (by its
+/// true quality, or pinned at priority1 1 or 2; on a wired link only) when it hears no better
 /// master: it is then Master, which is Serving here. Otherwise it follows a locked master, or
 /// has no lock (listening, or following without a lock yet).
 pub fn send_ptp_state(role: Role, locked: bool) -> PtpState {
@@ -115,8 +120,44 @@ impl Default for Clock {
     }
 }
 
+/// What a watchdog reads of the engine thread: when its pass last went round, and whether the
+/// thread is still there. The pass writes one atomic number a round, no more: nothing is
+/// allocated and no lock is taken for it.
+#[derive(Clone)]
+pub struct Heartbeat {
+    /// The engine clock's `now_ms` at the start of the last round.
+    beat: Arc<AtomicU64>,
+    alive: Arc<AtomicBool>,
+    clock: Clock,
+}
+
+impl Heartbeat {
+    /// Milliseconds since the pass last went round.
+    pub fn age_ms(&self) -> u64 {
+        self.clock
+            .now_ms()
+            .saturating_sub(self.beat.load(Ordering::Relaxed))
+    }
+
+    /// The engine thread has not ended (it ends only when the engine is stopped, or by a fault
+    /// no pass caught).
+    pub fn alive(&self) -> bool {
+        self.alive.load(Ordering::Relaxed)
+    }
+}
+
+/// Marks the thread ended when it is dropped, however the thread ends.
+struct Alive(Arc<AtomicBool>);
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
+
 pub struct Engine {
     thread: Option<JoinHandle<()>>,
+    heartbeat: Heartbeat,
     /// The claim on the store, released (after the thread is joined) when the engine is dropped.
     _store: Option<StoreLock>,
     stop: Arc<AtomicBool>,
@@ -153,13 +194,19 @@ fn action_id(action: &Action) -> u32 {
 /// withdrawal to the send machine.
 pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<StreamEvent>) {
     let mut streams: Vec<Announced> = Vec::new();
+    let mut seen: Vec<SeenStream> = Vec::new();
     let mut sighting: Option<Sighting> = None;
-    let flush = |core: &mut Core, streams: &mut Vec<Announced>, sighting: &mut Option<Sighting>| {
+    let flush = |core: &mut Core,
+                 streams: &mut Vec<Announced>,
+                 seen: &mut Vec<SeenStream>,
+                 sighting: &mut Option<Sighting>| {
         if let Some(sighting) = sighting.take() {
             core.found(now_ms, unix_ms, sighting);
         }
         if let Some(key) = streams.first().map(|a| a.key.clone()) {
             core.send_announced_streams(now_ms, unix_ms, &key, std::mem::take(streams));
+            // Every stream of the announcement, for a controller to draw.
+            core.seen_announced(unix_ms, &key, std::mem::take(seen));
         }
     };
     for event in events.drain(..) {
@@ -167,10 +214,11 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
         if streams.first().is_some_and(|a| a.key != key)
             || matches!(event, StreamEvent::Lost { .. })
         {
-            flush(core, &mut streams, &mut sighting);
+            flush(core, &mut streams, &mut seen, &mut sighting);
         }
         match event {
-            StreamEvent::Found { stream, .. } => {
+            StreamEvent::Found { stream, from, .. } => {
+                seen.push(seen_stream(&stream, from));
                 streams.push(Announced {
                     key: key.clone(),
                     session_id: stream.session_id,
@@ -200,6 +248,7 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
             StreamEvent::Lost { .. } => {
                 core.send_withdrawn(now_ms, unix_ms, &key);
                 core.lost(now_ms, unix_ms, &key);
+                core.seen_withdrawn(unix_ms, &key);
             }
             // A stream over one of the receive library's limits (a sample rate above 384 kHz, a
             // receive buffer past 64 MiB): not a sighting, since it cannot be received, but said,
@@ -212,7 +261,112 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
             _ => {}
         }
     }
-    flush(core, &mut streams, &mut sighting);
+    flush(core, &mut streams, &mut seen, &mut sighting);
+}
+
+/// The engine's clock in `domain`, from its running PTP service (Anyway Stream's `status`), with
+/// the dataset it announces when it serves (`PtpService::advertised`: its priorities and its
+/// true quality; none for a clock that only follows). What that does not give stays unknown:
+/// the offset to the leader and the measured steadiness.
+pub fn clock_state(domain: u8, service: Option<&PtpService>) -> ClockState {
+    let Some(service) = service else {
+        return ClockState::none(domain);
+    };
+    let status = service.status();
+    let mut state = clock_from(
+        domain,
+        (status.role, status.locked(), status.identity),
+        status.follower.announce.as_ref(),
+        (status.follower.jitter_ns, status.follower.path_delay_ns),
+    );
+    state.own_dataset = service.advertised().map(|a| {
+        own_dataset(
+            (a.priority1, a.priority2),
+            (
+                a.quality.clock_class,
+                a.quality.clock_accuracy,
+                a.quality.offset_scaled_log_variance,
+            ),
+        )
+    });
+    state
+}
+
+/// The dataset a clock announces: (priority1, priority2) and (class, accuracy, variance).
+fn own_dataset(
+    (priority1, priority2): (u8, u8),
+    (class, accuracy, variance): (u8, u8, u16),
+) -> Dataset {
+    Dataset {
+        quality: ClockQuality {
+            priority1,
+            class,
+            accuracy,
+            variance,
+        },
+        priority2,
+    }
+}
+
+/// `clock_state`'s reading of a status: the role, whether it is locked and this clock's
+/// identity; the followed master's last Announce; the lock's jitter and the path delay.
+fn clock_from(
+    domain: u8,
+    (role, locked, identity): (Role, bool, ClockIdentity),
+    announce: Option<&Announce>,
+    (jitter_ns, path_delay_ns): (f64, Option<i64>),
+) -> ClockState {
+    let own = identity.to_string();
+    let role = match role {
+        Role::Master => ClockRole::Leading,
+        Role::Follower => ClockRole::Following,
+        // Listening, or a role a later Anyway Stream adds: neither leading nor following.
+        _ => ClockRole::Alone,
+    };
+    let following = role == ClockRole::Following;
+    let announce = announce.filter(|_| following);
+    ClockState {
+        domain,
+        role,
+        locked,
+        leader: match role {
+            ClockRole::Leading => Some(own.clone()),
+            ClockRole::Following => announce.map(|a| a.grandmaster.to_string()),
+            _ => None,
+        },
+        leader_quality: announce.map(|a| ClockQuality {
+            priority1: a.priority1,
+            class: a.clock_class,
+            accuracy: a.clock_accuracy,
+            variance: a.variance,
+        }),
+        own_identity: Some(own),
+        own_dataset: None,
+        offset_ns: None,
+        jitter_ns: (following && locked && jitter_ns.is_finite()).then(|| jitter_ns.round() as i64),
+        path_delay_ns: path_delay_ns.filter(|_| following),
+        steadiness: None,
+        // Anyway Stream 0.1.0-beta.3 stamps arrivals in software only (in the kernel or after
+        // the program wakes).
+        timestamping: Some(Timestamping::Software),
+    }
+}
+
+/// A stream found, as the extension lists it: `from` is the address its announcement was
+/// heard from.
+fn seen_stream(stream: &StreamInfo, from: IpAddr) -> SeenStream {
+    SeenStream {
+        name: stream.name.clone(),
+        origin: stream.origin,
+        session_id: stream.session_id,
+        host: from,
+        destination: stream.destination,
+        port: stream.port,
+        channels: stream.channels,
+        encoding: stream.encoding.name(),
+        sample_rate: stream.sample_rate,
+        packet_time_us: u32::try_from(stream.packet_time_us()).unwrap_or(u32::MAX),
+    }
 }
 
 /// A resolver action, with the feed map of the subscription it is for.
@@ -275,8 +429,11 @@ struct Pass {
     options: EngineOptions,
     notify: Box<dyn Fn() + Send>,
     link_of: LinkOf,
-    /// When to look at the link and open a missing input device next.
+    /// When to look at the link next.
     send_at_ms: u64,
+    /// When to open a missing input device next, and how long to wait after the next miss.
+    source_at_ms: u64,
+    source_backoff: Backoff,
     /// What the core was last told of the link, the clock and the input device.
     link_told: Option<LinkKind>,
     /// What the core was last told of the send domain's clock, holding a short loss.
@@ -300,16 +457,18 @@ struct Pass {
     browser: Option<Box<dyn Discover>>,
     /// When to try starting discovery again.
     browse_at_ms: u64,
+    /// A test's pass that faults every time.
+    #[cfg(test)]
+    fault_each_pass: bool,
     /// The last discovery error said, so that each is said once.
     browse_said: Option<String>,
-    /// When to look at the sound device next.
+    /// When to look at the sound device next, and how long to wait after the next miss.
     device_at_ms: u64,
+    device_backoff: Backoff,
     /// The last device error said.
     device_said: Option<String>,
     /// The device was lost and has not been opened since: its opening is said as "again".
     device_lost: bool,
-    /// The SAP directory's cap was said.
-    sap_full_said: bool,
     /// The last error said for each subscription's join.
     join_said: BTreeMap<u32, String>,
     events: Vec<StreamEvent>,
@@ -376,22 +535,25 @@ impl Pass {
         if let Err(e) = polled {
             self.say_browse(format!("discovery: {e}"));
         }
-        let dropped = self.browser.as_ref().map_or(0, |b| b.sap_dropped());
-        if dropped > 0 && !self.sap_full_said {
-            self.sap_full_said = true;
-            self.say(format!(
-                "{} SAP sessions are held: new ones are not looked at until some go",
-                anyway_stream::discovery::MAX_SESSIONS
-            ));
+        // The SAP directory's drops: the streams-seen alert stands while they are outstanding
+        // (its raising and clearing are history lines).
+        if let Some(b) = self.browser.as_ref() {
+            let (dropped, sessions) = (b.sap_dropped(), b.sap_sessions());
+            let now = self.now_ms();
+            lock(&self.core).sap_directory(now, unix_ms(), dropped, sessions);
         }
     }
 
     /// A failed sound device is dropped on the pass that sees it, and said; a missing one is
-    /// opened every RETRY_MS.
+    /// opened again after RETRY_MS, then after longer waits to a cap (`Backoff`), and said once
+    /// when it is not there and once when it is.
     fn check_device(&mut self) {
         let now = self.now_ms();
         if let Some(why) = self.runner.drop_failed() {
             self.device_lost = true;
+            // A device that was there is asked for soon.
+            self.device_backoff.reset();
+            self.device_at_ms = now + RETRY_MS;
             let line = format!("output device lost: {why}");
             self.device_said = Some(line.clone());
             let mut core = lock(&self.core);
@@ -404,8 +566,10 @@ impl Pass {
         self.device_at_ms = now + RETRY_MS;
         let mut changed = false;
         let mut line = None;
+        let was_missing = !self.runner.device_present();
         if self.runner.open_if_missing() {
             changed = true;
+            self.device_backoff.reset();
             let again = if self.device_lost { " again" } else { "" };
             self.device_lost = false;
             line = Some(match self.runner.outputs() {
@@ -418,6 +582,9 @@ impl Pass {
             .filter(|_| !self.runner.device_present())
         {
             line = Some(format!("no output device: {why}"));
+            if was_missing {
+                self.device_at_ms = now + self.device_backoff.wait_ms();
+            }
         }
         if let Some(line) = line.filter(|l| self.device_said.as_ref() != Some(l)) {
             self.device_said = Some(line.clone());
@@ -426,7 +593,22 @@ impl Pass {
         }
         if changed {
             let now = self.now_ms();
-            lock(&self.core).device(now, unix_ms(), true);
+            let mut core = lock(&self.core);
+            // A patch made while there was no sound device takes the outputs of the first one
+            // opened (a hand-written or earlier patch keeps the ones it has).
+            if core.patch().outputs.is_empty() {
+                if let Some(n) = self.runner.outputs().filter(|n| *n > 0) {
+                    let names = (1..=n).map(|k| format!("Out {k}")).collect();
+                    match core.set_outputs(unix_ms(), names) {
+                        // A pinned patch is the file's alone: nothing is said at each open.
+                        Ok(()) | Err(anyway_route_core::core::Refused::Pinned) => {}
+                        Err(e) => {
+                            core.say(unix_ms(), 0, format!("the outputs could not be saved: {e}"))
+                        }
+                    }
+                }
+            }
+            core.device(now, unix_ms(), true);
         }
     }
 
@@ -574,7 +756,15 @@ impl Pass {
         if due {
             self.send_at_ms = now + RETRY_MS;
         }
-        let check = self.sends.check_source(due);
+        // A missing input device is asked for after longer waits, as the sound device is.
+        let source_due = now >= self.source_at_ms;
+        let check = self.sends.check_source(source_due);
+        if check.channels.is_some() {
+            self.source_backoff.reset();
+            self.source_at_ms = now + RETRY_MS;
+        } else if source_due {
+            self.source_at_ms = now + self.source_backoff.wait_ms();
+        }
         if let Some(why) = &check.lost {
             self.source_lost = true;
             self.say_source(format!("input device lost: {why}"));
@@ -612,24 +802,48 @@ impl Pass {
         self.check_send_clock(due);
     }
 
-    /// The clock of the send domain: its service is started, to serve when alone, once the patch
-    /// holds an enabled send (tried again every RETRY_MS), and what it says goes to the core when
-    /// it changes. A new grandmaster followed is a slew to the sends.
+    /// The clock of the send domain: its service is started, to serve in the patch's clock
+    /// role, once the patch holds an enabled send or a pinned role (tried again every
+    /// RETRY_MS), and what it says goes to the core when it changes. A new grandmaster followed
+    /// is a slew to the sends.
     fn check_send_clock(&mut self, due: bool) {
-        // The send domain's clock may serve when alone only while a send is enabled; with the
-        // sends on the engine's own clock (`--send-own-clock`), or none enabled, every clock
-        // the engine runs follows only.
+        // The send domain's clock may serve only while a send is enabled or the clock is pinned
+        // (primary or backup: it is to lead, sends or not); with the sends on the engine's own
+        // clock (`--send-own-clock`), or neither, every clock the engine runs follows only.
         let SendClock::Ptp { domain } = self.options.sends.clock else {
             self.runner.keep_serving(None);
             return;
         };
-        let enabled = lock(&self.core).patch().sends.iter().any(|s| s.enabled);
-        if !enabled {
+        let (enabled, pin) = {
+            let core = lock(&self.core);
+            let patch = core.patch();
+            (patch.sends.iter().any(|s| s.enabled), core.clock_pin())
+        };
+        let serves = enabled || !pin.is_auto();
+        if !serves {
             // Let go, so that the runner can stop a clock started to serve.
             self.send_ptp = None;
         }
-        self.runner.keep_serving(enabled.then_some(domain));
-        if self.send_ptp.is_none() && due && enabled {
+        // The clock takes its role while it runs, once it serves or follows locked (take_roles,
+        // with Anyway Stream's set_priority1: runner::stream_set_priority1). Without a setter
+        // (never in this build) a role changed while something holds the clock (this, a send, a
+        // join) would take effect when it is next started. The clock's own dataset shows the
+        // priority1 in force either way.
+        self.runner.set_clock_pin(pin);
+        // This engine's own hold alone keeps a clock in a role it no longer has: let it go, so
+        // that keep_serving stops it and it is started again in the new role.
+        if self
+            .send_ptp
+            .as_ref()
+            .is_some_and(|held| self.runner.should_restart_for_role(domain, held))
+        {
+            self.send_ptp = None;
+        }
+        self.runner.keep_serving(serves.then_some(domain));
+        if let Some(line) = self.runner.take_roles() {
+            self.say(line);
+        }
+        if self.send_ptp.is_none() && due && serves {
             match self.runner.ptp_service(domain) {
                 Ok(service) => self.send_ptp = Some(service),
                 Err(why) => {
@@ -683,6 +897,10 @@ impl Pass {
     }
 
     fn once(&mut self) {
+        #[cfg(test)]
+        if self.fault_each_pass {
+            panic!("a fault in every pass");
+        }
         self.discover();
         // What the sends' world is now, before the core is asked what to do. Their reports come
         // first, once to the pass: a stall is judged from them, so that a pass held for a second
@@ -744,6 +962,9 @@ impl Pass {
         }
         self.runner.collect();
         self.check_device();
+        let domain = self.runner.domain();
+        let clock = clock_state(domain, self.runner.running_ptp(domain).as_deref());
+        lock(&self.core).set_clock(clock);
 
         let waiting = lock(&self.core).has_notices();
         if waiting {
@@ -768,7 +989,8 @@ impl Pass {
         }
     }
 
-    fn run(mut self, stop: &AtomicBool) {
+    fn run(mut self, stop: &AtomicBool, beat: &AtomicU64) {
+        beat.store(self.now_ms(), Ordering::Relaxed);
         let (now, present) = (self.now_ms(), self.runner.device_present());
         lock(&self.core).device(now, unix_ms(), present);
         if let Some(why) = self.runner.device_error().filter(|_| !present) {
@@ -777,12 +999,17 @@ impl Pass {
             self.device_said = Some(line);
         }
         while !stop.load(Ordering::Relaxed) {
-            if let Err(panic) = catch_unwind(AssertUnwindSafe(|| self.once())) {
-                self.say(format!(
-                    "the engine recovered from a fault: {}",
-                    panic_text(panic.as_ref())
-                ));
-                std::thread::sleep(Duration::from_millis(self.options.tick_ms));
+            // The beat says a pass was done, not only begun: a pass that faults every time
+            // goes round, but does not beat, and the watchdog ends it.
+            match catch_unwind(AssertUnwindSafe(|| self.once())) {
+                Ok(()) => beat.store(self.now_ms(), Ordering::Relaxed),
+                Err(panic) => {
+                    self.say(format!(
+                        "the engine recovered from a fault: {}",
+                        panic_text(panic.as_ref())
+                    ));
+                    std::thread::sleep(Duration::from_millis(self.options.tick_ms));
+                }
             }
         }
         // Every send is withdrawn, then the sound fades out.
@@ -829,6 +1056,8 @@ impl Pass {
             notify,
             link_of: Box::new(net::link_kind),
             send_at_ms: 0,
+            source_at_ms: 0,
+            source_backoff: Backoff::new(),
             link_told: None,
             ptp_hold: LockHold::default(),
             held_opens: BTreeMap::new(),
@@ -842,11 +1071,13 @@ impl Pass {
             source_lost: false,
             browser: None,
             browse_at_ms: 0,
+            #[cfg(test)]
+            fault_each_pass: false,
             browse_said: None,
             device_at_ms: RETRY_MS,
+            device_backoff: Backoff::new(),
             device_said: None,
             device_lost: false,
-            sap_full_said: false,
             join_said: BTreeMap::new(),
             events: Vec::new(),
         }
@@ -867,8 +1098,13 @@ impl Engine {
         let clock = options.clock;
         // One engine to a store: a second would send the same sessions to the same addresses,
         // and a send's own session id is never a clash.
-        let store = lock(&core).store_path().to_path_buf();
-        let (claim, claim_said) = match StoreLock::take(&store) {
+        let (store, mode) = {
+            let c = lock(&core);
+            (c.store_path().to_path_buf(), c.store_mode())
+        };
+        // A store that writes nothing makes no lock file (it takes one that is there).
+        let create = mode == anyway_route_core::store::Mode::Normal;
+        let (claim, claim_said) = match StoreLock::take_with(&store, create) {
             Ok(claim) => (Some(claim), None),
             Err(e @ LockError::Held(_)) => {
                 return Err(io::Error::new(io::ErrorKind::AlreadyExists, e.to_string()))
@@ -881,11 +1117,21 @@ impl Engine {
         let stop = Arc::new(AtomicBool::new(false));
         let pass = Pass::new(core, runner, sends, options, notify);
         let stopping = stop.clone();
+        let heartbeat = Heartbeat {
+            beat: Arc::new(AtomicU64::new(clock.now_ms())),
+            alive: Arc::new(AtomicBool::new(true)),
+            clock,
+        };
+        let (beat, alive) = (heartbeat.beat.clone(), Alive(heartbeat.alive.clone()));
         let thread = std::thread::Builder::new()
             .name("route-engine".into())
-            .spawn(move || pass.run(&stopping))?;
+            .spawn(move || {
+                let _alive = alive;
+                pass.run(&stopping, &beat)
+            })?;
         Ok(Engine {
             _store: claim,
+            heartbeat,
             thread: Some(thread),
             stop,
             clock,
@@ -895,6 +1141,11 @@ impl Engine {
     /// The engine's clock (`EngineOptions::clock`): the `now_ms` its core is given.
     pub fn now_ms(&self) -> u64 {
         self.clock.now_ms()
+    }
+
+    /// What a watchdog reads: the pass's last round, and whether the thread is there.
+    pub fn heartbeat(&self) -> Heartbeat {
+        self.heartbeat.clone()
     }
 
     /// Withdraws the sends, fades out, joins the thread.
@@ -916,7 +1167,7 @@ mod tests {
     use std::path::PathBuf;
 
     use anyway_route_core::core::Core;
-    use anyway_route_core::patch::{MapEntry, PathEntry, Subscription};
+    use anyway_route_core::patch::{ClockPin, MapEntry, PathEntry, Subscription};
     use anyway_route_core::resolve::{Fine, Report};
     use anyway_route_core::store::Store;
     use anyway_stream::browse::StreamEvent;
@@ -1252,6 +1503,166 @@ mod tests {
     }
 
     #[test]
+    fn the_clock_is_read_from_the_ptp_status_and_the_rest_is_unknown() {
+        use anyway_stream::ordinary_clock::Role;
+        use anyway_stream::proto::ptp::{Announce, ClockIdentity};
+        let own = ClockIdentity([0x02, 0, 0, 0xff, 0xfe, 0, 0, 0x01]);
+        let gm = ClockIdentity([0x00, 0x1d, 0xc1, 0xff, 0xfe, 0x12, 0x34, 0x56]);
+        let announce = Announce {
+            origin_ns: 0,
+            utc_offset: 37,
+            priority1: 128,
+            clock_class: 6,
+            clock_accuracy: 0x21,
+            variance: 0x4e5d,
+            priority2: 128,
+            grandmaster: gm,
+            steps_removed: 0,
+            time_source: 0x20,
+        };
+        let following = clock_from(
+            0,
+            (Role::Follower, true, own),
+            Some(&announce),
+            (812.4, Some(31_000)),
+        );
+        assert_eq!(following.role, ClockRole::Following);
+        assert!(following.locked);
+        assert_eq!(following.leader.as_deref(), Some("00-1D-C1-FF-FE-12-34-56"));
+        assert_eq!(
+            following.leader_quality,
+            Some(ClockQuality {
+                priority1: 128,
+                class: 6,
+                accuracy: 0x21,
+                variance: 0x4e5d
+            })
+        );
+        assert_eq!(
+            following.own_identity.as_deref(),
+            Some("02-00-00-FF-FE-00-00-01")
+        );
+        assert_eq!(following.jitter_ns, Some(812));
+        assert_eq!(following.path_delay_ns, Some(31_000));
+        assert_eq!(following.timestamping, Some(Timestamping::Software));
+        assert_eq!(
+            (
+                following.own_dataset,
+                following.offset_ns,
+                following.steadiness
+            ),
+            (None, None, None),
+            "not read from the status: the own dataset comes from the service"
+        );
+
+        let locking = clock_from(
+            0,
+            (Role::Follower, false, own),
+            Some(&announce),
+            (812.4, None),
+        );
+        assert_eq!(locking.jitter_ns, None, "no jitter before the lock");
+
+        let leading = clock_from(3, (Role::Master, true, own), None, (0.0, Some(9)));
+        assert_eq!((leading.domain, leading.role), (3, ClockRole::Leading));
+        assert_eq!(leading.leader, leading.own_identity, "it leads itself");
+        assert_eq!(leading.path_delay_ns, None, "no path delay while leading");
+        assert_eq!(
+            leading.leader_quality, None,
+            "its own dataset, not known yet"
+        );
+        assert_eq!(leading.jitter_ns, None);
+
+        let alone = clock_from(
+            0,
+            (Role::Listening, false, own),
+            Some(&announce),
+            (5.0, None),
+        );
+        assert_eq!(alone.role, ClockRole::Alone);
+        assert_eq!((alone.leader, alone.leader_quality), (None, None));
+
+        assert_eq!(clock_state(7, None), ClockState::none(7));
+        // A computer serving by quality, as Anyway Stream advertises it.
+        assert_eq!(
+            own_dataset((250, 128), (248, 0xfe, 0xffff)),
+            Dataset {
+                quality: ClockQuality {
+                    priority1: 250,
+                    class: 248,
+                    accuracy: 0xfe,
+                    variance: 0xffff
+                },
+                priority2: 128
+            }
+        );
+    }
+
+    #[test]
+    fn every_stream_announced_is_seen_until_it_is_withdrawn() {
+        use anyway_route_core::core::Notice;
+        let d = Dir::new("seen");
+        let mut core = d.core(&[]);
+        let mut directory = Directory::new();
+        let mut events: Vec<StreamEvent> = directory
+            .handle_packet(&announce("Stage", 1, &["239.69.7.5", "239.69.8.5"]), 0)
+            .map(StreamEvent::from_sap)
+            .unwrap_or_default();
+        events.extend(ravenna_events(
+            "Studio Mix",
+            Ipv4Addr::new(192, 0, 2, 9),
+            vec![StreamInfo {
+                name: "Desk".into(),
+                destination: Ipv4Addr::new(239, 69, 7, 6),
+                channels: 8,
+                ..sap_stream_info(
+                    &directory
+                        .handle_packet(&announce("x", 9, &["239.69.9.9"]), 0)
+                        .unwrap(),
+                )
+            }],
+            Vec::new(),
+        ));
+        core.take_notices();
+        take_events(&mut core, 0, 1_000, &mut events);
+        assert!(core.take_notices().contains(&Notice::StreamsSeen));
+        let seen = core.streams_seen();
+        let names: Vec<&str> = seen.iter().map(|(s, _)| s.name.as_str()).collect();
+        assert_eq!(names, ["Desk", "Stage"], "the second path of Stage once");
+        let (stage, own) = &seen[1];
+        assert!(!own);
+        assert_eq!(stage.host, IpAddr::V4(ORIGIN));
+        assert_eq!(stage.origin, ORIGIN);
+        assert_eq!(stage.session_id, 77);
+        assert_eq!(stage.destination, Ipv4Addr::new(239, 69, 7, 5));
+        assert_eq!((stage.port, stage.channels), (5004, 2));
+        assert_eq!((stage.encoding, stage.sample_rate), ("L24", 48_000));
+        assert_eq!(stage.packet_time_us, 1_000);
+        assert_eq!(seen[0].0.host, IpAddr::V4(Ipv4Addr::new(192, 0, 2, 9)));
+        assert_eq!(seen[0].0.channels, 8);
+
+        // The same announcement again changes nothing; its withdrawal takes it away.
+        let mut again: Vec<StreamEvent> = directory
+            .handle_packet(&announce("Stage", 1, &["239.69.7.5", "239.69.8.5"]), 10)
+            .map(StreamEvent::from_sap)
+            .unwrap_or_default();
+        take_events(&mut core, 10, 1_010, &mut again);
+        assert!(!core.take_notices().contains(&Notice::StreamsSeen));
+        let mut gone = vec![StreamEvent::ravenna_lost(
+            "Studio Mix",
+            Ipv4Addr::new(192, 0, 2, 9),
+        )];
+        take_events(&mut core, 20, 1_020, &mut gone);
+        assert!(core.take_notices().contains(&Notice::StreamsSeen));
+        let names: Vec<String> = core
+            .streams_seen()
+            .into_iter()
+            .map(|(s, _)| s.name)
+            .collect();
+        assert_eq!(names, ["Stage"]);
+    }
+
+    #[test]
     fn the_second_stream_of_one_announcement_is_not_a_rival() {
         let d = Dir::new("two-paths");
         let mut core = d.core(&[sub("Stage")]);
@@ -1298,6 +1709,10 @@ mod tests {
         sent: u64,
         channels: Option<usize>,
         lost: Option<String>,
+        /// Why the input device cannot be opened, while `channels` is None.
+        source_error: Option<String>,
+        /// What each look at the input device was asked: whether it may open.
+        source_asks: Vec<bool>,
     }
 
     /// The send path's side of the fake world.
@@ -1364,11 +1779,14 @@ mod tests {
                 })
                 .collect()
         }
-        fn check_source(&mut self, _open: bool) -> SourceCheck {
+        fn check_source(&mut self, open: bool) -> SourceCheck {
             let mut w = self.world();
+            w.source_asks.push(open);
             let lost = w.lost.take();
+            let channels = if lost.is_some() { None } else { w.channels };
             SourceCheck {
-                channels: if lost.is_some() { None } else { w.channels },
+                channels,
+                error: w.source_error.clone().filter(|_| channels.is_none()),
                 lost,
                 ..SourceCheck::default()
             }
@@ -1457,6 +1875,7 @@ mod tests {
         /// One pass, with the link and the input device looked at now.
         fn pass(&mut self) {
             self.pass.send_at_ms = 0;
+            self.pass.source_at_ms = 0;
             self.pass.once();
         }
 
@@ -1514,11 +1933,12 @@ mod tests {
         assert_eq!(send_ptp_state(Role::Master, false), PtpState::Serving);
     }
 
-    /// The send flags of send 1, as the extension's SendStates carry them.
+    /// The send flags of send 1, as AnywayDevice's SendStates carry them.
     fn send_flags(fake: &Fake) -> u16 {
         let core = lock(&fake.pass.core);
-        let stream = core.patch().sends[0].clone();
-        anyway_route_core::control::extension::send_state_entry(&stream, core.send_state(1)).flags
+        core.send_state(1).map_or(0, |st| {
+            anyway_route_core::control::host::send_flag_bits(&st.flags)
+        })
     }
 
     #[test]
@@ -1559,21 +1979,21 @@ mod tests {
     }
 
     #[test]
-    fn an_enabled_send_timed_by_ptp_serves_its_domain_when_alone() {
+    fn an_enabled_send_timed_by_ptp_serves_its_domain_by_quality() {
         let rules = SendRules {
             allow_wifi: false,
             clock: SendClock::Ptp { domain: 0 },
         };
         let (mut fake, asked) = recording("serve-if-alone", rules);
         fake.pass();
-        assert_eq!(asked.lock().unwrap().first(), Some(&(0, Serve::IfAlone)));
+        assert_eq!(asked.lock().unwrap().first(), Some(&(0, Serve::ByQuality)));
         // A receive in that domain shares the clock the sends asked for.
         assert!(fake.pass.runner.ptp_service(0).is_err());
         assert!(asked
             .lock()
             .unwrap()
             .iter()
-            .all(|a| *a == (0, Serve::IfAlone)));
+            .all(|a| *a == (0, Serve::ByQuality)));
         // With no enabled send the engine only receives, and follows.
         let now = fake.pass.now_ms();
         lock(&fake.pass.core)
@@ -1582,10 +2002,46 @@ mod tests {
         fake.pass();
         asked.lock().unwrap().clear();
         fake.pass.send_at_ms = 0;
+        fake.pass.source_at_ms = 0;
         fake.pass();
         assert!(
             asked.lock().unwrap().is_empty(),
             "the send side asked again"
+        );
+        assert!(fake.pass.runner.ptp_service(0).is_err());
+        assert_eq!(*asked.lock().unwrap(), [(0, Serve::Never)]);
+    }
+
+    #[test]
+    fn a_pinned_clock_serves_its_domain_with_no_send_enabled() {
+        let rules = SendRules {
+            allow_wifi: false,
+            clock: SendClock::Ptp { domain: 0 },
+        };
+        let (mut fake, asked) = recording("pinned-serves", rules);
+        let now = fake.pass.now_ms();
+        lock(&fake.pass.core)
+            .set_send_enabled(now, 1_000, 1, false)
+            .unwrap();
+        lock(&fake.pass.core)
+            .set_clock_pin(1_000, ClockPin::Primary)
+            .unwrap();
+        fake.pass();
+        // Started automatic: it takes its role once it serves or follows locked (take_roles).
+        assert_eq!(asked.lock().unwrap().first(), Some(&(0, Serve::ByQuality)));
+        // Unpinned, with no send: nothing serves; a receive follows.
+        lock(&fake.pass.core)
+            .set_clock_pin(1_000, ClockPin::Auto)
+            .unwrap();
+        fake.pass();
+        asked.lock().unwrap().clear();
+        fake.pass.send_at_ms = 0;
+        fake.pass.source_at_ms = 0;
+        fake.pass();
+        assert!(
+            asked.lock().unwrap().is_empty(),
+            "{:?}",
+            asked.lock().unwrap()
         );
         assert!(fake.pass.runner.ptp_service(0).is_err());
         assert_eq!(*asked.lock().unwrap(), [(0, Serve::Never)]);
@@ -1602,6 +2058,7 @@ mod tests {
         fake.pass.runner.set_may_serve(false);
         fake.pass();
         fake.pass.send_at_ms = 0;
+        fake.pass.source_at_ms = 0;
         fake.pass();
         let asked = asked.lock().unwrap();
         assert!(!asked.is_empty(), "no clock asked for");
@@ -1722,6 +2179,174 @@ mod tests {
         );
     }
 
+    /// A pass with no engine to hear, a patch of `outputs`, and a sound device opener of the
+    /// test's own.
+    fn headless(tag: &str, outputs: &[&str], opener: SinkOpener) -> (Pass, FakePath, Dir) {
+        let dir = Dir::new(tag);
+        let core = Core::open_with(
+            Store::at(dir.0.join("patch.toml")),
+            None,
+            NewPatch {
+                name: "Anyway Route test".into(),
+                device: None,
+                outputs: outputs.iter().map(|o| o.to_string()).collect(),
+                input_device: None,
+                inputs: Vec::new(),
+                send_name: "Example Send".into(),
+            },
+            own_clock(),
+            false,
+            0,
+            1_000,
+        );
+        let path = FakePath::default();
+        let options = EngineOptions {
+            interface: EXAMPLE,
+            lookup: Lookup::Multicast,
+            discovery: None,
+            tick_ms: 1,
+            clock: Clock::new(),
+            sends: own_clock(),
+        };
+        let mut pass = Pass::new(
+            Arc::new(std::sync::Mutex::new(core)),
+            Runner::new(EXAMPLE, opener),
+            Box::new(path.clone()),
+            options,
+            Box::new(|| {}),
+        );
+        pass.browse_at_ms = u64::MAX;
+        (pass, path, dir)
+    }
+
+    fn pass_lines(pass: &Pass) -> Vec<String> {
+        lock(&pass.core)
+            .history()
+            .since(0)
+            .into_iter()
+            .filter(|e| e.subscription == 0)
+            .map(|e| e.line)
+            .collect()
+    }
+
+    #[test]
+    fn a_missing_sound_device_is_asked_for_after_longer_waits_and_said_once() {
+        let tries = Arc::new(AtomicU64::new(0));
+        let asked = tries.clone();
+        let opener: SinkOpener = Box::new(move || {
+            asked.fetch_add(1, Ordering::Relaxed);
+            Err("ALSA: no sound card".to_string())
+        });
+        let (mut pass, _path, _dir) = headless("device-backoff", &[], opener);
+        let mut waits = Vec::new();
+        for _ in 0..7 {
+            pass.device_at_ms = 0;
+            pass.check_device();
+            waits.push(pass.device_at_ms - pass.now_ms());
+        }
+        // Each wait is the planned one, less the little time the pass itself took.
+        let planned = [5_000u64, 10_000, 20_000, 40_000, 60_000, 60_000, 60_000];
+        for (got, want) in waits.iter().zip(planned) {
+            assert!(*got <= want && want - *got < 500, "{waits:?}");
+        }
+        // One try when the runner was made, then one each time the wait was up.
+        assert_eq!(tries.load(Ordering::Relaxed), 8);
+        let said: Vec<String> = pass_lines(&pass)
+            .into_iter()
+            .filter(|l| l.contains("no output device"))
+            .collect();
+        assert_eq!(said, ["no output device: ALSA: no sound card"]);
+    }
+
+    #[test]
+    fn a_sound_device_that_appears_is_said_and_gives_a_headless_patch_its_outputs() {
+        let present = Arc::new(AtomicBool::new(false));
+        let up = present.clone();
+        let sink = TestSink::new(2, 48_000);
+        let opener: SinkOpener = Box::new(move || {
+            if up.load(Ordering::Relaxed) {
+                Ok(Box::new(sink.clone()) as Box<dyn Sink>)
+            } else {
+                Err("no sound card".to_string())
+            }
+        });
+        let (mut pass, _path, dir) = headless("device-appears", &[], opener);
+        for _ in 0..3 {
+            pass.device_at_ms = 0;
+            pass.check_device();
+        }
+        assert!(lock(&pass.core).patch().outputs.is_empty());
+        present.store(true, Ordering::Relaxed);
+        pass.device_at_ms = 0;
+        pass.check_device();
+        assert_eq!(lock(&pass.core).patch().outputs, ["Out 1", "Out 2"]);
+        let lines = pass_lines(&pass);
+        assert!(
+            lines.iter().any(|l| l == "output device opened: 2 outputs"),
+            "{lines:?}"
+        );
+        let saved = std::fs::read_to_string(dir.0.join("patch.toml")).unwrap();
+        assert!(saved.contains("\"Out 2\""), "{saved}");
+        // The wait is the first again once it is there.
+        assert_eq!(pass.device_backoff, Backoff::new());
+    }
+
+    #[test]
+    fn a_patch_that_has_outputs_keeps_them_when_a_device_appears() {
+        let sink = TestSink::new(4, 48_000);
+        let up = Arc::new(AtomicBool::new(false));
+        let present = up.clone();
+        let opener: SinkOpener = Box::new(move || {
+            if present.load(Ordering::Relaxed) {
+                Ok(Box::new(sink.clone()) as Box<dyn Sink>)
+            } else {
+                Err("no sound card".to_string())
+            }
+        });
+        let (mut pass, _path, _dir) = headless("device-keeps", &["A", "B"], opener);
+        up.store(true, Ordering::Relaxed);
+        pass.device_at_ms = 0;
+        pass.check_device();
+        assert_eq!(lock(&pass.core).patch().outputs, ["A", "B"]);
+    }
+
+    #[test]
+    fn a_missing_input_device_is_asked_for_after_longer_waits_and_said_once() {
+        let opener: SinkOpener = Box::new(|| Err("none".to_string()));
+        let (mut pass, path, _dir) = headless("source-backoff", &[], opener);
+        path.world().source_error = Some("no capture card".to_string());
+        let mut asks = 0;
+        let mut waits = Vec::new();
+        for _ in 0..6 {
+            pass.source_at_ms = 0;
+            pass.check_sends();
+            asks += 1;
+            waits.push(pass.source_at_ms - pass.now_ms());
+        }
+        let planned = [5_000u64, 10_000, 20_000, 40_000, 60_000, 60_000];
+        for (got, want) in waits.iter().zip(planned) {
+            assert!(*got <= want && want - *got < 500, "{waits:?}");
+        }
+        // Passes between the tries do not ask to open.
+        pass.check_sends();
+        assert_eq!(path.world().source_asks.last(), Some(&false));
+        assert_eq!(
+            path.world().source_asks.iter().filter(|a| **a).count(),
+            asks
+        );
+        let said: Vec<String> = pass_lines(&pass)
+            .into_iter()
+            .filter(|l| l.contains("no input device"))
+            .collect();
+        assert_eq!(said, ["no input device: no capture card"]);
+        // It appears: said, and the wait is the first again.
+        path.world().source_error = None;
+        path.world().channels = Some(2);
+        pass.source_at_ms = 0;
+        pass.check_sends();
+        assert_eq!(pass.source_backoff, Backoff::new());
+    }
+
     #[test]
     fn a_lost_input_device_withdraws_the_send_and_one_opened_again_reopens_it() {
         let mut fake = Fake::new("source-lost", own_clock(), Some(2));
@@ -1760,8 +2385,32 @@ mod tests {
         assert_eq!(fake.calls(), ["open 1 g1"]);
         let stop = AtomicBool::new(true);
         let path = fake.path.clone();
-        fake.pass.run(&stop);
+        fake.pass.run(&stop, &AtomicU64::new(0));
         assert_eq!(path.world().calls, ["close 1 Withdraw"]);
+    }
+
+    #[test]
+    fn a_pass_that_faults_every_time_does_not_beat() {
+        let run = |fault: bool| {
+            let Fake { mut pass, _dir, .. } = Fake::new("faulting", own_clock(), Some(2));
+            pass.fault_each_pass = fault;
+            let stop = Arc::new(AtomicBool::new(false));
+            let beat = Arc::new(AtomicU64::new(u64::MAX));
+            let (s, b) = (stop.clone(), beat.clone());
+            let thread = std::thread::spawn(move || pass.run(&s, &b));
+            std::thread::sleep(Duration::from_millis(100));
+            let first = beat.load(Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(200));
+            let last = beat.load(Ordering::Relaxed);
+            stop.store(true, Ordering::Relaxed);
+            thread.join().unwrap();
+            drop(_dir);
+            (first, last)
+        };
+        let (first, last) = run(true);
+        assert_eq!(first, last, "no pass was done, so no beat after the start");
+        let (first, last) = run(false);
+        assert!(last > first, "a pass done beats: {first} then {last}");
     }
 
     /// A SAP announcement from another origin at `group`, session `id`.

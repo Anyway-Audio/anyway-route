@@ -10,24 +10,38 @@ homepage = "https://anyway.audio"
 readme = "README.md"
 keywords = ["aes67", "aes70", "audio", "routing", "patch"]
 categories = ["multimedia::audio", "network-programming"]
+# The AMWA schemas the tests check against (Apache-2.0, with their own LICENSE and NOTICE) stay
+# in the repository.
+exclude = ["tests/amwa-schemas"]
 
 [dependencies]
-anyway-stream-proto = "=0.1.0-beta.3"
+anyway-stream-proto = "=0.1.0-beta.5"
 
 serde = { version = "1", features = ["derive"] }
 toml = "1"
-anyway-control-device = "=0.1.0-alpha.7"
-anyway-control-net = { version = "=0.1.0-alpha.7", features = ["device"] }
+anyway-control-device = "=0.1.0-beta.1"
+anyway-control-face = { version = "=0.1.0-beta.1", features = ["std", "engine"] }
+anyway-control-net = { version = "=0.1.0-beta.1", features = ["device", "web"] }
 tokio = { version = "1", features = ["rt", "sync"] }
+# The AMWA NMOS model with no I/O (IS-04 v1.3 resources, IS-05 staging and activation, the
+# registration state machine): Anyway Control's anyway-control-nmos. Not on crates.io yet, so
+# pinned to a commit of Anyway Control's main; it becomes `=0.1.0-alpha.11` (or the release
+# that first publishes it) before this crate is published again (cargo publish refuses a git
+# dependency). deny.toml lets in this one git source.
+anyway-control-nmos = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "56b84395199318743d4332847783bcda20cf251e", version = "=0.1.0-alpha.10" }
+serde_json = "1"
 
 # Already in the lock file (through other crates); here for flock on a Unix system.
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.191"
 
 [dev-dependencies]
-anyway-control-device = { version = "=0.1.0-alpha.7", features = ["test-support"] }
+anyway-control-device = { version = "=0.1.0-beta.1", features = ["test-support"] }
 # A real controller, Primo Mobile's, as a client of the face over loopback TCP
 # (tests/real_controller.rs).
-anyway-control-client = "=0.1.0-alpha.7"
-anyway-control-net = { version = "=0.1.0-alpha.7", features = ["controller", "device"] }
+anyway-control-client = "=0.1.0-beta.1"
+anyway-control-net = { version = "=0.1.0-beta.1", features = ["controller", "device", "web"] }
 tokio = { version = "1", features = ["rt", "net", "time"] }
+# A JSON Schema validator (draft-04 to 2020-12), MIT OR Apache-2.0: every NMOS resource the
+# engine writes is checked against the AMWA schemas in tests/amwa-schemas.
+boon = "0.6.1"

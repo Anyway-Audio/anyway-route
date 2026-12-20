@@ -16,18 +16,20 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyway_control_device::model::object_numbers::SUBSCRIPTION_MANAGER;
 use anyway_control_device::model::{
     oca_media_transport_application as mta, oca_subscription_manager as sm, EventId, MethodId,
-    OcaEvent, OcaEventID, OcaIODirection, OcaMediaStreamCastMode, OcaMediaStreamEndpoint,
-    OcaMediaStreamEndpointCommand as EpCommand, OcaMediaStreamEndpointState as EpState,
-    OcaMediaStreamEndpointStatus, OcaMultiMap, OcaNotificationDeliveryMode, OcaPortID,
-    OcaSecurityType, OcaStatus, PropertyId,
+    OcaCounterSet, OcaEvent, OcaEventID, OcaIODirection, OcaMediaStreamCastMode,
+    OcaMediaStreamEndpoint, OcaMediaStreamEndpointCommand as EpCommand,
+    OcaMediaStreamEndpointState as EpState, OcaMediaStreamEndpointStatus, OcaMultiMap,
+    OcaNotificationDeliveryMode, OcaPortID, OcaSecurityType, OcaStatus, PropertyId,
 };
 use anyway_control_device::ocp1::{
     decode_pdu, encode_pdu, Command, Framer, Params, Pdu, PropertyChangedRaw,
 };
-use anyway_route::core::control::adaptation::{self, Adaptation};
-use anyway_route::core::control::{self, extension, transport};
+use anyway_route::core::control::face::adaptation::{self, Adaptation};
+use anyway_route::core::control::face::transport;
+use anyway_route::core::control::{self};
 use anyway_route::core::core::{lock, Core, Shared};
 use anyway_route::core::core::{NewPatch, NewSend};
+use anyway_route::core::dropouts::Counters;
 use anyway_route::core::patch::{MapEntry, PathEntry, Subscription};
 use anyway_route::core::resolve::Fine;
 use anyway_route::core::send_state::{SendClock, SendFine, SendRules};
@@ -127,6 +129,10 @@ struct Sender {
     drops: Arc<AtomicU64>,
     /// Restart after this many ms without sending (0 = none asked).
     restart_ms: Arc<AtomicU64>,
+    /// Packets the sender itself could not send on time or at all: resyncs (its thread
+    /// stalled, as on a loaded test machine) and sends the system refused (macOS loopback
+    /// answers a burst with ENOBUFS). The engine counts those as lost too.
+    troubled: Arc<AtomicU64>,
 }
 
 impl Sender {
@@ -138,6 +144,8 @@ impl Sender {
         let to_drop = drops.clone();
         let restart_ms = Arc::new(AtomicU64::new(0));
         let to_restart = restart_ms.clone();
+        let troubled = Arc::new(AtomicU64::new(0));
+        let to_trouble = troubled.clone();
         let mut config = SendConfig::new(name, 2);
         config.destination = Some(group);
         config.port = port;
@@ -162,7 +170,10 @@ impl Sender {
                     std::thread::sleep(Duration::from_millis(pause));
                     session = open(config.clone());
                 }
-                session.send_next(&mut tone);
+                let sent = session.send_next(&mut tone);
+                if sent.resynced || sent.failed {
+                    to_trouble.fetch_add(1, Ordering::Relaxed);
+                }
             }
         });
         let stream = rx.recv().expect("the sender started");
@@ -172,6 +183,7 @@ impl Sender {
             stream,
             drops,
             restart_ms,
+            troubled,
         }
     }
 
@@ -680,7 +692,6 @@ struct Served {
     server: tokio::task::JoinHandle<io::Result<()>>,
     addr: SocketAddr,
     transport: u32,
-    extension: u32,
     sink: TestSink,
     _dns: Option<UdpSocket>,
 }
@@ -709,11 +720,10 @@ fn serve_with(
 ) -> Served {
     let clock = Clock::new();
     let face = control::build(core.clone(), Arc::new(move || clock.now()));
-    let transport = face.transport.ono();
-    let extension = face.extension.ono();
+    let transport = face.objects.transport.ono();
     let local = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let (server, notify) = rt
-        .block_on(control::serve(face, core.clone(), local))
+        .block_on(control::serve(face, local))
         .expect("the face binds");
     let addr = server.local_addr();
     let server = rt.spawn(server.run());
@@ -735,7 +745,6 @@ fn serve_with(
         server,
         addr,
         transport,
-        extension,
         sink,
         _dns: None,
     }
@@ -1928,12 +1937,12 @@ fn a_new_store_sends_the_default_stream_at_once() {
         let core = lock(&migrated);
         assert!(core.patch().sends.is_empty(), "a send was made");
         assert!(core.send_state(2).is_none() && core.send_state(1).is_none());
-        assert_eq!(core.patch().version, 2);
+        assert_eq!(core.patch().version, 3);
     }
     engine.stop();
     let saved = std::fs::read_to_string(old.0.join("patch.toml")).unwrap();
     assert!(
-        saved.contains("version = 2") && !saved.contains("[[send]]"),
+        saved.contains("version = 3") && !saved.contains("[[send]]"),
         "{saved}"
     );
 }
@@ -1992,6 +2001,8 @@ struct Receiving {
     controller: Controller,
     card: Card,
     core: Shared,
+    /// The endpoint's counter set as last read over AES70 (`counters`).
+    over_aes70: Vec<u64>,
     _dir: Dir,
     _rt: tokio::runtime::Runtime,
 }
@@ -2025,6 +2036,7 @@ impl Receiving {
             controller,
             card,
             core,
+            over_aes70: Vec::new(),
             _dir: dir,
             _rt: rt,
         }
@@ -2037,15 +2049,40 @@ impl Receiving {
             .collect()
     }
 
-    /// Subscription 1's counts, as GetCounters answers over AES70.
-    fn counters(&mut self) -> extension::CounterEntry {
-        let (entries,): (Vec<extension::CounterEntry>,) = self
+    /// Subscription 1's counts, as the engine keeps them; and over AES70, its endpoint's
+    /// standard counter set (the device core withdrew GetCounters), whose values are checked
+    /// against the receiver's counters the engine holds (which only rise: read before and after).
+    fn counters(&mut self) -> Counters {
+        let before = lock(&self.core).state(1).expect("subscription 1").counters;
+        let (set,): (OcaCounterSet,) = self
             .controller
-            .call(self.served.extension, extension::GET_COUNTERS, &())
+            .call(
+                self.served.transport,
+                mta::GET_ENDPOINT_COUNTER_SET,
+                &(1u32,),
+            )
             .unwrap();
-        entries
-            .into_iter()
-            .find(|e| e.endpoint == 1)
+        let after = lock(&self.core).state(1).expect("subscription 1").counters;
+        let roles: Vec<&str> = set.counters.iter().map(|c| c.role.as_str()).collect();
+        assert_eq!(
+            roles,
+            ["Lost packets", "Late packets", "Gaps played", "Resyncs"],
+            "{set:?}"
+        );
+        for (i, c) in set.counters.iter().enumerate() {
+            assert_eq!(c.id, i as u16 + 1);
+            assert!(
+                (before[i]..=after[i]).contains(&c.value),
+                "counter {}: {} over AES70, {} to {} held: {set:?}",
+                c.role,
+                c.value,
+                before[i],
+                after[i]
+            );
+        }
+        self.over_aes70 = set.counters.iter().map(|c| c.value).collect();
+        lock(&self.core)
+            .counters(1)
             .expect("subscription 1 counted")
     }
 }
@@ -2060,8 +2097,12 @@ fn packets_ms(stream: &StreamInfo, packets: u64) -> u64 {
 struct Outcome {
     stream: StreamInfo,
     said: Vec<String>,
-    counted: extension::CounterEntry,
+    counted: Counters,
+    /// Lost packets, late packets, gaps played and resyncs, read over AES70.
+    over_aes70: Vec<u64>,
     trouble_unix_ms: u64,
+    /// Resyncs and refused sends of the sender (see Sender::troubled) over the whole run.
+    sender_troubled: u64,
 }
 
 /// How long after `done` holds the engine is watched for a line more: a dropout's line is said
@@ -2104,7 +2145,9 @@ fn after(
         stream: sender.stream.clone(),
         said: engine.dropouts(),
         counted,
+        over_aes70: engine.over_aes70.clone(),
         trouble_unix_ms,
+        sender_troubled: sender.troubled.load(Ordering::Relaxed),
     })
 }
 
@@ -2197,26 +2240,50 @@ fn assert_one_line(out: &Outcome, ms: std::ops::RangeInclusive<u64>, pattern: &s
 }
 
 #[test]
-fn a_known_loss_is_said_exactly_in_the_history_and_by_get_counters() {
+fn a_known_loss_is_said_exactly_in_the_history_and_by_the_counter_set() {
     let group = Ipv4Addr::new(239, 69, 252, 30);
     let Some(out) = lose_packets("known loss", group, 5150, 300, true) else {
         return;
     };
+    // Exactly the 300 packets dropped, unless the sender itself stalled (a resync, which skips
+    // every packet due meanwhile) or was refused a send during the run: a loaded macOS runner
+    // once lost 123 more next to the gap. Those are lost on the loopback too, and the engine
+    // rightly counts them. The history line, the counters and AES70 must then still say one
+    // and the same loss, of at least 300.
+    let lost = out.counted.since_start.lost;
+    if out.sender_troubled == 0 {
+        assert_eq!(lost, 300, "{:?}", out.said);
+    } else {
+        assert!(
+            lost >= 300,
+            "lost {lost}, the sender troubled {}: {:?}",
+            out.sender_troubled,
+            out.said
+        );
+    }
     let line = assert_one_line(
         &out,
-        300..=300,
-        "dropout: {len} without audio from {at}, 300 packets lost",
+        lost..=lost,
+        &format!("dropout: {{len}} without audio from {{at}}, {lost} packets lost"),
     );
-    assert_eq!(
-        out.said[0],
-        format!(
-            "dropout: 300 ms without audio from {}, 300 packets lost",
-            line.at
-        )
-    );
-    assert_eq!(out.counted.since_start.lost, 300, "{:?}", out.counted);
-    assert_eq!(out.counted.since_receiving.lost, 300, "{:?}", out.counted);
+    if lost == 300 {
+        assert_eq!(
+            out.said[0],
+            format!(
+                "dropout: 300 ms without audio from {}, 300 packets lost",
+                line.at
+            )
+        );
+    }
+    assert_eq!(out.counted.since_receiving.lost, lost, "{:?}", out.counted);
     assert_eq!(out.counted.since_start.dropouts, 1, "{:?}", out.counted);
+    // Over AES70, the endpoint's counter set says the same loss, and no resync.
+    assert_eq!(
+        out.over_aes70[0], lost,
+        "lost packets: {:?}",
+        out.over_aes70
+    );
+    assert_eq!(out.over_aes70[3], 0, "resyncs: {:?}", out.over_aes70);
 }
 
 // The dropout rule on loopback (docs/aes70.md, "Dropouts in the history"): gaps of 10 ms,
@@ -2523,4 +2590,34 @@ fn a_second_path_announced_at_a_new_group_is_followed_and_stored() {
         std::fs::read_to_string(&file).is_ok_and(|t| t.contains("239.69.252.43"))
     });
     served.engine.stop();
+}
+
+/// The watchdog's view: the pass goes round many times a second while the engine runs, and the
+/// thread is marked ended once it is stopped.
+#[test]
+fn the_heartbeat_is_fresh_while_running_and_the_thread_is_marked_ended_at_stop() {
+    let dir = Dir::new("heartbeat");
+    let core = dir.core(true);
+    let sink = TestSink::new(OUTPUTS, RATE);
+    let (_dns, lookup) = silent_dns();
+    let interface = Ipv4Addr::LOCALHOST;
+    let engine = Engine::start(
+        core.clone(),
+        Runner::new(interface, opener(&sink)),
+        no_sends(interface),
+        options(interface, lookup),
+        Box::new(|| {}),
+    )
+    .expect("the engine starts");
+    let beat = engine.heartbeat();
+    // Longer than the beat's age may be at the end: it went round after the start.
+    std::thread::sleep(Duration::from_millis(2_500));
+    assert!(beat.alive());
+    assert!(
+        beat.age_ms() < 2_000,
+        "the pass last went round {} ms ago",
+        beat.age_ms()
+    );
+    engine.stop();
+    assert!(!beat.alive(), "the thread ended");
 }

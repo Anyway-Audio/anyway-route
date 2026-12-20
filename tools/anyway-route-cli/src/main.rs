@@ -3,6 +3,7 @@
 
 //! The anyway-route program.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::{Path, PathBuf};
@@ -12,12 +13,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use anyway_control_net::device::ListenerKind;
+#[cfg(test)]
+use anyway_control_net::web::OriginPolicy;
+use anyway_control_net::web::{OriginList, SdpSource, WebOptions};
 use anyway_route::core::control;
 use anyway_route::core::core::{lock, Core, NewPatch, Shared};
+use anyway_route::core::patch::Patch;
 use anyway_route::core::resolve::RETRY_MS;
 use anyway_route::core::send_state::{SendClock, SendRules};
 use anyway_route::core::store::{
-    adopt_legacy_patch, default_path, legacy_default_path, Loaded, Store,
+    adopt_legacy_patch, default_path, legacy_default_path, Loaded, Mode, Store,
 };
 use anyway_route::engine::{Clock, Engine, EngineOptions};
 use anyway_route::runner::{Runner, SinkOpener};
@@ -26,6 +32,16 @@ use anyway_route::sink::{DeviceSink, Sink};
 use anyway_route::source::{DeviceSource, SoundSource, SourceOpener};
 use anyway_stream::browse::Lookup;
 use clap::{Args, Parser, Subcommand};
+
+mod claim;
+mod dnssd;
+mod interface;
+mod metrics;
+mod nmos;
+mod page;
+mod supervise;
+
+use interface::InterfaceArg;
 
 /// Where this program's source is: AGPL-3.0-or-later section 13 asks that
 /// users who control it over a network are offered the source of the version
@@ -52,23 +68,45 @@ const SOURCE: &str = source_url!();
     )
 )]
 struct Cli {
+    /// None: `run` with every option at its default (the program started with no arguments).
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Runs the engine and its AES70 server until Ctrl-C
-    Run(Run),
+    /// Runs the engine and its AES70 server until Ctrl-C (what the program does when given no
+    /// command)
+    Run(Box<Run>),
     /// Lists the output and input devices
     Devices,
 }
 
 #[derive(Args)]
 struct Run {
-    /// The address of the network interface that carries the audio; AES70 listens on it too
-    #[arg(long)]
-    interface: Ipv4Addr,
+    /// The network interface that carries the audio, by its IPv4 address or its name (as the
+    /// system lists it: `eth0`, `en0`, `Ethernet`); AES70 listens on it too. By name, the
+    /// engine takes the interface's address and follows it when it changes (a DHCP renewal, a
+    /// link-local fallback), starting again on the new one. `auto` (the default): the program
+    /// chooses one at start (a wired one first, then the one the default route leaves by; never
+    /// a container's, a VPN's or loopback), says which, and follows it by its name
+    #[arg(long, value_parser = interface::parse, default_value = "auto")]
+    interface: InterfaceArg,
+    /// At start, wait this long for the --interface address to be there (a machine starting
+    /// before its network), saying so once, instead of failing at once; then the program ends
+    /// with an error, for a supervisor to start it again. Not given: wait with no end, looking
+    /// at longer and longer intervals (up to 10 s), and start the moment the address is there.
+    /// 0: do not wait
+    #[arg(long, value_name = "SECONDS")]
+    wait_interface: Option<u64>,
+    /// For tests: the machine's interfaces are read from this file (a name and an IPv4 address
+    /// on each line), read again at each look, in place of the system's list.
+    #[arg(long, value_name = "FILE", hide = true)]
+    interfaces_from: Option<PathBuf>,
+    /// End the program (status 70) when the engine's pass, or the loop that serves AES70, has
+    /// not gone round for this long, so that a supervisor starts it again. 0: no watchdog
+    #[arg(long, value_name = "SECONDS", default_value_t = 30)]
+    watchdog: u64,
     /// The address of the network interface a subscription's second path (SMPTE ST 2022-7)
     /// comes in on, normally on a second network; the --interface address when not given. Not
     /// saved: only for this run
@@ -100,23 +138,332 @@ struct Run {
     #[arg(long)]
     no_serve: bool,
     /// The patch file (the default place for this system when not given)
-    #[arg(long)]
+    #[arg(long, conflicts_with = "state_dir")]
     patch: Option<PathBuf>,
+    /// The folder for the engine's state: the patch file (`patch.toml`), its previous copy and
+    /// its lock. In place of --patch
+    #[arg(long, value_name = "DIR")]
+    state_dir: Option<PathBuf>,
+    /// The folder for the history log (`patch.log`), a RAM disk on a small device, say [default:
+    /// beside the patch file; none with --read-only or --pinned]
+    #[arg(long, value_name = "DIR")]
+    log_dir: Option<PathBuf>,
+    /// Write nothing beside the patch file: changes are made and used, but kept in memory only,
+    /// and lost at a restart (said on the page as an alert)
+    #[arg(long, conflicts_with = "pinned")]
+    read_only: bool,
+    /// The patch file decides: changes from controllers are refused (answered Locked), and
+    /// nothing is written beside it. The file must be there
+    #[arg(long)]
+    pinned: bool,
     /// The AES70 port
     #[arg(long, default_value_t = 65000)]
     port: u16,
-    /// The engine's name, for a new patch
-    #[arg(long, default_value = "Anyway Route engine")]
-    name: String,
+    /// Serve the routing page, and AES70 over WebSocket, on this port of the --interface
+    /// address (to the local network only) [default: 8080; taken, the engine goes on without
+    /// the page]
+    #[arg(long, conflicts_with = "no_web")]
+    web: Option<u16>,
+    /// Serve no routing page, and no AES70 over WebSocket for the engines' own pages
+    #[arg(long)]
+    no_web: bool,
+    /// Serve AES70 over WebSocket for every controller (the device core's listener, announced
+    /// as `_ocaws._tcp`) on this port of the --interface address (to the local network only)
+    /// [default: 65001; taken, the engine goes on without it]
+    #[arg(long, value_name = "PORT")]
+    ws_port: Option<u16>,
+    /// Serve the routing page's files from this folder (read once, at start), not the page
+    /// built into the program
+    #[arg(long, conflicts_with = "no_web")]
+    page: Option<PathBuf>,
+    /// Also let this page's origin (`http://host[:port]`) open the WebSocket, as an engine's
+    /// page found by DNS-SD would: for a page DNS-SD does not find (on loopback, say, or with
+    /// --no-announce). May be given more than once. Not saved: only for this run
+    #[arg(long, value_name = "ORIGIN", value_parser = allowed_page, conflicts_with = "no_web")]
+    allow_page: Vec<String>,
+    /// Serve the engine's metrics in the Prometheus text format at /metrics on this port of the
+    /// --interface address: read-only, to the local network only. Not served when not given
+    #[arg(long, value_name = "PORT")]
+    metrics: Option<u16>,
+    /// Also give the stream names and the PTP leader's clock identity in the metrics (left out
+    /// by default: they may carry private names and hardware addresses)
+    #[arg(long, requires = "metrics")]
+    metrics_names: bool,
+    /// Serve the engine as an AMWA NMOS node on this port of the --interface address (3212
+    /// when no port is given): the IS-04 v1.3 Node API, registration with an NMOS registry
+    /// (found by multicast DNS, or given with --nmos-registry), peer-to-peer advertisement
+    /// while none is found. Off unless given. No TLS and no authorization: to the local
+    /// network only (see docs/nmos.md)
+    #[arg(long, value_name = "PORT", num_args = 0..=1, default_missing_value = "3212")]
+    nmos: Option<u16>,
+    /// Let NMOS controllers and registries on this prefix (a.b.c.d/len) in, beyond loopback
+    /// and the local subnets. May be given more than once
+    #[arg(long, value_name = "PREFIX", requires = "nmos", value_parser = nmos::parse_prefix)]
+    nmos_allow: Vec<anyway_control_net::device::IpPrefix>,
+    /// Let the browser page of this origin (`http://host[:port]`) use the NMOS APIs; * lets
+    /// every page in (warned at start). None by default: controllers that are not browsers are
+    /// not affected. May be given more than once
+    #[arg(long, value_name = "ORIGIN", requires = "nmos", value_parser = nmos::parse_origin)]
+    nmos_allow_origin: Vec<String>,
+    /// Register with the NMOS registry at this address (IP:PORT), before any found by DNS-SD.
+    /// May be given more than once
+    #[arg(long, value_name = "ADDRESS", requires = "nmos", value_parser = nmos::parse_registry)]
+    nmos_registry: Vec<SocketAddr>,
+    /// Also use NMOS registries that announce a development priority (pri 100 and over)
+    #[arg(long, requires = "nmos")]
+    nmos_dev: bool,
+    /// Do not announce the engine by DNS-SD (multicast DNS), nor browse for the other AES70
+    /// devices on the network (nor, with --nmos, for NMOS registries)
+    #[arg(long)]
+    no_announce: bool,
+    /// The engine's name, for a new patch [default: the computer's name, as the default send's]
+    #[arg(long)]
+    name: Option<String>,
     /// Look for streams by asking this DNS server (ip:port), not with multicast
     #[arg(long, requires = "dns_domain")]
     dns_server: Option<SocketAddrV4>,
     /// The domain whose sessions the DNS server lists
     #[arg(long, requires = "dns_server")]
     dns_domain: Option<String>,
+    /// The `--page` folder's files, once read.
+    #[arg(skip)]
+    page_loaded: std::cell::OnceCell<Result<page::Loaded, String>>,
+}
+
+/// An origin given to --allow-page, as the web listener's list takes it (`http://host[:port]`,
+/// no path; anyway-control-net's `OriginList` rule).
+fn allowed_page(text: &str) -> Result<String, String> {
+    OriginList::new()
+        .insert(text)
+        .map(|_| text.to_string())
+        .map_err(|e| format!("not an origin a page has (http://host[:port]): {e}"))
+}
+
+/// The host of an origin `--allow-page` took (`http://host[:port]`), as the device core's
+/// listener allows a host: a name, an IPv4 literal, or an IPv6 literal in brackets.
+fn origin_host(origin: &str) -> Option<String> {
+    let rest = origin.strip_prefix("http://").unwrap_or(origin);
+    let rest = rest.split('/').next()?;
+    let host = if rest.starts_with('[') {
+        &rest[..=rest.find(']')?]
+    } else {
+        rest.split(':').next()?
+    };
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
+/// The lines said at start for the --allow-page origins: one each, with a warning when its
+/// host is not of the local network by the web listener's `Host` rule.
+fn allow_page_lines(allowed: &[String]) -> Vec<String> {
+    allowed
+        .iter()
+        .map(|o| {
+            let line = format!("web: also letting in pages from {o} (--allow-page)");
+            if dnssd::origin_host_is_local(o) {
+                line
+            } else {
+                format!(
+                    "{line}; warning: its host is not on the local network, so a page served \
+                     there (from the internet, say) can control this engine"
+                )
+            }
+        })
+        .collect()
+}
+
+/// The most origins of engine pages the web listener lets in: the known ones (`known_origins`,
+/// three) and, for 84 engines found, their three forms each (address, host, computer name). The
+/// page itself opens at most 64.
+const ORIGIN_LIMIT: usize = 256;
+
+/// The origins let in whatever DNS-SD finds, first in the list: `anyway.local` on port 8080
+/// while it is `held` (by this engine, or by an engine found that announces itself as its
+/// holder: the page under that name, served by that engine, opens this engine by address), and
+/// this engine's own page by address and by the computer's name, on the port `web` is bound to.
+fn known_origins(web: SocketAddr, host: Option<&str>, held: bool) -> Vec<String> {
+    let mut known = Vec::new();
+    if held {
+        known.push(format!("http://{}:{}", claim::NAME, claim::PORT));
+    }
+    if !web.ip().is_unspecified() {
+        known.push(format!("http://{web}"));
+    }
+    if let Some(host) = host {
+        known.push(format!("http://{host}.local:{}", web.port()));
+    }
+    known
+}
+
+/// Sets the web listener's list of the pages let in: the known origins first, then those of the
+/// engines found, in one `set_lossy`. Returns what is to be said: each origin left out, in
+/// words (the list full, or not an origin), and each name skipped as not ASCII.
+fn set_origins(list: &OriginList, known: &[String], found: &dnssd::Origins) -> Vec<String> {
+    let refused = list.set_lossy(known.iter().chain(&found.list));
+    let mut said = Vec::new();
+    let full: Vec<&str> = refused
+        .iter()
+        .filter(|r| r.list_full())
+        .map(|r| r.text())
+        .collect();
+    if !full.is_empty() {
+        said.push(format!(
+            "web: the list of engine pages let in is full ({}); left out: {}",
+            list.limit().unwrap_or(0),
+            full.join(", ")
+        ));
+    }
+    for r in refused.iter().filter(|r| !r.list_full()) {
+        said.push(format!(
+            "web: not an origin of a page, left out: {:?}",
+            r.text()
+        ));
+    }
+    for name in &found.skipped {
+        said.push(format!(
+            "web: a name that is not ASCII is left out (no IDNA conversion): {name}"
+        ));
+    }
+    for origin in &found.refused {
+        said.push(format!("{OFF_NETWORK}{origin}"));
+    }
+    said
+}
+
+/// How a page found off the local network is said (then the origin, and whose).
+const OFF_NETWORK: &str = "web: not on the local network, left out: ";
+
+/// The web listener's list of the pages let in, kept from what it is built of: the port the
+/// listener is bound to (set again when the server starts again), whether `anyway.local` is
+/// held, and the origins DNS-SD found. Each change sets the list again (`set_origins`) and
+/// returns what is to be said: a page off the local network once, the rest when it changes.
+struct Admit {
+    list: OriginList,
+    host: Option<String>,
+    web: Option<SocketAddr>,
+    held: bool,
+    /// The origins given to --allow-page, after the known ones.
+    allowed: Vec<String>,
+    found: dnssd::Origins,
+    last: Vec<String>,
+    said_off_network: BTreeSet<String>,
+}
+
+impl Admit {
+    fn new(list: OriginList, host: Option<String>, allowed: Vec<String>) -> Admit {
+        Admit {
+            list,
+            host,
+            allowed,
+            web: None,
+            held: false,
+            found: dnssd::Origins::default(),
+            last: Vec::new(),
+            said_off_network: BTreeSet::new(),
+        }
+    }
+
+    fn set_web(&mut self, web: Option<SocketAddr>) -> Vec<String> {
+        self.web = web;
+        self.update()
+    }
+
+    fn set_anyway_local(&mut self, held: bool) -> Vec<String> {
+        self.held = held;
+        self.update()
+    }
+
+    fn set_found(&mut self, found: dnssd::Origins) -> Vec<String> {
+        self.found = found;
+        self.update()
+    }
+
+    fn update(&mut self) -> Vec<String> {
+        let mut known = self
+            .web
+            .map(|web| known_origins(web, self.host.as_deref(), self.held))
+            .unwrap_or_default();
+        known.extend(self.allowed.iter().cloned());
+        let (off, rest): (Vec<String>, Vec<String>) = set_origins(&self.list, &known, &self.found)
+            .into_iter()
+            .partition(|l| l.starts_with(OFF_NETWORK));
+        let mut said: Vec<String> = off
+            .into_iter()
+            .filter(|l| self.said_off_network.insert(l.clone()))
+            .collect();
+        if rest != self.last {
+            said.splice(0..0, rest.iter().cloned());
+            self.last = rest;
+        }
+        said
+    }
+}
+
+fn lock_admit(admit: &Mutex<Admit>) -> std::sync::MutexGuard<'_, Admit> {
+    admit.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The port the routing page is served on when `--web` does not say.
+const DEFAULT_WEB_PORT: u16 = 8080;
+
+/// Where the engine keeps its state, and what it may write there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Storage {
+    patch: PathBuf,
+    /// The history log; None for none.
+    log: Option<PathBuf>,
+    mode: Mode,
 }
 
 impl Run {
+    /// What the store may write: `--read-only`, `--pinned`, or everything.
+    fn mode(&self) -> Mode {
+        if self.pinned {
+            Mode::Pinned
+        } else if self.read_only {
+            Mode::ReadOnly
+        } else {
+            Mode::Normal
+        }
+    }
+
+    /// The patch file and the history log: `--patch`, else `--state-dir`'s `patch.toml`, else
+    /// `default`; the log in `--log-dir`, else beside the patch file, except in a mode that
+    /// writes nothing.
+    fn storage(&self, default: impl FnOnce() -> PathBuf) -> Storage {
+        let patch = match (&self.patch, &self.state_dir) {
+            (Some(p), _) => p.clone(),
+            (None, Some(d)) => d.join("patch.toml"),
+            (None, None) => default(),
+        };
+        let mode = self.mode();
+        let log = match &self.log_dir {
+            Some(d) => Some(d.join("patch.log")),
+            None if mode == Mode::Normal => Some(log_path(&patch)),
+            None => None,
+        };
+        Storage { patch, log, mode }
+    }
+
+    /// The watchdog's limit; None for `--watchdog 0`.
+    fn watchdog_limit(&self) -> Option<Duration> {
+        (self.watchdog > 0).then(|| Duration::from_secs(self.watchdog))
+    }
+
+    /// The web listener's port: `--web`, else [`DEFAULT_WEB_PORT`]; none with `--no-web`.
+    fn web_port(&self) -> Option<u16> {
+        (!self.no_web).then(|| self.web.unwrap_or(DEFAULT_WEB_PORT))
+    }
+
+    /// The port was not asked for: when it is taken, the engine goes on without the page.
+    fn web_is_default(&self) -> bool {
+        self.web.is_none()
+    }
+
+    /// The device core's WebSocket port: `--ws-port`, else 65001.
+    fn ws_port(&self) -> u16 {
+        self.ws_port.unwrap_or(control::CORE_WEB_PORT)
+    }
+
     /// The send machine's start options.
     fn send_rules(&self) -> SendRules {
         SendRules {
@@ -129,6 +476,52 @@ impl Run {
                 }
             },
         }
+    }
+
+    /// The web listener's options for `files`: anyway-control-net's rules, and for the pages
+    /// that may open the WebSocket, this engine's own and those whose origins are in `list`
+    /// (`OriginPolicy::Listed`): the pages of the engines found by DNS-SD, kept up to date as
+    /// they come and go (`set_origins`). See docs/aes70.md, "Connecting".
+    fn web_options(
+        files: &'static [anyway_control_net::web::File],
+        list: &OriginList,
+    ) -> WebOptions {
+        WebOptions::new(files).listed(list.clone())
+    }
+
+    /// The page's files and the start lines that say what they are: the page built into the
+    /// program, or with `--page` the folder's; nothing with `--no-web`.
+    fn page(&self, list: &OriginList) -> Result<(Option<WebOptions>, Vec<String>), String> {
+        if self.web_port().is_none() {
+            let said = "web: off (--no-web): no routing page";
+            return Ok((None, vec![said.to_string()]));
+        }
+        let Some(dir) = &self.page else {
+            let said = "page: the routing page built into this program";
+            return Ok((
+                Some(Run::web_options(&page::EMBEDDED, list)),
+                vec![said.to_string()],
+            ));
+        };
+        // Read once for the program: an engine started again on a new address serves the
+        // same files, and the folder's bytes (kept for the program's life) are not read again.
+        let loaded = self
+            .page_loaded
+            .get_or_init(|| page::load(dir))
+            .as_ref()
+            .map_err(|e| format!("--page: {e}"))?;
+        let mut lines = vec![format!(
+            "page: {} files from {}",
+            loaded.files.len(),
+            dir.display()
+        )];
+        lines.extend(
+            loaded
+                .left_out
+                .iter()
+                .map(|l| format!("page: left out {l}")),
+        );
+        Ok((Some(Run::web_options(loaded.files, list)), lines))
     }
 
     fn lookup(&self) -> Lookup {
@@ -236,6 +629,82 @@ fn send_name() -> String {
     computer_name(name.as_deref(), kind)
 }
 
+/// The system's host name, as the system's own multicast DNS responder (Avahi, mDNSResponder,
+/// Windows) answers for it in `.local`: on Linux the kernel's host name, on macOS its local
+/// host name (`scutil --get LocalHostName`), on Windows its own DNS host name
+/// (`GetComputerNameExW` with `ComputerNamePhysicalDnsHostname`; `COMPUTERNAME` is the NetBIOS
+/// name, cut to 15 characters and in upper case).
+fn host_name() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    return std::fs::read_to_string("/proc/sys/kernel/hostname").ok();
+    #[cfg(target_os = "macos")]
+    return std::process::Command::new("scutil")
+        .args(["--get", "LocalHostName"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok());
+    #[cfg(windows)]
+    return windows_dns_host_name();
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    None
+}
+
+/// The computer's own DNS host name (its first label, without the domain; on a cluster node
+/// the node's, not the cluster virtual server's), by
+/// `GetComputerNameExW(ComputerNamePhysicalDnsHostname, ..)`: asked once with no buffer for the
+/// size (which counts the terminating null), then into a buffer of that size (the size is then
+/// the characters copied, without the null).
+#[cfg(windows)]
+fn windows_dns_host_name() -> Option<String> {
+    use windows_sys::Win32::System::SystemInformation::{
+        ComputerNamePhysicalDnsHostname, GetComputerNameExW,
+    };
+    let mut size: u32 = 0;
+    // SAFETY: a null buffer with a size of 0 is how the size needed is asked for; `size` is a
+    // valid u32 for the call to write.
+    unsafe {
+        GetComputerNameExW(
+            ComputerNamePhysicalDnsHostname,
+            std::ptr::null_mut(),
+            &mut size,
+        )
+    };
+    if size == 0 {
+        return None;
+    }
+    let mut buffer = vec![0u16; size as usize];
+    // SAFETY: `buffer` holds `size` u16s, the size the call is told.
+    let ok = unsafe {
+        GetComputerNameExW(
+            ComputerNamePhysicalDnsHostname,
+            buffer.as_mut_ptr(),
+            &mut size,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    buffer.truncate(size as usize);
+    String::from_utf16(&buffer).ok()
+}
+
+/// The first label of a host name, in lower case, when it can be a `.local` name as written
+/// (letters, digits and inner hyphens, at most 63 bytes); None otherwise, and the page's link
+/// is given by address only.
+fn local_name(raw: Option<&str>) -> Option<String> {
+    let label = raw?.trim().split('.').next()?.to_ascii_lowercase();
+    let plain = label
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    let ok = !label.is_empty()
+        && label.len() <= 63
+        && plain
+        && !label.starts_with('-')
+        && !label.ends_with('-');
+    ok.then_some(label)
+}
+
 /// What a system calls the computer. Each system's build makes one of the two.
 #[derive(Clone, Copy)]
 #[cfg_attr(not(test), allow(dead_code))]
@@ -288,24 +757,21 @@ fn devices() -> ExitCode {
 fn open_core(
     run: &Run,
     (device, input_device): (Option<&str>, Option<&str>),
-    store: Store,
+    (store, log): (Store, Option<&Path>),
     (sound, input): (&Result<DeviceSink, String>, &Result<DeviceSource, String>),
     clock: Clock,
 ) -> Result<Shared, String> {
-    let exists = store.path().exists();
+    // With no sound device a new patch has no outputs, and the engine runs headless (the page and
+    // control work, nothing is played): the first device opened later gives it its outputs
+    // (`Core::set_outputs`). A patch file that exists is read as it is.
     let outputs = match sound {
         Ok(sink) => (1..=sink.channels()).map(|n| format!("Out {n}")).collect(),
-        Err(e) if !exists => {
-            return Err(format!(
-            "the sound device cannot be opened ({e}), and a new patch needs it to know the outputs"
-        ))
-        }
         Err(_) => Vec::new(),
     };
     let (now_ms, unix_ms) = clock.now();
-    let log = log_path(store.path());
     let new = NewPatch {
-        name: run.name.clone(),
+        // Two engines installed with no options are told apart by their computers' names.
+        name: run.name.clone().unwrap_or_else(send_name),
         device: device.map(str::to_string),
         outputs,
         input_device: input_device.map(str::to_string),
@@ -316,7 +782,7 @@ fn open_core(
     };
     Ok(Arc::new(Mutex::new(Core::open_with(
         store,
-        Some(&log),
+        log,
         new,
         run.send_rules(),
         sound.is_ok(),
@@ -325,13 +791,41 @@ fn open_core(
     ))))
 }
 
-/// The lines that say where the patch is, what the AES70 address is and what is stored.
-fn describe_lines(core: &Shared, path: &std::path::Path, addr: SocketAddr) -> Vec<String> {
+/// The lines that say where the patch is, what the AES70 address is and what is stored; the
+/// page's link by `host`'s `.local` name first, when it is known, then by address.
+fn describe_lines(
+    core: &Shared,
+    path: &std::path::Path,
+    bound: Bound,
+    host: Option<&str>,
+) -> Vec<String> {
     let mut lines = vec![
         format!("patch file: {}", path.display()),
-        format!("AES70: {addr}"),
+        format!("AES70: {}", bound.tcp),
         format!("source (AGPL-3.0-or-later): {SOURCE}"),
     ];
+    if let Some(ws) = bound.core_web {
+        lines.push(format!(
+            "AES70 over WebSocket: ws://{ws}/ (the device core's, for every controller)"
+        ));
+    }
+    if let Some(web) = bound.web {
+        let port = web.port();
+        if let Some(host) = host {
+            lines.push(format!(
+                "web: http://{host}.local:{port}/ (the routing page, by this computer's name)"
+            ));
+        }
+        if web.ip().is_unspecified() {
+            lines.push(format!(
+                "web: on port {port} of every interface (AES70 over WebSocket there too)"
+            ));
+        } else {
+            lines.push(format!(
+                "web: http://{web}/ (the routing page by address; AES70 over WebSocket at ws://{web}/)"
+            ));
+        }
+    }
     let core = lock(core);
     for s in &core.patch().subscriptions {
         let map: Vec<String> = s
@@ -416,7 +910,7 @@ fn log_path(patch: &Path) -> PathBuf {
 /// The device the patch file names, if it can be read and names one.
 fn stored_device(patch: &Path) -> Option<String> {
     match Store::at(patch.to_path_buf()).load() {
-        Loaded::Patch(p) => p.device,
+        Loaded::Patch(p) | Loaded::Recovered(p, _) => p.device,
         Loaded::Absent | Loaded::Unreadable(_) => None,
     }
 }
@@ -424,7 +918,7 @@ fn stored_device(patch: &Path) -> Option<String> {
 /// The input device the patch file names, if it can be read and names one.
 fn stored_input_device(patch: &Path) -> Option<String> {
     match Store::at(patch.to_path_buf()).load() {
-        Loaded::Patch(p) => p.input_device,
+        Loaded::Patch(p) | Loaded::Recovered(p, _) => p.input_device,
         Loaded::Absent | Loaded::Unreadable(_) => None,
     }
 }
@@ -475,7 +969,7 @@ async fn keep_serving<F, Fut>(
     mut start: F,
     say: impl Fn(String),
     stop: Arc<AtomicBool>,
-    addr: SocketAddr,
+    addr: String,
     retry: Duration,
 ) where
     F: FnMut() -> Fut,
@@ -515,18 +1009,182 @@ async fn keep_serving<F, Fut>(
     }
 }
 
-/// Builds the control face and serves it; the engine's notices go to it through `slot`.
+/// Where the AES70 server listens: OCP.1 over TCP, and the web listener unless `--no-web`.
+#[derive(Clone)]
+struct Listening {
+    tcp: SocketAddr,
+    web: Option<(SocketAddr, WebOptions)>,
+    /// The web port was not asked for (`--web`): when it cannot be bound, the engine goes on
+    /// without it.
+    web_optional: bool,
+    /// The device core's WebSocket listener (`--ws-port`).
+    core_web: Option<SocketAddr>,
+    /// Its port was not asked for: when it cannot be bound, the engine goes on without it.
+    core_web_optional: bool,
+    /// The hosts of the --allow-page origins: its stateless rule lets in any page of the local
+    /// network, and these too.
+    core_web_hosts: Vec<String>,
+}
+
+impl Listening {
+    /// What `cannot listen on` names.
+    fn shown(&self) -> String {
+        let mut all = vec![self.tcp.to_string()];
+        all.extend(self.web.as_ref().map(|(web, _)| web.to_string()));
+        all.extend(self.core_web.map(|a| a.to_string()));
+        match all.len() {
+            1 => all.remove(0),
+            _ => {
+                let last = all.pop().unwrap_or_default();
+                format!("{} and {last}", all.join(", "))
+            }
+        }
+    }
+}
+
+/// The addresses the server got (a port 0 asked for is the system's choice).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Bound {
+    tcp: SocketAddr,
+    web: Option<SocketAddr>,
+    /// The device core's WebSocket listener.
+    core_web: Option<SocketAddr>,
+}
+
+/// The page's address for the web listener bound at `web`: the address and the port it is
+/// bound to (with `--web 0`, the port the system gave). Empty for none, and when it is bound
+/// to every interface (`--interface 0.0.0.0`): which address reaches it is not known.
+fn page_url(web: Option<SocketAddr>) -> String {
+    web.filter(|w| !w.ip().is_unspecified())
+        .map(|w| format!("http://{w}/"))
+        .unwrap_or_default()
+}
+
+/// The device core's TXT keys of this engine: its device ID and capability bits as
+/// GetDeviceInfo gives them, its state bits, and its firmware version (`major.minor.build`).
+fn anyway_keys(core: &anyway_route::core::core::Core) -> dnssd::AnywayKeys {
+    let identity = core.identity();
+    dnssd::AnywayKeys::new(
+        identity.aid,
+        identity.caps,
+        core.state_bits(),
+        control::firmware(),
+    )
+}
+
+/// Builds the control face and serves it; the engine's notices go to it through `slot`. With
+/// `dnssd`, the server's listeners are announced while it runs.
 async fn start_server(
     core: &Shared,
     clock: Clock,
-    addr: SocketAddr,
+    listening: &Listening,
     slot: &NotifySlot,
-) -> std::io::Result<(Running, SocketAddr)> {
+    dnssd: Option<&dnssd::Dnssd>,
+) -> std::io::Result<(Running, Bound)> {
     let face = control::build(core.clone(), Arc::new(move || clock.now()));
-    let (server, notify) = control::serve(face, core.clone(), addr).await?;
-    let local = server.local_addr();
-    *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(notify);
-    Ok((Box::pin(server.run()), local))
+    let sdp_core = core.clone();
+    let sdp = SdpSource::new(move |endpoint| control::send_sdp(&sdp_core, endpoint));
+    let listen = control::Listen {
+        tcp: listening.tcp,
+        web: listening.web.clone(),
+        core_web: listening.core_web.map(|addr| {
+            let options = WebOptions::device_core().with_sdp(sdp);
+            let options = listening
+                .core_web_hosts
+                .iter()
+                .fold(options, |o, host| o.allow_host(host));
+            (addr, options)
+        }),
+    };
+    let served = control::serve_on(face, listen).await?;
+    // The web listeners in the order given: the page's, then the device core's.
+    let mut webs = served
+        .server
+        .bound()
+        .iter()
+        .filter(|b| b.kind == ListenerKind::WebSocket)
+        .map(|b| b.addr);
+    let web = listening.web.as_ref().and_then(|_| webs.next());
+    let core_web = listening.core_web.and_then(|_| webs.next());
+    let bound = Bound {
+        tcp: served.server.local_addr(),
+        web,
+        core_web,
+    };
+    // The extension's WebURL: the page's address as bound. Set again at each start: a server
+    // started again after it stopped may be bound to another port (--web 0), and the sessions
+    // that could have been told of it ended with the server that stopped.
+    lock(core).set_web_url(page_url(bound.web));
+    *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(served.notify);
+    // The OCP.1 TCP listener and the device core's WebSocket listener; the page's WebSocket is
+    // for the engines' own pages and is not announced.
+    let listeners: Vec<dnssd::Listener> = std::iter::once(dnssd::Listener::tcp(bound.tcp))
+        .chain(bound.core_web.map(|a| dnssd::Listener::websocket(a, None)))
+        .collect();
+    let names_core = core.clone();
+    let keys_core = core.clone();
+    let refused_core = core.clone();
+    let announcement = dnssd.map(|d| {
+        d.announce(
+            &listeners,
+            move || {
+                let name = lock(&names_core).patch().name.clone();
+                (name, control::MODEL.to_string())
+            },
+            move || anyway_keys(&lock(&keys_core)),
+            move |why| lock(&refused_core).keys_refused(clock.now().1, why),
+        )
+    });
+    let run = served.server.run();
+    Ok((
+        Box::pin(async move {
+            let ended = run.await;
+            // Withdrawn when the server stops, or when this is dropped at shutdown.
+            drop(announcement);
+            ended
+        }),
+        bound,
+    ))
+}
+
+/// The anyway.local election (see `claim`), when this engine announces itself by DNS-SD and
+/// serves the page: it stands when it serves the page on port 8080 of one address, and watches
+/// only otherwise. `held` is told whether the name is held by an engine (this one, or a holder
+/// found) each time that changes. None without DNS-SD or the page.
+fn stand_for_anyway_local(
+    core: &Shared,
+    clock: Clock,
+    dnssd: Option<&dnssd::Dnssd>,
+    listening: &Listening,
+    held: Box<dyn Fn(bool) + Send>,
+) -> Option<claim::net::Claimer> {
+    use anyway_control_discovery::net::anyway_dns::driver::{InterfaceChoice, Mdns, MdnsConfig};
+    use anyway_control_discovery::net::anyway_dns::Name;
+    let dnssd = dnssd?;
+    let (web, _) = listening.web.as_ref()?;
+    // Standing needs port 8080 of one IPv4 address; otherwise the thread only watches for a
+    // holder (whose page may open this engine).
+    let address = match web.ip() {
+        std::net::IpAddr::V4(a) if web.port() == claim::PORT && !a.is_unspecified() => Some(a),
+        _ => None,
+    };
+    let name_core = core.clone();
+    let say_core = core.clone();
+    Some(claim::net::start(claim::net::Setup {
+        main: dnssd.engine.mdns().clone(),
+        stand: address.is_some(),
+        start_claim: Box::new(move || {
+            let address = address.ok_or_else(|| std::io::Error::other("not standing"))?;
+            let mut config = MdnsConfig::default();
+            config.host = Some(Name::new(claim::NAME).map_err(std::io::Error::other)?);
+            config.interfaces = InterfaceChoice::Addresses(vec![address]);
+            Mdns::start(config)
+        }),
+        name: Box::new(move || lock(&name_core).patch().name.clone()),
+        say: Box::new(move |line| lock(&say_core).say(clock.now().1, 0, line)),
+        held,
+        port: claim::PORT,
+    }))
 }
 
 /// Where the engine's "notices wait" goes: the AES70 server serving now.
@@ -536,19 +1194,63 @@ type NotifySlot = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
 /// lines, then (once the address is known) the patch file and address lines, then the history
 /// made so far; a patch that could not be read goes to `err` first. When the bind fails, the
 /// same is said without the address lines, and then the failure is returned: the history is
-/// never lost to it. Returns the server and the last history sequence number said.
+/// never lost to it. Returns the server, the last history sequence number said, and the
+/// addresses bound.
+///
+/// A web port not asked for (`listening.web_optional`) that cannot be bound is said, and the
+/// server is bound without it; `listening` is left so, for the restarts.
+#[allow(clippy::too_many_arguments)]
 async fn bind_and_report(
     core: &Shared,
     clock: Clock,
-    addr: SocketAddr,
+    listening: &mut Listening,
     path: &std::path::Path,
     mut described: Vec<String>,
-    slot: &NotifySlot,
+    (slot, dnssd): (&NotifySlot, Option<&dnssd::Dnssd>),
+    host: Option<&str>,
     (out, err): (&mut dyn std::io::Write, &mut dyn std::io::Write),
-) -> Result<(Running, u64), String> {
-    let bound = start_server(core, clock, addr, slot).await;
+) -> Result<(Running, u64, Bound), String> {
+    let mut bound = start_server(core, clock, listening, slot, dnssd).await;
+    if bound.is_err() && listening.core_web_optional {
+        if let Some(core_web) = listening.core_web {
+            let without = Listening {
+                core_web: None,
+                ..listening.clone()
+            };
+            let again = start_server(core, clock, &without, slot, dnssd).await;
+            if again.is_ok() {
+                // Without it, the rest binds: its port was the one in the way.
+                described.push(format!(
+                    "AES70 over WebSocket: port {} of {} is taken, so the device core's WebSocket is not served (--ws-port <port> to choose another)",
+                    core_web.port(),
+                    core_web.ip()
+                ));
+                *listening = without;
+                bound = again;
+            }
+        }
+    }
+    if bound.is_err() && listening.web_optional {
+        if let Some((web, _)) = listening.web.clone() {
+            let without = Listening {
+                web: None,
+                ..listening.clone()
+            };
+            let again = start_server(core, clock, &without, slot, dnssd).await;
+            if again.is_ok() {
+                // TCP alone binds: the web port was the one in the way.
+                described.push(format!(
+                    "web: port {} of {} is taken, so the routing page is not served (--web <port> to choose another, --no-web to say none)",
+                    web.port(),
+                    web.ip()
+                ));
+                *listening = without;
+                bound = again;
+            }
+        }
+    }
     if let Ok((_, local)) = &bound {
-        described.extend(describe_lines(core, path, *local));
+        described.extend(describe_lines(core, path, *local, host));
     }
     let report = start_report(core, described);
     for line in &report.stderr {
@@ -558,8 +1260,8 @@ async fn bind_and_report(
         let _ = writeln!(out, "{line}");
     }
     match bound {
-        Ok((server, _)) => Ok((server, report.seen)),
-        Err(e) => Err(format!("cannot listen on {addr}: {e}")),
+        Ok((server, local)) => Ok((server, report.seen, local)),
+        Err(e) => Err(format!("cannot listen on {}: {e}", listening.shown())),
     }
 }
 
@@ -614,40 +1316,451 @@ fn second_interface_line(
     }
 }
 
-fn run(run: Run) -> Result<(), String> {
-    let local: Vec<Ipv4Addr> = anyway_stream::net::interfaces()
-        .into_iter()
-        .map(|(_, a)| a)
-        .collect();
-    let second_line = second_interface_line(run.second_interface, run.interface, &local)?;
-    let path = run.patch.clone().unwrap_or_else(default_path);
-    // Without --patch, a patch file kept where Cielo kept it (this program's old name) is copied
-    // to the new place once, and the old file is left alone. Said in the start lines.
-    let legacy_note = if run.patch.is_none() {
-        bring_legacy_patch_forward(&path, legacy_default_path().as_deref())
-    } else {
-        None
+/// How one engine's run ended.
+enum Ended {
+    /// Asked to stop (Ctrl-C, SIGTERM).
+    Stopped,
+    /// The named interface's address changed to this: the engine is started again on it. In
+    /// read-only mode, with the patch it held, which no file keeps.
+    Readdressed(Ipv4Addr, Option<Patch>),
+}
+
+/// What carries from one engine's run to the next, within one program.
+struct Program {
+    storage: Storage,
+    clock: Clock,
+    stop: Arc<AtomicBool>,
+    watchdog: supervise::Watchdog,
+    notify: supervise::Notify,
+    /// The start lines said once, for the first engine only (bringing the old file forward).
+    first_lines: Vec<String>,
+    /// `--interfaces-from`, for tests.
+    interfaces_from: Option<PathBuf>,
+    /// `--interface auto`: the interface was chosen by the program, which may choose again.
+    auto: bool,
+    /// Chosen again by the session that ended (auto): the interface to follow from now on.
+    rechosen: Option<String>,
+}
+
+impl Program {
+    /// The machine's interfaces and their IPv4 addresses.
+    fn interfaces(&self) -> Vec<(String, Ipv4Addr)> {
+        interfaces_listed(self.interfaces_from.as_deref())
+    }
+}
+
+/// The system's interfaces, or those listed in `from` (see `--interfaces-from`): a name and an
+/// address on each line; a line that does not read is skipped.
+fn interfaces_listed(from: Option<&Path>) -> Vec<(String, Ipv4Addr)> {
+    let Some(file) = from else {
+        return anyway_stream::net::interfaces();
     };
+    std::fs::read_to_string(file)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let (name, addr) = l.trim().split_once(' ')?;
+            Some((name.to_string(), addr.trim().parse().ok()?))
+        })
+        .collect()
+}
+
+fn run(mut run: Run) -> Result<(), String> {
+    let storage = run.storage(default_path);
+    // Without --patch or --state-dir, a patch file kept where Cielo kept it (this program's old
+    // name) is copied to the new place once, and the old file is left alone. Said in the start
+    // lines. Not in a mode that writes nothing.
+    let legacy_note =
+        if run.patch.is_none() && run.state_dir.is_none() && storage.mode == Mode::Normal {
+            bring_legacy_patch_forward(&storage.patch, legacy_default_path().as_deref())
+        } else {
+            None
+        };
+    if storage.mode == Mode::Pinned && !storage.patch.exists() {
+        let mut previous = storage.patch.as_os_str().to_owned();
+        previous.push(".previous");
+        if !Path::new(&previous).exists() {
+            return Err(format!(
+                "--pinned: there is no patch file at {} to pin",
+                storage.patch.display()
+            ));
+        }
+    }
+    let mut first_lines: Vec<String> = legacy_note.into_iter().collect();
+    if let Some(dir) = &run.log_dir {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            first_lines.push(format!(
+                "history log: the folder {} cannot be made ({e}); no log is written",
+                dir.display()
+            ));
+        }
+    }
+    match storage.mode {
+        Mode::Normal => {}
+        Mode::ReadOnly => first_lines.push(
+            "read-only (--read-only): nothing is written beside the patch file; changes are kept in memory only".to_string(),
+        ),
+        Mode::Pinned => first_lines.push(
+            "pinned (--pinned): the patch file decides; changes from controllers are refused, and nothing is written beside it".to_string(),
+        ),
+    }
     let clock = Clock::new();
-    let device = device_to_open(run.device.as_deref(), stored_device(&path).as_deref());
+    let stop = on_ctrl_c().map_err(|e| format!("cannot catch Ctrl-C: {e}"))?;
+    let notify = supervise::Notify::from_env();
+    let watchdog = supervise::Watchdog::start(run.watchdog_limit(), notify.clone(), clock)
+        .map_err(|e| format!("cannot start the watchdog: {e}"))?;
+    let mut program = Program {
+        storage,
+        clock,
+        stop,
+        watchdog,
+        notify,
+        first_lines,
+        interfaces_from: run.interfaces_from.clone(),
+        auto: run.interface == InterfaceArg::Auto,
+        rechosen: None,
+    };
+    if run.interface == InterfaceArg::Auto {
+        match choose_interface(run.wait_interface, &program)? {
+            Some(name) => run.interface = InterfaceArg::Name(name),
+            None => return Ok(()),
+        }
+    }
+    let mut address = None;
+    let mut carried = None;
+    loop {
+        let at = match address.take() {
+            Some(a) => a,
+            None => match wait_for_address(&run.interface, run.wait_interface, &program)? {
+                Some(a) => a,
+                None => return Ok(()),
+            },
+        };
+        match session(&run, &mut program, at, carried.take())? {
+            Ended::Stopped => return Ok(()),
+            Ended::Readdressed(to, patch) => {
+                if let Some(name) = program.rechosen.take() {
+                    run.interface = InterfaceArg::Name(name);
+                }
+                println!(
+                    "interface {}: its address changed from {at} to {to}; starting the engine again on it",
+                    run.interface
+                );
+                program
+                    .notify
+                    .send(&format!("STATUS=starting again on {to}"));
+                address = Some(to);
+                carried = patch;
+            }
+        }
+    }
+}
+
+/// The address the machine's default route would send from, if it has one: a UDP socket
+/// connected to an address of the documentation range (192.0.2.0/24) sends nothing, and the
+/// system gives it the source address of the route there. None with no default route.
+fn default_route_address() -> Option<Ipv4Addr> {
+    let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    match socket.local_addr().ok()? {
+        SocketAddr::V4(a) if !a.ip().is_unspecified() => Some(*a.ip()),
+        _ => None,
+    }
+}
+
+/// `--interface auto`: the name of the interface to use ([`interface::choose`]), said once;
+/// waited for as an address is (up to `wait_s` seconds, said once) when the machine has none
+/// yet. None if a stop is asked while waiting; an error once the wait is over.
+fn choose_interface(wait_s: Option<u64>, program: &Program) -> Result<Option<String>, String> {
+    let look = || {
+        interface::choose(
+            &program.interfaces(),
+            |a| anyway_stream::net::link_kind(a) == anyway_stream::net::LinkKind::Wired,
+            default_route_address(),
+        )
+    };
+    let chosen = |(name, address): (String, Ipv4Addr)| {
+        println!(
+            "interface: {name} ({address}), chosen by the program; --interface <name or address> chooses another"
+        );
+        Some(name)
+    };
+    if let Some(c) = look() {
+        return Ok(chosen(c));
+    }
+    let what = "no network interface the program would choose has an IPv4 address";
+    if wait_s == Some(0) {
+        return Err(format!("--interface auto: {what}; give --interface"));
+    }
+    match wait_s {
+        Some(s) => println!("interface: {what} yet; waiting up to {s} s for one"),
+        None => println!("interface: {what} yet; waiting for one, however long it takes"),
+    }
+    program
+        .notify
+        .send("STATUS=waiting for a network interface with an address");
+    let began = program.clock.now_ms();
+    let mut backoff = interface::Backoff::new();
+    loop {
+        let mut left = backoff.pause_ms();
+        while left > 0 && !program.stop.load(Ordering::SeqCst) {
+            let slice = left.min(250);
+            std::thread::sleep(Duration::from_millis(slice));
+            left -= slice;
+        }
+        if program.stop.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        if let Some(c) = look() {
+            return Ok(chosen(c));
+        }
+        if let Some(s) = wait_s.filter(|s| program.clock.now_ms() - began >= s * 1000) {
+            return Err(format!(
+                "--interface auto: {what} after {s} s of waiting (--wait-interface); ending, for a supervisor to start the program again"
+            ));
+        }
+    }
+}
+
+/// The address to start on: the `--interface` address when the machine holds it, or the named
+/// interface's address; waited for up to `wait_s` seconds, said once. None if a stop is asked
+/// while waiting; an error once the wait is over.
+fn wait_for_address(
+    arg: &InterfaceArg,
+    wait_s: Option<u64>,
+    program: &Program,
+) -> Result<Option<Ipv4Addr>, String> {
+    let listing = || program.interfaces();
+    if let Some(a) = interface::resolve(arg, &listing()) {
+        return Ok(Some(a));
+    }
+    let what = match arg {
+        InterfaceArg::Auto => "no interface was chosen".to_string(),
+        InterfaceArg::Address(a) => format!("the address {a} is not on this machine"),
+        InterfaceArg::Name(n) => format!("the interface {n} has no IPv4 address"),
+    };
+    if wait_s == Some(0) {
+        // As before the wait: an address is tried as given (binding it then fails, and says
+        // so); a name with no address has nothing to try.
+        return match arg {
+            InterfaceArg::Address(a) => Ok(Some(*a)),
+            InterfaceArg::Name(_) | InterfaceArg::Auto => Err(format!("--interface: {what}")),
+        };
+    }
+    match wait_s {
+        Some(s) => println!("interface: {what} yet; waiting up to {s} s for it"),
+        None => println!("interface: {what} yet; waiting for it, however long it takes"),
+    }
+    program
+        .notify
+        .send(&format!("STATUS=waiting for an address on {arg}"));
+    let began = program.clock.now_ms();
+    let mut backoff = interface::Backoff::new();
+    loop {
+        // In slices, so that a stop is heard within a quarter second however long the pause.
+        let mut left = backoff.pause_ms();
+        while left > 0 && !program.stop.load(Ordering::SeqCst) {
+            let slice = left.min(250);
+            std::thread::sleep(Duration::from_millis(slice));
+            left -= slice;
+        }
+        if program.stop.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        if let Some(a) = interface::resolve(arg, &listing()) {
+            println!(
+                "interface {arg}: {a} is there after {} s",
+                (program.clock.now_ms() - began) / 1000
+            );
+            return Ok(Some(a));
+        }
+        if let Some(s) = wait_s.filter(|s| program.clock.now_ms() - began >= s * 1000) {
+            return Err(format!(
+                "--interface: {what} after {s} s of waiting (--wait-interface); ending, for a supervisor to start the program again"
+            ));
+        }
+    }
+}
+
+/// Starts the NMOS node (`--nmos`) on `port` of `address`; says what it serves.
+async fn start_nmos(
+    run: &Run,
+    core: &Shared,
+    clock: Clock,
+    address: Ipv4Addr,
+    port: u16,
+    bound: &Bound,
+    shared_mdns: Option<nmos::Mdns>,
+) -> Result<nmos::Running, String> {
+    use anyway_route::core::nmos::{stand_in_mac, NodeInterface, NodeSettings};
+    let say: Arc<dyn Fn(String) + Send + Sync> = {
+        let core = core.clone();
+        Arc::new(move |line: String| lock(&core).say(clock.now().1, 0, line))
+    };
+    let aid = lock(core).identity().aid;
+    let listed = interfaces_listed(None);
+    let mut lines = Vec::new();
+    let mut index = 0u8;
+    let mut interface = |addr: Ipv4Addr| {
+        let name = listed
+            .iter()
+            .find(|(_, a)| *a == addr)
+            .map_or_else(|| addr.to_string(), |(n, _)| n.clone());
+        let mac = nmos::mac_of(&name).unwrap_or_else(|| {
+            lines.push(format!(
+                "NMOS: the hardware address of {name} cannot be read here: a stand-in, locally administered address is listed"
+            ));
+            // The interface's index in the last byte: two stand-ins never share a port_id.
+            let mut mac = stand_in_mac(&aid);
+            mac[5] ^= index;
+            mac
+        });
+        index += 1;
+        NodeInterface { name, mac }
+    };
+    let mut interfaces = vec![interface(address)];
+    if let Some(second) = run.second_interface.filter(|s| *s != address) {
+        interfaces.push(interface(second));
+    }
+    let hostname = host_name()
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty());
+    let settings = NodeSettings {
+        address,
+        port,
+        hostname: hostname.clone(),
+        interfaces,
+        own_clock: run.send_own_clock,
+        aes70_tcp: Some(bound.tcp.port()),
+        aes70_ws: bound.core_web.map(|a| a.port()),
+        connection_api: true,
+        second_address: run.second_interface.filter(|s| *s != address),
+    };
+    let cors = if run.nmos_allow_origin.iter().any(|o| o == "*") {
+        lines.push("NMOS: every browser page may use the NMOS APIs (--nmos-allow-origin '*'): not for production".into());
+        nmos::Cors::Any
+    } else {
+        nmos::Cors::Listed(run.nmos_allow_origin.clone())
+    };
+    for p in &run.nmos_allow {
+        lines.push(format!("NMOS: peers on {p} let in (--nmos-allow)"));
+    }
+    let options = nmos::Options {
+        allow: run.nmos_allow.clone(),
+        cors,
+        names: hostname.into_iter().collect(),
+    };
+    let edits = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let face: nmos::FaceFn = {
+        let (core, settings, edits) = (core.clone(), settings.clone(), edits.clone());
+        Arc::new(move |peer| {
+            Box::new(anyway_route::core::nmos::connection::CoreFace {
+                core: core.clone(),
+                settings: settings.clone(),
+                now: Arc::new(move || clock.now()),
+                tai: Arc::new(nmos::tai_now),
+                edits: edits.clone(),
+                who: anyway_route::core::nmos::connection::CoreFace::source(peer),
+            })
+        })
+    };
+    let start = nmos::Start {
+        edits,
+        settings,
+        options,
+        registries: run.nmos_registry.clone(),
+        development: run.nmos_dev,
+    };
+    // Multicast DNS for NMOS: the engine's own (the AES70 announcements'), so one responder
+    // runs; on loopback, which that one leaves out, or when it did not start, one of its own on
+    // the --interface only.
+    let mdns = if run.no_announce {
+        lines.push("NMOS: registries not looked for by DNS-SD, no peer-to-peer advertisement (--no-announce)".into());
+        None
+    } else if let Some(m) = shared_mdns.filter(|_| !address.is_loopback()) {
+        Some(m)
+    } else {
+        nmos::start_mdns(address)
+            .map_err(|e| lines.push(format!("NMOS: cannot start multicast DNS on {address}: {e}; only the registries given are used")))
+            .ok()
+    };
+    let running = nmos::start(core, start, mdns, face, say.clone())
+        .await
+        .map_err(|e| format!("cannot serve NMOS on {address}:{port}: {e}"))?;
+    say(format!(
+        "NMOS: node {} at http://{}/x-nmos/node/v1.3/ (IS-04 v1.3; no TLS, no authorization; to the local network only)",
+        lock_node_id(&running),
+        running.at
+    ));
+    for l in lines {
+        say(l);
+    }
+    Ok(running)
+}
+
+fn lock_node_id(r: &nmos::Running) -> String {
+    nmos::lock_node(&r.node)
+        .api
+        .resources()
+        .node
+        .core
+        .id
+        .to_string()
+}
+
+/// One engine's run on `address`, until a stop is asked or the named interface's address
+/// changes.
+fn session(
+    run: &Run,
+    program: &mut Program,
+    address: Ipv4Addr,
+    carried: Option<Patch>,
+) -> Result<Ended, String> {
+    let local: Vec<Ipv4Addr> = program.interfaces().into_iter().map(|(_, a)| a).collect();
+    let second_line = second_interface_line(run.second_interface, address, &local)?;
+    let path = program.storage.patch.clone();
+    let clock = program.clock;
+    let stop = program.stop.clone();
+    let legacy_note = std::mem::take(&mut program.first_lines);
+    let mode = program.storage.mode;
+    // The devices the patch names: the carried patch's, else the file's.
+    let (stored_output, stored_input) = match &carried {
+        Some(p) => (p.device.clone(), p.input_device.clone()),
+        None => (stored_device(&path), stored_input_device(&path)),
+    };
+    let device = device_to_open(run.device.as_deref(), stored_output.as_deref());
     let (sound, device_line) = probe(device.as_deref());
-    let input_device = device_to_open(
-        run.input_device.as_deref(),
-        stored_input_device(&path).as_deref(),
-    );
+    let input_device = device_to_open(run.input_device.as_deref(), stored_input.as_deref());
     let input = probe_input(input_device.as_deref());
+    let mut store = Store::at(path.clone()).with_mode(mode);
+    if let Some(p) = carried {
+        store = store.with_patch(p);
+    }
     let core = open_core(
-        &run,
+        run,
         (device.as_deref(), input_device.as_deref()),
-        Store::at(path.clone()),
+        (store, program.storage.log.as_deref()),
         (&sound, &input),
         clock,
     )?;
     adopt_device(&core, run.device.as_deref(), clock.now().1);
     adopt_input_device(&core, run.input_device.as_deref(), clock.now().1);
+    // The device ID, beside the patch file (written only when the store may write there).
+    let dir = path.parent().unwrap_or(std::path::Path::new("."));
+    let (aid, id_line) = anyway_route::core::ident::device_id(dir, mode == Mode::Normal);
+    let page_host = if run.web_port().is_some() {
+        1 << control::face::numbers::caps::PAGE_HOST
+    } else {
+        0
+    };
+    lock(&core).set_identity(anyway_route::core::core::Identity {
+        aid,
+        caps: control::ENGINE_CAPS | page_host,
+    });
     // What is said at start waits until the AES70 address is known, so that the lines naming
     // the devices, the patch file and the address come before the history lines.
     let mut described = Vec::new();
+    described.extend(id_line);
     described.extend(legacy_note);
     described.push(second_line);
     match (&sound, &device_line) {
@@ -659,25 +1772,143 @@ fn run(run: Run) -> Result<(), String> {
         Ok(source) => described.push(format!("input device: {}", source.description())),
         Err(e) => described.push(format!("input device: not available ({e}); trying again")),
     }
-    let stop = on_ctrl_c().map_err(|e| format!("cannot catch Ctrl-C: {e}"))?;
+    let origin_list = OriginList::with_limit(ORIGIN_LIMIT);
+    let (web, page_lines) = run.page(&origin_list)?;
+    described.extend(page_lines);
+    // Said in the history, so printed at start (with the history made so far) and kept.
+    if web.is_some() {
+        let mut c = lock(&core);
+        for line in allow_page_lines(&run.allow_page) {
+            c.say(clock.now().1, 0, line);
+        }
+    }
+    // Declared before the runtime, so dropped after it, on every way out of `run`.
+    let dnssd = if run.no_announce {
+        described.push("DNS-SD: not announced, not browsing (--no-announce)".to_string());
+        None
+    } else {
+        let say: dnssd::Say = {
+            let core = core.clone();
+            Arc::new(move |line: String| lock(&core).say(clock.now().1, 0, line))
+        };
+        match dnssd::Dnssd::start(say) {
+            Ok(d) => Some(Arc::new(d)),
+            Err(e) => {
+                described.push(format!(
+                    "DNS-SD: not announced, not browsing: cannot start multicast DNS: {e}"
+                ));
+                None
+            }
+        }
+    };
+    // The anyway.local election: stopped (its goodbye sent) after the runtime, before the
+    // Dnssd, whose multicast DNS it announces its candidacy on.
+    let mut claimer: Option<claim::net::Claimer> = None;
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
-    rt.block_on(async {
-        let addr = SocketAddr::from((run.interface, run.port));
+    let watchdog = program.watchdog.clone();
+    let sd = program.notify.clone();
+    let from = program.interfaces_from.clone();
+    let interfaces = move || interfaces_listed(from.as_deref());
+    let auto = program.auto;
+    let mut rechosen: Option<String> = None;
+    let ended = rt.block_on(async {
+        let addr = SocketAddr::from((address, run.port));
+        let mut listening = Listening {
+            tcp: addr,
+            web: web.map(|options| {
+                let port = run.web_port().unwrap_or(DEFAULT_WEB_PORT);
+                (SocketAddr::from((address, port)), options)
+            }),
+            web_optional: run.web_is_default(),
+            core_web: Some(SocketAddr::from((address, run.ws_port()))),
+            core_web_optional: run.ws_port.is_none(),
+            core_web_hosts: run.allow_page.iter().filter_map(|o| origin_host(o)).collect(),
+        };
         let slot: NotifySlot = Arc::new(Mutex::new(None));
-        let (server, mut seen) = bind_and_report(
+        let host = local_name(host_name().as_deref());
+        let (server, mut seen, bound) = bind_and_report(
             &core,
             clock,
-            addr,
+            &mut listening,
             &path,
             described,
-            &slot,
+            (&slot, dnssd.as_deref()),
+            host.as_deref(),
             (&mut std::io::stdout(), &mut std::io::stderr()),
         )
         .await?;
+        // The pages let in: this engine's own (on the port bound), anyway.local's while it is
+        // held, and the engines' as DNS-SD finds them.
+        let admit = Arc::new(Mutex::new(Admit::new(
+            origin_list.clone(),
+            host.clone(),
+            run.allow_page.clone(),
+        )));
+        let say_all: Arc<dyn Fn(Vec<String>) + Send + Sync> = {
+            let core = core.clone();
+            Arc::new(move |said: Vec<String>| {
+                let mut c = lock(&core);
+                for line in said {
+                    c.say(clock.now().1, 0, line);
+                }
+            })
+        };
+        let said = lock_admit(&admit).set_web(bound.web);
+        say_all(said);
+        let metrics = match run.metrics {
+            Some(port) => {
+                let at = SocketAddr::from((address, port));
+                let listener = metrics::bind(at)
+                    .await
+                    .map_err(|e| format!("cannot serve the metrics on {at}: {e}"))?;
+                let at = listener.local_addr().unwrap_or(at);
+                // AnywayEngine's MetricsURL, for a page's link: only an address a browser can
+                // reach.
+                if !at.ip().is_unspecified() {
+                    lock(&core).set_metrics_url(format!("http://{at}{}", metrics::PATH));
+                }
+                lock(&core).say(
+                    clock.now().1,
+                    0,
+                    format!("metrics: http://{at}{} (Prometheus text format; read-only, to the local network only)", metrics::PATH),
+                );
+                let options = anyway_route::core::metrics::Options {
+                    names: run.metrics_names,
+                };
+                Some(tokio::spawn(metrics::serve(listener, core.clone(), options)))
+            }
+            None => None,
+        };
+        let nmos = match run.nmos {
+            Some(port) => {
+                let shared = dnssd.as_ref().map(|d| d.engine.mdns().clone());
+                Some(start_nmos(run, &core, clock, address, port, &bound, shared).await?)
+            }
+            None => None,
+        };
+        let held = {
+            let (admit, say_all) = (admit.clone(), say_all.clone());
+            Box::new(move |held: bool| {
+                let said = lock_admit(&admit).set_anyway_local(held);
+                say_all(said);
+            })
+        };
+        claimer = stand_for_anyway_local(&core, clock, dnssd.as_deref(), &listening, held);
+        // The devices found, for AnywayEngine's GetDevicesFound; the engine's pass tells
+        // controllers.
+        let browsing = dnssd.as_ref().map(|d| {
+            let core = core.clone();
+            let (admit, say_all) = (admit.clone(), say_all.clone());
+            d.browse(move |found, origins| {
+                lock(&core).set_engines(clock.now().1, found);
+                let said = lock_admit(&admit).set_found(origins);
+                say_all(said);
+            })
+        });
         let notify = {
             let slot = slot.clone();
             Box::new(move || {
@@ -692,31 +1923,44 @@ fn run(run: Run) -> Result<(), String> {
                 let core = core.clone();
                 move |line: String| lock(&core).say(clock.now().1, 0, line)
             };
+            let shown = listening.shown();
+            let dnssd = dnssd.clone();
             tokio::spawn(keep_serving(
                 server,
                 move || {
-                    let (core, slot) = (core.clone(), slot.clone());
-                    async move { Ok(start_server(&core, clock, addr, &slot).await?.0) }
+                    let (core, slot, listening) = (core.clone(), slot.clone(), listening.clone());
+                    let dnssd = dnssd.clone();
+                    let (admit, say_all) = (admit.clone(), say_all.clone());
+                    async move {
+                        let (running, bound) =
+                            start_server(&core, clock, &listening, &slot, dnssd.as_deref()).await?;
+                        // Started again, perhaps on another port (--web 0).
+                        let said = lock_admit(&admit).set_web(bound.web);
+                        say_all(said);
+                        Ok(running)
+                    }
                 },
                 say,
                 stop.clone(),
-                addr,
+                shown,
                 Duration::from_millis(RETRY_MS),
             ))
         };
         let first = sound.ok();
-        let mut sends = SessionSends::new(run.interface, source_opener(input.ok(), input_device));
+        let mut sends = SessionSends::new(address, source_opener(input.ok(), input_device));
         sends.set_domain(run.domain);
-        let mut runner = Runner::new(run.interface, opener(first, device.clone()));
+        let mut runner = Runner::new(address, opener(first, device.clone()));
         runner.set_domain(run.domain);
         runner.set_may_serve(!run.no_serve);
+        // A pinned clock role is refused when no clock may serve.
+        lock(&core).set_clock_servable(!run.no_serve && !run.send_own_clock);
         runner.set_second_interface(run.second_interface);
         let engine = Engine::start(
             core.clone(),
             runner,
             Box::new(sends),
             EngineOptions {
-                interface: run.interface,
+                interface: address,
                 lookup: run.lookup(),
                 discovery: None,
                 tick_ms: 50,
@@ -726,23 +1970,119 @@ fn run(run: Run) -> Result<(), String> {
             notify,
         )
         .map_err(|e| format!("cannot start the engine: {e}"))?;
+        watchdog.arm(engine.heartbeat(), core.clone());
+        sd.send(&format!("READY=1\nSTATUS=running on {address}"));
+        // A named interface is followed; an address given is not.
+        let mut follow = match &run.interface {
+            InterfaceArg::Name(n) => Some((n.clone(), interface::Follow::new(address))),
+            // Auto was made a name before the first engine.
+            InterfaceArg::Address(_) | InterfaceArg::Auto => None,
+        };
+        let mut look_at = clock.now_ms() + interface::CHECK_MS;
+        let mut moved = None;
+        let mut rechoose = interface::Rechoose::new();
+        let wired = |a: Ipv4Addr| {
+            anyway_stream::net::link_kind(a) == anyway_stream::net::LinkKind::Wired
+        };
         while !stop.load(Ordering::SeqCst) {
             seen = print_new(&core, seen);
+            watchdog.beat();
+            if let Some((name, f)) = follow.as_mut().filter(|_| clock.now_ms() >= look_at) {
+                look_at = clock.now_ms() + interface::CHECK_MS;
+                let listing = interfaces();
+                if auto {
+                    let held = interface::pick(Some(address), &interface::addresses_of(name, &listing));
+                    let best = interface::choose(&listing, wired, default_route_address());
+                    let best_wired = best.as_ref().is_some_and(|(_, a)| wired(*a));
+                    if let Some((to_name, to)) = rechoose.look(
+                        clock.now_ms(),
+                        name,
+                        held.map(wired),
+                        best,
+                        best_wired,
+                    ) {
+                        lock(&core).say(
+                            clock.now().1,
+                            0,
+                            format!("interface: {to_name} ({to}) is a better choice than {name}; the engine starts again on it"),
+                        );
+                        rechosen = Some(to_name);
+                        moved = Some(to);
+                        break;
+                    }
+                }
+                if let Some(to) = f.look(name, &listing) {
+                    lock(&core).say(
+                        clock.now().1,
+                        0,
+                        format!("interface {name}: the address changed from {address} to {to}; the engine starts again on it"),
+                    );
+                    moved = Some(to);
+                    break;
+                }
+            }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        println!("stopping");
+        watchdog.disarm();
+        if moved.is_none() {
+            println!("stopping");
+            sd.send("STOPPING=1");
+        }
         // The engine first: it withdraws the sends and fades the sound out.
         engine.stop();
         print_new(&core, seen);
+        // The announcement is withdrawn as the server's future is dropped. Both tasks are
+        // awaited once aborted, so that their futures, and the clones of the multicast DNS
+        // engine they hold (the Dnssd, the announcement, the browser), are dropped now.
         serving.abort();
-        Ok(())
+        let _ = serving.await;
+        if let Some(metrics) = metrics {
+            metrics.abort();
+            let _ = metrics.await;
+        }
+        if let Some(nmos) = nmos {
+            nmos.stop().await;
+        }
+        if let Some(browsing) = browsing {
+            browsing.abort();
+            let _ = browsing.await;
+        }
+        Ok::<Option<Ipv4Addr>, String>(moved)
+    })?;
+    program.rechosen = rechosen;
+    if let Some(c) = claimer.take() {
+        c.stop();
+    }
+    // The last handle of the Dnssd: dropped, it stops multicast DNS for every handle and sends
+    // the goodbyes (at most 1.5 s), here, off the runtime. On an early return (an error after
+    // DNS-SD started), the same happens as `run`'s locals are dropped: the runtime, declared
+    // after it, first, with every task's handle.
+    drop(dnssd);
+    Ok(match ended {
+        None => Ended::Stopped,
+        // Only a read-only engine's patch is carried: any other is in its file, or (a file
+        // that could not be read) must be read again, never saved over.
+        Some(to) => Ended::Readdressed(
+            to,
+            (mode == Mode::ReadOnly).then(|| lock(&core).patch().clone()),
+        ),
     })
 }
 
+/// The program started with no command: `run` with every option at its default.
+fn default_command() -> Command {
+    Cli::try_parse_from(["anyway-route", "run"])
+        .ok()
+        .and_then(|c| c.command)
+        .expect("`run` with no options parses")
+}
+
 fn main() -> ExitCode {
-    match Cli::parse().command {
+    let _ = metrics::started();
+    let command = Cli::parse().command.unwrap_or_else(default_command);
+    match command {
         Command::Devices => devices(),
-        Command::Run(r) => match run(r) {
+        Command::Run(r) => match run(*r) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("anyway-route: {e}");
@@ -782,19 +2122,230 @@ mod tests {
     }
 
     #[test]
-    fn run_needs_an_interface() {
-        assert!(parse(&["run"]).is_err());
-        let cli = parse(&["run", "--interface", "192.0.2.10"]).unwrap();
-        let Command::Run(run) = cli.command else {
+    fn a_new_patch_with_no_sound_device_starts_headless_and_keeps_its_file() {
+        let d = dir("headless");
+        let Some(Command::Run(run)) = parse(&["run", "--interface", "192.0.2.10"])
+            .unwrap()
+            .command
+        else {
             panic!("not run")
         };
-        assert_eq!(run.interface, Ipv4Addr::new(192, 0, 2, 10));
+        let gone: Result<DeviceSink, String> = Err("no sound card".into());
+        let no_input: Result<DeviceSource, String> = Err("no capture card".into());
+        let path = d.0.join("patch.toml");
+        let core = open_core(
+            &run,
+            (None, None),
+            (Store::at(path.clone()), None),
+            (&gone, &no_input),
+            Clock::new(),
+        )
+        .expect("a new patch starts with no sound device");
+        {
+            let c = lock(&core);
+            assert!(c.patch().outputs.is_empty());
+            assert!(c.patch().inputs.is_empty());
+            assert!(c.patch().sends.is_empty());
+        }
+        drop(core);
+        // The file is a real v3 patch, and is read the same on the next start.
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("version = 3"), "{text}");
+        let again = open_core(
+            &run,
+            (None, None),
+            (Store::at(path.clone()), None),
+            (&gone, &no_input),
+            Clock::new(),
+        )
+        .expect("starts again");
+        assert!(lock(&again).patch().outputs.is_empty());
+    }
+
+    #[test]
+    fn no_command_and_no_interface_mean_run_on_an_interface_chosen() {
+        assert!(parse(&[]).unwrap().command.is_none());
+        let Command::Run(run) = default_command() else {
+            panic!("not run")
+        };
+        assert_eq!(run.interface, InterfaceArg::Auto);
+        let Some(Command::Run(run)) = parse(&["run"]).unwrap().command else {
+            panic!("not run")
+        };
+        assert_eq!(run.interface, InterfaceArg::Auto);
+    }
+
+    #[test]
+    fn run_takes_an_interface() {
+        let cli = parse(&["run", "--interface", "192.0.2.10"]).unwrap();
+        let Some(Command::Run(run)) = cli.command else {
+            panic!("not run")
+        };
+        assert_eq!(
+            run.interface,
+            InterfaceArg::Address(Ipv4Addr::new(192, 0, 2, 10))
+        );
+        assert_eq!((run.wait_interface, run.watchdog), (None, 30));
+        assert_eq!(run.watchdog_limit(), Some(Duration::from_secs(30)));
+        assert_eq!(run.mode(), Mode::Normal);
         assert_eq!(run.second_interface, None);
         assert_eq!(run.port, 65000);
-        assert_eq!(run.name, "Anyway Route engine");
+        assert_eq!(run.name, None);
         assert!(run.patch.is_none() && run.device.is_none());
         assert!(run.input_device.is_none());
         assert_eq!(run.send_rules(), SendRules::default());
+        assert!(!run.no_announce, "announced unless asked not to");
+        let Some(Command::Run(quiet)) =
+            parse(&["run", "--interface", "192.0.2.10", "--no-announce"])
+                .unwrap()
+                .command
+        else {
+            panic!("not run")
+        };
+        assert!(quiet.no_announce);
+    }
+
+    #[test]
+    fn the_interface_may_be_named() {
+        let Some(Command::Run(run)) = parse(&["run", "--interface", "eth0", "--watchdog", "0"])
+            .unwrap()
+            .command
+        else {
+            panic!("not run")
+        };
+        assert_eq!(run.interface, InterfaceArg::Name("eth0".into()));
+        assert_eq!(run.watchdog_limit(), None);
+        assert!(parse(&["run", "--interface", ""]).is_err());
+    }
+
+    /// A unit's `Environment=` lines as systemd reads them (systemd.exec(5)): space-separated
+    /// assignments, each quoted whole or not at all.
+    fn unit_environment(unit: &str) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for line in unit.lines() {
+            let Some(rest) = line.strip_prefix("Environment=") else {
+                continue;
+            };
+            let mut words = Vec::new();
+            let mut rest = rest.trim();
+            while !rest.is_empty() {
+                if let Some(quoted) = rest.strip_prefix('"') {
+                    let end = quoted.find('"').expect("a closing quote");
+                    words.push(&quoted[..end]);
+                    rest = quoted[end + 1..].trim_start();
+                } else {
+                    let end = rest.find(' ').unwrap_or(rest.len());
+                    words.push(&rest[..end]);
+                    rest = rest[end..].trim_start();
+                }
+            }
+            // A word that is no assignment is dropped (systemd logs it as invalid).
+            for w in words {
+                if let Some((k, v)) = w.split_once('=') {
+                    out.push((k.to_string(), v.to_string()));
+                }
+            }
+        }
+        out
+    }
+
+    /// The program's arguments a unit's `ExecStart=` gives, with its default environment (no
+    /// EnvironmentFile): `$NAME` split at spaces, as systemd does.
+    fn unit_argv(unit: &str) -> Vec<String> {
+        let env = unit_environment(unit);
+        let exec = unit
+            .lines()
+            .find_map(|l| l.strip_prefix("ExecStart="))
+            .expect("an ExecStart line");
+        let mut argv = Vec::new();
+        for word in exec.split_whitespace() {
+            if let Some(name) = word.strip_prefix('$') {
+                let value = env
+                    .iter()
+                    .rev()
+                    .find(|(k, _)| k == name)
+                    .map(|(_, v)| v.as_str())
+                    .unwrap_or("");
+                argv.extend(value.split_whitespace().map(str::to_string));
+            } else {
+                argv.push(word.to_string());
+            }
+        }
+        argv
+    }
+
+    #[test]
+    fn each_service_unit_starts_the_program_with_the_arguments_meant() {
+        // The system unit names eth0 (a Raspberry Pi's); the user unit, which install.sh puts
+        // in place, leaves the choice to the program.
+        for (unit, interface) in [
+            (
+                include_str!("../../../dist/systemd/anyway-route.service"),
+                InterfaceArg::Name("eth0".into()),
+            ),
+            (
+                include_str!("../../../dist/systemd/user/anyway-route.service"),
+                InterfaceArg::Auto,
+            ),
+        ] {
+            let argv = unit_argv(unit);
+            assert!(argv[0].ends_with("/anyway-route"), "{argv:?}");
+            let cli = Cli::try_parse_from(argv.iter().map(String::as_str))
+                .unwrap_or_else(|e| panic!("{argv:?}: {e}"));
+            let Some(Command::Run(run)) = cli.command else {
+                panic!("not run: {argv:?}");
+            };
+            assert_eq!(run.interface, interface, "{argv:?}");
+        }
+        // The reader is systemd's: unquoted, the value would end at the space.
+        assert_eq!(
+            unit_environment("Environment=A=--interface eth0\n"),
+            [("A".to_string(), "--interface".to_string())]
+        );
+    }
+
+    fn run_of(args: &[&str]) -> Box<Run> {
+        let mut all = vec!["run", "--interface", "192.0.2.10"];
+        all.extend_from_slice(args);
+        match parse(&all).unwrap().command {
+            Some(Command::Run(run)) => run,
+            _ => panic!("not run"),
+        }
+    }
+
+    #[test]
+    fn the_state_and_log_folders_and_the_modes_say_where_the_files_are() {
+        let default = || PathBuf::from("/default/patch.toml");
+        let plain = run_of(&[]).storage(default);
+        assert_eq!(plain.patch, PathBuf::from("/default/patch.toml"));
+        assert_eq!(plain.log, Some(PathBuf::from("/default/patch.log")));
+        assert_eq!(plain.mode, Mode::Normal);
+
+        let state = run_of(&["--state-dir", "/state"]).storage(default);
+        assert_eq!(state.patch, PathBuf::from("/state/patch.toml"));
+        assert_eq!(state.log, Some(PathBuf::from("/state/patch.log")));
+
+        let logged = run_of(&["--state-dir", "/state", "--log-dir", "/ram"]).storage(default);
+        assert_eq!(logged.log, Some(PathBuf::from("/ram/patch.log")));
+
+        // A mode that writes nothing keeps no log beside the patch file, only one asked for.
+        let ro = run_of(&["--patch", "/image/patch.toml", "--read-only"]).storage(default);
+        assert_eq!(
+            (ro.patch.clone(), ro.log.clone(), ro.mode),
+            (PathBuf::from("/image/patch.toml"), None, Mode::ReadOnly)
+        );
+        let pinned = run_of(&["--pinned", "--log-dir", "/ram"]).storage(default);
+        assert_eq!(pinned.mode, Mode::Pinned);
+        assert_eq!(pinned.log, Some(PathBuf::from("/ram/patch.log")));
+
+        let base = ["run", "--interface", "192.0.2.10"];
+        let with = |extra: &[&str]| {
+            let mut all = base.to_vec();
+            all.extend_from_slice(extra);
+            parse(&all)
+        };
+        assert!(with(&["--read-only", "--pinned"]).is_err());
+        assert!(with(&["--patch", "/p.toml", "--state-dir", "/s"]).is_err());
     }
 
     #[test]
@@ -809,7 +2360,7 @@ mod tests {
             "--send-own-clock",
         ])
         .unwrap();
-        let Command::Run(run) = cli.command else {
+        let Some(Command::Run(run)) = cli.command else {
             panic!("not run")
         };
         assert_eq!(run.input_device.as_deref(), Some("Example Mic"));
@@ -821,7 +2372,7 @@ mod tests {
             }
         );
         let wifi_only = parse(&["run", "--interface", "192.0.2.10", "--send-on-wifi"]).unwrap();
-        let Command::Run(run) = wifi_only.command else {
+        let Some(Command::Run(run)) = wifi_only.command else {
             panic!("not run")
         };
         assert_eq!(
@@ -867,7 +2418,7 @@ mod tests {
             "198.51.100.10",
         ])
         .unwrap();
-        let Command::Run(run) = cli.command else {
+        let Some(Command::Run(run)) = cli.command else {
             panic!("not run")
         };
         assert_eq!(run.second_interface, Some(Ipv4Addr::new(198, 51, 100, 10)));
@@ -884,14 +2435,14 @@ mod tests {
     #[test]
     fn the_ptp_domain_and_no_serve_are_taken_as_paradiso_takes_them() {
         let default = parse(&["run", "--interface", "192.0.2.10"]).unwrap();
-        let Command::Run(run) = default.command else {
+        let Some(Command::Run(run)) = default.command else {
             panic!("not run")
         };
         assert_eq!((run.domain, run.no_serve), (0, false));
         for flag in ["--domain", "--ptp-domain"] {
             let cli =
                 parse(&["run", "--interface", "192.0.2.10", flag, "7", "--no-serve"]).unwrap();
-            let Command::Run(run) = cli.command else {
+            let Some(Command::Run(run)) = cli.command else {
                 panic!("not run")
             };
             assert_eq!((run.domain, run.no_serve), (7, true));
@@ -975,7 +2526,16 @@ mod tests {
         assert!(history_len > 0, "the test needs history made before start");
         let addr: SocketAddr = "127.0.0.1:65000".parse().unwrap();
         let mut described = vec!["device: \"Example\" at 48000 Hz".to_string()];
-        described.extend(describe_lines(&core, &path, addr));
+        described.extend(describe_lines(
+            &core,
+            &path,
+            Bound {
+                tcp: addr,
+                web: None,
+                core_web: None,
+            },
+            None,
+        ));
         let report = start_report(&core, described);
         assert!(report.stderr.is_empty(), "{:?}", report.stderr);
         let at = |needle: &str| {
@@ -1054,10 +2614,18 @@ mod tests {
             bind_and_report(
                 &core,
                 Clock::new(),
-                addr,
+                &mut Listening {
+                    tcp: addr,
+                    web: None,
+                    web_optional: false,
+                    core_web: None,
+                    core_web_optional: false,
+                    core_web_hosts: Vec::new(),
+                },
                 &path,
                 vec!["device: \"Example\"".to_string()],
-                &slot,
+                (&slot, None),
+                None,
                 (&mut out, &mut err),
             )
             .await
@@ -1078,6 +2646,766 @@ mod tests {
         );
     }
 
+    /// The head of the answer to a WebSocket upgrade of `/` at `addr`, sent with `origin`.
+    async fn upgrade(addr: SocketAddr, origin: &str) -> String {
+        upgrade_as(addr, &addr.to_string(), origin).await
+    }
+
+    /// A WebSocket upgrade to `addr` naming `host` in its Host, from a page of `origin`: the
+    /// answer's head.
+    async fn upgrade_as(addr: SocketAddr, host: &str, origin: &str) -> String {
+        let head = format!(
+            "GET / HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\
+             Origin: {origin}\r\n\r\n"
+        );
+        request(addr, &head).await
+    }
+
+    /// Sends `head` to `addr`; the answer's head.
+    async fn request(addr: SocketAddr, head: &str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(head.as_bytes()).await.unwrap();
+        let mut answer = Vec::new();
+        let mut byte = [0u8; 1];
+        while !answer.ends_with(b"\r\n\r\n") {
+            if s.read(&mut byte).await.unwrap() == 0 {
+                break;
+            }
+            answer.push(byte[0]);
+        }
+        String::from_utf8_lossy(&answer).into_owned()
+    }
+
+    #[test]
+    fn the_metrics_are_served_read_only_on_their_own_port() {
+        let d = dir("metrics");
+        let core: Shared = Arc::new(Mutex::new(Core::open(
+            Store::at(d.0.join("patch.toml")),
+            None,
+            "Anyway Route test",
+            None,
+            vec!["Out 1".into()],
+            true,
+            0,
+            1_000,
+        )));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let listener = metrics::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+                .await
+                .unwrap();
+            let addr = listener.local_addr().unwrap();
+            let task = tokio::spawn(metrics::serve(listener, core.clone(), Default::default()));
+            let get = |extra: &str| format!("GET /metrics HTTP/1.1\r\nHost: {addr}\r\n{extra}\r\n");
+            let answer = request_all(addr, &get("")).await;
+            assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+            assert!(
+                answer.contains("Content-Type: text/plain; version=0.0.4; charset=utf-8\r\n"),
+                "{answer}"
+            );
+            assert!(
+                answer.contains("\r\n\r\n# HELP anyway_route_info "),
+                "{answer}"
+            );
+            assert!(answer.contains("anyway_route_clock_role{role=\"none\"} 1\n"));
+            assert!(answer.contains("anyway_route_uptime_seconds "), "{answer}");
+            assert!(
+                !answer.contains("anyway_route_start_time_seconds 0\n"),
+                "{answer}"
+            );
+            assert!(
+                answer.contains("anyway_route_patch_state{state=\"ok\"} 1\n"),
+                "{answer}"
+            );
+            let page = request_all(addr, &get("Origin: http://127.0.0.1:8080\r\n")).await;
+            assert!(page.starts_with("HTTP/1.1 403 "), "{page}");
+            let rebound = request_all(
+                addr,
+                "GET /metrics HTTP/1.1\r\nHost: metrics.example\r\n\r\n",
+            )
+            .await;
+            assert!(rebound.starts_with("HTTP/1.1 403 "), "{rebound}");
+            let other = request_all(addr, &format!("GET / HTTP/1.1\r\nHost: {addr}\r\n\r\n")).await;
+            assert!(other.starts_with("HTTP/1.1 404 "), "{other}");
+            let post = request_all(
+                addr,
+                &format!("POST /metrics HTTP/1.1\r\nHost: {addr}\r\n\r\n"),
+            )
+            .await;
+            assert!(post.starts_with("HTTP/1.1 405 "), "{post}");
+            assert!(post.contains("Allow: GET, HEAD\r\n"), "{post}");
+            let head = request_all(
+                addr,
+                &format!("HEAD /metrics HTTP/1.1\r\nHost: {addr}\r\n\r\n"),
+            )
+            .await;
+            assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+            assert!(head.ends_with("\r\n\r\n"), "no body: {head}");
+            task.abort();
+        });
+    }
+
+    /// Sends `head` to `addr`; the whole answer, to the close.
+    async fn request_all(addr: SocketAddr, head: &str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(head.as_bytes()).await.unwrap();
+        let mut answer = Vec::new();
+        s.read_to_end(&mut answer).await.unwrap();
+        String::from_utf8_lossy(&answer).into_owned()
+    }
+
+    #[test]
+    fn metrics_names_needs_metrics() {
+        let base = ["run", "--interface", "127.0.0.1"];
+        assert!(parse(&[&base[..], &["--metrics-names"]].concat()).is_err());
+        let Some(Command::Run(r)) =
+            parse(&[&base[..], &["--metrics", "9100", "--metrics-names"]].concat())
+                .unwrap()
+                .command
+        else {
+            panic!("not run");
+        };
+        assert_eq!((r.metrics, r.metrics_names), (Some(9100), true));
+        let Some(Command::Run(r)) = parse(&base).unwrap().command else {
+            panic!("not run");
+        };
+        assert_eq!(r.metrics, None, "off unless asked for");
+    }
+
+    #[test]
+    fn the_page_is_served_and_its_websocket_opened_under_anyway_local() {
+        let list = OriginList::with_limit(ORIGIN_LIMIT);
+        let d = dir("anyway-local");
+        let core: Shared = Arc::new(Mutex::new(Core::open(
+            Store::at(d.0.join("patch.toml")),
+            None,
+            "Anyway Route test",
+            None,
+            vec!["Out 1".into()],
+            true,
+            0,
+            1_000,
+        )));
+        let loopback = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
+        let listening = Listening {
+            tcp: loopback,
+            web: Some((loopback, Run::web_options(&page::EMBEDDED, &list))),
+            web_optional: false,
+            core_web: None,
+            core_web_optional: false,
+            core_web_hosts: Vec::new(),
+        };
+        let slot: NotifySlot = Arc::new(Mutex::new(None));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (running, bound) = start_server(&core, Clock::new(), &listening, &slot, None)
+                .await
+                .expect("binds on loopback");
+            let web = bound.web.expect("a web listener");
+            // Held (by this engine, or a holder found): the page under the name is let in.
+            set_origins(
+                &list,
+                &known_origins(web, None, true),
+                &dnssd::Origins::default(),
+            );
+            let serving = tokio::spawn(running);
+            let patience = Duration::from_secs(20);
+            let named = format!("{}:{}", claim::NAME, claim::PORT);
+            // The page itself, asked for by the name.
+            let get = format!("GET / HTTP/1.1\r\nHost: {named}\r\nConnection: close\r\n\r\n");
+            let head = tokio::time::timeout(patience, request(web, &get))
+                .await
+                .unwrap();
+            assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+            // Its WebSocket, from the page under the name (the same host), and another engine's,
+            // reached by address from that page.
+            let origin = format!("http://{named}");
+            for host in [named.clone(), web.to_string()] {
+                let head = tokio::time::timeout(patience, upgrade_as(web, &host, &origin))
+                    .await
+                    .unwrap();
+                assert!(head.starts_with("HTTP/1.1 101"), "{host}: {head}");
+            }
+            // A name off the local network is still refused.
+            let get =
+                "GET / HTTP/1.1\r\nHost: anyway.example.com:8080\r\nConnection: close\r\n\r\n";
+            let head = tokio::time::timeout(patience, request(web, get))
+                .await
+                .unwrap();
+            assert!(head.starts_with("HTTP/1.1 4"), "{head}");
+            serving.abort();
+        });
+    }
+
+    #[test]
+    fn the_engines_txt_keys_are_its_identity_state_and_firmware() {
+        let d = dir("txt-keys");
+        let mut core = Core::open(
+            Store::at(d.0.join("patch.toml")),
+            None,
+            "Anyway Route test",
+            None,
+            vec!["Out 1".into()],
+            true,
+            0,
+            1_000,
+        );
+        core.set_identity(anyway_route::core::core::Identity {
+            aid: [9; 16],
+            caps: control::ENGINE_CAPS,
+        });
+        let keys = anyway_keys(&core);
+        assert_eq!(keys.aid, [9; 16]);
+        assert_eq!(keys.caps, control::ENGINE_CAPS);
+        assert_eq!(keys.st, 0);
+        // major.minor.build, build from ANYWAY_BUILD at build time (0 without it).
+        assert_eq!(
+            keys.fw,
+            format!(
+                "{}.{}.{}",
+                env!("CARGO_PKG_VERSION_MAJOR"),
+                env!("CARGO_PKG_VERSION_MINOR"),
+                control::build_number()
+            )
+        );
+        assert_eq!(keys.validate(), Ok(()));
+        // Pinned: locked.
+        let pinned = Core::open(
+            Store::at(d.0.join("pinned.toml")).with_mode(anyway_route::core::store::Mode::Pinned),
+            None,
+            "Anyway Route test",
+            None,
+            vec!["Out 1".into()],
+            true,
+            0,
+            1_000,
+        );
+        assert_eq!(anyway_keys(&pinned).st, 1 << 1);
+    }
+
+    #[test]
+    fn an_allowed_pages_host_is_taken_from_its_origin() {
+        assert_eq!(
+            origin_host("http://Studio.example:8080").as_deref(),
+            Some("studio.example")
+        );
+        assert_eq!(
+            origin_host("http://198.51.100.7").as_deref(),
+            Some("198.51.100.7")
+        );
+        assert_eq!(
+            origin_host("http://[2001:db8::7]:80").as_deref(),
+            Some("[2001:db8::7]")
+        );
+        assert_eq!(
+            origin_host("studio.local:65080").as_deref(),
+            Some("studio.local")
+        );
+        assert_eq!(origin_host("http://"), None);
+    }
+
+    #[test]
+    fn the_device_cores_listener_lets_in_local_pages_and_the_allowed_ones() {
+        let d = dir("core-web-allow");
+        let core: Shared = Arc::new(Mutex::new(Core::open(
+            Store::at(d.0.join("patch.toml")),
+            None,
+            "Anyway Route test",
+            None,
+            vec!["Out 1".into()],
+            true,
+            0,
+            1_000,
+        )));
+        let loopback = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
+        let listening = Listening {
+            tcp: loopback,
+            web: None,
+            web_optional: false,
+            core_web: Some(loopback),
+            core_web_optional: false,
+            core_web_hosts: ["http://studio.example:8080"]
+                .iter()
+                .filter_map(|o| origin_host(o))
+                .collect(),
+        };
+        let slot: NotifySlot = Arc::new(Mutex::new(None));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (running, bound) = start_server(&core, Clock::new(), &listening, &slot, None)
+                .await
+                .expect("binds on loopback");
+            let ws = bound.core_web.expect("the device core's listener");
+            let serving = tokio::spawn(running);
+            let patience = Duration::from_secs(20);
+            let host = ws.to_string();
+            for (origin, let_in) in [
+                ("http://studio.local:8080", true),
+                ("http://studio.example:8080", true),
+                ("http://elsewhere.example", false),
+            ] {
+                let head = tokio::time::timeout(patience, upgrade_as(ws, &host, origin))
+                    .await
+                    .unwrap();
+                assert_eq!(head.starts_with("HTTP/1.1 101"), let_in, "{origin}: {head}");
+            }
+            serving.abort();
+        });
+    }
+
+    #[test]
+    fn the_web_listener_lets_in_the_pages_of_engines_found_and_no_other() {
+        let d = dir("origins");
+        let core: Shared = Arc::new(Mutex::new(Core::open(
+            Store::at(d.0.join("patch.toml")),
+            None,
+            "Anyway Route test",
+            None,
+            vec!["Out 1".into()],
+            true,
+            0,
+            1_000,
+        )));
+        let loopback = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
+        let list = OriginList::with_limit(ORIGIN_LIMIT);
+        let listening = Listening {
+            tcp: loopback,
+            web: Some((loopback, Run::web_options(&page::EMBEDDED, &list))),
+            web_optional: false,
+            core_web: None,
+            core_web_optional: false,
+            core_web_hosts: Vec::new(),
+        };
+        let slot: NotifySlot = Arc::new(Mutex::new(None));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (running, bound) = start_server(&core, Clock::new(), &listening, &slot, None)
+                .await
+                .expect("binds on loopback");
+            let web = bound.web.expect("a web listener");
+            assert_eq!(lock(&core).web_url(), format!("http://{web}/"));
+            let serving = tokio::spawn(running);
+            let patience = Duration::from_secs(20);
+            let answer = |origin: String| async move {
+                tokio::time::timeout(patience, upgrade(web, &origin))
+                    .await
+                    .expect("in time")
+            };
+            // Another engine found by DNS-SD serves a page at 127.0.0.2:8080.
+            let found = dnssd::Origins {
+                list: vec!["http://127.0.0.2:8080".into()],
+                ..Default::default()
+            };
+            let said = set_origins(&list, &known_origins(web, None, false), &found);
+            assert!(said.is_empty(), "{said:?}");
+            // This engine's own page, and the engine's found: let in.
+            for origin in [format!("http://{web}"), "http://127.0.0.2:8080".into()] {
+                let head = answer(origin.clone()).await;
+                assert!(head.starts_with("HTTP/1.1 101"), "{origin}: {head}");
+            }
+            // A page of the local network that no engine announced (a router's), one from the
+            // internet, one not over http: refused.
+            for origin in [
+                "http://192.168.1.1",
+                "http://localhost:8080",
+                "http://example.com",
+                "https://localhost:8080",
+                "null",
+            ] {
+                let head = answer(origin.into()).await;
+                assert!(head.starts_with("HTTP/1.1 403"), "{origin}: {head}");
+            }
+            // The engine leaves: its page is refused from then on.
+            set_origins(
+                &list,
+                &known_origins(web, None, false),
+                &dnssd::Origins::default(),
+            );
+            let head = answer("http://127.0.0.2:8080".into()).await;
+            assert!(head.starts_with("HTTP/1.1 403"), "{head}");
+            serving.abort();
+        });
+    }
+
+    #[test]
+    fn the_known_origins_come_first_and_a_full_list_or_a_bad_entry_is_said() {
+        let web: SocketAddr = "192.0.2.10:8080".parse().unwrap();
+        assert_eq!(
+            known_origins(web, Some("studio"), true),
+            [
+                "http://anyway.local:8080",
+                "http://192.0.2.10:8080",
+                "http://studio.local:8080"
+            ]
+        );
+        assert_eq!(
+            known_origins(web, Some("studio"), false),
+            ["http://192.0.2.10:8080", "http://studio.local:8080"]
+        );
+        let list = OriginList::with_limit(4);
+        let found = dnssd::Origins {
+            list: vec![
+                "http://192.0.2.20:8080".into(),
+                "http://192.0.2.21:8080".into(),
+                "http://bad name.local:8080".into(),
+            ],
+            skipped: vec!["ストゥディオ.local (of \"Wide\")".into()],
+            refused: vec!["http://attacker.example:8080 (of \"Public\")".into()],
+        };
+        let said = set_origins(&list, &known_origins(web, Some("studio"), true), &found);
+        assert!(
+            list.contains("http://anyway.local:8080") && list.contains("http://192.0.2.20:8080")
+        );
+        assert_eq!(list.len(), 4);
+        assert_eq!(
+            said,
+            [
+                "web: the list of engine pages let in is full (4); left out: http://192.0.2.21:8080".to_string(),
+                "web: not an origin of a page, left out: \"http://bad name.local:8080\"".to_string(),
+                "web: a name that is not ASCII is left out (no IDNA conversion): ストゥディオ.local (of \"Wide\")".to_string(),
+                "web: not on the local network, left out: http://attacker.example:8080 (of \"Public\")".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_pages_let_in_follow_the_port_bound_and_anyway_local_only_while_it_is_held() {
+        let list = OriginList::with_limit(ORIGIN_LIMIT);
+        let mut admit = Admit::new(list.clone(), Some("studio".into()), Vec::new());
+        // --web 0: the port the system gave, not 0.
+        admit.set_web(Some("127.0.0.1:41234".parse().unwrap()));
+        assert!(list.contains("http://127.0.0.1:41234"));
+        assert!(list.contains("http://studio.local:41234"));
+        assert!(!list.contains("http://127.0.0.1:0"));
+        // Not held by this engine, no holder found: not let in.
+        assert!(!list.contains("http://anyway.local:8080"));
+        admit.set_anyway_local(true);
+        assert!(list.contains("http://anyway.local:8080"));
+        admit.set_anyway_local(false);
+        assert!(!list.contains("http://anyway.local:8080"));
+        // Started again on another port: the new one, not the old.
+        admit.set_web(Some("127.0.0.1:41235".parse().unwrap()));
+        assert!(list.contains("http://127.0.0.1:41235"));
+        assert!(!list.contains("http://127.0.0.1:41234"));
+    }
+
+    #[test]
+    fn a_page_found_off_the_local_network_is_said_once() {
+        let list = OriginList::with_limit(ORIGIN_LIMIT);
+        let mut admit = Admit::new(list.clone(), None, Vec::new());
+        admit.set_web(Some("127.0.0.1:8080".parse().unwrap()));
+        let public = dnssd::Origins {
+            list: vec!["http://127.0.0.2:8080".into()],
+            refused: vec!["http://attacker.example:8080 (of \"Public\")".into()],
+            ..Default::default()
+        };
+        let line =
+            "web: not on the local network, left out: http://attacker.example:8080 (of \"Public\")";
+        assert_eq!(admit.set_found(public.clone()), [line]);
+        assert!(!list.contains("http://attacker.example:8080"));
+        // Found again, and other changes: not said again.
+        assert!(admit.set_found(public.clone()).is_empty());
+        assert!(admit.set_anyway_local(true).is_empty());
+        let more = dnssd::Origins {
+            list: vec!["http://127.0.0.3:8080".into()],
+            ..public
+        };
+        assert!(admit.set_found(more).is_empty());
+    }
+
+    #[test]
+    fn the_page_is_on_by_default_on_port_8080_and_web_and_no_web_change_it() {
+        let base = ["run", "--interface", "192.0.2.10"];
+        let with = |extra: &[&str]| parse(&[&base[..], extra].concat());
+        let Some(Command::Run(plain)) = with(&[]).unwrap().command else {
+            panic!("not run")
+        };
+        assert_eq!(plain.web_port(), Some(DEFAULT_WEB_PORT));
+        assert_eq!(DEFAULT_WEB_PORT, 8080);
+        assert!(plain.web_is_default());
+        let (options, lines) = plain.page(&OriginList::new()).unwrap();
+        let options = options.expect("a web listener");
+        assert_eq!(
+            options.files.len(),
+            page::EMBEDDED.len(),
+            "the page built in"
+        );
+        assert_eq!(options.origin_policy, OriginPolicy::Listed);
+        assert_eq!(lines, ["page: the routing page built into this program"]);
+
+        let Some(Command::Run(web)) = with(&["--web", "9000"]).unwrap().command else {
+            panic!("not run")
+        };
+        assert_eq!((web.web_port(), web.web_is_default()), (Some(9000), false));
+
+        let Some(Command::Run(off)) = with(&["--no-web"]).unwrap().command else {
+            panic!("not run")
+        };
+        assert_eq!(off.web_port(), None);
+        let (options, lines) = off.page(&OriginList::new()).unwrap();
+        assert!(options.is_none(), "no web listener");
+        assert_eq!(lines, ["web: off (--no-web): no routing page"]);
+        assert!(with(&["--no-web", "--web", "9000"]).is_err());
+        assert!(with(&["--no-web", "--page", "somewhere"]).is_err());
+
+        let Some(Command::Run(missing)) = with(&["--page", "/no/such/page/dir"]).unwrap().command
+        else {
+            panic!("not run")
+        };
+        let e = missing.page(&OriginList::new()).expect_err("refused");
+        assert!(e.starts_with("--page: cannot read "), "{e}");
+    }
+
+    #[test]
+    fn allow_page_takes_well_formed_origins_and_may_be_repeated() {
+        let base = ["run", "--interface", "127.0.0.1"];
+        let with = |extra: &[&str]| parse(&[&base[..], extra].concat());
+        let Some(Command::Run(two)) = with(&[
+            "--allow-page",
+            "http://127.0.0.1:41000",
+            "--allow-page",
+            "http://studio.local:8080",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("not run")
+        };
+        assert_eq!(
+            two.allow_page,
+            ["http://127.0.0.1:41000", "http://studio.local:8080"]
+        );
+        for bad in [
+            "not an origin",
+            "http://127.0.0.1:41000/page",
+            "ftp://127.0.0.1",
+        ] {
+            assert!(with(&["--allow-page", bad]).is_err(), "{bad}");
+        }
+        assert!(with(&["--no-web", "--allow-page", "http://127.0.0.1:41000"]).is_err());
+    }
+
+    #[test]
+    fn each_page_allowed_is_said_and_one_off_the_local_network_with_a_warning() {
+        let allowed = [
+            "http://127.0.0.1:41000".to_string(),
+            "http://[::1]:41000".to_string(),
+            "http://Studio.local:8080".to_string(),
+            "http://169.254.2.20:8080".to_string(),
+            "http://attacker.example:8080".to_string(),
+            "http://203.0.113.9".to_string(),
+        ];
+        let lines = allow_page_lines(&allowed);
+        assert_eq!(lines.len(), allowed.len());
+        for (line, origin) in lines.iter().zip(&allowed) {
+            assert!(
+                line.starts_with(&format!(
+                    "web: also letting in pages from {origin} (--allow-page)"
+                )),
+                "{line}"
+            );
+        }
+        for line in &lines[..4] {
+            assert!(!line.contains("warning"), "{line}");
+        }
+        for line in &lines[4..] {
+            assert!(
+                line.ends_with(
+                    "; warning: its host is not on the local network, so a page served there \
+                     (from the internet, say) can control this engine"
+                ),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_pages_allowed_on_the_command_line_stay_listed_whatever_dns_sd_finds() {
+        let list = OriginList::with_limit(ORIGIN_LIMIT);
+        let allowed = vec!["http://127.0.0.1:41000".to_string()];
+        let mut admit = Admit::new(list.clone(), None, allowed);
+        admit.set_web(Some("127.0.0.1:41001".parse().unwrap()));
+        assert!(list.contains("http://127.0.0.1:41000"));
+        admit.set_found(dnssd::Origins {
+            list: vec!["http://127.0.0.3:8080".into()],
+            ..Default::default()
+        });
+        admit.set_anyway_local(true);
+        admit.set_found(dnssd::Origins::default());
+        admit.set_web(Some("127.0.0.1:41002".parse().unwrap()));
+        assert!(list.contains("http://127.0.0.1:41000"));
+        assert!(!list.contains("http://127.0.0.3:8080"));
+    }
+
+    #[test]
+    fn the_web_url_is_the_page_address_as_bound() {
+        assert_eq!(page_url(None), "");
+        assert_eq!(
+            page_url(Some("192.0.2.10:8080".parse().unwrap())),
+            "http://192.0.2.10:8080/"
+        );
+        assert_eq!(
+            page_url(Some("0.0.0.0:8080".parse().unwrap())),
+            "",
+            "bound to every interface: no one address to give"
+        );
+    }
+
+    #[test]
+    fn the_web_line_says_the_page_and_its_websocket() {
+        let d = dir("web-line");
+        let path = d.0.join("patch.toml");
+        let core: Shared = Arc::new(Mutex::new(Core::open(
+            Store::at(path.clone()),
+            None,
+            "Anyway Route test",
+            None,
+            vec!["Out 1".into()],
+            true,
+            0,
+            1_000,
+        )));
+        let bound = Bound {
+            tcp: "192.0.2.10:65000".parse().unwrap(),
+            web: Some("192.0.2.10:8080".parse().unwrap()),
+            core_web: None,
+        };
+        let lines = describe_lines(&core, &path, bound, Some("studio"));
+        assert_eq!(lines[1], "AES70: 192.0.2.10:65000");
+        assert_eq!(
+            lines[3],
+            "web: http://studio.local:8080/ (the routing page, by this computer's name)"
+        );
+        assert_eq!(
+            lines[4],
+            "web: http://192.0.2.10:8080/ (the routing page by address; AES70 over WebSocket at ws://192.0.2.10:8080/)"
+        );
+        // No name known: the address only. Bound to every interface: the name only.
+        let lines = describe_lines(&core, &path, bound, None);
+        assert!(
+            lines[3].starts_with("web: http://192.0.2.10:8080/ "),
+            "{lines:?}"
+        );
+        let every = Bound {
+            web: Some("0.0.0.0:8080".parse().unwrap()),
+            ..bound
+        };
+        let lines = describe_lines(&core, &path, every, Some("studio"));
+        assert_eq!(
+            lines[3],
+            "web: http://studio.local:8080/ (the routing page, by this computer's name)"
+        );
+        assert_eq!(
+            lines[4],
+            "web: on port 8080 of every interface (AES70 over WebSocket there too)"
+        );
+    }
+
+    /// On Windows, the name is the DNS host name, as `hostname` prints it (not the NetBIOS
+    /// `COMPUTERNAME`).
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_name_is_the_dns_host_name() {
+        let printed = std::process::Command::new("hostname").output().unwrap();
+        let printed = String::from_utf8(printed.stdout).unwrap();
+        assert_eq!(host_name().as_deref(), Some(printed.trim()));
+    }
+
+    #[test]
+    fn the_name_for_the_link_is_the_hosts_first_label_if_multicast_dns_can_carry_it() {
+        assert_eq!(local_name(Some("studio\n")), Some("studio".into()));
+        assert_eq!(
+            local_name(Some("Studio-2.example.org")),
+            Some("studio-2".into())
+        );
+        assert_eq!(local_name(Some("studio.local")), Some("studio".into()));
+        for none in [
+            None,
+            Some(""),
+            Some("  "),
+            Some("my studio"),
+            Some("-x"),
+            Some("x_y"),
+        ] {
+            assert_eq!(local_name(none), None, "{none:?}");
+        }
+        assert_eq!(
+            local_name(Some(&"a".repeat(64))),
+            None,
+            "longer than a label"
+        );
+    }
+
+    #[test]
+    fn a_taken_default_web_port_is_said_and_the_engine_goes_on_without_the_page() {
+        let d = dir("web-taken");
+        let path = d.0.join("patch.toml");
+        let core: Shared = Arc::new(Mutex::new(Core::open(
+            Store::at(path.clone()),
+            None,
+            "Anyway Route test",
+            None,
+            vec!["Out 1".into()],
+            true,
+            0,
+            1_000,
+        )));
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let web = taken.local_addr().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let mut listening = Listening {
+                tcp: "127.0.0.1:0".parse().unwrap(),
+                web: Some((web, Run::web_options(&page::EMBEDDED, &OriginList::new()))),
+                web_optional: true,
+                core_web: None,
+                core_web_optional: false,
+            core_web_hosts: Vec::new(),
+            };
+            let slot: NotifySlot = Arc::new(Mutex::new(None));
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let started = bind_and_report(
+                &core,
+                Clock::new(),
+                &mut listening,
+                &path,
+                Vec::new(),
+                (&slot, None),
+                None,
+                (&mut out, &mut err),
+            )
+            .await;
+            assert!(started.is_ok(), "goes on: {:?}", started.err());
+            let out = String::from_utf8(out).unwrap();
+            let want = format!(
+                "web: port {} of 127.0.0.1 is taken, so the routing page is not served (--web <port> to choose another, --no-web to say none)",
+                web.port()
+            );
+            assert!(out.contains(&want), "{out}");
+            assert!(!out.contains("web: http://"), "{out}");
+            assert!(listening.web.is_none(), "restarts go on without it");
+            assert_eq!(lock(&core).web_url(), "");
+        });
+    }
+
     #[test]
     fn dns_server_needs_a_domain() {
         let base = ["run", "--interface", "192.0.2.10"];
@@ -1091,7 +3419,7 @@ mod tests {
             "example.test",
         ])
         .unwrap();
-        let Command::Run(run) = cli.command else {
+        let Some(Command::Run(run)) = cli.command else {
             panic!("not run")
         };
         assert!(matches!(run.lookup(), Lookup::Dns { .. }));
@@ -1104,7 +3432,7 @@ mod tests {
             .add(0, 1, "renamed to x\n00:00:00 [engine] forged\x1b[2J")
             .unwrap()
             .clone();
-        let printed = format_line(e.unix_ms, e.subscription, &e.line);
+        let printed = format_line(e.time.epoch_ms(), e.endpoint, &e.line);
         assert!(!printed.chars().any(char::is_control), "{printed:?}");
     }
 
@@ -1201,13 +3529,13 @@ mod tests {
             let said = said.clone();
             move |line: String| said.lock().unwrap().push(line)
         };
-        let addr = SocketAddr::from(([192, 0, 2, 10], 65000));
+        let addr = SocketAddr::from(([192, 0, 2, 10], 65000)).to_string();
         let serving = tokio::spawn(keep_serving(
             failed,
             start,
             say,
             stop.clone(),
-            addr,
+            addr.clone(),
             Duration::from_millis(10),
         ));
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -1246,7 +3574,7 @@ mod tests {
     fn devices_takes_nothing() {
         assert!(matches!(
             parse(&["devices"]).unwrap().command,
-            Command::Devices
+            Some(Command::Devices)
         ));
     }
 

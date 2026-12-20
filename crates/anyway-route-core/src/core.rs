@@ -11,18 +11,24 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::dropouts::{Counters, Dropouts, Sample};
+use crate::event_log::{EventLog, Kind, RouteChange, Source};
+use crate::health::{identity_text, AlertKind, Change, Health, LinkInput};
 use crate::history::History;
 use crate::ident::{new_session_id, new_uid, random_u64};
-use crate::patch::{
-    check_sdp, check_text, Format, MapEntry, Patch, PatchError, SendStream, Subscription, MAX_TEXT,
-    SEND_PORT,
+use crate::network::{
+    ClockState, FoundEngine, SeenStream, StreamsSeen, MAX_ENGINES, MAX_ENGINES_COUNTED,
 };
-use crate::resolve::{Action, Report, Resolver, Sighting, State};
+use crate::patch::{
+    check_sdp, check_text, ClockPin, Format, MapEntry, Patch, PatchError, SendStream, Subscription,
+    MAX_TEXT, SEND_PORT,
+};
+use crate::resolve::{Action, Fine, Report, Resolver, Sighting, State};
 use crate::send_state::{
     Announced, ClockChange, DeviceState, LinkKind, PtpState, SendAction, SendMachine, SendReport,
     SendRules, SendState,
 };
-use crate::store::{Loaded, Store};
+use crate::store::{Loaded, Mode, Store};
+use anyway_control_face::{DeviceState as FaceDeviceState, Source as FaceSource};
 
 /// Why an edit was not made.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,6 +36,11 @@ pub enum Refused {
     Patch(PatchError),
     /// The patch could not be saved (the reason); nothing was changed.
     NotSaved(String),
+    /// The engine is pinned (`--pinned`): the patch file decides, and nothing was changed.
+    Pinned,
+    /// A pinned clock role, on an engine that serves no clock (`--no-serve` or
+    /// `--send-own-clock`); nothing was changed.
+    CannotServe,
 }
 
 impl std::fmt::Display for Refused {
@@ -37,6 +48,14 @@ impl std::fmt::Display for Refused {
         match self {
             Refused::Patch(e) => e.fmt(f),
             Refused::NotSaved(why) => write!(f, "the patch could not be saved: {why}"),
+            Refused::CannotServe => write!(
+                f,
+                "this engine serves no PTP clock (--no-serve or --send-own-clock), so its clock cannot be pinned"
+            ),
+            Refused::Pinned => write!(
+                f,
+                "the patch is pinned (--pinned): the patch file decides, and changes are refused"
+            ),
         }
     }
 }
@@ -64,6 +83,18 @@ pub enum Notice {
     Device,
     /// A history line with this sequence number was added.
     History(u64),
+    /// The streams seen announced (see `Core::streams_seen`) changed.
+    StreamsSeen,
+    /// The devices found by DNS-SD (see `Core::engines`) changed.
+    Engines,
+    /// The PTP clock (see `Core::clock`) changed in more than its measured values.
+    Clock,
+    /// The alerts raised (see `Core::health`) changed.
+    Alerts,
+    /// An event with this sequence number was added to the event log (see `Core::events`).
+    Event(u64),
+    /// The names of the outputs or the inputs changed.
+    Ports,
 }
 
 /// What a new patch is made of when there is no patch file yet.
@@ -121,7 +152,69 @@ pub struct Core {
     random: fn() -> u32,
     /// Dropouts and receive counts.
     dropouts: Dropouts,
+    /// Every stream seen announced, by announcement, for a controller to draw (not the
+    /// resolver's: it is never acted on).
+    seen: StreamsSeen,
+    /// The other AES70 devices found by DNS-SD, as the browser last said.
+    engines: Vec<FoundEngine>,
+    /// The engine's own page, `http://a.b.c.d:port/`; empty when it serves none.
+    web_url: String,
+    metrics_url: String,
+    /// Whether this engine can serve a clock at all (not `--no-serve`, not
+    /// `--send-own-clock`): a pinned role is refused when it cannot.
+    clock_servable: bool,
+    /// The engine's PTP clock, as the engine last read it.
+    clock: ClockState,
+    /// The clock's and the subscriptions' recent history, and the alerts.
+    health: Health,
+    /// Typed events: route changes, leader changes, alerts, start and stop.
+    events: EventLog,
+    /// Who the edit under way is made by: a session's, while the face applies its change
+    /// (`Core::made_by`); the engine itself otherwise.
+    who: FaceSource,
+    /// The device states as the face reads them (code and text), kept beside the send
+    /// machine's.
+    face_states: Vec<FaceDeviceState>,
+    /// The device's ID and capability bits, as the program set them (`Core::set_identity`).
+    identity: Identity,
+    /// When the core was opened (now_ms), for the device's uptime.
+    opened_ms: u64,
+    /// Raised by one each time the streams seen, or the devices found, may have changed: the
+    /// generations AnywayEngine's paged lists carry.
+    seen_generation: u32,
+    found_generation: u32,
+    /// The SAP directory as last told (`sap_directory`).
+    sap: SapDirectory,
 }
+
+/// The SAP directory's sessions at most (anyway-stream's `discovery::MAX_SESSIONS`).
+pub const SAP_MAX_SESSIONS: usize = 1024;
+/// How long after the SAP directory last dropped a session its drops are outstanding: its
+/// expiry (`discovery::EXPIRY_NS`, 300 s), within which a session still announcing repeats.
+pub const SAP_DROPS_OUTSTANDING_MS: u64 = 300_000;
+
+/// The SAP directory as last told.
+#[derive(Clone, Copy, Debug, Default)]
+struct SapDirectory {
+    dropped: u64,
+    sessions: usize,
+    rose_ms: Option<u64>,
+    outstanding: bool,
+}
+
+/// What a device says of itself in GetDeviceInfo and in its TXT record: its ID (made once,
+/// kept in the state directory by the program) and its capability bits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Identity {
+    pub aid: [u8; 16],
+    pub caps: u32,
+}
+
+// Each subscription and send read from the patch file at start is one event: a patch holds so
+// few that the start stays in the log behind them.
+const _: () = assert!(
+    crate::patch::MAX_SUBSCRIPTIONS + crate::patch::MAX_SENDS < crate::event_log::EVENT_LOG_LEN / 4
+);
 
 /// Remembered values (descriptions, identities, the clock) of one subscription are saved at most
 /// this often; the newest wait in memory, and are saved when it is up.
@@ -135,8 +228,8 @@ pub fn lock(shared: &Shared) -> MutexGuard<'_, Core> {
 }
 
 impl Core {
-    /// Loads the patch. Absent: a new patch from the arguments, saved. Unreadable: an empty
-    /// patch in memory, a loud history line, and no saving. A patch with no inputs.
+    /// Loads the patch. Absent: a new patch from the arguments, saved. Unreadable: the bad file is kept aside, and an empty
+    /// patch takes changes (a newer program's file: an empty patch in memory, and no saving). A patch with no inputs.
     #[allow(clippy::too_many_arguments)]
     pub fn open(
         store: Store,
@@ -204,18 +297,83 @@ impl Core {
         // list with the default device is "not asked for", and says nothing.
         let inputs_known = new.input_device.is_some() || !new.inputs.is_empty();
         let send_name = clean_send_name(&new.send_name);
-        let patch = match store.load() {
+        let mode = store.store_mode();
+        // The patch file's alerts, raised once the core is made.
+        let mut standing: Vec<(AlertKind, String)> = Vec::new();
+        let loaded = match store.load() {
+            // A damaged file read from its previous copy: in Normal mode the damaged file is
+            // set aside and the copy's patch saved as the file, so that the next start reads it
+            // whole. Said first, on the line the program prints to stderr.
+            Loaded::Recovered(p, mut why) => {
+                let previous = "patch.toml.previous";
+                let head = format!(
+                    "the patch file could not be read ({why}); running on {previous} in its place, so the last change may be lost"
+                );
+                let line = if mode != Mode::Normal {
+                    format!(
+                        "{head}; nothing is written in this mode, so the damaged file is left where it is"
+                    )
+                } else {
+                    match store.set_aside_damaged() {
+                        Ok(aside) => {
+                            let kept = match aside {
+                                Some(a) => format!("the damaged file is kept as {}", a.display()),
+                                None => "there was no file to set aside".to_string(),
+                            };
+                            match store.save(&p) {
+                                Ok(()) => format!("{head}; {kept}, and the patch is saved again"),
+                                Err(e) => format!(
+                                    "{head}; {kept}, but the patch could not be saved again ({e}), so the next start reads {previous} again"
+                                ),
+                            }
+                        }
+                        Err(e) => {
+                            store.mark_unreadable();
+                            why.push_str("; it could not be set aside, so changes are refused");
+                            format!(
+                                "{head}; the damaged file could not be set aside ({e}), so it is left alone and changes are refused"
+                            )
+                        }
+                    }
+                };
+                say(&mut history, line);
+                standing.push((AlertKind::PatchRecovered, why));
+                Loaded::Patch(p)
+            }
+            other => other,
+        };
+        let patch = match loaded {
+            Loaded::Recovered(p, _) => p,
             Loaded::Patch(mut p) => {
+                if let Some(why) = store.edited() {
+                    say(
+                        &mut history,
+                        format!(
+                            "the patch file was changed since Anyway Route wrote it ({why}); it is read as it is, and the next save writes a fresh checksum line"
+                        ),
+                    );
+                    standing.push((AlertKind::PatchEdited, why.to_string()));
+                }
                 if let Some(v) = store.migrated_from() {
-                    let v1 = if store.v1_copy_taken() {
-                        "something already exists at patch.toml.v1, so the version 1 bytes are not copied there"
+                    // Only what the next save does: a patch read from the previous copy keeps
+                    // no older bytes.
+                    let copy = if store.old_copy_taken() {
+                        format!("; something already exists at patch.toml.v{v}, so the version {v} bytes are not copied there")
+                    } else if store.old_copy_pending() {
+                        format!("; and with the first save the version {v} bytes are copied, once, to patch.toml.v{v}")
                     } else {
-                        "and with the first save the version 1 bytes are copied, once, to patch.toml.v1"
+                        String::new()
+                    };
+                    // What a version 1 file lacks is sends; a version 2 file, clock roles.
+                    let lacks = if v < 2 {
+                        "with no sends"
+                    } else {
+                        "with the clock role automatic"
                     };
                     say(
                         &mut history,
                         format!(
-                            "the patch file is version {v}; read as version {}, with no sends, and written so with the next save (the old file is kept as patch.toml.previous; {v1})",
+                            "the patch file is version {v}; read as version {}, {lacks}, and written so with the next save (the old file is kept as patch.toml.previous{copy})",
                             p.version
                         ),
                     );
@@ -223,7 +381,8 @@ impl Core {
                 // A store made without inputs known takes them when a later start knows them.
                 // Memory follows the disk: the settled patch replaces the loaded one only
                 // once it is saved, so a send that was not saved is never in use.
-                if !p.default_send_decided && inputs_known {
+                // A pinned patch is the file's: nothing is added to it.
+                if !p.default_send_decided && inputs_known && mode != Mode::Pinned {
                     let mut settled = p.clone();
                     if settled.inputs.is_empty() {
                         // The device and its inputs go together.
@@ -281,15 +440,62 @@ impl Core {
                 p
             }
             Loaded::Unreadable(why) => {
-                say(
-                    &mut history,
-                    format!(
-                        "the patch file could not be read ({why}); starting with an empty patch and leaving the file alone"
-                    ),
-                );
+                // Damage (not a newer program's file): the bad files are kept aside, renamed,
+                // and the engine starts empty and takes changes. Anything else, or a failed
+                // rename, leaves the file alone and changes are refused.
+                let line = match store.start_empty() {
+                    Ok(moved) => {
+                        let kept: Vec<String> =
+                            moved.iter().map(|m| m.display().to_string()).collect();
+                        Ok(format!(
+                            "the patch file could not be read ({why}); starting with an empty patch that takes changes; the bad file is kept as {}",
+                            kept.join(" and ")
+                        ))
+                    }
+                    Err(e) => Err(e),
+                };
                 let mut p = fresh(&new);
-                // Nothing is saved, so nothing is decided.
-                p.default_send_decided = true;
+                match line {
+                    Ok(line) => {
+                        say(&mut history, line);
+                        let mut settled = p.clone();
+                        let lines = settle_default_send(
+                            &mut settled,
+                            &send_name,
+                            inputs_known,
+                            &BTreeSet::new(),
+                            pick_start,
+                        );
+                        match store.save(&settled) {
+                            Ok(()) => {
+                                p = settled;
+                                for line in lines {
+                                    say(&mut history, line);
+                                }
+                            }
+                            Err(e) => say(
+                                &mut history,
+                                format!("the new patch could not be saved: {e}"),
+                            ),
+                        }
+                    }
+                    Err(e) => {
+                        let outcome = if store.store_mode() == Mode::Normal {
+                            "changes are refused"
+                        } else {
+                            "nothing is written in this mode (changes are kept in memory only, or refused when pinned)"
+                        };
+                        say(
+                            &mut history,
+                            format!(
+                                "the patch file could not be read ({why}); starting with an empty patch and leaving the file alone ({e}); {outcome}"
+                            ),
+                        );
+                        // Nothing is saved, so nothing is decided.
+                        p.default_send_decided = true;
+                    }
+                }
+                standing.push((AlertKind::PatchUnreadable, why));
                 p
             }
         };
@@ -313,9 +519,48 @@ impl Core {
             remember_due_ms: None,
             random: pick_start,
             dropouts: Dropouts::new(),
+            seen: StreamsSeen::default(),
+            engines: Vec::new(),
+            web_url: String::new(),
+            metrics_url: String::new(),
+            clock: ClockState::default(),
+            clock_servable: true,
+            health: Health::new(),
+            events: EventLog::new(),
+            who: FaceSource::device(),
+            face_states: Vec::new(),
+            identity: Identity {
+                aid: [0; 16],
+                caps: crate::control::ENGINE_CAPS,
+            },
+            opened_ms: now_ms,
+            seen_generation: 0,
+            found_generation: 0,
+            sap: SapDirectory::default(),
         };
+        core.log(unix_ms, 0, Source::Engine, Kind::EngineStarted);
+        match mode {
+            Mode::Normal => {}
+            Mode::ReadOnly => standing.push((AlertKind::ChangesNotKept, String::new())),
+            Mode::Pinned => standing.push((AlertKind::Pinned, String::new())),
+        }
+        for (kind, detail) in standing {
+            let change = core.health.stand(kind, unix_ms, detail);
+            core.take_change(unix_ms, change);
+        }
+        let loaded: Vec<(u32, String)> = core
+            .patch
+            .subscriptions
+            .iter()
+            .map(|s| (s.id, subscription_words(&s.name)))
+            .chain(core.patch.sends.iter().map(|s| (s.id, send_words(&s.name))))
+            .collect();
+        for (id, what) in loaded {
+            core.route(unix_ms, id, Source::PatchFile, RouteChange::Loaded, what);
+        }
         core.apply(now_ms, unix_ms, acts);
         core.apply_sends(unix_ms, send_acts);
+        core.face_states = face_states(core.sends.device_states());
         core
     }
 
@@ -328,6 +573,11 @@ impl Core {
     /// Where the patch file is.
     pub fn store_path(&self) -> &Path {
         self.store.path()
+    }
+
+    /// What the store may write.
+    pub fn store_mode(&self) -> Mode {
+        self.store.store_mode()
     }
 
     pub fn patch(&self) -> &Patch {
@@ -359,7 +609,10 @@ impl Core {
             match act {
                 SendAction::Changed { id, .. } => self.notices.push(Notice::SendStatus(id)),
                 SendAction::Say { id, line } => self.say(unix_ms, id, line),
-                SendAction::Device { .. } => self.notices.push(Notice::Device),
+                SendAction::Device { .. } => {
+                    self.face_states = face_states(self.sends.device_states());
+                    self.notices.push(Notice::Device);
+                }
                 for_runner => self.send_actions.push(for_runner),
             }
         }
@@ -376,8 +629,12 @@ impl Core {
 
     /// Saves a changed copy of the patch; only if that works does it replace the patch.
     fn commit(&mut self, unix_ms: u64, copy: Patch) -> Result<(), Refused> {
+        if self.store.store_mode() == Mode::Pinned {
+            return Err(Refused::Pinned);
+        }
+        // A person's change: once saved, the previous copy an empty start left alone is replaced.
         self.store
-            .save(&copy)
+            .save_change(&copy)
             .map_err(|e| Refused::NotSaved(e.to_string()))?;
         self.patch = copy;
         // The file now holds whatever was waiting too.
@@ -518,6 +775,7 @@ impl Core {
         let mut copy = self.patch.clone();
         let lost = copy.add(sub)?;
         self.commit(unix_ms, copy)?;
+        self.route_sub(unix_ms, id, RouteChange::Added);
         self.upsert(now_ms, unix_ms, id);
         for l in lost {
             self.upsert(now_ms, unix_ms, l);
@@ -529,7 +787,9 @@ impl Core {
     pub fn remove(&mut self, now_ms: u64, unix_ms: u64, id: u32) -> Result<(), Refused> {
         let mut copy = self.patch.clone();
         copy.remove(id)?;
+        let what = subscription_words(self.patch.get(id).map_or("", |s| s.name.as_str()));
         self.commit(unix_ms, copy)?;
+        self.route(unix_ms, id, Source::Aes70, RouteChange::Removed, what);
         let acts = self.resolver.remove(now_ms, id);
         for line in self.dropouts.remove(now_ms, unix_ms, id) {
             self.say(unix_ms, id, line);
@@ -551,6 +811,7 @@ impl Core {
         let mut copy = self.patch.clone();
         let lost = copy.set_map(id, map)?;
         self.commit(unix_ms, copy)?;
+        self.route_sub(unix_ms, id, RouteChange::MapSet);
         self.upsert(now_ms, unix_ms, id);
         for l in lost {
             self.upsert(now_ms, unix_ms, l);
@@ -571,6 +832,7 @@ impl Core {
         let mut copy = self.patch.clone();
         let endpoint = copy.add_path(id, sdp)?;
         self.commit(unix_ms, copy)?;
+        self.route_sub(unix_ms, id, RouteChange::SecondPathAdded);
         self.upsert(now_ms, unix_ms, id);
         self.notices.push(Notice::Endpoints);
         Ok(endpoint)
@@ -581,6 +843,7 @@ impl Core {
         let mut copy = self.patch.clone();
         let id = copy.remove_path(endpoint)?;
         self.commit(unix_ms, copy)?;
+        self.route_sub(unix_ms, id, RouteChange::SecondPathRemoved);
         self.upsert(now_ms, unix_ms, id);
         self.notices.push(Notice::Endpoints);
         Ok(())
@@ -596,18 +859,21 @@ impl Core {
         let id = send.id;
         copy.add_send(send)?;
         self.commit(unix_ms, copy)?;
+        self.route_send(unix_ms, id, RouteChange::Added);
         self.upsert_send(now_ms, unix_ms, id);
-        self.notices.push(Notice::Sends);
+        self.sends_changed();
         Ok(id)
     }
 
     pub fn remove_send(&mut self, now_ms: u64, unix_ms: u64, id: u32) -> Result<(), Refused> {
         let mut copy = self.patch.clone();
         copy.remove_send(id)?;
+        let what = send_words(self.patch.send(id).map_or("", |s| s.name.as_str()));
         self.commit(unix_ms, copy)?;
+        self.route(unix_ms, id, Source::Aes70, RouteChange::Removed, what);
         let acts = self.sends.remove(now_ms, id);
         self.apply_sends(unix_ms, acts);
-        self.notices.push(Notice::Sends);
+        self.sends_changed();
         Ok(())
     }
 
@@ -617,7 +883,7 @@ impl Core {
         &mut self,
         now_ms: u64,
         unix_ms: u64,
-        id: u32,
+        (id, what): (u32, RouteChange),
         change: impl FnOnce(&mut SendStream),
     ) -> Result<(), Refused> {
         let mut copy = self.patch.clone();
@@ -630,8 +896,9 @@ impl Core {
             return Err(PatchError::DuplicateSendName.into());
         }
         self.commit(unix_ms, copy)?;
+        self.route_send(unix_ms, id, what);
         self.upsert_send(now_ms, unix_ms, id);
-        self.notices.push(Notice::Sends);
+        self.sends_changed();
         Ok(())
     }
 
@@ -642,7 +909,12 @@ impl Core {
         id: u32,
         on: bool,
     ) -> Result<(), Refused> {
-        self.edit_send(now_ms, unix_ms, id, |s| s.enabled = on)
+        let what = if on {
+            RouteChange::Enabled
+        } else {
+            RouteChange::Disabled
+        };
+        self.edit_send(now_ms, unix_ms, (id, what), |s| s.enabled = on)
     }
 
     /// The only edit that changes a send's name.
@@ -653,7 +925,9 @@ impl Core {
         id: u32,
         name: String,
     ) -> Result<(), Refused> {
-        self.edit_send(now_ms, unix_ms, id, |s| s.name = name)
+        self.edit_send(now_ms, unix_ms, (id, RouteChange::Renamed), |s| {
+            s.name = name
+        })
     }
 
     /// A person re-picks a send's group: a new one, picked as at creation (no send uses it, no
@@ -670,8 +944,106 @@ impl Core {
         }
         let announced = self.sends.announced_groups();
         let group = self.patch.pick_group(&announced, &mut || (self.random)());
-        self.edit_send(now_ms, unix_ms, id, |s| s.group = group)?;
+        self.edit_send(now_ms, unix_ms, (id, RouteChange::SourceSet), |s| {
+            s.group = group
+        })?;
         Ok(group)
+    }
+
+    /// Sends to `group` and `port`, enabled or not, in one edit (set from NMOS IS-05: one save,
+    /// one history line, all or nothing): a group that can be sent to (multicast, outside the
+    /// control blocks and SAP's groups) that no other send uses, and a port that can (not 0,
+    /// PTP's or SAP's). Refused, changing nothing, otherwise.
+    pub fn route_send_to(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        id: u32,
+        (group, port): (Ipv4Addr, u16),
+        enabled: bool,
+    ) -> Result<(), Refused> {
+        use anyway_control_face::adaptation::{sendable_group, sendable_port};
+        let current = self
+            .patch
+            .send(id)
+            .ok_or(PatchError::UnknownId(id))?
+            .clone();
+        if (current.group, current.port, current.enabled) == (group, port, enabled) {
+            return Ok(());
+        }
+        let moved = (current.group, current.port) != (group, port);
+        if moved
+            && (!sendable_group(group)
+                || self
+                    .patch
+                    .sends
+                    .iter()
+                    .any(|o| o.id != id && o.group == group))
+        {
+            return Err(PatchError::BadGroup(group).into());
+        }
+        if moved && !sendable_port(port) {
+            return Err(PatchError::BadPort.into());
+        }
+        let what = match (moved, enabled) {
+            (true, _) => RouteChange::SourceSet,
+            (false, true) => RouteChange::Enabled,
+            (false, false) => RouteChange::Disabled,
+        };
+        self.edit_send(now_ms, unix_ms, (id, what), |s| {
+            s.group = group;
+            s.port = port;
+            s.enabled = enabled;
+        })
+    }
+
+    /// Replaces subscription `sub.id` by `sub` in one edit (set from NMOS IS-05: one save, one
+    /// history line, all or nothing): its map takes the outputs it names from any other
+    /// subscription, which is told; its paths keep their endpoints (only their descriptions
+    /// may change); a new stream name forgets the unit the old one was on. Nothing happens if
+    /// it is the same.
+    pub fn replace_subscription(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        sub: Subscription,
+    ) -> Result<(), Refused> {
+        let id = sub.id;
+        let old = self.patch.get(id).ok_or(PatchError::UnknownId(id))?.clone();
+        if old == sub {
+            return Ok(());
+        }
+        let endpoints = |s: &Subscription| s.paths.iter().map(|p| p.endpoint).collect::<Vec<_>>();
+        if endpoints(&old) != endpoints(&sub) {
+            return Err(PatchError::BadId(id).into());
+        }
+        let what = if old.name != sub.name || old.paths != sub.paths {
+            RouteChange::SourceSet
+        } else if old.map != sub.map {
+            RouteChange::MapSet
+        } else if sub.enabled {
+            RouteChange::Enabled
+        } else {
+            RouteChange::Disabled
+        };
+        let mut copy = self.patch.clone();
+        let lost = copy.set_map(id, sub.map.clone())?;
+        let s = copy.get_mut(id).expect("checked above");
+        let identity = if old.name == sub.name {
+            old.identity.clone()
+        } else {
+            None
+        };
+        *s = Subscription { identity, ..sub };
+        s.check()?;
+        self.commit(unix_ms, copy)?;
+        self.route_sub(unix_ms, id, what);
+        self.upsert(now_ms, unix_ms, id);
+        for l in lost {
+            self.upsert(now_ms, unix_ms, l);
+        }
+        self.notices.push(Notice::Endpoints);
+        Ok(())
     }
 
     pub fn set_send_sources(
@@ -681,7 +1053,9 @@ impl Core {
         id: u32,
         sources: Vec<u16>,
     ) -> Result<(), Refused> {
-        self.edit_send(now_ms, unix_ms, id, |s| s.sources = sources)
+        self.edit_send(now_ms, unix_ms, (id, RouteChange::MapSet), |s| {
+            s.sources = sources
+        })
     }
 
     /// Edits one subscription in a copy of the patch, saves, and tells the resolver if asked.
@@ -689,7 +1063,7 @@ impl Core {
         &mut self,
         now_ms: u64,
         unix_ms: u64,
-        id: u32,
+        (id, what): (u32, RouteChange),
         resolve: bool,
         change: impl FnOnce(&mut Subscription),
     ) -> Result<(), Refused> {
@@ -698,6 +1072,7 @@ impl Core {
         change(sub);
         sub.check()?;
         self.commit(unix_ms, copy)?;
+        self.route_sub(unix_ms, id, what);
         if resolve {
             self.upsert(now_ms, unix_ms, id);
         }
@@ -712,7 +1087,12 @@ impl Core {
         id: u32,
         enabled: bool,
     ) -> Result<(), Refused> {
-        self.edit(now_ms, unix_ms, id, true, |s| s.enabled = enabled)
+        let what = if enabled {
+            RouteChange::Enabled
+        } else {
+            RouteChange::Disabled
+        };
+        self.edit(now_ms, unix_ms, (id, what), true, |s| s.enabled = enabled)
     }
 
     pub fn set_label(
@@ -722,7 +1102,9 @@ impl Core {
         id: u32,
         label: String,
     ) -> Result<(), Refused> {
-        self.edit(now_ms, unix_ms, id, false, |s| s.label = label)
+        self.edit(now_ms, unix_ms, (id, RouteChange::Renamed), false, |s| {
+            s.label = label
+        })
     }
 
     /// Re-points a subscription at a stream name, with a description of it if one is known. A
@@ -738,7 +1120,7 @@ impl Core {
         if name.is_empty() {
             return Err(PatchError::EmptyName.into());
         }
-        self.edit(now_ms, unix_ms, id, true, |s| {
+        self.edit(now_ms, unix_ms, (id, RouteChange::SourceSet), true, |s| {
             let same = s.name == name;
             if !same {
                 s.identity = None;
@@ -770,6 +1152,46 @@ impl Core {
         Ok(())
     }
 
+    /// The engine's clock role (auto, or pinned primary or backup): saved, with a history line
+    /// and an event ([`Kind::ClockRoleSet`]), and controllers told of the clock. The same role
+    /// again changes nothing. Refused, changing nothing, when the patch is pinned or the save
+    /// fails. The engine applies it to its clock at its next pass.
+    pub fn set_clock_pin(&mut self, unix_ms: u64, pin: ClockPin) -> Result<(), Refused> {
+        // Refused first: a pin already in the file is not one this engine honours either.
+        if !pin.is_auto() && !self.clock_servable {
+            return Err(Refused::CannotServe);
+        }
+        let from = self.patch.clock_role;
+        if pin == from {
+            return Ok(());
+        }
+        let mut copy = self.patch.clone();
+        copy.clock_role = pin;
+        self.commit(unix_ms, copy)?;
+        let kind = Kind::ClockRoleSet { from, to: pin };
+        self.say(unix_ms, 0, format!("{}; saved", kind.text()));
+        self.log(unix_ms, 0, Source::Aes70, kind);
+        self.notices.push(Notice::Clock);
+        Ok(())
+    }
+
+    /// Whether this engine can serve a clock at all: false when started with `--no-serve` or
+    /// `--send-own-clock`, so that a pinned role, which it could not honour, is refused. Set
+    /// before the engine starts; true by default.
+    pub fn set_clock_servable(&mut self, servable: bool) {
+        self.clock_servable = servable;
+    }
+
+    /// The clock role in force: the patch's, or automatic on an engine that serves no clock
+    /// (a role kept in the file is then not honoured, and not reported as if it were).
+    pub fn clock_pin(&self) -> ClockPin {
+        if self.clock_servable {
+            self.patch.clock_role
+        } else {
+            ClockPin::Auto
+        }
+    }
+
     /// The sound device the program was told to use, when it is not the one the patch names: it
     /// is saved, with a history line. Refused, changing nothing, when the patch cannot hold it
     /// or the save fails.
@@ -788,6 +1210,87 @@ impl Core {
             None => "the sound device is now the default output; saved".to_string(),
         };
         self.say(unix_ms, 0, line);
+        Ok(())
+    }
+
+    /// Names one output (`output` true) or input, counted from 1: the patch's `outputs` or
+    /// `inputs` (the same fields, so no new patch version), saved, with a history line, and
+    /// controllers told of the ports. The name it already has changes nothing and says nothing.
+    /// Refused, changing nothing, for an empty name or text the patch cannot hold, a port the
+    /// engine does not have, a pinned patch, or a save that fails.
+    pub fn set_port_name(
+        &mut self,
+        unix_ms: u64,
+        output: bool,
+        index: u16,
+        name: String,
+    ) -> Result<(), Refused> {
+        let kind = if output { "output" } else { "input" };
+        let names = if output {
+            &self.patch.outputs
+        } else {
+            &self.patch.inputs
+        };
+        let Some(i) = usize::from(index)
+            .checked_sub(1)
+            .filter(|i| *i < names.len())
+        else {
+            let unknown = if output {
+                PatchError::UnknownOutput(index)
+            } else {
+                PatchError::UnknownSource(index)
+            };
+            return Err(unknown.into());
+        };
+        if names[i] == name {
+            return Ok(());
+        }
+        if name.trim().is_empty() {
+            return Err(PatchError::EmptyText(kind).into());
+        }
+        check_text(kind, &name)?;
+        let mut copy = self.patch.clone();
+        let slot = if output {
+            &mut copy.outputs[i]
+        } else {
+            &mut copy.inputs[i]
+        };
+        let old = std::mem::replace(slot, name.clone());
+        self.commit(unix_ms, copy)?;
+        self.notices.push(Notice::Ports);
+        self.say(
+            unix_ms,
+            0,
+            format!("{kind} {index} is now named \"{name}\" (was \"{old}\"); saved"),
+        );
+        Ok(())
+    }
+
+    /// The names of the sound device's outputs, set once: only while the patch has none (a
+    /// subscription's map counts them, so they are not changed under it). A patch made while
+    /// there was no sound device takes the outputs of the first one opened. The same names again
+    /// change nothing. Saved, with a history line; refused in a pinned patch, which is the
+    /// file's alone.
+    pub fn set_outputs(&mut self, unix_ms: u64, names: Vec<String>) -> Result<(), Refused> {
+        if names != self.patch.outputs && !self.patch.outputs.is_empty() {
+            return Err(PatchError::OutputsFixed.into());
+        }
+        for n in &names {
+            check_text("output", n)?;
+        }
+        if names == self.patch.outputs {
+            return Ok(());
+        }
+        let count = names.len();
+        let mut copy = self.patch.clone();
+        copy.outputs = names;
+        self.commit(unix_ms, copy)?;
+        self.notices.push(Notice::Endpoints);
+        self.say(
+            unix_ms,
+            0,
+            format!("the sound device has {count} outputs; saved"),
+        );
         Ok(())
     }
 
@@ -834,7 +1337,7 @@ impl Core {
             for id in ids {
                 self.upsert_send(now_ms, unix_ms, id);
             }
-            self.notices.push(Notice::Sends);
+            self.sends_changed();
         }
         Ok(())
     }
@@ -891,6 +1394,8 @@ impl Core {
         for line in self.dropouts.sample(now_ms, unix_ms, id, sample) {
             self.say(unix_ms, id, line);
         }
+        self.health
+            .margin(id, sample.margin_ms, sample.reach_frames, sample.rate);
     }
 
     /// A subscription's receive counts, since it last began receiving and since the start.
@@ -903,6 +1408,7 @@ impl Core {
         for (id, line) in self.dropouts.stop(now_ms, unix_ms) {
             self.say(unix_ms, id, line);
         }
+        self.log(unix_ms, 0, Source::Engine, Kind::EngineStopping);
     }
 
     pub fn tick(&mut self, now_ms: u64, unix_ms: u64) {
@@ -914,6 +1420,102 @@ impl Core {
         }
         let acts = self.sends.tick(now_ms);
         self.apply_sends(unix_ms, acts);
+        self.health_tick(now_ms, unix_ms);
+    }
+
+    /// Takes a point of the health history when one is due, and says what the alerts did: a
+    /// history line and an event each, and the Alerts notice.
+    fn health_tick(&mut self, now_ms: u64, unix_ms: u64) {
+        // The inputs are built only for a pass that takes a point (one a second).
+        if !self.health.due(now_ms) {
+            return;
+        }
+        let links: Vec<LinkInput> = self
+            .patch
+            .subscriptions
+            .iter()
+            .map(|s| {
+                let state = self.states.get(&s.id);
+                LinkInput {
+                    id: s.id,
+                    enabled: s.enabled,
+                    fine: state.map_or(Fine::Missing, |st| st.fine),
+                    flags: state.map(|st| st.flags).unwrap_or_default(),
+                    since_start: self
+                        .dropouts
+                        .counters(s.id)
+                        .map(|c| c.since_start)
+                        .unwrap_or_default(),
+                }
+            })
+            .collect();
+        let changes = self.health.tick(now_ms, unix_ms, &self.clock, &links);
+        for change in changes {
+            self.take_change(unix_ms, change);
+        }
+    }
+
+    /// Says what an alert did: a history line and an event, and the Alerts notice.
+    fn take_change(&mut self, unix_ms: u64, change: Change) {
+        match change {
+            Change::Raised(a) => {
+                self.say(unix_ms, a.endpoint, format!("alert: {}", a.text));
+                let kind = Kind::AlertRaised { text: a.text };
+                self.log(unix_ms, a.endpoint, Source::Engine, kind);
+                self.notices.push(Notice::Alerts);
+            }
+            Change::Cleared(a) => {
+                self.say(unix_ms, a.endpoint, format!("alert cleared: {}", a.text));
+                let kind = Kind::AlertCleared { text: a.text };
+                self.log(unix_ms, a.endpoint, Source::Engine, kind);
+                self.notices.push(Notice::Alerts);
+            }
+            Change::LeaderChanged { from, to } => {
+                let kind = Kind::LeaderChanged {
+                    from: from.map(|f| identity_text(&f)),
+                    to: to.map(|t| identity_text(&t)).unwrap_or_default(),
+                };
+                self.say(unix_ms, 0, kind.text());
+                self.log(unix_ms, 0, Source::Engine, kind);
+                // A change while the alert is still raised changes its text.
+                self.notices.push(Notice::Alerts);
+            }
+        }
+    }
+
+    /// Adds an event to the event log, with its notice.
+    pub fn log(&mut self, unix_ms: u64, endpoint: u32, source: Source, kind: Kind) {
+        let who = match source {
+            Source::Aes70 => self.who.clone(),
+            other => other.who(),
+        };
+        let seq = self.events.add_by(unix_ms, endpoint, source, who, kind);
+        self.notices.push(Notice::Event(seq));
+    }
+
+    fn route(&mut self, unix_ms: u64, id: u32, source: Source, change: RouteChange, what: String) {
+        self.log(unix_ms, id, source, Kind::RouteChanged { change, what });
+    }
+
+    /// A subscription changed over AES70 (the only way the core is edited).
+    fn route_sub(&mut self, unix_ms: u64, id: u32, change: RouteChange) {
+        let what = subscription_words(self.patch.get(id).map_or("", |s| s.name.as_str()));
+        self.route(unix_ms, id, Source::Aes70, change, what);
+    }
+
+    fn route_send(&mut self, unix_ms: u64, id: u32, change: RouteChange) {
+        let what = send_words(self.patch.send(id).map_or("", |s| s.name.as_str()));
+        self.route(unix_ms, id, Source::Aes70, change, what);
+    }
+
+    /// The clock's and the subscriptions' recent history, and the alerts raised.
+    pub fn health(&self) -> &Health {
+        &self.health
+    }
+
+    /// The event log.
+    pub fn events(&self) -> &EventLog {
+        &self.events
     }
 
     /// The send interface's link (see `LinkKind`).
@@ -1022,6 +1624,190 @@ impl Core {
         std::mem::take(&mut self.send_actions)
     }
 
+    /// The streams of the announcement under `key` (all of them, as discovery found them):
+    /// they replace what was held under it, for `streams_seen`.
+    pub fn seen_announced(&mut self, unix_ms: u64, key: &str, streams: Vec<SeenStream>) {
+        if self.seen.announced(key, streams) {
+            self.seen_changed();
+        }
+        self.seen_full(unix_ms);
+    }
+
+    /// The announcement under `key` was withdrawn or timed out.
+    pub fn seen_withdrawn(&mut self, unix_ms: u64, key: &str) {
+        if self.seen.withdrawn(key) {
+            self.seen_changed();
+        }
+        self.seen_full(unix_ms);
+    }
+
+    /// The streams seen changed, or the sends (a stream's own flag follows them): their
+    /// generation rises now, and controllers are told at the next pass.
+    fn seen_changed(&mut self) {
+        self.seen_generation = self.seen_generation.wrapping_add(1);
+        self.notices.push(Notice::StreamsSeen);
+    }
+
+    fn sends_changed(&mut self) {
+        self.seen_generation = self.seen_generation.wrapping_add(1);
+        self.notices.push(Notice::Sends);
+    }
+
+    /// The streams-seen alert stands while announcements are refused for want of room.
+    /// The streams-seen alert stands while announcements wait for room, while some were
+    /// refused that are not kept waiting, and while the SAP directory drops sessions.
+    fn seen_full(&mut self, unix_ms: u64) {
+        let (held, waiting, lost_some) = self.seen.counts();
+        let mut parts = Vec::new();
+        if waiting > 0 || lost_some {
+            let more = if lost_some { "more than " } else { "" };
+            parts.push(format!(
+                "{held} announcements listed, the most; {more}{waiting} more heard and waiting"
+            ));
+        }
+        if self.sap.outstanding {
+            parts.push(format!(
+                "the SAP directory is full ({SAP_MAX_SESSIONS} sessions) or dropped new \
+                 sessions in the last {} s, so some SAP streams are not seen",
+                SAP_DROPS_OUTSTANDING_MS / 1000
+            ));
+        }
+        let on = !parts.is_empty();
+        let (changes, moved) =
+            self.health
+                .hold(AlertKind::StreamsSeenFull, on, unix_ms, parts.join("; "));
+        self.take_held(unix_ms, changes, moved);
+    }
+
+    /// What the SAP directory says at each discovery poll: how many new sessions it has dropped
+    /// since the start (it counts each repeat of one it cannot hold again) and how many it holds.
+    /// Its drops are outstanding while it is full (`MAX_SESSIONS`) or the count rose in the last
+    /// `SAP_DROPS_OUTSTANDING_MS`: a session dropped and still announcing repeats within that
+    /// time (the directory's own expiry), and is dropped again or, with room, held. The
+    /// directory names no session dropped, so this is all it can tell.
+    pub fn sap_directory(&mut self, now_ms: u64, unix_ms: u64, dropped: u64, sessions: usize) {
+        if dropped > self.sap.dropped {
+            self.sap.rose_ms = Some(now_ms);
+        }
+        self.sap.dropped = dropped;
+        self.sap.sessions = sessions;
+        let recent = self
+            .sap
+            .rose_ms
+            .is_some_and(|at| now_ms.saturating_sub(at) <= SAP_DROPS_OUTSTANDING_MS);
+        let outstanding = sessions >= SAP_MAX_SESSIONS || recent;
+        if outstanding != self.sap.outstanding {
+            self.sap.outstanding = outstanding;
+            self.seen_full(unix_ms);
+        }
+    }
+
+    /// Every stream seen announced, in the order of name, host and destination, each with
+    /// whether it is one of this engine's sends.
+    pub fn streams_seen(&self) -> Vec<(SeenStream, bool)> {
+        self.seen
+            .list()
+            .into_iter()
+            .map(|s| (s.clone(), s.is_one_of(&self.patch.sends)))
+            .collect()
+    }
+
+    /// One page of the streams seen, from `start`, at most `count`, and how many there are:
+    /// only the page is copied, and none to count them.
+    pub fn streams_seen_page(
+        &self,
+        start: usize,
+        count: usize,
+    ) -> (Vec<(SeenStream, bool)>, usize) {
+        let total = self.seen.len();
+        if count == 0 || start >= total {
+            return (Vec::new(), total);
+        }
+        let page = self
+            .seen
+            .list()
+            .into_iter()
+            .skip(start)
+            .take(count)
+            .map(|s| (s.clone(), s.is_one_of(&self.patch.sends)))
+            .collect();
+        (page, total)
+    }
+
+    /// The other AES70 devices found by DNS-SD, as the browser says them now (in name order).
+    /// The first `network::MAX_ENGINES` are listed; while more are found, an alert says how
+    /// many (at least, when the browser's table is full too).
+    pub fn set_engines(&mut self, unix_ms: u64, mut engines: Vec<FoundEngine>) {
+        let found = engines.len();
+        engines.truncate(MAX_ENGINES);
+        if engines != self.engines {
+            self.engines = engines;
+            self.found_generation = self.found_generation.wrapping_add(1);
+            self.notices.push(Notice::Engines);
+        }
+        let at_least = if found + 1 >= MAX_ENGINES_COUNTED {
+            "at least "
+        } else {
+            ""
+        };
+        let detail = format!("{at_least}{found} found, the first {MAX_ENGINES} listed");
+        let (changes, moved) = self.health.hold(
+            AlertKind::DevicesFoundFull,
+            found > MAX_ENGINES,
+            unix_ms,
+            detail,
+        );
+        self.take_held(unix_ms, changes, moved);
+    }
+
+    /// What `Health::hold` did: an alert raised or cleared is said; a count that moved in one
+    /// standing is told to controllers only.
+    fn take_held(&mut self, unix_ms: u64, changes: Vec<Change>, moved: bool) {
+        for change in changes {
+            self.take_change(unix_ms, change);
+        }
+        if moved {
+            self.notices.push(Notice::Alerts);
+        }
+    }
+
+    pub fn engines(&self) -> &[FoundEngine] {
+        &self.engines
+    }
+
+    /// The engine's own page, said once its web listener is bound; empty for none.
+    pub fn set_web_url(&mut self, url: String) {
+        self.web_url = url;
+    }
+
+    pub fn web_url(&self) -> &str {
+        &self.web_url
+    }
+
+    /// Where the engine serves its metrics (`--metrics`), `http://a.b.c.d:port/metrics`, for
+    /// AnywayEngine's MetricsURL; empty when it serves none.
+    pub fn set_metrics_url(&mut self, url: String) {
+        self.metrics_url = url;
+    }
+
+    /// The engine's metrics URL, empty when it serves none.
+    pub fn metrics_url(&self) -> &str {
+        &self.metrics_url
+    }
+
+    /// The engine's PTP clock as read now; controllers are told when it changes in more than
+    /// the offset's and the jitter's values.
+    pub fn set_clock(&mut self, clock: ClockState) {
+        if clock.changed_from(&self.clock) {
+            self.notices.push(Notice::Clock);
+        }
+        self.clock = clock;
+    }
+
+    pub fn clock(&self) -> &ClockState {
+        &self.clock
+    }
+
     /// Whether notices are waiting, without taking them.
     pub fn has_notices(&self) -> bool {
         !self.notices.is_empty()
@@ -1030,6 +1816,105 @@ impl Core {
     pub fn take_notices(&mut self) -> Vec<Notice> {
         std::mem::take(&mut self.notices)
     }
+
+    /// Runs `edit` as made by `who` (a session's, from the face): its history lines and events
+    /// carry it. The engine's own changes are made by the engine.
+    pub fn made_by<T>(&mut self, who: FaceSource, edit: impl FnOnce(&mut Core) -> T) -> T {
+        self.who = who.clone();
+        self.history.set_source(who);
+        let out = edit(self);
+        self.who = FaceSource::device();
+        self.history.set_source(FaceSource::device());
+        out
+    }
+
+    /// The device states as the face reads them, in code order.
+    pub fn face_device_states(&self) -> &[FaceDeviceState] {
+        &self.face_states
+    }
+
+    /// Sets the device's ID and capability bits (the program reads the ID from its state
+    /// directory).
+    pub fn set_identity(&mut self, identity: Identity) {
+        self.identity = identity;
+    }
+
+    pub fn identity(&self) -> Identity {
+        self.identity
+    }
+
+    /// Why the device core's TXT keys announced are not this engine's (refused, or a record
+    /// the announcer could not write), or None when they are: alert 14 stands while they are not.
+    pub fn keys_refused(&mut self, unix_ms: u64, why: Option<String>) {
+        let on = why.is_some();
+        let (changes, moved) = self.health.hold(
+            AlertKind::KeysNotAnnounced,
+            on,
+            unix_ms,
+            why.unwrap_or_default(),
+        );
+        self.take_held(unix_ms, changes, moved);
+    }
+
+    /// The device core's state bits (GetDeviceInfo, TXT `st=`): a pinned engine refuses every
+    /// change (Locked), whoever asks, so it reads as locked (bit 1); while the patch file was
+    /// read from its previous copy, or could not be read and the engine runs on an empty patch
+    /// (the PatchRecovered or PatchUnreadable alert stands), the store fell back (bit 3). No
+    /// other is set.
+    pub fn state_bits(&self) -> u32 {
+        use anyway_control_face::numbers::st;
+        let mut bits = 0;
+        if self.store_mode() == Mode::Pinned {
+            bits |= 1 << st::LOCKED;
+        }
+        if self.health.alerts().iter().any(|a| {
+            matches!(
+                a.kind,
+                AlertKind::PatchRecovered | AlertKind::PatchUnreadable
+            )
+        }) {
+            bits |= 1 << st::STORE_FELL_BACK;
+        }
+        bits
+    }
+
+    /// When the core was opened (now_ms).
+    pub fn opened_ms(&self) -> u64 {
+        self.opened_ms
+    }
+
+    /// The generations of the streams seen and of the devices found (see `take_notices`).
+    pub fn generations(&self) -> (u32, u32) {
+        (self.seen_generation, self.found_generation)
+    }
+}
+
+/// The text a device state is shown with.
+pub fn device_state_text(d: DeviceState) -> &'static str {
+    match d {
+        DeviceState::NeedsWiredNetwork => "needs a wired network",
+        DeviceState::NoInputDevice => "no input device",
+    }
+}
+
+fn face_states(states: &[DeviceState]) -> Vec<FaceDeviceState> {
+    states
+        .iter()
+        .map(|&d| FaceDeviceState {
+            code: d.code(),
+            text: device_state_text(d).to_string(),
+        })
+        .collect()
+}
+
+/// A subscription as an event names it.
+fn subscription_words(name: &str) -> String {
+    format!("subscription {name:?}")
+}
+
+/// A send as an event names it.
+fn send_words(name: &str) -> String {
+    format!("send {name:?}")
 }
 
 /// The computer's name as a send's name: no control characters, at most MAX_TEXT characters.

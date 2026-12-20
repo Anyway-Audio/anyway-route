@@ -34,6 +34,7 @@ pub struct DeviceSink(Output);
 impl DeviceSink {
     /// Opens the default output device, or the one `device_name_part` names.
     pub fn open(device_name_part: Option<&str>) -> Result<DeviceSink, String> {
+        crate::alsa_quiet::quiet_this_thread();
         Output::open(device_name_part)
             .map(DeviceSink)
             .map_err(|e| e.to_string())

@@ -45,6 +45,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # The firmware version's build number (TXT fw=major.minor.build): this workflow's run
+  # number. A local build has none, and says 0.
+  ANYWAY_BUILD: ${{ github.run_number }}
   # The published crates in dependency order. A list may skip crates but
   # must keep this order.
   PUBLISH_ORDER: >-
