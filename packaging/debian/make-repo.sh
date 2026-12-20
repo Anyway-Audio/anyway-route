@@ -5,7 +5,9 @@
 # Makes a signed apt repository from a folder of anyway-route .deb files (any names)
 # (docs/packaging/apt.md): pool/main/a/anyway-route/*.deb, and for the suite "stable",
 # component "main", architectures amd64 and arm64: Packages, Packages.gz, Release,
-# InRelease and Release.gpg. Signed with the GPG key KEYID from the keyring in $GNUPGHOME.
+# InRelease and Release.gpg. Signed with the GPG key KEYID from the keyring in $GNUPGHOME;
+# with KEYID "-", not signed (the caller signs dists/stable/Release itself, so that no key is
+# in reach while this script runs: the apt repository's workflow does so).
 #
 # Usage: sh packaging/debian/make-repo.sh DEBDIR OUTDIR KEYID
 # Needs: apt-ftparchive (apt-utils), dpkg-deb, gpg, gzip. OUTDIR is made afresh.
@@ -43,6 +45,11 @@ apt-ftparchive \
   release dists/stable >Release.new
 # Written outside dists/ first: otherwise the Release being written lists itself.
 mv Release.new dists/stable/Release
+if [ "$key" = - ]; then
+  echo "made the repository in $out, not signed:"
+  find . -type f | sort
+  exit 0
+fi
 gpg --batch --yes --local-user "$key" --clearsign -o dists/stable/InRelease dists/stable/Release
 gpg --batch --yes --local-user "$key" --armor --detach-sign -o dists/stable/Release.gpg dists/stable/Release
 gpg --batch --yes --armor --export "$key" >anyway-archive-keyring.asc

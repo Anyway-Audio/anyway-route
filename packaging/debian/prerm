@@ -19,7 +19,8 @@ for dir in /run/user/*; do
   uid=$(basename "$dir")
   user=$(getent passwd "$uid" | cut -d: -f1)
   [ -n "$user" ] || continue
-  systemctl --user -M "$user@" disable --now anyway-route.service >/dev/null 2>&1 || true
+  # Through the user's manager's private socket (no D-Bus session bus needed).
+  runuser -u "$user" -- env XDG_RUNTIME_DIR="$dir" systemctl --user disable --now anyway-route.service >/dev/null 2>&1 || true
 done
 # Users not running now keep a link to the removed unit, which systemd ignores.
 systemctl disable --now anyway-route.service >/dev/null 2>&1 || true

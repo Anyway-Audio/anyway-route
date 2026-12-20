@@ -21,12 +21,15 @@ The postinst:
 1. **setcap** `cap_net_bind_service,cap_sys_nice+ep` on `/usr/bin/anyway-route`, at each
    install and upgrade: PTP's ports 319 and 320, and real-time priority, as
    `scripts/install.sh` does.
-2. For the person who ran `sudo apt install`: `loginctl enable-linger` and `systemctl --user
-   enable` and (re)start of `anyway-route`, as `scripts/install.sh` does for its user. So
+2. On a first install, for the person who ran `sudo apt install` (unless the system service is
+   enabled): `loginctl enable-linger` and `systemctl --user enable` and start of
+   `anyway-route`, as `scripts/install.sh` does for its user (through the user's systemd
+   manager's own socket, so with no D-Bus session bus too). So
    `sudo apt install anyway-route` leaves the engine running, from boot, with the first-run
    defaults (the interface chosen by the program, the patch in `~/.config/anyway-route`, named
    after the computer). Run as root with no `sudo` (or unattended), it enables nothing and
-   prints the two lines to run.
+   prints the two lines to run. On an upgrade it enables nothing, and starts again the system
+   service and every running user service, so they run the new program.
 3. Prints where the page is, and, when ufw or firewalld is active, the ports to open. It does
    not change the firewall.
 
@@ -52,7 +55,10 @@ and Podman's default): `README.Debian` says to remove it there.
 
 [Anyway-Audio/apt](https://github.com/Anyway-Audio/apt), served by GitHub Pages at
 `https://anyway-audio.github.io/apt/`: suite `stable`, component `main`, `amd64` and `arm64`,
-signed (`InRelease` and `Release.gpg`). Its workflow, every hour, downloads the `.deb` files of
+signed (`InRelease` and `Release.gpg`). Every release goes in `stable`, pre-releases
+included, while Anyway Route is in alpha and beta: there is no other suite. Their Debian
+versions (`0.1.0~alpha.3`) sort before the release (`0.1.0`), so an upgrade goes the right
+way. Its workflow, every hour, downloads the `.deb` files of
 every release, checks each against its release's `SHA256SUMS`, remakes the repository with
 [`packaging/debian/make-repo.sh`](../../packaging/debian/make-repo.sh), signs it, and deploys
 it, when the set of packages changed. Nothing is kept in git but the workflow, the page and the
@@ -76,13 +82,16 @@ working after that, so sources files already written do not break.
 ## The signing key (the owner, once)
 
 An OpenPGP key that signs only this repository: Ed25519, no passphrase (it lives only in the
-repository's encrypted secret, where CI must use it unattended), and an expiry, renewed before
-it ends. **Made by the owner on their own computer**, not on a shared one, in a temporary
+repository's encrypted secret, where CI must use it unattended), and **no expiry**: users
+fetch the public key once into `/etc/apt/keyrings`, so a renewed expiry would never reach
+them, and every `apt update` would fail on the day it ran out. If the key is ever lost or
+exposed: revoke it (the revocation certificate), make a new one, and tell users to fetch the
+new public key. **Made by the owner on their own computer**, not on a shared one, in a temporary
 keyring that is deleted afterwards:
 
     export GNUPGHOME=$(mktemp -d)
     gpg --batch --passphrase '' --quick-generate-key \
-      "Anyway Audio apt repository" ed25519 sign 5y
+      "Anyway Audio apt repository" ed25519 sign never
     gpg --list-keys --with-colons | awk -F: '/^fpr/ { print $10; exit }'   # the fingerprint: note it
     # The private key, into the apt repository's secret (never into a file in a repository):
     gpg --batch --armor --export-secret-keys | env -u GH_TOKEN gh secret set APT_SIGNING_KEY -R Anyway-Audio/apt
@@ -95,9 +104,9 @@ keyring that is deleted afterwards:
 Then: commit `anyway-archive-keyring.asc` to the root of Anyway-Audio/apt (the push runs the
 workflow, which checks the secret's key is that one and publishes), and put the fingerprint in
 this page and in `docs/getting-started/linux.md` and `raspberry-pi.md` so users can check it.
-To renew before expiry: `gpg --quick-set-expire <fingerprint> 5y` on a keyring with the
-private key (import the secret's copy), then update the secret and the `.asc`; apt users need
-nothing new.
+The workflow runs `make-repo.sh` (from anyway-route's `main`) unsigned, and signs the
+`Release` in a separate step that runs only gpg, so no code from another repository runs while
+the key is loaded.
 
 Not done by this project's agents: no private key of the repository has been made or kept
 on any machine. The tests below made throwaway keys inside containers and CI jobs, deleted
@@ -117,5 +126,8 @@ with them.
 - On every release run and each pull request that changes the packaging (release.yml, job
   "apt on ..."): the same, in a Debian 12 container on x86-64, and on arm64 in Debian 12 with
   the Raspberry Pi OS archive added and upgraded to its packages.
+- Under systemd with no `dbus-user-session` (a Debian 12 container): the same first install;
+  an upgrade to a later package with no `SUDO_USER` enabled nothing and started the running
+  user service again; removal stopped and disabled it.
 - Not tested: a real Raspberry Pi (the bench Pis' engines are not touched), the Pages
-  repository itself (no key yet), an upgrade from one release's package to the next.
+  repository itself (no key yet).
