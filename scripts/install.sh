@@ -377,6 +377,14 @@ if [ "$os" = Linux ]; then
   for c in /usr/sbin/setcap /sbin/setcap; do
     if [ -z "$setcap_cmd" ] && [ -x "$c" ]; then setcap_cmd=$c; fi
   done
+  if [ -z "$setcap_cmd" ] && command -v apt-get >/dev/null 2>&1; then
+    say "  setcap is not installed; installing it (the package libcap2-bin)."
+    if as_root apt-get install -y -qq libcap2-bin; then
+      for c in /usr/sbin/setcap /sbin/setcap; do
+        if [ -z "$setcap_cmd" ] && [ -x "$c" ]; then setcap_cmd=$c; fi
+      done
+    fi
+  fi
   if [ -n "$setcap_cmd" ]; then
     if as_root "$setcap_cmd" cap_net_bind_service,cap_sys_nice+ep "$bin"; then
       setcap_ok=yes
