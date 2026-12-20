@@ -118,3 +118,7 @@ match fe80::1 tools/anyway-route-cli/src/dante.rs 1 -- an invented link-local ad
 match 00-1d-c1-ff-fe-0a-0b-0c tools/anyway-route-cli/src/dante.rs 4 -- an invented Dante identity (Audinate's public OUI, made-up device bytes) for the cmc id= tests
 match 00-1d-c1-ff-fe-0a-0b-0c page/tests/dante.test.mjs 3 -- an invented Dante identity (Audinate's public OUI, made-up device bytes) for the page's Dante clock tests
 match 00-1d-c1-ff-fe-0a-0b-0d tools/anyway-route-cli/src/dante.rs 1 -- an invented Dante identity (Audinate's public OUI, made-up device bytes): a second device of the same name
+
+# The Debian package's Maintainer field must be "Name <address>"; the project's commit
+# identity (already public in every commit), not a private address.
+match chase@anyway.audio packaging/debian/nfpm.yaml 1 -- Debian Maintainer field (needs an address); the commit identity

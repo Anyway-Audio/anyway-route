@@ -9,6 +9,16 @@ listed at its end.
 
 ## Unreleased
 
+## 0.1.0-alpha.3 (2026-12-20)
+
+### Changed (on crates.io again)
+
+- **`cargo install anyway-route-cli --version 0.1.0-alpha.3 --locked` builds the program
+  from crates.io.** Every Anyway Control crate now comes from crates.io at `=0.1.0-beta.2`
+  (`anyway-control-nmos` included): no git dependency is left, and deny.toml allows no git
+  source. The crates are published through `publish.yml` (trusted publishing) for the first
+  time. The guide's new section "From crates.io (developers)" says what a build needs.
+
 ### Added (a virtual sound card, its channel counts set by a person)
 
 - **`anyway-route run --card virtual`**: the engine's outputs and inputs are a virtual sound
@@ -69,6 +79,12 @@ listed at its end.
   on the repository (`docs/packaging/macos-signing.md`); the Mac program in the archive is then
   signed and notarized too. It installs `/usr/local/bin/anyway-route` and starts the launchd
   agent; `/usr/local/share/anyway-route/uninstall.sh` removes it.
+- **Debian packages** for amd64 and arm64, `anyway-route-<version>-<target>.deb`, in each
+  release (Debian 12 and later, Ubuntu 22.04 and later, Raspberry Pi OS 64-bit):
+  `/usr/bin/anyway-route` with its capabilities set, the user service enabled and started for
+  the person who installed it (lingering, as `install.sh` does), and a system service for a box
+  with no sound server. A signed apt repository, Anyway-Audio/apt on GitHub Pages, serves them
+  once its signing key is made (`docs/packaging/apt.md`).
 - **Homebrew**: `brew install anyway-audio/tap/anyway-route` (macOS on Apple silicon, Linux),
   from the tap Anyway-Audio/homebrew-tap, which follows each release by itself.
 

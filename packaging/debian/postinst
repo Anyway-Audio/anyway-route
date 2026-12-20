@@ -1,0 +1,82 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
+
+# Anyway Route's Debian postinst (docs/packaging/apt.md):
+#   1. gives /usr/bin/anyway-route PTP's ports 319 and 320 and real-time priority (setcap), as
+#      scripts/install.sh does, so the user service can follow and serve PTP time;
+#   2. on a first install, for the person who ran apt through sudo, as scripts/install.sh does
+#      for its user (unless the system service is enabled): lets their services run without a
+#      login (loginctl enable-linger) and enables and starts the user service anyway-route;
+#      anyone else enables it with
+#        systemctl --user enable --now anyway-route
+#      On an upgrade it enables nothing, and starts again the system service and each running
+#      user service, so they run the new program;
+#   3. says where the routing page is, and the firewall.
+# The system service (anyway-route.service in /usr/lib/systemd/system) is installed but not
+# enabled.
+
+set -e
+[ "$1" = configure ] || exit 0
+
+if command -v setcap >/dev/null 2>&1 && setcap cap_net_bind_service,cap_sys_nice+ep /usr/bin/anyway-route 2>/dev/null; then
+  :
+else
+  echo "anyway-route: setcap did not take (a filesystem without capabilities?); PTP needs it:"
+  echo "  sudo setcap cap_net_bind_service,cap_sys_nice+ep /usr/bin/anyway-route"
+fi
+
+# As a user, through that user's own systemd manager (its private socket: no D-Bus session
+# bus needed, which minimal systems and Raspberry Pi OS Lite may not have).
+user_cmd() { u=$1; shift; runuser -u "$u" -- env XDG_RUNTIME_DIR="/run/user/$(id -u "$u")" systemctl --user "$@" 2>/dev/null; }
+
+started=no
+upgrade=no
+[ -n "${2:-}" ] && upgrade=yes
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  if [ "$upgrade" = yes ]; then
+    # An upgrade: start again whatever runs the old program; enable nothing new.
+    systemctl try-restart anyway-route.service 2>/dev/null || true
+    for dir in /run/user/*; do
+      [ -S "$dir/systemd/private" ] || continue
+      u=$(getent passwd "$(basename "$dir")" | cut -d: -f1)
+      [ -n "$u" ] && user_cmd "$u" daemon-reload && user_cmd "$u" try-restart anyway-route.service || true
+    done
+  else
+    user="${SUDO_USER:-}"
+    uid=$( [ -n "$user" ] && id -u "$user" 2>/dev/null || echo 0)
+    if systemctl is-enabled --quiet anyway-route.service 2>/dev/null; then
+      echo "anyway-route: the system service is enabled; the user service is left off."
+    elif [ "$uid" -ge 1000 ]; then
+      loginctl enable-linger "$user" 2>/dev/null || true
+      # The user's own manager (running: they are logged in, or now lingering).
+      i=0
+      while [ ! -S "/run/user/$uid/systemd/private" ] && [ "$i" -lt 10 ]; do sleep 1; i=$((i + 1)); done
+      if user_cmd "$user" daemon-reload && user_cmd "$user" enable anyway-route.service &&
+        user_cmd "$user" restart --no-block anyway-route.service; then
+        started=yes
+      fi
+    fi
+  fi
+fi
+
+echo ""
+if [ "$upgrade" = yes ]; then
+  echo "Anyway Route is upgraded; a running service of it was started again."
+elif [ "$started" = yes ]; then
+  echo "Anyway Route runs as a service of $user (systemd --user), from boot (lingering)."
+  echo "Its routing page's address:  journalctl --user -u anyway-route -o cat | grep 'web:'   (as $user)"
+else
+  echo "Anyway Route is installed. To run it as a service of your own user, from boot:"
+  echo "  systemctl --user enable --now anyway-route"
+  echo "  sudo loginctl enable-linger \"\$USER\""
+fi
+echo "The routing page: http://<this computer's address>:8080/ or http://$(hostname 2>/dev/null || echo '<name>').local:8080/"
+if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
+  echo "ufw is active: open the ports (see /usr/share/doc/anyway-route/README.Debian):"
+  echo "  sudo ufw allow 319:320/udp && sudo ufw allow 5004/udp && sudo ufw allow 9875/udp"
+  echo "  sudo ufw allow 5353/udp && sudo ufw allow 8080/tcp && sudo ufw allow 65000:65001/tcp"
+elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+  echo "firewalld is running: open the ports, see /usr/share/doc/anyway-route/README.Debian"
+fi
+exit 0
