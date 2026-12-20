@@ -100,30 +100,39 @@ the streams to the network's clock against that pace as it does on a sound devic
 been tried for minutes on a private PipeWire (a tone through a send and back, unchanged), not
 for hours.
 
-## macOS: what the card needs (not built yet)
+## macOS: the Anyway Card
 
-A virtual card on macOS is a **Core Audio HAL plug-in** (an `AudioServerPlugIn` bundle,
-`.driver`), loaded by `coreaudiod` from `/Library/Audio/Plug-Ins/HAL/`. It is not a kernel
-extension, and not a DriverKit driver, so it needs no entitlement from Apple. What it takes:
+On macOS `--card virtual` drives the **Anyway Card**, Anyway Stream's Core Audio HAL plug-in
+(`Anyway.driver`, in `/Library/Audio/Plug-Ins/HAL/`), which every program on the Mac sees as
+a sound device named "Anyway Card". There is one card, one implementation: the engine owns it
+through Anyway Stream's card bridge (`anyway-card-bridge`, its `MacCard`), as `anyway card`
+does, and so only one of the two can run it at a time.
 
-- **Signing.** The bundle is signed with the project's Developer ID Application certificate,
-  with the hardened runtime, and shipped in a Developer ID Installer–signed, notarized and
-  stapled `.pkg` (the same Developer ID as the program itself, release gate G2). Whether
-  `coreaudiod` on current macOS loads an ad-hoc signed plug-in (for a build from source) is
-  to be checked on the Mac.
-- **Installing** needs an administrator (the folder is the system's) and a restart of
-  `coreaudiod` (`sudo killall coreaudiod`), which interrupts every program's sound for a
-  moment; the `.pkg` does both.
-- **Talking to the engine.** The plug-in runs in `coreaudiod`'s sandbox. It may look up the
-  Mach services its `Info.plist` lists under `AudioServerPlugIn_MachServices`; the engine
-  offers one (an XPC service in its launchd agent), and hands the plug-in shared memory for
-  the audio, one ring per direction, so no audio crosses XPC. The plug-in's device carries the
-  channel counts the engine gives it, and changes them by its configuration-change request.
-- **The engine side** is the same seam as Linux: a `SinkOpener` and a `SourceOpener` in
-  `system_card_openers` (tools/anyway-route-cli/src/main.rs), behind a feature of their own.
+- **What goes where.** The engine's outputs (what it receives, mixed) are written to the
+  card's inputs: programs record them from "Anyway Card". What programs play to "Anyway Card"
+  is the engine's inputs, which the sends take. 2 to 256 channels a side (the plug-in's
+  limits): a side the patch gives fewer is sized 2, the rest silent.
+- **Level.** Samples are 32-bit float end to end, unscaled: -20 dBFS played to the card is
+  -20 dBFS on the send, and a stream received at -20 dBFS is recorded at -20 dBFS. They are
+  kept within full scale (and a NaN made silence) on the way into the card.
+- **Clock.** 48 kHz on the Mac's own clock: the engine steers nothing; the plug-in's clock
+  (the layout's `CardClock`) runs at ratio 1, and the mixer and the sends convert between it
+  and the streams' clocks, as they do for a sound device.
+- **Timing.** A thread makes a pass every 2 ms; the outputs are written 10 ms past the card's
+  input lead, the inputs read up to its output lag.
+- **Installing.** The `.pkg` installs the driver (built from the Anyway Stream release whose
+  card bridge the program is built on, so both share one shared-memory layout), removing a
+  driver already there and a legacy `Paradiso.driver` first, and restarts Core Audio
+  (`killall coreaudiod`), which interrupts every program's sound for a moment. Its
+  `uninstall.sh` removes the driver too.
+- **When it cannot be had.** A card not installed, taken by another program (an `anyway card`),
+  or of another shared-memory layout (a driver built from another Stream release: reinstall
+  the package) is said in the history, in those words, and tried again, as a missing sound
+  device is.
 
-The plug-in keys and the sandbox's limits above are from Apple's `AudioServerPlugIn.h` and
-have not been tried here; the Mac work is to be done and checked on a Mac.
+**Not done yet.** The device is named "Anyway Card", not after the engine; its channels show
+no names; the card's outputs are not also played to the speakers (Linux's `--no-speakers`
+has no Mac counterpart yet).
 
 ## Windows
 

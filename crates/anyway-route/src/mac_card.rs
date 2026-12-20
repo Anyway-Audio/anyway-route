@@ -553,9 +553,7 @@ mod tests {
 
     #[test]
     fn a_missing_card_says_it_is_not_installed() {
-        let card = Card::with_host(count(2), count(2), || {
-            Err::<FakeHost, _>(OwnError::Missing)
-        });
+        let card = Card::with_host(count(2), count(2), || Err::<FakeHost, _>(OwnError::Missing));
         let error = card.open_sink(2).err().unwrap();
         assert!(error.contains("not installed"), "{error}");
     }

@@ -249,6 +249,28 @@ jobs:
             --entitlements packaging/macos/entitlements.plist --sign "$IDENTITY" "$bin"
           codesign --verify --strict --verbose=2 "$bin"
           codesign -dv "$bin" 2>&1 | grep -E 'Identifier|TeamIdentifier|flags|Info.plist'
+      # The Anyway Card (the system's virtual sound card on macOS, which --card virtual drives):
+      # Anyway Stream's Core Audio plug-in, built from the Stream release whose card bridge this
+      # program is built on (anyway-card-bridge's version in Cargo.lock, tag v<version>), so the
+      # driver and the program share one shared-memory layout. Signed like the binary when the
+      # secrets are there (ad-hoc, by build.sh, otherwise); the notarized .pkg carries it.
+      - name: macOS Anyway Card driver
+        if: runner.os == 'macOS'
+        env:
+          IDENTITY: ${{ steps.mac-sign.outputs.app }}
+        run: |
+          set -euo pipefail
+          bridge=$(awk '/^name = "anyway-card-bridge"$/ { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)
+          [ -n "$bridge" ] || { echo "::error::anyway-card-bridge is not in Cargo.lock"; exit 1; }
+          echo "anyway-card-bridge $bridge: Anyway Stream v$bridge"
+          git clone --quiet --depth 1 --branch "v$bridge" https://github.com/Anyway-Audio/anyway-stream "$RUNNER_TEMP/anyway-stream"
+          (cd "$RUNNER_TEMP/anyway-stream/macos-driver" && sh build.sh)
+          driver="$RUNNER_TEMP/anyway-stream/macos-driver/build/Anyway.driver"
+          if [ -n "$IDENTITY" ]; then
+            codesign --force --options runtime --timestamp --sign "$IDENTITY" "$driver"
+          fi
+          codesign --verify --strict --verbose=2 "$driver"
+          echo "DRIVER=$driver" >>"$GITHUB_ENV"
       - name: macOS embedded Info.plist (Local Network privacy)
         if: runner.os == 'macOS'
         run: |
@@ -842,6 +864,10 @@ jobs:
           pkgutil --pkg-info audio.anyway.route.pkg
           test -x /usr/local/share/anyway-route/uninstall.sh
           test -s /usr/local/share/doc/anyway-route/THIRD-PARTY-NOTICES.txt
+          driver=/Library/Audio/Plug-Ins/HAL/Anyway.driver
+          test -f "$driver/Contents/MacOS/Anyway"
+          [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$driver/Contents/Info.plist")" = audio.anyway.card ]
+          codesign --verify --strict "$driver"
           plist="$HOME/Library/LaunchAgents/audio.anyway.route.plist"
           if [ -f "$plist" ]; then
             grep -q '<string>/usr/local/bin/anyway-route</string>' "$plist"
@@ -850,7 +876,7 @@ jobs:
             echo "::warning::no launchd agent: the runner's user is not the one at the screen"
           fi
           sudo sh /usr/local/share/anyway-route/uninstall.sh
-          for f in /usr/local/bin/anyway-route /usr/local/share/anyway-route /usr/local/share/doc/anyway-route "$plist"; do
+          for f in /usr/local/bin/anyway-route /usr/local/share/anyway-route /usr/local/share/doc/anyway-route "$plist" "$driver"; do
             if [ -e "$f" ]; then echo "::error::$f is still there after uninstall.sh"; exit 1; fi
           done
           if launchctl print "gui/$(id -u)/audio.anyway.route" >/dev/null 2>&1; then

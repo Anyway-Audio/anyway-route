@@ -19,6 +19,18 @@ It installs:
 | `anyway-route` (signed, hardened runtime, with the Info.plist below in it) | `/usr/local/bin` |
 | The launchd agent's template (`dist/launchd/audio.anyway.route.plist`), `start-agent.sh`, `uninstall.sh` | `/usr/local/share/anyway-route` |
 | `LICENSE`, `README.md`, `CHANGELOG.md`, `COMMERCIAL.md`, `TRADEMARKS.md`, `THIRD-PARTY-NOTICES.txt` | `/usr/local/share/doc/anyway-route` |
+| The Anyway Card (`Anyway.driver`, Anyway Stream's Core Audio plug-in: the system's virtual sound card, [virtual-card.md](../virtual-card.md#macos-the-anyway-card)) | `/Library/Audio/Plug-Ins/HAL` |
+
+**The Anyway Card.** The release workflow builds the driver from the Anyway Stream release whose
+`anyway-card-bridge` the program is built on (its version in `Cargo.lock`, tag `v<version>`;
+Stream's `macos-driver/build.sh`), so the driver and the program share one shared-memory
+layout, and signs it with the Developer ID Application certificate. The package's preinstall
+removes the driver in place (whatever build it was: one installed by hand with Stream's
+`install.sh`, say) and a legacy `Paradiso.driver`; its postinstall restarts Core Audio
+(`killall coreaudiod`: every program's sound stops for a moment) so that the new driver is
+loaded. `uninstall.sh` removes the driver when it is the package's (bundle id
+`audio.anyway.card`) and restarts Core Audio. `build-pkg.sh` without `DRIVER` makes a package
+that carries no driver and touches none.
 
 Its postinstall sets up and starts the launchd agent for the user signed in at the screen,
 the same agent `scripts/install.sh` makes (`~/Library/LaunchAgents/audio.anyway.route.plist`,
