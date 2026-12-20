@@ -3,7 +3,8 @@
 
 //! The virtual sound card on a PipeWire and WirePlumber of its own (Linux, feature `pipewire`):
 //! the card's nodes say which way their sound goes, WirePlumber never makes them the default
-//! output or input on its own, and a person can still choose them.
+//! output or input on its own, and a person can still choose them; and they are at unity
+//! gain (100 %) each time they are made, whatever volume WirePlumber remembers for them.
 //!
 //! Ignored by `cargo test`: it makes nodes and changes defaults, so it runs only on a private
 //! PipeWire, which `scripts/test-pipewire-card.sh` starts (no sound devices, a state directory
@@ -16,6 +17,9 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use anyway_route::pipewire_card::{PwSink, PwSource, SPEAKERS_NODE};
+
+/// Unity gain: 1.0, 0 dB.
+const UNITY: f32 = 1.0;
 
 /// The card's name, as `card_name` makes it for an engine named "studio".
 const CARD: &str = "Anyway Route (studio)";
@@ -109,9 +113,81 @@ fn defaults_stay(sink: &str, source: &str) {
     assert_eq!(default("audio.source").as_deref(), Some(source));
 }
 
-#[test]
-#[ignore = "needs the private PipeWire of scripts/test-pipewire-card.sh"]
-fn the_card_is_never_the_default_on_its_own_but_can_be_chosen() {
+/// The volumes of each channel of the node named `name`, as PipeWire has them: its `volume`
+/// times its `channelVolumes` (what the sound settings show and set), and its `softVolumes`.
+fn volumes(name: &str) -> Vec<(f32, f32)> {
+    let out = tool("pw-cli", &["enum-params", name, "Props"]);
+    let floats = |key: &str| -> Vec<f32> {
+        let mut lines = out
+            .lines()
+            .skip_while(|l| !l.contains(&format!("Props:{key} ")));
+        lines.next();
+        lines
+            .take_while(|l| !l.contains("Prop: key"))
+            .filter_map(|l| l.trim().strip_prefix("Float ")?.trim().parse().ok())
+            .collect()
+    };
+    let master = floats("volume").first().copied().unwrap_or(f32::NAN);
+    let soft = floats("softVolumes");
+    floats("channelVolumes")
+        .into_iter()
+        .zip(soft)
+        .map(|(v, s)| (master * v, s))
+        .collect()
+}
+
+/// Waits until every channel of the node named `name` is at `gain` (as the sound settings
+/// show it; at unity its `softVolumes` too, so that whichever audioconvert applies is 1.0),
+/// then checks it is still there a second later (WirePlumber sets a node's volume after the
+/// node comes).
+fn volumes_stay(name: &str, gain: f32, channels: usize) {
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
+    let at = |v: &[(f32, f32)]| {
+        v.len() == channels
+            && v.iter()
+                .all(|&(shown, soft)| near(shown, gain) && (gain != UNITY || near(soft, UNITY)))
+    };
+    let mut last = Vec::new();
+    let start = Instant::now();
+    while !at(&last) {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "not within five seconds: {name} is at {last:?}, not {gain}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        last = volumes(name);
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    let now = volumes(name);
+    assert!(at(&now), "{name} is at {now:?}, not {gain}");
+}
+
+/// A program playing silence into the node named `target`, `channels` wide (a node is given its
+/// format, and so its channels' volumes, once something is linked to it). Killed when dropped.
+struct Player(std::process::Child);
+
+impl Player {
+    fn into(target: &str, channels: usize) -> Player {
+        let zero = std::fs::File::open("/dev/zero").expect("/dev/zero");
+        let child = Command::new("pw-cat")
+            .args(["--playback", "--raw", "--format", "f32", "--rate", "48000"])
+            .args(["--channels", &channels.to_string(), "--target", target, "-"])
+            .stdin(zero)
+            .spawn()
+            .expect("pw-cat did not run");
+        Player(child)
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Checks the run is on the private PipeWire of scripts/test-pipewire-card.sh.
+fn on_the_private_pipewire() {
     let private = std::env::var("ANYWAY_ROUTE_PRIVATE_PIPEWIRE")
         .expect("run by scripts/test-pipewire-card.sh, on a private PipeWire");
     assert_eq!(
@@ -128,6 +204,12 @@ fn the_card_is_never_the_default_on_its_own_but_can_be_chosen() {
         Some(private.as_str()),
         "not the private PipeWire"
     );
+}
+
+#[test]
+#[ignore = "needs the private PipeWire of scripts/test-pipewire-card.sh"]
+fn the_card_is_never_the_default_on_its_own_but_can_be_chosen() {
+    on_the_private_pipewire();
 
     // An ordinary sink and source are the defaults; the card comes, and they stay.
     ordinary(SPEAKERS, "Audio/Sink");
@@ -180,4 +262,65 @@ fn the_card_is_never_the_default_on_its_own_but_can_be_chosen() {
     drop(outputs);
     gone(SPEAKERS);
     gone(MIC);
+}
+
+/// The script's WirePlumber remembers 40 % (0.064 linear, -23.88 dB) for the card's nodes and
+/// the speakers' capture side, as a laptop's did for the sink: they are at unity all the same. A person can
+/// still turn the "to network" sink down; it stays where they put it while the node is there,
+/// and is at unity again when it is made again.
+#[test]
+#[ignore = "needs the private PipeWire of scripts/test-pipewire-card.sh"]
+fn the_card_is_at_unity_gain_whatever_wireplumber_remembers() {
+    on_the_private_pipewire();
+    ordinary(SPEAKERS, "Audio/Sink");
+    let outputs = PwSink::open(CARD, 2, true).expect("the card's outputs");
+    let inputs = PwSource::open(CARD, 4).expect("the card's inputs");
+    until(
+        "the card's nodes and the speakers' stream are in the graph",
+        || {
+            description("anyway_route.inputs").is_some()
+                && description("anyway_route.outputs").is_some()
+                && description("anyway_route.speakers.capture").is_some()
+        },
+    );
+    let player = Player::into("anyway_route.inputs", 4);
+    volumes_stay("anyway_route.inputs", UNITY, 4);
+    volumes_stay("anyway_route.outputs", UNITY, 2);
+    volumes_stay("anyway_route.speakers.capture", UNITY, 2);
+    // The speakers' playing side is a person's, as any program's sound: remembered by
+    // WirePlumber, and at its default, 100 %, the first time.
+    volumes_stay(SPEAKERS_NODE, UNITY, 2);
+
+    // A person turns the sink down, as in the sound settings: it stays there.
+    tool(
+        "pw-cli",
+        &[
+            "set-param",
+            "anyway_route.inputs",
+            "Props",
+            "{ channelVolumes: [ 0.5, 0.5, 0.5, 0.5 ] }",
+        ],
+    );
+    volumes_stay("anyway_route.inputs", 0.5, 4);
+
+    // Made again (a count changed, PipeWire restarting): at unity again.
+    drop(player);
+    drop(inputs);
+    until("the card's inputs are gone", || {
+        Command::new("pw-cli")
+            .args(["info", "anyway_route.inputs"])
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stderr).contains("unknown global"))
+    });
+    let inputs = PwSource::open(CARD, 4).expect("the card's inputs, again");
+    until("the card's inputs are back", || {
+        description("anyway_route.inputs").is_some()
+    });
+    let player = Player::into("anyway_route.inputs", 4);
+    volumes_stay("anyway_route.inputs", UNITY, 4);
+
+    drop(player);
+    drop(inputs);
+    drop(outputs);
+    gone(SPEAKERS);
 }

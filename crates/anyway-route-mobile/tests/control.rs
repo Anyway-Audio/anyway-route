@@ -134,6 +134,7 @@ fn phone(dir: &Folder) -> Arc<MobileCore> {
     MobileCore::with_options(
         CoreConfig {
             state_dir: dir.0.join("phone").to_string_lossy().into_owned(),
+            interface: None,
         },
         Options {
             interface: Some(Ipv4Addr::LOCALHOST),

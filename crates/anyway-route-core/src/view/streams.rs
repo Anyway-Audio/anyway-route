@@ -44,6 +44,7 @@ pub fn rows(devices: &[Device], heard: &BTreeMap<String, StreamInfo>) -> Vec<Str
             StreamRow {
                 id: s.key.clone(),
                 name: s.name.clone(),
+                display_name: model::display_name(&s.name),
                 origin: if s.origin.is_empty() {
                     sap.map(|x| x.origin.to_string()).unwrap_or_default()
                 } else {
@@ -63,12 +64,14 @@ pub fn rows(devices: &[Device], heard: &BTreeMap<String, StreamInfo>) -> Vec<Str
         .map(|(k, s)| StreamRow {
             id: k.clone(),
             name: s.name.clone(),
+            display_name: model::display_name(&s.name),
             origin: s.origin.to_string(),
             format: format_of(s.encoding.name(), s.sample_rate),
             channels: s.channels,
         })
         .collect();
-    only_sap.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+    only_sap
+        .sort_by(|a, b| model::name_order(&a.display_name, &b.display_name).then(a.id.cmp(&b.id)));
     out.extend(only_sap);
     out
 }
@@ -112,6 +115,67 @@ pub fn description(
 mod tests {
     use super::*;
     use anyway_control_face::wire::StreamSeenEntry;
+
+    fn seen(name: &str, destination: &str) -> Device {
+        Device {
+            streams_seen: vec![StreamSeenEntry {
+                name: name.into(),
+                origin: "192.0.2.20".into(),
+                session_id: 7,
+                host: "192.0.2.20".into(),
+                destination: destination.into(),
+                channels: 2,
+                encoding: "L24".into(),
+                sample_rate: 48_000,
+                packet_time_us: 1000,
+                own: false,
+            }],
+            ..Device::default()
+        }
+    }
+
+    /// Heard over SAP only (as the phone hears them), from the descriptions made for them.
+    fn heard(streams: &[(&str, &str)]) -> BTreeMap<String, StreamInfo> {
+        streams
+            .iter()
+            .map(|(name, destination)| {
+                let d = seen(name, destination);
+                let id = model::stream_key(name, destination);
+                (
+                    id.clone(),
+                    description(&[d], &BTreeMap::new(), &id).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn streams_only_sap_announces_are_ordered_like_devices_and_named_when_blank() {
+        let heard = heard(&[
+            ("Beta", "239.69.0.2:5004"),
+            ("alpha", "239.69.0.1:5004"),
+            ("", "239.69.0.3:5004"),
+        ]);
+        let rows = rows(&[], &heard);
+        let shown: Vec<&str> = rows.iter().map(|r| r.display_name.as_str()).collect();
+        assert_eq!(shown, ["(no name)", "alpha", "Beta"]);
+        assert_eq!(rows[0].name, "");
+    }
+
+    #[test]
+    fn a_stream_an_engine_knows_with_a_blank_name_says_no_name() {
+        let mut d = seen("   ", "239.69.0.4:5004");
+        d.id = "192.0.2.1:65000".into();
+        d.engine = Some(true);
+        d.reachable = true;
+        d.name = "Engine".into();
+        let rows = rows(&[d], &BTreeMap::new());
+        let row = rows
+            .iter()
+            .find(|r| r.name == "   ")
+            .expect("the engine's stream is listed");
+        assert_eq!(row.display_name, "(no name)");
+    }
 
     #[test]
     fn a_stream_an_engine_sees_has_a_description_made_for_it() {

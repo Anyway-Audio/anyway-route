@@ -3,8 +3,10 @@
 # Copyright (C) 2026 Chase Fiore
 #
 # Tests the Linux virtual sound card (feature `pipewire`) on a PipeWire and WirePlumber of
-# its own: crates/anyway-route/tests/pipewire_default.rs, which checks the card's names and
-# that WirePlumber never makes it the default output or input on its own.
+# its own: crates/anyway-route/tests/pipewire_default.rs, which checks the card's names, that
+# WirePlumber never makes it the default output or input on its own, and that the card is at
+# unity gain even where WirePlumber remembers a lower volume for it (this WirePlumber is made
+# to remember 40 % for it, as a laptop's did).
 #
 # The private PipeWire has a runtime, state and config directory of its own (a new temporary
 # one), loads no conf.d snippets (no AirPlay discovery), and its WirePlumber watches no sound
@@ -60,6 +62,18 @@ wireplumber.profiles = {
 }
 EOF
 
+# Volumes WirePlumber remembers for the card's nodes and the speakers' capture side: 40 %
+# (0.064 linear, -23.88 dB), which the card must not take.
+mkdir -p "$dir/state/wireplumber"
+low4='{"mute":false, "volume":1.000000, "channelVolumes":[0.064000, 0.064000, 0.064000, 0.064000], "channelMap":["AUX0", "AUX1", "AUX2", "AUX3"]}'
+low2='{"mute":false, "volume":1.000000, "channelVolumes":[0.064000, 0.064000], "channelMap":["FL", "FR"]}'
+cat >"$dir/state/wireplumber/stream-properties" <<EOF
+[stream-properties]
+Audio/Sink:media.name:anyway-route=$low4
+Audio/Source:media.name:anyway-route=$low2
+Input/Audio:media.name:Anyway\\sRoute\\s(studio):\\snetwork\\sto\\sspeakers\\sinput=$low2
+EOF
+
 export XDG_RUNTIME_DIR="$dir/run" PIPEWIRE_RUNTIME_DIR="$dir/run"
 export XDG_STATE_HOME="$dir/state" XDG_CONFIG_HOME="$dir/config"
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$dir/no-bus"
@@ -81,7 +95,7 @@ grep -q 'Found "default"' <<<"$found" && kill -0 "${pids[1]}" 2>/dev/null || {
 }
 
 export ANYWAY_ROUTE_PRIVATE_PIPEWIRE="$dir/run"
-if ! cargo test -p anyway-route --features pipewire --test pipewire_default "$@" -- --ignored; then
+if ! cargo test -p anyway-route --features pipewire --test pipewire_default "$@" -- --ignored --test-threads=1; then
   echo "--- wireplumber.log" >&2
   tail -n 40 "$dir/wireplumber.log" >&2
   exit 1

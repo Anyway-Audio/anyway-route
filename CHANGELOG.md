@@ -31,6 +31,17 @@ listed at its end.
   while no stream of its name is announced, in place of a bare `missing`. It keeps looking for
   as long as it is enabled, and joins the first sighting, however late.
 
+### Fixed (the virtual sound card on Linux)
+
+- **The card is at unity gain (100 %, 0 dB) both ways each time it is made.** WirePlumber
+  gave the "to network" sink the volume it remembered for it, 40 % (-23.88 dB) on one laptop,
+  so everything sent was that much quieter (a -20 dBFS tone arrived at -43.88). Both nodes,
+  and the capture side of the speakers' loopback, now carry `state.restore-props = false`:
+  WirePlumber 0.5 neither applies a remembered or default volume to them nor remembers a new
+  one. A person can still turn them down; they are at 100 % again when the card is made again.
+  Nothing to do after upgrading. The speakers' playing side keeps its volume as any program's
+  sound does. See docs/virtual-card.md.
+
 ### Added: PTP can be left out (for the iPhone app's core)
 
 - **`PtpPolicy::Never`**, a runner option (`Runner::set_ptp_policy`): no PTP clock is ever

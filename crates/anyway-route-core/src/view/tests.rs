@@ -850,3 +850,196 @@ fn a_feed_pick_is_route_plan_on_and_nothing_is_route_plan_off_of_what_fed_it() {
     // Not an engine of the list given.
     assert!(feed_plan(&[], &a, 1, None).is_none());
 }
+
+// ---------------------------------------------------------------------
+// Names, order and listening, for every controller (the phone's rules, one copy).
+
+#[test]
+fn a_name_is_shown_whole_or_as_no_name_when_blank() {
+    assert_eq!(display_name("Stage left"), "Stage left");
+    assert_eq!(display_name(" Booth "), " Booth ");
+    assert_eq!(display_name(""), "(no name)");
+    assert_eq!(display_name(" \t\n"), "(no name)");
+    let long = "A".repeat(300);
+    assert_eq!(display_name(&long), long);
+}
+
+#[test]
+fn blank_is_what_the_page_trims_away() {
+    // JavaScript's trim: its white space and line ends, U+FEFF included; U+0085 is not one.
+    assert!(is_blank(""));
+    assert!(is_blank(" \t\n\r\u{b}\u{c}\u{a0}\u{feff}\u{1680}\u{2000}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}"));
+    assert!(!is_blank("\u{85}"));
+    assert!(!is_blank("\u{200b}"));
+    assert_eq!(display_name("\u{feff}"), "(no name)");
+    assert_eq!(display_name("\u{85}"), "\u{85}");
+}
+
+#[test]
+fn a_device_with_a_blank_name_is_shown_by_the_name_it_was_found_by_then_its_address() {
+    for blank in ["", "   ", "\u{feff}"] {
+        let bare = rows(&[engine("192.0.2.1:65000", blank)]);
+        assert_eq!(bare[0].display_name, "192.0.2.1:65000", "{blank:?}");
+        let mut found = engine("192.0.2.1:65000", blank);
+        found.found_name = "Desk".into();
+        let found = rows(&[found]);
+        assert_eq!(found[0].display_name, "Desk", "{blank:?}");
+    }
+}
+
+#[test]
+fn a_dante_device_with_a_blank_name_is_shown_by_its_host() {
+    let row = dante_row(&Dante {
+        id: dante_key("192.0.2.9"),
+        host: "192.0.2.9".into(),
+        name: " \u{feff}".into(),
+    });
+    assert_eq!(row.display_name, "192.0.2.9");
+    let nothing = dante_row(&Dante {
+        id: String::new(),
+        host: String::new(),
+        name: String::new(),
+    });
+    assert_eq!(nothing.display_name, "(no name)");
+}
+
+#[test]
+fn names_differing_only_in_case_are_ordered_exactly_then_by_id() {
+    use std::cmp::Ordering;
+    assert_eq!(name_order("A", "a"), Ordering::Less);
+    assert_eq!(name_order("a", "B"), Ordering::Less);
+    let rows = rows(&[
+        engine("192.0.2.2:65000", "a"),
+        engine("192.0.2.1:65000", "A"),
+        engine("192.0.2.3:65000", "A"),
+    ]);
+    let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["192.0.2.1:65000", "192.0.2.3:65000", "192.0.2.2:65000"]
+    );
+}
+
+#[test]
+fn engines_are_ordered_by_the_name_shown() {
+    let all = [
+        engine("192.0.2.9:65000", "   "),
+        engine("192.0.2.1:65000", "#1 stage"),
+    ];
+    let order: Vec<&str> = engines(&all).iter().map(|d| d.id.as_str()).collect();
+    // The blank one is shown by its address, which sorts after "#1 stage" (taken as it is,
+    // "   " would sort first).
+    assert_eq!(order, ["192.0.2.1:65000", "192.0.2.9:65000"]);
+}
+
+#[test]
+fn a_blank_name_is_passed_over_wherever_a_name_falls_back() {
+    // A subscription whose state names it blank: the adaptation's name.
+    let mut d = with(
+        engine("192.0.2.1:65000", "E"),
+        vec![sub(1, "Desk", stereo())],
+    );
+    d.states = vec![state(1, 1, " \u{feff}")];
+    assert_eq!(subscriptions_of(&d)[0].name, "Desk");
+    // A send whose state names it blank: its user label; with that blank too, "Send N".
+    let mut s = with(
+        engine("192.0.2.1:65000", "E"),
+        vec![send(4, "Booth", &[1, 2])],
+    );
+    s.send_states = vec![SendStateEntry {
+        endpoint: 4,
+        name: "  ".into(),
+        ..SendStateEntry::default()
+    }];
+    assert_eq!(sends_of(&s)[0].name, "Booth");
+    if let Some(e) = s.endpoints.as_mut().and_then(|e| e.first_mut()) {
+        e.user_label = "\t".into();
+    }
+    assert_eq!(sends_of(&s)[0].name, "Send 4");
+    // A Dante device one engine names blank and another names: the name.
+    let mut a = engine("192.0.2.1:65000", "A");
+    a.devices_found = vec![FoundDeviceEntry {
+        name: "   ".into(),
+        address: "192.0.2.40".into(),
+        caps: 1 << caps::DANTE_FOUND,
+        ..Default::default()
+    }];
+    let mut b = engine("192.0.2.2:65000", "B");
+    b.devices_found = vec![FoundDeviceEntry {
+        name: "AVIO 1".into(),
+        address: "192.0.2.40".into(),
+        caps: 1 << caps::DANTE_FOUND,
+        ..Default::default()
+    }];
+    assert_eq!(dante_found(&[a, b])[0].name, "AVIO 1");
+}
+
+#[test]
+fn a_feed_label_of_a_blank_name_says_no_name() {
+    assert_eq!(option_label("  ", 3), "(no name) 3");
+    assert_eq!(option_label("Desk", 2), "Desk 2");
+}
+
+#[test]
+fn devices_are_ordered_by_name_without_regard_to_case() {
+    let rows = rows(&[
+        engine("192.0.2.1:65000", "booth"),
+        engine("192.0.2.2:65000", "Amp"),
+        engine("192.0.2.3:65000", "Stage"),
+    ]);
+    let names: Vec<&str> = rows.iter().map(|r| r.display_name.as_str()).collect();
+    assert_eq!(names, ["Amp", "booth", "Stage"]);
+}
+
+#[test]
+fn a_listen_selection_holds_one_or_two_distinct_channels_from_1() {
+    let none = ListenSelection::first(0);
+    assert!(none.channels.is_empty());
+    assert_eq!(none.add(4).channels, [4]);
+    assert_eq!(ListenSelection::first(2).add(0).channels, [2]);
+    let twice = ListenSelection {
+        channels: vec![3, 3],
+    };
+    assert_eq!(twice.add(5).channels, [3, 5]);
+    assert_eq!(twice.remove_second().channels, [3]);
+    let three = ListenSelection {
+        channels: vec![1, 2, 3],
+    };
+    assert_eq!(three.add(4).channels, [1, 4]);
+    assert_eq!(three.remove_second().channels, [1]);
+    let zero_first = ListenSelection {
+        channels: vec![0, 2],
+    };
+    assert_eq!(zero_first.remove_second().channels, [2]);
+}
+
+#[test]
+fn a_listen_selection_is_valid_only_within_the_streams_channels() {
+    let sel = |c: &[u16]| ListenSelection {
+        channels: c.to_vec(),
+    };
+    assert!(sel(&[3]).valid(4));
+    assert!(sel(&[4, 1]).valid(4));
+    assert!(!sel(&[5]).valid(4));
+    assert!(!sel(&[]).valid(4));
+    assert!(!sel(&[0]).valid(4));
+    assert!(!sel(&[3, 3]).valid(4));
+    assert!(!sel(&[1, 2, 3]).valid(4));
+}
+
+#[test]
+fn dual_mono_until_a_second_channel_then_stereo() {
+    let one = ListenSelection::first(3);
+    assert_eq!(one.channels, [3]);
+    assert!(one.is_dual_mono());
+    // The left channel again changes nothing.
+    assert_eq!(one.add(3), one);
+    let two = one.add(5);
+    assert_eq!(two.channels, [3, 5]);
+    assert!(!two.is_dual_mono());
+    // A new right channel replaces the right one.
+    assert_eq!(two.add(7).channels, [3, 7]);
+    assert_eq!(two.add(3), two);
+    assert_eq!(two.remove_second(), one);
+    assert_eq!(one.remove_second(), one);
+}
