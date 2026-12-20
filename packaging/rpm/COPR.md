@@ -9,9 +9,10 @@ repositories. With it set up, a user on Fedora, RHEL 9, AlmaLinux 9 or Rocky Lin
 and `dnf upgrade` brings each new release. COPR builds the packages itself, for each Fedora
 release and EPEL 9, on x86_64 and aarch64, from this repository's spec
 (`packaging/rpm/anyway-route.spec`), and signs the repository with a key of its own for the
-project. It needs a Fedora account, which only the owner can make. Steps 1 to 4 were done by
-the owner for `anyway-route`; step 3b (the desktop package) is still to do. None of it was
-done by the project's agents.
+project. It needs a Fedora account, which only the owner can make. The owner made the account
+`anyway-audio`, the project and the webhook (steps 1 to 4) for `anyway-route`; 0.1.0-alpha.4
+is the first release in it. Step 3b (the desktop package and its webhook) is still to do.
+None of it was done by the project's agents.
 
 ## 1. A Fedora account
 
@@ -72,7 +73,13 @@ secret token: do not paste it into an issue or a file in a repository.
 
 In GitHub, Anyway-Audio/anyway-route, *Settings*, *Webhooks*, *Add webhook*:
 
-- **Payload URL:** that URL. **Content type:** `application/json`.
+- **Payload URL:** that URL **with the package's name added at its end**, `anyway-route/`
+  (`…/webhooks/github/<project id>/<secret>/anyway-route/`). **Content type:** `application/json`.
+  Without the name, COPR answers a tag 200 OK and builds nothing: it takes a tag for a package
+  only when the tag is named like the package with a version (`anyway-route-0.1.0`), or the
+  URL names the package (`_tag_belongs_to_package` in COPR's `packages_logic.py`). Our tags are
+  `v<version>`. The 0.1.0-alpha.4 tag built nothing for this reason until the URL got the name
+  and its delivery was sent again.
 - **Which events:** *Let me select individual events*, then only **Branch or tag creation**
   (not *Pushes*: a build for each push to main is not wanted).
 

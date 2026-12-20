@@ -175,6 +175,11 @@ the service off: do step 1, then `systemctl --user daemon-reload && systemctl --
 - On every release run and each pull request that changes the packaging (release.yml, jobs
   "dnf on ..." and "The card on fedora:latest"): the same, in Fedora and AlmaLinux 9
   containers on x86-64 and arm64, the card test on x86-64.
+- The COPR build of 0.1.0-alpha.4 (build 11565131, `anyway-route` only): Fedora 43, 44, 45 and
+  ELN on x86_64 and aarch64, and EPEL 9 x86_64, succeeded; EPEL 9 aarch64 failed in COPR's own
+  set-up (its bootstrap image could not be fetched; the spec never ran). In clean containers,
+  `dnf copr enable anyway-audio/anyway-route` then `dnf install anyway-route` installed
+  `0.1.0~alpha.4-1.fc45` on Fedora 45 and `0.1.0~alpha.4-1.el9` on AlmaLinux 9 (x86_64).
 - Not tested: a real Fedora desktop (the owner's switch, above, is the first), an upgrade from
   one package to the next, SELinux enforcing on a host, the COPR builds of
   `anyway-route-desktop` (the COPR package is the owner's step, packaging/rpm/COPR.md).
