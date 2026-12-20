@@ -110,6 +110,11 @@ impl History {
             source: Source::device(),
         };
         if let Some(p) = log {
+            // On a first run the patch file's folder, where the log goes by default, is not
+            // made yet (the store makes it at the first save): make it here.
+            if let Some(dir) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+                let _ = std::fs::create_dir_all(dir);
+            }
             match OpenOptions::new().create(true).append(true).open(p) {
                 Ok(f) => {
                     h.written = f.metadata().map_or(0, |m| m.len());
@@ -296,6 +301,20 @@ mod tests {
         let lines: Vec<String> = h.since(0).into_iter().map(|e| e.line).collect();
         assert!(lines.iter().any(|l| l.contains("log")), "{lines:?}");
         assert!(lines.iter().any(|l| l == "still works"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_log_in_a_folder_not_made_yet_is_written() {
+        let d = std::env::temp_dir().join(format!("anyway-route-hist-new-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let f = d.join("first-run/patch.log");
+        let mut h = History::new(Some(&f));
+        h.add(1_700_000_000_123, 0, "first");
+        assert_eq!(
+            std::fs::read_to_string(&f).unwrap(),
+            "2023-11-14T22:13:20.123Z [0] first\n"
+        );
         std::fs::remove_dir_all(&d).unwrap();
     }
 

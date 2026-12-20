@@ -6,12 +6,15 @@
   Anyway Route under launchd (macOS), started at login and started again whenever it ends.
   As a LaunchAgent, in ~/Library/LaunchAgents, it runs as the logged-in user with that user's
   sound devices. See docs/service.md, which also says how to make it a LaunchDaemon that
-  starts at boot. Install (the log goes to your own ~/Library/Logs, written in place of
-  HOME_FOLDER):
+  starts at boot. scripts/install.sh puts it in place and starts it. By hand (the log goes to
+  your own ~/Library/Logs, written in place of HOME_FOLDER, and the program's path in place of
+  PROGRAM_PATH):
     mkdir -p ~/Library/Logs/anyway-route
-    sed "s|HOME_FOLDER|$HOME|g" dist/launchd/audio.anyway.route.plist > ~/Library/LaunchAgents/audio.anyway.route.plist
+    sed -e "s|HOME_FOLDER|$HOME|g" -e "s|PROGRAM_PATH|$HOME/.local/bin/anyway-route|g" \
+      dist/launchd/audio.anyway.route.plist > ~/Library/LaunchAgents/audio.anyway.route.plist
     launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/audio.anyway.route.plist
-  Edit the interface (en0) to this Mac's first.
+  The program chooses the network interface itself; to name one, add the interface option and
+  its name (en0, say) as two more strings after "run" (docs/service.md).
 -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -20,10 +23,8 @@
   <string>audio.anyway.route</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/usr/local/bin/anyway-route</string>
+    <string>PROGRAM_PATH</string>
     <string>run</string>
-    <string>--interface</string>
-    <string>en0</string>
   </array>
   <key>RunAtLoad</key>
   <true/>

@@ -28,7 +28,7 @@ import net from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
-import { Peer, inputRowKey, normalUrl, outputColKey, sendColKey, sendsOf, subscriptionsOf } from "../page.mjs";
+import { Peer, inputRowKey, normalUrl, outputColKey, portsOf, sendColKey, sendsOf, subscriptionsOf } from "../page.mjs";
 
 const CHROME = process.env.CHROME;
 const FIREFOX = process.env.FIREFOX;
@@ -473,7 +473,8 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 async function main() {
   const aWeb = await freePort();
   const allow = ["--allow-page", `http://127.0.0.1:${aWeb}`];
-  const A = await startEngine("A", ["--page", PAGE], aWeb);
+  const metrics = await freePort();
+  const A = await startEngine("A", ["--page", PAGE, "--metrics", String(metrics)], aWeb);
   const B = await startEngine("B", allow);
   const C = await startEngine("C", allow);
   const ca = await checker(A);
@@ -645,6 +646,47 @@ async function main() {
     browser.evaluate(`(() => { const t = document.getElementById('device').innerText; return /History/.test(t) && document.querySelectorAll('#device ul.events li').length > 0; })()`),
   );
   ok(history, "the device view lists the engine's history (GetHistory, HistoryAdded)");
+  // Channel labels: an output's and an input's name (SetPortName), kept in the patch, shown in
+  // the matrix's headers.
+  await setField('#device input[data-edit="port-name"][data-dir="out"][data-id="1"]', "Speakers L");
+  ok(
+    await until("A's output 1 named", () => portsOf(ca.snapshot()).outputs.find((o) => o.index === 1)?.name === "Speakers L"),
+    "an output is named (SetPortName), and another controller is told",
+  );
+  await setField('#device input[data-edit="port-name"][data-dir="in"][data-id="1"]', "Mic");
+  ok(
+    await until("A's input 1 named", () => portsOf(ca.snapshot()).inputs.find((o) => o.index === 1)?.name === "Mic"),
+    "an input is named (SetPortName)",
+  );
+  ok(
+    readFileSync(join(temp, "A", "patch.toml"), "utf8").includes('"Speakers L"'),
+    "the name is kept in the engine's patch file",
+  );
+  // The metrics link: the engine's MetricsURL.
+  const metricsHref = await until("the metrics link", () =>
+    browser.evaluate(`(() => { const a = [...document.querySelectorAll('#device dl.facts a')].find((x) => x.textContent.includes('/metrics')); return a ? a.href : null; })()`),
+  );
+  ok(metricsHref === `http://127.0.0.1:${metrics}/metrics`, `the device view links the engine's metrics (${metricsHref})`);
+  // A second path (ST 2022-7) for the subscription the page made (in a set of its own), then removed.
+  const pathSub = subscriptionsOf(ca.snapshot())[0];
+  await until("the path field drawn", () => browser.evaluate(`Boolean(document.querySelector('#device input[data-edit="path2"][data-id="${pathSub.id}"]'))`));
+  await setField(`#device input[data-edit="path2"][data-id="${pathSub.id}"]`, "239.69.250.1:5006");
+  await confirmYes();
+  const second = await until("A's subscription has a second path", () => subscriptionsOf(ca.snapshot()).find((x) => x.id === pathSub.id)?.second);
+  ok(second && second.destination === "239.69.250.1:5006", `a second path is added in the subscription's set (AddEndpoint): ${second && second.destination}`);
+  ok(
+    await until("the path drawn", () => browser.evaluate(`document.getElementById('device').innerText.includes('239.69.250.1:5006')`)),
+    "the device view shows the second path's address",
+  );
+  await browser.evaluate(`document.querySelector('#device button[data-edit="path2-remove"][data-id="${pathSub.id}"]').click()`);
+  await confirmYes();
+  ok(
+    await until("the second path gone", () => {
+      const x = subscriptionsOf(ca.snapshot()).find((y) => y.id === pathSub.id);
+      return x && x.second === null;
+    }),
+    "the second path is removed by its own ID (DeleteEndpoint); the subscription stays",
+  );
   const deviceWords = await browser.evaluate(`document.getElementById("device").innerText`);
   ok(!/unknown/i.test(deviceWords), "the device view says no \"unknown\"");
   await sleep(1500);
@@ -653,6 +695,16 @@ async function main() {
   await browser.evaluate(`document.querySelector('#device .crumb a').click()`);
   await until("the page again", () => browser.evaluate(`!document.getElementById('overview').hidden && document.getElementById('device').hidden`));
   ok(true, "the crumb goes back to the page");
+  ok(
+    await until("the matrix header renamed", () =>
+      browser.evaluate(`[...document.querySelectorAll('#matrix th.ch')].some((t) => t.dataset.col === ${JSON.stringify(outA(1))} && t.textContent.includes('Speakers L'))`),
+    ),
+    "the output's name is the matrix's column header",
+  );
+  ok(
+    await until("the matrix row renamed", () => browser.evaluate(`[...document.querySelectorAll('#matrix th.rh .label')].some((t) => t.textContent === 'Mic')`)),
+    "the input's name is the matrix's row header",
+  );
 
   // 8b. Clear: alerts are acknowledged, not dropped; events are cut off, not deleted.
   await until("an alert (C's stream is missing: silence)", () => browser.evaluate(`document.querySelectorAll('#alerts li').length > 0`), 30000);
@@ -661,6 +713,11 @@ async function main() {
     browser.evaluate(`(() => { const n = document.querySelectorAll('#alerts li').length; const a = document.getElementById('alerts-acked'); return n === 0 && !a.hidden ? a.textContent : null; })()`),
   );
   ok(acked, `Clear acknowledges the alerts standing; they stay listed as "${acked}"`);
+  ok(
+    await until("acknowledged on the engine", () => [ca, cb, cc].some((c) => (c.snapshot().acknowledgedAlerts ?? []).length > 0)),
+    "the acknowledgement is kept by the engine (AcknowledgeAlert): another controller reads it",
+  );
+
   await browser.evaluate(`document.getElementById('alerts-acked').click()`);
   ok(
     await browser.evaluate(`!document.getElementById('alerts-acked-list').hidden && document.querySelectorAll('#alerts-acked-list li').length > 0`),
@@ -670,19 +727,58 @@ async function main() {
   await until("events", () => browser.evaluate(`document.querySelectorAll('#events li').length > 0`));
   await browser.evaluate(`document.getElementById('events-clear').click()`);
   ok(await until("events cleared", () => browser.evaluate(`document.querySelectorAll('#events li').length === 0`)), "Clear empties the events shown");
+  ok(
+    await until("the cutoff on the engines", () => [ca, cb, cc].every((c) => Number(c.snapshot().eventsCleared?.seq ?? 0) > 0)),
+    "the events' cutoff is kept by each engine (ClearEvents): another controller reads it",
+  );
   await click(browser, await cellAt(browser, "Kitchen line 2", outA(2)));
   ok(
     await until("a newer event shows", () => browser.evaluate(`document.querySelectorAll('#events li').length > 0`)),
     "an event after the clear is shown",
   );
+  // This browser forgets what it kept: the engines still say it, as to any other browser.
+  await browser.evaluate(`localStorage.clear()`);
   await browser.navigate(url);
   await until("the matrix again", () => browser.evaluate(`document.querySelectorAll('#matrix th.device').length === 3`));
   ok(
-    await until("still acknowledged after a reload", () =>
-      browser.evaluate(`document.querySelectorAll('#alerts li').length === 0 && !document.getElementById('alerts-acked').hidden`),
-    ),
-    "acknowledged alerts stay acknowledged after a reload (kept by this browser)",
+    await until("still acknowledged after a reload", async () => {
+      // Alerts raised since the clear stand; those the engines keep acknowledged are listed so.
+      const kept = [ca, cb, cc].map((c) => (c.snapshot().acknowledgedAlerts ?? []).length).reduce((x, y) => x + y, 0);
+      const shown = await browser.evaluate(
+        `(() => { const a = document.getElementById('alerts-acked'); return a.hidden ? 0 : parseInt(a.textContent, 10); })()`,
+      );
+      return kept > 0 && shown === kept;
+    }),
+    "acknowledged alerts stay acknowledged with this browser's storage cleared (kept by the engines)",
   );
+  await browser.evaluate(`document.querySelector('details.events-block').open = true`);
+  ok(
+    await until("the cleared events stay hidden", async () => {
+      const after = [ca, cb, cc]
+        .map((c) => (c.snapshot().events ?? []).filter((e) => Number(e.seq) > Number(c.snapshot().eventsCleared?.seq ?? 0)).length)
+        .reduce((a, b) => a + b, 0);
+      const shown = await browser.evaluate(`document.querySelectorAll('#events li').length`);
+      return shown === Math.min(after, 10);
+    }),
+    "events cleared stay hidden with this browser's storage cleared (the engines' cutoff)",
+  );
+
+  // A subscription another controller made in no redundant set: a second path makes it again in one.
+  await browser.evaluate(`location.hash = ${JSON.stringify(`#device=${encodeURIComponent(`engine:${keyC}`)}`)}`);
+  const cSub = subscriptionsOf(cc.snapshot())[0];
+  await until("C's path field", () => browser.evaluate(`Boolean(document.querySelector('#device input[data-edit="path2"][data-id="${cSub.id}"]'))`));
+  await setField(`#device input[data-edit="path2"][data-id="${cSub.id}"]`, "239.69.250.2:5004");
+  await confirmYes();
+  const remade = await until("C's subscription made again with a second path", () => {
+    const subs = subscriptionsOf(cc.snapshot());
+    return subs.length === 1 && subs[0].id !== cSub.id && subs[0].second ? subs[0] : null;
+  });
+  ok(
+    remade && remade.second.destination === "239.69.250.2:5004" && same(routesOf(cc), [`${MARKUP}: 1>1`]),
+    "a subscription in no set is made again in one, its route kept, with the second path",
+  );
+  await browser.evaluate(`location.hash = ''`);
+  await until("the page again", () => browser.evaluate(`!document.getElementById('overview').hidden`));
 
   // 9. The phone: a select per receive channel.
   await viewport(browser, true);

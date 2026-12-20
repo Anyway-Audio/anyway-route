@@ -1135,15 +1135,25 @@ fn the_device_and_engine_objects_have_the_registers_class_ids_and_are_agents() {
     let (mut dev, _, x, mut p, h) = rig(&core);
     let e = engine_ono(&h);
     assert_eq!((x, e), (numbers::objects::DEVICE, numbers::objects::ENGINE));
-    for (ono, index, role) in [
-        (x, class_index::DEVICE, roles::DEVICE),
-        (e, class_index::ENGINE, roles::ENGINE),
+    for (ono, index, role, version) in [
+        (
+            x,
+            class_index::DEVICE,
+            roles::DEVICE,
+            numbers::CLASS_VERSION,
+        ),
+        (
+            e,
+            class_index::ENGINE,
+            roles::ENGINE,
+            numbers::ENGINE_CLASS_VERSION,
+        ),
     ] {
         let (id,): (OcaClassIdentification,) = p
             .call(&mut dev, ono, MethodId { level: 1, index: 1 }, &())
             .unwrap();
         assert_eq!(id.class_id, OcaClassID(numbers::class_id(index).to_vec()));
-        assert_eq!(id.class_version, numbers::CLASS_VERSION);
+        assert_eq!(id.class_version, version);
         assert_eq!(dev.tree().role(ono), Some(role));
         let (label,): (String,) = p
             .call(&mut dev, ono, MethodId { level: 2, index: 1 }, &())
@@ -1164,7 +1174,7 @@ fn the_device_and_engine_objects_have_the_registers_class_ids_and_are_agents() {
         ]
     );
     // Past their last members.
-    for (ono, index) in [(x, 16), (e, 8)] {
+    for (ono, index) in [(x, 16), (e, 13)] {
         let none: Result<(), _> = p.call(&mut dev, ono, MethodId { level: 3, index }, &());
         assert_eq!(none, Err(OcaStatus::BadMethod), "{ono}");
     }
@@ -3640,4 +3650,136 @@ fn an_engine_that_serves_no_clock_refuses_a_pin_and_reports_none() {
     );
     assert_eq!(got, Ok(()));
     assert_eq!(saved(&d).clock_role, crate::patch::ClockPin::Auto);
+}
+
+#[test]
+fn a_port_is_named_over_aes70_saved_said_and_raised() {
+    let d = Dir::new("port-name");
+    let core = open(&d);
+    let (mut dev, t, _, mut p, h) = rig(&core);
+    subscribe(&mut p, &mut dev, t, CHANGED);
+    let set =
+        |p: &mut Peer, dev: &mut Device, port: OcaPortID, name: &str| -> Result<(), OcaStatus> {
+            p.call(dev, t, mta::SET_PORT_NAME, &(port, name.to_string()))
+        };
+    set(&mut p, &mut dev, out(2), "Right").unwrap();
+    // In the file's outputs (the same field: no new patch version), said, and raised.
+    assert_eq!(saved(&d).outputs, ["Out 1", "Right", "Out 3", "Out 4"]);
+    assert!(lock(&core)
+        .history()
+        .newest(5)
+        .iter()
+        .any(|l| l.line == "output 2 is now named \"Right\" (was \"Out 2\"); saved"));
+    let all = notified(&mut p, &mut dev);
+    let ports: Vec<OcaPort> = raised(&all, t, mta::PROP_PORTS);
+    assert_eq!(ports[1].role, "Right");
+    // Told once: the announcer does not raise it again.
+    tell(&mut dev, &h);
+    assert!(changed(&notified(&mut p, &mut dev), t).is_empty());
+    let (name,): (String,) = p.call(&mut dev, t, mta::GET_PORT_NAME, &(out(2),)).unwrap();
+    assert_eq!(name, "Right");
+    // Refused, changing nothing: a port it does not have, an empty name, a control character.
+    let input = OcaPortID {
+        direction: OcaIODirection::Input,
+        index: 1,
+    };
+    assert_eq!(
+        set(&mut p, &mut dev, input, "Mic"),
+        Err(OcaStatus::ParameterOutOfRange),
+        "no inputs"
+    );
+    assert_eq!(
+        set(&mut p, &mut dev, out(5), "x"),
+        Err(OcaStatus::ParameterOutOfRange)
+    );
+    assert_eq!(
+        set(&mut p, &mut dev, out(1), "  "),
+        Err(OcaStatus::ParameterError)
+    );
+    assert_eq!(
+        set(&mut p, &mut dev, out(1), "a\nb"),
+        Err(OcaStatus::ParameterError)
+    );
+    assert_eq!(saved(&d).outputs[0], "Out 1");
+    // An operator may not: names are an admin's.
+    let mut op = Peer::connect_as(
+        &mut dev,
+        Grant::new(Principal::anonymous(), Role::Operator, Via::Tcp),
+    );
+    assert_eq!(
+        set(&mut op, &mut dev, out(1), "Left"),
+        Err(OcaStatus::PermissionDenied)
+    );
+}
+
+#[test]
+fn an_input_is_named_and_the_core_says_it() {
+    let d = Dir::new("input-name");
+    let core = open(&d);
+    lock(&core)
+        .set_inputs(1_000, 1_000, vec!["In 1".into(), "In 2".into()])
+        .unwrap();
+    lock(&core)
+        .set_port_name(2_000, false, 2, "Guitar".into())
+        .unwrap();
+    assert_eq!(saved(&d).inputs, ["In 1", "Guitar"]);
+    // The same name again changes nothing and says nothing.
+    let lines = lock(&core).history().newest(100).len();
+    lock(&core)
+        .set_port_name(3_000, false, 2, "Guitar".into())
+        .unwrap();
+    assert_eq!(lock(&core).history().newest(100).len(), lines);
+}
+
+#[test]
+fn the_metrics_url_alerts_acknowledged_and_events_cleared_are_the_engines() {
+    let d = Dir::new("engine-v2");
+    let core = open(&d);
+    let (mut dev, t, _, mut p, h) = rig(&core);
+    let e = engine_ono(&h);
+    let (url,): (String,) = p.call(&mut dev, e, en::GET_METRICS_URL, &()).unwrap();
+    assert_eq!(url, "", "no --metrics");
+    lock(&core).set_metrics_url("http://192.0.2.10:9100/metrics".into());
+    let (url,): (String,) = p.call(&mut dev, e, en::GET_METRICS_URL, &()).unwrap();
+    assert_eq!(url, "http://192.0.2.10:9100/metrics");
+    // An alert standing, acknowledged: every controller reads it.
+    lock(&core).set_engines(
+        1_000,
+        (0..crate::network::MAX_ENGINES + 1)
+            .map(|i| FoundEngine {
+                name: format!("D{i}"),
+                ..FoundEngine::default()
+            })
+            .collect(),
+    );
+    tell(&mut dev, &h);
+    let a = alerts_of(&mut p, &mut dev, e, AlertKind::DevicesFoundFull).remove(0);
+    let () = p
+        .call(&mut dev, e, en::ACKNOWLEDGE_ALERT, &(a.seq, a.text.clone()))
+        .unwrap();
+    let mut other = Peer::connect(&mut dev);
+    let (acked,): (Vec<AcknowledgedAlertEntry>,) = other
+        .call(&mut dev, e, en::GET_ACKNOWLEDGED_ALERTS, &())
+        .unwrap();
+    assert_eq!(acked.len(), 1);
+    assert_eq!(acked[0].seq, a.seq);
+    // Events: an edit logs one; ClearEvents keeps it as the cutoff and the log whole.
+    add(
+        &mut p,
+        &mut dev,
+        t,
+        &endpoint("Desk", &[(1, 1)], 0),
+        EpState::Running,
+    )
+    .unwrap();
+    tell(&mut dev, &h);
+    let () = p.call(&mut dev, e, en::CLEAR_EVENTS, &()).unwrap();
+    let (cut,): (EventsClearedEntry,) = other
+        .call(&mut dev, e, en::GET_EVENTS_CLEARED, &())
+        .unwrap();
+    let (total, _, newest): Paged<EventEntry> = other
+        .call(&mut dev, e, en::GET_EVENTS, &(0u32, 1u16))
+        .unwrap();
+    assert!(total >= 1);
+    assert_eq!(cut.seq, newest[0].seq);
 }

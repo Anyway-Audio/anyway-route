@@ -204,6 +204,7 @@ had it.
 | Method | What it does |
 |---|---|
 | GetPorts, GetPortName | One port per output: direction Output, index = the output's number, name = the output's name; then one per input of the input device: direction Input, index = the input's number, name = the input's name. |
+| SetPortName | Names an output or an input (its port ID: direction and number): Administer. Kept in the patch file (`outputs`, `inputs`), said in the history (`output 1 is now named "Speakers L" (was "Out 1"); saved`), and the object's Ports (property 3.1) raised. No such port: ParameterOutOfRange; an empty name, a control character or past 255 characters: ParameterError; the same name: nothing changes. Refused as locked when the patch is pinned. |
 | GetMaxEndpointCounts | 16 output endpoints (sends), 32 input endpoints (subscriptions), in the model's order: MaxOutputCount, then MaxInputCount. |
 | GetMaxPortsPerChannel | 1. |
 | GetMaxChannelsPerEndpoint | 64, what a subscription takes: one number for both directions. A send takes at most 8 channels; a ninth channel in a send's map is refused with ParameterOutOfRange. |
@@ -220,8 +221,8 @@ had it.
 | GetLabel, GetOwner, GetPath | "Streams"; the root block (100); the path ["Streams"]. |
 
 Every other method answers NotImplemented. A controller that subscribes to the object's
-PropertyChanged event is told when the endpoints (property 3.10) or their statuses (3.11)
-change, whoever changed them.
+PropertyChanged event is told when the ports (property 3.1), the endpoints (3.10) or their
+statuses (3.11) change, whoever changed them.
 
 A refused change leaves the patch as it was:
 
@@ -524,8 +525,9 @@ device with capability bit 4 serves, as Anyway Route's engine does. Both derive 
 (they also answer GetLabel, their role; GetOwner; GetPath); SetLabel answers NotImplemented. Their
 class IDs are OcaAgent's, `1.2`, followed by the proprietary fields `65535`, the organisation
 ID in two fields (`255.65535` for the placeholder `FF FF FF`), and the class index: AnywayDevice
-`1.2.65535.255.65535.2`, AnywayEngine `1.2.65535.255.65535.3`. Both are class version 1, their
-members at level 3. A method a class does not have answers BadMethod.
+`1.2.65535.255.65535.2`, AnywayEngine `1.2.65535.255.65535.3`. AnywayDevice is class version
+1, AnywayEngine class version 2 (version 2 added AcknowledgeAlert, ClearEvents and the
+metrics' address; a version 1 engine answers them BadMethod), their members at level 3. A method a class does not have answers BadMethod.
 
 Every number, role, wire layout and TXT key is in the device core's register,
 anyway-control's `crates/anyway-control-face/NUMBERS.md` (constants in `src/numbers.rs`,
@@ -691,7 +693,8 @@ once.
 
 What a controller needs to draw the network as sources and players, from any one engine: the
 streams announced (the sources), the other devices (the players, and where to reach them), and
-the engine's own page; and the engine's health. All read-only.
+the engine's own page; and the engine's health. All read-only, except AcknowledgeAlert and
+ClearEvents (Operate), which change only what every controller shows.
 
 | ID | Member | Carries |
 |---|---|---|
@@ -702,11 +705,19 @@ the engine's own page; and the engine's health. All read-only.
 | Method 3.5 | GetHealth() | The health: the clock's, and one link health per subscription in the order of GetStates |
 | Method 3.6 | GetClockHistory(count: u16) | A list of up to count clock points (at most 300), newest first: one a second, the last 300 |
 | Method 3.7 | GetEvents(start: u32, count: u16) | Paged: the event log, newest first (start 0 is the newest; see "The event log", below) |
+| Method 3.8 | AcknowledgeAlert(sequence: u64, text: string) | Operate. Acknowledges the alert standing with that number, as its text reads; another number or text is ParameterOutOfRange. The acknowledgement goes when the alert ends or its text changes |
+| Method 3.9 | GetAcknowledgedAlerts() | A list of (Sequence: u64, Text: string), the alerts acknowledged that still stand, by number |
+| Method 3.10 | ClearEvents() | Operate. The newest event becomes the cutoff (GetEventsCleared): a controller hides the events at or before it. The log itself is not touched: GetEvents still answers every event |
+| Method 3.11 | GetEventsCleared() | The cutoff: (Sequence: u64, Time: AnywayTime), the newest event's when ClearEvents was last called; 0 and no time when never |
+| Method 3.12 | GetMetricsURL() | The address of the engine's metrics, `http://a.b.c.d:port/metrics`, while it serves `--metrics` on a given address; empty otherwise (none, or on every address, `0.0.0.0`) |
 | Property 3.1 | StreamsSeen | Raised as PropertyChanged with the list's new generation when the streams seen or the sends change |
 | Property 3.2 | DevicesFound | Raised as PropertyChanged with the list's new generation when the devices found change |
 | Property 3.3 | WebURL | Read with GetWebURL. Read-only, and never raised: it is set each time the AES70 server starts, and stays the same while the server runs |
 | Property 3.4 | Alerts | Raised as PropertyChanged, with the GetAlerts list, when an alert is raised or cleared |
 | Property 3.5 | Health | Read with GetHealth. Read-only, and never raised: it moves every second |
+| Property 3.6 | AcknowledgedAlerts | Raised as PropertyChanged, with the GetAcknowledgedAlerts list, when it changes |
+| Property 3.7 | EventsCleared | Raised as PropertyChanged, with the cutoff, when ClearEvents moves it |
+| Property 3.8 | MetricsURL | Read with GetMetricsURL. Read-only, and never raised: it is set when the metrics listener starts |
 | Event 3.1 | EventAdded | One event of the event log, each time one is added |
 
 The generation of the events is the newest event's sequence number (as a u32); it has no
@@ -1208,6 +1219,7 @@ built on, nor the device core's face settles them. They may change:
 - times are the system clock's (UTC, source 2), not TAI
 - the engine's TXT fw= is major.minor.build: the program's major and minor version and ANYWAY_BUILD at build time (CI and publish set it to GITHUB_RUN_NUMBER), 0 without it (a local build); the full version is the device manager's
 - the engine lists at most 1024 devices found (its browse holds 2048) and holds at most 1024 announcements of streams seen, with up to 1024 more waiting for room; past either, alert 13 (devices found full) or 12 (streams seen full) stands and says the count; alert 12 also stands while the SAP directory is full or dropped a session in the last 300 s
+- the engine's MetricsURL is said only when `--metrics` listens on one address (its own interface's, or a given one), not on every address; acknowledged alerts and the events' cutoff are kept in memory, per run, as the alerts and the log are
 - an edit refused because the engine is pinned (`anyway-route run --pinned`) answers Locked
 - an event's source (who made it) is the session's for a change over AES70, the engine itself (kind 0) for its own doing, and the engine itself named patch-file for what the patch file said at start
 - the generation of the streams seen rises when the streams seen or the sends change; that of the devices found when the list changes; that of the events is the newest event's sequence number
