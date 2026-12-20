@@ -128,15 +128,36 @@ test("engines with no outputs, no inputs and no sends are still on both sides", 
   assert.equal(v.routes.size, 0);
 });
 
-test("an engine whose page is not yet read is a receive that is not ready, on the Send side too", () => {
+test("an engine not read yet is a receive that is not ready, and a Send device not said to have no inputs", () => {
   const p = bare("ws://192.0.2.1:8080/", "Loft", AID_1, { endpoints: null, ports: null, deviceInfo: null });
   const v = buildView([p]);
   assert.equal(v.receives[0].ready, false);
   assert.deepEqual(v.receives[0].blocks, []);
   assert.deepEqual(
     v.sends.map((d) => [d.name, d.note]),
-    [["Loft", "no inputs"]],
+    [["Loft", NONE]],
   );
+});
+
+test("each way a found entry is known for an engine is enough on its own", () => {
+  const entry = (more) => ({ name: "DNS-SD name", wsUrl: "ws://192.0.2.9:65001/", address: "192.0.2.9:65000", aid: NO_AID, caps: 0, ...more });
+  // By device ID alone: the engine renamed, at another address than the entry's.
+  const renamed = bare("ws://engine.local:8080/", "Renamed", AID_2, { devicesFound: [entry({ aid: AID_2 })] });
+  assert.deepEqual(foundDevices([renamed], [renamed]), []);
+  // By URL alone: a peer opened at it, not yet probed (neither an engine nor not one).
+  const unprobed = { key: "ws://192.0.2.9:65001/", url: "ws://192.0.2.9:65001/", isAnyway: null };
+  const home = bare("ws://engine.local:8080/", "Home", AID_1, { devicesFound: [entry({ aid: AID_STREAM })] });
+  assert.deepEqual(foundDevices([home, unprobed], [home]), []);
+  // By address: the served engine not read yet (no name, no device ID) finds itself at its core listener.
+  const served = bare("ws://192.0.2.9:8080/", "", AID_1, { identity: null, deviceInfo: null, devicesFound: [entry({ aid: AID_1 })] });
+  assert.deepEqual(foundDevices([served], [served]), []);
+  assert.deepEqual(buildView([served]).sends.map((d) => d.kind), ["engine"]);
+  // An entry with no device ID at an engine's address, the engine renamed: that engine.
+  const noAid = bare("ws://192.0.2.9:8080/", "Renamed", AID_1, { devicesFound: [entry()] });
+  assert.deepEqual(foundDevices([noAid], [noAid]), []);
+  // Another device at an engine's address, both with device IDs that differ: listed.
+  const other = bare("ws://192.0.2.9:8080/", "Home", AID_1, { devicesFound: [entry({ aid: AID_STREAM, name: "Stream here" })] });
+  assert.deepEqual(foundDevices([other], [other]), [{ host: "192.0.2.9", name: "Stream here" }]);
 });
 
 test("a device found is listed once: not when it is an engine, by device ID, address or name and host", () => {
