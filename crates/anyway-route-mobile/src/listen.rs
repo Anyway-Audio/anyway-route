@@ -120,8 +120,10 @@ impl Sink for Seam {
 /// names PTP included, is played by its own packets, with no wait for a lock. This crate also
 /// builds anyway-route without its feature `ptp`, so the code that starts a clock is not in
 /// the phone's build at all (and Never is the only policy there). The engine's sends (it has
-/// none) are on its own clock. A test checks that no socket on UDP 319 or 320 is ever opened
-/// while listening to a stream that names PTP.
+/// none) are on its own clock. A test listens to a stream that names PTP and checks that the
+/// engine says nothing of PTP (a clock asked for says "PTP in domain N could not start" where
+/// it may not bind UDP 319, and waits for a lock where it may) and, on Linux, that no socket on
+/// UDP 319 or 320 is held (which can catch a clock only where binding 319 is allowed, as root).
 fn ptp_never(runner: &mut Runner) -> SendRules {
     runner.set_ptp_policy(PtpPolicy::Never);
     SendRules {

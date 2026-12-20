@@ -47,7 +47,12 @@ use crate::sink::Sink;
 /// timed by PTP cannot open (there is no clock to time it by): give the engine
 /// `SendClock::Own`. In a build without the feature `ptp` it is the only policy, and the code
 /// that starts a PTP clock is not compiled in.
+///
+/// Non-exhaustive: which variants there are depends on the features (cargo unifies features
+/// across a build, so a crate that matches on `PtpPolicy` must not assume `Auto` is absent, nor
+/// that it is there), and others may come.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PtpPolicy {
     /// PTP where a stream or a send names it, with packet-timed fallback.
     #[cfg(feature = "ptp")]
@@ -3190,7 +3195,8 @@ pub(crate) mod tests {
     }
 
     /// The local UDP ports of this process's sockets, from `/proc/self/fd` and `/proc/net/udp`
-    /// (and `udp6`): readable by any process, so the check needs no privilege.
+    /// (and `udp6`): readable by any process, so reading them needs no privilege. (Holding a
+    /// socket on UDP 319 or 320 does need it, or root; see `ptp_ports_held`.)
     #[cfg(target_os = "linux")]
     fn udp_ports_of_this_process() -> Vec<u16> {
         let inodes: std::collections::BTreeSet<String> = std::fs::read_dir("/proc/self/fd")
@@ -3233,7 +3239,11 @@ pub(crate) mod tests {
     }
 
     /// The PTP ports (IEEE 1588 annex C: event 319, general 320) among this process's UDP
-    /// sockets; where the system does not list them, none.
+    /// sockets; where the system does not list them, none. A second guard only: it can see a
+    /// clock started by mistake only where the process may bind 319 (root, as in the Linux CI
+    /// container, or a binary given the capability). As an ordinary user such a clock fails to
+    /// bind and holds nothing, so an empty list proves nothing there; what proves no clock was
+    /// started is the runner's starter, which records every ask.
     fn ptp_ports_held() -> Vec<u16> {
         #[cfg(target_os = "linux")]
         {
@@ -3260,10 +3270,14 @@ pub(crate) mod tests {
 
     /// The phone's case: under PtpPolicy::Never a stream whose description names a PTP clock
     /// (domain 0, the Dante network's) and one that names traceable time are joined at once,
-    /// with no wait for a lock and no line about PTP, timed by their own packets, and play; no
-    /// PTP clock is asked for (in a build with the feature `ptp`, the runner's starter records
-    /// any ask and starts nothing), and at no point does this process hold a socket on UDP 319
-    /// or 320, the only ports a PTP clock sends from. Loopback only.
+    /// with no wait for a lock and no line about PTP, timed by their own packets, and play.
+    ///
+    /// The proof that no PTP clock is asked for is the runner's starter: in a build with the
+    /// feature `ptp` it is replaced by one that records every ask and starts nothing, and it
+    /// must record none (without the feature there is no starter to ask). Beside that, no
+    /// socket of this process may be on UDP 319 or 320 (Linux), which catches a clock started
+    /// some other way only where binding 319 is allowed (as root in the Linux CI container;
+    /// see `ptp_ports_held`). Loopback only.
     #[test]
     fn under_never_streams_that_name_ptp_play_on_their_own_packets_and_no_ptp_socket_opens() {
         let Some(interface) = interface() else { return };

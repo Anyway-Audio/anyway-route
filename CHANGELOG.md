@@ -16,7 +16,8 @@ listed at its end.
   at once on the stream's own packets, with no wait for a lock and no line about PTP, for a
   stream that names a PTP clock or traceable time as for any other. A send timed by PTP cannot
   open; give the engine `SendClock::Own`. `PtpPolicy::Auto`, the default, is the engine as
-  before.
+  before. `PtpPolicy` is `#[non_exhaustive]`: its variants depend on the feature `ptp`
+  below.
 - **`anyway-route run --ptp never`** runs the engine so (and its sends on its own clock, as
   `--send-own-clock`); `--ptp auto` is the default. See docs/running.md.
 - **The feature `ptp`** of the anyway-route crate, on by default. Off (`default-features =
