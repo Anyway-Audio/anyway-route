@@ -21,8 +21,8 @@ What it does, in order:
   5. says where the routing page is.
 
 Run it from PowerShell:
-  irm https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scripts/install.ps1 -OutFile install.ps1
-  powershell -ExecutionPolicy Bypass -File .\install.ps1
+  irm https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scripts/install.ps1 -OutFile install-anyway-route.ps1
+  powershell -ExecutionPolicy Bypass -File .\install-anyway-route.ps1
 
 .PARAMETER Version
 The release to install, e.g. 0.1.0-alpha.1. Default: the newest release, pre-releases
@@ -209,4 +209,4 @@ if (-not $NoTask) {
 } else {
     Say "Start it with: & '$exe'   (it prints the routing page's address)"
 }
-Say 'Remove it with: powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall'
+Say 'Remove it with: powershell -ExecutionPolicy Bypass -File .\install-anyway-route.ps1 -Uninstall'
