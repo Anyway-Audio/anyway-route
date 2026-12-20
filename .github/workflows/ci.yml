@@ -454,11 +454,12 @@ jobs:
           components: clippy
           targets: aarch64-apple-ios, aarch64-apple-ios-sim
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: cargo clippy (the engine, without and with PTP)
+      - name: cargo clippy (the engine, without and with PTP; the phone's core)
         run: |
           for target in aarch64-apple-ios aarch64-apple-ios-sim; do
             cargo clippy --locked --target "$target" -p anyway-route-core -p anyway-route --no-default-features -- -D warnings
             cargo clippy --locked --target "$target" -p anyway-route-core -p anyway-route -- -D warnings
+            cargo clippy --locked --target "$target" -p anyway-route-mobile -- -D warnings
           done
 
   # The workspace on the Rust version it declares (`rust-version` in
