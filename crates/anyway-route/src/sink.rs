@@ -10,6 +10,8 @@ use anyway_stream::net::local_now_ns;
 use anyway_stream_audio::mixer::{feed_state, FeedState, Mixer, MixerCommand, MAX_FEEDS};
 use anyway_stream_audio::{AddError, FeedConfig, FeedId, Output, PlayerStats};
 
+use crate::declick::{Guard, GuardHandle};
+
 /// One sound device playing up to [`MAX_FEEDS`] feeds, each by its map.
 pub trait Sink: Send {
     /// The device's output channels.
@@ -91,10 +93,15 @@ struct Inner {
     frames: u64,
     began_ns: i64,
     failed: Option<String>,
+    /// With [`TestSink::guarded`]: the virtual card's click guard, as it renders.
+    guard: Option<(Guard, GuardHandle)>,
 }
 
 impl Inner {
     fn collect(&mut self) {
+        if let Some((_, handle)) = self.guard.as_mut() {
+            handle.collect();
+        }
         while let Ok(feed) = self.retired.try_recv() {
             if let Some(id) = feed.id() {
                 self.held.retain(|h| *h != id);
@@ -119,6 +126,16 @@ pub struct TestSink(Arc<Mutex<Inner>>);
 
 impl TestSink {
     pub fn new(channels: usize, rate: u32) -> TestSink {
+        TestSink::make(channels, rate, false)
+    }
+
+    /// [`TestSink::new`] that renders as the virtual card does: through a [`Guard`], its output
+    /// held back by [`crate::declick::HOLD_MS`] and faded around a feed's breaks.
+    pub fn guarded(channels: usize, rate: u32) -> TestSink {
+        TestSink::make(channels, rate, true)
+    }
+
+    fn make(channels: usize, rate: u32, guarded: bool) -> TestSink {
         let (commands, command_rx) = sync_channel(CHANNEL_CAPACITY);
         let (retired_tx, retired) = sync_channel(CHANNEL_CAPACITY);
         let now = local_now_ns();
@@ -135,6 +152,7 @@ impl TestSink {
             frames: 0,
             began_ns: now,
             failed: None,
+            guard: guarded.then(|| Guard::new(channels, rate, 8192)),
         })))
     }
 
@@ -147,7 +165,11 @@ impl TestSink {
         let mut inner = self.inner();
         let mut data = vec![0.0f32; frames * inner.channels];
         let play = inner.next_ns + AHEAD_NS;
-        inner.mixer.render(&mut data, play, AHEAD_NS);
+        let Inner { mixer, guard, .. } = &mut *inner;
+        match guard {
+            Some((guard, _)) => guard.render(mixer, &mut data, play, AHEAD_NS),
+            None => mixer.render(&mut data, play, AHEAD_NS),
+        }
         inner.frames += frames as u64;
         inner.next_ns =
             inner.began_ns + (inner.frames * 1_000_000_000 / u64::from(inner.rate)) as i64;
@@ -175,15 +197,22 @@ impl Sink for TestSink {
         if inner.held.len() >= MAX_FEEDS {
             return Err(AddError::Full);
         }
+        let map = config.map.clone();
         let state = feed_state(config, inner.rate, inner.channels).map_err(AddError::Map)?;
         let stats = state.stats();
         let id = FeedId(inner.next_id);
         inner.next_id = inner.next_id.checked_add(1).ok_or(AddError::Full)?;
+        if let Some((_, handle)) = inner.guard.as_mut() {
+            handle.watch(id, &stats, &map);
+        }
         if inner
             .commands
             .try_send(MixerCommand::Add(id, state))
             .is_err()
         {
+            if let Some((_, handle)) = inner.guard.as_mut() {
+                handle.unwatch(id);
+            }
             return Err(AddError::Busy);
         }
         inner.held.push(id);
@@ -194,6 +223,9 @@ impl Sink for TestSink {
         let mut inner = self.inner();
         if inner.held.contains(&id) && !inner.removals.contains(&id) {
             inner.removals.push(id);
+            if let Some((_, handle)) = inner.guard.as_mut() {
+                handle.unwatch(id);
+            }
         }
         inner.collect();
     }

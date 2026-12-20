@@ -17,6 +17,10 @@
 //! machine's sound card, or PipeWire's own when there is none), and PipeWire converts between
 //! the graph's rate and theirs, 48 kHz. A direction with no channels has no node.
 //!
+//! The outputs are rendered through a [`Guard`], which holds them back 5 ms (the card's delay is
+//! that much more), so that a feed that breaks off or jumps (a cable pulled or plugged in, a new
+//! PTP leader) fades out and in rather than popping (see [`crate::declick`]).
+//!
 //! **To the speakers.** By default the outputs are also played to the default sound output, as
 //! the engine played before it had a card: PipeWire's loopback module, loaded in the outputs'
 //! own context once their node is in the graph, records the first two outputs (one, for a
@@ -48,6 +52,7 @@ use pw::properties::properties;
 use pw::spa;
 
 use crate::card::{Count, NO_OUTPUTS};
+use crate::declick::{Guard, GuardHandle};
 use crate::runner::SinkOpener;
 use crate::sink::Sink;
 use crate::source::{SendFeed, SoundSource, SourceOpener};
@@ -110,8 +115,8 @@ enum Side {
 
 /// What a node's `process` callback does with its buffers.
 enum Work {
-    /// Renders the mixer into them.
-    Render(Box<Mixer>),
+    /// Renders the mixer into them, through its click guard.
+    Render(Box<Mixer>, Box<Guard>),
     /// Writes them to the capture buffer.
     Capture(CaptureWriter),
 }
@@ -339,7 +344,7 @@ fn run(
                 return;
             };
             match &mut work {
-                Work::Render(mixer) => {
+                Work::Render(mixer, guard) => {
                     let frames = match data.data() {
                         Some(bytes) => {
                             let room = bytes.len() / stride;
@@ -352,7 +357,7 @@ fn run(
                             let block = &mut scratch[..frames * channels];
                             // The block plays a cycle from now, as PipeWire's adapter hands it on.
                             let ahead = frames as i64 * 1_000_000_000 / i64::from(RATE);
-                            mixer.render(block, local_now_ns() + ahead, ahead);
+                            guard.render(mixer, block, local_now_ns() + ahead, ahead);
                             for (out, sample) in
                                 bytes.as_chunks_mut::<4>().0.iter_mut().zip(block.iter())
                             {
@@ -507,6 +512,7 @@ pub struct PwSink {
     removals: Vec<FeedId>,
     next_id: u32,
     channels: usize,
+    guard: GuardHandle,
     node: Node,
 }
 
@@ -520,8 +526,10 @@ impl PwSink {
         let (commands, command_rx) = sync_channel(CHANNEL_CAPACITY);
         let (retired_tx, retired) = sync_channel(CHANNEL_CAPACITY);
         let mixer = Box::new(Mixer::new(channels, RATE, command_rx, retired_tx));
+        let (guard, handle) = Guard::new(channels, RATE, MOST_FRAMES);
         let speakers = speakers.then(|| speakers_args(name, channels));
-        let node = start(Side::Outputs, name, channels, Work::Render(mixer), speakers)?;
+        let work = Work::Render(mixer, Box::new(guard));
+        let node = start(Side::Outputs, name, channels, work, speakers)?;
         Ok(PwSink {
             commands,
             retired,
@@ -529,11 +537,13 @@ impl PwSink {
             removals: Vec::new(),
             next_id: 0,
             channels,
+            guard: handle,
             node,
         })
     }
 
     fn drain(&mut self) {
+        self.guard.collect();
         while let Ok(feed) = self.retired.try_recv() {
             if let Some(id) = feed.id() {
                 self.held.retain(|h| *h != id);
@@ -561,15 +571,18 @@ impl Sink for PwSink {
         if self.held.len() >= MAX_FEEDS {
             return Err(AddError::Full);
         }
+        let map = config.map.clone();
         let state = feed_state(config, RATE, self.channels).map_err(AddError::Map)?;
         let stats = state.stats();
         let id = FeedId(self.next_id);
         self.next_id = self.next_id.checked_add(1).ok_or(AddError::Full)?;
+        self.guard.watch(id, &stats, &map);
         if self
             .commands
             .try_send(MixerCommand::Add(id, state))
             .is_err()
         {
+            self.guard.unwatch(id);
             return Err(AddError::Busy);
         }
         self.held.push(id);
@@ -578,6 +591,7 @@ impl Sink for PwSink {
     fn remove(&mut self, id: FeedId) {
         if self.held.contains(&id) && !self.removals.contains(&id) {
             self.removals.push(id);
+            self.guard.unwatch(id);
         }
         self.drain();
     }
