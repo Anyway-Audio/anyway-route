@@ -39,6 +39,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: audio.anyway.app
         TARGETED_DEVICE_FAMILY: "1"
+        # The Corner mark, white on black (assets/brand/corner-white.svg on the avatar's grid).
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
   # The Rust core (anyway-route-mobile, built by scripts/build-core.sh) and its UniFFI Swift
   # bindings, as a module of their own so that its types do not meet the app's.
   AnywayRouteMobile:

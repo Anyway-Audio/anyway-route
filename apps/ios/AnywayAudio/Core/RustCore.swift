@@ -64,11 +64,13 @@ final class RustCore: RouteCore, @unchecked Sendable {
     }
 }
 
-/// Passes the core's "something changed" to the app's observer.
+/// Passes the core's "something changed" to the app's observer, which it keeps: the app holds
+/// no other reference to it (App.init). No cycle: the observer holds only handlers, and they
+/// hold their models weakly.
 private final class Relay: AnywayRouteMobile.CoreObserver, @unchecked Sendable {
-    private weak var target: CoreObserver?
+    private let target: CoreObserver
     init(_ target: CoreObserver) { self.target = target }
-    func coreChanged() { target?.coreChanged() }
+    func coreChanged() { target.coreChanged() }
 }
 
 private extension DeviceKind {

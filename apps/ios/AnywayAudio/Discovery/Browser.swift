@@ -23,16 +23,32 @@ final class Browser: @unchecked Sendable {
     func start() {
         queue.async { [self] in
             guard browser == nil else { return }
-            let b = NWBrowser(for: .bonjour(type: type, domain: "local."), using: .tcp)
-            b.browseResultsChangedHandler = { [weak self] _, changes in
-                for change in changes {
-                    if case .added(let result) = change { self?.resolve(result.endpoint) }
-                }
-            }
-            b.start(queue: queue)
-            browser = b
+            begin()
         }
     }
+
+    /// On `queue`. A browser that fails (the local network not yet allowed, the network gone)
+    /// is started again after `retry`: the first launch asks for local network access while
+    /// browsing has begun.
+    private func begin() {
+        let b = NWBrowser(for: .bonjour(type: type, domain: "local."), using: .tcp)
+        b.browseResultsChangedHandler = { [weak self] results, _ in
+            // Every result each time, so a device seen before a failure is handed on again.
+            for result in results { self?.resolve(result.endpoint) }
+        }
+        b.stateUpdateHandler = { [weak self, weak b] state in
+            guard let self, case .failed = state else { return }
+            b?.cancel()
+            queue.asyncAfter(deadline: .now() + Browser.retry) { [self] in
+                guard browser === b else { return }
+                begin()
+            }
+        }
+        b.start(queue: queue)
+        browser = b
+    }
+
+    static let retry: DispatchTimeInterval = .seconds(2)
 
     func stop() {
         queue.async { [self] in
@@ -60,7 +76,9 @@ final class Browser: @unchecked Sendable {
                     core.addAddress(host: address, port: port.rawValue)
                 }
                 finish(connection)
-            case .failed, .waiting, .cancelled:
+            // .waiting is not given up on: it is the state while local network access is asked
+            // for, and it goes on to .ready once allowed.
+            case .failed, .cancelled:
                 finish(connection)
             default:
                 break
