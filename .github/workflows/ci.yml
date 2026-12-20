@@ -96,8 +96,9 @@ jobs:
   # (the bindings are made by bindgen). Lints, docs and the engine's tests
   # with the feature; the card's own unit tests need no PipeWire running. Then
   # the card on a private PipeWire and WirePlumber 0.5
-  # (scripts/test-pipewire-card.sh): its names, and that WirePlumber never makes
-  # it the default output or input on its own.
+  # (scripts/test-pipewire-card.sh): its names, that WirePlumber never makes
+  # it the default output or input on its own, and that it is at unity gain
+  # even where WirePlumber remembers a lower volume for it.
   linux-pipewire:
     name: Linux (pipewire)
     runs-on: ubuntu-latest
