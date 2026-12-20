@@ -10,7 +10,8 @@
 # CHANGELOG.md, COMMERCIAL.md, TRADEMARKS.md, the third-party licence
 # notices and the service files (dist/), writes SHA256SUMS, runs
 # scripts/install.sh against those files on Linux (x86-64, arm64) and
-# macOS and scripts/install.ps1 on Windows, and creates the tag's GitHub release (a
+# macOS and scripts/install.ps1 on Windows, builds the Windows installer (an MSI, from
+# packaging/windows/) and installs and removes it on a Windows runner, and creates the tag's GitHub release (a
 # pre-release when the version has a pre-release part) or adds the files to
 # the release if it already exists. It does not publish to crates.io
 # (publish.yml does) and does not tag (the tag is signed by hand).
@@ -38,6 +39,7 @@ on:
       - scripts/install.ps1
       - scripts/third-party-notices.py
       - dist/**
+      - packaging/**
 
 permissions:
   contents: read
@@ -177,6 +179,21 @@ jobs:
           set -euo pipefail
           py=python3; [ "$RUNNER_OS" = Windows ] && py=python
           "$py" -I scripts/third-party-notices.py --target "$TARGET" -o THIRD-PARTY-NOTICES.txt
+      # The Windows installer (packaging/windows/anyway-route.wxs), with WiX Toolset 5 (a .NET
+      # tool, pinned; the runner has the .NET SDK). Not signed: no code-signing certificate
+      # exists for the project (docs/packaging/windows.md), so Windows SmartScreen warns.
+      - name: MSI (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet tool install --global wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { throw 'wix did not install' }
+          wix extension add -g WixToolset.Firewall.wixext/5.0.2 WixToolset.Util.wixext/5.0.2
+          if ($LASTEXITCODE -ne 0) { throw 'the WiX extensions did not install' }
+          New-Item -ItemType Directory -Force out | Out-Null
+          ./packaging/windows/build-msi.ps1 -Version $env:VERSION -BinDir "target/$env:TARGET/release" `
+            -DocDir . -Out "out/anyway-route-$env:VERSION-$env:TARGET.msi"
       - name: Pack
         id: pack
         run: |
@@ -203,6 +220,12 @@ jobs:
           name: anyway-route-${{ matrix.target }}
           path: out/${{ steps.pack.outputs.file }}
           if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Windows'
+        with:
+          name: anyway-route-msi-${{ matrix.target }}
+          path: out/anyway-route-${{ needs.version.outputs.version }}-${{ matrix.target }}.msi
+          if-no-files-found: error
 
   checksums:
     name: SHA256SUMS
@@ -221,7 +244,7 @@ jobs:
           set -euo pipefail
           cd out
           for t in x86_64-unknown-linux-gnu.tar.gz aarch64-unknown-linux-gnu.tar.gz \
-                   aarch64-apple-darwin.tar.gz x86_64-pc-windows-msvc.zip; do
+                   aarch64-apple-darwin.tar.gz x86_64-pc-windows-msvc.zip x86_64-pc-windows-msvc.msi; do
             [ -f "anyway-route-$VERSION-$t" ] || { echo "::error::missing anyway-route-$VERSION-$t"; exit 1; }
           done
           LC_ALL=C sha256sum anyway-route-* | LC_ALL=C sort -k2 >SHA256SUMS
@@ -322,9 +345,56 @@ jobs:
           if (-not $refused) { throw 'install.ps1 accepted a zip that does not match SHA256SUMS' }
           if (Test-Path (Join-Path $bad 'anyway-route.exe')) { throw 'a changed zip was installed' }
 
+  # The MSI, installed silently and removed on a Windows runner (an administrator, as msiexec
+  # /qn needs), as a user's Settings, Apps would: the files, the Start-menu link, the scheduled
+  # task (at sign-in, for the Users group), the two firewall rules, then none of them left.
+  # NOSTART=1: the runner has nobody signed in to start it for. docs/packaging/windows.md.
+  msi:
+    name: MSI on windows-latest
+    needs: [version, checksums]
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-${{ needs.version.outputs.version }}
+          path: ${{ runner.temp }}/release
+      - name: Install, check, remove, check
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi = Join-Path $env:RUNNER_TEMP "release/anyway-route-$env:VERSION-x86_64-pc-windows-msvc.msi"
+          $dir = 'C:\Program Files\Anyway Route'
+          $link = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Anyway Route.lnk'
+          $log = Join-Path $env:RUNNER_TEMP 'msi.log'
+          $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', 'NOSTART=1', '/l*v', "`"$log`"") -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content $log -Tail 80; throw "msiexec /i ended with $($p.ExitCode)" }
+          $out = & (Join-Path $dir 'anyway-route.exe') --version
+          if ($out -ne "anyway-route $env:VERSION") { throw "installed anyway-route says '$out'" }
+          foreach ($f in 'route-loop.ps1', 'open-page.ps1', 'setup-task.ps1', 'LICENSE', 'THIRD-PARTY-NOTICES.txt') {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "no $f" }
+          }
+          if (-not (Test-Path $link)) { throw 'no Start-menu link' }
+          $t = Get-ScheduledTask -TaskName 'Anyway Route'
+          if ($t.Principal.GroupId -notin @('Users', 'BUILTIN\Users', 'S-1-5-32-545')) { throw "the task runs for '$($t.Principal.GroupId)'" }
+          if ($t.Triggers[0].CimClass.CimClassName -ne 'MSFT_TaskLogonTrigger') { throw 'the task is not started at sign-in' }
+          if ($t.Settings.ExecutionTimeLimit -ne 'PT0S') { throw "the task has a time limit, $($t.Settings.ExecutionTimeLimit)" }
+          $rules = @(Get-NetFirewallRule -DisplayName 'Anyway Route (*' -ErrorAction SilentlyContinue)
+          if ($rules.Count -ne 2) { throw "want two firewall rules, found $($rules.Count)" }
+          $apps = @(Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -eq 'Anyway Route')
+          if ($apps.Count -ne 1) { throw "want one entry in Apps, found $($apps.Count)" }
+          $p = Start-Process msiexec.exe -ArgumentList @('/x', "`"$msi`"", '/qn', '/l*v', "`"$log`"") -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content $log -Tail 80; throw "msiexec /x ended with $($p.ExitCode)" }
+          if (Test-Path $dir) { throw "$dir is still there" }
+          if (Test-Path $link) { throw 'the Start-menu link is still there' }
+          if (Get-ScheduledTask -TaskName 'Anyway Route' -ErrorAction SilentlyContinue) { throw 'the task is still there' }
+          if (Get-NetFirewallRule -DisplayName 'Anyway Route (*' -ErrorAction SilentlyContinue) { throw 'a firewall rule is still there' }
+          Write-Host 'MSI: installed, checked and removed'
+
   release:
     name: GitHub release
-    needs: [version, checksums, install-script, install-script-windows]
+    needs: [version, checksums, install-script, install-script-windows, msi]
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
@@ -361,7 +431,7 @@ jobs:
 
           - Linux x86-64 and arm64 (glibc 2.35 or later; Raspberry Pi OS 64-bit), macOS on Apple silicon: \`scripts/install.sh\` downloads, checks, installs and starts it.
           - The macOS program is not signed with a Developer ID or notarized yet.
-          - Windows x86-64: \`scripts/install.ps1\`. Built and tested on loopback only, **not supported yet**.
+          - Windows x86-64: the installer \`anyway-route-$VERSION-x86_64-pc-windows-msvc.msi\` (not signed: Windows SmartScreen warns; *More info*, *Run anyway*), or \`scripts/install.ps1\`. Built and tested on loopback only, **not supported yet**.
 
           Check a download against SHA256SUMS: \`grep ' anyway-route-$VERSION-<target>' SHA256SUMS | sha256sum -c\` (macOS: \`shasum -a 256 -c\` in place of \`sha256sum -c\`).
           EOF

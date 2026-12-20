@@ -183,7 +183,9 @@ a native runner; packs each with `LICENSE`, `README.md`, `CHANGELOG.md`,
 (`scripts/third-party-notices.py`) and `dist/` (the service files the install
 scripts put in place); writes `SHA256SUMS`; runs `scripts/install.sh` against the
 files on Linux x86-64 and arm64 and macOS, and `scripts/install.ps1` on Windows,
-including the refusal of a changed archive; then creates the tag's GitHub release, a
+including the refusal of a changed archive; builds the Windows installer
+(`anyway-route-<version>-x86_64-pc-windows-msvc.msi`, [packaging/windows.md](packaging/windows.md)),
+installs and removes it on a Windows runner; then creates the tag's GitHub release, a
 pre-release when the version has a pre-release part. A pull request that changes the
 workflow, an install script, the notices script or `dist/` runs the same dry run,
 with no release; so does a run by hand (`workflow_dispatch`).
