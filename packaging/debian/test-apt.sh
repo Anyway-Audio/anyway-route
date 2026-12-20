@@ -53,6 +53,7 @@ if [ -e /usr/bin/anyway-route ]; then echo "test-apt.sh: /usr/bin/anyway-route i
 fail() { echo "test-apt.sh: $*" >&2; exit 1; }
 apt-get install -y -qq --no-install-recommends curl passwd >/dev/null
 id tester >/dev/null 2>&1 || useradd -m tester
+home=$(getent passwd tester | cut -d: -f6)
 out=$(SUDO_USER=tester apt-get install -y anyway-route-desktop 2>&1) || { echo "$out"; fail "apt install anyway-route-desktop failed"; }
 echo "$out"
 dpkg -s anyway-route-desktop | grep -E '^(Version|Depends):'
@@ -62,7 +63,7 @@ getcap /usr/bin/anyway-route | grep -q 'cap_net_bind_service,cap_sys_nice=ep' ||
 cp /usr/bin/anyway-route /tmp/anyway-route-nocaps
 test "$(/tmp/anyway-route-nocaps --version)" = "anyway-route $version"
 ldd /tmp/anyway-route-nocaps | grep -q 'libpipewire-0.3.so.0' || fail "the desktop program is not linked to libpipewire"
-grep -qx 'ANYWAY_ROUTE_ARGS=--card null' /home/tester/.config/anyway-route/service.env || fail "no --card null for tester"
+grep -qx 'ANYWAY_ROUTE_ARGS=--card null' "$home/.config/anyway-route/service.env" || fail "no --card null for tester"
 echo "$out" | grep -q 'Sound card: --card null' || fail "the install did not say the card"
 if [ ! -f /etc/dpkg/dpkg.cfg.d/excludes ]; then
   test -s /usr/share/doc/anyway-route-desktop/THIRD-PARTY-NOTICES.txt

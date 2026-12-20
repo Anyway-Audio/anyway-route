@@ -9,7 +9,11 @@ heard by nothing, for a machine with no sound at all; `--card device` (the defau
 machine's sound device instead.
 
 `scripts/install.sh` chooses the card on Linux: `--card virtual` where PipeWire is the user's
-sound server, `--card null` where it is not. See [getting-started/linux.md](getting-started/linux.md).
+sound server, `--card null` where it is not. So do the packages `anyway-route-desktop` (.rpm and
+.deb, the program built with `pipewire`) for the person who installs them with sudo, keeping a
+`--card` already in `service.env`; the plain packages `anyway-route` write none (the sound
+device). See [getting-started/linux.md](getting-started/linux.md),
+[packaging/rpm.md](packaging/rpm.md) and [packaging/apt.md](packaging/apt.md).
 
 ## Linux: PipeWire
 
@@ -83,7 +87,11 @@ and `node.nick` the same; here for an engine named "studio"):
 
 The `-pipewire` archive is linked to `libpipewire-0.3.so.0` and does not start on a system
 without it (Raspberry Pi OS Lite, a server). That is why it is a second archive and the plain
-one stays as it was. It is built on Debian 12 (whose PipeWire headers are new enough; Ubuntu
+one stays as it was, and why the packages are two as well (`anyway-route-desktop` and
+`anyway-route`: on Fedora and EL9 libpipewire's package would also bring the PipeWire daemon
+to every server). With the library there and no PipeWire daemon running, the program runs:
+`--card null` and `--card device` never connect to PipeWire, and `--card virtual` serves its
+page and tries the card again every few seconds. It is built on Debian 12 (whose PipeWire headers are new enough; Ubuntu
 22.04's are not) and checked to need no newer glibc than the plain one, 2.35.
 
 **Not done yet.** The channels show no names (PipeWire names a stream's ports by their

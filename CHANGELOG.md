@@ -9,6 +9,18 @@ listed at its end.
 
 ## Unreleased
 
+### Added (the sound card through dnf and apt)
+
+- **`anyway-route-desktop`, a package with the Anyway Route sound card,** as `.rpm` (Fedora,
+  RHEL 9 and its rebuilds; also in the COPR `anyway-audio/anyway-route`) and `.deb` (Debian,
+  Ubuntu, Raspberry Pi OS; also in the apt repository). It is the program built with PipeWire,
+  as the `-pipewire` archives, and needs libpipewire. Installed with sudo it chooses the card for
+  you as the install line does (`--card virtual` where PipeWire is your sound server, else
+  `--card null`; a `--card` you chose is kept) and starts the service. The plain package
+  `anyway-route` stays as it was, for servers and Raspberry Pi OS Lite; installing one replaces
+  the other. Both warn when an install of the install line is still in a home folder, so there
+  are not two engines. See `docs/packaging/rpm.md` and `docs/packaging/apt.md`.
+
 ### Fixed (firewalld lines)
 
 - **The `firewall-cmd` lines that open the ports work.** firewall-cmd refuses `--add-port`,

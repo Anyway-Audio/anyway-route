@@ -32,7 +32,7 @@ fi
 
 id tester >/dev/null 2>&1 || useradd -m tester
 uid=$(id -u tester)
-home=/home/tester
+home=$(getent passwd tester | cut -d: -f6)
 rt=/run/user/$uid
 mkdir -p "$rt" && chown tester "$rt" && chmod 700 "$rt"
 as_tester() { runuser -u tester -- env HOME="$home" XDG_RUNTIME_DIR="$rt" DBUS_SESSION_BUS_ADDRESS="unix:path=$rt/no-bus" "$@"; }

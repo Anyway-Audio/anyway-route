@@ -52,6 +52,7 @@ echo "test-rpm.sh: installed, checked, removed"
 
 # --- anyway-route-desktop, with no PipeWire running.
 id tester >/dev/null 2>&1 || useradd -m -u 1000 tester
+home=$(getent passwd tester | cut -d: -f6)
 out=$(SUDO_USER=tester dnf -y install "$desktop_rpm" 2>&1) || { echo "$out"; fail "dnf install of the desktop package failed"; }
 echo "$out"
 rpm -q anyway-route-desktop
@@ -62,8 +63,8 @@ getcap "$bin" | grep -q 'cap_net_bind_service,cap_sys_nice=ep' || fail "$bin has
 cp "$bin" /tmp/anyway-route-nocaps
 [ "$(/tmp/anyway-route-nocaps --version)" = "anyway-route $version" ] || fail "the desktop program says '$(/tmp/anyway-route-nocaps --version)'"
 ldd /tmp/anyway-route-nocaps | grep -q 'libpipewire-0.3.so.0' || fail "the desktop program is not linked to libpipewire"
-grep -qx 'ANYWAY_ROUTE_ARGS=--card null' /home/tester/.config/anyway-route/service.env || fail "no --card null for tester: $(cat /home/tester/.config/anyway-route/service.env 2>&1)"
-[ "$(stat -c %U /home/tester/.config/anyway-route/service.env)" = tester ] || fail "service.env is not tester's"
+grep -qx 'ANYWAY_ROUTE_ARGS=--card null' "$home/.config/anyway-route/service.env" || fail "no --card null for tester: $(cat "$home/.config/anyway-route/service.env" 2>&1)"
+[ "$(stat -c %U "$home/.config/anyway-route/service.env")" = tester ] || fail "service.env is not tester's"
 echo "$out" | grep -q 'Sound card: --card null' || fail "the install did not say the card"
 # No PipeWire daemon here: the program runs, with the null card, and serves its page.
 state=$(mktemp -d)
@@ -94,5 +95,5 @@ for f in "$bin" /usr/lib/systemd/user/anyway-route.service /usr/lib/anyway-route
   if [ -e "$f" ]; then fail "$f is still there after dnf remove"; fi
 done
 # The user's own choices stay theirs.
-test -s /home/tester/.config/anyway-route/service.env
+test -s "$home/.config/anyway-route/service.env"
 echo "test-rpm.sh: the desktop package installed with no PipeWire, ran, swapped both ways, removed"

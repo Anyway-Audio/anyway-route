@@ -2,39 +2,72 @@
 
 ## The packages
 
-Each release has `anyway-route-<version>-x86_64-unknown-linux-gnu.deb` (amd64) and
-`anyway-route-<version>-aarch64-unknown-linux-gnu.deb` (arm64), built by the release workflow
-with nfpm 2.49.2 from [`packaging/debian/`](../../packaging/debian), for Debian 12 and later,
-Ubuntu 22.04 and later and Raspberry Pi OS 64-bit. The Debian version of 0.1.0-alpha.3 is
-`0.1.0~alpha.3`, so that it sorts before 0.1.0. Depends: `libc6 (>= 2.35)`,
-`libasound2 | libasound2t64`, `libcap2-bin`.
+Two, one or the other (each `Conflicts:` with and `Replaces:` the other, so apt swaps them):
+
+| Package | For | The program | Depends, beside `libc6 (>= 2.35)`, `libasound2 (>= 1.0.16) \| libasound2t64`, `libcap2-bin` |
+|---|---|---|---|
+| `anyway-route-desktop` | A desktop whose sound runs on PipeWire (Ubuntu 22.10 and later, Debian 12, Raspberry Pi OS with desktop) | The release's `-pipewire` program: the **Anyway Route sound card** (`--card virtual`, [virtual-card.md](../virtual-card.md)) | `libpipewire-0.3-0t64 (>= 0.3.49) \| libpipewire-0.3-0 (>= 0.3.49)`: the library, not the PipeWire daemon |
+| `anyway-route` | Raspberry Pi OS Lite, a server, a machine with no PipeWire | The plain program: the sound device (`--card device`), or `--card null` | — |
+
+Why two, and not one built with `pipewire` for all: the RPM's library package recommends the
+PipeWire daemon (docs/packaging/rpm.md, "Why two"), and the two formats are kept the same.
+On Debian the library alone would be small (`libpipewire-0.3-0` suggests `pipewire`, and
+pulls 6 packages with `--no-install-recommends`, 16 with them, the D-Bus daemon among those).
+`anyway-route-desktop` on a headless Debian 12 installs, brings no PipeWire daemon, writes
+`--card null`, and runs (tested below).
+
+Each release after 0.1.0-alpha.4 has `anyway-route-desktop-<version>-<target>.deb` and
+`anyway-route-<version>-<target>.deb`, for `x86_64-unknown-linux-gnu` (amd64) and
+`aarch64-unknown-linux-gnu` (arm64), built by the release workflow with nfpm 2.49.2 from
+[`packaging/debian/`](../../packaging/debian) (`build-deb.sh ... anyway-route-desktop` for the
+desktop one, from the `-pipewire` program built in Debian 12: glibc 2.35, libpipewire 0.3.49,
+as the archive), for Debian 12 and later, Ubuntu 22.04 and later and Raspberry Pi OS 64-bit.
+The Debian version of 0.1.0-alpha.3 is `0.1.0~alpha.3`, so that it sorts before 0.1.0.
 
 | What | Where |
 |---|---|
 | The program | `/usr/bin/anyway-route` |
 | The user service (the default) | `/usr/lib/systemd/user/anyway-route.service` |
 | The system service (not enabled) | `/usr/lib/systemd/system/anyway-route.service` |
-| `README.Debian`, `copyright` (AGPL-3.0-or-later), the notices, README, CHANGELOG | `/usr/share/doc/anyway-route/` |
+| The scripts' setup ([`packaging/linux/package-setup`](../../packaging/linux/package-setup)), and the package's marker | `/usr/lib/anyway-route/package-setup`, `/usr/lib/anyway-route/package.<name>` |
+| `README.Debian`, `copyright` (AGPL-3.0-or-later), the notices, README, CHANGELOG | `/usr/share/doc/<name>/` |
 
 The postinst:
 
 1. **setcap** `cap_net_bind_service,cap_sys_nice+ep` on `/usr/bin/anyway-route`, at each
    install and upgrade: PTP's ports 319 and 320, and real-time priority, as
    `scripts/install.sh` does.
-2. On a first install, for the person who ran `sudo apt install` (unless the system service is
-   enabled): `loginctl enable-linger` and `systemctl --user enable` and start of
+2. The rest is `/usr/lib/anyway-route/package-setup`, the same as the RPMs'. On a first
+   install, for the person who ran `sudo apt install` (unless the system service is
+   enabled): with `anyway-route-desktop`, **the sound card** written to their
+   `~/.config/anyway-route/service.env` as `scripts/install.sh` chooses it (a `--card` already
+   there is kept; else `--card virtual` where PipeWire is their sound server, else
+   `--card null`); then `loginctl enable-linger` and `systemctl --user enable` and start of
    `anyway-route`, as `scripts/install.sh` does for its user (through the user's systemd
    manager's own socket, so with no D-Bus session bus too). So
-   `sudo apt install anyway-route` leaves the engine running, from boot, with the first-run
-   defaults (the interface chosen by the program, the patch in `~/.config/anyway-route`, named
-   after the computer). Run as root with no `sudo` (or unattended), it enables nothing and
-   prints the two lines to run. On an upgrade it enables nothing, and starts again the system
-   service and every running user service, so they run the new program.
-3. Prints where the page is, and, when ufw or firewalld is active, the ports to open. It does
-   not change the firewall.
+   `sudo apt install anyway-route-desktop` leaves the engine running on the card, from boot,
+   with the first-run defaults (the interface chosen by the program, the patch in
+   `~/.config/anyway-route`, named after the computer). Run as root with no `sudo` (or
+   unattended), it enables and writes nothing and prints the lines to run. On an upgrade it
+   enables nothing, writes no card, and starts again the system service and every running
+   user service, so they run the new program.
+3. **A warning for an install of the install line** still in a home folder
+   (`~/.local/bin/anyway-route`, or `~/.config/systemd/user/anyway-route.service`, which hides
+   the package's unit): two engines would fight over the ports. It names the files and the
+   line that removes them (`install.sh --uninstall`, keeping the patch), and leaves the
+   installer's service off until they have.
+4. Prints the card, where the page is, and, when ufw or firewalld is active, the ports to
+   open. It does not change the firewall.
 
 The prerm, on removal, stops and disables the user service of every user whose systemd
-manager is running, and the system service. Each user's patch and lingering are kept.
+manager is running, and the system service. Each user's patch, `service.env` and lingering are
+kept. In a swap apt removes the old package first (a plain `remove`), so its services are
+stopped and disabled, and the new package's postinst enables and starts the installer's again;
+another user enables theirs with `systemctl --user enable --now anyway-route`.
+
+To move from the install line: `curl -fsSL https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scripts/install.sh | sh -s -- --uninstall`
+(the patch and `service.env` are kept), then add the repository (below) and
+`sudo apt install anyway-route-desktop`.
 
 ### Why the user service, and not a system service as an `anyway` user
 
@@ -71,7 +104,7 @@ The signing key's fingerprint: `E013 795F 7B52 6971 474A  F4A6 93A2 C6F3 F159 C6
     curl -fsSL https://anyway-audio.github.io/apt/anyway-archive-keyring.gpg | sudo tee /etc/apt/keyrings/anyway-archive-keyring.gpg >/dev/null
     printf 'Types: deb\nURIs: https://anyway-audio.github.io/apt\nSuites: stable\nComponents: main\nSigned-By: /etc/apt/keyrings/anyway-archive-keyring.gpg\n' | sudo tee /etc/apt/sources.list.d/anyway.sources
     sudo apt update
-    sudo apt install anyway-route
+    sudo apt install anyway-route-desktop     # a desktop with PipeWire; Pi OS Lite, a server: anyway-route
 
 The key is trusted for this repository only (`Signed-By`), not for the system's own.
 
@@ -125,8 +158,21 @@ with them.
   capabilities were removed for the container, and printed its page's address); `apt remove`
   stopped and disabled it.
 - On every release run and each pull request that changes the packaging (release.yml, job
-  "apt on ..."): the same, in a Debian 12 container on x86-64, and on arm64 in Debian 12 with
-  the Raspberry Pi OS archive added and upgraded to its packages.
+  "apt on ..."): the same, in Debian 12 and Ubuntu 24.04 containers on x86-64, and on arm64 in
+  Debian 12 with the Raspberry Pi OS archive added and upgraded to its packages. Then
+  `anyway-route-desktop` from the same repository with no PipeWire running (headless): no
+  PipeWire daemon installed, the program linked to libpipewire, `--card null` written for
+  `SUDO_USER`, the program run on loopback serving its page; each package replacing the other;
+  removed ([`test-apt.sh`](../../packaging/debian/test-apt.sh)).
+- `anyway-route-desktop` with a user's own PipeWire and WirePlumber running, in **Debian 12**
+  and **Ubuntu 24.04** (release.yml, "The card on ...";
+  [`packaging/linux/test-card.sh`](../../packaging/linux/test-card.sh)): a warning for an
+  install.sh install left in their home, `--card virtual` written, the card's two nodes made in
+  their PipeWire by the program run with it, a chosen `--card` kept. Locally with the
+  0.1.0-alpha.3 programs packaged by this branch's scripts: these, and the headless test, on
+  Debian 12 and Ubuntu 24.04 (amd64); under systemd (Debian 12 booted with systemd):
+  `anyway-route` enabled for `SUDO_USER` with lingering, swapped to `anyway-route-desktop`
+  (enabled again, `--card null` written), removed (disabled).
 - Under systemd with no `dbus-user-session` (a Debian 12 container): the same first install;
   an upgrade to a later package with no `SUDO_USER` enabled nothing and started the running
   user service again; removal stopped and disabled it.

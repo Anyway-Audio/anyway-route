@@ -1,7 +1,23 @@
 Anyway Route on Debian, Ubuntu and Raspberry Pi OS
 ==================================================
 
-The program is /usr/bin/anyway-route. Two systemd units come with it:
+The program is /usr/bin/anyway-route, in one of two packages:
+
+* anyway-route-desktop: built with the virtual sound card (PipeWire). Installed with sudo, it
+  writes the card to that user's ~/.config/anyway-route/service.env (a --card already there is
+  kept): --card virtual where PipeWire is their sound server, a sound card "Anyway Route"
+  among the system's outputs and inputs; else --card null. Needs libpipewire (not the PipeWire
+  daemon). Another user, on the desktop:
+      echo 'ANYWAY_ROUTE_ARGS=--card virtual' >> ~/.config/anyway-route/service.env
+* anyway-route: the plain program, no virtual sound card (--card device, the sound device; or
+  --card null). For Raspberry Pi OS Lite and servers.
+
+One or the other: apt install of one removes the other. An install of the install line
+(scripts/install.sh: ~/.local/bin/anyway-route, ~/.config/systemd/user/anyway-route.service)
+must go first; the package warns of one it finds:
+    curl -fsSL https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scripts/install.sh | sh -s -- --uninstall
+
+Two systemd units come with it:
 
 * The user service (/usr/lib/systemd/user/anyway-route.service), the default. Installed
   with sudo, the package enables and starts it for that user, and lets it run from boot
