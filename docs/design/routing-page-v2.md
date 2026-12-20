@@ -38,7 +38,9 @@ card per clock, about thirteen rows, most of them "unknown", one with a paragrap
   (values, the matrix), 15 px (section titles), 24 px (the page's name). Regular 400 and bold
   700, nothing else.
 - **An 8 px baseline unit.** Everything is placed on multiples of 8 px: section gaps 48, row
-  height 24 in tables, cell 24 × 24 in the matrix, page margin 32 (16 on a phone).
+  height 24 in tables, cell 24 × 24 in the matrix (every cell, in every column: a device's
+  name never widens its columns, it is cut short and said whole in its title), page margin
+  32 (16 on a phone).
 - **Flush left, ragged right.** Section titles sit in a left column of 160 px on desktop; the
   content starts at the same x in every section, so the page reads as one column grid.
 - **No chrome:** no cards, shadows, rounded corners or tinted panels. Structure comes from

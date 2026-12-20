@@ -24,6 +24,12 @@ listed at its end.
   the others' are. An engine's clock view says "leading: it serves as a PTP master" (it said
   "the grandmaster" of any clock that served).
 
+### Changed (the routing page's cells)
+
+- **Every cell of the matrix is a 24 px square, the same in every column.** A device's name
+  wider than its columns widened them before; it is now cut short with "…", and its header's
+  tooltip says it whole. A folded device's row draws its cells square too.
+
 ### Fixed (a computer on one network twice)
 
 - **An engine on a computer with two interfaces on one network (wired and Wi-Fi, say) is
