@@ -138,7 +138,22 @@ fn node_props(side: Side, name: &str, channels: usize) -> pw::properties::Proper
 
 /// The oldest PipeWire the outputs are played to the speakers on: 0.3.64, the first with
 /// `target.object` (Debian 12 has 0.3.65).
-const SPEAKERS_SINCE: (i32, i32, i32) = (0, 3, 64);
+const SPEAKERS_SINCE: (u32, u32, u32) = (0, 3, 64);
+
+/// A PipeWire version, "1.6.12" or "0.3.65", as three numbers.
+fn version(words: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = words.trim().split('.').map(|p| {
+        p.chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
+            .parse::<u32>()
+            .ok()
+    });
+    let major = parts.next()??;
+    let minor = parts.next().flatten().unwrap_or(0);
+    let micro = parts.next().flatten().unwrap_or(0);
+    Some((major, minor, micro))
+}
 
 /// The name of the loopback's stream that plays the outputs to the speakers.
 pub const SPEAKERS_NODE: &str = "anyway_route.speakers";
@@ -433,12 +448,21 @@ impl Loopback {
     /// the default source (a microphone) instead.
     fn load(&self, context: &pw::context::ContextRc, args: &str) -> Result<(), String> {
         self.unload();
+        // SAFETY: pw_get_library_version returns a static NUL-terminated string (or null,
+        // checked), which is copied at once.
+        let running = unsafe {
+            let v = pw::sys::pw_get_library_version();
+            (!v.is_null()).then(|| std::ffi::CStr::from_ptr(v).to_string_lossy().into_owned())
+        };
         let (major, minor, micro) = SPEAKERS_SINCE;
-        // SAFETY: a pure query of the library's version; no pointers are kept.
-        if !unsafe { pw::sys::pw_check_library_version(major, minor, micro) } {
-            return Err(format!(
-                "PipeWire is older than {major}.{minor}.{micro}, which this needs"
-            ));
+        match running.as_deref().and_then(version) {
+            Some(v) if v >= SPEAKERS_SINCE => {}
+            _ => {
+                return Err(format!(
+                    "PipeWire {} is older than {major}.{minor}.{micro}, which this needs",
+                    running.as_deref().unwrap_or("of an unknown version")
+                ))
+            }
         }
         let name = c"libpipewire-module-loopback";
         let args = CString::new(args).map_err(|_| "its arguments hold a NUL".to_string())?;
@@ -711,6 +735,17 @@ mod tests {
             eight.contains("audio.channels = 2 audio.position = [ FL FR ]"),
             "{eight}"
         );
+    }
+
+    #[test]
+    fn the_speakers_need_pipewire_0_3_64_or_later() {
+        assert_eq!(version("1.6.12"), Some((1, 6, 12)));
+        assert_eq!(version("0.3.65"), Some((0, 3, 65)));
+        assert_eq!(version("1.0"), Some((1, 0, 0)));
+        assert_eq!(version("x"), None);
+        assert!(version("0.3.63").unwrap() < SPEAKERS_SINCE);
+        assert!(version("0.3.64").unwrap() >= SPEAKERS_SINCE);
+        assert!(version("1.0.0").unwrap() >= SPEAKERS_SINCE);
     }
 
     #[test]
