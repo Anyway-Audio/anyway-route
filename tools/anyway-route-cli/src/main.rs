@@ -1875,8 +1875,15 @@ async fn start_nmos(
         names: hostname.into_iter().collect(),
     };
     let edits = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let query_apis = nmos::QueryApis::default();
     let face: nmos::FaceFn = {
         let (core, settings, edits) = (core.clone(), settings.clone(), edits.clone());
+        // A Receiver given only transport parameters: its Sender's file from the registry.
+        let find: Arc<dyn anyway_route::core::nmos::connection::FindTransportFile> =
+            Arc::new(nmos::RegistryFinder {
+                apis: query_apis.clone(),
+                wait: nmos::QUERY_WAIT,
+            });
         Arc::new(move |peer| {
             Box::new(anyway_route::core::nmos::connection::CoreFace {
                 core: core.clone(),
@@ -1885,6 +1892,7 @@ async fn start_nmos(
                 tai: Arc::new(nmos::tai_now),
                 edits: edits.clone(),
                 who: anyway_route::core::nmos::connection::CoreFace::source(peer),
+                find: Some(find.clone()),
             })
         })
     };
@@ -1894,6 +1902,7 @@ async fn start_nmos(
         options,
         registries: run.nmos_registry.clone(),
         development: run.nmos_dev,
+        query_apis,
     };
     // Multicast DNS for NMOS: the engine's own (the AES70 announcements'), so one responder
     // runs; on loopback, which that one leaves out, or when it did not start, one of its own on

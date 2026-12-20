@@ -1467,6 +1467,28 @@ impl Resolver {
         (r, acts)
     }
 
+    /// The stream sighted most recently at `group`, and at `port` and from `source` where
+    /// given (a stream with no source filter is from its origin's address), among the first
+    /// stream of each announcement held: what discovery knows for an IS-05 Receiver given
+    /// transport parameters and no transport file.
+    pub fn sighted_at(
+        &self,
+        group: std::net::Ipv4Addr,
+        port: Option<u16>,
+        source: Option<std::net::Ipv4Addr>,
+    ) -> Option<&StreamInfo> {
+        self.sources
+            .iter()
+            .filter(|s| {
+                let st = &s.stream;
+                st.destination == group
+                    && port.is_none_or(|p| p == st.port)
+                    && source.is_none_or(|a| st.source.unwrap_or(st.origin) == a)
+            })
+            .max_by_key(|s| s.seen)
+            .map(|s| &s.stream)
+    }
+
     /// A sighting replaces the earlier one under its key, wherever that was sent; each
     /// announcement keeps its own description. Rule 16: past MAX_SOURCES a new key is turned
     /// away (said once, at the first), and nothing is evaluated for it.

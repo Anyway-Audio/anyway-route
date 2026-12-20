@@ -163,6 +163,10 @@ pub struct Node {
     pub edits: Arc<AtomicU64>,
     /// Wakes the refresh (after a request: an activation may be scheduled sooner).
     pub wake: Arc<tokio::sync::Notify>,
+    /// The Query APIs found by DNS-SD (`_nmos-query._tcp`), by name.
+    pub query_found: BTreeMap<String, SocketAddr>,
+    /// The registry's Query APIs, for the face (see [`Node::update_query_apis`]).
+    pub query_apis: QueryApis,
 }
 
 /// How many snapshots in a row a refresh pass lets go as stale before it applies one anyway.
@@ -223,6 +227,24 @@ impl Node {
             cors,
             edits,
             wake: Default::default(),
+            query_found: BTreeMap::new(),
+            query_apis: Default::default(),
+        }
+    }
+
+    /// Brings [`Node::query_apis`] in line with the registration: the Query APIs of the
+    /// registry this node is registered with (see [`query_candidates`]), none while it is not.
+    pub fn update_query_apis(&self) {
+        let list = self
+            .registrar
+            .registry()
+            .filter(|_| self.registrar.is_registered())
+            .and_then(|r| self.registries.get(&r.name))
+            .map(|(at, _)| query_candidates(*at, self.query_found.values().copied()))
+            .unwrap_or_default();
+        let mut apis = self.query_apis.lock().unwrap_or_else(|p| p.into_inner());
+        if *apis != list {
+            *apis = list;
         }
     }
 
@@ -320,6 +342,7 @@ impl Node {
             .collect();
         self.registries = registries.into_iter().collect();
         self.registrar.set_registries(list);
+        self.update_query_apis();
     }
 
     /// The registration's events as history lines.
@@ -770,19 +793,40 @@ pub async fn serve(listener: TcpListener, node: Shared_, options: Options, face:
 
 // ---- Registration. ----
 
+/// A request's head, as the registration and the Query API send it: HTTP/1.1, one request
+/// per connection, JSON asked for; a body's type is JSON.
+fn request_head(method: &str, host: &str, path: &str, body: Option<&[u8]>) -> String {
+    let mut req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nAccept: application/json\r\nConnection: close\r\n"
+    );
+    if body.is_some() {
+        req.push_str("Content-Type: application/json\r\n");
+    }
+    let len = body.map_or(0, <[u8]>::len);
+    req.push_str(&format!("Content-Length: {len}\r\n\r\n"));
+    req
+}
+
+/// The status of an answer's status line (`HTTP/1.x NNN ...`).
+fn status_of(line: &str) -> Option<u16> {
+    let mut parts = line.split(' ');
+    if !parts.next()?.starts_with("HTTP/1.") {
+        return None;
+    }
+    parts.next()?.parse::<u16>().ok()
+}
+
 /// Makes one registration call to the registry at `to`: its status, or `Failed`.
 pub async fn call_registry(to: SocketAddr, call: &Call) -> Answer {
     let work = async {
         let mut s = TcpStream::connect(to).await.ok()?;
         let body = call.body.as_deref().unwrap_or(b"");
-        let mut req = format!(
-            "{} {} HTTP/1.1\r\nHost: {to}\r\nAccept: application/json\r\nConnection: close\r\n",
-            call.method, call.path
+        let req = request_head(
+            call.method,
+            &to.to_string(),
+            &call.path,
+            call.body.as_deref(),
         );
-        if call.body.is_some() {
-            req.push_str("Content-Type: application/json\r\n");
-        }
-        req.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
         s.write_all(req.as_bytes()).await.ok()?;
         s.write_all(body).await.ok()?;
         let mut buf = Vec::with_capacity(256);
@@ -795,13 +839,7 @@ pub async fn call_registry(to: SocketAddr, call: &Call) -> Answer {
             }
             buf.extend_from_slice(&chunk[..n]);
         }
-        let line = std::str::from_utf8(&buf).ok()?.lines().next()?.to_string();
-        let mut parts = line.split(' ');
-        let version = parts.next()?;
-        if !version.starts_with("HTTP/1.") {
-            return None;
-        }
-        parts.next()?.parse::<u16>().ok()
+        status_of(std::str::from_utf8(&buf).ok()?.lines().next()?)
     };
     match tokio::time::timeout(call.timeout, work).await {
         Ok(Some(status)) => Answer::Status(status),
@@ -835,6 +873,7 @@ pub async fn register(
                 let lines = {
                     let mut n = lock_node(&node);
                     n.registrar.answer(start.elapsed(), answer);
+                    n.update_query_apis();
                     n.take_lines()
                 };
                 for l in lines {
@@ -880,6 +919,298 @@ async fn call_stopping(to: SocketAddr, mut call: Call, mut stop: watch::Receiver
     tokio::select! {
         a = call_registry(to, &call) => a,
         _ = cut => Answer::Failed,
+    }
+}
+
+// ---- The Query API: a Sender's transport file, for a Receiver given none. ----
+
+/// The Query API's service type (IS-04 v1.3: `_nmos-query._tcp`).
+pub const QUERY_TYPE: &str = "_nmos-query._tcp";
+/// The longest a Sender's transport file is looked for: the Query API and the Sender's
+/// `manifest_href` together. The NMOS node's lock is held meanwhile (see
+/// `anyway_route::core::nmos::connection::FindTransportFile`).
+pub const QUERY_WAIT: Duration = Duration::from_secs(2);
+/// The longest one connection is waited for, within [`QUERY_WAIT`].
+pub const CONNECT_WAIT: Duration = Duration::from_millis(500);
+/// The longest answer read from the Query API or a `manifest_href`, head and body.
+pub const MAX_QUERY_ANSWER: usize = 64 * 1024;
+
+/// The Query APIs of the registry this node is registered with, in the order they are tried
+/// (see [`query_candidates`]); empty while not registered. Kept up to date by the node, read
+/// by the face: its own lock, since the face's caller holds the node's.
+pub type QueryApis = Arc<Mutex<Vec<SocketAddr>>>;
+
+/// Where the registry at `registry` (its Registration API) serves its Query API: each one
+/// DNS-SD found (`_nmos-query._tcp`) on the same host, then the registry's own address (many
+/// registries serve every API on one port; IS-04 lets them be apart).
+pub fn query_candidates(
+    registry: SocketAddr,
+    found: impl Iterator<Item = SocketAddr>,
+) -> Vec<SocketAddr> {
+    let mut v: Vec<SocketAddr> = found
+        .filter(|q| q.ip() == registry.ip() && *q != registry)
+        .collect();
+    v.sort();
+    v.dedup();
+    v.push(registry);
+    v
+}
+
+/// The face's way to the registry: [`query_sender_sdp`] on the Query APIs known now, within
+/// `wait`.
+pub struct RegistryFinder {
+    pub apis: QueryApis,
+    pub wait: Duration,
+}
+
+impl anyway_route::core::nmos::connection::FindTransportFile for RegistryFinder {
+    fn sender_sdp(&self, sender: Uuid) -> Result<String, String> {
+        let apis = self.apis.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if apis.is_empty() {
+            return Err("not registered with a registry, so not looked up there".into());
+        }
+        query_sender_sdp(&apis, sender, Instant::now() + self.wait)
+    }
+}
+
+/// The transport file of Sender `sender`: read from the first of `apis` (Query APIs) that
+/// answers for it (`/x-nmos/query/v1.3/senders/{id}`), then fetched from its `manifest_href`;
+/// all of it by `until`. Blocking: the face runs off the runtime's threads.
+pub fn query_sender_sdp(
+    apis: &[SocketAddr],
+    sender: Uuid,
+    until: Instant,
+) -> Result<String, String> {
+    let path = format!("/x-nmos/query/v1.3/senders/{sender}");
+    let mut why = Vec::new();
+    let found = apis
+        .iter()
+        .find_map(|api| match http_get(*api, &api.to_string(), &path, until) {
+            Ok((200, body)) => Some((*api, body)),
+            Ok((status, _)) => {
+                why.push(format!("the Query API at {api} answered {status}"));
+                None
+            }
+            Err(e) => {
+                why.push(format!("the Query API at {api}: {e}"));
+                None
+            }
+        });
+    let (api, body) = found.ok_or_else(|| why.join("; "))?;
+    let json: serde_json::Value = serde_json::from_slice(&body)
+        .map_err(|_| "the registry's answer for the Sender is not JSON".to_string())?;
+    if !json["transport"]
+        .as_str()
+        .is_some_and(|t| t.starts_with("urn:x-nmos:transport:rtp"))
+    {
+        return Err("the registry's Sender is not an RTP Sender".into());
+    }
+    let href = json["manifest_href"]
+        .as_str()
+        .ok_or("the registry's Sender has no manifest_href")?;
+    let (to, host, path) = read_href(href, api)?;
+    match http_get(to, &host, &path, until)? {
+        (200, body) => {
+            String::from_utf8(body).map_err(|_| format!("its manifest_href {href} is not text"))
+        }
+        (status, _) => Err(format!("its manifest_href {href} answered {status}")),
+    }
+}
+
+/// An `http://` URL's address, Host and path. The URL comes from the registry (a Sender's
+/// `manifest_href`), so it is held to what a transport file is fetched from: an IP literal (no
+/// name is looked up), with no control character, space, credentials or fragment (nothing can
+/// be written into the request but its path), and not a loopback, link-local, multicast,
+/// broadcast or unspecified address, unless the Query API (`api`) is itself on loopback (a
+/// registry on this computer).
+fn read_href(href: &str, api: SocketAddr) -> Result<(SocketAddr, String, String), String> {
+    let bad = || format!("its manifest_href {href:?} is not an http:// URL with an IP address");
+    if href.bytes().any(|b| b <= b' ' || b == 0x7f || b == b'#') {
+        return Err(bad());
+    }
+    let rest = href.strip_prefix("http://").ok_or_else(bad)?;
+    let (host, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    let to = host
+        .parse::<SocketAddr>()
+        .or_else(|_| format!("{host}:80").parse::<SocketAddr>())
+        .or_else(|_| format!("[{host}]:80").parse::<SocketAddr>())
+        .map_err(|_| bad())?;
+    // An IPv4-mapped IPv6 address is judged as the IPv4 address it reaches.
+    let refused = match to.ip().to_canonical() {
+        IpAddr::V4(a) => {
+            a.is_loopback()
+                || a.is_link_local()
+                || a.is_multicast()
+                || a.is_broadcast()
+                || a.is_unspecified()
+        }
+        IpAddr::V6(a) => {
+            a.is_loopback() || a.is_multicast() || a.is_unspecified() || a.is_unicast_link_local()
+        }
+    };
+    if refused && !(api.ip().is_loopback() && to.ip().to_canonical().is_loopback()) {
+        return Err(format!(
+            "its manifest_href {href:?} is at an address a transport file is not fetched from"
+        ));
+    }
+    Ok((to, host.into(), path.into()))
+}
+
+/// One GET to `to`, by `until`: its status and body (by Content-Length, chunked, or to the
+/// end), at most [`MAX_QUERY_ANSWER`] bytes in all.
+fn http_get(
+    to: SocketAddr,
+    host: &str,
+    path: &str,
+    until: Instant,
+) -> Result<(u16, Vec<u8>), String> {
+    use std::io::{Read, Write};
+    let late = || "no answer in time".to_string();
+    let left = || {
+        until
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+    };
+    // One address that does not answer (Windows tries a refused connection again for about
+    // 2 s) must not take the whole wait from the next.
+    let connect = left().ok_or_else(late)?.min(CONNECT_WAIT);
+    let mut s = std::net::TcpStream::connect_timeout(&to, connect)
+        .map_err(|e| format!("no connection ({e})"))?;
+    s.set_write_timeout(Some(left().ok_or_else(late)?))
+        .map_err(|e| e.to_string())?;
+    s.write_all(request_head("GET", host, path, None).as_bytes())
+        .map_err(|e| format!("not sent ({e})"))?;
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        if let Some(done) = whole_answer(&buf)? {
+            return Ok(done);
+        }
+        s.set_read_timeout(Some(left().ok_or_else(late)?))
+            .map_err(|e| e.to_string())?;
+        match s.read(&mut chunk) {
+            Ok(0) => return whole_answer_at_end(&buf),
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Err(late())
+            }
+            Err(e) => return Err(format!("the answer was cut ({e})")),
+        }
+        if buf.len() > MAX_QUERY_ANSWER {
+            return Err(format!(
+                "the answer is longer than {MAX_QUERY_ANSWER} bytes"
+            ));
+        }
+    }
+}
+
+/// An answer's head: its status, how its body is framed, and where the body starts.
+struct AnswerHead {
+    status: u16,
+    length: Option<usize>,
+    chunked: bool,
+    start: usize,
+}
+
+/// The head of an answer read so far, once all of it is read.
+fn answer_head(buf: &[u8]) -> Result<Option<AnswerHead>, String> {
+    let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return Ok(None);
+    };
+    let head = std::str::from_utf8(&buf[..end]).map_err(|_| "an unreadable answer")?;
+    let mut lines = head.split("\r\n");
+    let status = lines
+        .next()
+        .and_then(status_of)
+        .ok_or("an unreadable answer")?;
+    let (mut length, mut chunked) = (None, false);
+    for l in lines {
+        let Some((k, v)) = l.split_once(':') else {
+            continue;
+        };
+        let (k, v) = (k.trim(), v.trim());
+        if k.eq_ignore_ascii_case("content-length") {
+            length = Some(
+                v.parse::<usize>()
+                    .map_err(|_| "an unreadable Content-Length")?,
+            );
+        } else if k.eq_ignore_ascii_case("transfer-encoding") {
+            chunked |= v.to_ascii_lowercase().contains("chunked");
+        }
+    }
+    Ok(Some(AnswerHead {
+        status,
+        length,
+        chunked,
+        start: end + 4,
+    }))
+}
+
+/// The answer, once all of it is read (framed by Content-Length or chunks).
+fn whole_answer(buf: &[u8]) -> Result<Option<(u16, Vec<u8>)>, String> {
+    let Some(AnswerHead {
+        status,
+        length,
+        chunked,
+        start,
+    }) = answer_head(buf)?
+    else {
+        return Ok(None);
+    };
+    let body = &buf[start..];
+    if chunked {
+        return Ok(dechunk(body)?.map(|b| (status, b)));
+    }
+    Ok(length
+        .filter(|&n| body.len() >= n)
+        .map(|n| (status, body[..n].to_vec())))
+}
+
+/// The answer at the connection's end: framed, or (no framing) all that came.
+fn whole_answer_at_end(buf: &[u8]) -> Result<(u16, Vec<u8>), String> {
+    match answer_head(buf)? {
+        Some(AnswerHead {
+            status,
+            length: None,
+            chunked: false,
+            start,
+        }) => Ok((status, buf[start..].to_vec())),
+        Some(_) => whole_answer(buf)?.ok_or_else(|| "the answer was cut".into()),
+        None => Err("the answer was cut".into()),
+    }
+}
+
+/// A chunked body, once its last chunk is read.
+fn dechunk(mut body: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    let mut out = Vec::new();
+    loop {
+        let Some(eol) = body.windows(2).position(|w| w == b"\r\n") else {
+            return Ok(None);
+        };
+        let size = std::str::from_utf8(&body[..eol])
+            .ok()
+            .map(|l| l.split(';').next().unwrap_or("").trim())
+            .filter(|h| !h.is_empty() && h.len() <= 8 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|h| usize::from_str_radix(h, 16).ok())
+            .filter(|&n| n <= MAX_QUERY_ANSWER)
+            .ok_or("an unreadable chunk")?;
+        let rest = &body[eol + 2..];
+        if size == 0 {
+            return Ok(Some(out));
+        }
+        let Some(next) = rest.get(size + 2..) else {
+            return Ok(None);
+        };
+        out.extend_from_slice(&rest[..size]);
+        body = next;
     }
 }
 
@@ -939,15 +1270,51 @@ impl Discovery {
         if let Some(mdns) = mdns {
             if self.browse.is_none() {
                 match ServiceType::new(REGISTER_TYPE, "local")
+                    .and_then(|r| Ok(vec![r, ServiceType::new(QUERY_TYPE, "local")?]))
                     .map_err(|e| e.to_string())
-                    .and_then(|t| mdns.browse(vec![t]).map_err(|e| e.to_string()))
+                    .and_then(|t| mdns.browse(t).map_err(|e| e.to_string()))
                 {
                     Ok(b) => self.browse = Some(b),
                     Err(e) => said.push(format!("NMOS: cannot browse for registries: {e}")),
                 }
             }
+            let query = ServiceType::new(QUERY_TYPE, "local").ok();
+            let mut query_found = node.query_found.clone();
             while let Some(e) = self.browse.as_ref().and_then(|b| b.next_event()) {
                 match e {
+                    // A Query API: kept by name; used only on the host of the registry this
+                    // node is registered with (see `query_candidates`).
+                    BrowseEvent::Found(info) | BrowseEvent::Updated(info)
+                        if Some(&info.service) == query.as_ref() =>
+                    {
+                        let get = |k: &str| {
+                            info.txt
+                                .get(k)
+                                .flatten()
+                                .and_then(|v| std::str::from_utf8(v).ok())
+                        };
+                        let keys = ["pri", "api_ver", "api_proto", "api_auth"];
+                        let txt: Vec<(&str, &str)> =
+                            keys.iter().filter_map(|k| Some((*k, get(k)?))).collect();
+                        let addr = info.addresses.iter().find(|a| a.is_ipv4()).copied();
+                        match (Registry::from_txt(&info.instance, txt, true), addr) {
+                            (Ok(_), Some(a))
+                                if query_found.len() < MAX_FOUND
+                                    || query_found.contains_key(&info.instance) =>
+                            {
+                                query_found
+                                    .insert(info.instance.clone(), SocketAddr::new(a, info.port));
+                            }
+                            _ => {
+                                query_found.remove(&info.instance);
+                            }
+                        }
+                    }
+                    BrowseEvent::Lost {
+                        instance, service, ..
+                    } if Some(&service) == query.as_ref() => {
+                        query_found.remove(&instance);
+                    }
                     BrowseEvent::Found(info) | BrowseEvent::Updated(info) => {
                         let get = |k: &str| {
                             info.txt
@@ -994,6 +1361,10 @@ impl Discovery {
                     }
                     _ => {}
                 }
+            }
+            if query_found != node.query_found {
+                node.query_found = query_found;
+                node.update_query_apis();
             }
         }
         let mut all: Vec<_> = self.given.clone().into_iter().collect();
@@ -1213,6 +1584,8 @@ pub struct Start {
     pub options: Options,
     pub registries: Vec<SocketAddr>,
     pub development: bool,
+    /// Shared with the face's [`RegistryFinder`]: the registry's Query APIs.
+    pub query_apis: QueryApis,
 }
 
 /// A node being served: its tasks.
@@ -1259,13 +1632,15 @@ pub async fn start(
     let at = listener.local_addr()?;
     settings.port = at.port();
     let name = lock(core).patch().name.clone();
-    let node = Arc::new(Mutex::new(Node::new(
+    let mut n = Node::new(
         &lock(core),
         settings,
         start.options.cors.clone(),
         tai_now(),
         start.edits.clone(),
-    )));
+    );
+    n.query_apis = start.query_apis.clone();
+    let node = Arc::new(Mutex::new(n));
     let discovery = Discovery::new(&start.registries, start.development, &name);
     let (stop, stopping) = watch::channel(false);
     let serving = tokio::spawn(serve(listener, node.clone(), start.options, face.clone()));

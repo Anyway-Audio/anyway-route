@@ -1645,6 +1645,17 @@ impl Core {
         self.apply(now_ms, unix_ms, acts);
     }
 
+    /// The stream discovery (SAP, RAVENNA) holds at `group`, and at `port` and from `source`
+    /// where given (see `Resolver::sighted_at`).
+    pub fn sighted_at(
+        &self,
+        group: std::net::Ipv4Addr,
+        port: Option<u16>,
+        source: Option<std::net::Ipv4Addr>,
+    ) -> Option<anyway_stream_proto::sdp::StreamInfo> {
+        self.resolver.sighted_at(group, port, source).cloned()
+    }
+
     /// The announcement with this key (see Sighting) went.
     pub fn lost(&mut self, now_ms: u64, unix_ms: u64, key: &str) {
         let acts = self.resolver.lost(now_ms, key);
