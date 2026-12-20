@@ -30,8 +30,12 @@ import {
   labelProblem,
   loadAlertBook,
   observeAlerts,
+  newSendPlan,
   planShown,
+  portCountPlan,
+  portsSettable,
   saveAlertBook,
+  pickPlan,
   sendChannelsPlan,
   sendNamePlan,
   streamAdaptation,
@@ -138,7 +142,19 @@ test("an engine opened shows its facts, channels, sends and receives", () => {
   assert.deepEqual(d.inputs.map((x) => [x.index, x.name]), [[1, "Mic"], [2, "In 2"], [3, "In 3"]]);
   assert.deepEqual(d.outputs.map((x) => x.name), ["Speakers L", "Speakers R"]);
   assert.deepEqual(d.sends, [
-    { id: 1, name: "Desk", channels: 2, destination: "239.69.1.2:5004", on: true, words: "Sending", problem: false },
+    {
+      id: 1,
+      name: "Desk",
+      channels: 2,
+      inputs: [
+        { index: 1, missing: false },
+        { index: 2, missing: false },
+      ],
+      destination: "239.69.1.2:5004",
+      on: true,
+      words: "Sending",
+      problem: false,
+    },
   ]);
   assert.equal(d.receives.length, 1);
   assert.deepEqual(
@@ -642,4 +658,89 @@ test("events cleared on the engine are hidden for every browser; an engine witho
   const cut = clearEvents([old], {});
   assert.deepEqual(Object.values(cut), [{ seq: 1, time: 1000 }]);
   assert.equal(eventList([old], 10, cut).length, 0);
+});
+
+// --- a virtual sound card: settable counts, missing routes, a new send
+
+const VIRTUAL = { aid: AID, caps: 1 << 17, state: 0, uptime: 5 };
+
+test("a hardware device's outputs and inputs are fixed; a virtual card's are set by AddPort and DeletePort", () => {
+  const hw = engine();
+  assert.equal(portsSettable(hw), false);
+  assert.equal(engineDetail([hw], hw.key).portsSettable, false);
+  assert.match(portCountPlan(hw, true, 4).error, /hardware/);
+  const v = engine({ deviceInfo: VIRTUAL });
+  assert.equal(portsSettable(v), true);
+  assert.equal(engineDetail([v], v.key).portsSettable, true);
+  // Two outputs to four: two AddPorts (the engine names them). Three inputs to one: the last two, last first.
+  assert.deepEqual(portCountPlan(v, true, 4).ops, [
+    { method: "AddPort", args: ["", 2] },
+    { method: "AddPort", args: ["", 2] },
+  ]);
+  assert.deepEqual(portCountPlan(v, false, 1).ops, [
+    { method: "DeletePort", args: [{ Direction: 1, Index: 3 }] },
+    { method: "DeletePort", args: [{ Direction: 1, Index: 2 }] },
+  ]);
+  assert.deepEqual(portCountPlan(v, true, 2).ops, []);
+  assert.deepEqual(portCountPlan(v, true, 0).ops.length, 2);
+  assert.match(portCountPlan(v, true, 65).error, /0 to 64/);
+  assert.match(portCountPlan(v, true, -1).error, /0 to 64/);
+  assert.match(portCountPlan({ ...v, ports: null }, true, 3).error, /read/);
+});
+
+test("a route on an output taken away is kept, missing: said in the device view and kept through an edit", () => {
+  // Stage plays channel 2 on output 3, which the card no longer has.
+  const p = engine({ deviceInfo: VIRTUAL, endpoints: [sub(2, "Stage", [toOutput(1, 1), toOutput(2, 3)]), send(1, "Desk", [1, 5])] });
+  const d = engineDetail([p], p.key);
+  assert.equal(d.receives[0].outputs, "1 → Speakers L, 2 → Out 3 (missing)");
+  assert.deepEqual(d.sends[0].inputs, [
+    { index: 1, missing: false },
+    { index: 5, missing: true },
+  ]);
+  // A route made beside it: the map given leaves output 3 out (the engine refuses a port it has
+  // not), and the plan is shown once the engine's map has it back.
+  const on = routePlan(p, { name: "Stage", channel: 2, output: 2 }, true);
+  assert.deepEqual(on.ops, [{ method: "SetEndpointChannelMap", args: [2, [toOutput(1, 1), toOutput(2, 2)]], kept: [toOutput(2, 3)] }]);
+  const after = [sub(2, "Stage", [toOutput(1, 1), toOutput(2, 2), toOutput(2, 3)])];
+  assert.equal(planShown(after, on.ops, new Set([2])), true);
+  assert.equal(planShown([sub(2, "Stage", [toOutput(1, 1), toOutput(2, 2)])], on.ops, new Set([2])), false);
+  // The last route it plays turned off: the subscription stays, for the route kept.
+  const off = routePlan(p, { name: "Stage", channel: 1, output: 1 }, false);
+  assert.deepEqual(off.ops, [{ method: "SetEndpointChannelMap", args: [2, []], kept: [toOutput(2, 3)] }]);
+});
+
+test("a new send carries the inputs picked, by AddEndpoint with direction Output", () => {
+  const p = engine();
+  const plan = newSendPlan(p, "Desk B", [2, 3]);
+  assert.equal(plan.ops.length, 1);
+  const [e, status] = plan.ops[0].args;
+  assert.equal(plan.ops[0].method, "AddEndpoint");
+  assert.equal(status, "Running");
+  assert.equal(e.Direction, 2);
+  assert.equal(e.UserLabel, "Desk B");
+  assert.deepEqual(e.ChannelMap, [fromInput(1, 2), fromInput(2, 3)]);
+  assert.equal(planShown([...p.endpoints, send(7, "Desk B", [2, 3])], plan.ops, new Set([1, 2])), true);
+  assert.equal(planShown(p.endpoints, plan.ops, new Set([1, 2])), false);
+  assert.match(newSendPlan(p, "Desk", [1]).error, /another send/);
+  assert.match(newSendPlan(p, "", [1]).error, /empty/);
+  assert.match(newSendPlan(p, "X", []).error, /1 to 8/);
+  assert.match(newSendPlan(p, "X", [1, 2, 3, 1, 2, 3, 1, 2, 3]).error, /1 to 8/);
+  assert.match(newSendPlan(p, "X", [9]).error, /no such input/);
+  assert.match(newSendPlan(engine({ ports: [out(1)] }), "X", [1]).error, /no inputs/);
+});
+
+test("a send or subscription with a channel on a port taken away: an edit that would be refused is said, not sent", () => {
+  // Desk's channel 2 takes input 5, which the card no longer has (the engine refuses a map naming it).
+  const p = engine({ deviceInfo: VIRTUAL, endpoints: [sub(2, "Stage", [toOutput(1, 1), toOutput(2, 3)]), send(1, "Desk", [1, 5])] });
+  assert.match(pickPlan(p, 1, 1, 2).error, /channel 2 takes an input the card no longer has: give it back first, or pick that channel again/);
+  // That channel itself can be picked again: the map given then names inputs it has.
+  assert.deepEqual(pickPlan(p, 1, 2, 3).ops, [{ method: "SetEndpointChannelMap", args: [1, [fromInput(1, 1), fromInput(2, 3)]] }]);
+  // Fewer channels that drop it: fine; more, keeping it: said.
+  assert.deepEqual(sendChannelsPlan(p, 1, 1).ops, [{ method: "SetEndpointChannelMap", args: [1, [fromInput(1, 1)]] }]);
+  assert.match(sendChannelsPlan(p, 1, 3).error, /channel 2 takes an input/);
+  // Two gone: neither can be picked alone.
+  const two = engine({ deviceInfo: VIRTUAL, endpoints: [send(1, "Desk", [7, 5])] });
+  assert.equal(pickPlan(two, 1, 1, 2).error, "channel 2 takes an input the card no longer has: give it back first");
+  // A subscription in no set, made again for a second path, would lose its route on output 3.
+  assert.match(secondPathPlan(p, 2, "239.69.250.1:5004").error, /no longer has/);
 });

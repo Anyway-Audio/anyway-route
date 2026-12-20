@@ -7,6 +7,7 @@ The reference documents for this repository. The [README](../README.md) is the s
 - [running.md](running.md): building and running `anyway-route`, its flags, and patching from a terminal.
 - [routing-page.md](routing-page.md): the routing page, how it is built and checked, and opening it by name.
 - [service.md](service.md): running it as a service (systemd, launchd, read-only and pinned, small devices).
+- [virtual-card.md](virtual-card.md): the engine's own sound card (`--card virtual`): PipeWire on Linux, what macOS needs, Windows.
 - [patch-file.md](patch-file.md): the patch file.
 - [aes70.md](aes70.md): the AES70 face, its connections, health and alerts, and the provisional rules.
 - [metrics.md](metrics.md): the Prometheus endpoint (`--metrics`), every metric, who may read it, and [example alert rules](prometheus-alerts.yml).

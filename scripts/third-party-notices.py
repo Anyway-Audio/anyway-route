@@ -3,10 +3,11 @@
 
 """Writes the licence notices of the crates linked into the `anyway-route` program.
 
-Usage: python3 scripts/third-party-notices.py --target TRIPLE [-o FILE]
+Usage: python3 scripts/third-party-notices.py --target TRIPLE [--features LIST] [-o FILE]
 
 Run from the repository (it runs `cargo metadata --locked --filter-platform
-TRIPLE`, which downloads the crates' sources if they are not there yet).
+TRIPLE`, with `--features LIST` when given, e.g. `anyway-route-cli/pipewire`,
+which downloads the crates' sources if they are not there yet).
 It walks the normal dependencies of `anyway-route-cli` for that target (not dev
 or build dependencies, and not proc-macro crates or their dependencies,
 which run in the compiler and are not linked), and for each crate from a
@@ -32,9 +33,11 @@ ROOT_PACKAGE = "anyway-route-cli"
 LICENCE_FILE = re.compile(r"^(licen[cs]e|copying|notice|copyright|unlicense)", re.I)
 
 
-def metadata(target):
+def metadata(target, features=None):
+    extra = ["--features", features] if features else []
     out = subprocess.run(
-        ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target],
+        ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target]
+        + extra,
         check=True,
         stdout=subprocess.PIPE,
         stdin=subprocess.DEVNULL,
@@ -89,11 +92,12 @@ def licence_texts(pkg):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--target", required=True)
+    ap.add_argument("--features", default=None)
     ap.add_argument("-o", "--output", default="-")
     args = ap.parse_args()
 
     try:
-        meta = metadata(args.target)
+        meta = metadata(args.target, args.features)
     except subprocess.CalledProcessError as e:
         print(f"third-party-notices: cargo metadata failed ({e.returncode})", file=sys.stderr)
         return 1
@@ -102,7 +106,9 @@ def main():
     lines = [
         "Third-party software in the `anyway-route` program",
         "",
-        f"Target: {args.target}. The `anyway-route` program is under the GNU",
+        f"Target: {args.target}"
+        + (f", features {args.features}" if args.features else "")
+        + ". The `anyway-route` program is under the GNU",
         "Affero General Public License, version 3 or later (LICENSE). It is linked",
         "with the crates below, each under its own licence. Each crate's licence",
         "expression is as its manifest gives it; the texts follow the list,",
