@@ -27,10 +27,8 @@ import {
   memberMissing,
   notReported,
   listNote,
-  connectPlan,
   decodeAnswer,
   decodePropertyChanged,
-  disconnectPlan,
   orphanPlan,
   extraEngines,
   readCounterSet,
@@ -45,9 +43,19 @@ import {
   parseAdaptation,
   playerStatus,
   refusalText,
-  stereoMap,
-  stereoOutputs,
-  stereoSubscriptions,
+  portsOf,
+  subscriptionsOf,
+  sendsOf,
+  routePlan,
+  pickPlan,
+  planShown,
+  mapKey,
+  toOutput,
+  fromInput,
+  routable,
+  shown,
+  NONE,
+  clockSummary,
   streamAdaptation,
 } from "../page.mjs";
 
@@ -249,7 +257,9 @@ test("a PropertyChanged from AnywayDevice or AnywayEngine gives the property and
       sent: 19,
     },
   ]);
-  assert.deepEqual(decodePropertyChanged([0, 3, 0, 4, 0, 0, 1], DEVICE), { id: "3.4", key: null, value: null });
+  // DeviceStates (3.4): an empty list. A property the page does not read gives no key.
+  assert.deepEqual(decodePropertyChanged([0, 3, 0, 4, 0, 0, 1], DEVICE), { id: "3.4", key: "deviceStates", value: [] });
+  assert.deepEqual(decodePropertyChanged([0, 3, 0, 6, 0, 0, 1], DEVICE), { id: "3.6", key: null, value: null });
   // A paged list's property raises its generation only.
   assert.deepEqual(decodePropertyChanged([0, 3, 0, 2, 0, 0, 1, 2, 1], ENGINE), { id: "3.2", key: "devicesFound", value: 258 });
   assert.deepEqual(decodePropertyChanged([0, 3, 0, 1, 0, 0, 0, 7, 1], ENGINE), { id: "3.1", key: "streamsSeen", value: 7 });
@@ -297,13 +307,14 @@ test("a name the engine would refuse is caught before it is sent", () => {
   assert.match(nameProblem("x".repeat(256)), /255/);
 });
 
-// --- a player
+// --- an engine's channels
 
 const out = (i, role = `Out ${i}`) => ({ Owner: 4096, ID: { Direction: 2, Index: i }, Role: role });
-const inp = (i) => ({ Owner: 4096, ID: { Direction: 1, Index: i }, Role: `In ${i}` });
+const inp = (i, role = `In ${i}`) => ({ Owner: 4096, ID: { Direction: 1, Index: i }, Role: role });
 const PORTS = [out(1, "Speakers L"), out(2, "Speakers R"), inp(1), inp(2)];
+const STEREO = [toOutput(1, 1), toOutput(2, 2)];
 
-function sub(id, name, map = stereoMap(), extra = {}) {
+function sub(id, name, map = STEREO, extra = {}) {
   return {
     IDInternal: id,
     IDExternal: [],
@@ -316,15 +327,12 @@ function sub(id, name, map = stereoMap(), extra = {}) {
   };
 }
 
-function send(id, name) {
+function send(id, name, inputs = [1, 2]) {
   return {
     IDInternal: id,
     Direction: 2,
     UserLabel: name,
-    ChannelMap: [
-      [1, { Direction: 1, Index: 1 }],
-      [2, { Direction: 1, Index: 2 }],
-    ],
+    ChannelMap: inputs.map((input, i) => fromInput(i + 1, input)),
     AdaptationData: [],
     RedundantSetID: 0,
   };
@@ -349,37 +357,74 @@ function engine(key, name, more = {}) {
   };
 }
 
-test("a player's outputs are its output ports 1 and 2", () => {
-  assert.deepEqual(stereoOutputs({ ports: PORTS }), ["Speakers L", "Speakers R"]);
-  assert.equal(stereoOutputs({ ports: [out(1), inp(1), inp(2)] }), null);
-  assert.equal(stereoOutputs({ ports: null }), null);
+/** A view's rows and columns by key, in words. */
+function names(v) {
+  const row = new Map();
+  for (const d of v.sends) {
+    for (const g of d.groups) {
+      for (const c of g.channels) row.set(c.key, g.kind === "inputs" ? `${d.name}:${c.label}` : `${g.name} ${c.n}`);
+    }
+  }
+  const col = new Map();
+  for (const d of v.receives) {
+    for (const b of d.blocks) {
+      for (const c of b.channels) col.set(c.key, b.kind === "outputs" ? `${d.name} ${c.label}` : `${d.name} ${b.name}#${c.n}`);
+    }
+  }
+  return { row, col };
+}
+
+/** Every route of a view as [from, to, kind], in words. */
+function routeList(v) {
+  const { row, col } = names(v);
+  const out = [];
+  for (const [r, m] of v.routes) for (const [c, x] of m) out.push([row.get(r) ?? r, col.get(c) ?? c, x.kind]);
+  return out.sort((a, b) => a[1].localeCompare(b[1]) || a[0].localeCompare(b[0]));
+}
+
+test("an engine's ports are its outputs and its inputs, by number, a port without a name named for it", () => {
+  assert.deepEqual(portsOf({ ports: PORTS }), {
+    outputs: [
+      { index: 1, name: "Speakers L" },
+      { index: 2, name: "Speakers R" },
+    ],
+    inputs: [
+      { index: 1, name: "In 1" },
+      { index: 2, name: "In 2" },
+    ],
+  });
+  // One output is one column: no engine is refused for having fewer than two.
+  assert.deepEqual(portsOf({ ports: [{ ID: { Direction: 2, Index: 1 }, Role: "" }] }).outputs, [{ index: 1, name: "Out 1" }]);
+  assert.deepEqual(portsOf({ ports: null }), { outputs: [], inputs: [] });
 });
 
-test("only subscriptions on outputs 1 or 2 are the player's, a second path counted once", () => {
+test("every subscription is the engine's, whatever its outputs, a second path counted once", () => {
   const p = engine("ws://a/", "A", {
     endpoints: [
       send(1, "A inputs"),
       sub(2, "Stage"),
-      sub(3, "Other", [[1, { Direction: 2, Index: 3 }]]),
-      sub(4, "Two paths", [[1, { Direction: 2, Index: 1 }]], { RedundantSetID: 9 }),
-      sub(5, "Two paths", [[1, { Direction: 2, Index: 1 }]], { RedundantSetID: 9 }),
+      sub(3, "Other", [toOutput(1, 3)]),
+      sub(4, "Two paths", [toOutput(1, 1)], { RedundantSetID: 9 }),
+      sub(5, "Two paths", [toOutput(1, 1)], { RedundantSetID: 9 }),
     ],
     states: [
       { id: 2, fine: 3, flags: 0, name: "Stage" },
       { id: 4, fine: 1, flags: 0, name: "Two paths" },
+      { id: 3, fine: 0, flags: 0, name: "Other" },
     ],
   });
-  const subs = stereoSubscriptions(p);
   assert.deepEqual(
-    subs.map((s) => [s.id, s.name, s.stereo, s.redundant, s.on]),
+    subscriptionsOf(p).map((s) => [s.id, s.name, s.redundant, s.on, s.map.length]),
     [
-      [2, "Stage", true, false, true],
-      [4, "Two paths", false, true, true],
+      [2, "Stage", false, true, 2],
+      [3, "Other", false, false, 1],
+      [4, "Two paths", true, true, 1],
     ],
   );
+  assert.deepEqual(sendsOf(p), [{ id: 1, name: "A inputs", destination: "", inputs: [1, 2], fine: null }]);
 });
 
-test("a player says playing only while the engine says it receives", () => {
+test("a subscription's state says playing only while the engine says it receives", () => {
   const s = (fine, more = {}) => ({ name: "Stage", state: { fine, flags: 0, lastHeard: 0, ...more }, status: null });
   assert.equal(playerStatus(s(3), true).kind, "playing");
   for (const fine of [1, 2, 4, 5, 6, 7]) {
@@ -395,7 +440,7 @@ test("a player says playing only while the engine says it receives", () => {
   assert.equal(playerStatus(null, true).kind, "silent");
 });
 
-test("a player the page cannot reach is unknown, never playing", () => {
+test("a subscription the page cannot reach is unknown, never playing", () => {
   const s = { name: "Stage", state: { fine: 3, flags: 0, lastHeard: 0 }, status: null };
   const st = playerStatus(s, false);
   assert.equal(st.kind, "unknown");
@@ -461,70 +506,93 @@ function network() {
     ],
   });
   const b = engine("ws://192.0.2.11:8080/", "Desk PC", {
-    endpoints: [send(1, "Desk PC"), sub(3, "Studio Mac"), sub(4, "Gone away")],
+    endpoints: [send(1, "Desk PC"), sub(3, "Studio Mac", [toOutput(2, 1)]), sub(4, "Gone away", [toOutput(1, 2)])],
     states: [
       { id: 3, fine: 3, flags: 0, name: "Studio Mac", identity: "", lastHeard: 0, delay: 34 },
       { id: 4, fine: 1, flags: 0, name: "Gone away", identity: "", lastHeard: 0, delay: 0 },
     ],
     sendStates: [{ id: 1, fine: 1, flags: 0, name: "Desk PC", uid: "", destination: "239.69.0.11:5004", sent: 0 }],
   });
-  const c = engine("ws://192.0.2.12:8080/", "Kitchen", { endpoints: [], states: [] });
+  // One output only (a Pi on HDMI, say): still a receive, of one channel.
+  const c = engine("ws://192.0.2.12:8080/", "Kitchen", { ports: [out(1, "HDMI")], endpoints: [], states: [] });
   const amp = { key: "ws://192.0.2.30:80/", reachable: false, identity: { name: "Amp", model: "Amp 4" }, isAnyway: false };
   return { a, b, c, amp };
 }
 
-test("sources are the streams seen and the sends, one each, sorted by name", () => {
+test("the Send rows: each engine's inputs and its streams under it, then other devices' streams, then those not seen", () => {
   const { a, b, c, amp } = network();
-  const v = buildView([a, b, c, amp]);
+  const v = buildView([c, b, amp, a]);
   assert.deepEqual(
-    v.sources.map((s) => [s.name, s.missing, s.stereo]),
+    v.sends.map((d) => [d.name, d.groups.map((g) => `${g.name}:${g.channels.map((x) => x.label).join(",")}`)]),
     [
-      ["Desk PC", false, true],
-      ["Gone away", true, true],
-      ["Mono mic", false, false],
-      ["Studio Mac", false, true],
+      ["Studio Mac", ["Inputs:In 1,In 2", "Studio Mac:1,2"]],
+      ["Desk PC", ["Inputs:In 1,In 2", "Desk PC:1,2"]],
+      // An engine with no inputs, and a device that is no engine, sending nothing: listed all the same.
+      ["Kitchen", []],
+      ["192.0.2.20", ["Mono mic:1"]],
+      ["Amp", []],
+      ["Not seen", ["Gone away:1"]],
     ],
   );
-  const studio = v.sources.find((s) => s.name === "Studio Mac");
-  assert.equal(studio.sendOf, "Studio Mac");
-  assert.match(studio.detail, /Studio Mac's inputs, sending/);
-  assert.match(v.sources.find((s) => s.name === "Mono mic").detail, /mono/);
-  assert.match(v.sources.find((s) => s.name === "Gone away").detail, /not seen on the network/);
+  assert.deepEqual(
+    v.sends.map((d) => d.note),
+    ["", "", "no inputs", "", "no streams", ""],
+  );
+  const studio = v.sends[0].groups[1];
+  assert.equal(studio.detail, "2 ch L24 48 kHz");
+  assert.match(studio.title, /sending/);
+  assert.equal(v.sends[5].groups[0].missing, true);
+  assert.match(v.sends[5].groups[0].title, /not seen on the network/);
   assert.deepEqual(
     v.others.map((o) => o.name),
     ["Amp"],
   );
 });
 
-test("players are the engines only, the engine that served the page first, each with its status in words", () => {
+test("the Receive columns: each engine's outputs and its sends' channels, one more while a send can grow", () => {
   const { a, b, c, amp } = network();
   const v = buildView([c, b, amp, a]);
   assert.deepEqual(
-    v.players.map((p) => [p.name, p.status.kind, p.status.words]),
+    v.receives.map((d) => [d.name, d.blocks.map((blk) => `${blk.name}:${blk.channels.map((x) => x.label).join(",")}`)]),
     [
-      ["Studio Mac", "playing", "Playing"],
-      ["Desk PC", "nosound", "No sound arriving"],
-      ["Kitchen", "silent", "Silent"],
+      ["Studio Mac", ["Out:Speakers L,Speakers R", "Studio Mac:1,2,+"]],
+      ["Desk PC", ["Out:Speakers L,Speakers R", "Desk PC:1,2,+"]],
+      ["Kitchen", ["Out:HDMI"]],
     ],
   );
-  // The worst of a player's two subscriptions is what it says.
-  assert.match(v.players[1].status.reason, /not seen on the network/);
-  assert.equal(v.players[0].outputs, "Speakers L + Speakers R");
+  const full = engine("ws://f/", "Full", { endpoints: [send(1, "Eight", [1, 2, 1, 2, 1, 2, 1, 2])] });
+  assert.deepEqual(
+    buildView([full]).receives[0].blocks[1].channels.map((x) => x.label),
+    ["1", "2", "3", "4", "5", "6", "7", "8"],
+  );
 });
 
-test("a wire for each source a player plays, of its own state", () => {
+test("a route for each channel each output plays, of its subscription's state, and each send channel's input", () => {
   const { a, b, c } = network();
   const v = buildView([a, b, c]);
-  const wires = v.wires.map((w) => [w.from.split("\u0000")[0], w.to, w.kind]);
-  assert.deepEqual(wires, [
-    ["Desk PC", a.key, "playing"],
-    ["Studio Mac", b.key, "playing"],
-    ["Gone away", b.key, "nosound"],
+  assert.deepEqual(routeList(v), [
+    ["Desk PC:In 1", "Desk PC Desk PC#1", "playing"],
+    ["Desk PC:In 2", "Desk PC Desk PC#2", "playing"],
+    ["Studio Mac 2", "Desk PC Speakers L", "playing"],
+    ["Gone away 1", "Desk PC Speakers R", "nosound"],
+    ["Desk PC 1", "Studio Mac Speakers L", "playing"],
+    ["Desk PC 2", "Studio Mac Speakers R", "playing"],
+    ["Studio Mac:In 1", "Studio Mac Studio Mac#1", "playing"],
+    ["Studio Mac:In 2", "Studio Mac Studio Mac#2", "playing"],
   ]);
-  assert.equal(v.sources.find((s) => s.name === "Studio Mac").feeds, 1);
 });
 
-test("of two sources of one name, the wire goes to the one the subscription's description names", () => {
+test("which cells can be routed: a stream to any output, an input to its own engine's sends only", () => {
+  const stream = { kind: "stream", name: "S", channel: 1 };
+  const input = { kind: "input", engine: "A", index: 1 };
+  assert.equal(routable(stream, { kind: "output", engine: "A", index: 1 }), true);
+  assert.equal(routable(stream, { kind: "send", engine: "A", sendId: 1, k: 1 }), false);
+  assert.equal(routable(input, { kind: "send", engine: "A", sendId: 1, k: 1 }), true);
+  assert.equal(routable(input, { kind: "send", engine: "B", sendId: 1, k: 1 }), false);
+  assert.equal(routable(input, { kind: "output", engine: "A", index: 1 }), false);
+});
+
+test("of two streams of one name, the route goes to the one the subscription's description names", () => {
   const seen = (host, group) => ({
     name: "fedora",
     origin: host,
@@ -541,29 +609,25 @@ test("of two sources of one name, the wire goes to the one the subscription's de
     "anyway-route-stream 1\nname: fedora\n\nv=0\r\nc=IN IP4 239.69.0.11/32\r\nm=audio 5004 RTP/AVP 97\r\n",
   );
   const a = engine("ws://a/", "A", {
-    endpoints: [sub(2, "fedora", stereoMap(), { AdaptationData: Array.from(stored) })],
+    ports: [out(1), out(2)],
+    endpoints: [sub(2, "fedora", STEREO, { AdaptationData: Array.from(stored) })],
     states: [{ id: 2, fine: 3, flags: 0, name: "fedora", identity: "", lastHeard: 0, delay: 0 }],
     streamsSeen: [seen("192.0.2.10", "239.69.0.10"), seen("192.0.2.11", "239.69.0.11")],
   });
-  const v = buildView([a]);
-  assert.deepEqual(
-    v.wires.map((w) => w.from),
-    ["fedora\u0000239.69.0.11:5004"],
-  );
-  // With no description stored yet, the page cannot tell which: one wire, marked so, and the
-  // player says it.
+  const rowsOn = (v) => [...v.routes.keys()].map((k) => k.split("\u0001")[1]);
+  assert.deepEqual(rowsOn(buildView([a])), ["fedora\u0000239.69.0.11:5004", "fedora\u0000239.69.0.11:5004"]);
+  // With no description stored yet, the page cannot tell which: on the first, and said so.
   const b = { ...a, endpoints: [sub(2, "fedora")] };
   const vb = buildView([b]);
-  assert.equal(vb.wires.length, 1);
-  assert.equal(vb.wires[0].ambiguous, true);
-  assert.match(vb.players[0].status.reason, /one of 2 sources named fedora/);
-  assert.equal(vb.sources.reduce((n, s) => n + s.feeds, 0), 1);
-  // The engine's flag 64: another source carries the name of the one it plays.
+  assert.deepEqual(rowsOn(vb), ["fedora\u0000239.69.0.10:5004", "fedora\u0000239.69.0.10:5004"]);
+  const [route] = [...[...vb.routes.values()][0].values()];
+  assert.match(route.reason, /one of 2 streams named fedora/);
+  // The engine's flag 64: another stream carries the name of the one it plays.
   const c = { ...a, states: [{ ...a.states[0], flags: 64 }] };
-  assert.match(buildView([c]).players[0].status.reason, /another source carries its name/);
+  assert.match([...[...buildView([c]).routes.values()][0].values()][0].reason, /another stream carries its name/);
 });
 
-test("a source whose name another carries says so: an engine finds a stream by its name", () => {
+test("a stream whose name another carries says so: an engine finds a stream by its name", () => {
   const seen = (host, group) => ({
     name: "fedora",
     origin: host,
@@ -577,43 +641,77 @@ test("a source whose name another carries says so: an engine finds a stream by i
     own: false,
   });
   const a = engine("ws://a/", "A", { streamsSeen: [seen("192.0.2.10", "239.69.0.10"), seen("192.0.2.11", "239.69.0.11")] });
-  const v = buildView([a]);
-  for (const src of v.sources) assert.match(src.detail, /another source has this name/);
+  const groups = buildView([a]).sends.flatMap((d) => d.groups).filter((g) => g.kind === "stream");
+  assert.equal(groups.length, 2);
+  for (const g of groups) {
+    assert.equal(g.shared, true);
+    assert.match(g.title, /another stream has this name/);
+  }
   const one = buildView([engine("ws://a/", "A", { streamsSeen: [seen("192.0.2.10", "239.69.0.10")] })]);
-  assert.doesNotMatch(one.sources[0].detail, /another source/);
+  assert.equal(one.sends.flatMap((d) => d.groups).find((g) => g.kind === "stream").shared, false);
 });
 
-test("a player the page has lost keeps its wires, drawn unknown, never playing", () => {
+test("an engine the page has lost keeps its routes, drawn unknown, never playing, and is not ready", () => {
   const { a, b } = network();
   const lost = { ...b, reachable: false };
   const v = buildView([a, lost]);
-  const p = v.players.find((q) => q.key === b.key);
-  assert.equal(p.status.kind, "unknown");
-  assert.equal(p.canPlay, false);
-  for (const w of v.wires.filter((x) => x.to === b.key)) assert.equal(w.kind, "unknown");
+  const d = v.receives.find((q) => q.key === b.key);
+  assert.equal(d.reachable, false);
+  assert.equal(d.ready, false);
+  const toB = routeList(v).filter(([, to]) => to.startsWith("Desk PC "));
+  assert.ok(toB.length > 0);
+  for (const [, , kind] of toB) assert.equal(kind, "unknown");
 });
 
-test("a disabled subscription is no wire, and its player is silent", () => {
+test("a turned-off subscription's routes are drawn off, not playing", () => {
   const p = engine("ws://a/", "A", {
     endpoints: [sub(2, "Stage")],
     states: [{ id: 2, fine: 0, flags: 0, name: "Stage", identity: "", lastHeard: 0, delay: 0 }],
   });
-  const v = buildView([p]);
-  assert.equal(v.wires.length, 0);
-  assert.equal(v.players[0].status.kind, "silent");
+  assert.deepEqual(
+    routeList(buildView([p])).map((r) => r[2]),
+    ["off", "off"],
+  );
 });
 
-test("an engine not read yet is unknown, not silent", () => {
+test("a stream played on more channels than it is known to have shows them all", () => {
+  // Not seen (no channel count known): as many rows as its highest channel played.
+  const p = engine("ws://a/", "A", { ports: [out(1), out(2), out(3)], endpoints: [sub(2, "Far", [toOutput(3, 1), toOutput(1, 3)])] });
+  const g = buildView([p]).sends.find((d) => d.name === "Not seen").groups[0];
+  assert.deepEqual(
+    g.channels.map((c) => c.label),
+    ["1", "2", "3"],
+  );
+  // One channel of it may feed several outputs.
+  const q = engine("ws://a/", "A", { ports: [out(1), out(2)], endpoints: [sub(2, "Far", [toOutput(1, 1), toOutput(1, 2)])] });
+  assert.deepEqual(
+    routeList(buildView([q])).map((r) => r.slice(0, 2)),
+    [
+      ["Far 1", "A Out 1"],
+      ["Far 1", "A Out 2"],
+    ],
+  );
+});
+
+test("an engine not read yet is not ready, and has no columns yet", () => {
   const p = engine("ws://a/", "A", { endpoints: null, ports: null, states: null });
   const v = buildView([p]);
-  assert.equal(v.players[0].status.kind, "unknown");
+  assert.equal(v.receives[0].ready, false);
+  assert.deepEqual(v.receives[0].blocks, []);
 });
 
-test("a device whose model is not the engine's is no player", () => {
+test("a device whose model is not the engine's is no receive", () => {
   const p = engine("ws://a/", "A", { identity: { name: "A", model: "Something" }, isAnyway: false });
   const v = buildView([p]);
-  assert.equal(v.players.length, 0);
+  assert.equal(v.receives.length, 0);
   assert.equal(v.others.length, 1);
+});
+
+test("a value the engine does not know is shown as a dash", () => {
+  assert.equal(shown("unknown"), NONE);
+  assert.equal(shown("unknown (not reachable)"), NONE);
+  assert.equal(shown("+12 ns"), "+12 ns");
+  assert.equal(NONE, "—");
 });
 
 // --- clocks
@@ -621,7 +719,7 @@ test("a device whose model is not the engine's is no player", () => {
 test("each clock field the engine does not know says unknown", () => {
   const rows = clockRows({
     domain: 0,
-    role: 0,
+    role: 2,
     locked: false,
     known: 0,
     leader: { identity: "", priority1: 0, clockClass: 0, accuracy: 0, variance: 0 },
@@ -632,7 +730,7 @@ test("each clock field the engine does not know says unknown", () => {
     timestamping: 0,
   });
   const by = Object.fromEntries(rows.map((r) => [r.label, r.value]));
-  assert.equal(by.Clock, "no PTP clock, domain 0");
+  assert.equal(by.Clock, "following, not locked yet, domain 0");
   for (const k of ["Follows", "Offset", "Jitter", "Steadiness", "Timestamping"]) assert.equal(by[k], "unknown", k);
 });
 
@@ -789,108 +887,145 @@ test("nanoseconds are said in a fitting unit", () => {
   assert.equal(formatNs(undefined), "unknown");
 });
 
-// --- connecting
+// --- routing, one channel at a time
 
-test("connecting a player with no subscription adds one, stereo, turned on", () => {
-  const plan = connectPlan(engine("ws://a/", "A", { endpoints: [send(1, "A")] }), "Desk PC");
+const ops = (plan) => plan.ops.map((o) => [o.method, o.args[0] && o.args[0].IDInternal === 0 ? "new" : o.args[0]]);
+
+test("a route to an engine with no subscription to the stream adds one, with that channel alone, turned on", () => {
+  const plan = routePlan(engine("ws://a/", "A", { endpoints: [send(1, "A")] }), { name: "Desk PC", channel: 2, output: 1 }, true);
   assert.equal(plan.ops.length, 1);
   const [op] = plan.ops;
   assert.equal(op.method, "AddEndpoint");
   const [ep, initial] = op.args;
   assert.equal(initial, "Running");
   assert.equal(ep.Direction, 1);
-  assert.deepEqual(ep.ChannelMap, [
-    [1, { Direction: 2, Index: 1 }],
-    [2, { Direction: 2, Index: 2 }],
-  ]);
+  assert.deepEqual(ep.ChannelMap, [toOutput(2, 1)]);
   assert.deepEqual(parseAdaptation(ep.AdaptationData), { kind: "stream", name: "Desk PC", identity: "", destination: "" });
 });
 
-test("connecting replaces what the player played: its one subscription is pointed at the new stream", () => {
+test("a route from a stream the engine has already joins its subscription's map", () => {
+  const p = engine("ws://a/", "A", { ports: [out(1), out(2), out(3)], endpoints: [sub(2, "Desk", [toOutput(1, 1)])] });
+  const plan = routePlan(p, { name: "Desk", channel: 2, output: 3 }, true);
+  assert.deepEqual(plan.ops, [{ method: "SetEndpointChannelMap", args: [2, [toOutput(1, 1), toOutput(2, 3)]] }]);
+  // A turned-off one is turned on too.
+  const off = { ...p, states: [{ id: 2, fine: 0, flags: 0, name: "Desk" }] };
+  assert.deepEqual(ops(routePlan(off, { name: "Desk", channel: 2, output: 3 }, true)), [
+    ["SetEndpointChannelMap", 2],
+    ["ApplyEndpointCommand", 2],
+  ]);
+});
+
+test("a route to an output another stream plays takes it: the other loses it, and is removed when that was its last", () => {
   const p = engine("ws://a/", "A", {
-    endpoints: [sub(2, "Old")],
-    states: [{ id: 2, fine: 0, flags: 0, name: "Old", identity: "", lastHeard: 0, delay: 0 }],
+    endpoints: [sub(2, "Old", [toOutput(1, 1), toOutput(2, 2)]), sub(3, "Lone", [toOutput(1, 3)])],
+    ports: [out(1), out(2), out(3)],
   });
-  const plan = connectPlan(p, "New");
-  assert.deepEqual(
-    plan.ops.map((o) => o.method),
-    ["SetEndpointAdaptationData", "ApplyEndpointCommand"],
-  );
-  assert.equal(plan.ops[0].args[0], 2);
-  assert.equal(parseAdaptation(plan.ops[0].args[1]).name, "New");
-  assert.deepEqual(plan.ops[1].args, [2, "Start"]);
+  const plan = routePlan(p, { name: "New", channel: 1, output: 1 }, true);
+  // The new route first, so the output is silent no longer than the engine takes.
+  assert.deepEqual(ops(plan), [
+    ["AddEndpoint", "new"],
+    ["SetEndpointChannelMap", 2],
+  ]);
+  assert.deepEqual(plan.ops[1].args[1], [toOutput(2, 2)]);
+  assert.deepEqual(ops(routePlan(p, { name: "New", channel: 1, output: 3 }, true)), [
+    ["AddEndpoint", "new"],
+    ["DeleteEndpoint", 3],
+  ]);
+  // Another channel of the same stream on that output: its own map changes, nothing else.
+  assert.deepEqual(routePlan(p, { name: "Old", channel: 2, output: 1 }, true).ops, [
+    { method: "SetEndpointChannelMap", args: [2, [toOutput(2, 2), toOutput(2, 1)]] },
+  ]);
+  // Already so: nothing to do.
+  assert.deepEqual(routePlan(p, { name: "Old", channel: 1, output: 1 }, true).ops, []);
 });
 
-test("a subscription with another map is given the stereo map", () => {
-  const p = engine("ws://a/", "A", { endpoints: [sub(2, "Old", [[1, { Direction: 2, Index: 2 }]])] });
-  assert.deepEqual(
-    connectPlan(p, "Old").ops.map((o) => o.method),
-    ["SetEndpointChannelMap", "ApplyEndpointCommand"],
-  );
+test("a route turned off takes its entry out, and removes a subscription left with no output", () => {
+  const p = engine("ws://a/", "A", { endpoints: [sub(2, "Desk"), sub(3, "Lone", [toOutput(1, 3)])], ports: [out(1), out(2), out(3)] });
+  assert.deepEqual(routePlan(p, { name: "Desk", channel: 1, output: 1 }, false).ops, [
+    { method: "SetEndpointChannelMap", args: [2, [toOutput(2, 2)]] },
+  ]);
+  assert.deepEqual(routePlan(p, { name: "Lone", channel: 1, output: 3 }, false).ops, [{ method: "DeleteEndpoint", args: [3] }]);
+  assert.match(routePlan(p, { name: "Desk", channel: 2, output: 1 }, false).error, /not there/);
 });
 
-test("two subscriptions on the outputs, or one of two paths, are removed and one added", () => {
-  const two = engine("ws://a/", "A", {
-    endpoints: [sub(2, "L", [[1, { Direction: 2, Index: 1 }]]), sub(3, "R", [[1, { Direction: 2, Index: 2 }]])],
-  });
-  assert.deepEqual(
-    connectPlan(two, "New").ops.map((o) => [o.method, o.args[0] && o.args[0].IDInternal === 0 ? "new" : o.args[0]]),
-    [
-      ["DeleteEndpoint", 2],
-      ["DeleteEndpoint", 3],
-      ["AddEndpoint", "new"],
-    ],
-  );
-  const redundant = engine("ws://a/", "A", {
-    endpoints: [sub(2, "Two", stereoMap(), { RedundantSetID: 4 }), sub(3, "Two", stereoMap(), { RedundantSetID: 4 })],
-  });
-  assert.deepEqual(
-    connectPlan(redundant, "New").ops.map((o) => o.method),
-    ["DeleteEndpoint", "AddEndpoint"],
-  );
-});
-
-test("a player not read yet is not planned for", () => {
-  assert.match(connectPlan(engine("ws://a/", "A", { endpoints: null }), "S").error, /not been read yet/);
-  assert.match(disconnectPlan(engine("ws://a/", "A", { endpoints: null }), "S").error, /not been read yet/);
-});
-
-test("a connection leaves subscriptions that play on no output alone: the page cannot tell whose they are", () => {
-  // One just made with the command line's add, its map still to come, say. The engine keeps no
-  // mark of who made a subscription (its description has no field for one), so the page
-  // removes none it did not plan to.
-  const p = engine("ws://a/", "A", { endpoints: [sub(2, "Old"), sub(5, "Stray", []), sub(6, "Stray 2", [])] });
-  assert.deepEqual(
-    connectPlan(p, "New").ops.map((o) => [o.method, o.args[0]]),
-    [
-      ["SetEndpointAdaptationData", 2],
-      ["ApplyEndpointCommand", 2],
-    ],
-  );
-  const none = engine("ws://a/", "A", { endpoints: [sub(5, "Stray", [])] });
-  assert.deepEqual(
-    connectPlan(none, "New").ops.map((o) => o.method),
-    ["AddEndpoint"],
-  );
-  // One with a map on other outputs is someone's route: kept.
-  const other = engine("ws://a/", "A", { endpoints: [sub(5, "Zone 2", [[1, { Direction: 2, Index: 3 }]])] });
-  assert.deepEqual(
-    connectPlan(other, "New").ops.map((o) => o.method),
-    ["AddEndpoint"],
-  );
-});
-
-test("a connection the engine would refuse is not tried", () => {
-  assert.match(connectPlan(engine("ws://a/", "A"), "a\tb").error, /control character/);
-  assert.match(connectPlan(engine("ws://a/", "A", { ports: [out(1)] }), "S").error, /fewer than two outputs/);
-});
-
-test("disconnecting removes the player's subscriptions to that source only", () => {
+test("of two paths, the first is planned for, and a two-path subscription keeps its second path", () => {
   const p = engine("ws://a/", "A", {
-    endpoints: [sub(2, "Keep", [[1, { Direction: 2, Index: 1 }]]), sub(3, "Go", [[1, { Direction: 2, Index: 2 }]])],
+    endpoints: [sub(2, "Two", STEREO, { RedundantSetID: 4 }), sub(3, "Two", STEREO, { RedundantSetID: 4 })],
   });
-  assert.deepEqual(disconnectPlan(p, "Go").ops, [{ method: "DeleteEndpoint", args: [3] }]);
-  assert.match(disconnectPlan(p, "Other").error, /does not play/);
+  assert.deepEqual(routePlan(p, { name: "Two", channel: 1, output: 2 }, true).ops, [
+    { method: "SetEndpointChannelMap", args: [2, [toOutput(1, 1), toOutput(1, 2)]] },
+  ]);
+});
+
+test("a two-path subscription is changed and removed by its first path's ID, both paths with it", () => {
+  // The engine keeps one map for both paths, and DeleteEndpoint on the subscription's ID
+  // removes both (a second path's ID removes that path only).
+  const p = engine("ws://a/", "A", {
+    endpoints: [sub(2, "Two", [toOutput(1, 1)], { RedundantSetID: 4 }), sub(3, "Two", [toOutput(1, 1)], { RedundantSetID: 4 })],
+  });
+  assert.deepEqual(routePlan(p, { name: "Two", channel: 1, output: 1 }, false).ops, [{ method: "DeleteEndpoint", args: [2] }]);
+  assert.deepEqual(ops(routePlan(p, { name: "Other", channel: 1, output: 1 }, true)), [
+    ["AddEndpoint", "new"],
+    ["DeleteEndpoint", 2],
+  ]);
+});
+
+test("a stream whose name holds the characters the page's keys are made with keeps its own rows and routes", () => {
+  const odd = "a\u0001b\u0003c\u0000d";
+  const p = engine("ws://a/", "A", { endpoints: [sub(2, odd, [toOutput(2, 1)])] });
+  const v = buildView([p]);
+  const g = v.sends.find((d) => d.name === "Not seen").groups[0];
+  assert.equal(g.name, odd);
+  assert.deepEqual(
+    routeList(v).map((r) => r.slice(0, 2)),
+    [[`${odd} 2`, "A Speakers L"]],
+  );
+  assert.equal(g.channels[1].row.name, odd);
+});
+
+test("an engine not read yet, or being read again, is not planned for", () => {
+  const r = { name: "S", channel: 1, output: 1 };
+  assert.match(routePlan(engine("ws://a/", "A", { endpoints: null }), r, true).error, /not been read yet/);
+  assert.match(pickPlan(engine("ws://a/", "A", { endpoints: null }), 1, 1, 1).error, /not been read yet/);
+  const stale = engine("ws://a/", "A", { endpoints: [sub(2, "Old")], endpointsStale: true });
+  assert.match(routePlan(stale, r, true).error, /being read again/);
+  assert.match(pickPlan(stale, 1, 1, 1).error, /being read again/);
+});
+
+test("a route the engine would refuse is not tried", () => {
+  assert.match(routePlan(engine("ws://a/", "A"), { name: "a\tb", channel: 1, output: 1 }, true).error, /control character/);
+  assert.match(routePlan(engine("ws://a/", "A"), { name: "S", channel: 1, output: 3 }, true).error, /no such output/);
+  assert.match(routePlan(engine("ws://a/", "A"), { name: "S", channel: 0, output: 1 }, true).error, /no such channel/);
+  assert.match(routePlan(engine("ws://a/", "A"), { name: "S", channel: 65, output: 1 }, true).error, /no such channel/);
+});
+
+test("a route leaves subscriptions that play on no output alone: the page cannot tell whose they are", () => {
+  const p = engine("ws://a/", "A", { endpoints: [sub(5, "Stray", []), sub(6, "New", [])] });
+  // One to the same stream with no output yet is joined, not doubled.
+  assert.deepEqual(ops(routePlan(p, { name: "New", channel: 1, output: 1 }, true)), [["SetEndpointChannelMap", 6]]);
+  assert.deepEqual(ops(routePlan(p, { name: "Other", channel: 1, output: 1 }, true)), [["AddEndpoint", "new"]]);
+});
+
+test("an input picked for a send's channel replaces the one it carried; one past the last adds a channel", () => {
+  const p = engine("ws://a/", "A", { endpoints: [send(1, "A", [1, 2])] });
+  assert.deepEqual(pickPlan(p, 1, 2, 1).ops, [{ method: "SetEndpointChannelMap", args: [1, [fromInput(1, 1), fromInput(2, 1)]] }]);
+  assert.deepEqual(pickPlan(p, 1, 3, 2).ops, [
+    { method: "SetEndpointChannelMap", args: [1, [fromInput(1, 1), fromInput(2, 2), fromInput(3, 2)]] },
+  ]);
+  assert.deepEqual(pickPlan(p, 1, 1, 1).ops, []);
+  assert.match(pickPlan(p, 1, 4, 1).error, /no such channel/);
+  assert.match(pickPlan(p, 1, 1, 3).error, /no such input/);
+  assert.match(pickPlan(p, 9, 1, 1).error, /send is gone/);
+  const full = engine("ws://a/", "A", { endpoints: [send(1, "A", [1, 2, 1, 2, 1, 2, 1, 2])] });
+  assert.match(pickPlan(full, 1, 9, 1).error, /at most 8/);
+});
+
+test("a plan is shown once the engine's map holds the same entries, in any order", () => {
+  const eps = [sub(2, "Desk", [toOutput(2, 2), toOutput(1, 1)])];
+  const op = { method: "SetEndpointChannelMap", args: [2, [toOutput(1, 1), toOutput(2, 2)]] };
+  assert.equal(planShown(eps, [op], new Set([2])), true);
+  assert.equal(planShown(eps, [{ ...op, args: [2, [toOutput(1, 1)]] }], new Set([2])), false);
+  assert.equal(mapKey([toOutput(1, 1), toOutput(2, 2)]), mapKey([toOutput(2, 2), toOutput(1, 1)]));
 });
 
 // --- the rest
@@ -998,18 +1133,19 @@ const kitchen = (rises) =>
     rises,
   });
 
-test("a player whose stream has dropouts says so with the count, and its wire is not a clean one", () => {
+test("a route whose stream has dropouts says so with the count, and is not drawn as a clean one", () => {
   const v = buildView([kitchen(counterRises(COUNTS_1, COUNTS_2, 2000))]);
-  assert.equal(v.players[0].status.kind, "dropouts");
-  // The page has read for 2 s only: it says so, not "the last minute".
-  assert.equal(v.players[0].status.words, "Playing with dropouts · 440 in the last 2 s");
-  assert.equal(v.players[0].status.reason, "Kitchen line: 440 resyncs");
+  const routes = [...v.routes.values()].flatMap((m) => [...m.values()]);
   assert.deepEqual(
-    v.wires.map((w) => w.kind),
-    ["dropouts"],
+    routes.map((r) => r.kind),
+    ["dropouts", "dropouts"],
   );
-  // The same player with steady counts plays.
-  assert.equal(buildView([kitchen(counterRises(COUNTS_2, COUNTS_2, 2000))]).players[0].status.kind, "playing");
+  // The page has read for 2 s only: it says so, not "the last minute".
+  assert.equal(routes[0].words, "Playing with dropouts · 440 in the last 2 s");
+  assert.equal(routes[0].reason, "Kitchen line: 440 resyncs");
+  // The same stream with steady counts plays.
+  const calm = buildView([kitchen(counterRises(COUNTS_2, COUNTS_2, 2000))]);
+  assert.equal([...[...calm.routes.values()][0].values()][0].kind, "playing");
 });
 
 test("the count beside it is the last minute's, each counter in words", () => {
@@ -1056,25 +1192,33 @@ test("a name holding markup is kept as text, and the page writes no markup from 
     states: [{ id: 2, fine: 3, flags: 0, name, identity: "", lastHeard: 0, delay: 0 }],
   });
   const v = buildView([p]);
-  assert.equal(v.players[0].name, name);
-  assert.equal(v.sources[0].name, name);
+  assert.equal(v.receives[0].name, name);
+  assert.equal(v.sends.find((d) => d.name === "Not seen").groups[0].name, name);
   const { readFile } = await import("node:fs/promises");
   const source = await readFile(new URL("../page.mjs", import.meta.url), "utf8");
   assert.doesNotMatch(source, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|createContextualFragment/);
 });
 
-test("a player's endpoints being read again are not planned from", () => {
-  const p = engine("ws://a/", "A", { endpoints: [sub(2, "Old")], endpointsStale: true });
-  assert.match(connectPlan(p, "New").error, /being read again/);
-  assert.match(disconnectPlan(p, "Old").error, /being read again/);
+test("a clock in one row: its state in a word, its offset, its rank in its domain", () => {
+  const ranking = { byEngine: new Map([["ws://a/", 2]]), totals: new Map([[0, 3]]), total: 3, warnings: new Map([["ws://a/", ["two pins"]]]) };
+  const clock = { role: 2, locked: true, domain: 0, known: KNOWN.offset, offsetNs: 412 };
+  const p = { key: "ws://a/", reachable: true, clock };
+  assert.deepEqual(clockSummary(p, ranking), { state: "Follower", offset: "+412 ns", rank: "2/3", warning: "two pins" });
+  assert.equal(clockSummary({ ...p, clock: { ...clock, locked: false } }, ranking).state, "Locking");
+  // A leader's offset is no measure of anything: a dash.
+  assert.deepEqual(clockSummary({ ...p, clock: { ...clock, role: 1 } }, ranking).offset, NONE);
+  assert.equal(clockSummary({ ...p, clock: { ...clock, role: 3 } }, ranking).state, "Free-run");
+  assert.deepEqual(clockSummary({ ...p, reachable: false }, ranking), { state: NONE, offset: NONE, rank: NONE, warning: "" });
+  assert.equal(clockSummary({ ...p, key: "ws://b/", clock: { ...clock, known: 0 } }, ranking).offset, NONE);
+  assert.equal(clockSummary({ ...p, key: "ws://b/" }, ranking).rank, NONE);
 });
 
-test("subscriptions that play on no output are counted on their player, and removed only when asked", () => {
+test("subscriptions that play on no output are counted on their engine, and removed only when asked", () => {
   const p = engine("ws://a/", "A", {
-    endpoints: [sub(2, "Old"), sub(5, "Stray", []), sub(6, "Stray 2", []), sub(7, "Zone 2", [[1, { Direction: 2, Index: 3 }]])],
+    endpoints: [sub(2, "Old"), sub(5, "Stray", []), sub(6, "Stray 2", []), sub(7, "Zone 2", [toOutput(1, 3)])],
   });
   const v = buildView([p]);
-  assert.deepEqual(v.players[0].orphans, [5, 6]);
+  assert.deepEqual(v.receives[0].orphans, [5, 6]);
   // The plan removes those named that still play on no output, and nothing else.
   assert.deepEqual(orphanPlan(p, [5, 6, 2, 7]).ops, [
     { method: "DeleteEndpoint", args: [5] },
@@ -1082,7 +1226,7 @@ test("subscriptions that play on no output are counted on their player, and remo
   ]);
   const mapped = { ...p, endpoints: [sub(2, "Old"), sub(5, "Stray")] };
   assert.match(orphanPlan(mapped, [5]).error, /none of them/);
-  assert.deepEqual(buildView([engine("ws://a/", "A", { endpoints: [sub(2, "Old")] })]).players[0].orphans, []);
+  assert.deepEqual(buildView([engine("ws://a/", "A", { endpoints: [sub(2, "Old")] })]).receives[0].orphans, []);
 });
 
 // --- health, alerts and events
@@ -1247,7 +1391,7 @@ test("each enabled link is graded OK, WARN or FAIL in words", () => {
   assert.equal(links[1].detail, "1 packet lost, 2 late, missing 12 s in the last minute");
   assert.deepEqual(linkHealth({ ...peer, reachable: false }), []);
   const v = buildView([{ ...peer, isAnyway: true, endpoints: [], identity: { name: "Studio" } }]);
-  assert.deepEqual(v.players[0].links.map((l) => l.words), ["OK", "FAIL"]);
+  assert.deepEqual(v.receives[0].links.map((l) => l.words), ["OK", "FAIL"]);
 });
 
 test("alerts are listed fail first and events newest first across the engines", () => {
@@ -1345,7 +1489,7 @@ test("a device's missing members are said, not taken for an empty list", () => {
   assert.equal(v.eventsNote, "Events not reported by Old.");
   const rows = Object.fromEntries(v.clocks[0].rows.map((r) => [r.label, r.value]));
   assert.equal(rows["Path delay"], "unknown (not reported by this engine)");
-  assert.equal(buildView([{ ...now, endpoints: [] }]).alertsNote, "No alerts.");
+  assert.equal(buildView([{ ...now, endpoints: [] }]).alertsNote, "—");
   // A clock the device does not have.
   const noClock = buildView([{ ...now, endpoints: [], unsupported: ["clock"] }]);
   assert.equal(noClock.clocks[0].rows[0].value, "unknown (not reported by this device)");
@@ -1360,15 +1504,21 @@ test("a device with AnywayDevice and no AnywayEngine plays and sends; the engine
     sendStates: [{ id: 3, fine: 1, flags: 0, name: "Box out", uid: "", destination: "239.69.0.40:5004", sent: 1 }],
   });
   const v = buildView([p]);
-  assert.equal(v.players.length, 1);
-  assert.equal(v.players[0].status.kind, "playing");
-  assert.ok(v.sources.some((s) => s.name === "Box out" && s.sendOf === "Small box"));
+  assert.equal(v.receives.length, 1);
+  assert.deepEqual(
+    [...v.routes.values()].flatMap((m) => [...m.values()]).map((r) => r.kind),
+    ["playing", "playing", "playing", "playing"],
+  );
+  assert.deepEqual(
+    v.sends.find((d) => d.name === "Small box").groups.map((g) => g.name),
+    ["Inputs", "Box out"],
+  );
   // No health rows, no note that it does not report alerts or events: it has none to report.
   const labels = v.clocks[0].rows.map((r) => r.label);
   assert.ok(labels.includes("Clock"));
   assert.ok(!labels.includes("Path delay"));
-  assert.equal(v.alertsNote, "No alerts.");
-  assert.equal(v.eventsNote, "No events yet.");
+  assert.equal(v.alertsNote, "—");
+  assert.equal(v.eventsNote, "—");
 });
 
 test("each PTP domain is ranked on its own, and pins in two domains are not a collision", () => {

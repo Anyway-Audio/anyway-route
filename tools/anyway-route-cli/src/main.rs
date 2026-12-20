@@ -1866,6 +1866,11 @@ fn session(
                     .await
                     .map_err(|e| format!("cannot serve the metrics on {at}: {e}"))?;
                 let at = listener.local_addr().unwrap_or(at);
+                // AnywayEngine's MetricsURL, for a page's link: only an address a browser can
+                // reach.
+                if !at.ip().is_unspecified() {
+                    lock(&core).set_metrics_url(format!("http://{at}{}", metrics::PATH));
+                }
                 lock(&core).say(
                     clock.now().1,
                     0,
