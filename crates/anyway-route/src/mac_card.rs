@@ -149,15 +149,23 @@ struct Shared {
     commands: Mutex<Option<SyncSender<Command>>>,
     /// The card's (inputs, outputs) the engine wants.
     want: Mutex<(usize, usize)>,
-    /// Why the card stopped, or a resize it refused; `None` while it runs as asked.
+    /// Why the card stopped; `None` while it runs.
     trouble: Mutex<Option<String>>,
+    /// A resize the card refused (asked again): not fatal.
+    notice: Mutex<Option<String>>,
+    /// Counts the times the card was taken: a sink or source of an earlier run is failed.
+    generation: AtomicU64,
+    /// Why the last run stopped, for the sinks and sources of earlier runs.
+    stopped: Mutex<Option<String>>,
     stop: AtomicBool,
     next_id: AtomicU64,
 }
 
 impl Shared {
+    /// Sends to the card's thread, waiting (not holding the lock) when its channel is full.
     fn send(&self, command: Command) {
-        if let Some(tx) = lock(&self.commands).as_ref() {
+        let tx = lock(&self.commands).clone();
+        if let Some(tx) = tx {
             let _ = tx.send(command);
         }
     }
@@ -245,7 +253,8 @@ impl Card {
     /// The card's (inputs, outputs) for the patch's counts now: its inputs are the engine's
     /// outputs, its outputs the engine's inputs.
     fn wanted(&self) -> (usize, usize) {
-        ((self.outputs)().max(FEWEST), (self.inputs)().max(FEWEST))
+        let side = |n: usize| n.clamp(FEWEST, MOST_CHANNELS);
+        (side((self.outputs)()), side((self.inputs)()))
     }
 
     /// Takes the card if its threads are not running (again, after they stopped), sized as the
@@ -266,7 +275,12 @@ impl Card {
         self.shared.stop.store(false, Ordering::Relaxed);
         match (lock(&self.own))(want, self.shared.clone()) {
             Ok(started) => {
-                self.shared.say(None);
+                let why = lock(&self.shared.trouble).take();
+                if why.is_some() {
+                    *lock(&self.shared.stopped) = why;
+                }
+                *lock(&self.shared.notice) = None;
+                self.shared.generation.fetch_add(1, Ordering::Relaxed);
                 *threads = started;
                 Ok(())
             }
@@ -281,8 +295,25 @@ impl Card {
         self.shared.next_id.fetch_add(1, Ordering::Relaxed)
     }
 
-    fn trouble(&self) -> Option<String> {
+    fn generation(&self) -> u64 {
+        self.shared.generation.load(Ordering::Relaxed)
+    }
+
+    /// Why a sink or source opened in run `generation` failed: the card stopped, or it was
+    /// taken again since (that side's mixer or capture went to the stopped thread).
+    fn failed(&self, generation: u64) -> Option<String> {
+        if generation != self.generation() {
+            return Some(
+                lock(&self.shared.stopped)
+                    .clone()
+                    .unwrap_or_else(|| "the Anyway Card stopped and was taken again".to_string()),
+            );
+        }
         lock(&self.shared.trouble).clone()
+    }
+
+    fn notice(&self) -> Option<String> {
+        lock(&self.shared.notice).clone()
     }
 
     /// Opens the engine's outputs, `channels` wide, on the card.
@@ -291,6 +322,7 @@ impl Card {
             return Err(NO_OUTPUTS.to_string());
         }
         self.ensure()?;
+        let generation = self.generation();
         let (front, mixer, guard) = MixerFront::new(channels, RATE, MOST_FRAMES);
         let id = self.id();
         self.shared.send(Command::Render(Box::new(Render {
@@ -303,12 +335,14 @@ impl Card {
             front,
             card: self.clone(),
             id,
+            generation,
         })
     }
 
     /// Opens the engine's inputs, `channels` wide, on the card; with none, nothing is read.
     fn open_source(self: &Arc<Card>, channels: usize) -> Result<MacSource, String> {
         self.ensure()?;
+        let generation = self.generation();
         let id = self.id();
         let reader = (channels > 0).then(|| {
             let (writer, reader) = capture::buffer(channels, RATE, CAPTURE_FRAMES);
@@ -324,6 +358,7 @@ impl Card {
             channels,
             card: self.clone(),
             id,
+            generation,
         })
     }
 }
@@ -378,33 +413,47 @@ fn card_thread<H: CardHost>(
     let mut render: Option<Box<Render>> = None;
     let mut capture: Option<Box<Capture>> = None;
     let mut beat_at: Option<i64> = None;
-    // Hands `what` to the control thread to drop; when its channel is full (it is behind),
-    // dropped here.
-    let hand = |what: Handed<H::Io>| match handed.try_send(what) {
+    // What the control thread is to drop, held while its channel is full (it is behind); made
+    // before real time, never grown (past it, dropped here: never seen in practice).
+    let mut held: Vec<Handed<H::Io>> = Vec::with_capacity(CHANNEL_ROOM);
+    let hand = |what: Handed<H::Io>, held: &mut Vec<Handed<H::Io>>| match handed.try_send(what) {
         Ok(()) | Err(TrySendError::Disconnected(_)) => {}
+        Err(TrySendError::Full(what)) if held.len() < held.capacity() => held.push(what),
         Err(TrySendError::Full(what)) => drop(what),
     };
     while !shared.stop.load(Ordering::Relaxed) {
+        while let Some(what) = held.pop() {
+            match handed.try_send(what) {
+                Ok(()) | Err(TrySendError::Disconnected(_)) => {}
+                Err(TrySendError::Full(what)) => {
+                    held.push(what);
+                    break;
+                }
+            }
+        }
         while let Ok(command) = commands.try_recv() {
             match command {
                 Command::Render(r) => {
                     if let Some(old) = render.replace(r) {
-                        hand(Handed::Render(old));
+                        hand(Handed::Render(old), &mut held);
                     }
                 }
                 Command::Capture(c) => {
                     if let Some(old) = capture.replace(c) {
-                        hand(Handed::Capture(old));
+                        hand(Handed::Capture(old), &mut held);
                     }
                 }
                 Command::LetGoRender(id) => {
                     if render.as_ref().is_some_and(|r| r.id == id) {
-                        hand(Handed::Render(render.take().expect("looked at")));
+                        hand(Handed::Render(render.take().expect("looked at")), &mut held);
                     }
                 }
                 Command::LetGoCapture(id) => {
                     if capture.as_ref().is_some_and(|c| c.id == id) {
-                        hand(Handed::Capture(capture.take().expect("looked at")));
+                        hand(
+                            Handed::Capture(capture.take().expect("looked at")),
+                            &mut held,
+                        );
                     }
                 }
             }
@@ -453,7 +502,6 @@ fn control_thread<H: CardHost>(
     };
     let mut stale: Option<H::Io> = None;
     let mut retry_at: Option<Instant> = None;
-    let mut refused = false;
     while !shared.stop.load(Ordering::Relaxed) {
         while let Ok(what) = handed.try_recv() {
             match what {
@@ -469,7 +517,9 @@ fn control_thread<H: CardHost>(
                     }
                 }
                 Reattached::Busy(pid) => {
-                    shared.say(Some(own_words(&OwnError::owned(pid))));
+                    if !shared.stop.load(Ordering::Relaxed) {
+                        shared.say(Some(own_words(&OwnError::owned(pid))));
+                    }
                     break;
                 }
                 // Not reachable for now (Core Audio restarting): tried again next time.
@@ -482,19 +532,15 @@ fn control_thread<H: CardHost>(
                 Ok(()) => {
                     asked = want;
                     retry_at = None;
-                    if refused {
-                        refused = false;
-                        shared.say(None);
-                    }
+                    *lock(&shared.notice) = None;
                 }
                 Err(e) => {
-                    refused = true;
                     retry_at = Some(Instant::now() + RESIZE_RETRY);
-                    shared.say(Some(format!(
+                    *lock(&shared.notice) = Some(format!(
                         "the Anyway Card was not resized to {} inputs and {} outputs: {e}; \
                          asked again each second",
                         want.0, want.1
-                    )));
+                    ));
                 }
             }
         }
@@ -604,6 +650,7 @@ pub struct MacSink {
     front: MixerFront,
     card: Arc<Card>,
     id: u64,
+    generation: u64,
 }
 
 impl Sink for MacSink {
@@ -623,7 +670,10 @@ impl Sink for MacSink {
         self.front.collect();
     }
     fn failed(&self) -> Option<String> {
-        self.card.trouble()
+        self.card.failed(self.generation)
+    }
+    fn notice(&self) -> Option<String> {
+        self.card.notice()
     }
     fn feeds(&self) -> usize {
         self.front.feeds()
@@ -642,6 +692,7 @@ pub struct MacSource {
     channels: usize,
     card: Arc<Card>,
     id: u64,
+    generation: u64,
 }
 
 impl SoundSource for MacSource {
@@ -649,7 +700,7 @@ impl SoundSource for MacSource {
         self.channels
     }
     fn failed(&self) -> Option<String> {
-        self.card.trouble()
+        self.card.failed(self.generation)
     }
     fn packet_source(&mut self, pick: &[u16]) -> Result<Box<dyn SendFeed>, String> {
         let Some(reader) = &self.reader else {
@@ -942,7 +993,9 @@ mod tests {
         handle.refuse_resizes(Some(anyway_card_bridge::CardError::Refused("busy".into())));
         outputs.store(4, Ordering::Relaxed);
         let second = open().unwrap();
-        wait_for(|| second.failed().is_some_and(|t| t.contains("not resized")));
+        wait_for(|| second.notice().is_some_and(|t| t.contains("not resized")));
+        // Not fatal: the engine keeps the sink.
+        assert!(second.failed().is_none());
         let tries = handle
             .resizes_asked()
             .iter()
@@ -952,7 +1005,7 @@ mod tests {
 
         handle.refuse_resizes(None);
         wait_for(|| handle.channels() == (4, 2));
-        wait_for(|| second.failed().is_none());
+        wait_for(|| second.notice().is_none());
         assert!(
             handle
                 .resizes_asked()
@@ -1016,6 +1069,32 @@ mod tests {
         let again = open().unwrap();
         assert!(again.failed().is_none());
         drop((sink, again));
+    }
+
+    #[test]
+    fn a_side_opened_before_the_card_stopped_stays_failed_when_the_other_reopens() {
+        let (first, _h1) = FakeHost::new();
+        let (second, _h2) = FakeHost::new();
+        let watch = Arc::new(Watch::default());
+        let card = watched(
+            Arc::new(std::sync::atomic::AtomicUsize::new(2)),
+            vec![(first, watch.clone()), (second, Arc::default())],
+        );
+        let mut open_sink = sink_opener(card.clone());
+        let mut open_source = source_opener(card.clone());
+        let sink = open_sink().unwrap();
+        let source = open_source().unwrap();
+        watch.panic.store(true, Ordering::Relaxed);
+        wait_for(|| sink.failed().is_some() && source.failed().is_some());
+
+        // The sink side reopens first: the card runs again, but the old source's capture went
+        // to the stopped thread, so it still says so (and is reopened by the engine).
+        let new_sink = open_sink().unwrap();
+        assert!(new_sink.failed().is_none());
+        assert!(source.failed().is_some_and(|t| t.contains("stopped")));
+        let new_source = open_source().unwrap();
+        assert!(new_source.failed().is_none());
+        drop((sink, source, new_sink, new_source));
     }
 
     #[test]

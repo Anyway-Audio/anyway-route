@@ -150,11 +150,12 @@ jobs:
           git -C "$src" fetch --quiet --depth 1 https://github.com/Anyway-Audio/anyway-stream "refs/tags/${tag}:refs/tags/${tag}"
           [ "$(git -C "$src" rev-parse "${tag}^{commit}")" = "$commit" ] || { echo "::error::Anyway Stream's $tag no longer names $commit"; exit 1; }
           git -C "$src" checkout --quiet "$commit"
-          # Stream's build.sh runs a plain cargo build: check first that its Cargo.lock is
-          # complete, and after that the build did not change it.
-          cargo fetch --locked --manifest-path "$src/Cargo.toml"
+          # Stream's build.sh runs a plain cargo build in macos-driver (a workspace of its own,
+          # with its own Cargo.lock): check first that its lock is complete, and after that the
+          # build changed nothing tracked.
+          cargo fetch --locked --manifest-path "$src/macos-driver/Cargo.toml"
           (cd "$src/macos-driver" && sh build.sh)
-          git -C "$src" diff --exit-code -- Cargo.lock
+          [ -z "$(git -C "$src" status --porcelain --untracked-files=no)" ] || { git -C "$src" status --porcelain; echo "::error::building the driver changed Anyway Stream's tracked files"; exit 1; }
           codesign --verify --strict --verbose=2 "$src/macos-driver/build/Anyway.driver"
           mkdir -p out
           # COPYFILE_DISABLE: no macOS ._ files in the archive.
