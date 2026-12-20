@@ -21,7 +21,7 @@ listed at its end.
   archives; not published yet.
 - **A static musl program for Alpine, containers and small boards**, x86-64 and arm64:
   `anyway-route-<version>-<arch>-unknown-linux-musl.tar.gz`, with no library to install and no
-  virtual sound card (9.8 MB). **Changed:** `scripts/install.sh` installs it on a musl system,
+  virtual sound card (9.8 MB on x86-64, 8.7 MB on arm64). **Changed:** `scripts/install.sh` installs it on a musl system,
   where it stopped before. See docs/packaging/musl.md.
 
 ## 0.1.0-alpha.3 (2026-12-20)

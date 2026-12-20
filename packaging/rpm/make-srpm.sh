@@ -23,10 +23,13 @@ trap 'rm -rf "$top"' EXIT
 mkdir -p "$top/SOURCES" "$top/SPECS" "$out"
 git -C "$repo" archive --format=tar.gz --prefix="anyway-route-$version/" \
   -o "$top/SOURCES/anyway-route-$version.tar.gz" HEAD
+# The %changelog entry names this release (the spec's own names the one it was written for).
+rpm_version=$(printf '%s' "$version" | tr - '~')
 {
   echo "%global upstream_version $version"
-  cat "$here/anyway-route.spec"
+  sed "s/^\(\* .* - \)[^ ]*-1\$/\1$rpm_version-1/" "$here/anyway-route.spec"
 } >"$top/SPECS/anyway-route.spec"
+grep -q "^\* .* - $rpm_version-1\$" "$top/SPECS/anyway-route.spec"
 out=$(cd "$out" && pwd)
 rpmbuild -bs --define "_topdir $top" --define "_srcrpmdir $out" "$top/SPECS/anyway-route.spec"
 ls -l "$out"/anyway-route-*.src.rpm

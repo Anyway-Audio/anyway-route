@@ -22,10 +22,10 @@ archives (the program, LICENSE, README, CHANGELOG, the notices, `dist/`).
   address it prints.
 - **Stripped** (the gnu archives are not): for a board's storage.
 
-**Size** (x86_64, 0.1.0-alpha.2's source, built here in Alpine 3.23 with Rust 1.100.1): the
-program 12,360,680 bytes as linked, **9,828,520 bytes stripped** (the archive's), 4,353,016
-bytes the `.tar.gz`. Each release run prints the size of both architectures' programs in its
-job summary.
+**Size** (stripped, as in the archive): **9,832,616 bytes on x86_64, 8,656,440 bytes on
+aarch64** (0.1.0-alpha.3's source, the release workflow's dry run, Rust stable). Before
+stripping, about 12.4 MB on x86_64; the x86_64 `.tar.gz` is about 4.4 MB. Each release run
+prints both architectures' sizes in its job summary.
 
 `scripts/install.sh` picks the musl archive on a musl system (Alpine: musl's loader
 `/lib/ld-musl-*.so.1`, or `ldd` saying musl), with `--card null` unless another is asked
