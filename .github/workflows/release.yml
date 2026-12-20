@@ -28,8 +28,8 @@
 #
 # Only the `release` job can write, and only to this repository's contents
 # (the release and its files), and only on a tag push. The only secrets read are the macOS
-# signing ones (docs/packaging/macos-signing.md), by the macOS build, on a tag push or a run
-# by hand, never on a pull request; with none, the Mac files are unsigned and the package is
+# signing ones (docs/packaging/macos-signing.md), by the macOS build (and, as true or false
+# only, by the version job), on a tag push or a run by hand, never on a pull request; with none, the Mac files are unsigned and the package is
 # not released. No build cache: a release is built from nothing.
 name: Release
 
@@ -73,22 +73,15 @@ jobs:
           persist-credentials: false
       # Which macOS signing secrets this run can read: names and true or false only.
       - name: macOS signing secrets present
+        if: github.event_name != 'pull_request'
         env:
           A: ${{ secrets.MACOS_CERTIFICATES_P12 != '' }}
           B: ${{ secrets.MACOS_CERTIFICATES_PASSWORD != '' }}
           C: ${{ secrets.APPLE_API_KEY_P8 != '' }}
           D: ${{ secrets.APPLE_API_KEY_ID != '' }}
           E: ${{ secrets.APPLE_API_ISSUER_ID != '' }}
-          P12: ${{ secrets.MACOS_CERTIFICATES_P12 }}
-          P12_PASSWORD: ${{ secrets.MACOS_CERTIFICATES_PASSWORD }}
-          API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
-          API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
         run: |
-          echo "expression: P12=$A PASSWORD=$B P8=$C KEY_ID=$D ISSUER_ID=$E"
-          for n in P12 P12_PASSWORD API_KEY_P8 API_KEY_ID API_ISSUER_ID; do
-            eval "v=\${$n}"; [ -n "$v" ] && echo "$n: set" || echo "$n: empty"
-          done
+          echo "set: P12=$A PASSWORD=$B P8=$C KEY_ID=$D ISSUER_ID=$E"
       - name: Read the version; on a tag, check the tag against it
         id: v
         env:
@@ -196,7 +189,8 @@ jobs:
       - name: macOS signing keychain
         id: mac-sign
         # Whether the secrets are there is decided here, in the shell, by their lengths (never
-        # their values): a step skipped with no secrets, a notice naming the missing ones.
+        # their values): with any missing, it ends with a notice naming them and the signing
+        # steps after it skip (they need its outputs).
         if: runner.os == 'macOS' && github.event_name != 'pull_request'
         env:
           P12: ${{ secrets.MACOS_CERTIFICATES_P12 }}
