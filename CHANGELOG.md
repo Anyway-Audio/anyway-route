@@ -9,6 +9,37 @@ listed at its end.
 
 ## Unreleased
 
+### Added (a virtual sound card, its channel counts set by a person)
+
+- **`anyway-route run --card virtual`**: the engine's outputs and inputs are a virtual sound
+  card's, not a device's. Programs on the machine play into its inputs (what the engine sends)
+  and record from its outputs (what it plays); a person sets how many of each, 0 to 64 (2 and 2
+  to start), in the device view of the routing page or over AES70. On Linux it is PipeWire's
+  (the build with the `pipewire` feature); `--card null` is a card in the engine only, heard by
+  nothing, for a machine with no sound at all (a headless Pi). `--card device` (the default)
+  goes back to the sound device. The choice is kept in the patch.
+- **Patch file version 4,** written only by a patch with a card: one table, `[card]`, with the
+  kind and the two counts. A patch without one is still written as version 3, byte for byte as
+  before. A version 3 Anyway Route refuses a version 4 file; the first version 4 save keeps the
+  version 3 bytes as `patch.toml.v3`, and `--card device` writes version 3 again (see
+  docs/patch-file.md).
+- **AES70: AddPort and DeletePort** on the transport object, with capability bit 17 (the
+  register's new `SETTABLE_PORTS`) while the engine runs a virtual card; Administer. On the
+  hardware the outputs and inputs are fixed: InvalidRequest. A channel taken away keeps its name
+  in the patch, and a route on it is kept, missing (said in the history and on the page), until
+  the channel is back.
+- **The device view** of the routing page: an engine with a virtual card has a count for its
+  Inputs and its Outputs; one on its hardware says the count, "(hardware)". A send's pick of
+  inputs is made there, one select a channel, and a new send is made there (its name, how many
+  channels, the first input).
+
+### Changed (the routing page's matrix)
+
+- **The matrix's columns are outputs only.** A send's channels are no longer Receive columns,
+  an engine's inputs are no longer Send rows, and there is no "+" column: a send appears once,
+  as its stream's Send rows, and its channels are picked in the device view. An engine that
+  sends nothing says "no sends".
+
 ### Added (every Dante device on the page)
 
 - **Every Dante device on the network is listed, by its name,** not only those sending an

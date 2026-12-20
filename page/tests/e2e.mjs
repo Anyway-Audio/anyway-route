@@ -28,7 +28,7 @@ import net from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
-import { Peer, inputRowKey, normalUrl, outputColKey, portsOf, sendColKey, sendsOf, subscriptionsOf } from "../page.mjs";
+import { Peer, normalUrl, outputColKey, portsOf, sendsOf, subscriptionsOf } from "../page.mjs";
 
 const CHROME = process.env.CHROME;
 const FIREFOX = process.env.FIREFOX;
@@ -554,11 +554,13 @@ async function main() {
   });
   ok(shown, `the page shows the route on: ${shown.label}`);
 
-  // 5. An input to a send's channel, and a channel added.
-  await click(browser, await cellAt(browser, inputRowKey(keyA, 2), sendColKey(keyA, 1, 1)));
-  ok(await until("A's send carries input 2 twice", () => sendOf(ca, 1) === "2,2"), "click: Studio desk's channel 1 now carries input 2 (AES70)");
-  await click(browser, await cellAt(browser, inputRowKey(keyA, 1), sendColKey(keyA, 1, 3)));
-  ok(await until("A's send has three channels", () => sendOf(ca, 1) === "2,2,1"), "click on +: Studio desk gets a third channel, input 1 (AES70)");
+  // 5. The matrix's columns are outputs only: no send's channels, no "+", no input rows.
+  const axes = await browser.evaluate(`(() => ({
+    plus: [...document.querySelectorAll('#matrix th.ch')].filter((t) => t.textContent.trim() === '+').length,
+    notOutputs: [...document.querySelectorAll('#matrix th.ch')].filter((t) => !(t.dataset.col || '').startsWith('o')).length,
+    inputRows: [...document.querySelectorAll('#matrix tr.group .fold-name')].filter((e) => e.textContent === 'Inputs').length,
+  }))()`);
+  ok(axes.plus === 0 && axes.notOutputs === 0 && axes.inputRows === 0, `the matrix: outputs as columns only, no "+", no inputs as rows (${JSON.stringify(axes)})`);
 
   // 6. The keyboard: a crosspoint is a button.
   await browser.evaluate(`(() => { ${HELPERS}; __cell('Lounge record 1', ${JSON.stringify(outputColKey(keyB, 2))}).focus(); })()`);
@@ -578,7 +580,7 @@ async function main() {
     const again = [...document.querySelectorAll('#matrix tr.group .fold-name')].map((e) => e.textContent);
     return { hidden: !rows.includes('Studio desk'), dots, back: again.includes('Studio desk') };
   })()`);
-  ok(fold.hidden && fold.dots >= 2 && fold.back, `a folded device hides its streams, shows a dot per column with a route (${fold.dots}), and unfolds`);
+  ok(fold.hidden && fold.dots >= 1 && fold.back, `a folded device hides its streams, shows a dot per column with a route (${fold.dots}), and unfolds`);
 
   // 8. Clocks: one row each.
   const clocks = await browser.evaluate(`document.querySelectorAll('#clocks tbody tr.clock').length`);
@@ -609,6 +611,14 @@ async function main() {
   await setField('#device input[data-edit="send-name"][data-id="1"]', "Studio mics");
   await confirmYes();
   ok(await until("A's send renamed", () => sendsOf(ca.snapshot()).find((x) => x.id === 1)?.name === "Studio mics"), "a send is renamed, once asked (SetEndpointUserLabel)");
+  // A send's pick of inputs, in the device view: channel 1 carries input 2, then a third channel.
+  await until("the send's pick drawn", () => browser.evaluate(`Boolean(document.querySelector('#device select[data-edit="send-pick"][data-id="1"][data-k="1"]'))`));
+  await setField('#device select[data-edit="send-pick"][data-id="1"][data-k="1"]', "2");
+  ok(await until("A's send carries input 2 twice", () => sendOf(ca, 1) === "2,2"), "the device view: Studio mics' channel 1 now carries input 2 (SetEndpointChannelMap)");
+  await until("the pick drawn anew", () => browser.evaluate(`document.querySelector('#device select[data-edit="send-pick"][data-id="1"][data-k="1"]')?.value === '2'`));
+  await setField('#device select[data-edit="send-ch"][data-id="1"]', "3");
+  await confirmYes();
+  ok(await until("A's send has three channels", () => sendOf(ca, 1) === "2,2,1"), "more channels, once asked: the third carries the input after the last (SetEndpointChannelMap)");
   // A subscription's label.
   const subId = subscriptionsOf(ca.snapshot())[0].id;
   await setField(`#device input[data-edit="sub-label"][data-id="${subId}"]`, "Monitor");
@@ -702,8 +712,8 @@ async function main() {
     "the output's name is the matrix's column header",
   );
   ok(
-    await until("the matrix row renamed", () => browser.evaluate(`[...document.querySelectorAll('#matrix th.rh .label')].some((t) => t.textContent === 'Mic')`)),
-    "the input's name is the matrix's row header",
+    await browser.evaluate(`![...document.querySelectorAll('#matrix th.rh .label')].some((t) => t.textContent === 'Mic')`),
+    "an input is no matrix row (a send's pick is made in the device view)",
   );
 
   // 8b. Clear: alerts are acknowledged, not dropped; events are cut off, not deleted.
@@ -870,8 +880,8 @@ async function bareEngines(browser) {
   );
   const bareRows = desk.rows.filter(([n]) => n === "Engine D" || n === "Engine E");
   ok(
-    bareRows.length === 2 && bareRows.every(([, h, d]) => h.startsWith("#device=engine") && d === "no inputs"),
-    `desktop: the engines with no sound device are Send devices, linked, saying "no inputs" (${JSON.stringify(bareRows)})`,
+    bareRows.length === 2 && bareRows.every(([, h, d]) => h.startsWith("#device=engine") && d === "no sends"),
+    `desktop: the engines with no sound device are Send devices, linked, saying "no sends" (${JSON.stringify(bareRows)})`,
   );
   ok(desk.rows.some(([n, h]) => n === "Engine F" && h === href(keyF)) && desk.groups.includes("Garage feed"), "desktop: the sender and its stream are listed");
   ok(
@@ -960,9 +970,129 @@ async function bareEngines(browser) {
   cf.close();
 }
 
+// --- an engine with a virtual sound card
+
+/**
+ * An engine with the null virtual card (`--card null`: what a Pi with no sound card runs) and
+ * an engine with a sound device that sends, as an AVIO would: the card's counts are set in its
+ * device view (4 in, 4 out), an output is named, the sender is routed to it, a send is made of
+ * inputs 1 and 2, and the outputs are lowered past the route, which is kept, missing.
+ */
+async function virtualCard(browser) {
+  const gWeb = await freePort();
+  const allow = ["--allow-page", `http://127.0.0.1:${gWeb}`];
+  const G = await startEngine("G", ["--page", PAGE, "--card", "null"], gWeb, { sound: false });
+  const H = await startEngine("H", allow);
+  const cg = await checker(G);
+  const ch = await checker(H);
+  await ch.call("SetEndpointUserLabel", [1, "AVIO test"]);
+  const keyG = normalUrl(`ws://127.0.0.1:${G.web}/`);
+  const keyH = normalUrl(H.ws);
+  const outG = (i) => outputColKey(keyG, i);
+  const href = (k) => `#device=${encodeURIComponent(`engine:${k}`)}`;
+  const setField = (sel, value) =>
+    browser.evaluate(`(() => { const i = document.querySelector(${JSON.stringify(sel)}); i.value = ${JSON.stringify(value)}; i.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  const confirmYes = () =>
+    until("the question", () => browser.evaluate(`document.getElementById('confirm').open ? (document.getElementById('confirm-yes').click(), true) : false`));
+  const counts = (c) => {
+    const p = portsOf(c.snapshot());
+    return `${p.inputs.length} in, ${p.outputs.length} out`;
+  };
+  await viewport(browser, false);
+  await browser.navigate(`http://127.0.0.1:${G.web}/?engine=${encodeURIComponent(H.ws)}${href(keyG)}`);
+  ok(await until("G starts 2 in, 2 out", () => counts(cg) === "2 in, 2 out"), `a virtual card starts with 2 inputs and 2 outputs (${counts(cg)})`);
+
+  // The counts: a select each, in the device view; the hardware engine's are fixed.
+  await until("G's count selects", () =>
+    browser.evaluate(`Boolean(document.querySelector('#device select[data-edit="port-count"][data-dir="out"]')) && Boolean(document.querySelector('#device select[data-edit="port-count"][data-dir="in"]'))`),
+  );
+  await setField('#device select[data-edit="port-count"][data-dir="out"]', "4");
+  ok(await until("G has 4 outputs", () => portsOf(cg.snapshot()).outputs.length === 4), "4 outputs set in the device view (AddPort)");
+  await until("the outputs drawn", () => browser.evaluate(`document.querySelector('#device select[data-edit="port-count"][data-dir="out"]')?.value === '4'`));
+  await setField('#device select[data-edit="port-count"][data-dir="in"]', "4");
+  ok(await until("G has 4 in, 4 out", () => counts(cg) === "4 in, 4 out"), `4 inputs too (${counts(cg)})`);
+  const patchG = () => readFileSync(join(temp, "G", "patch.toml"), "utf8");
+  ok(/^version = 4$/m.test(patchG()) && /\[card\]\s*kind = "null"\s*outputs = 4\s*inputs = 4/.test(patchG()), "the counts are kept in the patch file ([card], version 4)");
+  // A name.
+  await until("output 3's name field", () => browser.evaluate(`Boolean(document.querySelector('#device input[data-edit="port-name"][data-dir="out"][data-id="3"]'))`));
+  await setField('#device input[data-edit="port-name"][data-dir="out"][data-id="3"]', "Monitor 3");
+  ok(await until("G's output 3 named", () => portsOf(cg.snapshot()).outputs.find((o) => o.index === 3)?.name === "Monitor 3"), "output 3 is named Monitor 3 (SetPortName)");
+
+  // The sender to output 3, on the matrix.
+  await browser.evaluate(`location.hash = ''`);
+  await until("the matrix", () => browser.evaluate(`!document.getElementById('overview').hidden`));
+  await until("the sender's row", () => browser.evaluate(`[...document.querySelectorAll('#matrix tr.group .fold-name')].some((e) => e.textContent === 'AVIO test')`), 20000);
+  await click(browser, await cellAt(browser, "AVIO test 1", outG(3)));
+  ok(await until("G plays AVIO test 1 on output 3", () => same(routesOf(cg), ["AVIO test: 1>3"])), "the AVIO-like sender is routed to Monitor 3 (AddEndpoint)");
+
+  // A new send of inputs 1 and 2, in the device view.
+  await browser.evaluate(`location.hash = ${JSON.stringify(href(keyG))}`);
+  await until("the new send form", () => browser.evaluate(`Boolean(document.querySelector('#device button[data-edit="new-send"]'))`));
+  await setField('#device input[data-edit="new-send-name"]', "Desk 1-2");
+  await setField('#device select[data-edit="new-send-ch"]', "2");
+  await setField('#device select[data-edit="new-send-from"]', "1");
+  await browser.evaluate(`document.querySelector('#device button[data-edit="new-send"]').click()`);
+  const made = await until("G sends Desk 1-2", () => sendsOf(cg.snapshot()).find((x) => x.name === "Desk 1-2"));
+  ok(made && made.inputs.join(",") === "1,2", `a send is made of inputs 1 and 2 (AddEndpoint, direction Output): ${made && made.inputs.join(",")}`);
+  ok(
+    await until("the send listed once", () =>
+      browser.evaluate(`[...document.querySelectorAll('#device table.grid input[data-edit="send-name"]')].filter((i) => i.value === 'Desk 1-2').length === 1`),
+    ),
+    "the new send is listed in the device view",
+  );
+  await sleep(1500);
+  if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-virtual-device.png`));
+
+  // Fewer outputs: the route on output 3 is kept, missing.
+  await setField('#device select[data-edit="port-count"][data-dir="out"]', "2");
+  await confirmYes();
+  ok(await until("G has 2 outputs", () => portsOf(cg.snapshot()).outputs.length === 2), "2 outputs, once asked (DeletePort)");
+  ok(same(routesOf(cg), ["AVIO test: 1>3"]), `the route on output 3 is kept (${routesOf(cg).join("; ")})`);
+  ok(patchG().includes("Monitor 3"), "output 3's name is kept in the patch file");
+  ok(
+    await until("said missing", () => browser.evaluate(`document.getElementById('device').innerText.includes('1 → Out 3 (missing)')`)),
+    "the device view says the route is missing",
+  );
+  ok(
+    await until("said in the history", () => (cg.snapshot().history ?? []).some((h) => /kept in the patch, missing/.test(h.line))),
+    "the engine's history says the route is kept, missing",
+  );
+  // Back to 3: the route is back, on Monitor 3.
+  await until("the outputs drawn", () => browser.evaluate(`document.querySelector('#device select[data-edit="port-count"][data-dir="out"]')?.value === '2'`));
+  await setField('#device select[data-edit="port-count"][data-dir="out"]', "3");
+  ok(
+    await until("output 3 back", () => portsOf(cg.snapshot()).outputs.find((o) => o.index === 3)?.name === "Monitor 3"),
+    "output 3 comes back with its name (AddPort)",
+  );
+  ok(
+    await until("the route is no longer missing", () => browser.evaluate(`document.getElementById('device').innerText.includes('1 → Monitor 3')`)),
+    "and the route on it is back",
+  );
+
+  // The hardware engine: its counts are fixed, said so; no select.
+  await browser.evaluate(`location.hash = ${JSON.stringify(href(keyH))}`);
+  const hw = await until("H's device view", () =>
+    browser.evaluate(`(() => { const d = document.getElementById('device'); if (d.hidden || !d.querySelector('.crumb')?.textContent.includes('Engine H')) return null; return { selects: d.querySelectorAll('select[data-edit="port-count"]').length, text: d.innerText }; })()`),
+  );
+  ok(hw.selects === 0 && /\(hardware\)/.test(hw.text), "a hardware engine's counts are fixed and said so (hardware)");
+  ok(
+    (await cg.call("AddPort", ["", 2]).then(() => "added", (e) => String(e && e.message))) === "added" &&
+      (await ch.call("AddPort", ["", 2]).then(() => "added", (e) => String(e && e.message))) !== "added",
+    "over AES70: the virtual card takes AddPort, the hardware engine refuses it",
+  );
+  await browser.evaluate(`location.hash = ''`);
+  await until("the matrix again", () => browser.evaluate(`!document.getElementById('overview').hidden`));
+  await sleep(1000);
+  if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-virtual.png`));
+  ok(browser.errors.length === 0, `no script errors in the page${browser.errors.length ? `: ${browser.errors.join("; ")}` : ""}`);
+  cg.close();
+  ch.close();
+}
+
 try {
   const browser = await main();
   await bareEngines(browser);
+  await virtualCard(browser);
   browser.close();
 } catch (e) {
   failures += 1;

@@ -63,9 +63,19 @@ Past 1 MiB the file is renamed
 with `.1` added (`patch.log.1`, replacing an older one) and a new one is started. A log that
 cannot be written is said once in the history; the engine carries on without it.
 
-**Versions.** This is version 3. Version 3 adds one field, `clock_role`, which a person chooses
-and must not lose: an Anyway Route that knows only version 2 would read past it and drop it at
-its next save, so it raised the version (see Frozen), and such a program refuses the file instead.
+**Versions.** This is version 3, or version 4 for an engine with a virtual sound card. Version 3
+adds one field, `clock_role`, which a person chooses and must not lose: an Anyway Route that
+knows only version 2 would read past it and drop it at its next save, so it raised the version
+(see Frozen), and such a program refuses the file instead.
+
+Version 4 is version 3 with one table added, `[card]` (below): that the engine's outputs and
+inputs are a virtual sound card's, and how many of each a person set. It is written only by a
+patch that has a card, so an engine on its hardware still writes version 3, byte for byte as
+before, and an older Anyway Route still reads it. A patch with a card is written as version 4,
+which a version 3 Anyway Route refuses rather than drop the card and its counts. The first time
+a version 3 file is saved as version 4, its exact bytes are kept once as `patch.toml.v3`, as the
+`.v1` and `.v2` copies are. A `[card]` table in a version 3 (or older) file is a field that
+version does not have, read past.
 
 An older file is read as it is, with every field it had unchanged, and the next save writes it as
 version 3. A version 1 file (receiving only) has no inputs and no sends; a version 1 or 2 file
@@ -75,7 +85,7 @@ and, once, writes its exact bytes to `patch.toml.v1` or `patch.toml.v2` (by the 
 beside it, through a temporary file, so the copy is whole or absent. Anything already at that
 path is never touched, and the history says the bytes were not copied; if the copy cannot be
 written the save fails and `patch.toml` is left as it was. A migrated file is not given a send:
-only a patch file made for the first time gets the default send. A file with a version above 3
+only a patch file made for the first time gets the default send. A file with a version above 4
 is refused.
 
 **Going back to an older Anyway Route.** An Anyway Route that knows only version 2 (0.1.0-beta and
@@ -86,7 +96,13 @@ changed since (the clock role, and any change to subscriptions or sends) is lost
 Route that knows only version 1 cannot read version 2 or 3 either: copy `patch.toml.v1` back
 the same way, losing every send as well.
 
-A field this Anyway Route does not know, in a version 3 file, is read past and dropped at the next
+**Going back from version 4.** An Anyway Route that knows only version 3 (0.1.0-alpha.2 and
+earlier) cannot read a version 4 file. Either run this one once with `--card device` (the card
+is dropped, the engine goes back to its sound device, and the next save writes version 3, with
+every output and input name the card had), or stop it and copy `patch.toml.v3` over
+`patch.toml`, losing whatever changed since.
+
+A field this Anyway Route does not know, in a version 3 or 4 file, is read past and dropped at the next
 save. That is why a field that may not be dropped raises `version` (see Frozen).
 
 **A damaged file.** If the file cannot be read for damage (it cannot be read from the disk, is
@@ -148,6 +164,13 @@ Anyway Route's own tests hold both to that (see Tests below). Frozen means this,
 refuses a file: in a version 3 file, a `clock_role` that is not `auto`, `primary` or `backup`.
 Everything else is as version 2.
 
+*Version 4* is version 3 with one table added, `[card]` (see below), and the rules that refuse a
+version 4 file for it: a `kind` that is not `virtual` or `null`, a count above 64 or above the
+names its `outputs` or `inputs` hold, or a key the table does not have. Every version 3 rule
+stands as it was, in both versions: none is loosened or tightened. A version 4 file is written
+only for a patch with a card; one without is written as version 3. Version 4 is frozen from the
+release that first writes it.
+
 *What never changes in version 2:*
 
 - The name, type, meaning and unit of every field in the tables below, and which of them may
@@ -199,9 +222,10 @@ load); the files `patch.log`, `patch.toml.lock` and `patch.toml.damaged`; and th
 AES70 face, which has its own rules in [aes70.md](aes70.md).
 
 *Tests.* `crates/anyway-route-core/tests/patch_file_golden.rs` pins, byte for byte (the goldens, in
-`tests/golden/v3/`, the only files a person regenerates), what a save
-writes for a new patch, a patch using every field, a pinned clock role, and a migrated version 1
-and version 2 file; loads every fixture of every version (a version 1 or 2 fixture is loaded and
+`tests/golden/v3/` and `tests/golden/v4/`, the only files a person regenerates), what a save
+writes for a new patch, a patch using every field, a pinned clock role, a migrated version 1
+and version 2 file, and a virtual card (version 4; a patch without one is still written as
+version 3); loads every fixture of every version (a version 1 or 2 fixture is loaded and
 migrated); and checks each golden round-trips byte for byte. The migrations from version 1 and
 2, the `.v1` and `.v2` copies and the way back are tested in `store.rs`. The parser
 `Patch::parse_file` is fed hostile input (oversize, deep, duplicate keys, huge arrays,
@@ -212,7 +236,7 @@ which CI runs for 60 s on a seed corpus made from the fixtures.
 
 | Field | Meaning |
 |---|---|
-| `version` | File format version. This is 3. A larger number is refused; 1 and 2 are migrated (see Versions). |
+| `version` | File format version: 3, or 4 when the patch has a `[card]`. A larger number is refused; 1 and 2 are migrated (see Versions). |
 | `name` | The engine's name, shown by the AES70 device manager. |
 | `device` | Part of the sound device's name. Left out means the default output. `anyway-route run` without `--device` opens this one; with a `--device` that differs, it opens that one and saves it here, with a history line. |
 | `outputs` | One name per output of the device, fixed when the device was first chosen. Empty in a patch made while there was no sound device (an engine with none runs headless: the page and control work, nothing is played): the first device opened later gives it its outputs, once, and they are saved. A patch that already has outputs keeps them, and a pinned patch is never changed. |
@@ -221,6 +245,26 @@ which CI runs for 60 s on a seed corpus made from the fixtures.
 | `default_send_decided` | Whether the default send has been settled (see The default send). A file without it reads as `true`. |
 | `last_id` | The highest ID ever used, by a subscription's endpoint or by a send. New IDs start above it, so an ID is never reused, and a send's `id` is never a subscription's. If it is missing or too low, Anyway Route raises it to the highest ID in the file. |
 | `clock_role` | New in version 3. The engine's clock role: `auto` (by its true quality, priority1 250; the default, and not written), `primary` (pinned, priority1 1: leads whenever it runs) or `backup` (pinned, priority1 2: leads when the primary is gone). Set from the routing page or over AES70 (SetClockSettings). A version 3 file without it is `auto`; any other value refuses the file. A version 1 or 2 file is `auto`, whatever it holds (see Versions). An Anyway Route that knows only version 2 refuses a version 3 file rather than drop the role. |
+
+## `[card]` (version 4)
+
+The engine's outputs and inputs are a virtual sound card's: programs on the machine play into
+its inputs (what the engine sends) and record from its outputs (what it plays), and a person
+sets how many of each, 0 to 64, from the device view of the routing page or over AES70
+(AddPort and DeletePort; see [aes70.md](aes70.md)). Without the table the outputs and inputs
+are the sound device's, fixed (`anyway-route run --card device`, the default).
+
+| Field | Meaning |
+|---|---|
+| `kind` | `virtual`: the system's own virtual sound card (PipeWire on Linux), seen in the machine's sound settings. `null`: a card in the engine only, heard by nothing, for a machine with no sound at all (a headless Pi); what it is sent is silence. Set by `anyway-route run --card virtual` or `--card null`. |
+| `outputs` | How many outputs the card has: the first `outputs` names of the top-level `outputs`. 0 to 64, and at most the names there. |
+| `inputs` | How many inputs: the first `inputs` names of `inputs`. 0 to 64, and at most the names there. |
+
+The top-level `outputs` and `inputs` keep a name for every channel the card ever had, so a
+channel taken away comes back with its name. A subscription's route to an output past `outputs`
+is kept, missing (not played, said in the history, shown so on the routing page) and plays
+again when the output is back; so is a send's pick of an input past `inputs` (the send reads
+as taking an input the device does not have). Only the last channel is taken away.
 
 ## `[[subscription]]` (at most 32)
 

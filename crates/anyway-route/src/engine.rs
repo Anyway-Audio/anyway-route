@@ -564,7 +564,8 @@ impl Pass {
             };
             if let Some(opened) = remade {
                 let line = if opened {
-                    format!("virtual card made again: {want} outputs")
+                    let n = self.runner.outputs().unwrap_or(want);
+                    format!("virtual card made again: {n} outputs")
                 } else {
                     let why = self.runner.device_error().unwrap_or("").to_string();
                     format!("virtual card made again with {want} outputs: {why}")
@@ -815,7 +816,11 @@ impl Pass {
             let again = if self.source_lost { " again" } else { "" };
             self.source_lost = false;
             let n = check.channels.unwrap_or(0);
-            self.say_source(format!("input device opened{again}: {n} inputs"));
+            if card_inputs.is_some() {
+                self.say_source(format!("virtual card opened{again}: {n} inputs"));
+            } else {
+                self.say_source(format!("input device opened{again}: {n} inputs"));
+            }
             let mut core = lock(&self.core);
             // A patch made with no input device takes the inputs of the first one opened.
             if core.patch().inputs.is_empty() && n > 0 {

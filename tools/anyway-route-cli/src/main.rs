@@ -1856,8 +1856,12 @@ fn session(
         clock,
     )?;
     adopt_card(&core, run.card, clock.now());
-    adopt_device(&core, run.device.as_deref(), clock.now().1);
-    adopt_input_device(&core, run.input_device.as_deref(), clock.now().1);
+    // With a virtual card the devices named are not opened, nor kept: those the patch names
+    // stay for a return to the device (`--card device`).
+    if card.is_none() {
+        adopt_device(&core, run.device.as_deref(), clock.now().1);
+        adopt_input_device(&core, run.input_device.as_deref(), clock.now().1);
+    }
     // The device ID, beside the patch file (written only when the store may write there).
     let dir = path.parent().unwrap_or(std::path::Path::new("."));
     let (aid, id_line) = anyway_route::core::ident::device_id(dir, mode == Mode::Normal);

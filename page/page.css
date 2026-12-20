@@ -291,10 +291,6 @@ table {
   line-height: calc(3 * var(--u));
 }
 
-.matrix th.ch.grow .v {
-  color: var(--mute);
-}
-
 .matrix th.ch.folded {
   border-left: 1px solid var(--rule);
 }
@@ -758,7 +754,8 @@ table.grid td.wrap {
 
 input.edit,
 table.grid select,
-dl.facts select {
+dl.facts select,
+p.new-send select {
   font: inherit;
   color: inherit;
   border: 0;
@@ -779,9 +776,35 @@ input.edit:focus {
 
 input.edit:disabled,
 table.grid select:disabled,
-dl.facts select:disabled {
+dl.facts select:disabled,
+p.new-send select:disabled {
   border-bottom-color: transparent;
   opacity: 1;
+}
+
+/* A send's pick, one select a channel; a channel on an input taken away is red. */
+.picks-inline {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0 var(--u);
+}
+
+table.grid select.problem {
+  color: var(--red);
+}
+
+/* A new send: name, channels, first input, Add, on one line under the sends. */
+p.new-send {
+  margin: var(--u) 0 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 calc(2 * var(--u));
+  max-width: calc(120 * var(--u));
+}
+
+p.new-send input.edit {
+  width: calc(24 * var(--u));
 }
 
 input[type="checkbox"] {
