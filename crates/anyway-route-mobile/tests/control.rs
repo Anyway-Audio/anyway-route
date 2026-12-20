@@ -1,0 +1,373 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! The core against real engine faces (anyway-route-core's AES70 face over OCP.1 on TCP), served
+//! in this process on loopback: the mirrors, the devices an engine found, the picks as the
+//! engine carries them out, its refusals, and a device that goes away.
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyway_route::core::control::{self, Clock, Listen};
+use anyway_route::core::core::{lock, Core, NewPatch, Shared};
+use anyway_route::core::network::{FoundEngine, CAP_DANTE_FOUND};
+use anyway_route::core::patch::{MapEntry, PathEntry, Subscription};
+use anyway_route::core::send_state::SendRules;
+use anyway_route::core::store::{Mode, Store};
+use anyway_route::sink::TestSink;
+use anyway_route_mobile::{CoreConfig, CoreError, DeviceKind, FeedOption, MobileCore, Options};
+
+const PATIENCE: Duration = Duration::from_secs(10);
+
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(tag: &str) -> Folder {
+        let d = std::env::temp_dir().join(format!(
+            "anyway-route-mobile-control-{}-{tag}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        Folder(d)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// An engine's face served on loopback, on a runtime of its own; dropped, it is gone.
+struct Face {
+    core: Shared,
+    port: u16,
+    runtime: Option<tokio::runtime::Runtime>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Face {
+    fn serve(dir: &Folder, file: &str, name: &str, mode: Mode) -> Face {
+        let core = Arc::new(Mutex::new(Core::open_with(
+            Store::at(dir.0.join(file)).with_mode(mode),
+            None,
+            NewPatch {
+                name: name.into(),
+                device: None,
+                outputs: vec!["Speakers L".into(), "Speakers R".into()],
+                input_device: None,
+                inputs: vec!["Mic".into(), "Line".into()],
+                send_name: name.into(),
+            },
+            SendRules::default(),
+            true,
+            0,
+            1_000,
+        )));
+        let start = Instant::now();
+        let clock: Clock = Arc::new(move || {
+            let ms = start.elapsed().as_millis() as u64;
+            (ms, 1_000 + ms)
+        });
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let face = control::build(core.clone(), clock);
+        let served = runtime
+            .block_on(control::serve_on(
+                face,
+                Listen {
+                    tcp: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+                    web: None,
+                    core_web: None,
+                },
+            ))
+            .expect("the face binds on loopback");
+        let addr = served.server.bound()[0].addr;
+        assert!(addr.ip().is_loopback());
+        runtime.spawn(served.server.run());
+        // As the engine does after each pass that leaves notices.
+        let stop = Arc::new(AtomicBool::new(false));
+        let (notify, stopping) = (served.notify, stop.clone());
+        std::thread::spawn(move || {
+            while !stopping.load(Ordering::Relaxed) {
+                notify();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        Face {
+            core,
+            port: addr.port(),
+            runtime: Some(runtime),
+            stop,
+        }
+    }
+
+    fn id(&self) -> String {
+        format!("127.0.0.1:{}", self.port)
+    }
+
+    fn gone(mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(rt) = self.runtime.take() {
+            rt.shutdown_timeout(Duration::from_secs(1));
+        }
+    }
+}
+
+impl Drop for Face {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(rt) = self.runtime.take() {
+            rt.shutdown_background();
+        }
+    }
+}
+
+fn phone(dir: &Folder) -> Arc<MobileCore> {
+    MobileCore::with_options(
+        CoreConfig {
+            state_dir: dir.0.join("phone").to_string_lossy().into_owned(),
+        },
+        Options {
+            interface: Some(Ipv4Addr::LOCALHOST),
+            audio: Arc::new(|| Ok(Box::new(TestSink::new(2, 48_000)) as _)),
+            sap: false,
+        },
+    )
+}
+
+fn until(what: &str, mut f: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !f() {
+        assert!(start.elapsed() < PATIENCE, "{what}: not in time");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn an_engine_is_mirrored_and_a_pick_is_what_it_then_holds() {
+    let dir = Folder::new("pick");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let core = phone(&dir);
+    core.add_address("127.0.0.1".into(), face.port);
+    let id = face.id();
+    until("the engine is read", || {
+        core.devices()
+            .iter()
+            .any(|r| r.id == id && r.reachable && r.kind == DeviceKind::Engine)
+    });
+    let row = core.devices().into_iter().find(|r| r.id == id).unwrap();
+    assert_eq!(row.name, "Desk");
+
+    let d = core.device(id.clone()).unwrap();
+    assert_eq!(
+        d.outputs
+            .iter()
+            .map(|o| o.label.as_str())
+            .collect::<Vec<_>>(),
+        ["Speakers L", "Speakers R"]
+    );
+    // Its own send is offered: the engine's streams come first.
+    let group = &d.outputs[0].groups[0];
+    let first: FeedOption = group.options[0].clone();
+    assert_eq!(first.label, "Desk 1");
+    assert_eq!(d.outputs[0].current, None);
+
+    // A pick: the engine then holds a subscription to it, on that output.
+    core.set_feed(id.clone(), 2, Some(first.clone())).unwrap();
+    let patch = lock(&face.core).patch().clone();
+    assert_eq!(patch.subscriptions.len(), 1);
+    assert_eq!(patch.subscriptions[0].name, "Desk");
+    assert_eq!(
+        (
+            patch.subscriptions[0].map[0].output,
+            patch.subscriptions[0].map[0].channel
+        ),
+        (2, 1)
+    );
+    // The mirror shows it at once (the write reads the endpoints again before it returns).
+    let d = core.device(id.clone()).unwrap();
+    assert_eq!(d.outputs[1].current.as_ref(), Some(&first));
+    // Again: nothing to do.
+    core.set_feed(id.clone(), 2, Some(first.clone())).unwrap();
+    assert_eq!(lock(&face.core).patch().subscriptions.len(), 1);
+
+    // Nothing on it: the lone subscription goes.
+    core.set_feed(id.clone(), 2, None).unwrap();
+    assert!(lock(&face.core).patch().subscriptions.is_empty());
+    assert_eq!(core.device(id.clone()).unwrap().outputs[1].current, None);
+
+    // What the core refuses before asking.
+    assert_eq!(
+        core.set_feed(id.clone(), 9, Some(first.clone())),
+        Err(CoreError::Refused {
+            reason: "this engine has no such output".into()
+        })
+    );
+    assert_eq!(
+        core.set_feed("192.0.2.9:65000".into(), 1, Some(first.clone())),
+        Err(CoreError::NotFound)
+    );
+
+    // A send's channel: the engine's send carries the input picked.
+    let d = core.device(id.clone()).unwrap();
+    let pick = d.sends.first().expect("the engine's send").clone();
+    assert_eq!(pick.inputs, vec![1, 2]);
+    let other = if pick.current == Some(1) { 2 } else { 1 };
+    core.set_send_input(id.clone(), pick.send, pick.channel, Some(other))
+        .unwrap();
+    let d = core.device(id.clone()).unwrap();
+    let now = d
+        .sends
+        .iter()
+        .find(|s| s.send == pick.send && s.channel == pick.channel)
+        .unwrap();
+    assert_eq!(now.current, Some(other));
+    assert!(matches!(
+        core.set_send_input(id.clone(), pick.send, pick.channel, None),
+        Err(CoreError::Refused { .. })
+    ));
+    assert!(matches!(
+        core.set_send_input(id.clone(), pick.send, pick.channel, Some(9)),
+        Err(CoreError::Refused { .. })
+    ));
+
+    // A change made by another controller (here, in the engine itself) comes into the mirror
+    // when the engine says it changed.
+    lock(&face.core)
+        .add(
+            0,
+            1_000,
+            Subscription {
+                id: 40,
+                label: "Desk".into(),
+                name: "Desk".into(),
+                identity: None,
+                enabled: true,
+                last_ptp: false,
+                redundant_set: 0,
+                map: vec![MapEntry {
+                    output: 1,
+                    channel: 2,
+                }],
+                paths: vec![PathEntry {
+                    endpoint: 40,
+                    sdp: None,
+                }],
+            },
+        )
+        .unwrap();
+    until("the change made elsewhere is mirrored", || {
+        core.device(id.clone())
+            .and_then(|d| d.outputs[0].current.clone())
+            .is_some_and(|c| c.label == "Desk 2")
+    });
+
+    // The engine goes: the device is unreachable, and a write says so.
+    face.gone();
+    until("the engine is seen gone", || {
+        core.devices().iter().any(|r| r.id == id && !r.reachable)
+    });
+    assert_eq!(
+        core.set_feed(id.clone(), 1, Some(first)),
+        Err(CoreError::Unreachable)
+    );
+}
+
+#[test]
+fn a_pinned_engine_refuses_and_the_refusal_is_said_as_the_page_says_it() {
+    let dir = Folder::new("pinned");
+    let face = Face::serve(&dir, "p.toml", "Booth", Mode::Pinned);
+    let core = phone(&dir);
+    core.add_address("127.0.0.1".into(), face.port);
+    let id = face.id();
+    until("the engine is read", || {
+        core.device(id.clone())
+            .is_some_and(|d| !d.outputs.is_empty())
+    });
+    let d = core.device(id.clone()).unwrap();
+    let option = d.outputs[0].groups[0].options[0].clone();
+    assert_eq!(
+        core.set_feed(id.clone(), 1, Some(option)),
+        Err(CoreError::Refused {
+            reason: "the engine's patch is pinned, or another controller has locked it".into()
+        })
+    );
+}
+
+#[test]
+fn the_devices_an_engine_found_are_listed_and_mirrored() {
+    let dir = Folder::new("found");
+    let a = Face::serve(&dir, "a.toml", "Alpha", Mode::Normal);
+    let b = Face::serve(&dir, "b.toml", "Bravo", Mode::Normal);
+    lock(&a.core).set_engines(
+        1_000,
+        vec![
+            FoundEngine {
+                name: "Bravo".into(),
+                ws_url: String::new(),
+                address: b.id(),
+                aid: [0; 16],
+                caps: 0,
+            },
+            FoundEngine {
+                name: "Stage box".into(),
+                ws_url: String::new(),
+                address: "192.0.2.40".into(),
+                aid: [0; 16],
+                caps: CAP_DANTE_FOUND,
+            },
+        ],
+    );
+    let core = phone(&dir);
+    core.add_address("127.0.0.1".into(), a.port);
+    until("Bravo is mirrored from Alpha's list", || {
+        core.devices()
+            .iter()
+            .any(|r| r.id == b.id() && r.reachable && r.name == "Bravo")
+    });
+    let rows = core.devices();
+    let dante = rows.iter().find(|r| r.name == "Stage box").unwrap();
+    assert_eq!(dante.kind, DeviceKind::Dante);
+    assert!(dante.reachable);
+    // A Dante device is patched in Dante Controller.
+    assert!(matches!(
+        core.set_feed(dante.id.clone(), 1, None),
+        Err(CoreError::Refused { .. })
+    ));
+    // In name order.
+    let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["Alpha", "Bravo", "Stage box"]);
+}
+
+#[test]
+fn an_address_where_nothing_answers_is_listed_unreachable() {
+    let dir = Folder::new("nothing");
+    let core = phone(&dir);
+    // A loopback port where nothing listens.
+    let port = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    core.add_address("127.0.0.1".into(), port);
+    let rows = core.devices();
+    assert_eq!(rows.len(), 1);
+    assert!(!rows[0].reachable);
+    let started = Instant::now();
+    assert_eq!(
+        core.set_feed(rows[0].id.clone(), 1, None),
+        Err(CoreError::Unreachable)
+    );
+    assert!(started.elapsed() < Duration::from_secs(4));
+    // Twice is once.
+    core.add_address("127.0.0.1".into(), port);
+    assert_eq!(core.devices().len(), 1);
+}

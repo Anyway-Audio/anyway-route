@@ -1,0 +1,48 @@
+[package]
+name = "anyway-route-mobile"
+description = "The core of the Anyway Audio phone app: Anyway Route's routing model, AES70 control and listening, for Swift through UniFFI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage = "https://anyway.audio"
+readme = "README.md"
+# The app's own core: built into the app (an XCFramework), not published.
+publish = false
+
+[lib]
+# lib for the tests; staticlib for the iOS XCFramework; cdylib for UniFFI's library mode
+# (uniffi-bindgen-swift reads the interface from the built library).
+crate-type = ["lib", "staticlib", "cdylib"]
+
+[[bin]]
+# Writes the Swift bindings from the built library: `cargo run -p anyway-route-mobile
+# --features bindgen --bin uniffi-bindgen-swift -- <library> <out dir> --swift-sources ...`
+# (UniFFI's own uniffi-bindgen-swift, pinned with the crate).
+name = "uniffi-bindgen-swift"
+path = "src/bin/uniffi-bindgen-swift.rs"
+required-features = ["bindgen"]
+
+[features]
+# The Swift bindings generator (the bin above).
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+# Route's engine (and its core, as anyway_route::core) for listening. Default features off:
+# the phone's build leaves out what it never runs (PTP, when Route's `ptp` feature lands; see
+# src/listen.rs, packet_timed_only).
+anyway-route = { path = "../anyway-route", default-features = false }
+anyway-stream = "=0.1.0-beta.5"
+anyway-stream-audio = "=0.1.0-beta.5"
+# AES70: the controller over OCP.1 on TCP, and the device core's wire layouts and numbers (the
+# same versions anyway-route-core serves the face with).
+anyway-control-client = "=0.1.0-beta.3"
+anyway-control-net = { version = "=0.1.0-beta.3", features = ["controller"] }
+anyway-control-face = { version = "=0.1.0-beta.3", features = ["std", "engine"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
+# The interface to Swift (proc-macros, no UDL). MPL-2.0.
+uniffi = "=0.33.0"
+
+[dev-dependencies]
+uniffi = { version = "=0.33.0", features = ["bindgen"] }

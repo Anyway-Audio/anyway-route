@@ -1,0 +1,355 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! The core of the Anyway Audio phone app, for Swift through UniFFI (aes-coordination
+//! `notes/mobile/2026-12-20-ios-core-api.md`): one object, [`MobileCore`].
+//!
+//! - [`model`]: the routing model, pure: mirrors in, rows and picks out; a pick in, the AES70
+//!   calls the routing page makes for the same click out.
+//! - [`control`]: the AES70 mirrors (OCP.1 over TCP) and the writes.
+//! - [`listen`]: Route's engine playing one stream into the phone's sound output, packet-timed.
+//! - [`streams`]: SAP and the engines' StreamsSeen.
+//!
+//! Reads come from memory and never wait on the network; writes wait for the engine, 3 s at
+//! most. The core runs its own Tokio runtime. Dropping the object stops everything.
+
+uniffi::setup_scaffolding!();
+
+pub mod api;
+pub mod control;
+pub mod listen;
+pub mod model;
+pub mod streams;
+
+use std::net::Ipv4Addr;
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+pub use api::*;
+
+/// What the core is started with.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct CoreConfig {
+    /// The app's Application Support folder: the export files and the listen history go there.
+    pub state_dir: String,
+}
+
+/// Told when anything the core shows may have changed: re-read. Called from a core thread, at
+/// most 10 times a second, with no payload.
+#[uniffi::export(callback_interface)]
+pub trait CoreObserver: Send + Sync {
+    fn core_changed(&self);
+}
+
+/// The fastest the observer is told: 10 times a second.
+pub const OBSERVER_GAP: Duration = Duration::from_millis(100);
+
+/// Coalesces changes: a thread tells the observer once for any number of changes, then waits
+/// [`OBSERVER_GAP`].
+struct Coalescer {
+    state: Arc<(Mutex<Pending>, Condvar)>,
+    thread: Option<JoinHandle<()>>,
+}
+
+#[derive(Default)]
+struct Pending {
+    dirty: bool,
+    stop: bool,
+    observer: Option<Arc<dyn CoreObserver>>,
+}
+
+impl Coalescer {
+    fn start() -> Coalescer {
+        let state = Arc::new((Mutex::new(Pending::default()), Condvar::new()));
+        let shared = state.clone();
+        let thread = std::thread::Builder::new()
+            .name("mobile-observer".into())
+            .spawn(move || {
+                let (m, cv) = &*shared;
+                loop {
+                    let observer = {
+                        let mut p = m.lock().unwrap_or_else(PoisonError::into_inner);
+                        while !p.dirty && !p.stop {
+                            p = cv.wait(p).unwrap_or_else(PoisonError::into_inner);
+                        }
+                        if p.stop {
+                            return;
+                        }
+                        p.dirty = false;
+                        p.observer.clone()
+                    };
+                    // Outside the lock: the observer may call back into the core.
+                    if let Some(o) = observer {
+                        o.core_changed();
+                    }
+                    std::thread::sleep(OBSERVER_GAP);
+                }
+            })
+            .ok();
+        Coalescer { state, thread }
+    }
+
+    fn poke(&self) {
+        let (m, cv) = &*self.state;
+        m.lock().unwrap_or_else(PoisonError::into_inner).dirty = true;
+        cv.notify_one();
+    }
+
+    fn poker(&self) -> Arc<dyn Fn() + Send + Sync> {
+        let state = Arc::downgrade(&self.state);
+        Arc::new(move || {
+            if let Some(s) = state.upgrade() {
+                let (m, cv) = &*s;
+                m.lock().unwrap_or_else(PoisonError::into_inner).dirty = true;
+                cv.notify_one();
+            }
+        })
+    }
+
+    fn set(&self, observer: Option<Box<dyn CoreObserver>>) {
+        let (m, _) = &*self.state;
+        m.lock().unwrap_or_else(PoisonError::into_inner).observer = observer.map(Arc::from);
+        self.poke();
+    }
+}
+
+impl Drop for Coalescer {
+    fn drop(&mut self) {
+        let (m, cv) = &*self.state;
+        m.lock().unwrap_or_else(PoisonError::into_inner).stop = true;
+        cv.notify_one();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Options a Rust caller (a test) may give beyond [`CoreConfig`].
+pub struct Options {
+    /// The interface SAP is heard and streams are received on; None: the first one up that is
+    /// not loopback (else loopback).
+    pub interface: Option<Ipv4Addr>,
+    /// The sound output (see [`listen::OpenAudio`]).
+    pub audio: listen::OpenAudio,
+    /// Whether to listen for SAP at all.
+    pub sap: bool,
+}
+
+impl Default for Options {
+    fn default() -> Options {
+        Options {
+            interface: None,
+            audio: listen::system_output(),
+            sap: true,
+        }
+    }
+}
+
+/// The phone's interface: Wi-Fi (`en0`) when it is up, else the first up.
+fn phone_interface() -> Ipv4Addr {
+    let all = anyway_stream::net::interfaces();
+    all.iter()
+        .find(|(name, _)| name == "en0")
+        .or(all.first())
+        .map_or(Ipv4Addr::LOCALHOST, |(_, a)| *a)
+}
+
+/// The core.
+#[derive(uniffi::Object)]
+pub struct MobileCore {
+    // Dropped in this order: the listen engine, the SAP browse, the mirrors, the runtime, the
+    // observer.
+    listener: listen::Listener,
+    sap: Option<streams::Sap>,
+    control: control::Control,
+    runtime: Option<tokio::runtime::Runtime>,
+    coalescer: Coalescer,
+}
+
+impl MobileCore {
+    /// Starts the core with `options`.
+    pub fn with_options(config: CoreConfig, options: Options) -> Arc<MobileCore> {
+        let coalescer = Coalescer::start();
+        let changed = coalescer.poker();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("mobile-core")
+            .enable_all()
+            .build()
+            .expect("the core's runtime starts");
+        let interface = options.interface.unwrap_or_else(phone_interface);
+        let control = control::Control::new(runtime.handle().clone(), changed.clone());
+        let sap = options
+            .sap
+            .then(|| streams::Sap::start(interface, changed.clone()));
+        let listener = listen::Listener::new(
+            PathBuf::from(config.state_dir),
+            interface,
+            options.audio,
+            changed,
+        );
+        Arc::new(MobileCore {
+            listener,
+            sap,
+            control,
+            runtime: Some(runtime),
+            coalescer,
+        })
+    }
+
+    fn heard(&self) -> std::collections::BTreeMap<String, anyway_stream::proto::sdp::StreamInfo> {
+        self.sap.as_ref().map(|s| s.heard()).unwrap_or_default()
+    }
+}
+
+#[uniffi::export]
+impl MobileCore {
+    /// Starts the core: no devices yet (`add_address` adds them), SAP heard on the phone's
+    /// interface.
+    #[uniffi::constructor]
+    pub fn new(config: CoreConfig) -> Arc<MobileCore> {
+        MobileCore::with_options(config, Options::default())
+    }
+
+    /// Every device known, by name.
+    pub fn devices(&self) -> Vec<DeviceRow> {
+        model::rows(&self.control.snapshot())
+    }
+
+    /// One device, opened.
+    pub fn device(&self, id: String) -> Option<DeviceDetail> {
+        model::detail(&self.control.snapshot(), &id)
+    }
+
+    /// Output `output` of engine `device` fed by `option`; None: by nothing.
+    pub fn set_feed(
+        &self,
+        device: String,
+        output: u16,
+        option: Option<FeedOption>,
+    ) -> Result<(), CoreError> {
+        self.control.set_feed(&device, output, option)
+    }
+
+    /// Channel `channel` of send `send` on engine `device` carrying input `input`.
+    pub fn set_send_input(
+        &self,
+        device: String,
+        send: u32,
+        channel: u16,
+        input: Option<u16>,
+    ) -> Result<(), CoreError> {
+        self.control.set_send_input(&device, send, channel, input)
+    }
+
+    /// Mirrors the AES70 device at `host`:`port` (from the app's Bonjour browse); nothing when
+    /// it is mirrored already.
+    pub fn add_address(&self, host: String, port: u16) {
+        self.control.add_address(&host, port);
+    }
+
+    /// Every stream: what the engines know, then what only SAP announces.
+    pub fn streams(&self) -> Vec<StreamRow> {
+        streams::rows(&self.control.snapshot(), &self.heard())
+    }
+
+    /// Plays `channels` of stream `stream`: one channel in both ears, two as left and right.
+    /// Stops what played before.
+    pub fn listen(&self, stream: String, channels: Vec<u16>) -> Result<(), CoreError> {
+        let info = streams::description(&self.control.snapshot(), &self.heard(), &stream)
+            .ok_or(CoreError::NotFound)?;
+        self.listener.listen(&stream, &info, &channels)
+    }
+
+    /// Stops listening; nothing when idle.
+    pub fn stop(&self) {
+        self.listener.stop();
+    }
+
+    /// The counts while listening; None when idle.
+    pub fn stats(&self) -> Option<ListenStats> {
+        self.listener.stats()
+    }
+
+    /// The files to share (absolute paths): the counts as CSV and the listen history.
+    pub fn export_files(&self) -> Vec<String> {
+        self.listener.export_files()
+    }
+
+    /// Who is told of changes; None: no one.
+    pub fn set_observer(&self, observer: Option<Box<dyn CoreObserver>>) {
+        self.coalescer.set(observer);
+    }
+
+    /// The app's audio session is up (true) or down (an interruption).
+    pub fn set_audio_active(&self, active: bool) {
+        self.listener.set_audio_active(active);
+    }
+}
+
+impl Drop for MobileCore {
+    fn drop(&mut self) {
+        self.listener.stop();
+        self.control.shutdown();
+        if let Some(rt) = self.runtime.take() {
+            rt.shutdown_background();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Instant;
+
+    struct Counting(Arc<AtomicUsize>);
+
+    impl CoreObserver for Counting {
+        fn core_changed(&self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn the_observer_is_told_at_most_ten_times_a_second() {
+        let c = Coalescer::start();
+        let told = Arc::new(AtomicUsize::new(0));
+        c.set(Some(Box::new(Counting(told.clone()))));
+        let poke = c.poker();
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(1) {
+            poke();
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        std::thread::sleep(OBSERVER_GAP * 2);
+        let n = told.load(Ordering::Relaxed);
+        // One for the set, then one per gap at most, the last change included.
+        assert!((5..=12).contains(&n), "told {n} times");
+        // None: no one is told.
+        c.set(None);
+        std::thread::sleep(OBSERVER_GAP * 2);
+        let n = told.load(Ordering::Relaxed);
+        poke();
+        std::thread::sleep(OBSERVER_GAP * 2);
+        assert_eq!(told.load(Ordering::Relaxed), n);
+    }
+
+    #[test]
+    fn a_change_after_quiet_is_told_at_once() {
+        let c = Coalescer::start();
+        let told = Arc::new(AtomicUsize::new(0));
+        c.set(Some(Box::new(Counting(told.clone()))));
+        std::thread::sleep(OBSERVER_GAP * 2);
+        let n = told.load(Ordering::Relaxed);
+        let began = Instant::now();
+        (c.poker())();
+        while told.load(Ordering::Relaxed) == n {
+            assert!(began.elapsed() < Duration::from_secs(1));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(began.elapsed() < Duration::from_millis(50));
+    }
+}

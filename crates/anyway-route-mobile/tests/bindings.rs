@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! The Swift bindings are made from the built library, as the app's build makes them, and say
+//! the surface the app is written against. Where `swiftc` is on the path, the Swift written is
+//! also type-checked against the header and module map written with it.
+
+use std::path::PathBuf;
+use std::process::Command;
+
+/// The cdylib cargo built for this test, the newest: beside the test or in a folder above it
+/// (target/<profile>/, cargo's older layout), or in one of the package's build folders
+/// (target/<profile>/build/<package>/<hash>/out/, the newer layout).
+fn library() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let name = format!(
+        "{}anyway_route_mobile{}",
+        std::env::consts::DLL_PREFIX,
+        std::env::consts::DLL_SUFFIX
+    );
+    let mut found: Vec<PathBuf> = exe.ancestors().map(|d| d.join(&name)).collect();
+    if let Some(package) = exe.ancestors().nth(3) {
+        if let Ok(builds) = std::fs::read_dir(package) {
+            found.extend(builds.flatten().map(|b| b.path().join("out").join(&name)));
+        }
+    }
+    found
+        .into_iter()
+        .filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p)))
+        .max()
+        .map(|(_, p)| p)
+        .unwrap_or_else(|| panic!("no {name} for {}", exe.display()))
+}
+
+#[test]
+fn swift_bindings_are_made_and_say_the_agreed_surface() {
+    let out =
+        std::env::temp_dir().join(format!("anyway-route-mobile-swift-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).unwrap();
+    uniffi::generate_swift_bindings(uniffi::SwiftBindingsOptions {
+        generate_swift_sources: true,
+        generate_headers: true,
+        generate_modulemap: true,
+        source: library().to_string_lossy().into_owned().into(),
+        out_dir: out.to_string_lossy().into_owned().into(),
+        xcframework: false,
+        module_name: Some("AnywayRouteMobileFFI".to_string()),
+        modulemap_filename: Some("module.modulemap".to_string()),
+        metadata_no_deps: false,
+        link_frameworks: Vec::new(),
+        config: None,
+    })
+    .expect("the bindings are made");
+    let swift = std::fs::read_to_string(out.join("anyway_route_mobile.swift")).unwrap();
+    // One space for any run of them, so that the checks do not hang on the layout.
+    let swift = swift.split_whitespace().collect::<Vec<_>>().join(" ");
+    for item in [
+        "open class MobileCore",
+        "public convenience init(config: CoreConfig)",
+        "func devices() -> [DeviceRow]",
+        "func device(id: String) -> DeviceDetail?",
+        "func setFeed(device: String, output: UInt16, option: FeedOption?) throws",
+        "func setSendInput(device: String, send: UInt32, channel: UInt16, input: UInt16?) throws",
+        "func addAddress(host: String, port: UInt16)",
+        "func streams() -> [StreamRow]",
+        "func listen(stream: String, channels: [UInt16]) throws",
+        "func stop()",
+        "func stats() -> ListenStats?",
+        "func exportFiles() -> [String]",
+        "func setObserver(observer: CoreObserver?)",
+        "func setAudioActive(active: Bool)",
+        "public protocol CoreObserver",
+        "func coreChanged()",
+        "public struct DeviceRow",
+        "public struct FeedOption",
+        "public struct FeedGroup",
+        "public struct OutputPick",
+        "public struct SendPick",
+        "public struct DeviceDetail",
+        "public struct StreamRow",
+        "public struct ListenStats",
+        "public struct CoreConfig",
+        "public enum DeviceKind",
+        "public enum Health",
+        "enum CoreError: Swift.Error",
+        // UniFFI keeps an error enum's case names as Rust has them.
+        "case Refused(reason: String",
+        "case Unreachable",
+        "case NotFound",
+    ] {
+        assert!(swift.contains(item), "the Swift lacks `{item}`");
+    }
+    assert!(out.join("anyway_route_mobileFFI.h").exists());
+    assert!(out.join("module.modulemap").exists());
+
+    // Type-checked where Swift is installed (the Mac; not Linux CI).
+    if Command::new("swiftc").arg("--version").output().is_ok() {
+        let status = Command::new("swiftc")
+            .arg("-typecheck")
+            .arg("-Xcc")
+            .arg(format!(
+                "-fmodule-map-file={}",
+                out.join("module.modulemap").display()
+            ))
+            .arg("-I")
+            .arg(&out)
+            .arg(out.join("anyway_route_mobile.swift"))
+            .status()
+            .unwrap();
+        assert!(status.success(), "swiftc -typecheck failed");
+    }
+    let _ = std::fs::remove_dir_all(&out);
+}
