@@ -3192,7 +3192,7 @@ export class Peer {
    * A method of AnywayEngine (ENGINE_CALLS) with raw inputs; resolves when the engine has done
    * it, after `then` (what to read again).
    */
-  callEngine(m, count, bytes, then) {
+  callEngine(m, count, bytes, then, kept) {
     return new Promise((resolve, reject) => {
       if (this.engineObject === null || !this.reachable) {
         reject(new Error("the page cannot reach that engine now"));
@@ -3210,7 +3210,15 @@ export class Peer {
           then();
           resolve(c);
         },
-        reject,
+        reject: (err) => {
+          // An engine that reads the member but has no call for it: the browser keeps it.
+          if (memberMissing(err && err.message)) {
+            this.unsupported.add(kept);
+            this[kept] = null;
+            this.onChange(this);
+          }
+          reject(err);
+        },
       });
       this.kick();
     });
@@ -3218,12 +3226,12 @@ export class Peer {
 
   /** AnywayEngine AcknowledgeAlert (class version 2): alert `seq` as its text reads, for every controller. */
   acknowledgeAlert(seq, text) {
-    return this.callEngine(ENGINE_CALLS.acknowledgeAlert, 2, acknowledgeParams(seq, text), () => this.readMember("acknowledgedAlerts"));
+    return this.callEngine(ENGINE_CALLS.acknowledgeAlert, 2, acknowledgeParams(seq, text), () => this.readMember("acknowledgedAlerts"), "acknowledgedAlerts");
   }
 
   /** AnywayEngine ClearEvents (class version 2): the newest event becomes the cutoff every controller reads. */
   clearEvents() {
-    return this.callEngine(ENGINE_CALLS.clearEvents, 0, new Uint8Array(0), () => this.readMember("eventsCleared"));
+    return this.callEngine(ENGINE_CALLS.clearEvents, 0, new Uint8Array(0), () => this.readMember("eventsCleared"), "eventsCleared");
   }
 
   /**
@@ -4285,7 +4293,15 @@ function start() {
     // Acknowledged on the engines that keep them, for every controller. One whose text changed
     // meanwhile is refused (out of range): it stays standing, as it should.
     const asked = Promise.allSettled(ask.map((a) => network.acknowledgeAlert(a.engineKey, a.seq, a.text))).then((all) => {
-      const refused = all.filter((r) => r.status === "rejected" && !/ParameterOutOfRange/.test(String(r.reason && r.reason.message)));
+      // An engine without the call (BadMethod): this browser keeps those, as for any such engine.
+      const missing = new Set(ask.filter((_, i) => all[i].status === "rejected" && memberMissing(all[i].reason && all[i].reason.message)).map((a) => a.engineKey));
+      if (missing.size) {
+        clearAlerts(book, (view ? view.alerts : []).filter((a) => missing.has(a.engineKey)).map((a) => ({ ...a, engineKeeps: false })));
+        keep("anyway-route-alerts", saveAlertBook(book));
+      }
+      const refused = all.filter(
+        (r) => r.status === "rejected" && !/ParameterOutOfRange/.test(String(r.reason && r.reason.message)) && !memberMissing(r.reason && r.reason.message),
+      );
       if (refused.length) throw refused[0].reason;
     });
     act("Alerts cleared", asked);
@@ -4319,7 +4335,20 @@ function start() {
       say("Events cleared");
       return;
     }
-    act("Events cleared", Promise.all(kept.map((p) => network.clearEngineEvents(p.key))));
+    const asked = Promise.allSettled(kept.map((p) => network.clearEngineEvents(p.key))).then((all) => {
+      // An engine without the call (BadMethod): this browser keeps its cutoff.
+      const missing = new Set(kept.filter((_, i) => all[i].status === "rejected" && memberMissing(all[i].reason && all[i].reason.message)).map((p) => p.key));
+      if (missing.size) {
+        cutoffs = clearEvents(
+          network.snapshots().filter((p) => missing.has(p.key)),
+          cutoffs,
+        );
+        keep("anyway-route-events-cleared", JSON.stringify(cutoffs));
+      }
+      const refused = all.filter((r) => r.status === "rejected" && !memberMissing(r.reason && r.reason.message));
+      if (refused.length) throw refused[0].reason;
+    });
+    act("Events cleared", asked);
   });
 
   function drawOrphans(v) {
