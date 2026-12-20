@@ -36,6 +36,14 @@ listed at its end.
   the controls disabled, saying why. An address streams come from (an AVIO, any AES67
   sender) and a clock that is no engine's open read-only. What the engine cannot change yet
   (channel labels, a chosen address or port, latency, the PTP domain) is not on the page.
+- **Every device found is on the page, on the desktop and on a phone.** An engine with no
+  outputs, inputs or sends (no sound device) is a Receive column that routes nothing and a
+  Send device saying "no inputs"; each AES70 device found by DNS-SD and each address streams
+  come from is a Send device, saying "no streams" when it sends none. On a phone the Send
+  side is listed under the receive pickers, and every device's name is a link (44 px tall)
+  that opens it. A Dante device with no AES67 flow announces nothing and is not listed.
+- **A clock that runs no PTP says "Idle"** (GetClock's role 0: the engine starts its PTP clock
+  for its first stream received or sent, or when pinned), not a dash.
 - **Clear, for alerts and events.** Alerts: Clear acknowledges those standing, which then sit
   under "n acknowledged" (never hidden without a trace) until their text changes or they are
   raised again; an alert that ended stays listed, greyed, until cleared. Events: Clear hides

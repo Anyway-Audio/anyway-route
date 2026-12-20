@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+// Every device the engines can find is on the page, whatever it has: engines with no sound
+// device (no outputs, no inputs, no sends), devices found that send no stream, and an
+// engine's clock that idles. node --test page/tests/
+//
+// The fixtures of view.test.mjs always gave each engine outputs, inputs and a stream; an
+// engine with none of them (a Pi with no sound card, as on the bench) fell out of the matrix
+// and the phone's lists, and no test saw it. These fixtures have none.
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  CLOCK_IDLE,
+  NONE,
+  NO_AID,
+  ROUTE_MODEL,
+  addressHost,
+  buildView,
+  clockRows,
+  clockSummary,
+  foundDevices,
+  hostDetail,
+} from "../page.mjs";
+
+const AID_1 = "f2313b2700b7dca5c947c26c4666e259";
+const AID_2 = "0a0b0c0d0e0f00112233445566778899";
+const AID_STREAM = "11111111111111111111111111111111";
+
+/** A clock that runs no PTP (GetClock's role 0), as an engine with no stream gives it. */
+const IDLE = {
+  domain: 0,
+  role: 0,
+  locked: false,
+  known: 0,
+  leader: { identity: "", priority1: 0, clockClass: 0, accuracy: 0, variance: 0 },
+  own: { identity: "", priority1: 0, priority2: 0, clockClass: 0, accuracy: 0, variance: 0 },
+  offsetNs: 0,
+  jitterNs: 0,
+  steadiness: 0,
+  timestamping: 0,
+  settings: { priority1: 250, priority2: 128, neverLead: false },
+};
+
+/** An engine with no sound device: no ports, no subscriptions, no sends. */
+function bare(key, name, aid, more = {}) {
+  return {
+    key,
+    url: key,
+    served: false,
+    reachable: true,
+    identity: { name, model: ROUTE_MODEL },
+    isAnyway: true,
+    hasEngine: true,
+    deviceInfo: { aid },
+    ports: [],
+    endpoints: [],
+    endpointsStale: false,
+    statuses: [],
+    states: [],
+    sendStates: [],
+    streamsSeen: [],
+    devicesFound: [],
+    clock: IDLE,
+    ...more,
+  };
+}
+
+const AVIO_STREAM = {
+  name: "AVIOUSBC-2210 : 2",
+  origin: "192.168.3.26",
+  sessionId: "2652466",
+  host: "192.168.3.26",
+  destination: "239.69.192.21:5004",
+  channels: 2,
+  encoding: "L24",
+  sampleRate: 48000,
+  packetTime: 1000,
+  own: false,
+};
+
+/** The bench as the owner saw it: two Pis with no sound card, one AVIO sending, one Stream instance found. */
+function bench() {
+  const found = [
+    // The engine finds itself, under its core listener: the page leaves it out by its device ID.
+    { name: "Pi 1 route engine", wsUrl: "ws://192.168.3.124:65001/", address: "192.168.3.124:65000", aid: AID_1, caps: 0 },
+    { name: "Pi 2 route engine", wsUrl: "ws://192.168.3.22:65001/", address: "192.168.3.22:65000", aid: AID_2, caps: 0 },
+    // An AES70 device that is no engine, sending nothing.
+    { name: "Bench Stream", wsUrl: "ws://192.168.3.50:65001/", address: "192.168.3.50:65000", aid: AID_STREAM, caps: 0 },
+  ];
+  const pi1 = bare("ws://192.168.3.124:8080/", "Pi 1 route engine", AID_1, {
+    served: true,
+    streamsSeen: [AVIO_STREAM],
+    devicesFound: found,
+  });
+  const pi2 = bare("ws://192.168.3.22:65001/", "Pi 2 route engine", AID_2, { streamsSeen: [AVIO_STREAM], devicesFound: found });
+  return { pi1, pi2 };
+}
+
+test("engines with no outputs, no inputs and no sends are still on both sides", () => {
+  const { pi1, pi2 } = bench();
+  const v = buildView([pi2, pi1]);
+  // The Receive side: both, ready, with nothing to route to.
+  assert.deepEqual(
+    v.receives.map((d) => [d.name, d.ready, d.blocks.length]),
+    [
+      ["Pi 1 route engine", true, 0],
+      ["Pi 2 route engine", true, 0],
+    ],
+  );
+  // The Send side: both engines, saying they send nothing, then the AVIO's stream and the
+  // Stream instance with none.
+  assert.deepEqual(
+    v.sends.map((d) => [d.name, d.kind, d.note, d.groups.map((g) => `${g.name} ${g.detail}`)]),
+    [
+      ["Pi 1 route engine", "engine", "no inputs", []],
+      ["Pi 2 route engine", "engine", "no inputs", []],
+      ["192.168.3.26", "host", "", ["AVIOUSBC-2210 : 2 2 ch L24 48 kHz"]],
+      ["Bench Stream", "host", "no streams", []],
+    ],
+  );
+  // Each opens in the device view: the engines as engines, the others read-only by address.
+  assert.deepEqual(
+    v.sends.map((d) => d.key),
+    ["ws://192.168.3.124:8080/", "ws://192.168.3.22:65001/", "\u0002host\u0001192.168.3.26", "\u0002host\u0001192.168.3.50"],
+  );
+  assert.equal(v.routes.size, 0);
+});
+
+test("an engine whose page is not yet read is a receive that is not ready, on the Send side too", () => {
+  const p = bare("ws://192.0.2.1:8080/", "Loft", AID_1, { endpoints: null, ports: null, deviceInfo: null });
+  const v = buildView([p]);
+  assert.equal(v.receives[0].ready, false);
+  assert.deepEqual(v.receives[0].blocks, []);
+  assert.deepEqual(
+    v.sends.map((d) => [d.name, d.note]),
+    [["Loft", "no inputs"]],
+  );
+});
+
+test("a device found is listed once: not when it is an engine, by device ID, address or name and host", () => {
+  const { pi1, pi2 } = bench();
+  assert.deepEqual(foundDevices([pi1, pi2], [pi1, pi2]), [
+    { host: "192.168.3.50", name: "Bench Stream" },
+    { host: "192.168.3.50", name: "Bench Stream" },
+  ]);
+  // Pi 2 not opened yet (its peer has no device ID yet): its entry is known by its URL.
+  const early = { ...pi2, deviceInfo: null };
+  assert.deepEqual(
+    foundDevices([pi1, early], [pi1, early]).map((f) => f.name),
+    ["Bench Stream", "Bench Stream"],
+  );
+  // An entry with no device ID, at an engine's address under the engine's name: that engine.
+  const noAid = bare("ws://192.168.3.124:8080/", "Pi 1 route engine", NO_AID, {
+    devicesFound: [{ name: "Pi 1 route engine", wsUrl: "ws://192.168.3.124:65001/", address: "192.168.3.124:65000", aid: NO_AID, caps: 0 }],
+  });
+  assert.deepEqual(foundDevices([noAid], [noAid]), []);
+  // The view lists the found device once.
+  assert.equal(buildView([pi1, pi2]).sends.filter((d) => d.name === "Bench Stream").length, 1);
+});
+
+test("a device opened that is not an Anyway device is a Send device, by its address", () => {
+  const { pi1 } = bench();
+  const amp = { key: "ws://192.168.3.60:65001/", url: "ws://192.168.3.60:65001/", reachable: false, identity: { name: "", model: "Amp 4" }, isAnyway: false };
+  const v = buildView([pi1, amp]);
+  const d = v.sends.find((x) => x.key === "\u0002host\u0001192.168.3.60");
+  assert.deepEqual([d.name, d.note], ["Amp 4", "no streams"]);
+  assert.equal(v.receives.length, 1);
+});
+
+test("a stream from a device found by DNS-SD goes under the device's name", () => {
+  const { pi1 } = bench();
+  const avio = { name: "Stage AVIO", wsUrl: "ws://192.168.3.26:65001/", address: "192.168.3.26:65000", aid: NO_AID, caps: 0 };
+  const p = { ...pi1, devicesFound: [...pi1.devicesFound, avio] };
+  const v = buildView([p]);
+  const d = v.sends.find((x) => x.key === "\u0002host\u0001192.168.3.26");
+  assert.equal(d.name, "Stage AVIO");
+  assert.deepEqual(
+    d.groups.map((g) => g.name),
+    ["AVIOUSBC-2210 : 2"],
+  );
+  assert.equal(d.note, "");
+  // Its device view says the name too.
+  assert.equal(hostDetail([p], "192.168.3.26").name, "Stage AVIO");
+  assert.equal(hostDetail([p], "192.168.3.50").name, "Bench Stream");
+  assert.equal(hostDetail([p], "192.168.3.50").streams.length, 0);
+});
+
+test("a device's address gives its host: IPv4 and port, IPv6 in brackets, a URL", () => {
+  assert.equal(addressHost("192.168.3.22:65000"), "192.168.3.22");
+  assert.equal(addressHost("192.168.3.22"), "192.168.3.22");
+  assert.equal(addressHost("[fe80::1]:65000"), "fe80::1");
+  assert.equal(addressHost("fe80::1"), "fe80::1");
+  assert.equal(addressHost("ws://192.168.3.22:65001/"), "192.168.3.22");
+  assert.equal(addressHost("ws://[fe80::1]:65001/"), "fe80::1");
+  assert.equal(addressHost(""), "");
+  assert.equal(addressHost(undefined), "");
+});
+
+test("a clock that runs no PTP says it idles, not a dash and not unknown", () => {
+  const { pi1 } = bench();
+  const ranking = { byEngine: new Map(), totals: new Map(), total: 0, warnings: new Map() };
+  assert.deepEqual(clockSummary(pi1, ranking), { state: "Idle", offset: NONE, rank: NONE, warning: "" });
+  const rows = clockRows(IDLE);
+  const by = Object.fromEntries(rows.map((r) => [r.label, r.value]));
+  assert.equal(by.Clock, `idle: ${CLOCK_IDLE}, domain 0`);
+  assert.ok(!rows.some((r) => /unknown/.test(r.value)), "no unknown");
+  // Not read, or not reached: still a dash, never "Idle".
+  assert.equal(clockSummary({ ...pi1, clock: null }, ranking).state, NONE);
+  assert.equal(clockSummary({ ...pi1, reachable: false }, ranking).state, NONE);
+  // The view's clock rows say it too, for both engines.
+  const v = buildView([pi1, bench().pi2]);
+  assert.deepEqual(
+    v.clocks.map((c) => c.summary.state),
+    ["Idle", "Idle"],
+  );
+});
