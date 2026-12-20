@@ -19,7 +19,11 @@ fn main() {
     }
     let version = env::var("CARGO_PKG_VERSION").expect("cargo sets CARGO_PKG_VERSION");
     // CFBundleVersion is numbers and dots only: the version's MAJOR.MINOR.PATCH.
-    let numeric = version.split(['-', '+']).next().unwrap_or("0.0.0").to_string();
+    let numeric = version
+        .split(['-', '+'])
+        .next()
+        .unwrap_or("0.0.0")
+        .to_string();
     let plist = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
