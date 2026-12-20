@@ -26,7 +26,8 @@ listed at its end.
 
 ### Changed (the virtual card follow-ups)
 
-- **The Linux card is never made the default output or input by itself.** WirePlumber could
+- **The Linux card is never made the default output or input by itself** (while there is
+  another one). WirePlumber could
   pick the card's output as the computer's default (between outputs with no priority it took
   the older, which could be the card), so everything the computer played went into the card,
   and the speakers stream fed it back. Its nodes now have a priority below every ordinary

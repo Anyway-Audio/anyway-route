@@ -70,7 +70,7 @@ In your sound settings (and in any program's list of devices) there is now an ou
 - **The output, Anyway Route (studio): to network**: what a program plays to it goes into the engine's inputs, which its sends send to the network.
 - **The input, Anyway Route (studio): from network**: a program recording from it gets what the engine plays, the streams routed to this computer.
 
-Neither becomes your computer's default output or input by itself: your speakers and microphone stay the defaults. Choose the card in the sound settings (or in a program) when you want it.
+Neither becomes your computer's default output or input by itself while there is another one: your speakers and microphone stay the defaults. Choose the card in the sound settings (or in a program) when you want it.
 
 How many channels each has is set in the routing page, in this computer's device view. With no outputs, there is no input in the sound settings (and the other way round).
 

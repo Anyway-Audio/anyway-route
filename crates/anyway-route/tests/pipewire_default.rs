@@ -24,12 +24,19 @@ const CARD: &str = "Anyway Route (studio)";
 const SPEAKERS: &str = "test.speakers";
 const MIC: &str = "test.mic";
 
-/// Runs a PipeWire tool, and returns what it wrote.
+/// Runs a PipeWire tool, and returns what it wrote; a tool that fails or writes an error
+/// fails the test with what it said.
 fn tool(program: &str, args: &[&str]) -> String {
     let out = Command::new(program)
         .args(args)
         .output()
         .unwrap_or_else(|e| panic!("{program} did not run: {e}"));
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() && !said.contains("Error"),
+        "{program} {args:?}: {} {said}",
+        out.status
+    );
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
@@ -109,6 +116,15 @@ fn the_card_is_never_the_default_on_its_own_but_can_be_chosen() {
         .expect("run by scripts/test-pipewire-card.sh, on a private PipeWire");
     assert_eq!(
         std::env::var("XDG_RUNTIME_DIR").ok().as_deref(),
+        Some(private.as_str()),
+        "not the private PipeWire"
+    );
+    assert!(
+        std::env::var_os("PIPEWIRE_REMOTE").is_none(),
+        "not the private PipeWire"
+    );
+    assert_eq!(
+        std::env::var("PIPEWIRE_RUNTIME_DIR").ok().as_deref(),
         Some(private.as_str()),
         "not the private PipeWire"
     );
