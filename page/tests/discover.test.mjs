@@ -68,7 +68,7 @@ function bare(key, name, aid, more = {}) {
 }
 
 const AVIO_STREAM = {
-  name: "AVIOUSBC-2210 : 2",
+  name: "AVIOUSBC-1a2b3c : 2",
   origin: "192.0.2.26",
   sessionId: "2652466",
   host: "192.0.2.26",
@@ -116,7 +116,7 @@ test("engines with no outputs, no inputs and no sends are still on both sides", 
     [
       ["Pi 1 route engine", "engine", "no sends", []],
       ["Pi 2 route engine", "engine", "no sends", []],
-      ["192.0.2.26", "host", "", ["AVIOUSBC-2210 : 2 2 ch L24 48 kHz"]],
+      ["192.0.2.26", "host", "", ["AVIOUSBC-1a2b3c : 2 2 ch L24 48 kHz"]],
       ["Bench Stream", "host", "no streams", []],
     ],
   );
@@ -199,7 +199,7 @@ test("a stream from a device found by DNS-SD goes under the device's name", () =
   assert.equal(d.name, "Stage AVIO");
   assert.deepEqual(
     d.groups.map((g) => g.name),
-    ["AVIOUSBC-2210 : 2"],
+    ["AVIOUSBC-1a2b3c : 2"],
   );
   assert.equal(d.note, "");
   // Its device view says the name too.

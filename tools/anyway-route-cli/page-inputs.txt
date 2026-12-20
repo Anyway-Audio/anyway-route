@@ -25,7 +25,7 @@ built cbb3b13ff82e53bb anyway_control_web_bg.wasm
 built 7401ae63d12e357c anyway_control_web_bg.wasm.gz
 built 6f5ffab0f5e23dda index.html
 built 01643d0408129330 index.html.gz
-built b7668ae8ac0da509 page.css
-built 7db93dc42a851798 page.css.gz
-built bda6129c722e7580 page.mjs
-built 725bdd2f2f090f16 page.mjs.gz
+built 6bd6f55eec69b621 page.css
+built 9ddfbd44b2c2d3c1 page.css.gz
+built 6ce772666f5f8715 page.mjs
+built 6f9dad4b9b9a48b9 page.mjs.gz

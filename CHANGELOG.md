@@ -21,6 +21,8 @@ listed at its end.
   the other. Both warn when an install of the install line is still in a home folder, so there
   are not two engines. See `docs/packaging/rpm.md` and `docs/packaging/apt.md`.
 
+## 0.1.0-alpha.4 (2026-12-20)
+
 ### Fixed (firewalld lines)
 
 - **The `firewall-cmd` lines that open the ports work.** firewall-cmd refuses `--add-port`,
@@ -47,8 +49,10 @@ listed at its end.
 ### Changed (the routing page's cells)
 
 - **Every cell of the matrix is a 24 px square, the same in every column.** A device's name
-  wider than its columns widened them before; it is now cut short with "…", and its header's
-  tooltip says it whole. A folded device's row draws its cells square too.
+  wider than its columns widened them before. Device names over the columns now stand on end,
+  as the channels' do (as in Dante Controller and Q-SYS), in full, with the fold under them; a
+  name past 160 px is cut short with "…", and its header's tooltip says it whole. A folded
+  device's row draws its cells square too.
 
 ### Fixed (a computer on one network twice)
 

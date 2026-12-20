@@ -71,7 +71,7 @@ checksum = "e3f1f17d258d1e1edec8c2096c68558a1cde6286cc9835fd563242169ede8991"
 
 [[package]]
 name = "anyway-route-core"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "anyway-control-device",
  "anyway-control-face",

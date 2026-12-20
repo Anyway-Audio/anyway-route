@@ -41,13 +41,18 @@ test("every channel column is one cell wide, never wider", () => {
   assert.equal(ch["max-width"], CELL);
 });
 
-test("a device's name never widens its columns", () => {
-  // Wider than its columns, it is cut short (its header's title says it whole).
+test("a device's name stands on end, never widening its columns", () => {
+  // On end, one line wide, over its first column; past 160 px cut short (the title says it whole).
   const dh = rule(".matrix th.device .dh");
-  assert.equal(dh.width, "0");
-  assert.equal(dh["min-width"], "100%");
-  assert.equal(dh.overflow, "hidden");
-  assert.equal(rule(".matrix th.device .dh .fold-name")["text-overflow"], "ellipsis");
+  assert.equal(dh.width, "calc(2 * var(--u))");
+  assert.equal(dh["flex-direction"], "column");
+  const name = rule(".matrix th.device .dh .fold-name");
+  assert.equal(name["writing-mode"], "vertical-rl");
+  assert.equal(name["line-height"], "calc(2 * var(--u))");
+  assert.equal(name["max-height"], "calc(20 * var(--u))");
+  assert.equal(name["text-overflow"], "ellipsis");
+  // 3 px before it and nothing after: 19 px, with the rule, inside a 24 px column.
+  assert.equal(rule(".matrix th.device").padding, "4px 0 4px 3px");
   assert.ok(!/widens them/.test(css), "a comment still says a name widens its columns");
 });
 

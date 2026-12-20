@@ -39,8 +39,8 @@ card per clock, about thirteen rows, most of them "unknown", one with a paragrap
   700, nothing else.
 - **An 8 px baseline unit.** Everything is placed on multiples of 8 px: section gaps 48, row
   height 24 in tables, cell 24 × 24 in the matrix (every cell, in every column: a device's
-  name never widens its columns, it is cut short and said whole in its title), page margin
-  32 (16 on a phone).
+  name over its columns stands on end, as the channels' do, and never widens them; past
+  160 px it is cut short and said whole in its title), page margin 32 (16 on a phone).
 - **Flush left, ragged right.** Section titles sit in a left column of 160 px on desktop; the
   content starts at the same x in every section, so the page reads as one column grid.
 - **No chrome:** no cards, shadows, rounded corners or tinted panels. Structure comes from
@@ -77,7 +77,7 @@ card per clock, about thirteen rows, most of them "unknown", one with a paragrap
       1                │             │           │ ■         │
       2                │             │           │ ·         │
 ▾ 192.0.2.26           │             │           │           │
-  ▸ AVIOUSBC-2210 : 2  │ (collapsed: ● where any is connected) │
+  ▸ AVIOUSBC-1a2b3c : 2│ (collapsed: ● where any is connected) │
 ```
 
 - **Rows are Send** (what can be sent): each network stream's channels, grouped by the device
