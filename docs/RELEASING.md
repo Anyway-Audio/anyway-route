@@ -97,7 +97,7 @@ on `anyway-stream`, `anyway-stream-audio` and `anyway-stream-proto`
 `-client`, `-discovery` and `-web` `=0.1.0-beta.1`, all from crates.io.
 
 **The next publish is blocked until Anyway Control publishes `anyway-control-nmos`**
-(and the `anyway-control-*` crates now taken from its git, commit ae5e215, are released).
+(and the `anyway-control-*` crates now taken from its git, commit eaeb11d, are released).
 `anyway-route-core` takes it from Anyway Control's git at a pinned commit
 (56b8439, version 0.1.0-alpha.10); deny.toml lets in that one git source.
 crates.io refuses a crate with a git dependency, so Route cannot publish
