@@ -23,6 +23,9 @@
 #
 # On Linux it also builds the Debian packages (packaging/debian/) and installs them from a
 # signed apt repository made in the job, in Debian 12 and Raspberry Pi OS containers.
+# It builds the static musl programs (packaging/musl/) and runs them in Alpine; the RPM package
+# (packaging/rpm/) in AlmaLinux 9, installed and removed in Fedora and AlmaLinux 9; and the AUR
+# package (packaging/aur/) from the run's archives, built and installed in Arch Linux.
 # On macOS it also builds the installer package (packaging/macos/) and installs and removes it
 # on a macOS runner.
 #
@@ -48,6 +51,7 @@ on:
       - scripts/third-party-notices.py
       - dist/**
       - packaging/**
+      - .copr/**
       - tools/anyway-route-cli/build.rs
 
 permissions:
@@ -473,9 +477,130 @@ jobs:
           path: out/${{ steps.pack.outputs.file }}
           if-no-files-found: error
 
+  # The static musl program (packaging/musl/build-musl.sh, docs/packaging/musl.md), for
+  # headless engines: Alpine, containers, small boards. No `pipewire` feature, alsa-lib built
+  # in (made static in the job), no shared library at all:
+  # `anyway-route-<version>-<arch>-unknown-linux-musl.tar.gz`, which scripts/install.sh picks
+  # on a musl system. Built in an Alpine container by `docker run` (the job's JavaScript
+  # actions do not run in an Alpine container), on each architecture's own runner.
+  build-musl:
+    name: Build ${{ matrix.target }}
+    needs: version
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-22.04-arm
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Build in Alpine
+        run: |
+          set -euo pipefail
+          docker run --rm -e GITHUB_ACTIONS -v "$PWD:/src" -w /src alpine:3.23 \
+            sh packaging/musl/build-musl.sh out/musl
+      - name: The binary runs, says its version, and is static; its size
+        run: |
+          set -euo pipefail
+          bin=out/musl/anyway-route
+          out=$("$bin" --version)
+          [ "$out" = "anyway-route $VERSION" ] || { echo "::error::'$bin --version' said '$out'"; exit 1; }
+          file "$bin"
+          if readelf -l "$bin" | grep -q INTERP; then echo "::error::$bin has an interpreter"; exit 1; fi
+          size=$(stat -c %s "$bin")
+          echo "$TARGET: $size bytes (stripped)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Pack
+        id: pack
+        run: |
+          set -euo pipefail
+          name="anyway-route-$VERSION-$TARGET"
+          sudo chown -R "$(id -u)" out
+          mkdir -p "out/$name"
+          cp out/musl/anyway-route out/musl/THIRD-PARTY-NOTICES.txt "out/$name/"
+          cp LICENSE README.md CHANGELOG.md COMMERCIAL.md TRADEMARKS.md "out/$name/"
+          cp -R dist "out/$name/dist"
+          cd out
+          tar -czf "$name.tar.gz" "$name"
+          rm -rf "$name"
+          ls -l
+          echo "file=$name.tar.gz" >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: anyway-route-${{ matrix.target }}
+          path: out/${{ steps.pack.outputs.file }}
+          if-no-files-found: error
+
+  # The RPM package (packaging/rpm/anyway-route.spec, docs/packaging/rpm.md) for Fedora, and
+  # RHEL 9 and its rebuilds: built from the source RPM (packaging/rpm/make-srpm.sh, as the
+  # Fedora COPR builds it) in AlmaLinux 9, whose glibc (2.34) is the oldest of them, so the
+  # one package installs on each. The plain program, as the .deb (no virtual sound card).
+  # Released as anyway-route-<version>-<target>.rpm, and the source RPM as
+  # anyway-route-<version>.src.rpm.
+  rpm:
+    name: RPM ${{ matrix.target }}
+    needs: version
+    runs-on: ${{ matrix.os }}
+    container: almalinux:9
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - name: Packages
+        run: dnf -y -q install git rpm-build dnf-plugins-core
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Source RPM, then the package from it
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          sh packaging/rpm/make-srpm.sh out/srpm
+          dnf -y -q builddep out/srpm/*.src.rpm
+          rpmbuild --rebuild --define "_rpmdir $PWD/out/rpms" out/srpm/*.src.rpm
+          rpm=$(ls out/rpms/*/anyway-route-*.rpm)
+          rpm -qip "$rpm"
+          rpm -qlvp "$rpm"
+          rpm -qp --requires "$rpm"
+          rpm -qp --filecaps "$rpm"
+          if rpm -qp --requires "$rpm" | grep -q libpipewire; then echo "::error::the package requires libpipewire"; exit 1; fi
+          mv "$rpm" "out/anyway-route-$VERSION-$TARGET.rpm"
+          mv out/srpm/anyway-route-*.src.rpm "out/anyway-route-$VERSION.src.rpm"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: anyway-route-rpm-${{ matrix.target }}
+          path: out/anyway-route-${{ needs.version.outputs.version }}-${{ matrix.target }}.rpm
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        with:
+          name: anyway-route-srpm
+          path: out/anyway-route-${{ needs.version.outputs.version }}.src.rpm
+          if-no-files-found: error
+
   checksums:
     name: SHA256SUMS
-    needs: [version, build, build-pipewire]
+    needs: [version, build, build-pipewire, build-musl, rpm]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -492,9 +617,12 @@ jobs:
           for t in x86_64-unknown-linux-gnu.tar.gz aarch64-unknown-linux-gnu.tar.gz \
                    x86_64-unknown-linux-gnu-pipewire.tar.gz aarch64-unknown-linux-gnu-pipewire.tar.gz \
                    aarch64-apple-darwin.tar.gz x86_64-pc-windows-msvc.zip x86_64-pc-windows-msvc.msi \
-                   x86_64-unknown-linux-gnu.deb aarch64-unknown-linux-gnu.deb; do
+                   x86_64-unknown-linux-gnu.deb aarch64-unknown-linux-gnu.deb \
+                   x86_64-unknown-linux-musl.tar.gz aarch64-unknown-linux-musl.tar.gz \
+                   x86_64-unknown-linux-gnu.rpm aarch64-unknown-linux-gnu.rpm; do
             [ -f "anyway-route-$VERSION-$t" ] || { echo "::error::missing anyway-route-$VERSION-$t"; exit 1; }
           done
+          [ -f "anyway-route-$VERSION.src.rpm" ] || { echo "::error::missing anyway-route-$VERSION.src.rpm"; exit 1; }
           LC_ALL=C sha256sum anyway-route-* | LC_ALL=C sort -k2 >SHA256SUMS
           sha256sum -c SHA256SUMS
           cat SHA256SUMS
@@ -738,9 +866,92 @@ jobs:
           rm -rf "$GNUPGHOME"
           sh packaging/debian/test-apt.sh /tmp/repo "$VERSION"
 
+  # The RPM package installed with dnf and removed, in clean containers: Fedora and AlmaLinux 9
+  # (RHEL 9's rebuild), on x86-64 and arm64 (packaging/rpm/test-rpm.sh): the program (not
+  # linked to libpipewire), the file capabilities, the units (systemd-analyze verify).
+  rpm-test:
+    name: dnf on ${{ matrix.image }} (${{ matrix.target }})
+    needs: [version, checksums]
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "fedora:latest", os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { image: "almalinux:9", os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { image: "fedora:latest", os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+          - { image: "almalinux:9", os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-${{ needs.version.outputs.version }}
+          path: /tmp/release
+      - name: Install, check, remove
+        run: sh packaging/rpm/test-rpm.sh "/tmp/release/anyway-route-$VERSION-$TARGET.rpm" "$VERSION"
+
+  # The AUR package anyway-route-bin (packaging/aur/), as its users build it, in a clean Arch
+  # Linux container: PKGBUILD and .SRCINFO written by packaging/aur/bump.sh for this run's
+  # archives (from SHA256SUMS, at a file:// folder), .SRCINFO checked against makepkg's own,
+  # makepkg, namcap, pacman -U, checks, pacman -R (packaging/aur/test-aur.sh). x86-64 only:
+  # Arch Linux has no arm64 image (Arch Linux ARM is a separate project).
+  aur:
+    name: AUR on Arch Linux
+    needs: [version, checksums]
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-${{ needs.version.outputs.version }}
+          path: /tmp/release/v${{ needs.version.outputs.version }}
+      - name: Write the PKGBUILD for this run, build, check, install, remove
+        run: |
+          set -eu
+          sh packaging/aur/bump.sh "$VERSION" "/tmp/release/v$VERSION/SHA256SUMS" "file:///tmp/release/v$VERSION"
+          sh packaging/aur/test-aur.sh packaging/aur "$VERSION"
+
+  # The static musl program in a clean Alpine container (no alsa-lib, no glibc, no systemd),
+  # on x86-64 and arm64, by `docker run` (as build-musl): scripts/install.sh picks the -musl
+  # archive and installs it; the program runs on loopback with the null card and serves its
+  # page; --uninstall removes it (packaging/musl/test-musl.sh).
+  musl-test:
+    name: Alpine (${{ matrix.os }})
+    needs: [version, checksums]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-22.04-arm]
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-${{ needs.version.outputs.version }}
+          path: ${{ runner.temp }}/releases/v${{ needs.version.outputs.version }}
+      - name: Install with install.sh, run on loopback, remove
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src -v "$RUNNER_TEMP/releases:/releases:ro" alpine:3.23 \
+            sh packaging/musl/test-musl.sh /releases "$VERSION"
+
   release:
     name: GitHub release
-    needs: [version, checksums, install-script, install-script-windows, msi, pkg, apt]
+    needs: [version, checksums, install-script, install-script-windows, msi, pkg, apt, rpm-test, aur, musl-test]
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
@@ -777,6 +988,9 @@ jobs:
 
           - Linux x86-64 and arm64 (glibc 2.35 or later; Raspberry Pi OS 64-bit), macOS on Apple silicon: \`scripts/install.sh\` downloads, checks, installs and starts it.
           - Debian 12 and later, Ubuntu 22.04 and later, Raspberry Pi OS 64-bit: the packages \`anyway-route-$VERSION-<target>.deb\`, also through the apt repository (docs/packaging/apt.md) once it is live.
+          - Fedora, RHEL 9, AlmaLinux 9, Rocky Linux 9 (x86-64, arm64): the package \`anyway-route-$VERSION-<target>.rpm\` (\`sudo dnf install ./anyway-route-$VERSION-<target>.rpm\`), the plain program as the .deb (no virtual sound card); also through the Fedora COPR (docs/packaging/rpm.md) once it is set up. The source package: \`anyway-route-$VERSION.src.rpm\`.
+          - Arch Linux: the AUR package \`anyway-route-bin\` (packaging/aur/PUBLISHING.md) once it is published.
+          - Alpine, containers, small boards (x86-64, arm64): \`anyway-route-$VERSION-<arch>-unknown-linux-musl.tar.gz\`, a static program with no library to install and no virtual card; \`scripts/install.sh\` picks it on a musl system.
           - Linux \`-pipewire\` archives: the same program with the virtual sound card (\`--card virtual\`), for a desktop whose sound server is PipeWire (libpipewire 0.3.49 or later). \`scripts/install.sh\` picks it where PipeWire runs.
           - macOS: the installer package \`anyway-route-$VERSION-aarch64-apple-darwin.pkg\` when this release has one (signed with a Developer ID and notarized), and the program in the archive signed the same way; without it, the program has only an ad-hoc signature.
           - Windows x86-64: the installer \`anyway-route-$VERSION-x86_64-pc-windows-msvc.msi\` (not signed: Windows SmartScreen warns; *More info*, *Run anyway*), or \`scripts/install.ps1\`. Built and tested on loopback only, **not supported yet**.
