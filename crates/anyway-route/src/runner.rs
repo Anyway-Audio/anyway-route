@@ -2828,6 +2828,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(feature = "ptp")]
     fn this_build_changes_a_running_clocks_role_and_starts_it_automatic() {
         // The seam (F45): Anyway Stream 0.1.0-beta.5 changes a running clock's priority1.
         assert!(stream_set_priority1().is_some());
