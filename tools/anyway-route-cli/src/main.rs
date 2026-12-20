@@ -26,7 +26,7 @@ use anyway_route::core::store::{
     adopt_legacy_patch, default_path, legacy_default_path, Loaded, Mode, Store,
 };
 use anyway_route::engine::{Clock, Engine, EngineOptions};
-use anyway_route::runner::{Runner, SinkOpener};
+use anyway_route::runner::{PtpPolicy, Runner, SinkOpener};
 use anyway_route::send_runner::SessionSends;
 use anyway_route::sink::{DeviceSink, Sink};
 use anyway_route::source::{DeviceSource, SoundSource, SourceOpener};
@@ -91,6 +91,16 @@ enum CardArg {
     Device,
     Virtual,
     Null,
+}
+
+/// `--ptp`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+enum PtpArg {
+    /// PTP where a stream or a send names it, with packet-timed fallback (`PtpPolicy::Auto`).
+    #[default]
+    Auto,
+    /// No PTP at all (`PtpPolicy::Never`).
+    Never,
 }
 
 impl CardArg {
@@ -173,6 +183,13 @@ struct Run {
     /// saved: only for this run
     #[arg(long)]
     no_serve: bool,
+    /// `auto`: PTP where a stream or a send names it, with packet-timed fallback, as always.
+    /// `never`: no PTP at all: no PTP clock is started, so nothing is sent to UDP 319 or 320;
+    /// every stream is timed by its own packets, and the sends by the engine's own clock (as
+    /// --send-own-clock). For a phone, or a test beside a network whose clocks must not be
+    /// touched. Not saved: only for this run
+    #[arg(long, value_enum, default_value_t = PtpArg::Auto)]
+    ptp: PtpArg,
     /// The patch file (the default place for this system when not given)
     #[arg(long, conflicts_with = "state_dir")]
     patch: Option<PathBuf>,
@@ -500,11 +517,29 @@ impl Run {
         self.ws_port.unwrap_or(control::CORE_WEB_PORT)
     }
 
+    /// The sends are timed by the engine's own clock: --send-own-clock, or --ptp never.
+    fn own_clock(&self) -> bool {
+        self.send_own_clock || self.ptp == PtpArg::Never
+    }
+
+    /// The runner's PTP policy (--ptp).
+    fn ptp_policy(&self) -> PtpPolicy {
+        match self.ptp {
+            PtpArg::Auto => PtpPolicy::Auto,
+            PtpArg::Never => PtpPolicy::Never,
+        }
+    }
+
+    /// Whether a clock may serve: not with --no-serve, nor with --ptp never.
+    fn may_serve(&self) -> bool {
+        !self.no_serve && self.ptp == PtpArg::Auto
+    }
+
     /// The send machine's start options.
     fn send_rules(&self) -> SendRules {
         SendRules {
             allow_wifi: self.send_on_wifi,
-            clock: if self.send_own_clock {
+            clock: if self.own_clock() {
                 SendClock::Own
             } else {
                 SendClock::Ptp {
@@ -1854,7 +1889,7 @@ async fn start_nmos(
         port,
         hostname: hostname.clone(),
         interfaces,
-        own_clock: run.send_own_clock,
+        own_clock: run.own_clock(),
         aes70_tcp: Some(bound.tcp.port()),
         aes70_ws: bound.core_web.map(|a| a.port()),
         connection_api: true,
@@ -2244,9 +2279,17 @@ fn session(
         sends.set_domain(run.domain);
         let mut runner = Runner::new(address, sink_open);
         runner.set_domain(run.domain);
-        runner.set_may_serve(!run.no_serve);
+        runner.set_may_serve(run.may_serve());
+        runner.set_ptp_policy(run.ptp_policy());
+        if run.ptp == PtpArg::Never {
+            lock(&core).say(
+                clock.now().1,
+                0,
+                "ptp: never (--ptp never): no PTP clock is started and nothing is sent to UDP 319 or 320; streams are timed by their own packets, sends by the engine's own clock",
+            );
+        }
         // A pinned clock role is refused when no clock may serve.
-        lock(&core).set_clock_servable(!run.no_serve && !run.send_own_clock);
+        lock(&core).set_clock_servable(run.may_serve() && !run.own_clock());
         runner.set_second_interface(run.second_interface);
         let engine = Engine::start(
             core.clone(),
@@ -2778,6 +2821,46 @@ mod tests {
         // A domain is 0 to 255, as Paradiso's own --domain.
         assert!(parse(&["run", "--interface", "192.0.2.10", "--domain", "256"]).is_err());
         assert!(parse(&["run", "--interface", "192.0.2.10", "--domain", "255"]).is_ok());
+    }
+
+    #[test]
+    fn ptp_never_is_no_ptp_and_sends_on_the_engines_own_clock() {
+        let run_of = |args: &[&str]| {
+            let Some(Command::Run(run)) = parse(args).unwrap().command else {
+                panic!("not run")
+            };
+            run
+        };
+        let default = run_of(&["run", "--interface", "192.0.2.10"]);
+        assert_eq!(default.ptp, PtpArg::Auto);
+        assert_eq!(default.ptp_policy(), PtpPolicy::Auto);
+        assert!(default.may_serve() && !default.own_clock());
+        let auto = run_of(&["run", "--interface", "192.0.2.10", "--ptp", "auto"]);
+        assert_eq!(auto.ptp_policy(), PtpPolicy::Auto);
+        let never = run_of(&[
+            "run",
+            "--interface",
+            "192.0.2.10",
+            "--ptp",
+            "never",
+            "--domain",
+            "7",
+        ]);
+        assert_eq!(never.ptp_policy(), PtpPolicy::Never);
+        assert!(!never.may_serve() && never.own_clock());
+        assert_eq!(
+            never.send_rules(),
+            SendRules {
+                allow_wifi: false,
+                clock: SendClock::Own
+            }
+        );
+        assert!(parse(&["run", "--interface", "192.0.2.10", "--ptp", "sometimes"]).is_err());
+        // --ptp-domain is still the domain, not --ptp.
+        assert_eq!(
+            run_of(&["run", "--interface", "192.0.2.10", "--ptp-domain", "9"]).domain,
+            9
+        );
     }
 
     #[test]

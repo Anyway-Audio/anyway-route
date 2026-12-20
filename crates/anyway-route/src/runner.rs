@@ -33,6 +33,34 @@ use anyway_stream_audio::{AddError, FeedConfig, FeedId, PlayerStats};
 
 use crate::sink::Sink;
 
+/// Whether the engine may run PTP at all. A runner option, set before the engine starts.
+///
+/// `Auto` (the default; only in a build with the feature `ptp`, on by default) is the engine as
+/// it always was: a stream that names a PTP clock (or traceable time) starts a clock in its
+/// domain, and is timed by it once it is locked, by the stream's own packets until then and when
+/// it is not; a send timed by PTP serves its domain when no other master is heard.
+///
+/// `Never` is for a phone, or a test on a network whose clocks must not be touched: no PTP clock
+/// is ever started, so no PTP socket is opened and no packet is sent to UDP 319 or 320. Every
+/// join starts at once timed by the stream's own packets (as `stream_clock` asks), with no wait
+/// for a lock and no line about PTP; a stream that names PTP is received like any other. A send
+/// timed by PTP cannot open (there is no clock to time it by): give the engine
+/// `SendClock::Own`. In a build without the feature `ptp` it is the only policy, and the code
+/// that starts a PTP clock is not compiled in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PtpPolicy {
+    /// PTP where a stream or a send names it, with packet-timed fallback.
+    #[cfg(feature = "ptp")]
+    #[default]
+    Auto,
+    /// No PTP: packet-timed only.
+    #[cfg_attr(not(feature = "ptp"), default)]
+    Never,
+}
+
+/// Why no PTP clock is given under [`PtpPolicy::Never`].
+pub const PTP_NEVER: &str = "PTP is off on this engine (PtpPolicy::Never)";
+
 /// How a domain's clock is started: following only (`None`), or serving in a clock role.
 pub fn ptp_config(domain: u8, role: Option<ClockPin>) -> PtpConfig {
     match role {
@@ -105,6 +133,7 @@ struct Clock {
 }
 
 /// Starts a PTP clock on an interface: `PtpService::start_with`, except in tests.
+#[cfg(feature = "ptp")]
 pub type PtpStart = Box<dyn Fn(Ipv4Addr, PtpConfig) -> std::io::Result<PtpService> + Send>;
 
 /// Opens the sound device; called at start and again while it is missing.
@@ -186,6 +215,9 @@ pub struct Runner {
     may_serve: bool,
     /// The engine's PTP domain, for streams that name traceable time and no domain.
     domain: u8,
+    /// Whether PTP may run at all (see set_ptp_policy).
+    ptp_policy: PtpPolicy,
+    #[cfg(feature = "ptp")]
     ptp_start: PtpStart,
     /// How a running clock's priority1 is changed (see stream_set_priority1): None, and a role
     /// is taken only when a clock starts.
@@ -699,8 +731,15 @@ impl Runner {
             pin: ClockPin::Auto,
             may_serve: true,
             domain: 0,
+            ptp_policy: PtpPolicy::default(),
+            #[cfg(feature = "ptp")]
             ptp_start: Box::new(PtpService::start_with),
-            set_priority1: stream_set_priority1(),
+            // Without the feature `ptp` no clock runs whose role could be changed.
+            set_priority1: if cfg!(feature = "ptp") {
+                stream_set_priority1()
+            } else {
+                None
+            },
             notes: Vec::new(),
             samples: Vec::new(),
         };
@@ -770,8 +809,22 @@ impl Runner {
     /// serve at priority1 1 and 2, ahead of every clock left automatic. Where a running clock's
     /// priority1 can be changed (`stream_set_priority1`; this build), a pinned clock is started
     /// automatic and takes its role in `take_roles`, once locked; where it cannot (no setter),
-    /// it is started pinned (`PtpConfig::prefer`).
+    /// it is started pinned (`PtpConfig::prefer`). Under [`PtpPolicy::Never`] none is ever
+    /// started: Err([`PTP_NEVER`]).
     pub fn ptp_service(&mut self, domain: u8) -> Result<Arc<PtpService>, String> {
+        match self.ptp_policy {
+            PtpPolicy::Never => {
+                let _ = domain;
+                Err(PTP_NEVER.to_string())
+            }
+            #[cfg(feature = "ptp")]
+            PtpPolicy::Auto => self.start_ptp(domain),
+        }
+    }
+
+    /// `ptp_service` where PTP may run.
+    #[cfg(feature = "ptp")]
+    fn start_ptp(&mut self, domain: u8) -> Result<Arc<PtpService>, String> {
         if let Some(clock) = self.ptp.get(&domain) {
             return Ok(clock.service.clone());
         }
@@ -928,15 +981,26 @@ impl Runner {
         self.domain = domain;
     }
 
+    /// Whether PTP may run at all ([`PtpPolicy`]; `Auto` unless set). Set before the engine
+    /// starts: a policy of `Never` set later starts no new clock, but stops none already running.
+    pub fn set_ptp_policy(&mut self, policy: PtpPolicy) {
+        self.ptp_policy = policy;
+    }
+
+    /// Whether PTP may run at all (see set_ptp_policy).
+    pub fn ptp_policy(&self) -> PtpPolicy {
+        self.ptp_policy
+    }
+
     /// Starts PTP clocks with `start` from now on, in place of `PtpService::start_with`.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "ptp"))]
     pub(crate) fn set_ptp_start(&mut self, start: PtpStart) {
         self.ptp_start = start;
     }
 
     /// Changes running clocks' priority1 with `set` from now on (None: never), in place of
     /// `stream_set_priority1`.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "ptp"))]
     pub(crate) fn set_priority1_with(&mut self, set: Option<SetPriority1>) {
         self.set_priority1 = set;
     }
@@ -989,7 +1053,11 @@ impl Runner {
             self.held.insert(id, Held::failed(stream, &why));
             return Err(why);
         }
-        let domain = ptp_domain(stream, self.domain);
+        // Under PtpPolicy::Never a stream that names PTP is received as one that does not: no
+        // domain (so no clock is asked for, now or in the reports) and on its own packets.
+        let never = self.ptp_policy == PtpPolicy::Never;
+        let domain = ptp_domain(stream, self.domain).filter(|_| !never);
+        let stream_clock = stream_clock || never;
         let mut held = Held::new(stream, map, domain, stream_clock);
         held.second = second.clone();
         let (ptp, ptp_error) = match held.domain.map(|d| self.ptp_service(d)) {
@@ -1242,6 +1310,9 @@ impl Runner {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    // Without the feature `ptp` the tests that start PTP clocks are not built, nor is what
+    // only they use.
+    #![cfg_attr(not(feature = "ptp"), allow(unused_imports, dead_code))]
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::mpsc;
     use std::thread::JoinHandle;
@@ -1693,6 +1764,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(feature = "ptp")]
     fn a_join_waits_for_a_ptp_lock_then_takes_the_streams_clock() {
         let Some(interface) = interface() else { return };
         let sink = TestSink::new(2, RATE);
@@ -2555,6 +2627,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(feature = "ptp")]
     fn the_last_counts_on_the_way_down_start_no_held_join() {
         let Some(interface) = interface() else { return };
         let sink = TestSink::new(2, RATE);
@@ -2581,6 +2654,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(feature = "ptp")]
     fn a_report_says_why_a_session_is_on_the_streams_clock() {
         let Some(interface) = interface() else { return };
         let sink = TestSink::new(2, RATE);
@@ -2602,6 +2676,7 @@ pub(crate) mod tests {
 
     /// A PtpStart that starts nothing: it records what it was asked for and fails, so that no
     /// clock is started at all, on any port.
+    #[cfg(feature = "ptp")]
     pub(crate) fn recording_ptp(asked: Asked) -> PtpStart {
         Box::new(move |_, config| {
             asked.lock().unwrap().push((config.domain, config.serve));
@@ -2610,6 +2685,7 @@ pub(crate) mod tests {
     }
 
     /// A PtpStart that starts nothing and keeps the whole config it was asked for.
+    #[cfg(feature = "ptp")]
     fn keeping_ptp(asked: Arc<std::sync::Mutex<Vec<PtpConfig>>>) -> PtpStart {
         Box::new(move |_, config| {
             asked.lock().unwrap().push(config);
@@ -2618,6 +2694,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(feature = "ptp")]
     fn the_clock_that_serves_by_default_serves_by_its_true_quality() {
         let sink = TestSink::new(2, RATE);
         let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
@@ -2666,6 +2743,7 @@ pub(crate) mod tests {
     /// Where a running clock's role cannot be changed (no setter), each role is started as its
     /// config; with this build's setter every pinned clock starts automatic.
     #[test]
+    #[cfg(feature = "ptp")]
     fn each_clock_role_is_asked_for_as_its_config() {
         let sink = TestSink::new(2, RATE);
         let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
@@ -2700,11 +2778,13 @@ pub(crate) mod tests {
 
     /// A PtpStart that starts real clocks on loopback only (own group and high ports, time to
     /// live 0: nothing leaves this machine), recording the priority1 each serves at.
+    #[cfg(feature = "ptp")]
     fn loopback_ptp(asked: Arc<std::sync::Mutex<Vec<Serve>>>) -> PtpStart {
         loopback_ptp_on(asked, 42_170)
     }
 
     /// As loopback_ptp, on `port` and the next (each test its own, as tests run at once).
+    #[cfg(feature = "ptp")]
     fn loopback_ptp_on(asked: Arc<std::sync::Mutex<Vec<Serve>>>, port: u16) -> PtpStart {
         Box::new(move |_, config| {
             asked.lock().unwrap().push(config.serve);
@@ -2748,6 +2828,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(feature = "ptp")]
     fn this_build_changes_a_running_clocks_role_and_starts_it_automatic() {
         // The seam (F45): Anyway Stream 0.1.0-beta.5 changes a running clock's priority1.
         assert!(stream_set_priority1().is_some());
@@ -2765,6 +2846,7 @@ pub(crate) mod tests {
     /// with the same identity throughout (Stream #111: it is never started again). Unpinned, it
     /// announces 250 again at once and the backup leads again.
     #[test]
+    #[cfg(feature = "ptp")]
     fn a_pinned_clock_takes_the_lead_once_locked_with_streams_own_setter() {
         let network = anyway_stream::ptp_service::TestNetwork {
             group: Ipv4Addr::new(239, 255, 80, 77),
@@ -2835,6 +2917,7 @@ pub(crate) mod tests {
     /// the loopback it listens and then serves, and only then is it pinned; unpinned, or moved
     /// down to backup, it is changed at once; it is never started again for a role.
     #[test]
+    #[cfg(feature = "ptp")]
     fn a_pinned_clock_starts_automatic_and_takes_its_role_once_it_serves() {
         let sink = TestSink::new(2, RATE);
         let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
@@ -2902,6 +2985,7 @@ pub(crate) mod tests {
     /// it until locked, and only then takes the lead. Two clocks on the loopback: the backup,
     /// serving at priority1 2, and the engine's, pinned primary.
     #[test]
+    #[cfg(feature = "ptp")]
     fn a_returning_primary_follows_the_backup_until_locked_and_then_takes_its_role() {
         let network = anyway_stream::ptp_service::TestNetwork {
             group: Ipv4Addr::new(239, 255, 80, 77),
@@ -2954,6 +3038,7 @@ pub(crate) mod tests {
 
     /// Where a running clock's role cannot be changed (no setter; never in this build).
     #[test]
+    #[cfg(feature = "ptp")]
     fn the_engines_hold_alone_is_let_go_for_a_new_role_and_no_other_hold_is() {
         let sink = TestSink::new(2, RATE);
         let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
@@ -2983,6 +3068,7 @@ pub(crate) mod tests {
     /// A clock that cannot hear the network (deaf.rs) is started again to follow only, though
     /// something still holds it, and to serve again once it may lead.
     #[test]
+    #[cfg(feature = "ptp")]
     fn a_clock_restarted_follows_only_while_it_may_not_serve_and_serves_again_after() {
         let sink = TestSink::new(2, RATE);
         let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
@@ -3012,6 +3098,7 @@ pub(crate) mod tests {
 
     /// Where a running clock's role cannot be changed (no setter; never in this build).
     #[test]
+    #[cfg(feature = "ptp")]
     fn a_role_changed_while_the_clock_is_held_waits_and_is_taken_once_let_go() {
         let sink = TestSink::new(2, RATE);
         let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
@@ -3043,6 +3130,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(feature = "ptp")]
     fn with_serving_turned_off_every_domain_follows() {
         let sink = TestSink::new(2, RATE);
         let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
@@ -3055,6 +3143,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(feature = "ptp")]
     fn a_ptp_traceable_stream_is_timed_in_the_engines_domain() {
         let interface = Ipv4Addr::new(192, 0, 2, 20);
         let sink = TestSink::new(2, RATE);
@@ -3072,6 +3161,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(feature = "ptp")]
     fn the_send_domain_may_serve_and_every_other_domain_follows() {
         let sink = TestSink::new(2, RATE);
         let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
@@ -3097,5 +3187,174 @@ pub(crate) mod tests {
             runner.ptp_service(7).err().as_deref(),
             Some("PTP in domain 7 could not start: no clock in this test")
         );
+    }
+
+    /// The local UDP ports of this process's sockets, from `/proc/self/fd` and `/proc/net/udp`
+    /// (and `udp6`): readable by any process, so the check needs no privilege.
+    #[cfg(target_os = "linux")]
+    fn udp_ports_of_this_process() -> Vec<u16> {
+        let inodes: std::collections::BTreeSet<String> = std::fs::read_dir("/proc/self/fd")
+            .expect("/proc/self/fd")
+            .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+            .filter_map(|link| {
+                let link = link.to_string_lossy().into_owned();
+                Some(
+                    link.strip_prefix("socket:[")?
+                        .strip_suffix(']')?
+                        .to_string(),
+                )
+            })
+            .collect();
+        let mut ports = Vec::new();
+        for table in ["/proc/net/udp", "/proc/net/udp6"] {
+            let Ok(text) = std::fs::read_to_string(table) else {
+                continue;
+            };
+            for line in text.lines().skip(1) {
+                let fields: Vec<&str> = line.split_whitespace().collect();
+                // sl local_address rem_address st tx_queue:rx_queue tr:tm->when retrnsmt uid
+                // timeout inode ...
+                let (Some(local), Some(inode)) = (fields.get(1), fields.get(9)) else {
+                    continue;
+                };
+                if !inodes.contains(*inode) {
+                    continue;
+                }
+                if let Some(port) = local
+                    .rsplit(':')
+                    .next()
+                    .and_then(|hex| u16::from_str_radix(hex, 16).ok())
+                {
+                    ports.push(port);
+                }
+            }
+        }
+        ports
+    }
+
+    /// The PTP ports (IEEE 1588 annex C: event 319, general 320) among this process's UDP
+    /// sockets; where the system does not list them, none.
+    fn ptp_ports_held() -> Vec<u16> {
+        #[cfg(target_os = "linux")]
+        {
+            udp_ports_of_this_process()
+                .into_iter()
+                .filter(|p| *p == 319 || *p == 320)
+                .collect()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Vec::new()
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_udp_port_list_sees_a_socket_of_this_process() {
+        let socket = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = socket.local_addr().unwrap().port();
+        assert!(udp_ports_of_this_process().contains(&port));
+        drop(socket);
+        assert!(!udp_ports_of_this_process().contains(&port));
+    }
+
+    /// The phone's case: under PtpPolicy::Never a stream whose description names a PTP clock
+    /// (domain 0, the Dante network's) and one that names traceable time are joined at once,
+    /// with no wait for a lock and no line about PTP, timed by their own packets, and play; no
+    /// PTP clock is asked for (in a build with the feature `ptp`, the runner's starter records
+    /// any ask and starts nothing), and at no point does this process hold a socket on UDP 319
+    /// or 320, the only ports a PTP clock sends from. Loopback only.
+    #[test]
+    fn under_never_streams_that_name_ptp_play_on_their_own_packets_and_no_ptp_socket_opens() {
+        let Some(interface) = interface() else { return };
+        let mut named = Sender::start(
+            interface,
+            "anyway-route runner never named",
+            Ipv4Addr::new(239, 69, 251, 200),
+            5190,
+        );
+        let mut traceable = Sender::start(
+            interface,
+            "anyway-route runner never traceable",
+            Ipv4Addr::new(239, 69, 251, 201),
+            5191,
+        );
+        // What the descriptions say, whatever the senders' own clocks are.
+        named.stream.ref_clock = RefClock::Ptp {
+            grandmaster: ClockIdentity([0x02, 0, 0, 0xff, 0xfe, 0, 0, 0x01]),
+            domain: 0,
+        };
+        traceable.stream.ref_clock = RefClock::PtpTraceable;
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        runner.set_ptp_policy(PtpPolicy::Never);
+        assert_eq!(runner.ptp_policy(), PtpPolicy::Never);
+        #[cfg(feature = "ptp")]
+        let asked = {
+            let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+            runner.set_ptp_start(recording_ptp(asked.clone()));
+            asked
+        };
+        let joins = [(1, &named.stream, 0), (2, &traceable.stream, 1)];
+        for (id, stream, output) in joins {
+            let action = Action::Join {
+                id,
+                stream: stream.clone(),
+                second: None,
+                // As the resolver asks for a stream that names PTP: wait for a lock.
+                wait_for_ptp_ms: 300,
+                stream_clock: false,
+            };
+            let mut map = vec![None, None];
+            map[output] = Some(0);
+            assert_eq!(runner.apply(&action, Some(map)), Ok(()), "no PTP line");
+        }
+        let both = |runner: &mut Runner| -> Vec<Report> {
+            runner
+                .reports(net::local_now_ns())
+                .into_iter()
+                .map(|(_, r)| r)
+                .collect()
+        };
+        for first in both(&mut runner) {
+            assert!(first.joined, "joined at once, not held: {first:?}");
+            assert_eq!(first.ptp, Some(false), "on the stream's own packets");
+            assert!(!first.ptp_locked && !first.ptp_usable);
+            assert_eq!(first.failed, None);
+        }
+        // Asked as the engine asks at each pass: still none.
+        runner.keep_serving(Some(0));
+        assert!(runner.take_roles().is_none());
+        for domain in [0, 123] {
+            assert_eq!(runner.ptp_service(domain).err().as_deref(), Some(PTP_NEVER));
+            assert!(runner.running_ptp(domain).is_none());
+        }
+        let mut card = Card::new(&sink, 2);
+        let began = Instant::now();
+        loop {
+            assert_eq!(ptp_ports_held(), Vec::<u16>::new(), "a PTP socket is open");
+            let reports = both(&mut runner);
+            if reports.iter().all(|r| r.playing) {
+                break;
+            }
+            assert!(began.elapsed() < DEADLINE, "never played: {reports:?}");
+            card.run();
+        }
+        let out = card.run_blocks(20).to_vec();
+        for channel in 0..2 {
+            let level = peak(&Card::channel(&out[10 * BLOCK * 2..], channel, 2));
+            assert!(level > 0.05, "output {} silent: {level}", channel + 1);
+        }
+        assert!(runner.take_notes().iter().all(|(_, n)| !n.contains("PTP")));
+        assert_eq!(ptp_ports_held(), Vec::<u16>::new(), "a PTP socket is open");
+        #[cfg(feature = "ptp")]
+        assert!(
+            asked.lock().unwrap().is_empty(),
+            "{:?}",
+            asked.lock().unwrap()
+        );
+        runner.stop_all();
+        named.stop();
+        traceable.stop();
     }
 }
