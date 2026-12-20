@@ -316,6 +316,16 @@ export function readAlert(r) {
   return { seq: r.u64(), kind: r.u8(), level: r.u8(), id: r.u32(), since: readTime(r), text: r.string() };
 }
 
+/** An alert acknowledged on the engine (AnywayEngine class version 2, GetAcknowledgedAlerts): its number and the text it was acknowledged as. */
+export function readAcknowledged(r) {
+  return { seq: r.u64(), text: r.string() };
+}
+
+/** The engine's events cutoff (AnywayEngine class version 2, GetEventsCleared): its newest event's number and time when last cleared; 0 and 0 never. */
+export function readEventsCleared(r) {
+  return { seq: r.u64(), time: readTime(r) };
+}
+
 /** One subscription's health, in GetHealth. Grade: 0 off, 1 OK, 2 warn, 3 fail. */
 export function readLinkHealth(r) {
   return {
@@ -471,7 +481,55 @@ export const ENGINE = Object.freeze({
   },
   // Newest first: one page of EVENTS_SHOWN is all the page shows.
   events: { name: "GetEvents", method: 7, property: "", paged: true, pageSize: EVENTS_SHOWN, pages: 1, read: readEvent },
+  // Class version 2. An engine without them answers BadMethod: this browser keeps them instead.
+  acknowledgedAlerts: {
+    name: "GetAcknowledgedAlerts",
+    method: 9,
+    propertyName: "AcknowledgedAlerts",
+    property: "3.6",
+    read: (r) => r.list(readAcknowledged),
+  },
+  eventsCleared: { name: "GetEventsCleared", method: 11, propertyName: "EventsCleared", property: "3.7", read: readEventsCleared },
+  metricsUrl: { name: "GetMetricsURL", method: 12, propertyName: "MetricsURL", property: "3.8", read: (r) => r.string() },
 });
+
+/** AnywayEngine's methods the page calls (class version 2): acknowledge an alert, clear the events. */
+export const ENGINE_CALLS = Object.freeze({
+  acknowledgeAlert: { name: "AcknowledgeAlert", method: 8 },
+  clearEvents: { name: "ClearEvents", method: 10 },
+});
+
+/** An OCP.1 string: its count of characters (code points), then its UTF-8 bytes. */
+export function stringBytes(text) {
+  const utf8 = ENCODER.encode(text);
+  const count = Array.from(text).length;
+  const out = new Uint8Array(2 + utf8.length);
+  out[0] = count >> 8;
+  out[1] = count & 0xff;
+  out.set(utf8, 2);
+  return out;
+}
+
+/** AcknowledgeAlert's inputs: the alert's number (a u64) and its text. */
+export function acknowledgeParams(seq, text) {
+  const n = new Uint8Array(8);
+  new DataView(n.buffer).setBigUint64(0, BigInt(seq));
+  const t = stringBytes(text);
+  const out = new Uint8Array(8 + t.length);
+  out.set(n, 0);
+  out.set(t, 8);
+  return out;
+}
+
+/** Whether engine snapshot `p` keeps its alerts' acknowledgements itself (AnywayEngine version 2). */
+export function engineKeepsAlerts(p) {
+  return Boolean(p) && Array.isArray(p.acknowledgedAlerts) && !(p.unsupported ?? []).includes("acknowledgedAlerts");
+}
+
+/** Whether engine snapshot `p` keeps its events' cutoff itself (AnywayEngine version 2). */
+export function engineKeepsEvents(p) {
+  return Boolean(p) && Boolean(p.eventsCleared) && !(p.unsupported ?? []).includes("eventsCleared");
+}
 
 /** An answer's bytes read by `read`. */
 export function decodeAnswer(bytes, read) {
@@ -971,10 +1029,15 @@ export function alertList(peers) {
   for (const p of peers) {
     if (!p.reachable || !Array.isArray(p.alerts)) continue;
     const states = new Map((p.states ?? []).map((s) => [s.id, s]));
+    const keeps = engineKeepsAlerts(p);
     for (const a of p.alerts) {
       const sub = a.id ? states.get(a.id) : null;
       const eid = engineId(p);
       out.push({
+        seq: a.seq,
+        // Kept by the engine (every controller agrees), else by this browser (the alert book).
+        engineKeeps: keeps,
+        acked: keeps && p.acknowledgedAlerts.some((x) => String(x.seq) === String(a.seq) && x.text === a.text),
         key: `${p.key}#${a.seq}`,
         // What this browser keeps of it (acknowledged, resolved) by: the engine's device ID, the
         // alert's number and when it was raised (an engine that restarts numbers them again).
@@ -1002,7 +1065,14 @@ export function eventList(peers, count = EVENTS_SHOWN, cutoffs = {}) {
   const out = [];
   for (const p of peers) {
     if (!p.reachable || !Array.isArray(p.events)) continue;
-    const cut = cutoffs ? cutoffs[engineId(p)] : null;
+    // The engine's own cutoff when it keeps one (every browser agrees), else this browser's.
+    const cut = engineKeepsEvents(p)
+      ? p.eventsCleared.seq
+        ? { seq: Number(p.eventsCleared.seq), time: p.eventsCleared.time }
+        : null
+      : cutoffs
+        ? cutoffs[engineId(p)]
+        : null;
     for (const e of p.events) {
       // An event whose time is not known (0) is shown: it cannot be placed before the cut.
       const t = Number(e.time) || 0;
@@ -1073,6 +1143,12 @@ export function subscriptionsOf(peer) {
     const at = firstOfSet.get(e.RedundantSetID);
     if (at === undefined || e.IDInternal < at) firstOfSet.set(e.RedundantSetID, e.IDInternal);
   }
+  // Each set's later path (ST 2022-7): its endpoint, by the set.
+  const secondOfSet = new Map();
+  for (const e of eps) {
+    if (e.Direction !== 1 || !e.RedundantSetID || firstOfSet.get(e.RedundantSetID) === e.IDInternal) continue;
+    if (!secondOfSet.has(e.RedundantSetID)) secondOfSet.set(e.RedundantSetID, e);
+  }
   const out = [];
   for (const e of eps) {
     if (e.Direction !== 1) continue;
@@ -1084,12 +1160,18 @@ export function subscriptionsOf(peer) {
     const name = state && state.name ? state.name : ad ? ad.name : "";
     const destination = ad ? ad.destination : "";
     const on = state ? state.fine !== 0 : status ? status.State !== 1 : true;
+    const two = e.RedundantSetID ? (secondOfSet.get(e.RedundantSetID) ?? null) : null;
+    const twoAd = two ? parseAdaptation(two.AdaptationData) : null;
     out.push({
       id: e.IDInternal,
       name,
       destination,
       map,
       redundant: Boolean(e.RedundantSetID),
+      setId: e.RedundantSetID || 0,
+      label: e.UserLabel ?? "",
+      adaptation: Array.isArray(e.AdaptationData) ? e.AdaptationData : [],
+      second: two ? { id: two.IDInternal, destination: twoAd ? twoAd.destination : "" } : null,
       state,
       status,
       rise: rises.get(e.IDInternal) ?? null,
@@ -1576,13 +1658,17 @@ function engineName(p) {
 // ---------------------------------------------------------------------
 // What a click does, as AES70 calls on the engine's transport object.
 
-/** A new subscription to `name` with the map `map`, turned on. */
-export function newSubscription(name, map) {
+/**
+ * A new subscription to `name` with the map `map`, turned on; `setId` its redundant set (a
+ * second path, ST 2022-7, can be added to a subscription that has one: freeSetId), `label` and
+ * `adaptation` (bytes) when they are given.
+ */
+export function newSubscription(name, map, setId = 0, { label = "", adaptation = null } = {}) {
   return {
     IDInternal: 0,
     IDExternal: [],
     Direction: 1,
-    UserLabel: "",
+    UserLabel: label,
     NetworkAssignmentIDs: [],
     StreamModeCapabilityIDs: [],
     ClockONo: 0,
@@ -1592,9 +1678,16 @@ export function newSubscription(name, map) {
     CurrentStreamMode: { FrameFormat: 0, EncodingType: "", SamplingRate: 0, ChannelCount: 0, PacketTime: 0 },
     SecurityType: 0,
     StreamCastMode: 0,
-    AdaptationData: streamAdaptation(name),
-    RedundantSetID: 0,
+    AdaptationData: adaptation ?? streamAdaptation(name),
+    RedundantSetID: setId,
   };
+}
+
+/** The lowest redundant set ID (1 to 65535) none of an engine's endpoints has; 0 when all are taken. */
+export function freeSetId(peer) {
+  const taken = new Set((Array.isArray(peer.endpoints) ? peer.endpoints : []).map((e) => e.RedundantSetID));
+  for (let n = 1; n <= 0xffff; n++) if (!taken.has(n)) return n;
+  return 0;
 }
 
 /** Why a stream name cannot be given to an engine, or "". */
@@ -1653,7 +1746,8 @@ export function routePlan(peer, { name, channel, output }, on) {
     ops.push({ method: "SetEndpointChannelMap", args: [target.id, [...without(target.map), toOutput(channel, output)]] });
     if (!target.on) ops.push({ method: "ApplyEndpointCommand", args: [target.id, "Start"] });
   } else {
-    ops.push({ method: "AddEndpoint", args: [newSubscription(name, [toOutput(channel, output)]), "Running"] });
+    // In a redundant set of its own, so a second path can be added later without making it again.
+    ops.push({ method: "AddEndpoint", args: [newSubscription(name, [toOutput(channel, output)], freeSetId(peer)), "Running"] });
   }
   if (holder && holder !== target) ops.push(shrink(holder, without(holder.map)));
   return { ops };
@@ -1683,11 +1777,111 @@ export function pickPlan(peer, sendId, k, input) {
  * outputs yet. Shown, and removed only when the person asks (orphanPlan).
  */
 export function orphanIds(peer) {
-  const eps = Array.isArray(peer.endpoints) ? peer.endpoints : [];
-  return eps
-    .filter((e) => e.Direction === 1 && !e.RedundantSetID && !(Array.isArray(e.ChannelMap) && e.ChannelMap.length))
-    .map((e) => e.IDInternal)
+  return subscriptionsOf(peer)
+    .filter((s) => !s.map.length)
+    .map((s) => s.id)
     .sort((a, b) => a - b);
+}
+
+// ---------------------------------------------------------------------
+// A second path (SMPTE ST 2022-7): docs/aes70.md, "A second path".
+
+/** `a.b.c.d:port` as `{group, port}`, or null. */
+export function parseAddress(text) {
+  const m = /^\s*(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3}):(\d{1,5})\s*$/.exec(String(text ?? ""));
+  if (!m) return null;
+  const parts = m.slice(1, 5).map(Number);
+  const port = Number(m[5]);
+  if (parts.some((x) => x > 255) || port < 1 || port > 65535 || parts[0] === 0) return null;
+  return { group: parts.join("."), port };
+}
+
+/**
+ * The adaptation data of a second path to `group:port` for stream `name`: the first path's
+ * description (`first`, its adaptation data's bytes) with its addresses and its first audio
+ * port moved there, else a short description (the engine takes the format from the first
+ * path; docs/aes70.md: "the stored second endpoint's address ... with the rest ... taken from
+ * the first path's description").
+ */
+export function secondPathAdaptation(first, name, group, port) {
+  let sdp = "";
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(first ?? []));
+    const at = text.search(/\r?\n\r?\n/);
+    if (at >= 0) sdp = text.slice(at).replace(/^\r?\n\r?\n/, "");
+  } catch {
+    sdp = "";
+  }
+  if (sdp && /^m=audio /m.test(sdp)) {
+    let moved = false;
+    sdp = sdp
+      .split(/\r?\n/)
+      .map((line) => {
+        if (/^c=IN IP4 /.test(line)) return line.replace(/^c=IN IP4 [0-9.]+/, `c=IN IP4 ${group}`);
+        if (!moved && /^m=audio \d+/.test(line)) {
+          moved = true;
+          return line.replace(/^m=audio \d+/, `m=audio ${port}`);
+        }
+        if (/^a=source-filter:/.test(line)) return line.replace(/ IN IP4 [0-9.]+ /, ` IN IP4 ${group} `);
+        return line;
+      })
+      .join("\r\n");
+  } else {
+    sdp = [
+      "v=0",
+      `o=- 0 0 IN IP4 ${group}`,
+      `s=${name}`,
+      `c=IN IP4 ${group}/32`,
+      "t=0 0",
+      `m=audio ${port} RTP/AVP 96`,
+      "a=rtpmap:96 L24/48000/2",
+      "",
+    ].join("\r\n");
+  }
+  return Array.from(ENCODER.encode(`anyway-route-stream 1\nname: ${name}\n\n${sdp}`));
+}
+
+/**
+ * The calls that give subscription `id` a second path to `address` (`a.b.c.d:port`):
+ * AddEndpoint in its redundant set. A subscription in no set (one made before the page put
+ * each in its own, or by another controller) is made again in a new set (same stream, label,
+ * map and on or off), the path added to it, and the old one removed: it joins again.
+ * `{ops, remake}` or `{error}`.
+ */
+export function secondPathPlan(peer, id, address) {
+  const at = parseAddress(address);
+  if (!at) return { error: "give the second path's address as a.b.c.d:port" };
+  if (!Array.isArray(peer.endpoints)) return { error: NOT_READ };
+  if (peer.endpointsStale) return { error: STALE };
+  const s = subscriptionsOf(peer).find((x) => x.id === id);
+  if (!s) return { error: "that subscription is gone" };
+  if (s.second) return { error: "it has a second path already: remove it first" };
+  if (s.destination && s.destination === `${at.group}:${at.port}`) return { error: "that is the first path's address" };
+  const path = (setId) => ({
+    ...newSubscription(s.name, [], setId, { adaptation: secondPathAdaptation(s.adaptation, s.name, at.group, at.port) }),
+  });
+  if (s.setId) return { ops: [{ method: "AddEndpoint", args: [path(s.setId), "Running"] }], remake: false };
+  const setId = freeSetId(peer);
+  if (!setId) return { error: "this engine has no redundant set free" };
+  const again = newSubscription(s.name, s.map, setId, { label: s.label, adaptation: s.adaptation.length ? s.adaptation : null });
+  return {
+    ops: [
+      { method: "AddEndpoint", args: [again, s.on ? "Running" : "NotReady"] },
+      { method: "AddEndpoint", args: [path(setId), "Running"] },
+      { method: "DeleteEndpoint", args: [s.id] },
+    ],
+    remake: true,
+  };
+}
+
+/** The call that removes subscription `id`'s second path (DeleteEndpoint by the path's ID): `{ops}` or `{error}`. */
+export function removePathPlan(peer, id) {
+  if (!Array.isArray(peer.endpoints)) return { error: NOT_READ };
+  if (peer.endpointsStale) return { error: STALE };
+  const s = subscriptionsOf(peer).find((x) => x.id === id);
+  if (!s) return { error: "that subscription is gone" };
+  if (!s.second) return { error: "it has no second path" };
+  return { ops: [{ method: "DeleteEndpoint", args: [s.second.id] }] };
 }
 
 /** The calls that remove those of `ids` that still play on no output, and nothing else. */
@@ -1868,6 +2062,10 @@ export function engineDetail(peers, key, ranking = null) {
     { label: "Device ID", value: info && info.aid && info.aid !== NO_AID ? info.aid : NONE },
     { label: "Address", value: hostOf(p.url) || NONE },
     p.webUrl ? { label: "Page", value: p.webUrl, href: webHref(p.webUrl) } : { label: "Page", value: NONE },
+    // AnywayEngine's MetricsURL (class version 2): the engine's --metrics, Prometheus text.
+    p.metricsUrl && webHref(p.metricsUrl)
+      ? { label: "Metrics", value: p.metricsUrl, href: webHref(p.metricsUrl) }
+      : { label: "Metrics", value: NONE },
     { label: "Uptime", value: info ? formatUptime(info.uptime) : NONE },
     { label: "State", value: p.reachable ? state : NONE },
     { label: "Access", value: access ? (ACCESS_WORDS[access.role] ?? `role ${access.role}`) : NONE },
@@ -1892,11 +2090,21 @@ export function engineDetail(peers, key, ranking = null) {
       .sort((a, b) => a[1].Index - b[1].Index || a[0] - b[0])
       .map(([ch, port]) => `${ch} → ${outName.get(port.Index) ?? `Out ${port.Index}`}`);
     const delay = s.state && s.state.delay > 0 ? `${s.state.delay.toFixed(1)} ms` : NONE;
+    // The second path (ST 2022-7): its address, and what the state's flags say of the two.
+    const flags = s.state ? s.state.flags : 0;
+    const pathWords = [];
+    if (s.second) {
+      if (flags & PATH_FLAGS.notPlayed) pathWords.push("not played");
+      if (flags & PATH_FLAGS.firstDown) pathWords.push("path 1 down");
+      if (flags & PATH_FLAGS.secondDown) pathWords.push("path 2 down");
+    }
     return {
       id: s.id,
       name: s.name || `subscription ${s.id}`,
       label: labels.get(s.id) ?? "",
       outputs: map.join(", ") || NONE,
+      path2: s.second ? { id: s.second.id, destination: s.second.destination || NONE, words: pathWords.join(", "), problem: pathWords.length > 0 } : null,
+      inSet: s.setId !== 0,
       delay,
       on: s.on,
       words: status.words,
@@ -1953,6 +2161,9 @@ export function engineDetail(peers, key, ranking = null) {
     clock,
   };
 }
+
+/** A subscription's flags about its two paths (AnywayDevice GetStates; docs/aes70.md). */
+export const PATH_FLAGS = Object.freeze({ notPlayed: 32, firstDown: 128, secondDown: 256 });
 
 /**
  * A device that is not an engine, by the address its streams are announced from: what the
@@ -2166,14 +2377,26 @@ export function observeAlerts(book, alerts, read, now) {
 export function alertSections(book, alerts) {
   const standing = [];
   const acknowledged = [];
-  for (const a of alerts) (book.acked.get(a.id) === a.text ? acknowledged : standing).push(a);
+  for (const a of alerts) {
+    const acked = a.engineKeeps ? a.acked : book.acked.get(a.id) === a.text;
+    (acked ? acknowledged : standing).push(a);
+  }
   return { standing, acknowledged, resolved: book.resolved };
 }
 
-/** Clear: every alert standing is acknowledged as it reads now, and the resolved are dropped. */
+/**
+ * Clear: every alert standing is acknowledged as it reads now, and the resolved are dropped.
+ * An engine that keeps acknowledgements is asked to (AcknowledgeAlert): what to ask is
+ * returned, `[{engineKey, seq, text}]`; the others are kept in the book.
+ */
 export function clearAlerts(book, alerts) {
-  for (const a of alerts) book.acked.set(a.id, a.text);
+  const ask = [];
+  for (const a of alerts) {
+    if (!a.engineKeeps) book.acked.set(a.id, a.text);
+    else if (!a.acked) ask.push({ engineKey: a.engineKey, seq: a.seq, text: a.text });
+  }
   book.resolved = [];
+  return ask;
 }
 
 /** The most engines whose event cutoff is kept (the newest cut first). */
@@ -2198,6 +2421,8 @@ export function clearEvents(peers, cutoffs) {
   const out = readCutoffs(cutoffs);
   for (const p of peers) {
     if (!p.reachable || !Array.isArray(p.events) || !p.events.length) continue;
+    // An engine that keeps its own cutoff is asked to (ClearEvents): engineKeepsEvents.
+    if (engineKeepsEvents(p)) continue;
     const id = engineId(p);
     const seq = Math.max(...p.events.map((e) => Number(e.seq) || 0));
     const time = Math.max(...p.events.map((e) => Number(e.time) || 0));
@@ -2393,6 +2618,11 @@ export class Peer {
     // are read only then (showDetail).
     this.wantDetail = false;
     this.webUrl = "";
+    // AnywayEngine class version 2: its metrics' address, the alerts acknowledged on it, its
+    // events' cutoff (null until read, or when it does not have them: `unsupported`).
+    this.metricsUrl = "";
+    this.acknowledgedAlerts = null;
+    this.eventsCleared = null;
     // A paged list's generation as last read whole, by key; and the read under way, by key.
     this.generations = new Map();
     this.paging = new Map();
@@ -2958,6 +3188,61 @@ export class Peer {
     });
   }
 
+  /**
+   * A method of AnywayEngine (ENGINE_CALLS) with raw inputs; resolves when the engine has done
+   * it, after `then` (what to read again).
+   */
+  callEngine(m, count, bytes, then) {
+    return new Promise((resolve, reject) => {
+      if (this.engineObject === null || !this.reachable) {
+        reject(new Error("the page cannot reach that engine now"));
+        return;
+      }
+      let r;
+      try {
+        r = this.engine.callRaw(this.engineObject, 3, m.method, count, bytes, this.now());
+      } catch (err) {
+        reject(err);
+        return;
+      }
+      this.answers.set(r, {
+        resolve: (c) => {
+          then();
+          resolve(c);
+        },
+        reject,
+      });
+      this.kick();
+    });
+  }
+
+  /** AnywayEngine AcknowledgeAlert (class version 2): alert `seq` as its text reads, for every controller. */
+  acknowledgeAlert(seq, text) {
+    return this.callEngine(ENGINE_CALLS.acknowledgeAlert, 2, acknowledgeParams(seq, text), () => this.readMember("acknowledgedAlerts"));
+  }
+
+  /** AnywayEngine ClearEvents (class version 2): the newest event becomes the cutoff every controller reads. */
+  clearEvents() {
+    return this.callEngine(ENGINE_CALLS.clearEvents, 0, new Uint8Array(0), () => this.readMember("eventsCleared"));
+  }
+
+  /**
+   * The transport object's SetPortName: output (`output` true) or input `index` named `name`,
+   * kept in the engine's patch. The ports are raised to every controller.
+   */
+  setPortName(output, index, name) {
+    return this.call("SetPortName", [{ Direction: output ? 2 : 1, Index: index }, name]).then((c) => {
+      // Shown at once; the raised ports follow.
+      if (Array.isArray(this.ports)) {
+        this.ports = this.ports.map((p) =>
+          p && p.ID && p.ID.Direction === (output ? 2 : 1) && p.ID.Index === index ? { ...p, Role: name } : p,
+        );
+      }
+      this.onChange(this);
+      return c;
+    });
+  }
+
   /** The device's name (the device manager's SetDeviceName): the engine's name, kept in its patch. */
   rename(name) {
     return this.callOn(DEVICE_MANAGER, "SetDeviceName", [name]).then((c) => {
@@ -3005,6 +3290,9 @@ export class Peer {
       clockHistory: this.clockHistory,
       operational: this.operational,
       webUrl: this.webUrl,
+      metricsUrl: this.metricsUrl,
+      acknowledgedAlerts: this.acknowledgedAlerts,
+      eventsCleared: this.eventsCleared,
       devicesFound: this.devicesFound,
       unsupported: [...this.unsupported],
       rises: this.rises,
@@ -3267,6 +3555,38 @@ export class Network {
     const peer = this.reach(key);
     try {
       await peer.rename(name);
+    } finally {
+      this.onChange();
+    }
+  }
+
+  /** Names output (`output` true) or input `index` of engine `key` (SetPortName, kept in its patch). */
+  async renamePort(key, output, index, name) {
+    const problem = labelProblem(name);
+    if (problem) throw new Error(problem);
+    const peer = this.reach(key);
+    try {
+      await peer.setPortName(output, index, name);
+    } finally {
+      this.onChange();
+    }
+  }
+
+  /** Acknowledges, on engine `key`, alert `seq` as its text reads (AcknowledgeAlert). */
+  async acknowledgeAlert(key, seq, text) {
+    const peer = this.reach(key);
+    try {
+      await peer.acknowledgeAlert(seq, text);
+    } finally {
+      this.onChange();
+    }
+  }
+
+  /** Clears engine `key`'s events for every controller (ClearEvents): its log is kept. */
+  async clearEngineEvents(key) {
+    const peer = this.reach(key);
+    try {
+      await peer.clearEvents();
     } finally {
       this.onChange();
     }
@@ -3955,10 +4275,20 @@ function start() {
   }
 
   ui.alertsClear.addEventListener("click", () => {
-    clearAlerts(book, view ? view.alerts : []);
+    const ask = clearAlerts(book, view ? view.alerts : []);
     keep("anyway-route-alerts", saveAlertBook(book));
-    say("Alerts cleared");
     draw();
+    if (!ask.length) {
+      say("Alerts cleared");
+      return;
+    }
+    // Acknowledged on the engines that keep them, for every controller. One whose text changed
+    // meanwhile is refused (out of range): it stays standing, as it should.
+    const asked = Promise.allSettled(ask.map((a) => network.acknowledgeAlert(a.engineKey, a.seq, a.text))).then((all) => {
+      const refused = all.filter((r) => r.status === "rejected" && !/ParameterOutOfRange/.test(String(r.reason && r.reason.message)));
+      if (refused.length) throw refused[0].reason;
+    });
+    act("Alerts cleared", asked);
   });
   ui.alertsAcked.addEventListener("click", () => {
     ackedOpen = !ackedOpen;
@@ -3979,10 +4309,17 @@ function start() {
   }
 
   ui.eventsClear.addEventListener("click", () => {
-    cutoffs = clearEvents(network.snapshots().filter((p) => p.isAnyway), cutoffs);
+    const engines = network.snapshots().filter((p) => p.isAnyway);
+    cutoffs = clearEvents(engines, cutoffs);
     keep("anyway-route-events-cleared", JSON.stringify(cutoffs));
-    say("Events cleared");
     draw();
+    // Cleared on the engines that keep a cutoff, for every controller; the log is kept.
+    const kept = engines.filter((p) => p.reachable && engineKeepsEvents(p));
+    if (!kept.length) {
+      say("Events cleared");
+      return;
+    }
+    act("Events cleared", Promise.all(kept.map((p) => network.clearEngineEvents(p.key))));
   });
 
   function drawOrphans(v) {
@@ -4192,21 +4529,58 @@ function start() {
     });
     parts.push(block("Sends", d.sends.length ? grid("Sends", ["Name", "#Ch", "Address", "On", "State"], sendRows) : el("p", "empty", NONE)));
 
+    // The second path (ST 2022-7): its address and Remove, or a field to give one.
+    const path2 = (x) => {
+      if (x.path2) {
+        const cell = el("span", x.path2.problem ? "problem" : "");
+        cell.append(el("span", "", x.path2.destination), document.createTextNode(" "));
+        if (x.path2.words) cell.title = x.path2.words;
+        const rm = el("button", "text", "Remove");
+        rm.type = "button";
+        rm.dataset.edit = "path2-remove";
+        rm.dataset.id = String(x.id);
+        rm.dataset.name = x.name;
+        rm.setAttribute("aria-label", `Remove the second path of ${x.name}`);
+        if (op) {
+          rm.disabled = true;
+          rm.title = op;
+        }
+        cell.append(rm);
+        return cell;
+      }
+      const f = field("", `${x.name} second path`, "path2", { id: String(x.id), name: x.name, set: x.inSet ? "1" : "" }, op);
+      f.placeholder = NONE;
+      if (!op) f.title = "a second path (ST 2022-7): its address, a.b.c.d:port";
+      return f;
+    };
     const recRows = d.receives.map((x) => [
       x.name,
       field(x.label, `${x.name} label`, "sub-label", { id: String(x.id) }, admin),
       { text: x.outputs, wrap: true },
+      path2(x),
       { text: x.delay },
       checkbox(x.on, `${x.name} on`, "sub-on", { id: String(x.id), name: x.name }, op),
       { text: x.words, problem: x.problem },
     ]);
     parts.push(
-      block("Receives", d.receives.length ? grid("Receives", ["Stream", "Label", "Outputs", "#Delay", "On", "State"], recRows) : el("p", "empty", NONE)),
+      block(
+        "Receives",
+        d.receives.length ? grid("Receives", ["Stream", "Label", "Outputs", "Path 2", "#Delay", "On", "State"], recRows) : el("p", "empty", NONE),
+      ),
     );
 
-    const ports = (list) => (list.length ? facts(list.map((x) => ({ label: String(x.index), value: x.name }))) : el("p", "empty", NONE));
-    parts.push(block("Inputs", ports(d.inputs)));
-    parts.push(block("Outputs", ports(d.outputs)));
+    // A channel's name: an admin's (SetPortName), kept in the engine's patch.
+    const ports = (list, dir) =>
+      list.length
+        ? facts(
+            list.map((x) => ({
+              label: String(x.index),
+              node: field(x.name, `${dir === "out" ? "Output" : "Input"} ${x.index} name`, "port-name", { id: String(x.index), dir }, admin),
+            })),
+          )
+        : el("p", "empty", NONE);
+    parts.push(block("Inputs", ports(d.inputs, "in")));
+    parts.push(block("Outputs", ports(d.outputs, "out")));
 
     const role = el("select");
     role.dataset.edit = "clock-role";
@@ -4381,6 +4755,32 @@ function start() {
         act(`${d.name} clock role`, network.setClockRole(key, t.value), done);
         return;
       }
+      case "port-name": {
+        if (t.value === t.dataset.was) return;
+        const output = t.dataset.dir === "out";
+        act(`${output ? "Output" : "Input"} ${id} renamed`, network.renamePort(key, output, id, t.value), done);
+        return;
+      }
+      case "path2": {
+        const address = t.value.trim();
+        if (!address) return;
+        const name = t.dataset.name;
+        const keepIt = () => {
+          t.value = "";
+          t.blur();
+        };
+        // A second path joins the stream again (a fade); one in no set is made again.
+        const q = t.dataset.set
+          ? `Add a second path for ${name} at ${address}? It joins the stream again: a short fade.`
+          : `Add a second path for ${name} at ${address}? It is made again to take one: its outputs drop out briefly.`;
+        ask(
+          q,
+          () => act(`${name}: second path`, network.edit(key, (p) => secondPathPlan(p, id, address), "a second path"), done),
+          "Add",
+          keepIt,
+        );
+        return;
+      }
       default:
     }
   }
@@ -4399,6 +4799,17 @@ function start() {
     }
   });
   ui.device.addEventListener("click", (ev) => {
+    const rm = ev.target.closest("button[data-edit='path2-remove']");
+    if (rm) {
+      const key = openEngine();
+      const id = Number(rm.dataset.id);
+      ask(
+        `Remove the second path of ${rm.dataset.name}? It joins the stream again on one path: a short fade.`,
+        () => act(`${rm.dataset.name}: second path removed`, network.edit(key, (p) => removePathPlan(p, id), "removing a second path"), () => draw()),
+        "Remove",
+      );
+      return;
+    }
     const b = ev.target.closest("button[data-edit='repick']");
     if (!b) return;
     const key = openEngine();

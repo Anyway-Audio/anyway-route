@@ -7,7 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
-import { DEVICE, DEVICE_ROLE, ENGINE, ENGINE_ROLE, PAGE_MAX, STREAMS_ROLE } from "../page.mjs";
+import { DEVICE, DEVICE_ROLE, ENGINE, ENGINE_CALLS, ENGINE_ROLE, PAGE_MAX, STREAMS_ROLE } from "../page.mjs";
 
 const numbers = JSON.parse(await readFile(new URL("../numbers.json", import.meta.url), "utf8"));
 
@@ -32,6 +32,12 @@ for (const [table, cls] of [
     }
   });
 }
+
+test("every AnywayEngine method the page calls has the register's number", () => {
+  for (const [key, m] of Object.entries(ENGINE_CALLS)) {
+    assert.equal(numbers.classes.AnywayEngine.methods[m.name], `3.${m.method}`, key);
+  }
+});
 
 test("a page of a paged list is at most the register's 64", () => {
   assert.equal(PAGE_MAX, 64);
