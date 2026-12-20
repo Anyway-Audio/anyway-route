@@ -186,6 +186,10 @@ the service off: do step 1, then `systemctl --user daemon-reload && systemctl --
   `dnf install` of each package installed `0.1.0~alpha.5-1.fc45` on Fedora 45 and
   `0.1.0~alpha.5-1.el9` on AlmaLinux 9, `anyway-route --version` said `0.1.0-alpha.5`, and
   installing the other package (`--allowerasing`) replaced it. The program carries file
-  capabilities, so a rootless container runs it only with `--cap-add=SYS_NICE`.
+  capabilities, so a rootless container runs it only with `--cap-add=SYS_NICE`. The tag
+  `cla-v0.2` then rebuilt both packages, same N-V-R, from a later commit of legal files only
+  (builds 11565199 and 11565200; Fedora chroots succeeded, EPEL 9 failed in COPR's set-up), so
+  Fedora's chroots serve those builds: the same tests against them passed
+  (packaging/rpm/COPR.md, step 4).
 - Not tested: a real Fedora desktop (the owner's switch, above, is the first), an upgrade from
   one package to the next, SELinux enforcing on a host.
