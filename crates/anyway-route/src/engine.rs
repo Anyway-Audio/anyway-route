@@ -18,6 +18,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::backoff::Backoff;
+use crate::deaf::{deaf_line, heard_line, Deaf, Hearing, TimedBy, Verdict};
 use anyway_route_core::core::{lock, Core, Shared};
 use anyway_route_core::network::{
     ClockQuality, ClockRole, ClockState, Dataset, SeenStream, Timestamping,
@@ -472,6 +473,15 @@ struct Pass {
     /// The last error said for each subscription's join.
     join_said: BTreeMap<u32, String>,
     events: Vec<StreamEvent>,
+    /// The grandmasters streams announced from elsewhere are timed by.
+    timed_by: TimedBy,
+    /// What the send domain's clock has heard, and which hold of it that is (counted up each
+    /// time the engine takes one).
+    hearing: Hearing,
+    send_ptp_number: usize,
+    /// Why the send domain's clock is kept from leading, while it is: it cannot hear the
+    /// network, and follows only.
+    kept_from_leading: Option<Deaf>,
 }
 
 impl Pass {
@@ -888,13 +898,18 @@ impl Pass {
         {
             self.send_ptp = None;
         }
-        self.runner.keep_serving(serves.then_some(domain));
+        // A clock that cannot hear the network does not lead (see deaf.rs): it follows only.
+        let lead = serves && self.kept_from_leading.is_none();
+        self.runner.keep_serving(lead.then_some(domain));
         if let Some(line) = self.runner.take_roles() {
             self.say(line);
         }
         if self.send_ptp.is_none() && due && serves {
             match self.runner.ptp_service(domain) {
-                Ok(service) => self.send_ptp = Some(service),
+                Ok(service) => {
+                    self.send_ptp = Some(service);
+                    self.send_ptp_number += 1;
+                }
                 Err(why) => {
                     if self.send_ptp_said.as_deref() != Some(why.as_str()) {
                         self.say(format!("{why}; sends timed by PTP wait for it"));
@@ -920,6 +935,9 @@ impl Pass {
         if let Some(told) = self.ptp_hold.next(now, state) {
             lock(&self.core).send_clock(now, unix_ms(), told);
         }
+        if serves {
+            self.judge_hearing(domain, now);
+        }
         if state == PtpState::Following {
             if let (Some(was), Some(is)) = (self.grandmaster, grandmaster) {
                 if was != is {
@@ -930,6 +948,52 @@ impl Pass {
                 self.grandmaster = grandmaster;
             }
         }
+    }
+
+    /// Whether the send domain's clock hears the network (deaf.rs): a serving clock that does
+    /// not is started again to follow only, and one kept from leading that hears again is
+    /// started again to lead if it is the best. Each is said once, as it happens.
+    fn judge_hearing(&mut self, domain: u8, now: u64) {
+        let Some(service) = &self.send_ptp else {
+            return;
+        };
+        let status = service.status();
+        self.hearing.read(
+            self.send_ptp_number,
+            &service.receive_counts(),
+            status.role == Role::Master,
+            now,
+        );
+        let other = self.timed_by.other_grandmaster(domain, status.identity);
+        let line = match self.hearing.verdict(
+            self.kept_from_leading,
+            other,
+            cfg!(target_os = "linux"),
+            now,
+        ) {
+            Verdict::Stay => return,
+            Verdict::FollowOnly(why) => {
+                self.kept_from_leading = Some(why);
+                deaf_line(why, domain)
+            }
+            Verdict::MayLead(why) => {
+                self.kept_from_leading = None;
+                heard_line(why, domain)
+            }
+        };
+        self.say(line);
+        // Started again at the next pass, in the role keep_serving gives then; the sends timed
+        // by the old clock close when the machine is told it has no lock, and the joins of its
+        // domain are joined again on the new one.
+        self.send_ptp = None;
+        let lead = self.kept_from_leading.is_none();
+        self.runner.keep_serving(lead.then_some(domain));
+        let why = if lead {
+            "the clock is started again, to lead if it is the best"
+        } else {
+            "the clock is started again, to follow only"
+        };
+        self.runner.restart_clock(domain, why);
     }
 
     /// What the sends' threads report, to the core, taken now.
@@ -961,6 +1025,7 @@ impl Pass {
         let (now, unix) = (self.now_ms(), unix_ms());
         let (actions, send_actions): (Vec<MappedAction>, _) = {
             let mut core = lock(&self.core);
+            self.timed_by.note(&self.events, self.options.interface);
             take_events(&mut core, now, unix, &mut self.events);
             core.tick(now, unix);
             let actions = core
@@ -1129,6 +1194,10 @@ impl Pass {
             device_lost: false,
             join_said: BTreeMap::new(),
             events: Vec::new(),
+            timed_by: TimedBy::default(),
+            hearing: Hearing::default(),
+            send_ptp_number: 0,
+            kept_from_leading: None,
         }
     }
 }

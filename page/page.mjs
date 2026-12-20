@@ -764,7 +764,7 @@ export function clockRows(clock, reachable = true, reported = true) {
   const has = (bit) => (clock.known & bit) !== 0;
   const role =
     clock.role === 1
-      ? "leading (the grandmaster)"
+      ? "leading: it serves as a PTP master"
       : clock.role === 2
         ? clock.locked
           ? "following, locked"
@@ -852,8 +852,14 @@ export function handSetHint(identity) {
  * Gives `{ ranked: [{identity, engineKey, name, domain, rank}], byEngine:
  * Map(key -> rank), total (clocks of the first engine's domain, as before),
  * totals: Map(domain -> clocks), others: [{identity, domain, rank, quality,
- * hint}], warnings: Map(key -> [text]) }`. Only clocks some engine sees are
- * here: a clock no engine hears is not.
+ * hint}], leaders: Map(domain -> {identity, name, rank, followers}),
+ * warnings: Map(key -> [text]) }`. Only clocks some engine sees are here: a
+ * clock no engine hears is not.
+ *
+ * The leader of a domain is the grandmaster the engines follow: the one most
+ * of them follow (the better ranked of two alike). Where no engine follows
+ * one, it is the best ranked engine that serves. Any other clock that serves,
+ * or that an engine follows, is a rival master (see clockSummary).
  */
 export function clockRanking(engines) {
   const all = new Map();
@@ -922,8 +928,43 @@ export function clockRanking(engines) {
       }
     }
   }
+  const leaders = new Map();
+  const rankOf = (domain, identity) => ranked.find((r) => r.domain === domain && r.identity === identity);
+  const votes = new Map();
+  for (const p of engines) {
+    const c = p.clock;
+    if (!c || !p.reachable || c.role !== 2 || (c.known & KNOWN.leaderIdentity) === 0) continue;
+    const key = `${c.domain}/${c.leader.identity}`;
+    const v = votes.get(key) ?? { domain: c.domain, identity: c.leader.identity, followers: [] };
+    v.followers.push(engineName(p));
+    votes.set(key, v);
+  }
+  for (const v of votes.values()) {
+    const was = leaders.get(v.domain);
+    const r = rankOf(v.domain, v.identity);
+    const better =
+      !was || v.followers.length > was.followers.length || (v.followers.length === was.followers.length && (r?.rank ?? Infinity) < (was.rank ?? Infinity));
+    if (better) leaders.set(v.domain, { identity: v.identity, name: r?.name ?? v.identity, rank: r?.rank, followers: v.followers });
+  }
+  for (const r of ranked) {
+    if (leaders.has(r.domain) || r.engineKey === null) continue;
+    const p = engines.find((x) => x.key === r.engineKey);
+    if (p && p.clock.role === 1) leaders.set(r.domain, { identity: r.identity, name: r.name, rank: r.rank, followers: [] });
+  }
+  for (const o of others) {
+    const l = leaders.get(o.domain);
+    o.leads = l !== undefined && l.identity === o.identity;
+    o.total = totals.get(o.domain);
+  }
   const first = ranked[0];
-  return { ranked, byEngine, total: first ? totals.get(first.domain) : 0, totals, others, warnings };
+  return { ranked, byEngine, total: first ? totals.get(first.domain) : 0, totals, others, leaders, warnings };
+}
+
+/** Why a clock that serves, or that an engine follows, is a rival: words for its warning. */
+function rivalWarning(leader, domain) {
+  const followed = leader.followers.length ? `${leader.followers.join(", ")} follow${leader.followers.length === 1 ? "s" : ""} ${leader.name}` : `${leader.name} leads`;
+  const rank = leader.rank === undefined ? "" : ` (rank ${leader.rank})`;
+  return `A second master in domain ${domain}: ${followed}${rank}, the grandmaster, and this clock does not hear it or is not heard by it. A firewall that does not let PTP (UDP 319 and 320) in does this.`;
 }
 
 /**
@@ -957,17 +998,30 @@ export function clockRankRows(p, ranking) {
     },
   ];
   for (const w of ranking.warnings.get(p.key) ?? []) rows.push({ label: "Warning", value: w });
+  const leader = ranking.leaders?.get(c.domain);
+  if (c.role === 1 && leader && (c.known & KNOWN.ownIdentity) !== 0 && leader.identity !== c.own.identity) {
+    rows.push({ label: "Warning", value: rivalWarning(leader, c.domain) });
+  }
   return rows;
 }
 
 /** A clock the page sees but cannot set (no engine's), as an entry of the clock list. */
-export function otherClockItem(o, dante = "") {
+export function otherClockItem(o, dante = "", leaders = new Map()) {
   const q = o.quality;
+  // Each is here because an engine follows it: the leader, or a rival to it.
+  const leader = leaders.get(o.domain);
+  const state = o.leads === false && leader ? "Rival" : "Leader";
   return {
     key: `clock:${o.identity}`,
     // A Dante device's clock is named by the device, as Dante Controller names it.
     name: dante || `Other clock ${o.identity}`,
     settable: false,
+    summary: {
+      state,
+      offset: NONE,
+      rank: o.total ? `${o.rank}/${o.total}` : `${o.rank}`,
+      warning: state === "Rival" ? rivalWarning(leader, o.domain) : "",
+    },
     rows: [
       { label: "Rank", value: `${o.rank}` },
       {
@@ -1438,25 +1492,39 @@ function sendKind(fine, reachable) {
 }
 
 /**
- * A clock in one row: `{state, offset, rank, warning}`. State is one word (Leader, Follower,
- * Locking, Free-run) or a dash; rank is "n/total" in its domain.
+ * A clock in one row: `{state, offset, rank, warning}`. State is one word (Leader, Rival,
+ * Follower, Locking, Free-run, Idle) or a dash; rank is "n/total" in its domain. Leader is the
+ * domain's grandmaster as the engines follow it (clockRanking's leaders): an engine that serves
+ * while the others follow another clock is a Rival, a second master, with a warning.
  */
 export function clockSummary(p, ranking) {
   const c = p.clock;
   const none = { state: NONE, offset: NONE, rank: NONE, warning: "" };
   if (!c || !p.reachable) return none;
+  const warnings = [...(ranking.warnings.get(p.key) ?? [])];
+  const rank = ranking.byEngine.get(p.key);
   // Role 0: no PTP clock runs. An engine starts one for its first stream received or sent, or
   // for a pinned role; until then GetClock truly has nothing to say, and the page says it idles.
-  const state =
+  let state =
     c.role === 1 ? "Leader" : c.role === 2 ? (c.locked ? "Follower" : "Locking") : c.role === 3 ? "Free-run" : c.role === 0 ? "Idle" : NONE;
+  if (c.role === 1) {
+    const leader = ranking.leaders?.get(c.domain);
+    const own = (c.known & KNOWN.ownIdentity) !== 0 ? c.own.identity : null;
+    if (leader && leader.identity !== own) {
+      state = "Rival";
+      warnings.push(rivalWarning(leader, c.domain));
+    } else if (rank !== undefined && rank !== 1) {
+      const best = (ranking.ranked ?? []).find((r) => r.domain === c.domain);
+      if (best) warnings.push(`It leads, but ${best.name} ranks above it (rank 1).`);
+    }
+  }
   const offset = c.role === 2 && (c.known & KNOWN.offset) !== 0 ? formatNs(c.offsetNs, true) : NONE;
-  const rank = ranking.byEngine.get(p.key);
   const total = ranking.totals?.get(c.domain) ?? ranking.total;
   return {
     state,
     offset,
     rank: rank === undefined ? NONE : `${rank}/${total}`,
-    warning: (ranking.warnings.get(p.key) ?? []).join(" "),
+    warning: warnings.join(" "),
   };
 }
 
@@ -1687,7 +1755,7 @@ export function buildView(peers, { eventCutoffs = {} } = {}) {
   }));
   clocks.sort((a, b) => a.name.localeCompare(b.name));
   // The clocks no engine is (a Dante unit, the grandmaster appliance), after the engines'.
-  clocks.push(...ranking.others.map((o) => otherClockItem(o, danteClocks.get(o.identity) ?? "")));
+  clocks.push(...ranking.others.map((o) => otherClockItem(o, danteClocks.get(o.identity) ?? "", ranking.leaders)));
   const others = list
     .filter((p) => p.isAnyway === false)
     .map((p) => ({ key: p.key, name: (p.identity && (p.identity.name || p.identity.model)) || p.key }));

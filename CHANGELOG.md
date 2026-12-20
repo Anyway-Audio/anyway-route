@@ -9,6 +9,21 @@ listed at its end.
 
 ## Unreleased
 
+### Changed (truthful clock leader)
+
+- **An engine that cannot hear the network's PTP no longer serves as a second master.** On a
+  machine whose firewall does not let UDP 319 and 320 in, the engine's clock heard no master,
+  served beside the network's grandmaster, and never gave way to it. Now, after 5 s of serving,
+  a clock that has received nothing on its ports (Linux: not even its own messages back), or
+  that hears no other clock while a stream on the network names another grandmaster, is started
+  again to follow only, with a history line that says why and how to open the firewall; its
+  sends wait for a clock. It may lead again once it hears another clock. See `docs/aes70.md`.
+- **The routing page's Clocks say Leader only for the grandmaster the engines follow.** A clock
+  that serves beside it is a **Rival** (a second master), with a warning; a clock no engine is
+  (a Dante unit) that the engines follow is shown as the Leader, and its rank is "n/total" as
+  the others' are. An engine's clock view says "leading: it serves as a PTP master" (it said
+  "the grandmaster" of any clock that served).
+
 ### Changed (the virtual card follow-ups)
 
 - **The Linux card is also heard on the speakers.** With `--card virtual` on PipeWire, the
