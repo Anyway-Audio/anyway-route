@@ -814,7 +814,7 @@ impl Core {
         if let (Some(card), Some(s)) = (self.patch.card, self.patch.get(id)) {
             for m in s.map.iter().filter(|m| m.output > card.outputs) {
                 if !map.iter().any(|n| n.output == m.output) {
-                    map.push(m.clone());
+                    map.push(*m);
                 }
             }
         }

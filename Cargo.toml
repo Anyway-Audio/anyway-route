@@ -24,7 +24,7 @@ panic = "abort"
 # at the next Control release (a release dependency in the project's backlog, beside the
 # anyway-control-nmos pin): cargo publish refuses a git dependency.
 [patch.crates-io]
-anyway-control-model = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "74055a7b1ffaa11a9270d84bc018c1956d2e7f45" }
-anyway-control-ocp1 = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "74055a7b1ffaa11a9270d84bc018c1956d2e7f45" }
-anyway-control-device = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "74055a7b1ffaa11a9270d84bc018c1956d2e7f45" }
-anyway-control-face = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "74055a7b1ffaa11a9270d84bc018c1956d2e7f45" }
+anyway-control-model = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "2f9ebbfd80903f85a59c495e3bab3ffa7777fba4" }
+anyway-control-ocp1 = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "2f9ebbfd80903f85a59c495e3bab3ffa7777fba4" }
+anyway-control-device = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "2f9ebbfd80903f85a59c495e3bab3ffa7777fba4" }
+anyway-control-face = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "2f9ebbfd80903f85a59c495e3bab3ffa7777fba4" }
