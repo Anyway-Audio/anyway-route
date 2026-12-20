@@ -1,0 +1,38 @@
+# Maintainer: Anyway Audio <chase@anyway.audio>
+# Written by packaging/aur/bump.sh in github.com/Anyway-Audio/anyway-route: change it there.
+
+pkgname=anyway-route-bin
+_upver=0.1.0-alpha.2
+pkgver=0.1.0alpha.2
+pkgrel=1
+pkgdesc='AES67 audio engine with a web routing page (prebuilt)'
+arch=('x86_64' 'aarch64')
+url='https://github.com/Anyway-Audio/anyway-route'
+license=('AGPL-3.0-or-later')
+depends=('glibc' 'gcc-libs' 'alsa-lib' 'libcap')
+provides=('anyway-route')
+conflicts=('anyway-route')
+options=('!strip' '!debug')
+install=anyway-route.install
+source_x86_64=("https://github.com/Anyway-Audio/anyway-route/releases/download/v0.1.0-alpha.2/anyway-route-${_upver}-x86_64-unknown-linux-gnu.tar.gz")
+source_aarch64=("https://github.com/Anyway-Audio/anyway-route/releases/download/v0.1.0-alpha.2/anyway-route-${_upver}-aarch64-unknown-linux-gnu.tar.gz")
+sha256sums_x86_64=('ee9b9496a0f5b756981f6efa96c7cf0fd92356565d99ef329cefa5cff79d8134')
+sha256sums_aarch64=('3b1e515aa92d561b361821e94fb4ffdffe7d6f12c635381c5de7c0a91cb378c6')
+
+package() {
+  cd "anyway-route-${_upver}-${CARCH}-unknown-linux-gnu"
+  install -Dm755 anyway-route "$pkgdir/usr/bin/anyway-route"
+  # The units of dist/, with the program at /usr/bin, as the Debian and RPM packages.
+  install -d "$pkgdir/usr/lib/systemd/user" "$pkgdir/usr/lib/systemd/system"
+  sed 's|^ExecStart=%h/.local/bin/anyway-route |ExecStart=/usr/bin/anyway-route |' \
+    dist/systemd/user/anyway-route.service >"$pkgdir/usr/lib/systemd/user/anyway-route.service"
+  sed -e 's|/usr/local/bin/anyway-route|/usr/bin/anyway-route|g' \
+    -e 's|^Environment="ANYWAY_ROUTE_ARGS=--interface eth0"$|Environment=ANYWAY_ROUTE_ARGS=|' \
+    dist/systemd/anyway-route.service >"$pkgdir/usr/lib/systemd/system/anyway-route.service"
+  grep -q '^ExecStart=/usr/bin/anyway-route ' "$pkgdir/usr/lib/systemd/user/anyway-route.service"
+  grep -q '^Environment=ANYWAY_ROUTE_ARGS=$' "$pkgdir/usr/lib/systemd/system/anyway-route.service"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 THIRD-PARTY-NOTICES.txt "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY-NOTICES.txt"
+  install -d "$pkgdir/usr/share/doc/$pkgname"
+  install -m644 README.md CHANGELOG.md COMMERCIAL.md TRADEMARKS.md "$pkgdir/usr/share/doc/$pkgname/"
+}
