@@ -135,11 +135,11 @@ desktop, for the card, use the install line instead. Remove it with
 `sudo dnf remove anyway-route`.
 More: [the RPM package](../packaging/rpm.md).
 
-With updates through `dnf upgrade`, from the Fedora COPR repository (**after the owner's
-account step**: [COPR.md](../../packaging/rpm/COPR.md); not there yet):
+With updates through `dnf upgrade`, from the Fedora COPR repository
+([COPR.md](../../packaging/rpm/COPR.md)):
 
 ```
-sudo dnf copr enable <copr-user>/anyway-route
+sudo dnf copr enable anyway-audio/anyway-route
 sudo dnf install anyway-route
 ```
 
