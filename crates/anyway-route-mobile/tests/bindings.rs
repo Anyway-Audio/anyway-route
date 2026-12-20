@@ -83,6 +83,16 @@ fn swift_bindings_are_made_and_say_the_agreed_surface() {
         "public struct StreamRow",
         "public struct ListenStats",
         "public struct CoreConfig",
+        "public var interface: String?",
+        // Names as shown and the listen rules come from the core (one copy for every
+        // controller), not from Swift.
+        "public var displayName: String",
+        "public struct ListenSelection",
+        "func listenFirst(channel: UInt16) -> ListenSelection",
+        "func listenAdd(selection: ListenSelection, channel: UInt16) -> ListenSelection",
+        "func listenRemoveSecond(selection: ListenSelection) -> ListenSelection",
+        "func listenIsDualMono(selection: ListenSelection) -> Bool",
+        "func displayName(name: String) -> String",
         "public enum DeviceKind",
         "public enum Health",
         "enum CoreError: Swift.Error",

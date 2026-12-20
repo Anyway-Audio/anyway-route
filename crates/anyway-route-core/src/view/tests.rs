@@ -850,3 +850,51 @@ fn a_feed_pick_is_route_plan_on_and_nothing_is_route_plan_off_of_what_fed_it() {
     // Not an engine of the list given.
     assert!(feed_plan(&[], &a, 1, None).is_none());
 }
+
+// ---------------------------------------------------------------------
+// Names, order and listening, for every controller (the phone's rules, one copy).
+
+#[test]
+fn a_name_is_shown_whole_or_as_no_name_when_blank() {
+    assert_eq!(display_name("Stage left"), "Stage left");
+    assert_eq!(display_name(" Booth "), " Booth ");
+    assert_eq!(display_name(""), "(no name)");
+    assert_eq!(display_name(" \t\n"), "(no name)");
+    let long = "A".repeat(300);
+    assert_eq!(display_name(&long), long);
+}
+
+#[test]
+fn a_device_with_a_blank_name_shows_no_name_and_keeps_its_own() {
+    let rows = rows(&[engine("192.0.2.1:65000", "   ")]);
+    assert_eq!(rows[0].name, "   ");
+    assert_eq!(rows[0].display_name, "(no name)");
+}
+
+#[test]
+fn devices_are_ordered_by_name_without_regard_to_case() {
+    let rows = rows(&[
+        engine("192.0.2.1:65000", "booth"),
+        engine("192.0.2.2:65000", "Amp"),
+        engine("192.0.2.3:65000", "Stage"),
+    ]);
+    let names: Vec<&str> = rows.iter().map(|r| r.display_name.as_str()).collect();
+    assert_eq!(names, ["Amp", "booth", "Stage"]);
+}
+
+#[test]
+fn dual_mono_until_a_second_channel_then_stereo() {
+    let one = ListenSelection::first(3);
+    assert_eq!(one.channels, [3]);
+    assert!(one.is_dual_mono());
+    // The left channel again changes nothing.
+    assert_eq!(one.add(3), one);
+    let two = one.add(5);
+    assert_eq!(two.channels, [3, 5]);
+    assert!(!two.is_dual_mono());
+    // A new right channel replaces the right one.
+    assert_eq!(two.add(7).channels, [3, 7]);
+    assert_eq!(two.add(3), two);
+    assert_eq!(two.remove_second(), one);
+    assert_eq!(one.remove_second(), one);
+}

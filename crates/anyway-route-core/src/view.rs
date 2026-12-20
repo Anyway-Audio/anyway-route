@@ -28,7 +28,10 @@ use anyway_control_face::wire::{
     SendStateEntry, StateEntry, StreamSeenEntry,
 };
 
+pub mod listen;
 pub mod streams;
+
+pub use listen::ListenSelection;
 
 // ---------------------------------------------------------------------
 // What a controller shows.
@@ -56,7 +59,10 @@ pub enum Health {
 pub struct DeviceRow {
     /// The core's key for the device: stable while the core runs; not to be parsed.
     pub id: String,
+    /// Its name as the network gives it.
     pub name: String,
+    /// Its name as shown ([`display_name`]): the list shows this one.
+    pub display_name: String,
     pub kind: DeviceKind,
     pub health: Health,
     /// The clock role kept: "Auto", "Primary", "Backup"; "" when not known.
@@ -122,7 +128,10 @@ pub struct DeviceDetail {
 pub struct StreamRow {
     /// The core's key for the stream: its destination and name. Not to be parsed.
     pub id: String,
+    /// Its name as the network gives it.
     pub name: String,
+    /// Its name as shown ([`display_name`]).
+    pub display_name: String,
     /// The address it is announced from ("" when not known).
     pub origin: String,
     /// "L24 48 kHz" and the like ("" when not known).
@@ -768,7 +777,20 @@ pub struct Routing {
     pub routes: BTreeMap<(usize, u16), (String, u16)>,
 }
 
-fn name_order(a: &str, b: &str) -> std::cmp::Ordering {
+/// A name from the network as every controller shows it: the whole name, as it is (any
+/// length, any script: a screen too narrow for it cuts it as it draws it), or "(no name)" when
+/// it is empty or only white space.
+pub fn display_name(name: &str) -> String {
+    if name.trim().is_empty() {
+        "(no name)".to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+/// The order names are listed in: without regard to case, then exactly (the page's
+/// `localeCompare`, near enough).
+pub fn name_order(a: &str, b: &str) -> std::cmp::Ordering {
     a.to_lowercase()
         .cmp(&b.to_lowercase())
         .then_with(|| a.cmp(b))
@@ -936,7 +958,7 @@ pub fn feed_plan(
 
 /// The label of a stream's channel, as the page's phone list gives it.
 pub fn option_label(name: &str, channel: u16) -> String {
-    format!("{name} {channel}")
+    format!("{} {channel}", display_name(name))
 }
 
 /// The pickers of engine `engines[i]`'s outputs (the page's phone list: "—", then each stream's
@@ -1062,9 +1084,11 @@ pub fn device_row(d: &Device) -> DeviceRow {
         ),
         _ => (String::new(), String::new()),
     };
+    let name = d.shown_name();
     DeviceRow {
         id: d.id.clone(),
-        name: d.shown_name(),
+        display_name: display_name(&name),
+        name,
         kind: if d.is_engine() {
             DeviceKind::Engine
         } else {
@@ -1136,13 +1160,15 @@ pub fn aes70_found(devices: &[Device]) -> Vec<(String, String)> {
 
 /// The row of a Dante device found.
 pub fn dante_row(x: &Dante) -> DeviceRow {
+    let name = if x.name.is_empty() {
+        x.host.clone()
+    } else {
+        x.name.clone()
+    };
     DeviceRow {
         id: x.id.clone(),
-        name: if x.name.is_empty() {
-            x.host.clone()
-        } else {
-            x.name.clone()
-        },
+        display_name: display_name(&name),
+        name,
         kind: DeviceKind::Dante,
         health: Health::Unknown,
         clock_role: String::new(),
@@ -1175,7 +1201,7 @@ pub fn rows(devices: &[Device]) -> Vec<DeviceRow> {
             out.push(dante_row(&x));
         }
     }
-    out.sort_by(|a, b| name_order(&a.name, &b.name).then_with(|| a.id.cmp(&b.id)));
+    out.sort_by(|a, b| name_order(&a.display_name, &b.display_name).then_with(|| a.id.cmp(&b.id)));
     out
 }
 

@@ -35,6 +35,10 @@ use anyway_route::core::view;
 pub struct CoreConfig {
     /// The app's Application Support folder: the export files and the listen history go there.
     pub state_dir: String,
+    /// The interface SAP is heard and streams are received on, by its IPv4 address or its name
+    /// (as the system lists it: `en0`); None: the phone's own choice (Wi-Fi when it is up, else
+    /// the first up). One not found is the same as None.
+    pub interface: Option<String>,
 }
 
 /// Told when anything the core shows may have changed: re-read. Called from a core thread, at
@@ -152,6 +156,18 @@ impl Default for Options {
     }
 }
 
+/// The interface `given` names, by address or by name; None when none is given or found.
+fn chosen_interface(given: Option<&str>) -> Option<Ipv4Addr> {
+    let given = given?.trim();
+    if let Ok(address) = given.parse::<Ipv4Addr>() {
+        return Some(address);
+    }
+    anyway_stream::net::interfaces()
+        .into_iter()
+        .find(|(name, _)| name == given)
+        .map(|(_, address)| address)
+}
+
 /// The phone's interface: Wi-Fi (`en0`) when it is up, else the first up.
 fn phone_interface() -> Ipv4Addr {
     let all = anyway_stream::net::interfaces();
@@ -184,7 +200,10 @@ impl MobileCore {
             .enable_all()
             .build()
             .expect("the core's runtime starts");
-        let interface = options.interface.unwrap_or_else(phone_interface);
+        let interface = options
+            .interface
+            .or_else(|| chosen_interface(config.interface.as_deref()))
+            .unwrap_or_else(phone_interface);
         let control = control::Control::new(runtime.handle().clone(), changed.clone());
         let sap = options
             .sap
@@ -379,6 +398,7 @@ mod tests {
         let core = MobileCore::with_options(
             CoreConfig {
                 state_dir: dir.to_string_lossy().into_owned(),
+                interface: None,
             },
             Options {
                 interface: Some(Ipv4Addr::LOCALHOST),
@@ -401,5 +421,23 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod interface_tests {
+    use super::*;
+
+    #[test]
+    fn an_interface_is_given_by_address_or_by_name() {
+        assert_eq!(
+            chosen_interface(Some("127.0.0.1")),
+            Some(Ipv4Addr::LOCALHOST)
+        );
+        assert_eq!(chosen_interface(Some("no-such-interface")), None);
+        assert_eq!(chosen_interface(None), None);
+        if let Some((name, address)) = anyway_stream::net::interfaces().into_iter().next() {
+            assert_eq!(chosen_interface(Some(&name)), Some(address));
+        }
     }
 }
