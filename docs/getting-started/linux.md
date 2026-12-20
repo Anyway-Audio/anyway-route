@@ -42,6 +42,22 @@ The routing page, in a browser on a phone or computer on this network:
 
 Anyway Route now starts by itself when the computer starts, even before you log in.
 
+### Or with apt
+
+On Debian, Ubuntu or another apt system, instead of the install line (a package that updates with the system, and starts as your service from boot; `sudo` asks for your password). It uses the sound device, not the Anyway Route sound card below: for the card, use the install line.
+
+```
+sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://anyway-audio.github.io/apt/anyway-archive-keyring.gpg | sudo tee /etc/apt/keyrings/anyway-archive-keyring.gpg >/dev/null
+printf 'Types: deb\nURIs: https://anyway-audio.github.io/apt\nSuites: stable\nComponents: main\nSigned-By: /etc/apt/keyrings/anyway-archive-keyring.gpg\n' | sudo tee /etc/apt/sources.list.d/anyway.sources
+sudo apt update
+sudo apt install anyway-route
+```
+
+To check the key first: `gpg --show-keys /etc/apt/keyrings/anyway-archive-keyring.gpg` shows the fingerprint `E013 795F 7B52 6971 474A  F4A6 93A2 C6F3 F159 C694` (`gpg` prints it without the spaces). Its routing page's address: `journalctl --user -u anyway-route -o cat | grep 'web:'` (if that shows nothing yet, wait a few seconds; or open `http://<this computer's name>.local:8080/`, which the install printed).
+
+Use one of the two, the install line or apt, not both: to switch, first remove the one you have (below).
+
 ## 2. Check it is running
 
 Open the first address (the one with numbers) in your browser. You should see the routing page, with this computer's name on it.
@@ -52,10 +68,11 @@ Next: [Your first route](first-route.md).
 
 ## Update or remove
 
-- **Update:** run the install line of step 1 again.
+- **Update:** run the install line of step 1 again (apt: `sudo apt update && sudo apt upgrade`).
 - **See what it is doing:** `journalctl --user -u anyway-route -e`
 - **Stop it / start it:** `systemctl --user stop anyway-route` / `systemctl --user start anyway-route`
-- **Remove it:**
+- **Remove it (apt):** `sudo apt remove anyway-route`
+- **Remove it (install line):**
 
   ```
   curl -fsSL https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scripts/install.sh | sh -s -- --uninstall
@@ -93,3 +110,66 @@ ANYWAY_ROUTE_ARGS=--card virtual --interface eth1
 ```
 
 then `systemctl --user restart anyway-route`.
+
+## Other ways to install: packages
+
+The install line above works on every Linux it supports. These install the same program
+through the system's own package tool instead, in `/usr/bin`. Use one way, not two: remove an
+install made by the line first (`... | sh -s -- --uninstall`, above; your routing is kept).
+
+**Fedora, RHEL 9, AlmaLinux 9, Rocky Linux 9** (x86-64, arm64). Download
+`anyway-route-<version>-x86_64-unknown-linux-gnu.rpm` (or `aarch64`) from the
+[newest release](https://github.com/Anyway-Audio/anyway-route/releases), then:
+
+```
+sudo dnf install ./anyway-route-<version>-x86_64-unknown-linux-gnu.rpm
+```
+
+It starts Anyway Route as your service, from boot, as the install line does, playing through
+your sound device. It has **no Anyway Route sound card** (as the Debian package): on a
+desktop, for the card, use the install line instead. Remove it with
+`sudo dnf remove anyway-route`.
+More: [the RPM package](../packaging/rpm.md).
+
+With updates through `dnf upgrade`, from the Fedora COPR repository (**after the owner's
+account step**: [COPR.md](../../packaging/rpm/COPR.md); not there yet):
+
+```
+sudo dnf copr enable <copr-user>/anyway-route
+sudo dnf install anyway-route
+```
+
+(On RHEL, AlmaLinux and Rocky Linux, first `sudo dnf install 'dnf-command(copr)'`.)
+
+**Arch Linux** (x86-64; arm64 untested): the AUR package `anyway-route-bin` (**after the
+owner's account step**: [PUBLISHING.md](../../packaging/aur/PUBLISHING.md); not there yet),
+with an AUR helper or by hand:
+
+```
+yay -S anyway-route-bin
+# or: git clone https://aur.archlinux.org/anyway-route-bin.git && cd anyway-route-bin && makepkg -si
+```
+
+As Arch packages do, it starts nothing by itself. Then:
+
+```
+mkdir -p ~/.config/anyway-route
+echo 'ANYWAY_ROUTE_ARGS=--card virtual' >> ~/.config/anyway-route/service.env   # the Anyway Route sound card (PipeWire)
+systemctl --user enable --now anyway-route
+sudo loginctl enable-linger "$USER"    # from boot, before a login
+```
+
+**Alpine, containers, small boards** (x86-64, arm64): the static program
+(`anyway-route-<version>-<arch>-unknown-linux-musl.tar.gz`), with no library to install and no
+virtual sound card. The install line picks it on Alpine by itself:
+
+```
+apk add curl
+curl -fsSL https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scripts/install.sh | sh
+```
+
+Alpine has no systemd, so it is not started as a service: the line prints how to start it
+(`anyway-route run --card null`). More: [the musl program](../packaging/musl.md).
+
+**Debian, Ubuntu, Raspberry Pi OS:** the signed apt repository, [Or with apt](#or-with-apt)
+above (more: [docs/packaging/apt.md](../packaging/apt.md)).
