@@ -4,23 +4,31 @@
 //! The system's virtual sound card on Linux: two nodes in PipeWire, which every program on the
 //! machine sees as a sound device (Linux, feature `pipewire`).
 //!
-//! - The engine's **outputs** are an `Audio/Source` ("Anyway Route" among the inputs in the
-//!   system's sound settings): programs record what the engine plays there. The engine's mixer
+//! - The engine's **outputs** are an `Audio/Source` ("Anyway Route (*engine name*): from
+//!   network" among the inputs in the system's sound settings): programs record what the
+//!   engine plays there. The engine's mixer
 //!   is rendered in the node's `process` callback, as a sound device's callback renders it.
-//! - The engine's **inputs** are an `Audio/Sink` ("Anyway Route" among the outputs): programs
-//!   play to it, and what they play is written to a capture buffer the sends read, as a sound
+//! - The engine's **inputs** are an `Audio/Sink` ("Anyway Route (*engine name*): to network"
+//!   among the outputs): programs play to it, and what they play is written to a capture buffer the sends read, as a sound
 //!   device's input is.
 //!
 //! Each is a `pw_stream` on a thread of its own that owns every PipeWire object it makes, and
 //! takes it down when the sink or the source is dropped (the engine drops and opens it again
 //! when a person changes the count). Neither drives the graph: they follow its driver (the
 //! machine's sound card, or PipeWire's own when there is none), and PipeWire converts between
-//! the graph's rate and theirs, 48 kHz. A direction with no channels has no node.
+//! the graph's rate and theirs, 48 kHz. A direction with no channels has no node. Neither is
+//! made the default output or input by WirePlumber on its own ([`SESSION_PRIORITY`]); a
+//! person may choose either.
+//!
+//! The outputs are rendered through a [`Guard`], which holds them back 5 ms (the card's delay is
+//! that much more), so that a feed that breaks off or jumps (a cable pulled or plugged in, a new
+//! PTP leader) fades out and in rather than popping (see [`crate::declick`]).
 //!
 //! **To the speakers.** By default the outputs are also played to the default sound output, as
 //! the engine played before it had a card: PipeWire's loopback module, loaded in the outputs'
 //! own context once their node is in the graph, records the first two outputs (one, for a
-//! card of one) and plays them as a stream named `anyway_route.speakers`, which WirePlumber
+//! card of one) and plays them as a stream named `anyway_route.speakers` ("Anyway Route
+//! (*engine name*): network to speakers"), which WirePlumber
 //! links to the default sink and which a person can move to another output, as any program's
 //! sound. It goes with the outputs' node (it is taken down first, so it never falls back to
 //! another source). The engine renders once; programs recording the outputs are not affected.
@@ -48,6 +56,7 @@ use pw::properties::properties;
 use pw::spa;
 
 use crate::card::{Count, NO_OUTPUTS};
+use crate::declick::{Guard, GuardHandle};
 use crate::runner::SinkOpener;
 use crate::sink::Sink;
 use crate::source::{SendFeed, SoundSource, SourceOpener};
@@ -110,29 +119,51 @@ enum Side {
 
 /// What a node's `process` callback does with its buffers.
 enum Work {
-    /// Renders the mixer into them.
-    Render(Box<Mixer>),
+    /// Renders the mixer into them, through its click guard.
+    Render(Box<Mixer>, Box<Guard>),
     /// Writes them to the capture buffer.
     Capture(CaptureWriter),
 }
 
-/// The properties of a node: its class, its names and the cycle it asks for.
+/// The session priority of both nodes: below every ordinary device's (ALSA's are in the
+/// thousands, and a sink that sets none, as AirPlay's or a null sink, has 0), so that
+/// WirePlumber never makes the card the default output or input on its own, whichever came
+/// first. WirePlumber 0.5 ranks the nodes it may pick by `priority.session` (by
+/// `priority.driver` where that is unset), and between equals takes the older one: at 0, a
+/// card made before such a sink was picked over it. A person can still choose the card by
+/// hand: a chosen node is ranked above every priority. (`node.dont-fallback` is no help here:
+/// WirePlumber reads it only when it links a stream, not when it picks a default.)
+pub const SESSION_PRIORITY: i32 = -1;
+
+/// What the sound settings call the node of `side`, for a card named `name`: which way its
+/// sound goes.
+fn description(side: Side, name: &str) -> String {
+    match side {
+        Side::Outputs => format!("{name}: from network"),
+        Side::Inputs => format!("{name}: to network"),
+    }
+}
+
+/// The properties of a node: its class, its names, its priority and the cycle it asks for.
 fn node_props(side: Side, name: &str, channels: usize) -> pw::properties::PropertiesBox {
-    let (class, node, what) = match side {
-        Side::Outputs => ("Audio/Source", "anyway_route.outputs", "outputs"),
-        Side::Inputs => ("Audio/Sink", "anyway_route.inputs", "inputs"),
+    let (class, node) = match side {
+        Side::Outputs => ("Audio/Source", "anyway_route.outputs"),
+        Side::Inputs => ("Audio/Sink", "anyway_route.inputs"),
     };
+    let description = description(side, name);
     properties! {
         *pw::keys::MEDIA_TYPE => "Audio",
         *pw::keys::MEDIA_CATEGORY => "Duplex",
         *pw::keys::MEDIA_CLASS => class,
         *pw::keys::NODE_NAME => node,
-        *pw::keys::NODE_DESCRIPTION => name,
+        *pw::keys::NODE_DESCRIPTION => description.as_str(),
+        "node.nick" => description.as_str(),
+        *pw::keys::PRIORITY_SESSION => SESSION_PRIORITY.to_string(),
+        *pw::keys::PRIORITY_DRIVER => SESSION_PRIORITY.to_string(),
         *pw::keys::NODE_LATENCY => format!("{LATENCY_FRAMES}/{RATE}"),
         "node.rate" => format!("1/{RATE}"),
         *pw::keys::NODE_ALWAYS_PROCESS => "true",
         *pw::keys::AUDIO_CHANNELS => channels.to_string(),
-        "node.nick" => format!("{name} {what}"),
     }
 }
 
@@ -185,7 +216,7 @@ fn speakers_args(name: &str, channels: usize) -> String {
         _ => ("[ AUX0 AUX1 ]", "[ FL FR ]"),
     };
     let wide = channels.min(2);
-    let description = spa_string(&format!("{name} to speakers"));
+    let description = spa_string(&format!("{name}: network to speakers"));
     format!(
         "{{ node.description = {description} \
            capture.props = {{ node.name = \"anyway_route.speakers.capture\" \
@@ -339,7 +370,7 @@ fn run(
                 return;
             };
             match &mut work {
-                Work::Render(mixer) => {
+                Work::Render(mixer, guard) => {
                     let frames = match data.data() {
                         Some(bytes) => {
                             let room = bytes.len() / stride;
@@ -352,7 +383,7 @@ fn run(
                             let block = &mut scratch[..frames * channels];
                             // The block plays a cycle from now, as PipeWire's adapter hands it on.
                             let ahead = frames as i64 * 1_000_000_000 / i64::from(RATE);
-                            mixer.render(block, local_now_ns() + ahead, ahead);
+                            guard.render(mixer, block, local_now_ns() + ahead, ahead);
                             for (out, sample) in
                                 bytes.as_chunks_mut::<4>().0.iter_mut().zip(block.iter())
                             {
@@ -507,6 +538,7 @@ pub struct PwSink {
     removals: Vec<FeedId>,
     next_id: u32,
     channels: usize,
+    guard: GuardHandle,
     node: Node,
 }
 
@@ -520,8 +552,10 @@ impl PwSink {
         let (commands, command_rx) = sync_channel(CHANNEL_CAPACITY);
         let (retired_tx, retired) = sync_channel(CHANNEL_CAPACITY);
         let mixer = Box::new(Mixer::new(channels, RATE, command_rx, retired_tx));
+        let (guard, handle) = Guard::new(channels, RATE, MOST_FRAMES);
         let speakers = speakers.then(|| speakers_args(name, channels));
-        let node = start(Side::Outputs, name, channels, Work::Render(mixer), speakers)?;
+        let work = Work::Render(mixer, Box::new(guard));
+        let node = start(Side::Outputs, name, channels, work, speakers)?;
         Ok(PwSink {
             commands,
             retired,
@@ -529,11 +563,13 @@ impl PwSink {
             removals: Vec::new(),
             next_id: 0,
             channels,
+            guard: handle,
             node,
         })
     }
 
     fn drain(&mut self) {
+        self.guard.collect();
         while let Ok(feed) = self.retired.try_recv() {
             if let Some(id) = feed.id() {
                 self.held.retain(|h| *h != id);
@@ -561,15 +597,18 @@ impl Sink for PwSink {
         if self.held.len() >= MAX_FEEDS {
             return Err(AddError::Full);
         }
+        let map = config.map.clone();
         let state = feed_state(config, RATE, self.channels).map_err(AddError::Map)?;
         let stats = state.stats();
         let id = FeedId(self.next_id);
         self.next_id = self.next_id.checked_add(1).ok_or(AddError::Full)?;
+        self.guard.watch(id, &stats, &map);
         if self
             .commands
             .try_send(MixerCommand::Add(id, state))
             .is_err()
         {
+            self.guard.unwatch(id);
             return Err(AddError::Busy);
         }
         self.held.push(id);
@@ -578,6 +617,7 @@ impl Sink for PwSink {
     fn remove(&mut self, id: FeedId) {
         if self.held.contains(&id) && !self.removals.contains(&id) {
             self.removals.push(id);
+            self.guard.unwatch(id);
         }
         self.drain();
     }
@@ -637,7 +677,8 @@ impl SoundSource for PwSource {
 /// The name the card shows in the system's sound settings, read at each open.
 pub type Name = Arc<dyn Fn() -> String + Send + Sync>;
 
-/// What the system's sound settings show for an engine named `engine`.
+/// The card's name for an engine named `engine`, which its nodes' names in the system's sound
+/// settings begin with.
 pub fn card_name(engine: &str) -> String {
     match engine.trim() {
         "" => "Anyway Route".to_string(),
@@ -675,8 +716,32 @@ mod tests {
 
     #[test]
     fn the_card_is_named_after_the_engine() {
-        assert_eq!(card_name("fedora"), "Anyway Route (fedora)");
+        assert_eq!(card_name("studio"), "Anyway Route (studio)");
         assert_eq!(card_name("  "), "Anyway Route");
+    }
+
+    #[test]
+    fn the_nodes_say_which_way_the_sound_goes_and_are_never_picked_as_the_default() {
+        let sink = node_props(Side::Inputs, "Anyway Route (studio)", 2);
+        let source = node_props(Side::Outputs, "Anyway Route (studio)", 2);
+        assert_eq!(sink.get("node.name"), Some("anyway_route.inputs"));
+        assert_eq!(sink.get("media.class"), Some("Audio/Sink"));
+        assert_eq!(
+            sink.get("node.description"),
+            Some("Anyway Route (studio): to network")
+        );
+        assert_eq!(sink.get("node.nick"), sink.get("node.description"));
+        assert_eq!(source.get("node.name"), Some("anyway_route.outputs"));
+        assert_eq!(source.get("media.class"), Some("Audio/Source"));
+        assert_eq!(
+            source.get("node.description"),
+            Some("Anyway Route (studio): from network")
+        );
+        assert_eq!(source.get("node.nick"), source.get("node.description"));
+        for props in [&sink, &source] {
+            assert_eq!(props.get("priority.session"), Some("-1"));
+            assert_eq!(props.get("priority.driver"), Some("-1"));
+        }
     }
 
     #[test]
@@ -698,9 +763,9 @@ mod tests {
 
     #[test]
     fn the_speakers_take_the_first_two_outputs_and_only_the_card() {
-        let two = speakers_args("Anyway Route (fedora)", 2);
+        let two = speakers_args("Anyway Route (studio)", 2);
         assert!(
-            two.contains("node.description = \"Anyway Route (fedora) to speakers\""),
+            two.contains("node.description = \"Anyway Route (studio): network to speakers\""),
             "{two}"
         );
         assert!(

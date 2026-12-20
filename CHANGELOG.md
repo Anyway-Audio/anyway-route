@@ -24,6 +24,29 @@ listed at its end.
   the others' are. An engine's clock view says "leading: it serves as a PTP master" (it said
   "the grandmaster" of any clock that served).
 
+### Fixed (a computer on one network twice)
+
+- **An engine on a computer with two interfaces on one network (wired and Wi-Fi, say) is
+  reached on the one it serves.** Its multicast DNS ran on every interface, and each answered
+  for the engine's host name (anyway-dns's, the SRV target) with its own address:
+  the other engines took whichever came last, often the address nothing listens on, and the
+  engine dropped off their routing pages. Multicast DNS (the AES70 announcement, the browse
+  for engines and Dante devices) now runs on the engine's interface only, as its NMOS node's
+  and the page name's election did. Engines and Dante devices on another network, reachable only
+  through another interface of this computer (the `--second-interface` network of ST 2022-7, a
+  Dante secondary network), are no longer browsed or announced to (nothing of the engine
+  listens there; a Dante device is found on its primary network). A loopback engine's multicast
+  DNS is on loopback only; `--interface 0.0.0.0` keeps every interface. A start line names the other interface on the same network.
+- **A firewall that drops IGMP or PTP is said at start** (Linux, firewalld): a line
+  "firewall: firewalld's zone ... does not let in IGMP, PTP 319/udp, ..." with the
+  `firewall-cmd` lines that open them, for the engine's ports too. Dropped IGMP queries make a
+  switch with IGMP snooping stop each multicast group about 70 s after it is joined: a stream
+  stops ("stopped receiving after 72 s ... 0 lost"), and comes back only when the engine joins
+  again 30 s later; and the SAP announcements stop, so a stream announced later (a send added
+  on another engine, or one restarted) is not found until the engine restarts. Dropped PTP
+  keeps the other clocks from being heard, so the engine may lead the clock itself. The
+  troubleshooting section says the same.
+
 ### Added (more Linux packages)
 
 - **An RPM package for Fedora, RHEL 9, AlmaLinux 9 and Rocky Linux 9**, x86-64 and arm64:
@@ -39,12 +62,38 @@ listed at its end.
   virtual sound card (9.8 MB on x86-64, 8.7 MB on arm64). **Changed:** `scripts/install.sh` installs it on a musl system,
   where it stopped before. See docs/packaging/musl.md.
 
+### Fixed (no pop on the Linux card when the network changes)
+
+- **The virtual card no longer pops when a stream breaks off or jumps.** A cable pulled or
+  plugged in stopped a stream dead mid-block (its received audio ran out, or its interface went
+  away), and a resync (the clock stepped: a new PTP leader, or the timing moving between PTP and
+  the stream's packets) or a moved link offset spliced it: each a step in what the card played.
+  The card now holds its output back 5 ms and fades a feed's outputs out over that when it
+  breaks, keeps them silent while it lasts, and fades them in over 5 ms once it plays whole
+  again. **Changed:** the card's own delay is 5 ms more, so a link offset chosen automatically
+  is 5 ms longer; the outputs stay in time with the network. In steady state nothing is
+  scaled. A sound device the engine opens itself is not changed.
+
 ### Changed (the virtual card follow-ups)
 
+- **The Linux card is never made the default output or input by itself** (while there is
+  another one). WirePlumber could
+  pick the card's output as the computer's default (between outputs with no priority it took
+  the older, which could be the card), so everything the computer played went into the card,
+  and the speakers stream fed it back. Its nodes now have a priority below every ordinary
+  device's; a person can still choose the card in the sound settings. A card chosen by hand
+  before stays in WirePlumber's memory of chosen outputs: choose your speakers once to put
+  them first again.
+- **The Linux card's names say which way the sound goes**, for an engine named "studio":
+  the output programs play into is "Anyway Route (studio): to network", the input programs
+  record from "Anyway Route (studio): from network", and the stream to the speakers
+  "Anyway Route (studio): network to speakers" (it was "Anyway Route (studio)" for both and
+  "Anyway Route (studio) to speakers"). The PipeWire node names (`anyway_route.inputs`,
+  `anyway_route.outputs`, `anyway_route.speakers`) are unchanged.
 - **The Linux card is also heard on the speakers.** With `--card virtual` on PipeWire, the
   card's outputs are also played to the default sound output, as the engine played before the
-  card (its first two outputs, left and right): a stream "Anyway Route (*engine name*) to
-  speakers", which can be moved to another output in the sound settings.
+  card (its first two outputs, left and right): a stream "Anyway Route (*engine name*): network
+  to speakers", which can be moved to another output in the sound settings.
   `anyway-route run --no-speakers` turns it off (for the service, in `service.env`). The
   `pw-loopback` step the docs gave before is no longer needed (with it, the sound is doubled:
   remove it or use `--no-speakers`).

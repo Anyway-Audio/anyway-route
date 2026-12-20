@@ -82,14 +82,16 @@ Next: [Your first route](first-route.md).
 
 ## The Anyway Route sound card
 
-In your sound settings (and in any program's list of devices) there is now an output and an input named **Anyway Route (*engine name*)**:
+In your sound settings (and in any program's list of devices) there is now an output and an input, named for which way the sound goes (here for an engine named "studio"):
 
-- **The output**: what a program plays to it goes into the engine's inputs, which its sends send to the network.
-- **The input**: a program recording from it gets what the engine plays, the streams routed to this computer.
+- **The output, Anyway Route (studio): to network**: what a program plays to it goes into the engine's inputs, which its sends send to the network.
+- **The input, Anyway Route (studio): from network**: a program recording from it gets what the engine plays, the streams routed to this computer.
+
+Neither becomes your computer's default output or input by itself while there is another one: your speakers and microphone stay the defaults. Choose the card in the sound settings (or in a program) when you want it.
 
 How many channels each has is set in the routing page, in this computer's device view. With no outputs, there is no input in the sound settings (and the other way round).
 
-**You also hear it on your speakers.** What the engine plays is also played to your default output, as it was before the card: its first two outputs as left and right (a card with one output plays it to both). In the sound settings this is a playing stream, **Anyway Route (*engine name*) to speakers**; move it to another output there as you would any program's sound, and it stays there. Programs recording the Anyway Route input get the same audio, unaffected. If you send the outputs elsewhere and do not want them on the speakers too (or you had set up `pw-loopback` for this before, which would now play them twice), add `--no-speakers` to the `ANYWAY_ROUTE_ARGS` line of `~/.config/anyway-route/service.env`, for example `ANYWAY_ROUTE_ARGS=--card virtual --no-speakers`, then restart the service (`systemctl --user restart anyway-route`). Do the same if you make the Anyway Route output your computer's default output: otherwise what the network sends you would be sent back to it.
+**You also hear it on your speakers.** What the engine plays is also played to your default output, as it was before the card: its first two outputs as left and right (a card with one output plays it to both). In the sound settings this is a playing stream, **Anyway Route (studio): network to speakers**; move it to another output there as you would any program's sound, and it stays there. Programs recording the "from network" input get the same audio, unaffected. If you send the outputs elsewhere and do not want them on the speakers too (or you had set up `pw-loopback` for this before, which would now play them twice), add `--no-speakers` to the `ANYWAY_ROUTE_ARGS` line of `~/.config/anyway-route/service.env`, for example `ANYWAY_ROUTE_ARGS=--card virtual --no-speakers`, then restart the service (`systemctl --user restart anyway-route`). Do the same if you choose the "to network" output as your computer's default output: otherwise what the network sends you would be sent back to it.
 
 **Use the sound device instead** (as before this version: the engine plays straight to your speakers and sends from your microphone input):
 
@@ -110,6 +112,8 @@ ANYWAY_ROUTE_ARGS=--card virtual --interface eth1
 ```
 
 then `systemctl --user restart anyway-route`.
+
+**Wired and Wi-Fi on the same network.** The engine uses one of them (the wired one, unless you choose) and is announced to the other engines on that one only, so they always reach it there. The log says so at start ("interface: ... on the same network as ..."). Your computer's own `.local` name is answered by the system on both, so a browser may get the address the engine does not serve: open the page by the address the log gives (`web: http://...:8080/`), or turn Wi-Fi off while wired.
 
 ## Other ways to install: packages
 

@@ -30,8 +30,9 @@
 # The sound card (Linux). Where PipeWire is this user's sound server (a
 # Fedora, Ubuntu 22.10+, Debian 12 or Raspberry Pi OS desktop), the
 # `-pipewire` archive is installed and the engine runs `--card virtual`:
-# a sound card of its own, "Anyway Route (<engine name>)", among the
-# system's outputs and inputs, its outputs also played to the speakers
+# a sound card of its own among the system's outputs and inputs,
+# "Anyway Route (<engine name>): to network" and "...: from network" (never
+# the default by itself), its outputs also played to the speakers
 # (`--no-speakers` in service.env: not). Where it is not (a server, Raspberry Pi OS
 # Lite), the plain archive and `--card null` (no sound card; the engine
 # still receives, sends and serves its page). `--card device` plays on the
