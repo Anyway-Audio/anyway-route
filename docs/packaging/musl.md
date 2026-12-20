@@ -2,7 +2,7 @@
 
 ## The archives
 
-Each release (from 0.1.0-alpha.3) has `anyway-route-<version>-x86_64-unknown-linux-musl.tar.gz`
+Each release after 0.1.0-alpha.3 has `anyway-route-<version>-x86_64-unknown-linux-musl.tar.gz`
 and `anyway-route-<version>-aarch64-unknown-linux-musl.tar.gz`: the program for a headless
 engine, linked statically against musl, so it runs on any 64-bit Linux of its processor with
 no library installed at all: Alpine, a `FROM scratch` or distroless container, a small board's

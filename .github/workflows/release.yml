@@ -31,8 +31,8 @@
 #
 # Only the `release` job can write, and only to this repository's contents
 # (the release and its files), and only on a tag push. The only secrets read are the macOS
-# signing ones (docs/packaging/macos-signing.md), by the macOS build, on a tag push or a run
-# by hand, never on a pull request; with none, the Mac files are unsigned and the package is
+# signing ones (docs/packaging/macos-signing.md), by the macOS build (and, as true or false
+# only, by the version job), on a tag push or a run by hand, never on a pull request; with none, the Mac files are unsigned and the package is
 # not released. No build cache: a release is built from nothing.
 name: Release
 
@@ -75,6 +75,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      # Which macOS signing secrets this run can read: names and true or false only.
+      - name: macOS signing secrets present
+        if: github.event_name != 'pull_request'
+        env:
+          A: ${{ secrets.MACOS_CERTIFICATES_P12 != '' }}
+          B: ${{ secrets.MACOS_CERTIFICATES_PASSWORD != '' }}
+          C: ${{ secrets.APPLE_API_KEY_P8 != '' }}
+          D: ${{ secrets.APPLE_API_KEY_ID != '' }}
+          E: ${{ secrets.APPLE_API_ISSUER_ID != '' }}
+        run: |
+          echo "set: P12=$A PASSWORD=$B P8=$C KEY_ID=$D ISSUER_ID=$E"
       - name: Read the version; on a tag, check the tag against it
         id: v
         env:
@@ -142,8 +153,6 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       TARGET: ${{ matrix.target }}
       ARCHIVE: ${{ matrix.archive }}
-      # Whether the repository has the macOS signing secrets (docs/packaging/macos-signing.md).
-      MAC_SIGNING: ${{ secrets.MACOS_CERTIFICATES_P12 != '' && secrets.MACOS_CERTIFICATES_PASSWORD != '' && secrets.APPLE_API_KEY_P8 != '' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_ISSUER_ID != '' }}
     steps:
       - name: Packages (Linux)
         if: runner.os == 'Linux'
@@ -183,12 +192,28 @@ jobs:
       # linker's ad-hoc signature.
       - name: macOS signing keychain
         id: mac-sign
-        if: runner.os == 'macOS' && env.MAC_SIGNING == 'true' && github.event_name != 'pull_request'
+        # Whether the secrets are there is decided here, in the shell, by their lengths (never
+        # their values): with any missing, it ends with a notice naming them and the signing
+        # steps after it skip (they need its outputs).
+        if: runner.os == 'macOS' && github.event_name != 'pull_request'
         env:
           P12: ${{ secrets.MACOS_CERTIFICATES_P12 }}
           P12_PASSWORD: ${{ secrets.MACOS_CERTIFICATES_PASSWORD }}
+          API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
         run: |
           set -euo pipefail
+          missing=""
+          [ -n "$P12" ] || missing="$missing MACOS_CERTIFICATES_P12"
+          [ -n "$P12_PASSWORD" ] || missing="$missing MACOS_CERTIFICATES_PASSWORD"
+          [ -n "$API_KEY_P8" ] || missing="$missing APPLE_API_KEY_P8"
+          [ -n "$API_KEY_ID" ] || missing="$missing APPLE_API_KEY_ID"
+          [ -n "$API_ISSUER_ID" ] || missing="$missing APPLE_API_ISSUER_ID"
+          if [ -n "$missing" ]; then
+            echo "::notice::macOS signing skipped: empty or not set:$missing (docs/packaging/macos-signing.md)"
+            exit 0
+          fi
           kc="$RUNNER_TEMP/signing.keychain-db"
           kc_password=$(openssl rand -hex 24)
           printf '%s' "$P12" | base64 --decode >"$RUNNER_TEMP/certs.p12"

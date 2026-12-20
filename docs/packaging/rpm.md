@@ -2,7 +2,7 @@
 
 ## The package
 
-Each release (from 0.1.0-alpha.3) has `anyway-route-<version>-x86_64-unknown-linux-gnu.rpm`
+Each release after 0.1.0-alpha.3 has `anyway-route-<version>-x86_64-unknown-linux-gnu.rpm`
 and `anyway-route-<version>-aarch64-unknown-linux-gnu.rpm`, and the source package
 `anyway-route-<version>.src.rpm`, built by the release workflow (job "RPM ...") from
 [`packaging/rpm/anyway-route.spec`](../../packaging/rpm/anyway-route.spec): the source package
@@ -78,5 +78,10 @@ is not in Fedora, does as the Debian package and `install.sh` do, so that
   ([`packaging/rpm/test-rpm.sh`](../../packaging/rpm/test-rpm.sh)).
 - On every release run and each pull request that changes the packaging (release.yml, jobs
   "dnf on ..."): the same, in Fedora and AlmaLinux 9 containers, on x86-64 and arm64.
-- Not tested: the scriptlets under a booted systemd (enabling the user service for the sudo
-  user), a real Fedora desktop, SELinux enforcing on a host, the COPR builds (no project yet).
+- Under systemd (a Fedora 45 container booted with systemd, the same package):
+  `SUDO_USER=tester dnf install` turned lingering on, enabled the user service and started it
+  (it then ran, once the file capabilities were removed for the container); `dnf remove`
+  stopped and disabled it.
+- Not tested: a real Fedora desktop (the `--card virtual` choice for a PipeWire user), an
+  upgrade from one package to the next, SELinux enforcing on a host, the COPR builds (no
+  project yet).

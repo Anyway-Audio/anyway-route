@@ -59,7 +59,7 @@ In GitHub, Anyway-Audio/anyway-route, *Settings*, *Webhooks*, *Add webhook*:
 
 From then on, pushing a tag `v<version>` (docs/RELEASING.md) builds that tag in COPR for every
 chroot. Releases made before the hook: *Builds*, *New Build*, *Upload*, and give the release's
-`anyway-route-<version>.src.rpm` (from v0.1.0-alpha.3 on; the release workflow makes it).
+`anyway-route-<version>.src.rpm` (releases after 0.1.0-alpha.3; the release workflow makes it). The first tag COPR can build is the first one with `.copr/Makefile`, the release after 0.1.0-alpha.3.
 The same works with `copr-cli build anyway-route anyway-route-<version>.src.rpm`.
 
 ## 5. Check, then tell users
