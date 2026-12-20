@@ -13,8 +13,8 @@ categories = ["multimedia::audio", "network-programming"]
 
 [dependencies]
 anyway-route-core = { path = "../anyway-route-core", version = "=0.1.0-alpha.1" }
-anyway-stream = "=0.1.0-beta.4"
-anyway-stream-audio = "=0.1.0-beta.4"
+anyway-stream = "=0.1.0-beta.5"
+anyway-stream-audio = "=0.1.0-beta.5"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Already in the lock file (cpal's); here for snd_lib_error_set_local, which keeps alsa-lib's own
@@ -22,7 +22,7 @@ anyway-stream-audio = "=0.1.0-beta.4"
 alsa-sys = "=0.4.0"
 
 [dev-dependencies]
-anyway-control-device = "=0.1.0-alpha.10"
+anyway-control-device = "=0.1.0-beta.1"
 # For SendSession::drop_next_packet_for_tests: a loopback sender that loses known packets.
-anyway-stream = { version = "=0.1.0-beta.4", features = ["test-hooks"] }
+anyway-stream = { version = "=0.1.0-beta.5", features = ["test-hooks"] }
 tokio = { version = "1", features = ["rt-multi-thread"] }
