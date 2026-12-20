@@ -507,6 +507,23 @@ async function main() {
     })()`),
   );
   ok(true, "the matrix shows three engines' columns and every stream's rows");
+  // The header: the logo "anyway. route" drawn, its name said in words; the Corner mark as icon.
+  const head = await browser.evaluate(`(() => {
+    const h1 = document.querySelector('header.top h1');
+    const logo = h1 && h1.querySelector('svg.logo');
+    const box = logo ? logo.getBoundingClientRect() : null;
+    const icon = document.querySelector('link[rel="icon"]');
+    return {
+      name: h1 ? h1.textContent.trim() : '',
+      hidden: logo ? logo.getAttribute('aria-hidden') : null,
+      h: box ? Math.round(box.height) : 0,
+      icon: icon ? icon.getAttribute('href').startsWith('data:image/svg+xml,') : false,
+    };
+  })()`);
+  ok(
+    head.name === "Anyway Route" && head.hidden === "true" && head.h === 30 && head.icon,
+    `the header shows the logo (30 px), named "Anyway Route", and the Corner mark is the icon: ${JSON.stringify(head)}`,
+  );
   // At 1400 px no Send header is cut off (an ellipsis): a name and its note fit their cell.
   await viewport(browser, false, 1400);
   const cut = await browser.evaluate(`[...document.querySelectorAll('#matrix tbody th.rh')]
