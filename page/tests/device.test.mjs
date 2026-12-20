@@ -131,6 +131,7 @@ test("an engine opened shows its facts, channels, sends and receives", () => {
   assert.equal(facts.Version, "0.1.0-alpha.1");
   assert.equal(facts.Address, "192.0.2.10:65001");
   assert.equal(facts.Page, "http://192.0.2.10:8080/");
+  assert.equal(facts.Metrics, NONE, "an engine that serves no metrics, or does not say");
   assert.equal(facts.Uptime, "1 d 2 h");
   assert.equal(facts["Device ID"], AID);
   assert.ok(!("Patch" in facts), "nothing said of a patch that takes changes");
@@ -142,7 +143,18 @@ test("an engine opened shows its facts, channels, sends and receives", () => {
   assert.equal(d.receives.length, 1);
   assert.deepEqual(
     { ...d.receives[0], words: d.receives[0].words },
-    { id: 2, name: "Stage", label: "", outputs: "1 → Speakers L, 2 → Speakers R", delay: "3.3 ms", on: true, words: "Playing", problem: false },
+    {
+      id: 2,
+      name: "Stage",
+      label: "",
+      outputs: "1 → Speakers L, 2 → Speakers R",
+      path2: null,
+      inSet: false,
+      delay: "3.3 ms",
+      on: true,
+      words: "Playing",
+      problem: false,
+    },
   );
 });
 
@@ -452,4 +464,182 @@ test("event cutoffs kept are checked and capped", () => {
   const kept = readCutoffs(many);
   assert.equal(Object.keys(kept).length, CUTOFFS_KEPT);
   assert.ok("e99" in kept && !("e0" in kept), "the newest cuts are kept");
+});
+
+// --- channel labels, the second path, the metrics link (the device view's gaps closed)
+
+import {
+  ENGINE,
+  ENGINE_CALLS,
+  PATH_FLAGS,
+  Reader,
+  acknowledgeParams,
+  engineKeepsAlerts,
+  engineKeepsEvents,
+  freeSetId,
+  newSubscription,
+  orphanIds,
+  parseAdaptation,
+  parseAddress,
+  removePathPlan,
+  routePlan,
+  secondPathAdaptation,
+  secondPathPlan,
+  stringBytes,
+  subscriptionsOf,
+} from "../page.mjs";
+
+test("the metrics link is the engine's MetricsURL, only when http", () => {
+  const d = engineDetail([engine({ metricsUrl: "http://192.0.2.10:9100/metrics" })], "ws://192.0.2.10:65001/");
+  const m = d.facts.find((f) => f.label === "Metrics");
+  assert.equal(m.value, "http://192.0.2.10:9100/metrics");
+  assert.equal(m.href, "http://192.0.2.10:9100/metrics");
+  const odd = engineDetail([engine({ metricsUrl: "javascript:alert(1)" })], "ws://192.0.2.10:65001/");
+  assert.equal(odd.facts.find((f) => f.label === "Metrics").href, undefined);
+  assert.equal(ENGINE.metricsUrl.method, 12);
+});
+
+test("a second path is shown with its address and what the flags say of the two", () => {
+  const set = (e, id) => ({ ...e, RedundantSetID: id });
+  const path = set(
+    { ...sub(5, "Stage", []), AdaptationData: secondPathAdaptation(streamAdaptation("Stage"), "Stage", "239.2.2.2", 5006) },
+    7,
+  );
+  const p = engine({
+    endpoints: [set(sub(2, "Stage", [toOutput(1, 1)]), 7), path, send(1, "Desk", [1])],
+    states: [{ id: 2, fine: 3, flags: PATH_FLAGS.secondDown, name: "Stage", identity: "", lastHeard: 0, delay: 3 }],
+  });
+  const subs = subscriptionsOf(p);
+  assert.equal(subs.length, 1, "the second path is the same subscription");
+  assert.deepEqual(subs[0].second, { id: 5, destination: "239.2.2.2:5006" });
+  const d = engineDetail([p], p.key);
+  assert.deepEqual(d.receives[0].path2, { id: 5, destination: "239.2.2.2:5006", words: "path 2 down", problem: true });
+  assert.equal(d.receives[0].inSet, true);
+  // A subscription that plays nowhere is an orphan even in a set; its second path never is.
+  const lonely = engine({ endpoints: [set(sub(2, "Stage", []), 7), path] });
+  assert.deepEqual(orphanIds(lonely), [2]);
+});
+
+test("an address is a.b.c.d:port", () => {
+  assert.deepEqual(parseAddress("239.69.1.2:5004"), { group: "239.69.1.2", port: 5004 });
+  for (const bad of ["", "239.69.1.2", "239.69.1.256:5004", "239.69.1.2:0", "239.69.1.2:70000", "host:5004", "0.1.2.3:5"]) {
+    assert.equal(parseAddress(bad), null, bad);
+  }
+});
+
+test("a second path's description is the first's, moved to its address", () => {
+  const first = Array.from(
+    new TextEncoder().encode(
+      "anyway-route-stream 1\nname: Stage\n\nv=0\r\no=- 1 1 IN IP4 192.0.2.9\r\ns=Stage\r\nc=IN IP4 239.1.1.1/32\r\nt=0 0\r\nm=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/8\r\n",
+    ),
+  );
+  const two = new TextDecoder().decode(Uint8Array.from(secondPathAdaptation(first, "Stage", "239.2.2.2", 5006)));
+  assert.match(two, /^anyway-route-stream 1\nname: Stage\n\n/);
+  assert.match(two, /c=IN IP4 239\.2\.2\.2\/32/);
+  assert.match(two, /m=audio 5006 RTP\/AVP 97/);
+  assert.match(two, /L24\/48000\/8/, "the format kept");
+  assert.equal(parseAdaptation(Array.from(new TextEncoder().encode(two))).destination, "239.2.2.2:5006");
+  // No first description: a short one at the address.
+  const bare = new TextDecoder().decode(Uint8Array.from(secondPathAdaptation(streamAdaptation("Stage"), "Stage", "239.2.2.2", 5006)));
+  assert.match(bare, /m=audio 5006 /);
+  assert.match(bare, /c=IN IP4 239\.2\.2\.2/);
+});
+
+test("a second path is added in the subscription's set, or the subscription is made again in one", () => {
+  const inSet = { ...sub(2, "Stage", [toOutput(1, 1)]), RedundantSetID: 3 };
+  const p = engine({ endpoints: [inSet, send(1, "Desk", [1])] });
+  const plan = secondPathPlan(p, 2, "239.2.2.2:5006");
+  assert.equal(plan.remake, false);
+  assert.equal(plan.ops.length, 1);
+  const [ep, status] = plan.ops[0].args;
+  assert.equal(plan.ops[0].method, "AddEndpoint");
+  assert.equal(ep.RedundantSetID, 3);
+  assert.equal(status, "Running");
+  assert.equal(parseAdaptation(ep.AdaptationData).destination, "239.2.2.2:5006");
+  assert.match(secondPathPlan(p, 2, "nope").error, /a\.b\.c\.d:port/);
+  assert.match(secondPathPlan(p, 9, "239.2.2.2:5006").error, /gone/);
+  // Not in a set: made again in a new one (label, map and on kept), the path added, the old removed.
+  const plain = engine({ endpoints: [{ ...sub(2, "Stage", [toOutput(1, 1)]), UserLabel: "Mon" }, send(1, "Desk", [1])] });
+  const again = secondPathPlan(plain, 2, "239.2.2.2:5006");
+  assert.equal(again.remake, true);
+  assert.deepEqual(
+    again.ops.map((o) => o.method),
+    ["AddEndpoint", "AddEndpoint", "DeleteEndpoint"],
+  );
+  const made = again.ops[0].args[0];
+  assert.equal(made.RedundantSetID, 1);
+  assert.equal(made.UserLabel, "Mon");
+  assert.deepEqual(made.ChannelMap, [toOutput(1, 1)]);
+  assert.equal(again.ops[1].args[0].RedundantSetID, 1);
+  assert.deepEqual(again.ops[2].args, [2]);
+  // A second path already there is removed by its own ID; then none is left to remove.
+  const two = engine({
+    endpoints: [inSet, { ...sub(5, "Stage", []), RedundantSetID: 3 }, send(1, "Desk", [1])],
+  });
+  assert.match(secondPathPlan(two, 2, "239.2.2.3:5006").error, /already/);
+  assert.deepEqual(removePathPlan(two, 2), { ops: [{ method: "DeleteEndpoint", args: [5] }] });
+  assert.match(removePathPlan(p, 2).error, /no second path/);
+});
+
+test("a new subscription gets a redundant set of its own, so a second path needs no remake", () => {
+  const p = engine({ endpoints: [{ ...sub(2, "Stage", [toOutput(1, 1)]), RedundantSetID: 1 }, send(1, "Desk", [1])] });
+  assert.equal(freeSetId(p), 2);
+  const plan = routePlan(p, { name: "Other", channel: 1, output: 2 }, true);
+  const add = plan.ops.find((o) => o.method === "AddEndpoint");
+  assert.equal(add.args[0].RedundantSetID, 2);
+  assert.equal(newSubscription("x", []).RedundantSetID, 0);
+});
+
+test("AcknowledgeAlert's inputs are a u64 and an OCP.1 string", () => {
+  const b = acknowledgeParams(5, "Läuft");
+  const r = new Reader(b);
+  assert.equal(r.u64(), 5);
+  assert.equal(r.string(), "Läuft");
+  assert.deepEqual(Array.from(stringBytes("ab")), [0, 2, 97, 98]);
+  assert.equal(new Reader(acknowledgeParams("18446744073709551615", "")).u64(), "18446744073709551615");
+  assert.equal(ENGINE_CALLS.acknowledgeAlert.method, 8);
+  assert.equal(ENGINE_CALLS.clearEvents.method, 10);
+});
+
+test("alerts acknowledged on the engine are every browser's; an engine without them uses the book", () => {
+  const alerts = [
+    { seq: 1, kind: 3, level: 2, id: 0, since: 1000, text: "silence" },
+    { seq: 2, kind: 1, level: 1, id: 0, since: 2000, text: "clock unlocked" },
+  ];
+  const kept = engine({ alerts, acknowledgedAlerts: [{ seq: 1, text: "silence" }] });
+  assert.equal(engineKeepsAlerts(kept), true);
+  const list = alertList([kept]);
+  const book = loadAlertBook("");
+  let s = alertSections(book, list);
+  assert.deepEqual(s.acknowledged.map((a) => a.seq), [1]);
+  assert.deepEqual(s.standing.map((a) => a.seq), [2]);
+  // Clear asks the engine for those not acknowledged yet, and keeps nothing in the book for them.
+  const ask = clearAlerts(book, list);
+  assert.deepEqual(ask, [{ engineKey: kept.key, seq: 2, text: "clock unlocked" }]);
+  assert.equal(book.acked.size, 0);
+  // Another text than the one acknowledged: standing again.
+  const changed = engine({ alerts: [{ ...alerts[0], text: "silence for 10 s" }], acknowledgedAlerts: [{ seq: 1, text: "silence" }] });
+  s = alertSections(book, alertList([changed]));
+  assert.equal(s.standing.length, 1);
+  // An engine that answers BadMethod (version 1): the book, as before.
+  const old = engine({ alerts, acknowledgedAlerts: null, unsupported: ["acknowledgedAlerts", "eventsCleared"] });
+  assert.equal(engineKeepsAlerts(old), false);
+  const oldList = alertList([old]);
+  assert.deepEqual(clearAlerts(book, oldList), []);
+  assert.equal(alertSections(book, oldList).acknowledged.length, 2);
+});
+
+test("events cleared on the engine are hidden for every browser; an engine without it uses this browser's cutoff", () => {
+  const ev = (seq, time) => ({ seq, time, version: 1, kind: 3, id: 0, source: null, text: `event ${seq}` });
+  const kept = engine({ events: [ev(3, 3000), ev(2, 2000), ev(1, 1000)], eventsCleared: { seq: 2, time: 2000 } });
+  assert.equal(engineKeepsEvents(kept), true);
+  assert.deepEqual(eventList([kept]).map((e) => e.text), ["event 3"]);
+  // Never cleared: all shown.
+  assert.equal(eventList([engine({ events: [ev(1, 1000)], eventsCleared: { seq: 0, time: 0 } })]).length, 1);
+  // clearEvents leaves an engine that keeps its own cutoff alone (it is asked instead).
+  assert.deepEqual(clearEvents([kept], {}), {});
+  const old = engine({ events: [ev(1, 1000)], eventsCleared: null, unsupported: ["eventsCleared"] });
+  const cut = clearEvents([old], {});
+  assert.deepEqual(Object.values(cut), [{ seq: 1, time: 1000 }]);
+  assert.equal(eventList([old], 10, cut).length, 0);
 });
