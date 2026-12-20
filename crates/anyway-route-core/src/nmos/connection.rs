@@ -827,7 +827,7 @@ impl Face for CoreFace {
     }
 }
 
-/// The longest an activation waits for its send to reopen (see [`wait_reopened`]). Well under
+/// The longest an activation waits for its send to reopen (see `wait_reopened`). Well under
 /// a controller's patience (AMWA nmos-testing gives an answer 1 s); a send opens in tens of
 /// milliseconds.
 pub const REOPEN_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
