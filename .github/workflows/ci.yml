@@ -87,14 +87,17 @@ jobs:
   # The system's virtual sound card on Linux (feature `pipewire`), as Anyway
   # Stream's CI builds its own: Fedora with PipeWire's headers and libclang
   # (the bindings are made by bindgen). Lints, docs and the engine's tests
-  # with the feature; the card's own tests need no PipeWire running.
+  # with the feature; the card's own unit tests need no PipeWire running. Then
+  # the card on a private PipeWire and WirePlumber 0.5
+  # (scripts/test-pipewire-card.sh): its names, and that WirePlumber never makes
+  # it the default output or input on its own.
   linux-pipewire:
     name: Linux (pipewire)
     runs-on: ubuntu-latest
     container: fedora:latest
     steps:
       - name: Packages
-        run: dnf install -y --setopt=install_weak_deps=False git curl gcc pkgconf-pkg-config alsa-lib-devel pipewire-devel clang-devel
+        run: dnf install -y --setopt=install_weak_deps=False git curl gcc pkgconf-pkg-config alsa-lib-devel pipewire-devel clang-devel pipewire wireplumber pipewire-utils
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
         with:
@@ -114,6 +117,8 @@ jobs:
           cargo test -p anyway-route -p anyway-route-cli --features anyway-route-cli/pipewire
           --no-fail-fast --
           --skip a_failed_previous_copy_leaves_the_patch_file_alone
+      - name: The card on a private PipeWire and WirePlumber
+        run: scripts/test-pipewire-card.sh
       - name: The release build, linked to libpipewire
         run: |
           cargo build --release --locked -p anyway-route-cli --features pipewire

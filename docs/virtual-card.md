@@ -14,12 +14,29 @@ sound server, `--card null` where it is not. See [getting-started/linux.md](gett
 ## Linux: PipeWire
 
 Built with the feature `pipewire` (the release's `-pipewire` archives). The card is two
-PipeWire nodes, both named "Anyway Route (*engine name*)" in the sound settings:
+PipeWire nodes, named in the sound settings for which way the sound goes (`node.description`,
+and `node.nick` the same; here for an engine named "studio"):
 
 | Node | PipeWire | In the sound settings | Channels |
 |---|---|---|---|
-| `anyway_route.outputs` | `Audio/Source` | an input: programs record what the engine plays | the card's outputs |
-| `anyway_route.inputs` | `Audio/Sink` | an output: programs play to it, the engine sends it | the card's inputs |
+| `anyway_route.outputs` | `Audio/Source` | an input, "Anyway Route (studio): from network": programs record what the engine plays | the card's outputs |
+| `anyway_route.inputs` | `Audio/Sink` | an output, "Anyway Route (studio): to network": programs play to it, the engine sends it | the card's inputs |
+
+- **Never the default by itself.** Both nodes have `priority.session` and `priority.driver`
+  -1, below every ordinary device (ALSA's are in the thousands; a sink that sets none, such
+  as an AirPlay or null sink, has 0). WirePlumber 0.5 picks a default it was not told by
+  that priority, and between equal ones takes the older node: at 0, a card made before such a
+  sink was picked over it. So the card is the default output or input only when a person
+  chooses it (WirePlumber ranks a chosen node above every priority, and keeps choosing it
+  while it is there), or when it is the only one there is. WirePlumber also remembers the
+  outputs and inputs a person chose before, and when the chosen one is gone it goes back to
+  the last of those that is there, whatever its priority: a card once chosen can come back
+  that way, until another output is chosen in its place. (`node.dont-fallback` does not help
+  here: WirePlumber reads it only when it links a stream.) Checked on a private PipeWire 1.6
+  with WirePlumber 0.5 by `scripts/test-pipewire-card.sh` (in CI, the "Linux (pipewire)"
+  job): with an ordinary sink and source there, the card comes and the defaults stay;
+  with the card there first, an ordinary sink and source come and become the defaults; the
+  card chosen by hand becomes the default, and the ordinary ones chosen back do too.
 
 - **Format.** 32-bit float at 48 kHz, asking for a cycle of 256 frames (asked, not forced).
   Two channels are front left and right, one is mono, more are AUX0, AUX1 and so on.
@@ -37,7 +54,7 @@ PipeWire nodes, both named "Anyway Route (*engine name*)" in the sound settings:
   is in the graph. Its capture side, `anyway_route.speakers.capture`, takes the card's first two
   outputs (its one, for a card of one) and only the card's node: it is never moved to another
   source, at first or when the node goes, so it cannot play a microphone. Its playing side,
-  `anyway_route.speakers` ("Anyway Route (*engine name*) to speakers"), is a stream WirePlumber
+  `anyway_route.speakers` ("Anyway Route (studio): network to speakers"), is a stream WirePlumber
   links to the default sink, as it links any program's; moved to another output in the sound
   settings, it stays there. The engine renders once and the loopback copies it, so the outputs
   are not played twice and programs recording them are not affected. It goes and comes with the
@@ -45,8 +62,8 @@ PipeWire nodes, both named "Anyway Route (*engine name*)" in the sound settings:
   `anyway-route run --no-speakers` (not saved: in `service.env` for the service) leaves it out;
   the start-up lines say which. Needs PipeWire 0.3.64 or later (the first with
   `target.object`); on an older one it is left out, and a line on standard error says so
-  (as it does if the module cannot be loaded). **Do not make the card's own input ("Anyway
-  Route" among the outputs) the default output while this is on:** the speakers stream would
+  (as it does if the module cannot be loaded). **Do not make the card's own "to network"
+  output the default output while this is on:** the speakers stream would
   then play the outputs into the card's inputs, which the sends send, a loop if a route brings
   them back. Use `--no-speakers` there. Checked on a private PipeWire 1.6 with WirePlumber 0.5: a
   tone played into the inputs, sent, received into the outputs, and recorded at the default

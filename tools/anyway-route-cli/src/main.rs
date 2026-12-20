@@ -153,7 +153,7 @@ struct Run {
     card: Option<CardArg>,
     /// With `--card virtual` on Linux, the card's outputs are not also played to the default
     /// sound output (by default they are, as the sound device played them; a person can move
-    /// that stream, "Anyway Route ... to speakers", to another output). Not saved: only for
+    /// that stream, "Anyway Route (...): network to speakers", to another output). Not saved: only for
     /// this run
     #[arg(long)]
     no_speakers: bool,
