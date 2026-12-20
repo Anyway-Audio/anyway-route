@@ -191,6 +191,30 @@ export function readAid(r) {
 export const NO_AID = "0".repeat(32);
 
 /**
+ * The capability bits the page reads (the register's `caps`, page/numbers.json): 16, a Dante
+ * device an engine found by Dante's own DNS-SD (`_netaudio-arc._udp`). Such a device found has
+ * no AES70 (no WebSocket URL), its bare address, and its EUI-64 (its PTP clock's identity) in
+ * the first 8 bytes of its device ID.
+ */
+export const CAPS = Object.freeze({ danteFound: 16 });
+
+/** Whether a device found is a Dante device (capability bit 16). */
+export const isDanteFound = (f) => Boolean(f) && ((Number(f.caps) >>> CAPS.danteFound) & 1) === 1;
+
+/** What a Dante device that sends no AES67 stream says on the Send side. */
+export const DANTE_ONLY = "Dante only: turn on AES67 and add a multicast flow in Dante Controller";
+
+/**
+ * A Dante device's clock identity, as the engines write one (`00-1D-C1-FF-FE-12-34-56`), from its
+ * device found's device ID (its EUI-64, then zeros); "" when it has none.
+ */
+export function danteClockIdentity(aid) {
+  const a = String(aid ?? "").toLowerCase();
+  if (!/^[0-9a-f]{32}$/.test(a) || a === NO_AID || a.slice(16) !== "0".repeat(16)) return "";
+  return a.slice(0, 16).toUpperCase().match(/../g).join("-");
+}
+
+/**
  * One device found by DNS-SD (AnywayEngine GetDevicesFound, a page of it):
  * `wsUrl` its core listener's WebSocket, `aid` its device ID (NO_AID when its
  * TXT has none), `caps` its capability bits.
@@ -920,11 +944,12 @@ export function clockRankRows(p, ranking) {
 }
 
 /** A clock the page sees but cannot set (no engine's), as an entry of the clock list. */
-export function otherClockItem(o) {
+export function otherClockItem(o, dante = "") {
   const q = o.quality;
   return {
     key: `clock:${o.identity}`,
-    name: `Other clock ${o.identity}`,
+    // A Dante device's clock is named by the device, as Dante Controller names it.
+    name: dante || `Other clock ${o.identity}`,
     settable: false,
     rows: [
       { label: "Rank", value: `${o.rank}` },
@@ -1597,11 +1622,23 @@ export function buildView(peers, { eventCutoffs = {} } = {}) {
   // engine found by DNS-SD (AnywayEngine DevicesFound) that is no engine here, and a device
   // opened that is not an Anyway device. Streams announced from its address go under it.
   const hostNames = new Map();
+  // The addresses a Dante device is found at, and the Dante device each clock identity is.
+  const danteHosts = new Set();
+  const danteClocks = new Map();
   for (const f of foundDevices(list, engines)) {
-    if (!hostNames.has(f.host) || (!hostNames.get(f.host) && f.name)) hostNames.set(f.host, f.name);
+    // A Dante device's name wins at its address: it is the device that sends from there.
+    if (f.dante && f.name && !danteHosts.has(f.host)) hostNames.set(f.host, f.name);
+    else if (!hostNames.has(f.host) || (!hostNames.get(f.host) && f.name)) hostNames.set(f.host, f.name);
+    if (f.dante) danteHosts.add(f.host);
+    if (f.dante && f.clock && f.name) danteClocks.set(f.clock, f.name);
   }
-  const hostDevice = (host) =>
-    device(`\u0002host${SEP}${host}`, hostNames.get(host) || host || NONE, engines.length, host ? "host" : "none");
+  // An engine's own address: Dante software there (a Dante Virtual Soundcard) is not told to turn on AES67.
+  const engineHosts = new Set(engines.map((p) => addressHost(p.url ?? p.key)));
+  const hostDevice = (host) => {
+    const d = device(`\u0002host${SEP}${host}`, hostNames.get(host) || host || NONE, engines.length, host ? "host" : "none");
+    d.dante = danteHosts.has(host) && !engineHosts.has(host);
+    return d;
+  };
   for (const host of hostNames.keys()) hostDevice(host);
   const named = new Map();
   for (const s of streams.values()) if (!s.missing) named.set(s.name, (named.get(s.name) ?? 0) + 1);
@@ -1643,7 +1680,10 @@ export function buildView(peers, { eventCutoffs = {} } = {}) {
   const sends = [...devices.values()].sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
   // A device with nothing to send says so in a word, in place of rows.
   // An engine whose ports are not read yet is not said to have none: a dash until they are.
-  for (const d of sends) d.note = d.groups.length ? "" : d.kind !== "engine" ? "no streams" : d.ready === false ? NONE : "no inputs";
+  // A Dante device with no stream says how to make one.
+  for (const d of sends) {
+    d.note = d.groups.length ? "" : d.dante ? DANTE_ONLY : d.kind !== "engine" ? "no streams" : d.ready === false ? NONE : "no inputs";
+  }
 
   const ranking = clockRanking(engines);
   const clocks = engines.map((p) => ({
@@ -1663,7 +1703,7 @@ export function buildView(peers, { eventCutoffs = {} } = {}) {
   }));
   clocks.sort((a, b) => a.name.localeCompare(b.name));
   // The clocks no engine is (a Dante unit, the grandmaster appliance), after the engines'.
-  clocks.push(...ranking.others.map(otherClockItem));
+  clocks.push(...ranking.others.map((o) => otherClockItem(o, danteClocks.get(o.identity) ?? "")));
   const others = list
     .filter((p) => p.isAnyway === false)
     .map((p) => ({ key: p.key, name: (p.identity && (p.identity.name || p.identity.model)) || p.key }));
@@ -1710,7 +1750,8 @@ export function addressHost(address) {
  * its device ID is one, its URL is one's, or it is at an engine's address and the device IDs
  * cannot tell them apart (the entry has none, or an engine there has not been read yet: the
  * served engine finds itself at its core listener, another port than the page's). A device
- * that announces nothing (Dante alone, say) is not among them: nothing finds it.
+ * found as a Dante device (capability bit 16) is `{host, name, dante: true, clock}`, `clock` its
+ * PTP clock's identity ("" when unknown); it is listed whatever else is at its address.
  */
 export function foundDevices(list, engines) {
   const aids = new Set();
@@ -1726,6 +1767,12 @@ export function foundDevices(list, engines) {
   const out = [];
   for (const p of engines) {
     for (const f of p.devicesFound ?? []) {
+      // A Dante device (bit 16) is never an engine: listed by its bare address, whoever else is there.
+      if (isDanteFound(f)) {
+        const host = addressHost(f.address);
+        if (host) out.push({ host, name: String(f.name ?? ""), dante: true, clock: danteClockIdentity(f.aid) });
+        continue;
+      }
       const aid = f.aid && f.aid !== NO_AID ? f.aid : "";
       if (aid && aids.has(aid)) continue;
       if (f.wsUrl && keys.has(normalUrl(f.wsUrl))) continue;
@@ -2263,7 +2310,18 @@ export function hostDetail(peers, host) {
   const list = Array.isArray(peers) ? peers : [];
   const engines = list.filter((p) => p.isAnyway === true && p.reachable);
   let name = "";
-  for (const f of foundDevices(list, list.filter((p) => p.isAnyway === true))) if (!name && f.host === host) name = f.name;
+  let dante = null;
+  for (const f of foundDevices(list, list.filter((p) => p.isAnyway === true))) {
+    if (f.host !== host) continue;
+    if (f.dante && !dante) {
+      dante = f;
+      if (f.name) name = f.name;
+    } else if (!name) name = f.name;
+  }
+  // Its clock, when it is a Dante device whose clock an engine follows: the leader.
+  const followers = dante && dante.clock
+    ? engines.filter((p) => p.clock && p.clock.role === 2 && (p.clock.known & KNOWN.leaderIdentity) !== 0 && p.clock.leader.identity === dante.clock).map(engineName)
+    : [];
   const streams = new Map();
   for (const p of engines) {
     for (const st of p.streamsSeen ?? []) {
@@ -2286,17 +2344,23 @@ export function hostDetail(peers, host) {
   const out = [...streams.values()]
     .sort((a, b) => a.name.localeCompare(b.name) || a.destination.localeCompare(b.destination))
     .map(({ seen, ...s }) => ({ ...s, seenBy: seen.join(", ") }));
+  const facts = [
+    { label: "Address", value: host || NONE },
+    { label: "Name", value: name || NONE },
+  ];
+  if (dante) facts.push({ label: "Kind", value: "Dante" });
+  facts.push({ label: "Streams", value: String(out.length) });
+  facts.push({
+    label: "Clock",
+    value: followers.length ? `Leader ${dante.clock} · followed by ${followers.join(", ")}` : NONE,
+  });
   return {
     kind: "host",
     key: `host:${host}`,
     name: name || host,
     editable: false,
-    facts: [
-      { label: "Address", value: host || NONE },
-      { label: "Name", value: name || NONE },
-      { label: "Streams", value: String(out.length) },
-      { label: "Clock", value: NONE },
-    ],
+    dante: Boolean(dante),
+    facts,
     streams: out,
   };
 }
@@ -4781,9 +4845,10 @@ function start() {
 
   function hostView(d) {
     const rows = d.streams.map((x) => [x.name, String(x.channels), x.format, x.destination, x.seenBy]);
+    const none = el("p", "empty", d.dante ? DANTE_ONLY : NONE);
     return [
-      block("Device", el("p", "quiet", "Read only · not an Anyway engine"), facts(d.facts)),
-      block("Streams", rows.length ? grid("Streams", ["Name", "#Ch", "Format", "Destination", "Seen by"], rows) : el("p", "empty", NONE)),
+      block("Device", el("p", "quiet", d.dante ? "Read only · Dante device" : "Read only · not an Anyway engine"), facts(d.facts)),
+      block("Streams", rows.length ? grid("Streams", ["Name", "#Ch", "Format", "Destination", "Seen by"], rows) : none),
     ];
   }
 

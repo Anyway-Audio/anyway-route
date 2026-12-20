@@ -21,11 +21,11 @@ lock wasm-bindgen-macro-support 0.2.130
 lock wasm-bindgen-shared 0.2.130
 built f4a1785c530bbb80 anyway_control_web.js
 built 17d2612edf63fae5 anyway_control_web.js.gz
-built 97f51489e93e18e9 anyway_control_web_bg.wasm
-built 5a006c3142052bf2 anyway_control_web_bg.wasm.gz
+built 3319731655030b12 anyway_control_web_bg.wasm
+built f78ad7b0de08df40 anyway_control_web_bg.wasm.gz
 built d011d66bf03c2a7d index.html
 built 57ffe110304f23de index.html.gz
 built edf52bdce1910a67 page.css
 built 8e28be51a67ab553 page.css.gz
-built c21d1e4dcdcfbd20 page.mjs
-built 798a835ec580045c page.mjs.gz
+built a4073bf6446963e2 page.mjs
+built 0b48321bed9c12a2 page.mjs.gz

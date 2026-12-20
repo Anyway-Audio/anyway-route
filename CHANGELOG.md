@@ -9,6 +9,21 @@ listed at its end.
 
 ## Unreleased
 
+### Added (every Dante device on the page)
+
+- **Every Dante device on the network is listed, by its name,** not only those sending an
+  AES67 stream. The engine browses Dante's own DNS-SD (`_netaudio-arc._udp`,
+  `_netaudio-cmc._udp`) with its own multicast DNS, browse and resolve only (nothing of
+  Dante's own protocols is sent), and lists each device in AnywayEngine's DevicesFound with
+  capability bit 16 (the register's new `DANTE_FOUND`), no WebSocket URL, its bare address, and
+  its cmc `id=` as its device ID. Additive: a controller that does not know the bit sees a
+  device it cannot open. The engine's history says each one found with its maker, model and
+  version.
+- On the page, a Dante device with no AES67 stream says "Dante only: turn on AES67 and add a
+  multicast flow in Dante Controller"; a stream from a Dante device is under the device's name
+  (not its address); its view (read only) gives its address, name, the streams seen from it,
+  and its clock when an engine follows it; in Clocks a Dante leader is named by its device.
+
 ## 0.1.0-alpha.2 (2026-12-19)
 
 The first release with programs: `anyway-route` for Linux x86-64 and arm64 (a

@@ -113,3 +113,8 @@ match fd00::1 tools/anyway-route-cli/src/metrics.rs 1 -- an invented address or 
 match fe80::1 tools/anyway-route-cli/src/metrics.rs 1 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
 match fe80::1%eth0 tools/anyway-route-cli/src/metrics.rs 1 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
 match kitchen.local tools/anyway-route-cli/src/metrics.rs 2 -- an invented address or name (no machine's) for the metrics listener's Host rule test: it needs local ones, since public and documentation ones are refused
+match 169.254.9.9 tools/anyway-route-cli/src/dante.rs 1 -- an invented link-local address (no machine's): the Dante device's address order test needs one
+match fe80::1 tools/anyway-route-cli/src/dante.rs 1 -- an invented link-local address (no machine's): the Dante device's address order test needs one
+match 00-1d-c1-ff-fe-0a-0b-0c tools/anyway-route-cli/src/dante.rs 4 -- an invented Dante identity (Audinate's public OUI, made-up device bytes) for the cmc id= tests
+match 00-1d-c1-ff-fe-0a-0b-0c page/tests/dante.test.mjs 3 -- an invented Dante identity (Audinate's public OUI, made-up device bytes) for the page's Dante clock tests
+match 00-1d-c1-ff-fe-0a-0b-0d tools/anyway-route-cli/src/dante.rs 1 -- an invented Dante identity (Audinate's public OUI, made-up device bytes): a second device of the same name
