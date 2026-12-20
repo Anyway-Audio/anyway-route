@@ -26,6 +26,11 @@ pub trait Sink: Send {
     fn collect(&mut self);
     /// The device's last fatal error, such as its being unplugged; `None` while it plays.
     fn failed(&self) -> Option<String>;
+    /// Something the device says that is not fatal (a virtual card that refused a resize and
+    /// asks again): said in the history when it changes; the sink is kept.
+    fn notice(&self) -> Option<String> {
+        None
+    }
     /// Feeds added and not yet retired (fading ones included), as of the last collect.
     fn feeds(&self) -> usize;
 }

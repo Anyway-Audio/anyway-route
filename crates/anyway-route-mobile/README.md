@@ -28,3 +28,22 @@ cargo run -p anyway-route-mobile --features bindgen --bin uniffi-bindgen-swift -
 
 `tests/bindings.rs` generates them on every test run and checks the surface. Where `swiftc` is
 installed, it also type-checks them.
+
+## Linking into an app
+
+The static library needs these on the target that links it (the iOS app's
+`AnywayRouteMobile` framework, `apps/ios/project.yml`): `-framework AudioToolbox -framework
+AVFoundation -framework CoreAudio` (cpal's iOS output), `-framework SystemConfiguration` and
+`-lresolv`.
+
+## What comes from the core, not the app
+
+Names as shown (`display_name`: the whole name, or "(no name)" when blank; a screen too
+narrow for it cuts it as it draws it), the order of devices and streams, the labels of feed
+options, refusals in words, and the listen rules (`listen_first`, `listen_add`,
+`listen_remove_second`, `listen_is_dual_mono`: one channel in both outputs until a second is
+chosen, then stereo). Every controller shares these through anyway-route-core's `view`, so a
+change to one reaches the phone, the desktop and the routing page.
+
+`CoreConfig.interface` names the interface SAP is heard and streams are received on, by address
+or by name; none gives the phone's own choice (Wi-Fi when it is up).

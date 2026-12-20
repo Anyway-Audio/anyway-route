@@ -1,0 +1,1116 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! The system's virtual sound card on macOS: the Anyway Card, the Core Audio plug-in of
+//! Anyway Stream (`Anyway.driver`), which every program on the Mac sees as a sound device.
+//!
+//! The engine owns the card through Anyway Stream's card bridge ([`MacCard`]: its
+//! [`CardHost`] side to take and size the card, its [`CardIo`] side to read and write it), on
+//! two threads of its own. The **card's thread** (real time: no lock, no allocation, no call
+//! that blocks) makes a pass every [`PASS`] in step with the card's frame count. The
+//! **control thread** does what may block, every [`CONTROL`]: it resizes the card, attaches it
+//! again after it changed (the bridge's contract: off real time, tried again every 100 ms),
+//! and lets go of what the card's thread is done with. Feeds' mixers and capture buffers reach
+//! the card's thread through a channel, never a shared lock:
+//!
+//! - the engine's **outputs** (the mixer, through a declick [`Guard`]) are written to the
+//!   card's *inputs*, what programs record from the card, [`AHEAD_FRAMES`] beyond the lead
+//!   the card asks for;
+//! - the card's *outputs*, what programs play to it, are read into a capture buffer, the
+//!   engine's **inputs**, which the sends are fed from.
+//!
+//! The card runs at 48 kHz on this Mac's own clock (ratio 1): the mixer and the sends convert
+//! between it and the streams' clocks, as they do for a sound device. Its clock logic stays in
+//! the card's plug-in (the layout's `CardClock`), reached only through the bridge.
+//!
+//! One process owns the card: `anyway card` (Anyway Stream's command) and this engine cannot
+//! both run it. The plug-in has 2 to 256 channels a side, so a side the patch gives fewer is
+//! sized 2, the rest silent.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use anyway_card_bridge::line::{CardIo, Reattach, Reattached, Stale};
+use anyway_card_bridge::{CardHost, MacCard, OwnError};
+use anyway_stream::capture::{self, CaptureReader, CaptureWriter};
+use anyway_stream::net::local_now_ns;
+use anyway_stream_audio::mixer::Mixer;
+use anyway_stream_audio::{AddError, FeedConfig, FeedId, PlayerStats};
+
+use crate::card::{Count, NO_OUTPUTS};
+use crate::declick::Guard;
+use crate::mixer_front::MixerFront;
+use crate::runner::SinkOpener;
+use crate::sink::Sink;
+use crate::source::{SendFeed, SoundSource, SourceOpener};
+
+/// The card's rate: the plug-in's only one.
+pub const RATE: u32 = 48_000;
+/// How often the card's thread makes a pass.
+pub const PASS: Duration = Duration::from_millis(2);
+/// How often the control thread looks: the bridge's pace for attaching a card again.
+pub const CONTROL: Duration = Duration::from_millis(100);
+/// How long a refused resize waits before it is asked again.
+pub const RESIZE_RETRY: Duration = Duration::from_secs(1);
+/// How far beyond the card's input lead the engine's outputs are written: room for a late
+/// pass (10 ms; the card's ring holds 170 ms).
+pub const AHEAD_FRAMES: u64 = 480;
+/// The most frames read or written at once.
+const MOST_FRAMES: usize = 2048;
+/// The card's inputs kept in the capture buffer: 2 s.
+const CAPTURE_FRAMES: usize = RATE as usize * 2;
+/// How often the card is told its owner is still there (it may be taken after 2 s of
+/// silence).
+const BEAT_NS: i64 = 100_000_000;
+/// How far back an unread stretch of the card's outputs is still read; one further back (a
+/// stall) is skipped to the present.
+const MOST_BEHIND: u64 = 4_096;
+/// The fewest channels the plug-in gives a side.
+pub const FEWEST: usize = 2;
+/// The most a side has: its buffers are made this wide once, so a resize never allocates on
+/// the card's thread.
+const MOST_CHANNELS: usize = 256;
+/// Room in the channels between the threads.
+const CHANNEL_ROOM: usize = 64;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `frames` of the card, in ns.
+fn frames_ns(frames: f64) -> i64 {
+    (frames * 1e9 / f64::from(RATE)).round() as i64
+}
+
+/// Copies `from` (`from_width` channels a frame) into `to` (`to_width`), channel by
+/// channel, as many frames as both hold: channels `to` has beyond `from` are silent, those
+/// `from` has beyond `to` are left out. Each sample is kept within -1..=1 (and a NaN made
+/// silence), as the card asks of what is written to it.
+pub fn spread(from: &[f32], from_width: usize, to: &mut [f32], to_width: usize) {
+    if to_width == 0 {
+        return;
+    }
+    let shared = from_width.min(to_width);
+    for (i, frame) in to.chunks_exact_mut(to_width).enumerate() {
+        for (c, sample) in frame.iter_mut().enumerate() {
+            *sample = match (c < shared).then(|| from.get(i * from_width + c)).flatten() {
+                Some(s) if s.is_nan() => 0.0,
+                Some(s) => s.clamp(-1.0, 1.0),
+                None => 0.0,
+            };
+        }
+    }
+}
+
+/// What the engine renders on the card's thread.
+struct Render {
+    mixer: Box<Mixer>,
+    guard: Guard,
+    channels: usize,
+    id: u64,
+}
+
+/// Where the card's outputs go, for the engine's inputs.
+struct Capture {
+    writer: CaptureWriter,
+    channels: usize,
+    id: u64,
+}
+
+/// From the engine to the card's thread.
+enum Command {
+    Render(Box<Render>),
+    Capture(Box<Capture>),
+    /// The sink or source with this id let go (only the one in place is taken away).
+    LetGoRender(u64),
+    LetGoCapture(u64),
+}
+
+/// What the card's thread hands the control thread.
+#[allow(
+    dead_code,
+    reason = "a render or capture is held only to be dropped there"
+)]
+enum Handed<Io> {
+    /// Done with: dropped there, off real time.
+    Render(Box<Render>),
+    Capture(Box<Capture>),
+    /// The card went stale: attach it again and give it back.
+    Stale(Io),
+}
+
+/// What the openers, sinks and sources share with the card's threads.
+#[derive(Default)]
+struct Shared {
+    /// To the card's thread, while it runs.
+    commands: Mutex<Option<SyncSender<Command>>>,
+    /// The card's (inputs, outputs) the engine wants.
+    want: Mutex<(usize, usize)>,
+    /// Why the card stopped; `None` while it runs.
+    trouble: Mutex<Option<String>>,
+    /// A resize the card refused (asked again): not fatal.
+    notice: Mutex<Option<String>>,
+    /// Counts the times the card was taken: a sink or source of an earlier run is failed.
+    generation: AtomicU64,
+    /// Why the last run stopped, for the sinks and sources of earlier runs.
+    stopped: Mutex<Option<String>>,
+    stop: AtomicBool,
+    next_id: AtomicU64,
+}
+
+impl Shared {
+    /// Sends to the card's thread, waiting (not holding the lock) when its channel is full.
+    fn send(&self, command: Command) {
+        let tx = lock(&self.commands).clone();
+        if let Some(tx) = tx {
+            let _ = tx.send(command);
+        }
+    }
+
+    fn say(&self, trouble: Option<String>) {
+        *lock(&self.trouble) = trouble;
+    }
+}
+
+/// Set when a card thread ends without being asked (a panic, a card lost for good): the other
+/// thread is told to end too, and the trouble says so, unless it already says why.
+struct Ending<'a> {
+    shared: &'a Shared,
+    thread: &'static str,
+}
+
+impl Drop for Ending<'_> {
+    fn drop(&mut self) {
+        if !self.shared.stop.swap(true, Ordering::Relaxed) {
+            let mut trouble = lock(&self.shared.trouble);
+            if trouble.is_none() {
+                *trouble = Some(format!("the Anyway Card's {} thread stopped", self.thread));
+            }
+        }
+    }
+}
+
+type Own =
+    Box<dyn FnMut((usize, usize), Arc<Shared>) -> Result<Vec<JoinHandle<()>>, String> + Send>;
+
+/// The card, owned by two threads of its own from the first open on, while any of the
+/// engine's openers, sinks or sources holds it.
+pub struct Card {
+    shared: Arc<Shared>,
+    outputs: Count,
+    inputs: Count,
+    own: Mutex<Own>,
+    threads: Mutex<Vec<JoinHandle<()>>>,
+}
+
+impl Card {
+    /// The Anyway Card, with the patch's `outputs` and `inputs` counted at each open.
+    pub fn mac(outputs: Count, inputs: Count) -> Arc<Card> {
+        Card::with_host(outputs, inputs, MacCard::own)
+    }
+
+    /// A card taken with `own` (a test's fake), with the patch's counts.
+    pub fn with_host<H: CardHost>(
+        outputs: Count,
+        inputs: Count,
+        mut own: impl FnMut() -> Result<H, OwnError> + Send + 'static,
+    ) -> Arc<Card> {
+        let own: Own = Box::new(move |want, shared| {
+            let mut host = own().map_err(|e| own_words(&e))?;
+            if host.channels() != want {
+                host.set_channels(want.0, want.1)
+                    .map_err(|e| format!("the Anyway Card could not be sized: {e}"))?;
+            }
+            let io = host.io().map_err(|e| e.to_string())?;
+            let asked = io.channels();
+            let (commands_tx, commands) = sync_channel(CHANNEL_ROOM);
+            let (handed_tx, handed) = sync_channel(CHANNEL_ROOM);
+            let (back_tx, back) = sync_channel(1);
+            *lock(&shared.commands) = Some(commands_tx);
+            let rt_shared = shared.clone();
+            let card = std::thread::Builder::new()
+                .name("anyway-mac-card".into())
+                .spawn(move || card_thread::<H>(io, commands, handed_tx, back, &rt_shared))
+                .map_err(|e| e.to_string())?;
+            let control = std::thread::Builder::new()
+                .name("anyway-mac-card-control".into())
+                .spawn(move || control_thread(host, asked, handed, back_tx, &shared))
+                .map_err(|e| e.to_string())?;
+            Ok(vec![card, control])
+        });
+        Arc::new(Card {
+            shared: Arc::new(Shared::default()),
+            outputs,
+            inputs,
+            own: Mutex::new(own),
+            threads: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// The card's (inputs, outputs) for the patch's counts now: its inputs are the engine's
+    /// outputs, its outputs the engine's inputs.
+    fn wanted(&self) -> (usize, usize) {
+        let side = |n: usize| n.clamp(FEWEST, MOST_CHANNELS);
+        (side((self.outputs)()), side((self.inputs)()))
+    }
+
+    /// Takes the card if its threads are not running (again, after they stopped), sized as the
+    /// patch says; else asks the running threads for that size. Why it stopped is kept until
+    /// it is taken again.
+    fn ensure(&self) -> Result<(), String> {
+        let want = self.wanted();
+        *lock(&self.shared.want) = want;
+        let mut threads = lock(&self.threads);
+        if !threads.is_empty() && threads.iter().all(|t| !t.is_finished()) {
+            return Ok(());
+        }
+        self.shared.stop.store(true, Ordering::Relaxed);
+        for t in threads.drain(..) {
+            let _ = t.join();
+        }
+        *lock(&self.shared.commands) = None;
+        self.shared.stop.store(false, Ordering::Relaxed);
+        match (lock(&self.own))(want, self.shared.clone()) {
+            Ok(started) => {
+                let why = lock(&self.shared.trouble).take();
+                if why.is_some() {
+                    *lock(&self.shared.stopped) = why;
+                }
+                *lock(&self.shared.notice) = None;
+                self.shared.generation.fetch_add(1, Ordering::Relaxed);
+                *threads = started;
+                Ok(())
+            }
+            Err(e) => {
+                self.shared.stop.store(true, Ordering::Relaxed);
+                Err(e)
+            }
+        }
+    }
+
+    fn id(&self) -> u64 {
+        self.shared.next_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn generation(&self) -> u64 {
+        self.shared.generation.load(Ordering::Relaxed)
+    }
+
+    /// Why a sink or source opened in run `generation` failed: the card stopped, or it was
+    /// taken again since (that side's mixer or capture went to the stopped thread).
+    fn failed(&self, generation: u64) -> Option<String> {
+        if generation != self.generation() {
+            return Some(
+                lock(&self.shared.stopped)
+                    .clone()
+                    .unwrap_or_else(|| "the Anyway Card stopped and was taken again".to_string()),
+            );
+        }
+        lock(&self.shared.trouble).clone()
+    }
+
+    fn notice(&self) -> Option<String> {
+        lock(&self.shared.notice).clone()
+    }
+
+    /// Opens the engine's outputs, `channels` wide, on the card.
+    fn open_sink(self: &Arc<Card>, channels: usize) -> Result<MacSink, String> {
+        if channels == 0 {
+            return Err(NO_OUTPUTS.to_string());
+        }
+        self.ensure()?;
+        let generation = self.generation();
+        let (front, mixer, guard) = MixerFront::new(channels, RATE, MOST_FRAMES);
+        let id = self.id();
+        self.shared.send(Command::Render(Box::new(Render {
+            mixer,
+            guard,
+            channels,
+            id,
+        })));
+        Ok(MacSink {
+            front,
+            card: self.clone(),
+            id,
+            generation,
+        })
+    }
+
+    /// Opens the engine's inputs, `channels` wide, on the card; with none, nothing is read.
+    fn open_source(self: &Arc<Card>, channels: usize) -> Result<MacSource, String> {
+        self.ensure()?;
+        let generation = self.generation();
+        let id = self.id();
+        let reader = (channels > 0).then(|| {
+            let (writer, reader) = capture::buffer(channels, RATE, CAPTURE_FRAMES);
+            self.shared.send(Command::Capture(Box::new(Capture {
+                writer,
+                channels,
+                id,
+            })));
+            reader
+        });
+        Ok(MacSource {
+            reader,
+            channels,
+            card: self.clone(),
+            id,
+            generation,
+        })
+    }
+}
+
+impl Drop for Card {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Relaxed);
+        *lock(&self.shared.commands) = None;
+        for t in lock(&self.threads).drain(..) {
+            let _ = t.join();
+        }
+    }
+}
+
+/// The words for why the card could not be taken.
+fn own_words(error: &OwnError) -> String {
+    match error {
+        OwnError::Missing => "the Anyway Card is not installed on this Mac (its driver, \
+            Anyway.driver, comes with the Anyway Route package)"
+            .to_string(),
+        OwnError::Owned { pid: Some(pid), .. } => format!(
+            "the Anyway Card is in use by another program (process {pid}; an \
+             `anyway card`, say): only one program can run it"
+        ),
+        OwnError::Other(words) if words.contains("layout version") => format!(
+            "the Anyway Card's driver is not the one this program is built for ({words}): \
+             reinstall the Anyway Route package"
+        ),
+        error => format!("the Anyway Card could not be taken: {error}"),
+    }
+}
+
+/// The card's thread: a pass every [`PASS`] until told to stop. Real time: it takes no lock,
+/// allocates nothing (its buffers are made at start, as wide as a side can be) and never
+/// blocks; a stale card goes to the control thread and comes back attached again.
+fn card_thread<H: CardHost>(
+    io: H::Io,
+    commands: Receiver<Command>,
+    handed: SyncSender<Handed<H::Io>>,
+    back: Receiver<H::Io>,
+    shared: &Shared,
+) {
+    let _ending = Ending {
+        shared,
+        thread: "audio",
+    };
+    // Made before the thread is real time.
+    let mut pass = Pass::new();
+    let pass_ns = PASS.as_nanos() as u64;
+    anyway_stream::realtime::promote_current_thread(pass_ns, pass_ns / 4);
+    let mut io = Some(io);
+    let mut render: Option<Box<Render>> = None;
+    let mut capture: Option<Box<Capture>> = None;
+    let mut beat_at: Option<i64> = None;
+    // What the control thread is to drop, held while its channel is full (it is behind); made
+    // before real time, never grown (past it, dropped here: never seen in practice).
+    let mut held: Vec<Handed<H::Io>> = Vec::with_capacity(CHANNEL_ROOM);
+    let hand = |what: Handed<H::Io>, held: &mut Vec<Handed<H::Io>>| match handed.try_send(what) {
+        Ok(()) | Err(TrySendError::Disconnected(_)) => {}
+        Err(TrySendError::Full(what)) if held.len() < held.capacity() => held.push(what),
+        Err(TrySendError::Full(what)) => drop(what),
+    };
+    while !shared.stop.load(Ordering::Relaxed) {
+        while let Some(what) = held.pop() {
+            match handed.try_send(what) {
+                Ok(()) | Err(TrySendError::Disconnected(_)) => {}
+                Err(TrySendError::Full(what)) => {
+                    held.push(what);
+                    break;
+                }
+            }
+        }
+        while let Ok(command) = commands.try_recv() {
+            match command {
+                Command::Render(r) => {
+                    if let Some(old) = render.replace(r) {
+                        hand(Handed::Render(old), &mut held);
+                    }
+                }
+                Command::Capture(c) => {
+                    if let Some(old) = capture.replace(c) {
+                        hand(Handed::Capture(old), &mut held);
+                    }
+                }
+                Command::LetGoRender(id) => {
+                    if render.as_ref().is_some_and(|r| r.id == id) {
+                        hand(Handed::Render(render.take().expect("looked at")), &mut held);
+                    }
+                }
+                Command::LetGoCapture(id) => {
+                    if capture.as_ref().is_some_and(|c| c.id == id) {
+                        hand(
+                            Handed::Capture(capture.take().expect("looked at")),
+                            &mut held,
+                        );
+                    }
+                }
+            }
+        }
+        if io.is_none() {
+            if let Ok(again) = back.try_recv() {
+                io = Some(again);
+                pass.start_over();
+            }
+        }
+        if let Some(card) = &io {
+            let now = local_now_ns();
+            if beat_at.is_none_or(|at| now - at >= BEAT_NS) {
+                card.publish_line(now, card.frame_at(now), 1.0);
+                beat_at = Some(now);
+            }
+            if pass
+                .run(card, render.as_deref_mut(), capture.as_deref_mut(), now)
+                .is_err()
+            {
+                match handed.try_send(Handed::Stale(io.take().expect("looked at"))) {
+                    Ok(()) => {}
+                    // Kept, and handed on the next pass.
+                    Err(TrySendError::Full(Handed::Stale(card))) => io = Some(card),
+                    Err(_) => break,
+                }
+            }
+        }
+        std::thread::sleep(PASS);
+    }
+}
+
+/// The control thread: every [`CONTROL`], drops what the card's thread is done with,
+/// attaches a stale card again and hands it back, and asks for the size the engine wants
+/// (again after [`RESIZE_RETRY`] when refused, the refusal said meanwhile).
+fn control_thread<H: CardHost>(
+    mut host: H,
+    mut asked: (usize, usize),
+    handed: Receiver<Handed<H::Io>>,
+    back: SyncSender<H::Io>,
+    shared: &Shared,
+) {
+    let _ending = Ending {
+        shared,
+        thread: "control",
+    };
+    let mut stale: Option<H::Io> = None;
+    let mut retry_at: Option<Instant> = None;
+    while !shared.stop.load(Ordering::Relaxed) {
+        while let Ok(what) = handed.try_recv() {
+            match what {
+                Handed::Stale(card) => stale = Some(card),
+                done => drop(done),
+            }
+        }
+        if let Some(mut card) = stale.take() {
+            match card.reattach() {
+                Reattached::Counts(..) => {
+                    if back.send(card).is_err() {
+                        break;
+                    }
+                }
+                Reattached::Busy(pid) => {
+                    if !shared.stop.load(Ordering::Relaxed) {
+                        shared.say(Some(own_words(&OwnError::owned(pid))));
+                    }
+                    break;
+                }
+                // Not reachable for now (Core Audio restarting): tried again next time.
+                _ => stale = Some(card),
+            }
+        }
+        let want = *lock(&shared.want);
+        if want != asked && retry_at.is_none_or(|at| Instant::now() >= at) {
+            match host.set_channels(want.0, want.1) {
+                Ok(()) => {
+                    asked = want;
+                    retry_at = None;
+                    *lock(&shared.notice) = None;
+                }
+                Err(e) => {
+                    retry_at = Some(Instant::now() + RESIZE_RETRY);
+                    *lock(&shared.notice) = Some(format!(
+                        "the Anyway Card was not resized to {} inputs and {} outputs: {e}; \
+                         asked again each second",
+                        want.0, want.1
+                    ));
+                }
+            }
+        }
+        std::thread::sleep(CONTROL);
+    }
+}
+
+/// Where the card's thread is in the card's frames, and its buffers.
+struct Pass {
+    /// The next card input frame to write.
+    written: Option<u64>,
+    /// The next card output frame to read.
+    read: Option<u64>,
+    block: Vec<f32>,
+    card: Vec<f32>,
+}
+
+impl Pass {
+    /// Buffers as wide as a side can be, made once.
+    fn new() -> Pass {
+        Pass {
+            written: None,
+            read: None,
+            block: vec![0.0; MOST_FRAMES * MOST_CHANNELS],
+            card: vec![0.0; MOST_FRAMES * MOST_CHANNELS],
+        }
+    }
+
+    /// The card was attached again: its frames start over; the buffers are kept.
+    fn start_over(&mut self) {
+        self.written = None;
+        self.read = None;
+    }
+
+    /// One pass at local time `now`: writes the engine's outputs up to [`AHEAD_FRAMES`]
+    /// beyond the card's lead, and reads the card's outputs up to its lag. `Err` when the
+    /// card went stale (attach again).
+    fn run(
+        &mut self,
+        io: &impl CardIo,
+        mut render: Option<&mut Render>,
+        mut capture: Option<&mut Capture>,
+        now: i64,
+    ) -> Result<(), Stale> {
+        io.tick(now.max(0) as u64);
+        let at = io.frame_at(now);
+        if !at.is_finite() || at < 0.0 {
+            return Ok(());
+        }
+        let present = at as u64;
+        let (card_inputs, card_outputs) = io.channels();
+        let (card_inputs, card_outputs) = (
+            card_inputs.min(MOST_CHANNELS),
+            card_outputs.min(MOST_CHANNELS),
+        );
+
+        let first = present + u64::from(io.input_lead());
+        let last = first + AHEAD_FRAMES;
+        let mut from = match self.written {
+            Some(w) if (first..=last).contains(&w) => w,
+            _ => first,
+        };
+        while from < last && card_inputs > 0 {
+            let frames = ((last - from) as usize).min(MOST_FRAMES);
+            let out = &mut self.card[..frames * card_inputs];
+            match render.as_deref_mut() {
+                Some(r) => {
+                    let block = &mut self.block[..frames * r.channels.min(MOST_CHANNELS)];
+                    let play_ns = now + frames_ns(from as f64 - at);
+                    r.guard.render(&mut r.mixer, block, play_ns, play_ns - now);
+                    spread(block, r.channels, out, card_inputs);
+                }
+                None => out.fill(0.0),
+            }
+            io.write_input(from, out)?;
+            from += frames as u64;
+        }
+        self.written = Some(from);
+
+        let lag = u64::from(io.output_lag());
+        if card_outputs == 0 || present < lag {
+            return Ok(());
+        }
+        let ready = present - lag;
+        let mut from = match self.read {
+            Some(r) if r <= ready && ready - r <= MOST_BEHIND => r,
+            _ => ready,
+        };
+        while from < ready {
+            let frames = ((ready - from) as usize).min(MOST_FRAMES);
+            let read = &mut self.card[..frames * card_outputs];
+            io.read_output(from, read)?;
+            if let Some(c) = capture.as_deref_mut() {
+                let picked = &mut self.block[..frames * c.channels.min(MOST_CHANNELS)];
+                spread(read, card_outputs, picked, c.channels);
+                c.writer.write(picked, now - frames_ns(at - from as f64));
+            }
+            from += frames as u64;
+        }
+        self.read = Some(from);
+        Ok(())
+    }
+}
+
+/// The engine's outputs on the card.
+pub struct MacSink {
+    front: MixerFront,
+    card: Arc<Card>,
+    id: u64,
+    generation: u64,
+}
+
+impl Sink for MacSink {
+    fn channels(&self) -> usize {
+        self.front.channels()
+    }
+    fn rate(&self) -> u32 {
+        RATE
+    }
+    fn add(&mut self, config: FeedConfig) -> Result<(FeedId, Arc<PlayerStats>), AddError> {
+        self.front.add(config)
+    }
+    fn remove(&mut self, id: FeedId) {
+        self.front.remove(id);
+    }
+    fn collect(&mut self) {
+        self.front.collect();
+    }
+    fn failed(&self) -> Option<String> {
+        self.card.failed(self.generation)
+    }
+    fn notice(&self) -> Option<String> {
+        self.card.notice()
+    }
+    fn feeds(&self) -> usize {
+        self.front.feeds()
+    }
+}
+
+impl Drop for MacSink {
+    fn drop(&mut self) {
+        self.card.shared.send(Command::LetGoRender(self.id));
+    }
+}
+
+/// The engine's inputs on the card.
+pub struct MacSource {
+    reader: Option<CaptureReader>,
+    channels: usize,
+    card: Arc<Card>,
+    id: u64,
+    generation: u64,
+}
+
+impl SoundSource for MacSource {
+    fn channels(&self) -> usize {
+        self.channels
+    }
+    fn failed(&self) -> Option<String> {
+        self.card.failed(self.generation)
+    }
+    fn packet_source(&mut self, pick: &[u16]) -> Result<Box<dyn SendFeed>, String> {
+        let Some(reader) = &self.reader else {
+            return Err("the card has no inputs".into());
+        };
+        crate::source::captured(reader.clone(), self.channels, RATE, pick)
+    }
+}
+
+impl Drop for MacSource {
+    fn drop(&mut self) {
+        self.card.shared.send(Command::LetGoCapture(self.id));
+    }
+}
+
+/// Opens the engine's outputs on `card`, as many as the patch has at each open; with none
+/// there is no sink ([`NO_OUTPUTS`]), as with the null card.
+pub fn sink_opener(card: Arc<Card>) -> SinkOpener {
+    Box::new(move || {
+        let n = (card.outputs)();
+        card.open_sink(n).map(|s| Box::new(s) as Box<dyn Sink>)
+    })
+}
+
+/// Opens the engine's inputs on `card`, as many as the patch has at each open.
+pub fn source_opener(card: Arc<Card>) -> SourceOpener {
+    Box::new(move || {
+        let n = (card.inputs)();
+        card.open_source(n)
+            .map(|s| Box::new(s) as Box<dyn SoundSource>)
+    })
+}
+
+/// The openers of the Anyway Card, the engine's outputs and inputs as the patch counts them.
+pub fn openers(outputs: Count, inputs: Count) -> (SinkOpener, SourceOpener) {
+    let card = Card::mac(outputs, inputs);
+    (sink_opener(card.clone()), source_opener(card))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyway_card_bridge::fake::{FakeCardHandle, FakeHost};
+
+    fn count(n: usize) -> Count {
+        Arc::new(move || n)
+    }
+
+    /// A card on a fake, taken once, and the handle on the fake.
+    fn fake(outputs: usize, inputs: usize) -> (Arc<Card>, FakeCardHandle) {
+        let (host, handle) = FakeHost::new();
+        let mut host = Some(host);
+        let card = Card::with_host(count(outputs), count(inputs), move || {
+            host.take().ok_or(OwnError::Missing)
+        });
+        (card, handle)
+    }
+
+    fn wait_for(what: impl Fn() -> bool) {
+        let until = std::time::Instant::now() + Duration::from_secs(3);
+        while !what() {
+            assert!(std::time::Instant::now() < until, "timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn spread_copies_the_shared_channels_and_silences_the_rest() {
+        let mut to = [9.0; 4];
+        spread(&[0.1, 0.2], 1, &mut to, 2);
+        assert_eq!(to, [0.1, 0.0, 0.2, 0.0]);
+        let mut to = [9.0; 4];
+        spread(&[0.1, 0.2, 0.3, 0.4, 0.5, 0.6], 3, &mut to, 2);
+        assert_eq!(to, [0.1, 0.2, 0.4, 0.5]);
+    }
+
+    #[test]
+    fn spread_keeps_samples_in_full_scale_and_makes_nan_silence() {
+        let mut to = [9.0; 3];
+        spread(&[1.5, -2.0, f32::NAN], 3, &mut to, 3);
+        assert_eq!(to, [1.0, -1.0, 0.0]);
+    }
+
+    #[test]
+    fn spread_is_unity_gain() {
+        // -20 dBFS stays -20 dBFS: no scaling on the way to or from the card.
+        let level = 10f32.powf(-20.0 / 20.0);
+        let mut to = [0.0; 2];
+        spread(&[level, -level], 2, &mut to, 2);
+        assert_eq!(to, [level, -level]);
+    }
+
+    #[test]
+    fn no_outputs_is_no_sink() {
+        let (card, _handle) = fake(0, 2);
+        assert_eq!(card.open_sink(0).err(), Some(NO_OUTPUTS.to_string()));
+    }
+
+    #[test]
+    fn a_missing_card_says_it_is_not_installed() {
+        let card = Card::with_host(count(2), count(2), || Err::<FakeHost, _>(OwnError::Missing));
+        let error = card.open_sink(2).err().unwrap();
+        assert!(error.contains("not installed"), "{error}");
+    }
+
+    #[test]
+    fn the_card_is_sized_to_the_patch_and_at_least_two_a_side() {
+        let (card, handle) = fake(4, 1);
+        let _sink = card.open_sink(4).unwrap();
+        assert_eq!(handle.channels(), (4, 2));
+    }
+
+    #[test]
+    fn outputs_are_written_without_a_gap_ahead_of_the_lead() {
+        let (card, handle) = fake(2, 2);
+        let _sink = card.open_sink(2).unwrap();
+        // (Taking the writes clears the fake's record of them.)
+        std::thread::sleep(Duration::from_millis(100));
+        let writes = handle.written_inputs();
+        assert!(writes.len() >= 10, "{} writes", writes.len());
+        for pair in writes.windows(2) {
+            let (frame, samples) = &pair[0];
+            assert_eq!(pair[1].0, frame + (samples.len() / 2) as u64);
+        }
+        // Nothing playing: silence.
+        assert!(writes.iter().all(|(_, s)| s.iter().all(|x| *x == 0.0)));
+    }
+
+    #[test]
+    fn the_card_outputs_are_captured_for_the_inputs() {
+        let (card, handle) = fake(2, 2);
+        handle.play_outputs(|_, c| if c == 0 { 0.1 } else { -0.1 });
+        let source = card.open_source(2).unwrap();
+        let reader = source.reader.clone().unwrap();
+        wait_for(|| reader.head() > 480);
+    }
+
+    #[test]
+    fn a_card_taken_by_another_program_is_said() {
+        let (card, handle) = fake(2, 2);
+        let sink = card.open_sink(2).unwrap();
+        handle.reattach_answers(vec![Reattached::Busy(Some(42))]);
+        handle.make_stale();
+        wait_for(|| sink.failed().is_some());
+        assert!(sink.failed().unwrap().contains("process 42"));
+    }
+
+    #[test]
+    fn letting_go_of_the_card_releases_it() {
+        let (card, handle) = fake(2, 2);
+        let (mut sinks, mut sources) = (sink_opener(card.clone()), source_opener(card));
+        let (sink, source) = (sinks().unwrap(), sources().unwrap());
+        drop((sink, source, sinks, sources));
+        assert_eq!(handle.release_order(), ["io", "host"]);
+    }
+
+    /// What a watched card saw: who attached it again and when, and whether its real-time
+    /// side should panic.
+    #[derive(Default)]
+    struct Watch {
+        reattaches: Mutex<Vec<(String, Instant)>>,
+        panic: AtomicBool,
+    }
+
+    /// A fake card that is watched ([`Watch`]).
+    struct Watched {
+        inner: FakeHost,
+        watch: Arc<Watch>,
+    }
+
+    struct WatchedIo {
+        inner: anyway_card_bridge::fake::FakeIo,
+        watch: Arc<Watch>,
+    }
+
+    impl CardHost for Watched {
+        type Io = WatchedIo;
+        fn own() -> Result<Self, OwnError> {
+            Err(OwnError::Missing)
+        }
+        fn channels(&self) -> (usize, usize) {
+            self.inner.channels()
+        }
+        fn most_channels(&self) -> usize {
+            self.inner.most_channels()
+        }
+        fn set_channels(
+            &mut self,
+            inputs: usize,
+            outputs: usize,
+        ) -> Result<(), anyway_card_bridge::CardError> {
+            self.inner.set_channels(inputs, outputs)
+        }
+        fn set_names(
+            &mut self,
+            inputs: &[(u32, String)],
+            outputs: &[(u32, String)],
+        ) -> Result<(), anyway_card_bridge::CardError> {
+            self.inner.set_names(inputs, outputs)
+        }
+        fn clear_names(&mut self) -> Result<(), anyway_card_bridge::CardError> {
+            self.inner.clear_names()
+        }
+        fn io(&mut self) -> Result<WatchedIo, anyway_card_bridge::CardError> {
+            Ok(WatchedIo {
+                inner: self.inner.io()?,
+                watch: self.watch.clone(),
+            })
+        }
+    }
+
+    impl CardIo for WatchedIo {
+        fn channels(&self) -> (usize, usize) {
+            self.inner.channels()
+        }
+        fn input_lead(&self) -> u32 {
+            self.inner.input_lead()
+        }
+        fn output_lag(&self) -> u32 {
+            self.inner.output_lag()
+        }
+        fn tick(&self, now_local_ns: u64) {
+            assert!(
+                !self.watch.panic.load(Ordering::Relaxed),
+                "the card's side panicked"
+            );
+            self.inner.tick(now_local_ns);
+        }
+        fn frame_at(&self, local_ns: i64) -> f64 {
+            self.inner.frame_at(local_ns)
+        }
+        fn publish_line(&self, local_ns: i64, frame: f64, ratio: f64) {
+            self.inner.publish_line(local_ns, frame, ratio);
+        }
+        fn write_input(&self, frame: u64, samples: &[f32]) -> Result<(), Stale> {
+            self.inner.write_input(frame, samples)
+        }
+        fn read_output(&self, frame: u64, out: &mut [f32]) -> Result<usize, Stale> {
+            self.inner.read_output(frame, out)
+        }
+    }
+
+    impl Reattach for WatchedIo {
+        fn reattach(&mut self) -> Reattached {
+            let name = std::thread::current().name().unwrap_or("").to_string();
+            lock(&self.watch.reattaches).push((name, Instant::now()));
+            self.inner.reattach()
+        }
+    }
+
+    /// A watched card whose engine outputs are counted from `outputs` at each open; each own
+    /// takes the next of `hosts`.
+    fn watched(
+        outputs: Arc<std::sync::atomic::AtomicUsize>,
+        hosts: Vec<(FakeHost, Arc<Watch>)>,
+    ) -> Arc<Card> {
+        let mut hosts = std::collections::VecDeque::from(hosts);
+        let count: Count = Arc::new(move || outputs.load(Ordering::Relaxed));
+        Card::with_host(count, Arc::new(|| 2), move || {
+            hosts
+                .pop_front()
+                .map(|(inner, watch)| Watched { inner, watch })
+                .ok_or(OwnError::Missing)
+        })
+    }
+
+    #[test]
+    fn a_driver_of_another_layout_says_to_reinstall_the_package() {
+        let words = own_words(&OwnError::Other(
+            "The Anyway Card is layout version 3, this program needs version 2: reinstall the \
+             card (run macos-driver/install.sh)."
+                .into(),
+        ));
+        assert!(
+            words.contains("reinstall the Anyway Route package"),
+            "{words}"
+        );
+        assert!(words.contains("layout version 3"), "{words}");
+    }
+
+    #[test]
+    fn a_refused_resize_is_said_and_asked_again_until_it_lands() {
+        let (host, handle) = FakeHost::new();
+        let outputs = Arc::new(std::sync::atomic::AtomicUsize::new(2));
+        let card = watched(outputs.clone(), vec![(host, Arc::default())]);
+        let mut open = sink_opener(card.clone());
+        let first = open().unwrap();
+        assert_eq!(handle.channels(), (2, 2));
+
+        handle.refuse_resizes(Some(anyway_card_bridge::CardError::Refused("busy".into())));
+        outputs.store(4, Ordering::Relaxed);
+        let second = open().unwrap();
+        wait_for(|| second.notice().is_some_and(|t| t.contains("not resized")));
+        // Not fatal: the engine keeps the sink.
+        assert!(second.failed().is_none());
+        let tries = handle
+            .resizes_asked()
+            .iter()
+            .filter(|s| **s == (4, 2))
+            .count();
+        assert!(tries >= 1);
+
+        handle.refuse_resizes(None);
+        wait_for(|| handle.channels() == (4, 2));
+        wait_for(|| second.notice().is_none());
+        assert!(
+            handle
+                .resizes_asked()
+                .iter()
+                .filter(|s| **s == (4, 2))
+                .count()
+                > tries
+        );
+        drop((first, second));
+    }
+
+    #[test]
+    fn a_stale_card_is_attached_again_off_the_audio_thread_every_100_ms() {
+        let (host, handle) = FakeHost::new();
+        let watch = Arc::new(Watch::default());
+        let card = watched(
+            Arc::new(std::sync::atomic::AtomicUsize::new(2)),
+            vec![(host, watch.clone())],
+        );
+        let sink = sink_opener(card.clone())().unwrap();
+        handle.reattach_answers(vec![Reattached::Unavailable]);
+        handle.make_stale();
+        std::thread::sleep(Duration::from_millis(550));
+        let tries = lock(&watch.reattaches).clone();
+        assert!(
+            (2..=8).contains(&tries.len()),
+            "{} tries in 550 ms",
+            tries.len()
+        );
+        assert!(tries
+            .iter()
+            .all(|(name, _)| name == "anyway-mac-card-control"));
+        for pair in tries.windows(2) {
+            assert!(pair[1].1 - pair[0].1 >= Duration::from_millis(90));
+        }
+        assert!(sink.failed().is_none());
+
+        // Core Audio is back: the card is attached again and written to.
+        handle.reattach_answers(vec![Reattached::Counts(2, 2)]);
+        handle.record_inputs(true);
+        let _ = handle.written_inputs();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!handle.written_inputs().is_empty());
+    }
+
+    #[test]
+    fn a_panic_on_the_card_thread_is_said_and_kept_until_the_card_is_taken_again() {
+        let (first, _h1) = FakeHost::new();
+        let (second, _h2) = FakeHost::new();
+        let watch = Arc::new(Watch::default());
+        let card = watched(
+            Arc::new(std::sync::atomic::AtomicUsize::new(2)),
+            vec![(first, watch.clone()), (second, Arc::default())],
+        );
+        let mut open = sink_opener(card.clone());
+        let sink = open().unwrap();
+        watch.panic.store(true, Ordering::Relaxed);
+        wait_for(|| sink.failed().is_some_and(|t| t.contains("stopped")));
+
+        // Taken again: running, nothing to say.
+        let again = open().unwrap();
+        assert!(again.failed().is_none());
+        drop((sink, again));
+    }
+
+    #[test]
+    fn a_side_opened_before_the_card_stopped_stays_failed_when_the_other_reopens() {
+        let (first, _h1) = FakeHost::new();
+        let (second, _h2) = FakeHost::new();
+        let watch = Arc::new(Watch::default());
+        let card = watched(
+            Arc::new(std::sync::atomic::AtomicUsize::new(2)),
+            vec![(first, watch.clone()), (second, Arc::default())],
+        );
+        let mut open_sink = sink_opener(card.clone());
+        let mut open_source = source_opener(card.clone());
+        let sink = open_sink().unwrap();
+        let source = open_source().unwrap();
+        watch.panic.store(true, Ordering::Relaxed);
+        wait_for(|| sink.failed().is_some() && source.failed().is_some());
+
+        // The sink side reopens first: the card runs again, but the old source's capture went
+        // to the stopped thread, so it still says so (and is reopened by the engine).
+        let new_sink = open_sink().unwrap();
+        assert!(new_sink.failed().is_none());
+        assert!(source.failed().is_some_and(|t| t.contains("stopped")));
+        let new_source = open_source().unwrap();
+        assert!(new_source.failed().is_none());
+        drop((sink, source, new_sink, new_source));
+    }
+
+    #[test]
+    fn trouble_is_kept_while_the_card_cannot_be_taken_again() {
+        let (first, _h1) = FakeHost::new();
+        let watch = Arc::new(Watch::default());
+        let card = watched(
+            Arc::new(std::sync::atomic::AtomicUsize::new(2)),
+            vec![(first, watch.clone())],
+        );
+        let mut open = sink_opener(card.clone());
+        let sink = open().unwrap();
+        watch.panic.store(true, Ordering::Relaxed);
+        wait_for(|| sink.failed().is_some());
+        // No card the next time: the open fails, and why it stopped is still said.
+        assert!(open().is_err());
+        assert!(sink.failed().is_some_and(|t| t.contains("stopped")));
+    }
+}

@@ -56,9 +56,9 @@ If the page does not open, see [Troubleshooting](first-route.md#troubleshooting)
 
 Next: [Your first route](first-route.md).
 
-## No Anyway Route sound card on a Mac yet
+## The Anyway Card: a sound card for any program
 
-On Linux the engine can add a sound card of its own to the system. On a Mac that needs a Core Audio driver that is not written yet ([what it needs](../virtual-card.md#macos-what-the-card-needs-not-built-yet)). Until then the Mac plays through its sound output and sends from its sound input, as above.
+The installer package also installs the **Anyway Card**, a sound device every program on the Mac can play to and record from. Run the engine with `--card virtual` (or choose the virtual card on the routing page) and set the number of outputs and inputs there: what a program plays to "Anyway Card" can then be sent to the network, and what the engine receives can be recorded from it. Without it the Mac plays through its sound output and sends from its sound input, as above. More in [the virtual card](../virtual-card.md#macos-the-anyway-card).
 
 ## About the "not signed" warning
 

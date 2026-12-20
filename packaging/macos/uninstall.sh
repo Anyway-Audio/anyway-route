@@ -4,7 +4,9 @@
 
 # Removes what the Anyway Route .pkg installed: stops and removes the launchd
 # agent of every user who has it, then the program, its files in
-# /usr/local/share, and the package's receipt. Each user's patch (the routing,
+# /usr/local/share, the Anyway Card's driver (when it is the package's: Anyway Stream's
+# card, audio.anyway.card; Core Audio is restarted), and the package's receipt. Each user's
+# patch (the routing,
 # in ~/Library/Application Support/Anyway Route) and output log are kept.
 #   sudo sh /usr/local/share/anyway-route/uninstall.sh
 
@@ -27,5 +29,11 @@ for home in /Users/*; do
 done
 rm -f /usr/local/bin/anyway-route
 rm -rf /usr/local/share/anyway-route /usr/local/share/doc/anyway-route
+driver=/Library/Audio/Plug-Ins/HAL/Anyway.driver
+if [ -d "$driver" ] && [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$driver/Contents/Info.plist" 2>/dev/null)" = audio.anyway.card ]; then
+  rm -rf "$driver"
+  /usr/bin/killall coreaudiod 2>/dev/null || echo "Core Audio was not restarted: the Anyway Card stays listed until: sudo killall coreaudiod"
+  echo "removed the Anyway Card ($driver)"
+fi
 pkgutil --forget audio.anyway.route.pkg >/dev/null 2>&1 || true
 echo "Removed Anyway Route. Kept: each user's patch, in ~/Library/Application Support/Anyway Route."

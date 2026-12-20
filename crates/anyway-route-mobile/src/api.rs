@@ -9,12 +9,12 @@
 //! the compiler holds to the originals field for field. `ListenStats` and `CoreError` are the
 //! phone's own. Numbers: channels, outputs and inputs 1-based
 //! `u16`; send ids `u32` (the engine's own); counters `u64`; times in ms and rates in ppm as
-//! `f64`. Names from the network come through as they are: any length, any script, possibly
-//! empty; trimming and "(no name)" are the app's.
+//! `f64`. Names from the network come through as they are in `name`: any length, any script,
+//! possibly empty; `display_name` is the same name as every controller shows it.
 
 pub use anyway_route::core::view::{
-    DeviceDetail, DeviceKind, DeviceRow, FeedGroup, FeedOption, Health, OutputPick, SendPick,
-    StreamRow,
+    DeviceDetail, DeviceKind, DeviceRow, FeedGroup, FeedOption, Health, ListenSelection,
+    OutputPick, SendPick, StreamRow,
 };
 
 /// What a device is.
@@ -41,7 +41,10 @@ pub enum Health {
 pub struct DeviceRow {
     /// The core's key for the device: stable while the core runs; not to be parsed.
     pub id: String,
+    /// Its name as the network gives it.
     pub name: String,
+    /// Its name as shown: the whole name, or "(no name)" when blank. The list shows this one.
+    pub display_name: String,
     pub kind: DeviceKind,
     pub health: Health,
     /// The clock role kept: "Auto", "Primary", "Backup"; "" when not known.
@@ -107,12 +110,61 @@ pub struct DeviceDetail {
 pub struct StreamRow {
     /// The core's key for the stream: its destination and name. Not to be parsed.
     pub id: String,
+    /// Its name as the network gives it.
     pub name: String,
+    /// Its name as shown: the whole name, or "(no name)" when blank.
+    pub display_name: String,
     /// The address it is announced from ("" when not known).
     pub origin: String,
     /// "L24 48 kHz" and the like ("" when not known).
     pub format: String,
     pub channels: u16,
+}
+
+/// The channels listened to, 1-based: one, played in both outputs (dual mono), or two (left,
+/// right). Made and changed only with the `listen_*` functions, which hold the rules.
+#[uniffi::remote(Record)]
+pub struct ListenSelection {
+    pub channels: Vec<u16>,
+}
+
+/// Listening starts on `channel`, in both outputs.
+#[uniffi::export]
+pub fn listen_first(channel: u16) -> ListenSelection {
+    ListenSelection::first(channel)
+}
+
+/// `channel` on the right: stereo. The left channel again changes nothing; a new one replaces
+/// the right.
+#[uniffi::export]
+pub fn listen_add(selection: ListenSelection, channel: u16) -> ListenSelection {
+    selection.add(channel)
+}
+
+/// Back to the left channel alone, in both outputs.
+#[uniffi::export]
+pub fn listen_remove_second(selection: ListenSelection) -> ListenSelection {
+    selection.remove_second()
+}
+
+/// One channel, played in both outputs.
+#[uniffi::export]
+pub fn listen_is_dual_mono(selection: ListenSelection) -> bool {
+    selection.is_dual_mono()
+}
+
+/// One or two distinct channels, each one of a stream of `channel_count` channels: what
+/// `listen` takes (it checks again).
+#[uniffi::export]
+pub fn listen_valid(selection: ListenSelection, channel_count: u16) -> bool {
+    selection.valid(channel_count)
+}
+
+/// A name from the network as shown (one the rows do not carry already): the whole name, or
+/// "(no name)" when blank.
+#[uniffi::export]
+pub fn display_name(name: String) -> String {
+    anyway_route::core::view::display_name(&name)
 }
 
 /// While listening: the counts in cielo's names. A value not known yet is NaN (the ms and ppm
