@@ -519,15 +519,15 @@ function network() {
   return { a, b, c, amp };
 }
 
-test("the Send rows: each engine's inputs and its streams under it, then other devices' streams, then those not seen", () => {
+test("the Send rows: each engine's streams under it (its inputs are no rows), then other devices' streams, then those not seen", () => {
   const { a, b, c, amp } = network();
   const v = buildView([c, b, amp, a]);
   assert.deepEqual(
     v.sends.map((d) => [d.name, d.groups.map((g) => `${g.name}:${g.channels.map((x) => x.label).join(",")}`)]),
     [
-      ["Studio Mac", ["Inputs:In 1,In 2", "Studio Mac:1,2"]],
-      ["Desk PC", ["Inputs:In 1,In 2", "Desk PC:1,2"]],
-      // An engine with no inputs, and a device that is no engine, sending nothing: listed all the same.
+      ["Studio Mac", ["Studio Mac:1,2"]],
+      ["Desk PC", ["Desk PC:1,2"]],
+      // An engine that sends nothing, and a device that is no engine, sending nothing: listed all the same.
       ["Kitchen", []],
       ["192.0.2.20", ["Mono mic:1"]],
       ["Amp", []],
@@ -536,9 +536,9 @@ test("the Send rows: each engine's inputs and its streams under it, then other d
   );
   assert.deepEqual(
     v.sends.map((d) => d.note),
-    ["", "", "no inputs", "", "no streams", ""],
+    ["", "", "no sends", "", "no streams", ""],
   );
-  const studio = v.sends[0].groups[1];
+  const studio = v.sends[0].groups[0];
   assert.equal(studio.detail, "2 ch L24 48 kHz");
   assert.match(studio.title, /sending/);
   assert.equal(v.sends[5].groups[0].missing, true);
@@ -549,46 +549,38 @@ test("the Send rows: each engine's inputs and its streams under it, then other d
   );
 });
 
-test("the Receive columns: each engine's outputs and its sends' channels, one more while a send can grow", () => {
+test("the Receive columns: each engine's outputs only (a send's channels are picked in the device view)", () => {
   const { a, b, c, amp } = network();
   const v = buildView([c, b, amp, a]);
   assert.deepEqual(
     v.receives.map((d) => [d.name, d.blocks.map((blk) => `${blk.name}:${blk.channels.map((x) => x.label).join(",")}`)]),
     [
-      ["Studio Mac", ["Out:Speakers L,Speakers R", "Studio Mac:1,2,+"]],
-      ["Desk PC", ["Out:Speakers L,Speakers R", "Desk PC:1,2,+"]],
+      ["Studio Mac", ["Out:Speakers L,Speakers R"]],
+      ["Desk PC", ["Out:Speakers L,Speakers R"]],
       ["Kitchen", ["Out:HDMI"]],
     ],
   );
-  const full = engine("ws://f/", "Full", { endpoints: [send(1, "Eight", [1, 2, 1, 2, 1, 2, 1, 2])] });
-  assert.deepEqual(
-    buildView([full]).receives[0].blocks[1].channels.map((x) => x.label),
-    ["1", "2", "3", "4", "5", "6", "7", "8"],
-  );
+  // No "+" column anywhere: nothing on the matrix adds a channel.
+  assert.ok(v.receives.every((d) => d.blocks.every((b) => b.kind === "outputs" && b.channels.every((c) => c.label !== "+"))));
 });
 
-test("a route for each channel each output plays, of its subscription's state, and each send channel's input", () => {
+test("a route for each channel each output plays, of its subscription's state", () => {
   const { a, b, c } = network();
   const v = buildView([a, b, c]);
   assert.deepEqual(routeList(v), [
-    ["Desk PC:In 1", "Desk PC Desk PC#1", "playing"],
-    ["Desk PC:In 2", "Desk PC Desk PC#2", "playing"],
     ["Studio Mac 2", "Desk PC Speakers L", "playing"],
     ["Gone away 1", "Desk PC Speakers R", "nosound"],
     ["Desk PC 1", "Studio Mac Speakers L", "playing"],
     ["Desk PC 2", "Studio Mac Speakers R", "playing"],
-    ["Studio Mac:In 1", "Studio Mac Studio Mac#1", "playing"],
-    ["Studio Mac:In 2", "Studio Mac Studio Mac#2", "playing"],
   ]);
 });
 
-test("which cells can be routed: a stream to any output, an input to its own engine's sends only", () => {
+test("which cells can be routed: a stream's channel to any output, nothing else", () => {
   const stream = { kind: "stream", name: "S", channel: 1 };
   const input = { kind: "input", engine: "A", index: 1 };
   assert.equal(routable(stream, { kind: "output", engine: "A", index: 1 }), true);
   assert.equal(routable(stream, { kind: "send", engine: "A", sendId: 1, k: 1 }), false);
-  assert.equal(routable(input, { kind: "send", engine: "A", sendId: 1, k: 1 }), true);
-  assert.equal(routable(input, { kind: "send", engine: "B", sendId: 1, k: 1 }), false);
+  assert.equal(routable(input, { kind: "send", engine: "A", sendId: 1, k: 1 }), false);
   assert.equal(routable(input, { kind: "output", engine: "A", index: 1 }), false);
 });
 
@@ -1507,11 +1499,11 @@ test("a device with AnywayDevice and no AnywayEngine plays and sends; the engine
   assert.equal(v.receives.length, 1);
   assert.deepEqual(
     [...v.routes.values()].flatMap((m) => [...m.values()]).map((r) => r.kind),
-    ["playing", "playing", "playing", "playing"],
+    ["playing", "playing"],
   );
   assert.deepEqual(
     v.sends.find((d) => d.name === "Small box").groups.map((g) => g.name),
-    ["Inputs", "Box out"],
+    ["Box out"],
   );
   // No health rows, no note that it does not report alerts or events: it has none to report.
   const labels = v.clocks[0].rows.map((r) => r.label);

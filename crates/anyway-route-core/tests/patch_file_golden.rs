@@ -10,7 +10,8 @@
 //!    edited, or regenerated, without a test failing. The pins are never changed; a new
 //!    fixture adds a line.
 //! 2. What this Anyway Route writes for the patches below, byte for byte, in
-//!    `tests/golden/v3/` (version 3: the version it writes). If a test here fails, the format
+//!    `tests/golden/v3/` (version 3: the version it writes for a patch without a virtual card)
+//!    and `tests/golden/v4/` (version 4: a patch with one, `[card]`). If a test here fails, the format
 //!    changed. That is not allowed for version 3 except by a compatible addition (see the
 //!    document), and then the golden files grow by that addition only. The version 2 goldens,
 //!    as page-engine builds wrote them (with the checksum line), are kept as
@@ -19,7 +20,8 @@
 //!    diff, and check the fixtures still load.
 
 use anyway_route_core::patch::{
-    ClockPin, Format, MapEntry, Patch, PathEntry, SendStream, Subscription, PATCH_VERSION,
+    Card, CardKind, ClockPin, Format, MapEntry, Patch, PathEntry, SendStream, Subscription,
+    CARD_VERSION, NEWEST_VERSION, PATCH_VERSION,
 };
 use anyway_route_core::store::{Loaded, Store};
 use std::fs;
@@ -175,8 +177,12 @@ fn v2_migrated() -> Patch {
 }
 
 fn check_golden(name: &str, bytes: &[u8]) {
+    check_golden_in(3, name, bytes)
+}
+
+fn check_golden_in(version: u32, name: &str, bytes: &[u8]) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/golden/v3")
+        .join(format!("tests/golden/v{version}"))
         .join(name);
     if std::env::var_os("UPDATE_GOLDEN").is_some() {
         fs::write(&path, bytes).unwrap();
@@ -185,7 +191,7 @@ fn check_golden(name: &str, bytes: &[u8]) {
     assert_eq!(
         String::from_utf8_lossy(bytes),
         String::from_utf8_lossy(&want),
-        "the version 3 file written for {name} changed: the format is frozen (docs/patch-file.md)"
+        "the version {version} file written for {name} changed: the format is frozen (docs/patch-file.md)"
     );
     assert_eq!(bytes, &want[..]);
 }
@@ -219,6 +225,66 @@ fn the_version_3_bytes_written_for_a_clock_role_are_pinned() {
     check_golden("clock-role.toml", &saved(&p, "role"));
 }
 
+/// New in version 4: a virtual card, whose counts a person set; three outputs named and two in
+/// use, with a route kept on the third (missing).
+fn v4_card() -> Patch {
+    let mut p = Patch::new(
+        "Golden Engine",
+        None,
+        vec!["Out 1".into(), "Out 2".into(), "Out 3".into()],
+    );
+    p.inputs = vec!["In 1".into(), "In 2".into()];
+    p.default_send_decided = true;
+    p.add(Subscription {
+        id: 1,
+        label: "Stage".into(),
+        name: "Example Stage".into(),
+        identity: None,
+        enabled: true,
+        last_ptp: true,
+        redundant_set: 0,
+        map: vec![
+            MapEntry {
+                output: 1,
+                channel: 1,
+            },
+            MapEntry {
+                output: 3,
+                channel: 2,
+            },
+        ],
+        paths: vec![PathEntry {
+            endpoint: 1,
+            sdp: None,
+        }],
+    })
+    .unwrap();
+    p.card = Some(Card {
+        kind: CardKind::Virtual,
+        outputs: 2,
+        inputs: 2,
+    });
+    p
+}
+
+#[test]
+fn the_version_4_bytes_written_for_a_virtual_card_are_pinned() {
+    let bytes = saved(&v4_card(), "card");
+    assert!(String::from_utf8_lossy(&bytes).starts_with("version = 4\n"));
+    check_golden_in(4, "card.toml", &bytes);
+}
+
+/// A patch with no card is written as version 3, whatever version it was read as: a version 4
+/// file whose card was taken away is read again by an Anyway Route that knows only 3.
+#[test]
+fn a_patch_without_a_card_is_written_as_version_3() {
+    let mut p = v4_card();
+    p.card = None;
+    p.version = CARD_VERSION;
+    let bytes = saved(&p, "nocard");
+    assert!(String::from_utf8_lossy(&bytes).starts_with("version = 3\n"));
+}
+
 #[test]
 fn every_fixture_of_every_version_loads() {
     let mut seen = 0;
@@ -231,7 +297,7 @@ fn every_fixture_of_every_version_loads() {
             .and_then(|n| n.parse().ok())
             .unwrap_or_else(|| panic!("{} is not a v<N> folder", dir.display()));
         assert!(
-            version <= PATCH_VERSION,
+            version <= NEWEST_VERSION,
             "a fixture of a version this Anyway Route does not know"
         );
         for file in fs::read_dir(&dir).unwrap() {
@@ -239,7 +305,13 @@ fn every_fixture_of_every_version_loads() {
             let text = fs::read_to_string(&file).unwrap();
             let (p, was) = Patch::parse_file(&text)
                 .unwrap_or_else(|e| panic!("{} no longer loads: {e:?}", file.display()));
-            assert_eq!(p.version, PATCH_VERSION, "{}", file.display());
+            assert_eq!(p.version, version.max(PATCH_VERSION), "{}", file.display());
+            assert_eq!(
+                p.card.is_some(),
+                version >= CARD_VERSION,
+                "{}",
+                file.display()
+            );
             assert_eq!(
                 was,
                 (version < PATCH_VERSION).then_some(version),
@@ -258,7 +330,7 @@ fn every_fixture_of_every_version_loads() {
             seen += 1;
         }
     }
-    assert!(seen >= 11, "the fixtures are missing");
+    assert!(seen >= 12, "the fixtures are missing");
 }
 
 /// Every golden is what a save writes: read and written again it is the same bytes, and
@@ -266,8 +338,12 @@ fn every_fixture_of_every_version_loads() {
 /// compatible field addition cannot fail on a file nobody may edit.
 #[test]
 fn every_golden_round_trips_byte_for_byte() {
-    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/v3");
-    for file in fs::read_dir(golden).unwrap() {
+    let goldens = ["tests/golden/v3", "tests/golden/v4"].map(|g| {
+        fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(g))
+            .unwrap()
+            .collect::<Vec<_>>()
+    });
+    for file in goldens.into_iter().flatten() {
         let file = file.unwrap().path();
         let want = fs::read(&file).unwrap();
         let (p, was) = Patch::parse_file(std::str::from_utf8(&want).unwrap()).unwrap();
@@ -412,6 +488,11 @@ const PINS: &[(&str, usize, &str)] = &[
         "v3/minimal.toml",
         266,
         "2c1b8401bccee15bae21693e9bdc81210a648a025f6bdec0071d13c8458a1524",
+    ),
+    (
+        "v4/card.toml",
+        572,
+        "c15c8e5a32d02c7941c5c07908459af5df19f70a8e020b385f732e1f0635728d",
     ),
 ];
 

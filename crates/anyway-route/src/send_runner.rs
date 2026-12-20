@@ -67,6 +67,9 @@ pub trait SendPath: Send {
     fn check_source(&mut self, open: bool) -> SourceCheck;
     /// Withdraws every send; at the engine's stop.
     fn stop_all(&mut self);
+    /// Lets go of the source, so that the next `check_source` opens it again (a virtual card
+    /// whose count of inputs changed is made again with the new count).
+    fn reopen_source(&mut self) {}
 }
 
 /// What a send thread and the engine share. The thread writes the counters after each packet;
@@ -373,6 +376,11 @@ impl SendPath for SessionSends {
             ));
         }
         reports
+    }
+
+    fn reopen_source(&mut self) {
+        self.source = None;
+        self.source_error = None;
     }
 
     fn check_source(&mut self, open: bool) -> SourceCheck {

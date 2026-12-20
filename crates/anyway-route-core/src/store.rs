@@ -25,7 +25,7 @@
 //! `<file>.previous` is there but cannot be read, the engine starts empty and its saves leave
 //! `.previous` alone until the first change a person makes is saved ([`Store::save_change`]).
 
-use crate::patch::{Patch, ReadError, PATCH_VERSION};
+use crate::patch::{Patch, ReadError, CARD_VERSION, NEWEST_VERSION, PATCH_VERSION};
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -69,6 +69,10 @@ pub struct Store {
     /// until a save has kept them as `<file>.v<N>`.
     old_bytes: std::cell::RefCell<Option<(u32, Vec<u8>)>>,
     old_taken: bool,
+    /// The bytes of the version 3 file at the path now (read by the last load(), or written by
+    /// the last save), kept as `<file>.v3` by the first save that writes version 4 (a virtual
+    /// card), once: an existing copy is never touched.
+    v3_bytes: std::cell::RefCell<Option<Vec<u8>>>,
     /// Saves leave `<file>.previous` alone (an empty start beside a previous copy that could
     /// not be read), until a [`Store::save_change`] succeeds.
     keep_previous: std::cell::Cell<bool>,
@@ -327,6 +331,7 @@ impl Store {
             migrated: None,
             old_bytes: Default::default(),
             old_taken: false,
+            v3_bytes: Default::default(),
             keep_previous: Default::default(),
             #[cfg(test)]
             fail_rename: Default::default(),
@@ -466,6 +471,7 @@ impl Store {
     pub fn load(&mut self) -> Loaded {
         self.migrated = None;
         *self.old_bytes.get_mut() = None;
+        *self.v3_bytes.get_mut() = None;
         self.old_taken = false;
         self.edited = None;
         self.damaged = false;
@@ -482,6 +488,8 @@ impl Store {
                         .symlink_metadata()
                         .is_ok();
                     *self.old_bytes.get_mut() = Some((v, text.into_bytes()));
+                } else if p.version == PATCH_VERSION {
+                    *self.v3_bytes.get_mut() = Some(text.into_bytes());
                 }
                 return Loaded::Patch(p);
             }
@@ -554,6 +562,17 @@ impl Store {
                 "the patch file could not be read, so it is left alone",
             ));
         }
+        // Written as the version its fields need: 4 with a virtual card, else 3.
+        let fixed;
+        let patch = if patch.version == patch.file_version() {
+            patch
+        } else {
+            fixed = Patch {
+                version: patch.file_version(),
+                ..patch.clone()
+            };
+            &fixed
+        };
         let mut text = toml::to_string_pretty(patch).map_err(io::Error::other)?;
         text.push_str(&checksum_line(&text));
         if let Some(dir) = self.path.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -588,6 +607,19 @@ impl Store {
                     let _ = std::fs::remove_file(&old_tmp);
                     let _ = std::fs::remove_file(&tmp);
                     return Err(e);
+                }
+            }
+        }
+        // The first save that writes version 4 over a version 3 file keeps that file's bytes as
+        // `.v3`, the same way, so an Anyway Route that knows only version 3 can be gone back to.
+        if patch.version == CARD_VERSION {
+            if let Some(bytes) = self.v3_bytes.borrow().as_ref() {
+                let old = with_suffix(&self.path, ".v3");
+                if old.symlink_metadata().is_err() {
+                    if let Err(e) = write_whole(&old, bytes) {
+                        let _ = std::fs::remove_file(&tmp);
+                        return Err(e);
+                    }
                 }
             }
         }
@@ -632,8 +664,27 @@ impl Store {
         sync_folder(&self.path);
         // Kept now; a later save does not write it again, even if the copy was removed.
         *self.old_bytes.borrow_mut() = None;
+        *self.v3_bytes.borrow_mut() = (patch.version == PATCH_VERSION).then(|| text.into_bytes());
         Ok(())
     }
+}
+
+/// Writes `bytes` to `path` through `<path>.tmp` (synced, then renamed), so the file is whole or
+/// absent; a temporary left by a failure is removed.
+fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let tmp = with_suffix(path, ".tmp");
+    let written = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
 }
 
 /// The first free name for a damaged `file`: `<file>.damaged`, then `.damaged.1` to `.damaged.8`.
@@ -713,7 +764,7 @@ fn read_patch(path: &Path) -> Read {
         // checksum too, when the version number is more likely damage than a newer program's.
         Err(ReadError::Newer(v)) => match sum {
             Ok(()) => Read::Newer(format!(
-                "{at} is version {v}, newer than this program understands ({PATCH_VERSION})"
+                "{at} is version {v}, newer than this program understands ({NEWEST_VERSION})"
             )),
             Err(why) => Read::Damaged(format!("{at} says version {v} but {why}")),
         },
@@ -1005,7 +1056,7 @@ mod tests {
         let d = Dir::new("ver");
         let text = toml::to_string(&sample())
             .unwrap()
-            .replace("version = 3", "version = 4");
+            .replace("version = 3", "version = 5");
         fs::write(d.file(), &text).unwrap();
         let mut s = Store::at(d.file());
         assert!(matches!(s.load(), Loaded::Unreadable(_)));
@@ -1370,6 +1421,86 @@ endpoint = 3
         assert!(
             !saved.contains("[[send]]") && !saved.contains("clock_role"),
             "{saved}"
+        );
+    }
+
+    #[test]
+    fn the_first_save_of_a_virtual_card_keeps_the_version_3_bytes_once() {
+        use crate::patch::{Card, CardKind};
+        let d = Dir::new("v3copy");
+        let v3 = d.0.join("patch.toml.v3");
+        let mut p = sample();
+        Store::at(d.file()).save(&p).unwrap();
+        let mut s = Store::at(d.file());
+        let Loaded::Patch(read) = s.load() else {
+            panic!("not loaded");
+        };
+        assert_eq!(read, p);
+        // A change that stays version 3 writes no copy, and the copy kept is the newest
+        // version 3 file.
+        p.name = "Renamed".into();
+        s.save(&p).unwrap();
+        let newest_v3 = fs::read(d.file()).unwrap();
+        assert!(!v3.exists());
+        p.inputs = vec!["In 1".into(), "In 2".into()];
+        p.card = Some(Card {
+            kind: CardKind::Null,
+            outputs: 1,
+            inputs: 2,
+        });
+        s.save(&p).unwrap();
+        assert!(fs::read_to_string(d.file())
+            .unwrap()
+            .starts_with("version = 4\n"));
+        assert_eq!(
+            fs::read(&v3).unwrap(),
+            newest_v3,
+            "the version 3 file, whole"
+        );
+        // Once: a later save does not touch it.
+        fs::write(&v3, b"kept").unwrap();
+        p.card = None;
+        s.save(&p).unwrap();
+        assert!(fs::read_to_string(d.file())
+            .unwrap()
+            .starts_with("version = 3\n"));
+        p.card = Some(Card {
+            kind: CardKind::Null,
+            outputs: 1,
+            inputs: 2,
+        });
+        s.save(&p).unwrap();
+        assert_eq!(fs::read(&v3).unwrap(), b"kept");
+        // Read again, it is the same patch, at version 4.
+        let Loaded::Patch(again) = Store::at(d.file()).load() else {
+            panic!("not loaded");
+        };
+        assert_eq!(again.card, p.card);
+        assert_eq!(again.version, crate::patch::CARD_VERSION);
+    }
+
+    #[test]
+    fn a_version_2_file_saved_with_a_virtual_card_keeps_only_its_version_2_bytes() {
+        use crate::patch::{Card, CardKind};
+        let d = Dir::new("v2card");
+        let text = toml::to_string(&sample())
+            .unwrap()
+            .replace("version = 3", "version = 2");
+        fs::write(d.file(), &text).unwrap();
+        let mut s = Store::at(d.file());
+        let Loaded::Patch(mut p) = s.load() else {
+            panic!("not loaded");
+        };
+        p.card = Some(Card {
+            kind: CardKind::Null,
+            outputs: 0,
+            inputs: 0,
+        });
+        s.save(&p).unwrap();
+        assert_eq!(fs::read_to_string(d.0.join("patch.toml.v2")).unwrap(), text);
+        assert!(
+            !d.0.join("patch.toml.v3").exists(),
+            "there was no version 3 file"
         );
     }
 
@@ -1744,7 +1875,7 @@ endpoint = 3
         // A newer program's previous copy is not read, and nothing is saved over it.
         let newer = toml::to_string(&sample())
             .unwrap()
-            .replace("version = 3", "version = 4");
+            .replace("version = 3", "version = 5");
         fs::write(d.0.join("patch.toml.previous"), &newer).unwrap();
         let mut s = Store::at(d.file());
         assert!(matches!(s.load(), Loaded::Unreadable(_)));
@@ -1951,7 +2082,7 @@ endpoint = 3
         s.save(&sample()).unwrap();
         let text = toml::to_string(&sample())
             .unwrap()
-            .replace("version = 3", "version = 4");
+            .replace("version = 3", "version = 5");
         fs::write(d.file(), &text).unwrap();
         let mut s = Store::at(d.file());
         assert!(matches!(s.load(), Loaded::Unreadable(_)));
@@ -2074,7 +2205,7 @@ endpoint = 3
         let d = Dir::new("resetnewer");
         let text = toml::to_string(&sample())
             .unwrap()
-            .replace("version = 3", "version = 4");
+            .replace("version = 3", "version = 5");
         fs::write(d.file(), &text).unwrap();
         let mut s = Store::at(d.file());
         assert!(matches!(s.load(), Loaded::Unreadable(_)));

@@ -1392,7 +1392,7 @@ fn a_newer_version_is_unreadable() {
     let d = Dir::new("v3");
     let text = fs::read_to_string(open_sends_path(&d))
         .unwrap()
-        .replace("version = 3", "version = 4");
+        .replace("version = 3", "version = 5");
     // No checksum line: with one that fails, a version number is read as damage.
     let text: String = text
         .lines()

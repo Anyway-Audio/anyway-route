@@ -196,7 +196,20 @@ export const NO_AID = "0".repeat(32);
  * no AES70 (no WebSocket URL), its bare address, and its EUI-64 (its PTP clock's identity) in
  * the first 8 bytes of its device ID.
  */
-export const CAPS = Object.freeze({ danteFound: 16 });
+export const CAPS = Object.freeze({ danteFound: 16, settablePorts: 17 });
+
+/**
+ * The most outputs, and the most inputs, a device with settable ports has (the register's
+ * `max_settable_ports`): a virtual sound card's, set from 0 to 64 each.
+ */
+export const MAX_SETTABLE_PORTS = 64;
+
+/**
+ * Whether an engine's outputs and inputs are set by a person (capability bit 17: a virtual
+ * sound card, AddPort and DeletePort on its transport object), not its hardware's.
+ */
+export const portsSettable = (peer) =>
+  Boolean(peer && peer.deviceInfo) && ((Number(peer.deviceInfo.caps) >>> CAPS.settablePorts) & 1) === 1;
 
 /** Whether a device found is a Dante device (capability bit 16). */
 export const isDanteFound = (f) => Boolean(f) && ((Number(f.caps) >>> CAPS.danteFound) & 1) === 1;
@@ -1404,12 +1417,10 @@ export function sourceKey(name, destination) {
 }
 
 const SEP = "\u0001";
-/** A row's key: a stream's channel, or an engine's input. */
+/** A row's key: a stream's channel. */
 export const streamRowKey = (stream, ch) => `s${SEP}${stream}${SEP}${ch}`;
-export const inputRowKey = (engine, index) => `i${SEP}${engine}${SEP}${index}`;
-/** A column's key: an engine's output, or a send's channel (`k` one past its last: a new one). */
+/** A column's key: an engine's output. */
 export const outputColKey = (engine, index) => `o${SEP}${engine}${SEP}${index}`;
-export const sendColKey = (engine, sendId, k) => `t${SEP}${engine}${SEP}${sendId}${SEP}${k}`;
 
 /** The value a person reads for one the engine does not know: a dash, never "unknown". */
 export const NONE = "—";
@@ -1455,17 +1466,16 @@ export function clockSummary(p, ranking) {
  * streamsSeen, clock, pending, error}`; `isAnyway`: it has AnywayDevice; `hasEngine`: it has
  * AnywayEngine too). Every channel is routed on its own (mono), as on a matrix mixer:
  *
- * - `sends`: the rows, what can be sent, by device (`[{key, name, groups}]`): each engine's
- *   inputs (a group of kind "inputs"), and every stream an engine sees announced or sends
- *   (kind "stream"), under the engine that sends it or the address it comes from; a stream a
+ * - `sends`: the rows, what can be sent, by device (`[{key, name, groups}]`): every engine, and
+ *   every stream an engine sees announced or sends (a group of kind "stream"), under the engine that sends it or the address it comes from; a stream a
  *   receive is connected to that no engine sees is under "Not seen" (`missing`). Each group's
  *   `channels` are its rows (`{key, n, label, row}`; `row` says what the row is to a plan).
  * - `receives`: the columns, what can receive, by engine (`[{key, name, blocks, ...}]`): its
- *   outputs (a block of kind "outputs") and each of its sends' channels (kind "send"), with
- *   one more column (`grow`) while the send has fewer than 8.
+ *   outputs (a block of kind "outputs"). A send's pick of its engine's inputs is no column:
+ *   it is made in the device view, beside the inputs.
  * - `routes`: `Map(rowKey → Map(colKey → {kind, words, reason}))`, every route on: a
  *   subscription's map entries, of its state's kind (playing, dropouts, nosound, off,
- *   unknown), and each send channel's input.
+ *   unknown).
  * - `clocks`: each engine's clock in one row (`summary`) and its rows of detail, then each
  *   clock an engine follows that is no engine's;
  * - `alerts`, `events` (those after `eventCutoffs`, see clearEvents), `others` (AES70 devices
@@ -1530,28 +1540,6 @@ export function buildView(peers, { eventCutoffs = {} } = {}) {
         })),
       });
     }
-    for (const send of sendsOf(p)) {
-      const channels = send.inputs.map((input, i) => ({
-        key: sendColKey(p.key, send.id, i + 1),
-        n: i + 1,
-        label: String(i + 1),
-        col: { kind: "send", engine: p.key, sendId: send.id, k: i + 1 },
-      }));
-      if (send.inputs.length < SEND_MAX_CHANNELS) {
-        const k = send.inputs.length + 1;
-        channels.push({ key: sendColKey(p.key, send.id, k), n: k, label: "+", col: { kind: "send", engine: p.key, sendId: send.id, k, grow: true } });
-      }
-      const words = send.fine === null ? "" : (SEND_WORDS[send.fine] ?? `state ${send.fine}`);
-      blocks.push({ key: `${p.key}${SEP}send${SEP}${send.id}`, kind: "send", name: send.name, sendId: send.id, words, channels });
-      const kind = sendKind(send.fine, p.reachable);
-      send.inputs.forEach((input, i) => {
-        route(inputRowKey(p.key, input), sendColKey(p.key, send.id, i + 1), {
-          kind,
-          words: words || "state not read",
-          reason: `${send.name} channel ${i + 1}`,
-        });
-      });
-    }
     const notes = [];
     for (const sub of subscriptionsOf(p)) {
       let matched = [...streams.values()].filter((s) => s.name === sub.name && !s.missing);
@@ -1606,21 +1594,11 @@ export function buildView(peers, { eventCutoffs = {} } = {}) {
     if (!d) devices.set(key, (d = { key, name, order, kind, groups: [] }));
     return d;
   };
-  // Every engine is a device of the Send side, with inputs or not.
+  // Every engine is a device of the Send side, sending or not. Its inputs are no rows: a send's
+  // pick of them is made in the device view.
   engines.forEach((p, i) => {
     const d = device(p.key, engineName(p), i, "engine");
     d.ready = Array.isArray(p.ports);
-    const { inputs } = portsOf(p);
-    if (!inputs.length) return;
-    d.groups.push({
-      key: `${p.key}${SEP}inputs`,
-      kind: "inputs",
-      name: "Inputs",
-      detail: "",
-      title: `${engineName(p)}'s inputs`,
-      missing: false,
-      channels: inputs.map((x) => ({ key: inputRowKey(p.key, x.index), n: x.index, label: x.name, row: { kind: "input", engine: p.key, index: x.index } })),
-    });
   });
   // Every other device found, by its address, with no stream or with some: an AES70 device an
   // engine found by DNS-SD (AnywayEngine DevicesFound) that is no engine here, and a device
@@ -1686,7 +1664,7 @@ export function buildView(peers, { eventCutoffs = {} } = {}) {
   // An engine whose ports are not read yet is not said to have none: a dash until they are.
   // A Dante device with no stream says how to make one.
   for (const d of sends) {
-    d.note = d.groups.length ? "" : d.dante ? DANTE_ONLY_SHORT : d.kind !== "engine" ? "no streams" : d.ready === false ? NONE : "no inputs";
+    d.note = d.groups.length ? "" : d.dante ? DANTE_ONLY_SHORT : d.kind !== "engine" ? "no streams" : d.ready === false ? NONE : "no sends";
     // The whole hint, for the note's title; the note links to the view, which gives it too.
     d.noteTitle = d.note === DANTE_ONLY_SHORT ? DANTE_ONLY : "";
   }
@@ -1869,14 +1847,21 @@ export function routePlan(peer, { name, channel, output }, on) {
   if (!portsOf(peer).outputs.some((o) => o.index === output)) return { error: "this engine has no such output" };
   const subs = subscriptionsOf(peer);
   const at = ([, p]) => isOutput(p) && p.Index === output;
-  const without = (map) => map.filter((e) => !at(e));
+  // A route on an output a virtual card no longer has is kept by the engine, missing: it is
+  // left out of the map given (the engine refuses a port it does not have) and kept all the same.
+  const have = new Set(portsOf(peer).outputs.map((o) => o.index));
+  const missing = (map) => map.filter(([, p]) => isOutput(p) && !have.has(p.Index));
+  const without = (map) => map.filter((e) => !at(e) && !missing([e]).length);
   const exact = (s) => s.map.some((e) => e[0] === channel && at(e));
-  const shrink = (s, rest) =>
-    rest.length ? { method: "SetEndpointChannelMap", args: [s.id, rest] } : { method: "DeleteEndpoint", args: [s.id] };
+  const setMap = (s, rest) => {
+    const kept = missing(s.map);
+    return kept.length ? { method: "SetEndpointChannelMap", args: [s.id, rest], kept } : { method: "SetEndpointChannelMap", args: [s.id, rest] };
+  };
+  const shrink = (s, rest) => (rest.length || missing(s.map).length ? setMap(s, rest) : { method: "DeleteEndpoint", args: [s.id] });
   if (!on) {
     const s = subs.find((x) => x.name === name && exact(x));
     if (!s) return { error: "that route is not there" };
-    return { ops: [shrink(s, s.map.filter((e) => !(e[0] === channel && at(e))))] };
+    return { ops: [shrink(s, s.map.filter((e) => !(e[0] === channel && at(e)) && !missing([e]).length))] };
   }
   const holder = subs.find((s) => s.map.some(at)) ?? null;
   if (holder && holder.name === name && exact(holder) && holder.on) return { ops: [] };
@@ -1884,7 +1869,7 @@ export function routePlan(peer, { name, channel, output }, on) {
   const target = holder && holder.name === name ? holder : (mine.find((s) => s.on) ?? mine[0] ?? null);
   const ops = [];
   if (target) {
-    ops.push({ method: "SetEndpointChannelMap", args: [target.id, [...without(target.map), toOutput(channel, output)]] });
+    ops.push(setMap(target, [...without(target.map), toOutput(channel, output)]));
     if (!target.on) ops.push({ method: "ApplyEndpointCommand", args: [target.id, "Start"] });
   } else {
     // In a redundant set of its own, so a second path can be added later without making it again.
@@ -1898,6 +1883,21 @@ export function routePlan(peer, { name, channel, output }, on) {
  * The calls that make send `sendId`'s channel `k` carry input `input`: `{ops}` or `{error}`.
  * `k` one past its last channel adds a channel (at most 8).
  */
+/**
+ * Why a send's map cannot be given again as it stands: the channels of it, other than `k`,
+ * that take an input a virtual card no longer has (the engine refuses such a map; a send's
+ * channels run 1 to n, so one cannot be left out). "" when none does.
+ */
+function missingInputs(peer, map, k = 0, upTo = Infinity) {
+  const have = new Set(portsOf(peer).inputs.map((x) => x.index));
+  const gone = map.filter(([ch, p]) => ch !== k && ch <= upTo && p && !have.has(p.Index)).map(([ch]) => ch);
+  if (!gone.length) return "";
+  // Picking that one channel again works only while it is the only one gone.
+  const alone = gone.length === 1 && !map.some(([ch, p]) => ch === k && p && !have.has(p.Index));
+  const which = gone.length === 1 ? `channel ${gone[0]} takes an input` : `channels ${gone.join(", ")} take inputs`;
+  return `${which} the card no longer has: give ${gone.length === 1 ? "it" : "them"} back first${alone ? ", or pick that channel again" : ""}`;
+}
+
 export function pickPlan(peer, sendId, k, input) {
   if (!Array.isArray(peer.endpoints)) return { error: NOT_READ };
   if (peer.endpointsStale) return { error: STALE };
@@ -1907,6 +1907,8 @@ export function pickPlan(peer, sendId, k, input) {
   const map = (Array.isArray(e.ChannelMap) ? e.ChannelMap : []).slice().sort((a, b) => a[0] - b[0]);
   if (!Number.isInteger(k) || k < 1 || k > map.length + 1) return { error: "no such channel" };
   if (k > SEND_MAX_CHANNELS) return { error: `a send carries at most ${SEND_MAX_CHANNELS} channels` };
+  const gone = missingInputs(peer, map, k);
+  if (gone) return { error: gone };
   const next = [...map.filter(([ch]) => ch !== k), fromInput(k, input)].sort((a, b) => a[0] - b[0]);
   if (mapKey(next) === mapKey(map)) return { ops: [] };
   return { ops: [{ method: "SetEndpointChannelMap", args: [sendId, next] }] };
@@ -2004,6 +2006,11 @@ export function secondPathPlan(peer, id, address) {
   if (s.setId) return { ops: [{ method: "AddEndpoint", args: [path(s.setId), "Running"] }], remake: false };
   const setId = freeSetId(peer);
   if (!setId) return { error: "this engine has no redundant set free" };
+  // Made again, it would lose a route kept on an output a virtual card no longer has.
+  const have = new Set(portsOf(peer).outputs.map((o) => o.index));
+  if (s.map.some(([, p]) => isOutput(p) && !have.has(p.Index))) {
+    return { error: "a route of it is on an output the card no longer has, which would be lost: give the output back first" };
+  }
   const again = newSubscription(s.name, s.map, setId, { label: s.label, adaptation: s.adaptation.length ? s.adaptation : null });
   return {
     ops: [
@@ -2052,11 +2059,14 @@ export function planShown(endpoints, ops, before) {
       case "DeleteEndpoint":
         return !byId.has(id);
       case "AddEndpoint":
+        // A send is named by its user label; a subscription by the stream its adaptation data names.
+        if (id && id.Direction === 2) return endpoints.some((e) => !before.has(e.IDInternal) && e.Direction === 2 && e.UserLabel === id.UserLabel);
         return endpoints.some((e) => !before.has(e.IDInternal) && e.Direction === 1 && named(e) === named(id));
       case "SetEndpointAdaptationData":
         return byId.has(id) && named(byId.get(id)) === named({ AdaptationData: value });
       case "SetEndpointChannelMap":
-        return byId.has(id) && mapKey(byId.get(id).ChannelMap) === mapKey(value);
+        // With the routes the engine keeps, missing, beside what was given.
+        return byId.has(id) && mapKey(byId.get(id).ChannelMap) === mapKey([...value, ...(op.kept ?? [])]);
       case "SetEndpointUserLabel":
         return byId.has(id) && (byId.get(id).UserLabel ?? "") === value;
       default:
@@ -2214,10 +2224,13 @@ export function engineDetail(peers, key, ranking = null) {
   if (locked) facts.push({ label: "Patch", value: "Pinned" });
   const { inputs, outputs } = portsOf(p);
   const outName = new Map(outputs.map((o) => [o.index, o.name]));
+  const inName = new Map(inputs.map((x) => [x.index, x.name]));
   const sends = sendsOf(p).map((s) => ({
     id: s.id,
     name: s.name,
     channels: s.inputs.length,
+    // Its pick: the input each channel carries, by index (one taken away: missing, kept).
+    inputs: s.inputs.map((index) => ({ index, missing: !inName.has(index) })),
     destination: s.destination || NONE,
     on: s.fine === null ? true : s.fine !== 0,
     words: s.fine === null ? NONE : capital(SEND_WORDS[s.fine] ?? `state ${s.fine}`),
@@ -2229,7 +2242,8 @@ export function engineDetail(peers, key, ranking = null) {
     const map = s.map
       .filter(([, port]) => isOutput(port))
       .sort((a, b) => a[1].Index - b[1].Index || a[0] - b[0])
-      .map(([ch, port]) => `${ch} → ${outName.get(port.Index) ?? `Out ${port.Index}`}`);
+      // A route on an output a virtual card no longer has: kept in the patch, missing.
+      .map(([ch, port]) => (outName.has(port.Index) ? `${ch} → ${outName.get(port.Index)}` : `${ch} → Out ${port.Index} (missing)`));
     const delay = s.state && s.state.delay > 0 ? `${s.state.delay.toFixed(1)} ms` : NONE;
     // The second path (ST 2022-7): its address, and what the state's flags say of the two.
     const flags = s.state ? s.state.flags : 0;
@@ -2296,6 +2310,9 @@ export function engineDetail(peers, key, ranking = null) {
     facts,
     inputs,
     outputs,
+    // A virtual sound card's counts are set (AddPort, DeletePort; an admin's); a hardware
+    // device's are what it has.
+    portsSettable: portsSettable(p),
     sends,
     receives,
     history,
@@ -2432,6 +2449,8 @@ export function sendChannelsPlan(peer, id, n) {
   if (!inputs.length) return { error: "this engine has no inputs" };
   const map = (Array.isArray(e.ChannelMap) ? e.ChannelMap : []).slice().sort((a, b) => a[0] - b[0]);
   if (n === map.length) return { ops: [] };
+  const gone = missingInputs(peer, map, 0, n);
+  if (gone) return { error: gone };
   let next = map.slice(0, n);
   const at = (index) => Math.max(0, inputs.findIndex((x) => x.index === index));
   for (let k = next.length + 1; k <= n; k++) {
@@ -2439,6 +2458,45 @@ export function sendChannelsPlan(peer, id, n) {
     next = [...next, fromInput(k, inputs[(at(last) + 1) % inputs.length].index)];
   }
   return { ops: [{ method: "SetEndpointChannelMap", args: [id, next] }] };
+}
+
+/**
+ * A new send named `name` carrying `inputs` (its channel k the k-th input index given; 1 to 8
+ * of them, each an input the engine has): AddEndpoint with direction Output, turned on. The
+ * engine picks its address. `{ops}` or `{error}`.
+ */
+export function newSendPlan(peer, name, inputs) {
+  const problem = labelProblem(name);
+  if (problem) return { error: problem };
+  if (!Array.isArray(peer.endpoints)) return { error: NOT_READ };
+  if (peer.endpointsStale) return { error: STALE };
+  const have = portsOf(peer).inputs;
+  if (!have.length) return { error: "this engine has no inputs" };
+  if (!Array.isArray(inputs) || inputs.length < 1 || inputs.length > SEND_MAX_CHANNELS) {
+    return { error: `a send carries 1 to ${SEND_MAX_CHANNELS} channels` };
+  }
+  if (!inputs.every((i) => have.some((x) => x.index === i))) return { error: "this engine has no such input" };
+  if (peer.endpoints.some((x) => x.Direction === 2 && x.UserLabel === name)) return { error: "another send has that name" };
+  const send = { ...newSubscription(name, inputs.map((input, k) => fromInput(k + 1, input))), Direction: 2, UserLabel: name, AdaptationData: [] };
+  return { ops: [{ method: "AddEndpoint", args: [send, "Running"] }] };
+}
+
+/**
+ * The calls that give an engine with a virtual sound card `n` outputs (`output` true) or
+ * inputs: AddPort for each one more, or DeletePort of the last for each one fewer (a route on
+ * a channel taken away is kept in the patch, missing, and comes back with it). `{ops}` or
+ * `{error}`; a hardware device's are fixed.
+ */
+export function portCountPlan(peer, output, n) {
+  if (!portsSettable(peer)) return { error: "the outputs and inputs are the hardware's: fixed" };
+  if (!Array.isArray(peer.ports)) return { error: NOT_READ };
+  if (!Number.isInteger(n) || n < 0 || n > MAX_SETTABLE_PORTS) return { error: `0 to ${MAX_SETTABLE_PORTS} ${output ? "outputs" : "inputs"}` };
+  const now = (output ? portsOf(peer).outputs : portsOf(peer).inputs).length;
+  const dir = output ? 2 : 1;
+  const ops = [];
+  for (let k = now; k < n; k++) ops.push({ method: "AddPort", args: ["", dir] });
+  for (let k = now; k > n; k--) ops.push({ method: "DeletePort", args: [{ Direction: dir, Index: k }] });
+  return { ops };
 }
 
 /** The call that turns send or subscription `id` on or off: `{ops}` or `{error}`. */
@@ -3782,11 +3840,9 @@ export class Network {
 // ---------------------------------------------------------------------
 // The browser part.
 
-/** Whether a row can be routed to a column: a stream to an output, an input to its own engine's send. */
+/** Whether a row can be routed to a column: a stream's channel to an output. */
 export function routable(row, col) {
-  if (!row || !col) return false;
-  if (row.kind === "stream") return col.kind === "output";
-  return row.kind === "input" && col.kind === "send" && row.engine === col.engine;
+  return Boolean(row && col) && row.kind === "stream" && col.kind === "output";
 }
 
 /** The link's state in one word. */
@@ -4063,10 +4119,10 @@ function start() {
         if (blk.words) th2.title = `${blk.name}: ${blk.words}`;
         h2.append(th2);
         for (const c of blk.channels) {
-          const th3 = el("th", `ch${c.col.grow ? " grow" : ""}`);
+          const th3 = el("th", "ch");
           th3.scope = "col";
           th3.dataset.col = c.key;
-          th3.title = c.col.grow ? `${blk.name}: add channel ${c.n}` : `${d.name} · ${blk.kind === "outputs" ? c.label : `${blk.name} ${c.n}`}`;
+          th3.title = `${d.name} · ${c.label}`;
           th3.append(el("span", "v", c.label));
           h3.append(th3);
         }
@@ -4094,7 +4150,7 @@ function start() {
         tr.dataset.kind = g.kind;
       } else {
         th.append(el("span", "label", r.ch.label));
-        th.title = r.group.kind === "inputs" ? r.ch.label : `${r.group.name} · channel ${r.ch.n}`;
+        th.title = `${r.group.name} · channel ${r.ch.n}`;
         th.dataset.row = r.key;
         rows.set(r.key, r);
       }
@@ -4174,8 +4230,8 @@ function start() {
 
   /** A cell in words: "Desk PC 1 → Studio Mac Speakers L". */
   function cellWords(r, c) {
-    const from = r.group.kind === "inputs" ? `${r.ch.label}` : `${r.group.name} ${r.ch.n}`;
-    const to = c.block.kind === "outputs" ? `${c.device.name} ${c.ch.label}` : `${c.block.name} ${c.ch.col.grow ? `new channel ${c.ch.n}` : c.ch.n}`;
+    const from = `${r.group.name} ${r.ch.n}`;
+    const to = `${c.device.name} ${c.ch.label}`;
     return `${from} → ${to}`;
   }
 
@@ -4188,11 +4244,6 @@ function start() {
     if (!d.reachable) return say(`${what}: ${d.name} is not reachable`);
     if (!d.ready) return say(`${what}: ${d.name} is being read; try again in a moment`);
     const on = routeAt(r.key, c.key) !== null;
-    if (c.ch.col.kind === "send") {
-      if (on) return say(`${what}: a send channel always carries one input; pick another to change it`);
-      act(what, network.pick(d.key, c.ch.col.sendId, c.ch.col.k, r.ch.row.index));
-      return;
-    }
     act(what, network.route(d.key, { name: r.ch.row.name, channel: r.ch.row.channel, output: c.ch.col.index }, !on));
   }
 
@@ -4253,10 +4304,6 @@ function start() {
 
   function optionsFor(v, c) {
     // `[[group label, [[value, label]]]]`
-    if (c.col.kind === "send") {
-      const d = v.receives.find((x) => x.key === c.col.engine);
-      return [["Inputs", (d ? d.inputs : []).map((i) => [inputRowKey(c.col.engine, i.index), i.name])]];
-    }
     const out = [];
     for (const dev of v.sends) {
       for (const g of dev.groups) {
@@ -4292,13 +4339,13 @@ function start() {
         sec.append(el("p", "block-name", b.name));
         const dl = el("dl", "picks");
         for (const c of b.channels) {
-          const dt = el("dt", "", c.col.grow ? "+" : c.label);
+          const dt = el("dt", "", c.label);
           const dd = el("dd");
           const sel = el("select");
           sel.dataset.col = c.key;
           sel.dataset.engine = d.key;
-          sel.setAttribute("aria-label", `${d.name} ${b.kind === "outputs" ? c.label : `${b.name} ${c.col.grow ? `new channel ${c.n}` : c.n}`}`);
-          if (b.kind === "outputs" || c.col.grow) sel.append(new Option(NONE, ""));
+          sel.setAttribute("aria-label", `${d.name} ${c.label}`);
+          sel.append(new Option(NONE, ""));
           for (const [label, opts] of optionsFor(v, c)) {
             const og = document.createElement("optgroup");
             og.label = label;
@@ -4328,7 +4375,7 @@ function start() {
       for (const g of dev.groups) {
         const line = el("p", "send-line");
         line.title = g.title;
-        line.append(el("span", g.kind === "inputs" ? "name mute" : "name", g.name));
+        line.append(el("span", "name", g.name));
         const detail = g.detail || `${g.channels.length} ch`;
         line.append(el("span", "detail", detail));
         if (g.missing) line.append(el("span", "flag", "not seen"));
@@ -4370,12 +4417,6 @@ function start() {
     }
     const was = currentRow(sel.dataset.col);
     const label = sel.getAttribute("aria-label");
-    if (col.kind === "send") {
-      const r = rows.get(sel.value);
-      if (!r) return done();
-      act(`${r.ch.label} → ${label}`, network.pick(d.key, col.sendId, col.k, r.ch.row.index), done);
-      return;
-    }
     if (sel.value === "") {
       const r = rows.get(was);
       if (!r) return done();
@@ -4780,15 +4821,65 @@ function start() {
         again.title = op;
       }
       addr.append(again);
+      // Its pick: the input each of its channels carries, one select a channel.
+      const pick = el("span", "picks-inline");
+      x.inputs.forEach((input, i) => {
+        const k = i + 1;
+        const sel = el("select");
+        sel.dataset.edit = "send-pick";
+        sel.dataset.id = String(x.id);
+        sel.dataset.k = String(k);
+        sel.setAttribute("aria-label", `${x.name} channel ${k}`);
+        if (input.missing) sel.append(new Option(`In ${input.index} (missing)`, String(input.index)));
+        for (const p of d.inputs) sel.append(new Option(p.name, String(p.index)));
+        sel.value = String(input.index);
+        if (input.missing) sel.classList.add("problem");
+        if (op) {
+          sel.disabled = true;
+          sel.title = op;
+        }
+        pick.append(sel);
+      });
       return [
         field(x.name, `${x.name} name`, "send-name", { id: String(x.id) }, admin),
         ch,
+        pick,
         addr,
         checkbox(x.on, `${x.name} on`, "send-on", { id: String(x.id), name: x.name }, op),
         { text: x.words, problem: x.problem },
       ];
     });
-    parts.push(block("Sends", d.sends.length ? grid("Sends", ["Name", "#Ch", "Address", "On", "State"], sendRows) : el("p", "empty", NONE)));
+    const sendParts = [d.sends.length ? grid("Sends", ["Name", "#Ch", "Inputs", "Address", "On", "State"], sendRows) : el("p", "empty", NONE)];
+    // A new send, of channels picked from the inputs: its name, how many, and the first input
+    // (the rest follow it; each is picked again above).
+    if (d.inputs.length) {
+      const form = el("p", "new-send");
+      const name = field(newSend.name, "New send name", "new-send-name", {}, op);
+      name.placeholder = "New send";
+      const count = el("select");
+      count.dataset.edit = "new-send-ch";
+      count.setAttribute("aria-label", "New send channels");
+      for (let n = 1; n <= Math.min(SEND_MAX_CHANNELS, d.inputs.length); n++) count.append(new Option(`${n} ch`, String(n)));
+      count.value = String(Math.min(newSend.channels, d.inputs.length));
+      const from = el("select");
+      from.dataset.edit = "new-send-from";
+      from.setAttribute("aria-label", "New send first input");
+      for (const p of d.inputs) from.append(new Option(`from ${p.name}`, String(p.index)));
+      from.value = d.inputs.some((p) => p.index === newSend.from) ? String(newSend.from) : String(d.inputs[0].index);
+      const add = el("button", "text", "Add");
+      add.type = "button";
+      add.dataset.edit = "new-send";
+      add.setAttribute("aria-label", "Add the new send");
+      for (const c of [count, from, add]) {
+        if (op) {
+          c.disabled = true;
+          c.title = op;
+        }
+      }
+      form.append(name, count, from, add);
+      sendParts.push(form);
+    }
+    parts.push(block("Sends", ...sendParts));
 
     // The second path (ST 2022-7): its address and Remove, or a field to give one.
     const path2 = (x) => {
@@ -4830,16 +4921,34 @@ function start() {
       ),
     );
 
-    // A channel's name: an admin's (SetPortName), kept in the engine's patch.
-    const ports = (list, dir) =>
-      list.length
-        ? facts(
-            list.map((x) => ({
-              label: String(x.index),
-              node: field(x.name, `${dir === "out" ? "Output" : "Input"} ${x.index} name`, "port-name", { id: String(x.index), dir }, admin),
-            })),
-          )
-        : el("p", "empty", NONE);
+    // How many: a virtual sound card's set by an admin (0 to 64; a route on one taken away is
+    // kept, missing); a hardware device's fixed. A channel's name: an admin's (SetPortName),
+    // kept in the engine's patch.
+    const ports = (list, dir) => {
+      const what = dir === "out" ? "outputs" : "inputs";
+      let count;
+      if (d.portsSettable) {
+        const sel = el("select");
+        sel.dataset.edit = "port-count";
+        sel.dataset.dir = dir;
+        sel.dataset.was = String(list.length);
+        sel.setAttribute("aria-label", `${d.name} ${what}`);
+        for (let n = 0; n <= MAX_SETTABLE_PORTS; n++) sel.append(new Option(String(n), String(n)));
+        sel.value = String(list.length);
+        if (admin) {
+          sel.disabled = true;
+          sel.title = admin;
+        }
+        count = { label: "Count", node: sel };
+      } else count = { label: "Count", value: d.ready ? `${list.length} (hardware)` : NONE };
+      return facts([
+        count,
+        ...list.map((x) => ({
+          label: String(x.index),
+          node: field(x.name, `${dir === "out" ? "Output" : "Input"} ${x.index} name`, "port-name", { id: String(x.index), dir }, admin),
+        })),
+      ]);
+    };
     parts.push(block("Inputs", ports(d.inputs, "in")));
     parts.push(block("Outputs", ports(d.outputs, "out")));
 
@@ -4937,6 +5046,9 @@ function start() {
     }
   }
 
+  /** The device view's new send, as far as it is filled in (kept across draws). */
+  let newSend = { name: "", channels: 2, from: 1 };
+
   /** The engine the device view was drawn for, or "". */
   const openEngine = () => ui.device.dataset.engine ?? "";
 
@@ -5017,6 +5129,45 @@ function start() {
         act(`${d.name} clock role`, network.setClockRole(key, t.value), done);
         return;
       }
+      case "new-send-name": {
+        newSend.name = t.value;
+        t.dataset.was = t.value;
+        return;
+      }
+      case "new-send-ch": {
+        newSend.channels = Number(t.value);
+        return;
+      }
+      case "new-send-from": {
+        newSend.from = Number(t.value);
+        return;
+      }
+      case "send-pick": {
+        const k = Number(t.dataset.k);
+        const input = Number(t.value);
+        const s = d.sends.find((x) => x.id === id);
+        act(`${s ? s.name : "send"} channel ${k}`, network.pick(key, id, k, input), done);
+        return;
+      }
+      case "port-count": {
+        const output = t.dataset.dir === "out";
+        const n = Number(t.value);
+        const was = Number(t.dataset.was);
+        const what = output ? "outputs" : "inputs";
+        const go = () => act(`${d.name}: ${n} ${what}`, network.edit(key, (p) => portCountPlan(p, output, n), what), done);
+        if (n < was) {
+          ask(
+            `Take ${what} ${n + 1}${n + 1 === was ? "" : ` to ${was}`} away from ${d.name}? Routes on them are kept in the patch, missing, until they are back.`,
+            go,
+            "Take away",
+            () => {
+              t.value = t.dataset.was;
+              t.blur();
+            },
+          );
+        } else go();
+        return;
+      }
       case "port-name": {
         if (t.value === t.dataset.was) return;
         const output = t.dataset.dir === "out";
@@ -5061,6 +5212,20 @@ function start() {
     }
   });
   ui.device.addEventListener("click", (ev) => {
+    const add = ev.target.closest("button[data-edit='new-send']");
+    if (add) {
+      const key = openEngine();
+      const d = engineDetail(network.snapshots(), key);
+      if (!d) return;
+      const name = (ui.device.querySelector("[data-edit='new-send-name']")?.value ?? newSend.name).trim();
+      const first = d.inputs.findIndex((p) => p.index === newSend.from);
+      const picked = d.inputs.slice(Math.max(0, first)).concat(d.inputs).slice(0, Math.min(newSend.channels, d.inputs.length)).map((p) => p.index);
+      act(`${name || "send"} added`, network.edit(key, (p) => newSendPlan(p, name, picked), "a new send"), () => {
+        newSend = { name: "", channels: 2, from: 1 };
+        draw();
+      });
+      return;
+    }
     const rm = ev.target.closest("button[data-edit='path2-remove']");
     if (rm) {
       const key = openEngine();

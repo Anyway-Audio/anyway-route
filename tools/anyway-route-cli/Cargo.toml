@@ -11,6 +11,12 @@ readme = "README.md"
 keywords = ["aes67", "aes70", "audio", "routing", "patch"]
 categories = ["multimedia::audio", "command-line-utilities"]
 
+[features]
+# The system's virtual sound card on Linux (`--card virtual`), through PipeWire: needs
+# libpipewire-0.3 (0.3.49 or newer) and libclang to build. Without it `--card virtual` runs the
+# null card.
+pipewire = ["anyway-route/pipewire"]
+
 [[bin]]
 name = "anyway-route"
 path = "src/main.rs"

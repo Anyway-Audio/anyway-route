@@ -34,7 +34,9 @@ use super::*;
 use crate::core::{lock, Core, NewPatch, Shared};
 use crate::health::AlertKind;
 use crate::network::{FoundEngine, SeenStream};
-use crate::patch::{MapEntry, Patch, PathEntry, Subscription, SEND_PORT};
+use crate::patch::{
+    Card, CardKind, MapEntry, Patch, PatchError, PathEntry, Subscription, SEND_PORT,
+};
 use crate::resolve::{Report, SecondPath, Sighting};
 use crate::send_state::{Announced, LinkKind, PtpState, SendReport, SendRules};
 use crate::store::{Loaded, Store};
@@ -365,7 +367,8 @@ fn the_transport_is_streams_in_the_root_block_and_the_rest_is_not_implemented() 
         mta::ADD_PORT,
         &("x".to_string(), OcaIODirection::Output),
     );
-    assert_eq!(got, Err(OcaStatus::NotImplemented));
+    // A hardware device's ports are fixed (the device does not say they are settable).
+    assert_eq!(got, Err(OcaStatus::InvalidRequest));
 }
 
 #[test]
@@ -3782,4 +3785,223 @@ fn the_metrics_url_alerts_acknowledged_and_events_cleared_are_the_engines() {
         .unwrap();
     assert!(total >= 1);
     assert_eq!(cut.seq, newest[0].seq);
+}
+
+fn add_port(
+    p: &mut Peer,
+    dev: &mut Device,
+    t: u32,
+    name: &str,
+    mode: OcaIODirection,
+) -> Result<OcaPortID, OcaStatus> {
+    let (id,): (OcaPortID,) = p.call(dev, t, mta::ADD_PORT, &(name.to_string(), mode))?;
+    Ok(id)
+}
+
+fn delete_port(p: &mut Peer, dev: &mut Device, t: u32, port: OcaPortID) -> Result<(), OcaStatus> {
+    p.call(dev, t, mta::DELETE_PORT, &(port,))
+}
+
+fn caps_of(p: &mut Peer, dev: &mut Device, x: u32) -> u32 {
+    let (info,): (DeviceInfoEntry,) = p.call(dev, x, dv::GET_DEVICE_INFO, &()).unwrap();
+    info.caps
+}
+
+#[test]
+fn a_hardware_devices_ports_are_fixed() {
+    let d = Dir::new("ports-fixed");
+    let core = open(&d);
+    let (mut dev, t, x, mut p, _) = rig(&core);
+    assert_eq!(
+        caps_of(&mut p, &mut dev, x) & (1 << numbers::caps::SETTABLE_PORTS),
+        0
+    );
+    assert_eq!(
+        add_port(&mut p, &mut dev, t, "", OcaIODirection::Output),
+        Err(OcaStatus::InvalidRequest)
+    );
+    assert_eq!(
+        delete_port(&mut p, &mut dev, t, out(4)),
+        Err(OcaStatus::InvalidRequest)
+    );
+    assert_eq!(saved(&d).outputs.len(), 4);
+    // The core refuses them too, should anything but the face ask.
+    assert_eq!(
+        lock(&core).add_port(1_000, 1_000, true, String::new()),
+        Err(crate::core::Refused::Patch(PatchError::PortsFixed))
+    );
+}
+
+#[test]
+fn a_virtual_cards_counts_are_set_over_aes70_and_routes_on_a_removed_channel_are_kept_missing() {
+    let d = Dir::new("ports-virtual");
+    let core = open(&d);
+    lock(&core)
+        .set_card(1_000, 1_000, Some(CardKind::Null))
+        .unwrap();
+    // A patch that had four outputs keeps them; it had no inputs, so it has two.
+    let p0 = saved(&d);
+    assert_eq!(p0.version, crate::patch::CARD_VERSION);
+    assert_eq!(
+        p0.card,
+        Some(Card {
+            kind: CardKind::Null,
+            outputs: 4,
+            inputs: 2
+        })
+    );
+    assert_eq!(p0.inputs, ["In 1", "In 2"]);
+    let (mut dev, t, x, mut p, h) = rig(&core);
+    assert_ne!(
+        caps_of(&mut p, &mut dev, x) & (1 << numbers::caps::SETTABLE_PORTS),
+        0
+    );
+    subscribe(&mut p, &mut dev, t, CHANGED);
+    add(
+        &mut p,
+        &mut dev,
+        t,
+        &endpoint("Desk", &[(1, 1), (2, 4)], 0),
+        EpState::Running,
+    )
+    .unwrap();
+    // Down to three outputs: output 4 is no port, and the route there is kept, missing.
+    delete_port(&mut p, &mut dev, t, out(4)).unwrap();
+    let (ports,): (Vec<OcaPort>,) = p.call(&mut dev, t, mta::GET_PORTS, &()).unwrap();
+    assert_eq!(ports.len(), 3 + 2);
+    let file = saved(&d);
+    assert_eq!(file.card.unwrap().outputs, 3);
+    assert_eq!(
+        file.outputs.len(),
+        4,
+        "the name is kept for the channel's return"
+    );
+    let mut m = map_of(&file, 1);
+    m.sort();
+    assert_eq!(m, [(1, 1), (4, 2)]);
+    let lines: Vec<String> = lock(&core)
+        .history()
+        .newest(10)
+        .iter()
+        .map(|l| l.line.clone())
+        .collect();
+    assert!(
+        lines.iter().any(|l| l == "output 4 removed; saved"),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l == "\"Desk\" channel 2 on output 4 is kept in the patch, missing"),
+        "{lines:?}"
+    );
+    let all = notified(&mut p, &mut dev);
+    let raised_ports: Vec<OcaPort> = raised(&all, t, mta::PROP_PORTS);
+    assert_eq!(raised_ports.len(), 5);
+    // A controller reads the route on the channel that is gone, and cannot name that channel.
+    let eps = get_endpoints(&mut p, &mut dev, t);
+    assert!(eps[0]
+        .channel_map
+        .0
+        .iter()
+        .any(|(c, port)| *c == 2 && *port == out(4)));
+    let set: Result<(), _> = p.call(
+        &mut dev,
+        t,
+        mta::SET_ENDPOINT_CHANNEL_MAP,
+        &(1u32, OcaMultiMap(vec![(1u16, out(4))])),
+    );
+    assert_eq!(set, Err(OcaStatus::ParameterOutOfRange));
+    // A new map keeps the missing route.
+    let () = p
+        .call(
+            &mut dev,
+            t,
+            mta::SET_ENDPOINT_CHANNEL_MAP,
+            &(1u32, OcaMultiMap(vec![(1u16, out(2))])),
+        )
+        .unwrap();
+    let mut m = map_of(&saved(&d), 1);
+    m.sort();
+    assert_eq!(m, [(2, 1), (4, 2)]);
+    // Output 4 back: its name and its route come back.
+    assert_eq!(
+        add_port(&mut p, &mut dev, t, "", OcaIODirection::Output),
+        Ok(out(4))
+    );
+    assert_eq!(saved(&d).outputs[3], "Out 4");
+    assert!(lock(&core)
+        .history()
+        .newest(5)
+        .iter()
+        .any(|l| l.line == "\"Desk\" channel 2 on output 4 is back"));
+    // Inputs, named on the way in; only the last goes; at most 64.
+    assert_eq!(
+        add_port(&mut p, &mut dev, t, "Talk", OcaIODirection::Input),
+        Ok(input(3))
+    );
+    assert_eq!(saved(&d).inputs, ["In 1", "In 2", "Talk"]);
+    assert_eq!(
+        delete_port(&mut p, &mut dev, t, input(1)),
+        Err(OcaStatus::InvalidRequest)
+    );
+    for n in 5..=64 {
+        assert_eq!(
+            add_port(&mut p, &mut dev, t, "", OcaIODirection::Output),
+            Ok(out(n))
+        );
+    }
+    assert_eq!(
+        add_port(&mut p, &mut dev, t, "", OcaIODirection::Output),
+        Err(OcaStatus::BufferOverflow)
+    );
+    tell(&mut dev, &h);
+    // An operator may not change the device's shape.
+    let mut op = Peer::connect_as(
+        &mut dev,
+        Grant::new(Principal::anonymous(), Role::Operator, Via::Tcp),
+    );
+    assert_eq!(
+        delete_port(&mut op, &mut dev, t, out(64)),
+        Err(OcaStatus::PermissionDenied)
+    );
+}
+
+#[test]
+fn a_send_on_a_removed_input_is_kept_and_said() {
+    let d = Dir::new("ports-send");
+    let core = open_sending(&d);
+    lock(&core)
+        .set_card(1_000, 1_000, Some(CardKind::Null))
+        .unwrap();
+    lock(&core)
+        .add_send(
+            1_000,
+            1_000,
+            crate::core::NewSend {
+                name: "Desk".into(),
+                sources: vec![1, 2],
+                enabled: true,
+            },
+        )
+        .unwrap();
+    let before = saved(&d);
+    let send = before.sends[0].clone();
+    assert_eq!(before.card.unwrap().inputs, 10);
+    for _ in 0..9 {
+        lock(&core).delete_port(2_000, 2_000, false).unwrap();
+    }
+    let after = saved(&d);
+    assert_eq!(after.sends[0].sources, [1, 2], "kept");
+    assert_eq!(after.card.unwrap().inputs, 1);
+    assert_eq!(after.inputs.len(), 10);
+    let line = format!(
+        "send \"{}\" takes input 2, which is kept in the patch, missing",
+        send.name
+    );
+    assert!(lock(&core)
+        .history()
+        .newest(5)
+        .iter()
+        .any(|l| l.line == line));
 }

@@ -1,0 +1,86 @@
+# The virtual sound card
+
+With `anyway-route run --card virtual` the engine's outputs and inputs are a sound card of its
+own, which every program on the machine sees: programs record what the engine plays from its
+outputs, and play into its inputs what the engine sends. A person sets how many of each (0 to
+64) in the device view of the routing page or over AES70 (AddPort, DeletePort); the patch keeps
+them in its `[card]` table ([patch-file.md](patch-file.md)). `--card null` is the same card
+heard by nothing, for a machine with no sound at all; `--card device` (the default) uses the
+machine's sound device instead.
+
+`scripts/install.sh` chooses the card on Linux: `--card virtual` where PipeWire is the user's
+sound server, `--card null` where it is not. See [getting-started/linux.md](getting-started/linux.md).
+
+## Linux: PipeWire
+
+Built with the feature `pipewire` (the release's `-pipewire` archives). The card is two
+PipeWire nodes, both named "Anyway Route (*engine name*)" in the sound settings:
+
+| Node | PipeWire | In the sound settings | Channels |
+|---|---|---|---|
+| `anyway_route.outputs` | `Audio/Source` | an input: programs record what the engine plays | the card's outputs |
+| `anyway_route.inputs` | `Audio/Sink` | an output: programs play to it, the engine sends it | the card's inputs |
+
+- **Format.** 32-bit float at 48 kHz, asking for a cycle of 256 frames (asked, not forced).
+  Two channels are front left and right, one is mono, more are AUX0, AUX1 and so on.
+  PipeWire converts to and from the rate of the graph.
+- **Clock.** Neither node drives the graph: they follow its driver (the machine's sound card,
+  or PipeWire's own timer). The engine plays the network's streams into the outputs at their
+  own times, as it does on a sound device, and stamps what programs play into the inputs with
+  the time it arrived.
+- **A direction with no channels has no node.** Changing a count takes that node away and
+  makes it again with the new count; the programs using it are disconnected, and connect
+  again as they do when a sound device is plugged in.
+- **PipeWire stopping or restarting** is seen by the engine, which takes the card away and
+  makes it again once PipeWire is back (it tries every few seconds; the history says so).
+- **Needs** libpipewire 0.3.49 or later to run (every desktop that has PipeWire as its sound
+  server does) and, to build, PipeWire's development files and libclang
+  (Fedora: `pipewire-devel clang-devel`; Debian: `libpipewire-0.3-dev libclang-dev`):
+
+  ```sh
+  cargo build --release -p anyway-route-cli --features pipewire
+  ```
+
+  A build without the feature runs the null card for `--card virtual`, and says so.
+
+The `-pipewire` archive is linked to `libpipewire-0.3.so.0` and does not start on a system
+without it (Raspberry Pi OS Lite, a server). That is why it is a second archive and the plain
+one stays as it was. It is built on Debian 12 (whose PipeWire headers are new enough; Ubuntu
+22.04's are not) and checked to need no newer glibc than the plain one, 2.35.
+
+**Not done yet.** The channels show no names (PipeWire names a stream's ports by their
+positions). The graph runs at the pace of its driver, not of the network: the engine keeps
+the streams to the network's clock against that pace as it does on a sound device, which has
+been tried for minutes on a private PipeWire (a tone through a send and back, unchanged), not
+for hours.
+
+## macOS: what the card needs (not built yet)
+
+A virtual card on macOS is a **Core Audio HAL plug-in** (an `AudioServerPlugIn` bundle,
+`.driver`), loaded by `coreaudiod` from `/Library/Audio/Plug-Ins/HAL/`. It is not a kernel
+extension, and not a DriverKit driver, so it needs no entitlement from Apple. What it takes:
+
+- **Signing.** The bundle is signed with the project's Developer ID Application certificate,
+  with the hardened runtime, and shipped in a Developer ID Installer–signed, notarized and
+  stapled `.pkg` (the same Developer ID as the program itself, release gate G2). Whether
+  `coreaudiod` on current macOS loads an ad-hoc signed plug-in (for a build from source) is
+  to be checked on the Mac.
+- **Installing** needs an administrator (the folder is the system's) and a restart of
+  `coreaudiod` (`sudo killall coreaudiod`), which interrupts every program's sound for a
+  moment; the `.pkg` does both.
+- **Talking to the engine.** The plug-in runs in `coreaudiod`'s sandbox. It may look up the
+  Mach services its `Info.plist` lists under `AudioServerPlugIn_MachServices`; the engine
+  offers one (an XPC service in its launchd agent), and hands the plug-in shared memory for
+  the audio, one ring per direction, so no audio crosses XPC. The plug-in's device carries the
+  channel counts the engine gives it, and changes them by its configuration-change request.
+- **The engine side** is the same seam as Linux: a `SinkOpener` and a `SourceOpener` in
+  `system_card_openers` (tools/anyway-route-cli/src/main.rs), behind a feature of their own.
+
+The plug-in keys and the sandbox's limits above are from Apple's `AudioServerPlugIn.h` and
+have not been tried here; the Mac work is to be done and checked on a Mac.
+
+## Windows
+
+Only the seam: `system_card_openers` returns no card on Windows, and `--card virtual` runs
+the null card there. A Windows card is a driver of its own, which this repository does not
+hold.
