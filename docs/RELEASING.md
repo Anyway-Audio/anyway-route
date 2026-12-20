@@ -185,14 +185,16 @@ files on Linux x86-64 and arm64 and macOS, and `scripts/install.ps1` on Windows,
 including the refusal of a changed archive; builds the Windows installer
 (`anyway-route-<version>-x86_64-pc-windows-msvc.msi`, [packaging/windows.md](packaging/windows.md)),
 installs and removes it on a Windows runner; builds the Debian packages
-(`anyway-route-<version>-<linux target>.deb`, [packaging/apt.md](packaging/apt.md)) and
-installs them from a signed repository made in the job, in Debian 12 and Raspberry Pi OS
-containers; builds the static musl programs
+(`anyway-route-<version>-<linux target>.deb` and `anyway-route-desktop-<version>-<linux target>.deb`,
+[packaging/apt.md](packaging/apt.md)) and installs them from a signed repository made in the
+job, in Debian 12, Ubuntu 24.04 and Raspberry Pi OS containers; builds the static musl programs
 (`anyway-route-<version>-<arch>-unknown-linux-musl.tar.gz`, [packaging/musl.md](packaging/musl.md))
-in Alpine and runs them there; builds the RPM package and its source package
-(`anyway-route-<version>-<linux target>.rpm`, `anyway-route-<version>.src.rpm`,
-[packaging/rpm.md](packaging/rpm.md)) in AlmaLinux 9 and installs and removes it in Fedora and
-AlmaLinux 9 containers; builds the AUR package (`packaging/aur/`) from the run's archives in an
+in Alpine and runs them there; builds the RPM packages and their source packages
+(`anyway-route-<version>-<linux target>.rpm`, `anyway-route-<version>.src.rpm`, and the same
+for `anyway-route-desktop`, [packaging/rpm.md](packaging/rpm.md)) in AlmaLinux 9 and installs
+and removes them in Fedora and AlmaLinux 9 containers; installs the desktop packages in Fedora,
+Debian 12 and Ubuntu 24.04 containers for a user whose PipeWire runs and checks that the card
+appears; builds the AUR package (`packaging/aur/`) from the run's archives in an
 Arch Linux container; builds the macOS package ([packaging/macos.md](packaging/macos.md)) and installs
 and removes it on a macOS runner; then creates the tag's GitHub release, a
 pre-release when the version has a pre-release part. A pull request that changes the

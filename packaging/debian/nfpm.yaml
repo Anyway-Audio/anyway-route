@@ -2,9 +2,13 @@
 # Copyright (C) 2026 Chase Fiore
 #
 # The Debian package of Anyway Route (docs/packaging/apt.md), built with nfpm by
-# packaging/debian/build-deb.sh, which fills in @VERSION@, @DEB_ARCH@ (amd64, arm64), @BIN@ (the
-# program) and @STAGE@ (the unit files and documents it prepares), and @REPO@ (this checkout).
-name: anyway-route
+# packaging/debian/build-deb.sh, which fills in @NAME@ (anyway-route, or anyway-route-desktop:
+# the program built with the virtual sound card), @OTHER@ (the other one, which this one
+# replaces), @SUFFIX@ (the desktop one's words in the summary), @PIPEWIRE@ (the desktop one's
+# libpipewire dependency; for the plain one the line goes), @VERSION@, @DEB_ARCH@ (amd64,
+# arm64), @BIN@ (the program) and @STAGE@ (the unit files and documents it prepares), and
+# @REPO@ (this checkout).
+name: @NAME@
 arch: @DEB_ARCH@
 platform: linux
 version: @VERSION@
@@ -13,7 +17,7 @@ section: sound
 priority: optional
 maintainer: Anyway Audio <chase@anyway.audio>
 description: |-
-  AES67 audio engine with a web routing page
+  AES67 audio engine with a web routing page@SUFFIX@
   Anyway Route sends and receives AES67 audio (Dante devices in AES67 mode among
   them), follows PTP time, is controlled over AES70, and serves a routing page on
   port 8080 to the local network: a grid of every channel sent and every output
@@ -25,6 +29,12 @@ depends:
   - libc6 (>= 2.35)
   - libasound2 (>= 1.0.16) | libasound2t64
   - libcap2-bin
+@PIPEWIRE@
+# Both have /usr/bin/anyway-route: one or the other, and apt swaps them.
+conflicts:
+  - @OTHER@
+replaces:
+  - @OTHER@
 contents:
   - src: @BIN@
     dst: /usr/bin/anyway-route
@@ -39,7 +49,15 @@ contents:
     file_info:
       mode: 0644
   - src: @STAGE@/doc/
-    dst: /usr/share/doc/anyway-route/
+    dst: /usr/share/doc/@NAME@/
+    file_info:
+      mode: 0644
+  - src: @REPO@/packaging/linux/package-setup
+    dst: /usr/lib/anyway-route/package-setup
+    file_info:
+      mode: 0755
+  - src: @STAGE@/marker
+    dst: /usr/lib/anyway-route/package.@NAME@
     file_info:
       mode: 0644
 scripts:

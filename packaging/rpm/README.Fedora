@@ -1,11 +1,22 @@
 Anyway Route on Fedora, RHEL, AlmaLinux and Rocky Linux
 =======================================================
 
-The program is /usr/bin/anyway-route: the plain program, as the Debian package's. It has
-no virtual sound card (no PipeWire): the engine plays through the sound device by default
-(--card device; on a desktop, PipeWire's ALSA device), or --card null. The Anyway Route
-sound card on a desktop comes only from the install line (scripts/install.sh), which
-installs the program built with PipeWire; use that or this package, not both.
+The program is /usr/bin/anyway-route, in one of two packages:
+
+* anyway-route-desktop: built with the virtual sound card (PipeWire). Installed with sudo, it
+  writes the card to that user's ~/.config/anyway-route/service.env (a --card already there is
+  kept): --card virtual where PipeWire is their sound server, a sound card "Anyway Route"
+  among the system's outputs and inputs; else --card null. Requires pipewire-libs. Another
+  user, on the desktop:
+      echo 'ANYWAY_ROUTE_ARGS=--card virtual' >> ~/.config/anyway-route/service.env
+* anyway-route: the plain program, no virtual sound card (--card device, the sound device;
+  or --card null). For servers: no PipeWire library (whose package would bring the PipeWire
+  daemon with it).
+
+One or the other (sudo dnf swap anyway-route anyway-route-desktop). An install of the install
+line (scripts/install.sh: ~/.local/bin/anyway-route, ~/.config/systemd/user/anyway-route.service)
+must go first; the package warns of one it finds:
+    curl -fsSL https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scripts/install.sh | sh -s -- --uninstall
 
 Two systemd units come with it:
 

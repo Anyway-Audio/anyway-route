@@ -4,14 +4,15 @@
 repositories. With it set up, a user on Fedora, RHEL 9, AlmaLinux 9 or Rocky Linux 9 runs:
 
     sudo dnf copr enable anyway-audio/anyway-route     # EL9 first: sudo dnf install 'dnf-command(copr)'
-    sudo dnf install anyway-route
+    sudo dnf install anyway-route-desktop              # a desktop; a server: anyway-route
 
-and `dnf upgrade` brings each new release. COPR builds the package itself, for each Fedora
+and `dnf upgrade` brings each new release. COPR builds the packages itself, for each Fedora
 release and EPEL 9, on x86_64 and aarch64, from this repository's spec
 (`packaging/rpm/anyway-route.spec`), and signs the repository with a key of its own for the
 project. It needs a Fedora account, which only the owner can make. The owner made the account
-`anyway-audio`, the project and the webhook (steps 1 to 4); 0.1.0-alpha.4 is the first release
-in it.
+`anyway-audio`, the project and the webhook (steps 1 to 4) for `anyway-route`; 0.1.0-alpha.4
+is the first release in it. Step 3b (the desktop package and its webhook) is still to do.
+None of it was done by the project's agents.
 
 ## 1. A Fedora account
 
@@ -47,6 +48,24 @@ In the project, *Packages*, *New package*, source type **SCM**:
   written in, as the release workflow builds it).
 - **Auto-rebuild:** on.
 
+### 3b. The desktop package, anyway-route-desktop (the owner, once more)
+
+The same again, a second package of the same project, for the program with the Anyway Route
+sound card (docs/packaging/rpm.md, "Two packages"): *Packages*, *New package*, **SCM**,
+
+- **Package name:** `anyway-route-desktop`.
+- **Clone URL**, **Committish**, **Subdirectory**, **Type**, **SRPM build method**
+  (`make srpm`) and **Auto-rebuild**: as for `anyway-route` above.
+- **Spec File:** `packaging/rpm/anyway-route-desktop.spec` (a link to `anyway-route.spec`:
+  `.copr/Makefile` reads the name and runs `make-srpm.sh ... desktop`, which builds the spec
+  `--with desktop`).
+
+Its build needs PipeWire's headers and libclang (`pipewire-devel`, `clang-devel`), in each
+Fedora chroot and in EL9's AppStream: nothing to add to the project. It needs a webhook of its
+own (step 4): the hook in use names the package `anyway-route` at the end of its URL, so it
+builds that one only. Until this package and its hook are there, `dnf install
+anyway-route-desktop` from the COPR finds nothing (the release's `.rpm` files have it).
+
 ## 4. Build on each release tag
 
 In the COPR project, *Settings*, *Integrations*: copy the **GitHub** webhook URL. It holds a
@@ -64,21 +83,25 @@ In GitHub, Anyway-Audio/anyway-route, *Settings*, *Webhooks*, *Add webhook*:
 - **Which events:** *Let me select individual events*, then only **Branch or tag creation**
   (not *Pushes*: a build for each push to main is not wanted).
 
+A webhook URL that ends in a package's name builds that package only. For
+`anyway-route-desktop` (step 3b), add a second webhook the same way, with the same URL but
+ending in `anyway-route-desktop` in place of `anyway-route`.
+
 From then on, pushing a tag `v<version>` (docs/RELEASING.md) builds that tag in COPR for every
 chroot. Releases made before the hook: *Builds*, *New Build*, *Upload*, and give the release's
 `anyway-route-<version>.src.rpm` (releases after 0.1.0-alpha.3; the release workflow makes it). The first tag COPR can build is the first one with `.copr/Makefile`, the release after 0.1.0-alpha.3.
-The same works with `copr-cli build anyway-route anyway-route-<version>.src.rpm`.
+The same works with `copr-cli build anyway-route anyway-route-<version>.src.rpm` (and, from the release after 0.1.0-alpha.4,
+`anyway-route-desktop-<version>.src.rpm` for the desktop package).
 
 ## 5. Check, then tell users
 
 When the first build is green for every chroot, on a Fedora machine or container:
 
     sudo dnf copr enable anyway-audio/anyway-route
-    sudo dnf install anyway-route
+    sudo dnf install anyway-route-desktop      # or anyway-route
     anyway-route --version
 
-Then put the account's name in the `dnf copr enable` lines of `docs/getting-started/linux.md`,
-`docs/packaging/rpm.md` and this file (done for 0.1.0-alpha.4).
+Done for `anyway-route` (the project `anyway-audio/anyway-route` is set up); `anyway-route-desktop` waits for step 3b.
 
 If an EPEL 9 build fails because its Rust is older than the workspace's `rust-version`
 (1.88; AlmaLinux 9.9 has 1.97), drop the epel chroots until it is not: the `.rpm` in each

@@ -21,11 +21,14 @@
 # changes this file, an install script or third-party-notices.py, it is a dry run:
 # the same builds and SHA256SUMS, kept as the run's artifacts, and no release.
 #
-# On Linux it also builds the Debian packages (packaging/debian/) and installs them from a
-# signed apt repository made in the job, in Debian 12 and Raspberry Pi OS containers.
-# It builds the static musl programs (packaging/musl/) and runs them in Alpine; the RPM package
-# (packaging/rpm/) in AlmaLinux 9, installed and removed in Fedora and AlmaLinux 9; and the AUR
-# package (packaging/aur/) from the run's archives, built and installed in Arch Linux.
+# On Linux it also builds the Debian packages (packaging/debian/: anyway-route, and
+# anyway-route-desktop from the -pipewire program) and installs them from a signed apt
+# repository made in the job, in Debian 12, Ubuntu 24.04 and Raspberry Pi OS containers.
+# It builds the static musl programs (packaging/musl/) and runs them in Alpine; the RPM packages
+# (packaging/rpm/: anyway-route and anyway-route-desktop) in AlmaLinux 9, installed and removed
+# in Fedora and AlmaLinux 9; the desktop packages again in Fedora, Debian 12 and Ubuntu 24.04
+# with a user's PipeWire running, where the card must appear (packaging/linux/test-card.sh);
+# and the AUR package (packaging/aur/) from the run's archives, built and installed in Arch Linux.
 # On macOS it also builds the installer package (packaging/macos/) and installs and removes it
 # on a macOS runner.
 #
@@ -476,6 +479,31 @@ jobs:
           name: anyway-route-${{ matrix.target }}-pipewire
           path: out/${{ steps.pack.outputs.file }}
           if-no-files-found: error
+      # The Debian package anyway-route-desktop (packaging/debian/, docs/packaging/apt.md): this
+      # program, depending on libpipewire (not the PipeWire daemon), and the card chosen for
+      # the person who installs it. Released as anyway-route-desktop-<version>-<target>.deb;
+      # the apt repository takes it from the release with the plain one.
+      - name: Debian package anyway-route-desktop
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            x86_64-unknown-linux-gnu) arch=amd64 nfpm_arch=x86_64 sum=494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15 ;;
+            aarch64-unknown-linux-gnu) arch=arm64 nfpm_arch=arm64 sum=c8fbda66464c76d0dff238ac6edbca5d818c14b333a10611f7dd9a492b7cefde ;;
+          esac
+          tgz="nfpm_2.49.2_Linux_$nfpm_arch.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tgz" "https://github.com/goreleaser/nfpm/releases/download/v2.49.2/$tgz"
+          echo "$sum  $RUNNER_TEMP/$tgz" | sha256sum -c
+          mkdir -p "$RUNNER_TEMP/nfpm" && tar -xzf "$RUNNER_TEMP/$tgz" -C "$RUNNER_TEMP/nfpm" nfpm
+          PATH="$RUNNER_TEMP/nfpm:$PATH" sh packaging/debian/build-deb.sh "$VERSION" "$arch" \
+            "target/$TARGET/release/anyway-route" . "$RUNNER_TEMP/deb" anyway-route-desktop
+          mv "$RUNNER_TEMP"/deb/anyway-route-desktop_*_"$arch".deb "out/anyway-route-desktop-$VERSION-$TARGET.deb"
+          dpkg-deb -I "out/anyway-route-desktop-$VERSION-$TARGET.deb"
+          dpkg-deb -c "out/anyway-route-desktop-$VERSION-$TARGET.deb"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: anyway-route-deb-${{ matrix.target }}-desktop
+          path: out/anyway-route-desktop-${{ needs.version.outputs.version }}-${{ matrix.target }}.deb
+          if-no-files-found: error
 
   # The static musl program (packaging/musl/build-musl.sh, docs/packaging/musl.md), for
   # headless engines: Alpine, containers, small boards. No `pipewire` feature, alsa-lib built
@@ -539,12 +567,14 @@ jobs:
           path: out/${{ steps.pack.outputs.file }}
           if-no-files-found: error
 
-  # The RPM package (packaging/rpm/anyway-route.spec, docs/packaging/rpm.md) for Fedora, and
-  # RHEL 9 and its rebuilds: built from the source RPM (packaging/rpm/make-srpm.sh, as the
-  # Fedora COPR builds it) in AlmaLinux 9, whose glibc (2.34) is the oldest of them, so the
-  # one package installs on each. The plain program, as the .deb (no virtual sound card).
-  # Released as anyway-route-<version>-<target>.rpm, and the source RPM as
-  # anyway-route-<version>.src.rpm.
+  # The RPM packages (packaging/rpm/anyway-route.spec, docs/packaging/rpm.md) for Fedora, and
+  # RHEL 9 and its rebuilds: built from the source RPMs (packaging/rpm/make-srpm.sh, as the
+  # Fedora COPR builds them) in AlmaLinux 9, whose glibc (2.34) is the oldest of them, so
+  # each package installs on each. anyway-route: the plain program, as the .deb (no virtual
+  # sound card); anyway-route-desktop: built with `pipewire` (EL9's PipeWire headers and
+  # libclang), requiring libpipewire. Released as anyway-route-<version>-<target>.rpm and
+  # anyway-route-desktop-<version>-<target>.rpm, and the source RPMs as
+  # anyway-route-<version>.src.rpm and anyway-route-desktop-<version>.src.rpm.
   rpm:
     name: RPM ${{ matrix.target }}
     needs: version
@@ -576,26 +606,38 @@ jobs:
           set -euo pipefail
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           sh packaging/rpm/make-srpm.sh out/srpm
-          dnf -y -q builddep out/srpm/*.src.rpm
-          rpmbuild --rebuild --define "_rpmdir $PWD/out/rpms" out/srpm/*.src.rpm
-          rpm=$(ls out/rpms/*/anyway-route-*.rpm)
-          rpm -qip "$rpm"
-          rpm -qlvp "$rpm"
-          rpm -qp --requires "$rpm"
-          rpm -qp --filecaps "$rpm"
-          if rpm -qp --requires "$rpm" | grep -q libpipewire; then echo "::error::the package requires libpipewire"; exit 1; fi
-          mv "$rpm" "out/anyway-route-$VERSION-$TARGET.rpm"
-          mv out/srpm/anyway-route-*.src.rpm "out/anyway-route-$VERSION.src.rpm"
+          sh packaging/rpm/make-srpm.sh out/srpm desktop
+          for name in anyway-route anyway-route-desktop; do
+            srpm=$(ls out/srpm/"$name"-[0-9]*.src.rpm)
+            dnf -y -q builddep "$srpm"
+            rpmbuild --rebuild --define "_rpmdir $PWD/out/rpms-$name" "$srpm"
+            rpm=$(ls out/rpms-"$name"/*/"$name"-[0-9]*.rpm)
+            rpm -qip "$rpm"
+            rpm -qlvp "$rpm"
+            rpm -qp --requires "$rpm"
+            rpm -qp --filecaps "$rpm"
+            if [ "$name" = anyway-route ]; then
+              if rpm -qp --requires "$rpm" | grep -q libpipewire; then echo "::error::$name requires libpipewire"; exit 1; fi
+            else
+              rpm -qp --requires "$rpm" | grep -q 'libpipewire-0.3.so.0' || { echo "::error::$name does not require libpipewire"; exit 1; }
+            fi
+            mv "$rpm" "out/$name-$VERSION-$TARGET.rpm"
+            mv "$srpm" "out/$name-$VERSION.src.rpm"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: anyway-route-rpm-${{ matrix.target }}
-          path: out/anyway-route-${{ needs.version.outputs.version }}-${{ matrix.target }}.rpm
+          path: |
+            out/anyway-route-${{ needs.version.outputs.version }}-${{ matrix.target }}.rpm
+            out/anyway-route-desktop-${{ needs.version.outputs.version }}-${{ matrix.target }}.rpm
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         with:
           name: anyway-route-srpm
-          path: out/anyway-route-${{ needs.version.outputs.version }}.src.rpm
+          path: |
+            out/anyway-route-${{ needs.version.outputs.version }}.src.rpm
+            out/anyway-route-desktop-${{ needs.version.outputs.version }}.src.rpm
           if-no-files-found: error
 
   checksums:
@@ -622,7 +664,13 @@ jobs:
                    x86_64-unknown-linux-gnu.rpm aarch64-unknown-linux-gnu.rpm; do
             [ -f "anyway-route-$VERSION-$t" ] || { echo "::error::missing anyway-route-$VERSION-$t"; exit 1; }
           done
-          [ -f "anyway-route-$VERSION.src.rpm" ] || { echo "::error::missing anyway-route-$VERSION.src.rpm"; exit 1; }
+          for t in x86_64-unknown-linux-gnu.deb aarch64-unknown-linux-gnu.deb \
+                   x86_64-unknown-linux-gnu.rpm aarch64-unknown-linux-gnu.rpm; do
+            [ -f "anyway-route-desktop-$VERSION-$t" ] || { echo "::error::missing anyway-route-desktop-$VERSION-$t"; exit 1; }
+          done
+          for f in "anyway-route-$VERSION.src.rpm" "anyway-route-desktop-$VERSION.src.rpm"; do
+            [ -f "$f" ] || { echo "::error::missing $f"; exit 1; }
+          done
           LC_ALL=C sha256sum anyway-route-* | LC_ALL=C sort -k2 >SHA256SUMS
           sha256sum -c SHA256SUMS
           cat SHA256SUMS
@@ -827,12 +875,19 @@ jobs:
         include:
           - name: Debian 12 (x86-64)
             os: ubuntu-22.04
+            image: debian:12
+            pi: false
+          # libpipewire-0.3-0t64 and libasound2t64 (the 64-bit time_t names).
+          - name: Ubuntu 24.04 (x86-64)
+            os: ubuntu-22.04
+            image: ubuntu:24.04
             pi: false
           - name: Raspberry Pi OS 64-bit (Debian 12 arm64 with the Pi archive)
             os: ubuntu-22.04-arm
+            image: debian:12
             pi: true
     runs-on: ${{ matrix.os }}
-    container: debian:12
+    container: ${{ matrix.image }}
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
@@ -866,9 +921,11 @@ jobs:
           rm -rf "$GNUPGHOME"
           sh packaging/debian/test-apt.sh /tmp/repo "$VERSION"
 
-  # The RPM package installed with dnf and removed, in clean containers: Fedora and AlmaLinux 9
-  # (RHEL 9's rebuild), on x86-64 and arm64 (packaging/rpm/test-rpm.sh): the program (not
-  # linked to libpipewire), the file capabilities, the units (systemd-analyze verify).
+  # The RPM packages installed with dnf and removed, in clean containers: Fedora and AlmaLinux 9
+  # (RHEL 9's rebuild), on x86-64 and arm64 (packaging/rpm/test-rpm.sh): the plain program (not
+  # linked to libpipewire), the file capabilities, the units (systemd-analyze verify); then
+  # anyway-route-desktop with no PipeWire running (linked to libpipewire, --card null, runs on
+  # loopback and serves its page), and each package swapped for the other.
   rpm-test:
     name: dnf on ${{ matrix.image }} (${{ matrix.target }})
     needs: [version, checksums]
@@ -894,7 +951,40 @@ jobs:
           name: release-${{ needs.version.outputs.version }}
           path: /tmp/release
       - name: Install, check, remove
-        run: sh packaging/rpm/test-rpm.sh "/tmp/release/anyway-route-$VERSION-$TARGET.rpm" "$VERSION"
+        run: >
+          sh packaging/rpm/test-rpm.sh "/tmp/release/anyway-route-$VERSION-$TARGET.rpm" "$VERSION"
+          "/tmp/release/anyway-route-desktop-$VERSION-$TARGET.rpm"
+
+  # The desktop packages on a desktop: in Fedora (the .rpm), Debian 12 and Ubuntu 24.04 (the
+  # .deb) containers, a user runs PipeWire and WirePlumber of their own; installed for them
+  # (SUDO_USER), the package must warn of an install.sh install left in their home and write
+  # --card virtual, and the program run with it must make the card's nodes in their PipeWire;
+  # a --card already chosen is kept (packaging/linux/test-card.sh).
+  card-test:
+    name: The card on ${{ matrix.image }}
+    needs: [version, checksums]
+    runs-on: ubuntu-22.04
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "fedora:latest", file: rpm }
+          - { image: "debian:12", file: deb }
+          - { image: "ubuntu:24.04", file: deb }
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      FILE: ${{ matrix.file }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-${{ needs.version.outputs.version }}
+          path: /tmp/release
+      - name: Install for a user whose PipeWire runs; the card appears
+        run: sh packaging/linux/test-card.sh "/tmp/release/anyway-route-desktop-$VERSION-x86_64-unknown-linux-gnu.$FILE" "$VERSION"
 
   # The AUR package anyway-route-bin (packaging/aur/), as its users build it, in a clean Arch
   # Linux container: PKGBUILD and .SRCINFO written by packaging/aur/bump.sh for this run's
@@ -951,7 +1041,7 @@ jobs:
 
   release:
     name: GitHub release
-    needs: [version, checksums, install-script, install-script-windows, msi, pkg, apt, rpm-test, aur, musl-test]
+    needs: [version, checksums, install-script, install-script-windows, msi, pkg, apt, rpm-test, card-test, aur, musl-test]
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
@@ -987,8 +1077,8 @@ jobs:
           The \`anyway-route\` program, prebuilt:
 
           - Linux x86-64 and arm64 (glibc 2.35 or later; Raspberry Pi OS 64-bit), macOS on Apple silicon: \`scripts/install.sh\` downloads, checks, installs and starts it.
-          - Debian 12 and later, Ubuntu 22.04 and later, Raspberry Pi OS 64-bit: the packages \`anyway-route-$VERSION-<target>.deb\`, also through the apt repository (docs/packaging/apt.md) once it is live.
-          - Fedora, RHEL 9, AlmaLinux 9, Rocky Linux 9 (x86-64, arm64): the package \`anyway-route-$VERSION-<target>.rpm\` (\`sudo dnf install ./anyway-route-$VERSION-<target>.rpm\`), the plain program as the .deb (no virtual sound card); also through the Fedora COPR (docs/packaging/rpm.md) once it is set up. The source package: \`anyway-route-$VERSION.src.rpm\`.
+          - Debian 12 and later, Ubuntu, Raspberry Pi OS 64-bit: the packages \`anyway-route-desktop-$VERSION-<target>.deb\` (a desktop with PipeWire, Ubuntu 22.10 and later: the Anyway Route sound card) and \`anyway-route-$VERSION-<target>.deb\` (servers, Raspberry Pi OS Lite, Ubuntu 22.04 and later: the plain program, no virtual sound card), also through the apt repository (docs/packaging/apt.md).
+          - Fedora, RHEL 9, AlmaLinux 9, Rocky Linux 9 (x86-64, arm64): the packages \`anyway-route-desktop-$VERSION-<target>.rpm\` (a desktop: the sound card) and \`anyway-route-$VERSION-<target>.rpm\` (servers: the plain program), also through the Fedora COPR (\`sudo dnf copr enable anyway-audio/anyway-route\`; docs/packaging/rpm.md). The source packages: \`anyway-route-$VERSION.src.rpm\` and \`anyway-route-desktop-$VERSION.src.rpm\`.
           - Arch Linux: the AUR package \`anyway-route-bin\` (packaging/aur/PUBLISHING.md) once it is published.
           - Alpine, containers, small boards (x86-64, arm64): \`anyway-route-$VERSION-<arch>-unknown-linux-musl.tar.gz\`, a static program with no library to install and no virtual card; \`scripts/install.sh\` picks it on a musl system.
           - Linux \`-pipewire\` archives: the same program with the virtual sound card (\`--card virtual\`), for a desktop whose sound server is PipeWire (libpipewire 0.3.49 or later). \`scripts/install.sh\` picks it where PipeWire runs.
