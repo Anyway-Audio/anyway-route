@@ -28,7 +28,10 @@ use anyway_control_face::wire::{
     SendStateEntry, StateEntry, StreamSeenEntry,
 };
 
+pub mod listen;
 pub mod streams;
+
+pub use listen::ListenSelection;
 
 // ---------------------------------------------------------------------
 // What a controller shows.
@@ -56,7 +59,10 @@ pub enum Health {
 pub struct DeviceRow {
     /// The core's key for the device: stable while the core runs; not to be parsed.
     pub id: String,
+    /// Its name as the network gives it.
     pub name: String,
+    /// Its name as shown ([`display_name`]): the list shows this one.
+    pub display_name: String,
     pub kind: DeviceKind,
     pub health: Health,
     /// The clock role kept: "Auto", "Primary", "Backup"; "" when not known.
@@ -122,7 +128,10 @@ pub struct DeviceDetail {
 pub struct StreamRow {
     /// The core's key for the stream: its destination and name. Not to be parsed.
     pub id: String,
+    /// Its name as the network gives it.
     pub name: String,
+    /// Its name as shown ([`display_name`]).
+    pub display_name: String,
     /// The address it is announced from ("" when not known).
     pub origin: String,
     /// "L24 48 kHz" and the like ("" when not known).
@@ -206,14 +215,14 @@ pub struct Device {
 
 impl Device {
     /// The name shown: the device's own, else the one it was found by, else its address.
+    /// Blank ([`is_blank`]) names are passed over; [`display_name`] says "(no name)" only when
+    /// all three are blank.
     pub fn shown_name(&self) -> String {
-        if !self.name.is_empty() {
-            self.name.clone()
-        } else if !self.found_name.is_empty() {
-            self.found_name.clone()
-        } else {
-            self.id.clone()
-        }
+        [&self.name, &self.found_name, &self.id]
+            .into_iter()
+            .find(|n| !is_blank(n))
+            .cloned()
+            .unwrap_or_default()
     }
 
     fn is_engine(&self) -> bool {
@@ -768,7 +777,44 @@ pub struct Routing {
     pub routes: BTreeMap<(usize, u16), (String, u16)>,
 }
 
-fn name_order(a: &str, b: &str) -> std::cmp::Ordering {
+/// Whether `c` is white space as JavaScript's `trim` takes it away (WhiteSpace and
+/// LineTerminator: U+FEFF is, U+0085 is not), so that the page and the core agree on a blank
+/// name.
+fn js_space(c: char) -> bool {
+    matches!(
+        c,
+        '\u{9}' | '\u{a}' | '\u{b}' | '\u{c}' | '\u{d}' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
+}
+
+/// A name with nothing in it but white space (as JavaScript's `trim` sees it), or empty.
+pub fn is_blank(name: &str) -> bool {
+    name.chars().all(js_space)
+}
+
+/// A name from the network as every controller shows it: the whole name, as it is (any
+/// length, any script: a screen too narrow for it cuts it as it draws it), or "(no name)" when
+/// it is blank ([`is_blank`]).
+pub fn display_name(name: &str) -> String {
+    if is_blank(name) {
+        "(no name)".to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+/// The order names are listed in, for every controller: by the names' Unicode lowercase (Rust's
+/// `to_lowercase`), then exactly (by code point) where those are the same; callers break a
+/// tie of both by id. It is not the page's `localeCompare` (which follows the browser's
+/// locale); the page takes this order when it runs the core.
+pub fn name_order(a: &str, b: &str) -> std::cmp::Ordering {
     a.to_lowercase()
         .cmp(&b.to_lowercase())
         .then_with(|| a.cmp(b))
@@ -777,7 +823,13 @@ fn name_order(a: &str, b: &str) -> std::cmp::Ordering {
 /// The engines, in the page's order (by name).
 pub fn engines(devices: &[Device]) -> Vec<&Device> {
     let mut v: Vec<&Device> = devices.iter().filter(|d| d.is_engine()).collect();
-    v.sort_by(|a, b| name_order(&a.shown_name(), &b.shown_name()).then_with(|| a.id.cmp(&b.id)));
+    v.sort_by(|a, b| {
+        name_order(
+            &display_name(&a.shown_name()),
+            &display_name(&b.shown_name()),
+        )
+        .then_with(|| a.id.cmp(&b.id))
+    });
     v
 }
 
@@ -899,7 +951,7 @@ pub fn routing(engines: &[&Device]) -> Routing {
         let (ob, hb) = order(b);
         oa.cmp(&ob)
             .then_with(|| ha.cmp(&hb))
-            .then_with(|| name_order(&a.name, &b.name))
+            .then_with(|| name_order(&display_name(&a.name), &display_name(&b.name)))
             .then_with(|| a.destination.cmp(&b.destination))
     });
     Routing { streams, routes }
@@ -936,7 +988,7 @@ pub fn feed_plan(
 
 /// The label of a stream's channel, as the page's phone list gives it.
 pub fn option_label(name: &str, channel: u16) -> String {
-    format!("{name} {channel}")
+    format!("{} {channel}", display_name(name))
 }
 
 /// The pickers of engine `engines[i]`'s outputs (the page's phone list: "—", then each stream's
@@ -1062,9 +1114,11 @@ pub fn device_row(d: &Device) -> DeviceRow {
         ),
         _ => (String::new(), String::new()),
     };
+    let name = d.shown_name();
     DeviceRow {
         id: d.id.clone(),
-        name: d.shown_name(),
+        display_name: display_name(&name),
+        name,
         kind: if d.is_engine() {
             DeviceKind::Engine
         } else {
@@ -1136,13 +1190,15 @@ pub fn aes70_found(devices: &[Device]) -> Vec<(String, String)> {
 
 /// The row of a Dante device found.
 pub fn dante_row(x: &Dante) -> DeviceRow {
+    let name = [&x.name, &x.host, &x.id]
+        .into_iter()
+        .find(|n| !is_blank(n))
+        .cloned()
+        .unwrap_or_default();
     DeviceRow {
         id: x.id.clone(),
-        name: if x.name.is_empty() {
-            x.host.clone()
-        } else {
-            x.name.clone()
-        },
+        display_name: display_name(&name),
+        name,
         kind: DeviceKind::Dante,
         health: Health::Unknown,
         clock_role: String::new(),
@@ -1175,7 +1231,7 @@ pub fn rows(devices: &[Device]) -> Vec<DeviceRow> {
             out.push(dante_row(&x));
         }
     }
-    out.sort_by(|a, b| name_order(&a.name, &b.name).then_with(|| a.id.cmp(&b.id)));
+    out.sort_by(|a, b| name_order(&a.display_name, &b.display_name).then_with(|| a.id.cmp(&b.id)));
     out
 }
 

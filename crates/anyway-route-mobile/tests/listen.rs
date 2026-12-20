@@ -214,6 +214,7 @@ fn a_stream_announced_is_listed_played_counted_exported_and_stopped() {
         MobileCore::with_options(
             CoreConfig {
                 state_dir: dir.0.to_string_lossy().into_owned(),
+                interface: None,
             },
             Options {
                 interface: Some(interface),
