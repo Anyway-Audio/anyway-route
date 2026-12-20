@@ -18,10 +18,26 @@
 #      through sudo): gives the program the two rights it needs (setcap:
 #      PTP's ports 319 and 320, real-time priority), and, where firewalld
 #      runs (Fedora), opens the ports the engine uses;
-#   4. starts it as a service of your own user: a systemd user service
+#   4. Linux: chooses the engine's sound card and writes it to
+#      ~/.config/anyway-route/service.env (see "The sound card", below);
+#   5. starts it as a service of your own user: a systemd user service
 #      (Linux, kept running after you log out), or a launchd agent (macOS,
 #      started at login);
-#   5. says where the routing page is.
+#   6. says where the routing page is.
+#
+# The sound card (Linux). Where PipeWire is this user's sound server (a
+# Fedora, Ubuntu 22.10+, Debian 12 or Raspberry Pi OS desktop), the
+# `-pipewire` archive is installed and the engine runs `--card virtual`:
+# a sound card of its own, "Anyway Route (<engine name>)", among the
+# system's outputs and inputs. Where it is not (a server, Raspberry Pi OS
+# Lite), the plain archive and `--card null` (no sound card; the engine
+# still receives, sends and serves its page). `--card device` plays on the
+# machine's own sound device instead, as before. The card is written to
+# service.env once; an upgrade keeps it. An upgrade of an install that has
+# no card written yet, on a PipeWire desktop, moves it to `--card virtual`
+# (said, with the old service.env kept as service.env.bak); give
+# `--card device` to keep the sound device. Everywhere else an upgrade
+# changes no card. The patch file is never touched by this script.
 #
 # Usage: sh install.sh [options]
 #   or:  curl -fsSL https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scripts/install.sh | sh
@@ -31,11 +47,13 @@
 #   --prefix P    install into P/bin (default: $HOME/.local)
 #   --no-service  install only; do not set up or start the service
 #   --no-sudo     never run sudo: print the lines instead, for you to run
+#   --card C      Linux: the engine's sound card, virtual, null or device
+#                 (default: chosen as above), written to service.env
 #   --uninstall   stop and remove the service and the program (the patch
 #                 file, your routing, is kept)
 #   --help        this text
-# Environment: ANYWAY_ROUTE_VERSION and ANYWAY_ROUTE_PREFIX are read as the
-# two options; ANYWAY_ROUTE_RELEASES_URL replaces
+# Environment: ANYWAY_ROUTE_VERSION, ANYWAY_ROUTE_PREFIX and
+# ANYWAY_ROUTE_CARD are read as the three options; ANYWAY_ROUTE_RELEASES_URL replaces
 # https://github.com/Anyway-Audio/anyway-route/releases/download (for a
 # mirror or a test).
 #
@@ -49,6 +67,10 @@ prefix="${ANYWAY_ROUTE_PREFIX:-}"
 releases="${ANYWAY_ROUTE_RELEASES_URL:-https://github.com/$repo/releases/download}"
 api="https://api.github.com/repos/$repo/releases?per_page=30"
 min_glibc="2.35"
+# The `-pipewire` archive is built on Debian 12, and checked there to need no newer glibc
+# than the plain one (see release.yml).
+min_glibc_pipewire="2.35"
+card="${ANYWAY_ROUTE_CARD:-}"
 service=yes
 use_sudo=yes
 uninstall=no
@@ -66,11 +88,14 @@ Usage: sh install.sh [options]
   --prefix P    install into P/bin (default: $HOME/.local)
   --no-service  install only; do not set up or start the service
   --no-sudo     never run sudo: print the lines instead
+  --card C      Linux: the sound card, virtual, null or device (default:
+                virtual where PipeWire is the sound server, else null)
   --uninstall   stop and remove the service and the program (your patch
                 file is kept)
   --help        this text
 
-Environment: ANYWAY_ROUTE_VERSION, ANYWAY_ROUTE_PREFIX (the two options),
+Environment: ANYWAY_ROUTE_VERSION, ANYWAY_ROUTE_PREFIX, ANYWAY_ROUTE_CARD
+(the three options),
 ANYWAY_ROUTE_RELEASES_URL (a mirror of the releases' download folder).
 USAGE
 }
@@ -150,6 +175,75 @@ page_url() {
   return 1
 }
 
+# glibc's version as major and minor, compared: status 0 when $1 is $2 or later.
+glibc_at_least() {
+  _h_major=${1%%.*}; _h_rest=${1#*.}; _h_minor=${_h_rest%%.*}
+  _w_major=${2%%.*}; _w_minor=${2#*.}
+  [ "$_h_major" -gt "$_w_major" ] || { [ "$_h_major" -eq "$_w_major" ] && [ "$_h_minor" -ge "$_w_minor" ]; }
+}
+
+# Status 0 when PipeWire is this user's sound server: its socket is there and
+# PulseAudio's own server is not running (Ubuntu 22.04 runs PipeWire for screen
+# sharing only, beside PulseAudio).
+pipewire_runs() {
+  _rt=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+  [ -S "$_rt/pipewire-0" ] || return 1
+  if command -v pgrep >/dev/null 2>&1 && pgrep -u "$(id -u)" -x pulseaudio >/dev/null 2>&1; then
+    return 1
+  fi
+  return 0
+}
+
+# Status 0 when this system has PipeWire's client library, which the
+# `-pipewire` program is linked to, at 0.3.49 or later (as `pipewire --version`
+# says it is linked with, where it says).
+has_libpipewire() {
+  _ldc=$(command -v ldconfig 2>/dev/null || echo /sbin/ldconfig)
+  "$_ldc" -p 2>/dev/null | grep -q 'libpipewire-0\.3\.so\.0' || return 1
+  _pv=$(pipewire --version 2>/dev/null | sed -n 's/.*[Ll]inked with libpipewire \([0-9][0-9.]*\).*/\1/p' | head -n 1)
+  [ -n "$_pv" ] || return 0
+  _p1=${_pv%%.*}; _pr=${_pv#*.}; _p2=${_pr%%.*}; _p3=${_pr#*.}; _p3=${_p3%%.*}
+  case "$_p1$_p2$_p3" in *[!0-9]*|"") return 0 ;; esac
+  [ "$_p1" -gt 0 ] || [ "$_p2" -gt 3 ] || { [ "$_p2" -eq 3 ] && [ "$_p3" -ge 49 ]; }
+}
+
+# The card service.env's ANYWAY_ROUTE_ARGS names (`--card X` or `--card=X`), if any.
+env_card() {
+  [ -f "$1" ] || return 0
+  sed -n 's/^ANYWAY_ROUTE_ARGS=//p' "$1" | tail -n 1 | tr -d '"' | tr ' ' '\n' \
+    | awk 'p { print; exit } /^--card=/ { sub(/^--card=/, ""); print; exit } $0 == "--card" { p = 1 }'
+}
+
+# Writes `--card $2` into service.env $1: any card it names is taken out of
+# ANYWAY_ROUTE_ARGS and this one put at its end, every other option kept as
+# it is (a value quoted whole stays quoted); with no ANYWAY_ROUTE_ARGS line,
+# one is added. The old file is kept as service.env.bak.
+write_env_card() {
+  mkdir -p "$(dirname "$1")" || return 1
+  if [ -f "$1" ]; then cp -p "$1" "$1.bak" || return 1; fi
+  if [ -f "$1" ] && grep -q '^ANYWAY_ROUTE_ARGS=' "$1"; then
+    awk -v c="$2" '
+      /^ANYWAY_ROUTE_ARGS=/ {
+        v = substr($0, 19); q = ""
+        if (v ~ /^".*"$/) { q = "\""; v = substr(v, 2, length(v) - 2) }
+        n = split(v, w, " "); out = ""; skip = 0
+        for (i = 1; i <= n; i++) {
+          if (skip) { skip = 0; continue }
+          if (w[i] == "--card") { skip = 1; continue }
+          if (w[i] ~ /^--card=/ || w[i] == "") continue
+          out = out (out == "" ? "" : " ") w[i]
+        }
+        out = out (out == "" ? "" : " ") "--card " c
+        print "ANYWAY_ROUTE_ARGS=" q out q
+        next
+      }
+      { print }' "$1" >"$1.new" || return 1
+  else
+    { [ -f "$1" ] && cat "$1"; printf 'ANYWAY_ROUTE_ARGS=--card %s\n' "$2"; } >"$1.new" || return 1
+  fi
+  mv -f "$1.new" "$1"
+}
+
 linux_service_remove() {
   if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
     systemctl --user disable --now anyway-route.service >/dev/null 2>&1 || true
@@ -176,6 +270,8 @@ while [ "$#" -gt 0 ]; do
     --prefix=*) prefix="${1#*=}"; shift ;;
     --no-service) service=no; shift ;;
     --no-sudo) use_sudo=no; shift ;;
+    --card) [ "$#" -ge 2 ] || die "--card needs a value"; card="$2"; shift 2 ;;
+    --card=*) card="${1#*=}"; shift ;;
     --uninstall) uninstall=yes; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown option '$1' (try --help)" ;;
@@ -183,6 +279,10 @@ while [ "$#" -gt 0 ]; do
 done
 
 version="${version#v}"
+case "$card" in
+  ""|virtual|null|device) ;;
+  *) die "--card is virtual, null or device (got '$card')" ;;
+esac
 if [ -n "$version" ] && ! valid_version "$version"; then
   die "'$version' is not a version (want e.g. 0.1.0-alpha.1)"
 fi
@@ -268,6 +368,45 @@ case "$os" in
         die "the sound library (ALSA, libasound.so.2) is not installed. Install it first: Debian and Raspberry Pi OS: sudo apt install libasound2; Ubuntu 24.04 and later: sudo apt install libasound2t64; Fedora: sudo dnf install alsa-lib. Then run this again."
       fi
     fi
+    # The sound card (see the top of this file). `card` is what to write to service.env
+    # (empty: nothing written), `variant` the archive's suffix.
+    env_file="$HOME/.config/anyway-route/service.env"
+    patch_file="$HOME/.config/anyway-route/patch.toml"
+    had_card=$(env_card "$env_file")
+    upgrade=no
+    { [ -f "$env_file" ] || [ -f "$patch_file" ]; } && upgrade=yes
+    card_why=""
+    card_moved=no
+    card_auto=no
+    if [ -n "$card" ]; then
+      card_why="as asked (--card $card)"
+    elif [ -n "$had_card" ]; then
+      card=$had_card; card_why="kept from $env_file"
+    elif pipewire_runs; then
+      card=virtual; card_why="PipeWire is this user's sound server"; card_auto=yes
+      [ "$upgrade" = yes ] && card_moved=yes
+    elif [ "$upgrade" = no ]; then
+      card=null; card_why="PipeWire is not this user's sound server (no sound card is used; --card device plays on this machine's own)"
+    fi
+    variant=""
+    if [ "$card" = virtual ]; then
+      if ! glibc_at_least "$glibc" "$min_glibc_pipewire"; then
+        pw_missing="glibc $glibc is older than $min_glibc_pipewire, which the program with the virtual card needs"
+      elif ! has_libpipewire; then
+        pw_missing="PipeWire's library (libpipewire-0.3.so.0, 0.3.49 or later) is not installed"
+      else
+        pw_missing=""; variant="-pipewire"
+      fi
+      if [ -n "$pw_missing" ]; then
+        if [ "$card_auto" = yes ]; then
+          # Chosen here, not asked for: the card is left as it was.
+          if [ "$upgrade" = yes ]; then card=""; card_moved=no; else card=null; fi
+          card_why="$pw_missing"
+        else
+          say "Note: $pw_missing; the plain program is installed, and its --card virtual runs the null card (heard by nothing)."
+        fi
+      fi
+    fi
     ;;
   Darwin)
     # Under Rosetta, uname says x86_64 on an Apple silicon Mac.
@@ -339,7 +478,7 @@ if [ -z "$version" ]; then
 fi
 
 tag="v$version"
-archive="anyway-route-$version-$target.tar.gz"
+archive="anyway-route-$version-$target${variant:-}.tar.gz"
 base="$releases/$tag"
 
 # --- Download and check ------------------------------------------------------
@@ -351,6 +490,18 @@ trap 'exit 1' HUP INT TERM
 say "Anyway Route $version for $target"
 say "  from $base/"
 fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS" || die "could not download $base/SHA256SUMS (is $version a release with programs?)"
+if [ -n "${variant:-}" ] && ! awk -v f="$archive" '$2 == f || $2 == "*" f { found = 1 } END { exit !found }' "$tmp/SHA256SUMS"; then
+  # A release from before the -pipewire archives.
+  say "  $version has no program with the virtual card ($archive); the plain one is installed."
+  variant=""
+  archive="anyway-route-$version-$target.tar.gz"
+  if [ "$card_auto" = yes ]; then
+    # Chosen here, not asked for: an upgrade's card is left as it was, a new install has none.
+    if [ "$upgrade" = yes ]; then card=""; else card=null; fi
+    card_moved=no
+    card_why="$version has no program with the virtual card"
+  fi
+fi
 fetch "$base/$archive" "$tmp/$archive" || die "could not download $base/$archive"
 
 want=$(awk -v f="$archive" '$2 == f || $2 == "*" f { print $1; exit }' "$tmp/SHA256SUMS")
@@ -360,10 +511,11 @@ if [ "$got" != "$want" ]; then
   die "checksum mismatch for $archive: got $got, SHA256SUMS says $want. Nothing was installed."
 fi
 say "  checksum ok: $got"
+[ -n "${variant:-}" ] && say "  (the program with the virtual sound card, for PipeWire)"
 
 (cd "$tmp" && tar -xzf "$archive") || die "could not unpack $archive"
-src="$tmp/anyway-route-$version-$target"
-[ -f "$src/anyway-route" ] || die "$archive does not hold anyway-route-$version-$target/anyway-route"
+src="$tmp/anyway-route-$version-$target${variant:-}"
+[ -f "$src/anyway-route" ] || die "$archive does not hold ${src##*/}/anyway-route"
 
 # --- Install -------------------------------------------------------------------
 
@@ -469,6 +621,21 @@ if [ "$service" = yes ] && [ "$os" = Linux ]; then
   elif [ ! -f "$unit_src" ]; then
     say "This release has no service file; start it by hand with: $(shell_quote "$bin")"
   else
+    if [ -n "$card" ] && [ "$card" != "$had_card" ]; then
+      write_env_card "$env_file" "$card" || die "could not write --card $card into $env_file"
+      say "Sound card: --card $card ($card_why), written to $env_file."
+      if [ "$card_moved" = yes ]; then
+        say "  This upgrade moves the engine from this machine's sound device to its own virtual"
+        say "  card, \"Anyway Route\", among the system's outputs and inputs; the patch is kept."
+        say "  The old service.env is $env_file.bak. To keep the sound device:"
+        say "    curl -fsSL https://raw.githubusercontent.com/$repo/main/scripts/install.sh | sh -s -- --card device"
+      fi
+    elif [ -n "$card" ]; then
+      say "Sound card: --card $card ($card_why)."
+    else
+      say "Sound card: as before (no --card in $env_file: the sound device the patch names)."
+      [ -n "${card_why:-}" ] && say "  Not moved to the virtual card: $card_why."
+    fi
     mkdir -p "$unit_dir"
     # The unit names %h/.local/bin/anyway-route; put in the path installed.
     bin_escaped=$(printf '%s' "$bin" | sed 's/[&|\\]/\\&/g')
@@ -569,7 +736,11 @@ if [ "$started" = yes ]; then
     say "Its address and what it is doing: grep 'web:' ~/Library/Logs/anyway-route/output.log"
   fi
 else
-  say "Start it with: $(shell_quote "$bin")   (it prints the routing page's address)"
+  if [ "$os" = Linux ] && [ -n "${card:-}" ]; then
+    say "Start it with: $(shell_quote "$bin") run --card $card   (it prints the routing page's address)"
+  else
+    say "Start it with: $(shell_quote "$bin")   (it prints the routing page's address)"
+  fi
 fi
 say "Remove it with: curl -fsSL https://raw.githubusercontent.com/$repo/main/scripts/install.sh | sh -s -- --uninstall"
 }

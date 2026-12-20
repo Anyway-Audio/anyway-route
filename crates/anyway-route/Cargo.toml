@@ -20,6 +20,13 @@ anyway-stream-audio = "=0.1.0-beta.5"
 # Already in the lock file (cpal's); here for snd_lib_error_set_local, which keeps alsa-lib's own
 # lines off stderr when a sound device is missing (see alsa_quiet).
 alsa-sys = "=0.4.0"
+# The system's virtual sound card (feature `pipewire`): needs libpipewire-0.3 with its headers
+# (0.3.49 or newer) and libclang to build, and libpipewire-0.3 to run.
+pipewire = { version = "0.10", features = ["v0_3_49"], optional = true }
+
+[features]
+# The system's virtual sound card on Linux, through PipeWire (see src/pipewire_card.rs).
+pipewire = ["dep:pipewire"]
 
 [dev-dependencies]
 anyway-control-device = "=0.1.0-beta.1"

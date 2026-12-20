@@ -35,7 +35,9 @@ ignore = []
 allow = [
     "AGPL-3.0-or-later",               # this project's own crates, and Paradiso's and Primo Mobile's from their next releases
     "Apache-2.0",                      # and with MIT in most crates
+    "Apache-2.0 WITH LLVM-exception",  # target-lexicon, built for the build only (system-deps, feature pipewire); the exception only adds permissions
     "BSD-3-Clause",                    # a few dependencies, read against Cargo.lock by cargo-deny
+    "ISC",                             # libloading, run at build time only (bindgen loads libclang, feature pipewire); permissive, GPL-compatible
     "MIT",                             # many, alone or as one choice
     "MPL-2.0",                         # Paradiso's and Primo Mobile's crates at the versions published so far
     "Unicode-3.0",                     # unicode-ident: "(MIT OR Apache-2.0) AND Unicode-3.0"

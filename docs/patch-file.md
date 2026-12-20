@@ -256,7 +256,7 @@ are the sound device's, fixed (`anyway-route run --card device`, the default).
 
 | Field | Meaning |
 |---|---|
-| `kind` | `virtual`: the system's own virtual sound card (PipeWire on Linux), seen in the machine's sound settings. `null`: a card in the engine only, heard by nothing, for a machine with no sound at all (a headless Pi); what it is sent is silence. Set by `anyway-route run --card virtual` or `--card null`. |
+| `kind` | `virtual`: the system's own virtual sound card (PipeWire on Linux, in a build with the feature `pipewire`; see [virtual-card.md](virtual-card.md)), seen in the machine's sound settings. `null`: a card in the engine only, heard by nothing, for a machine with no sound at all (a headless Pi); what it is sent is silence. Set by `anyway-route run --card virtual` or `--card null`. |
 | `outputs` | How many outputs the card has: the first `outputs` names of the top-level `outputs`. 0 to 64, and at most the names there. |
 | `inputs` | How many inputs: the first `inputs` names of `inputs`. 0 to 64, and at most the names there. |
 

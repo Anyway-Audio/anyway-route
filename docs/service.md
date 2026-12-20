@@ -105,7 +105,11 @@ interface itself (`--interface auto`; see [running.md](running.md)).
 
 [`scripts/install.sh`](../scripts/install.sh) does all of this from a release, with the
 `setcap` line below, the firewall where firewalld runs, and lingering
-([getting-started](getting-started/linux.md)). By hand:
+([getting-started](getting-started/linux.md)). It also writes the sound card to
+`service.env`: `--card virtual` where PipeWire is the user's sound server (with the `-pipewire`
+program), `--card null` where it is not, or the `--card` it is given; it puts `--card ...` at the
+end of `ANYWAY_ROUTE_ARGS`, keeps every other option there, and keeps the file it changed as
+`service.env.bak` ([virtual-card.md](virtual-card.md)). By hand:
 
 ```sh
 install -m 0755 anyway-route ~/.local/bin/anyway-route

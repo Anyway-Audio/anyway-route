@@ -1010,7 +1010,26 @@ fn card_openers(core: &Shared, kind: CardKind) -> (SinkOpener, SourceOpener) {
 /// Said when the system's virtual card is asked for and this build has none.
 const SYSTEM_CARD_MISSING: &str = "the system's virtual sound card is not in this build (on Linux it needs the feature pipewire): the null card runs in its place, heard by nothing";
 
-/// The system's own virtual card, where this build has one.
+/// The system's own virtual card, where this build has one: on Linux with the feature
+/// `pipewire`, two PipeWire nodes named after the engine (see anyway_route::pipewire_card).
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+fn system_card_openers(
+    core: &Shared,
+    outputs: anyway_route::card::Count,
+    inputs: anyway_route::card::Count,
+) -> Option<(SinkOpener, SourceOpener)> {
+    use anyway_route::pipewire_card as pw;
+    let named = core.clone();
+    let name: pw::Name = Arc::new(move || pw::card_name(&lock(&named).patch().name));
+    Some((
+        pw::sink_opener(name.clone(), outputs),
+        pw::source_opener(name, inputs),
+    ))
+}
+
+/// The system's own virtual card, where this build has one: none in this one (on Windows and
+/// macOS the card is a driver of its own, not built here yet).
+#[cfg(not(all(target_os = "linux", feature = "pipewire")))]
 fn system_card_openers(
     _core: &Shared,
     _outputs: anyway_route::card::Count,
