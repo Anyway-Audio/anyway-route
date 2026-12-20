@@ -5,7 +5,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use anyway_stream::capture::{CaptureSource, DEFAULT_CAPTURE_DELAY_MS};
+use anyway_stream::capture::{CaptureReader, CaptureSource, DEFAULT_CAPTURE_DELAY_MS};
 use anyway_stream::clock::{ClockModel, MediaClock};
 use anyway_stream::send_session::{PacketSource, SAMPLE_RATE};
 use anyway_stream_audio::Input;
@@ -91,16 +91,21 @@ impl SoundSource for DeviceSource {
     }
 
     fn packet_source(&mut self, pick: &[u16]) -> Result<Box<dyn SendFeed>, String> {
-        let source = CaptureSource::new(
-            self.0.reader(),
-            self.0.channels(),
-            self.0.rate(),
-            pick,
-            DEFAULT_CAPTURE_DELAY_MS,
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(Box::new(Captured { source, gaps: 0 }))
+        captured(self.0.reader(), self.0.channels(), self.0.rate(), pick)
     }
+}
+
+/// A feed from a capture buffer at the default capture delay, its gaps counted: what a sound
+/// device's input gives, and the system card's inputs too.
+pub(crate) fn captured(
+    reader: CaptureReader,
+    channels: usize,
+    rate: u32,
+    pick: &[u16],
+) -> Result<Box<dyn SendFeed>, String> {
+    let source = CaptureSource::new(reader, channels, rate, pick, DEFAULT_CAPTURE_DELAY_MS)
+        .map_err(|e| e.to_string())?;
+    Ok(Box::new(Captured { source, gaps: 0 }))
 }
 
 /// The frequency of a tone source's input `port` (from 0): 1000 Hz for the first, 1500 for the

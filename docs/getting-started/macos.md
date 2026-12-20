@@ -9,7 +9,16 @@ For a Mac with Apple silicon (M1 or later). Anyway Route runs as your user while
 
 ## 1. Install Anyway Route
 
-Open **Terminal** (in Applications, Utilities), copy this line into it and press Return:
+**If you use [Homebrew](https://brew.sh)**, in Terminal:
+
+```
+brew install anyway-audio/tap/anyway-route
+brew services start anyway-route
+```
+
+It starts now and at each login. Its routing page's address: `grep 'web:' "$(brew --prefix)/var/log/anyway-route.log"`. Then go on at step 2. (Use one way of installing, not both.)
+
+**Otherwise**, open **Terminal** (in Applications, Utilities), copy this line into it and press Return:
 
 ```
 curl -fsSL https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scripts/install.sh | sh
@@ -47,13 +56,17 @@ If the page does not open, see [Troubleshooting](first-route.md#troubleshooting)
 
 Next: [Your first route](first-route.md).
 
+## No Anyway Route sound card on a Mac yet
+
+On Linux the engine can add a sound card of its own to the system. On a Mac that needs a Core Audio driver that is not written yet ([what it needs](../virtual-card.md#macos-what-the-card-needs-not-built-yet)). Until then the Mac plays through its sound output and sends from its sound input, as above.
+
 ## About the "not signed" warning
 
 The program is not yet signed by Apple. Installed with the line above it runs without a warning. If you download it by hand from the releases page instead, macOS refuses to open it; the line above is the way to install it for now.
 
 ## Update or remove
 
-- **Update:** run the install line of step 1 again.
+- **Update:** run the install line of step 1 again (Homebrew: `brew upgrade anyway-route`, then `brew services restart anyway-route`).
 - **See what it is doing:** `tail -n 40 ~/Library/Logs/anyway-route/output.log`
 - **Restart it:** `launchctl kickstart -k gui/$(id -u)/audio.anyway.route`
 - **Stop it until the next login:** `launchctl bootout gui/$(id -u)/audio.anyway.route`
@@ -62,5 +75,7 @@ The program is not yet signed by Apple. Installed with the line above it runs wi
   ```
   curl -fsSL https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scripts/install.sh | sh -s -- --uninstall
   ```
+
+  Homebrew: `brew services stop anyway-route && brew uninstall anyway-route`.
 
   Your routing is kept in `~/Library/Application Support/Anyway Route` in case you install it again.

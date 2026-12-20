@@ -105,7 +105,11 @@ interface itself (`--interface auto`; see [running.md](running.md)).
 
 [`scripts/install.sh`](../scripts/install.sh) does all of this from a release, with the
 `setcap` line below, the firewall where firewalld runs, and lingering
-([getting-started](getting-started/linux.md)). By hand:
+([getting-started](getting-started/linux.md)). It also writes the sound card to
+`service.env`: `--card virtual` where PipeWire is the user's sound server (with the `-pipewire`
+program), `--card null` where it is not, or the `--card` it is given; it puts `--card ...` at the
+end of `ANYWAY_ROUTE_ARGS`, keeps every other option there, and keeps the file it changed as
+`service.env.bak` ([virtual-card.md](virtual-card.md)). By hand:
 
 ```sh
 install -m 0755 anyway-route ~/.local/bin/anyway-route
@@ -169,7 +173,9 @@ control manager's start, stop and status calls) in the binary, which is a later 
 at logon, that runs the program from a hidden PowerShell loop which starts it again 2 s after
 it ends (a crash, or status 70), and a firewall rule for the program on private networks (one
 User Account Control prompt); see [getting-started/windows.md](getting-started/windows.md).
-Not run on a real network yet. A task at boot, before a logon, run by the system instead
+The MSI installer (from 0.1.0-alpha.3) registers the same kind of task for every user of the
+machine, from `C:\Program Files\Anyway Route`, and the firewall rules; see
+[packaging/windows.md](packaging/windows.md). Not run on a real network yet. A task at boot, before a logon, run by the system instead
 (not tested):
 
 ```powershell

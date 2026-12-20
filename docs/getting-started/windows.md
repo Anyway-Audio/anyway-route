@@ -29,6 +29,8 @@ Open the address it printed in your browser. You should see the routing page, wi
 
 Next: [Your first route](first-route.md).
 
+There is no Anyway Route sound card on Windows: `--card virtual` runs a card heard by nothing there.
+
 ## Update or remove
 
 - **Update:** run the two lines of step 1 again.

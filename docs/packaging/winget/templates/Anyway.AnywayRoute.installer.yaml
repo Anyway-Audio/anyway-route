@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+# Made by docs/packaging/winget/make-manifest.sh.
+PackageIdentifier: Anyway.AnywayRoute
+PackageVersion: @VERSION@
+InstallerType: wix
+Scope: machine
+InstallModes:
+  - interactive
+  - silent
+  - silentWithProgress
+UpgradeBehavior: install
+AppsAndFeaturesEntries:
+  - DisplayName: Anyway Route
+    Publisher: Anyway Audio
+    DisplayVersion: @MSI_VERSION@
+    UpgradeCode: '{447DFC8E-BC97-41A9-8DE1-32A7389B7514}'
+Installers:
+  - Architecture: x64
+    InstallerUrl: @URL@
+    InstallerSha256: @SHA256@
+ManifestType: installer
+ManifestVersion: 1.10.0

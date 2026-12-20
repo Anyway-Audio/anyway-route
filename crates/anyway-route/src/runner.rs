@@ -167,6 +167,8 @@ pub struct Runner {
     second_retry_ns: (i64, i64),
     sink: Option<Box<dyn Sink>>,
     open_sink: SinkOpener,
+    /// The count of outputs a virtual card was last made again for (see `reopen_device_for`).
+    remade_for: Option<usize>,
     /// Why there is no sink.
     device_error: Option<String>,
     held: BTreeMap<u32, Held>,
@@ -689,6 +691,7 @@ impl Runner {
             ),
             sink: None,
             open_sink,
+            remade_for: None,
             device_error: None,
             held: BTreeMap::new(),
             ptp: BTreeMap::new(),
@@ -1106,6 +1109,50 @@ impl Runner {
         }
         self.device_error = Some(failure.clone());
         Some(failure)
+    }
+
+    /// Lets go of the sound device and opens it again at once (a virtual card whose count of
+    /// outputs changed is made again with the new count): the sessions go on, and their feeds
+    /// are added to the new one. True when it opened.
+    /// [`Runner::reopen_device`] for a virtual card that is to have `outputs`, once for each
+    /// count asked (a card that fails to be made is not made again at every pass: the device's
+    /// own retries go on). None when it was already tried for that count.
+    pub fn reopen_device_for(&mut self, outputs: usize) -> Option<bool> {
+        if self.remade_for == Some(outputs) && self.outputs() != Some(outputs) {
+            return None;
+        }
+        self.remade_for = Some(outputs);
+        Some(self.reopen_device())
+    }
+
+    pub fn reopen_device(&mut self) -> bool {
+        self.stop_feeds();
+        self.sink = None;
+        for held in self.held.values_mut() {
+            held.feed = None;
+            held.add_pending = held.session.is_some();
+        }
+        self.open();
+        self.sink.is_some()
+    }
+
+    /// Removes every feed from the sink, waiting for their fades (at most FADE_WAIT).
+    fn stop_feeds(&mut self) {
+        for held in self.held.values_mut() {
+            if let (Some(sink), Some((feed, _))) = (self.sink.as_mut(), held.feed.take()) {
+                sink.remove(feed);
+            }
+        }
+        if let Some(sink) = self.sink.as_mut() {
+            let began = std::time::Instant::now();
+            loop {
+                sink.collect();
+                if sink.feeds() == 0 || began.elapsed() >= FADE_WAIT {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
     }
 
     /// Opens the sound device if there is none (the engine asks every RETRY_MS): true when it

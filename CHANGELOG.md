@@ -18,9 +18,75 @@ listed at its end.
   (`anyway-control-nmos` included): no git dependency is left, and deny.toml allows no git
   source. The crates are published through `publish.yml` (trusted publishing) for the first
   time. The guide's new section "From crates.io (developers)" says what a build needs.
-- **Changed:** AES70 AddPort on the transport object answers InvalidRequest (was
-  NotImplemented), as Anyway Control 0.1.0-beta.2's face does for a device without the
-  settable-ports capability (bit 17): the engine's ports follow its sound devices.
+
+### Added (a virtual sound card, its channel counts set by a person)
+
+- **`anyway-route run --card virtual`**: the engine's outputs and inputs are a virtual sound
+  card's, not a device's. Programs on the machine play into its inputs (what the engine sends)
+  and record from its outputs (what it plays); a person sets how many of each, 0 to 64 (2 and 2
+  to start), in the device view of the routing page or over AES70. On Linux it is PipeWire's
+  (the build with the `pipewire` feature); `--card null` is a card in the engine only, heard by
+  nothing, for a machine with no sound at all (a headless Pi). `--card device` (the default)
+  goes back to the sound device. The choice is kept in the patch.
+- **The Linux card in PipeWire** (`--features pipewire`): two nodes named "Anyway Route
+  (*engine name*)", an `Audio/Source` with the card's outputs and an `Audio/Sink` with its
+  inputs, 32-bit float at 48 kHz, following the graph's driver; a direction with no channels has
+  no node; a count changed makes that node again; PipeWire restarting is followed. The release
+  has a second Linux archive per processor, `...-pipewire.tar.gz`, with it (linked to
+  libpipewire 0.3.49 or later; the plain one is unchanged). See docs/virtual-card.md.
+- **Changed: `scripts/install.sh` chooses the sound card on Linux.** Where PipeWire is the
+  user's sound server it installs the `-pipewire` program and writes `--card virtual` to
+  `~/.config/anyway-route/service.env`; where it is not, `--card null` (a new install only).
+  `--card device|virtual|null` (or `ANYWAY_ROUTE_CARD`) chooses. An update of an install
+  whose `service.env` names no card moves a PipeWire desktop to `--card virtual` (said; the old
+  file kept as `service.env.bak`); `--card device` keeps the sound device. The patch is kept.
+- **Patch file version 4,** written only by a patch with a card: one table, `[card]`, with the
+  kind and the two counts. A patch without one is still written as version 3, byte for byte as
+  before. A version 3 Anyway Route refuses a version 4 file; the first version 4 save keeps the
+  version 3 bytes as `patch.toml.v3`, and `--card device` writes version 3 again (see
+  docs/patch-file.md).
+- **AES70: AddPort and DeletePort** on the transport object, with capability bit 17 (the
+  register's new `SETTABLE_PORTS`) while the engine runs a virtual card; Administer. On the
+  hardware the outputs and inputs are fixed: InvalidRequest. A channel taken away keeps its name
+  in the patch, and a route on it is kept, missing (said in the history and on the page), until
+  the channel is back.
+- **The device view** of the routing page: an engine with a virtual card has a count for its
+  Inputs and its Outputs; one on its hardware says the count, "(hardware)". A send's pick of
+  inputs is made there, one select a channel, and a new send is made there (its name, how many
+  channels, the first input).
+
+### Changed (the routing page's matrix)
+
+- **The matrix's columns are outputs only.** A send's channels are no longer Receive columns,
+  an engine's inputs are no longer Send rows, and there is no "+" column: a send appears once,
+  as its stream's Send rows, and its channels are picked in the device view. An engine that
+  sends nothing says "no sends".
+
+### Added (installers)
+
+- **A Windows installer**, `anyway-route-<version>-x86_64-pc-windows-msvc.msi`, in each
+  release: per machine into `C:\Program Files\Anyway Route`, a Start-menu link that opens the
+  routing page, a scheduled task that runs the program hidden at each user's sign-in and starts
+  it again when it ends, the firewall rules, and a clean removal from Settings, Apps (each
+  user's patch is kept). Not signed, so SmartScreen warns. winget manifests are made from a
+  release (`docs/packaging/winget/`). See `docs/packaging/windows.md`. Windows is still not
+  supported.
+- **macOS: the program carries an Info.plist** (embedded in the executable): its identity
+  `audio.anyway.route` and the reason macOS shows when it asks for Local Network access, which
+  a launchd agent needs on macOS 15 (Apple TN3179). See `docs/packaging/macos.md`.
+- **A macOS installer package**, `anyway-route-<version>-aarch64-apple-darwin.pkg`, signed
+  with a Developer ID, notarized and stapled, in a release made once the signing secrets are
+  on the repository (`docs/packaging/macos-signing.md`); the Mac program in the archive is then
+  signed and notarized too. It installs `/usr/local/bin/anyway-route` and starts the launchd
+  agent; `/usr/local/share/anyway-route/uninstall.sh` removes it.
+- **Debian packages** for amd64 and arm64, `anyway-route-<version>-<target>.deb`, in each
+  release (Debian 12 and later, Ubuntu 22.04 and later, Raspberry Pi OS 64-bit):
+  `/usr/bin/anyway-route` with its capabilities set, the user service enabled and started for
+  the person who installed it (lingering, as `install.sh` does), and a system service for a box
+  with no sound server. A signed apt repository, Anyway-Audio/apt on GitHub Pages, serves them
+  once its signing key is made (`docs/packaging/apt.md`).
+- **Homebrew**: `brew install anyway-audio/tap/anyway-route` (macOS on Apple silicon, Linux),
+  from the tap Anyway-Audio/homebrew-tap, which follows each release by itself.
 
 ### Added (every Dante device on the page)
 

@@ -80,6 +80,11 @@ with the reason, and the fixed version is published.
 
 ## Tags
 
+A release version is `MAJOR.MINOR.PATCH`, or that with `-alpha.N`, `-beta.N` or `-rc.N`
+(N at most 99, PATCH at most 64): the Windows installer's version is made from it
+([packaging/windows.md](packaging/windows.md), "Version numbers"), and the release workflow
+refuses any other shape before it builds.
+
 One annotated tag per release, on the commit released, pushed to the
 remote: `v<version>`, e.g. `v0.1.0-beta.1`. A pushed tag never moves and
 is never deleted; a mistake is fixed by a new version and a new tag. The
@@ -177,9 +182,15 @@ a native runner; packs each with `LICENSE`, `README.md`, `CHANGELOG.md`,
 (`scripts/third-party-notices.py`) and `dist/` (the service files the install
 scripts put in place); writes `SHA256SUMS`; runs `scripts/install.sh` against the
 files on Linux x86-64 and arm64 and macOS, and `scripts/install.ps1` on Windows,
-including the refusal of a changed archive; then creates the tag's GitHub release, a
+including the refusal of a changed archive; builds the Windows installer
+(`anyway-route-<version>-x86_64-pc-windows-msvc.msi`, [packaging/windows.md](packaging/windows.md)),
+installs and removes it on a Windows runner; builds the Debian packages
+(`anyway-route-<version>-<linux target>.deb`, [packaging/apt.md](packaging/apt.md)) and
+installs them from a signed repository made in the job, in Debian 12 and Raspberry Pi OS
+containers; builds the macOS package ([packaging/macos.md](packaging/macos.md)) and installs
+and removes it on a macOS runner; then creates the tag's GitHub release, a
 pre-release when the version has a pre-release part. A pull request that changes the
-workflow, an install script, the notices script or `dist/` runs the same dry run,
+workflow, an install script, the notices script, `dist/` or `packaging/` runs the same dry run,
 with no release; so does a run by hand (`workflow_dispatch`).
 
 The user's guides ([getting-started](getting-started/README.md)) fetch the install
@@ -189,10 +200,12 @@ so the scripts must be on `main` before a release is announced.
 
 Not yet:
 
-- **macOS signing and notarization.** The Mac program has only the linker's ad-hoc
-  signature. Installed by `install.sh` (curl does not quarantine it) it runs; a copy
-  downloaded with a browser is stopped by Gatekeeper. The workflow's "macOS signing"
-  step says what signing with a Developer ID and notarizing would add.
+- **macOS signing and notarization** wait for the repository's signing secrets
+  ([packaging/macos-signing.md](packaging/macos-signing.md)). With them, on a tag, the
+  workflow signs the Mac program (Developer ID, hardened runtime), builds the installer
+  package, notarizes and staples it, and releases it; without them the Mac program has only
+  the linker's ad-hoc signature (installed by `install.sh` or Homebrew it runs; a copy
+  downloaded with a browser is stopped by Gatekeeper) and no package is released.
 - **Windows** is labelled not supported in the release note and the guides.
 
 ## Trusted publishing

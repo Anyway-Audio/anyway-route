@@ -114,8 +114,8 @@ test("engines with no outputs, no inputs and no sends are still on both sides", 
   assert.deepEqual(
     v.sends.map((d) => [d.name, d.kind, d.note, d.groups.map((g) => `${g.name} ${g.detail}`)]),
     [
-      ["Pi 1 route engine", "engine", "no inputs", []],
-      ["Pi 2 route engine", "engine", "no inputs", []],
+      ["Pi 1 route engine", "engine", "no sends", []],
+      ["Pi 2 route engine", "engine", "no sends", []],
       ["192.0.2.26", "host", "", ["AVIOUSBC-2210 : 2 2 ch L24 48 kHz"]],
       ["Bench Stream", "host", "no streams", []],
     ],
