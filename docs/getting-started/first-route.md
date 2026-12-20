@@ -27,7 +27,7 @@ http://192.0.2.10:8080/
 You should see a grid, the **Routing** matrix:
 
 - along the top, under **Receive**, every **Anyway Route computer** by its name, with its outputs (its speakers or audio interface) as columns. A computer with no sound device, a Raspberry Pi with no audio interface say, has one column marked "—": it can be seen, but nothing can play on it;
-- down the side, under **Send**, every device that sends: your Dante device's AES67 flow, listed under the device's name with one row per channel, and each Anyway Route computer with its own send (one that sends nothing says "no sends"; which inputs a send carries is picked in the computer's device view, opened by its name). Every other Dante device on the network is listed by its name too; one with no AES67 flow yet says "Dante only: turn on AES67 and add a multicast flow in Dante Controller".
+- down the side, under **Send**, every device that sends: your Dante device's AES67 flow, listed under the device's name with one row per channel, and each Anyway Route computer with its own send (one that sends nothing says "no sends"; which inputs a send carries is picked in the computer's device view, opened by its name). Every other Dante device on the network is listed by its name too; one with no AES67 flow yet says "Dante only" (click it, or the name, for what to do in Dante Controller).
 
 Click any computer's name to open it: its sends, its clock, its health. A phone or a narrow window shows the same as lists: each computer's outputs, then everything that sends.
 

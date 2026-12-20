@@ -40,6 +40,16 @@ listed at its end.
   as its stream's Send rows, and its channels are picked in the device view. An engine that
   sends nothing says "no sends".
 
+### Added (installers)
+
+- **A Windows installer**, `anyway-route-<version>-x86_64-pc-windows-msvc.msi`, in each
+  release: per machine into `C:\Program Files\Anyway Route`, a Start-menu link that opens the
+  routing page, a scheduled task that runs the program hidden at each user's sign-in and starts
+  it again when it ends, the firewall rules, and a clean removal from Settings, Apps (each
+  user's patch is kept). Not signed, so SmartScreen warns. winget manifests are made from a
+  release (`docs/packaging/winget/`). See `docs/packaging/windows.md`. Windows is still not
+  supported.
+
 ### Added (every Dante device on the page)
 
 - **Every Dante device on the network is listed, by its name,** not only those sending an
@@ -50,8 +60,9 @@ listed at its end.
   its cmc `id=` as its device ID. Additive: a controller that does not know the bit sees a
   device it cannot open. The engine's history says each one found with its maker, model and
   version.
-- On the page, a Dante device with no AES67 stream says "Dante only: turn on AES67 and add a
-  multicast flow in Dante Controller"; a stream from a Dante device is under the device's name
+- On the page, a Dante device with no AES67 stream says "Dante only" (a link to its view; the
+  whole hint, "turn on AES67 and add a multicast flow in Dante Controller", is its tooltip and is
+  in the view); a stream from a Dante device is under the device's name
   (not its address); its view (read only) gives its address, name, the streams seen from it,
   and its clock when an engine follows it; in Clocks a Dante leader is named by its device.
 

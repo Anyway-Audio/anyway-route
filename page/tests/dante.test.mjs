@@ -15,6 +15,7 @@ import { readFile } from "node:fs/promises";
 import {
   CAPS,
   DANTE_ONLY,
+  DANTE_ONLY_SHORT,
   KNOWN,
   NO_AID,
   ROUTE_MODEL,
@@ -142,13 +143,19 @@ test("every Dante device found is a Send device by its name, with or without a s
     v.sends.map((d) => [d.name, d.kind, d.note, d.groups.map((g) => g.name)]),
     [
       ["Pi 1 route engine", "engine", "no sends", []],
-      ["AVIOAO2-0d0e0f", "host", DANTE_ONLY, []],
-      ["AVIOUSBC-101112", "host", DANTE_ONLY, []],
+      ["AVIOAO2-0d0e0f", "host", DANTE_ONLY_SHORT, []],
+      ["AVIOUSBC-101112", "host", DANTE_ONLY_SHORT, []],
       // The stream's sender by its Dante name, not "192.0.2.26".
       ["AVIOUSBC-2210", "host", "", ["AVIOUSBC-2210 : 2"]],
     ],
   );
   assert.equal(DANTE_ONLY, "Dante only: turn on AES67 and add a multicast flow in Dante Controller");
+  // The Send side says it short; the whole hint is the note's title (and the device view's).
+  assert.equal(DANTE_ONLY_SHORT, "Dante only");
+  assert.deepEqual(
+    v.sends.map((d) => d.noteTitle),
+    ["", DANTE_ONLY, DANTE_ONLY, ""],
+  );
   // Each opens read-only by its address.
   assert.deepEqual(
     v.sends.slice(1).map((d) => d.key),
