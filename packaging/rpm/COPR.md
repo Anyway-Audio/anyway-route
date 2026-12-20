@@ -11,8 +11,9 @@ release and EPEL 9, on x86_64 and aarch64, from this repository's spec
 (`packaging/rpm/anyway-route.spec`), and signs the repository with a key of its own for the
 project. It needs a Fedora account, which only the owner can make. The owner made the account
 `anyway-audio`, the project and the webhook (steps 1 to 4) for `anyway-route`; 0.1.0-alpha.4
-is the first release in it. Step 3b (the desktop package and its webhook) is still to do.
-None of it was done by the project's agents.
+is the first release in it. Step 3b (the desktop package and its webhook) was done for
+0.1.0-alpha.5, the first release of `anyway-route-desktop` in it (build 11565177). None of it
+was done by the project's agents.
 
 ## 1. A Fedora account
 
@@ -63,7 +64,7 @@ sound card (docs/packaging/rpm.md, "Two packages"): *Packages*, *New package*, *
 Its build needs PipeWire's headers and libclang (`pipewire-devel`, `clang-devel`), in each
 Fedora chroot and in EL9's AppStream: nothing to add to the project. It needs a webhook of its
 own (step 4): the hook in use names the package `anyway-route` at the end of its URL, so it
-builds that one only. Until this package and its hook are there, `dnf install
+builds that one only. Without this package and its hook, `dnf install
 anyway-route-desktop` from the COPR finds nothing (the release's `.rpm` files have it).
 
 ## 4. Build on each release tag
