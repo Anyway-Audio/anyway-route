@@ -66,6 +66,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
         with:
           toolchain: stable
+      - name: The system libraries the crates build against
+        # cargo publish builds each crate before uploading it; anyway-route's sound (cpal)
+        # needs ALSA's headers on Linux (0.1.0-alpha.3's first run stopped there, after
+        # anyway-route-core).
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev
       - name: Check names, order and versions
         env:
           CRATES: ${{ inputs.crates }}
@@ -113,6 +120,15 @@ jobs:
             echo "== $name"
             cargo package --list --locked --manifest-path "$manifest" >/dev/null </dev/null
           done < publish-list.txt
+      - name: Check that each listed crate builds
+        run: |
+          set -euo pipefail
+          # What cargo publish builds; catches a missing system library before the
+          # environment's approval rather than after a first crate is up.
+          while read -r name manifest; do
+            echo "== $name"
+            cargo build --locked -p "$name" </dev/null
+          done < publish-list.txt
 
   publish:
     name: Publish to crates.io
@@ -135,6 +151,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
         with:
           toolchain: stable
+      - name: The system libraries the crates build against
+        # cargo publish builds each crate before uploading it; anyway-route's sound (cpal)
+        # needs ALSA's headers on Linux (0.1.0-alpha.3's first run stopped there, after
+        # anyway-route-core).
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev
       - name: Check names, order and versions again
         env:
           CRATES: ${{ inputs.crates }}
