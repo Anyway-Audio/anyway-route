@@ -601,7 +601,9 @@ Anyway Route that does not know a new patch field would drop it at its next save
 Route. The file holds one key per label set, `streams`, `device` and `engine`, each a string; a
 key not set answers the role. It is written whole (a synced temporary file renamed over it).
 With `--read-only` a label is kept in memory only; with `--pinned` SetLabel is refused as
-locked. A file that does not read (not TOML, an unknown key, a control character or more than
+locked. A patch file that cannot be read, and so is left alone with every patch change refused,
+does not stop a label: the labels file is not the patch file, and writing it puts nothing in the
+patch file at risk. A file that does not read (not TOML, an unknown key, a control character or more than
 255 characters, larger than 16 KiB) is said in the history at start, the labels start unset,
 and the next label set replaces it.
 
