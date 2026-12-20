@@ -60,9 +60,10 @@ sound card (docs/packaging/rpm.md, "Two packages"): *Packages*, *New package*, *
   `--with desktop`).
 
 Its build needs PipeWire's headers and libclang (`pipewire-devel`, `clang-devel`), in each
-Fedora chroot and in EL9's AppStream: nothing to add to the project. The webhook below builds
-both packages on each tag. Until this package is there, `dnf install anyway-route-desktop`
-from the COPR finds nothing (the release's `.rpm` files have it).
+Fedora chroot and in EL9's AppStream: nothing to add to the project. It needs a webhook of its
+own (step 4): the hook in use names the package `anyway-route` at the end of its URL, so it
+builds that one only. Until this package and its hook are there, `dnf install
+anyway-route-desktop` from the COPR finds nothing (the release's `.rpm` files have it).
 
 ## 4. Build on each release tag
 
@@ -74,6 +75,10 @@ In GitHub, Anyway-Audio/anyway-route, *Settings*, *Webhooks*, *Add webhook*:
 - **Payload URL:** that URL. **Content type:** `application/json`.
 - **Which events:** *Let me select individual events*, then only **Branch or tag creation**
   (not *Pushes*: a build for each push to main is not wanted).
+
+A webhook URL that ends in a package's name builds that package only. For
+`anyway-route-desktop` (step 3b), add a second webhook the same way, with the same URL but
+ending in `anyway-route-desktop` in place of `anyway-route`.
 
 From then on, pushing a tag `v<version>` (docs/RELEASING.md) builds that tag in COPR for every
 chroot. Releases made before the hook: *Builds*, *New Build*, *Upload*, and give the release's
