@@ -207,16 +207,17 @@ table {
 
 .matrix .h-device th {
   top: 0;
-  height: calc(3 * var(--u));
 }
 
+/* Under the device row, as tall as its longest name: the page sets --h1 (and --h2, the block
+   row's height) once the matrix is laid out. */
 .matrix .h-block th {
-  top: calc(3 * var(--u));
+  top: var(--h1, calc(3 * var(--u)));
   height: calc(3 * var(--u));
 }
 
 .matrix .h-channel th {
-  top: calc(6 * var(--u));
+  top: calc(var(--h1, calc(3 * var(--u))) + var(--h2, calc(3 * var(--u))));
 }
 
 .matrix th.corner {
@@ -239,35 +240,35 @@ table {
 .matrix th.device {
   font-weight: 700;
   border-left: 1px solid var(--rule);
-  padding-left: 4px;
-  /* Room before the next device's rule. */
-  padding-right: var(--u);
+  padding: 4px 0 4px 3px;
+  vertical-align: bottom;
 }
 
-/* The header never widens its columns: a long name is cut short, and said whole in the title. */
+/* A device's name stands on end, as the channels' do (as in Dante Controller and Q-SYS): in
+   full over its first column, its fold under it, so it never widens its columns. Past 160 px
+   a name is cut short, and said whole in the title. */
 .matrix th.device .dh {
   display: flex;
-  align-items: baseline;
-  width: 0;
-  min-width: 100%;
-  overflow: hidden;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: calc(2 * var(--u));
+}
+
+.matrix th.device .dh .fold {
+  order: 2;
 }
 
 .matrix th.device .dh .fold-name {
-  min-width: 0;
+  order: 1;
+  margin: 0;
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  max-height: calc(20 * var(--u));
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-/* Over one column the name has no room to lose to an indent or a wide gap: what there is of it
-   stays a link to its device. */
-.matrix th.device.one {
-  padding-right: 4px;
-}
-
-.matrix th.device .dh .fold-name.alone {
-  margin-left: 0;
-  flex: 1 0 0;
+  white-space: nowrap;
+  line-height: calc(2 * var(--u));
 }
 
 /* The clip would cut a focus ring drawn outside: it is drawn inside. */

@@ -20,7 +20,7 @@
 // its address (`?engine=`), and they are started with `--allow-page` naming
 // the serving engine's page (which no DNS-SD finds for them either). Stops
 // only what it started.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -29,6 +29,25 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
 import { Peer, normalUrl, outputColKey, portsOf, sendsOf, subscriptionsOf } from "../page.mjs";
+
+// On Linux the whole test runs in a network namespace of its own (unshare: a user and a network
+// namespace, loopback only), so that nothing on this computer's networks, an engine running here
+// for real included, reaches the engines or the page: --no-announce keeps multicast DNS out, but
+// SAP announcements sent on this computer still reach a socket on loopback. Where unshare is not
+// allowed the test stops; E2E_SHARED_NETWORK=1 runs it on the shared network anyway.
+if (process.platform === "linux" && !process.env.ANYWAY_E2E_ISOLATED && process.env.E2E_SHARED_NETWORK !== "1") {
+  const up = 'ip link set lo up && ip link set lo multicast on && ip route add 224.0.0.0/4 dev lo && exec "$0" "$@"';
+  const run = spawnSync("unshare", ["--user", "--map-root-user", "--net", "sh", "-c", up, process.execPath, ...process.argv.slice(1)], {
+    stdio: "inherit",
+    env: { ...process.env, ANYWAY_E2E_ISOLATED: "1" },
+  });
+  if (run.error || run.status === null) {
+    console.error(`cannot isolate the test in a network namespace (${run.error?.message ?? run.signal}); E2E_SHARED_NETWORK=1 runs it on the shared network`);
+    process.exit(2);
+  }
+  process.exit(run.status);
+}
+const ISOLATED = Boolean(process.env.ANYWAY_E2E_ISOLATED);
 
 const CHROME = process.env.CHROME;
 const FIREFOX = process.env.FIREFOX;
@@ -184,6 +203,8 @@ async function startChrome() {
       "--no-first-run",
       "--no-default-browser-check",
       "--disable-gpu",
+      // Root in the test's own user namespace, where Chrome's sandbox cannot be set up.
+      ...(ISOLATED ? ["--no-sandbox"] : []),
       "about:blank",
     ],
     { stdio: ["ignore", "ignore", "pipe"] },
@@ -633,13 +654,30 @@ async function main() {
   await sleep(2500);
   const squares = await browser.evaluate(SQUARES);
   ok(squares.ok, `every crosspoint is square and the same size in every column (${JSON.stringify(squares)})`);
-  // A name longer than its columns is cut short, not widening them, and said whole in the title.
-  const longName = await browser.evaluate(`(() => {
-    const th = [...document.querySelectorAll('#matrix th.device')].find((t) => t.querySelector('.fold-name')?.textContent === 'Engine A');
-    const n = th.querySelector('.fold-name');
-    return { cut: n.scrollWidth > n.clientWidth, title: th.title.split('\\n')[0] };
+  // Each column device's name stands on end over its columns, in full, a link a pointer can hit
+  // (as is its fold), and the rows under the header stick below it.
+  const colHeads = await browser.evaluate(`(() => {
+    const h1 = document.querySelector('#matrix tr.h-device').getBoundingClientRect().height;
+    const blkTop = parseFloat(getComputedStyle(document.querySelector('#matrix th.blk')).top);
+    const names = [...document.querySelectorAll('#matrix th.device')].map((th) => {
+      const n = th.querySelector('.fold-name');
+      const r = n.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      const fold = th.querySelector('button.fold');
+      const f = fold?.getBoundingClientRect();
+      const foldHit = f ? fold.contains(document.elementFromPoint(f.left + f.width / 2, f.top + f.height / 2)) : null;
+      return [n.textContent, r.height > r.width, n.scrollHeight <= n.clientHeight + 1, n.contains(hit), foldHit];
+    });
+    return { names, h1: Math.round(h1), blkTop: Math.round(blkTop) };
   })()`);
-  ok(longName.cut && longName.title === "Engine A", `a long device name is cut short, whole in its title (${JSON.stringify(longName)})`);
+  ok(
+    colHeads.names.length === 3 && colHeads.names.every(([, onEnd, whole, hit, fold]) => onEnd && whole && hit && fold !== false),
+    `every column device's name is on end, whole, and a link to click; its fold too (${JSON.stringify(colHeads.names)})`,
+  );
+  ok(colHeads.h1 > 48 && colHeads.blkTop === colHeads.h1, `the rows under the names stick right below them (${JSON.stringify([colHeads.h1, colHeads.blkTop])})`);
+  // Only the test's own engines: nothing of this computer's networks is on the page.
+  const devices = await browser.evaluate(`[...document.querySelectorAll('#matrix tr.device th.rh .fold-name')].map((e) => e.textContent)`);
+  ok(same(devices, ["Engine A", "Engine B", "Engine C", "Not seen"]), `only the test's engines send (${JSON.stringify(devices)})`);
   if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-desktop.png`));
   if (SHOTS) await screenshot(browser, join(SHOTS, `square-desktop.png`));
 
@@ -967,7 +1005,7 @@ async function bareEngines(browser) {
     });
   })()`);
   // Over one column, what shows of the name is still a link a pointer can hit.
-  const oneCol = await browser.evaluate(`[...document.querySelectorAll('#matrix th.device.one a.dev')].map((a) => {
+  const oneCol = await browser.evaluate(`[...document.querySelectorAll('#matrix th.device a.dev')].filter((a) => a.closest('th').colSpan === 1).map((a) => {
     const r = a.getBoundingClientRect();
     const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
     return [a.textContent, Math.round(r.width), Math.round(r.height), a.contains(hit)];

@@ -4063,14 +4063,18 @@ function start() {
   }
 
   /**
-   * A column device's header, held to the width of its columns: a long name is cut short (the
-   * header's title says it whole) rather than widening them, so every crosspoint stays square.
+   * A column device's header: its name on end over its first column, its fold under it, so that
+   * it never widens its columns and every crosspoint stays square (a name past 160 px is cut
+   * short; the header's title says it whole).
    */
   function headName(...parts) {
     const h = el("span", "dh");
     h.append(...parts);
     return h;
   }
+
+  /** Watches the matrix's header rows' heights, for the rows that stick under them. */
+  let headSizes = null;
 
   function buildMatrix(v, columns, rowList) {
     const table = ui.matrix;
@@ -4095,7 +4099,6 @@ function start() {
       const span = d.blocks.reduce((n, b) => n + b.channels.length, 0);
       const th = el("th", "device");
       th.colSpan = fold || span === 0 ? 1 : span;
-      if (th.colSpan === 1) th.classList.add("one");
       th.scope = "colgroup";
       th.dataset.engine = d.key;
       if (span === 0) {
@@ -4139,6 +4142,17 @@ function start() {
       }
     }
     thead.append(h1, h2, h3);
+    // The rows under the device row stick below it, however tall its names make it (measured
+    // whenever the rows change size: laid out, shown again after a phone's lists, a font loaded).
+    headSizes?.disconnect();
+    if (typeof ResizeObserver === "function") {
+      headSizes = new ResizeObserver(() => {
+        table.style.setProperty("--h1", `${h1.getBoundingClientRect().height}px`);
+        table.style.setProperty("--h2", `${h2.getBoundingClientRect().height}px`);
+      });
+      headSizes.observe(h1);
+      headSizes.observe(h2);
+    }
     const tbody = el("tbody");
     const width = columns.length;
     for (const r of rowList) {
