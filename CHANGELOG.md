@@ -20,6 +20,22 @@ listed at its end.
   Nothing to do after upgrading. The speakers' playing side keeps its volume as any program's
   sound does. See docs/virtual-card.md.
 
+### Added: PTP can be left out (for the iPhone app's core)
+
+- **`PtpPolicy::Never`**, a runner option (`Runner::set_ptp_policy`): no PTP clock is ever
+  started, so no PTP socket is opened and nothing is sent to UDP 319 or 320. Every join starts
+  at once on the stream's own packets, with no wait for a lock and no line about PTP, for a
+  stream that names a PTP clock or traceable time as for any other. A send timed by PTP cannot
+  open; give the engine `SendClock::Own`. `PtpPolicy::Auto`, the default, is the engine as
+  before.
+- **`anyway-route run --ptp never`** runs the engine so (and its sends on its own clock, as
+  `--send-own-clock`); `--ptp auto` is the default. See docs/running.md.
+- **The feature `ptp`** of the anyway-route crate, on by default. Off (`default-features =
+  false`, as the phone's build has it), the code that starts a PTP clock is not compiled in and
+  `PtpPolicy::Never` is the only policy.
+- The engine builds for `aarch64-apple-ios` and `aarch64-apple-ios-sim` once the workspace is on
+  Anyway Stream 0.1.0-beta.6 (the first Stream release that builds for iOS).
+
 ### Fixed (NMOS, from a test against a real registry)
 
 - **Changed: an IS-05 Receiver enabled with transport parameters and no transport file looks
