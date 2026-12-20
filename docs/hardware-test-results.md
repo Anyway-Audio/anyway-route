@@ -2,6 +2,47 @@
 
 What has been run against real hardware, and what has not. Each entry says what was done and what was seen; nothing here is a guarantee for other networks.
 
+## 2026-12-20: NMOS against a real registry (software only, no hardware)
+
+**Setup.** One Linux machine. A rootless network namespace holding loopback and one dummy
+interface with four addresses, and no route out, so nothing reached any network (no multicast
+DNS left the machine). In it: Sony's open-source `nmos-cpp` registry (the `rhastie/nmos-cpp`
+container image, registry only, priority 10, garbage collection after 12 s), and two engines
+built from main at `4ffe11a`, `--card null`, `--nmos`, `--send-own-clock` (no PTP clock was
+needed: the sends ran on the engines' own clocks), `--send-on-wifi` (a dummy interface is not
+known to be wired), `--ptp-domain 110`. Engine A was given the registry with `--nmos-registry`;
+engine B found it by DNS-SD alone.
+
+| Check | Seen |
+|---|---|
+| Resources in the registry's Query API | Engine A's node, device, source, flow (`audio/L24`, 48 kHz, 24 bits), sender (`rtp.mcast`, `manifest_href` its transport file) and receiver ("Out 1-2"), the same instant it started; engine B's likewise |
+| Heartbeats | Both nodes held for 11 minutes (sampled every 30 s from 1 min after registration), every resource's `version` unchanged throughout, so nothing expired and nothing was registered again |
+| Stop | SIGTERM: the node gone from the Query API 0.43 s later, children first (receiver, sender, flow, source, device, node; the registry's log). SIGKILL: gone 12.4 s later, by the registry's garbage collection |
+| Registry restart | Stopped for 20 s: each engine said "did not answer" and backed off (5.3 s, then 13.1 s; 3.6, 7.9, 15.7 s). Started again: engine A "forgot this node: registering everything again" 6 s later, engine B 11 s later; every resource back, receiver subscriptions included |
+| DNS-SD | Engine B, with no `--nmos-registry`, found `_nmos-register._tcp` and registered at its start; it found the registry again after the restart |
+| IS-05 through the registry | A script acting as a controller read engine A's sender, its `manifest_href` and engine B's receiver and its device's `sr-ctrl` control from the Query API, then PATCHed B's receiver with A's SDP and `sender_id`, immediate: 200. B received at once, about 1,000 packets a second, 0 lost over 11 minutes; the registry showed B's receiver `active` with A's `sender_id` |
+| IS-05 refusals, a fresh engine | A receiver given `sender_id` and `multicast_ip` but no SDP, with nothing held: 400. A sender given a unicast `destination_ip`: 400. As before |
+
+**AMWA nmos-testing** at commit `017b7d8` (still the latest), in the same namespace. The node
+suites ran with the registry stopped, so the node used only the tool's mock registries;
+`--nmos-allow-origin '*'` as before.
+
+| Suite | Against | Pass | Fail | Other |
+|---|---|---|---|---|
+| IS-04-02 Registry APIs | the `nmos-cpp` registry, with both engines registered | 71 | 0 | Could Not Test 4 (no resources of the kinds needed), Not Implemented 1 (ancestry queries), Manual 1 |
+| IS-04-01 Node API | engine A, sending | 49 | 0 | test_20_01 now passes (a sending send's `manifest_href`). Not Implemented 11 as before: test_13, 14 (the deprecated `/target`, 501), test_19_01 (no LLDP), test_27_1 to 27_8 (BCP-004-01) |
+| IS-04-03 Node API (Peer to Peer) | engine A | 17 | 0 | |
+| IS-05-01 v1.1 and v1.2, at `4ffe11a` | engine A, sending | 57 | 4 | test_25, 27: the transport file 404 just after the activation (the send reopening). test_09_01, 29: the tool's exception on a session-level `c=` |
+| IS-05-01 v1.1 and v1.2, with the fix below | engine A, sending | 57 | 4 | test_09_01, 25, 27, 29: all four the tool's exception on a session-level `c=`. With only that line of the tool made to read the session level too (a local diagnostic copy, not a result): 61 pass, 0 fail |
+| IS-05-02 v1.1 / v1.2, with the fix | engine A, sending | 53 / 49 | 2 / 2 | test_10, 11: unicast on the multicast Sender, 400. test_07, 08 passed here because the receiver held a subscription by then (its own SDP is used); on a fresh engine they are 400 as before. Could Not Test 1 / 5 (test_13; test_13 to 17): test_10/11 leave the Sender disabled, so its transport file is 404; run one at a time with it enabled, all five pass in both versions |
+
+**Fixed from this run.** An activation that reopens a send now answers once the send has opened
+again (at most 0.5 s), so the transport file read right after it is the new one; before, it was
+404 for about 20 ms. Measured: the PATCH answered in 94 ms, the transport file 200 1 ms after.
+
+**Not done here.** A send timed by a PTP clock (the sends ran on their own clocks); a second
+machine; a controller program other than the script.
+
 ## 2026-12-19: AMWA nmos-testing, IS-04 (software only, no hardware)
 
 **Setup.** AMWA `nmos-testing` at commit `017b7d8`, non-interactive (`nmos-test.py suite`), on

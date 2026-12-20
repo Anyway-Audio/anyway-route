@@ -9,6 +9,15 @@ listed at its end.
 
 ## Unreleased
 
+### Fixed (NMOS, from a test against a real registry)
+
+- **An IS-05 activation of a Sender answers once its send has reopened**, so the transport file
+  read right after it is the new one. It answered at once, and the transport file was 404 for
+  the tens of milliseconds the send took to open again (AMWA nmos-testing IS-05-01 test_25 and
+  test_27). The answer now waits for the send to leave "opening", at most 0.5 s; a send that
+  cannot open (disabled, no network, no clock) is not waited for. A scheduled activation waits
+  the same way, off the program's main thread.
+
 ### Changed (AES70 conformance: anyway-control 0.1.0-beta.3)
 
 - **Breaking: the class IDs of AnywayDevice and AnywayEngine change once on the wire.** The

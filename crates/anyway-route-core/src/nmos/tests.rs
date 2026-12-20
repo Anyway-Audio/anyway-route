@@ -1197,6 +1197,105 @@ mod is05 {
         assert_eq!(active["master_enable"], !enabled);
     }
 
+    /// IS-05: an immediate activation answers "once the transport parameters have been
+    /// applied". A send that reopens on the activation answers when the runner has reported
+    /// its new description, so the transport file read right after is the new one, not a 404
+    /// (AMWA nmos-testing IS-05-01 test_25 and test_27, run against a real registry,
+    /// 2026-12-20).
+    #[test]
+    fn a_sender_activated_answers_once_its_send_has_reopened_with_the_new_description() {
+        use crate::send_state::{LinkKind, PtpState, SendAction, SendFine, SendReport};
+        use anyway_control_nmos::api::{Face, TransportFileAnswer};
+        use std::sync::atomic::Ordering;
+        let mut n = Node::new("txreopen", 2);
+        {
+            let mut c = lock(&n.core);
+            c.send_link(0, 1_000, LinkKind::Wired);
+            c.send_clock(0, 1_000, PtpState::Following);
+            c.send_source(0, 1_000, Some(2));
+            c.take_send_actions();
+        }
+        let tx = n.sender(0);
+        let id = lock(&n.core).patch().sends[0].id;
+        // The runner: on an open, reports it sending, with its description, 40 ms later.
+        let core = n.core.clone();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopping = stop.clone();
+        let runner = std::thread::spawn(move || {
+            while !stopping.load(Ordering::SeqCst) {
+                let acts = lock(&core).take_send_actions();
+                for a in acts {
+                    if let SendAction::Open { spec } = a {
+                        std::thread::sleep(std::time::Duration::from_millis(40));
+                        let sdp = format!(
+                            "v=0\r\ns=x\r\nc=IN IP4 {}/32\r\nt=0 0\r\nm=audio {} RTP/AVP 97\r\n",
+                            spec.group, spec.port
+                        );
+                        lock(&core).send_report(
+                            100,
+                            1_000,
+                            spec.id,
+                            SendReport {
+                                open: true,
+                                sent: 1,
+                                failed: 0,
+                                resyncs: 0,
+                                source_gaps: 0,
+                                sdp: Some(sdp),
+                                died: None,
+                                generation: spec.generation,
+                            },
+                        );
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        });
+        let (s, body) = n.call(
+            "PATCH",
+            &format!("/x-nmos/connection/v1.1/single/senders/{tx}/staged"),
+            Some(json!({"master_enable": true,
+                         "transport_params": [{"destination_ip": "239.70.2.2", "destination_port": 5012}],
+                         "activation": immediate()})),
+        );
+        assert_eq!(s, 200, "{body}");
+        let file = n.face().sender_transport_file(tx).map(|a| match a {
+            TransportFileAnswer::Sdp(b) => String::from_utf8(b).unwrap(),
+            other => panic!("{other:?}"),
+        });
+        stop.store(true, Ordering::SeqCst);
+        runner.join().unwrap();
+        let file = file.expect("the transport file right after the activation's answer");
+        assert!(file.contains("c=IN IP4 239.70.2.2/32"), "{file}");
+        assert!(file.contains("m=audio 5012 "), "{file}");
+        assert_eq!(
+            lock(&n.core).send_state(id).unwrap().fine,
+            SendFine::Sending
+        );
+    }
+
+    /// A send that cannot open (no network) is not waited for: the answer comes at once.
+    #[test]
+    fn a_sender_that_cannot_open_is_not_waited_for() {
+        let mut n = Node::new("txnowait", 2);
+        let tx = n.sender(0);
+        let t0 = std::time::Instant::now();
+        let (s, body) = n.call(
+            "PATCH",
+            &format!("/x-nmos/connection/v1.1/single/senders/{tx}/staged"),
+            Some(
+                json!({"transport_params": [{"destination_ip": "239.70.2.3"}],
+                         "activation": immediate()}),
+            ),
+        );
+        assert_eq!(s, 200, "{body}");
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(100),
+            "{:?}",
+            t0.elapsed()
+        );
+    }
+
     #[test]
     fn a_senders_leg_cannot_be_turned_off_alone() {
         let mut n = Node::new("rtpoff", 2);

@@ -120,8 +120,11 @@ Times are TAI read from the system clock.
 - `source_port` is shown as the destination port and is **not** what the stream is sent from:
   the system picks that port, and the engine does not read it yet. A value given is ignored.
 - The `transportfile` is the send's SDP while it is sending; 404 while it is not (disabled, no
-  clock yet, or reopening after a change). IS-05 lets an unconfigured Sender answer 404, and
-  IS-04 lets `manifest_href` answer 404 while the Sender is not active. Anyway Stream's
+  clock yet). An activation that reopens the send answers only once the send has opened again
+  (at most 0.5 s), as IS-05 asks of an immediate activation, so the transport file read right
+  after it is the new one; a scheduled activation waits the same way. IS-05 lets an
+  unconfigured Sender answer 404 (and a disabled one, if it keeps a transport file only while
+  transmitting), and IS-04 lets `manifest_href` answer 404 while the Sender is not active. Anyway Stream's
   description catalogue (`describe_server`, 0.1.0-beta.5) changes nothing here: it holds only
   what a send announces, from the moment it opens, so it has nothing to serve either until the
   send opens. A description made up before then would be wrong: its clock reference (the
@@ -174,3 +177,10 @@ Times are TAI read from the system clock.
   with `--nmos-allow-origin '*'` (the tool sends `Origin: null` with every request and checks the
   CORS headers: with the default, listed-origins policy it refuses to start, as designed).
   Results are in [hardware-test-results.md](hardware-test-results.md).
+- Against a real registry (2026-12-20): Sony's open-source `nmos-cpp` registry and two engines
+  in one network namespace with no route out (loopback and one dummy interface), so nothing
+  was announced on any network. Registration of every resource, heartbeats over 11 minutes,
+  unregistration at stop, registering again after the registry restarted, the registry found
+  by DNS-SD with no `--nmos-registry`, and an IS-05 connection between the two engines made
+  from what the registry's Query API listed; `nmos-testing` again with a sending send. Results
+  in [hardware-test-results.md](hardware-test-results.md).
