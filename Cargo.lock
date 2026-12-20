@@ -99,9 +99,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-control-client"
-version = "0.1.0-alpha.10"
+version = "0.1.0-beta.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6e260a29396f6e32ae6818c1c163f3cde90aa2522a394091deb183d40540310"
+checksum = "fa452f7de96022f9ddc4836b5df685d128f574ee6c8d6d7ae1e1aed472681e26"
 dependencies = [
  "anyway-control-model",
  "anyway-control-ocp1",
@@ -109,9 +109,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-control-device"
-version = "0.1.0-alpha.10"
+version = "0.1.0-beta.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a960f40d1e90442e2223fb966d31cd3f755237990df02471dafed8a8066557b"
+checksum = "e9a26e9a2c705b5de6113b4a9996b1dcf3d8ee41f195a82c8596a03d11d0ef40"
 dependencies = [
  "anyway-control-model",
  "anyway-control-ocp1",
@@ -119,9 +119,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-control-discovery"
-version = "0.1.0-alpha.10"
+version = "0.1.0-beta.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "50e2a3bdae8ea64ec0d98b4714f8b82c70de389191aede5988d418ee9508e793"
+checksum = "6f227e40e80d2027ef3ab631e7fe17e538b8fbe28d120769b354607ab87da6e3"
 dependencies = [
  "anyway-control-device",
  "anyway-control-model",
@@ -132,9 +132,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-control-face"
-version = "0.1.0-alpha.10"
+version = "0.1.0-beta.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "225564874ecbbc8d249fc15c5fd84c18ef5eb3f58c67007f952065ca61d890c6"
+checksum = "85ecb19834c47291b400d986c6b6a14fdac40163298a575b55c54ba971aafe6d"
 dependencies = [
  "anyway-control-device",
  "anyway-control-model",
@@ -142,15 +142,15 @@ dependencies = [
 
 [[package]]
 name = "anyway-control-model"
-version = "0.1.0-alpha.10"
+version = "0.1.0-beta.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bdb03244a3e8ac3671e3569ef635b9be7c16bc7fa7ab0bd988762213c652de20"
+checksum = "918e0520a05a95f3bbf3f8c37d4517938bdb89712486d98408901511db6a36be"
 
 [[package]]
 name = "anyway-control-net"
-version = "0.1.0-alpha.10"
+version = "0.1.0-beta.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "afb40fbeb8a347eddd704490db44d6871ca0734ecacaa93a44c0f95dabeb3571"
+checksum = "5c2df2f21771582f80c2b0ca6aba3f22d1f46a95f5be7639832312ad76cb58fc"
 dependencies = [
  "anyway-control-client",
  "anyway-control-device",
@@ -174,18 +174,18 @@ dependencies = [
 
 [[package]]
 name = "anyway-control-ocp1"
-version = "0.1.0-alpha.10"
+version = "0.1.0-beta.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd72db726bc3d5bd2b7982734a3e290aec2ece4df51e0f96c04a4e1a0ba76ad6"
+checksum = "8c23dd357c99d8f401723a3e33c930d2dd70a20359d61adc9295d7e2ec369270"
 dependencies = [
  "anyway-control-model",
 ]
 
 [[package]]
 name = "anyway-control-web"
-version = "0.1.0-alpha.10"
+version = "0.1.0-beta.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "539ef05969c609dc40a6989f7f228a0ff163186b8932aecb4e221676951503af"
+checksum = "d5e28a8ebfc1512e41e1e9a536730e1696f34ab26947cef328812526a69d59e0"
 dependencies = [
  "anyway-control-client",
  "wasm-bindgen",
@@ -260,9 +260,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-stream"
-version = "0.1.0-beta.4"
+version = "0.1.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "798f8f15fb807172a6e4194be7ed1d80fd8f7d7ca69fa534baa991b2cd29fb1e"
+checksum = "0284b7258e66d9f084075d5b8f3b8e10b3c884277ac8da7086e5b9263913478a"
 dependencies = [
  "anyway-dns",
  "anyway-stream-proto",
@@ -274,9 +274,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-stream-audio"
-version = "0.1.0-beta.4"
+version = "0.1.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "80eee332ee7fd4e397391d669a937efe11099476d4d1230511df97667db3357a"
+checksum = "884f89a045e5452a278fb6bc4ecbb5ba87b96efe7cd753c2b177f218cd7ce45f"
 dependencies = [
  "anyway-stream",
  "cpal",
@@ -284,9 +284,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-stream-proto"
-version = "0.1.0-beta.4"
+version = "0.1.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2d3a2c805ffba589ec0da88916d0b97e16108bdb5b5dd5ebec20328fff2c31d"
+checksum = "6b25aca202f7d8777f24954f5206050bfb1b1eb57c1b11362fb1e13d8fb26d02"
 dependencies = [
  "anyway-dns",
 ]
