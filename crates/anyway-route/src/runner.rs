@@ -1434,6 +1434,79 @@ pub(crate) mod tests {
         sender.stop();
     }
 
+    /// The cable pulled and put back on the stream's way (its packets stop and come back), on
+    /// a card that renders as the virtual card does: no step beyond the tone's own and a fade's.
+    #[test]
+    fn packets_stopping_and_coming_back_play_click_free_on_the_virtual_cards_guard() {
+        let Some(interface) = interface() else { return };
+        const FREQ: f64 = 441.0;
+        let (tx, rx) = mpsc::channel();
+        let (cut, stop) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (cutting, stopping) = (cut.clone(), stop.clone());
+        let thread = std::thread::spawn(move || {
+            let mut config = SendConfig::new("anyway-route runner unplug", 2);
+            config.destination = Some(Ipv4Addr::new(239, 69, 251, 30));
+            config.port = 5130;
+            let model = ClockModel::fixed(net::local_now_ns(), net::system_tai_ns());
+            let mut session =
+                SendSession::open(interface, config, None, model).expect("the sender opens");
+            tx.send(session.stream().clone()).unwrap();
+            let mut tone = Tone::new(FREQ, LEVEL_DB, RATE, 2);
+            while !stopping.load(Ordering::Relaxed) {
+                if cutting.load(Ordering::Relaxed) {
+                    session.drop_next_packet_for_tests();
+                }
+                session.send_next(&mut tone);
+            }
+        });
+        let stream = rx.recv().expect("the sender started");
+        let sink = TestSink::guarded(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        runner
+            .apply(&join(&stream), Some(vec![Some(0), None]))
+            .unwrap();
+        let mut card = Card::new(&sink, 2);
+        until_playing(&mut runner, &mut card);
+        let start = card.run_blocks(30).len();
+        let level = 10f32.powf(LEVEL_DB as f32 / 20.0);
+        let mut out = Card::channel(&card.out[card.out.len() - start..], 0, 2);
+        assert!(peak(&out) > 0.9 * level, "not heard: {}", peak(&out));
+        cut.store(true, Ordering::Relaxed);
+        out.extend(Card::channel(card.run_blocks(100), 0, 2));
+        assert!(
+            peak(&out[out.len() - BLOCK..]) == 0.0,
+            "sound with no packets"
+        );
+        cut.store(false, Ordering::Relaxed);
+        out.extend(Card::channel(card.run_blocks(100), 0, 2));
+        assert!(
+            peak(&out[out.len() - BLOCK..]) > 0.9 * level,
+            "not back: {}",
+            peak(&out[out.len() - BLOCK..])
+        );
+        let tone_step = level * 2.0 * (std::f32::consts::PI * FREQ as f32 / RATE as f32).sin();
+        let hold = (RATE * crate::declick::HOLD_MS / 1000) as f32;
+        let allowed = tone_step + level / hold + 1e-4;
+        let (step, at) = out
+            .windows(2)
+            .enumerate()
+            .map(|(at, pair)| ((pair[1] - pair[0]).abs(), at))
+            .fold(
+                (0.0, 0),
+                |most, step| if step.0 > most.0 { step } else { most },
+            );
+        assert!(
+            step <= allowed,
+            "a step of {step} at {at}, {allowed} allowed"
+        );
+        runner.stop_all();
+        stop.store(true, Ordering::Relaxed);
+        thread.join().unwrap();
+    }
+
     #[test]
     fn a_leave_fades_to_silence() {
         let Some(interface) = interface() else { return };
