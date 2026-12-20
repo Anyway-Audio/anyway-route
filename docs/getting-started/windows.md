@@ -17,6 +17,8 @@ For Windows 10 or 11 on a 64-bit Intel or AMD processor.
 
 It installs Anyway Route in `C:\Program Files\Anyway Route`, lets it through the Windows firewall on private networks, starts it (hidden), and starts it each time you sign in. It adds **Anyway Route** to the Start menu, which opens the routing page.
 
+(`winget install Anyway.AnywayRoute` will work once Microsoft accepts the package; it is in review.)
+
 **Or, with PowerShell** (into your own user folder, no installer):
 
 1. Open **PowerShell** (Start menu, type *PowerShell*, press Enter). Not as administrator.
