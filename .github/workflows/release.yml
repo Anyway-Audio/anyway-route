@@ -150,7 +150,11 @@ jobs:
           git -C "$src" fetch --quiet --depth 1 https://github.com/Anyway-Audio/anyway-stream "refs/tags/${tag}:refs/tags/${tag}"
           [ "$(git -C "$src" rev-parse "${tag}^{commit}")" = "$commit" ] || { echo "::error::Anyway Stream's $tag no longer names $commit"; exit 1; }
           git -C "$src" checkout --quiet "$commit"
+          # Stream's build.sh runs a plain cargo build: check first that its Cargo.lock is
+          # complete, and after that the build did not change it.
+          cargo fetch --locked --manifest-path "$src/Cargo.toml"
           (cd "$src/macos-driver" && sh build.sh)
+          git -C "$src" diff --exit-code -- Cargo.lock
           codesign --verify --strict --verbose=2 "$src/macos-driver/build/Anyway.driver"
           mkdir -p out
           # COPYFILE_DISABLE: no macOS ._ files in the archive.

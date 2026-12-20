@@ -126,9 +126,12 @@ does, and so only one of the two can run it at a time.
   (`killall coreaudiod`), which interrupts every program's sound for a moment. Its
   `uninstall.sh` removes the driver too.
 - **When it cannot be had.** A card not installed, taken by another program (an `anyway card`),
-  or of another shared-memory layout (a driver built from another Stream release: reinstall
-  the package) is said in the history, in those words, and tried again, as a missing sound
-  device is.
+  or of another shared-memory layout (a driver built from another Stream release: the history
+  says to reinstall the Anyway Route package) is said in the history, in those words, and
+  tried again, as a missing sound device is. So is a resize the card refuses (asked again each
+  second) and a card thread that stopped (the card is taken again at the next open).
+- **Real time.** The pass thread takes no lock and allocates nothing; resizing the card and
+  attaching it again after Core Audio restarts (tried every 100 ms) run on a second thread.
 
 **Not done yet.** The device is named "Anyway Card", not after the engine; its channels show
 no names; the card's outputs are not also played to the speakers (Linux's `--no-speakers`

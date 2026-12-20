@@ -31,8 +31,10 @@ the Developer ID Application certificate. The package's preinstall
 removes the driver in place (whatever build it was: one installed by hand with Stream's
 `install.sh`, say) and a legacy `Paradiso.driver`; its postinstall restarts Core Audio
 (`killall coreaudiod`: every program's sound stops for a moment) so that the new driver is
-loaded. `uninstall.sh` removes the driver when it is the package's (bundle id
-`audio.anyway.card`) and restarts Core Audio. `build-pkg.sh` without `DRIVER` makes a package
+loaded. `uninstall.sh` removes the driver when its bundle id is `audio.anyway.card` and
+restarts Core Audio. That id is also the one of a driver installed by hand from Anyway Stream
+(its `install.sh`): uninstalling Anyway Route removes that driver too, as installing it
+replaced it. `build-pkg.sh` without `DRIVER` makes a package
 that carries no driver and touches none.
 
 Its postinstall sets up and starts the launchd agent for the user signed in at the screen,
