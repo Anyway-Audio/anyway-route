@@ -592,6 +592,19 @@ async function main() {
   // 8. Clocks: one row each.
   const clocks = await browser.evaluate(`document.querySelectorAll('#clocks tbody tr.clock').length`);
   ok(clocks >= 3, `one clock row per engine (${clocks})`);
+  // No "+": five columns, no button, no row of details; the name opens the clock in full.
+  const clockRow = await browser.evaluate(`(() => {
+    const t = document.getElementById('clocks');
+    return { head: t.tHead.rows[0].cells.length, cells: [...t.tBodies[0].rows].map((r) => r.cells.length), buttons: t.querySelectorAll('button').length, details: t.querySelectorAll('tr.details').length, plus: [...t.querySelectorAll('td, th')].filter((c) => /^[+−]$/.test(c.textContent.trim())).length };
+  })()`);
+  ok(clockRow.head === 5 && clockRow.cells.every((n) => n === 5) && clockRow.buttons === 0 && clockRow.details === 0 && clockRow.plus === 0, `the clocks: five columns, no "+" and no details row (${JSON.stringify(clockRow)})`);
+  await browser.evaluate(`[...document.querySelectorAll('#clocks th.name a.dev')].find((a) => a.textContent === 'Engine A').click()`);
+  await until("Engine A's clock in its view", () =>
+    browser.evaluate(`(() => { const dt = [...document.querySelectorAll('#device dl.facts dt')].map((x) => x.textContent); return !document.getElementById('device').hidden && ['Rank', 'Quality', 'Path delay', 'Leader changes'].every((f) => dt.includes(f)); })()`),
+  );
+  ok(true, "a clock's name opens its view, with every detail (rank, quality, path delay, leader changes)");
+  await browser.evaluate(`location.hash = ''`);
+  await until("the page again", () => browser.evaluate(`!document.getElementById('overview').hidden`));
 
   // Let the state settle (on loopback two engines on their own clocks resync often), then the
   // pictures.

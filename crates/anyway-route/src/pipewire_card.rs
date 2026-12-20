@@ -17,10 +17,22 @@
 //! machine's sound card, or PipeWire's own when there is none), and PipeWire converts between
 //! the graph's rate and theirs, 48 kHz. A direction with no channels has no node.
 //!
+//! **To the speakers.** By default the outputs are also played to the default sound output, as
+//! the engine played before it had a card: PipeWire's loopback module, loaded in the outputs'
+//! own context once their node is in the graph, records the first two outputs (one, for a
+//! card of one) and plays them as a stream named `anyway_route.speakers`, which WirePlumber
+//! links to the default sink and which a person can move to another output, as any program's
+//! sound. It goes with the outputs' node (it is taken down first, so it never falls back to
+//! another source). The engine renders once; programs recording the outputs are not affected.
+//! `anyway-route run --no-speakers` leaves it out.
+//!
 //! Not the card bridge's `PwCard` (anyway-card-bridge): that card drives its graph from the
 //! network's clock through the bridge's own passes and line, which Route's engine, built on a
 //! mixer and capture buffers, does not have.
 
+use std::cell::Cell;
+use std::ffi::CString;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -124,6 +136,68 @@ fn node_props(side: Side, name: &str, channels: usize) -> pw::properties::Proper
     }
 }
 
+/// The oldest PipeWire the outputs are played to the speakers on: 0.3.64, the first with
+/// `target.object` (Debian 12 has 0.3.65).
+const SPEAKERS_SINCE: (u32, u32, u32) = (0, 3, 64);
+
+/// A PipeWire version, "1.6.12" or "0.3.65", as three numbers.
+fn version(words: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = words.trim().split('.').map(|p| {
+        p.chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
+            .parse::<u32>()
+            .ok()
+    });
+    let major = parts.next()??;
+    let minor = parts.next().flatten().unwrap_or(0);
+    let micro = parts.next().flatten().unwrap_or(0);
+    Some((major, minor, micro))
+}
+
+/// The name of the loopback's stream that plays the outputs to the speakers.
+pub const SPEAKERS_NODE: &str = "anyway_route.speakers";
+
+/// `words` as a string of SPA JSON (PipeWire's module arguments), quoted and escaped.
+fn spa_string(words: &str) -> String {
+    let mut out = String::with_capacity(words.len() + 2);
+    out.push('"');
+    for c in words.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The arguments of PipeWire's loopback module that plays a card of `channels` outputs, named
+/// `name`, to the default sound output: its first two outputs as left and right (its one as
+/// mono). The capture side takes only the card's outputs node, and is never moved to another
+/// source (not at first, not when the node goes).
+fn speakers_args(name: &str, channels: usize) -> String {
+    let (capture, playback) = match channels {
+        1 => ("[ MONO ]", "[ MONO ]"),
+        2 => ("[ FL FR ]", "[ FL FR ]"),
+        _ => ("[ AUX0 AUX1 ]", "[ FL FR ]"),
+    };
+    let wide = channels.min(2);
+    let description = spa_string(&format!("{name} to speakers"));
+    format!(
+        "{{ node.description = {description} \
+           capture.props = {{ node.name = \"anyway_route.speakers.capture\" \
+             target.object = \"anyway_route.outputs\" node.target = \"anyway_route.outputs\" \
+             node.dont-reconnect = true \
+             node.dont-fallback = true node.dont-move = true stream.dont-remix = true \
+             audio.channels = {wide} audio.position = {capture} }} \
+           playback.props = {{ node.name = \"{SPEAKERS_NODE}\" media.role = \"Music\" \
+             audio.channels = {wide} audio.position = {playback} }} }}"
+    )
+}
+
 /// The node's format: 32-bit float at [`RATE`], `channels` wide (front left and right for two,
 /// mono for one, auxiliary channels otherwise).
 fn format_pod(channels: usize) -> Result<Vec<u8>, String> {
@@ -160,13 +234,19 @@ fn position(channels: usize, index: usize) -> u32 {
 }
 
 /// Starts a node's thread, and waits until the node is made (or not).
-fn start(side: Side, name: &str, channels: usize, work: Work) -> Result<Node, String> {
+fn start(
+    side: Side,
+    name: &str,
+    channels: usize,
+    work: Work,
+    speakers: Option<String>,
+) -> Result<Node, String> {
     let trouble = Arc::new(Trouble::default());
     let (made_tx, made_rx) = std::sync::mpsc::channel::<Result<pw::channel::Sender<()>, String>>();
     let (name, kept) = (name.to_string(), trouble.clone());
     let thread = std::thread::Builder::new()
         .name("anyway-pipewire-card".into())
-        .spawn(move || run(side, &name, channels, work, kept, made_tx))
+        .spawn(move || run(side, &name, channels, work, speakers, kept, made_tx))
         .map_err(|e| format!("the card's thread could not be started: {e}"))?;
     match made_rx.recv_timeout(MADE_WAIT) {
         Ok(Ok(quit)) => Ok(Node {
@@ -183,12 +263,15 @@ fn start(side: Side, name: &str, channels: usize, work: Work) -> Result<Node, St
 }
 
 /// The node's thread: makes the stream, runs PipeWire's loop until told to quit, then takes the
-/// stream down (disconnected, its listener dropped, then the stream).
+/// stream down (the loopback to the speakers first, if any; then the stream disconnected, its
+/// listener dropped, then the stream). `speakers`: the loopback module's arguments, loaded once
+/// the node is in the graph.
 fn run(
     side: Side,
     name: &str,
     channels: usize,
     work: Work,
+    speakers: Option<String>,
     trouble: Arc<Trouble>,
     made: std::sync::mpsc::Sender<Result<pw::channel::Sender<()>, String>>,
 ) {
@@ -230,12 +313,20 @@ fn run(
     let failed = trouble.clone();
     let quitting = Arc::new(AtomicBool::new(false));
     let leaving = quitting.clone();
+    // The loopback to the speakers is loaded from the loop, not from the stream's callback,
+    // once the node is in the graph (so that its capture side finds it at once).
+    let (load_tx, load_rx) = pw::channel::channel::<()>();
+    let mut to_load = speakers.is_some();
     let listener = stream
         .add_local_listener_with_user_data(())
         .state_changed(move |_, _, _, state| match state {
             pw::stream::StreamState::Error(words) => failed.set(format!("PipeWire: {words}")),
             pw::stream::StreamState::Unconnected if !quitting.load(Ordering::Relaxed) => {
                 failed.set("PipeWire took the card's node away".into())
+            }
+            pw::stream::StreamState::Paused | pw::stream::StreamState::Streaming if to_load => {
+                to_load = false;
+                let _ = load_tx.send(());
             }
             _ => {}
         })
@@ -325,14 +416,87 @@ fn run(
     let (quit_tx, quit_rx) = pw::channel::channel::<()>();
     let stopper = mainloop.clone();
     let _attached = quit_rx.attach(mainloop.loop_(), move |()| stopper.quit());
+    let loopback = Rc::new(Loopback::default());
+    let loaded = loopback.clone();
+    let in_context = context.clone();
+    let _speakers = load_rx.attach(mainloop.loop_(), move |()| {
+        if let Some(args) = &speakers {
+            if let Err(why) = loaded.load(&in_context, args) {
+                eprintln!("the card's outputs are not played to the speakers: {why}");
+            }
+        }
+    });
     if made.send(Ok(quit_tx)).is_err() {
         return;
     }
     mainloop.run();
+    loopback.unload();
     leaving.store(true, Ordering::Relaxed);
     let _ = stream.disconnect();
     drop(listener);
     drop(stream);
+}
+
+/// PipeWire's loopback module, loaded in a node's context to play the outputs to the speakers.
+#[derive(Default)]
+struct Loopback(Cell<Option<std::ptr::NonNull<pw::sys::pw_impl_module>>>);
+
+impl Loopback {
+    /// Loads `libpipewire-module-loopback` with `args` in `context` (as `pw-loopback` does).
+    /// Not on a PipeWire older than [`SPEAKERS_SINCE`], whose session managers may not keep
+    /// the capture side on the card (`target.object`, `node.dont-fallback`), and could play
+    /// the default source (a microphone) instead.
+    fn load(&self, context: &pw::context::ContextRc, args: &str) -> Result<(), String> {
+        self.unload();
+        // SAFETY: pw_get_library_version returns a static NUL-terminated string (or null,
+        // checked), which is copied at once.
+        let running = unsafe {
+            let v = pw::sys::pw_get_library_version();
+            (!v.is_null()).then(|| std::ffi::CStr::from_ptr(v).to_string_lossy().into_owned())
+        };
+        let (major, minor, micro) = SPEAKERS_SINCE;
+        match running.as_deref().and_then(version) {
+            Some(v) if v >= SPEAKERS_SINCE => {}
+            _ => {
+                return Err(format!(
+                    "PipeWire {} is older than {major}.{minor}.{micro}, which this needs",
+                    running.as_deref().unwrap_or("of an unknown version")
+                ))
+            }
+        }
+        let name = c"libpipewire-module-loopback";
+        let args = CString::new(args).map_err(|_| "its arguments hold a NUL".to_string())?;
+        // SAFETY: the context is alive (held by the caller) and on this thread, the only one
+        // that uses it; both strings are NUL-terminated and outlive the call, which copies
+        // them; no properties are given (null is allowed).
+        let module = unsafe {
+            pw::sys::pw_context_load_module(
+                context.as_raw_ptr(),
+                name.as_ptr(),
+                args.as_ptr(),
+                std::ptr::null_mut(),
+            )
+        };
+        match std::ptr::NonNull::new(module) {
+            Some(m) => {
+                self.0.set(Some(m));
+                Ok(())
+            }
+            None => Err(format!(
+                "PipeWire's loopback module could not be loaded ({})",
+                std::io::Error::last_os_error()
+            )),
+        }
+    }
+
+    /// Takes the loopback down, if loaded.
+    fn unload(&self) {
+        if let Some(m) = self.0.take() {
+            // SAFETY: `m` was returned by pw_context_load_module on this thread's context, which
+            // is still alive, and is destroyed once (taken out of the cell).
+            unsafe { pw::sys::pw_impl_module_destroy(m.as_ptr()) };
+        }
+    }
 }
 
 /// The engine's outputs on PipeWire: the mixer, rendered in the `Audio/Source` node.
@@ -347,15 +511,17 @@ pub struct PwSink {
 }
 
 impl PwSink {
-    /// Makes the node, `channels` wide; with none, no sink ([`NO_OUTPUTS`]).
-    pub fn open(name: &str, channels: usize) -> Result<PwSink, String> {
+    /// Makes the node, `channels` wide; with none, no sink ([`NO_OUTPUTS`]). With `speakers`,
+    /// its outputs are also played to the default sound output (see the module's text).
+    pub fn open(name: &str, channels: usize, speakers: bool) -> Result<PwSink, String> {
         if channels == 0 {
             return Err(NO_OUTPUTS.to_string());
         }
         let (commands, command_rx) = sync_channel(CHANNEL_CAPACITY);
         let (retired_tx, retired) = sync_channel(CHANNEL_CAPACITY);
         let mixer = Box::new(Mixer::new(channels, RATE, command_rx, retired_tx));
-        let node = start(Side::Outputs, name, channels, Work::Render(mixer))?;
+        let speakers = speakers.then(|| speakers_args(name, channels));
+        let node = start(Side::Outputs, name, channels, Work::Render(mixer), speakers)?;
         Ok(PwSink {
             commands,
             retired,
@@ -444,7 +610,7 @@ impl PwSource {
             });
         }
         let (writer, reader) = capture::buffer(channels, RATE, CAPTURE_FRAMES);
-        let node = start(Side::Inputs, name, channels, Work::Capture(writer))?;
+        let node = start(Side::Inputs, name, channels, Work::Capture(writer), None)?;
         Ok(PwSource {
             reader: Some(reader),
             channels,
@@ -479,12 +645,13 @@ pub fn card_name(engine: &str) -> String {
     }
 }
 
-/// Opens the card's outputs on PipeWire, as many as `count` says at each open.
+/// Opens the card's outputs on PipeWire, as many as `count` says at each open, and with
+/// `speakers` plays them to the default sound output too.
 /// With none there is no node and no sink ([`NO_OUTPUTS`]), as with the null card.
-pub fn sink_opener(name: Name, count: Count) -> SinkOpener {
+pub fn sink_opener(name: Name, count: Count, speakers: bool) -> SinkOpener {
     Box::new(move || match count() {
         0 => Err(NO_OUTPUTS.to_string()),
-        n => PwSink::open(&name(), n).map(|s| Box::new(s) as Box<dyn Sink>),
+        n => PwSink::open(&name(), n, speakers).map(|s| Box::new(s) as Box<dyn Sink>),
     })
 }
 
@@ -515,14 +682,78 @@ mod tests {
     #[test]
     fn a_card_with_no_channels_makes_no_node_and_needs_no_pipewire() {
         assert_eq!(
-            PwSink::open("Anyway Route", 0).err().as_deref(),
+            PwSink::open("Anyway Route", 0, true).err().as_deref(),
             Some(NO_OUTPUTS)
         );
         let none: Count = Arc::new(|| 0);
         let name: Name = Arc::new(|| "Anyway Route".to_string());
-        assert_eq!(sink_opener(name, none)().err().as_deref(), Some(NO_OUTPUTS));
+        assert_eq!(
+            sink_opener(name, none, true)().err().as_deref(),
+            Some(NO_OUTPUTS)
+        );
         let mut source = PwSource::open("Anyway Route", 0).unwrap();
         assert_eq!(source.channels(), 0);
         assert!(source.packet_source(&[0]).is_err());
+    }
+
+    #[test]
+    fn the_speakers_take_the_first_two_outputs_and_only_the_card() {
+        let two = speakers_args("Anyway Route (fedora)", 2);
+        assert!(
+            two.contains("node.description = \"Anyway Route (fedora) to speakers\""),
+            "{two}"
+        );
+        assert!(
+            two.contains("target.object = \"anyway_route.outputs\""),
+            "{two}"
+        );
+        assert!(two.contains("node.dont-reconnect = true"), "{two}");
+        assert!(two.contains("node.dont-fallback = true"), "{two}");
+        assert!(
+            two.contains(&format!("node.name = \"{SPEAKERS_NODE}\"")),
+            "{two}"
+        );
+        assert_eq!(
+            two.matches("audio.channels = 2 audio.position = [ FL FR ]")
+                .count(),
+            2,
+            "{two}"
+        );
+        let one = speakers_args("x", 1);
+        assert_eq!(
+            one.matches("audio.channels = 1 audio.position = [ MONO ]")
+                .count(),
+            2,
+            "{one}"
+        );
+        let eight = speakers_args("x", 8);
+        assert!(
+            eight.contains("audio.channels = 2 audio.position = [ AUX0 AUX1 ]"),
+            "{eight}"
+        );
+        assert!(
+            eight.contains("audio.channels = 2 audio.position = [ FL FR ]"),
+            "{eight}"
+        );
+    }
+
+    #[test]
+    fn the_speakers_need_pipewire_0_3_64_or_later() {
+        assert_eq!(version("1.6.12"), Some((1, 6, 12)));
+        assert_eq!(version("0.3.65"), Some((0, 3, 65)));
+        assert_eq!(version("1.0"), Some((1, 0, 0)));
+        assert_eq!(version("x"), None);
+        assert!(version("0.3.63").unwrap() < SPEAKERS_SINCE);
+        assert!(version("0.3.64").unwrap() >= SPEAKERS_SINCE);
+        assert!(version("1.0.0").unwrap() >= SPEAKERS_SINCE);
+    }
+
+    #[test]
+    fn an_engine_name_cannot_break_out_of_the_loopback_arguments() {
+        assert_eq!(spa_string(r#"a "b" \ c"#), r#""a \"b\" \\ c""#);
+        assert_eq!(spa_string("a\nb"), r#""a\u000ab""#);
+        let args = speakers_args(r#"x" capture.props = { target.object = "mic" } y = ""#, 2);
+        assert_eq!(args.matches("target.object = \"").count(), 1, "{args}");
+        assert!(args.contains(r#"target.object = \"mic\""#), "{args}");
     }
 }
