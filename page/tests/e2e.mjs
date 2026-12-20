@@ -885,6 +885,20 @@ async function bareEngines(browser) {
     await browser.evaluate(`document.querySelectorAll('#matrix button.x[data-col^="e:"]').length === 0`),
     "desktop: no crosspoint under an engine with no outputs and no sends",
   );
+  // Each Receive name stays inside its own header, short of the next device's rule.
+  const heads = await browser.evaluate(`(() => {
+    const ths = [...document.querySelectorAll('#matrix th.device')];
+    return ths.map((th, i) => {
+      const n = th.querySelector('.fold-name').getBoundingClientRect();
+      const t = th.getBoundingClientRect();
+      const next = ths[i + 1] ? ths[i + 1].querySelector('.fold-name').getBoundingClientRect().left : Infinity;
+      return [th.querySelector('.fold-name').textContent, Math.round(t.right - n.right), n.right < next];
+    });
+  })()`);
+  ok(
+    heads.length === 3 && heads.every(([, room, apart]) => room >= 4 && apart),
+    `desktop: every Receive name fits its column, with room before the next rule (${JSON.stringify(heads)})`,
+  );
   await until("both bare clocks idle", () =>
     browser.evaluate(`(() => {
       const rows = [...document.querySelectorAll('#clocks tr.clock')].map((tr) => [tr.querySelector('th').textContent, tr.querySelector('td.state').textContent]);

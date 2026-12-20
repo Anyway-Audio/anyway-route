@@ -240,6 +240,8 @@ table {
   font-weight: 700;
   border-left: 1px solid var(--rule);
   padding-left: 4px;
+  /* Room before the next device's rule: a name wider than its columns widens them. */
+  padding-right: var(--u);
 }
 
 .matrix th.device.lost .fold-name {
