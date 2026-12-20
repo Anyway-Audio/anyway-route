@@ -11,8 +11,9 @@ release and EPEL 9, on x86_64 and aarch64, from this repository's spec
 (`packaging/rpm/anyway-route.spec`), and signs the repository with a key of its own for the
 project. It needs a Fedora account, which only the owner can make. The owner made the account
 `anyway-audio`, the project and the webhook (steps 1 to 4) for `anyway-route`; 0.1.0-alpha.4
-is the first release in it. Step 3b (the desktop package and its webhook) is still to do.
-None of it was done by the project's agents.
+is the first release in it. Step 3b (the desktop package and its webhook) was done for
+0.1.0-alpha.5, the first release of `anyway-route-desktop` in it (build 11565177). None of it
+was done by the project's agents.
 
 ## 1. A Fedora account
 
@@ -63,7 +64,7 @@ sound card (docs/packaging/rpm.md, "Two packages"): *Packages*, *New package*, *
 Its build needs PipeWire's headers and libclang (`pipewire-devel`, `clang-devel`), in each
 Fedora chroot and in EL9's AppStream: nothing to add to the project. It needs a webhook of its
 own (step 4): the hook in use names the package `anyway-route` at the end of its URL, so it
-builds that one only. Until this package and its hook are there, `dnf install
+builds that one only. Without this package and its hook, `dnf install
 anyway-route-desktop` from the COPR finds nothing (the release's `.rpm` files have it).
 
 ## 4. Build on each release tag
@@ -86,6 +87,24 @@ In GitHub, Anyway-Audio/anyway-route, *Settings*, *Webhooks*, *Add webhook*:
 A webhook URL that ends in a package's name builds that package only. For
 `anyway-route-desktop` (step 3b), add a second webhook the same way, with the same URL but
 ending in `anyway-route-desktop` in place of `anyway-route`.
+
+**Every tag builds, not only release tags.** A webhook URL that names the package makes COPR
+take any tag as that package's (`_tag_belongs_to_package`): it has no tag filter, and its
+documentation names none (read 2026-12-20). *Committish* and *Subdirectory* filter only push events
+(`commits_belong_to_package`), which this hook does not send, not a tag's creation. A branch's creation builds nothing (its
+event has no commits). So **push no tag but `v<version>` to this repository.** A tag that is
+not a release builds both packages from the commit it names, with the version that commit's
+`Cargo.toml` carries, so the same N-V-R as the release before it, from what may be other
+sources; the later build is the one COPR's repository serves. This happened once: the tag `cla-v0.2`
+(pushed after 0.1.0-alpha.5, on a commit of legal files only) built 11565199 and 11565200, and
+Fedora's chroots of the COPR then served `0.1.0~alpha.5-1` from those builds (EPEL 9's
+failed, so EPEL 9 still serves 11565176 and 11565177). The RPMs were byte-identical to the
+tag's this time, since the change touched no packaged file; a tag on a commit that changes
+sources would not be. Versions of documents such as the CLA
+are named in the documents, or tagged in a repository with no COPR hook. If COPR one day
+filters tags, or if the hooks give way to a step in the release workflow that calls COPR's
+*custom webhook* only for `v*` tags (its URL then a repository secret), this rule can go. (A URL without the package's name would
+filter tags, by `<name>-<version>`, but our tags are `v<version>`: see above.)
 
 From then on, pushing a tag `v<version>` (docs/RELEASING.md) builds that tag in COPR for every
 chroot. Releases made before the hook: *Builds*, *New Build*, *Upload*, and give the release's
