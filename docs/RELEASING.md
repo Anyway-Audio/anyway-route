@@ -164,6 +164,38 @@ prompts for it, or it is `CARGO_REGISTRY_TOKEN` in the owner's own shell).
 5. Do not revoke the token before the trusted publishers below are set
    up and the first later publish has been made through the workflow.
 
+## Programs (the GitHub release)
+
+A release's prebuilt programs are made by `.github/workflows/release.yml`, on the
+pushed tag `v<version>`, independently of crates.io (so a release can have programs
+before or without the crates). It checks the tag against the workspace version,
+builds `anyway-route` (`-p anyway-route-cli`, `--locked`) for
+`x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` (on Ubuntu 22.04, so glibc
+2.35 or later: Debian 12, Raspberry Pi OS 64-bit, Ubuntu 22.04, current Fedora),
+`aarch64-apple-darwin` and `x86_64-pc-windows-msvc` (the C runtime linked in), each on
+a native runner; packs each with `LICENSE`, `README.md`, `CHANGELOG.md`,
+`COMMERCIAL.md`, `TRADEMARKS.md`, `THIRD-PARTY-NOTICES.txt`
+(`scripts/third-party-notices.py`) and `dist/` (the service files the install
+scripts put in place); writes `SHA256SUMS`; runs `scripts/install.sh` against the
+files on Linux x86-64 and arm64 and macOS, and `scripts/install.ps1` on Windows,
+including the refusal of a changed archive; then creates the tag's GitHub release, a
+pre-release when the version has a pre-release part. A pull request that changes the
+workflow, an install script, the notices script or `dist/` runs the same dry run,
+with no release; so does a run by hand (`workflow_dispatch`).
+
+The user's guides ([getting-started](getting-started/README.md)) fetch the install
+scripts from `main`
+(`https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scripts/install.sh`),
+so the scripts must be on `main` before the first release is announced.
+
+Not yet:
+
+- **macOS signing and notarization.** The Mac program has only the linker's ad-hoc
+  signature. Installed by `install.sh` (curl does not quarantine it) it runs; a copy
+  downloaded with a browser is stopped by Gatekeeper. The workflow's "macOS signing"
+  step says what signing with a Developer ID and notarizing would add.
+- **Windows** is labelled not supported in the release note and the guides.
+
 ## Trusted publishing
 
 crates.io trusted publishing (GitHub OIDC) is per crate and cannot create
