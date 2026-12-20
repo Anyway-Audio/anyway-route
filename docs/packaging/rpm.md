@@ -180,6 +180,12 @@ the service off: do step 1, then `systemctl --user daemon-reload && systemctl --
   set-up (its bootstrap image could not be fetched; the spec never ran). In clean containers,
   `dnf copr enable anyway-audio/anyway-route` then `dnf install anyway-route` installed
   `0.1.0~alpha.4-1.fc45` on Fedora 45 and `0.1.0~alpha.4-1.el9` on AlmaLinux 9 (x86_64).
+- The COPR builds of 0.1.0-alpha.5 (builds 11565176, `anyway-route`, and 11565177,
+  `anyway-route-desktop`): Fedora 43, 44, 45 and ELN, and EPEL 9, on x86_64 and aarch64, all
+  succeeded. In clean containers (x86_64), `dnf copr enable anyway-audio/anyway-route` then
+  `dnf install` of each package installed `0.1.0~alpha.5-1.fc45` on Fedora 45 and
+  `0.1.0~alpha.5-1.el9` on AlmaLinux 9, `anyway-route --version` said `0.1.0-alpha.5`, and
+  installing the other package (`--allowerasing`) replaced it. The program carries file
+  capabilities, so a rootless container runs it only with `--cap-add=SYS_NICE`.
 - Not tested: a real Fedora desktop (the owner's switch, above, is the first), an upgrade from
-  one package to the next, SELinux enforcing on a host, the COPR builds of
-  `anyway-route-desktop` (the COPR package is the owner's step, packaging/rpm/COPR.md).
+  one package to the next, SELinux enforcing on a host.
