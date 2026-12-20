@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Chase Fiore
 
-# Anyway Route's Debian prerm: on removal, stops and disables the user service for every user
-# whose systemd manager is running, and the system service if it was enabled. On an upgrade
-# nothing is stopped here; the postinst of the new version restarts the installer's service.
+# Anyway Route's Debian prerm, for anyway-route and anyway-route-desktop: on removal, stops and
+# disables the user service for every user whose systemd manager is running, and the system
+# service if it was enabled (/usr/lib/anyway-route/package-setup remove). Not when the other
+# package takes this one's place ("remove in-favour"): its postinst starts the services again.
+# On an upgrade nothing is stopped here; the postinst of the new version restarts them.
 # Each user's patch (~/.config/anyway-route) and lingering are left as they are.
 
 set -e
@@ -12,16 +14,6 @@ case "$1" in
   remove | purge) ;;
   *) exit 0 ;;
 esac
-command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] || exit 0
-
-for dir in /run/user/*; do
-  [ -S "$dir/systemd/private" ] || continue
-  uid=$(basename "$dir")
-  user=$(getent passwd "$uid" | cut -d: -f1)
-  [ -n "$user" ] || continue
-  # Through the user's manager's private socket (no D-Bus session bus needed).
-  runuser -u "$user" -- env XDG_RUNTIME_DIR="$dir" systemctl --user disable --now anyway-route.service >/dev/null 2>&1 || true
-done
-# Users not running now keep a link to the removed unit, which systemd ignores.
-systemctl disable --now anyway-route.service >/dev/null 2>&1 || true
+[ "${2:-}" = in-favour ] && exit 0
+sh /usr/lib/anyway-route/package-setup remove "${DPKG_MAINTSCRIPT_PACKAGE:-anyway-route}" || true
 exit 0

@@ -1,0 +1,265 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
+
+# What Anyway Route's Linux packages do when they are installed, upgraded and removed: the
+# .deb and the .rpm, `anyway-route` (the plain program) and `anyway-route-desktop` (built with
+# the virtual sound card, PipeWire). Installed as /usr/lib/anyway-route/package-setup and run
+# by the packages' scripts (packaging/debian/postinst and prerm, the spec's %posttrans and
+# %preun); docs/packaging/apt.md and rpm.md say what each step is for.
+#
+#   package-setup configure first|upgrade PACKAGE DOC   (as root)
+#     first: for the person who installed through sudo (SUDO_USER), unless the system service
+#     is enabled: with -desktop, the sound card written to their service.env (below); then
+#     lingering, and the user service enabled and started. Every other running user service
+#     is started again (another package of Anyway Route may have been replaced). upgrade: the
+#     system service and every running user service started again; nothing new enabled.
+#     Both: a warning for each install made by scripts/install.sh still in a home folder,
+#     where the page is, and the firewall. DOC is the package's README.Fedora or
+#     README.Debian.
+#   package-setup remove PACKAGE                         (as root)
+#     The user service of every user whose systemd manager runs, and the system service,
+#     stopped and disabled, unless another package of Anyway Route takes this one's place in
+#     the same transaction (its marker, /usr/lib/anyway-route/package-*, is there).
+#   package-setup user-card                              (as the user; used by configure)
+#
+# The sound card (-desktop only), as scripts/install.sh chooses it: a --card already in
+# ~/.config/anyway-route/service.env is kept; else --card virtual where PipeWire is that
+# user's sound server (its socket in /run/user/<uid>, and no PulseAudio of theirs running),
+# else --card null. The plain package writes no card (the sound device, --card device).
+#
+# Through each user's own systemd manager's socket: no D-Bus session bus is needed.
+
+set -u
+lib=/usr/lib/anyway-route
+
+user_cmd() {
+  u=$1; shift
+  runuser -u "$u" -- env XDG_RUNTIME_DIR="/run/user/$(id -u "$u")" systemctl --user "$@" 2>/dev/null
+}
+
+have_systemd() { command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; }
+
+# The users whose own systemd manager runs, one per line.
+running_users() {
+  for dir in /run/user/*; do
+    [ -S "$dir/systemd/private" ] || continue
+    getent passwd "$(basename "$dir")" | cut -d: -f1
+  done
+}
+
+home_of() { getent passwd "$1" | cut -d: -f6; }
+
+# Status 0 when $1 (a user) still has an install of scripts/install.sh: its program or its
+# user unit, which hides the package's (~/.config/systemd/user comes first).
+has_script_install() {
+  h=$(home_of "$1")
+  [ -n "$h" ] || return 1
+  [ -e "$h/.local/bin/anyway-route" ] || [ -e "$h/.config/systemd/user/anyway-route.service" ]
+}
+
+warn_script_install() {
+  h=$(home_of "$1")
+  echo ""
+  echo "anyway-route: WARNING: $1 still has Anyway Route installed by the install line"
+  echo "  (scripts/install.sh), beside this package:"
+  [ -e "$h/.local/bin/anyway-route" ] && echo "    $h/.local/bin/anyway-route"
+  [ -e "$h/.config/systemd/user/anyway-route.service" ] && echo "    $h/.config/systemd/user/anyway-route.service  (hides the package's service)"
+  echo "  Two engines on one computer fight over the same ports. As $1, remove that install"
+  echo "  (the patch, ~/.config/anyway-route, is kept), then start the package's service:"
+  echo "    curl -fsSL https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scripts/install.sh | sh -s -- --uninstall"
+  echo "    systemctl --user daemon-reload && systemctl --user enable --now anyway-route"
+}
+
+pipewire_runs_for() {
+  [ -S "/run/user/$1/pipewire-0" ] || return 1
+  if command -v pgrep >/dev/null 2>&1 && pgrep -u "$1" -x pulseaudio >/dev/null 2>&1; then
+    return 1
+  fi
+  return 0
+}
+
+# --- As the user: the card in service.env (as scripts/install.sh's env_card and write_env_card).
+
+env_card() {
+  [ -f "$1" ] || return 0
+  sed -n 's/^ANYWAY_ROUTE_ARGS=//p' "$1" | tail -n 1 | tr -d '"' | tr ' ' '\n' \
+    | awk 'p { print; exit } /^--card=/ { sub(/^--card=/, ""); print; exit } $0 == "--card" { p = 1 }'
+}
+
+write_env_card() {
+  mkdir -p "$(dirname "$1")" || return 1
+  if [ -f "$1" ]; then cp -p "$1" "$1.bak" || return 1; fi
+  if [ -f "$1" ] && grep -q '^ANYWAY_ROUTE_ARGS=' "$1"; then
+    awk -v c="$2" '
+      /^ANYWAY_ROUTE_ARGS=/ {
+        v = substr($0, 19); q = ""
+        if (v ~ /^".*"$/) { q = "\""; v = substr(v, 2, length(v) - 2) }
+        n = split(v, w, " "); out = ""; skip = 0
+        for (i = 1; i <= n; i++) {
+          if (skip) { skip = 0; continue }
+          if (w[i] == "--card") { skip = 1; continue }
+          if (w[i] ~ /^--card=/ || w[i] == "") continue
+          out = out (out == "" ? "" : " ") w[i]
+        }
+        out = out (out == "" ? "" : " ") "--card " c
+        print "ANYWAY_ROUTE_ARGS=" q out q
+        next
+      }
+      { print }' "$1" >"$1.new" || return 1
+  else
+    { [ -f "$1" ] && cat "$1"; printf 'ANYWAY_ROUTE_ARGS=--card %s\n' "$2"; } >"$1.new" || return 1
+  fi
+  mv -f "$1.new" "$1"
+}
+
+# Prints the card in force afterwards and why, as "CARD WHY...". $1: the card to write when
+# service.env names none.
+user_card() {
+  env_file="$HOME/.config/anyway-route/service.env"
+  had=$(env_card "$env_file")
+  if [ -n "$had" ]; then
+    echo "$had kept from $env_file"
+  elif write_env_card "$env_file" "$1"; then
+    echo "$1 written to $env_file"
+  else
+    echo "- could not be written to $env_file"
+  fi
+}
+
+# --- configure
+
+configure() {
+  mode=$1 pkg=$2 doc=$3
+  user="${SUDO_USER:-}"
+  uid=$( [ -n "$user" ] && id -u "$user" 2>/dev/null || echo 0)
+  started=no card_line="" skipped_script=no
+
+  # Each install of scripts/install.sh still here: the installer's and each running user's.
+  warned=" "
+  for u in $user $(running_users); do
+    case "$warned" in *" $u "*) continue ;; esac
+    warned="$warned$u "
+    if has_script_install "$u"; then
+      warn_script_install "$u"
+      [ "$u" = "$user" ] && skipped_script=yes
+    fi
+  done
+
+  if have_systemd; then
+    systemctl daemon-reload 2>/dev/null || true
+    systemctl try-restart anyway-route.service 2>/dev/null || true
+  fi
+  first_setup=no
+  if [ "$mode" = first ] && [ "$uid" -ge 1000 ]; then
+    if have_systemd && systemctl is-enabled --quiet anyway-route.service 2>/dev/null; then
+      echo "anyway-route: the system service is enabled; the user service is left off."
+    else
+      first_setup=yes
+    fi
+  fi
+  if [ "$first_setup" = yes ] && have_systemd; then
+    loginctl enable-linger "$user" 2>/dev/null || true
+    # The user's own manager (running: they are logged in, or now lingering).
+    i=0
+    while [ ! -S "/run/user/$uid/systemd/private" ] && [ "$i" -lt 10 ]; do sleep 1; i=$((i + 1)); done
+  fi
+  if [ "$first_setup" = yes ] && [ "$pkg" = anyway-route-desktop ]; then
+    if pipewire_runs_for "$uid"; then want=virtual; else want=null; fi
+    h=$(home_of "$user")
+    card_line=$(runuser -u "$user" -- env HOME="$h" sh "$lib/package-setup" user-card "$want" 2>/dev/null) ||
+      card_line="- could not be written to $h/.config/anyway-route/service.env"
+  fi
+  if [ "$first_setup" = yes ] && have_systemd && [ "$skipped_script" = no ]; then
+    if user_cmd "$user" daemon-reload && user_cmd "$user" enable anyway-route.service &&
+      user_cmd "$user" restart --no-block anyway-route.service; then
+      started=yes
+    fi
+  fi
+  # Every other running user service: the program under it was replaced.
+  if have_systemd; then
+    for u in $(running_users); do
+      [ "$started" = yes ] && [ "$u" = "$user" ] && continue
+      user_cmd "$u" daemon-reload && user_cmd "$u" try-restart anyway-route.service || true
+    done
+  fi
+
+  echo ""
+  if [ "$mode" = upgrade ]; then
+    echo "Anyway Route is upgraded; a running service of it was started again."
+  elif [ "$started" = yes ]; then
+    echo "Anyway Route runs as a service of $user (systemd --user), from boot (lingering)."
+    echo "Its routing page's address:  journalctl --user -u anyway-route -o cat | grep 'web:'   (as $user)"
+  elif [ "$skipped_script" = yes ]; then
+    echo "Anyway Route is installed; its service is not started for $user until the install"
+    echo "line's install is removed (above)."
+  else
+    echo "Anyway Route is installed. To run it as a service of your own user, from boot:"
+    echo "  systemctl --user enable --now anyway-route"
+    echo "  sudo loginctl enable-linger \"\$USER\""
+  fi
+  if [ -n "$card_line" ]; then
+    card=${card_line%% *} why=${card_line#* }
+    case "$card" in
+      virtual)
+        echo "Sound card: --card virtual ($why): the Anyway Route sound card, among the"
+        echo "  system's outputs and inputs (never the default by itself). Its outputs also play"
+        echo "  to the speakers; --no-speakers in ANYWAY_ROUTE_ARGS there turns that off." ;;
+      null)
+        echo "Sound card: --card null ($why): PipeWire is not $user's sound server now, so no"
+        echo "  sound card is used. For the Anyway Route sound card, on the desktop, as $user:"
+        echo "    sed -i 's/--card null/--card virtual/' ~/.config/anyway-route/service.env"
+        echo "    systemctl --user restart anyway-route" ;;
+      device)
+        echo "Sound card: --card device ($why): the sound device." ;;
+      *)
+        echo "Sound card: $why." ;;
+    esac
+  elif [ "$pkg" = anyway-route-desktop ] && [ "$mode" = first ]; then
+    echo "For the Anyway Route sound card, as each user who runs it:"
+    echo "  mkdir -p ~/.config/anyway-route"
+    echo "  echo 'ANYWAY_ROUTE_ARGS=--card virtual' >> ~/.config/anyway-route/service.env"
+  fi
+  echo "The routing page: http://<this computer's address>:8080/ or http://$(hostname 2>/dev/null || echo '<name>').local:8080/"
+  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
+    echo "ufw is active: open the ports (see $doc):"
+    echo "  sudo ufw allow 319:320/udp && sudo ufw allow 5004/udp && sudo ufw allow 9875/udp"
+    echo "  sudo ufw allow 5353/udp && sudo ufw allow 8080/tcp && sudo ufw allow 65000:65001/tcp"
+  elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+    echo "firewalld is running: open the ports (see $doc):"
+    echo "  sudo firewall-cmd --permanent --add-port=319-320/udp --add-port=5004/udp --add-port=9875/udp \\"
+    echo "    --add-port=8080/tcp --add-port=65000-65001/tcp"
+    echo "  sudo firewall-cmd --permanent --add-service=mdns"
+    echo "  sudo firewall-cmd --permanent --add-protocol=igmp"
+    echo "  sudo firewall-cmd --reload"
+  fi
+}
+
+# --- remove
+
+remove() {
+  pkg=$1
+  for m in "$lib"/package-*; do
+    [ -e "$m" ] || continue
+    if [ "$m" != "$lib/package-$pkg" ]; then
+      echo "anyway-route: $(basename "$m" | sed 's/^package-//') takes $pkg's place; the services are left as they are."
+      return 0
+    fi
+  done
+  have_systemd || return 0
+  for u in $(running_users); do
+    runuser -u "$u" -- env XDG_RUNTIME_DIR="/run/user/$(id -u "$u")" systemctl --user disable --now anyway-route.service >/dev/null 2>&1 || true
+  done
+  # Users not running now keep a link to the removed unit, which systemd ignores.
+  systemctl disable --now anyway-route.service >/dev/null 2>&1 || true
+}
+
+case "${1:-}" in
+  configure) [ "$#" -eq 4 ] || { echo "usage: package-setup configure first|upgrade PACKAGE DOC" >&2; exit 2; }
+    configure "$2" "$3" "$4" ;;
+  remove) [ "$#" -eq 2 ] || { echo "usage: package-setup remove PACKAGE" >&2; exit 2; }
+    remove "$2" ;;
+  user-card) user_card "$2" ;;
+  *) echo "usage: package-setup configure|remove ..." >&2; exit 2 ;;
+esac
+exit 0
