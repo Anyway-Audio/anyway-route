@@ -9,6 +9,21 @@ listed at its end.
 
 ## Unreleased
 
+### Added (more Linux packages)
+
+- **An RPM package for Fedora, RHEL 9, AlmaLinux 9 and Rocky Linux 9**, x86-64 and arm64:
+  `anyway-route-<version>-<target>.rpm` in each release, and its source package. It holds the
+  plain program and the one with the virtual sound card, and runs the second where PipeWire's
+  library is installed; installed with sudo, it starts the engine as that user's service, as
+  `install.sh` does. A Fedora COPR repository for `dnf copr enable` is described, not set up
+  yet. See docs/packaging/rpm.md.
+- **The AUR package `anyway-route-bin`** for Arch Linux (packaging/aur/), from the release's
+  archives; not published yet.
+- **A static musl program for Alpine, containers and small boards**, x86-64 and arm64:
+  `anyway-route-<version>-<arch>-unknown-linux-musl.tar.gz`, with no library to install and no
+  virtual sound card (9.8 MB). **Changed:** `scripts/install.sh` installs it on a musl system,
+  where it stopped before. See docs/packaging/musl.md.
+
 ### Added (a virtual sound card, its channel counts set by a person)
 
 - **`anyway-route run --card virtual`**: the engine's outputs and inputs are a virtual sound

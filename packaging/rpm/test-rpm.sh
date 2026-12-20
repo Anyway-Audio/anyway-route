@@ -38,7 +38,7 @@ done
 grep -q '^ExecStart=/usr/bin/anyway-route run' /usr/lib/systemd/user/anyway-route.service
 grep -q '^ExecStart=/usr/bin/anyway-route run --state-dir /var/lib/anyway-route' /usr/lib/systemd/system/anyway-route.service
 grep -q '^Environment=ANYWAY_ROUTE_ARGS=$' /usr/lib/systemd/system/anyway-route.service
-systemd-analyze verify --user /usr/lib/systemd/user/anyway-route.service
+XDG_RUNTIME_DIR=$(mktemp -d) systemd-analyze verify --user /usr/lib/systemd/user/anyway-route.service
 systemd-analyze verify /usr/lib/systemd/system/anyway-route.service
 # Not in an image that leaves documents out (tsflags=nodocs: Fedora's and AlmaLinux's
 # container images).

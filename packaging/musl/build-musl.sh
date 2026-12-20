@@ -8,7 +8,7 @@
 # Makes alsa-lib as a static library (Alpine has no static one), then
 # `cargo build --release --locked -p anyway-route-cli --target <arch>-unknown-linux-musl`
 # with no `pipewire` feature, and writes OUTDIR/anyway-route (static, no interpreter) and
-# OUTDIR/ALSA-LIB-COPYING (alsa-lib's licence, LGPL-2.1-or-later, for the notices).
+# OUTDIR/THIRD-PARTY-NOTICES.txt (the crates' notices, and alsa-lib's licence).
 # CARGO_TARGET_DIR is honoured; RUST_TOOLCHAIN (default stable) is what rustup installs.
 
 set -eu
@@ -53,12 +53,53 @@ fi
 rustup target add "$target" >/dev/null 2>&1 || true
 rustc --version
 
+# anyway-stream 0.1.0-beta.5 and earlier name only `sched_priority` when making a
+# libc::sched_param, which on musl has four more fields, so it does not build for musl. Until
+# a release of it does, the build uses a copy of its source with that one line changed (the
+# struct zeroed, then its priority set), and says so. Removed once anyway-stream is fixed: the
+# copy is made only while the line is there.
+cargo fetch --locked --target "$target" >/dev/null
+locked=--locked
+patch_args=""
+stream_version=$(awk '/^name = "anyway-stream"$/ { getline; gsub(/"/, "", $3); print $3; exit }' Cargo.lock)
+stream_src=$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/"anyway-stream-$stream_version" 2>/dev/null | head -n 1)
+if [ -n "$stream_src" ] && grep -q 'libc::sched_param { sched_priority: 50 }' "$stream_src/src/realtime.rs"; then
+  echo "build-musl.sh: anyway-stream $stream_version does not build for musl; building with a copy whose realtime.rs zeroes the libc::sched_param first"
+  [ -n "${GITHUB_ACTIONS:-}" ] && echo "::warning::anyway-stream $stream_version: sched_param patched for musl (packaging/musl/build-musl.sh)"
+  cp -R "$stream_src" "$work/anyway-stream"
+  sed -i 's/let param = libc::sched_param { sched_priority: 50 };/let mut param: libc::sched_param = std::mem::zeroed(); param.sched_priority = 50;/' \
+    "$work/anyway-stream/src/realtime.rs"
+  grep -q 'param.sched_priority = 50;' "$work/anyway-stream/src/realtime.rs"
+  # A path dependency in place of the registry's: Cargo.lock changes for it alone, and is put
+  # back after the build.
+  cp Cargo.lock "$work/Cargo.lock"
+  locked=""
+  patch_args="patch.crates-io.anyway-stream.path=\"$work/anyway-stream\""
+fi
+
 # pkg-config finds the static alsa-lib only; with the musl target's crt-static default the
 # program is linked statically.
+# shellcheck disable=SC2086
 PKG_CONFIG_PATH=/opt/alsa/lib/pkgconfig PKG_CONFIG_ALL_STATIC=1 \
-  cargo build --release --locked -p anyway-route-cli --target "$target"
+  cargo build --release $locked -p anyway-route-cli --target "$target" ${patch_args:+--config "$patch_args"}
+[ -f "$work/Cargo.lock" ] && cp "$work/Cargo.lock" Cargo.lock
 bin="${CARGO_TARGET_DIR:-target}/$target/release/anyway-route"
-cp "$bin" "$out/anyway-route"
+# Stripped (a small board's storage): 12.4 MB as built, 9.8 MB stripped (x86_64, 0.1.0-alpha.2).
+strip -o "$out/anyway-route" "$bin"
+# The crates' notices, and alsa-lib's licence: it is linked into the program (LGPL-2.1-or-later;
+# the program's source, which rebuilds it with another alsa-lib, is at the address it prints).
+python3 -I scripts/third-party-notices.py --target "$target" -o "$out/THIRD-PARTY-NOTICES.txt"
+{
+  echo ""
+  echo "================================================================================"
+  echo "alsa-lib $alsa_version (https://www.alsa-project.org/), linked into this program"
+  echo "statically. License: LGPL-2.1-or-later. Its source:"
+  echo "https://www.alsa-project.org/files/pub/lib/alsa-lib-$alsa_version.tar.bz2"
+  echo "================================================================================"
+  echo ""
+  cat "$out/ALSA-LIB-COPYING"
+} >>"$out/THIRD-PARTY-NOTICES.txt"
+rm -f "$out/ALSA-LIB-COPYING"
 rm -rf "$work"
 # No interpreter, no shared library: a static program.
 if readelf -l "$out/anyway-route" | grep -q 'INTERP'; then
@@ -67,5 +108,5 @@ fi
 if readelf -d "$out/anyway-route" 2>/dev/null | grep -q 'NEEDED'; then
   echo "build-musl.sh: the program needs a shared library (not static)" >&2; exit 1
 fi
-ls -l "$out/anyway-route"
+ls -l "$bin" "$out/anyway-route"
 "$out/anyway-route" --version

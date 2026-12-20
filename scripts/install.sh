@@ -4,8 +4,10 @@
 
 # Installs Anyway Route (the program `anyway-route`, which serves the routing
 # page) from a GitHub release, on Linux (x86-64, arm64: a Raspberry Pi with
-# the 64-bit Raspberry Pi OS among them; glibc 2.35 or later) or macOS (Apple
-# silicon), and starts it as a service that comes back after a restart.
+# the 64-bit Raspberry Pi OS among them; glibc 2.35 or later, or musl: Alpine
+# gets the static `-musl` program) or macOS (Apple silicon), and starts it as
+# a service that comes back after a restart (systemd; elsewhere it says how
+# to start it).
 #
 # What it does, in order:
 #   1. downloads the archive for this machine and the release's SHA256SUMS,
@@ -37,7 +39,9 @@
 # no card written yet, on a PipeWire desktop, moves it to `--card virtual`
 # (said, with the old service.env kept as service.env.bak); give
 # `--card device` to keep the sound device. Everywhere else an upgrade
-# changes no card. The patch file is never touched by this script.
+# changes no card. On musl (Alpine) the static program has no virtual card:
+# `--card null` unless another is asked for. The patch file is never touched
+# by this script.
 #
 # Usage: sh install.sh [options]
 #   or:  curl -fsSL https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scripts/install.sh | sh
@@ -180,6 +184,15 @@ glibc_at_least() {
   _h_major=${1%%.*}; _h_rest=${1#*.}; _h_minor=${_h_rest%%.*}
   _w_major=${2%%.*}; _w_minor=${2#*.}
   [ "$_h_major" -gt "$_w_major" ] || { [ "$_h_major" -eq "$_w_major" ] && [ "$_h_minor" -ge "$_w_minor" ]; }
+}
+
+# Status 0 when the system's C library is musl (Alpine): its dynamic loader, or
+# ldd saying so.
+is_musl() {
+  for _l in /lib/ld-musl-*.so.1; do
+    [ -e "$_l" ] && return 0
+  done
+  ldd --version 2>&1 | grep -qi musl
 }
 
 # Status 0 when PipeWire is this user's sound server: its socket is there and
@@ -345,24 +358,35 @@ case "$os" in
     if [ "$(getconf LONG_BIT 2>/dev/null || echo 64)" = 32 ]; then
       die "this is a 32-bit system; the prebuilt program is 64-bit only. On a Raspberry Pi, install the 64-bit Raspberry Pi OS."
     fi
-    # The program is built against glibc; musl systems (Alpine) cannot run it.
+    # The C library: glibc (the -gnu archives, glibc 2.35 or later), or musl (Alpine: the
+    # static -musl archive, which needs no library at all and has no virtual card).
     glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null || true)
+    libc=gnu
     case "$glibc" in
       "glibc "*) glibc=${glibc#glibc } ;;
-      *) die "no GNU C library found (musl or another libc?); the prebuilt program needs glibc $min_glibc or later" ;;
+      *)
+        if is_musl; then
+          libc=musl
+        else
+          die "no GNU C library or musl found; the prebuilt program needs glibc $min_glibc or later, or musl"
+        fi
+        ;;
     esac
-    g_major=${glibc%%.*}; g_rest=${glibc#*.}; g_minor=${g_rest%%.*}
-    m_major=${min_glibc%%.*}; m_minor=${min_glibc#*.}
-    case "$g_major$g_minor" in
-      *[!0-9]*|"") die "could not read the glibc version ('$glibc')" ;;
-    esac
-    if [ "$g_major" -lt "$m_major" ] || { [ "$g_major" -eq "$m_major" ] && [ "$g_minor" -lt "$m_minor" ]; }; then
-      die "glibc $glibc is older than $min_glibc, which the prebuilt program needs (Debian 12, Ubuntu 22.04, Raspberry Pi OS 12 or later)"
+    if [ "$libc" = gnu ]; then
+      g_major=${glibc%%.*}; g_rest=${glibc#*.}; g_minor=${g_rest%%.*}
+      m_major=${min_glibc%%.*}; m_minor=${min_glibc#*.}
+      case "$g_major$g_minor" in
+        *[!0-9]*|"") die "could not read the glibc version ('$glibc')" ;;
+      esac
+      if [ "$g_major" -lt "$m_major" ] || { [ "$g_major" -eq "$m_major" ] && [ "$g_minor" -lt "$m_minor" ]; }; then
+        die "glibc $glibc is older than $min_glibc, which the prebuilt program needs (Debian 12, Ubuntu 22.04, Raspberry Pi OS 12 or later)"
+      fi
     fi
-    target="$arch-unknown-linux-gnu"
-    # The program plays and records through ALSA's library, which desktops
-    # and Raspberry Pi OS have and a minimal server or container may not.
-    if command -v ldconfig >/dev/null 2>&1 || [ -x /sbin/ldconfig ]; then
+    target="$arch-unknown-linux-$libc"
+    # The glibc program plays and records through ALSA's library, which desktops
+    # and Raspberry Pi OS have and a minimal server or container may not. (The
+    # musl program has it built in.)
+    if [ "$libc" = gnu ] && { command -v ldconfig >/dev/null 2>&1 || [ -x /sbin/ldconfig ]; }; then
       ldc=$(command -v ldconfig 2>/dev/null || echo /sbin/ldconfig)
       if ! "$ldc" -p 2>/dev/null | grep -q 'libasound\.so\.2'; then
         die "the sound library (ALSA, libasound.so.2) is not installed. Install it first: Debian and Raspberry Pi OS: sudo apt install libasound2; Ubuntu 24.04 and later: sudo apt install libasound2t64; Fedora: sudo dnf install alsa-lib. Then run this again."
@@ -390,7 +414,9 @@ case "$os" in
     fi
     variant=""
     if [ "$card" = virtual ]; then
-      if ! glibc_at_least "$glibc" "$min_glibc_pipewire"; then
+      if [ "$libc" = musl ]; then
+        pw_missing="the static musl program has no virtual card (no PipeWire)"
+      elif ! glibc_at_least "$glibc" "$min_glibc_pipewire"; then
         pw_missing="glibc $glibc is older than $min_glibc_pipewire, which the program with the virtual card needs"
       elif ! has_libpipewire; then
         pw_missing="PipeWire's library (libpipewire-0.3.so.0, 0.3.49 or later) is not installed"
@@ -570,7 +596,7 @@ if [ "$os" = Linux ]; then
     fi
   else
     say "  setcap is not installed (Debian and Raspberry Pi OS: the package libcap2-bin;"
-    say "  Fedora: libcap). Install it, then run:"
+    say "  Fedora: libcap; Alpine: libcap-utils). Install it, then run:"
     say "  sudo setcap cap_net_bind_service,cap_sys_nice+ep $(shell_quote "$bin")"
   fi
   [ "$setcap_ok" = yes ] || say "  (Without it the engine runs, but cannot follow or serve PTP time.)"

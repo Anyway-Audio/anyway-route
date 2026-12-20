@@ -1,0 +1,32 @@
+# The AUR package anyway-route-bin's install script (packaging/aur/PUBLISHING.md).
+
+_caps() {
+  # PTP's ports 319 and 320 and real-time priority, as the Debian and RPM packages.
+  if ! setcap cap_net_bind_service,cap_sys_nice+ep usr/bin/anyway-route 2>/dev/null; then
+    echo "anyway-route: setcap did not take; PTP needs it:"
+    echo "  sudo setcap cap_net_bind_service,cap_sys_nice+ep /usr/bin/anyway-route"
+  fi
+}
+
+post_install() {
+  _caps
+  echo "Anyway Route is installed. To run it as a service of your own user, from boot:"
+  echo "  systemctl --user enable --now anyway-route"
+  echo "  sudo loginctl enable-linger \"\$USER\""
+  if ldd usr/bin/anyway-route 2>/dev/null | grep -q libpipewire; then
+    echo "On a PipeWire desktop, for the Anyway Route sound card, first:"
+    echo "  mkdir -p ~/.config/anyway-route"
+    echo "  echo 'ANYWAY_ROUTE_ARGS=--card virtual' >> ~/.config/anyway-route/service.env"
+  fi
+  echo "Its routing page's address:  journalctl --user -u anyway-route -o cat | grep 'web:'"
+  echo "The ports to open in a firewall: https://github.com/Anyway-Audio/anyway-route/blob/main/docs/getting-started/linux.md"
+}
+
+post_upgrade() {
+  _caps
+  echo "Anyway Route is upgraded: systemctl --user restart anyway-route  (each user running it)"
+}
+
+pre_remove() {
+  echo "Stop it first where it runs: systemctl --user disable --now anyway-route"
+}
