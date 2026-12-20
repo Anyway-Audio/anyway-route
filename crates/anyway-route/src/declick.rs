@@ -66,6 +66,9 @@ struct Watched {
     sounded: bool,
     /// It broke off or jumped, and has not had a whole block of audio since.
     holding: bool,
+    /// Its playout is playing a run of lost audio, which it fades itself: counted as a gap in
+    /// the block that began it, not in the blocks after that carry on or end it.
+    in_gap: bool,
 }
 
 impl Watched {
@@ -92,8 +95,12 @@ impl Watched {
         let audio = now.audio > before.audio;
         let silent = now.silent > before.silent;
         let jumped = now.resyncs != before.resyncs || now.offset != before.offset;
-        // Silence in a block with a gap counted is lost audio the playout faded itself.
-        let cut = silent && now.gaps == before.gaps;
+        // Silence in a block with a gap counted, or in the blocks after that while the run goes
+        // on, is lost audio the playout faded itself.
+        let gap = now.gaps != before.gaps;
+        let lost = silent && (gap || self.in_gap);
+        self.in_gap = silent && lost;
+        let cut = silent && !lost;
         let broke = self.sounded && (jumped || cut);
         if broke {
             self.holding = true;
@@ -131,6 +138,7 @@ impl GuardHandle {
             last: None,
             sounded: false,
             holding: false,
+            in_gap: false,
         });
         let _ = self.commands.try_send(Command::Watch(watched));
     }
@@ -380,6 +388,8 @@ mod tests {
         writer: RingWriter,
         next: i64,
         sending: bool,
+        /// Packets still to lose on the way.
+        lose: u32,
     }
 
     /// A one-output card rendering one feed, with exact timing, through a guard or not.
@@ -440,6 +450,7 @@ mod tests {
                     writer,
                     next: MEDIA.frame(PTP_START),
                     sending: true,
+                    lose: 0,
                 },
                 block,
                 rendered: 0,
@@ -472,7 +483,11 @@ mod tests {
                         (cycles * TAU).sin() as f32 * LEVEL
                     })
                     .collect();
-                tone.writer.put(MEDIA.timestamp(tone.next), &samples);
+                if tone.lose > 0 {
+                    tone.lose -= 1;
+                } else {
+                    tone.writer.put(MEDIA.timestamp(tone.next), &samples);
+                }
                 tone.next += 48;
             }
         }
@@ -631,6 +646,30 @@ mod tests {
                 peak(&out[out.len() - 4800..]) > 0.45,
                 "not back, block {block}"
             );
+        }
+    }
+
+    #[test]
+    fn lost_packets_keep_the_playouts_own_fades_wherever_they_fall() {
+        // A hole behind the newest frame received is faded by the playout, and counted as a gap
+        // only in the block that begins it: the guard leaves it alone however the blocks fall.
+        for block in [128, 256, 1024] {
+            for packets in [1, 3, 30] {
+                for ms in 0..6 {
+                    let lose = |bench: &mut Bench| {
+                        bench.run_ms(ms);
+                        bench.tone.lose = packets;
+                    };
+                    let guarded = around(true, block, lose, 300);
+                    let what = format!("block {block}, {packets} lost, {ms} ms on");
+                    let whole = by_hand(block, |bench: &mut Bench| bench.run_ms(ms), 300);
+                    assert!(whole != guarded, "{what}: nothing was lost");
+                    assert!(
+                        by_hand(block, lose, 300) == guarded,
+                        "{what}: the guard changed it"
+                    );
+                }
+            }
         }
     }
 
