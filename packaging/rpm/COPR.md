@@ -88,6 +88,21 @@ A webhook URL that ends in a package's name builds that package only. For
 `anyway-route-desktop` (step 3b), add a second webhook the same way, with the same URL but
 ending in `anyway-route-desktop` in place of `anyway-route`.
 
+**Every tag builds, not only release tags.** A webhook URL that names the package makes COPR
+take any tag as that package's (`_tag_belongs_to_package`): it has no tag filter, and its
+documentation names none (read 2026-12-20). *Committish* and *Subdirectory* filter only pushes
+to branches (`commits_belong_to_package`), not tags. A branch's creation builds nothing (its
+event has no commits). So **push no tag but `v<version>` to this repository.** A tag that is
+not a release builds both packages from the commit it names, with the version that commit's
+`Cargo.toml` carries, so the same N-V-R as the release before it, from other sources; the
+later build is the one COPR's repository serves. This happened once: the tag `cla-v0.2`
+(pushed after 0.1.0-alpha.5, on a commit of legal files only) built 11565199 and 11565200, and
+Fedora's chroots of the COPR then served `0.1.0~alpha.5-1` from that commit, not from
+`v0.1.0-alpha.5` (EPEL 9's failed, and kept the tag's). Versions of documents such as the CLA
+are named in the documents, or tagged in a repository with no COPR hook. If COPR one day
+filters tags, or if the hooks give way to a step in the release workflow that calls COPR's
+*custom webhook* only for `v*` tags (its URL then a repository secret), this rule can go.
+
 From then on, pushing a tag `v<version>` (docs/RELEASING.md) builds that tag in COPR for every
 chroot. Releases made before the hook: *Builds*, *New Build*, *Upload*, and give the release's
 `anyway-route-<version>.src.rpm` (releases after 0.1.0-alpha.3; the release workflow makes it). The first tag COPR can build is the first one with `.copr/Makefile`, the release after 0.1.0-alpha.3.
