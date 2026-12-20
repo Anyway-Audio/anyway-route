@@ -5,15 +5,18 @@ import SwiftUI
 
 @main
 struct AnywayAudioApp: App {
+    @State private var devices: DevicesModel
+
+    init() {
+        let core: RouteCore = FakeCore()
+        let changes = CoreChanges()
+        core.setObserver(changes)
+        _devices = State(initialValue: DevicesModel(core: core, changes: changes))
+    }
+
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            RootView(devices: devices)
         }
-    }
-}
-
-struct ContentView: View {
-    var body: some View {
-        Text("Anyway Audio")
     }
 }
