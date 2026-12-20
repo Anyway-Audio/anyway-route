@@ -350,7 +350,8 @@ export function readClock(r) {
  * An alert raised (AnywayEngine GetAlerts, property 3.4). Kind: 1 clock unlocked, 2 leader
  * changed, 3 silence, 4 sync lost, 5 resyncing, 6 margin low, 7 patch recovered, 8 patch
  * unreadable, 9 changes not kept, 10 pinned, 11 patch edited, 12 streams seen full, 13 devices
- * found full, 14 keys not announced; level 0 info, 1 warn, 2 fail;
+ * found full, 14 keys not announced, 15 leader thrashing, 16 master contested, 17 leader stepped,
+ * 18 path delay jumped, 19 clock role set from another host; level 0 info, 1 warn, 2 fail;
  * `since` in milliseconds since 1970 (0 not known).
  */
 export function readAlert(r) {
@@ -960,6 +961,72 @@ export function clockRanking(engines) {
   return { ranked, byEngine, total: first ? totals.get(first.domain) : 0, totals, others, leaders, warnings };
 }
 
+/**
+ * The leader alarms (ER 1009 5.2 Rogue Leader, 5.14 Change Leader Priority, 6.4; F57), one per
+ * domain at most, each a fail: detection only, the best clock still leads.
+ * - "unknown leader": the domain's leader is not an engine, a Dante device found (`dante`, its
+ *   clock identities), or a clock trusted on this page (`known`); it says why it won: by
+ *   priority (priority1 under 128, or over a better clock) or by quality.
+ * - "leader by priority": a known leader that is no pin (an engine pinned primary or backup, or
+ *   a clock at priority1 1 or 2, set by hand) and wins by priority1 under 128, or by priority1
+ *   over a clock of better quality (a better class, or accuracy; IEEE 1588-2019 9.3.4).
+ * Gives `[{domain, identity, kind: "unknown"|"priority", text}]`.
+ */
+export function leaderAlarms(engines, ranking, { known = new Set(), dante = new Set() } = {}) {
+  const out = [];
+  for (const [domain, leader] of ranking.leaders ?? new Map()) {
+    const id = leader.identity;
+    const r = (ranking.ranked ?? []).find((x) => x.domain === domain && x.identity === id);
+    const engine = engines.find(
+      (p) => p.reachable && p.clock && p.clock.domain === domain && (p.clock.known & KNOWN.ownIdentity) !== 0 && p.clock.own.identity === id,
+    );
+    const isKnown = Boolean(engine) || dante.has(id) || known.has(id);
+    if (!r) {
+      // Its quality is not known: only whether it is known can be said.
+      if (!isKnown) out.push({ domain, identity: id, kind: "unknown", text: `unknown leader ${id}` });
+      continue;
+    }
+    const [p1, cls, acc] = r.tuple;
+    // A clock it beats on priority1 alone: of a better class, or of the same class and a better
+    // accuracy. The variance is left out: it is measured, and clocks alike differ in it a little.
+    const better = (ranking.ranked ?? []).find(
+      (x) => x.domain === domain && x.identity !== id && x.tuple[0] > p1 && (x.tuple[1] < cls || (x.tuple[1] === cls && x.tuple[2] < acc)),
+    );
+    const byPriority = p1 < 128 || better !== undefined;
+    if (!isKnown) {
+      const why = byPriority ? `won by priority (priority1 ${p1})` : `won by quality (class ${cls}, accuracy ${hex(acc, 2)}, priority1 ${p1})`;
+      out.push({ domain, identity: id, kind: "unknown", text: `unknown leader ${id}: ${why}` });
+      continue;
+    }
+    const pin = engine ? clockRole(engine.clock) !== "auto" : p1 === CLOCK_ROLE.primary || p1 === CLOCK_ROLE.backup;
+    if (!byPriority || pin) continue;
+    const name = r.engineKey === null ? id : r.name;
+    const why = better ? `priority1 ${p1} over ${better.name}, a better clock (class ${better.tuple[1]})` : `priority1 ${p1}, not a pin`;
+    out.push({ domain, identity: id, kind: "priority", text: `leader by priority ${name}: ${why}` });
+  }
+  return out;
+}
+
+/**
+ * The clocks trusted on this page (F61, "Trust leaders"): kept by this browser, as the alert
+ * book is, until the engines can keep them (they need an Anyway Control and an Anyway Stream
+ * release for it). `now(ranking)`: the leaders seen now, one per domain; `read(text)`: the
+ * list kept, as a Set (anything else is empty).
+ */
+export const trustedLeaders = Object.freeze({
+  now(ranking) {
+    return [...(ranking.leaders ?? new Map()).values()].map((l) => l.identity);
+  },
+  read(text) {
+    try {
+      const v = JSON.parse(text ?? "[]");
+      return new Set(Array.isArray(v) ? v.filter((x) => typeof x === "string" && /^[0-9A-F]{2}(-[0-9A-F]{2}){7}$/.test(x)) : []);
+    } catch {
+      return new Set();
+    }
+  },
+});
+
 /** Why a clock that serves, or that an engine follows, is a rival: words for its warning. */
 function rivalWarning(leader, domain) {
   const followed = leader.followers.length ? `${leader.followers.join(", ")} follow${leader.followers.length === 1 ? "s" : ""} ${leader.name}` : `${leader.name} leads`;
@@ -1006,11 +1073,12 @@ export function clockRankRows(p, ranking) {
 }
 
 /** A clock the page sees but cannot set (no engine's), as an entry of the clock list. */
-export function otherClockItem(o, dante = "", leaders = new Map()) {
+export function otherClockItem(o, dante = "", leaders = new Map(), alarm = null) {
   const q = o.quality;
   // Each is here because an engine follows it: the leader, or a rival to it.
   const leader = leaders.get(o.domain);
   const state = o.leads === false && leader ? "Rival" : "Leader";
+  const warning = [alarm ? alarm.text : "", state === "Rival" ? rivalWarning(leader, o.domain) : ""].filter(Boolean).join(" ");
   return {
     key: `clock:${o.identity}`,
     // A Dante device's clock is named by the device, as Dante Controller names it.
@@ -1020,9 +1088,11 @@ export function otherClockItem(o, dante = "", leaders = new Map()) {
       state,
       offset: NONE,
       rank: o.total ? `${o.rank}/${o.total}` : `${o.rank}`,
-      warning: state === "Rival" ? rivalWarning(leader, o.domain) : "",
+      warning,
+      ...(alarm ? { alarm: true } : {}),
     },
     rows: [
+      ...(alarm ? [{ label: "Alarm", value: alarm.text }] : []),
       { label: "Rank", value: `${o.rank}` },
       {
         label: "Quality",
@@ -1550,7 +1620,7 @@ export function clockSummary(p, ranking) {
  * - `alerts`, `events` (those after `eventCutoffs`, see clearEvents), `others` (AES70 devices
  *   found that are not Anyway devices).
  */
-export function buildView(peers, { eventCutoffs = {} } = {}) {
+export function buildView(peers, { eventCutoffs = {}, knownLeaders = new Set(), now = 0, alarmsSeen = new Map() } = {}) {
   const list = Array.isArray(peers) ? peers : [];
   const engines = list.filter((p) => p.isAnyway === true);
   engines.sort((a, b) => Number(Boolean(b.served)) - Number(Boolean(a.served)) || engineName(a).localeCompare(engineName(b)));
@@ -1756,23 +1826,56 @@ export function buildView(peers, { eventCutoffs = {} } = {}) {
   }));
   clocks.sort((a, b) => a.name.localeCompare(b.name));
   // The clocks no engine is (a Dante unit, the grandmaster appliance), after the engines'.
-  clocks.push(...ranking.others.map((o) => otherClockItem(o, danteClocks.get(o.identity) ?? "", ranking.leaders)));
+  const danteFound = new Set(foundDevices(list, engines).filter((f) => f.dante && f.clock).map((f) => f.clock));
+  const alarms = leaderAlarms(engines, ranking, { known: knownLeaders, dante: danteFound });
+  const alarmOf = (o) => alarms.find((a) => a.domain === o.domain && a.identity === o.identity) ?? null;
+  clocks.push(...ranking.others.map((o) => otherClockItem(o, danteClocks.get(o.identity) ?? "", ranking.leaders, alarmOf(o))));
   const others = list
     .filter((p) => p.isAnyway === false)
     .map((p) => ({ key: p.key, name: (p.identity && (p.identity.name || p.identity.model)) || p.key }));
-  const alerts = alertList(engines);
+  const alerts = [...leaderAlerts(alarms, now, alarmsSeen), ...alertList(engines)];
   const events = eventList(engines, EVENTS_SHOWN, eventCutoffs);
   return {
     sends,
     receives,
     routes,
     clocks,
+    leadersNow: trustedLeaders.now(ranking),
     others,
     alerts,
     events,
     alertsNote: listNote(alerts.length, notReported(engines, "alerts"), NONE, "Alerts"),
     eventsNote: listNote(events.length, notReported(engines, "events"), NONE, "Events"),
   };
+}
+
+/**
+ * The leader alarms as alerts the page raises itself (engine "Clocks"), kept by this browser:
+ * `seen` keeps when each was first seen (it is the page's, across draws), so its `since` holds.
+ */
+export function leaderAlerts(alarms, now, seen = new Map()) {
+  const out = alarms.map((a) => {
+    // As an engine's alert ID reads (engine#number#since), so that the book forgets it alike.
+    const id = `clocks#${a.kind}-${a.domain}-${a.identity}#0`;
+    if (!seen.has(id)) seen.set(id, now);
+    return {
+      seq: 0,
+      engineKeeps: false,
+      acked: false,
+      key: id,
+      id,
+      engineId: "clocks",
+      engineKey: "",
+      engine: "Clocks",
+      level: "fail",
+      text: a.text,
+      since: seen.get(id),
+      about: `domain ${a.domain}`,
+    };
+  });
+  const live = new Set(out.map((a) => a.id));
+  for (const id of seen.keys()) if (!live.has(id)) seen.delete(id);
+  return out;
 }
 
 function engineName(p) {
@@ -3931,6 +4034,9 @@ function start() {
     emptyRouting: $("empty-routing"),
     orphans: $("orphans"),
     clocks: $("clocks"),
+    clocksTools: $("clocks-tools"),
+    clocksTrust: $("clocks-trust"),
+    clocksForget: $("clocks-forget"),
     alerts: $("alerts"),
     emptyAlerts: $("empty-alerts"),
     events: $("events"),
@@ -3993,6 +4099,9 @@ function start() {
     }
   }
   const book = loadAlertBook(kept("anyway-route-alerts"));
+  // The clocks trusted on this page (Trust leaders), and when each leader alarm was first seen.
+  let trusted = trustedLeaders.read(kept("anyway-route-trusted-leaders"));
+  const alarmsSeen = new Map();
   let ackedOpen = false;
   let cutoffs = (() => {
     try {
@@ -4553,12 +4662,43 @@ function start() {
       }
       tr.append(name, role, state, el("td", "num", s.offset), el("td", "num", s.rank));
       parts.push(tr);
+      // A leader alarm is said in the row under its clock, not only in a title.
+      if (s.alarm) {
+        const a = el("tr", "alarm");
+        const td = el("td", "warn", s.warning);
+        td.colSpan = 5;
+        a.append(td);
+        parts.push(a);
+      }
     }
+    const leaders = v.leadersNow ?? [];
+    ui.clocksTrust.hidden = leaders.length === 0 || leaders.every((id) => trusted.has(id));
+    ui.clocksForget.hidden = trusted.size === 0;
+    text(ui.clocksForget, `Forget ${trusted.size} trusted`);
+    ui.clocksTools.hidden = ui.clocksTrust.hidden && ui.clocksForget.hidden;
     // A select being used is not replaced under the person.
     const active = document.activeElement;
     if (active && active.tagName === "SELECT" && body.contains(active)) return;
     body.replaceChildren(...parts);
   }
+
+  // Trust leaders (F61): the leaders seen now join the clocks this browser trusts; a leader it
+  // trusts is no "unknown leader". Detection only: the engines still follow the best clock.
+  ui.clocksTrust.addEventListener("click", () => {
+    const now = view ? view.leadersNow : [];
+    trusted = new Set([...trusted, ...now]);
+    keep("anyway-route-trusted-leaders", JSON.stringify([...trusted]));
+    say(`Trusted: ${now.join(", ")}`);
+    draw();
+  });
+  ui.clocksForget.addEventListener("click", () => {
+    ask(`Forget the ${trusted.size} trusted clocks? A leader not an engine or a Dante device found is then an unknown leader again.`, () => {
+      trusted = new Set();
+      keep("anyway-route-trusted-leaders", "[]");
+      say("Trusted clocks forgotten");
+      draw();
+    }, "Forget");
+  });
 
   ui.clocks.addEventListener("change", (ev) => {
     const sel = ev.target.closest("select");
@@ -4591,6 +4731,8 @@ function start() {
   function alertsRead() {
     const out = new Set();
     for (const p of network.snapshots()) if (p.isAnyway && p.reachable && Array.isArray(p.alerts)) out.add(engineId(p));
+    // The page's own (the leader alarms) are read at every draw.
+    out.add("clocks");
     return out;
   }
 
@@ -5325,7 +5467,7 @@ function start() {
 
   function draw() {
     if (!network) return;
-    view = buildView(network.snapshots(), { eventCutoffs: cutoffs });
+    view = buildView(network.snapshots(), { eventCutoffs: cutoffs, knownLeaders: trusted, now: Date.now(), alarmsSeen });
     drawDevice(view);
     const small = narrow.matches;
     const columns = columnsOf(view);

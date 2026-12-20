@@ -220,6 +220,28 @@ pub struct ClockState {
     pub timestamping: Option<Timestamping>,
 }
 
+/// What the engine's PTP clock received since it started (Anyway Stream's `ReceiveCounts`), for
+/// /metrics (ER 1009 5.4 to 5.7: the rates of each type a user can compare with what the leader
+/// states, and the refusals). Counts start again when the clock does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PtpCounts {
+    /// Datagrams read on the two PTP ports, before any check.
+    pub received: u64,
+    /// Passed every check and handed to the clock.
+    pub accepted: u64,
+    pub malformed: u64,
+    pub other_domain: u64,
+    /// From off the interface's subnet, with `--ptp-on-link-only`.
+    pub off_link: u64,
+    /// Not for this kind of clock.
+    pub not_for_us: u64,
+    /// Accepted from other clocks, by type.
+    pub announces: u64,
+    pub syncs: u64,
+    pub follow_ups: u64,
+    pub delay_resps: u64,
+}
+
 impl ClockState {
     /// No clock in `domain`.
     pub fn none(domain: u8) -> ClockState {

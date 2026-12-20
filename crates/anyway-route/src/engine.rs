@@ -293,6 +293,23 @@ pub fn clock_state(domain: u8, service: Option<&PtpService>) -> ClockState {
     state
 }
 
+/// What a PTP service received, for /metrics.
+pub fn ptp_counts(service: &PtpService) -> anyway_route_core::network::PtpCounts {
+    let r = service.receive_counts();
+    anyway_route_core::network::PtpCounts {
+        received: r.received,
+        accepted: r.accepted,
+        malformed: r.malformed,
+        other_domain: r.other_domain,
+        off_link: r.off_link_discarded,
+        not_for_us: r.not_for_us,
+        announces: r.announces_heard,
+        syncs: r.syncs_heard,
+        follow_ups: r.follow_ups_heard,
+        delay_resps: r.delay_resps_heard,
+    }
+}
+
 /// The dataset a clock announces: (priority1, priority2) and (class, accuracy, variance).
 fn own_dataset(
     (priority1, priority2): (u8, u8),
@@ -502,6 +519,8 @@ struct Pass {
     /// Why the send domain's clock is kept from leading, while it is: it cannot hear the
     /// network, and follows only.
     kept_from_leading: Option<Deaf>,
+    /// The send domain's clock's events, read for the alerts (ptp_watch.rs).
+    ptp_watch: crate::ptp_watch::PtpWatch,
 }
 
 impl Pass {
@@ -1137,8 +1156,19 @@ impl Pass {
         self.runner.collect();
         self.check_device();
         let domain = self.runner.domain();
-        let clock = clock_state(domain, self.runner.running_ptp(domain).as_deref());
-        lock(&self.core).set_clock(clock);
+        let running = self.runner.running_ptp(domain);
+        let clock = clock_state(domain, running.as_deref());
+        let counts = running.as_deref().map(ptp_counts);
+        let told = running.map_or_else(Vec::new, |s| self.ptp_watch.read(&s));
+        {
+            let mut core = lock(&self.core);
+            core.set_clock(clock);
+            core.set_ptp_counts(counts);
+            let unix = unix_ms();
+            for event in told {
+                core.clock_event(unix, event);
+            }
+        }
 
         let waiting = lock(&self.core).has_notices();
         if waiting {
@@ -1261,6 +1291,7 @@ impl Pass {
             restarted_at_ms: None,
             restart_wait_ms: RESTART_WAIT_MS.0,
             kept_from_leading: None,
+            ptp_watch: Default::default(),
         }
     }
 }

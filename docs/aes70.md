@@ -875,6 +875,11 @@ opposite has held for the time given, so a condition that comes and goes stays r
 | 12 streams seen full | warn | an announcement is heard while 1024 are held, and is not held (the text says how many are listed and how many wait); or the SAP directory is full, or dropped a session in the last 300 s | none waits (or, once more were refused than wait, not while the engine runs), and the SAP directory has room and has dropped nothing for 300 s |
 | 13 devices found full | warn | more than 1024 devices are found by DNS-SD (the text says how many were found and that the first 1024 are listed) | 1024 or fewer are found |
 | 14 keys not announced | warn | the announcer refuses the device core's TXT keys, or cannot write the record (the text says why) | good keys go out |
+| 15 leader thrashing | fail | the leader followed changed 3 or more times in 10 min (SMPTE ER 1009 5.11; the text says how many and between which clocks) | no change for 10 min |
+| 16 master contested | fail | Anyway Stream says another host sends in the name of the master followed (MasterContested; ER 1009 5.4, 5.5; the text names its port identity) | 10 min after the newest |
+| 17 leader stepped | warn | the time given stepped while the grandmaster stayed the same (not after a sleep, not on a handover; ER 1009 5.12, 5.13; the text says by how much) | 10 min after the newest |
+| 18 path delay jumped | warn | the path delay to the leader moved beyond the lock bound (ER 1009 5.12, 5.13; the text says from and to) | 10 min after the newest |
+| 19 clock role set from another host | warn | SetClockSettings changed the clock role from a session on another host (not loopback, not the local way in); the text names the session (name, principal, or `anonymous`) and its peer. ER 1009 5.14 over AES70: every session may set it until secure control (F4) | 1 h after the newest |
 
 Kinds 7 to 11 are about the engine (endpoint 0) and its patch file, and stand from the start
 until the engine stops; a start that reads the file whole and as written has none of them but
@@ -977,7 +982,7 @@ so the offset range stays unknown.
 
 Beside the history (lines for people), the engine keeps an **event log**: the newest 256 typed,
 timestamped events, for a program to act on. Its kinds are numbered, and the numbering is
-versioned: each event carries the version it is written in, 2 for now. A later version only adds
+versioned: each event carries the version it is written in, 3 for now. A later version only adds
 kinds, never renumbers or reuses one, so a controller that meets a kind it does not know shows
 the text and goes on. Version 1:
 
@@ -995,6 +1000,14 @@ Version 2 adds:
 | Kind | Endpoint | Made by | Text (for people) |
 |---|---|---|---|
 | 7 clock role set | 0 | who made it | `clock role set to pinned primary (priority1 1), was automatic (by quality)` |
+
+Version 3 adds what the engine's PTP clock (Anyway Stream) told of, each also an alert (16 to 18):
+
+| Kind | Endpoint | Made by | Text (for people) |
+|---|---|---|---|
+| 8 master contested | 0 | the engine | `PTP leader contested: another host sends as it: <clock identity>/<port>: ...` |
+| 9 leader stepped | 0 | the engine | `PTP leader's time jumped: by 120.5 ms, same leader <identity>` |
+| 10 path delay jumped | 0 | the engine | `PTP path delay jumped: 25 µs to 2025 µs, leader <identity>` |
 
 Each event carries **who made it** as a structured Source (see "AnywayDevice and
 AnywayEngine": kind, principal, name, via, peer), as each history line does. A change over

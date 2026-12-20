@@ -142,6 +142,8 @@ pub struct Snapshot {
     /// The leader's identity; only with [`Options::names`].
     pub leader: Option<String>,
     pub leader_changes: u64,
+    /// What the PTP clock received; None while no clock runs.
+    pub ptp: Option<crate::network::PtpCounts>,
     pub subscriptions: Vec<SubscriptionSnapshot>,
     pub sends: Vec<SendSnapshot>,
     /// Alerts raised now and since the start, in the order of [`AlertKind::ALL`].
@@ -223,6 +225,7 @@ pub fn snapshot(core: &Core, options: Options) -> Snapshot {
         jitter_ns: clock.jitter_ns,
         leader: clock.leader.clone().filter(|_| names),
         leader_changes: health.clock_summary().leader_changes,
+        ptp: core.ptp_counts().copied(),
         subscriptions,
         sends,
         healthy: !health.alerts().iter().any(|a| a.level() == Level::Fail),
@@ -315,6 +318,48 @@ pub fn format(snap: &Snapshot) -> String {
         "",
         snap.leader_changes,
     );
+    if let Some(p) = &snap.ptp {
+        o.family(
+            "anyway_route_ptp_received_total",
+            "counter",
+            "Datagrams the PTP clock read on its two ports, before any check, since it started.",
+        );
+        o.sample("anyway_route_ptp_received_total", "", p.received);
+        o.family(
+            "anyway_route_ptp_messages_total",
+            "counter",
+            "PTP messages of other clocks accepted, by type, since the clock started (ER 1009 5.4 to 5.7: compare the rate with the leader's stated interval).",
+        );
+        for (t, n) in [
+            ("announce", p.announces),
+            ("sync", p.syncs),
+            ("follow_up", p.follow_ups),
+            ("delay_resp", p.delay_resps),
+        ] {
+            o.sample(
+                "anyway_route_ptp_messages_total",
+                &format!("type=\"{t}\""),
+                n,
+            );
+        }
+        o.family(
+            "anyway_route_ptp_refused_total",
+            "counter",
+            "PTP datagrams refused before the clock read them, by why, since the clock started.",
+        );
+        for (why, n) in [
+            ("malformed", p.malformed),
+            ("other_domain", p.other_domain),
+            ("off_link", p.off_link),
+            ("not_for_us", p.not_for_us),
+        ] {
+            o.sample(
+                "anyway_route_ptp_refused_total",
+                &format!("why=\"{why}\""),
+                n,
+            );
+        }
+    }
     if let Some(leader) = &snap.leader {
         o.family(
             "anyway_route_clock_leader_info",

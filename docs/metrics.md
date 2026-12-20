@@ -90,6 +90,17 @@ since it was last opened, so a send that reopens looks like a counter reset, whi
 | `anyway_route_clock_path_delay_seconds` | gauge | Mean path delay to the leader; only when following |
 | `anyway_route_clock_jitter_seconds` | gauge | RMS scatter of the leader's Sync arrivals; only when following and locked |
 | `anyway_route_clock_leader_changes_total` | counter | Changes of the leader followed |
+| `anyway_route_ptp_received_total` | counter | Datagrams the PTP clock read on its two ports, before any check; while a clock runs |
+| `anyway_route_ptp_messages_total` | counter | Label `type` (announce, sync, follow_up, delay_resp): messages of other clocks accepted; while a clock runs |
+| `anyway_route_ptp_refused_total` | counter | Label `why` (malformed, other_domain, off_link, not_for_us): datagrams refused before the clock read them; while a clock runs |
+
+The PTP counters are SMPTE ER 1009's detection for bad or masked Syncs and denial of service
+(5.4 to 5.7): `rate(anyway_route_ptp_messages_total{type="sync"}[1m])` against the leader's stated
+Sync rate (AES67's media profile default is 8 a second) shows forged or flooded Syncs, and a
+rising `anyway_route_ptp_refused_total` shows traffic the clock throws away. They count from the
+clock's start, so a restart of the clock resets them (Prometheus's `rate` allows for it). The
+leader's stated interval, unanswered Delay_Reqs and an excess-traffic alert wait for an Anyway
+Stream release that gives them.
 
 Read `clock_locked` with `clock_role`: `role="following"` and `clock_locked == 1` is following a leader and locked; `role="following"` with `clock_locked == 0` is still settling; `role="leading"` is serving time.
 
