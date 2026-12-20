@@ -108,7 +108,7 @@ as_root() {
   elif [ "$use_sudo" = yes ] && command -v sudo >/dev/null 2>&1; then
     sudo "$@"
   else
-    printf '  run:'; for _a in "$@"; do printf ' %s' "$(shell_quote "$_a")"; done; printf '\n'
+    printf '  run: sudo'; for _a in "$@"; do printf ' %s' "$(shell_quote "$_a")"; done; printf '\n'
     return 1
   fi
 }
@@ -173,6 +173,15 @@ bindir="$prefix/bin"
 docdir="$prefix/share/doc/anyway-route"
 sharedir="$prefix/share/anyway-route"
 bin="$bindir/anyway-route"
+# The service files hold the path as it is: systemd splits a unit's line at a space and reads
+# '%' as its own; a plist is XML. Refused here rather than written wrong.
+case "$bin$HOME" in
+  *[[:space:]%\&\<\>\"\'\\]*)
+    if [ "$service" = yes ] && [ "$uninstall" = no ]; then
+      die "the install path ($bin) or your home folder has a space or one of % & < > \" ' \\ in it, which the service files cannot hold; give --prefix without them, or --no-service"
+    fi
+    ;;
+esac
 
 os=$(uname -s)
 
@@ -387,13 +396,20 @@ if [ "$os" = Linux ]; then
     say "8080/tcp, AES70 65000-65001/tcp), now and after a restart."
     fw_ok=yes
     for scope in "" "--permanent"; do
+      # Quiet only when it runs: the line to run by hand is printed otherwise.
       # shellcheck disable=SC2086
-      as_root firewall-cmd $scope --add-port=319-320/udp --add-port=5004/udp \
-        --add-port=9875/udp --add-port=8080/tcp --add-port=65000-65001/tcp \
-        --add-service=mdns --add-protocol=igmp >/dev/null || fw_ok=no
+      if [ "$(id -u)" = 0 ] || { [ "$use_sudo" = yes ] && command -v sudo >/dev/null 2>&1; }; then
+        as_root firewall-cmd $scope --add-port=319-320/udp --add-port=5004/udp \
+          --add-port=9875/udp --add-port=8080/tcp --add-port=65000-65001/tcp \
+          --add-service=mdns --add-protocol=igmp >/dev/null || fw_ok=no
+      else
+        as_root firewall-cmd $scope --add-port=319-320/udp --add-port=5004/udp \
+          --add-port=9875/udp --add-port=8080/tcp --add-port=65000-65001/tcp \
+          --add-service=mdns --add-protocol=igmp || fw_ok=no
+      fi
     done
     if [ "$fw_ok" = yes ]; then say "  done."; else say "  (not done: run the lines above)"; fi
-  elif command -v ufw >/dev/null 2>&1 && LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: active'; then
+  elif [ -r /etc/ufw/ufw.conf ] && grep -q '^ENABLED=yes' /etc/ufw/ufw.conf; then
     say ""
     say "ufw is active. Open the ports Anyway Route uses:"
     say "  sudo ufw allow 319:320/udp && sudo ufw allow 5004/udp && sudo ufw allow 9875/udp"
@@ -425,9 +441,24 @@ if [ "$service" = yes ] && [ "$os" = Linux ]; then
     sed "s|^ExecStart=%h/.local/bin/anyway-route |ExecStart=$bin_escaped |" "$unit_src" >"$unit_dir/anyway-route.service"
     systemctl --user daemon-reload
     systemctl --user enable anyway-route.service >/dev/null 2>&1 || die "could not enable the service (systemctl --user enable anyway-route)"
-    systemctl --user restart anyway-route.service || die "the service did not start: journalctl --user -u anyway-route"
+    # --no-block: the unit is Type=notify and says it is ready only once the engine runs on an
+    # interface, which may wait (no network yet); this script does not wait with it.
+    systemctl --user restart --no-block anyway-route.service || die "the service did not start: journalctl --user -u anyway-route"
+    i=0
+    state=$(systemctl --user is-active anyway-route.service 2>/dev/null || true)
+    while [ "$state" != active ] && [ "$i" -lt 15 ]; do
+      sleep 1; i=$((i + 1))
+      state=$(systemctl --user is-active anyway-route.service 2>/dev/null || true)
+    done
     started=yes
-    say "Started Anyway Route as a service of your user (systemd)."
+    if [ "$state" = active ]; then
+      say "Started Anyway Route as a service of your user (systemd)."
+    else
+      said=$(systemctl --user show -p StatusText --value anyway-route.service 2>/dev/null || true)
+      say "Anyway Route is set up as a service of your user (systemd), but is not running yet:"
+      say "  ${said:-$state}"
+      say "  It starts by itself once it can. What it says: journalctl --user -u anyway-route -e"
+    fi
     # Kept running after logout and started at boot: lingering. Allowed for
     # yourself without sudo when logged in at the machine; over SSH it may
     # need it.

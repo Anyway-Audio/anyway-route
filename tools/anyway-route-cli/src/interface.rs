@@ -195,6 +195,10 @@ const NOT_CHOSEN_WORDS: &[&str] = &[
 /// carrier NAT and Tailscale use.
 pub fn may_be_chosen(name: &str, address: Ipv4Addr) -> bool {
     let lower = name.to_ascii_lowercase();
+    // Linux's and macOS's loopback (lo, lo0), not Windows' "Local Area Connection".
+    let loopback_name = lower
+        .strip_prefix("lo")
+        .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit()));
     let [a, b, _, _] = address.octets();
     let shared = a == 100 && (b & 0xC0) == 0x40;
     !(address.is_loopback()
@@ -202,6 +206,7 @@ pub fn may_be_chosen(name: &str, address: Ipv4Addr) -> bool {
         || address.is_multicast()
         || address.is_broadcast()
         || shared
+        || loopback_name
         || NOT_CHOSEN_PREFIXES.iter().any(|p| lower.starts_with(p))
         || NOT_CHOSEN_WORDS.iter().any(|w| lower.contains(w)))
 }
@@ -221,6 +226,65 @@ pub fn choose(
         .filter(|(_, (n, a))| may_be_chosen(n, *a))
         .min_by_key(|(i, (_, a))| (!wired(*a), default_route != Some(*a), a.is_link_local(), *i))
         .map(|(_, (n, a))| (n.clone(), *a))
+}
+
+/// How long the interface chosen by itself may have no address before another is taken.
+pub const AUTO_MISSING_MS: u64 = 30_000;
+
+/// With `--interface auto`: looks again at each look whether a better interface than the one
+/// chosen has come (a machine that came up on Wi-Fi and is cabled later, a dock plugged in, a
+/// USB adapter whose address comes after Wi-Fi's at boot), and says when to move to it: when
+/// [`choose`] now picks another interface and either it is wired and the one in use is not, or
+/// the one in use has had no address for [`AUTO_MISSING_MS`]. Two looks running must agree on
+/// it, as for an address change.
+#[derive(Debug, Default)]
+pub struct Rechoose {
+    pending: Option<String>,
+    missing_since: Option<u64>,
+}
+
+impl Rechoose {
+    pub fn new() -> Rechoose {
+        Rechoose::default()
+    }
+
+    /// One look at `now_ms`: the interface in use (`current`, `current_wired` while it holds
+    /// an address) and [`choose`]'s pick now (`best`, `best_wired`). Some(the pick) to move to.
+    pub fn look(
+        &mut self,
+        now_ms: u64,
+        current: &str,
+        current_wired: Option<bool>,
+        best: Option<(String, Ipv4Addr)>,
+        best_wired: bool,
+    ) -> Option<(String, Ipv4Addr)> {
+        match current_wired {
+            Some(_) => self.missing_since = None,
+            None => {
+                self.missing_since.get_or_insert(now_ms);
+            }
+        }
+        let gone = self
+            .missing_since
+            .is_some_and(|t| now_ms.saturating_sub(t) >= AUTO_MISSING_MS);
+        let better = match &best {
+            Some((n, _)) if n != current => (best_wired && current_wired != Some(true)) || gone,
+            _ => false,
+        };
+        if !better {
+            self.pending = None;
+            return None;
+        }
+        let (name, address) = best.expect("better has one");
+        if self.pending.as_deref() == Some(name.as_str()) {
+            self.pending = None;
+            self.missing_since = None;
+            Some((name, address))
+        } else {
+            self.pending = Some(name);
+            None
+        }
+    }
 }
 
 /// Follows a named interface's address: told each look's listing, it says when the address
@@ -398,6 +462,45 @@ mod tests {
         assert_eq!(choose(&l, |_| false, Some(c)), Some(("wlan1".into(), c)));
         // No default route either: the system's order.
         assert_eq!(choose(&l, |_| false, None), Some(("wlan0".into(), B)));
+    }
+
+    #[test]
+    fn auto_moves_to_a_wired_interface_that_comes_later_once_two_looks_agree() {
+        let mut r = Rechoose::new();
+        let eth = Some(("eth0".to_string(), A));
+        // On Wi-Fi, the pick is Wi-Fi itself: nothing to do.
+        assert_eq!(
+            r.look(0, "wlan0", Some(false), Some(("wlan0".into(), B)), false),
+            None
+        );
+        // A cable: the first look waits, the second moves.
+        assert_eq!(r.look(2_000, "wlan0", Some(false), eth.clone(), true), None);
+        assert_eq!(r.look(4_000, "wlan0", Some(false), eth.clone(), true), eth);
+        // On a wired one, another wired one is no reason to move.
+        assert_eq!(
+            r.look(6_000, "eth0", Some(true), Some(("eth1".into(), B)), true),
+            None
+        );
+        assert_eq!(
+            r.look(8_000, "eth0", Some(true), Some(("eth1".into(), B)), true),
+            None
+        );
+    }
+
+    #[test]
+    fn auto_moves_off_an_interface_that_lost_its_address_for_long() {
+        let mut r = Rechoose::new();
+        let wifi = Some(("wlan0".to_string(), B));
+        assert_eq!(r.look(0, "eth0", None, wifi.clone(), false), None);
+        assert_eq!(r.look(10_000, "eth0", None, wifi.clone(), false), None);
+        // Back in time: the wait starts again.
+        assert_eq!(
+            r.look(12_000, "eth0", Some(true), wifi.clone(), false),
+            None
+        );
+        assert_eq!(r.look(14_000, "eth0", None, wifi.clone(), false), None);
+        assert_eq!(r.look(44_000, "eth0", None, wifi.clone(), false), None);
+        assert_eq!(r.look(46_000, "eth0", None, wifi.clone(), false), wifi);
     }
 
     #[test]

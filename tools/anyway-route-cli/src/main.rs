@@ -1336,6 +1336,10 @@ struct Program {
     first_lines: Vec<String>,
     /// `--interfaces-from`, for tests.
     interfaces_from: Option<PathBuf>,
+    /// `--interface auto`: the interface was chosen by the program, which may choose again.
+    auto: bool,
+    /// Chosen again by the session that ended (auto): the interface to follow from now on.
+    rechosen: Option<String>,
 }
 
 impl Program {
@@ -1413,6 +1417,8 @@ fn run(mut run: Run) -> Result<(), String> {
         notify,
         first_lines,
         interfaces_from: run.interfaces_from.clone(),
+        auto: run.interface == InterfaceArg::Auto,
+        rechosen: None,
     };
     if run.interface == InterfaceArg::Auto {
         match choose_interface(run.wait_interface, &program)? {
@@ -1433,6 +1439,9 @@ fn run(mut run: Run) -> Result<(), String> {
         match session(&run, &mut program, at, carried.take())? {
             Ended::Stopped => return Ok(()),
             Ended::Readdressed(to, patch) => {
+                if let Some(name) = program.rechosen.take() {
+                    run.interface = InterfaceArg::Name(name);
+                }
                 println!(
                     "interface {}: its address changed from {at} to {to}; starting the engine again on it",
                     run.interface
@@ -1804,6 +1813,8 @@ fn session(
     let sd = program.notify.clone();
     let from = program.interfaces_from.clone();
     let interfaces = move || interfaces_listed(from.as_deref());
+    let auto = program.auto;
+    let mut rechosen: Option<String> = None;
     let ended = rt.block_on(async {
         let addr = SocketAddr::from((address, run.port));
         let mut listening = Listening {
@@ -1964,12 +1975,38 @@ fn session(
         };
         let mut look_at = clock.now_ms() + interface::CHECK_MS;
         let mut moved = None;
+        let mut rechoose = interface::Rechoose::new();
+        let wired = |a: Ipv4Addr| {
+            anyway_stream::net::link_kind(a) == anyway_stream::net::LinkKind::Wired
+        };
         while !stop.load(Ordering::SeqCst) {
             seen = print_new(&core, seen);
             watchdog.beat();
             if let Some((name, f)) = follow.as_mut().filter(|_| clock.now_ms() >= look_at) {
                 look_at = clock.now_ms() + interface::CHECK_MS;
-                if let Some(to) = f.look(name, &interfaces()) {
+                let listing = interfaces();
+                if auto {
+                    let held = interface::pick(Some(address), &interface::addresses_of(name, &listing));
+                    let best = interface::choose(&listing, wired, default_route_address());
+                    let best_wired = best.as_ref().is_some_and(|(_, a)| wired(*a));
+                    if let Some((to_name, to)) = rechoose.look(
+                        clock.now_ms(),
+                        name,
+                        held.map(wired),
+                        best,
+                        best_wired,
+                    ) {
+                        lock(&core).say(
+                            clock.now().1,
+                            0,
+                            format!("interface: {to_name} ({to}) is a better choice than {name}; the engine starts again on it"),
+                        );
+                        rechosen = Some(to_name);
+                        moved = Some(to);
+                        break;
+                    }
+                }
+                if let Some(to) = f.look(name, &listing) {
                     lock(&core).say(
                         clock.now().1,
                         0,
@@ -2007,6 +2044,7 @@ fn session(
         }
         Ok::<Option<Ipv4Addr>, String>(moved)
     })?;
+    program.rechosen = rechosen;
     if let Some(c) = claimer.take() {
         c.stop();
     }

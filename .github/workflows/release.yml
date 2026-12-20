@@ -255,6 +255,11 @@ jobs:
         with:
           name: release-${{ needs.version.outputs.version }}
           path: ${{ runner.temp }}/releases/v${{ needs.version.outputs.version }}
+      - name: The sound library the program needs (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2
       - name: Install from the archives, then run it
         run: |
           set -eu
