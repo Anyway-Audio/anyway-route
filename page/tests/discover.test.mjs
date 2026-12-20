@@ -69,9 +69,9 @@ function bare(key, name, aid, more = {}) {
 
 const AVIO_STREAM = {
   name: "AVIOUSBC-2210 : 2",
-  origin: "192.168.3.26",
+  origin: "192.0.2.26",
   sessionId: "2652466",
-  host: "192.168.3.26",
+  host: "192.0.2.26",
   destination: "239.69.192.21:5004",
   channels: 2,
   encoding: "L24",
@@ -84,17 +84,17 @@ const AVIO_STREAM = {
 function bench() {
   const found = [
     // The engine finds itself, under its core listener: the page leaves it out by its device ID.
-    { name: "Pi 1 route engine", wsUrl: "ws://192.168.3.124:65001/", address: "192.168.3.124:65000", aid: AID_1, caps: 0 },
-    { name: "Pi 2 route engine", wsUrl: "ws://192.168.3.22:65001/", address: "192.168.3.22:65000", aid: AID_2, caps: 0 },
+    { name: "Pi 1 route engine", wsUrl: "ws://192.0.2.124:65001/", address: "192.0.2.124:65000", aid: AID_1, caps: 0 },
+    { name: "Pi 2 route engine", wsUrl: "ws://192.0.2.22:65001/", address: "192.0.2.22:65000", aid: AID_2, caps: 0 },
     // An AES70 device that is no engine, sending nothing.
-    { name: "Bench Stream", wsUrl: "ws://192.168.3.50:65001/", address: "192.168.3.50:65000", aid: AID_STREAM, caps: 0 },
+    { name: "Bench Stream", wsUrl: "ws://192.0.2.50:65001/", address: "192.0.2.50:65000", aid: AID_STREAM, caps: 0 },
   ];
-  const pi1 = bare("ws://192.168.3.124:8080/", "Pi 1 route engine", AID_1, {
+  const pi1 = bare("ws://192.0.2.124:8080/", "Pi 1 route engine", AID_1, {
     served: true,
     streamsSeen: [AVIO_STREAM],
     devicesFound: found,
   });
-  const pi2 = bare("ws://192.168.3.22:65001/", "Pi 2 route engine", AID_2, { streamsSeen: [AVIO_STREAM], devicesFound: found });
+  const pi2 = bare("ws://192.0.2.22:65001/", "Pi 2 route engine", AID_2, { streamsSeen: [AVIO_STREAM], devicesFound: found });
   return { pi1, pi2 };
 }
 
@@ -116,14 +116,14 @@ test("engines with no outputs, no inputs and no sends are still on both sides", 
     [
       ["Pi 1 route engine", "engine", "no inputs", []],
       ["Pi 2 route engine", "engine", "no inputs", []],
-      ["192.168.3.26", "host", "", ["AVIOUSBC-2210 : 2 2 ch L24 48 kHz"]],
+      ["192.0.2.26", "host", "", ["AVIOUSBC-2210 : 2 2 ch L24 48 kHz"]],
       ["Bench Stream", "host", "no streams", []],
     ],
   );
   // Each opens in the device view: the engines as engines, the others read-only by address.
   assert.deepEqual(
     v.sends.map((d) => d.key),
-    ["ws://192.168.3.124:8080/", "ws://192.168.3.22:65001/", "\u0002host\u0001192.168.3.26", "\u0002host\u0001192.168.3.50"],
+    ["ws://192.0.2.124:8080/", "ws://192.0.2.22:65001/", "\u0002host\u0001192.0.2.26", "\u0002host\u0001192.0.2.50"],
   );
   assert.equal(v.routes.size, 0);
 });
@@ -142,11 +142,11 @@ test("an engine not read yet is a receive that is not ready, and a Send device n
 test("each way a found entry is known for an engine is enough on its own", () => {
   const entry = (more) => ({ name: "DNS-SD name", wsUrl: "ws://192.0.2.9:65001/", address: "192.0.2.9:65000", aid: NO_AID, caps: 0, ...more });
   // By device ID alone: the engine renamed, at another address than the entry's.
-  const renamed = bare("ws://engine.local:8080/", "Renamed", AID_2, { devicesFound: [entry({ aid: AID_2 })] });
+  const renamed = bare("ws://engine.example:8080/", "Renamed", AID_2, { devicesFound: [entry({ aid: AID_2 })] });
   assert.deepEqual(foundDevices([renamed], [renamed]), []);
   // By URL alone: a peer opened at it, not yet probed (neither an engine nor not one).
   const unprobed = { key: "ws://192.0.2.9:65001/", url: "ws://192.0.2.9:65001/", isAnyway: null };
-  const home = bare("ws://engine.local:8080/", "Home", AID_1, { devicesFound: [entry({ aid: AID_STREAM })] });
+  const home = bare("ws://engine.example:8080/", "Home", AID_1, { devicesFound: [entry({ aid: AID_STREAM })] });
   assert.deepEqual(foundDevices([home, unprobed], [home]), []);
   // By address: the served engine not read yet (no name, no device ID) finds itself at its core listener.
   const served = bare("ws://192.0.2.9:8080/", "", AID_1, { identity: null, deviceInfo: null, devicesFound: [entry({ aid: AID_1 })] });
@@ -163,8 +163,8 @@ test("each way a found entry is known for an engine is enough on its own", () =>
 test("a device found is listed once: not when it is an engine, by device ID, address or name and host", () => {
   const { pi1, pi2 } = bench();
   assert.deepEqual(foundDevices([pi1, pi2], [pi1, pi2]), [
-    { host: "192.168.3.50", name: "Bench Stream" },
-    { host: "192.168.3.50", name: "Bench Stream" },
+    { host: "192.0.2.50", name: "Bench Stream" },
+    { host: "192.0.2.50", name: "Bench Stream" },
   ]);
   // Pi 2 not opened yet (its peer has no device ID yet): its entry is known by its URL.
   const early = { ...pi2, deviceInfo: null };
@@ -173,8 +173,8 @@ test("a device found is listed once: not when it is an engine, by device ID, add
     ["Bench Stream", "Bench Stream"],
   );
   // An entry with no device ID, at an engine's address under the engine's name: that engine.
-  const noAid = bare("ws://192.168.3.124:8080/", "Pi 1 route engine", NO_AID, {
-    devicesFound: [{ name: "Pi 1 route engine", wsUrl: "ws://192.168.3.124:65001/", address: "192.168.3.124:65000", aid: NO_AID, caps: 0 }],
+  const noAid = bare("ws://192.0.2.124:8080/", "Pi 1 route engine", NO_AID, {
+    devicesFound: [{ name: "Pi 1 route engine", wsUrl: "ws://192.0.2.124:65001/", address: "192.0.2.124:65000", aid: NO_AID, caps: 0 }],
   });
   assert.deepEqual(foundDevices([noAid], [noAid]), []);
   // The view lists the found device once.
@@ -183,19 +183,19 @@ test("a device found is listed once: not when it is an engine, by device ID, add
 
 test("a device opened that is not an Anyway device is a Send device, by its address", () => {
   const { pi1 } = bench();
-  const amp = { key: "ws://192.168.3.60:65001/", url: "ws://192.168.3.60:65001/", reachable: false, identity: { name: "", model: "Amp 4" }, isAnyway: false };
+  const amp = { key: "ws://192.0.2.60:65001/", url: "ws://192.0.2.60:65001/", reachable: false, identity: { name: "", model: "Amp 4" }, isAnyway: false };
   const v = buildView([pi1, amp]);
-  const d = v.sends.find((x) => x.key === "\u0002host\u0001192.168.3.60");
+  const d = v.sends.find((x) => x.key === "\u0002host\u0001192.0.2.60");
   assert.deepEqual([d.name, d.note], ["Amp 4", "no streams"]);
   assert.equal(v.receives.length, 1);
 });
 
 test("a stream from a device found by DNS-SD goes under the device's name", () => {
   const { pi1 } = bench();
-  const avio = { name: "Stage AVIO", wsUrl: "ws://192.168.3.26:65001/", address: "192.168.3.26:65000", aid: NO_AID, caps: 0 };
+  const avio = { name: "Stage AVIO", wsUrl: "ws://192.0.2.26:65001/", address: "192.0.2.26:65000", aid: NO_AID, caps: 0 };
   const p = { ...pi1, devicesFound: [...pi1.devicesFound, avio] };
   const v = buildView([p]);
-  const d = v.sends.find((x) => x.key === "\u0002host\u0001192.168.3.26");
+  const d = v.sends.find((x) => x.key === "\u0002host\u0001192.0.2.26");
   assert.equal(d.name, "Stage AVIO");
   assert.deepEqual(
     d.groups.map((g) => g.name),
@@ -203,18 +203,18 @@ test("a stream from a device found by DNS-SD goes under the device's name", () =
   );
   assert.equal(d.note, "");
   // Its device view says the name too.
-  assert.equal(hostDetail([p], "192.168.3.26").name, "Stage AVIO");
-  assert.equal(hostDetail([p], "192.168.3.50").name, "Bench Stream");
-  assert.equal(hostDetail([p], "192.168.3.50").streams.length, 0);
+  assert.equal(hostDetail([p], "192.0.2.26").name, "Stage AVIO");
+  assert.equal(hostDetail([p], "192.0.2.50").name, "Bench Stream");
+  assert.equal(hostDetail([p], "192.0.2.50").streams.length, 0);
 });
 
 test("a device's address gives its host: IPv4 and port, IPv6 in brackets, a URL", () => {
-  assert.equal(addressHost("192.168.3.22:65000"), "192.168.3.22");
-  assert.equal(addressHost("192.168.3.22"), "192.168.3.22");
-  assert.equal(addressHost("[fe80::1]:65000"), "fe80::1");
-  assert.equal(addressHost("fe80::1"), "fe80::1");
-  assert.equal(addressHost("ws://192.168.3.22:65001/"), "192.168.3.22");
-  assert.equal(addressHost("ws://[fe80::1]:65001/"), "fe80::1");
+  assert.equal(addressHost("192.0.2.22:65000"), "192.0.2.22");
+  assert.equal(addressHost("192.0.2.22"), "192.0.2.22");
+  assert.equal(addressHost("[2001:db8::1]:65000"), "2001:db8::1");
+  assert.equal(addressHost("2001:db8::1"), "2001:db8::1");
+  assert.equal(addressHost("ws://192.0.2.22:65001/"), "192.0.2.22");
+  assert.equal(addressHost("ws://[2001:db8::1]:65001/"), "2001:db8::1");
   assert.equal(addressHost(""), "");
   assert.equal(addressHost(undefined), "");
 });
