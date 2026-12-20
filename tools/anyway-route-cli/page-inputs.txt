@@ -27,5 +27,5 @@ built d011d66bf03c2a7d index.html
 built 57ffe110304f23de index.html.gz
 built e88f61d34bc46d4c page.css
 built 189285ba4b88eacf page.css.gz
-built fb91c4d57ce28112 page.mjs
-built a0cc30809e1f2a9c page.mjs.gz
+built c42b504612ac648d page.mjs
+built 566cc20065487742 page.mjs.gz

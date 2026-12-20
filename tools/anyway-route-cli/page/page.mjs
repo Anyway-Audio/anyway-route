@@ -1004,7 +1004,9 @@ export function eventList(peers, count = EVENTS_SHOWN, cutoffs = {}) {
     if (!p.reachable || !Array.isArray(p.events)) continue;
     const cut = cutoffs ? cutoffs[engineId(p)] : null;
     for (const e of p.events) {
-      if (cut && (Number(e.seq) || 0) <= cut.seq && (Number(e.time) || 0) <= cut.time) continue;
+      // An event whose time is not known (0) is shown: it cannot be placed before the cut.
+      const t = Number(e.time) || 0;
+      if (cut && t > 0 && (Number(e.seq) || 0) <= cut.seq && t <= cut.time) continue;
       out.push({
         key: `${p.key}#${e.seq}`,
         engine: engineName(p),
@@ -1805,6 +1807,16 @@ function operationalWord(v) {
   return s === "NormalOperation" ? "Normal" : s;
 }
 
+/** A page's address as a link only when it is http: or https: (an engine says it; never script). */
+export function webHref(url) {
+  try {
+    const u = new URL(url);
+    return u.protocol === "http:" || u.protocol === "https:" ? u.href : "";
+  } catch {
+    return "";
+  }
+}
+
 const capital = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 
 /** The host and port of a URL, or the URL. */
@@ -1855,7 +1867,7 @@ export function engineDetail(peers, key, ranking = null) {
     { label: "Version", value: id.version || NONE },
     { label: "Device ID", value: info && info.aid && info.aid !== NO_AID ? info.aid : NONE },
     { label: "Address", value: hostOf(p.url) || NONE },
-    p.webUrl ? { label: "Page", value: p.webUrl, href: p.webUrl } : { label: "Page", value: NONE },
+    p.webUrl ? { label: "Page", value: p.webUrl, href: webHref(p.webUrl) } : { label: "Page", value: NONE },
     { label: "Uptime", value: info ? formatUptime(info.uptime) : NONE },
     { label: "State", value: p.reachable ? state : NONE },
     { label: "Access", value: access ? (ACCESS_WORDS[access.role] ?? `role ${access.role}`) : NONE },
@@ -2100,19 +2112,30 @@ export function loadAlertBook(text) {
     for (const [k, t] of Object.entries(v.acked)) if (typeof t === "string") book.acked.set(k, t);
   }
   if (Array.isArray(v.resolved)) {
+    const str = (x) => typeof x === "string";
+    const num = (x) => typeof x === "number" && Number.isFinite(x);
     book.resolved = v.resolved
-      .filter((a) => a && typeof a.id === "string" && typeof a.text === "string")
+      .filter(
+        (a) =>
+          a &&
+          str(a.id) &&
+          str(a.text) &&
+          str(a.engine) &&
+          str(a.about) &&
+          ["fail", "warn", "info"].includes(a.level) &&
+          num(a.since) &&
+          num(a.ended),
+      )
       .slice(0, RESOLVED_KEPT);
-  }
-  if (Array.isArray(v.standing)) {
-    for (const a of v.standing) if (a && typeof a.id === "string" && typeof a.engineId === "string") book.standing.set(a.id, a);
   }
   return book;
 }
 
 /** The book as text, to keep. */
 export function saveAlertBook(book) {
-  return JSON.stringify({ acked: Object.fromEntries(book.acked), resolved: book.resolved, standing: [...book.standing.values()] });
+  // What stands is not kept: an alert that ends while no page watches is not said to have
+  // ended when the page opens again (the event log has it).
+  return JSON.stringify({ acked: Object.fromEntries(book.acked), resolved: book.resolved });
 }
 
 /**
@@ -2153,13 +2176,26 @@ export function clearAlerts(book, alerts) {
   book.resolved = [];
 }
 
+/** The most engines whose event cutoff is kept (the newest cut first). */
+export const CUTOFFS_KEPT = 64;
+
+/** Event cutoffs as kept: well-formed entries only, at most CUTOFFS_KEPT, newest cut first. */
+export function readCutoffs(v) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+  const ok = Object.entries(v).filter(
+    ([, c]) => c && Number.isFinite(c.seq) && Number.isFinite(c.time) && c.seq >= 0 && c.time >= 0,
+  );
+  ok.sort((a, b) => b[1].time - a[1].time);
+  return Object.fromEntries(ok.slice(0, CUTOFFS_KEPT).map(([k, c]) => [k, { seq: c.seq, time: c.time }]));
+}
+
 /**
  * Clear for events: for each engine read, a cutoff at its newest event (`{engineId: {seq,
  * time}}`). An event at or before both its engine's cutoff number and time is not shown; the
  * engine keeps its log. A cutoff never moves back.
  */
 export function clearEvents(peers, cutoffs) {
-  const out = { ...(cutoffs ?? {}) };
+  const out = readCutoffs(cutoffs);
   for (const p of peers) {
     if (!p.reachable || !Array.isArray(p.events) || !p.events.length) continue;
     const id = engineId(p);
@@ -2168,7 +2204,7 @@ export function clearEvents(peers, cutoffs) {
     const was = out[id];
     out[id] = was ? { seq: Math.max(seq, was.seq), time: Math.max(time, was.time) } : { seq, time };
   }
-  return out;
+  return readCutoffs(out);
 }
 
 /** An IPv4 address's four numbers, or null. */
@@ -3030,6 +3066,7 @@ export class Network {
       onChange: (p) => this.changed(p),
     });
     this.peers.set(key, peer);
+    if (this.detailKey && key === normalUrl(this.detailKey)) peer.wantDetail = true;
     peer.start();
   }
 
@@ -3245,8 +3282,12 @@ export class Network {
     }
   }
 
-  /** Only engine `key` is shown in a device view (none: ""): what only a view shows is read for it. */
+  /**
+   * Only engine `key` is shown in a device view (none: ""): what only a view shows is read for
+   * it, and for its peer when it is opened later (a link to an engine found afterwards).
+   */
   showDetail(key) {
+    this.detailKey = key;
     for (const p of this.peers.values()) p.showDetail(p.key === key);
   }
 
@@ -3348,8 +3389,7 @@ function start() {
   let ackedOpen = false;
   let cutoffs = (() => {
     try {
-      const v = JSON.parse(kept("anyway-route-events-cleared") || "{}");
-      return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+      return readCutoffs(JSON.parse(kept("anyway-route-events-cleared") || "{}"));
     } catch {
       return {};
     }
@@ -4021,6 +4061,7 @@ function start() {
       else if (r.href) {
         const a = el("a", "", r.value);
         a.href = r.href;
+        a.dataset.focus = `link-${r.label}`;
         dd.append(a);
       } else {
         dd.textContent = shown(r.value);
@@ -4216,10 +4257,10 @@ function start() {
   function drawDevice(v) {
     const route = deviceRoute(location.hash);
     const key = route && route.kind === "engine" ? route.id : "";
-    if (key !== shownDetail) {
-      shownDetail = key;
-      network.showDetail(key);
-    }
+    network.showDetail(key);
+    const routeKey = route ? `${route.kind}:${route.id}` : "";
+    const moved = routeKey !== shownDetail;
+    shownDetail = routeKey;
     ui.overview.hidden = Boolean(route);
     ui.device.hidden = !route;
     if (!route) {
@@ -4228,7 +4269,8 @@ function start() {
     }
     // A field being edited is not replaced under the person.
     const active = document.activeElement;
-    if (active && ui.device.contains(active) && (active.tagName === "INPUT" || active.tagName === "SELECT") && active.type !== "checkbox") return;
+    if (moved && active && ui.device.contains(active)) active.blur();
+    else if (active && ui.device.contains(active) && active.tagName === "INPUT" && active.type === "text") return;
     let name = route.id;
     let parts;
     if (route.kind === "engine") {
@@ -4246,20 +4288,21 @@ function start() {
     const crumb = el("p", "crumb");
     const back = el("a", "", "Routing");
     back.href = "#";
+    back.dataset.focus = "crumb";
     crumb.append(back, document.createTextNode(` / ${name}`));
-    const focusKey = active && ui.device.contains(active) ? (active.dataset.edit ?? "") + (active.dataset.id ?? "") : "";
+    const focusOf = (x) => (x.dataset.edit ?? x.dataset.focus ?? "") + (x.dataset.id ?? "");
+    const focusKey = !moved && active && ui.device.contains(active) ? focusOf(active) : "";
     ui.device.replaceChildren(crumb, ...parts);
+    // Each edit acts on the engine drawn, whatever the address says by the time it is made.
+    ui.device.dataset.engine = key;
     if (focusKey) {
-      const again = [...ui.device.querySelectorAll("[data-edit]")].find((x) => (x.dataset.edit ?? "") + (x.dataset.id ?? "") === focusKey);
+      const again = [...ui.device.querySelectorAll("[data-edit], [data-focus]")].find((x) => focusOf(x) === focusKey);
       if (again) again.focus();
     }
   }
 
-  /** The engine the device view shows, or "". */
-  const openEngine = () => {
-    const r = deviceRoute(location.hash);
-    return r && r.kind === "engine" ? r.id : "";
-  };
+  /** The engine the device view was drawn for, or "". */
+  const openEngine = () => ui.device.dataset.engine ?? "";
 
   function deviceEdit(t) {
     const key = openEngine();
@@ -4279,12 +4322,23 @@ function start() {
       }
       case "send-name": {
         if (t.value === t.dataset.was) return;
-        act(`${t.dataset.was} renamed`, network.edit(key, (p) => sendNamePlan(p, id, t.value), "renaming a send"), done);
+        // A send's name is its stream's name, by which subscriptions find it.
+        const name = t.value;
+        ask(
+          `Rename ${t.dataset.was} to ${name}? What receives it by name goes silent until pointed at the new name.`,
+          () => act(`${t.dataset.was} renamed`, network.edit(key, (p) => sendNamePlan(p, id, name), "renaming a send"), done),
+          "Rename",
+          () => {
+            t.value = t.dataset.was;
+            t.blur();
+          },
+        );
         return;
       }
       case "sub-label": {
         if (t.value === t.dataset.was) return;
-        act(`${d.name} label`, network.edit(key, (p) => subLabelPlan(p, id, t.value), "a label"), done);
+        const sub = d.receives.find((x) => x.id === id);
+        act(`${sub ? sub.name : "subscription"} label`, network.edit(key, (p) => subLabelPlan(p, id, t.value), "a label"), done);
         return;
       }
       case "send-ch": {
@@ -4292,12 +4346,17 @@ function start() {
         const was = Number(t.dataset.was);
         const s = d.sends.find((x) => x.id === id);
         const go = () => act(`${s ? s.name : "send"}: ${n} ch`, network.edit(key, (p) => sendChannelsPlan(p, id, n), "channels"), done);
+        const keepIt = () => {
+          t.value = t.dataset.was;
+          t.blur();
+        };
+        // Any new count changes the stream's format: receivers join it again.
         if (n < was) {
           const which = n + 1 === was ? `channel ${was}` : `channels ${n + 1} to ${was}`;
-          ask(`Drop ${which} of ${s ? s.name : "this send"}? What receives ${n + 1 === was ? "it" : "them"} goes silent.`, go, "Drop", () => {
-            t.value = t.dataset.was;
-          });
-        } else go();
+          ask(`Drop ${which} of ${s ? s.name : "this send"}? What receives ${n + 1 === was ? "it" : "them"} goes silent.`, go, "Drop", keepIt);
+        } else {
+          ask(`Give ${s ? s.name : "this send"} ${n} channels? What receives it drops out briefly while it joins again.`, go, "Change", keepIt);
+        }
         return;
       }
       case "send-on":
@@ -4313,6 +4372,7 @@ function start() {
               : `Turn ${t.dataset.name} off? Its outputs go silent.`;
           ask(q, go, "Turn off", () => {
             t.checked = true;
+            t.blur();
           });
         }
         return;
@@ -4358,7 +4418,8 @@ function start() {
     window.scrollTo(0, 0);
   });
   document.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape" && deviceRoute(location.hash) && !(ui.dialog && ui.dialog.open) && !(ev.target instanceof HTMLInputElement)) {
+    const typing = ev.target instanceof HTMLInputElement && ev.target.type === "text";
+    if (ev.key === "Escape" && deviceRoute(location.hash) && !(ui.dialog && ui.dialog.open) && !typing) {
       location.hash = "";
     }
   });

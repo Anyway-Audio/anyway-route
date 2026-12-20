@@ -599,7 +599,8 @@ async function main() {
   ok(await until("A renamed", () => ca.snapshot().identity.name === "Engine A1"), "the engine's name is set (SetDeviceName), and another controller is told");
   // A send's name.
   await setField('#device input[data-edit="send-name"][data-id="1"]', "Studio mics");
-  ok(await until("A's send renamed", () => sendsOf(ca.snapshot()).find((x) => x.id === 1)?.name === "Studio mics"), "a send is renamed (SetEndpointUserLabel)");
+  await confirmYes();
+  ok(await until("A's send renamed", () => sendsOf(ca.snapshot()).find((x) => x.id === 1)?.name === "Studio mics"), "a send is renamed, once asked (SetEndpointUserLabel)");
   // A subscription's label.
   const subId = subscriptionsOf(ca.snapshot())[0].id;
   await setField(`#device input[data-edit="sub-label"][data-id="${subId}"]`, "Monitor");
@@ -607,14 +608,15 @@ async function main() {
     await until("A's subscription labelled", () => (ca.snapshot().endpoints ?? []).find((e) => e.IDInternal === subId)?.UserLabel === "Monitor"),
     "a subscription's label is set (SetEndpointUserLabel)",
   );
-  // Fewer channels asks first; more do not.
+  // A new channel count asks first: what receives the send joins it again.
   await until("the send's row drawn anew", () => browser.evaluate(`document.querySelector('#device select[data-edit="send-ch"][data-id="1"]')?.value === '3'`));
   await setField('#device select[data-edit="send-ch"][data-id="1"]', "2");
   await confirmYes();
   ok(await until("A's send has two channels", () => sendOf(ca, 1) === "2,2"), "fewer channels, once asked: the send carries two (SetEndpointChannelMap)");
   await until("the count drawn", () => browser.evaluate(`document.querySelector('#device select[data-edit="send-ch"][data-id="1"]')?.value === '2'`));
   await setField('#device select[data-edit="send-ch"][data-id="1"]', "4");
-  ok(await until("A's send has four channels", () => sendOf(ca, 1).split(",").length === 4), `more channels, not asked: ${sendOf(ca, 1)}`);
+  await confirmYes();
+  ok(await until("A's send has four channels", () => sendOf(ca, 1).split(",").length === 4), `more channels, once asked: ${sendOf(ca, 1)}`);
   // A new address, once asked.
   const before = sendsOf(ca.snapshot()).find((x) => x.id === 1).destination;
   await browser.evaluate(`document.querySelector('#device button[data-edit="repick"][data-id="1"]').click()`);

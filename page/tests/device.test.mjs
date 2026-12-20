@@ -11,6 +11,9 @@ import {
   NO_AID,
   ROUTE_MODEL,
   alertList,
+  webHref,
+  readCutoffs,
+  CUTOFFS_KEPT,
   clockHistoryRows,
   subLabelPlan,
   alertSections,
@@ -415,4 +418,38 @@ test("a subscription's label may be set, or emptied", () => {
   assert.deepEqual(subLabelPlan(p, 2, ""), { ops: [] });
   assert.match(subLabelPlan(p, 2, "a\nb").error, /control/);
   assert.match(subLabelPlan(p, 1, "x").error, /gone/);
+});
+
+// --- from the review
+
+test("an engine's page address is a link only when it is http or https", () => {
+  assert.equal(webHref("http://192.0.2.10:8080/"), "http://192.0.2.10:8080/");
+  assert.equal(webHref("javascript:alert(1)"), "");
+  assert.equal(webHref("not a url"), "");
+  const d = engineDetail([engine({ webUrl: "javascript:alert(1)" })], "ws://192.0.2.10:65001/");
+  const page = d.facts.find((f) => f.label === "Page");
+  assert.equal(page.href, "");
+  assert.equal(page.value, "javascript:alert(1)", "said as text");
+});
+
+test("an event whose time is not known is never hidden by a cutoff", () => {
+  const cut = { [AID]: { seq: 50, time: 9000 } };
+  assert.equal(eventList([engine({ events: [ev(2, 0)] })], 10, cut).length, 1);
+});
+
+test("a kept book with a malformed ended alert drops it; standing alerts are not kept", () => {
+  const good = { id: "a#1#1", engineId: "a", engine: "Desk", about: "clock", level: "warn", text: "x", since: 1, ended: 2 };
+  const book = loadAlertBook(JSON.stringify({ acked: {}, resolved: [good, { ...good, level: 5 }, { id: "b", text: "y" }] }));
+  assert.equal(book.resolved.length, 1);
+  observeAlerts(book, alertList([engine({ alerts: [alert(1, "z")] })]), new Set([AID]), 1);
+  assert.ok(!("standing" in JSON.parse(saveAlertBook(book))));
+});
+
+test("event cutoffs kept are checked and capped", () => {
+  assert.deepEqual(readCutoffs({ a: { seq: "x", time: 1 }, b: { seq: 1, time: 2 } }), { b: { seq: 1, time: 2 } });
+  assert.deepEqual(readCutoffs([1]), {});
+  const many = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`e${i}`, { seq: i, time: i }]));
+  const kept = readCutoffs(many);
+  assert.equal(Object.keys(kept).length, CUTOFFS_KEPT);
+  assert.ok("e99" in kept && !("e0" in kept), "the newest cuts are kept");
 });
