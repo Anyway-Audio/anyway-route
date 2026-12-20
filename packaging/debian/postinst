@@ -1,0 +1,60 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
+
+# Anyway Route's Debian postinst (docs/packaging/apt.md):
+#   1. gives /usr/bin/anyway-route PTP's ports 319 and 320 and real-time priority (setcap), as
+#      scripts/install.sh does, so the user service can follow and serve PTP time;
+#   2. for the person who ran apt through sudo, as scripts/install.sh does for its user: lets
+#      their services run without a login (loginctl enable-linger) and enables and (re)starts
+#      the user service anyway-route; anyone else enables it with
+#        systemctl --user enable --now anyway-route
+#   3. says where the routing page is, and the firewall.
+# The system service (anyway-route.service in /usr/lib/systemd/system) is installed but not
+# enabled.
+
+set -e
+[ "$1" = configure ] || exit 0
+
+if command -v setcap >/dev/null 2>&1 && setcap cap_net_bind_service,cap_sys_nice+ep /usr/bin/anyway-route 2>/dev/null; then
+  :
+else
+  echo "anyway-route: setcap did not take (a filesystem without capabilities?); PTP needs it:"
+  echo "  sudo setcap cap_net_bind_service,cap_sys_nice+ep /usr/bin/anyway-route"
+fi
+
+user="${SUDO_USER:-}"
+started=no
+if [ -n "$user" ] && [ "$user" != root ] && command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  uid=$(id -u "$user" 2>/dev/null || echo 0)
+  if [ "$uid" -ge 1000 ]; then
+    loginctl enable-linger "$user" 2>/dev/null || true
+    # The user's own manager (running: they are logged in, or now lingering).
+    i=0
+    while [ ! -S "/run/user/$uid/systemd/private" ] && [ "$i" -lt 10 ]; do sleep 1; i=$((i + 1)); done
+    if systemctl --user -M "$user@" daemon-reload 2>/dev/null &&
+      systemctl --user -M "$user@" enable anyway-route.service 2>/dev/null &&
+      systemctl --user -M "$user@" restart --no-block anyway-route.service 2>/dev/null; then
+      started=yes
+    fi
+  fi
+fi
+
+echo ""
+if [ "$started" = yes ]; then
+  echo "Anyway Route runs as a service of $user (systemd --user), from boot (lingering)."
+  echo "Its routing page's address:  journalctl --user -u anyway-route -o cat | grep 'web:'   (as $user)"
+else
+  echo "Anyway Route is installed. To run it as a service of your own user, from boot:"
+  echo "  systemctl --user enable --now anyway-route"
+  echo "  sudo loginctl enable-linger \"\$USER\""
+fi
+echo "The routing page: http://<this computer's address>:8080/ or http://$(hostname 2>/dev/null || echo '<name>').local:8080/"
+if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
+  echo "ufw is active: open the ports (see /usr/share/doc/anyway-route/README.Debian):"
+  echo "  sudo ufw allow 319:320/udp && sudo ufw allow 5004/udp && sudo ufw allow 9875/udp"
+  echo "  sudo ufw allow 5353/udp && sudo ufw allow 8080/tcp && sudo ufw allow 65000:65001/tcp"
+elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+  echo "firewalld is running: open the ports, see /usr/share/doc/anyway-route/README.Debian"
+fi
+exit 0

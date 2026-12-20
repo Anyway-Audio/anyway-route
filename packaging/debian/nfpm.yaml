@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
+#
+# The Debian package of Anyway Route (docs/packaging/apt.md), built with nfpm by
+# packaging/debian/build-deb.sh, which fills in @VERSION@, @DEB_ARCH@ (amd64, arm64), @BIN@ (the
+# program) and @STAGE@ (the unit files and documents it prepares), and @REPO@ (this checkout).
+name: anyway-route
+arch: @DEB_ARCH@
+platform: linux
+version: @VERSION@
+version_schema: semver
+section: sound
+priority: optional
+maintainer: Anyway Audio <chase@anyway.audio>
+description: |-
+  AES67 audio engine with a web routing page
+  Anyway Route sends and receives AES67 audio (Dante devices in AES67 mode among
+  them), follows PTP time, is controlled over AES70, and serves a routing page on
+  port 8080 to the local network: a grid of every channel sent and every output
+  that can play it.
+vendor: Anyway Audio
+homepage: https://anyway.audio/
+license: AGPL-3.0-or-later
+depends:
+  - libc6 (>= 2.35)
+  - libasound2 (>= 1.0.16) | libasound2t64
+  - libcap2-bin
+contents:
+  - src: @BIN@
+    dst: /usr/bin/anyway-route
+    file_info:
+      mode: 0755
+  - src: @STAGE@/user/anyway-route.service
+    dst: /usr/lib/systemd/user/anyway-route.service
+    file_info:
+      mode: 0644
+  - src: @STAGE@/system/anyway-route.service
+    dst: /usr/lib/systemd/system/anyway-route.service
+    file_info:
+      mode: 0644
+  - src: @STAGE@/doc/
+    dst: /usr/share/doc/anyway-route/
+    file_info:
+      mode: 0644
+scripts:
+  postinstall: @REPO@/packaging/debian/postinst
+  preremove: @REPO@/packaging/debian/prerm
+deb:
+  fields:
+    Bugs: https://github.com/Anyway-Audio/anyway-route/issues
