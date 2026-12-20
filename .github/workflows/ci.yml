@@ -466,7 +466,7 @@ jobs:
   # The workspace on the Rust version it declares (`rust-version` in
   # Cargo.toml), every target.
   msrv-linux:
-    name: MSRV, Linux (1.95)
+    name: MSRV, Linux
     runs-on: ubuntu-latest
     container: fedora:latest
     steps:

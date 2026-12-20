@@ -15,6 +15,9 @@ categories = ["multimedia::audio", "network-programming"]
 anyway-route-core = { path = "../anyway-route-core", version = "=0.1.0-alpha.5" }
 anyway-stream = "=0.1.0-beta.5"
 anyway-stream-audio = "=0.1.0-beta.5"
+# The multicast DNS driver the sends are listed with (src/listing.rs): the version anyway-stream's
+# describe server is built on.
+anyway-dns = "=0.1.0-beta.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Already in the lock file (cpal's); here for snd_lib_error_set_local, which keeps alsa-lib's own
@@ -45,6 +48,8 @@ anyway-control-device = "=0.1.0-beta.3"
 # For SendSession::drop_next_packet_for_tests: a loopback sender that loses known packets.
 anyway-stream = { version = "=0.1.0-beta.5", features = ["test-hooks"] }
 tokio = { version = "1", features = ["rt-multi-thread"] }
+# Mdns::start_for_test: the listing's tests run multicast DNS on loopback, off port 5353.
+anyway-dns = { version = "=0.1.0-beta.2", features = ["test-hooks"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # Its fake card (feature test-support), for the Mac card's tests.

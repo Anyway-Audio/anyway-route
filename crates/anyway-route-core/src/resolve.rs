@@ -87,6 +87,12 @@ use anyway_stream_proto::sdp::{RefClock, Sdp, StreamInfo};
 
 use crate::patch::{MapEntry, Subscription, MAX_CHANNELS};
 
+/// Rules 1 and 9: what a subscription with no description says while no stream of its name is
+/// announced. It is missing, and keeps looking for as long as it is enabled: every sighting is
+/// weighed against it as it comes, however late (a SAP sender that started long before repeats
+/// about every 30 s; a RAVENNA listing is found as soon as it is asked for).
+pub const NOT_ANNOUNCED: &str = "missing: not announced yet; still looking";
+
 /// Rule 9: this long without a packet is "missing".
 pub const MISSING_AFTER_MS: u64 = 2_000;
 /// Rule 1: how long a session last timed by PTP waits for a lock at start.
@@ -1219,7 +1225,7 @@ fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mu
             match sub.stored.clone() {
                 None => {
                     sub.leave(acts);
-                    sub.set_fine(Fine::Missing, "missing");
+                    sub.set_fine(Fine::Missing, NOT_ANNOUNCED);
                 }
                 Some(stored) => {
                     // Rule 8: only a sighting that fits clears a mismatch seen on the network.

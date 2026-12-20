@@ -1087,6 +1087,9 @@ impl Pass {
     /// What the sends' threads report, to the core, taken now.
     fn read_send_reports(&mut self) {
         let reports = self.sends.reports();
+        for line in self.sends.take_lines() {
+            self.say(line);
+        }
         if reports.is_empty() {
             return;
         }
@@ -1650,7 +1653,10 @@ mod tests {
             .unwrap_or_default();
         take_events(&mut core, 100, 1_100, &mut events);
         assert_eq!(said(&core, 0).len(), 1);
-        assert_eq!(said(&core, 1), ["missing"]);
+        assert_eq!(
+            said(&core, 1),
+            ["missing: not announced yet; still looking"]
+        );
     }
 
     #[test]
