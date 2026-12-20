@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
+import AVFoundation
 import Foundation
 import Observation
 
@@ -13,6 +14,8 @@ final class ListenModel {
     }
 
     private let core: RouteCore
+    private let session: AudioSessionControl
+    private var observers: [NSObjectProtocol] = []
     private(set) var streams: [StreamRow] = []
     private(set) var current: Current?
     private(set) var stats: ListenStats?
@@ -20,10 +23,33 @@ final class ListenModel {
     var lastProblem: String?
     private var ticker: Task<Void, Never>?
 
-    init(core: RouteCore, changes: CoreChanges? = nil) {
+    init(
+        core: RouteCore, changes: CoreChanges? = nil,
+        session: AudioSessionControl = AudioSession(),
+        notifications: NotificationCenter = .default
+    ) {
         self.core = core
+        self.session = session
         changes?.add { [weak self] in self?.refreshStreams() }
         refreshStreams()
+        for name in [AVAudioSession.interruptionNotification, AVAudioSession.routeChangeNotification] {
+            // No queue: the block runs where the notification is posted (the system may post
+            // from another thread), and hops to the main actor from there.
+            observers.append(notifications.addObserver(forName: name, object: nil, queue: nil) { [weak self] note in
+                guard let event = AudioEvent(note) else { return }
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated { self?.heard(event) }
+                } else {
+                    Task { @MainActor in self?.heard(event) }
+                }
+            })
+        }
+    }
+
+    /// The system took the audio, or the output went: stop, and say why.
+    func heard(_ event: AudioEvent) {
+        guard current != nil else { return }
+        stop(reason: event.reason)
     }
 
     func refreshStreams() {
@@ -56,7 +82,10 @@ final class ListenModel {
     func stop(reason: String?) {
         ticker?.cancel()
         ticker = nil
-        if current != nil { core.stop() }
+        if current != nil {
+            core.stop()
+            session.deactivate()
+        }
         current = nil
         stats = nil
         lastProblem = reason
@@ -77,12 +106,26 @@ final class ListenModel {
 
     private func start(_ c: Current) {
         do {
+            try session.activate()
+        } catch {
+            ticker?.cancel()
+            ticker = nil
+            if current != nil { core.stop() }
+            current = nil
+            stats = nil
+            lastProblem = "could not start the audio: \(error)"
+            return
+        }
+        do {
             try core.listen(stream: c.stream.id, channels: c.selection.channels)
             current = c
             lastProblem = nil
             startTicker()
         } catch {
             ticker?.cancel()
+            ticker = nil
+            // The session was taken for this start: let it go.
+            session.deactivate()
             current = nil
             stats = nil
             switch error {
