@@ -31,7 +31,7 @@ taken over against the rules in docs/status.md) are in scope.
 
 ## Supported versions
 
-Anyway Route is alpha (`0.1.0-alpha.4`, the newest release, with programs and on
+Anyway Route is alpha (`0.1.0-alpha.5`, the newest release, with programs and on
 crates.io). Fixes
 go to `main`; there are no backports.
 
