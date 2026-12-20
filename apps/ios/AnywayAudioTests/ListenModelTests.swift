@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+import Foundation
+import Testing
+@testable import AnywayAudio
+
+/// A core whose listen fails with the given error, for the failure path.
+final class RefusingCore: RouteCore, @unchecked Sendable {
+    let error: CoreError
+    init(_ error: CoreError) { self.error = error }
+    func devices() -> [DeviceRow] { [] }
+    func device(id: String) -> DeviceDetail? { nil }
+    func setFeed(device: String, output: UInt16, option: FeedOption?) throws(CoreError) {}
+    func setSendInput(device: String, send: UInt32, channel: UInt16, input: UInt16?) throws(CoreError) {}
+    func addAddress(host: String, port: UInt16) {}
+    func streams() -> [StreamRow] { [StreamRow(id: "s-x", name: "X", origin: "Y", format: "44.1 kHz L24", channels: 2)] }
+    func listen(stream: String, channels: [UInt16]) throws(CoreError) { throw error }
+    func stop() {}
+    func stats() -> ListenStats? { nil }
+    func exportFiles() throws(CoreError) -> [URL] { [] }
+    func setObserver(_ observer: CoreObserver?) {}
+}
+
+@MainActor
+struct ListenModelTests {
+    let core = FakeCore()
+
+    @Test func listenStartsDualMono() throws {
+        let model = ListenModel(core: core)
+        let stream = try #require(core.streams().first)
+        model.listen(stream, channel: 1)
+        #expect(core.calls.last == "listen \(stream.id) [1]")
+        #expect(model.current?.selection.isDualMono == true)
+    }
+
+    @Test func addChannelGoesStereo() throws {
+        let model = ListenModel(core: core)
+        let stream = try #require(core.streams().first)
+        model.listen(stream, channel: 1)
+        model.addChannel(2)
+        #expect(core.calls.last == "listen \(stream.id) [1, 2]")
+        #expect(model.current?.selection.channels == [1, 2])
+    }
+
+    @Test func removeSecondGoesBackToDualMono() throws {
+        let model = ListenModel(core: core)
+        let stream = try #require(core.streams().first)
+        model.listen(stream, channel: 1)
+        model.addChannel(2)
+        model.removeSecond()
+        #expect(core.calls.last == "listen \(stream.id) [1]")
+    }
+
+    @Test func listenReplacesCurrent() throws {
+        let model = ListenModel(core: core)
+        let streams = core.streams()
+        model.listen(streams[0], channel: 1)
+        model.listen(streams[1], channel: 3)
+        let tail = Array(core.calls.suffix(2))
+        #expect(tail == ["stop", "listen \(streams[1].id) [3]"])
+        #expect(model.current?.stream == streams[1])
+    }
+
+    @Test func stopClears() throws {
+        let model = ListenModel(core: core)
+        let stream = try #require(core.streams().first)
+        model.listen(stream, channel: 1)
+        model.refreshStats()
+        #expect(model.stats != nil)
+        model.stop(reason: nil)
+        #expect(model.current == nil)
+        #expect(model.stats == nil)
+        #expect(core.calls.last == "stop")
+    }
+
+    @Test func listenFailureShowsReason() throws {
+        let refusing = RefusingCore(.refused("format mismatch: 44.1 kHz"))
+        let model = ListenModel(core: refusing)
+        model.listen(refusing.streams()[0], channel: 1)
+        #expect(model.lastProblem == "format mismatch: 44.1 kHz")
+        #expect(model.current == nil)
+    }
+
+    @Test func statsFormat() {
+        #expect(StatsFormat.ms(92) == "92 ms")
+        #expect(StatsFormat.ms(0.42) == "0.4 ms")
+        #expect(StatsFormat.count(1234567) == "1,234,567")
+        #expect(StatsFormat.ppm(-3.25) == "\u{2212}3.3 ppm")
+        #expect(StatsFormat.ppm(0) == "0.0 ppm")
+    }
+}

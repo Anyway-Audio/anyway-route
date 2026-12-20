@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+import Foundation
+import Observation
+
+/// Listening to one stream at a time on the phone, and the stats the core reports for it.
+@Observable @MainActor
+final class ListenModel {
+    struct Current: Equatable {
+        let stream: StreamRow
+        var selection: ListenSelection
+    }
+
+    private let core: RouteCore
+    private(set) var streams: [StreamRow] = []
+    private(set) var current: Current?
+    private(set) var stats: ListenStats?
+    /// Why listening stopped or could not start, in one line; nil when nothing went wrong.
+    var lastProblem: String?
+    private var ticker: Task<Void, Never>?
+
+    init(core: RouteCore, changes: CoreChanges? = nil) {
+        self.core = core
+        changes?.add { [weak self] in self?.refreshStreams() }
+        refreshStreams()
+    }
+
+    func refreshStreams() {
+        streams = core.streams()
+    }
+
+    /// Listens to one channel of a stream in both outputs (dual mono), stopping any other first.
+    func listen(_ stream: StreamRow, channel: UInt16) {
+        if current != nil {
+            core.stop()
+            current = nil
+            stats = nil
+        }
+        start(Current(stream: stream, selection: ListenSelection(first: channel)))
+    }
+
+    /// A second channel: stereo, the first left and this one right.
+    func addChannel(_ channel: UInt16) {
+        guard var c = current else { return }
+        c.selection.add(channel)
+        start(c)
+    }
+
+    func removeSecond() {
+        guard var c = current else { return }
+        c.selection.removeSecond()
+        start(c)
+    }
+
+    func stop(reason: String?) {
+        ticker?.cancel()
+        ticker = nil
+        if current != nil { core.stop() }
+        current = nil
+        stats = nil
+        lastProblem = reason
+    }
+
+    func refreshStats() {
+        stats = current == nil ? nil : core.stats()
+    }
+
+    func exportFiles() -> [URL] {
+        do {
+            return try core.exportFiles()
+        } catch {
+            lastProblem = "could not export: \(error)"
+            return []
+        }
+    }
+
+    private func start(_ c: Current) {
+        do {
+            try core.listen(stream: c.stream.id, channels: c.selection.channels)
+            current = c
+            lastProblem = nil
+            startTicker()
+        } catch {
+            ticker?.cancel()
+            current = nil
+            stats = nil
+            switch error {
+            case .refused(let why): lastProblem = why
+            case .unreachable: lastProblem = "the stream is not reachable"
+            case .notFound: lastProblem = "the stream is gone"
+            }
+        }
+    }
+
+    private func startTicker() {
+        guard ticker == nil else { return }
+        ticker = Task { [weak self] in
+            while !Task.isCancelled {
+                self?.refreshStats()
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+}
