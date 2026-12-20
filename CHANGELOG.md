@@ -25,6 +25,15 @@ listed at its end.
   each (role, state, offset, rank) with their details on demand; alerts one quiet line when
   there are none; events folded. Below 700 px wide, each engine's receive channels are a list
   with a picker each, in place of the matrix.
+
+### Changed (dependencies)
+
+- Anyway Stream `=0.1.0-beta.5` (from beta.4) and Anyway Control `=0.1.0-beta.1` (from
+  alpha.10), all from crates.io; `anyway-control-nmos` stays pinned to Anyway Control's git
+  (commit 56b8439) until it is published. With Stream beta.5 every PTP message is sent at
+  version 2.1 (controlField 0), and a clock that serves by quality keeps the network card's
+  identity across restarts, as one serving by preference did.
+
 ### Added (NMOS: IS-05 connection management)
 
 - **The IS-05 Connection API** (v1.1 and v1.2) on the `--nmos` port: a controller routes a
@@ -64,11 +73,9 @@ listed at its end.
   even with no send enabled. A pinned clock takes the lead only once locked (the owner's
   ruling): it starts automatic, follows the clock serving until locked (or serves, alone), then
   takes its role carrying the time on, so nothing steps; a role that lowers it is taken at once.
-  **Waiting** for Anyway Stream's run-time priority1 (anyway-stream#110, its next beta): with
-  0.1.0-beta.4, which this build uses, a pinned clock starts pinned, and a role changed while
-  the clock runs takes effect when it is next started (no send or received stream holds it, or
-  the engine restarts). Only `runner::stream_set_priority1` changes when the release is used;
-  the rest is in place and tested against clocks on the loopback. An engine started with `--no-serve`
+  This uses Anyway Stream 0.1.0-beta.5's run-time priority1 (anyway-stream#110): a role
+  changed while the clock runs is taken while it runs, and the clock is never restarted for a
+  role. Tested against two clocks on the loopback with Stream's own setter. An engine started with `--no-serve`
   or `--send-own-clock` refuses a pinned role (NotImplemented) and reports itself automatic.
 - **The patch file is version 3** (**Breaking** for going back: docs/patch-file.md, Versions).
   Version 3 adds `clock_role`, written only when pinned (`primary` or `backup`); in a version 3

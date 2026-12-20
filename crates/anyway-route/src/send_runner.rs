@@ -482,6 +482,16 @@ mod tests {
         }
     }
 
+    /// Waits until the send has announced itself and its parked predecessor is let go.
+    fn until_announced(sends: &mut SessionSends, id: u32) {
+        let began = Instant::now();
+        while sends.is_parked(id) {
+            let r = report(sends, id);
+            assert!(began.elapsed() < DEADLINE, "never announced: {r:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// What a browser on `interface` sees of one session in `wait`.
     fn watch(browser: &mut SapOnly, key: &SessionKey, wait: Duration) -> (usize, usize) {
         let (mut found, mut lost) = (0, 0);
@@ -552,8 +562,11 @@ mod tests {
         assert!(sends.is_open(1));
         let r = until_sent(&mut sends, 1);
         assert_eq!(r.generation, 2);
-        // Announced, reported: the old session is let go.
-        assert!(!sends.is_parked(1));
+        // Announced: the old session is let go at the next report. Not at the first packet: a
+        // first packet that is a resync (a send thread started late, under load) announces
+        // nothing, and the thread can send between a report's look at its announcement and
+        // its count of packets.
+        until_announced(&mut sends, 1);
         let (_, lost) = watch(&mut browser, &key, Duration::from_millis(1_500));
         assert_eq!(lost, 0, "the reopen withdrew the session");
 
