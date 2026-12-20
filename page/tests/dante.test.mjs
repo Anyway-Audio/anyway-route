@@ -39,11 +39,11 @@ const AVIO_CLOCK = "00-1D-C1-FF-FE-0A-0B-0C";
 const AVIOS = [
   { name: "AVIOAO2-0d0e0f", wsUrl: "", address: "192.0.2.116", aid: NO_AID, caps: DANTE },
   { name: "AVIOUSBC-101112", wsUrl: "", address: "192.0.2.44", aid: NO_AID, caps: DANTE },
-  { name: "AVIOUSBC-2210", wsUrl: "", address: "192.0.2.26", aid: AVIO_AID, caps: DANTE },
+  { name: "AVIOUSBC-1a2b3c", wsUrl: "", address: "192.0.2.26", aid: AVIO_AID, caps: DANTE },
 ];
 
 const AVIO_STREAM = {
-  name: "AVIOUSBC-2210 : 2",
+  name: "AVIOUSBC-1a2b3c : 2",
   origin: "192.0.2.26",
   sessionId: "2652466",
   host: "192.0.2.26",
@@ -105,7 +105,7 @@ test("bit 16 is the register's dante_found, and a device found says it", () => {
 test("a Dante entry is read off the wire as any device found", () => {
   const bytes = [];
   const str = (s) => bytes.push(0, s.length, ...new TextEncoder().encode(s));
-  str("AVIOUSBC-2210");
+  str("AVIOUSBC-1a2b3c");
   str("");
   str("192.0.2.26");
   bytes.push(0x00, 0x1d, 0xc1, 0xff, 0xfe, 0x0a, 0x0b, 0x0c, 0, 0, 0, 0, 0, 0, 0, 0);
@@ -124,7 +124,7 @@ test("a Dante entry is read off the wire as any device found", () => {
     },
   };
   const f = readFoundDevice(r);
-  assert.deepEqual(f, { name: "AVIOUSBC-2210", wsUrl: "", address: "192.0.2.26", aid: AVIO_AID, caps: DANTE });
+  assert.deepEqual(f, { name: "AVIOUSBC-1a2b3c", wsUrl: "", address: "192.0.2.26", aid: AVIO_AID, caps: DANTE });
   assert.equal(danteClockIdentity(f.aid), AVIO_CLOCK);
 });
 
@@ -146,7 +146,7 @@ test("every Dante device found is a Send device by its name, with or without a s
       ["AVIOAO2-0d0e0f", "host", DANTE_ONLY_SHORT, []],
       ["AVIOUSBC-101112", "host", DANTE_ONLY_SHORT, []],
       // The stream's sender by its Dante name, not "192.0.2.26".
-      ["AVIOUSBC-2210", "host", "", ["AVIOUSBC-2210 : 2"]],
+      ["AVIOUSBC-1a2b3c", "host", "", ["AVIOUSBC-1a2b3c : 2"]],
     ],
   );
   assert.equal(DANTE_ONLY, "Dante only: turn on AES67 and add a multicast flow in Dante Controller");
@@ -192,14 +192,14 @@ test("an older engine's entry with no bit 16 and no address is not a Dante devic
 
 test("a Dante device's view: read only, its name, address, kind, streams, and no clock unless it leads", () => {
   const d = hostDetail([engine()], "192.0.2.26");
-  assert.equal(d.name, "AVIOUSBC-2210");
+  assert.equal(d.name, "AVIOUSBC-1a2b3c");
   assert.equal(d.dante, true);
   assert.equal(d.editable, false);
   const by = Object.fromEntries(d.facts.map((f) => [f.label, f.value]));
-  assert.deepEqual(by, { Address: "192.0.2.26", Name: "AVIOUSBC-2210", Kind: "Dante", Streams: "1", Clock: "—" });
+  assert.deepEqual(by, { Address: "192.0.2.26", Name: "AVIOUSBC-1a2b3c", Kind: "Dante", Streams: "1", Clock: "—" });
   assert.deepEqual(
     d.streams.map((s) => [s.name, s.channels, s.format, s.destination, s.seenBy]),
-    [["AVIOUSBC-2210 : 2", 2, "L24 48 kHz", "239.69.192.21:5004", "Pi 1 route engine"]],
+    [["AVIOUSBC-1a2b3c : 2", 2, "L24 48 kHz", "239.69.192.21:5004", "Pi 1 route engine"]],
   );
   // One with no stream: none, and the view says so with the same line.
   const quiet = hostDetail([engine()], "192.0.2.116");
@@ -226,7 +226,7 @@ test("a Dante device whose clock an engine follows is the leader, in its view an
   const v = buildView([p]);
   assert.deepEqual(
     v.clocks.filter((c) => c.key.startsWith("clock:")).map((c) => c.name),
-    ["AVIOUSBC-2210"],
+    ["AVIOUSBC-1a2b3c"],
   );
   const v2 = buildView([elsewhere]);
   assert.deepEqual(
