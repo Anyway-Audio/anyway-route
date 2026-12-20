@@ -5,7 +5,6 @@ For a desktop or laptop with Ubuntu 22.04 or later, Debian 12 or later, or a cur
 ## You need
 
 - The computer connected to your audio network **by an Ethernet cable**. (On Wi-Fi it can receive and serve the page, but it will not send.)
-- To hear the network on this computer's speakers, any program that can play an input to an output (see [The Anyway Route sound card](#the-anyway-route-sound-card)), or the sound device instead of the card.
 - `curl`, which most systems have. If not: `sudo apt install curl` (Ubuntu, Debian) or `sudo dnf install curl` (Fedora).
 
 ## 1. Install Anyway Route
@@ -71,7 +70,9 @@ In your sound settings (and in any program's list of devices) there is now an ou
 - **The output**: what a program plays to it goes into the engine's inputs, which its sends send to the network.
 - **The input**: a program recording from it gets what the engine plays, the streams routed to this computer.
 
-How many channels each has is set in the routing page, in this computer's device view. With no outputs, there is no input in the sound settings (and the other way round). To listen to the network on your speakers, play the Anyway Route input to them, for example with `pw-loopback --capture-props='target.object=anyway_route.outputs'`, or route a program to them in a patchbay such as Helvum or qpwgraph.
+How many channels each has is set in the routing page, in this computer's device view. With no outputs, there is no input in the sound settings (and the other way round).
+
+**You also hear it on your speakers.** What the engine plays is also played to your default output, as it was before the card: its first two outputs as left and right (a card with one output plays it to both). In the sound settings this is a playing stream, **Anyway Route (*engine name*) to speakers**; move it to another output there as you would any program's sound, and it stays there. Programs recording the Anyway Route input get the same audio, unaffected. If you send the outputs elsewhere and do not want them on the speakers too (or you had set up `pw-loopback` for this before, which would now play them twice), add `--no-speakers` to the `ANYWAY_ROUTE_ARGS` line of `~/.config/anyway-route/service.env`, for example `ANYWAY_ROUTE_ARGS=--card virtual --no-speakers`, then restart the service (`systemctl --user restart anyway-route`).
 
 **Use the sound device instead** (as before this version: the engine plays straight to your speakers and sends from your microphone input):
 

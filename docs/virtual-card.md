@@ -31,6 +31,22 @@ PipeWire nodes, both named "Anyway Route (*engine name*)" in the sound settings:
 - **A direction with no channels has no node.** Changing a count takes that node away and
   makes it again with the new count; the programs using it are disconnected, and connect
   again as they do when a sound device is plugged in.
+- **Also to the speakers.** By default the outputs are also played to the default sound
+  output, as the engine played on the sound device before the card: the engine loads
+  PipeWire's loopback module (what `pw-loopback` loads) beside the outputs node, once that node
+  is in the graph. Its capture side, `anyway_route.speakers.capture`, takes the card's first two
+  outputs (its one, for a card of one) and only the card's node: it is never moved to another
+  source, at first or when the node goes, so it cannot play a microphone. Its playing side,
+  `anyway_route.speakers` ("Anyway Route (*engine name*) to speakers"), is a stream WirePlumber
+  links to the default sink, as it links any program's; moved to another output in the sound
+  settings, it stays there. The engine renders once and the loopback copies it, so the outputs
+  are not played twice and programs recording them are not affected. It goes and comes with the
+  outputs node (a count changed, PipeWire restarting), and is taken down first.
+  `anyway-route run --no-speakers` (not saved: in `service.env` for the service) leaves it out;
+  the start-up lines say which. Checked on a private PipeWire 1.6 with WirePlumber 0.5: a
+  tone played into the inputs, sent, received into the outputs, and recorded at the default
+  sink at the same level (not doubled), left and right in place, for 1, 2 and 4 outputs; with
+  `--no-speakers` silence there; on stop no link to another source.
 - **PipeWire stopping or restarting** is seen by the engine, which takes the card away and
   makes it again once PipeWire is back (it tries every few seconds; the history says so).
 - **Needs** libpipewire 0.3.49 or later to run (every desktop that has PipeWire as its sound
