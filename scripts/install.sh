@@ -1,0 +1,498 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
+
+# Installs Anyway Route (the program `anyway-route`, which serves the routing
+# page) from a GitHub release, on Linux (x86-64, arm64: a Raspberry Pi with
+# the 64-bit Raspberry Pi OS among them; glibc 2.35 or later) or macOS (Apple
+# silicon), and starts it as a service that comes back after a restart.
+#
+# What it does, in order:
+#   1. downloads the archive for this machine and the release's SHA256SUMS,
+#      and checks the one against the other (nothing is installed if they
+#      differ);
+#   2. installs `anyway-route` into PREFIX/bin (default ~/.local/bin), its
+#      licence and notices into PREFIX/share/doc/anyway-route, and its
+#      service files into PREFIX/share/anyway-route;
+#   3. Linux only, with sudo (it says why first, and asks for your password
+#      through sudo): gives the program the two rights it needs (setcap:
+#      PTP's ports 319 and 320, real-time priority), and, where firewalld
+#      runs (Fedora), opens the ports the engine uses;
+#   4. starts it as a service of your own user: a systemd user service
+#      (Linux, kept running after you log out), or a launchd agent (macOS,
+#      started at login);
+#   5. says where the routing page is.
+#
+# Usage: sh install.sh [options]
+#   or:  curl -fsSL https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scripts/install.sh | sh
+#   --version V   the release to install, e.g. 0.1.0-alpha.1 (default: the
+#                 newest release, pre-releases included, that has a build
+#                 for this machine)
+#   --prefix P    install into P/bin (default: $HOME/.local)
+#   --no-service  install only; do not set up or start the service
+#   --no-sudo     never run sudo: print the lines instead, for you to run
+#   --uninstall   stop and remove the service and the program (the patch
+#                 file, your routing, is kept)
+#   --help        this text
+# Environment: ANYWAY_ROUTE_VERSION and ANYWAY_ROUTE_PREFIX are read as the
+# two options; ANYWAY_ROUTE_RELEASES_URL replaces
+# https://github.com/Anyway-Audio/anyway-route/releases/download (for a
+# mirror or a test).
+#
+# Needs: curl or wget, tar, and sha256sum or shasum.
+
+set -eu
+
+repo="Anyway-Audio/anyway-route"
+version="${ANYWAY_ROUTE_VERSION:-}"
+prefix="${ANYWAY_ROUTE_PREFIX:-}"
+releases="${ANYWAY_ROUTE_RELEASES_URL:-https://github.com/$repo/releases/download}"
+api="https://api.github.com/repos/$repo/releases?per_page=30"
+min_glibc="2.35"
+service=yes
+use_sudo=yes
+uninstall=no
+label="audio.anyway.route"
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
+usage() {
+  cat <<'USAGE'
+Installs Anyway Route (the `anyway-route` program and its routing page) on
+Linux or macOS, and starts it as a service.
+
+Usage: sh install.sh [options]
+  --version V   the release to install (default: the newest)
+  --prefix P    install into P/bin (default: $HOME/.local)
+  --no-service  install only; do not set up or start the service
+  --no-sudo     never run sudo: print the lines instead
+  --uninstall   stop and remove the service and the program (your patch
+                file is kept)
+  --help        this text
+
+Environment: ANYWAY_ROUTE_VERSION, ANYWAY_ROUTE_PREFIX (the two options),
+ANYWAY_ROUTE_RELEASES_URL (a mirror of the releases' download folder).
+USAGE
+}
+
+# A version is MAJOR.MINOR.PATCH, digits only, with an optional
+# pre-release part after '-' (letters, digits, dots and hyphens, no empty
+# part): 0.1.0, 0.1.0-alpha.1.
+valid_version() {
+  _v=$1
+  _core=${_v%%-*}
+  case "$_core" in
+    *[!0-9.]*|.*|*.|*..*) return 1 ;;
+    *.*.*.*) return 1 ;;
+    *.*.*) ;;
+    *) return 1 ;;
+  esac
+  if [ "$_core" != "$_v" ]; then
+    _pre=${_v#*-}
+    case "$_pre" in
+      ""|*[!0-9A-Za-z.-]*|.*|*.|*..*) return 1 ;;
+    esac
+  fi
+  return 0
+}
+
+# Single quotes around a value, for a line meant to be pasted into a shell.
+shell_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
+# Runs a command as root: directly when this is root, through sudo when
+# allowed and there, else prints it for the user. Status 0 when it ran
+# and succeeded.
+as_root() {
+  if [ "$(id -u)" = 0 ]; then
+    "$@"
+  elif [ "$use_sudo" = yes ] && command -v sudo >/dev/null 2>&1; then
+    sudo "$@"
+  else
+    printf '  run:'; for _a in "$@"; do printf ' %s' "$(shell_quote "$_a")"; done; printf '\n'
+    return 1
+  fi
+}
+
+# What a local name this machine answers to by multicast DNS, if any.
+local_name() {
+  if [ "$os" = Darwin ]; then
+    _n=$(scutil --get LocalHostName 2>/dev/null || true)
+  else
+    _n=$(uname -n 2>/dev/null || true)
+    _n=${_n%%.*}
+  fi
+  [ -n "$_n" ] && printf '%s.local' "$_n"
+}
+
+linux_service_remove() {
+  if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+    systemctl --user disable --now anyway-route.service >/dev/null 2>&1 || true
+  fi
+  rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/anyway-route.service"
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+  fi
+}
+
+mac_service_remove() {
+  launchctl bootout "gui/$(id -u)/$label" >/dev/null 2>&1 || true
+  rm -f "$HOME/Library/LaunchAgents/$label.plist"
+}
+
+# The whole script is this function, called on the last line, so that a
+# download cut short (`curl ... | sh`) runs nothing.
+main() {
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --version) [ "$#" -ge 2 ] || die "--version needs a value"; version="$2"; shift 2 ;;
+    --version=*) version="${1#*=}"; shift ;;
+    --prefix) [ "$#" -ge 2 ] || die "--prefix needs a value"; prefix="$2"; shift 2 ;;
+    --prefix=*) prefix="${1#*=}"; shift ;;
+    --no-service) service=no; shift ;;
+    --no-sudo) use_sudo=no; shift ;;
+    --uninstall) uninstall=yes; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "unknown option '$1' (try --help)" ;;
+  esac
+done
+
+version="${version#v}"
+if [ -n "$version" ] && ! valid_version "$version"; then
+  die "'$version' is not a version (want e.g. 0.1.0-alpha.1)"
+fi
+
+[ -n "${HOME:-}" ] || die "HOME is not set"
+if [ -z "$prefix" ]; then
+  prefix="$HOME/.local"
+fi
+case "$prefix" in
+  /*) ;;
+  *) prefix="$(pwd)/${prefix#./}" ;;
+esac
+bindir="$prefix/bin"
+docdir="$prefix/share/doc/anyway-route"
+sharedir="$prefix/share/anyway-route"
+bin="$bindir/anyway-route"
+
+os=$(uname -s)
+
+# --- Uninstall ----------------------------------------------------------------
+
+if [ "$uninstall" = yes ]; then
+  case "$os" in
+    Linux) linux_service_remove ;;
+    Darwin) mac_service_remove ;;
+  esac
+  rm -f "$bin"
+  rm -rf "$docdir" "$sharedir"
+  say "Removed Anyway Route: the service, $bin, $docdir and $sharedir."
+  say "Kept: your patch file (the routing), in the folder the program named at its start"
+  if [ "$os" = Darwin ]; then
+    say "(~/Library/Application Support/Anyway Route), and its output in ~/Library/Logs/anyway-route."
+  else
+    say "(~/.config/anyway-route). The firewall rules and 'loginctl enable-linger', if they"
+    say "were set, are left as they are."
+  fi
+  exit 0
+fi
+
+# --- What machine this is ---------------------------------------------------
+
+arch=$(uname -m)
+case "$os" in
+  Linux)
+    case "$arch" in
+      x86_64|amd64) arch=x86_64 ;;
+      aarch64|arm64) arch=aarch64 ;;
+      *) die "no prebuilt program for Linux on '$arch' (x86_64 and aarch64 only). On a Raspberry Pi, install the 64-bit Raspberry Pi OS." ;;
+    esac
+    # A 64-bit kernel can run a 32-bit system (Raspberry Pi OS 32-bit does).
+    if [ "$(getconf LONG_BIT 2>/dev/null || echo 64)" = 32 ]; then
+      die "this is a 32-bit system; the prebuilt program is 64-bit only. On a Raspberry Pi, install the 64-bit Raspberry Pi OS."
+    fi
+    # The program is built against glibc; musl systems (Alpine) cannot run it.
+    glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null || true)
+    case "$glibc" in
+      "glibc "*) glibc=${glibc#glibc } ;;
+      *) die "no GNU C library found (musl or another libc?); the prebuilt program needs glibc $min_glibc or later" ;;
+    esac
+    g_major=${glibc%%.*}; g_rest=${glibc#*.}; g_minor=${g_rest%%.*}
+    m_major=${min_glibc%%.*}; m_minor=${min_glibc#*.}
+    case "$g_major$g_minor" in
+      *[!0-9]*|"") die "could not read the glibc version ('$glibc')" ;;
+    esac
+    if [ "$g_major" -lt "$m_major" ] || { [ "$g_major" -eq "$m_major" ] && [ "$g_minor" -lt "$m_minor" ]; }; then
+      die "glibc $glibc is older than $min_glibc, which the prebuilt program needs (Debian 12, Ubuntu 22.04, Raspberry Pi OS 12 or later)"
+    fi
+    target="$arch-unknown-linux-gnu"
+    # The program plays and records through ALSA's library, which desktops
+    # and Raspberry Pi OS have and a minimal server or container may not.
+    if command -v ldconfig >/dev/null 2>&1 || [ -x /sbin/ldconfig ]; then
+      ldc=$(command -v ldconfig 2>/dev/null || echo /sbin/ldconfig)
+      if ! "$ldc" -p 2>/dev/null | grep -q 'libasound\.so\.2'; then
+        die "the sound library (ALSA, libasound.so.2) is not installed. Install it first: Debian and Raspberry Pi OS: sudo apt install libasound2; Ubuntu 24.04 and later: sudo apt install libasound2t64; Fedora: sudo dnf install alsa-lib. Then run this again."
+      fi
+    fi
+    ;;
+  Darwin)
+    # Under Rosetta, uname says x86_64 on an Apple silicon Mac.
+    if [ "$arch" = x86_64 ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = 1 ]; then
+      arch=arm64
+    fi
+    case "$arch" in
+      arm64|aarch64) target="aarch64-apple-darwin" ;;
+      *) die "no prebuilt program for Intel Macs yet (Apple silicon only)" ;;
+    esac
+    ;;
+  *)
+    die "no installer for '$os'. Windows: see https://github.com/$repo/blob/main/docs/getting-started/windows.md"
+    ;;
+esac
+
+# --- Tools --------------------------------------------------------------------
+
+if command -v curl >/dev/null 2>&1; then
+  fetch() { curl --proto '=https,file' --proto-redir '=https' --fail --silent --show-error --location --retry 3 -o "$2" "$1"; }
+  fetch_stdout() { curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 3 \
+    -H 'Accept: application/vnd.github+json' "$1"; }
+elif command -v wget >/dev/null 2>&1; then
+  # wget cannot be told to refuse a redirect to http as curl is; every URL
+  # given to it must be https (checked below), and --https-only is added
+  # where this wget has it (GNU wget; not BusyBox's).
+  if wget --help 2>&1 | grep -q -- '--https-only'; then wget_https="--https-only"; else wget_https=""; fi
+  # shellcheck disable=SC2086
+  fetch() { wget --quiet $wget_https -O "$2" "$1"; }
+  # shellcheck disable=SC2086
+  fetch_stdout() { wget --quiet $wget_https --header='Accept: application/vnd.github+json' -O - "$1"; }
+  case "$releases" in
+    https://*) ;;
+    *) die "with wget, ANYWAY_ROUTE_RELEASES_URL must be an https:// URL (got '$releases'); file:// needs curl" ;;
+  esac
+else
+  die "needs curl or wget"
+fi
+case "$releases" in
+  https://*|file://*) ;;
+  *) die "ANYWAY_ROUTE_RELEASES_URL must be an https:// or file:// URL (got '$releases')" ;;
+esac
+
+if command -v sha256sum >/dev/null 2>&1; then
+  sha256() { sha256sum "$1" | cut -d' ' -f1; }
+elif command -v shasum >/dev/null 2>&1; then
+  sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }
+else
+  die "needs sha256sum or shasum"
+fi
+command -v tar >/dev/null 2>&1 || die "needs tar"
+
+# --- Which release --------------------------------------------------------
+
+if [ -z "$version" ]; then
+  # The newest release with a build for this target. GitHub's
+  # releases/latest leaves out pre-releases, so the list is read instead
+  # (newest first). Each download URL is
+  # .../releases/download/v<version>/anyway-route-<version>-<target>.tar.gz.
+  list=$(fetch_stdout "$api") || die "could not read the list of releases from $api"
+  url=$(printf '%s\n' "$list" | tr ',' '\n' \
+    | sed -n 's|.*"browser_download_url" *: *"\([^"]*/anyway-route-[^"/]*-'"$target"'\.tar\.gz\)".*|\1|p' \
+    | head -n 1)
+  [ -n "$url" ] || die "no release of Anyway Route has a build for $target yet"
+  file=${url##*/}
+  version=${file#anyway-route-}
+  version=${version%-"$target".tar.gz}
+  valid_version "$version" || die "the release list gave '$version', which is not a version"
+fi
+
+tag="v$version"
+archive="anyway-route-$version-$target.tar.gz"
+base="$releases/$tag"
+
+# --- Download and check ------------------------------------------------------
+
+tmp=$(mktemp -d 2>/dev/null || mktemp -d -t anyway-route-install) || die "could not make a temporary folder"
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+
+say "Anyway Route $version for $target"
+say "  from $base/"
+fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS" || die "could not download $base/SHA256SUMS (is $version a release with programs?)"
+fetch "$base/$archive" "$tmp/$archive" || die "could not download $base/$archive"
+
+want=$(awk -v f="$archive" '$2 == f || $2 == "*" f { print $1; exit }' "$tmp/SHA256SUMS")
+[ -n "$want" ] || die "SHA256SUMS has no line for $archive"
+got=$(sha256 "$tmp/$archive")
+if [ "$got" != "$want" ]; then
+  die "checksum mismatch for $archive: got $got, SHA256SUMS says $want. Nothing was installed."
+fi
+say "  checksum ok: $got"
+
+(cd "$tmp" && tar -xzf "$archive") || die "could not unpack $archive"
+src="$tmp/anyway-route-$version-$target"
+[ -f "$src/anyway-route" ] || die "$archive does not hold anyway-route-$version-$target/anyway-route"
+
+# --- Install -------------------------------------------------------------------
+
+mkdir -p "$bindir" 2>/dev/null || die "could not create $bindir; give a --prefix you can write to"
+[ -w "$bindir" ] || die "$bindir is not writable by $(id -un 2>/dev/null || echo you); give a --prefix you can write to"
+# Copied beside the old one, then renamed over it: a running copy is not
+# disturbed, and a failed copy leaves the old one in place.
+new="$bindir/.anyway-route.new.$$"
+cp "$src/anyway-route" "$new" || { rm -f "$new"; die "could not write into $bindir"; }
+chmod 755 "$new" || { rm -f "$new"; die "could not make $new executable"; }
+mv -f "$new" "$bin" || { rm -f "$new"; die "could not replace $bin"; }
+
+if mkdir -p "$docdir" 2>/dev/null; then
+  for f in LICENSE README.md CHANGELOG.md COMMERCIAL.md TRADEMARKS.md THIRD-PARTY-NOTICES.txt; do
+    if [ -f "$src/$f" ]; then cp "$src/$f" "$docdir/$f" || true; fi
+  done
+fi
+if [ -d "$src/dist" ]; then
+  rm -rf "$sharedir"
+  mkdir -p "$sharedir" && cp -R "$src/dist/." "$sharedir/" || true
+fi
+
+say "Installed $bin"
+"$bin" --version 2>/dev/null || die "$bin --version did not run here"
+
+# --- Linux: the two rights, and the firewall ---------------------------------
+
+if [ "$os" = Linux ]; then
+  say ""
+  say "Anyway Route needs two rights that Linux keeps for the system: PTP's network"
+  say "ports 319 and 320 (cap_net_bind_service), and real-time priority for its"
+  say "audio threads (cap_sys_nice). setcap gives this one program those two and"
+  say "nothing else; it never runs as root."
+  setcap_ok=no
+  # Not on a user's PATH on Debian: it is in /usr/sbin.
+  setcap_cmd=$(command -v setcap 2>/dev/null || true)
+  for c in /usr/sbin/setcap /sbin/setcap; do
+    if [ -z "$setcap_cmd" ] && [ -x "$c" ]; then setcap_cmd=$c; fi
+  done
+  if [ -n "$setcap_cmd" ]; then
+    if as_root "$setcap_cmd" cap_net_bind_service,cap_sys_nice+ep "$bin"; then
+      setcap_ok=yes
+      say "  done."
+    fi
+  else
+    say "  setcap is not installed (Debian and Raspberry Pi OS: the package libcap2-bin;"
+    say "  Fedora: libcap). Install it, then run:"
+    say "  sudo setcap cap_net_bind_service,cap_sys_nice+ep $(shell_quote "$bin")"
+  fi
+  [ "$setcap_ok" = yes ] || say "  (Without it the engine runs, but cannot follow or serve PTP time.)"
+
+  if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+    say ""
+    say "firewalld is running: opening the ports Anyway Route uses (PTP 319-320/udp,"
+    say "audio 5004/udp, announcements 9875/udp, multicast DNS, IGMP, the routing page"
+    say "8080/tcp, AES70 65000-65001/tcp), now and after a restart."
+    fw_ok=yes
+    for scope in "" "--permanent"; do
+      # shellcheck disable=SC2086
+      as_root firewall-cmd $scope --add-port=319-320/udp --add-port=5004/udp \
+        --add-port=9875/udp --add-port=8080/tcp --add-port=65000-65001/tcp \
+        --add-service=mdns --add-protocol=igmp >/dev/null || fw_ok=no
+    done
+    if [ "$fw_ok" = yes ]; then say "  done."; else say "  (not done: run the lines above)"; fi
+  elif command -v ufw >/dev/null 2>&1 && LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: active'; then
+    say ""
+    say "ufw is active. Open the ports Anyway Route uses:"
+    say "  sudo ufw allow 319:320/udp && sudo ufw allow 5004/udp && sudo ufw allow 9875/udp"
+    say "  sudo ufw allow 5353/udp && sudo ufw allow 8080/tcp && sudo ufw allow 65000:65001/tcp"
+  fi
+fi
+
+# --- The service ---------------------------------------------------------------
+
+started=no
+if [ "$service" = yes ] && [ "$(id -u)" = 0 ]; then
+  say ""
+  say "Running as root: no service set up. Run this script as your own user to have one."
+  service=no
+fi
+if [ "$service" = yes ] && [ "$os" = Linux ]; then
+  say ""
+  unit_src="$src/dist/systemd/user/anyway-route.service"
+  unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+  if ! command -v systemctl >/dev/null 2>&1 || ! systemctl --user show-environment >/dev/null 2>&1; then
+    say "No systemd user session here (a container, or logged in with su?): no service set up."
+    say "Start it by hand with: $(shell_quote "$bin")"
+  elif [ ! -f "$unit_src" ]; then
+    say "This release has no service file; start it by hand with: $(shell_quote "$bin")"
+  else
+    mkdir -p "$unit_dir"
+    # The unit names %h/.local/bin/anyway-route; put in the path installed.
+    bin_escaped=$(printf '%s' "$bin" | sed 's/[&|\\]/\\&/g')
+    sed "s|^ExecStart=%h/.local/bin/anyway-route |ExecStart=$bin_escaped |" "$unit_src" >"$unit_dir/anyway-route.service"
+    systemctl --user daemon-reload
+    systemctl --user enable anyway-route.service >/dev/null 2>&1 || die "could not enable the service (systemctl --user enable anyway-route)"
+    systemctl --user restart anyway-route.service || die "the service did not start: journalctl --user -u anyway-route"
+    started=yes
+    say "Started Anyway Route as a service of your user (systemd)."
+    # Kept running after logout and started at boot: lingering. Allowed for
+    # yourself without sudo when logged in at the machine; over SSH it may
+    # need it.
+    if [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null || echo no)" != yes ]; then
+      if loginctl enable-linger "$(id -un)" >/dev/null 2>&1 || as_root loginctl enable-linger "$(id -un)"; then
+        say "  It starts at boot, before anyone logs in (loginctl enable-linger)."
+      else
+        say "  To have it start at boot before anyone logs in, run the line above."
+      fi
+    fi
+  fi
+fi
+if [ "$service" = yes ] && [ "$os" = Darwin ]; then
+  say ""
+  plist_src="$src/dist/launchd/$label.plist"
+  plist="$HOME/Library/LaunchAgents/$label.plist"
+  if [ ! -f "$plist_src" ]; then
+    say "This release has no launchd file; start it by hand with: $(shell_quote "$bin")"
+  else
+    mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs/anyway-route"
+    home_escaped=$(printf '%s' "$HOME" | sed 's/[&|\\]/\\&/g')
+    bin_escaped=$(printf '%s' "$bin" | sed 's/[&|\\]/\\&/g')
+    sed -e "s|HOME_FOLDER|$home_escaped|g" -e "s|PROGRAM_PATH|$bin_escaped|g" "$plist_src" >"$plist.new"
+    mv -f "$plist.new" "$plist"
+    launchctl bootout "gui/$(id -u)/$label" >/dev/null 2>&1 || true
+    # bootout returns before the job is gone; bootstrap again until it takes.
+    i=0
+    until launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null; do
+      i=$((i + 1))
+      [ "$i" -lt 10 ] || die "launchd did not take the service: launchctl bootstrap gui/$(id -u) $plist"
+      sleep 1
+    done
+    started=yes
+    say "Started Anyway Route as a launchd agent: it runs while you are logged in, and"
+    say "starts at each login. Its output: ~/Library/Logs/anyway-route/output.log"
+  fi
+fi
+
+# --- Where the page is -------------------------------------------------------
+
+case ":${PATH:-}:" in
+  *":$bindir:"*) ;;
+  *)
+    say ""
+    say "$bindir is not on your PATH (only needed to type anyway-route yourself). Add it,"
+    say "for example in ~/.profile (macOS: ~/.zprofile):"
+    say "  export PATH=$(shell_quote "$bindir"):\"\$PATH\""
+    ;;
+esac
+
+say ""
+if [ "$started" = yes ]; then
+  name=$(local_name || true)
+  say "The routing page, in a browser on this network, within a few seconds:"
+  [ -n "$name" ] && say "  http://$name:8080/"
+  say "  http://anyway.local:8080/   (whichever Anyway Route engine holds the name)"
+  if [ "$os" = Linux ]; then
+    say "Its address and what it is doing: journalctl --user -u anyway-route -e"
+  else
+    say "Its address and what it is doing: tail ~/Library/Logs/anyway-route/output.log"
+  fi
+else
+  say "Start it with: $(shell_quote "$bin")   (it prints the routing page's address)"
+fi
+say "Remove it with: sh install.sh --uninstall"
+}
+
+main "$@"

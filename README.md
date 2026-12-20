@@ -32,16 +32,25 @@ The full list, with the flags and the limits, is in [docs/status.md](docs/status
 
 ## Install and quick start
 
-Building needs Rust 1.88 or later, a C compiler and, on Linux, the ALSA development files (Fedora: `sudo dnf install gcc pkgconf-pkg-config alsa-lib-devel git`; Debian and Ubuntu: `libasound2-dev` in place of `alsa-lib-devel`, not tried). On macOS, Xcode's command line tools.
+**To install it as a user**, follow the guide for your computer: [docs/getting-started](docs/getting-started/README.md) (Raspberry Pi, Linux, Mac; Windows not supported yet). In short, on Linux or a Mac:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scripts/install.sh | sh
+```
+
+downloads the prebuilt program from the newest release, checks it against the release's `SHA256SUMS`, installs it in `~/.local/bin`, starts it as a service of your user (systemd or launchd) and prints the routing page's address. Read it first if you like: [scripts/install.sh](scripts/install.sh) (`--help`).
+
+**To build it from source**: building needs Rust 1.88 or later, a C compiler and, on Linux, the ALSA development files (Fedora: `sudo dnf install gcc pkgconf-pkg-config alsa-lib-devel git`; Debian and Ubuntu: `libasound2-dev` in place of `alsa-lib-devel`, not tried). On macOS, Xcode's command line tools.
 
 ```sh
 cargo build --release -p anyway-route-cli        # makes target/release/anyway-route
 
 anyway-route devices                             # the output and input devices
+anyway-route                                     # the same as `anyway-route run`
 anyway-route run --interface <interface address or name>
 ```
 
-`anyway-route run` serves the routing page on port 8080 of the `--interface` address and prints its link at start; open it in a browser on the same network. The device core's AES70 WebSocket listener is on port 65001. Every flag, the patch file and patching from a terminal are in [docs/running.md](docs/running.md). Any AES70 controller can patch the engine.
+With no `--interface` the program chooses one (a wired one first, then the one the default route leaves by) and says which. `anyway-route run` serves the routing page on port 8080 of the interface's address and prints its link at start; open it in a browser on the same network. The device core's AES70 WebSocket listener is on port 65001. Every flag, the patch file and patching from a terminal are in [docs/running.md](docs/running.md). Any AES70 controller can patch the engine.
 
 ## What it will and will not do
 

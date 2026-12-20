@@ -9,6 +9,37 @@ listed at its end.
 
 ## Unreleased
 
+### Added (installing it as a user)
+
+- **Prebuilt programs and install scripts.** `.github/workflows/release.yml` builds
+  `anyway-route` for Linux x86-64 and arm64 (glibc 2.35 or later, Raspberry Pi OS 64-bit
+  included), macOS on Apple silicon and Windows x86-64 on each tag, with `SHA256SUMS`, and makes
+  the GitHub release (docs/RELEASING.md, "Programs"). `scripts/install.sh` (Linux, macOS)
+  downloads and checks the program, installs it in `~/.local/bin`, gives it its two rights with
+  one `sudo setcap` (Linux; it says why first; `--no-sudo` prints the line instead), opens the
+  firewall where firewalld runs, starts it as a systemd user service with lingering or a launchd
+  agent, and prints the page's address; `--uninstall` removes it and keeps the patch.
+  `scripts/install.ps1` does the same on Windows with a scheduled task at logon (Windows is not
+  supported yet).
+- **Guides for users**, one per computer: [docs/getting-started](docs/getting-started/README.md).
+
+### Changed (first-run defaults)
+
+- **`anyway-route` with no command runs the engine** (`run` with every option at its default).
+- **`--interface` may be left out** (`auto`): the program chooses one at start, a wired one
+  first, then the one the default route leaves by, never loopback, a container's, a VM's, a
+  VPN's or a bridge's, says which, and follows it by its name. The user unit
+  (`dist/systemd/user`) and the launchd plist no longer name an interface.
+- **A new patch is named after the computer** (its host name; on a Mac its computer name), not
+  "Anyway Route engine", so that two engines installed with no options are told apart.
+  `--name` still names it; a patch that exists keeps its name.
+
+### Fixed
+
+- **The history log on a first run.** The log beside a new patch file could not be opened
+  because its folder did not exist yet ("logging is off" until the next start); the folder is
+  now made first.
+
 ### Added (NMOS: IS-05 connection management)
 
 - **The IS-05 Connection API** (v1.1 and v1.2) on the `--nmos` port: a controller routes a
