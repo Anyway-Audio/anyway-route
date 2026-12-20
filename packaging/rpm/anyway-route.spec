@@ -131,7 +131,7 @@ install -D -m 0644 packaging/rpm/README.Fedora %{buildroot}%{_docdir}/%{name}/RE
 # The packages' setup (packaging/linux/package-setup), the same in the .deb, and this
 # package's marker, which the other one's removal sees in a dnf swap.
 install -D -m 0755 packaging/linux/package-setup %{buildroot}%{_prefix}/lib/anyway-route/package-setup
-echo %{name} >%{buildroot}%{_prefix}/lib/anyway-route/package-%{name}
+echo %{name} >%{buildroot}%{_prefix}/lib/anyway-route/package.%{name}
 
 %post
 # The setup runs in %%posttrans, once the whole transaction is done: in a dnf swap the other
@@ -177,7 +177,7 @@ exit 0
 %{_unitdir}/anyway-route.service
 %dir %{_prefix}/lib/anyway-route
 %{_prefix}/lib/anyway-route/package-setup
-%{_prefix}/lib/anyway-route/package-%{name}
+%{_prefix}/lib/anyway-route/package.%{name}
 
 %changelog
 * Sat Dec 19 2026 Chase Fiore <chase@anyway.audio> - 0.1.0~alpha.3-1

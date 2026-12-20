@@ -57,7 +57,7 @@ contents:
     file_info:
       mode: 0755
   - src: @STAGE@/marker
-    dst: /usr/lib/anyway-route/package-@NAME@
+    dst: /usr/lib/anyway-route/package.@NAME@
     file_info:
       mode: 0644
 scripts:

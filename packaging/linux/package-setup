@@ -20,7 +20,7 @@
 #   package-setup remove PACKAGE                         (as root)
 #     The user service of every user whose systemd manager runs, and the system service,
 #     stopped and disabled, unless another package of Anyway Route takes this one's place in
-#     the same transaction (its marker, /usr/lib/anyway-route/package-*, is there).
+#     the same transaction (its marker, /usr/lib/anyway-route/package.*, is there).
 #   package-setup user-card                              (as the user; used by configure)
 #
 # The sound card (-desktop only), as scripts/install.sh chooses it: a --card already in
@@ -201,19 +201,19 @@ configure() {
   if [ -n "$card_line" ]; then
     card=${card_line%% *} why=${card_line#* }
     case "$card" in
+      virtual | null | device) echo "Sound card: --card $card ($why)." ;;
+      *) echo "Sound card: $why." ;;
+    esac
+    case "$card" in
       virtual)
-        echo "Sound card: --card virtual ($why): the Anyway Route sound card, among the"
-        echo "  system's outputs and inputs (never the default by itself). Its outputs also play"
-        echo "  to the speakers; --no-speakers in ANYWAY_ROUTE_ARGS there turns that off." ;;
+        echo "  The Anyway Route sound card, among the system's outputs and inputs (never the"
+        echo "  default by itself). Its outputs also play to the speakers: --no-speakers in"
+        echo "  ANYWAY_ROUTE_ARGS there turns that off." ;;
       null)
-        echo "Sound card: --card null ($why): PipeWire is not $user's sound server now, so no"
-        echo "  sound card is used. For the Anyway Route sound card, on the desktop, as $user:"
+        echo "  PipeWire is not $user's sound server now: no sound card is used. For the Anyway"
+        echo "  Route sound card, on the desktop, as $user:"
         echo "    sed -i 's/--card null/--card virtual/' ~/.config/anyway-route/service.env"
         echo "    systemctl --user restart anyway-route" ;;
-      device)
-        echo "Sound card: --card device ($why): the sound device." ;;
-      *)
-        echo "Sound card: $why." ;;
     esac
   elif [ "$pkg" = anyway-route-desktop ] && [ "$mode" = first ]; then
     echo "For the Anyway Route sound card, as each user who runs it:"
@@ -239,10 +239,10 @@ configure() {
 
 remove() {
   pkg=$1
-  for m in "$lib"/package-*; do
+  for m in "$lib"/package.*; do
     [ -e "$m" ] || continue
-    if [ "$m" != "$lib/package-$pkg" ]; then
-      echo "anyway-route: $(basename "$m" | sed 's/^package-//') takes $pkg's place; the services are left as they are."
+    if [ "$m" != "$lib/package.$pkg" ]; then
+      echo "anyway-route: $(basename "$m" | sed 's/^package\.//') takes $pkg's place; the services are left as they are."
       return 0
     fi
   done
