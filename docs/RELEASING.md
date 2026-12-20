@@ -202,10 +202,12 @@ so the scripts must be on `main` before a release is announced.
 
 Not yet:
 
-- **macOS signing and notarization.** The Mac program has only the linker's ad-hoc
-  signature. Installed by `install.sh` (curl does not quarantine it) it runs; a copy
-  downloaded with a browser is stopped by Gatekeeper. The workflow's "macOS signing"
-  step says what signing with a Developer ID and notarizing would add.
+- **macOS signing and notarization** wait for the repository's signing secrets
+  ([packaging/macos-signing.md](packaging/macos-signing.md)). With them, on a tag, the
+  workflow signs the Mac program (Developer ID, hardened runtime), builds the installer
+  package, notarizes and staples it, and releases it; without them the Mac program has only
+  the linker's ad-hoc signature (installed by `install.sh` or Homebrew it runs; a copy
+  downloaded with a browser is stopped by Gatekeeper) and no package is released.
 - **Windows** is labelled not supported in the release note and the guides.
 
 ## Trusted publishing
