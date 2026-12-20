@@ -527,15 +527,22 @@ test("the Send rows: each engine's inputs and its streams under it, then other d
     [
       ["Studio Mac", ["Inputs:In 1,In 2", "Studio Mac:1,2"]],
       ["Desk PC", ["Inputs:In 1,In 2", "Desk PC:1,2"]],
+      // An engine with no inputs, and a device that is no engine, sending nothing: listed all the same.
+      ["Kitchen", []],
       ["192.0.2.20", ["Mono mic:1"]],
+      ["Amp", []],
       ["Not seen", ["Gone away:1"]],
     ],
+  );
+  assert.deepEqual(
+    v.sends.map((d) => d.note),
+    ["", "", "no inputs", "", "no streams", ""],
   );
   const studio = v.sends[0].groups[1];
   assert.equal(studio.detail, "2 ch L24 48 kHz");
   assert.match(studio.title, /sending/);
-  assert.equal(v.sends[3].groups[0].missing, true);
-  assert.match(v.sends[3].groups[0].title, /not seen on the network/);
+  assert.equal(v.sends[5].groups[0].missing, true);
+  assert.match(v.sends[5].groups[0].title, /not seen on the network/);
   assert.deepEqual(
     v.others.map((o) => o.name),
     ["Amp"],
@@ -712,7 +719,7 @@ test("a value the engine does not know is shown as a dash", () => {
 test("each clock field the engine does not know says unknown", () => {
   const rows = clockRows({
     domain: 0,
-    role: 0,
+    role: 2,
     locked: false,
     known: 0,
     leader: { identity: "", priority1: 0, clockClass: 0, accuracy: 0, variance: 0 },
@@ -723,7 +730,7 @@ test("each clock field the engine does not know says unknown", () => {
     timestamping: 0,
   });
   const by = Object.fromEntries(rows.map((r) => [r.label, r.value]));
-  assert.equal(by.Clock, "no PTP clock, domain 0");
+  assert.equal(by.Clock, "following, not locked yet, domain 0");
   for (const k of ["Follows", "Offset", "Jitter", "Steadiness", "Timestamping"]) assert.equal(by[k], "unknown", k);
 });
 
