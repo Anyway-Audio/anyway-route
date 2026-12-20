@@ -9,6 +9,20 @@ listed at its end.
 
 ## Unreleased
 
+### Fixed (a computer on one network twice)
+
+- **An engine on a computer with two interfaces on one network (wired and Wi-Fi, say) is
+  reached on the one it serves.** Its multicast DNS ran on every interface, and each answered
+  for the engine's host name (`<computer>-mdns.local`, the SRV target) with its own address:
+  the other engines took whichever came last, often the address nothing listens on, and the
+  engine dropped off their routing pages. Multicast DNS (the AES70 announcement, the browse
+  for engines and Dante devices) now runs on the engine's interface only, as its NMOS node's
+  and the anyway.local election's did. Engines on another network, reachable only through a
+  second interface of this computer, are no longer listed (nothing of the engine listens
+  there). A start line names the other interface on the same network.
+- **Docs: a stream that stops every 70 seconds** and comes back half a minute later is a
+  firewall dropping IGMP queries; the troubleshooting section says how to let them in.
+
 ### Changed (the virtual card follow-ups)
 
 - **The Linux card is also heard on the speakers.** With `--card virtual` on PipeWire, the

@@ -1495,6 +1495,46 @@ fn second_interface_line(
     }
 }
 
+/// The start line for another interface of this computer on the engine's own network (wired and
+/// Wi-Fi on one network, say), or None: the engine serves its address only, and answers
+/// multicast DNS on its interface only ([`dnssd::mdns_config`]), so the other engines find it
+/// there; but the computer's own name (`<computer>.local`), which the system's responder
+/// answers, may give the other interface's address, where nothing of the engine's listens.
+/// `listing` is each interface's name and its addresses with their netmasks.
+fn same_network_line(
+    address: Ipv4Addr,
+    listing: &[(String, Vec<(Ipv4Addr, Ipv4Addr)>)],
+) -> Option<String> {
+    let on = |a: Ipv4Addr, mask: Ipv4Addr| u32::from(a) & u32::from(mask);
+    // The engine's own interface and its network.
+    let (own, mask) = listing.iter().find_map(|(name, addresses)| {
+        addresses
+            .iter()
+            .find(|(a, _)| *a == address)
+            .map(|(_, mask)| (name, *mask))
+    })?;
+    if address.is_loopback() || mask == Ipv4Addr::BROADCAST {
+        return None;
+    }
+    let others: Vec<String> = listing
+        .iter()
+        .filter(|(name, _)| name != own)
+        .flat_map(|(name, addresses)| {
+            addresses
+                .iter()
+                .filter(|(a, _)| on(*a, mask) == on(address, mask))
+                .map(move |(a, _)| format!("{name} ({a})"))
+        })
+        .collect();
+    if others.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "interface: {} on the same network as {own} ({address}): the engine serves {address} only, and is announced there only; this computer's own name may give the other address",
+        others.join(", ")
+    ))
+}
+
 /// How one engine's run ended.
 enum Ended {
     /// Asked to stop (Ctrl-C, SIGTERM).
@@ -1897,6 +1937,16 @@ fn session(
 ) -> Result<Ended, String> {
     let local: Vec<Ipv4Addr> = program.interfaces().into_iter().map(|(_, a)| a).collect();
     let second_line = second_interface_line(run.second_interface, address, &local)?;
+    let same_network = {
+        use anyway_control_discovery::net::anyway_dns::driver::list_interfaces;
+        let listing: Vec<(String, Vec<(Ipv4Addr, Ipv4Addr)>)> = list_interfaces()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|i| i.up)
+            .map(|i| (i.name, i.addresses))
+            .collect();
+        same_network_line(address, &listing)
+    };
     let path = program.storage.patch.clone();
     let clock = program.clock;
     let stop = program.stop.clone();
@@ -1964,6 +2014,7 @@ fn session(
     described.extend(id_line);
     described.extend(legacy_note);
     described.push(second_line);
+    described.extend(same_network);
     described.extend(sound_lines(
         card,
         (&sound, device_line.as_deref()),
@@ -1989,12 +2040,8 @@ fn session(
             let core = core.clone();
             Arc::new(move |line: String| lock(&core).say(clock.now().1, 0, line))
         };
-        match dnssd::Dnssd::start(say) {
-            Ok(d) => {
-                // A Dante device on two networks is listed at its address nearest this one.
-                *d.near.lock().unwrap_or_else(|p| p.into_inner()) = Some(address);
-                Some(Arc::new(d))
-            }
+        match dnssd::Dnssd::start(address, say) {
+            Ok(d) => Some(Arc::new(d)),
             Err(e) => {
                 described.push(format!(
                     "DNS-SD: not announced, not browsing: cannot start multicast DNS: {e}"
@@ -2591,6 +2638,34 @@ mod tests {
                 clock: SendClock::Ptp { domain: 0 }
             }
         );
+    }
+
+    #[test]
+    fn another_interface_on_the_engines_network_is_said() {
+        let a = |s: &str| s.parse::<Ipv4Addr>().unwrap();
+        let mask = a("255.255.255.128");
+        let listing = vec![
+            ("lo".to_string(), vec![(a("127.0.0.1"), a("255.0.0.0"))]),
+            ("eth0".to_string(), vec![(a("192.0.2.10"), mask)]),
+            ("wlan0".to_string(), vec![(a("192.0.2.11"), mask)]),
+            // Another network: not said.
+            (
+                "eth1".to_string(),
+                vec![(a("198.51.100.10"), a("255.255.255.0"))],
+            ),
+        ];
+        assert_eq!(
+            same_network_line(a("192.0.2.10"), &listing).unwrap(),
+            "interface: wlan0 (192.0.2.11) on the same network as eth0 (192.0.2.10): the engine serves 192.0.2.10 only, and is announced there only; this computer's own name may give the other address"
+        );
+        // Outside the /25: another network.
+        let mut apart = listing.clone();
+        apart[2].1 = vec![(a("192.0.2.200"), mask)];
+        assert_eq!(same_network_line(a("192.0.2.10"), &apart), None);
+        // One interface, the second network's, loopback, an address not listed: nothing said.
+        assert_eq!(same_network_line(a("198.51.100.10"), &listing), None);
+        assert_eq!(same_network_line(a("127.0.0.1"), &listing), None);
+        assert_eq!(same_network_line(a("203.0.113.1"), &listing), None);
     }
 
     #[test]

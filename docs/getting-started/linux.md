@@ -93,3 +93,5 @@ ANYWAY_ROUTE_ARGS=--card virtual --interface eth1
 ```
 
 then `systemctl --user restart anyway-route`.
+
+**Wired and Wi-Fi on the same network.** The engine uses one of them (the wired one, unless you choose) and is announced to the other engines on that one only, so they always reach it there. The log says so at start ("interface: ... on the same network as ..."). Your computer's own name (`yourcomputer.local`) is answered by the system on both, so a browser may get the address the engine does not serve: open the page by the address the log gives (`web: http://...:8080/`), or turn Wi-Fi off while wired.
