@@ -215,14 +215,15 @@ After the release is out:
 - **COPR:** the tag's webhook builds it by itself once the owner has set COPR up
   ([packaging/rpm/COPR.md](../packaging/rpm/COPR.md)); check its builds are green.
 
-Not yet:
-
-- **macOS signing and notarization** wait for the repository's signing secrets
-  ([packaging/macos-signing.md](packaging/macos-signing.md)). With them, on a tag, the
+- **macOS signing and notarization:** with the repository's signing secrets
+  ([packaging/macos-signing.md](packaging/macos-signing.md)), which it has, on a tag the
   workflow signs the Mac program (Developer ID, hardened runtime), builds the installer
-  package, notarizes and staples it, and releases it; without them the Mac program has only
-  the linker's ad-hoc signature (installed by `install.sh` or Homebrew it runs; a copy
-  downloaded with a browser is stopped by Gatekeeper) and no package is released.
+  package, notarizes and staples it, and releases it (done for `0.1.0-alpha.4` and
+  `0.1.0-alpha.5`); without them the Mac program has only the linker's ad-hoc signature
+  (installed by `install.sh` or Homebrew it runs; a copy downloaded with a browser is
+  stopped by Gatekeeper) and no package is released.
+
+Not yet:
 - **Windows** is labelled not supported in the release note and the guides.
 
 ## Trusted publishing

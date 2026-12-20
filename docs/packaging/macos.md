@@ -5,8 +5,8 @@
 `anyway-route-<version>-aarch64-apple-darwin.pkg`, built by the release workflow from
 [`packaging/macos/`](../../packaging/macos), is released only when it is signed with a
 Developer ID Installer certificate, notarized and stapled: that needs the secrets in
-[macos-signing.md](macos-signing.md). Until they are added, Mac users install with the
-script or Homebrew (docs/getting-started/macos.md).
+[macos-signing.md](macos-signing.md). The repository has them: the package is released from
+`0.1.0-alpha.4` on. The script and Homebrew (docs/getting-started/macos.md) work as well.
 
 Why a package and not the bare program: a notarization ticket can be stapled to a package,
 not to a bare executable, so a package opens from a browser download with no network check and
