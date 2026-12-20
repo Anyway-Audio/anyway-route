@@ -5,8 +5,7 @@ version = 4
 [[package]]
 name = "anyway-control-device"
 version = "0.1.0-beta.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e9a26e9a2c705b5de6113b4a9996b1dcf3d8ee41f195a82c8596a03d11d0ef40"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=ae5e2152fa1bed008c61330cc6f69e613d2d4464#ae5e2152fa1bed008c61330cc6f69e613d2d4464"
 dependencies = [
  "anyway-control-model",
  "anyway-control-ocp1",
@@ -15,8 +14,7 @@ dependencies = [
 [[package]]
 name = "anyway-control-face"
 version = "0.1.0-beta.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "85ecb19834c47291b400d986c6b6a14fdac40163298a575b55c54ba971aafe6d"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=ae5e2152fa1bed008c61330cc6f69e613d2d4464#ae5e2152fa1bed008c61330cc6f69e613d2d4464"
 dependencies = [
  "anyway-control-device",
  "anyway-control-model",
@@ -25,8 +23,7 @@ dependencies = [
 [[package]]
 name = "anyway-control-model"
 version = "0.1.0-beta.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "918e0520a05a95f3bbf3f8c37d4517938bdb89712486d98408901511db6a36be"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=ae5e2152fa1bed008c61330cc6f69e613d2d4464#ae5e2152fa1bed008c61330cc6f69e613d2d4464"
 
 [[package]]
 name = "anyway-control-net"
@@ -56,8 +53,7 @@ dependencies = [
 [[package]]
 name = "anyway-control-ocp1"
 version = "0.1.0-beta.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8c23dd357c99d8f401723a3e33c930d2dd70a20359d61adc9295d7e2ec369270"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=ae5e2152fa1bed008c61330cc6f69e613d2d4464#ae5e2152fa1bed008c61330cc6f69e613d2d4464"
 dependencies = [
  "anyway-control-model",
 ]
