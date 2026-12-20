@@ -866,6 +866,92 @@ impl Sink for PanickySink {
     }
 }
 
+/// A test sink with something to say that is not fatal (a virtual card refusing a resize).
+struct NoticeSink {
+    sink: TestSink,
+    notice: Arc<Mutex<Option<String>>>,
+}
+
+impl Sink for NoticeSink {
+    fn channels(&self) -> usize {
+        self.sink.channels()
+    }
+    fn rate(&self) -> u32 {
+        self.sink.rate()
+    }
+    fn add(&mut self, config: FeedConfig) -> Result<(FeedId, Arc<PlayerStats>), AddError> {
+        self.sink.add(config)
+    }
+    fn remove(&mut self, id: FeedId) {
+        self.sink.remove(id)
+    }
+    fn collect(&mut self) {
+        self.sink.collect()
+    }
+    fn failed(&self) -> Option<String> {
+        self.sink.failed()
+    }
+    fn notice(&self) -> Option<String> {
+        self.notice.lock().unwrap().clone()
+    }
+    fn feeds(&self) -> usize {
+        self.sink.feeds()
+    }
+}
+
+#[test]
+fn a_sinks_notice_is_said_once_and_the_sink_is_kept() {
+    let Some(interface) = interface() else { return };
+    let dir = Dir::new("notice");
+    let core = dir.core(true);
+    let sink = TestSink::new(OUTPUTS, RATE);
+    let notice = Arc::new(Mutex::new(None));
+    let opens = Arc::new(AtomicUsize::new(0));
+    let opener: SinkOpener = {
+        let (sink, notice, opens) = (sink.clone(), notice.clone(), opens.clone());
+        Box::new(move || {
+            opens.fetch_add(1, Ordering::Relaxed);
+            Ok(Box::new(NoticeSink {
+                sink: sink.clone(),
+                notice: notice.clone(),
+            }) as Box<dyn Sink>)
+        })
+    };
+    let (_dns, lookup) = silent_dns();
+    let engine = Engine::start(
+        core.clone(),
+        Runner::new(interface, opener),
+        no_sends(interface),
+        options(interface, lookup),
+        Box::new(|| {}),
+    )
+    .expect("the engine starts");
+    let said = |what: &str| {
+        lock(&core)
+            .history()
+            .newest(1000)
+            .iter()
+            .filter(|e| e.line.contains(what))
+            .count()
+    };
+    let until = Instant::now() + DEADLINE;
+    while opens.load(Ordering::Relaxed) == 0 {
+        assert!(Instant::now() < until, "the sink opens");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    *notice.lock().unwrap() = Some("the card refused a resize".into());
+    while said("the card refused a resize") == 0 {
+        assert!(Instant::now() < until, "the notice is said");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Past the engine's retry: the sink was never dropped for it, and it is said once.
+    std::thread::sleep(Duration::from_millis(6_500));
+    assert_eq!(opens.load(Ordering::Relaxed), 1);
+    assert_eq!(said("the card refused a resize"), 1);
+    assert_eq!(said("output device lost"), 0);
+    engine.stop();
+}
+
 #[test]
 fn a_fault_in_a_pass_is_said_and_the_engine_carries_on() {
     let Some(interface) = interface() else { return };

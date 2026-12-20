@@ -1,0 +1,22 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
+
+# Run by macOS Installer, as root, before the package's files are put in place. When the
+# package carries the Anyway Card (build-pkg.sh with DRIVER; the file with-driver beside this
+# script says so), the driver in place is removed first, whatever build it was (one installed
+# by hand with Anyway Stream's install.sh, of another shared-memory layout, say), so that only
+# the package's files are in the bundle; and a legacy Paradiso.driver (the card's old name) is
+# removed too: two cards would both be offered. Core Audio is restarted by the postinstall.
+# docs/packaging/macos.md.
+
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+[ -f "$here/with-driver" ] || exit 0
+hal=/Library/Audio/Plug-Ins/HAL
+for d in Anyway.driver Paradiso.driver; do
+  if [ -e "$hal/$d" ] || [ -L "$hal/$d" ]; then
+    /bin/rm -rf "$hal/$d" && echo "anyway-route: removed the driver that was in place, $hal/$d"
+  fi
+done
+exit 0

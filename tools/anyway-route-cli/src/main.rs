@@ -1057,7 +1057,7 @@ fn card_openers(core: &Shared, kind: CardKind, speakers: bool) -> (SinkOpener, S
 }
 
 /// Said when the system's virtual card is asked for and this build has none.
-const SYSTEM_CARD_MISSING: &str = "the system's virtual sound card is not in this build (on Linux it needs the feature pipewire): the null card runs in its place, heard by nothing";
+const SYSTEM_CARD_MISSING: &str = "the system's virtual sound card is not in this build (on Linux it needs the feature pipewire; on Windows it is not written yet): the null card runs in its place, heard by nothing";
 
 /// The system's own virtual card, where this build has one: on Linux with the feature
 /// `pipewire`, two PipeWire nodes named after the engine (see anyway_route::pipewire_card),
@@ -1078,9 +1078,21 @@ fn system_card_openers(
     ))
 }
 
-/// The system's own virtual card, where this build has one: none in this one (on Windows and
-/// macOS the card is a driver of its own, not built here yet).
-#[cfg(not(all(target_os = "linux", feature = "pipewire")))]
+/// The system's own virtual card, where this build has one: on macOS the Anyway Card (Anyway
+/// Stream's Core Audio plug-in, installed with the package; see anyway_route::mac_card).
+#[cfg(target_os = "macos")]
+fn system_card_openers(
+    _core: &Shared,
+    outputs: anyway_route::card::Count,
+    inputs: anyway_route::card::Count,
+    _speakers: bool,
+) -> Option<(SinkOpener, SourceOpener)> {
+    Some(anyway_route::mac_card::openers(outputs, inputs))
+}
+
+/// The system's own virtual card, where this build has one: none in this one (on Windows the
+/// card is a driver of its own, not built here yet).
+#[cfg(not(any(all(target_os = "linux", feature = "pipewire"), target_os = "macos")))]
 fn system_card_openers(
     _core: &Shared,
     _outputs: anyway_route::card::Count,

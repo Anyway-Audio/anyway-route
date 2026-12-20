@@ -8,7 +8,15 @@
 #   /usr/local/share/anyway-route/start-agent.sh, uninstall.sh
 #   /usr/local/share/doc/anyway-route/  LICENSE, README.md, CHANGELOG.md, COMMERCIAL.md,
 #                                       TRADEMARKS.md, THIRD-PARTY-NOTICES.txt
+#   /Library/Audio/Plug-Ins/HAL/Anyway.driver  (with DRIVER: the Anyway Card, the system's
+#                                       virtual sound card that --card virtual drives)
 # and a postinstall that starts the launchd agent for the user at the screen.
+#
+# DRIVER (environment): the Anyway.driver bundle to ship, built by Anyway Stream's
+# macos-driver/build.sh at the release of anyway-card-bridge this program is built on
+# (release.yml), and signed before, by the caller. With it, the preinstall removes the driver
+# in place and a legacy Paradiso.driver, and the postinstall restarts Core Audio so that it
+# loads the new one. Without it the package carries no driver and touches none.
 #
 # Usage: sh packaging/macos/build-pkg.sh VERSION BINARY DOCDIR OUT.pkg [INSTALLER-IDENTITY]
 # With INSTALLER-IDENTITY ("Developer ID Installer: ..."), the package is signed with it
@@ -20,7 +28,6 @@ version=$1 bin=$2 docdir=$3 out=$4 identity=${5:-}
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 root=$(mktemp -d)
-trap 'rm -rf "$root"' EXIT
 
 install -d "$root/usr/local/bin" "$root/usr/local/share/anyway-route/launchd" "$root/usr/local/share/doc/anyway-route"
 install -m 0755 "$bin" "$root/usr/local/bin/anyway-route"
@@ -30,8 +37,35 @@ for f in LICENSE README.md CHANGELOG.md COMMERCIAL.md TRADEMARKS.md THIRD-PARTY-
   install -m 0644 "$docdir/$f" "$root/usr/local/share/doc/anyway-route/"
 done
 
-set -- --root "$root" --scripts "$here/scripts" --identifier audio.anyway.route.pkg \
+driver=${DRIVER:-}
+scripts=$(mktemp -d)
+trap 'rm -rf "$root" "$root.components.plist" "$scripts"' EXIT
+cp "$here/scripts/"* "$scripts/"
+set -- --root "$root" --scripts "$scripts" --identifier audio.anyway.route.pkg \
   --version "$version" --install-location / --ownership recommended
+if [ -n "$driver" ]; then
+  [ -f "$driver/Contents/MacOS/Anyway" ] || { echo "DRIVER=$driver is not an Anyway.driver bundle" >&2; exit 1; }
+  hal="$root/Library/Audio/Plug-Ins/HAL"
+  install -d "$hal"
+  # -RX: no extended attributes (COPYFILE_DISABLE keeps pkgbuild from adding ._ files too).
+  cp -RX "$driver" "$hal/Anyway.driver"
+  # The scripts' sign that this package carries the driver.
+  : >"$scripts/with-driver"
+  # Installed where it is, never "relocated" to a copy of the bundle found elsewhere.
+  # And always: a driver of the same version number already there (one built by hand, of
+  # another shared-memory layout) is no reason to skip it.
+  components="$root.components.plist"
+  pkgbuild --analyze --root "$root" "$components" >/dev/null
+  i=0
+  while /usr/libexec/PlistBuddy -c "Print :$i" "$components" >/dev/null 2>&1; do
+    for key in BundleIsRelocatable BundleIsVersionChecked; do
+      /usr/libexec/PlistBuddy -c "Set :$i:$key false" "$components" 2>/dev/null ||
+        /usr/libexec/PlistBuddy -c "Add :$i:$key bool false" "$components"
+    done
+    i=$((i + 1))
+  done
+  set -- "$@" --component-plist "$components"
+fi
 if [ -n "$identity" ]; then
   set -- "$@" --sign "$identity" --timestamp
 fi

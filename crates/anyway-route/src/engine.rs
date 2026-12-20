@@ -500,6 +500,8 @@ struct Pass {
     device_backoff: Backoff,
     /// The last device error said.
     device_said: Option<String>,
+    /// The sink's last notice said (not fatal: a virtual card that refused a resize).
+    notice_said: Option<String>,
     /// The device was lost and has not been opened since: its opening is said as "again".
     device_lost: bool,
     /// The last error said for each subscription's join.
@@ -622,6 +624,13 @@ impl Pass {
                 self.device_said = Some(line.clone());
                 lock(&self.core).say(unix_ms(), 0, line);
             }
+        }
+        let notice = self.runner.notice();
+        if notice != self.notice_said {
+            if let Some(line) = &notice {
+                lock(&self.core).say(unix_ms(), 0, line.clone());
+            }
+            self.notice_said = notice;
         }
         if let Some(why) = self.runner.drop_failed() {
             self.device_lost = true;
@@ -1290,6 +1299,7 @@ impl Pass {
             device_at_ms: RETRY_MS,
             device_backoff: Backoff::new(),
             device_said: None,
+            notice_said: None,
             device_lost: false,
             join_said: BTreeMap::new(),
             events: Vec::new(),

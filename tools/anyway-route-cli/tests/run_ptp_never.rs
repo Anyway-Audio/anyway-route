@@ -1,24 +1,39 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! `anyway-route run --ptp never`, as the Mac's loopback tests and a phone's core use it: the
-//! engine's default send opens on its own clock, nothing about PTP is tried, and (where the
-//! system lists them: Linux) the program never holds a socket on UDP 319 or 320, the ports a
-//! PTP clock sends from. Loopback only, no privilege, and a PTP domain (123) no clock on a test
-//! network serves, should the policy ever be ignored.
+//! `anyway-route run --ptp never`, as the Mac's loopback tests and a phone's core use it. Two
+//! runs of the real program on loopback, in a PTP domain (123) no clock on a test network
+//! serves, should the policy ever be ignored:
+//!
+//! - its default send opens on its own clock, and nothing about PTP is tried;
+//! - it joins a subscription whose description names a PTP clock, as an AES67 stream's does,
+//!   and asks for no PTP clock. This is the run that shows `--ptp never` reaches the runner:
+//!   the send side is on its own clock with or without the runner's policy, but a join of a
+//!   stream that names PTP asks the runner for a clock unless the runner is told Never.
+//!
+//! What shows a clock was asked for is the program's own lines: a clock that cannot start says
+//! "PTP in domain 123 could not start" (as it does where the program may not bind UDP 319, an
+//! ordinary user on Linux or macOS), and one that starts leaves the join waiting for its lock.
+//! Where the program may bind 319 (as root, as in the Linux CI container) a started clock also
+//! holds a socket on UDP 319 and 320, which the run looks for on Linux (`/proc`); as an
+//! ordinary user that look finds nothing either way and proves nothing, the lines do. No
+//! privilege is needed.
 
 use std::io::BufRead;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-/// A listener on a free loopback port in 49152 to 65535 (the engine's AES70 range), let go
-/// for the engine to take.
-fn free_port(not: u16) -> u16 {
-    let start = 49152 + (std::process::id() % 16000) as u16;
+/// A free loopback port in 49152 to 65535 (the engine's AES70 range), let go for the engine to
+/// take: each call in this process starts its search past the last one given, so tests running
+/// at once do not pick the same.
+fn free_port() -> u16 {
+    use std::sync::atomic::{AtomicU16, Ordering};
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let start =
+        49152 + ((std::process::id() % 8000) as u16 + NEXT.fetch_add(7, Ordering::Relaxed)) % 16000;
     (start..=65535)
         .chain(49152..start)
-        .filter(|p| *p != not)
         .find(|p| std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok())
         .expect("a free port in 49152 to 65535")
 }
@@ -65,17 +80,32 @@ fn udp_ports_of(pid: u32) -> Vec<u16> {
     ports
 }
 
-#[test]
-fn ptp_never_opens_the_send_on_its_own_clock_and_holds_no_ptp_socket() {
-    let state = std::env::temp_dir().join(format!("anyway-route-ptp-never-{}", std::process::id()));
+/// What a run of `anyway-route run` said and the PTP ports it was seen holding (Linux only).
+struct Ran {
+    lines: String,
+    held: Vec<u16>,
+    /// The line `until` waited for came.
+    came: bool,
+}
+
+/// Runs the engine on 127.0.0.1 with `--card null --domain 123` and `args`, its state in a
+/// folder of its own (written first by `prepare`), until a line `until` takes has come and two
+/// seconds more (several engine passes), or 20 s at most.
+fn run(tag: &str, args: &[&str], prepare: impl FnOnce(&std::path::Path), until: &str) -> Ran {
+    let state = std::env::temp_dir().join(format!(
+        "anyway-route-ptp-never-{tag}-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&state);
     std::fs::create_dir_all(&state).unwrap();
-    let port = free_port(0);
-    let ws_port = free_port(port);
+    prepare(&state);
+    let port = free_port();
+    let ws_port = free_port();
     let mut child = Command::new(env!("CARGO_BIN_EXE_anyway-route"))
         .arg("run")
         .args(["--interface", "127.0.0.1", "--no-announce", "--no-web"])
-        .args(["--card", "null", "--ptp", "never", "--domain", "123"])
+        .args(["--card", "null", "--domain", "123"])
+        .args(args)
         .args([
             "--port",
             &port.to_string(),
@@ -105,13 +135,11 @@ fn ptp_never_opens_the_send_on_its_own_clock_and_holds_no_ptp_socket() {
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut held: Vec<u16> = Vec::new();
     let began = Instant::now();
-    // Until the default send has opened (on loopback it sends where the system lets multicast
-    // out of loopback; Windows does not), and a moment more (several engine passes).
-    let mut sending_at = None;
+    let mut came_at = None;
     while began.elapsed() < Duration::from_secs(20) {
         if let Ok(line) = rx.recv_timeout(Duration::from_millis(50)) {
-            if line.contains("timed by its own clock") && sending_at.is_none() {
-                sending_at = Some(Instant::now());
+            if line.contains(until) && came_at.is_none() {
+                came_at = Some(Instant::now());
             }
             seen.push(line);
         }
@@ -121,7 +149,7 @@ fn ptp_never_opens_the_send_on_its_own_clock_and_holds_no_ptp_socket() {
                 .into_iter()
                 .filter(|p| *p == 319 || *p == 320),
         );
-        if sending_at.is_some_and(|t| t.elapsed() > Duration::from_secs(2)) {
+        if came_at.is_some_and(|t| t.elapsed() > Duration::from_secs(2)) {
             break;
         }
         if child.try_wait().unwrap().is_some() {
@@ -134,14 +162,70 @@ fn ptp_never_opens_the_send_on_its_own_clock_and_holds_no_ptp_socket() {
         seen.push(line);
     }
     let _ = std::fs::remove_dir_all(&state);
-    let all = seen.join("\n");
-    assert!(
-        sending_at.is_some(),
-        "the default send never opened:\n{all}"
-    );
+    Ran {
+        lines: seen.join("\n"),
+        held,
+        came: came_at.is_some(),
+    }
+}
+
+/// Nothing of PTP was tried: no clock asked for (its lines), none held (its ports, where they
+/// can be seen and bound).
+fn no_ptp(ran: &Ran) {
+    let all = &ran.lines;
     assert!(all.contains("ptp: never (--ptp never)"), "{all}");
-    assert!(all.contains("timed by its own clock"), "{all}");
-    assert!(!all.contains("PTP in domain"), "PTP was tried:\n{all}");
+    assert!(
+        !all.contains("PTP in domain"),
+        "a PTP clock was asked for:\n{all}"
+    );
     assert!(!all.contains("waiting for a PTP clock"), "{all}");
-    assert!(held.is_empty(), "a PTP socket was open: {held:?}\n{all}");
+    assert!(
+        ran.held.is_empty(),
+        "a PTP socket was open: {:?}\n{all}",
+        ran.held
+    );
+}
+
+#[test]
+fn ptp_never_opens_the_send_on_its_own_clock() {
+    let ran = run(
+        "send",
+        &["--ptp", "never"],
+        |_| {},
+        "timed by its own clock",
+    );
+    // On loopback the send sends where the system lets multicast out of loopback (Windows
+    // does not); it opens everywhere.
+    assert!(ran.came, "the default send never opened:\n{}", ran.lines);
+    no_ptp(&ran);
+}
+
+/// A patch with no default send and one subscription to a stream whose description names a
+/// PTP clock in domain 123 (nobody sends it: the join is what is looked at).
+fn ptp_named_patch(state: &std::path::Path) {
+    let sdp = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=PTP-named test stream\r\nc=IN IP4 239.69.251.210/32\r\nt=0 0\r\nm=audio 5192 RTP/AVP 97\r\na=rtpmap:97 L24/48000/2\r\na=ptime:1\r\na=ts-refclk:ptp=IEEE1588-2008:02-00-00-FF-FE-00-00-01:123\r\na=mediaclk:direct=0\r\n";
+    let patch = format!(
+        "version = 2\nname = \"PTP never test\"\noutputs = [\"Out 1\", \"Out 2\"]\n\
+         default_send_decided = true\nlast_id = 1\n\n\
+         [[subscription]]\nid = 1\nlabel = \"PTP named\"\nname = \"PTP-named test stream\"\n\
+         enabled = true\nlast_ptp = true\nredundant_set = 0\n\n\
+         [[subscription.map]]\noutput = 1\nchannel = 1\n\n\
+         [[subscription.path]]\nendpoint = 1\nsdp = \"\"\"\n{sdp}\"\"\"\n"
+    );
+    std::fs::write(state.join("patch.toml"), patch).unwrap();
+}
+
+/// The proof that `--ptp never` reaches the engine's runner: a join of a stream that names PTP
+/// asks for no clock. Without the policy (main.rs's `set_ptp_policy` call removed, or `--ptp
+/// auto`) the same run says "PTP in domain 123 could not start" as an ordinary user, or holds
+/// 319 and 320 and waits for a lock as root, and fails.
+#[test]
+fn ptp_never_joins_a_stream_that_names_ptp_and_asks_for_no_clock() {
+    let ran = run("join", &["--ptp", "never"], ptp_named_patch, "[1] joining");
+    assert!(
+        ran.came,
+        "the subscription was never joined:\n{}",
+        ran.lines
+    );
+    no_ptp(&ran);
 }

@@ -120,9 +120,56 @@ jobs:
           echo "prerelease=$prerelease" >>"$GITHUB_OUTPUT"
           echo "version $version, pre-release $prerelease, event $EVENT"
 
+  # The Anyway Card's driver for the macOS package: Anyway Stream's Core Audio plug-in, built
+  # from the Stream release whose card bridge this program is built on, so the driver and the
+  # program share one shared-memory layout. The commit is pinned in
+  # packaging/macos/anyway-stream.pin: its tag must be the bridge's version in Cargo.lock and
+  # must still name that commit. Built on a runner of its own, which reads no secret, so nothing
+  # the build runs is near the signing identity; the build job signs it (ad-hoc here).
+  mac-driver:
+    name: Anyway Card driver
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
+        with:
+          toolchain: stable
+      - name: Build Anyway.driver at the pinned commit
+        run: |
+          set -euo pipefail
+          bridge=$(awk '/^name = "anyway-card-bridge"$/ { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)
+          set -- $(grep -v '^#' packaging/macos/anyway-stream.pin)
+          tag=$1 commit=$2
+          [ -n "$bridge" ] || { echo "::error::anyway-card-bridge is not in Cargo.lock"; exit 1; }
+          [ "$tag" = "v$bridge" ] || { echo "::error::packaging/macos/anyway-stream.pin names $tag, Cargo.lock's anyway-card-bridge is $bridge"; exit 1; }
+          src="$RUNNER_TEMP/anyway-stream"
+          git init --quiet "$src"
+          git -C "$src" fetch --quiet --depth 1 https://github.com/Anyway-Audio/anyway-stream "refs/tags/${tag}:refs/tags/${tag}"
+          [ "$(git -C "$src" rev-parse "${tag}^{commit}")" = "$commit" ] || { echo "::error::Anyway Stream's $tag no longer names $commit"; exit 1; }
+          git -C "$src" checkout --quiet "$commit"
+          # Stream's build.sh runs a plain cargo build in macos-driver (a workspace of its own,
+          # with its own Cargo.lock): check first that its lock is complete, and after that the
+          # build changed nothing tracked.
+          cargo fetch --locked --manifest-path "$src/macos-driver/Cargo.toml"
+          (cd "$src/macos-driver" && sh build.sh)
+          [ -z "$(git -C "$src" status --porcelain --untracked-files=no)" ] || { git -C "$src" status --porcelain; echo "::error::building the driver changed Anyway Stream's tracked files"; exit 1; }
+          codesign --verify --strict --verbose=2 "$src/macos-driver/build/Anyway.driver"
+          mkdir -p out
+          # COPYFILE_DISABLE: no macOS ._ files in the archive.
+          COPYFILE_DISABLE=1 tar -czf out/Anyway.driver.tar.gz -C "$src/macos-driver/build" Anyway.driver
+          shasum -a 256 out/Anyway.driver.tar.gz "$src/macos-driver/build/Anyway.driver/Contents/MacOS/Anyway"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: anyway-card-driver
+          path: out/Anyway.driver.tar.gz
+          if-no-files-found: error
+
   build:
     name: Build ${{ matrix.target }}
-    needs: version
+    needs: [version, mac-driver]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -186,6 +233,21 @@ jobs:
           fi
           "$bin" --help >/dev/null
 
+      # The Anyway Card's driver, built by the job "Anyway Card driver" on a runner of its own
+      # (no secrets there): fetched here, before the signing keychain exists, and signed below.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: runner.os == 'macOS'
+        with:
+          name: anyway-card-driver
+          path: ${{ runner.temp }}/anyway-card-driver
+      - name: macOS Anyway Card driver
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          tar -xzf "$RUNNER_TEMP/anyway-card-driver/Anyway.driver.tar.gz" -C "$RUNNER_TEMP/anyway-card-driver"
+          driver="$RUNNER_TEMP/anyway-card-driver/Anyway.driver"
+          codesign --verify --strict --verbose=2 "$driver"
+          echo "DRIVER=$driver" >>"$GITHUB_ENV"
       # macOS Developer ID signing (docs/packaging/macos-signing.md): on a tag push or a run by
       # hand, when the repository has the signing secrets. The binary is signed with the
       # hardened runtime and a timestamp before it is packed, so the archive's checksum is of
@@ -249,6 +311,15 @@ jobs:
             --entitlements packaging/macos/entitlements.plist --sign "$IDENTITY" "$bin"
           codesign --verify --strict --verbose=2 "$bin"
           codesign -dv "$bin" 2>&1 | grep -E 'Identifier|TeamIdentifier|flags|Info.plist'
+      # The Anyway Card's driver (fetched above), signed like the binary.
+      - name: macOS signing of the Anyway Card driver
+        if: steps.mac-sign.outputs.app != ''
+        env:
+          IDENTITY: ${{ steps.mac-sign.outputs.app }}
+        run: |
+          set -euo pipefail
+          codesign --force --options runtime --timestamp --sign "$IDENTITY" "$DRIVER"
+          codesign --verify --strict --verbose=2 "$DRIVER"
       - name: macOS embedded Info.plist (Local Network privacy)
         if: runner.os == 'macOS'
         run: |
@@ -842,6 +913,10 @@ jobs:
           pkgutil --pkg-info audio.anyway.route.pkg
           test -x /usr/local/share/anyway-route/uninstall.sh
           test -s /usr/local/share/doc/anyway-route/THIRD-PARTY-NOTICES.txt
+          driver=/Library/Audio/Plug-Ins/HAL/Anyway.driver
+          test -f "$driver/Contents/MacOS/Anyway"
+          [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$driver/Contents/Info.plist")" = audio.anyway.card ]
+          codesign --verify --strict "$driver"
           plist="$HOME/Library/LaunchAgents/audio.anyway.route.plist"
           if [ -f "$plist" ]; then
             grep -q '<string>/usr/local/bin/anyway-route</string>' "$plist"
@@ -850,7 +925,7 @@ jobs:
             echo "::warning::no launchd agent: the runner's user is not the one at the screen"
           fi
           sudo sh /usr/local/share/anyway-route/uninstall.sh
-          for f in /usr/local/bin/anyway-route /usr/local/share/anyway-route /usr/local/share/doc/anyway-route "$plist"; do
+          for f in /usr/local/bin/anyway-route /usr/local/share/anyway-route /usr/local/share/doc/anyway-route "$plist" "$driver"; do
             if [ -e "$f" ]; then echo "::error::$f is still there after uninstall.sh"; exit 1; fi
           done
           if launchctl print "gui/$(id -u)/audio.anyway.route" >/dev/null 2>&1; then
