@@ -930,6 +930,8 @@ pub const QUERY_TYPE: &str = "_nmos-query._tcp";
 /// `manifest_href` together. The NMOS node's lock is held meanwhile (see
 /// `anyway_route::core::nmos::connection::FindTransportFile`).
 pub const QUERY_WAIT: Duration = Duration::from_secs(2);
+/// The longest one connection is waited for, within [`QUERY_WAIT`].
+pub const CONNECT_WAIT: Duration = Duration::from_millis(500);
 /// The longest answer read from the Query API or a `manifest_href`, head and body.
 pub const MAX_QUERY_ANSWER: usize = 64 * 1024;
 
@@ -1072,7 +1074,10 @@ fn http_get(
             .checked_duration_since(Instant::now())
             .filter(|d| !d.is_zero())
     };
-    let mut s = std::net::TcpStream::connect_timeout(&to, left().ok_or_else(late)?)
+    // One address that does not answer (Windows tries a refused connection again for about
+    // 2 s) must not take the whole wait from the next.
+    let connect = left().ok_or_else(late)?.min(CONNECT_WAIT);
+    let mut s = std::net::TcpStream::connect_timeout(&to, connect)
         .map_err(|e| format!("no connection ({e})"))?;
     s.set_write_timeout(Some(left().ok_or_else(late)?))
         .map_err(|e| e.to_string())?;

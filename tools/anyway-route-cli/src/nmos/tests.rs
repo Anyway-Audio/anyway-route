@@ -1103,21 +1103,26 @@ fn a_manifest_href_is_an_ip_literal_with_nothing_but_a_path_and_not_a_local_addr
         ("192.0.2.41:8080", "/x/transportfile")
     );
     assert_eq!(read_href("http://192.0.2.41/x", api).unwrap().0.port(), 80);
-    for bad in [
+    // Link-local addresses (allowed in scripts/privacy-allowlist.txt): refused, IPv4-mapped too.
+    let ll4 = std::net::Ipv4Addr::new(169, 254, 0, 1);
+    let ll6 = std::net::Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1);
+    let made = [
+        format!("http://{ll4}/latest"),
+        format!("http://[::ffff:{ll4}]/x"),
+        format!("http://[{ll6}]/x"),
+    ];
+    for bad in made.iter().map(String::as_str).chain([
         "https://192.0.2.41/x",
         "http://registry.example/x",
         "http://user@192.0.2.41/x",
         "http://192.0.2.41/x HTTP/1.1\r\nX-Smuggled: 1\r\n\r\nGET /y",
         "http://192.0.2.41/x#frag",
         "http://127.0.0.1:9100/metrics",
-        "http://169.254.169.254/latest",
         "http://239.69.1.2/x",
         "http://0.0.0.0/x",
         "http://[::1]:80/x",
         "http://[::ffff:127.0.0.1]:8080/x",
-        "http://[::ffff:169.254.169.254]/x",
-        "http://[fe80::1]/x",
-    ] {
+    ]) {
         assert!(read_href(bad, api).is_err(), "{bad:?} let through");
     }
     // A registry on this computer may point to this computer.

@@ -131,3 +131,5 @@ match aur@aur.archlinux.org packaging/aur/PUBLISHING.md 1 -- the AUR's public gi
 
 # The commercial-enquiry address, owner-approved on 2026-12-17 (also on anyway.audio).
 match licensing@anyway.audio COMMERCIAL.md 2 -- the commercial-licensing contact address, owner-approved
+match 169.254.0.1 tools/anyway-route-cli/src/nmos/tests.rs 1 -- a link-local address the manifest_href check must refuse (no host's)
+match Ipv6Addr::new(0xfe80 tools/anyway-route-cli/src/nmos/tests.rs 1 -- an IPv6 link-local address the manifest_href check must refuse (no host's)
