@@ -9,6 +9,8 @@ listed at its end.
 
 ## Unreleased
 
+## 0.1.0-alpha.4 (2026-12-20)
+
 ### Fixed (firewalld lines)
 
 - **The `firewall-cmd` lines that open the ports work.** firewall-cmd refuses `--add-port`,
