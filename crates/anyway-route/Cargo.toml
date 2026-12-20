@@ -24,6 +24,12 @@ alsa-sys = "=0.4.0"
 # (0.3.49 or newer) and libclang to build, and libpipewire-0.3 to run.
 pipewire = { version = "0.10", features = ["v0_3_49"], optional = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The system's virtual sound card on macOS: the Anyway Card (Anyway Stream's Core Audio plug-in),
+# owned through the card bridge (see src/mac_card.rs). The bridge release built on the same
+# anyway-stream as above.
+anyway-card-bridge = "=0.1.0-beta.5"
+
 [features]
 default = ["ptp"]
 # PTP: the clocks a stream or a send that names PTP is timed by (`PtpPolicy::Auto`). Off, as a
@@ -39,3 +45,7 @@ anyway-control-device = "=0.1.0-beta.3"
 # For SendSession::drop_next_packet_for_tests: a loopback sender that loses known packets.
 anyway-stream = { version = "=0.1.0-beta.5", features = ["test-hooks"] }
 tokio = { version = "1", features = ["rt-multi-thread"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# Its fake card (feature test-support), for the Mac card's tests.
+anyway-card-bridge = { version = "=0.1.0-beta.5", features = ["test-support"] }

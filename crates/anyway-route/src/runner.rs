@@ -1193,6 +1193,11 @@ impl Runner {
         std::mem::take(&mut self.samples)
     }
 
+    /// The sink's notice ([`Sink::notice`]): not fatal, the sink is kept.
+    pub fn notice(&self) -> Option<String> {
+        self.sink.as_ref().and_then(|s| s.notice())
+    }
+
     /// Drops the sink if it has failed (it was unplugged, its stream must be rebuilt): the
     /// failure, once. Cheap enough for every pass. Sessions outlive a sink: their feeds go onto
     /// the next.
