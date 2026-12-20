@@ -130,9 +130,9 @@ page_url() {
   _i=0
   while [ "$_i" -lt 10 ]; do
     if [ "$os" = Darwin ]; then
-      _l=$(grep 'routing page by address' "$HOME/Library/Logs/anyway-route/output.log" 2>/dev/null | tail -n 1 || true)
+      _l=$(tail -n +"$((${log_lines:-0} + 1))" "$HOME/Library/Logs/anyway-route/output.log" 2>/dev/null | grep 'routing page by address' | tail -n 1 || true)
     else
-      _l=$(journalctl --user -u anyway-route.service -n 200 -o cat 2>/dev/null | grep 'routing page by address' | tail -n 1 || true)
+      _l=$(journalctl --user -u anyway-route.service --since "${log_since:-today}" -o cat 2>/dev/null | grep 'routing page by address' | tail -n 1 || true)
     fi
     _u=$(printf '%s\n' "$_l" | sed -n 's|.*web: \(http://[0-9.]*:[0-9]*/\).*|\1|p')
     if [ -n "$_u" ]; then printf '%s' "$_u"; return 0; fi
@@ -477,6 +477,8 @@ if [ "$service" = yes ] && [ "$os" = Linux ]; then
     systemctl --user enable anyway-route.service >/dev/null 2>&1 || die "could not enable the service (systemctl --user enable anyway-route)"
     # --no-block: the unit is Type=notify and says it is ready only once the engine runs on an
     # interface, which may wait (no network yet); this script does not wait with it.
+    # The journal from here on only: an earlier run's address is not this one's.
+    log_since=$(date '+%Y-%m-%d %H:%M:%S')
     systemctl --user restart --no-block anyway-route.service || die "the service did not start: journalctl --user -u anyway-route"
     i=0
     state=$(systemctl --user is-active anyway-route.service 2>/dev/null || true)
@@ -518,6 +520,9 @@ if [ "$service" = yes ] && [ "$os" = Darwin ]; then
     sed -e "s|HOME_FOLDER|$home_escaped|g" -e "s|PROGRAM_PATH|$bin_escaped|g" "$plist_src" >"$plist.new"
     mv -f "$plist.new" "$plist"
     launchctl bootout "gui/$(id -u)/$label" >/dev/null 2>&1 || true
+    # The log is appended to: only the lines after these are this run's.
+    log_lines=$(wc -l 2>/dev/null <"$HOME/Library/Logs/anyway-route/output.log" || echo 0)
+    log_lines=$((log_lines + 0))
     # bootout returns before the job is gone; bootstrap again until it takes.
     i=0
     until launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null; do
@@ -566,7 +571,7 @@ if [ "$started" = yes ]; then
 else
   say "Start it with: $(shell_quote "$bin")   (it prints the routing page's address)"
 fi
-say "Remove it with: sh install.sh --uninstall"
+say "Remove it with: curl -fsSL https://raw.githubusercontent.com/$repo/main/scripts/install.sh | sh -s -- --uninstall"
 }
 
 main "$@"
