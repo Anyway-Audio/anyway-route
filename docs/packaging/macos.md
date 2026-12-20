@@ -22,9 +22,12 @@ It installs:
 | The Anyway Card (`Anyway.driver`, Anyway Stream's Core Audio plug-in: the system's virtual sound card, [virtual-card.md](../virtual-card.md#macos-the-anyway-card)) | `/Library/Audio/Plug-Ins/HAL` |
 
 **The Anyway Card.** The release workflow builds the driver from the Anyway Stream release whose
-`anyway-card-bridge` the program is built on (its version in `Cargo.lock`, tag `v<version>`;
-Stream's `macos-driver/build.sh`), so the driver and the program share one shared-memory
-layout, and signs it with the Developer ID Application certificate. The package's preinstall
+`anyway-card-bridge` the program is built on (Stream's `macos-driver/build.sh`), so the driver
+and the program share one shared-memory layout. The commit is pinned in
+`packaging/macos/anyway-stream.pin`; the job "Anyway Card driver" refuses to build unless its
+tag is `v` and the bridge's version in `Cargo.lock`, and the tag still names that commit. It
+builds on a runner of its own, which reads no secret; the build job then signs the driver with
+the Developer ID Application certificate. The package's preinstall
 removes the driver in place (whatever build it was: one installed by hand with Stream's
 `install.sh`, say) and a legacy `Paradiso.driver`; its postinstall restarts Core Audio
 (`killall coreaudiod`: every program's sound stops for a moment) so that the new driver is
