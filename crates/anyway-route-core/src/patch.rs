@@ -262,6 +262,8 @@ pub enum PatchError {
     BadGroup(Ipv4Addr),
     /// A send's port is 0.
     BadPort,
+    /// A name that must not be empty (or only spaces) is.
+    EmptyText(&'static str),
 }
 
 impl std::fmt::Display for PatchError {
@@ -291,6 +293,7 @@ impl std::fmt::Display for PatchError {
             PatchError::OutputsFixed => write!(f, "the outputs are already set"),
             PatchError::BadGroup(g) => write!(f, "{g} is not a multicast group"),
             PatchError::BadPort => write!(f, "the port is 0"),
+            PatchError::EmptyText(field) => write!(f, "the {field}'s name is empty"),
         }
     }
 }

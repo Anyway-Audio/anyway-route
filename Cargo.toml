@@ -16,3 +16,15 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 panic = "abort"
+
+# Anyway Control's members added after 0.1.0-beta.1 (the transport object's SetPortName;
+# AnywayEngine class version 2: acknowledged alerts, the events' cutoff, the metrics URL) are not
+# released yet, so the crates they live in, and those whose types they share, come from a commit
+# of Anyway Control's main (still versioned 0.1.0-beta.1, so the exact pins hold). Removed again
+# at the next Control release (a release dependency in the project's backlog, beside the
+# anyway-control-nmos pin): cargo publish refuses a git dependency.
+[patch.crates-io]
+anyway-control-model = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "ae5e2152fa1bed008c61330cc6f69e613d2d4464" }
+anyway-control-ocp1 = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "ae5e2152fa1bed008c61330cc6f69e613d2d4464" }
+anyway-control-device = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "ae5e2152fa1bed008c61330cc6f69e613d2d4464" }
+anyway-control-face = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "ae5e2152fa1bed008c61330cc6f69e613d2d4464" }

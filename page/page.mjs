@@ -1,21 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-// The routing page: one module. Sources (streams on the network, and the
-// engines' own sends) on the left, players (Anyway Route engines) on the
-// right, a wire from a source to each player it feeds.
+// The routing page: one module. A crosspoint matrix, every channel on its
+// own: rows are Send (each stream's channels, each engine's inputs), columns
+// are Receive (each engine's outputs, each of its sends' channels).
 //
 // Three parts:
 // - pure functions, exported, with no DOM and no engine: reading the
 //   device core's answers (its AnywayDevice and AnywayEngine objects; the
 //   numbers are anyway-control-face's register, copied in page/numbers.json),
-//   the view built from what the devices say, and the calls a connection
+//   the view built from what the devices say, and the calls a click
 //   makes. page/tests/view.test.mjs tests them under Node;
 // - `Peer` and `Network`: one anyway-control-web engine (a live mirror) per
 //   Anyway device, each over its own WebSocket; no DOM, so a script can
 //   drive them too;
-// - `start()`, the browser part: it draws and takes taps, clicks, drags and
-//   keys. It runs only when there is a `document`.
+// - `start()`, the browser part: it draws and takes clicks, taps and keys. It runs only when there is a `document`.
 //
 // Strings from the network (names, addresses, reasons) are untrusted: they
 // go into the page only as text (textContent, setAttribute), never as markup.
@@ -31,6 +30,9 @@ export const ROUTE_MODEL = "Anyway Route engine";
 export const DEVICE_ROLE = "Anyway Device";
 export const ENGINE_ROLE = "Anyway Engine";
 export const STREAMS_ROLE = "Streams";
+
+/** The device manager: AES70's fixed object 1 (the device's name, its operational state). */
+export const DEVICE_MANAGER = 1;
 
 /** The AES70 keep-alive the page asks of each device (AES70-3 6.4): 10 s. */
 export const KEEP_ALIVE_MS = 10000;
@@ -314,6 +316,16 @@ export function readAlert(r) {
   return { seq: r.u64(), kind: r.u8(), level: r.u8(), id: r.u32(), since: readTime(r), text: r.string() };
 }
 
+/** An alert acknowledged on the engine (AnywayEngine class version 2, GetAcknowledgedAlerts): its number and the text it was acknowledged as. */
+export function readAcknowledged(r) {
+  return { seq: r.u64(), text: r.string() };
+}
+
+/** The engine's events cutoff (AnywayEngine class version 2, GetEventsCleared): its newest event's number and time when last cleared; 0 and 0 never. */
+export function readEventsCleared(r) {
+  return { seq: r.u64(), time: readTime(r) };
+}
+
 /** One subscription's health, in GetHealth. Grade: 0 off, 1 OK, 2 warn, 3 fail. */
 export function readLinkHealth(r) {
   return {
@@ -356,6 +368,44 @@ export function readEvent(r) {
   };
 }
 
+/** One history line (AnywayDevice GetHistory, and its HistoryAdded event). */
+export function readHistoryLine(r) {
+  return { seq: r.u64(), time: readTime(r), id: r.u32(), line: r.string(), source: readSource(r) };
+}
+
+/** The session's access (AnywayDevice GetMyAccess): role 1 viewer, 2 operator, 3 admin; the device lock. */
+export function readMyAccess(r) {
+  return { role: r.u8(), kind: r.u8(), name: r.string(), locked: r.bool() };
+}
+
+/** A device state (AnywayDevice GetDeviceStates): a device-wide fault, its code and text. */
+export function readDeviceState(r) {
+  return { code: r.u16(), text: r.string() };
+}
+
+/** One clock point (AnywayEngine GetClockHistory): Known 1 offset, 2 path delay, 4 jitter, 8 leader. */
+export function readClockPoint(r) {
+  return {
+    time: readTime(r),
+    role: r.u8(),
+    locked: r.bool(),
+    known: r.u16(),
+    offsetNs: r.i64(),
+    pathDelayNs: r.i64(),
+    jitterNs: r.i64(),
+    leader: r.string(),
+  };
+}
+
+/** The history lines a device view shows. */
+export const HISTORY_SHOWN = 20;
+
+/** The clock points read for a device view: the engine keeps 300, one a second. */
+export const CLOCK_POINTS = 300;
+
+/** A u16 as the bytes of a one-input call. */
+const u16Bytes = (n) => Uint8Array.of(n >> 8, n & 0xff);
+
 /** A paged method's inputs, (start: u32, count: u16), as bytes. */
 export function pageParams(start, count = PAGE_MAX) {
   return Uint8Array.of(start >>> 24, (start >>> 16) & 0xff, (start >>> 8) & 0xff, start & 0xff, count >> 8, count & 0xff);
@@ -386,7 +436,18 @@ export const DEVICE = Object.freeze({
     property: "3.3",
     read: (r) => r.list(readSendState),
   },
+  deviceStates: {
+    name: "GetDeviceStates",
+    method: 4,
+    propertyName: "DeviceStates",
+    property: "3.4",
+    read: (r) => r.list(readDeviceState),
+  },
   clock: { name: "GetClock", method: 6, propertyName: "Clock", property: "3.5", read: readClock },
+  // Read again on each HistoryAdded (event 3.1); the newest HISTORY_SHOWN lines.
+  history: { name: "GetHistory", method: 8, property: "", params: u16Bytes(HISTORY_SHOWN), read: (r) => r.list(readHistoryLine) },
+  // Not raised: read at each connection.
+  access: { name: "GetMyAccess", method: 9, property: "", read: readMyAccess },
 });
 
 export const ENGINE = Object.freeze({
@@ -409,9 +470,66 @@ export const ENGINE = Object.freeze({
   webUrl: { name: "GetWebURL", method: 3, propertyName: "WebURL", property: "3.3", read: (r) => r.string() },
   alerts: { name: "GetAlerts", method: 4, propertyName: "Alerts", property: "3.4", read: (r) => r.list(readAlert) },
   health: { name: "GetHealth", method: 5, propertyName: "Health", property: "3.5", read: readHealth },
+  // Read only while a device view shows the engine (Peer.showDetail).
+  clockHistory: {
+    name: "GetClockHistory",
+    method: 6,
+    property: "",
+    onDemand: true,
+    params: u16Bytes(CLOCK_POINTS),
+    read: (r) => r.list(readClockPoint),
+  },
   // Newest first: one page of EVENTS_SHOWN is all the page shows.
   events: { name: "GetEvents", method: 7, property: "", paged: true, pageSize: EVENTS_SHOWN, pages: 1, read: readEvent },
+  // Class version 2. An engine without them answers BadMethod: this browser keeps them instead.
+  acknowledgedAlerts: {
+    name: "GetAcknowledgedAlerts",
+    method: 9,
+    propertyName: "AcknowledgedAlerts",
+    property: "3.6",
+    read: (r) => r.list(readAcknowledged),
+  },
+  eventsCleared: { name: "GetEventsCleared", method: 11, propertyName: "EventsCleared", property: "3.7", read: readEventsCleared },
+  metricsUrl: { name: "GetMetricsURL", method: 12, propertyName: "MetricsURL", property: "3.8", read: (r) => r.string() },
 });
+
+/** AnywayEngine's methods the page calls (class version 2): acknowledge an alert, clear the events. */
+export const ENGINE_CALLS = Object.freeze({
+  acknowledgeAlert: { name: "AcknowledgeAlert", method: 8 },
+  clearEvents: { name: "ClearEvents", method: 10 },
+});
+
+/** An OCP.1 string: its count of characters (code points), then its UTF-8 bytes. */
+export function stringBytes(text) {
+  const utf8 = ENCODER.encode(text);
+  const count = Array.from(text).length;
+  const out = new Uint8Array(2 + utf8.length);
+  out[0] = count >> 8;
+  out[1] = count & 0xff;
+  out.set(utf8, 2);
+  return out;
+}
+
+/** AcknowledgeAlert's inputs: the alert's number (a u64) and its text. */
+export function acknowledgeParams(seq, text) {
+  const n = new Uint8Array(8);
+  new DataView(n.buffer).setBigUint64(0, BigInt(seq));
+  const t = stringBytes(text);
+  const out = new Uint8Array(8 + t.length);
+  out.set(n, 0);
+  out.set(t, 8);
+  return out;
+}
+
+/** Whether engine snapshot `p` keeps its alerts' acknowledgements itself (AnywayEngine version 2). */
+export function engineKeepsAlerts(p) {
+  return Boolean(p) && Array.isArray(p.acknowledgedAlerts) && !(p.unsupported ?? []).includes("acknowledgedAlerts");
+}
+
+/** Whether engine snapshot `p` keeps its events' cutoff itself (AnywayEngine version 2). */
+export function engineKeepsEvents(p) {
+  return Boolean(p) && Boolean(p.eventsCleared) && !(p.unsupported ?? []).includes("eventsCleared");
+}
 
 /** An answer's bytes read by `read`. */
 export function decodeAnswer(bytes, read) {
@@ -577,6 +695,9 @@ export function formatHeard(ms) {
   return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
+/** Why an engine's clock idles (GetClock's role 0: no PTP clock runs), in words. */
+export const CLOCK_IDLE = "no PTP clock runs until a stream is received or sent, or the clock is pinned";
+
 /**
  * A computer's clock, as rows of words: `[{label, value}]`. A field the
  * engine does not know (its Known bit clear) says "unknown"; so does every
@@ -609,7 +730,9 @@ export function clockRows(clock, reachable = true, reported = true) {
           : "following, not locked yet"
         : clock.role === 3
           ? "alone: free-running (no leader)"
-          : "no PTP clock";
+          : clock.role === 0
+            ? `idle: ${CLOCK_IDLE}`
+            : "no PTP clock";
   let follows;
   if (clock.role === 1) follows = "nobody: it leads";
   else if (clock.role === 2) {
@@ -620,6 +743,17 @@ export function clockRows(clock, reachable = true, reported = true) {
     }
   } else if (clock.role === 3) follows = "nobody";
   else follows = U;
+  if (clock.role === 0) {
+    // Nothing runs, so nothing is unknown: there is no offset, jitter or timestamping to know.
+    return [
+      { label: "Clock", value: `${role}, domain ${clock.domain}` },
+      { label: "Follows", value: NONE },
+      { label: "Offset", value: NONE },
+      { label: "Jitter", value: NONE },
+      { label: "Steadiness", value: NONE },
+      { label: "Timestamping", value: NONE },
+    ];
+  }
   return [
     { label: "Clock", value: `${role}, domain ${clock.domain}` },
     { label: "Follows", value: follows },
@@ -911,10 +1045,21 @@ export function alertList(peers) {
   for (const p of peers) {
     if (!p.reachable || !Array.isArray(p.alerts)) continue;
     const states = new Map((p.states ?? []).map((s) => [s.id, s]));
+    const keeps = engineKeepsAlerts(p);
     for (const a of p.alerts) {
       const sub = a.id ? states.get(a.id) : null;
+      const eid = engineId(p);
       out.push({
+        seq: a.seq,
+        // Kept by the engine (every controller agrees), else by this browser (the alert book).
+        engineKeeps: keeps,
+        acked: keeps && p.acknowledgedAlerts.some((x) => String(x.seq) === String(a.seq) && x.text === a.text),
         key: `${p.key}#${a.seq}`,
+        // What this browser keeps of it (acknowledged, resolved) by: the engine's device ID, the
+        // alert's number and when it was raised (an engine that restarts numbers them again).
+        id: `${eid}#${a.seq}#${Number(a.since) || 0}`,
+        engineId: eid,
+        engineKey: p.key,
         engine: engineName(p),
         level: a.level === 2 ? "fail" : a.level === 0 ? "info" : "warn",
         text: a.text,
@@ -928,12 +1073,26 @@ export function alertList(peers) {
   return out;
 }
 
-/** The newest `count` events of every engine together (`{key, engine, time, source, text}`), newest first. */
-export function eventList(peers, count = EVENTS_SHOWN) {
+/**
+ * The newest `count` events of every engine together (`{key, engine, time, source, text}`),
+ * newest first; those at or before their engine's cutoff (clearEvents) left out.
+ */
+export function eventList(peers, count = EVENTS_SHOWN, cutoffs = {}) {
   const out = [];
   for (const p of peers) {
     if (!p.reachable || !Array.isArray(p.events)) continue;
+    // The engine's own cutoff when it keeps one (every browser agrees), else this browser's.
+    const cut = engineKeepsEvents(p)
+      ? p.eventsCleared.seq
+        ? { seq: Number(p.eventsCleared.seq), time: p.eventsCleared.time }
+        : null
+      : cutoffs
+        ? cutoffs[engineId(p)]
+        : null;
     for (const e of p.events) {
+      // An event whose time is not known (0) is shown: it cannot be placed before the cut.
+      const t = Number(e.time) || 0;
+      if (cut && t > 0 && (Number(e.seq) || 0) <= cut.seq && t <= cut.time) continue;
       out.push({
         key: `${p.key}#${e.seq}`,
         engine: engineName(p),
@@ -950,34 +1109,46 @@ export function eventList(peers, count = EVENTS_SHOWN) {
 // ---------------------------------------------------------------------
 // The view: what is drawn, from what the engines say.
 
-/** The two outputs a player plays on: output ports 1 and 2. */
-export const STEREO = Object.freeze([1, 2]);
-
 const isOutput = (port) => port && port.Direction === 2;
 
-/** The channel map a connection gives: stream channel 1 to output 1, 2 to 2. */
-export function stereoMap() {
-  return STEREO.map((ch) => [ch, { Direction: 2, Index: ch }]);
-}
+/** A subscription's map entry: stream channel `ch` played on output `index`. */
+export const toOutput = (ch, index) => [ch, { Direction: 2, Index: index }];
 
-/** Whether a map is exactly the stereo map. */
-function isStereoMap(map) {
-  if (!Array.isArray(map) || map.length !== 2) return false;
-  const want = new Set(["1:1", "2:2"]);
-  for (const [ch, port] of map) {
-    if (!isOutput(port) || !want.delete(`${ch}:${port.Index}`)) return false;
-  }
-  return want.size === 0;
+/** A send's map entry: its channel `k` carries input `index`. */
+export const fromInput = (k, index) => [k, { Direction: 1, Index: index }];
+
+/** The most channels a send carries (the engine refuses a ninth). */
+export const SEND_MAX_CHANNELS = 8;
+
+/** A channel map as text that does not depend on the entries' order, to compare two maps. */
+export function mapKey(map) {
+  return (Array.isArray(map) ? map : [])
+    .map(([ch, p]) => `${ch}:${p ? p.Direction : 0}:${p ? p.Index : 0}`)
+    .sort()
+    .join(",");
 }
 
 /**
- * A player's subscriptions on its stereo outputs: every input endpoint whose
- * map gives a stream channel to output 1 or 2, with its stream's name (the
- * device's state (AnywayDevice), else its adaptation data), its state and whether it
- * is turned on. Second paths (a redundant set's later endpoints) are left
- * out: they are the same subscription.
+ * An engine's ports: `{outputs, inputs}`, each `[{index, name}]` by index. A port without a
+ * name is "Out n" or "In n".
  */
-export function stereoSubscriptions(peer) {
+export function portsOf(peer) {
+  const ports = Array.isArray(peer.ports) ? peer.ports : [];
+  const list = (dir, word) =>
+    ports
+      .filter((p) => p && p.ID && p.ID.Direction === dir)
+      .map((p) => ({ index: p.ID.Index, name: p.Role || `${word} ${p.ID.Index}` }))
+      .sort((a, b) => a.index - b.index);
+  return { outputs: list(2, "Out"), inputs: list(1, "In") };
+}
+
+/**
+ * An engine's subscriptions: every input endpoint, with its stream's name (the device's state
+ * (AnywayDevice), else its adaptation data), its map, its state and whether it is turned on.
+ * Second paths (a redundant set's later endpoints) are left out: they are the same
+ * subscription, and the engine plays the first path's map.
+ */
+export function subscriptionsOf(peer) {
   const eps = Array.isArray(peer.endpoints) ? peer.endpoints : [];
   const states = new Map((peer.states ?? []).map((s) => [s.id, s]));
   const statuses = new Map(Array.isArray(peer.statuses) ? peer.statuses : []);
@@ -988,25 +1159,35 @@ export function stereoSubscriptions(peer) {
     const at = firstOfSet.get(e.RedundantSetID);
     if (at === undefined || e.IDInternal < at) firstOfSet.set(e.RedundantSetID, e.IDInternal);
   }
+  // Each set's later path (ST 2022-7): its endpoint, by the set.
+  const secondOfSet = new Map();
+  for (const e of eps) {
+    if (e.Direction !== 1 || !e.RedundantSetID || firstOfSet.get(e.RedundantSetID) === e.IDInternal) continue;
+    if (!secondOfSet.has(e.RedundantSetID)) secondOfSet.set(e.RedundantSetID, e);
+  }
   const out = [];
   for (const e of eps) {
     if (e.Direction !== 1) continue;
     if (e.RedundantSetID && firstOfSet.get(e.RedundantSetID) !== e.IDInternal) continue;
     const map = Array.isArray(e.ChannelMap) ? e.ChannelMap : [];
-    if (!map.some(([, port]) => isOutput(port) && STEREO.includes(port.Index))) continue;
     const state = states.get(e.IDInternal) ?? null;
     const status = statuses.get(e.IDInternal) ?? null;
     const ad = parseAdaptation(e.AdaptationData);
     const name = state && state.name ? state.name : ad ? ad.name : "";
     const destination = ad ? ad.destination : "";
     const on = state ? state.fine !== 0 : status ? status.State !== 1 : true;
+    const two = e.RedundantSetID ? (secondOfSet.get(e.RedundantSetID) ?? null) : null;
+    const twoAd = two ? parseAdaptation(two.AdaptationData) : null;
     out.push({
       id: e.IDInternal,
       name,
       destination,
       map,
-      stereo: isStereoMap(map),
       redundant: Boolean(e.RedundantSetID),
+      setId: e.RedundantSetID || 0,
+      label: e.UserLabel ?? "",
+      adaptation: Array.isArray(e.AdaptationData) ? e.AdaptationData : [],
+      second: two ? { id: two.IDInternal, destination: twoAd ? twoAd.destination : "" } : null,
       state,
       status,
       rise: rises.get(e.IDInternal) ?? null,
@@ -1017,14 +1198,27 @@ export function stereoSubscriptions(peer) {
   return out;
 }
 
-/** A player's output ports 1 and 2, by name, or null when it lacks one. */
-export function stereoOutputs(peer) {
-  const ports = Array.isArray(peer.ports) ? peer.ports : [];
-  const names = STEREO.map((i) => {
-    const p = ports.find((q) => q && isOutput(q.ID) && q.ID.Index === i);
-    return p ? p.Role || `Out ${i}` : null;
-  });
-  return names.every((n) => n !== null) ? names : null;
+/**
+ * An engine's sends: `[{id, name, inputs, fine}]`, `inputs` the input each channel carries
+ * (channel 1 first), `fine` its AnywayDevice send state (null when not read).
+ */
+export function sendsOf(peer) {
+  const eps = Array.isArray(peer.endpoints) ? peer.endpoints : [];
+  const states = new Map((peer.sendStates ?? []).map((s) => [s.id, s]));
+  return eps
+    .filter((e) => e.Direction === 2)
+    .map((e) => {
+      const map = (Array.isArray(e.ChannelMap) ? e.ChannelMap : []).slice().sort((a, b) => a[0] - b[0]);
+      const st = states.get(e.IDInternal) ?? null;
+      return {
+        id: e.IDInternal,
+        name: (st && st.name) || e.UserLabel || `Send ${e.IDInternal}`,
+        destination: st ? st.destination : "",
+        inputs: map.map(([, p]) => (p ? p.Index : 0)),
+        fine: st ? st.fine : null,
+      };
+    })
+    .sort((a, b) => a.id - b.id);
 }
 
 /**
@@ -1175,64 +1369,96 @@ export function playerStatus(sub, reachable) {
   return { kind: "unknown", words: "State unknown", reason: "its state has not been read yet" };
 }
 
-/** The order of a player's statuses, worst first, for a player with two subscriptions. */
-const WORST = ["unknown", "nosound", "dropouts", "silent", "playing"];
-
-/** The key of a source: its stream name and destination. */
+/** The key of a stream: its name and destination. */
 export function sourceKey(name, destination) {
   return `${name}\u0000${destination}`;
 }
 
+const SEP = "\u0001";
+/** A row's key: a stream's channel, or an engine's input. */
+export const streamRowKey = (stream, ch) => `s${SEP}${stream}${SEP}${ch}`;
+export const inputRowKey = (engine, index) => `i${SEP}${engine}${SEP}${index}`;
+/** A column's key: an engine's output, or a send's channel (`k` one past its last: a new one). */
+export const outputColKey = (engine, index) => `o${SEP}${engine}${SEP}${index}`;
+export const sendColKey = (engine, sendId, k) => `t${SEP}${engine}${SEP}${sendId}${SEP}${k}`;
+
+/** The value a person reads for one the engine does not know: a dash, never "unknown". */
+export const NONE = "—";
+
+/** A value as shown: one that starts "unknown" is a dash (its words stay for the tooltip). */
+export function shown(value) {
+  return typeof value === "string" && value.startsWith("unknown") ? NONE : value;
+}
+
+/** A send's state as a cell kind: sending plays; off is off; anything else is a problem. */
+function sendKind(fine, reachable) {
+  if (!reachable || fine === null || fine === undefined) return "unknown";
+  if (fine === 0) return "off";
+  return fine === 1 ? "playing" : "nosound";
+}
+
 /**
- * The view, from the peers (each a device as the page knows it: `{key,
- * url, served, reachable, identity, isAnyway, hasEngine, ports, endpoints,
- * statuses, states, sendStates, streamsSeen, clock, pending, error}`;
- * `isAnyway`: it has AnywayDevice; `hasEngine`: it has AnywayEngine too):
- *
- * - `sources`: every stream any engine sees announced, and every engine's
- *   send (a send and the stream it announces are one source, by name and
- *   destination), and a stream a player is connected to that no engine sees
- *   (`missing`), sorted by name;
- * - `players`: every peer that is an Anyway device, with its status;
- * - `wires`: one per player and source it plays, of the player's status
- *   `kind`: a player that is not playing has no "playing" wire;
- * - `clocks`: each engine's clock rows, its role, rank and quality, its clock's health after
- *   them (`settable`: the page can set its role); then each clock an engine follows that is
- *   no engine's, ranked, with how to set it by hand (`clockRanking`);
- * - `alerts`: every engine's alerts, fail first (`alertList`);
- * - `events`: the newest events of all the engines (`eventList`);
- * - `others`: AES70 devices found that are not Anyway devices (no AnywayDevice object).
+ * A clock in one row: `{state, offset, rank, warning}`. State is one word (Leader, Follower,
+ * Locking, Free-run) or a dash; rank is "n/total" in its domain.
  */
-export function buildView(peers) {
+export function clockSummary(p, ranking) {
+  const c = p.clock;
+  const none = { state: NONE, offset: NONE, rank: NONE, warning: "" };
+  if (!c || !p.reachable) return none;
+  // Role 0: no PTP clock runs. An engine starts one for its first stream received or sent, or
+  // for a pinned role; until then GetClock truly has nothing to say, and the page says it idles.
+  const state =
+    c.role === 1 ? "Leader" : c.role === 2 ? (c.locked ? "Follower" : "Locking") : c.role === 3 ? "Free-run" : c.role === 0 ? "Idle" : NONE;
+  const offset = c.role === 2 && (c.known & KNOWN.offset) !== 0 ? formatNs(c.offsetNs, true) : NONE;
+  const rank = ranking.byEngine.get(p.key);
+  const total = ranking.totals?.get(c.domain) ?? ranking.total;
+  return {
+    state,
+    offset,
+    rank: rank === undefined ? NONE : `${rank}/${total}`,
+    warning: (ranking.warnings.get(p.key) ?? []).join(" "),
+  };
+}
+
+/**
+ * The view, from the peers (each a device as the page knows it: `{key, url, served,
+ * reachable, identity, isAnyway, hasEngine, ports, endpoints, statuses, states, sendStates,
+ * streamsSeen, clock, pending, error}`; `isAnyway`: it has AnywayDevice; `hasEngine`: it has
+ * AnywayEngine too). Every channel is routed on its own (mono), as on a matrix mixer:
+ *
+ * - `sends`: the rows, what can be sent, by device (`[{key, name, groups}]`): each engine's
+ *   inputs (a group of kind "inputs"), and every stream an engine sees announced or sends
+ *   (kind "stream"), under the engine that sends it or the address it comes from; a stream a
+ *   receive is connected to that no engine sees is under "Not seen" (`missing`). Each group's
+ *   `channels` are its rows (`{key, n, label, row}`; `row` says what the row is to a plan).
+ * - `receives`: the columns, what can receive, by engine (`[{key, name, blocks, ...}]`): its
+ *   outputs (a block of kind "outputs") and each of its sends' channels (kind "send"), with
+ *   one more column (`grow`) while the send has fewer than 8.
+ * - `routes`: `Map(rowKey → Map(colKey → {kind, words, reason}))`, every route on: a
+ *   subscription's map entries, of its state's kind (playing, dropouts, nosound, off,
+ *   unknown), and each send channel's input.
+ * - `clocks`: each engine's clock in one row (`summary`) and its rows of detail, then each
+ *   clock an engine follows that is no engine's;
+ * - `alerts`, `events` (those after `eventCutoffs`, see clearEvents), `others` (AES70 devices
+ *   found that are not Anyway devices).
+ */
+export function buildView(peers, { eventCutoffs = {} } = {}) {
   const list = Array.isArray(peers) ? peers : [];
   const engines = list.filter((p) => p.isAnyway === true);
-  const sources = new Map();
-  const source = (name, destination) => {
+  engines.sort((a, b) => Number(Boolean(b.served)) - Number(Boolean(a.served)) || engineName(a).localeCompare(engineName(b)));
+  const streams = new Map();
+  const stream = (name, destination) => {
     const key = sourceKey(name, destination);
-    let s = sources.get(key);
+    let s = streams.get(key);
     if (!s) {
-      s = {
-        key,
-        name,
-        destination,
-        channels: null,
-        encoding: "",
-        sampleRate: 0,
-        hosts: [],
-        sendOf: null,
-        sendWords: "",
-        sending: null,
-        missing: false,
-        stereo: true,
-        feeds: 0,
-      };
-      sources.set(key, s);
+      s = { key, name, destination, channels: null, encoding: "", sampleRate: 0, hosts: [], sendOf: null, sendWords: "", missing: false, used: 0 };
+      streams.set(key, s);
     }
     return s;
   };
   for (const p of engines) {
     for (const st of p.streamsSeen ?? []) {
-      const s = source(st.name, st.destination);
+      const s = stream(st.name, st.destination);
       if (s.channels === null) {
         s.channels = st.channels;
         s.encoding = st.encoding;
@@ -1242,102 +1468,190 @@ export function buildView(peers) {
     }
   }
   for (const p of engines) {
-    const eps = Array.isArray(p.endpoints) ? p.endpoints : [];
-    for (const send of p.sendStates ?? []) {
-      const s = source(send.name, send.destination);
-      s.sendOf = engineName(p);
-      s.sendWords = SEND_WORDS[send.fine] ?? `state ${send.fine}`;
-      s.sending = send.fine === 1;
-      if (s.channels === null) {
-        const ep = eps.find((e) => e.IDInternal === send.id);
-        if (ep && Array.isArray(ep.ChannelMap)) s.channels = ep.ChannelMap.length;
-      }
+    for (const send of sendsOf(p)) {
+      if (!send.destination) continue;
+      const s = stream(send.name, send.destination);
+      s.sendOf = p;
+      s.sendWords = send.fine === null ? "" : (SEND_WORDS[send.fine] ?? `state ${send.fine}`);
+      if (s.channels === null) s.channels = send.inputs.length;
     }
   }
-  const players = [];
-  const wires = [];
+
+  const routes = new Map();
+  const route = (row, col, value) => {
+    let m = routes.get(row);
+    if (!m) routes.set(row, (m = new Map()));
+    m.set(col, value);
+  };
+  const receives = [];
   for (const p of engines) {
-    const outputs = stereoOutputs(p);
-    const subs = stereoSubscriptions(p).filter((s) => s.on);
-    const statuses = subs.map((s) => ({ sub: s, status: playerStatus(s, p.reachable) }));
-    let status;
-    if (!p.reachable) status = playerStatus(null, false);
-    else if (p.endpoints == null) status = { kind: "unknown", words: "State unknown", reason: "reading this engine" };
-    else if (!outputs && p.ports) status = { kind: "silent", words: "Cannot play stereo", reason: "it has fewer than two outputs" };
-    else if (statuses.length === 0) status = playerStatus(null, true);
-    else {
-      const worst = [...statuses].sort((a, b) => WORST.indexOf(a.status.kind) - WORST.indexOf(b.status.kind));
-      status = worst[0].status;
+    const { outputs, inputs } = portsOf(p);
+    const ready = p.reachable && Array.isArray(p.endpoints) && !p.endpointsStale;
+    const blocks = [];
+    if (outputs.length) {
+      blocks.push({
+        key: `${p.key}${SEP}outputs`,
+        kind: "outputs",
+        name: "Out",
+        channels: outputs.map((o) => ({
+          key: outputColKey(p.key, o.index),
+          n: o.index,
+          label: o.name,
+          col: { kind: "output", engine: p.key, index: o.index },
+        })),
+      });
     }
-    const plays = [...new Set(subs.map((s) => s.name))];
-    if (status.kind === "playing" && plays.length) status = { ...status, reason: plays.join(", ") };
+    for (const send of sendsOf(p)) {
+      const channels = send.inputs.map((input, i) => ({
+        key: sendColKey(p.key, send.id, i + 1),
+        n: i + 1,
+        label: String(i + 1),
+        col: { kind: "send", engine: p.key, sendId: send.id, k: i + 1 },
+      }));
+      if (send.inputs.length < SEND_MAX_CHANNELS) {
+        const k = send.inputs.length + 1;
+        channels.push({ key: sendColKey(p.key, send.id, k), n: k, label: "+", col: { kind: "send", engine: p.key, sendId: send.id, k, grow: true } });
+      }
+      const words = send.fine === null ? "" : (SEND_WORDS[send.fine] ?? `state ${send.fine}`);
+      blocks.push({ key: `${p.key}${SEP}send${SEP}${send.id}`, kind: "send", name: send.name, sendId: send.id, words, channels });
+      const kind = sendKind(send.fine, p.reachable);
+      send.inputs.forEach((input, i) => {
+        route(inputRowKey(p.key, input), sendColKey(p.key, send.id, i + 1), {
+          kind,
+          words: words || "state not read",
+          reason: `${send.name} channel ${i + 1}`,
+        });
+      });
+    }
     const notes = [];
-    const player = {
-      key: p.key,
-      name: engineName(p),
-      outputs: outputs ? outputs.join(" + ") : "",
-      canPlay: Boolean(outputs) && p.reachable,
-      status,
-      plays,
-      subscriptions: subs.map((s) => s.id),
-      orphans: orphanIds(p),
-      pending: p.pending ?? "",
-      error: p.error ?? "",
-      served: Boolean(p.served),
-      links: linkHealth(p),
-    };
-    players.push(player);
-    for (const { sub, status: st } of statuses) {
-      let matched = [...sources.values()].filter((s) => s.name === sub.name && !s.missing);
-      // Of two sources of one name, the one its stored description names (the engine keeps
+    for (const sub of subscriptionsOf(p)) {
+      let matched = [...streams.values()].filter((s) => s.name === sub.name && !s.missing);
+      // Of two streams of one name, the one its stored description names (the engine keeps
       // the description of what it hears).
       if (matched.length > 1 && sub.destination) {
         const exact = matched.filter((s) => s.destination === sub.destination);
         if (exact.length) matched = exact;
       }
       if (matched.length === 0) {
-        const s = source(sub.name, "");
+        const s = stream(sub.name, "");
         s.missing = true;
         matched = [s];
       }
-      // Still two: the engine plays one of them, and has not said which. One wire, marked so,
-      // to the first; never a player drawn playing two.
-      const ambiguous = matched.length > 1;
-      if (ambiguous) {
-        matched.sort((a, b) => a.destination.localeCompare(b.destination));
-        notes.push(`one of ${matched.length} sources named ${sub.name}: the page cannot tell which`);
-      }
-      if (sub.state && sub.state.flags & 64) notes.push(`another source carries its name; it stays with the one it hears`);
+      // Still two: the engine plays one of them and has not said which. The route is drawn on
+      // the first, and said so.
+      matched.sort((a, b) => a.destination.localeCompare(b.destination));
       const s = matched[0];
-      s.feeds += 1;
-      wires.push({
-        from: s.key,
-        to: p.key,
-        kind: p.reachable ? st.kind : "unknown",
-        subscription: sub.id,
-        name: sub.name,
-        ambiguous,
-      });
+      const status = sub.on ? playerStatus(sub, p.reachable) : { kind: p.reachable ? "off" : "unknown", words: "Off", reason: "turned off" };
+      let reason = status.reason;
+      if (matched.length > 1) reason += `; one of ${matched.length} streams named ${sub.name}: the page cannot tell which`;
+      if (sub.state && sub.state.flags & 64) reason += "; another stream carries its name";
+      for (const [ch, port] of sub.map) {
+        if (!isOutput(port)) continue;
+        s.used = Math.max(s.used, ch);
+        route(streamRowKey(s.key, ch), outputColKey(p.key, port.Index), { kind: status.kind, words: status.words, reason });
+      }
     }
-    if (notes.length) player.status = { ...status, reason: [status.reason, ...new Set(notes)].join("; ") };
+    const orphans = orphanIds(p);
+    if (orphans.length) notes.push(`${plural(orphans.length, "subscription", "subscriptions")} on no output`);
+    receives.push({
+      key: p.key,
+      name: engineName(p),
+      served: Boolean(p.served),
+      reachable: Boolean(p.reachable),
+      ready,
+      pending: p.pending ?? "",
+      error: p.error ?? "",
+      orphans,
+      notes,
+      links: linkHealth(p),
+      inputs,
+      blocks,
+    });
   }
+
+  // The rows, by device: each engine (its inputs, then the streams it sends), then each other
+  // address, then the streams no engine sees.
+  const devices = new Map();
+  const device = (key, name, order, kind) => {
+    let d = devices.get(key);
+    if (!d) devices.set(key, (d = { key, name, order, kind, groups: [] }));
+    return d;
+  };
+  // Every engine is a device of the Send side, with inputs or not.
+  engines.forEach((p, i) => {
+    const d = device(p.key, engineName(p), i, "engine");
+    d.ready = Array.isArray(p.ports);
+    const { inputs } = portsOf(p);
+    if (!inputs.length) return;
+    d.groups.push({
+      key: `${p.key}${SEP}inputs`,
+      kind: "inputs",
+      name: "Inputs",
+      detail: "",
+      title: `${engineName(p)}'s inputs`,
+      missing: false,
+      channels: inputs.map((x) => ({ key: inputRowKey(p.key, x.index), n: x.index, label: x.name, row: { kind: "input", engine: p.key, index: x.index } })),
+    });
+  });
+  // Every other device found, by its address, with no stream or with some: an AES70 device an
+  // engine found by DNS-SD (AnywayEngine DevicesFound) that is no engine here, and a device
+  // opened that is not an Anyway device. Streams announced from its address go under it.
+  const hostNames = new Map();
+  for (const f of foundDevices(list, engines)) {
+    if (!hostNames.has(f.host) || (!hostNames.get(f.host) && f.name)) hostNames.set(f.host, f.name);
+  }
+  const hostDevice = (host) =>
+    device(`\u0002host${SEP}${host}`, hostNames.get(host) || host || NONE, engines.length, host ? "host" : "none");
+  for (const host of hostNames.keys()) hostDevice(host);
   const named = new Map();
-  for (const s of sources.values()) if (!s.missing) named.set(s.name, (named.get(s.name) ?? 0) + 1);
-  for (const s of sources.values()) {
-    s.stereo = s.channels === null || s.channels >= 2;
-    s.shared = !s.missing && named.get(s.name) > 1;
-    s.detail = sourceDetail(s);
+  for (const s of streams.values()) if (!s.missing) named.set(s.name, (named.get(s.name) ?? 0) + 1);
+  const sorted = [...streams.values()].sort((a, b) => a.name.localeCompare(b.name) || a.destination.localeCompare(b.destination));
+  for (const s of sorted) {
+    let d;
+    if (s.missing) d = device("\u0002missing", "Not seen", engines.length + 2, "none");
+    else if (s.sendOf) d = device(s.sendOf.key, engineName(s.sendOf), engines.indexOf(s.sendOf), "engine");
+    else d = hostDevice(s.hosts[0] || "");
+    const count = Math.max(s.channels ?? 0, s.used, s.channels === null ? 1 : 0);
+    const shared = !s.missing && named.get(s.name) > 1;
+    const facts = [];
+    if (s.channels !== null) facts.push(`${s.channels} ch`);
+    if (s.encoding) facts.push(s.encoding);
+    if (s.sampleRate) facts.push(`${s.sampleRate / 1000} kHz`);
+    const title = [s.name];
+    if (s.missing) title.push("not seen on the network");
+    if (s.destination) title.push(s.destination);
+    if (s.hosts.length) title.push(`from ${s.hosts.join(", ")}`);
+    if (s.sendWords) title.push(s.sendWords);
+    if (shared) title.push("another stream has this name: an engine finds a stream by its name, and picks either");
+    d.groups.push({
+      key: s.key,
+      kind: "stream",
+      name: s.name,
+      detail: facts.join(" "),
+      title: title.join(" · "),
+      missing: s.missing,
+      shared,
+      sending: s.sendOf ? s.sendWords === SEND_WORDS[1] : null,
+      channels: Array.from({ length: count }, (_, i) => ({
+        key: streamRowKey(s.key, i + 1),
+        n: i + 1,
+        label: String(i + 1),
+        row: { kind: "stream", name: s.name, channel: i + 1 },
+      })),
+    });
   }
-  const sorted = [...sources.values()].sort(
-    (a, b) => a.name.localeCompare(b.name) || a.destination.localeCompare(b.destination),
-  );
-  players.sort((a, b) => Number(b.served) - Number(a.served) || a.name.localeCompare(b.name));
+  const sends = [...devices.values()].sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+  // A device with nothing to send says so in a word, in place of rows.
+  // An engine whose ports are not read yet is not said to have none: a dash until they are.
+  for (const d of sends) d.note = d.groups.length ? "" : d.kind !== "engine" ? "no streams" : d.ready === false ? NONE : "no inputs";
+
   const ranking = clockRanking(engines);
   const clocks = engines.map((p) => ({
     key: p.key,
     name: engineName(p),
     settable: p.reachable && p.clock !== null && p.clock !== undefined && p.hasEngine !== false,
     role: p.clock ? clockRole(p.clock) : "auto",
+    summary: clockSummary(p, ranking),
     rows: [
       ...clockRows(p.clock, p.reachable, !(p.unsupported ?? []).includes("clock")),
       ...clockRankRows(p, ranking),
@@ -1354,17 +1668,17 @@ export function buildView(peers) {
     .filter((p) => p.isAnyway === false)
     .map((p) => ({ key: p.key, name: (p.identity && (p.identity.name || p.identity.model)) || p.key }));
   const alerts = alertList(engines);
-  const events = eventList(engines);
+  const events = eventList(engines, EVENTS_SHOWN, eventCutoffs);
   return {
-    sources: sorted,
-    players,
-    wires,
+    sends,
+    receives,
+    routes,
     clocks,
     others,
     alerts,
     events,
-    alertsNote: listNote(alerts.length, notReported(engines, "alerts"), "No alerts.", "Alerts"),
-    eventsNote: listNote(events.length, notReported(engines, "events"), "No events yet.", "Events"),
+    alertsNote: listNote(alerts.length, notReported(engines, "alerts"), NONE, "Alerts"),
+    eventsNote: listNote(events.length, notReported(engines, "events"), NONE, "Events"),
   };
 }
 
@@ -1372,105 +1686,290 @@ function engineName(p) {
   return (p.identity && p.identity.name) || p.foundName || p.key;
 }
 
-/** A source's line under its name. */
-function sourceDetail(s) {
-  if (s.missing) return "not seen on the network";
-  const parts = [];
-  if (s.sendOf) parts.push(`${s.sendOf}'s inputs, ${s.sendWords}`);
-  if (s.channels !== null) {
-    let fmt = `${s.channels} ch`;
-    if (s.encoding) fmt += ` ${s.encoding}`;
-    if (s.sampleRate) fmt += ` ${s.sampleRate / 1000} kHz`;
-    parts.push(fmt);
+/** The host of an address `host:port` or `[v6]:port` (a found device's AES70 address), or of a URL. */
+export function addressHost(address) {
+  const a = String(address ?? "");
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(a)) {
+    try {
+      return new URL(a).hostname.replace(/^\[(.*)\]$/, "$1");
+    } catch {
+      return "";
+    }
   }
-  if (!s.sendOf && s.hosts.length) parts.push(`from ${s.hosts.join(", ")}`);
-  if (!s.stereo) parts.push("mono: not playable in this version");
-  // A subscription names a stream by its name alone: of two, the engine picks.
-  if (s.shared) parts.push("another source has this name: a player picks either");
-  return parts.join(" · ");
+  const v6 = /^\[([^\]]*)\](?::\d+)?$/.exec(a);
+  if (v6) return v6[1];
+  const colons = (a.match(/:/g) ?? []).length;
+  // One colon: host and port. More: an IPv6 address without a port.
+  return colons === 1 ? a.slice(0, a.indexOf(":")) : a;
+}
+
+/**
+ * The devices found that are no engine the page has (`[{host, name}]`): each engine's
+ * DevicesFound entry (DNS-SD's _ocaws._tcp) that is not a device the page has opened or is
+ * opening, and each device opened that is not an Anyway device. An entry is an engine's when
+ * its device ID is one, its URL is one's, or it is at an engine's address and the device IDs
+ * cannot tell them apart (the entry has none, or an engine there has not been read yet: the
+ * served engine finds itself at its core listener, another port than the page's). A device
+ * that announces nothing (Dante alone, say) is not among them: nothing finds it.
+ */
+export function foundDevices(list, engines) {
+  const aids = new Set();
+  const keys = new Set(list.map((p) => normalUrl(p.key)));
+  // Each engine's address: whether every engine there has said its device ID.
+  const hosts = new Map();
+  for (const p of engines) {
+    const aid = p.deviceInfo && p.deviceInfo.aid && p.deviceInfo.aid !== NO_AID ? p.deviceInfo.aid : "";
+    if (aid) aids.add(aid);
+    const host = addressHost(p.url ?? p.key);
+    hosts.set(host, (hosts.get(host) ?? true) && Boolean(aid));
+  }
+  const out = [];
+  for (const p of engines) {
+    for (const f of p.devicesFound ?? []) {
+      const aid = f.aid && f.aid !== NO_AID ? f.aid : "";
+      if (aid && aids.has(aid)) continue;
+      if (f.wsUrl && keys.has(normalUrl(f.wsUrl))) continue;
+      const host = addressHost(f.address) || addressHost(f.wsUrl);
+      if (!host) continue;
+      if (hosts.has(host) && (!aid || !hosts.get(host))) continue;
+      out.push({ host, name: String(f.name ?? "") });
+    }
+  }
+  for (const p of list) {
+    if (p.isAnyway !== false) continue;
+    const host = addressHost(p.url ?? p.key);
+    if (host) out.push({ host, name: (p.identity && (p.identity.name || p.identity.model)) || "" });
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------
-// What a connection does, as AES70 calls on the player's transport object.
+// What a click does, as AES70 calls on the engine's transport object.
 
-/** A new subscription to `name` on the stereo outputs, turned on. */
-export function newSubscription(name) {
+/**
+ * A new subscription to `name` with the map `map`, turned on; `setId` its redundant set (a
+ * second path, ST 2022-7, can be added to a subscription that has one: freeSetId), `label` and
+ * `adaptation` (bytes) when they are given.
+ */
+export function newSubscription(name, map, setId = 0, { label = "", adaptation = null } = {}) {
   return {
     IDInternal: 0,
     IDExternal: [],
     Direction: 1,
-    UserLabel: "",
+    UserLabel: label,
     NetworkAssignmentIDs: [],
     StreamModeCapabilityIDs: [],
     ClockONo: 0,
     ChannelMapDynamic: true,
-    ChannelMap: stereoMap(),
+    ChannelMap: map,
     AlignmentLevel: 0,
     CurrentStreamMode: { FrameFormat: 0, EncodingType: "", SamplingRate: 0, ChannelCount: 0, PacketTime: 0 },
     SecurityType: 0,
     StreamCastMode: 0,
-    AdaptationData: streamAdaptation(name),
-    RedundantSetID: 0,
+    AdaptationData: adaptation ?? streamAdaptation(name),
+    RedundantSetID: setId,
   };
+}
+
+/** The lowest redundant set ID (1 to 65535) none of an engine's endpoints has; 0 when all are taken. */
+export function freeSetId(peer) {
+  const taken = new Set((Array.isArray(peer.endpoints) ? peer.endpoints : []).map((e) => e.RedundantSetID));
+  for (let n = 1; n <= 0xffff; n++) if (!taken.has(n)) return n;
+  return 0;
 }
 
 /** Why a stream name cannot be given to an engine, or "". */
 export function nameProblem(name) {
-  if (typeof name !== "string" || name.trim() === "") return "the source has no name";
+  if (typeof name !== "string" || name.trim() === "") return "the stream has no name";
   // eslint-disable-next-line no-control-regex
-  if (/[\u0000-\u001f\u007f]/.test(name)) return "the source's name holds a control character";
-  if (Array.from(name).length > 255) return "the source's name is longer than 255 characters";
+  if (/[\u0000-\u001f\u007f]/.test(name)) return "the stream's name holds a control character";
+  if (Array.from(name).length > 255) return "the stream's name is longer than 255 characters";
   return "";
 }
 
+const NOT_READ = "this engine has not been read yet; try again in a moment";
+const STALE = "this engine's state is being read again; try again in a moment";
+
 /**
- * The calls that make a player play the stream `name` on its outputs 1 and
- * 2, replacing what it played there: `{ops: [{method, args}]}` or
- * `{error}`. One subscription there (with one path) is pointed at the new
- * stream, given the stereo map if it has another, and turned on; with none,
- * one is added; with more, or one of two paths, they are removed and one is
- * added.
+ * The calls that turn one route on or off on an engine: stream `name`'s channel `channel`
+ * played on output `output`. `{ops: [{method, args}]}` (empty when there is nothing to do) or
+ * `{error}`.
+ *
+ * On: the engine's subscription to that stream (the one that has the output already, else one
+ * turned on, else any) gets the entry in its map, in place of whatever that output played in
+ * it, and is turned on; with none, one is added with that entry alone. The subscription that
+ * held the output before (another stream's) loses it, after, so the output is never silent
+ * longer than the engine takes; left with no output, it is removed: the page emptied it. Off:
+ * the entry is taken out; a subscription left with no output is removed.
+ *
+ * A two-path subscription (ST 2022-7) is planned on its first path's ID, which is the
+ * subscription's: the engine keeps one map for both paths (a second path's own map is ignored)
+ * and DeleteEndpoint on that ID removes the subscription with both its paths (only a second
+ * path's ID removes that path alone; patch.rs remove_path).
  */
-export function connectPlan(peer, name) {
+export function routePlan(peer, { name, channel, output }, on) {
   const problem = nameProblem(name);
   if (problem) return { error: problem };
   if (!Array.isArray(peer.endpoints)) return { error: NOT_READ };
   if (peer.endpointsStale) return { error: STALE };
-  if (!stereoOutputs(peer)) return { error: "this player has fewer than two outputs" };
-  const subs = stereoSubscriptions(peer);
-  // A subscription that plays on no output at all is left alone: the engine keeps no mark of
-  // who made one (its description has no field for it), so it may be another controller's,
-  // made a moment ago and given its outputs next.
-  const ops = [];
-  if (subs.length === 1 && !subs[0].redundant) {
-    const s = subs[0];
-    if (s.name !== name) ops.push({ method: "SetEndpointAdaptationData", args: [s.id, streamAdaptation(name)] });
-    if (!s.stereo) ops.push({ method: "SetEndpointChannelMap", args: [s.id, stereoMap()] });
-    // Turned on whatever it was: enabling one that is on changes nothing.
-    ops.push({ method: "ApplyEndpointCommand", args: [s.id, "Start"] });
-    return { ops };
+  if (!Number.isInteger(channel) || channel < 1 || channel > 64) return { error: "no such channel" };
+  if (!portsOf(peer).outputs.some((o) => o.index === output)) return { error: "this engine has no such output" };
+  const subs = subscriptionsOf(peer);
+  const at = ([, p]) => isOutput(p) && p.Index === output;
+  const without = (map) => map.filter((e) => !at(e));
+  const exact = (s) => s.map.some((e) => e[0] === channel && at(e));
+  const shrink = (s, rest) =>
+    rest.length ? { method: "SetEndpointChannelMap", args: [s.id, rest] } : { method: "DeleteEndpoint", args: [s.id] };
+  if (!on) {
+    const s = subs.find((x) => x.name === name && exact(x));
+    if (!s) return { error: "that route is not there" };
+    return { ops: [shrink(s, s.map.filter((e) => !(e[0] === channel && at(e))))] };
   }
-  // `route`: the removal of what the player played, said if the AddEndpoint after it fails.
-  for (const s of subs) ops.push({ method: "DeleteEndpoint", args: [s.id], route: true });
-  ops.push({ method: "AddEndpoint", args: [newSubscription(name), "Running"] });
+  const holder = subs.find((s) => s.map.some(at)) ?? null;
+  if (holder && holder.name === name && exact(holder) && holder.on) return { ops: [] };
+  const mine = subs.filter((s) => s.name === name);
+  const target = holder && holder.name === name ? holder : (mine.find((s) => s.on) ?? mine[0] ?? null);
+  const ops = [];
+  if (target) {
+    ops.push({ method: "SetEndpointChannelMap", args: [target.id, [...without(target.map), toOutput(channel, output)]] });
+    if (!target.on) ops.push({ method: "ApplyEndpointCommand", args: [target.id, "Start"] });
+  } else {
+    // In a redundant set of its own, so a second path can be added later without making it again.
+    ops.push({ method: "AddEndpoint", args: [newSubscription(name, [toOutput(channel, output)], freeSetId(peer)), "Running"] });
+  }
+  if (holder && holder !== target) ops.push(shrink(holder, without(holder.map)));
   return { ops };
 }
 
-const NOT_READ = "this player has not been read yet; try again in a moment";
-const STALE = "this player's state is being read again; try again in a moment";
+/**
+ * The calls that make send `sendId`'s channel `k` carry input `input`: `{ops}` or `{error}`.
+ * `k` one past its last channel adds a channel (at most 8).
+ */
+export function pickPlan(peer, sendId, k, input) {
+  if (!Array.isArray(peer.endpoints)) return { error: NOT_READ };
+  if (peer.endpointsStale) return { error: STALE };
+  const e = peer.endpoints.find((x) => x.Direction === 2 && x.IDInternal === sendId);
+  if (!e) return { error: "that send is gone" };
+  if (!portsOf(peer).inputs.some((x) => x.index === input)) return { error: "this engine has no such input" };
+  const map = (Array.isArray(e.ChannelMap) ? e.ChannelMap : []).slice().sort((a, b) => a[0] - b[0]);
+  if (!Number.isInteger(k) || k < 1 || k > map.length + 1) return { error: "no such channel" };
+  if (k > SEND_MAX_CHANNELS) return { error: `a send carries at most ${SEND_MAX_CHANNELS} channels` };
+  const next = [...map.filter(([ch]) => ch !== k), fromInput(k, input)].sort((a, b) => a[0] - b[0]);
+  if (mapKey(next) === mapKey(map)) return { ops: [] };
+  return { ops: [{ method: "SetEndpointChannelMap", args: [sendId, next] }] };
+}
 
 /**
- * A player's subscriptions that play on no output at all (their channel map empty; a second
+ * An engine's subscriptions that play on no output at all (their channel map empty; a second
  * path's is not its own, so it is left out): made by a controller that has not given them
- * outputs yet, or left when another took their outputs. Shown, and removed only when the
- * person asks (orphanPlan).
+ * outputs yet. Shown, and removed only when the person asks (orphanPlan).
  */
 export function orphanIds(peer) {
-  const eps = Array.isArray(peer.endpoints) ? peer.endpoints : [];
-  return eps
-    .filter((e) => e.Direction === 1 && !e.RedundantSetID && !(Array.isArray(e.ChannelMap) && e.ChannelMap.length))
-    .map((e) => e.IDInternal)
+  return subscriptionsOf(peer)
+    .filter((s) => !s.map.length)
+    .map((s) => s.id)
     .sort((a, b) => a - b);
+}
+
+// ---------------------------------------------------------------------
+// A second path (SMPTE ST 2022-7): docs/aes70.md, "A second path".
+
+/** `a.b.c.d:port` as `{group, port}`, or null. */
+export function parseAddress(text) {
+  const m = /^\s*(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3}):(\d{1,5})\s*$/.exec(String(text ?? ""));
+  if (!m) return null;
+  const parts = m.slice(1, 5).map(Number);
+  const port = Number(m[5]);
+  if (parts.some((x) => x > 255) || port < 1 || port > 65535 || parts[0] === 0) return null;
+  return { group: parts.join("."), port };
+}
+
+/**
+ * The adaptation data of a second path to `group:port` for stream `name`: the first path's
+ * description (`first`, its adaptation data's bytes) with its addresses and its first audio
+ * port moved there, else a short description (the engine takes the format from the first
+ * path; docs/aes70.md: "the stored second endpoint's address ... with the rest ... taken from
+ * the first path's description").
+ */
+export function secondPathAdaptation(first, name, group, port) {
+  let sdp = "";
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(first ?? []));
+    const at = text.search(/\r?\n\r?\n/);
+    if (at >= 0) sdp = text.slice(at).replace(/^\r?\n\r?\n/, "");
+  } catch {
+    sdp = "";
+  }
+  if (sdp && /^m=audio /m.test(sdp)) {
+    let moved = false;
+    sdp = sdp
+      .split(/\r?\n/)
+      .map((line) => {
+        if (/^c=IN IP4 /.test(line)) return line.replace(/^c=IN IP4 [0-9.]+/, `c=IN IP4 ${group}`);
+        if (!moved && /^m=audio \d+/.test(line)) {
+          moved = true;
+          return line.replace(/^m=audio \d+/, `m=audio ${port}`);
+        }
+        if (/^a=source-filter:/.test(line)) return line.replace(/ IN IP4 [0-9.]+ /, ` IN IP4 ${group} `);
+        return line;
+      })
+      .join("\r\n");
+  } else {
+    sdp = [
+      "v=0",
+      `o=- 0 0 IN IP4 ${group}`,
+      `s=${name}`,
+      `c=IN IP4 ${group}/32`,
+      "t=0 0",
+      `m=audio ${port} RTP/AVP 96`,
+      "a=rtpmap:96 L24/48000/2",
+      "",
+    ].join("\r\n");
+  }
+  return Array.from(ENCODER.encode(`anyway-route-stream 1\nname: ${name}\n\n${sdp}`));
+}
+
+/**
+ * The calls that give subscription `id` a second path to `address` (`a.b.c.d:port`):
+ * AddEndpoint in its redundant set. A subscription in no set (one made before the page put
+ * each in its own, or by another controller) is made again in a new set (same stream, label,
+ * map and on or off), the path added to it, and the old one removed: it joins again.
+ * `{ops, remake}` or `{error}`.
+ */
+export function secondPathPlan(peer, id, address) {
+  const at = parseAddress(address);
+  if (!at) return { error: "give the second path's address as a.b.c.d:port" };
+  if (!Array.isArray(peer.endpoints)) return { error: NOT_READ };
+  if (peer.endpointsStale) return { error: STALE };
+  const s = subscriptionsOf(peer).find((x) => x.id === id);
+  if (!s) return { error: "that subscription is gone" };
+  if (s.second) return { error: "it has a second path already: remove it first" };
+  if (s.destination && s.destination === `${at.group}:${at.port}`) return { error: "that is the first path's address" };
+  const path = (setId) => ({
+    ...newSubscription(s.name, [], setId, { adaptation: secondPathAdaptation(s.adaptation, s.name, at.group, at.port) }),
+  });
+  if (s.setId) return { ops: [{ method: "AddEndpoint", args: [path(s.setId), "Running"] }], remake: false };
+  const setId = freeSetId(peer);
+  if (!setId) return { error: "this engine has no redundant set free" };
+  const again = newSubscription(s.name, s.map, setId, { label: s.label, adaptation: s.adaptation.length ? s.adaptation : null });
+  return {
+    ops: [
+      { method: "AddEndpoint", args: [again, s.on ? "Running" : "NotReady"] },
+      { method: "AddEndpoint", args: [path(setId), "Running"] },
+      { method: "DeleteEndpoint", args: [s.id] },
+    ],
+    remake: true,
+  };
+}
+
+/** The call that removes subscription `id`'s second path (DeleteEndpoint by the path's ID): `{ops}` or `{error}`. */
+export function removePathPlan(peer, id) {
+  if (!Array.isArray(peer.endpoints)) return { error: NOT_READ };
+  if (peer.endpointsStale) return { error: STALE };
+  const s = subscriptionsOf(peer).find((x) => x.id === id);
+  if (!s) return { error: "that subscription is gone" };
+  if (!s.second) return { error: "it has no second path" };
+  return { ops: [{ method: "DeleteEndpoint", args: [s.second.id] }] };
 }
 
 /** The calls that remove those of `ids` that still play on no output, and nothing else. */
@@ -1504,20 +2003,518 @@ export function planShown(endpoints, ops, before) {
       case "SetEndpointAdaptationData":
         return byId.has(id) && named(byId.get(id)) === named({ AdaptationData: value });
       case "SetEndpointChannelMap":
-        return byId.has(id) && JSON.stringify(byId.get(id).ChannelMap) === JSON.stringify(value);
+        return byId.has(id) && mapKey(byId.get(id).ChannelMap) === mapKey(value);
+      case "SetEndpointUserLabel":
+        return byId.has(id) && (byId.get(id).UserLabel ?? "") === value;
       default:
         return true; // a Start changes the statuses only
     }
   });
 }
 
-/** The calls that stop a player playing `name`: its subscriptions to it removed. */
-export function disconnectPlan(peer, name) {
+// ---------------------------------------------------------------------
+// A device, opened: what it is, and what of it the engine lets a person change.
+
+/** Seconds as the two largest units ("1 d 2 h", "4 min 10 s"); a dash when not known. */
+export function formatUptime(seconds) {
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) return NONE;
+  const units = [
+    [86400, "d"],
+    [3600, "h"],
+    [60, "min"],
+    [1, "s"],
+  ];
+  let s = Math.floor(seconds);
+  const parts = [];
+  for (const [n, word] of units) {
+    if (parts.length === 0 && s < n && n > 1) continue;
+    const q = Math.floor(s / n);
+    s -= q * n;
+    parts.push(`${q} ${word}`);
+    if (parts.length === 2) break;
+  }
+  return parts.join(" ");
+}
+
+/**
+ * Why `text` cannot be a name, or "": empty (only spaces), a control character, or longer than
+ * 255 characters (`bytes`: 255 bytes of UTF-8, the device name's limit, SetDeviceName).
+ * `empty`: an empty text is allowed (a subscription's label).
+ */
+export function labelProblem(text, { bytes = false, empty = false } = {}) {
+  if (typeof text !== "string") return "a name must be text";
+  if (!empty && text.trim() === "") return "a name cannot be empty";
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(text)) return "a name cannot hold a control character";
+  if (bytes && ENCODER.encode(text).length > 255) return "a name holds at most 255 bytes";
+  if (Array.from(text).length > 255) return "a name holds at most 255 characters";
+  return "";
+}
+
+const ROUTE_KINDS = ["engine", "host", "clock"];
+
+/** The page's address for a device opened: `#device=<kind>:<id>`. */
+export function deviceHash(kind, id) {
+  return `#device=${encodeURIComponent(`${kind}:${id}`)}`;
+}
+
+/** The device a page address opens (`{kind, id}`), or null. */
+export function deviceRoute(hash) {
+  const m = /^#device=(.+)$/.exec(String(hash ?? ""));
+  if (!m) return null;
+  let v;
+  try {
+    v = decodeURIComponent(m[1]);
+  } catch {
+    return null;
+  }
+  const at = v.indexOf(":");
+  const kind = v.slice(0, at);
+  if (at < 1 || !ROUTE_KINDS.includes(kind)) return null;
+  return { kind, id: v.slice(at + 1) };
+}
+
+/** The state bit "locked" of GetDeviceInfo (bit 1): the engine is pinned. */
+const STATE_LOCKED = 1 << 1;
+
+/** GetMyAccess's role, in one word. */
+const ACCESS_WORDS = Object.freeze({ 1: "Viewer", 2: "Operator", 3: "Admin" });
+
+/** OcaDeviceGenericState (GetOperationalState), by number or name. */
+const OPERATIONAL = Object.freeze({ 0: "Normal", 1: "Initializing", 2: "Updating", 3: "Fault", 4: "Shutdown" });
+function operationalWord(v) {
+  if (v === null || v === undefined) return "";
+  if (typeof v === "number") return OPERATIONAL[v] ?? `state ${v}`;
+  const s = String(v);
+  return s === "NormalOperation" ? "Normal" : s;
+}
+
+/** A page's address as a link only when it is http: or https: (an engine says it; never script). */
+export function webHref(url) {
+  try {
+    const u = new URL(url);
+    return u.protocol === "http:" || u.protocol === "https:" ? u.href : "";
+  } catch {
+    return "";
+  }
+}
+
+const capital = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
+
+/** The host and port of a URL, or the URL. */
+function hostOf(url) {
+  try {
+    return new URL(url).host;
+  } catch {
+    return String(url ?? "");
+  }
+}
+
+/**
+ * An engine opened (`key`, one of `peers`), or null: `{kind: "engine", key, name, reachable,
+ * ready, locked, canOperate, canAdminister, editable, why, adminWhy, fault, facts: [{label,
+ * value, href?}], inputs, outputs, sends, receives, history, clock}`. What it can be asked to
+ * change follows its access (GetMyAccess: a viewer changes nothing, an operator routes, an
+ * admin also renames and sets the clock) and its patch (pinned: nothing); `why` and
+ * `adminWhy` say what holds a control back.
+ */
+export function engineDetail(peers, key, ranking = null) {
+  const list = Array.isArray(peers) ? peers : [];
+  const p = list.find((x) => x.key === key && x.isAnyway === true);
+  if (!p) return null;
+  const info = p.deviceInfo ?? null;
+  const access = p.access ?? null;
+  // Pinned (`--pinned`): the patch file decides. The device lock (GetMyAccess's Locked) is apart.
+  const locked = Boolean(info && info.state & STATE_LOCKED);
+  const ready = Boolean(p.reachable && Array.isArray(p.endpoints) && !p.endpointsStale);
+  const role = access ? access.role : 3;
+  let why = "";
+  if (!p.reachable) why = "not reachable";
+  else if (!ready) why = "being read";
+  else if (locked) why = "pinned";
+  else if (access && access.locked) why = "locked";
+  else if (role < 2) why = "viewer";
+  const canOperate = why === "";
+  const canAdminister = canOperate && role >= 3;
+  const adminWhy = why || (role < 3 ? "needs admin" : "");
+  const id = p.identity ?? {};
+  const states = Array.isArray(p.deviceStates) ? p.deviceStates : null;
+  const op = operationalWord(p.operational);
+  let state = NONE;
+  if (states && states.length) state = `Fault: ${states.map((s) => s.text || `state ${s.code}`).join(", ")}`;
+  else if (op && op !== "Normal") state = op;
+  else if (states || op) state = "Normal";
+  const facts = [
+    { label: "Model", value: id.model || NONE },
+    { label: "Version", value: id.version || NONE },
+    { label: "Device ID", value: info && info.aid && info.aid !== NO_AID ? info.aid : NONE },
+    { label: "Address", value: hostOf(p.url) || NONE },
+    p.webUrl ? { label: "Page", value: p.webUrl, href: webHref(p.webUrl) } : { label: "Page", value: NONE },
+    // AnywayEngine's MetricsURL (class version 2): the engine's --metrics, Prometheus text.
+    p.metricsUrl && webHref(p.metricsUrl)
+      ? { label: "Metrics", value: p.metricsUrl, href: webHref(p.metricsUrl) }
+      : { label: "Metrics", value: NONE },
+    { label: "Uptime", value: info ? formatUptime(info.uptime) : NONE },
+    { label: "State", value: p.reachable ? state : NONE },
+    { label: "Access", value: access ? (ACCESS_WORDS[access.role] ?? `role ${access.role}`) : NONE },
+  ];
+  if (locked) facts.push({ label: "Patch", value: "Pinned" });
+  const { inputs, outputs } = portsOf(p);
+  const outName = new Map(outputs.map((o) => [o.index, o.name]));
+  const sends = sendsOf(p).map((s) => ({
+    id: s.id,
+    name: s.name,
+    channels: s.inputs.length,
+    destination: s.destination || NONE,
+    on: s.fine === null ? true : s.fine !== 0,
+    words: s.fine === null ? NONE : capital(SEND_WORDS[s.fine] ?? `state ${s.fine}`),
+    problem: s.fine !== null && s.fine !== 0 && s.fine !== 1 && s.fine !== 2,
+  }));
+  const labels = new Map((Array.isArray(p.endpoints) ? p.endpoints : []).map((e) => [e.IDInternal, e.UserLabel ?? ""]));
+  const receives = subscriptionsOf(p).map((s) => {
+    const status = s.on ? playerStatus(s, p.reachable) : { kind: "off", words: "Off", reason: "turned off" };
+    const map = s.map
+      .filter(([, port]) => isOutput(port))
+      .sort((a, b) => a[1].Index - b[1].Index || a[0] - b[0])
+      .map(([ch, port]) => `${ch} → ${outName.get(port.Index) ?? `Out ${port.Index}`}`);
+    const delay = s.state && s.state.delay > 0 ? `${s.state.delay.toFixed(1)} ms` : NONE;
+    // The second path (ST 2022-7): its address, and what the state's flags say of the two.
+    const flags = s.state ? s.state.flags : 0;
+    const pathWords = [];
+    if (s.second) {
+      if (flags & PATH_FLAGS.notPlayed) pathWords.push("not played");
+      if (flags & PATH_FLAGS.firstDown) pathWords.push("path 1 down");
+      if (flags & PATH_FLAGS.secondDown) pathWords.push("path 2 down");
+    }
+    return {
+      id: s.id,
+      name: s.name || `subscription ${s.id}`,
+      label: labels.get(s.id) ?? "",
+      outputs: map.join(", ") || NONE,
+      path2: s.second ? { id: s.second.id, destination: s.second.destination || NONE, words: pathWords.join(", "), problem: pathWords.length > 0 } : null,
+      inSet: s.setId !== 0,
+      delay,
+      on: s.on,
+      words: status.words,
+      problem: status.kind === "nosound" || status.kind === "dropouts",
+    };
+  });
+  const about = new Map([...sends.map((s) => [s.id, s.name]), ...receives.map((r) => [r.id, r.name])]);
+  const history = (Array.isArray(p.history) ? p.history : []).map((h) => ({
+    seq: h.seq,
+    time: Number(h.time) || 0,
+    about: h.id ? (about.get(h.id) ?? `endpoint ${h.id}`) : "engine",
+    text: h.line,
+    who: sourceText(h.source),
+  }));
+  const rank = ranking ?? clockRanking(list.filter((x) => x.isAnyway === true));
+  const reported = (k) => !(p.unsupported ?? []).includes(k);
+  const clock = {
+    settable: canAdminister && Boolean(p.clock) && p.hasEngine !== false,
+    role: p.clock ? clockRole(p.clock) : "auto",
+    rows: [
+      ...clockRows(p.clock, p.reachable, reported("clock")),
+      // The role is the select above the rows: its row only when it says more (not taken yet).
+      ...clockRankRows(p, rank).filter((r) => r.label !== "Role" || r.value.includes(";")),
+      ...(p.clock && p.reachable
+        ? [
+            { label: "Domain", value: String(p.clock.domain) },
+            { label: "Priority2", value: String(p.clock.settings.priority2) },
+            { label: "Never lead", value: p.clock.settings.neverLead ? "yes" : "no" },
+          ]
+        : []),
+      ...(p.hasEngine === false ? [] : clockHealthRows(p.health, p.reachable, reported("health"))),
+      ...clockHistoryRows(p.clockHistory),
+    ],
+  };
+  return {
+    kind: "engine",
+    key: p.key,
+    name: engineName(p),
+    reachable: Boolean(p.reachable),
+    ready,
+    locked,
+    canOperate,
+    canAdminister,
+    editable: canOperate,
+    why,
+    adminWhy,
+    fault: Boolean(states && states.length),
+    facts,
+    inputs,
+    outputs,
+    sends,
+    receives,
+    history,
+    clock,
+  };
+}
+
+/** A subscription's flags about its two paths (AnywayDevice GetStates; docs/aes70.md). */
+export const PATH_FLAGS = Object.freeze({ notPlayed: 32, firstDown: 128, secondDown: 256 });
+
+/**
+ * A device that is not an engine, by the address its streams are announced from: what the
+ * engines know of it, read-only (`{kind: "host", key, name, editable: false, facts, streams}`):
+ * its name when an engine found it by DNS-SD at that address, and every stream announced from
+ * it, with the engines that see it.
+ */
+export function hostDetail(peers, host) {
+  const list = Array.isArray(peers) ? peers : [];
+  const engines = list.filter((p) => p.isAnyway === true && p.reachable);
+  let name = "";
+  for (const f of foundDevices(list, list.filter((p) => p.isAnyway === true))) if (!name && f.host === host) name = f.name;
+  const streams = new Map();
+  for (const p of engines) {
+    for (const st of p.streamsSeen ?? []) {
+      if (st.host !== host) continue;
+      const k = sourceKey(st.name, st.destination);
+      let s = streams.get(k);
+      if (!s) {
+        s = {
+          name: st.name,
+          channels: st.channels,
+          format: [st.encoding, st.sampleRate ? `${st.sampleRate / 1000} kHz` : ""].filter(Boolean).join(" ") || NONE,
+          destination: st.destination || NONE,
+          seen: [],
+        };
+        streams.set(k, s);
+      }
+      if (!s.seen.includes(engineName(p))) s.seen.push(engineName(p));
+    }
+  }
+  const out = [...streams.values()]
+    .sort((a, b) => a.name.localeCompare(b.name) || a.destination.localeCompare(b.destination))
+    .map(({ seen, ...s }) => ({ ...s, seenBy: seen.join(", ") }));
+  return {
+    kind: "host",
+    key: `host:${host}`,
+    name: name || host,
+    editable: false,
+    facts: [
+      { label: "Address", value: host || NONE },
+      { label: "Name", value: name || NONE },
+      { label: "Streams", value: String(out.length) },
+      { label: "Clock", value: NONE },
+    ],
+    streams: out,
+  };
+}
+
+/** The clock's last points (GetClockHistory), summed up as rows; none when there are none. */
+export function clockHistoryRows(points) {
+  // None, or no clock ran in them: nothing to sum up.
+  if (!Array.isArray(points) || !points.some((x) => x.role !== 0)) return [];
+  const n = points.length;
+  const span = `last ${n} s`;
+  const range = (bit, field, fmt) => {
+    const vs = points.filter((x) => (x.known & bit) !== 0).map((x) => x[field]);
+    if (!vs.length) return NONE;
+    return `${fmt(Math.min(...vs))} to ${fmt(Math.max(...vs))}`;
+  };
+  return [
+    { label: capital(span), value: `locked ${points.filter((x) => x.locked).length} s of ${n}` },
+    { label: `Path delay, ${span}`, value: range(2, "pathDelayNs", (v) => formatNs(v)) },
+    { label: `Jitter, ${span}`, value: range(4, "jitterNs", (v) => formatNs(v)) },
+  ];
+}
+
+/** The endpoint `id` of direction `dir` (1 a subscription, 2 a send), or a refusal. */
+function endpointOf(peer, id, dir) {
   if (!Array.isArray(peer.endpoints)) return { error: NOT_READ };
   if (peer.endpointsStale) return { error: STALE };
-  const subs = stereoSubscriptions(peer).filter((s) => s.name === name);
-  if (subs.length === 0) return { error: "it does not play that source" };
-  return { ops: subs.map((s) => ({ method: "DeleteEndpoint", args: [s.id] })) };
+  const e = peer.endpoints.find((x) => x.IDInternal === id && (dir === 0 || x.Direction === dir));
+  return e ? { e } : { error: dir === 2 ? "that send is gone" : "that subscription is gone" };
+}
+
+/** The calls that rename send `id`: `{ops}` or `{error}`. A send's name is its label, one to a send. */
+export function sendNamePlan(peer, id, name) {
+  const problem = labelProblem(name);
+  if (problem) return { error: problem };
+  const { e, error } = endpointOf(peer, id, 2);
+  if (error) return { error };
+  if (e.UserLabel === name) return { ops: [] };
+  if (peer.endpoints.some((x) => x.Direction === 2 && x.IDInternal !== id && x.UserLabel === name)) {
+    return { error: "another send has that name" };
+  }
+  return { ops: [{ method: "SetEndpointUserLabel", args: [id, name] }] };
+}
+
+/** The calls that set subscription `id`'s label (empty allowed): `{ops}` or `{error}`. */
+export function subLabelPlan(peer, id, label) {
+  const problem = labelProblem(label, { empty: true });
+  if (problem) return { error: problem };
+  const { e, error } = endpointOf(peer, id, 1);
+  if (error) return { error };
+  if ((e.UserLabel ?? "") === label) return { ops: [] };
+  return { ops: [{ method: "SetEndpointUserLabel", args: [id, label] }] };
+}
+
+/**
+ * The calls that give send `id` `n` channels (1 to 8): fewer drop the last ones; each one more
+ * carries the input after the one before it (after the last input, the first again).
+ */
+export function sendChannelsPlan(peer, id, n) {
+  if (!Number.isInteger(n) || n < 1 || n > SEND_MAX_CHANNELS) return { error: `a send carries 1 to ${SEND_MAX_CHANNELS} channels` };
+  const { e, error } = endpointOf(peer, id, 2);
+  if (error) return { error };
+  const inputs = portsOf(peer).inputs;
+  if (!inputs.length) return { error: "this engine has no inputs" };
+  const map = (Array.isArray(e.ChannelMap) ? e.ChannelMap : []).slice().sort((a, b) => a[0] - b[0]);
+  if (n === map.length) return { ops: [] };
+  let next = map.slice(0, n);
+  const at = (index) => Math.max(0, inputs.findIndex((x) => x.index === index));
+  for (let k = next.length + 1; k <= n; k++) {
+    const last = next.length ? next[next.length - 1][1].Index : inputs[inputs.length - 1].index;
+    next = [...next, fromInput(k, inputs[(at(last) + 1) % inputs.length].index)];
+  }
+  return { ops: [{ method: "SetEndpointChannelMap", args: [id, next] }] };
+}
+
+/** The call that turns send or subscription `id` on or off: `{ops}` or `{error}`. */
+export function enablePlan(peer, id, on) {
+  const { error } = endpointOf(peer, id, 0);
+  if (error) return { error: "that send or subscription is gone" };
+  return { ops: [{ method: "ApplyEndpointCommand", args: [id, on ? "Start" : "Stop"] }] };
+}
+
+// ---------------------------------------------------------------------
+// Alerts acknowledged and resolved, events cleared: kept by this browser (docs/design).
+
+/** The most resolved alerts kept. */
+export const RESOLVED_KEPT = 32;
+
+/** An engine's ID for what this browser keeps of it: its device ID, else its address. */
+export function engineId(p) {
+  const aid = p && p.deviceInfo ? p.deviceInfo.aid : "";
+  return aid && aid !== NO_AID ? aid : p.key;
+}
+
+/**
+ * The book of alerts this browser keeps: `acked` (alert ID → the text acknowledged), `resolved`
+ * (alerts that went while the page watched, newest first, until cleared) and `standing` (the
+ * alerts last seen, by ID). Read from its saved text (saveAlertBook); anything else is empty.
+ */
+export function loadAlertBook(text) {
+  const book = { acked: new Map(), resolved: [], standing: new Map() };
+  let v;
+  try {
+    v = JSON.parse(text ?? "null");
+  } catch {
+    return book;
+  }
+  if (!v || typeof v !== "object") return book;
+  if (v.acked && typeof v.acked === "object" && !Array.isArray(v.acked)) {
+    for (const [k, t] of Object.entries(v.acked)) if (typeof t === "string") book.acked.set(k, t);
+  }
+  if (Array.isArray(v.resolved)) {
+    const str = (x) => typeof x === "string";
+    const num = (x) => typeof x === "number" && Number.isFinite(x);
+    book.resolved = v.resolved
+      .filter(
+        (a) =>
+          a &&
+          str(a.id) &&
+          str(a.text) &&
+          str(a.engine) &&
+          str(a.about) &&
+          ["fail", "warn", "info"].includes(a.level) &&
+          num(a.since) &&
+          num(a.ended),
+      )
+      .slice(0, RESOLVED_KEPT);
+  }
+  return book;
+}
+
+/** The book as text, to keep. */
+export function saveAlertBook(book) {
+  // What stands is not kept: an alert that ends while no page watches is not said to have
+  // ended when the page opens again (the event log has it).
+  return JSON.stringify({ acked: Object.fromEntries(book.acked), resolved: book.resolved });
+}
+
+/**
+ * Takes the alerts standing now (alertList), of the engines read now (`read`, their engineId):
+ * an alert seen before that one of them no longer raises is resolved (at `now`); an
+ * acknowledgement of an alert gone is dropped. An engine not read now changes nothing.
+ */
+export function observeAlerts(book, alerts, read, now) {
+  const current = new Map(alerts.map((a) => [a.id, a]));
+  for (const [id, a] of book.standing) {
+    if (current.has(id) || !read.has(a.engineId)) continue;
+    book.standing.delete(id);
+    book.acked.delete(id);
+    book.resolved.unshift({ ...a, ended: now });
+  }
+  book.resolved = book.resolved.slice(0, RESOLVED_KEPT);
+  for (const [id, a] of current) book.standing.set(id, a);
+  for (const id of [...book.acked.keys()]) {
+    const engine = id.split("#").slice(0, -2).join("#");
+    if (!book.standing.has(id) && read.has(engine)) book.acked.delete(id);
+  }
+}
+
+/**
+ * The alerts as the page lists them: `standing` (not acknowledged, or acknowledged with
+ * another text: its condition changed), `acknowledged` (still standing) and `resolved`.
+ */
+export function alertSections(book, alerts) {
+  const standing = [];
+  const acknowledged = [];
+  for (const a of alerts) {
+    const acked = a.engineKeeps ? a.acked : book.acked.get(a.id) === a.text;
+    (acked ? acknowledged : standing).push(a);
+  }
+  return { standing, acknowledged, resolved: book.resolved };
+}
+
+/**
+ * Clear: every alert standing is acknowledged as it reads now, and the resolved are dropped.
+ * An engine that keeps acknowledgements is asked to (AcknowledgeAlert): what to ask is
+ * returned, `[{engineKey, seq, text}]`; the others are kept in the book.
+ */
+export function clearAlerts(book, alerts) {
+  const ask = [];
+  for (const a of alerts) {
+    if (!a.engineKeeps) book.acked.set(a.id, a.text);
+    else if (!a.acked) ask.push({ engineKey: a.engineKey, seq: a.seq, text: a.text });
+  }
+  book.resolved = [];
+  return ask;
+}
+
+/** The most engines whose event cutoff is kept (the newest cut first). */
+export const CUTOFFS_KEPT = 64;
+
+/** Event cutoffs as kept: well-formed entries only, at most CUTOFFS_KEPT, newest cut first. */
+export function readCutoffs(v) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+  const ok = Object.entries(v).filter(
+    ([, c]) => c && Number.isFinite(c.seq) && Number.isFinite(c.time) && c.seq >= 0 && c.time >= 0,
+  );
+  ok.sort((a, b) => b[1].time - a[1].time);
+  return Object.fromEntries(ok.slice(0, CUTOFFS_KEPT).map(([k, c]) => [k, { seq: c.seq, time: c.time }]));
+}
+
+/**
+ * Clear for events: for each engine read, a cutoff at its newest event (`{engineId: {seq,
+ * time}}`). An event at or before both its engine's cutoff number and time is not shown; the
+ * engine keeps its log. A cutoff never moves back.
+ */
+export function clearEvents(peers, cutoffs) {
+  const out = readCutoffs(cutoffs);
+  for (const p of peers) {
+    if (!p.reachable || !Array.isArray(p.events) || !p.events.length) continue;
+    // An engine that keeps its own cutoff is asked to (ClearEvents): engineKeepsEvents.
+    if (engineKeepsEvents(p)) continue;
+    const id = engineId(p);
+    const seq = Math.max(...p.events.map((e) => Number(e.seq) || 0));
+    const time = Math.max(...p.events.map((e) => Number(e.time) || 0));
+    const was = out[id];
+    out[id] = was ? { seq: Math.max(seq, was.seq), time: Math.max(time, was.time) } : { seq, time };
+  }
+  return readCutoffs(out);
 }
 
 /** An IPv4 address's four numbers, or null. */
@@ -1697,7 +2694,20 @@ export class Peer {
     this.alerts = null;
     this.health = null;
     this.events = null;
+    this.deviceStates = null;
+    this.history = null;
+    this.access = null;
+    this.clockHistory = null;
+    this.operational = null;
+    // Whether a device view shows this engine: its clock's last points and its operational state
+    // are read only then (showDetail).
+    this.wantDetail = false;
     this.webUrl = "";
+    // AnywayEngine class version 2: its metrics' address, the alerts acknowledged on it, its
+    // events' cutoff (null until read, or when it does not have them: `unsupported`).
+    this.metricsUrl = "";
+    this.acknowledgedAlerts = null;
+    this.eventsCleared = null;
     // A paged list's generation as last read whole, by key; and the read under way, by key.
     this.generations = new Map();
     this.paging = new Map();
@@ -1858,6 +2868,11 @@ export class Peer {
         }
         return false;
       case "notification": {
+        if (c.ono === this.device && this.device !== null && c.event === "3.1") {
+          this.readMember("history"); // HistoryAdded: the newest lines are read again
+          return false;
+        }
+        if (c.ono === DEVICE_MANAGER && c.event === "1.1") return this.managerChanged(c);
         if (c.event !== "1.1" || !Array.isArray(c.data)) return false;
         let table = null;
         if (this.device !== null && c.ono === this.device) table = DEVICE;
@@ -1872,6 +2887,7 @@ export class Peer {
             return false;
           }
           this[d.key] = d.value;
+          if (d.key === "deviceStates" && this.wantDetail) this.readOperational();
           return true;
         } catch {
           return false; // a value this page cannot read: left as it was
@@ -1924,12 +2940,22 @@ export class Peer {
       if (!o || !o.watched) e.watch(this.streams, t);
       this.readStreams();
     }
-    for (const ono of [this.device, this.engineObject]) {
-      if (ono === null || this.subscribed.has(ono)) continue;
-      e.subscribe(ono, "1.1", t);
-      this.subscribed.add(ono);
+    for (const [ono, event] of [
+      [this.device, "1.1"],
+      [this.engineObject, "1.1"],
+      [this.device, "3.1"],
+      [DEVICE_MANAGER, "1.1"],
+    ]) {
+      if (ono === null || this.subscribed.has(`${ono}/${event}`)) continue;
+      try {
+        e.subscribe(ono, event, t);
+      } catch {
+        continue; // tried again at the next connection
+      }
+      this.subscribed.add(`${ono}/${event}`);
     }
     this.readAll();
+    if (this.wantDetail) this.readOperational();
     clearInterval(this.clockTimer);
     this.clockTimer = setInterval(() => this.tick(), CLOCK_POLL_MS);
     queueMicrotask(() => this.drive());
@@ -1953,7 +2979,44 @@ export class Peer {
   }
 
   readAll() {
-    for (const key of Object.keys(MEMBERS)) this.readMember(key);
+    for (const [key, m] of Object.entries(MEMBERS)) if (!m.onDemand || this.wantDetail) this.readMember(key);
+  }
+
+  /** The device manager's PropertyChanged: its name (3.4) or its operational state (3.17). */
+  managerChanged(c) {
+    if (c.id === "3.4" && typeof c.value === "string") {
+      this.identity = { ...(this.identity ?? {}), name: c.value };
+      return true;
+    }
+    if (c.id === "3.17") {
+      this.operational = c.value && typeof c.value === "object" ? (c.value.Generic ?? null) : (c.value ?? null);
+      return true;
+    }
+    return false;
+  }
+
+  /** A device view shows this engine (`on`) or no longer: what only it shows is read from now on. */
+  showDetail(on) {
+    if (this.wantDetail === on) return;
+    this.wantDetail = on;
+    if (!on) return;
+    this.readMember("clockHistory");
+    this.readOperational();
+  }
+
+  /** The device manager's operational state (GetOperationalState), into `operational`. */
+  readOperational() {
+    if (!this.reachable || this.unsupported.has("operational")) return;
+    this.callOn(DEVICE_MANAGER, "GetOperationalState", []).then(
+      (c) => {
+        const v = (c.outputs ?? [])[0];
+        this.operational = v && typeof v === "object" ? (v.Generic ?? null) : (v ?? null);
+        this.onChange(this);
+      },
+      (err) => {
+        if (memberMissing(err && err.message)) this.unsupported.add("operational");
+      },
+    );
   }
 
   /**
@@ -1965,6 +3028,11 @@ export class Peer {
     this.readMember("clock");
     this.readMember("health");
     this.readMember("events");
+    if (this.wantDetail) {
+      this.readMember("clockHistory");
+      // Its uptime is never raised: read while a view shows it.
+      this.readMember("deviceInfo");
+    }
     const receiving = Array.isArray(this.states) ? this.states.filter((s) => s.fine === 3).map((s) => s.id) : [];
     if (receiving.length) this.readCounters(receiving);
     else if (this.counterReads.length || this.rises) {
@@ -2029,7 +3097,8 @@ export class Peer {
       this.readPage(key, ono, m, token, [], null, 0);
       return;
     }
-    this.ask(ono, m, 0, new Uint8Array(0), key, (v) => {
+    const params = m.params ?? new Uint8Array(0);
+    this.ask(ono, m, m.params ? 1 : 0, params, key, (v) => {
       this[key] = v;
       return true;
     });
@@ -2121,14 +3190,16 @@ export class Peer {
 
   /** A method of the transport object, by name, with its inputs; resolves to its answer. */
   call(method, args) {
+    if (this.streams === null) return Promise.reject(new Error("this engine has no transport object"));
+    return this.callOn(this.streams, method, args);
+  }
+
+  /** A method of object `ono`, by name, with its inputs; resolves to its answer. */
+  callOn(ono, method, args) {
     return new Promise((resolve, reject) => {
-      if (this.streams === null) {
-        reject(new Error("this engine has no transport object"));
-        return;
-      }
       let r;
       try {
-        r = this.engine.call(this.streams, method, args, this.now());
+        r = this.engine.call(ono, method, args, this.now());
       } catch (err) {
         reject(err);
         return;
@@ -2167,6 +3238,113 @@ export class Peer {
     });
   }
 
+  /**
+   * AnywayDevice RepickSendGroup (method 3.5): send `id` gets a new address, which the engine
+   * picks. Resolves to the new address, `a.b.c.d:port`; the send states are read again.
+   */
+  repickSend(id) {
+    return new Promise((resolve, reject) => {
+      if (this.device === null || !this.reachable) {
+        reject(new Error("the page cannot reach that engine now"));
+        return;
+      }
+      const bytes = Uint8Array.of(id >>> 24, (id >>> 16) & 0xff, (id >>> 8) & 0xff, id & 0xff);
+      let r;
+      try {
+        r = this.engine.callRaw(this.device, 3, 5, 1, bytes, this.now());
+      } catch (err) {
+        reject(err);
+        return;
+      }
+      this.answers.set(r, {
+        resolve: (c) => {
+          let address = "";
+          try {
+            address = decodeAnswer(c.bytes, (x) => x.string());
+          } catch {
+            // the address is read with the send states
+          }
+          this.readMember("sendStates");
+          resolve(address);
+        },
+        reject,
+      });
+      this.kick();
+    });
+  }
+
+  /**
+   * A method of AnywayEngine (ENGINE_CALLS) with raw inputs; resolves when the engine has done
+   * it, after `then` (what to read again).
+   */
+  callEngine(m, count, bytes, then, kept) {
+    return new Promise((resolve, reject) => {
+      if (this.engineObject === null || !this.reachable) {
+        reject(new Error("the page cannot reach that engine now"));
+        return;
+      }
+      let r;
+      try {
+        r = this.engine.callRaw(this.engineObject, 3, m.method, count, bytes, this.now());
+      } catch (err) {
+        reject(err);
+        return;
+      }
+      this.answers.set(r, {
+        resolve: (c) => {
+          then();
+          resolve(c);
+        },
+        reject: (err) => {
+          // An engine that reads the member but has no call for it: the browser keeps it.
+          if (memberMissing(err && err.message)) {
+            this.unsupported.add(kept);
+            this[kept] = null;
+            this.onChange(this);
+          }
+          reject(err);
+        },
+      });
+      this.kick();
+    });
+  }
+
+  /** AnywayEngine AcknowledgeAlert (class version 2): alert `seq` as its text reads, for every controller. */
+  acknowledgeAlert(seq, text) {
+    return this.callEngine(ENGINE_CALLS.acknowledgeAlert, 2, acknowledgeParams(seq, text), () => this.readMember("acknowledgedAlerts"), "acknowledgedAlerts");
+  }
+
+  /** AnywayEngine ClearEvents (class version 2): the newest event becomes the cutoff every controller reads. */
+  clearEvents() {
+    return this.callEngine(ENGINE_CALLS.clearEvents, 0, new Uint8Array(0), () => this.readMember("eventsCleared"), "eventsCleared");
+  }
+
+  /**
+   * The transport object's SetPortName: output (`output` true) or input `index` named `name`,
+   * kept in the engine's patch. The ports are raised to every controller.
+   */
+  setPortName(output, index, name) {
+    return this.call("SetPortName", [{ Direction: output ? 2 : 1, Index: index }, name]).then((c) => {
+      // Shown at once; the raised ports follow.
+      if (Array.isArray(this.ports)) {
+        this.ports = this.ports.map((p) =>
+          p && p.ID && p.ID.Direction === (output ? 2 : 1) && p.ID.Index === index ? { ...p, Role: name } : p,
+        );
+      }
+      this.onChange(this);
+      return c;
+    });
+  }
+
+  /** The device's name (the device manager's SetDeviceName): the engine's name, kept in its patch. */
+  rename(name) {
+    return this.callOn(DEVICE_MANAGER, "SetDeviceName", [name]).then((c) => {
+      this.identity = { ...(this.identity ?? {}), name };
+      this.onChange(this);
+      return c;
+    });
+  }
+
   /** After a hidden tab is shown again: what is due, and a retry at once if waiting. */
   wake() {
     if (this.closedForGood) return;
@@ -2199,6 +3377,16 @@ export class Peer {
       alerts: this.alerts,
       health: this.health,
       events: this.events,
+      deviceStates: this.deviceStates,
+      history: this.history,
+      access: this.access,
+      clockHistory: this.clockHistory,
+      operational: this.operational,
+      webUrl: this.webUrl,
+      metricsUrl: this.metricsUrl,
+      acknowledgedAlerts: this.acknowledgedAlerts,
+      eventsCleared: this.eventsCleared,
+      devicesFound: this.devicesFound,
       unsupported: [...this.unsupported],
       rises: this.rises,
       pending: this.pending,
@@ -2259,6 +3447,7 @@ export class Network {
       onChange: (p) => this.changed(p),
     });
     this.peers.set(key, peer);
+    if (this.detailKey && key === normalUrl(this.detailKey)) peer.wantDetail = true;
     peer.start();
   }
 
@@ -2339,29 +3528,26 @@ export class Network {
   }
 
   async runNow(peer, makePlan, pending) {
-    if (!peer.reachable) throw new Error("the page cannot reach that player now");
+    if (!peer.reachable) throw new Error("the page cannot reach that engine now");
     const plan = makePlan(peer.snapshot());
     if (plan.error) throw new Error(plan.error);
     peer.pending = pending;
     peer.error = "";
     this.onChange();
     const before = new Set((peer.endpoints ?? []).map((e) => e.IDInternal));
-    let removed = false;
     try {
-      for (const op of plan.ops) {
-        await peer.call(op.method, op.args);
-        if (op.route) removed = true;
-      }
+      for (const op of plan.ops) await peer.call(op.method, op.args);
       // The next plan is made from endpoints that show all this one did, whenever their change
       // comes (before the last answer or after it). If they do not in time, none is made.
-      const shown = await peer.untilEndpoints((eps) => planShown(eps, plan.ops, before), this.settleMs);
-      if (!shown) {
-        peer.settleMissed += 1;
-        peer.error = STILL_WAITING;
+      if (plan.ops.length) {
+        const shown = await peer.untilEndpoints((eps) => planShown(eps, plan.ops, before), this.settleMs);
+        if (!shown) {
+          peer.settleMissed += 1;
+          peer.error = STILL_WAITING;
+        }
       }
     } catch (err) {
       peer.error = refusalText(err && err.message);
-      if (removed) peer.error += "; the old route was removed, so it plays nothing now";
       throw err;
     } finally {
       peer.pending = "";
@@ -2371,17 +3557,42 @@ export class Network {
     }
   }
 
-  /** Makes player `playerKey` play the source named `name`. */
-  connect(playerKey, name) {
-    const peer = this.peer(playerKey);
-    if (!peer || !peer.reachable) return Promise.reject(new Error("the page cannot reach that player now"));
-    return this.run(peer, (snap) => connectPlan(snap, name), `connecting ${name}`);
+  /** The peer of engine `key`, or a refusal when the page cannot reach it. */
+  reach(key) {
+    const peer = this.peer(key);
+    if (!peer || !peer.reachable) throw new Error("the page cannot reach that engine now");
+    return peer;
   }
 
-  /** Removes those of player `playerKey`'s subscriptions `ids` that still play on no output. */
-  removeOrphans(playerKey, ids) {
-    const peer = this.peer(playerKey);
-    if (!peer || !peer.reachable) return Promise.reject(new Error("the page cannot reach that player now"));
+  /**
+   * Turns one route on engine `key` on or off: `route` is `{name, channel, output}`, stream
+   * `name`'s channel played on output `output` (routePlan).
+   */
+  route(key, route, on) {
+    let peer;
+    try {
+      peer = this.reach(key);
+    } catch (e) {
+      return Promise.reject(e);
+    }
+    return this.run(peer, (snap) => routePlan(snap, route, on), `${route.name} ${route.channel} → ${route.output}`);
+  }
+
+  /** Makes send `sendId`'s channel `k` on engine `key` carry input `input` (pickPlan). */
+  pick(key, sendId, k, input) {
+    let peer;
+    try {
+      peer = this.reach(key);
+    } catch (e) {
+      return Promise.reject(e);
+    }
+    return this.run(peer, (snap) => pickPlan(snap, sendId, k, input), `input ${input} → send channel ${k}`);
+  }
+
+  /** Removes those of engine `key`'s subscriptions `ids` that still play on no output. */
+  removeOrphans(key, ids) {
+    const peer = this.peer(key);
+    if (!peer || !peer.reachable) return Promise.reject(new Error("the page cannot reach that engine now"));
     return this.run(peer, (snap) => orphanPlan(snap, ids), "removing subscriptions that play on no output");
   }
 
@@ -2416,11 +3627,81 @@ export class Network {
     }
   }
 
-  /** Stops player `playerKey` playing the source named `name`. */
-  disconnect(playerKey, name) {
-    const peer = this.peer(playerKey);
-    if (!peer || !peer.reachable) return Promise.reject(new Error("the page cannot reach that player now"));
-    return this.run(peer, (snap) => disconnectPlan(snap, name), `disconnecting ${name}`);
+  /**
+   * Runs an edit of engine `key` made by `makePlan(snapshot)` (sendNamePlan, subLabelPlan,
+   * sendChannelsPlan, enablePlan), after any plan already running there.
+   */
+  edit(key, makePlan, pending) {
+    let peer;
+    try {
+      peer = this.reach(key);
+    } catch (e) {
+      return Promise.reject(e);
+    }
+    return this.run(peer, makePlan, pending);
+  }
+
+  /** Renames engine `key` (the device manager's SetDeviceName, kept in its patch). */
+  async renameEngine(key, name) {
+    const problem = labelProblem(name, { bytes: true });
+    if (problem) throw new Error(problem);
+    const peer = this.reach(key);
+    try {
+      await peer.rename(name);
+    } finally {
+      this.onChange();
+    }
+  }
+
+  /** Names output (`output` true) or input `index` of engine `key` (SetPortName, kept in its patch). */
+  async renamePort(key, output, index, name) {
+    const problem = labelProblem(name);
+    if (problem) throw new Error(problem);
+    const peer = this.reach(key);
+    try {
+      await peer.setPortName(output, index, name);
+    } finally {
+      this.onChange();
+    }
+  }
+
+  /** Acknowledges, on engine `key`, alert `seq` as its text reads (AcknowledgeAlert). */
+  async acknowledgeAlert(key, seq, text) {
+    const peer = this.reach(key);
+    try {
+      await peer.acknowledgeAlert(seq, text);
+    } finally {
+      this.onChange();
+    }
+  }
+
+  /** Clears engine `key`'s events for every controller (ClearEvents): its log is kept. */
+  async clearEngineEvents(key) {
+    const peer = this.reach(key);
+    try {
+      await peer.clearEvents();
+    } finally {
+      this.onChange();
+    }
+  }
+
+  /** Gives send `id` of engine `key` a new address, which the engine picks; resolves to it. */
+  async repickSend(key, id) {
+    const peer = this.reach(key);
+    try {
+      return await peer.repickSend(id);
+    } finally {
+      this.onChange();
+    }
+  }
+
+  /**
+   * Only engine `key` is shown in a device view (none: ""): what only a view shows is read for
+   * it, and for its peer when it is opened later (a link to an engine found afterwards).
+   */
+  showDetail(key) {
+    this.detailKey = key;
+    for (const p of this.peers.values()) p.showDetail(p.key === key);
   }
 
   wake() {
@@ -2431,58 +3712,118 @@ export class Network {
 // ---------------------------------------------------------------------
 // The browser part.
 
-const MARKS = { playing: "●", dropouts: "≈", nosound: "!", silent: "○", unknown: "?" };
+/** Whether a row can be routed to a column: a stream to an output, an input to its own engine's send. */
+export function routable(row, col) {
+  if (!row || !col) return false;
+  if (row.kind === "stream") return col.kind === "output";
+  return row.kind === "input" && col.kind === "send" && row.engine === col.engine;
+}
+
+/** The link's state in one word. */
+const LINK_WORDS = { live: "Live", waiting: "Lost", closed: "Closed", connecting: "Connecting" };
+
+/** Below this width the matrix gives way to one list per engine (a select per channel). */
+const NARROW = "(max-width: 699px)";
 
 function start() {
   const $ = (id) => document.getElementById(id);
   const ui = {
     link: $("link"),
     linkText: $("link-text"),
-    hint: $("hint"),
-    routing: $("routing"),
-    sources: $("sources"),
-    players: $("players"),
-    wires: $("wires"),
+    status: $("status"),
+    matrix: $("matrix"),
+    lists: $("lists"),
+    emptyRouting: $("empty-routing"),
+    orphans: $("orphans"),
     clocks: $("clocks"),
+    alerts: $("alerts"),
+    emptyAlerts: $("empty-alerts"),
+    events: $("events"),
+    eventsCount: $("events-count"),
+    emptyEvents: $("empty-events"),
     others: $("others"),
     skipped: $("skipped"),
-    emptySources: $("empty-sources"),
-    emptyPlayers: $("empty-players"),
     dialog: $("confirm"),
     dialogText: $("confirm-text"),
-    sourceTemplate: $("source-template"),
-    playerTemplate: $("player-template"),
-    clockTemplate: $("clock-template"),
-    alerts: $("alerts"),
-    events: $("events"),
-    emptyAlerts: $("empty-alerts"),
-    emptyEvents: $("empty-events"),
+    dialogYes: $("confirm-yes"),
+    overview: $("overview"),
+    device: $("device"),
+    alertsResolved: $("alerts-resolved"),
+    alertsTools: $("alerts-tools"),
+    alertsClear: $("alerts-clear"),
+    alertsAcked: $("alerts-acked"),
+    alertsAckedList: $("alerts-acked-list"),
+    eventsTools: $("events-tools"),
+    eventsClear: $("events-clear"),
   };
   const now = () => performance.now();
+  const narrow = typeof window.matchMedia === "function" ? window.matchMedia(NARROW) : { matches: false };
   let network = null;
-  let view = {
-    sources: [],
-    players: [],
-    wires: [],
-    clocks: [],
-    others: [],
-    alerts: [],
-    events: [],
-    alertsNote: "",
-    eventsNote: "",
-  };
-  let selected = null; // a source key
+  let view = null;
   let drawQueued = false;
-  let drag = null;
-  let suppressClick = false;
-  const sourceEls = new Map();
-  const playerEls = new Map();
-  const clockEls = new Map();
-  const alertEls = new Map();
-  const eventEls = new Map();
+  // What is folded, by group key: rows (a device or a stream) and columns (an engine).
+  const folded = new Set(load());
+  const opened = new Set(); // clocks whose details are shown
+  let shape = "";
+  // Each cell's button with its row and column keys (never joined: a key holds a stream's name,
+  // which may hold any character); each row and column by key.
+  let cells = new Map();
+  let rows = new Map();
+  let cols = new Map();
 
-  const say = (text) => {
-    if (ui.hint.textContent !== text) ui.hint.textContent = text;
+  function load() {
+    try {
+      const v = JSON.parse(localStorage.getItem("anyway-route-folded") || "[]");
+      return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+    } catch {
+      return [];
+    }
+  }
+  function save() {
+    keep("anyway-route-folded", JSON.stringify([...folded]));
+  }
+  // What this browser keeps (docs/design/routing-page-v2.md, "Clear"): in private browsing, for
+  // this visit only.
+  function kept(name) {
+    try {
+      return localStorage.getItem(name);
+    } catch {
+      return null;
+    }
+  }
+  function keep(name, value) {
+    try {
+      if (localStorage.getItem(name) !== value) localStorage.setItem(name, value);
+    } catch {
+      // not kept
+    }
+  }
+  const book = loadAlertBook(kept("anyway-route-alerts"));
+  let ackedOpen = false;
+  let cutoffs = (() => {
+    try {
+      return readCutoffs(JSON.parse(kept("anyway-route-events-cleared") || "{}"));
+    } catch {
+      return {};
+    }
+  })();
+
+  const say = (t) => {
+    if (ui.status.textContent !== t) ui.status.textContent = t;
+  };
+  const text = (el, t) => {
+    const v = t ?? "";
+    if (el.textContent !== v) el.textContent = v;
+  };
+  const attr = (el, name, v) => {
+    if (v === null || v === undefined) el.removeAttribute(name);
+    else if (el.getAttribute(name) !== v) el.setAttribute(name, v);
+  };
+  const el = (tag, cls, t) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (t !== undefined) e.textContent = t;
+    return e;
   };
 
   function queueDraw() {
@@ -2494,479 +3835,1245 @@ function start() {
     });
   }
 
-  // --- lists, kept by key so that focus stays where it was
+  // --- the matrix
 
-  function keep(container, els, items, make, update) {
-    const seen = new Set();
-    let before = container.firstElementChild;
-    for (const item of items) {
-      let el = els.get(item.key);
-      if (!el) {
-        el = make(item);
-        els.set(item.key, el);
+  /** The columns as drawn: an engine folded is one column standing for all of its own. */
+  function columnsOf(v) {
+    const out = [];
+    for (const d of v.receives) {
+      const all = d.blocks.flatMap((b) => b.channels);
+      // An engine with no outputs and no sends: one column, nothing to route to, its name kept.
+      if (!all.length) out.push({ key: `e:${d.key}`, device: d, block: null, empty: true });
+      else if (folded.has(`c:${d.key}`)) out.push({ key: `c:${d.key}`, device: d, fold: all, block: null });
+      else for (const b of d.blocks) for (const c of b.channels) out.push({ key: c.key, device: d, block: b, ch: c });
+    }
+    return out;
+  }
+
+  /** The rows as drawn: headers for each device and stream, a row per channel of what is open. */
+  function rowsOf(v) {
+    const out = [];
+    for (const d of v.sends) {
+      const dKey = `r:${d.key}`;
+      const dFold = folded.has(dKey);
+      if (d.note) {
+        out.push({ type: "device", key: dKey, device: d.key, name: d.name, note: d.note, fold: null });
+        continue;
       }
-      update(el, item);
-      seen.add(item.key);
-      if (el !== before) container.insertBefore(el, before);
-      else before = before.nextElementSibling;
-      before = el.nextElementSibling;
-    }
-    for (const [key, el] of els) {
-      if (!seen.has(key)) {
-        el.remove();
-        els.delete(key);
+      out.push({ type: "device", key: dKey, device: d.key, name: d.name, fold: dFold ? d.groups.flatMap((g) => g.channels) : null });
+      if (dFold) continue;
+      for (const g of d.groups) {
+        const gKey = `r:${d.key}\u0001${g.key}`;
+        const gFold = folded.has(gKey);
+        out.push({ type: "group", key: gKey, group: g, fold: gFold ? g.channels : null });
+        if (gFold) continue;
+        for (const c of g.channels) out.push({ type: "channel", key: c.key, group: g, ch: c });
       }
     }
+    return out;
   }
 
-  const text = (el, t) => {
-    const v = t ?? "";
-    if (el.textContent !== v) el.textContent = v;
-  };
-
-  function makeSource(item) {
-    const li = ui.sourceTemplate.content.firstElementChild.cloneNode(true);
-    const button = li.querySelector(".card");
-    button.addEventListener("click", () => {
-      if (suppressClick) return;
-      tapSource(li.dataset.key);
-    });
-    button.addEventListener("pointerdown", (ev) => startDrag(ev, li));
-    li.dataset.key = item.key;
-    return li;
+  function routeAt(rowKey, colKey) {
+    const m = view.routes.get(rowKey);
+    return m ? (m.get(colKey) ?? null) : null;
   }
 
-  function updateSource(li, s) {
-    const button = li.querySelector(".card");
-    text(li.querySelector(".name"), s.name);
-    text(li.querySelector(".detail"), s.detail);
-    const feeds = s.feeds === 0 ? "feeds no player" : s.feeds === 1 ? "feeds 1 player" : `feeds ${s.feeds} players`;
-    text(li.querySelector(".feeds"), feeds);
-    li.dataset.missing = s.missing ? "yes" : "no";
-    li.dataset.sending = s.sending === false ? "no" : "yes";
-    const playable = s.stereo && !s.missing;
-    button.disabled = !playable;
-    button.setAttribute("aria-pressed", selected === s.key ? "true" : "false");
-    li.classList.toggle("selected", selected === s.key);
-  }
-
-  function makePlayer(item) {
-    const li = ui.playerTemplate.content.firstElementChild.cloneNode(true);
-    li.dataset.key = item.key;
-    li.querySelector(".card").addEventListener("click", () => tapPlayer(li.dataset.key));
-    li.querySelector(".remove-orphans").addEventListener("click", () => askRemoveOrphans(li.dataset.key));
-    return li;
-  }
-
-  function updatePlayer(li, p) {
-    const card = li.querySelector(".card");
-    text(li.querySelector(".name"), p.name);
-    text(li.querySelector(".detail"), p.outputs ? `plays on ${p.outputs}` : "");
-    text(li.querySelector(".mark"), MARKS[p.status.kind] ?? "?");
-    text(li.querySelector(".words"), p.status.words);
-    text(li.querySelector(".reason"), p.pending ? `${p.status.reason} — ${p.pending}…` : p.status.reason);
-    li.dataset.status = p.status.kind;
-    li.classList.toggle("target", selected !== null && p.canPlay);
-    // Not `disabled`: a player the page cannot use stays in the Tab order, so its state can be read.
-    if (p.canPlay) card.removeAttribute("aria-disabled");
-    else card.setAttribute("aria-disabled", "true");
-    // One Disconnect per source played, each named.
-    const box = li.querySelector(".disconnects");
-    const names = p.canPlay ? p.plays : [];
-    while (box.children.length > names.length) box.lastElementChild.remove();
-    while (box.children.length < names.length) {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "disconnect small";
-      b.addEventListener("click", () => askDisconnect(li.dataset.key, b.dataset.name));
-      box.append(b);
+  function anyRoute(rowChannels, colChannels) {
+    for (const r of rowChannels) {
+      const m = view.routes.get(r.key);
+      if (!m) continue;
+      for (const c of colChannels) if (m.has(c.key)) return true;
     }
-    names.forEach((name, i) => {
-      const b = box.children[i];
-      b.dataset.name = name;
-      text(b, names.length === 1 ? "Disconnect" : `Disconnect ${name}`);
-      b.setAttribute("aria-label", `Disconnect ${name} from ${p.name}`);
-    });
-    const orphans = li.querySelector(".orphans");
-    const n = p.canPlay ? p.orphans.length : 0;
-    orphans.hidden = n === 0;
-    text(
-      li.querySelector(".orphans-text"),
-      n === 1 ? "1 subscription here plays on no output." : `${n} subscriptions here play on no output.`,
-    );
-    li.querySelector(".remove-orphans").setAttribute(
-      "aria-label",
-      `Remove the ${n === 1 ? "subscription" : `${n} subscriptions`} on ${p.name} that play on no output`,
-    );
-    text(li.querySelector(".error"), p.error ? `Not done: ${p.error}.` : "");
-    const links = li.querySelector(".links");
-    links.hidden = p.links.length === 0;
-    keep(links, linkEls(li), p.links, makeLink, updateLink);
-    card.setAttribute(
-      "aria-label",
-      `${p.name}${p.outputs ? `, ${p.outputs}` : ""}: ${p.status.words}, ${p.status.reason}`,
-    );
+    return false;
   }
 
-  // Each player's link rows, by player element.
-  const linkMaps = new WeakMap();
-  function linkEls(li) {
-    let m = linkMaps.get(li);
-    if (!m) {
-      m = new Map();
-      linkMaps.set(li, m);
+  function foldButton(key, label, title) {
+    const b = el("button", "fold");
+    b.type = "button";
+    b.dataset.fold = key;
+    b.setAttribute("aria-expanded", folded.has(key) ? "false" : "true");
+    b.append(el("span", "chev", folded.has(key) ? "▸" : "▾"), el("span", "fold-name", label));
+    if (title) b.title = title;
+    return b;
+  }
+
+  /** A device's header: a fold button (the chevron) and its name, which opens it. */
+  function deviceHead(key, label, href) {
+    const b = el("button", "fold");
+    b.type = "button";
+    b.dataset.fold = key;
+    b.setAttribute("aria-expanded", folded.has(key) ? "false" : "true");
+    b.setAttribute("aria-label", `${folded.has(key) ? "Unfold" : "Fold"} ${label}`);
+    b.append(el("span", "chev", folded.has(key) ? "▸" : "▾"));
+    const name = el(href ? "a" : "span", href ? "dev fold-name" : "fold-name", label);
+    if (href) name.href = href;
+    return [b, name];
+  }
+
+  /** A device's name alone, which opens it: for a device with nothing to fold. */
+  function deviceName(label, href) {
+    const name = el(href ? "a" : "span", href ? "dev fold-name alone" : "fold-name alone", label);
+    if (href) name.href = href;
+    return name;
+  }
+
+  /** Where a row's device opens: an engine, or an address streams come from; none for "Not seen". */
+  function rowDeviceHref(v, key) {
+    if (v.receives.some((d) => d.key === key)) return deviceHash("engine", key);
+    const host = `\u0002host${SEP}`;
+    if (key.startsWith(host) && key.length > host.length) return deviceHash("host", key.slice(host.length));
+    return null;
+  }
+
+  function buildMatrix(v, columns, rowList) {
+    const table = ui.matrix;
+    cells = new Map();
+    rows = new Map();
+    cols = new Map();
+    const thead = el("thead");
+    const h1 = el("tr", "h-device");
+    const h2 = el("tr", "h-block");
+    const h3 = el("tr", "h-channel");
+    // The corner, one cell a row (a cell spanning rows would not stay put when the headers stick).
+    const corner = (cls, t) => {
+      const th = el("th", `corner ${cls}`);
+      if (t) th.append(el("span", "axis", t));
+      return th;
+    };
+    h1.append(corner("c1", ""));
+    h2.append(corner("c2", "Receive →"));
+    h3.append(corner("c3", "Send ↓"));
+    for (const d of v.receives) {
+      const fold = folded.has(`c:${d.key}`);
+      const span = d.blocks.reduce((n, b) => n + b.channels.length, 0);
+      const th = el("th", "device");
+      th.colSpan = fold || span === 0 ? 1 : span;
+      th.scope = "colgroup";
+      th.dataset.engine = d.key;
+      if (span === 0) {
+        // No outputs, no sends: its name, which opens it, over one column that routes nothing.
+        th.append(deviceName(d.name, deviceHash("engine", d.key)));
+        h1.append(th);
+        const a = el("th", "blk");
+        a.append(el("span", "b", NONE));
+        a.title = d.ready ? `${d.name}: no outputs, no sends` : `${d.name}: being read`;
+        const b = el("th", "ch");
+        b.dataset.col = `e:${d.key}`;
+        h2.append(a);
+        h3.append(b);
+        continue;
+      }
+      th.append(...deviceHead(`c:${d.key}`, d.name, deviceHash("engine", d.key)));
+      h1.append(th);
+      if (fold) {
+        const a = el("th", "blk");
+        const b = el("th", "ch folded");
+        b.dataset.col = `c:${d.key}`;
+        h2.append(a);
+        h3.append(b);
+        continue;
+      }
+      for (const blk of d.blocks) {
+        const th2 = el("th", `blk ${blk.kind}`);
+        th2.append(el("span", "b", blk.name));
+        th2.colSpan = blk.channels.length;
+        th2.scope = "colgroup";
+        if (blk.words) th2.title = `${blk.name}: ${blk.words}`;
+        h2.append(th2);
+        for (const c of blk.channels) {
+          const th3 = el("th", `ch${c.col.grow ? " grow" : ""}`);
+          th3.scope = "col";
+          th3.dataset.col = c.key;
+          th3.title = c.col.grow ? `${blk.name}: add channel ${c.n}` : `${d.name} · ${blk.kind === "outputs" ? c.label : `${blk.name} ${c.n}`}`;
+          th3.append(el("span", "v", c.label));
+          h3.append(th3);
+        }
+      }
     }
-    return m;
-  }
-
-  function makeLink() {
-    const row = document.createElement("li");
-    row.className = "link-health";
-    const grade = document.createElement("span");
-    grade.className = "grade";
-    const name = document.createElement("span");
-    name.className = "link-name";
-    const detail = document.createElement("span");
-    detail.className = "link-detail";
-    row.append(grade, " ", name, " ", detail);
-    return row;
-  }
-
-  function updateLink(row, l) {
-    row.dataset.grade = l.grade;
-    text(row.querySelector(".grade"), l.words);
-    text(row.querySelector(".link-name"), l.name);
-    text(row.querySelector(".link-detail"), l.detail);
-  }
-
-  function makeAlert() {
-    const row = document.createElement("li");
-    row.className = "alert";
-    const level = document.createElement("span");
-    level.className = "level";
-    const what = document.createElement("span");
-    what.className = "what";
-    const when = document.createElement("span");
-    when.className = "when";
-    row.append(level, " ", what, " ", when);
-    return row;
-  }
-
-  function updateAlert(row, a) {
-    row.dataset.level = a.level;
-    text(row.querySelector(".level"), a.level.toUpperCase());
-    text(row.querySelector(".what"), `${a.engine}, ${a.about}: ${a.text}`);
-    text(row.querySelector(".when"), `since ${formatHeard(a.since)}`);
-  }
-
-  function makeEvent() {
-    const row = document.createElement("li");
-    row.className = "event";
-    const when = document.createElement("span");
-    when.className = "when";
-    const what = document.createElement("span");
-    what.className = "what";
-    const who = document.createElement("span");
-    who.className = "who";
-    row.append(when, " ", what, " ", who);
-    return row;
-  }
-
-  function updateEvent(row, e) {
-    text(row.querySelector(".when"), formatHeard(e.time));
-    text(row.querySelector(".what"), `${e.engine}: ${e.text}`);
-    text(row.querySelector(".who"), e.source ? `(${e.source})` : "");
-  }
-
-  function makeClock(item) {
-    const li = ui.clockTemplate.content.firstElementChild.cloneNode(true);
-    li.dataset.key = item.key;
-    const select = li.querySelector(".role select");
-    select.addEventListener("change", () => {
-      const name = li.querySelector(".name").textContent;
-      const role = select.value;
-      say(`Setting ${name}'s clock role…`);
-      network
-        .setClockRole(li.dataset.key, role)
-        .then(() => say(`${name}'s clock role is kept.`))
-        .catch((err) => say(`Not set: ${refusalText(err && err.message)}.`))
-        .finally(() => {
-          // Shows the role the engine keeps, whatever was picked.
-          select.blur();
-          draw();
-        });
-    });
-    return li;
-  }
-
-  function updateClock(li, c) {
-    text(li.querySelector(".name"), c.name);
-    const label = li.querySelector(".role");
-    label.hidden = !c.settable;
-    const select = label.querySelector("select");
-    if (c.settable && document.activeElement !== select) select.value = c.role;
-    const dl = li.querySelector("dl");
-    while (dl.children.length < c.rows.length * 2) {
-      dl.append(document.createElement("dt"), document.createElement("dd"));
+    thead.append(h1, h2, h3);
+    const tbody = el("tbody");
+    const width = columns.length;
+    for (const r of rowList) {
+      const tr = el("tr", r.type);
+      const th = el("th", "rh");
+      th.scope = "row";
+      if (r.type === "device") {
+        if (r.note) {
+          // Nothing to send (an engine with no inputs, a device with no stream): its name, and why.
+          th.append(deviceName(r.name, rowDeviceHref(v, r.device)), el("span", "detail", r.note));
+        } else th.append(...deviceHead(r.key, r.name, rowDeviceHref(v, r.device)));
+      } else if (r.type === "group") {
+        const g = r.group;
+        const b = foldButton(r.key, g.name, g.title);
+        if (g.detail) b.append(el("span", "detail", g.detail));
+        if (g.missing) b.append(el("span", "flag", "not seen"));
+        if (g.shared) b.append(el("span", "flag", "≡"));
+        th.append(b);
+        tr.dataset.kind = g.kind;
+      } else {
+        th.append(el("span", "label", r.ch.label));
+        th.title = r.group.kind === "inputs" ? r.ch.label : `${r.group.name} · channel ${r.ch.n}`;
+        th.dataset.row = r.key;
+        rows.set(r.key, r);
+      }
+      tr.append(th);
+      if (r.type !== "channel" && !r.fold) {
+        const td = el("td", "rule");
+        td.colSpan = Math.max(1, width);
+        tr.append(td);
+      } else {
+        for (const c of columns) {
+          const td = el("td");
+          td.dataset.col = c.key;
+          if (c.empty) td.className = "na";
+          else if (r.type !== "channel" || c.fold) {
+            td.className = "sum";
+            td.dataset.rows = r.key;
+          } else if (routable(r.ch.row, c.ch.col)) {
+            const b = el("button", "x");
+            b.type = "button";
+            b.dataset.row = r.key;
+            b.dataset.col = c.key;
+            td.append(b);
+            cells.set(b, { rk: r.key, ck: c.key });
+          } else td.className = "na";
+          tr.append(td);
+        }
+      }
+      tbody.append(tr);
     }
-    c.rows.forEach((row, i) => {
-      text(dl.children[i * 2], row.label);
-      const dd = dl.children[i * 2 + 1];
-      text(dd, row.value);
-      dd.classList.toggle("unknown", row.value.startsWith("unknown"));
-    });
+    for (const c of columns) cols.set(c.key, c);
+    table.replaceChildren(thead, tbody);
   }
 
-  function draw() {
-    if (!network) return;
-    view = buildView(network.snapshots());
-    if (selected !== null && !view.sources.some((s) => s.key === selected && s.stereo && !s.missing)) {
-      selected = null;
-      say("The source chosen is gone.");
+  function updateMatrix(columns, rowList) {
+    for (const [b, { rk, ck }] of cells) {
+      const r = rows.get(rk);
+      const c = cols.get(ck);
+      const route = routeAt(rk, ck);
+      const d = deviceOf(c);
+      attr(b, "data-kind", route ? route.kind : null);
+      attr(b, "aria-pressed", route ? "true" : "false");
+      const usable = d.ready && !d.pending;
+      attr(b, "aria-disabled", usable ? null : "true");
+      const what = cellWords(r, c);
+      const state = route ? `on, ${route.words.toLowerCase()}${route.reason && route.kind !== "playing" ? ` (${route.reason})` : ""}` : "off";
+      attr(b, "aria-label", `${what}: ${state}`);
+      b.title = `${what}\n${route ? `${route.words}${route.reason ? ` · ${route.reason}` : ""}` : "—"}`;
     }
-    keep(ui.sources, sourceEls, view.sources, makeSource, updateSource);
-    keep(ui.players, playerEls, view.players, makePlayer, updatePlayer);
-    keep(ui.clocks, clockEls, view.clocks, makeClock, updateClock);
-    keep(ui.alerts, alertEls, view.alerts, makeAlert, updateAlert);
-    keep(ui.events, eventEls, view.events, makeEvent, updateEvent);
-    ui.emptyAlerts.hidden = view.alertsNote === "";
-    text(ui.emptyAlerts, view.alertsNote);
-    ui.emptyEvents.hidden = view.eventsNote === "";
-    text(ui.emptyEvents, view.eventsNote);
-    ui.emptySources.hidden = view.sources.length > 0;
-    ui.emptyPlayers.hidden = view.players.length > 0;
-    ui.others.hidden = view.others.length === 0;
-    text(
-      ui.others,
-      view.others.length
-        ? `Also found, not Anyway devices: ${view.others.map((o) => o.name).join(", ")}.`
-        : "",
-    );
-    const notes = network.notes();
-    const skipped = [];
-    if (notes.ignored.length) skipped.push(`Not opened, not on the local network: ${notes.ignored.join(", ")}.`);
-    if (notes.notOpened) {
-      skipped.push(
-        `${notes.notOpened} more ${notes.notOpened === 1 ? "device" : "devices"} not opened: the page opens at most ${MAX_PEERS}.`,
-      );
+    // Folded blocks: a dot where any route inside is on.
+    for (const td of ui.matrix.querySelectorAll("td.sum")) {
+      const r = rowList.find((x) => x.key === td.dataset.rows);
+      const c = columns.find((x) => x.key === td.dataset.col);
+      if (!r || !c) continue;
+      const rch = r.type === "channel" ? [r.ch] : (r.fold ?? []);
+      const cch = c.fold ?? [c.ch];
+      td.classList.toggle("on", anyRoute(rch, cch));
     }
-    ui.skipped.hidden = skipped.length === 0;
-    text(ui.skipped, skipped.join(" "));
-    const servedBy = network.peer(network.homeKey);
-    const link = servedBy ? servedBy.link : { state: "connecting" };
-    const words =
-      link.state === "live"
-        ? `Connected to ${engineName(servedBy)}`
-        : link.state === "waiting"
-          ? `Lost the engine that served this page; trying again`
-          : link.state === "closed"
-            ? "Disconnected"
-            : "Connecting";
-    ui.link.dataset.state = link.state;
-    text(ui.linkText, words);
-    drawWires();
+    for (const th of ui.matrix.querySelectorAll("th.device")) {
+      const d = view.receives.find((x) => x.key === th.dataset.engine);
+      if (!d) continue;
+      th.classList.toggle("busy", Boolean(d.pending));
+      th.classList.toggle("lost", !d.reachable);
+      const facts = [d.name];
+      if (!d.reachable) facts.push("not reachable");
+      else if (!d.ready) facts.push("being read");
+      if (d.pending) facts.push(`${d.pending}…`);
+      if (d.error) facts.push(`not done: ${d.error}`);
+      for (const l of d.links) facts.push(`${l.words} ${l.name}: ${l.detail}`);
+      th.title = facts.join("\n");
+    }
   }
 
-  // --- wires: an SVG under the two columns, a path from a source's right
-  // edge to a player's left edge, and a wider see-through path over it to
-  // tap.
-
-  const SVG = "http://www.w3.org/2000/svg";
-
-  function anchor(el, side, box) {
-    const r = el.getBoundingClientRect();
-    return { x: (side === "right" ? r.right : r.left) - box.left, y: r.top + r.height / 2 - box.top };
+  /** A column's engine as the view now has it (the columns are kept while their shape is). */
+  function deviceOf(c) {
+    return view.receives.find((x) => x.key === c.device.key) ?? { ...c.device, reachable: false, ready: false };
   }
 
-  function pathFor(a, b) {
-    const dx = Math.max(24, (b.x - a.x) / 2);
-    return `M${a.x.toFixed(1)},${a.y.toFixed(1)} C${(a.x + dx).toFixed(1)},${a.y.toFixed(1)} ${(b.x - dx).toFixed(1)},${b.y.toFixed(1)} ${b.x.toFixed(1)},${b.y.toFixed(1)}`;
+  /** A cell in words: "Desk PC 1 → Studio Mac Speakers L". */
+  function cellWords(r, c) {
+    const from = r.group.kind === "inputs" ? `${r.ch.label}` : `${r.group.name} ${r.ch.n}`;
+    const to = c.block.kind === "outputs" ? `${c.device.name} ${c.ch.label}` : `${c.block.name} ${c.ch.col.grow ? `new channel ${c.ch.n}` : c.ch.n}`;
+    return `${from} → ${to}`;
   }
 
-  function drawWires() {
-    const box = ui.routing.getBoundingClientRect();
-    ui.wires.setAttribute("width", String(box.width));
-    ui.wires.setAttribute("height", String(box.height));
-    ui.wires.setAttribute("viewBox", `0 0 ${box.width} ${box.height}`);
+  function clickCell(b) {
+    const r = rows.get(b.dataset.row);
+    const c = cols.get(b.dataset.col);
+    if (!r || !c) return;
+    const d = deviceOf(c);
+    const what = cellWords(r, c);
+    if (!d.reachable) return say(`${what}: ${d.name} is not reachable`);
+    if (!d.ready) return say(`${what}: ${d.name} is being read; try again in a moment`);
+    const on = routeAt(r.key, c.key) !== null;
+    if (c.ch.col.kind === "send") {
+      if (on) return say(`${what}: a send channel always carries one input; pick another to change it`);
+      act(what, network.pick(d.key, c.ch.col.sendId, c.ch.col.k, r.ch.row.index));
+      return;
+    }
+    act(what, network.route(d.key, { name: r.ch.row.name, channel: r.ch.row.channel, output: c.ch.col.index }, !on));
+  }
+
+  function act(what, promise, after) {
+    say(`${what} …`);
+    promise
+      .then((r) => say(`${what} · ${typeof r === "string" && r ? r : "done"}`))
+      .catch((err) => say(`${what} · not done: ${refusalText(err && err.message)}`))
+      .finally(() => {
+        if (after) after();
+        queueDraw();
+      });
+    queueDraw();
+  }
+
+  ui.matrix.addEventListener("click", (ev) => {
+    const fold = ev.target.closest("button.fold");
+    if (fold) {
+      toggleFold(fold.dataset.fold);
+      return;
+    }
+    const b = ev.target.closest("button.x");
+    if (b) clickCell(b);
+  });
+
+  // The row and column under the pointer, marked in their headers.
+  let marked = [];
+  ui.matrix.addEventListener("pointerover", (ev) => {
+    for (const m of marked) m.classList.remove("hl");
+    marked = [];
+    const td = ev.target.closest("td, th.ch");
+    if (!td) return;
+    const col = td.dataset.col;
+    const tr = td.closest("tr");
+    const rh = tr && tr.querySelector("th.rh[data-row]");
+    if (rh && td.tagName === "TD") marked.push(rh);
+    if (col) {
+      const h = ui.matrix.querySelector(`th.ch[data-col="${CSS.escape(col)}"]`);
+      if (h) marked.push(h);
+    }
+    for (const m of marked) m.classList.add("hl");
+  });
+  ui.matrix.addEventListener("pointerleave", () => {
+    for (const m of marked) m.classList.remove("hl");
+    marked = [];
+  });
+
+  function toggleFold(key) {
+    if (folded.has(key)) folded.delete(key);
+    else folded.add(key);
+    save();
+    draw();
+    const again = document.querySelector(`button.fold[data-fold="${CSS.escape(key)}"]`);
+    if (again) again.focus();
+  }
+
+  // --- the phone: one select per receive channel
+
+  function optionsFor(v, c) {
+    // `[[group label, [[value, label]]]]`
+    if (c.col.kind === "send") {
+      const d = v.receives.find((x) => x.key === c.col.engine);
+      return [["Inputs", (d ? d.inputs : []).map((i) => [inputRowKey(c.col.engine, i.index), i.name])]];
+    }
+    const out = [];
+    for (const dev of v.sends) {
+      for (const g of dev.groups) {
+        if (g.kind !== "stream") continue;
+        out.push([`${dev.name} · ${g.name}`, g.channels.map((ch) => [ch.key, `${g.name} ${ch.n}`])]);
+      }
+    }
+    return out;
+  }
+
+  function buildLists(v) {
+    rows = new Map();
+    const byRow = new Map();
+    for (const dev of v.sends) for (const g of dev.groups) for (const ch of g.channels) byRow.set(ch.key, { group: g, ch });
+    rows = byRow;
+    // The name of each device opens it: a link the size of a finger.
+    const head = (name, href) => {
+      const h = el("h3");
+      if (href) {
+        const a = el("a", "dev", name);
+        a.href = href;
+        h.append(a);
+      } else h.append(el("span", "", name));
+      return h;
+    };
+    const parts = [el("p", "axis", "Receive")];
+    for (const d of v.receives) {
+      const sec = el("section", "engine-list");
+      sec.dataset.engine = d.key;
+      sec.append(head(d.name, deviceHash("engine", d.key)));
+      if (!d.blocks.length) sec.append(el("p", "empty", d.ready ? "no outputs" : NONE));
+      for (const b of d.blocks) {
+        sec.append(el("p", "block-name", b.name));
+        const dl = el("dl", "picks");
+        for (const c of b.channels) {
+          const dt = el("dt", "", c.col.grow ? "+" : c.label);
+          const dd = el("dd");
+          const sel = el("select");
+          sel.dataset.col = c.key;
+          sel.dataset.engine = d.key;
+          sel.setAttribute("aria-label", `${d.name} ${b.kind === "outputs" ? c.label : `${b.name} ${c.col.grow ? `new channel ${c.n}` : c.n}`}`);
+          if (b.kind === "outputs" || c.col.grow) sel.append(new Option(NONE, ""));
+          for (const [label, opts] of optionsFor(v, c)) {
+            const og = document.createElement("optgroup");
+            og.label = label;
+            for (const [value, t] of opts) og.append(new Option(t, value));
+            sel.append(og);
+          }
+          sel._col = c.col;
+          dd.append(sel);
+          dl.append(dt, dd);
+        }
+        sec.append(dl);
+      }
+      parts.push(sec);
+    }
+    // The Send side: every device, what it sends, or that it sends nothing. Its channels are
+    // picked in the Receive side's lists.
+    parts.push(el("p", "axis", "Send"));
+    for (const dev of v.sends) {
+      const sec = el("section", "send-list");
+      sec.dataset.device = dev.key;
+      sec.append(head(dev.name, rowDeviceHref(v, dev.key)));
+      if (dev.note) sec.append(el("p", "empty", dev.note));
+      for (const g of dev.groups) {
+        const line = el("p", "send-line");
+        line.title = g.title;
+        line.append(el("span", g.kind === "inputs" ? "name mute" : "name", g.name));
+        const detail = g.detail || `${g.channels.length} ch`;
+        line.append(el("span", "detail", detail));
+        if (g.missing) line.append(el("span", "flag", "not seen"));
+        if (g.shared) line.append(el("span", "flag", "≡"));
+        sec.append(line);
+      }
+      parts.push(sec);
+    }
+    ui.lists.replaceChildren(...parts);
+  }
+
+  function currentRow(colKey) {
+    for (const [rk, m] of view.routes) if (m.has(colKey)) return rk;
+    return "";
+  }
+
+  function updateLists() {
+    for (const sel of ui.lists.querySelectorAll("select")) {
+      const d = view.receives.find((x) => x.key === sel.dataset.engine);
+      const rk = currentRow(sel.dataset.col);
+      if (document.activeElement !== sel) sel.value = rk;
+      const r = rk ? routeAt(rk, sel.dataset.col) : null;
+      attr(sel, "data-kind", r ? r.kind : null);
+      sel.disabled = !d || !d.ready || Boolean(d.pending);
+    }
+  }
+
+  ui.lists.addEventListener("change", (ev) => {
+    const sel = ev.target.closest("select");
+    if (!sel) return;
+    const col = sel._col;
+    const d = view.receives.find((x) => x.key === col.engine);
+    // Whatever happens, the picker then shows what the engine keeps, not what was picked.
+    const done = () => sel.blur();
+    if (!d || !d.ready) {
+      say(`${sel.getAttribute("aria-label")}: the engine cannot be changed now`);
+      done();
+      return;
+    }
+    const was = currentRow(sel.dataset.col);
+    const label = sel.getAttribute("aria-label");
+    if (col.kind === "send") {
+      const r = rows.get(sel.value);
+      if (!r) return done();
+      act(`${r.ch.label} → ${label}`, network.pick(d.key, col.sendId, col.k, r.ch.row.index), done);
+      return;
+    }
+    if (sel.value === "") {
+      const r = rows.get(was);
+      if (!r) return done();
+      act(`${label} off`, network.route(d.key, { name: r.ch.row.name, channel: r.ch.row.channel, output: col.index }, false), done);
+      return;
+    }
+    const r = rows.get(sel.value);
+    if (!r) return done();
+    act(`${r.group.name} ${r.ch.n} → ${label}`, network.route(d.key, { name: r.ch.row.name, channel: r.ch.row.channel, output: col.index }, true), done);
+  });
+
+
+  // --- clocks: one row each, details on demand
+
+  function drawClocks(v) {
+    const body = ui.clocks.tBodies[0];
     const parts = [];
-    for (const w of view.wires) {
-      const s = sourceEls.get(w.from);
-      const p = playerEls.get(w.to);
-      if (!s || !p) continue;
-      const d = pathFor(anchor(s.querySelector(".card"), "right", box), anchor(p.querySelector(".card"), "left", box));
-      const line = document.createElementNS(SVG, "path");
-      line.setAttribute("d", d);
-      line.setAttribute("class", `wire ${w.kind}${w.ambiguous ? " ambiguous" : ""}`);
-      line.dataset.player = w.to;
-      const hit = document.createElementNS(SVG, "path");
-      hit.setAttribute("d", d);
-      hit.setAttribute("class", "wire-hit");
-      hit.dataset.player = w.to;
-      hit.dataset.name = w.name;
-      hit.addEventListener("click", () => askDisconnect(w.to, w.name));
-      parts.push(line, hit);
+    for (const c of v.clocks) {
+      const tr = el("tr", "clock");
+      const name = el("th", "name");
+      name.scope = "row";
+      const link = el("a", "dev", c.name);
+      link.href = c.key.startsWith("clock:") ? deviceHash("clock", c.key.slice(6)) : deviceHash("engine", c.key);
+      name.append(link);
+      const role = el("td", "role");
+      if (c.settable) {
+        const sel = el("select");
+        sel.setAttribute("aria-label", `${c.name} clock role`);
+        for (const [value, t] of [["auto", "Auto"], ["primary", "Primary"], ["backup", "Backup"]]) sel.append(new Option(t, value));
+        sel.value = c.role;
+        sel.dataset.key = c.key;
+        role.append(sel);
+      } else role.textContent = NONE;
+      const s = c.summary ?? { state: NONE, offset: NONE, rank: c.rows.find((r) => r.label === "Rank")?.value ?? NONE, warning: "" };
+      const state = el("td", "state", s.state);
+      if (s.state === "Idle") state.title = `Idle: ${CLOCK_IDLE}`;
+      if (s.warning) {
+        const w = el("span", "warn", " !");
+        w.title = s.warning;
+        state.append(w);
+      }
+      const more = el("td", "more");
+      const b = el("button", "expand", opened.has(c.key) ? "−" : "+");
+      b.type = "button";
+      b.dataset.key = c.key;
+      b.setAttribute("aria-expanded", opened.has(c.key) ? "true" : "false");
+      b.setAttribute("aria-label", `${c.name} clock details`);
+      more.append(b);
+      tr.append(name, role, state, el("td", "num", s.offset), el("td", "num", s.rank), more);
+      parts.push(tr);
+      if (opened.has(c.key)) {
+        const dtr = el("tr", "details");
+        const td = el("td");
+        td.colSpan = 6;
+        const dl = el("dl");
+        for (const row of c.rows) {
+          const dd = el("dd", "", shown(row.value));
+          if (shown(row.value) !== row.value) dd.title = row.value;
+          dl.append(el("dt", "", row.label), dd);
+        }
+        td.append(dl);
+        dtr.append(td);
+        parts.push(dtr);
+      }
     }
-    if (drag && drag.moved) {
-      const line = document.createElementNS(SVG, "path");
-      const a = anchor(drag.li.querySelector(".card"), "right", box);
-      line.setAttribute("d", pathFor(a, { x: drag.x - box.left, y: drag.y - box.top }));
-      line.setAttribute("class", "wire dragging");
-      parts.push(line);
+    // A select being used is not replaced under the person.
+    const active = document.activeElement;
+    if (active && active.tagName === "SELECT" && body.contains(active)) return;
+    const focusKey = active && active.classList && active.classList.contains("expand") ? active.dataset.key : null;
+    body.replaceChildren(...parts);
+    if (focusKey) {
+      const again = body.querySelector(`button.expand[data-key="${CSS.escape(focusKey)}"]`);
+      if (again) again.focus();
     }
-    ui.wires.replaceChildren(...parts);
   }
 
-  // --- taps
-
-  function sourceName(key) {
-    const s = view.sources.find((q) => q.key === key);
-    return s ? s.name : "";
-  }
-
-  function tapSource(key) {
-    if (selected === key) {
-      selected = null;
-      say("Nothing chosen.");
-    } else {
-      selected = key;
-      say(`${sourceName(key)} chosen: now tap the player that should play it, or press Escape.`);
-    }
+  ui.clocks.addEventListener("click", (ev) => {
+    const b = ev.target.closest("button.expand");
+    if (!b) return;
+    if (opened.has(b.dataset.key)) opened.delete(b.dataset.key);
+    else opened.add(b.dataset.key);
     draw();
-  }
+  });
 
-  function tapPlayer(key) {
-    const p = view.players.find((q) => q.key === key);
-    if (!p) return;
-    if (!p.canPlay) {
-      say(`${p.name} cannot play a source now: ${p.status.reason}.`);
-      return;
-    }
-    if (selected === null) {
-      say("Tap a source first, then this player.");
-      return;
-    }
-    const name = sourceName(selected);
-    selected = null;
-    connect(p, name);
-  }
-
-  function connect(p, name) {
-    say(`Connecting ${name} to ${p.name}…`);
+  ui.clocks.addEventListener("change", (ev) => {
+    const sel = ev.target.closest("select");
+    if (!sel) return;
+    const c = view.clocks.find((x) => x.key === sel.dataset.key);
+    const name = c ? c.name : "";
+    say(`${name} clock role …`);
     network
-      .connect(p.key, name)
-      .then(() => say(`${p.name} now plays ${name}.`))
-      .catch((err) => say(`${p.name} could not be connected: ${refusalText(err && err.message)}.`));
+      .setClockRole(sel.dataset.key, sel.value)
+      .then(() => say(`${name} clock role · done`))
+      .catch((err) => say(`${name} clock role · not done: ${refusalText(err && err.message)}`))
+      .finally(() => {
+        sel.blur();
+        draw();
+      });
+  });
+
+  // --- alerts and events
+
+  function alertItem(a, ended) {
+    const li = el("li", "alert");
+    li.dataset.level = a.level;
+    const when = ended ? `${formatHeard(a.since)}–${formatHeard(a.ended)}` : formatHeard(a.since);
+    li.append(el("span", "level", a.level.toUpperCase()), el("span", "who", `${a.engine} · ${a.about}`), el("span", "what", a.text), el("span", "when", when));
+    if (ended) li.title = `ended ${formatHeard(a.ended)}`;
+    return li;
+  }
+
+  /** The engines whose alerts were read now (their engineId): only theirs can be resolved. */
+  function alertsRead() {
+    const out = new Set();
+    for (const p of network.snapshots()) if (p.isAnyway && p.reachable && Array.isArray(p.alerts)) out.add(engineId(p));
+    return out;
+  }
+
+  function drawAlerts(v) {
+    observeAlerts(book, v.alerts, alertsRead(), Date.now());
+    keep("anyway-route-alerts", saveAlertBook(book));
+    const s = alertSections(book, v.alerts);
+    ui.alerts.replaceChildren(...s.standing.map((a) => alertItem(a, false)));
+    ui.alertsResolved.replaceChildren(...s.resolved.map((a) => alertItem(a, true)));
+    ui.alertsAckedList.replaceChildren(...s.acknowledged.map((a) => alertItem(a, false)));
+    const any = s.standing.length + s.resolved.length + s.acknowledged.length > 0;
+    // A note (an engine that does not report alerts) is said whatever is listed.
+    const note = v.alertsNote && v.alertsNote !== NONE ? v.alertsNote : any ? "" : NONE;
+    ui.emptyAlerts.hidden = note === "";
+    text(ui.emptyAlerts, note);
+    ui.alertsClear.hidden = s.standing.length + s.resolved.length === 0;
+    ui.alertsAcked.hidden = s.acknowledged.length === 0;
+    text(ui.alertsAcked, `${s.acknowledged.length} acknowledged ${ackedOpen ? "−" : "+"}`);
+    attr(ui.alertsAcked, "aria-expanded", ackedOpen ? "true" : "false");
+    ui.alertsAckedList.hidden = !ackedOpen || s.acknowledged.length === 0;
+    ui.alertsTools.hidden = ui.alertsClear.hidden && ui.alertsAcked.hidden;
+  }
+
+  ui.alertsClear.addEventListener("click", () => {
+    const ask = clearAlerts(book, view ? view.alerts : []);
+    keep("anyway-route-alerts", saveAlertBook(book));
     draw();
-  }
-
-  function askDisconnect(playerKey, name) {
-    const p = view.players.find((q) => q.key === playerKey);
-    if (!p) return;
-    ask(playerKey, `Disconnect ${name} from ${p.name}? It stops playing.`, "Disconnect", () => {
-      say(`Disconnecting ${name} from ${p.name}…`);
-      network
-        .disconnect(p.key, name)
-        .then(() => say(`${p.name} no longer plays ${name}.`))
-        .catch((err) => say(`Not disconnected: ${refusalText(err && err.message)}.`));
+    if (!ask.length) {
+      say("Alerts cleared");
+      return;
+    }
+    // Acknowledged on the engines that keep them, for every controller. One whose text changed
+    // meanwhile is refused (out of range): it stays standing, as it should.
+    const asked = Promise.allSettled(ask.map((a) => network.acknowledgeAlert(a.engineKey, a.seq, a.text))).then((all) => {
+      // An engine without the call (BadMethod): this browser keeps those, as for any such engine.
+      const missing = new Set(ask.filter((_, i) => all[i].status === "rejected" && memberMissing(all[i].reason && all[i].reason.message)).map((a) => a.engineKey));
+      if (missing.size) {
+        clearAlerts(book, (view ? view.alerts : []).filter((a) => missing.has(a.engineKey)).map((a) => ({ ...a, engineKeeps: false })));
+        keep("anyway-route-alerts", saveAlertBook(book));
+      }
+      const refused = all.filter(
+        (r) => r.status === "rejected" && !/ParameterOutOfRange/.test(String(r.reason && r.reason.message)) && !memberMissing(r.reason && r.reason.message),
+      );
+      if (refused.length) throw refused[0].reason;
     });
-  }
+    act("Alerts cleared", asked);
+  });
+  ui.alertsAcked.addEventListener("click", () => {
+    ackedOpen = !ackedOpen;
+    draw();
+  });
 
-  // The person's choice: the page removes no subscription by itself that it did not plan to.
-  function askRemoveOrphans(playerKey) {
-    const p = view.players.find((q) => q.key === playerKey);
-    if (!p || p.orphans.length === 0) return;
-    const ids = [...p.orphans];
-    const what = ids.length === 1 ? "the subscription" : `the ${ids.length} subscriptions`;
-    const question = `Remove ${what} on ${p.name} that play on no output? They play nothing now; another controller may have made them and be about to give them outputs.`;
-    ask(playerKey, question, "Remove", () => {
-      say(`Removing ${what} on ${p.name} that play on no output…`);
-      network
-        .removeOrphans(p.key, ids)
-        .then(() => say(`Removed from ${p.name}.`))
-        .catch((err) => say(`Not removed: ${refusalText(err && err.message)}.`));
+  function drawEvents(v) {
+    const parts = v.events.map((e) => {
+      const li = el("li", "event");
+      li.append(el("span", "when", formatHeard(e.time)), el("span", "what", `${e.engine}: ${e.text}`), el("span", "who", e.source || ""));
+      return li;
     });
+    ui.events.replaceChildren(...parts);
+    text(ui.eventsCount, v.events.length ? String(v.events.length) : "");
+    ui.emptyEvents.hidden = v.eventsNote === "";
+    text(ui.emptyEvents, v.eventsNote);
+    ui.eventsTools.hidden = v.events.length === 0;
   }
 
-  function ask(playerKey, question, yes, go) {
+  ui.eventsClear.addEventListener("click", () => {
+    const engines = network.snapshots().filter((p) => p.isAnyway);
+    cutoffs = clearEvents(engines, cutoffs);
+    keep("anyway-route-events-cleared", JSON.stringify(cutoffs));
+    draw();
+    // Cleared on the engines that keep a cutoff, for every controller; the log is kept.
+    const kept = engines.filter((p) => p.reachable && engineKeepsEvents(p));
+    if (!kept.length) {
+      say("Events cleared");
+      return;
+    }
+    const asked = Promise.allSettled(kept.map((p) => network.clearEngineEvents(p.key))).then((all) => {
+      // An engine without the call (BadMethod): this browser keeps its cutoff.
+      const missing = new Set(kept.filter((_, i) => all[i].status === "rejected" && memberMissing(all[i].reason && all[i].reason.message)).map((p) => p.key));
+      if (missing.size) {
+        cutoffs = clearEvents(
+          network.snapshots().filter((p) => missing.has(p.key)),
+          cutoffs,
+        );
+        keep("anyway-route-events-cleared", JSON.stringify(cutoffs));
+      }
+      const refused = all.filter((r) => r.status === "rejected" && !memberMissing(r.reason && r.reason.message));
+      if (refused.length) throw refused[0].reason;
+    });
+    act("Events cleared", asked);
+  });
+
+  function drawOrphans(v) {
+    const parts = [];
+    for (const d of v.receives) {
+      if (!d.orphans.length || !d.reachable) continue;
+      const li = el("li");
+      const b = el("button", "small", "Remove");
+      b.type = "button";
+      b.dataset.engine = d.key;
+      b.setAttribute("aria-label", `Remove the ${plural(d.orphans.length, "subscription", "subscriptions")} on ${d.name} that play on no output`);
+      li.append(el("span", "", `${d.name} · ${plural(d.orphans.length, "subscription", "subscriptions")} on no output`), b);
+      parts.push(li);
+    }
+    // The Remove button a person is on keeps the focus across the redraw.
+    const active = document.activeElement;
+    const focusKey = active && ui.orphans.contains(active) ? active.dataset.engine : null;
+    ui.orphans.replaceChildren(...parts);
+    ui.orphans.hidden = parts.length === 0;
+    if (focusKey) {
+      const again = [...ui.orphans.querySelectorAll("button")].find((x) => x.dataset.engine === focusKey);
+      if (again) again.focus();
+    }
+  }
+
+  ui.orphans.addEventListener("click", (ev) => {
+    const b = ev.target.closest("button");
+    if (!b) return;
+    const d = view.receives.find((x) => x.key === b.dataset.engine);
+    if (!d || !d.orphans.length) return;
+    const ids = [...d.orphans];
+    const what = plural(ids.length, "subscription", "subscriptions");
+    ask(
+      `Remove the ${what} on ${d.name} that play on no output? Another controller may have made them and be about to give them outputs.`,
+      () => act(`${d.name}: remove ${what} on no output`, network.removeOrphans(d.key, ids)),
+    );
+  });
+
+  /** A question before something that interrupts audio; `yes` names the button that goes on. */
+  function ask(question, go, yes = "Remove", no = () => {}) {
     const dialog = ui.dialog;
     if (dialog && typeof dialog.showModal === "function") {
       text(ui.dialogText, question);
-      text(dialog.querySelector("button[value=remove]"), yes);
+      text(ui.dialogYes, yes);
       dialog.returnValue = "";
       dialog.onclose = () => {
         dialog.onclose = null;
         if (dialog.returnValue === "remove") go();
-        const back = playerEls.get(playerKey);
-        if (back) back.querySelector(".card").focus();
+        else no();
       };
       dialog.showModal();
     } else if (window.confirm(question)) go();
+    else no();
   }
 
-  // --- dragging, with a mouse (a finger taps: dragging would fight scrolling)
+  // --- a device opened (#device=...): the same grid and type as the page
 
-  function startDrag(ev, li) {
-    if (ev.pointerType !== "mouse" || ev.button !== 0) return;
-    const button = li.querySelector(".card");
-    if (button.disabled) return;
-    drag = { li, id: ev.pointerId, x0: ev.clientX, y0: ev.clientY, x: ev.clientX, y: ev.clientY, moved: false };
-    button.setPointerCapture(ev.pointerId);
-    button.addEventListener("pointermove", moveDrag);
-    button.addEventListener("pointerup", endDrag);
-    button.addEventListener("pointercancel", cancelDrag);
+  let shownDetail = "";
+
+  /** A titled block of the page's grid, its body the nodes given. */
+  function block(title, ...body) {
+    const sec = el("section", "block");
+    sec.append(el("h2", "", title));
+    const b = el("div", "body");
+    b.append(...body);
+    sec.append(b);
+    return sec;
   }
 
-  function moveDrag(ev) {
-    if (!drag || ev.pointerId !== drag.id) return;
-    drag.x = ev.clientX;
-    drag.y = ev.clientY;
-    if (!drag.moved && Math.hypot(drag.x - drag.x0, drag.y - drag.y0) > 8) {
-      drag.moved = true;
-      ui.routing.classList.add("dragging");
+  /** A list of facts, `[{label, value, href?, node?, problem?}]`. */
+  function facts(rows) {
+    const dl = el("dl", "facts");
+    for (const r of rows) {
+      const dd = el("dd", r.problem ? "problem" : "");
+      if (r.node) dd.append(r.node);
+      else if (r.href) {
+        const a = el("a", "", r.value);
+        a.href = r.href;
+        a.dataset.focus = `link-${r.label}`;
+        dd.append(a);
+      } else {
+        dd.textContent = shown(r.value);
+        if (shown(r.value) !== r.value) dd.title = r.value;
+      }
+      dl.append(el("dt", "", r.label), dd);
     }
-    if (drag.moved) drawWires();
+    return dl;
   }
 
-  function stopDrag(button) {
-    button.removeEventListener("pointermove", moveDrag);
-    button.removeEventListener("pointerup", endDrag);
-    button.removeEventListener("pointercancel", cancelDrag);
-    ui.routing.classList.remove("dragging");
+  /** A table: `head` the column titles ("#" before one makes it a number), `rows` arrays of cells. */
+  function grid(label, head, rows) {
+    const wrap = el("div", "device-table");
+    const t = el("table", "grid");
+    t.setAttribute("aria-label", label);
+    const tr = el("tr");
+    for (const h of head) {
+      const th = el("th", h.startsWith("#") ? "num" : "", h.replace(/^#/, ""));
+      th.scope = "col";
+      tr.append(th);
+    }
+    const thead = el("thead");
+    thead.append(tr);
+    const tbody = el("tbody");
+    for (const r of rows) {
+      const row = el("tr");
+      r.forEach((c, i) => {
+        const td = el("td", head[i].startsWith("#") ? "num" : "");
+        if (c instanceof Node) td.append(c);
+        else if (c && typeof c === "object") {
+          td.textContent = c.text;
+          if (c.problem) td.classList.add("problem");
+          if (c.title) td.title = c.title;
+          if (c.wrap) td.classList.add("wrap");
+        } else td.textContent = c ?? NONE;
+        row.append(td);
+      });
+      tbody.append(row);
+    }
+    t.append(thead, tbody);
+    wrap.append(t);
+    return wrap;
   }
 
-  function endDrag(ev) {
-    if (!drag || ev.pointerId !== drag.id) return;
-    const d = drag;
-    drag = null;
-    const button = d.li.querySelector(".card");
-    stopDrag(button);
-    if (!d.moved) return;
-    // The click that follows a drag is not a tap.
-    suppressClick = true;
-    setTimeout(() => {
-      suppressClick = false;
-    }, 0);
-    const under = document.elementFromPoint(ev.clientX, ev.clientY);
-    const target = under && under.closest(".player");
-    const p = target && view.players.find((q) => q.key === target.dataset.key);
-    if (p && p.canPlay) connect(p, sourceName(d.li.dataset.key));
-    drawWires();
+  /** A text field that applies on Enter or when left; Escape puts back what the engine has. */
+  function field(value, label, edit, data, disabledWhy) {
+    const i = el("input", "edit");
+    i.type = "text";
+    i.value = value;
+    i.dataset.was = value;
+    i.dataset.edit = edit;
+    Object.assign(i.dataset, data);
+    i.setAttribute("aria-label", label);
+    i.spellcheck = false;
+    if (disabledWhy) {
+      i.disabled = true;
+      i.title = disabledWhy;
+    }
+    return i;
   }
 
-  function cancelDrag(ev) {
-    if (!drag || ev.pointerId !== drag.id) return;
-    stopDrag(drag.li.querySelector(".card"));
-    drag = null;
-    drawWires();
+  function checkbox(on, label, edit, data, disabledWhy) {
+    const c = el("input");
+    c.type = "checkbox";
+    c.checked = on;
+    c.dataset.edit = edit;
+    Object.assign(c.dataset, data);
+    c.setAttribute("aria-label", label);
+    if (disabledWhy) {
+      c.disabled = true;
+      c.title = disabledWhy;
+    }
+    return c;
   }
 
-  document.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape" && selected !== null && !(ui.dialog && ui.dialog.open)) {
-      selected = null;
-      say("Nothing chosen.");
+  const WHY = {
+    "not reachable": "the page cannot reach this engine now",
+    "being read": "this engine is being read",
+    pinned: "pinned: its patch file decides, and changes are refused",
+    locked: "locked by another controller",
+    viewer: "your access is viewer: changes need an operator",
+    "needs admin": "your access is operator: this needs an admin",
+  };
+
+  function engineView(d) {
+    const op = d.canOperate ? "" : WHY[d.why] ?? d.why;
+    const admin = d.canAdminister ? "" : WHY[d.adminWhy] ?? d.adminWhy;
+    const parts = [];
+    const head = [{ label: "Name", node: field(d.name, "Engine name", "name", {}, admin) }, ...d.facts];
+    const state = head.find((f) => f.label === "State");
+    if (state && d.fault) state.problem = true;
+    const intro = [facts(head)];
+    if (d.why) intro.unshift(el("p", "quiet", `Read only · ${d.why}`));
+    parts.push(block("Device", ...intro));
+
+    const sendRows = d.sends.map((x) => {
+      const ch = el("select");
+      ch.dataset.edit = "send-ch";
+      ch.dataset.id = String(x.id);
+      ch.dataset.was = String(x.channels);
+      ch.setAttribute("aria-label", `${x.name} channels`);
+      for (let n = 1; n <= SEND_MAX_CHANNELS; n++) ch.append(new Option(String(n), String(n)));
+      ch.value = String(x.channels);
+      if (op) {
+        ch.disabled = true;
+        ch.title = op;
+      }
+      const addr = el("span", "");
+      addr.append(el("span", "", x.destination), document.createTextNode(" "));
+      const again = el("button", "text", "New");
+      again.type = "button";
+      again.dataset.edit = "repick";
+      again.dataset.id = String(x.id);
+      again.dataset.name = x.name;
+      again.setAttribute("aria-label", `New address for ${x.name}`);
+      if (op) {
+        again.disabled = true;
+        again.title = op;
+      }
+      addr.append(again);
+      return [
+        field(x.name, `${x.name} name`, "send-name", { id: String(x.id) }, admin),
+        ch,
+        addr,
+        checkbox(x.on, `${x.name} on`, "send-on", { id: String(x.id), name: x.name }, op),
+        { text: x.words, problem: x.problem },
+      ];
+    });
+    parts.push(block("Sends", d.sends.length ? grid("Sends", ["Name", "#Ch", "Address", "On", "State"], sendRows) : el("p", "empty", NONE)));
+
+    // The second path (ST 2022-7): its address and Remove, or a field to give one.
+    const path2 = (x) => {
+      if (x.path2) {
+        const cell = el("span", x.path2.problem ? "problem" : "");
+        cell.append(el("span", "", x.path2.destination), document.createTextNode(" "));
+        if (x.path2.words) cell.title = x.path2.words;
+        const rm = el("button", "text", "Remove");
+        rm.type = "button";
+        rm.dataset.edit = "path2-remove";
+        rm.dataset.id = String(x.id);
+        rm.dataset.name = x.name;
+        rm.setAttribute("aria-label", `Remove the second path of ${x.name}`);
+        if (op) {
+          rm.disabled = true;
+          rm.title = op;
+        }
+        cell.append(rm);
+        return cell;
+      }
+      const f = field("", `${x.name} second path`, "path2", { id: String(x.id), name: x.name, set: x.inSet ? "1" : "" }, op);
+      f.placeholder = NONE;
+      if (!op) f.title = "a second path (ST 2022-7): its address, a.b.c.d:port";
+      return f;
+    };
+    const recRows = d.receives.map((x) => [
+      x.name,
+      field(x.label, `${x.name} label`, "sub-label", { id: String(x.id) }, admin),
+      { text: x.outputs, wrap: true },
+      path2(x),
+      { text: x.delay },
+      checkbox(x.on, `${x.name} on`, "sub-on", { id: String(x.id), name: x.name }, op),
+      { text: x.words, problem: x.problem },
+    ]);
+    parts.push(
+      block(
+        "Receives",
+        d.receives.length ? grid("Receives", ["Stream", "Label", "Outputs", "Path 2", "#Delay", "On", "State"], recRows) : el("p", "empty", NONE),
+      ),
+    );
+
+    // A channel's name: an admin's (SetPortName), kept in the engine's patch.
+    const ports = (list, dir) =>
+      list.length
+        ? facts(
+            list.map((x) => ({
+              label: String(x.index),
+              node: field(x.name, `${dir === "out" ? "Output" : "Input"} ${x.index} name`, "port-name", { id: String(x.index), dir }, admin),
+            })),
+          )
+        : el("p", "empty", NONE);
+    parts.push(block("Inputs", ports(d.inputs, "in")));
+    parts.push(block("Outputs", ports(d.outputs, "out")));
+
+    const role = el("select");
+    role.dataset.edit = "clock-role";
+    role.setAttribute("aria-label", `${d.name} clock role`);
+    for (const [value, t] of [["auto", "Auto"], ["primary", "Primary"], ["backup", "Backup"]]) role.append(new Option(t, value));
+    role.value = d.clock.role;
+    if (!d.clock.settable) {
+      role.disabled = true;
+      role.title = admin || "this engine's clock is not read yet";
+    }
+    parts.push(block("Clock", facts([{ label: "Role", node: role }, ...d.clock.rows])));
+
+    const hist = el("ul", "events");
+    hist.setAttribute("aria-label", "History, newest first");
+    for (const h of d.history) {
+      const li = el("li", "event");
+      li.append(el("span", "when", formatHeard(h.time)), el("span", "what", `${h.about}: ${h.text}`), el("span", "who", h.who));
+      hist.append(li);
+    }
+    parts.push(block("History", d.history.length ? hist : el("p", "empty", NONE)));
+    return parts;
+  }
+
+  function hostView(d) {
+    const rows = d.streams.map((x) => [x.name, String(x.channels), x.format, x.destination, x.seenBy]);
+    return [
+      block("Device", el("p", "quiet", "Read only · not an Anyway engine"), facts(d.facts)),
+      block("Streams", rows.length ? grid("Streams", ["Name", "#Ch", "Format", "Destination", "Seen by"], rows) : el("p", "empty", NONE)),
+    ];
+  }
+
+  function clockView(v, identity) {
+    const c = v.clocks.find((x) => x.key === `clock:${identity}`);
+    const follow = network
+      .snapshots()
+      .filter((p) => p.isAnyway && p.reachable && p.clock && p.clock.role === 2 && p.clock.leader.identity === identity)
+      .map((p) => (p.identity && p.identity.name) || p.key);
+    return [
+      block(
+        "Clock",
+        el("p", "quiet", "Read only · not an Anyway engine"),
+        facts([{ label: "Identity", value: identity }, ...(c ? c.rows : []), { label: "Followed by", value: follow.join(", ") || NONE }]),
+      ),
+    ];
+  }
+
+  /** The device the address opens, drawn in place of the page; false when none is open. */
+  function drawDevice(v) {
+    const route = deviceRoute(location.hash);
+    const key = route && route.kind === "engine" ? route.id : "";
+    network.showDetail(key);
+    const routeKey = route ? `${route.kind}:${route.id}` : "";
+    const moved = routeKey !== shownDetail;
+    shownDetail = routeKey;
+    ui.overview.hidden = Boolean(route);
+    ui.device.hidden = !route;
+    if (!route) {
+      if (ui.device.firstChild) ui.device.replaceChildren();
+      return;
+    }
+    // A field being edited is not replaced under the person.
+    const active = document.activeElement;
+    if (moved && active && ui.device.contains(active)) active.blur();
+    else if (active && ui.device.contains(active) && active.tagName === "INPUT" && active.type === "text") return;
+    let name = route.id;
+    let parts;
+    if (route.kind === "engine") {
+      const d = engineDetail(network.snapshots(), route.id);
+      parts = d ? engineView(d) : [block("Device", el("p", "empty", "Not found"))];
+      if (d) name = d.name;
+    } else if (route.kind === "host") {
+      const d = hostDetail(network.snapshots(), route.id);
+      parts = hostView(d);
+      name = d.name;
+    } else {
+      parts = clockView(v, route.id);
+      name = `Clock ${route.id}`;
+    }
+    const crumb = el("p", "crumb");
+    const back = el("a", "", "Routing");
+    back.href = "#";
+    back.dataset.focus = "crumb";
+    crumb.append(back, document.createTextNode(` / ${name}`));
+    const focusOf = (x) => (x.dataset.edit ?? x.dataset.focus ?? "") + (x.dataset.id ?? "");
+    const focusKey = !moved && active && ui.device.contains(active) ? focusOf(active) : "";
+    ui.device.replaceChildren(crumb, ...parts);
+    // Each edit acts on the engine drawn, whatever the address says by the time it is made.
+    ui.device.dataset.engine = key;
+    if (focusKey) {
+      const again = [...ui.device.querySelectorAll("[data-edit], [data-focus]")].find((x) => focusOf(x) === focusKey);
+      if (again) again.focus();
+    }
+  }
+
+  /** The engine the device view was drawn for, or "". */
+  const openEngine = () => ui.device.dataset.engine ?? "";
+
+  function deviceEdit(t) {
+    const key = openEngine();
+    if (!key) return;
+    const id = Number(t.dataset.id);
+    const d = engineDetail(network.snapshots(), key);
+    if (!d) return;
+    const done = () => {
+      t.blur();
       draw();
+    };
+    switch (t.dataset.edit) {
+      case "name": {
+        if (t.value === t.dataset.was) return;
+        act(`${d.name} renamed`, network.renameEngine(key, t.value), done);
+        return;
+      }
+      case "send-name": {
+        if (t.value === t.dataset.was) return;
+        // A send's name is its stream's name, by which subscriptions find it.
+        const name = t.value;
+        ask(
+          `Rename ${t.dataset.was} to ${name}? What receives it by name goes silent until pointed at the new name.`,
+          () => act(`${t.dataset.was} renamed`, network.edit(key, (p) => sendNamePlan(p, id, name), "renaming a send"), done),
+          "Rename",
+          () => {
+            t.value = t.dataset.was;
+            t.blur();
+          },
+        );
+        return;
+      }
+      case "sub-label": {
+        if (t.value === t.dataset.was) return;
+        const sub = d.receives.find((x) => x.id === id);
+        act(`${sub ? sub.name : "subscription"} label`, network.edit(key, (p) => subLabelPlan(p, id, t.value), "a label"), done);
+        return;
+      }
+      case "send-ch": {
+        const n = Number(t.value);
+        const was = Number(t.dataset.was);
+        const s = d.sends.find((x) => x.id === id);
+        const go = () => act(`${s ? s.name : "send"}: ${n} ch`, network.edit(key, (p) => sendChannelsPlan(p, id, n), "channels"), done);
+        const keepIt = () => {
+          t.value = t.dataset.was;
+          t.blur();
+        };
+        // Any new count changes the stream's format: receivers join it again.
+        if (n < was) {
+          const which = n + 1 === was ? `channel ${was}` : `channels ${n + 1} to ${was}`;
+          ask(`Drop ${which} of ${s ? s.name : "this send"}? What receives ${n + 1 === was ? "it" : "them"} goes silent.`, go, "Drop", keepIt);
+        } else {
+          ask(`Give ${s ? s.name : "this send"} ${n} channels? What receives it drops out briefly while it joins again.`, go, "Change", keepIt);
+        }
+        return;
+      }
+      case "send-on":
+      case "sub-on": {
+        const on = t.checked;
+        const what = `${t.dataset.name} ${on ? "on" : "off"}`;
+        const go = () => act(what, network.edit(key, (p) => enablePlan(p, id, on), what), done);
+        if (on) go();
+        else {
+          const q =
+            t.dataset.edit === "send-on"
+              ? `Turn ${t.dataset.name} off? Everything that receives it goes silent.`
+              : `Turn ${t.dataset.name} off? Its outputs go silent.`;
+          ask(q, go, "Turn off", () => {
+            t.checked = true;
+            t.blur();
+          });
+        }
+        return;
+      }
+      case "clock-role": {
+        act(`${d.name} clock role`, network.setClockRole(key, t.value), done);
+        return;
+      }
+      case "port-name": {
+        if (t.value === t.dataset.was) return;
+        const output = t.dataset.dir === "out";
+        act(`${output ? "Output" : "Input"} ${id} renamed`, network.renamePort(key, output, id, t.value), done);
+        return;
+      }
+      case "path2": {
+        const address = t.value.trim();
+        if (!address) return;
+        const name = t.dataset.name;
+        const keepIt = () => {
+          t.value = "";
+          t.blur();
+        };
+        // A second path joins the stream again (a fade); one in no set is made again.
+        const q = t.dataset.set
+          ? `Add a second path for ${name} at ${address}? It joins the stream again: a short fade.`
+          : `Add a second path for ${name} at ${address}? It is made again to take one: its outputs drop out briefly.`;
+        ask(
+          q,
+          () => act(`${name}: second path`, network.edit(key, (p) => secondPathPlan(p, id, address), "a second path"), done),
+          "Add",
+          keepIt,
+        );
+        return;
+      }
+      default:
+    }
+  }
+
+  ui.device.addEventListener("change", (ev) => {
+    const t = ev.target.closest("[data-edit]");
+    if (t && t.tagName !== "BUTTON") deviceEdit(t);
+  });
+  ui.device.addEventListener("keydown", (ev) => {
+    const t = ev.target;
+    if (!(t instanceof HTMLInputElement) || t.type !== "text") return;
+    if (ev.key === "Enter") t.blur();
+    else if (ev.key === "Escape") {
+      t.value = t.dataset.was;
+      t.blur();
     }
   });
+  ui.device.addEventListener("click", (ev) => {
+    const rm = ev.target.closest("button[data-edit='path2-remove']");
+    if (rm) {
+      const key = openEngine();
+      const id = Number(rm.dataset.id);
+      ask(
+        `Remove the second path of ${rm.dataset.name}? It joins the stream again on one path: a short fade.`,
+        () => act(`${rm.dataset.name}: second path removed`, network.edit(key, (p) => removePathPlan(p, id), "removing a second path"), () => draw()),
+        "Remove",
+      );
+      return;
+    }
+    const b = ev.target.closest("button[data-edit='repick']");
+    if (!b) return;
+    const key = openEngine();
+    const id = Number(b.dataset.id);
+    ask(
+      `Give ${b.dataset.name} a new address? What receives it goes silent until it follows the new one.`,
+      () =>
+        act(
+          `${b.dataset.name}: new address`,
+          network.repickSend(key, id),
+        ),
+      "New address",
+    );
+  });
+  window.addEventListener("hashchange", () => {
+    draw();
+    window.scrollTo(0, 0);
+  });
+  document.addEventListener("keydown", (ev) => {
+    const typing = ev.target instanceof HTMLInputElement && ev.target.type === "text";
+    if (ev.key === "Escape" && deviceRoute(location.hash) && !(ui.dialog && ui.dialog.open) && !typing) {
+      location.hash = "";
+    }
+  });
+
+  // --- drawing
+
+  function draw() {
+    if (!network) return;
+    view = buildView(network.snapshots(), { eventCutoffs: cutoffs });
+    drawDevice(view);
+    const small = narrow.matches;
+    const columns = columnsOf(view);
+    const rowList = rowsOf(view);
+    const empty = view.receives.length === 0;
+    ui.emptyRouting.hidden = !empty;
+    ui.matrix.hidden = small || empty;
+    ui.lists.hidden = !small || empty;
+    const sig = JSON.stringify([
+      small,
+      small
+        ? view.receives.map((d) => [d.key, d.name, d.ready, d.inputs.map((i) => i.name), d.blocks.map((b) => [b.name, b.channels.map((c) => c.key + c.label)])])
+        : null,
+      small
+        ? view.sends.map((d) => [d.key, d.name, d.note, d.groups.map((g) => [g.key, g.name, g.detail, g.title, g.missing, g.shared, g.channels.length])])
+        : null,
+      small ? null : columns.map((c) => c.key + (c.ch ? c.ch.label : "") + (c.empty ? String(c.device.ready) : "") + c.device.name + (c.block ? c.block.name + (c.block.words ?? "") : "")),
+      small ? null : rowList.map((r) => [r.key, r.type === "group" ? [r.group.name, r.group.detail, r.group.title, r.group.missing, r.group.shared] : r.type === "channel" ? r.ch.label : [r.name, r.note ?? ""]]),
+    ]);
+    if (sig !== shape) {
+      const active = document.activeElement;
+      const at =
+        active && active.dataset
+          ? { row: active.dataset.row, col: active.dataset.col, fold: active.dataset.fold, select: active.tagName === "SELECT" }
+          : null;
+      if (small) buildLists(view);
+      else buildMatrix(view, columns, rowList);
+      shape = sig;
+      if (at && at.select && at.col) {
+        const again = [...ui.lists.querySelectorAll("select")].find((x) => x.dataset.col === at.col);
+        if (again) again.focus();
+      } else if (at && (at.row || at.fold)) {
+        const sel = at.fold
+          ? `button.fold[data-fold="${CSS.escape(at.fold)}"]`
+          : `button.x[data-row="${CSS.escape(at.row)}"][data-col="${CSS.escape(at.col)}"]`;
+        const again = document.querySelector(sel);
+        if (again) again.focus();
+      }
+    }
+    if (small) updateLists();
+    else updateMatrix(columns, rowList);
+    drawOrphans(view);
+    drawClocks(view);
+    drawAlerts(view);
+    drawEvents(view);
+    ui.others.hidden = view.others.length === 0;
+    text(ui.others, view.others.length ? `Not Anyway devices: ${view.others.map((o) => o.name).join(", ")}` : "");
+    const notes = network.notes();
+    const skipped = [];
+    if (notes.ignored.length) skipped.push(`Not opened, not on the local network: ${notes.ignored.join(", ")}`);
+    if (notes.notOpened) skipped.push(`${notes.notOpened} more not opened (at most ${MAX_PEERS})`);
+    ui.skipped.hidden = skipped.length === 0;
+    text(ui.skipped, skipped.join(" · "));
+    const servedBy = network.peer(network.homeKey);
+    const link = servedBy ? servedBy.link : { state: "connecting" };
+    ui.link.dataset.state = link.state;
+    text(ui.linkText, LINK_WORDS[link.state] ?? "Connecting");
+    ui.link.title = link.state === "live" ? `Connected to ${engineName(servedBy)}` : "";
+  }
 
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && network) {
@@ -2974,8 +5081,7 @@ function start() {
       queueDraw();
     }
   });
-  window.addEventListener("resize", () => queueDraw());
-  if (typeof ResizeObserver === "function") new ResizeObserver(() => queueDraw()).observe(ui.routing);
+  if (typeof narrow.addEventListener === "function") narrow.addEventListener("change", () => queueDraw());
   // "last heard" and the retry countdown age even when nothing is raised.
   setInterval(() => queueDraw(), 5000);
 
@@ -2996,7 +5102,8 @@ function start() {
     })
     .catch((e) => {
       ui.link.dataset.state = "closed";
-      text(ui.linkText, `Cannot start: the control engine did not load (${String((e && e.message) || e).slice(0, 120)})`);
+      text(ui.linkText, "Closed");
+      say(`Cannot start: the control engine did not load (${String((e && e.message) || e).slice(0, 120)})`);
     });
 }
 

@@ -5,7 +5,7 @@
 // (anyway-route run, sound devices that discard and give silence), the page
 // built by scripts/page.sh and served by the first, a headless Chrome
 // driven over the DevTools protocol or a headless Firefox over WebDriver
-// BiDi, and every connection and disconnection checked by reading the
+// BiDi, and every route made, moved and removed checked by reading the
 // engines' AES70 state over a connection of its own.
 //
 //   CHROME=<chrome or chrome-headless-shell> | FIREFOX=<firefox> \
@@ -28,7 +28,7 @@ import net from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
-import { Peer, stereoSubscriptions } from "../page.mjs";
+import { Peer, inputRowKey, normalUrl, outputColKey, portsOf, sendColKey, sendsOf, subscriptionsOf } from "../page.mjs";
 
 const CHROME = process.env.CHROME;
 const FIREFOX = process.env.FIREFOX;
@@ -36,7 +36,7 @@ const BIN = resolve(process.env.ANYWAY_ROUTE ?? "target/debug/anyway-route");
 const PAGE = resolve(process.env.PAGE ?? "target/page");
 const DEVICE = process.env.DEVICE ?? "alsa:null";
 const SHOTS = process.env.SCREENSHOTS ?? "";
-const SHOT_NAME = FIREFOX ? "page-ui-firefox" : "page-ui";
+const SHOT_NAME = FIREFOX ? "routing-page-v2-firefox" : "routing-page-v2";
 if (!CHROME === !FIREFOX) {
   console.error("name one browser to drive: CHROME (Chrome or chrome-headless-shell) or FIREFOX");
   process.exit(2);
@@ -86,8 +86,16 @@ async function until(what, fn, ms = 15000) {
 
 // --- the engines
 
-async function startEngine(label, extra = [], web = null) {
+/** A patch with no outputs and no inputs, and no default send to make: an engine with no sound device, as on a Pi with no sound card. */
+const BARE_PATCH = (label) =>
+  `version = 3\nname = "Engine ${label}"\noutputs = []\ninputs = []\ndefault_send_decided = true\nlast_id = 0\nsubscription = []\nsend = []\n`;
+
+async function startEngine(label, extra = [], web = null, { sound = true } = {}) {
   const port = await freePort();
+  mkdirSync(join(temp, label), { recursive: true });
+  // No sound device: a device no computer has, and a patch that has none either.
+  if (!sound) writeFileSync(join(temp, label, "patch.toml"), BARE_PATCH(label));
+  const device = sound ? DEVICE : "anyway-e2e-no-such-device";
   web = web ?? (await freePort());
   const args = [
     "run",
@@ -97,16 +105,19 @@ async function startEngine(label, extra = [], web = null) {
     String(port),
     "--web",
     String(web),
+    // A folder each: an engine keeps its device ID beside its patch file.
     "--patch",
-    join(temp, `${label}.toml`),
+    join(temp, label, "patch.toml"),
     "--name",
     `Engine ${label}`,
     "--device",
-    DEVICE,
+    device,
     "--input-device",
-    DEVICE,
+    device,
     "--send-on-wifi",
     "--send-own-clock",
+    // Nothing announced to, or found on, the real network: the page sees these three only.
+    "--no-announce",
     ...extra,
   ];
   const child = spawn(BIN, args, { stdio: ["ignore", "pipe", "pipe"] });
@@ -139,8 +150,6 @@ async function checker(engine) {
 
 const MARKUP = 'Not on <b>air</b> <img src=x onerror="alert(1)">';
 
-const isPlaying = (s) => s && (s.status === "playing" || s.status === "dropouts");
-
 /** A new subscription to `name` on the given outputs. */
 function subscription(name, map) {
   return {
@@ -160,16 +169,6 @@ function subscription(name, map) {
     AdaptationData: Array.from(new TextEncoder().encode(`anyway-route-stream 1\nname: ${name}\n`)),
     RedundantSetID: 0,
   };
-}
-
-/** What engine `peer` plays on outputs 1 and 2, read from its endpoints and states. */
-function plays(peer) {
-  return stereoSubscriptions(peer.snapshot()).map((s) => ({
-    id: s.id,
-    name: s.name,
-    stereo: s.stereo,
-    fine: s.state ? s.state.fine : null,
-  }));
 }
 
 // --- Chrome over the DevTools protocol
@@ -273,7 +272,7 @@ async function startChrome() {
         await page("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
       } else {
         await page("Emulation.setTouchEmulationEnabled", { enabled: false });
-        await page("Emulation.setDeviceMetricsOverride", { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false });
+        await page("Emulation.setDeviceMetricsOverride", { width: 1280, height: 1000, deviceScaleFactor: 1, mobile: false });
       }
     },
     async screenshot() {
@@ -404,7 +403,7 @@ async function startFirefox() {
     viewport: (phone) =>
       send("browsingContext.setViewport", {
         context,
-        viewport: phone ? { width: 390, height: 844 } : { width: 1280, height: 860 },
+        viewport: phone ? { width: 390, height: 844 } : { width: 1280, height: 1000 },
         devicePixelRatio: phone ? 2 : 1,
       }),
     async screenshot() {
@@ -414,45 +413,35 @@ async function startFirefox() {
   };
 }
 
-// Page-side helpers, defined in the page before each step.
 const HELPERS = `
-  window.__card = (list, name) => {
-    const li = [...document.querySelectorAll(list)].find((l) => l.querySelector('.name').textContent === name);
-    return li || null;
-  };
+  window.__cell = (rowPrefix, col) =>
+    [...document.querySelectorAll('#matrix button.x')].find(
+      (b) => b.dataset.col === col && (b.dataset.row === rowPrefix || b.getAttribute('aria-label').startsWith(rowPrefix + ' → ')),
+    ) || null;
   window.__center = (el) => {
-    el.scrollIntoView({ block: 'center' });
+    el.scrollIntoView({ block: 'center', inline: 'center' });
     const r = el.getBoundingClientRect();
     return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
   };
 `;
 
-async function centerOf(chrome, list, name, part = ".card") {
-  await chrome.evaluate(HELPERS);
-  const c = await chrome.evaluate(
-    `(() => { const li = __card(${JSON.stringify(list)}, ${JSON.stringify(name)}); return li ? __center(li.querySelector(${JSON.stringify(part)})) : null; })()`,
+/** The middle of the crosspoint of row `row` (a stream's "name channel", or a row key) and column `col`. */
+async function cellAt(browser, row, col) {
+  await browser.evaluate(HELPERS);
+  const c = await browser.evaluate(
+    `(() => { const b = __cell(${JSON.stringify(row)}, ${JSON.stringify(col)}); return b ? __center(b) : null; })()`,
   );
-  if (!c) throw new Error(`no ${list} named ${name}`);
+  if (!c) throw new Error(`no crosspoint ${row} × ${col}`);
   return c;
 }
 
+const cellState = (browser, row, col) =>
+  browser.evaluate(
+    `(() => { ${HELPERS}; const b = __cell(${JSON.stringify(row)}, ${JSON.stringify(col)}); return b ? { pressed: b.getAttribute('aria-pressed'), kind: b.dataset.kind || '', label: b.getAttribute('aria-label'), disabled: b.getAttribute('aria-disabled') } : null; })()`,
+  );
+
 const click = (b, p) => b.click(p);
-const dragFromTo = (b, from, to) => b.drag(from, to);
-const tap = (b, p) => b.tap(p);
 const key = (b, k, code = k, keyCode = 0) => b.key(k, code, keyCode);
-
-async function focus(chrome, list, name, part) {
-  await chrome.evaluate(HELPERS);
-  const done = await chrome.evaluate(
-    `(() => { const li = __card(${JSON.stringify(list)}, ${JSON.stringify(name)}); if (!li) return false; li.querySelector(${JSON.stringify(part)}).focus(); return document.activeElement === li.querySelector(${JSON.stringify(part)}); })()`,
-  );
-  if (!done) throw new Error(`could not focus ${part} of ${name}`);
-}
-
-const playerStatus = (chrome, name) =>
-  chrome.evaluate(
-    `(() => { const li = [...document.querySelectorAll('li.player')].find((l) => l.querySelector('.name').textContent === ${JSON.stringify(name)}); return li ? { status: li.dataset.status, words: li.querySelector('.words').textContent, reason: li.querySelector('.reason').textContent } : null; })()`,
-  );
 
 async function viewport(browser, phone) {
   await browser.viewport(phone);
@@ -464,12 +453,28 @@ async function screenshot(browser, file) {
   console.log(`     screenshot: ${file}`);
 }
 
+/** Engine `peer`'s subscriptions as "name: ch>out ch>out", sorted. */
+function routesOf(peer) {
+  return subscriptionsOf(peer.snapshot())
+    .map((s) => `${s.name}: ${s.map.map(([ch, p]) => `${ch}>${p.Index}`).sort().join(" ")}`)
+    .sort();
+}
+
+/** Engine `peer`'s send `id` as the inputs its channels carry. */
+function sendOf(peer, id) {
+  const s = sendsOf(peer.snapshot()).find((x) => x.id === id);
+  return s ? s.inputs.join(",") : "";
+}
+
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
 // --- the run
 
 async function main() {
   const aWeb = await freePort();
   const allow = ["--allow-page", `http://127.0.0.1:${aWeb}`];
-  const A = await startEngine("A", ["--page", PAGE], aWeb);
+  const metrics = await freePort();
+  const A = await startEngine("A", ["--page", PAGE, "--metrics", String(metrics)], aWeb);
   const B = await startEngine("B", allow);
   const C = await startEngine("C", allow);
   const ca = await checker(A);
@@ -479,285 +484,486 @@ async function main() {
   await ca.call("SetEndpointUserLabel", [1, "Studio desk"]);
   await cb.call("SetEndpointUserLabel", [1, "Kitchen line"]);
   await cc.call("SetEndpointUserLabel", [1, "Lounge record"]);
-  // C already plays a stream nobody sends: connected, no sound arriving.
-  await cc.call("AddEndpoint", [
-    {
-      IDInternal: 0,
-      IDExternal: [],
-      Direction: 1,
-      UserLabel: "",
-      NetworkAssignmentIDs: [],
-      StreamModeCapabilityIDs: [],
-      ClockONo: 0,
-      ChannelMapDynamic: true,
-      ChannelMap: [
-        [1, { Direction: 2, Index: 1 }],
-        [2, { Direction: 2, Index: 2 }],
-      ],
-      AlignmentLevel: 0,
-      CurrentStreamMode: { FrameFormat: 0, EncodingType: "", SamplingRate: 0, ChannelCount: 0, PacketTime: 0 },
-      SecurityType: 0,
-      StreamCastMode: 0,
-      // A name holding markup: the page must show it as text.
-      AdaptationData: Array.from(new TextEncoder().encode(`anyway-route-stream 1\nname: ${MARKUP}\n`)),
-      RedundantSetID: 0,
-    },
-    "Running",
-  ]);
-  const notOnAir = await until("C's subscription", () => plays(cc).find((s) => s.name === MARKUP));
+  // C already plays a stream nobody sends, on its output 1: connected, no sound arriving.
+  await cc.call("AddEndpoint", [subscription(MARKUP, [[1, { Direction: 2, Index: 1 }]]), "Running"]);
+  await until("C's subscription", () => routesOf(cc).length === 1);
 
-  // `chrome` is whichever browser is driven.
-  const chrome = FIREFOX ? await startFirefox() : await startChrome();
-  current = chrome;
-  await viewport(chrome, false);
+  const keyA = normalUrl(`ws://127.0.0.1:${A.web}/`);
+  const keyB = normalUrl(B.ws);
+  const keyC = normalUrl(C.ws);
+  const outA = (i) => outputColKey(keyA, i);
+
+  const browser = FIREFOX ? await startFirefox() : await startChrome();
+  current = browser;
+  await viewport(browser, false);
   const url = `http://127.0.0.1:${A.web}/?engine=${encodeURIComponent(B.ws)}&engine=${encodeURIComponent(C.ws)}`;
-  await chrome.navigate(url);
+  await browser.navigate(url);
 
-  await until("three players and the sources on the page", () =>
-    chrome.evaluate(`(() => {
-      const players = [...document.querySelectorAll('li.player .name')].map((e) => e.textContent);
-      const sources = [...document.querySelectorAll('li.source .name')].map((e) => e.textContent);
-      return players.length === 3 && ['Studio desk', 'Kitchen line', 'Lounge record', ${JSON.stringify(MARKUP)}].every((n) => sources.includes(n));
+  await until("the matrix with three engines and their streams", () =>
+    browser.evaluate(`(() => {
+      const engines = [...document.querySelectorAll('#matrix th.device .fold-name')].map((e) => e.textContent);
+      const rows = [...document.querySelectorAll('#matrix tr.group .fold-name')].map((e) => e.textContent);
+      return engines.length === 3 && ['Studio desk', 'Kitchen line', 'Lounge record', ${JSON.stringify(MARKUP)}].every((n) => rows.includes(n));
     })()`),
   );
-  ok(true, "the page shows three players and four sources");
+  ok(true, "the matrix shows three engines' columns and every stream's rows");
   ok(
-    await chrome.evaluate(`document.querySelector('#routing b, #routing img') === null`),
+    await browser.evaluate(`document.querySelector('#matrix b, #matrix img') === null`),
     "a name holding markup is shown as text, not made into elements",
   );
-  ok((await playerStatus(chrome, "Engine A")).status === "silent", "Engine A is silent at first");
-  const c0 = await until("C says no sound", async () => {
-    const s = await playerStatus(chrome, "Engine C");
-    return s && s.status === "nosound" ? s : null;
+  const words = await browser.evaluate(`document.querySelector('main').innerText`);
+  ok(!/unknown|cannot play|stereo/i.test(words), "the main view says no \"unknown\", no stereo, no refusal");
+  ok(
+    !(await browser.evaluate(`document.body.innerText`)).includes("Player") && !words.includes("Source"),
+    'no "Player" or "Source" on the page',
+  );
+  const missing = await until("C's route drawn, no sound arriving", async () => {
+    const s = await cellState(browser, `${MARKUP} 1`, outputColKey(keyC, 1));
+    return s && s.pressed === "true" && s.kind === "nosound" ? s : null;
   });
-  ok(/not seen on the network/.test(c0.reason), `Engine C: ${c0.words}, ${c0.reason}`);
+  ok(missing, `a route to a stream no engine sees: ${missing.label}`);
 
-  // 1. Tap a source, then a player (mouse).
-  await click(chrome, await centerOf(chrome, "li.source", "Kitchen line"));
+  // 1. One channel to one output.
+  await click(browser, await cellAt(browser, "Kitchen line 1", outA(1)));
   ok(
-    (await chrome.evaluate(`__card('li.source', 'Kitchen line').querySelector('.card').getAttribute('aria-pressed')`)) === "true",
-    "the source tapped is chosen (aria-pressed)",
+    await until("A plays Kitchen line 1 on output 1", () => same(routesOf(ca), ["Kitchen line: 1>1"])),
+    "click: Engine A plays Kitchen line channel 1 on output 1 only (AES70)",
   );
-  await click(chrome, await centerOf(chrome, "li.player", "Engine A"));
-  const a1 = await until("A plays Kitchen line", () => {
-    const p = plays(ca);
-    return p.length === 1 && p[0].name === "Kitchen line" && p[0].stereo && p[0].fine === 3 ? p : null;
+  // 2. Another channel of it joins the same subscription.
+  await click(browser, await cellAt(browser, "Kitchen line 2", outA(2)));
+  ok(
+    await until("A plays Kitchen line 1 and 2", () => same(routesOf(ca), ["Kitchen line: 1>1 2>2"])),
+    "click: channel 2 on output 2 joins the same subscription (AES70)",
+  );
+  // 3. Another stream's channel on output 1 takes it.
+  await click(browser, await cellAt(browser, "Studio desk 2", outA(1)));
+  ok(
+    await until("Studio desk 2 on output 1", () => same(routesOf(ca), ["Kitchen line: 2>2", "Studio desk: 2>1"])),
+    "click: Studio desk channel 2 takes output 1; Kitchen line keeps output 2 (AES70)",
+  );
+  // 4. A route clicked again goes off; a subscription left on no output is removed.
+  await click(browser, await cellAt(browser, "Kitchen line 2", outA(2)));
+  ok(
+    await until("Kitchen line gone from A", () => same(routesOf(ca), ["Studio desk: 2>1"])),
+    "click again: the route goes off and Kitchen line's emptied subscription is removed (AES70)",
+  );
+  const shown = await until("the page shows it", async () => {
+    const on = await cellState(browser, "Studio desk 2", outA(1));
+    const off = await cellState(browser, "Kitchen line 2", outA(2));
+    return on && off && on.pressed === "true" && off.pressed === "false" ? on : null;
   });
-  ok(a1, "tap: Engine A has one stereo subscription to Kitchen line, receiving (AES70)");
-  ok((await until("page says A plays", async () => isPlaying(await playerStatus(chrome, "Engine A")))), "the page says Engine A is playing");
+  ok(shown, `the page shows the route on: ${shown.label}`);
 
-  // 2. Drag with the mouse. First let A's card settle: on loopback it soon says "Playing with
-  // dropouts" and grows, which would move the players under a drag in flight.
-  await until("A's state settled", async () => (await playerStatus(chrome, "Engine A")).status === "dropouts", 6000).catch(() => {});
-  await sleep(300);
-  await dragFromTo(chrome, await centerOf(chrome, "li.source", "Studio desk"), await centerOf(chrome, "li.player", "Engine B"));
+  // 5. An input to a send's channel, and a channel added.
+  await click(browser, await cellAt(browser, inputRowKey(keyA, 2), sendColKey(keyA, 1, 1)));
+  ok(await until("A's send carries input 2 twice", () => sendOf(ca, 1) === "2,2"), "click: Studio desk's channel 1 now carries input 2 (AES70)");
+  await click(browser, await cellAt(browser, inputRowKey(keyA, 1), sendColKey(keyA, 1, 3)));
+  ok(await until("A's send has three channels", () => sendOf(ca, 1) === "2,2,1"), "click on +: Studio desk gets a third channel, input 1 (AES70)");
+
+  // 6. The keyboard: a crosspoint is a button.
+  await browser.evaluate(`(() => { ${HELPERS}; __cell('Lounge record 1', ${JSON.stringify(outputColKey(keyB, 2))}).focus(); })()`);
+  await key(browser, "Enter", "Enter", 13);
   ok(
-    await until("B plays Studio desk", () => {
-      const p = plays(cb);
-      return p.length === 1 && p[0].name === "Studio desk" && p[0].fine === 3;
-    }),
-    "drag: Engine B has one subscription to Studio desk, receiving (AES70)",
-  );
-  await until("page says B plays", async () => isPlaying(await playerStatus(chrome, "Engine B")));
-  await sleep(600);
-  const wires = await chrome.evaluate(`[...document.querySelectorAll('path.wire')].map((p) => p.getAttribute('class'))`);
-  ok(
-    wires.filter((w) => w === "wire playing" || w === "wire dropouts").length === 2 &&
-      wires.filter((w) => w === "wire nosound").length === 1,
-    `two playing wires and one with no sound arriving (${wires.join(", ")})`,
+    await until("B plays Lounge record 1 on output 2", () => same(routesOf(cb), ["Lounge record: 1>2"])),
+    "keyboard: Enter on a crosspoint routes Lounge record 1 to Engine B output 2 (AES70)",
   );
 
-  // 2b. Playing with dropouts. Two engines on one computer, each on its own clock and a sound
-  // device that plays nothing, resync again and again: the page reads the counts and says so.
-  const dropping = await until(
-    "a player with dropouts",
-    async () => {
-      for (const name of ["Engine A", "Engine B"]) {
-        const s = await playerStatus(chrome, name);
-        if (s && s.status === "dropouts") return { name, ...s };
-      }
-      return null;
-    },
-    20000,
-  );
-  ok(
-    /^Playing with dropouts · \d+ in the last (minute|\d+ s)$/.test(dropping.words) && /resync|lost|gap/.test(dropping.reason),
-    `${dropping.name}: ${dropping.words}; ${dropping.reason}`,
-  );
-  const own = dropping.name === "Engine A" ? ca : cb;
-  const rises = await until("the checker's own counts", () => {
-    const r = own.snapshot().rises;
-    return r && r.size ? [...r.values()][0] : null;
-  });
-  const m = rises.minute ?? rises;
-  ok(
-    m.resyncs + m.lost + m.gaps > 0,
-    `its engine's counter sets agree: ${m.resyncs} resyncs, ${m.lost} lost or late, ${m.gaps} gaps played in ${Math.round(m.ms)} ms`,
-  );
-  const dash = await chrome.evaluate(`(() => {
-    const key = __card('li.player', ${JSON.stringify(dropping.name)}).dataset.key;
-    const w = [...document.querySelectorAll('path.wire')].find((p) => p.dataset.player === key);
-    return w ? w.getAttribute('class') + ' / ' + getComputedStyle(w).strokeDasharray : '';
+  // 7. Folding: a device's rows fold to one, a dot where any route inside is on.
+  const fold = await browser.evaluate(`(() => {
+    const b = () => [...document.querySelectorAll('#matrix tr.device button.fold')].find((x) => x.getAttribute('aria-label').endsWith(' Engine A'));
+    b().click();
+    const rows = [...document.querySelectorAll('#matrix tr.group .fold-name')].map((e) => e.textContent);
+    const dots = document.querySelectorAll('#matrix tr.device td.sum.on').length;
+    b().click();
+    const again = [...document.querySelectorAll('#matrix tr.group .fold-name')].map((e) => e.textContent);
+    return { hidden: !rows.includes('Studio desk'), dots, back: again.includes('Studio desk') };
   })()`);
-  ok(/^wire dropouts \/ 10(px)?,? 5/.test(dash), `its wire is drawn dash-dot, not as a clean one (${dash})`);
-  if (SHOTS) {
-    await screenshot(chrome, join(SHOTS, `${SHOT_NAME}-laptop.png`));
-    await viewport(chrome, true);
-    await sleep(500);
-    await screenshot(chrome, join(SHOTS, `${SHOT_NAME}-phone.png`));
-  } else {
-    await viewport(chrome, true);
-  }
+  ok(fold.hidden && fold.dots >= 2 && fold.back, `a folded device hides its streams, shows a dot per column with a route (${fold.dots}), and unfolds`);
 
-  // 3. On a phone: touch taps, replacing what C played.
-  await tap(chrome, await centerOf(chrome, "li.source", "Kitchen line"));
-  await tap(chrome, await centerOf(chrome, "li.player", "Engine C"));
-  const c3 = await until("C plays Kitchen line", () => {
-    const p = plays(cc);
-    return p.length === 1 && p[0].name === "Kitchen line" && p[0].fine === 3 ? p : null;
+  // 8. Clocks: one row each.
+  const clocks = await browser.evaluate(`document.querySelectorAll('#clocks tbody tr.clock').length`);
+  ok(clocks >= 3, `one clock row per engine (${clocks})`);
+
+  // Let the state settle (on loopback two engines on their own clocks resync often), then the
+  // pictures.
+  await sleep(2500);
+  if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-desktop.png`));
+
+  // 8a. A device opened: its name in the matrix's header opens it in place of the page.
+  await browser.evaluate(`[...document.querySelectorAll('#matrix th.device a.dev')].find((a) => a.textContent === 'Engine A').click()`);
+  await until("Engine A's device view", () =>
+    browser.evaluate(`!document.getElementById('device').hidden && document.getElementById('overview').hidden && document.querySelector('#device input[data-edit="name"]')?.value === 'Engine A'`),
+  );
+  ok(true, "clicking an engine's name opens its device view");
+  const facts = await browser.evaluate(`[...document.querySelectorAll('#device dl.facts dt')].map((x) => x.textContent)`);
+  ok(["Version", "Address", "Uptime", "Access"].every((f) => facts.includes(f)), `the device view says its facts (${facts.join(", ")})`);
+  const setField = (sel, value) =>
+    browser.evaluate(`(() => { const i = document.querySelector(${JSON.stringify(sel)}); i.value = ${JSON.stringify(value)}; i.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  const confirmYes = () =>
+    until("the question", () => browser.evaluate(`document.getElementById('confirm').open ? (document.getElementById('confirm-yes').click(), true) : false`));
+
+  // The engine's name.
+  await setField('#device input[data-edit="name"]', "Engine A1");
+  ok(await until("A renamed", () => ca.snapshot().identity.name === "Engine A1"), "the engine's name is set (SetDeviceName), and another controller is told");
+  // A send's name.
+  await setField('#device input[data-edit="send-name"][data-id="1"]', "Studio mics");
+  await confirmYes();
+  ok(await until("A's send renamed", () => sendsOf(ca.snapshot()).find((x) => x.id === 1)?.name === "Studio mics"), "a send is renamed, once asked (SetEndpointUserLabel)");
+  // A subscription's label.
+  const subId = subscriptionsOf(ca.snapshot())[0].id;
+  await setField(`#device input[data-edit="sub-label"][data-id="${subId}"]`, "Monitor");
+  ok(
+    await until("A's subscription labelled", () => (ca.snapshot().endpoints ?? []).find((e) => e.IDInternal === subId)?.UserLabel === "Monitor"),
+    "a subscription's label is set (SetEndpointUserLabel)",
+  );
+  // A new channel count asks first: what receives the send joins it again.
+  await until("the send's row drawn anew", () => browser.evaluate(`document.querySelector('#device select[data-edit="send-ch"][data-id="1"]')?.value === '3'`));
+  await setField('#device select[data-edit="send-ch"][data-id="1"]', "2");
+  await confirmYes();
+  ok(await until("A's send has two channels", () => sendOf(ca, 1) === "2,2"), "fewer channels, once asked: the send carries two (SetEndpointChannelMap)");
+  await until("the count drawn", () => browser.evaluate(`document.querySelector('#device select[data-edit="send-ch"][data-id="1"]')?.value === '2'`));
+  await setField('#device select[data-edit="send-ch"][data-id="1"]', "4");
+  await confirmYes();
+  ok(await until("A's send has four channels", () => sendOf(ca, 1).split(",").length === 4), `more channels, once asked: ${sendOf(ca, 1)}`);
+  // A new address, once asked.
+  const before = sendsOf(ca.snapshot()).find((x) => x.id === 1).destination;
+  await browser.evaluate(`document.querySelector('#device button[data-edit="repick"][data-id="1"]').click()`);
+  await confirmYes();
+  const moved = await until("A's send moved", () => {
+    const d = sendsOf(ca.snapshot()).find((x) => x.id === 1).destination;
+    return d && d !== before ? d : null;
   });
-  ok(c3 && c3[0].id === notOnAir.id, "touch: Engine C's one subscription now plays Kitchen line, replacing the one it had (AES70)");
-  await viewport(chrome, false);
+  ok(moved, "a send is given a new address, once asked (RepickSendGroup)");
+  // Off, once asked; on again without a question.
+  await until("the switch drawn", () => browser.evaluate(`document.querySelector('#device input[data-edit="send-on"][data-id="1"]')?.checked === true`));
+  await browser.evaluate(`document.querySelector('#device input[data-edit="send-on"][data-id="1"]').click()`);
+  await confirmYes();
+  ok(await until("A's send off", () => sendsOf(ca.snapshot()).find((x) => x.id === 1)?.fine === 0), "a send is turned off, once asked (ApplyEndpointCommand)");
+  await until("the switch drawn off", () => browser.evaluate(`document.querySelector('#device input[data-edit="send-on"][data-id="1"]')?.checked === false`));
+  await browser.evaluate(`document.querySelector('#device input[data-edit="send-on"][data-id="1"]').click()`);
+  ok(await until("A's send on", () => (sendsOf(ca.snapshot()).find((x) => x.id === 1)?.fine ?? 0) !== 0), "and on again");
+  const history = await until("the history lists the changes", () =>
+    browser.evaluate(`(() => { const t = document.getElementById('device').innerText; return /History/.test(t) && document.querySelectorAll('#device ul.events li').length > 0; })()`),
+  );
+  ok(history, "the device view lists the engine's history (GetHistory, HistoryAdded)");
+  // Channel labels: an output's and an input's name (SetPortName), kept in the patch, shown in
+  // the matrix's headers.
+  await setField('#device input[data-edit="port-name"][data-dir="out"][data-id="1"]', "Speakers L");
+  ok(
+    await until("A's output 1 named", () => portsOf(ca.snapshot()).outputs.find((o) => o.index === 1)?.name === "Speakers L"),
+    "an output is named (SetPortName), and another controller is told",
+  );
+  await setField('#device input[data-edit="port-name"][data-dir="in"][data-id="1"]', "Mic");
+  ok(
+    await until("A's input 1 named", () => portsOf(ca.snapshot()).inputs.find((o) => o.index === 1)?.name === "Mic"),
+    "an input is named (SetPortName)",
+  );
+  ok(
+    readFileSync(join(temp, "A", "patch.toml"), "utf8").includes('"Speakers L"'),
+    "the name is kept in the engine's patch file",
+  );
+  // The metrics link: the engine's MetricsURL.
+  const metricsHref = await until("the metrics link", () =>
+    browser.evaluate(`(() => { const a = [...document.querySelectorAll('#device dl.facts a')].find((x) => x.textContent.includes('/metrics')); return a ? a.href : null; })()`),
+  );
+  ok(metricsHref === `http://127.0.0.1:${metrics}/metrics`, `the device view links the engine's metrics (${metricsHref})`);
+  // A second path (ST 2022-7) for the subscription the page made (in a set of its own), then removed.
+  const pathSub = subscriptionsOf(ca.snapshot())[0];
+  await until("the path field drawn", () => browser.evaluate(`Boolean(document.querySelector('#device input[data-edit="path2"][data-id="${pathSub.id}"]'))`));
+  await setField(`#device input[data-edit="path2"][data-id="${pathSub.id}"]`, "239.69.250.1:5006");
+  await confirmYes();
+  const second = await until("A's subscription has a second path", () => subscriptionsOf(ca.snapshot()).find((x) => x.id === pathSub.id)?.second);
+  ok(second && second.destination === "239.69.250.1:5006", `a second path is added in the subscription's set (AddEndpoint): ${second && second.destination}`);
+  ok(
+    await until("the path drawn", () => browser.evaluate(`document.getElementById('device').innerText.includes('239.69.250.1:5006')`)),
+    "the device view shows the second path's address",
+  );
+  await browser.evaluate(`document.querySelector('#device button[data-edit="path2-remove"][data-id="${pathSub.id}"]').click()`);
+  await confirmYes();
+  ok(
+    await until("the second path gone", () => {
+      const x = subscriptionsOf(ca.snapshot()).find((y) => y.id === pathSub.id);
+      return x && x.second === null;
+    }),
+    "the second path is removed by its own ID (DeleteEndpoint); the subscription stays",
+  );
+  const deviceWords = await browser.evaluate(`document.getElementById("device").innerText`);
+  ok(!/unknown/i.test(deviceWords), "the device view says no \"unknown\"");
+  await sleep(1500);
+  if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-device.png`));
+  // Back: the crumb.
+  await browser.evaluate(`document.querySelector('#device .crumb a').click()`);
+  await until("the page again", () => browser.evaluate(`!document.getElementById('overview').hidden && document.getElementById('device').hidden`));
+  ok(true, "the crumb goes back to the page");
+  ok(
+    await until("the matrix header renamed", () =>
+      browser.evaluate(`[...document.querySelectorAll('#matrix th.ch')].some((t) => t.dataset.col === ${JSON.stringify(outA(1))} && t.textContent.includes('Speakers L'))`),
+    ),
+    "the output's name is the matrix's column header",
+  );
+  ok(
+    await until("the matrix row renamed", () => browser.evaluate(`[...document.querySelectorAll('#matrix th.rh .label')].some((t) => t.textContent === 'Mic')`)),
+    "the input's name is the matrix's row header",
+  );
 
-  // 4. Tap the line to Engine A; the page asks first.
-  await chrome.evaluate(HELPERS);
-  const mid = await chrome.evaluate(`(() => {
-    const key = __card('li.player', 'Engine A').dataset.key;
-    const hit = [...document.querySelectorAll('path.wire-hit')].find((p) => p.dataset.player === key);
-    hit.scrollIntoView({ block: 'center' });
-    const len = hit.getTotalLength();
-    const pt = hit.getPointAtLength(len / 2);
-    const m = hit.getScreenCTM();
-    return { x: pt.x * m.a + m.e, y: pt.y * m.d + m.f };
+  // 8b. Clear: alerts are acknowledged, not dropped; events are cut off, not deleted.
+  await until("an alert (C's stream is missing: silence)", () => browser.evaluate(`document.querySelectorAll('#alerts li').length > 0`), 30000);
+  await browser.evaluate(`document.getElementById('alerts-clear').click()`);
+  const acked = await until("acknowledged", () =>
+    browser.evaluate(`(() => { const n = document.querySelectorAll('#alerts li').length; const a = document.getElementById('alerts-acked'); return n === 0 && !a.hidden ? a.textContent : null; })()`),
+  );
+  ok(acked, `Clear acknowledges the alerts standing; they stay listed as "${acked}"`);
+  ok(
+    await until("acknowledged on the engine", () => [ca, cb, cc].some((c) => (c.snapshot().acknowledgedAlerts ?? []).length > 0)),
+    "the acknowledgement is kept by the engine (AcknowledgeAlert): another controller reads it",
+  );
+
+  await browser.evaluate(`document.getElementById('alerts-acked').click()`);
+  ok(
+    await browser.evaluate(`!document.getElementById('alerts-acked-list').hidden && document.querySelectorAll('#alerts-acked-list li').length > 0`),
+    "the acknowledged alerts open on a click",
+  );
+  await browser.evaluate(`document.querySelector('details.events-block').open = true`);
+  await until("events", () => browser.evaluate(`document.querySelectorAll('#events li').length > 0`));
+  await browser.evaluate(`document.getElementById('events-clear').click()`);
+  ok(await until("events cleared", () => browser.evaluate(`document.querySelectorAll('#events li').length === 0`)), "Clear empties the events shown");
+  ok(
+    await until("the cutoff on the engines", () => [ca, cb, cc].every((c) => Number(c.snapshot().eventsCleared?.seq ?? 0) > 0)),
+    "the events' cutoff is kept by each engine (ClearEvents): another controller reads it",
+  );
+  await click(browser, await cellAt(browser, "Kitchen line 2", outA(2)));
+  ok(
+    await until("a newer event shows", () => browser.evaluate(`document.querySelectorAll('#events li').length > 0`)),
+    "an event after the clear is shown",
+  );
+  // This browser forgets what it kept: the engines still say it, as to any other browser.
+  await browser.evaluate(`localStorage.clear()`);
+  await browser.navigate(url);
+  await until("the matrix again", () => browser.evaluate(`document.querySelectorAll('#matrix th.device').length === 3`));
+  ok(
+    await until("still acknowledged after a reload", async () => {
+      // Alerts raised since the clear stand; those the engines keep acknowledged are listed so.
+      const kept = [ca, cb, cc].map((c) => (c.snapshot().acknowledgedAlerts ?? []).length).reduce((x, y) => x + y, 0);
+      const shown = await browser.evaluate(
+        `(() => { const a = document.getElementById('alerts-acked'); return a.hidden ? 0 : parseInt(a.textContent, 10); })()`,
+      );
+      return kept > 0 && shown === kept;
+    }),
+    "acknowledged alerts stay acknowledged with this browser's storage cleared (kept by the engines)",
+  );
+  await browser.evaluate(`document.querySelector('details.events-block').open = true`);
+  ok(
+    await until("the cleared events stay hidden", async () => {
+      const after = [ca, cb, cc]
+        .map((c) => (c.snapshot().events ?? []).filter((e) => Number(e.seq) > Number(c.snapshot().eventsCleared?.seq ?? 0)).length)
+        .reduce((a, b) => a + b, 0);
+      const shown = await browser.evaluate(`document.querySelectorAll('#events li').length`);
+      return shown === Math.min(after, 10);
+    }),
+    "events cleared stay hidden with this browser's storage cleared (the engines' cutoff)",
+  );
+
+  // A subscription another controller made in no redundant set: a second path makes it again in one.
+  await browser.evaluate(`location.hash = ${JSON.stringify(`#device=${encodeURIComponent(`engine:${keyC}`)}`)}`);
+  const cSub = subscriptionsOf(cc.snapshot())[0];
+  await until("C's path field", () => browser.evaluate(`Boolean(document.querySelector('#device input[data-edit="path2"][data-id="${cSub.id}"]'))`));
+  await setField(`#device input[data-edit="path2"][data-id="${cSub.id}"]`, "239.69.250.2:5004");
+  await confirmYes();
+  const remade = await until("C's subscription made again with a second path", () => {
+    const subs = subscriptionsOf(cc.snapshot());
+    return subs.length === 1 && subs[0].id !== cSub.id && subs[0].second ? subs[0] : null;
+  });
+  ok(
+    remade && remade.second.destination === "239.69.250.2:5004" && same(routesOf(cc), [`${MARKUP}: 1>1`]),
+    "a subscription in no set is made again in one, its route kept, with the second path",
+  );
+  await browser.evaluate(`location.hash = ''`);
+  await until("the page again", () => browser.evaluate(`!document.getElementById('overview').hidden`));
+
+  // 9. The phone: a select per receive channel.
+  await viewport(browser, true);
+  await until("the lists", () => browser.evaluate(`!document.getElementById('lists').hidden && document.getElementById('matrix').hidden`));
+  ok(true, "on a phone the matrix gives way to a list per engine");
+  if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-phone.png`));
+  await browser.evaluate(`location.hash = ${JSON.stringify(`#device=${encodeURIComponent(`engine:${keyB}`)}`)}`);
+  await until("B's device view on a phone", () => browser.evaluate(`!document.getElementById('device').hidden`));
+  await sleep(800);
+  if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-device-phone.png`));
+  await browser.evaluate(`location.hash = ''`);
+  await until("the lists again", () => browser.evaluate(`!document.getElementById('lists').hidden`));
+  const picked = await browser.evaluate(`(() => {
+    const sel = [...document.querySelectorAll('#lists select')].find((x) => x.dataset.col === ${JSON.stringify(outputColKey(keyC, 2))});
+    const opt = [...sel.options].find((o) => o.textContent === 'Kitchen line 1');
+    sel.value = opt.value;
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
   })()`);
-  await click(chrome, mid);
-  ok(await until("the question", () => chrome.evaluate(`document.getElementById('confirm').open`)), "tapping a line asks first");
-  ok(plays(ca).length === 1, "nothing removed before the answer");
-  const remove = await chrome.evaluate(
-    `(() => { const b = document.querySelector('#confirm button[value=remove]'); const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
+  ok(
+    picked && (await until("C plays Kitchen line 1 on output 2", () => routesOf(cc).includes("Kitchen line: 1>2"))),
+    "phone: picking Kitchen line 1 for Engine C output 2 routes it (AES70)",
   );
-  await click(chrome, remove);
-  ok(await until("A has no subscription", () => plays(ca).length === 0), "line tap: Engine A's subscription is removed (AES70)");
-  ok(await until("page says A silent", async () => (await playerStatus(chrome, "Engine A")).status === "silent"), "the page says Engine A is silent");
+  await viewport(browser, false);
 
-  // 5. The keyboard: Enter on a source, then on a player.
-  await focus(chrome, "li.source", "Lounge record", ".card");
-  await key(chrome, "Enter", "Enter", 13);
-  await focus(chrome, "li.player", "Engine A", ".card");
-  await key(chrome, "Enter", "Enter", 13);
-  ok(
-    await until("A plays Lounge record", () => {
-      const p = plays(ca);
-      return p.length === 1 && p[0].name === "Lounge record" && p[0].fine === 3;
-    }),
-    "keyboard: Engine A plays Lounge record (AES70)",
-  );
-
-  // 6. The keyboard: a player's Disconnect button, then the question's Disconnect.
-  await focus(chrome, "li.player", "Engine B", ".disconnect");
-  await key(chrome, "Enter", "Enter", 13);
-  await until("the question", () => chrome.evaluate(`document.getElementById('confirm').open`));
-  await key(chrome, "Tab", "Tab", 9);
-  ok(
-    (await chrome.evaluate(`document.activeElement && document.activeElement.value`)) === "remove",
-    "the question's Disconnect button is reached by Tab",
-  );
-  await key(chrome, "Enter", "Enter", 13);
-  ok(await until("B has no subscription", () => plays(cb).length === 0), "keyboard: Engine B's subscription is removed (AES70)");
-
-  // 6b. A player with two sources, one on each output: a Disconnect for each, by name.
-  const [aSub] = plays(ca);
-  await ca.call("SetEndpointChannelMap", [aSub.id, [[1, { Direction: 2, Index: 1 }]]]);
-  await ca.call("AddEndpoint", [subscription("Studio desk", [[1, { Direction: 2, Index: 2 }]]), "Running"]);
-  const labels = await until("two Disconnect buttons", async () => {
-    await chrome.evaluate(HELPERS);
-    const l = await chrome.evaluate(
-      `[...__card('li.player', 'Engine A').querySelectorAll('.disconnect')].map((b) => b.getAttribute('aria-label'))`,
-    );
-    return l.length === 2 ? l : null;
-  });
-  ok(
-    labels.includes("Disconnect Lounge record from Engine A") && labels.includes("Disconnect Studio desk from Engine A"),
-    `one Disconnect per source played (${labels.join("; ")})`,
-  );
-  await chrome.evaluate(
-    `[...__card('li.player', 'Engine A').querySelectorAll('.disconnect')].find((b) => b.dataset.name === 'Studio desk').focus()`,
-  );
-  await key(chrome, "Enter", "Enter", 13);
-  await until("the question", () => chrome.evaluate(`document.getElementById('confirm').open`));
-  await key(chrome, "Tab", "Tab", 9);
-  await key(chrome, "Enter", "Enter", 13);
-  ok(
-    await until("A plays only Lounge record", () => {
-      const p = plays(ca);
-      return p.length === 1 && p[0].name === "Lounge record";
-    }),
-    "keyboard: the second source's Disconnect removes that one only (AES70)",
-  );
-
-  // 6c. A subscription on no output (another controller's add, before its map): the page says
-  // so and removes it only when asked, and then only it.
-  await ca.call("AddEndpoint", [subscription("Not mapped yet", []), "Running"]);
-  const note = await until("the note on Engine A", async () => {
-    await chrome.evaluate(HELPERS);
-    const t = await chrome.evaluate(
-      `(() => { const o = __card('li.player', 'Engine A').querySelector('.orphans'); return o && !o.hidden ? o.textContent.trim() : ''; })()`,
-    );
-    return t || null;
-  });
-  ok(/^1 subscription here plays on no output\./.test(note), `the player says it: "${note}"`);
-  const inputsBefore = () => ca.snapshot().endpoints.filter((e) => e.Direction === 1).length;
-  ok(inputsBefore() === 2, "nothing removed before the person asks (AES70)");
-  await click(chrome, await centerOf(chrome, "li.player", "Engine A", ".remove-orphans"));
-  await until("the question", () => chrome.evaluate(`document.getElementById('confirm').open`));
-  ok(
-    (await chrome.evaluate(`document.querySelector('#confirm button[value=remove]').textContent`)) === "Remove",
-    "the question asks first, its button says Remove",
-  );
-  const yes = await chrome.evaluate(
-    `(() => { const b = document.querySelector('#confirm button[value=remove]'); const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
-  );
-  await click(chrome, yes);
-  ok(
-    await until("only the unmapped one removed", () => {
-      const eps = ca.snapshot().endpoints.filter((e) => e.Direction === 1);
-      const p = plays(ca);
-      return eps.length === 1 && p.length === 1 && p[0].name === "Lounge record";
-    }),
-    "Remove takes away the one on no output only; Lounge record still plays (AES70)",
-  );
-
-  // 7. An engine that goes away: its player says unknown and its wire never looks playing.
+  // 10. An engine that goes away: its routes are drawn unknown, its crosspoints not usable.
   cc.close();
   C.child.kill("SIGINT");
   const gone = await until(
-    "page says C unknown",
+    "C's column lost",
     async () => {
-      const s = await playerStatus(chrome, "Engine C");
-      return s && s.status === "unknown" ? s : null;
+      const s = await cellState(browser, "Kitchen line 1", outputColKey(keyC, 2));
+      return s && s.kind === "unknown" && s.disabled === "true" ? s : null;
     },
     20000,
   );
-  ok(gone, `an engine gone: ${gone.words}, ${gone.reason}`);
-  const toC = await chrome.evaluate(`(() => {
-    const key = __card('li.player', 'Engine C').dataset.key;
-    return [...document.querySelectorAll('path.wire')].filter((p) => p.dataset.player === key).map((p) => p.getAttribute('class'));
-  })()`);
-  ok(toC.length > 0 && toC.every((c) => c === "wire unknown"), `its wire is drawn unknown (${toC.join(", ")})`);
-  await focus(chrome, "li.player", "Engine C", ".card");
-  ok(
-    (await chrome.evaluate(`document.activeElement.getAttribute('aria-disabled')`)) === "true",
-    "a player the page cannot reach still takes focus, marked aria-disabled",
-  );
+  ok(gone, `an engine gone: ${gone.label}`);
 
-  ok(chrome.errors.length === 0, `no script errors in the page${chrome.errors.length ? `: ${chrome.errors.join("; ")}` : ""}`);
-  chrome.close();
+  ok(browser.errors.length === 0, `no script errors in the page${browser.errors.length ? `: ${browser.errors.join("; ")}` : ""}`);
   ca.close();
   cb.close();
+  return browser;
+}
+
+// --- engines with no sound device
+
+/**
+ * Two engines with no sound device (no outputs, no inputs, no sends: a Pi with no sound card)
+ * and one with a send: both layouts list every engine on both sides, the sender, and each
+ * name opens its device view. The fixtures above always had outputs and streams; these have
+ * none, which is what the owner's bench has.
+ */
+async function bareEngines(browser) {
+  const dWeb = await freePort();
+  const allow = ["--allow-page", `http://127.0.0.1:${dWeb}`];
+  const D = await startEngine("D", ["--page", PAGE], dWeb, { sound: false });
+  const E = await startEngine("E", allow, null, { sound: false });
+  const F = await startEngine("F", allow);
+  const cf = await checker(F);
+  await cf.call("SetEndpointUserLabel", [1, "Garage feed"]);
+  const keyD = normalUrl(`ws://127.0.0.1:${D.web}/`);
+  const keyE = normalUrl(E.ws);
+  const keyF = normalUrl(F.ws);
+  const href = (k) => `#device=${encodeURIComponent(`engine:${k}`)}`;
+  await viewport(browser, false);
+  await browser.navigate(`http://127.0.0.1:${D.web}/?engine=${encodeURIComponent(E.ws)}&engine=${encodeURIComponent(F.ws)}`);
+
+  // The desktop: a Receive column for each engine, a Send row for each, and the sender's stream.
+  const desk = await until("the matrix with the bare engines", () =>
+    browser.evaluate(`(() => {
+      const cols = [...document.querySelectorAll('#matrix th.device a.dev')].map((a) => [a.textContent, a.getAttribute('href')]);
+      const rows = [...document.querySelectorAll('#matrix tr.device th.rh')].map((th) => [th.querySelector('.fold-name').textContent, th.querySelector('a.dev')?.getAttribute('href') ?? '', th.querySelector(':scope > .detail')?.textContent ?? '']);
+      const groups = [...document.querySelectorAll('#matrix tr.group .fold-name')].map((e) => e.textContent);
+      return cols.length === 3 && rows.length >= 3 && groups.includes('Garage feed') ? { cols, rows, groups } : null;
+    })()`),
+  );
+  const colNames = desk.cols.map(([n]) => n).sort();
+  ok(same(colNames, ["Engine D", "Engine E", "Engine F"]), `desktop: a Receive column for every engine, sound device or not (${colNames.join(", ")})`);
+  ok(
+    same(
+      desk.cols.map(([n, h]) => [n, h]).sort(),
+      [
+        ["Engine D", href(keyD)],
+        ["Engine E", href(keyE)],
+        ["Engine F", href(keyF)],
+      ],
+    ),
+    "desktop: each Receive name is a link to its device view",
+  );
+  const bareRows = desk.rows.filter(([n]) => n === "Engine D" || n === "Engine E");
+  ok(
+    bareRows.length === 2 && bareRows.every(([, h, d]) => h.startsWith("#device=engine") && d === "no inputs"),
+    `desktop: the engines with no sound device are Send devices, linked, saying "no inputs" (${JSON.stringify(bareRows)})`,
+  );
+  ok(desk.rows.some(([n, h]) => n === "Engine F" && h === href(keyF)) && desk.groups.includes("Garage feed"), "desktop: the sender and its stream are listed");
+  ok(
+    await browser.evaluate(
+      `[...document.querySelectorAll('#matrix th.device')].filter((th) => !th.querySelector('button.fold')).length === 2`,
+    ),
+    "desktop: an engine with nothing to route to has one column and no fold",
+  );
+  // Its column routes nothing: no crosspoint under it.
+  ok(
+    await browser.evaluate(`document.querySelectorAll('#matrix button.x[data-col^="e:"]').length === 0`),
+    "desktop: no crosspoint under an engine with no outputs and no sends",
+  );
+  // Each Receive name stays inside its own header, short of the next device's rule.
+  const heads = await browser.evaluate(`(() => {
+    const ths = [...document.querySelectorAll('#matrix th.device')];
+    return ths.map((th, i) => {
+      const n = th.querySelector('.fold-name').getBoundingClientRect();
+      const t = th.getBoundingClientRect();
+      const next = ths[i + 1] ? ths[i + 1].querySelector('.fold-name').getBoundingClientRect().left : Infinity;
+      return [th.querySelector('.fold-name').textContent, Math.round(t.right - n.right), n.right < next];
+    });
+  })()`);
+  ok(
+    heads.length === 3 && heads.every(([, room, apart]) => room >= 4 && apart),
+    `desktop: every Receive name fits its column, with room before the next rule (${JSON.stringify(heads)})`,
+  );
+  await until("both bare clocks idle", () =>
+    browser.evaluate(`(() => {
+      const rows = [...document.querySelectorAll('#clocks tr.clock')].map((tr) => [tr.querySelector('th').textContent, tr.querySelector('td.state').textContent]);
+      return ['Engine D', 'Engine E'].every((n) => rows.some(([m, s]) => m === n && s === 'Idle'));
+    })()`),
+  );
+  ok(true, 'desktop: an engine running no PTP clock says "Idle", not a dash');
+  if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-bare.png`));
+  // A click on a name opens the device.
+  const eName = await browser.evaluate(
+    `(() => { ${HELPERS}; const a = [...document.querySelectorAll('#matrix th.device a.dev')].find((x) => x.textContent === 'Engine E'); return a ? __center(a) : null; })()`,
+  );
+  await click(browser, eName);
+  ok(
+    await until("E's device view", () =>
+      browser.evaluate(`!document.getElementById('device').hidden && document.querySelector('#device .crumb').textContent.includes('Engine E')`),
+    ),
+    "desktop: a click on an engine's name with no sound device opens its device view",
+  );
+  await browser.evaluate(`location.hash = ''`);
+  await until("the matrix again", () => browser.evaluate(`!document.getElementById('overview').hidden`));
+
+  // The phone: the Receive lists and the Send side, every name a link a finger can hit.
+  await viewport(browser, true);
+  const phone = await until("the phone's lists with the bare engines", () =>
+    browser.evaluate(`(() => {
+      if (document.getElementById('lists').hidden) return null;
+      const rec = [...document.querySelectorAll('#lists section.engine-list')].map((s) => [s.querySelector('h3 a.dev')?.textContent ?? '', s.querySelector('h3 a.dev')?.getAttribute('href') ?? '', s.querySelector('.empty')?.textContent ?? '', Math.round(s.querySelector('h3 a.dev')?.getBoundingClientRect().height ?? 0)]);
+      const snd = [...document.querySelectorAll('#lists section.send-list')].map((s) => [s.querySelector('h3 a.dev')?.textContent ?? '', s.querySelector('h3 a.dev')?.getAttribute('href') ?? '', [...s.querySelectorAll('.send-line .name')].map((n) => n.textContent)]);
+      return rec.length === 3 && snd.some(([, , g]) => g.includes('Garage feed')) ? { rec, snd } : null;
+    })()`),
+  );
+  const recBare = phone.rec.filter(([n]) => n === "Engine D" || n === "Engine E");
+  ok(
+    same(phone.rec.map(([n]) => n).sort(), ["Engine D", "Engine E", "Engine F"]) && recBare.every(([, h, e]) => h.startsWith("#device=engine") && e === "no outputs"),
+    `phone: every engine is listed to receive, linked; those with no outputs say so (${JSON.stringify(phone.rec)})`,
+  );
+  ok(phone.rec.every(([, , , hgt]) => hgt >= 44), `phone: each engine's name is at least 44 px tall (${phone.rec.map((r) => r[3]).join(", ")})`);
+  const sndNames = phone.snd.map(([n]) => n);
+  ok(
+    ["Engine D", "Engine E", "Engine F"].every((n) => sndNames.includes(n)) && phone.snd.every(([, h]) => h.startsWith("#device=")),
+    `phone: the Send side lists every engine, linked (${sndNames.join(", ")})`,
+  );
+  ok(phone.snd.some(([n, , g]) => n === "Engine F" && g.includes("Garage feed")), "phone: the sender's stream is listed under it");
+  if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-bare-phone.png`));
+  const dLink = await browser.evaluate(
+    `(() => { ${HELPERS}; const a = [...document.querySelectorAll('#lists section.engine-list h3 a.dev')].find((x) => x.textContent === 'Engine D'); return a ? __center(a) : null; })()`,
+  );
+  await browser.tap(dLink);
+  ok(
+    await until("D's device view on a phone", () =>
+      browser.evaluate(`!document.getElementById('device').hidden && document.querySelector('#device .crumb').textContent.includes('Engine D')`),
+    ),
+    "phone: a tap on an engine's name opens its device view",
+  );
+  await browser.evaluate(`location.hash = ''`);
+  await viewport(browser, false);
+  ok(browser.errors.length === 0, `no script errors in the page${browser.errors.length ? `: ${browser.errors.join("; ")}` : ""}`);
+  cf.close();
 }
 
 try {
-  await main();
+  const browser = await main();
+  await bareEngines(browser);
+  browser.close();
 } catch (e) {
   failures += 1;
   console.log(`FAIL ${e && e.message}`);

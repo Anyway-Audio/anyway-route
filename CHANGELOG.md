@@ -9,6 +9,64 @@ listed at its end.
 
 ## Unreleased
 
+### Changed (the routing page: a mono crosspoint matrix, Swiss style)
+
+- **Every channel is routed on its own, as on a matrix mixer.** The routing page is one
+  crosspoint matrix: rows are **Send** (each stream's channels, by the device that sends it,
+  and each engine's inputs), columns are **Receive** (each engine's outputs, and each of its
+  sends' channels, with a "+" column to add one). One click turns a crosspoint on or off. No
+  stereo pairs and no refusals: an engine with one output has one column. A route is one
+  entry of a subscription's channel map (one subscription per engine and stream); a click
+  that empties a subscription removes it. An input picked for a send's channel is its
+  channel map. Nothing changed in the engine, the patch file (still version 3) or AES70: the
+  maps were already per channel. Design: docs/design/routing-page-v2.md.
+- **"Send" and "Receive"** replace "Source" and "Player" on the page.
+- **Less on the page:** values, not sentences; "—" where a value is not known; clocks one row
+  each (role, state, offset, rank) with their details on demand; alerts one quiet line when
+  there are none; events folded. Below 700 px wide, each engine's receive channels are a list
+  with a picker each, in place of the matrix.
+- **A device opens.** An engine's name (in the matrix's headers, or in Clocks) opens it in
+  place of the page (`#device=...`; back with the crumb, Escape or the browser): its name,
+  each send's name, channel count, address (a new one, picked by the engine) and on/off, each
+  subscription's label and on/off, and the clock role, each changed over AES70 and said done
+  or not done; its facts (version, device ID, address, page, uptime, device-wide faults, your
+  access), its inputs and outputs, the clock in full with its last five minutes, and its
+  history. Turning a send or a subscription off, renaming a send, changing its channel count
+  and a new address ask first: what receives them goes silent, at least briefly. A viewer, a pinned engine or one being read shows
+  the controls disabled, saying why. An address streams come from (an AVIO, any AES67
+  sender) and a clock that is no engine's open read-only. What the engine cannot change yet
+  (channel labels, a chosen address or port, latency, the PTP domain) is not on the page.
+- **Every device found is on the page, on the desktop and on a phone.** An engine with no
+  outputs, inputs or sends (no sound device) is a Receive column that routes nothing and a
+  Send device saying "no inputs"; each AES70 device found by DNS-SD and each address streams
+  come from is a Send device, saying "no streams" when it sends none. On a phone the Send
+  side is listed under the receive pickers, and every device's name is a link (44 px tall)
+  that opens it. A Dante device with no AES67 flow announces nothing and is not listed.
+- **A clock that runs no PTP says "Idle"** (GetClock's role 0: the engine starts its PTP clock
+  for its first stream received or sent, or when pinned), not a dash.
+- **Clear, for alerts and events.** Alerts: Clear acknowledges those standing, which then sit
+  under "n acknowledged" (never hidden without a trace) until their text changes or they are
+  raised again; an alert that ended stays listed, greyed, until cleared. Events: Clear hides
+  those shown; newer ones come as before, and the engine's log is untouched. Both are kept by
+  this browser (AES70 has no place for them yet; see the design).
+
+### Added (the device view's gaps closed)
+
+- **Channel names.** An engine's inputs and outputs are named in its device view (Administer),
+  over AES70 with the transport object's SetPortName: kept in the patch file (`inputs`,
+  `outputs`; no version change), said in the history, and raised (Ports) so every page's
+  matrix headers follow.
+- **Alerts and events cleared on the engine.** AnywayEngine is class version 2:
+  AcknowledgeAlert and ClearEvents (Operate) keep what was acknowledged and the events'
+  cutoff on the engine, so every browser agrees; the log is never cut. The page uses them,
+  and keeps its own (localStorage) only for an engine without them.
+- **A second path (SMPTE ST 2022-7)** for a receive: the device view's "Path 2" gives one
+  (`a.b.c.d:port`, AddEndpoint in the subscription's redundant set) or removes it
+  (DeleteEndpoint), and its state says which path is down. Subscriptions the page makes now
+  have a redundant set of their own; an older one is made again in one to take a second path.
+- **A metrics link.** AnywayEngine's MetricsURL (read-only) says where `--metrics` serves;
+  the device view links it.
+
 ### Added (installing it as a user)
 
 - **Prebuilt programs and install scripts.** `.github/workflows/release.yml` builds
@@ -44,7 +102,9 @@ listed at its end.
 
 - Anyway Stream `=0.1.0-beta.5` (from beta.4) and Anyway Control `=0.1.0-beta.1` (from
   alpha.10), all from crates.io; `anyway-control-nmos` stays pinned to Anyway Control's git
-  (commit 56b8439) until it is published. With Stream beta.5 every PTP message is sent at
+  (commit 56b8439) until it is published. `anyway-control-model`, `-ocp1`, `-device` and `-face` are
+  taken from Anyway Control's git (commit ae5e215) for SetPortName and AnywayEngine version 2,
+  until Anyway Control's next release. With Stream beta.5 every PTP message is sent at
   version 2.1 (controlField 0), and a clock that serves by quality keeps the network card's
   identity across restarts, as one serving by preference did.
 
