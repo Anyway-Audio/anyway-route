@@ -19,6 +19,9 @@ for home in /Users/*; do
   user=$(stat -f %Su "$home")
   uid=$(id -u "$user" 2>/dev/null) || continue
   launchctl bootout "gui/$uid/$label" >/dev/null 2>&1 || true
+  # bootout returns before the job is gone: wait for it (the engine takes about 2 s to stop).
+  i=0
+  while launchctl print "gui/$uid/$label" >/dev/null 2>&1 && [ "$i" -lt 20 ]; do sleep 1; i=$((i + 1)); done
   rm -f "$plist"
   echo "removed the agent of $user"
 done
