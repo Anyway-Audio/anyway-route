@@ -3980,7 +3980,6 @@ function start() {
     return [b, name];
   }
 
-  /** A device's name alone, which opens it: for a device with nothing to fold. */
   /**
    * A device's note: plain text, or, with a hint (`title`), a link to its view (`href`) carrying
    * the hint as its title, in the note's own quiet style.
@@ -3993,6 +3992,7 @@ function start() {
     return a;
   }
 
+  /** A device's name alone, which opens it: for a device with nothing to fold. */
   function deviceName(label, href) {
     const name = el(href ? "a" : "span", href ? "dev fold-name alone" : "fold-name alone", label);
     if (href) name.href = href;
