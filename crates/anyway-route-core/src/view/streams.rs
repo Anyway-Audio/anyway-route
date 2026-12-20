@@ -163,6 +163,21 @@ mod tests {
     }
 
     #[test]
+    fn a_stream_an_engine_knows_with_a_blank_name_says_no_name() {
+        let mut d = seen("   ", "239.69.0.4:5004");
+        d.id = "192.0.2.1:65000".into();
+        d.engine = Some(true);
+        d.reachable = true;
+        d.name = "Engine".into();
+        let rows = rows(&[d], &BTreeMap::new());
+        let row = rows
+            .iter()
+            .find(|r| r.name == "   ")
+            .expect("the engine's stream is listed");
+        assert_eq!(row.display_name, "(no name)");
+    }
+
+    #[test]
     fn a_stream_an_engine_sees_has_a_description_made_for_it() {
         let d = Device {
             streams_seen: vec![StreamSeenEntry {

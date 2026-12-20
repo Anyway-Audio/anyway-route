@@ -215,14 +215,14 @@ pub struct Device {
 
 impl Device {
     /// The name shown: the device's own, else the one it was found by, else its address.
+    /// Blank ([`is_blank`]) names are passed over; [`display_name`] says "(no name)" only when
+    /// all three are blank.
     pub fn shown_name(&self) -> String {
-        if !self.name.is_empty() {
-            self.name.clone()
-        } else if !self.found_name.is_empty() {
-            self.found_name.clone()
-        } else {
-            self.id.clone()
-        }
+        [&self.name, &self.found_name, &self.id]
+            .into_iter()
+            .find(|n| !is_blank(n))
+            .cloned()
+            .unwrap_or_default()
     }
 
     fn is_engine(&self) -> bool {
@@ -777,19 +777,43 @@ pub struct Routing {
     pub routes: BTreeMap<(usize, u16), (String, u16)>,
 }
 
+/// Whether `c` is white space as JavaScript's `trim` takes it away (WhiteSpace and
+/// LineTerminator: U+FEFF is, U+0085 is not), so that the page and the core agree on a blank
+/// name.
+fn js_space(c: char) -> bool {
+    matches!(
+        c,
+        '\u{9}' | '\u{a}' | '\u{b}' | '\u{c}' | '\u{d}' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
+}
+
+/// A name with nothing in it but white space (as JavaScript's `trim` sees it), or empty.
+pub fn is_blank(name: &str) -> bool {
+    name.chars().all(js_space)
+}
+
 /// A name from the network as every controller shows it: the whole name, as it is (any
 /// length, any script: a screen too narrow for it cuts it as it draws it), or "(no name)" when
-/// it is empty or only white space.
+/// it is blank ([`is_blank`]).
 pub fn display_name(name: &str) -> String {
-    if name.trim().is_empty() {
+    if is_blank(name) {
         "(no name)".to_string()
     } else {
         name.to_string()
     }
 }
 
-/// The order names are listed in: without regard to case, then exactly (the page's
-/// `localeCompare`, near enough).
+/// The order names are listed in, for every controller: by the names' Unicode lowercase (Rust's
+/// `to_lowercase`), then exactly (by code point) where those are the same; callers break a
+/// tie of both by id. It is not the page's `localeCompare` (which follows the browser's
+/// locale); the page takes this order when it runs the core.
 pub fn name_order(a: &str, b: &str) -> std::cmp::Ordering {
     a.to_lowercase()
         .cmp(&b.to_lowercase())
@@ -799,7 +823,13 @@ pub fn name_order(a: &str, b: &str) -> std::cmp::Ordering {
 /// The engines, in the page's order (by name).
 pub fn engines(devices: &[Device]) -> Vec<&Device> {
     let mut v: Vec<&Device> = devices.iter().filter(|d| d.is_engine()).collect();
-    v.sort_by(|a, b| name_order(&a.shown_name(), &b.shown_name()).then_with(|| a.id.cmp(&b.id)));
+    v.sort_by(|a, b| {
+        name_order(
+            &display_name(&a.shown_name()),
+            &display_name(&b.shown_name()),
+        )
+        .then_with(|| a.id.cmp(&b.id))
+    });
     v
 }
 
@@ -921,7 +951,7 @@ pub fn routing(engines: &[&Device]) -> Routing {
         let (ob, hb) = order(b);
         oa.cmp(&ob)
             .then_with(|| ha.cmp(&hb))
-            .then_with(|| name_order(&a.name, &b.name))
+            .then_with(|| name_order(&display_name(&a.name), &display_name(&b.name)))
             .then_with(|| a.destination.cmp(&b.destination))
     });
     Routing { streams, routes }
@@ -1160,11 +1190,11 @@ pub fn aes70_found(devices: &[Device]) -> Vec<(String, String)> {
 
 /// The row of a Dante device found.
 pub fn dante_row(x: &Dante) -> DeviceRow {
-    let name = if x.name.is_empty() {
-        x.host.clone()
-    } else {
-        x.name.clone()
-    };
+    let name = [&x.name, &x.host, &x.id]
+        .into_iter()
+        .find(|n| !is_blank(n))
+        .cloned()
+        .unwrap_or_default();
     DeviceRow {
         id: x.id.clone(),
         display_name: display_name(&name),

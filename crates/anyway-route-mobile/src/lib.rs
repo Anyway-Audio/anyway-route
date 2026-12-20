@@ -37,7 +37,9 @@ pub struct CoreConfig {
     pub state_dir: String,
     /// The interface SAP is heard and streams are received on, by its IPv4 address or its name
     /// (as the system lists it: `en0`); None: the phone's own choice (Wi-Fi when it is up, else
-    /// the first up). One not found is the same as None.
+    /// the first up). One no interface has (or an IPv6 address) is the same as None, and why is
+    /// said once. 127.0.0.1 is taken though no interface lists it, for tests.
+    #[uniffi(default = None)]
     pub interface: Option<String>,
 }
 
@@ -156,16 +158,43 @@ impl Default for Options {
     }
 }
 
-/// The interface `given` names, by address or by name; None when none is given or found.
-fn chosen_interface(given: Option<&str>) -> Option<Ipv4Addr> {
-    let given = given?.trim();
+/// The interface `given` names among `interfaces` (name, address), by address or by name:
+/// Ok(None) when none is given; Err(why) for one that is not there, to fall back from.
+/// Loopback is taken by address though it is never listed (tests).
+fn chosen_interface_in(
+    given: Option<&str>,
+    interfaces: &[(String, Ipv4Addr)],
+) -> Result<Option<Ipv4Addr>, String> {
+    let Some(given) = given.map(str::trim) else {
+        return Ok(None);
+    };
     if let Ok(address) = given.parse::<Ipv4Addr>() {
-        return Some(address);
+        if address == Ipv4Addr::LOCALHOST || interfaces.iter().any(|(_, a)| *a == address) {
+            return Ok(Some(address));
+        }
+        return Err(format!("no interface has the address {address}"));
     }
-    anyway_stream::net::interfaces()
-        .into_iter()
+    if given.parse::<std::net::Ipv6Addr>().is_ok() {
+        return Err(format!(
+            "{given} is an IPv6 address; streams are received over IPv4"
+        ));
+    }
+    interfaces
+        .iter()
         .find(|(name, _)| name == given)
-        .map(|(_, address)| address)
+        .map(|(_, address)| Some(*address))
+        .ok_or_else(|| format!("no interface is named {given}"))
+}
+
+/// [`chosen_interface_in`] the system's interfaces; one not there falls back, said once.
+fn chosen_interface(given: Option<&str>) -> Option<Ipv4Addr> {
+    match chosen_interface_in(given, &anyway_stream::net::interfaces()) {
+        Ok(chosen) => chosen,
+        Err(why) => {
+            eprintln!("anyway-route-mobile: interface {why}: the phone's own choice is used");
+            None
+        }
+    }
 }
 
 /// The phone's interface: Wi-Fi (`en0`) when it is up, else the first up.
@@ -428,16 +457,41 @@ mod tests {
 mod interface_tests {
     use super::*;
 
+    fn list() -> Vec<(String, Ipv4Addr)> {
+        vec![
+            ("en0".into(), Ipv4Addr::new(192, 0, 2, 5)),
+            ("en7".into(), Ipv4Addr::new(198, 51, 100, 7)),
+        ]
+    }
+
     #[test]
-    fn an_interface_is_given_by_address_or_by_name() {
+    fn an_interface_is_given_by_the_address_or_the_name_of_one_there() {
+        assert_eq!(chosen_interface_in(None, &list()), Ok(None));
         assert_eq!(
-            chosen_interface(Some("127.0.0.1")),
-            Some(Ipv4Addr::LOCALHOST)
+            chosen_interface_in(Some("192.0.2.5"), &list()),
+            Ok(Some(Ipv4Addr::new(192, 0, 2, 5)))
         );
-        assert_eq!(chosen_interface(Some("no-such-interface")), None);
-        assert_eq!(chosen_interface(None), None);
-        if let Some((name, address)) = anyway_stream::net::interfaces().into_iter().next() {
-            assert_eq!(chosen_interface(Some(&name)), Some(address));
-        }
+        assert_eq!(
+            chosen_interface_in(Some(" en7 "), &list()),
+            Ok(Some(Ipv4Addr::new(198, 51, 100, 7)))
+        );
+        // Loopback, for tests, though it is never listed.
+        assert_eq!(
+            chosen_interface_in(Some("127.0.0.1"), &list()),
+            Ok(Some(Ipv4Addr::LOCALHOST))
+        );
+    }
+
+    #[test]
+    fn an_interface_not_there_falls_back_and_says_why() {
+        let why = chosen_interface_in(Some("192.0.2.99"), &list()).unwrap_err();
+        assert!(
+            why.contains("192.0.2.99") && why.contains("no interface"),
+            "{why}"
+        );
+        let why = chosen_interface_in(Some("wlan9"), &list()).unwrap_err();
+        assert!(why.contains("wlan9"), "{why}");
+        let why = chosen_interface_in(Some("2001:db8::1"), &list()).unwrap_err();
+        assert!(why.contains("IPv6"), "{why}");
     }
 }

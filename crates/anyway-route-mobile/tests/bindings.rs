@@ -84,6 +84,9 @@ fn swift_bindings_are_made_and_say_the_agreed_surface() {
         "public struct ListenStats",
         "public struct CoreConfig",
         "public var interface: String?",
+        // A default, so that CoreConfig(stateDir:) still builds.
+        "interface: String? = nil",
+        "func listenValid(selection: ListenSelection, channelCount: UInt16) -> Bool",
         // Names as shown and the listen rules come from the core (one copy for every
         // controller), not from Swift.
         "public var displayName: String",

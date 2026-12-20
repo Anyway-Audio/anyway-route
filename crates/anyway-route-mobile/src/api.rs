@@ -153,6 +153,13 @@ pub fn listen_is_dual_mono(selection: ListenSelection) -> bool {
     selection.is_dual_mono()
 }
 
+/// One or two distinct channels, each one of a stream of `channel_count` channels: what
+/// `listen` takes (it checks again).
+#[uniffi::export]
+pub fn listen_valid(selection: ListenSelection, channel_count: u16) -> bool {
+    selection.valid(channel_count)
+}
+
 /// A name from the network as shown (one the rows do not carry already): the whole name, or
 /// "(no name)" when blank.
 #[uniffi::export]
