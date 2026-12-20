@@ -1036,7 +1036,8 @@ fn read_href(href: &str, api: SocketAddr) -> Result<(SocketAddr, String, String)
         .or_else(|_| format!("{host}:80").parse::<SocketAddr>())
         .or_else(|_| format!("[{host}]:80").parse::<SocketAddr>())
         .map_err(|_| bad())?;
-    let refused = match to.ip() {
+    // An IPv4-mapped IPv6 address is judged as the IPv4 address it reaches.
+    let refused = match to.ip().to_canonical() {
         IpAddr::V4(a) => {
             a.is_loopback()
                 || a.is_link_local()
@@ -1044,9 +1045,11 @@ fn read_href(href: &str, api: SocketAddr) -> Result<(SocketAddr, String, String)
                 || a.is_broadcast()
                 || a.is_unspecified()
         }
-        IpAddr::V6(a) => a.is_loopback() || a.is_multicast() || a.is_unspecified(),
+        IpAddr::V6(a) => {
+            a.is_loopback() || a.is_multicast() || a.is_unspecified() || a.is_unicast_link_local()
+        }
     };
-    if refused && !(api.ip().is_loopback() && to.ip().is_loopback()) {
+    if refused && !(api.ip().is_loopback() && to.ip().to_canonical().is_loopback()) {
         return Err(format!(
             "its manifest_href {href:?} is at an address a transport file is not fetched from"
         ));

@@ -128,8 +128,10 @@ Times are TAI read from the system clock.
   The file found is used as a file given, the parameters given written into it as above; it is
   what `/active` shows. A Receiver already receiving, activated with a `sender_id` and no
   transport file staged (IS-05 keeps a staged file until it is set to null), asks the registry
-  too, so it moves to that Sender's stream; if the registry has no file that fits, the
-  subscription's own SDP is used, as before.
+  too, so it moves to that Sender's stream. The staged leg's addresses that are the held
+  stream's (staging starts as a copy of `/active`) are not taken as asked for, so a `sender_id`
+  alone is enough. If the registry has no file that fits, the subscription's own SDP is used,
+  as before.
 - `master_enable` false disables the subscription, keeping its map (a held SDP is not checked
   again: a Receiver can always be turned off); if it also feeds other outputs, this pair's
   outputs are taken from it instead. Parked with a transport file and nothing held, a disabled
@@ -186,7 +188,7 @@ Times are TAI read from the system clock.
   file a Receiver given only parameters takes from the registry: the engine fetches the
   `http://` URL the registry gives as the Sender's `manifest_href` (one GET, at most 64 KiB,
   within the 2 s; an IP address on the network, not this computer's loopback or link-local
-  addresses), and a `_nmos-query._tcp` on the registry's host is believed. While it fetches,
+  addresses, IPv4-mapped ones included), and a `_nmos-query._tcp` on the registry's host is believed. While it fetches,
   the NMOS node's lock is held, so other NMOS requests and the registration's next heartbeat
   wait up to 2 s (well inside the registry's 12 s expiry).
 - Not yet: unicast DNS-SD, IS-09, BCP-004-01 receiver capabilities, IS-08, BCP-008, IS-12; the

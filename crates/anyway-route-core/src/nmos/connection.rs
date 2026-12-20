@@ -824,17 +824,36 @@ impl CoreFace {
         if !params.master_enable || params.transport_file.data.is_some() {
             return Ok(None);
         }
-        let held = {
+        let (held, held_stream) = {
             let c = lock(&self.core);
             let first = self
                 .first_of(&c, id)
                 .ok_or_else(|| NmosError::not_found("no such Receiver"))?;
-            held_by(c.patch(), first).is_some()
+            let h = held_by(c.patch(), first);
+            let stream = h
+                .and_then(|s| s.paths.first())
+                .and_then(|p| p.sdp.as_deref())
+                .and_then(first_stream);
+            (h.is_some(), stream)
         };
         if held && (params.sender_id.is_none() || self.find.is_none()) {
             return Ok(None);
         }
-        let want = Wanted::of(params.transport_params.first());
+        let mut want = Wanted::of(params.transport_params.first());
+        // Held: the staging starts as a copy of /active, the held stream's addresses. Those
+        // are not taken as asked for, so a sender_id alone moves the Receiver to that Sender
+        // wherever it sends; an address given that differs from the held stream still is.
+        if let Some(h) = &held_stream {
+            if want.group == Some(h.destination) {
+                want.group = None;
+            }
+            if want.port == Some(h.port) {
+                want.port = None;
+            }
+            if want.source.is_some() && want.source == h.source {
+                want.source = None;
+            }
+        }
         let mut why = Vec::new();
         if let (Some(sender), Some(find)) = (params.sender_id, &self.find) {
             match find.sender_sdp(sender).map(|sdp| (first_stream(&sdp), sdp)) {

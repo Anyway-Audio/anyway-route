@@ -1114,6 +1114,9 @@ fn a_manifest_href_is_an_ip_literal_with_nothing_but_a_path_and_not_a_local_addr
         "http://239.69.1.2/x",
         "http://0.0.0.0/x",
         "http://[::1]:80/x",
+        "http://[::ffff:127.0.0.1]:8080/x",
+        "http://[::ffff:169.254.169.254]/x",
+        "http://[fe80::1]/x",
     ] {
         assert!(read_href(bad, api).is_err(), "{bad:?} let through");
     }

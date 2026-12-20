@@ -1788,4 +1788,43 @@ mod is05 {
             Some(elsewhere.as_str())
         );
     }
+
+    #[test]
+    fn a_held_receiver_switched_by_sender_id_alone_takes_the_new_senders_stream() {
+        let mut n = Node::new("switch", 2);
+        let desk_b = DESK
+            .replace("Desk A", "Desk B")
+            .replace("239.69.1.2", "239.69.9.9")
+            .replace("m=audio 5004", "m=audio 5006");
+        let reg = FakeRegistry::new(&n, Ok(&desk_b));
+        n.find = Some(reg.clone());
+        let rx = n.receiver(0);
+        let target = format!("/x-nmos/connection/v1.1/single/receivers/{rx}/staged");
+        let (s, body) = n.call(
+            "PATCH",
+            &target,
+            Some(json!({"master_enable": true, "activation": immediate(),
+                        "transport_file": {"data": DESK, "type": "application/sdp"}})),
+        );
+        assert_eq!(s, 200, "{body}");
+        n.sync(30);
+        // The staged leg still holds Desk A's group and port (copied from /active); only the
+        // sender_id changes and the staged file is cleared.
+        let (s, body) = n.call(
+            "PATCH",
+            &target,
+            Some(
+                json!({"sender_id": SENDER, "master_enable": true, "activation": immediate(),
+                        "transport_file": {"data": null, "type": null}}),
+            ),
+        );
+        assert_eq!(s, 200, "{body}");
+        assert_eq!(reg.calls(), 1);
+        let c = lock(&n.core);
+        assert_eq!(c.patch().subscriptions[0].name, "Desk B");
+        assert_eq!(
+            c.patch().subscriptions[0].paths[0].sdp.as_deref(),
+            Some(desk_b.as_str())
+        );
+    }
 }
