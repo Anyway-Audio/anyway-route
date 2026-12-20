@@ -16,13 +16,13 @@ Anyway Route plays **AES67** streams. Any of these will do:
 
 ## 2. Open the routing page
 
-On any phone, tablet or computer on the same network, open:
+On any phone, tablet or computer on the same network, open the address your install printed, the one with numbers, for example:
 
 ```
-http://anyway.local:8080/
+http://192.0.2.10:8080/
 ```
 
-or the address your install printed (for example `http://studio-pi.local:8080/`). Any Anyway Route computer's page shows the whole network.
+`http://anyway.local:8080/` and the computer's name (`http://studio-pi.local:8080/`) also work in many browsers, but not all (see [Troubleshooting](#troubleshooting)). Any Anyway Route computer's page shows the whole network.
 
 You should see:
 
@@ -52,9 +52,10 @@ Now try:
 
 **The page does not open.**
 
-- Use the address the install printed, by number (`http://192.0.2.10:8080/` with your computer's address) if a `.local` name does not work: some older Android phones and some networks do not find `.local` names.
+- **Use the address with numbers**, not a name. "This site can't be reached", `DNS_PROBE_FINISHED_NXDOMAIN` or "server not found" on `anyway.local` or a computer's `.local` name means this browser does not look up local names: ChromeOS, some Android phones, some Windows setups, and Chrome or Edge with **Use secure DNS** turned on (Settings, Privacy and security, Security) cannot. The address works everywhere.
+- **Finding the address:** the install printed it. Later: on Linux and the Raspberry Pi, `journalctl --user -u anyway-route -o cat | grep 'web:'`; on a Mac, `grep 'web:' ~/Library/Logs/anyway-route/output.log`; or your router's list of connected devices (the computer's name, then its IP address), followed by `:8080`.
 - The page is served only to your local network: a phone on mobile data, or on a guest Wi-Fi, cannot open it.
-- Check that Anyway Route is running: Linux and Raspberry Pi `journalctl --user -u anyway-route -e`; Mac `tail ~/Library/Logs/anyway-route/output.log`.
+- Check that Anyway Route is running: Linux and Raspberry Pi `systemctl --user status anyway-route`; Mac `tail ~/Library/Logs/anyway-route/output.log`.
 - Fedora: the install opens the firewall for you. With another firewall, open TCP 8080 and 65000-65001, and UDP 319-320, 5004, 5353 and 9875.
 
 **My Dante device's stream is not listed.**

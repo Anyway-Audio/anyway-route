@@ -67,7 +67,7 @@ match a.b-mdns.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host n
 match a.b.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match amp.local tools/anyway-route-cli/src/dnssd.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match anyway.local CHANGELOG.md 5 -- the name an elected engine answers to (the product's own name, no machine's)
-match anyway.local docs/getting-started/*.md 4 -- the name an elected engine answers to (the product's own name, no machine's)
+match anyway.local docs/getting-started/*.md 5 -- the name an elected engine answers to (the product's own name, no machine's)
 match anyway.local scripts/install.* 2 -- the name an elected engine answers to (the product's own name, no machine's)
 match s.local scripts/install.sh 1 -- printf '%s.local': the machine's own name, read at run time
 match studio-pi.local docs/getting-started/*.md 4 -- an invented Raspberry Pi in the user's guide (no machine's)

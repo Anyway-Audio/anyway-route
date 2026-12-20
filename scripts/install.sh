@@ -124,6 +124,32 @@ local_name() {
   [ -n "$_n" ] && printf '%s.local' "$_n"
 }
 
+# The routing page's address as the running engine printed it ("web: http://A:8080/ (the
+# routing page by address ..."), waited for up to 10 s.
+page_url() {
+  _i=0
+  while [ "$_i" -lt 10 ]; do
+    if [ "$os" = Darwin ]; then
+      _l=$(grep 'routing page by address' "$HOME/Library/Logs/anyway-route/output.log" 2>/dev/null | tail -n 1 || true)
+    else
+      _l=$(journalctl --user -u anyway-route.service -n 200 -o cat 2>/dev/null | grep 'routing page by address' | tail -n 1 || true)
+    fi
+    _u=$(printf '%s\n' "$_l" | sed -n 's|.*web: \(http://[0-9.]*:[0-9]*/\).*|\1|p')
+    if [ -n "$_u" ]; then printf '%s' "$_u"; return 0; fi
+    sleep 1; _i=$((_i + 1))
+  done
+  # Not readable (a journal this user may not read): the address the default route leaves by,
+  # which is the engine's unless a wired interface was chosen over it.
+  if [ "$os" = Darwin ]; then
+    _if=$(route -n get default 2>/dev/null | awk '/interface:/ { print $2 }')
+    _a=$( [ -n "$_if" ] && ipconfig getifaddr "$_if" 2>/dev/null || true)
+  else
+    _a=$(ip -4 -o route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+  fi
+  if [ -n "$_a" ]; then printf 'http://%s:8080/' "$_a"; return 0; fi
+  return 1
+}
+
 linux_service_remove() {
   if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
     systemctl --user disable --now anyway-route.service >/dev/null 2>&1 || true
@@ -520,13 +546,22 @@ esac
 say ""
 if [ "$started" = yes ]; then
   name=$(local_name || true)
-  say "The routing page, in a browser on this network, within a few seconds:"
-  [ -n "$name" ] && say "  http://$name:8080/"
-  say "  http://anyway.local:8080/   (whichever Anyway Route engine holds the name)"
-  if [ "$os" = Linux ]; then
-    say "Its address and what it is doing: journalctl --user -u anyway-route -e"
+  url=$(page_url || true)
+  say "The routing page, in a browser on a phone or computer on this network:"
+  if [ -n "$url" ]; then
+    say "  $url   (by address: always works)"
   else
-    say "Its address and what it is doing: tail ~/Library/Logs/anyway-route/output.log"
+    say "  (its address is not known yet; see the line below once it runs)"
+  fi
+  [ -n "$name" ] && say "  http://$name:8080/   (by name)"
+  say "  http://anyway.local:8080/   (by name: whichever Anyway Route engine holds it)"
+  say "A name does not open on some phones, on ChromeOS, or in Chrome with \"Use secure DNS\""
+  say "on: use the address. Bookmark it; if the router gives this computer a new address,"
+  say "find it again with the line below, or in the router's list of devices."
+  if [ "$os" = Linux ]; then
+    say "Its address and what it is doing: journalctl --user -u anyway-route -o cat | grep 'web:'"
+  else
+    say "Its address and what it is doing: grep 'web:' ~/Library/Logs/anyway-route/output.log"
   fi
 else
   say "Start it with: $(shell_quote "$bin")   (it prints the routing page's address)"
