@@ -1,0 +1,28 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
+
+# Removes what the Anyway Route .pkg installed: stops and removes the launchd
+# agent of every user who has it, then the program, its files in
+# /usr/local/share, and the package's receipt. Each user's patch (the routing,
+# in ~/Library/Application Support/Anyway Route) and output log are kept.
+#   sudo sh /usr/local/share/anyway-route/uninstall.sh
+
+set -u
+label=audio.anyway.route
+[ "$(id -u)" = 0 ] || { echo "run it with sudo: sudo sh $0" >&2; exit 1; }
+for home in /Users/*; do
+  plist="$home/Library/LaunchAgents/$label.plist"
+  [ -f "$plist" ] || continue
+  # Only an agent that runs this package's program; one from scripts/install.sh is its own.
+  grep -q '<string>/usr/local/bin/anyway-route</string>' "$plist" || continue
+  user=$(stat -f %Su "$home")
+  uid=$(id -u "$user" 2>/dev/null) || continue
+  launchctl bootout "gui/$uid/$label" >/dev/null 2>&1 || true
+  rm -f "$plist"
+  echo "removed the agent of $user"
+done
+rm -f /usr/local/bin/anyway-route
+rm -rf /usr/local/share/anyway-route /usr/local/share/doc/anyway-route
+pkgutil --forget audio.anyway.route.pkg >/dev/null 2>&1 || true
+echo "Removed Anyway Route. Kept: each user's patch, in ~/Library/Application Support/Anyway Route."
