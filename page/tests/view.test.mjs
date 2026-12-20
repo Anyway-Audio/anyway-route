@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 
 import {
   Reader,
+  engineDetail,
   DEVICE,
   ENGINE,
   KNOWN,
@@ -825,6 +826,23 @@ test("clocks are ranked as the best master clock algorithm ranks them, pins firs
   );
   assert.equal(v.clocks[3].settable, false);
   assert.equal(v.clocks[1].role, "primary");
+});
+
+test("a clock's row has no details of its own: its name opens its view, which has them all", () => {
+  // The Clocks rows have no "+": each detail the overview's clock item holds is in the view its
+  // name opens (an engine's device view; the role there is its select, not a row).
+  const a = engine("ws://a/", "A", { clock: clockOf({ id: "02-00-00-FF-FE-00-00-01", own: COMPUTER, leader: DANTE }) });
+  const b = engine("ws://b/", "B", {
+    clock: clockOf({ id: "02-00-00-FF-FE-00-00-09", own: [1, 248, 0xfe, 0xffff, 128], settings: CLOCK_ROLE.primary }),
+  });
+  const v = buildView([a, b]);
+  for (const p of [a, b]) {
+    const item = v.clocks.find((c) => c.key === p.key);
+    const detail = engineDetail([a, b], p.key).clock.rows.map((r) => `${r.label}: ${r.value}`);
+    const overview = item.rows.filter((r) => r.label !== "Role").map((r) => `${r.label}: ${r.value}`);
+    assert.ok(overview.length >= 5, overview.join("; "));
+    for (const row of overview) assert.ok(detail.includes(row), `${p.key} ${row} is in its view`);
+  }
 });
 
 test("among clocks alike the true quality decides, then the identity", () => {

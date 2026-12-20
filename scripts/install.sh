@@ -31,7 +31,8 @@
 # Fedora, Ubuntu 22.10+, Debian 12 or Raspberry Pi OS desktop), the
 # `-pipewire` archive is installed and the engine runs `--card virtual`:
 # a sound card of its own, "Anyway Route (<engine name>)", among the
-# system's outputs and inputs. Where it is not (a server, Raspberry Pi OS
+# system's outputs and inputs, its outputs also played to the speakers
+# (`--no-speakers` in service.env: not). Where it is not (a server, Raspberry Pi OS
 # Lite), the plain archive and `--card null` (no sound card; the engine
 # still receives, sends and serves its page). `--card device` plays on the
 # machine's own sound device instead, as before. The card is written to
@@ -661,6 +662,15 @@ if [ "$service" = yes ] && [ "$os" = Linux ]; then
     else
       say "Sound card: as before (no --card in $env_file: the sound device the patch names)."
       [ -n "${card_why:-}" ] && say "  Not moved to the virtual card: $card_why."
+    fi
+    # The PipeWire card's outputs also play to the speakers unless --no-speakers is given.
+    if [ "${card:-$had_card}" = virtual ] && [ -n "${variant:-}" ]; then
+      if grep '^ANYWAY_ROUTE_ARGS=' "$env_file" 2>/dev/null | grep -q -- '--no-speakers'; then
+        say "  Its outputs are not played to your speakers (--no-speakers in $env_file)."
+      else
+        say "  Its outputs also play to your speakers (the default output). To turn that off, add"
+        say "  --no-speakers to ANYWAY_ROUTE_ARGS in $env_file, then: systemctl --user restart anyway-route"
+      fi
     fi
     mkdir -p "$unit_dir"
     # The unit names %h/.local/bin/anyway-route; put in the path installed.

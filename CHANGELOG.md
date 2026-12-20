@@ -24,6 +24,20 @@ listed at its end.
   virtual sound card (9.8 MB on x86-64, 8.7 MB on arm64). **Changed:** `scripts/install.sh` installs it on a musl system,
   where it stopped before. See docs/packaging/musl.md.
 
+### Changed (the virtual card follow-ups)
+
+- **The Linux card is also heard on the speakers.** With `--card virtual` on PipeWire, the
+  card's outputs are also played to the default sound output, as the engine played before the
+  card (its first two outputs, left and right): a stream "Anyway Route (*engine name*) to
+  speakers", which can be moved to another output in the sound settings.
+  `anyway-route run --no-speakers` turns it off (for the service, in `service.env`). The
+  `pw-loopback` step the docs gave before is no longer needed (with it, the sound is doubled:
+  remove it or use `--no-speakers`).
+- **The start-up lines no longer say "device: not available (a virtual card); trying again"**
+  with `--card virtual` or `--card null`: they name the card, and nothing of a device.
+- **The routing page's Clocks have no "+":** a clock's name opens its view, which has every
+  detail (as it did before); the row keeps role, state, offset and rank.
+
 ## 0.1.0-alpha.3 (2026-12-20)
 
 ### Changed (on crates.io again)
