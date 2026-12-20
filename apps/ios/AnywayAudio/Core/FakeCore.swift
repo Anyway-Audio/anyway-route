@@ -17,6 +17,8 @@ final class FakeCore: RouteCore, @unchecked Sendable {
     private weak var observer: CoreObserver?
     /// Every call that changes something, as text, for tests.
     private(set) var calls: [String] = []
+    /// What the core was told of the phone's audio session, in order, for tests.
+    private(set) var audio: [Bool] = []
 
     init() {
         streamRows = [
@@ -73,6 +75,10 @@ final class FakeCore: RouteCore, @unchecked Sendable {
             sends[i] = SendPick(send: s.send, sendName: s.sendName, channel: s.channel, current: input, inputs: s.inputs)
             return DeviceDetail(row: d.row, outputs: d.outputs, sends: sends, alerts: d.alerts)
         }
+    }
+
+    func setAudioActive(_ active: Bool) {
+        lock.withLock { audio.append(active) }
     }
 
     func addAddress(host: String, port: UInt16) {

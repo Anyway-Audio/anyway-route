@@ -10,7 +10,12 @@ struct AnywayAudioApp: App {
     private let browser: Browser
 
     init() {
-        let core: RouteCore = FakeCore()
+        // The real core; the fake one with the launch argument -fake-core (screenshots, the
+        // Simulator with no network).
+        let stateDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("core")
+        try? FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
+        let core: RouteCore = UserDefaults.standard.bool(forKey: "fake-core") ? FakeCore() : RustCore(stateDir: stateDir.path)
         let changes = CoreChanges()
         core.setObserver(changes)
         _devices = State(initialValue: DevicesModel(core: core, changes: changes))

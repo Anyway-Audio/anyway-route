@@ -93,6 +93,14 @@ struct AudioSessionTests {
         #expect(m.current != nil)
     }
 
+    @Test func theCoreIsToldWhenTheAudioIsHadAndLetGo() {
+        let m = model()
+        m.listen(stage(m), channel: 1)
+        #expect(core.audio == [true])
+        m.stop(reason: nil)
+        #expect(core.audio == [true, false])
+    }
+
     @Test func activateFailureShowsReason() {
         session.refuse = Refused()
         let m = model()

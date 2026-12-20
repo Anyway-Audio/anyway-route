@@ -1,5 +1,5 @@
 *.xcodeproj
 build/
-Core/*.xcframework
-Core/Generated/
+AnywayAudio/Core/*.xcframework/
+AnywayAudio/Core/Generated/
 AnywayAudio/Info.plist

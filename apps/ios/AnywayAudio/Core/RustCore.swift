@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+import AnywayRouteMobile
+import Foundation
+
+/// The real core, anyway-route-mobile, through its UniFFI bindings: a thin mapping between its
+/// types and the app's, with nothing decided here.
+final class RustCore: RouteCore, @unchecked Sendable {
+    private let core: MobileCore
+    /// Kept: the core holds its observer weakly through the callback.
+    private var observer: Relay?
+
+    init(stateDir: String) {
+        core = MobileCore(config: CoreConfig(stateDir: stateDir))
+    }
+
+    func devices() -> [DeviceRow] { core.devices().map(DeviceRow.init) }
+
+    func device(id: String) -> DeviceDetail? { core.device(id: id).map(DeviceDetail.init) }
+
+    func setFeed(device: String, output: UInt16, option: FeedOption?) throws(CoreError) {
+        try mapped { try core.setFeed(device: device, output: output, option: option.map(\.rust)) }
+    }
+
+    func setSendInput(device: String, send: UInt32, channel: UInt16, input: UInt16?) throws(CoreError) {
+        try mapped { try core.setSendInput(device: device, send: send, channel: channel, input: input) }
+    }
+
+    func addAddress(host: String, port: UInt16) { core.addAddress(host: host, port: port) }
+
+    func streams() -> [StreamRow] { core.streams().map(StreamRow.init) }
+
+    func listen(stream: String, channels: [UInt16]) throws(CoreError) {
+        try mapped { try core.listen(stream: stream, channels: channels) }
+    }
+
+    func stop() { core.stop() }
+
+    func stats() -> ListenStats? { core.stats().map(ListenStats.init) }
+
+    func exportFiles() throws(CoreError) -> [URL] { core.exportFiles().map { URL(fileURLWithPath: $0) } }
+
+    func setAudioActive(_ active: Bool) { core.setAudioActive(active: active) }
+
+    func setObserver(_ observer: CoreObserver?) {
+        let relay = observer.map(Relay.init)
+        self.observer = relay
+        core.setObserver(observer: relay)
+    }
+
+    private func mapped(_ call: () throws -> Void) throws(CoreError) {
+        do {
+            try call()
+        } catch let error as AnywayRouteMobile.CoreError {
+            switch error {
+            case .Refused(let reason): throw .refused(reason)
+            case .Unreachable: throw .unreachable
+            case .NotFound: throw .notFound
+            }
+        } catch {
+            throw .refused("\(error)")
+        }
+    }
+}
+
+/// Passes the core's "something changed" to the app's observer.
+private final class Relay: AnywayRouteMobile.CoreObserver, @unchecked Sendable {
+    private weak var target: CoreObserver?
+    init(_ target: CoreObserver) { self.target = target }
+    func coreChanged() { target?.coreChanged() }
+}
+
+private extension DeviceKind {
+    init(_ k: AnywayRouteMobile.DeviceKind) {
+        switch k {
+        case .engine: self = .engine
+        case .aes70: self = .aes70
+        case .dante: self = .dante
+        }
+    }
+}
+
+private extension Health {
+    init(_ h: AnywayRouteMobile.Health) {
+        switch h {
+        case .fine: self = .fine
+        case .attention: self = .attention
+        case .unknown: self = .unknown
+        }
+    }
+}
+
+private extension DeviceRow {
+    init(_ r: AnywayRouteMobile.DeviceRow) {
+        self.init(id: r.id, name: r.name, kind: DeviceKind(r.kind), health: Health(r.health),
+                  clockRole: r.clockRole, clockState: r.clockState, reachable: r.reachable)
+    }
+}
+
+private extension FeedOption {
+    init(_ o: AnywayRouteMobile.FeedOption) {
+        self.init(stream: o.stream, channel: o.channel, label: o.label)
+    }
+    var rust: AnywayRouteMobile.FeedOption {
+        AnywayRouteMobile.FeedOption(stream: stream, channel: channel, label: label)
+    }
+}
+
+private extension DeviceDetail {
+    init(_ d: AnywayRouteMobile.DeviceDetail) {
+        self.init(
+            row: DeviceRow(d.row),
+            outputs: d.outputs.map { o in
+                OutputPick(output: o.output, label: o.label, current: o.current.map(FeedOption.init),
+                           groups: o.groups.map { FeedGroup(stream: $0.stream, options: $0.options.map(FeedOption.init)) })
+            },
+            sends: d.sends.map {
+                SendPick(send: $0.send, sendName: $0.sendName, channel: $0.channel, current: $0.current, inputs: $0.inputs)
+            },
+            alerts: d.alerts)
+    }
+}
+
+private extension StreamRow {
+    init(_ s: AnywayRouteMobile.StreamRow) {
+        self.init(id: s.id, name: s.name, origin: s.origin, format: s.format, channels: s.channels)
+    }
+}
+
+private extension ListenStats {
+    init(_ s: AnywayRouteMobile.ListenStats) {
+        self.init(state: s.state, received: s.received, lost: s.lost, late: s.late, duplicated: s.duplicated,
+                  reordered: s.reordered, dropouts: s.dropouts, underrunFrames: s.underrunFrames,
+                  resyncs: s.resyncs, jitterMs: s.jitterMs, longestDropoutMs: s.longestDropoutMs,
+                  delayMs: s.delayMs, marginMs: s.marginMs, rateCorrectionPpm: s.rateCorrectionPpm)
+    }
+}

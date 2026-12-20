@@ -19,7 +19,11 @@ targets:
   AnywayAudio:
     type: application
     platform: iOS
-    sources: [AnywayAudio]
+    sources:
+      - path: AnywayAudio
+        excludes: ["Core/Generated/**", "Core/*.xcframework"]
+    dependencies:
+      - target: AnywayRouteMobile
     info:
       path: AnywayAudio/Info.plist
       properties:
@@ -35,6 +39,23 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: audio.anyway.app
         TARGETED_DEVICE_FAMILY: "1"
+  # The Rust core (anyway-route-mobile, built by scripts/build-core.sh) and its UniFFI Swift
+  # bindings, as a module of their own so that its types do not meet the app's.
+  AnywayRouteMobile:
+    type: framework
+    platform: iOS
+    sources: [AnywayAudio/Core/Generated]
+    dependencies:
+      - framework: AnywayAudio/Core/AnywayRouteMobile.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: audio.anyway.app.core
+        GENERATE_INFOPLIST_FILE: YES
+        # UniFFI's generated Swift is written for Swift 5 checking.
+        SWIFT_VERSION: "5.0"
+        # cpal's iOS output (AudioToolbox, AVFoundation), and the resolver.
+        OTHER_LDFLAGS: "-lresolv -framework AudioToolbox -framework AVFoundation -framework CoreAudio -framework SystemConfiguration"
   AnywayAudioTests:
     type: bundle.unit-test
     platform: iOS

@@ -30,6 +30,7 @@ final class RecordingCore: RouteCore, @unchecked Sendable {
     func stop() { inner.stop() }
     func stats() -> ListenStats? { inner.stats() }
     func exportFiles() throws(CoreError) -> [URL] { try inner.exportFiles() }
+    func setAudioActive(_ active: Bool) { inner.setAudioActive(active) }
     func setObserver(_ observer: CoreObserver?) { inner.setObserver(observer) }
 }
 

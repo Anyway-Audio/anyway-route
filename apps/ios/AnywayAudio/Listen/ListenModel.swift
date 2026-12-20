@@ -85,6 +85,7 @@ final class ListenModel {
         if current != nil {
             core.stop()
             session.deactivate()
+            core.setAudioActive(false)
         }
         current = nil
         stats = nil
@@ -116,6 +117,7 @@ final class ListenModel {
             lastProblem = "could not start the audio: \(error)"
             return
         }
+        core.setAudioActive(true)
         do {
             try core.listen(stream: c.stream.id, channels: c.selection.channels)
             current = c
@@ -126,6 +128,7 @@ final class ListenModel {
             ticker = nil
             // The session was taken for this start: let it go.
             session.deactivate()
+            core.setAudioActive(false)
             current = nil
             stats = nil
             switch error {

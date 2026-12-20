@@ -96,5 +96,7 @@ protocol RouteCore: AnyObject, Sendable {
     func stop()
     func stats() -> ListenStats?
     func exportFiles() throws(CoreError) -> [URL]
+    /// The phone's audio session is had (true) or was taken or let go (false).
+    func setAudioActive(_ active: Bool)
     func setObserver(_ observer: CoreObserver?)
 }

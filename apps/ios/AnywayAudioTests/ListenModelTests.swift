@@ -19,6 +19,7 @@ final class RefusingCore: RouteCore, @unchecked Sendable {
     func stop() {}
     func stats() -> ListenStats? { nil }
     func exportFiles() throws(CoreError) -> [URL] { [] }
+    func setAudioActive(_ active: Bool) {}
     func setObserver(_ observer: CoreObserver?) {}
 }
 
