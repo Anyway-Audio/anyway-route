@@ -86,6 +86,15 @@ h1 {
   letter-spacing: -0.01em;
 }
 
+/* The logo, "anyway. route" (assets/brand): 1 px a unit; its baseline (24 of 30.333) on the
+   header's text baseline. */
+h1 .logo {
+  display: inline-block;
+  width: auto;
+  height: 30.333px;
+  vertical-align: -6.333px;
+}
+
 .link {
   margin: 0;
   font-size: 11px;
