@@ -37,6 +37,7 @@ use anyway_stream::ptp_service::PtpService;
 use anyway_stream::realtime::promote_current_thread;
 use anyway_stream::send_session::{SendConfig, SendSession};
 
+use crate::listing::Listing;
 use crate::source::{SendFeed, SoundSource, SourceOpener};
 
 /// What became of the input device in one look at it.
@@ -70,6 +71,10 @@ pub trait SendPath: Send {
     /// Lets go of the source, so that the next `check_source` opens it again (a virtual card
     /// whose count of inputs changed is made again with the new count).
     fn reopen_source(&mut self) {}
+    /// Lines for the engine's history since the last call (the RAVENNA listing's).
+    fn take_lines(&mut self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// What a send thread and the engine share. The thread writes the counters after each packet;
@@ -179,6 +184,8 @@ pub struct SessionSends {
     parked: BTreeMap<u32, SendSession>,
     /// The engine's PTP domain, which a send on the engine's own clock names (0 unless set).
     domain: u8,
+    /// The sends listed the RAVENNA way too (see `listing`), when one was given.
+    listing: Option<Listing>,
 }
 
 impl SessionSends {
@@ -192,7 +199,19 @@ impl SessionSends {
             running: BTreeMap::new(),
             parked: BTreeMap::new(),
             domain: 0,
+            listing: None,
         }
+    }
+
+    /// Lists each send the RAVENNA way as well as announcing it over SAP, so that a browser
+    /// that asks finds it at once rather than at its next SAP announcement (see `listing`).
+    pub fn set_listing(&mut self, listing: Listing) {
+        self.listing = Some(listing);
+    }
+
+    /// Whether send `id` is listed the RAVENNA way (for tests).
+    pub fn is_listed(&self, id: u32) -> bool {
+        self.listing.as_ref().is_some_and(|l| l.is_listed(id))
     }
 
     /// The engine's PTP domain (`--domain`), named by sends on the engine's own clock; a send
@@ -290,6 +309,9 @@ impl SendPath for SessionSends {
                 .spawn(move || run(session, feed, shared))
                 .map_err(|e| format!("the send thread could not start: {e}"))?
         };
+        if let Some(listing) = self.listing.as_mut() {
+            listing.list(spec.id, stream.session_id, &stream.name, &sdp);
+        }
         // The parked one is held until the new session has announced itself (see settle).
         let predecessor = self.parked.remove(&spec.id);
         self.running.insert(
@@ -314,6 +336,9 @@ impl SendPath for SessionSends {
             Close::Withdraw => {
                 for mut s in session.into_iter().chain(self.parked.remove(&id)) {
                     s.withdraw();
+                }
+                if let Some(listing) = self.listing.as_mut() {
+                    listing.unlist(id);
                 }
             }
             Close::LeaveAnnounced => {
@@ -359,6 +384,9 @@ impl SendPath for SessionSends {
                 let grandmaster = r.ptp.as_ref().and_then(|p| p.status().grandmaster());
                 if grandmaster.is_some_and(|g| r.stream.follow_grandmaster(g)) {
                     r.sdp = r.stream.to_sdp();
+                    if let Some(listing) = self.listing.as_mut() {
+                        listing.update(*id, &r.sdp);
+                    }
                 }
             }
             reports.push((
@@ -381,6 +409,13 @@ impl SendPath for SessionSends {
     fn reopen_source(&mut self) {
         self.source = None;
         self.source_error = None;
+    }
+
+    fn take_lines(&mut self) -> Vec<String> {
+        self.listing
+            .as_mut()
+            .map(Listing::take_lines)
+            .unwrap_or_default()
     }
 
     fn check_source(&mut self, open: bool) -> SourceCheck {
@@ -415,6 +450,9 @@ impl SendPath for SessionSends {
             if let Some(mut session) = SessionSends::stop(r) {
                 session.withdraw();
             }
+        }
+        if let Some(listing) = self.listing.as_mut() {
+            listing.unlist_all();
         }
         for (_, mut session) in std::mem::take(&mut self.parked) {
             session.withdraw();
@@ -958,5 +996,83 @@ mod tests {
             "the new one was not withdrawn: {:?}",
             log.seen
         );
+    }
+
+    /// A send is listed the RAVENNA way as it opens, so that a browser that asks finds it with
+    /// the description the send reports, without waiting for a SAP announcement; a rename lists
+    /// it under the new name; a withdrawal takes the listing down (a goodbye). On loopback, on a
+    /// multicast DNS network of the test's own (never port 5353).
+    #[test]
+    fn a_send_is_listed_the_ravenna_way_found_by_asking_and_unlisted_when_withdrawn() {
+        use anyway_dns::driver::{Mdns, MdnsConfig, TestNetwork};
+        use anyway_dns::Name;
+        use anyway_stream::ravenna::{RavennaBrowser, RavennaEvent};
+
+        let Some(interface) = interface() else { return };
+        let network = TestNetwork {
+            group: Ipv4Addr::new(239, 255, 83, 47),
+            port: 40_000 + (std::process::id() % 20_000) as u16,
+        };
+        let mut config = MdnsConfig::default();
+        config.host = Some(Name::new("route-listing-test.local").unwrap());
+        let mdns = Mdns::start_for_test(config, network).expect("multicast DNS on loopback");
+        let mut sends = SessionSends::new(interface, tone(2));
+        sends.set_listing(Listing::start_with(interface, mdns).expect("the describe server"));
+        assert!(sends.check_source(true).opened);
+        let browser = RavennaBrowser::start_for_test(network).expect("a RAVENNA browser");
+
+        let next = |what: &str| -> RavennaEvent {
+            let began = Instant::now();
+            loop {
+                if let Some(e) = browser.next_event() {
+                    return e;
+                }
+                assert!(
+                    began.elapsed() < DEADLINE,
+                    "{what}: nothing within {DEADLINE:?}"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+
+        let s = spec(1, 4_000_031, 31, 1);
+        sends.open(&s, None).unwrap();
+        assert!(sends.is_listed(1));
+        let sdp = until_sent(&mut sends, 1).sdp.expect("a description");
+        let RavennaEvent::Added(found) = next("listed") else {
+            panic!("not listed first");
+        };
+        assert_eq!(found.name, s.name);
+        assert_eq!(found.sdp, sdp);
+        assert_eq!(found.streams.len(), 1);
+        assert_eq!(found.streams[0].session_id, s.session_id);
+        assert!(sends.take_lines().is_empty());
+
+        // Renamed: the old name goes, the new one is listed.
+        let mut renamed = s.clone();
+        renamed.name = "anyway-route send runner renamed".to_string();
+        renamed.generation = 2;
+        sends.open(&renamed, None).unwrap();
+        let mut seen = Vec::new();
+        while seen.len() < 2 {
+            seen.push(next("relisted under the new name"));
+        }
+        assert!(
+            seen.iter()
+                .any(|e| matches!(e, RavennaEvent::Removed { name, .. } if *name == s.name)),
+            "{seen:?}"
+        );
+        assert!(
+            seen.iter()
+                .any(|e| matches!(e, RavennaEvent::Added(x) if x.name == renamed.name)),
+            "{seen:?}"
+        );
+
+        sends.close(1, Close::Withdraw);
+        assert!(!sends.is_listed(1));
+        match next("unlisted") {
+            RavennaEvent::Removed { name, .. } => assert_eq!(name, renamed.name),
+            other => panic!("not unlisted: {other:?}"),
+        }
     }
 }

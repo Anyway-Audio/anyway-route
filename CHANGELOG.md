@@ -9,6 +9,19 @@ listed at its end.
 
 ## Unreleased
 
+### Changed (finding streams sooner)
+
+- **Changed: each send is listed the RAVENNA way as well as announced over SAP**: a multicast
+  DNS service (`_rtsp._tcp`, subtype `_ravenna_session`, named as the send) whose description
+  is served over RTSP and HTTP by Anyway Stream's describe server, on the engine's interface
+  at a free port. SAP is heard only when it repeats (every 30 s once a send's first burst is
+  over), so another engine subscribing later waited up to 30 s; multicast DNS is asked, and
+  another Anyway Route engine or a RAVENNA device finds the send within about a second. A send
+  that cannot be listed is still announced over SAP, and the engine says why once.
+- **A subscription with no description says `missing: not announced yet; still looking`**
+  while no stream of its name is announced, in place of a bare `missing`. It keeps looking for
+  as long as it is enabled, and joins the first sighting, however late.
+
 ### Fixed (NMOS, from a test against a real registry)
 
 - **Changed: an IS-05 Receiver enabled with transport parameters and no transport file looks

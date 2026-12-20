@@ -14,6 +14,7 @@ pub mod deaf;
 pub mod declick;
 pub mod discover;
 pub mod engine;
+pub mod listing;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 pub mod pipewire_card;
 pub mod ptp_watch;

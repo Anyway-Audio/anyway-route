@@ -2621,3 +2621,42 @@ fn the_heartbeat_is_fresh_while_running_and_the_thread_is_marked_ended_at_stop()
     engine.stop();
     assert!(!beat.alive(), "the thread ended");
 }
+
+/// A subscription by name alone whose stream is not announced yet keeps looking: missing, its
+/// silence alert raised, and then found and played when the first announcement comes, however
+/// late. SAP senders repeat about every 30 s once their first burst is over, so a stream
+/// already on the network is first heard up to 30 s after the subscription is made; nothing
+/// may give up before that, or ever.
+#[test]
+fn a_subscription_by_name_alone_keeps_looking_until_its_stream_is_announced() {
+    let Some(interface) = interface() else { return };
+    let dir = Dir::new("late");
+    let core = dir.core(true);
+    let name = "anyway-route engine late";
+    lock(&core).add(0, unix_ms(), sub(name, None)).unwrap();
+    let sink = TestSink::new(OUTPUTS, RATE);
+    let engine = Engine::start(
+        core.clone(),
+        Runner::new(interface, opener(&sink)),
+        no_sends(interface),
+        options(interface, Lookup::Multicast),
+        Box::new(|| {}),
+    )
+    .expect("the engine starts");
+    let mut card = Card::new(&sink);
+    // Longer than the silence alert takes (5 s missing) and than the bench waited.
+    let began = Instant::now();
+    card.until(
+        Duration::from_secs(20),
+        "the time a late announcement takes",
+        || began.elapsed() >= Duration::from_secs(12),
+    );
+    assert_eq!(fine(&core), Some(Fine::Missing));
+    let mut sender = Sender::start(interface, name, Ipv4Addr::new(239, 69, 252, 9), 5129);
+    card.until(DEADLINE, "receiving once announced", || {
+        fine(&core) == Some(Fine::Receiving)
+    });
+    card.assert_heard_on(3);
+    engine.stop();
+    sender.stop();
+}

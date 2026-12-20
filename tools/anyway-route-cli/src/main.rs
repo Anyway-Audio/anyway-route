@@ -2242,6 +2242,16 @@ fn session(
         };
         let mut sends = SessionSends::new(address, source_open);
         sends.set_domain(run.domain);
+        // Each send is listed the RAVENNA way too, so that a receiver that asks finds it at once,
+        // not at its next SAP announcement (up to 30 s on).
+        match anyway_route::listing::Listing::start(address) {
+            Ok(listing) => sends.set_listing(listing),
+            Err(e) => lock(&core).say(
+                clock.now().1,
+                0,
+                format!("sends are announced over SAP only, not listed the RAVENNA way: {e}"),
+            ),
+        }
         let mut runner = Runner::new(address, sink_open);
         runner.set_domain(run.domain);
         runner.set_may_serve(!run.no_serve);

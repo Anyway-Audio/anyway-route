@@ -226,6 +226,7 @@ version = "0.1.0-alpha.5"
 dependencies = [
  "alsa-sys",
  "anyway-control-device",
+ "anyway-dns",
  "anyway-route-core",
  "anyway-stream",
  "anyway-stream-audio",

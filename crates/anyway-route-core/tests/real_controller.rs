@@ -263,7 +263,9 @@ fn a_real_controller_patches_the_face_over_loopback_tcp() {
             .await
             .expect("history");
         assert!(
-            lines.iter().any(|l| l.endpoint == 1 && l.line == "missing"),
+            lines
+                .iter()
+                .any(|l| l.endpoint == 1 && l.line == "missing: not announced yet; still looking"),
             "{lines:?}"
         );
         assert!(

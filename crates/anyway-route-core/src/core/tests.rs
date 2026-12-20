@@ -2191,11 +2191,14 @@ fn a_stream_left_out_is_said_for_the_engine_and_for_a_subscription_of_that_name_
     assert_eq!(
         history_for(&c, 1),
         [
-            "missing",
+            "missing: not announced yet; still looking",
             "not received: \"Rack\" (port 5004) left out: too big"
         ]
     );
-    assert_eq!(history_for(&c, 2), ["missing"]);
+    assert_eq!(
+        history_for(&c, 2),
+        ["missing: not announced yet; still looking"]
+    );
     // It is not a stream found: nothing is joined and the state is what it was.
     assert!(c.take_actions().is_empty());
     assert_eq!(c.state(1).unwrap(), &before);
@@ -2210,7 +2213,13 @@ fn the_same_stream_left_out_again_is_said_once() {
     c.left_out(2_000, "Rack", "why");
     c.left_out(3_000, "Rack", "why");
     assert_eq!(history_for(&c, 0), ["why"]);
-    assert_eq!(history_for(&c, 1), ["missing", "not received: why"]);
+    assert_eq!(
+        history_for(&c, 1),
+        [
+            "missing: not announced yet; still looking",
+            "not received: why"
+        ]
+    );
 }
 
 #[test]
