@@ -95,6 +95,21 @@ function freePort() {
   });
 }
 
+// A free loopback port in 49152 to 65535: the range AES70-3-2024 8.4.3.1.1 holds the engine's
+// OCP.1 listener to (the system's own pick may be below it).
+async function freeDynamicPort() {
+  for (let i = 0; i < 200; i++) {
+    const want = 49152 + Math.floor(Math.random() * 16384);
+    const ok = await new Promise((res) => {
+      const s = net.createServer();
+      s.once("error", () => res(false));
+      s.listen(want, "127.0.0.1", () => s.close(() => res(true)));
+    });
+    if (ok) return want;
+  }
+  throw new Error("no free port in 49152 to 65535");
+}
+
 async function until(what, fn, ms = 15000) {
   const end = Date.now() + ms;
   let last;
@@ -117,7 +132,7 @@ const BARE_PATCH = (label) =>
   `version = 3\nname = "Engine ${label}"\noutputs = []\ninputs = []\ndefault_send_decided = true\nlast_id = 0\nsubscription = []\nsend = []\n`;
 
 async function startEngine(label, extra = [], web = null, { sound = true } = {}) {
-  const port = await freePort();
+  const port = await freeDynamicPort();
   mkdirSync(join(temp, label), { recursive: true });
   // No sound device: a device no computer has, and a patch that has none either.
   if (!sound) writeFileSync(join(temp, label, "patch.toml"), BARE_PATCH(label));
@@ -565,9 +580,15 @@ async function main() {
       name: h1 ? h1.textContent.trim() : '',
       hidden: logo ? logo.getAttribute('aria-hidden') : null,
       h: box ? Math.round(box.height) : 0,
-      icon: icon ? icon.getAttribute('href').startsWith('data:image/svg+xml,') : false,
+      icon: icon ? icon.getAttribute('href') === 'favicon.svg' : false,
     };
   })()`);
+  // The icon is a file the engine serves (the page's CSP, default-src 'self', allows no data: image).
+  const iconFetched = await browser.evaluate(`fetch('favicon.svg').then(async (r) => ({ ok: r.ok, type: r.headers.get('content-type'), svg: (await r.text()).startsWith('<svg') }))`);
+  ok(
+    iconFetched.ok && iconFetched.type === "image/svg+xml" && iconFetched.svg,
+    `the icon is served by the engine as image/svg+xml: ${JSON.stringify(iconFetched)}`,
+  );
   ok(
     head.name === "Anyway Route" && head.hidden === "true" && head.h === 30 && head.icon,
     `the header shows the logo (30 px), named "Anyway Route", and the Corner mark is the icon: ${JSON.stringify(head)}`,

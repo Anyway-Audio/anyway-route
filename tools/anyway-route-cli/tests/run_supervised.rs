@@ -10,6 +10,16 @@
 
 use std::process::{Command, Output};
 
+/// A listener on a free loopback port in 49152 to 65535, the range AES70-3-2024 8.4.3.1.1 and
+/// 8.4.3.4.1 hold the engine's AES70 listeners to (the system's own pick may be below it).
+fn bind_dynamic() -> std::net::TcpListener {
+    let start = 49152 + (std::process::id() % 16000) as u16;
+    (start..=65535)
+        .chain(49152..start)
+        .find_map(|p| std::net::TcpListener::bind(("127.0.0.1", p)).ok())
+        .expect("a free port in 49152 to 65535")
+}
+
 fn dir(tag: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("anyway-route-sup-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
@@ -172,7 +182,7 @@ fn a_damaged_patch_file_is_read_from_its_previous_copy_and_said_on_stderr() {
     )
     .unwrap();
     // A taken port ends the run right after the start lines.
-    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken = bind_dynamic();
     let port = taken.local_addr().unwrap().port().to_string();
     let out = run(&[
         "--interface",
@@ -235,12 +245,7 @@ fn an_interface_whose_address_changes_is_followed_and_each_engine_is_let_go() {
         b"version = 2\nname = \"Example Engine\"\noutputs = [\"Out 1\"]\n",
     )
     .unwrap();
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-        .to_string();
+    let port = bind_dynamic().local_addr().unwrap().port().to_string();
     let mut child = Command::new(env!("CARGO_BIN_EXE_anyway-route"))
         .arg("run")
         .args(["--interface", "test0", "--interfaces-from"])

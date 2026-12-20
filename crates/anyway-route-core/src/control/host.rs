@@ -18,10 +18,11 @@ use anyway_control_face::wire::{
 };
 use anyway_control_face::{
     Applied, Change, ChangeSource, ClockSettings, ClockStatus, DeviceFacts, DeviceLimits,
-    DeviceState as FaceDeviceState, EndpointId, EngineFacts, FaceTime, Fine as FaceFine, History,
-    HostCell, Latency, MapEntry as FaceMap, NewSender, Notice as FaceNotice, Page, PortRef, Ports,
-    ReceiverConfig, ReceiverStatus, Refused as FaceRefused, SecondPath, SendFine as FaceSendFine,
-    SenderConfig, SenderStatus, StreamFacts, StreamRef,
+    DeviceState as FaceDeviceState, EndpointId, EngineFacts, FaceObject, FaceTime,
+    Fine as FaceFine, History, HostCell, Latency, MapEntry as FaceMap, NewSender,
+    Notice as FaceNotice, Page, PortRef, Ports, ReceiverConfig, ReceiverStatus,
+    Refused as FaceRefused, SecondPath, SendFine as FaceSendFine, SenderConfig, SenderStatus,
+    StreamFacts, StreamRef,
 };
 use anyway_stream_proto::sdp::Sdp;
 
@@ -29,6 +30,7 @@ use crate::core::{lock, Core, NewSend, Notice, Refused, Shared};
 use crate::event_log::{LogEvent, EVENT_LOG_VERSION};
 use crate::health::{identity_text, Alert, Grade};
 use crate::history::face_time;
+use crate::labels::LabelOf;
 use crate::network::{ClockRole, ClockState, Timestamping};
 use crate::patch::{
     ClockPin, MapEntry, PatchError, PathEntry, SendStream, Subscription, BACKUP_PRIORITY1,
@@ -504,6 +506,11 @@ fn edit(core: &mut Core, now: &FaceTime, change: Change) -> Result<Applied, Face
                     None => return Err(FaceRefused::OutOfRange),
                 }
             }
+            // A Label on one of the face's objects, kept beside the patch file.
+            Change::SetObjectLabel { object, label } => match label_of(object) {
+                Some(of) => done(core.set_object_label(unix_ms, of, label)),
+                None => return Err(FaceRefused::NotImplemented),
+            },
             // Not kept by the engine: it keeps no link offset; it has no phantom power; it is
             // restarted by its service manager, and its patch file is its own to reset.
             _ => return Err(FaceRefused::NotImplemented),
@@ -512,7 +519,24 @@ fn edit(core: &mut Core, now: &FaceTime, change: Change) -> Result<Applied, Face
     r.map_err(refused)
 }
 
+/// The core's name for one of the face's objects; None for an object a later face adds.
+fn label_of(object: FaceObject) -> Option<LabelOf> {
+    match object {
+        FaceObject::Streams => Some(LabelOf::Streams),
+        FaceObject::Device => Some(LabelOf::Device),
+        FaceObject::Engine => Some(LabelOf::Engine),
+        _ => None,
+    }
+}
+
 impl anyway_control_face::Host for EngineHost<'_> {
+    /// The Label set on the object, kept by the core beside the patch file.
+    fn object_label(&self, object: FaceObject) -> Option<String> {
+        label_of(object)
+            .and_then(|of| self.core.object_label(of))
+            .map(str::to_string)
+    }
+
     fn info(&self) -> DeviceFacts {
         let identity = self.core.identity();
         // A virtual card's ports are set over AES70 (AddPort, DeletePort); a hardware device's

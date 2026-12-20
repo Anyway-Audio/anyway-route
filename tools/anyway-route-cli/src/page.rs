@@ -25,7 +25,7 @@ const MAX_ENTRIES: usize = 4096;
 /// --embed` wrote to `tools/anyway-route-cli/page` (checked in; `scripts/page.sh --check`, run by
 /// CI, builds it again from the source and fails when a byte differs), each file plain and
 /// gzipped, as `load` serves a directory of them.
-pub static EMBEDDED: [File; 10] = [
+pub static EMBEDDED: [File; 12] = [
     File::new(
         "/anyway_control_web.js",
         "text/javascript; charset=utf-8",
@@ -43,6 +43,16 @@ pub static EMBEDDED: [File; 10] = [
     File::wasm_gzip(
         "/anyway_control_web_bg.wasm",
         include_bytes!("../page/anyway_control_web_bg.wasm.gz"),
+    ),
+    File::new(
+        "/favicon.svg",
+        "image/svg+xml",
+        include_bytes!("../page/favicon.svg"),
+    ),
+    File::gzip(
+        "/favicon.svg",
+        "image/svg+xml",
+        include_bytes!("../page/favicon.svg.gz"),
     ),
     File::new(
         "/index.html",
@@ -429,6 +439,7 @@ version = "9.0.0"
             ),
             ("/page.css", include_bytes!("../../../page/page.css")),
             ("/page.mjs", include_bytes!("../../../page/page.mjs")),
+            ("/favicon.svg", include_bytes!("../../../page/favicon.svg")),
         ] {
             let plain = EMBEDDED
                 .iter()
@@ -446,6 +457,7 @@ version = "9.0.0"
         let paths = [
             "/anyway_control_web.js",
             "/anyway_control_web_bg.wasm",
+            "/favicon.svg",
             "/index.html",
             "/page.css",
             "/page.mjs",

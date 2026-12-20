@@ -12,6 +12,7 @@ pub mod event_log;
 pub mod health;
 pub mod history;
 pub mod ident;
+pub mod labels;
 pub mod metrics;
 pub mod network;
 pub mod nmos;

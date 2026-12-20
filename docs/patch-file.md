@@ -40,6 +40,11 @@ already there is used, and without one the engine says it is not locked.
 its lock in `DIR` (`DIR/patch.toml`), in place of `--patch`; `--log-dir DIR` puts the history
 log there. See [service.md](service.md).
 
+**Beside it.** Two small files live beside the patch file and are not part of it: `device-id`,
+the engine's device ID, and `labels.toml`, the Labels a controller set over AES70 on the
+engine's three objects ([aes70.md](aes70.md), "Labels"). Neither changes the patch file's
+format or version.
+
 Default places: macOS `~/Library/Application Support/Anyway Route/patch.toml`; Linux
 `$XDG_CONFIG_HOME/anyway-route/patch.toml` (or `~/.config/anyway-route/patch.toml`); Windows
 `%APPDATA%\Anyway Route\patch.toml`; elsewhere `patch.toml` in the current folder, unless the

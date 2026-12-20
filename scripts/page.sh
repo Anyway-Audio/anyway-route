@@ -4,7 +4,7 @@
 #
 # Builds the routing page into one directory, for
 #   anyway-route run --interface <address> --web <port> --page DIR
-# The page's own index.html, page.css and page.mjs (page/), and beside them
+# The page's own index.html, page.css, page.mjs and favicon.svg (page/), and beside them
 # anyway-control-web's WebAssembly module and its wasm-bindgen glue
 # (anyway_control_web_bg.wasm, anyway_control_web.js; --target web), built
 # from tools/anyway-route-page; and a gzip -9 copy of each (name.gz), which
@@ -27,7 +27,7 @@
 # the same source gives the same bytes on any machine (measured: Linux
 # laptop and CI).
 #
-# Only the ten names it writes are removed and written in DIR; a DIR holding
+# Only the twelve names it writes are removed and written in DIR; a DIR holding
 # anything else is refused, and so is a symbolic link. Needs the target
 # wasm32-unknown-unknown (rustup target add wasm32-unknown-unknown) and the
 # wasm-bindgen CLI of the version in Cargo.lock
@@ -37,7 +37,7 @@ set -euo pipefail
 here="$PWD"
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 root="$PWD"
-NAMES=(index.html page.css page.mjs anyway_control_web.js anyway_control_web_bg.wasm)
+NAMES=(index.html page.css page.mjs favicon.svg anyway_control_web.js anyway_control_web_bg.wasm)
 # The toolchain the page is built with: the workspace's rust-version, so that
 # it does not move with stable (a new rustc gives other bytes).
 toolchain="${PAGE_TOOLCHAIN:-1.88}"
@@ -154,7 +154,7 @@ rm -rf -- "$pkg"
 
 mkdir -p -- "$out"
 for n in "${NAMES[@]}"; do rm -f -- "$out/$n" "$out/$n.gz"; done
-cp -- page/index.html page/page.css page/page.mjs "$out/"
+cp -- page/index.html page/page.css page/page.mjs page/favicon.svg "$out/"
 cp -- "$pkg/anyway_control_web_bg.wasm" "$out/"
 # The glue is generated from anyway-control-web (AGPL-3.0-or-later), which wasm-bindgen
 # writes without a header; scripts/check-licence-notice.sh asks for one in every .js file.

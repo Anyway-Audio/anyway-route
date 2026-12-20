@@ -9,6 +9,33 @@ listed at its end.
 
 ## Unreleased
 
+### Changed (AES70 conformance: anyway-control 0.1.0-beta.3)
+
+- **Breaking: the class IDs of AnywayDevice and AnywayEngine change once on the wire.** The
+  organisation ID in them is now `00 00 00`, the value AES70-1-2024 6.2.2.5.4 defines as
+  undefined authority, in place of the placeholder `FF FF FF`: AnywayDevice is
+  `1.2.65535.0.0.2`, AnywayEngine `1.2.65535.0.0.3`. The routing page finds the objects by role
+  and is not affected; a controller keyed on the old class ID must take the new one.
+  `page/numbers.json` is the new register.
+- **SetLabel works on the transport object (Streams), AnywayDevice and AnywayEngine**
+  (AES70-1-2024 8.3.2), where it answered NotImplemented. It needs Administer, raises the Label
+  property, and is kept in `labels.toml` beside the patch file, so a label survives a restart
+  (the patch file is not changed). See `docs/aes70.md`, "Labels".
+- **The page's listener (8080) is private** (anyway-control-net's `WebOptions::private`): the
+  engine's own page's channel, not an AES70 transport, so it keeps port 8080 outside AES70-3's
+  WebSocket port range and is never announced. Third-party controllers use 65001 (WebSocket) or
+  65000 (TCP), as before. Nothing changes for the page.
+- From anyway-control 0.1.0-beta.3 also: the transport object answers GetAdaptationIdentifier
+  (`Anyway1`); an undecodable parameter answers BadFormat (was ParameterError); the AES70
+  listeners must use ports 49152 to 65535 (`--port` and `--ws-port` below 49152 now stop the
+  engine at start, saying why); and the rest of that release's fixes (its CHANGELOG).
+
+### Fixed (the page's icon)
+
+- **The routing page's icon loads.** It was a `data:` image, which the page's own
+  Content-Security-Policy (`default-src 'self'`) blocks; it is now a file the engine serves,
+  `favicon.svg`, built into the program with the page.
+
 ### Added (PTP security alarms, from the SMPTE ER 1009 review)
 
 Detection only: the best clock still leads. Sections are SMPTE ER 1009:2023's.

@@ -7,6 +7,16 @@
 
 use std::process::Command;
 
+/// A listener on a free loopback port in 49152 to 65535, the range AES70-3-2024 8.4.3.1.1 and
+/// 8.4.3.4.1 hold the engine's AES70 listeners to (the system's own pick may be below it).
+fn bind_dynamic() -> std::net::TcpListener {
+    let start = 49152 + (std::process::id() % 16000) as u16;
+    (start..=65535)
+        .chain(49152..start)
+        .find_map(|p| std::net::TcpListener::bind(("127.0.0.1", p)).ok())
+        .expect("a free port in 49152 to 65535")
+}
+
 #[test]
 fn run_says_the_unreadable_patch_before_it_fails_to_listen() {
     let dir = std::env::temp_dir().join(format!("anyway-route-run-bind-{}", std::process::id()));
@@ -14,7 +24,7 @@ fn run_says_the_unreadable_patch_before_it_fails_to_listen() {
     std::fs::create_dir_all(&dir).unwrap();
     let patch = dir.join("patch.toml");
     std::fs::write(&patch, b"not a patch \xff\xfe").unwrap();
-    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken = bind_dynamic();
     let port = taken.local_addr().unwrap().port();
 
     let out = Command::new(env!("CARGO_BIN_EXE_anyway-route"))
@@ -46,9 +56,9 @@ fn run_with_web_on_a_taken_port_says_every_address_it_cannot_listen_on() {
     std::fs::write(&patch, b"not a patch \xff\xfe").unwrap();
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let web = taken.local_addr().unwrap().port();
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let free = bind_dynamic();
     let port = free.local_addr().unwrap().port();
-    let free_ws = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let free_ws = bind_dynamic();
     let ws = free_ws.local_addr().unwrap().port();
     drop(free);
     drop(free_ws);

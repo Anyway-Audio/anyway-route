@@ -12,7 +12,8 @@ first uses it; a released number is never reused; a withdrawn row stays.
 
 ## Withdrawn: AnywayRouteSubscriptions (class index 1)
 
-Anyway Route's own class, released under the placeholder organisation ID FF FF FF, is
+Anyway Route's own class, released under the old placeholder organisation ID FF FF FF (the
+register's organisation ID is now `00 00 00`, undefined authority, AES70-1-2024 6.2.2.5.4), is
 withdrawn: its index is never reused. Its members moved to AnywayDevice (class index 2, role
 `Anyway Device`) and AnywayEngine (class index 3, role `Anyway Engine`) as below; GetCounters
 and Counters are withdrawn for the transport object's standard counter sets. The secure-control
