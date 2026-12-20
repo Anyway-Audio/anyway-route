@@ -21,6 +21,8 @@
 # changes this file, an install script or third-party-notices.py, it is a dry run:
 # the same builds and SHA256SUMS, kept as the run's artifacts, and no release.
 #
+# On Linux it also builds the Debian packages (packaging/debian/) and installs them from a
+# signed apt repository made in the job, in Debian 12 and Raspberry Pi OS containers.
 # On macOS it also builds the installer package (packaging/macos/) and installs and removes it
 # on a macOS runner.
 #
@@ -273,6 +275,33 @@ jobs:
           name: anyway-route-${{ matrix.target }}
           path: out/${{ steps.pack.outputs.file }}
           if-no-files-found: error
+      # The Debian package (packaging/debian/, nfpm pinned by checksum), for Debian 12 and
+      # later, Ubuntu 22.04 and later and Raspberry Pi OS 64-bit. Released as
+      # anyway-route-<version>-<target>.deb; the apt repository (Anyway-Audio/apt) takes them
+      # from the release. docs/packaging/apt.md.
+      - name: Debian package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            x86_64-unknown-linux-gnu) arch=amd64 nfpm_arch=x86_64 sum=494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15 ;;
+            aarch64-unknown-linux-gnu) arch=arm64 nfpm_arch=arm64 sum=c8fbda66464c76d0dff238ac6edbca5d818c14b333a10611f7dd9a492b7cefde ;;
+          esac
+          tgz="nfpm_2.49.2_Linux_$nfpm_arch.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tgz" "https://github.com/goreleaser/nfpm/releases/download/v2.49.2/$tgz"
+          echo "$sum  $RUNNER_TEMP/$tgz" | sha256sum -c
+          mkdir -p "$RUNNER_TEMP/nfpm" && tar -xzf "$RUNNER_TEMP/$tgz" -C "$RUNNER_TEMP/nfpm" nfpm
+          PATH="$RUNNER_TEMP/nfpm:$PATH" sh packaging/debian/build-deb.sh "$VERSION" "$arch" \
+            "target/$TARGET/release/anyway-route" . "$RUNNER_TEMP/deb"
+          mv "$RUNNER_TEMP"/deb/anyway-route_*_"$arch".deb "out/anyway-route-$VERSION-$TARGET.deb"
+          dpkg-deb -I "out/anyway-route-$VERSION-$TARGET.deb"
+          dpkg-deb -c "out/anyway-route-$VERSION-$TARGET.deb"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux'
+        with:
+          name: anyway-route-deb-${{ matrix.target }}
+          path: out/anyway-route-${{ needs.version.outputs.version }}-${{ matrix.target }}.deb
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: runner.os == 'Windows'
         with:
@@ -437,7 +466,8 @@ jobs:
           cd out
           for t in x86_64-unknown-linux-gnu.tar.gz aarch64-unknown-linux-gnu.tar.gz \
                    x86_64-unknown-linux-gnu-pipewire.tar.gz aarch64-unknown-linux-gnu-pipewire.tar.gz \
-                   aarch64-apple-darwin.tar.gz x86_64-pc-windows-msvc.zip x86_64-pc-windows-msvc.msi; do
+                   aarch64-apple-darwin.tar.gz x86_64-pc-windows-msvc.zip x86_64-pc-windows-msvc.msi \
+                   x86_64-unknown-linux-gnu.deb aarch64-unknown-linux-gnu.deb; do
             [ -f "anyway-route-$VERSION-$t" ] || { echo "::error::missing anyway-route-$VERSION-$t"; exit 1; }
           done
           LC_ALL=C sha256sum anyway-route-* | LC_ALL=C sort -k2 >SHA256SUMS
@@ -629,9 +659,63 @@ jobs:
             echo "::error::the package receipt is still there"; exit 1
           fi
 
+  # The Debian packages through a signed apt repository, as a user adds it: the repository
+  # made by packaging/debian/make-repo.sh from this run's two packages, signed with a key made
+  # in the job and thrown away with it (the real key is the apt repository's secret), added
+  # with Signed-By, then apt install, checks, apt remove, and a changed InRelease refused
+  # (packaging/debian/test-apt.sh). In clean containers: Debian 12 on x86-64, and on arm64
+  # Debian 12 with the Raspberry Pi OS archive added (Raspberry Pi OS 64-bit's own packages).
+  apt:
+    name: apt on ${{ matrix.name }}
+    needs: [version, checksums]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Debian 12 (x86-64)
+            os: ubuntu-22.04
+            pi: false
+          - name: Raspberry Pi OS 64-bit (Debian 12 arm64 with the Pi archive)
+            os: ubuntu-22.04-arm
+            pi: true
+    runs-on: ${{ matrix.os }}
+    container: debian:12
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-${{ needs.version.outputs.version }}
+          path: /tmp/release
+      - name: Raspberry Pi OS archive
+        if: matrix.pi
+        run: |
+          set -eu
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates curl gnupg >/dev/null
+          curl -fsSL https://archive.raspberrypi.com/debian/raspberrypi.gpg.key | gpg --dearmor -o /usr/share/keyrings/raspberrypi-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/raspberrypi-archive-keyring.gpg] http://archive.raspberrypi.com/debian/ bookworm main" >/etc/apt/sources.list.d/raspi.list
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y -qq >/dev/null
+      - name: Make a signed repository, then add it, install, check, remove
+        run: |
+          set -eu
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends apt-utils gnupg >/dev/null
+          export GNUPGHOME=$(mktemp -d)
+          gpg --batch --quick-generate-key --passphrase "" "Anyway Audio CI throwaway key <ci@example.com>" ed25519 sign 1d
+          key=$(gpg --list-keys --with-colons | awk -F: '/^fpr/ { print $10; exit }')
+          mkdir -p /tmp/debs && cp /tmp/release/*.deb /tmp/debs/
+          sh packaging/debian/make-repo.sh /tmp/debs /tmp/repo "$key"
+          rm -rf "$GNUPGHOME"
+          sh packaging/debian/test-apt.sh /tmp/repo "$VERSION"
+
   release:
     name: GitHub release
-    needs: [version, checksums, install-script, install-script-windows, msi, pkg]
+    needs: [version, checksums, install-script, install-script-windows, msi, pkg, apt]
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
@@ -667,6 +751,7 @@ jobs:
           The \`anyway-route\` program, prebuilt:
 
           - Linux x86-64 and arm64 (glibc 2.35 or later; Raspberry Pi OS 64-bit), macOS on Apple silicon: \`scripts/install.sh\` downloads, checks, installs and starts it.
+          - Debian 12 and later, Ubuntu 22.04 and later, Raspberry Pi OS 64-bit: the packages \`anyway-route-$VERSION-<target>.deb\`, also through the apt repository (docs/packaging/apt.md) once it is live.
           - Linux \`-pipewire\` archives: the same program with the virtual sound card (\`--card virtual\`), for a desktop whose sound server is PipeWire (libpipewire 0.3.49 or later). \`scripts/install.sh\` picks it where PipeWire runs.
           - macOS: the installer package \`anyway-route-$VERSION-aarch64-apple-darwin.pkg\` when this release has one (signed with a Developer ID and notarized), and the program in the archive signed the same way; without it, the program has only an ad-hoc signature.
           - Windows x86-64: the installer \`anyway-route-$VERSION-x86_64-pc-windows-msvc.msi\` (not signed: Windows SmartScreen warns; *More info*, *Run anyway*), or \`scripts/install.ps1\`. Built and tested on loopback only, **not supported yet**.

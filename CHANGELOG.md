@@ -69,6 +69,12 @@ listed at its end.
   on the repository (`docs/packaging/macos-signing.md`); the Mac program in the archive is then
   signed and notarized too. It installs `/usr/local/bin/anyway-route` and starts the launchd
   agent; `/usr/local/share/anyway-route/uninstall.sh` removes it.
+- **Debian packages** for amd64 and arm64, `anyway-route-<version>-<target>.deb`, in each
+  release (Debian 12 and later, Ubuntu 22.04 and later, Raspberry Pi OS 64-bit):
+  `/usr/bin/anyway-route` with its capabilities set, the user service enabled and started for
+  the person who installed it (lingering, as `install.sh` does), and a system service for a box
+  with no sound server. A signed apt repository, Anyway-Audio/apt on GitHub Pages, serves them
+  once its signing key is made (`docs/packaging/apt.md`).
 - **Homebrew**: `brew install anyway-audio/tap/anyway-route` (macOS on Apple silicon, Linux),
   from the tap Anyway-Audio/homebrew-tap, which follows each release by itself.
 

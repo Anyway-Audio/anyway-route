@@ -190,7 +190,11 @@ scripts put in place); writes `SHA256SUMS`; runs `scripts/install.sh` against th
 files on Linux x86-64 and arm64 and macOS, and `scripts/install.ps1` on Windows,
 including the refusal of a changed archive; builds the Windows installer
 (`anyway-route-<version>-x86_64-pc-windows-msvc.msi`, [packaging/windows.md](packaging/windows.md)),
-installs and removes it on a Windows runner; then creates the tag's GitHub release, a
+installs and removes it on a Windows runner; builds the Debian packages
+(`anyway-route-<version>-<linux target>.deb`, [packaging/apt.md](packaging/apt.md)) and
+installs them from a signed repository made in the job, in Debian 12 and Raspberry Pi OS
+containers; builds the macOS package ([packaging/macos.md](packaging/macos.md)) and installs
+and removes it on a macOS runner; then creates the tag's GitHub release, a
 pre-release when the version has a pre-release part. A pull request that changes the
 workflow, an install script, the notices script, `dist/` or `packaging/` runs the same dry run,
 with no release; so does a run by hand (`workflow_dispatch`).
