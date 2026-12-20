@@ -1848,7 +1848,7 @@ fn session(
         None => stored_card(&path),
     };
     // A virtual card is not a device to probe: the patch gives its outputs and inputs.
-    let card = run.card.map_or(stored_card, CardArg::kind);
+    let mut card = run.card.map_or(stored_card, CardArg::kind);
     let device = device_to_open(run.device.as_deref(), stored_output.as_deref());
     let input_device = device_to_open(run.input_device.as_deref(), stored_input.as_deref());
     let virtual_card: Result<DeviceSink, String> = Err("a virtual card".into());
@@ -1875,6 +1875,12 @@ fn session(
         clock,
     )?;
     adopt_card(&core, run.card, clock.now());
+    // A card the patch refused (a pinned patch keeps its own): the patch's is the one run, so
+    // the engine's count checks and the openers agree.
+    let in_force = lock(&core).patch().card.map(|c| c.kind);
+    if in_force != card {
+        card = in_force;
+    }
     // With a virtual card the devices named are not opened, nor kept: those the patch names
     // stay for a return to the device (`--card device`).
     if card.is_none() {

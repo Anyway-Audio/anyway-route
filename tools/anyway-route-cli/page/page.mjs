@@ -1883,6 +1883,21 @@ export function routePlan(peer, { name, channel, output }, on) {
  * The calls that make send `sendId`'s channel `k` carry input `input`: `{ops}` or `{error}`.
  * `k` one past its last channel adds a channel (at most 8).
  */
+/**
+ * Why a send's map cannot be given again as it stands: the channels of it, other than `k`,
+ * that take an input a virtual card no longer has (the engine refuses such a map; a send's
+ * channels run 1 to n, so one cannot be left out). "" when none does.
+ */
+function missingInputs(peer, map, k = 0, upTo = Infinity) {
+  const have = new Set(portsOf(peer).inputs.map((x) => x.index));
+  const gone = map.filter(([ch, p]) => ch !== k && ch <= upTo && p && !have.has(p.Index)).map(([ch]) => ch);
+  if (!gone.length) return "";
+  // Picking that one channel again works only while it is the only one gone.
+  const alone = gone.length === 1 && !map.some(([ch, p]) => ch === k && p && !have.has(p.Index));
+  const which = gone.length === 1 ? `channel ${gone[0]} takes an input` : `channels ${gone.join(", ")} take inputs`;
+  return `${which} the card no longer has: give ${gone.length === 1 ? "it" : "them"} back first${alone ? ", or pick that channel again" : ""}`;
+}
+
 export function pickPlan(peer, sendId, k, input) {
   if (!Array.isArray(peer.endpoints)) return { error: NOT_READ };
   if (peer.endpointsStale) return { error: STALE };
@@ -1892,6 +1907,8 @@ export function pickPlan(peer, sendId, k, input) {
   const map = (Array.isArray(e.ChannelMap) ? e.ChannelMap : []).slice().sort((a, b) => a[0] - b[0]);
   if (!Number.isInteger(k) || k < 1 || k > map.length + 1) return { error: "no such channel" };
   if (k > SEND_MAX_CHANNELS) return { error: `a send carries at most ${SEND_MAX_CHANNELS} channels` };
+  const gone = missingInputs(peer, map, k);
+  if (gone) return { error: gone };
   const next = [...map.filter(([ch]) => ch !== k), fromInput(k, input)].sort((a, b) => a[0] - b[0]);
   if (mapKey(next) === mapKey(map)) return { ops: [] };
   return { ops: [{ method: "SetEndpointChannelMap", args: [sendId, next] }] };
@@ -1989,6 +2006,11 @@ export function secondPathPlan(peer, id, address) {
   if (s.setId) return { ops: [{ method: "AddEndpoint", args: [path(s.setId), "Running"] }], remake: false };
   const setId = freeSetId(peer);
   if (!setId) return { error: "this engine has no redundant set free" };
+  // Made again, it would lose a route kept on an output a virtual card no longer has.
+  const have = new Set(portsOf(peer).outputs.map((o) => o.index));
+  if (s.map.some(([, p]) => isOutput(p) && !have.has(p.Index))) {
+    return { error: "a route of it is on an output the card no longer has, which would be lost: give the output back first" };
+  }
   const again = newSubscription(s.name, s.map, setId, { label: s.label, adaptation: s.adaptation.length ? s.adaptation : null });
   return {
     ops: [
@@ -2427,6 +2449,8 @@ export function sendChannelsPlan(peer, id, n) {
   if (!inputs.length) return { error: "this engine has no inputs" };
   const map = (Array.isArray(e.ChannelMap) ? e.ChannelMap : []).slice().sort((a, b) => a[0] - b[0]);
   if (n === map.length) return { ops: [] };
+  const gone = missingInputs(peer, map, 0, n);
+  if (gone) return { error: gone };
   let next = map.slice(0, n);
   const at = (index) => Math.max(0, inputs.findIndex((x) => x.index === index));
   for (let k = next.length + 1; k <= n; k++) {

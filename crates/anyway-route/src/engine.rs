@@ -790,6 +790,10 @@ impl Pass {
         let mut remade = false;
         if let (Some(want), Some(Some(have))) = (card_inputs, self.source_told) {
             if want != have {
+                // Told as gone first, so that every send closes and opens again on the new
+                // card: a send still reading the old card's capture would go silent.
+                lock(&self.core).send_source(now, unix_ms(), None);
+                self.source_told = Some(None);
                 self.sends.reopen_source();
                 remade = true;
             }

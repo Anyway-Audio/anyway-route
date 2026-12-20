@@ -35,6 +35,7 @@ import {
   portCountPlan,
   portsSettable,
   saveAlertBook,
+  pickPlan,
   sendChannelsPlan,
   sendNamePlan,
   streamAdaptation,
@@ -726,4 +727,20 @@ test("a new send carries the inputs picked, by AddEndpoint with direction Output
   assert.match(newSendPlan(p, "X", [1, 2, 3, 1, 2, 3, 1, 2, 3]).error, /1 to 8/);
   assert.match(newSendPlan(p, "X", [9]).error, /no such input/);
   assert.match(newSendPlan(engine({ ports: [out(1)] }), "X", [1]).error, /no inputs/);
+});
+
+test("a send or subscription with a channel on a port taken away: an edit that would be refused is said, not sent", () => {
+  // Desk's channel 2 takes input 5, which the card no longer has (the engine refuses a map naming it).
+  const p = engine({ deviceInfo: VIRTUAL, endpoints: [sub(2, "Stage", [toOutput(1, 1), toOutput(2, 3)]), send(1, "Desk", [1, 5])] });
+  assert.match(pickPlan(p, 1, 1, 2).error, /channel 2 takes an input the card no longer has: give it back first, or pick that channel again/);
+  // That channel itself can be picked again: the map given then names inputs it has.
+  assert.deepEqual(pickPlan(p, 1, 2, 3).ops, [{ method: "SetEndpointChannelMap", args: [1, [fromInput(1, 1), fromInput(2, 3)]] }]);
+  // Fewer channels that drop it: fine; more, keeping it: said.
+  assert.deepEqual(sendChannelsPlan(p, 1, 1).ops, [{ method: "SetEndpointChannelMap", args: [1, [fromInput(1, 1)]] }]);
+  assert.match(sendChannelsPlan(p, 1, 3).error, /channel 2 takes an input/);
+  // Two gone: neither can be picked alone.
+  const two = engine({ deviceInfo: VIRTUAL, endpoints: [send(1, "Desk", [7, 5])] });
+  assert.equal(pickPlan(two, 1, 1, 2).error, "channel 2 takes an input the card no longer has: give it back first");
+  // A subscription in no set, made again for a second path, would lose its route on output 3.
+  assert.match(secondPathPlan(p, 2, "239.69.250.1:5004").error, /no longer has/);
 });
