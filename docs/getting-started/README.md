@@ -21,6 +21,14 @@ Anyway Route lets you patch network audio from a web page: in a grid of every ch
 
 Then: [Your first route](first-route.md): open the page, see your devices, make a route and hear it.
 
+## From crates.io (developers)
+
+If you have Rust 1.88 or later, you can build the program from crates.io instead of using a ready-made one:
+
+    cargo install anyway-route-cli --version 0.1.0-alpha.3 --locked
+
+The crate is `anyway-route-cli`; the program it installs is `anyway-route`, in `~/.cargo/bin`. On Linux this needs a C compiler and the ALSA development files first (Fedora: `sudo dnf install gcc pkgconf-pkg-config alsa-lib-devel`; Debian, Ubuntu and Raspberry Pi OS: `sudo apt install build-essential pkg-config libasound2-dev`); on macOS, Xcode's command line tools. It installs the program only, not the service files the install scripts above put in place: see [running.md](../running.md) to run it.
+
 ## Things to know first
 
 - **There is no login.** Anyone on your network can open the routing page and change the routing. Use it only on a network you trust.

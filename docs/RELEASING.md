@@ -3,8 +3,9 @@
 How an Anyway Route release is made and what is checked first. Anyway Route is in alpha.
 `0.1.0-alpha.1` (2026-12-18) was published to crates.io only, with no programs;
 `0.1.0-alpha.2` is the first release with programs (the GitHub release below) and is not
-on crates.io, since `anyway-route-core` takes `anyway-control-nmos` from git (see "First
-publish" below). Three crates are
+on crates.io, since `anyway-route-core` then took `anyway-control-nmos` from git.
+`0.1.0-alpha.3` is on both, the crates published through `publish.yml` (see "Trusted
+publishing" below). Three crates are
 published, `anyway-route-core`, `anyway-route` and `anyway-route-cli`
 (the program `anyway-route`); `face-on-loopback` (a bench tool) and
 `anyway-route-fuzz` keep `publish = false`. This page is the policy, in the shape of
@@ -90,19 +91,12 @@ tag ruleset "release tags: no move, no deletion" is active for
 Kept as the record of how it was made, and as the steps for the next publish (with its
 version).
 
-The three crates carry the workspace version (`0.1.0-alpha.2` now); their path
+The three crates carry the workspace version; their path
 dependencies on each other carry `version = "=<that version>"`. They depend
 on `anyway-stream`, `anyway-stream-audio` and `anyway-stream-proto`
 `=0.1.0-beta.5` and on `anyway-control-device`, `-face`, `-net`,
-`-client`, `-discovery` and `-web` `=0.1.0-beta.1`, all from crates.io.
-
-**The next publish is blocked until Anyway Control publishes `anyway-control-nmos`**
-(and the `anyway-control-*` crates now taken from its git, commit eaeb11d, are released).
-`anyway-route-core` takes it from Anyway Control's git at a pinned commit
-(56b8439, version 0.1.0-alpha.10); deny.toml lets in that one git source.
-crates.io refuses a crate with a git dependency, so Route cannot publish
-until `anyway-control-nmos` is on crates.io and the pin moves to it (then
-the git source leaves deny.toml).
+`-client`, `-discovery`, `-web` and `-nmos` `=0.1.0-beta.2`, all from crates.io:
+no git dependency (cargo publish refuses one, and deny.toml allows no git source).
 
 The owner publishes from their own machine with their own crates.io token
 (never pasted into a log, a chat, an issue or a file: `cargo login`
@@ -220,7 +214,8 @@ are what stop a branch from publishing.
 (`workflow_dispatch`) with a list `name@version`, in publish order, a
 `dry_run` flag (default true) and the confirmation that the trusted
 publishers are in place. Its `check` job needs no token. From the second
-release on, publish through it.
+release on, publish through it. The owner added the three trusted publishers on
+2026-12-20; `0.1.0-alpha.3` is the first release published through it.
 
 ## Not yet decided
 

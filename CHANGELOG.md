@@ -9,6 +9,19 @@ listed at its end.
 
 ## Unreleased
 
+## 0.1.0-alpha.3 (2026-12-20)
+
+### Changed (on crates.io again)
+
+- **`cargo install anyway-route-cli --version 0.1.0-alpha.3 --locked` builds the program
+  from crates.io.** Every Anyway Control crate now comes from crates.io at `=0.1.0-beta.2`
+  (`anyway-control-nmos` included): no git dependency is left, and deny.toml allows no git
+  source. The crates are published through `publish.yml` (trusted publishing) for the first
+  time. The guide's new section "From crates.io (developers)" says what a build needs.
+- **Changed:** AES70 AddPort on the transport object answers InvalidRequest (was
+  NotImplemented), as Anyway Control 0.1.0-beta.2's face does for a device without the
+  settable-ports capability (bit 17): the engine's ports follow its sound devices.
+
 ### Added (every Dante device on the page)
 
 - **Every Dante device on the network is listed, by its name,** not only those sending an

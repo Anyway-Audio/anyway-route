@@ -365,7 +365,9 @@ fn the_transport_is_streams_in_the_root_block_and_the_rest_is_not_implemented() 
         mta::ADD_PORT,
         &("x".to_string(), OcaIODirection::Output),
     );
-    assert_eq!(got, Err(OcaStatus::NotImplemented));
+    // Anyway Control 0.1.0-beta.2: without the settable-ports capability (bit 17), AddPort is
+    // refused as InvalidRequest (the ports are fixed), no longer NotImplemented.
+    assert_eq!(got, Err(OcaStatus::InvalidRequest));
 }
 
 #[test]

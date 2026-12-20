@@ -2,12 +2,12 @@
 # checked by cargo test, page::tests::the_embedded_page_records_what_it_was_built_from).
 toolchain 1.88
 fnv64 d79e32ef747b34aa scripts/page.sh
-fnv64 e6ab0bafcf072adb tools/anyway-route-page/Cargo.toml
+fnv64 7887ff6ef56bab30 tools/anyway-route-page/Cargo.toml
 fnv64 f5c9a863319982b8 tools/anyway-route-page/src/lib.rs
-lock anyway-control-client 0.1.0-beta.1
-lock anyway-control-model 0.1.0-beta.1
-lock anyway-control-ocp1 0.1.0-beta.1
-lock anyway-control-web 0.1.0-beta.1
+lock anyway-control-client 0.1.0-beta.2
+lock anyway-control-model 0.1.0-beta.2
+lock anyway-control-ocp1 0.1.0-beta.2
+lock anyway-control-web 0.1.0-beta.2
 lock bumpalo 3.20.4
 lock cfg-if 1.0.5
 lock proc-macro2 1.0.107
@@ -19,10 +19,10 @@ lock wasm-bindgen 0.2.130
 lock wasm-bindgen-macro 0.2.130
 lock wasm-bindgen-macro-support 0.2.130
 lock wasm-bindgen-shared 0.2.130
-built f4a1785c530bbb80 anyway_control_web.js
-built 17d2612edf63fae5 anyway_control_web.js.gz
-built 3319731655030b12 anyway_control_web_bg.wasm
-built f78ad7b0de08df40 anyway_control_web_bg.wasm.gz
+built 24c540b2a431ab40 anyway_control_web.js
+built 754a4ff2ba94a669 anyway_control_web.js.gz
+built cbb3b13ff82e53bb anyway_control_web_bg.wasm
+built 7401ae63d12e357c anyway_control_web_bg.wasm.gz
 built d011d66bf03c2a7d index.html
 built 57ffe110304f23de index.html.gz
 built 092df6af2f089e56 page.css

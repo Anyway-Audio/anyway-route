@@ -52,10 +52,8 @@ wildcards = "deny"
 allow-wildcard-paths = true
 
 [sources]
-# crates.io only: no other registry, and one git source: Anyway Control, for
-# anyway-control-nmos until its first release on crates.io (pinned to a commit in
-# crates/anyway-route-core/Cargo.toml). Removed again once it is published.
+# crates.io only: no other registry and no git source (cargo publish refuses one).
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = ["https://github.com/Anyway-Audio/anyway-control"]
+allow-git = []

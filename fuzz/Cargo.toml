@@ -27,11 +27,3 @@ path = "fuzz_targets/patch_file.rs"
 test = false
 doc = false
 bench = false
-
-# The same Anyway Control commit as the main workspace's [patch.crates-io] (this is a workspace of
-# its own): removed with it at the next Control release.
-[patch.crates-io]
-anyway-control-model = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "eaeb11d8c35c6c426fbb5ec17626ebed21fd5dda" }
-anyway-control-ocp1 = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "eaeb11d8c35c6c426fbb5ec17626ebed21fd5dda" }
-anyway-control-device = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "eaeb11d8c35c6c426fbb5ec17626ebed21fd5dda" }
-anyway-control-face = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "eaeb11d8c35c6c426fbb5ec17626ebed21fd5dda" }
