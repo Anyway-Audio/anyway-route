@@ -54,7 +54,9 @@ sudo apt update
 sudo apt install anyway-route
 ```
 
-To check the key first: `gpg --show-keys /etc/apt/keyrings/anyway-archive-keyring.gpg` shows the fingerprint `E013 795F 7B52 6971 474A  F4A6 93A2 C6F3 F159 C694`. Its routing page's address: `journalctl --user -u anyway-route -o cat | grep 'web:'`. Remove it with `sudo apt remove anyway-route`.
+To check the key first: `gpg --show-keys /etc/apt/keyrings/anyway-archive-keyring.gpg` shows the fingerprint `E013 795F 7B52 6971 474A  F4A6 93A2 C6F3 F159 C694` (`gpg` prints it without the spaces). Its routing page's address: `journalctl --user -u anyway-route -o cat | grep 'web:'` (if that shows nothing yet, wait a few seconds; or open `http://<this computer's name>.local:8080/`, which the install printed).
+
+Use one of the two, the install line or apt, not both: to switch, first remove the one you have (below).
 
 ## 2. Check it is running
 
@@ -66,10 +68,11 @@ Next: [Your first route](first-route.md).
 
 ## Update or remove
 
-- **Update:** run the install line of step 1 again.
+- **Update:** run the install line of step 1 again (apt: `sudo apt update && sudo apt upgrade`).
 - **See what it is doing:** `journalctl --user -u anyway-route -e`
 - **Stop it / start it:** `systemctl --user stop anyway-route` / `systemctl --user start anyway-route`
-- **Remove it:**
+- **Remove it (apt):** `sudo apt remove anyway-route`
+- **Remove it (install line):**
 
   ```
   curl -fsSL https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scripts/install.sh | sh -s -- --uninstall

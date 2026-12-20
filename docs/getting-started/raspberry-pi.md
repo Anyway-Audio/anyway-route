@@ -43,9 +43,9 @@ sudo apt update
 sudo apt install anyway-route
 ```
 
-To check the key first: `gpg --show-keys /etc/apt/keyrings/anyway-archive-keyring.gpg` shows the fingerprint `E013 795F 7B52 6971 474A  F4A6 93A2 C6F3 F159 C694`.
+To check the key first: `gpg --show-keys /etc/apt/keyrings/anyway-archive-keyring.gpg` shows the fingerprint `E013 795F 7B52 6971 474A  F4A6 93A2 C6F3 F159 C694` (`gpg` prints it without the spaces).
 
-It installs Anyway Route as a package and starts it as your service, from boot. Updates come with `sudo apt update && sudo apt upgrade`. Its routing page's address: `journalctl --user -u anyway-route -o cat | grep 'web:'`. It uses the Pi's default sound device and does not add the Anyway Route sound card of the desktop Raspberry Pi OS; for that card, or for `--card null` set for you on Lite, use the install line below instead. Then go on at step 4.
+It installs Anyway Route as a package and starts it as your service, from boot. Updates come with `sudo apt update && sudo apt upgrade`. Its routing page's address: `journalctl --user -u anyway-route -o cat | grep 'web:'` (if that shows nothing yet, wait a few seconds; or open `http://<this computer's name>.local:8080/`, which the install printed). It uses the Pi's default sound device and does not add the Anyway Route sound card of the desktop Raspberry Pi OS; for that card, use the install line below instead. (`--card null`, which the install line sets on Lite, is one line in `~/.config/anyway-route/service.env`: `ANYWAY_ROUTE_ARGS=--card null`, then `systemctl --user restart anyway-route`.) Use one of the two, not both: to switch, first remove the one you have. Then go on at step 4.
 
 **Or with the install line:** copy this line into the terminal and press Enter:
 
@@ -86,11 +86,11 @@ Next: [Your first route](first-route.md).
 
 ## Update or remove
 
-- **Update:** run the install line of step 3 again (with apt: `sudo apt update && sudo apt upgrade`).
-- **Remove the apt package:** `sudo apt remove anyway-route`
+- **Update:** apt: `sudo apt update && sudo apt upgrade`. Install line: run it again.
 - **See what it is doing:** `journalctl --user -u anyway-route -e`
 - **Stop it / start it:** `systemctl --user stop anyway-route` / `systemctl --user start anyway-route`
-- **Remove it:**
+- **Remove it (apt):** `sudo apt remove anyway-route`
+- **Remove it (install line):**
 
   ```
   curl -fsSL https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scripts/install.sh | sh -s -- --uninstall

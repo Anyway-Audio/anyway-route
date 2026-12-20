@@ -15,7 +15,7 @@ For Windows 10 or 11 on a 64-bit Intel or AMD processor.
 2. Open it. It is not signed yet, so Windows warns: **Windows protected your PC**: click **More info**, then **Run anyway**.
 3. Windows asks **Do you want to allow this app to make changes to your device?**: click **Yes**.
 
-It installs Anyway Route in `C:\Program Files\Anyway Route`, lets it through the Windows firewall on private networks, starts it (hidden), and starts it each time you sign in. It adds **Anyway Route** to the Start menu, which opens the routing page.
+It installs Anyway Route in `C:\Program Files\Anyway Route`, lets it through the Windows firewall on private and domain networks, starts it (hidden), and starts it each time you sign in. It adds **Anyway Route** to the Start menu, which opens the routing page.
 
 (`winget install Anyway.AnywayRoute` will work once Microsoft accepts the package; it is in review.)
 
@@ -31,13 +31,13 @@ It installs Anyway Route in `C:\Program Files\Anyway Route`, lets it through the
 
 3. Windows asks **Do you want to allow this app to make changes to your device?** once: click **Yes**. That lets Anyway Route through the Windows firewall on private networks.
 
-   It prints where the routing page is, for example `http://192.0.2.10:8080/`.
+   It installs Anyway Route in your user folder and starts it, hidden, each time you log in. It prints where the routing page is, for example `http://192.0.2.10:8080/`.
 
-Use one of the two, not both.
+Use one of the two, not both. To switch from the PowerShell copy to the installer, first run `powershell -ExecutionPolicy Bypass -File .\install-anyway-route.ps1 -Uninstall`.
 
 ## 2. Check it is running
 
-Click **Anyway Route** in the Start menu (installer), or open the address the PowerShell lines printed. You should see the routing page, with this computer's name on it.
+Click **Anyway Route** in the Start menu (installer), or open the address the PowerShell lines printed. If the Start-menu link opens nothing, the address is in the line starting `web:` of `%LOCALAPPDATA%\Anyway Route\output.log` (open it in Notepad). You should see the routing page, with this computer's name on it.
 
 Next: [Your first route](first-route.md).
 
