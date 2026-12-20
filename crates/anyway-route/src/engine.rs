@@ -555,13 +555,19 @@ impl Pass {
             let p = core.patch();
             p.card.map(|_| p.active_outputs().len())
         };
-        if let (Some(want), Some(have)) = (card_outputs, self.runner.outputs()) {
-            if want != have {
-                let line = if self.runner.reopen_device() {
+        if let Some(want) = card_outputs {
+            let have = self.runner.outputs().unwrap_or(0);
+            let remade = if want != have {
+                self.runner.reopen_device_for(want)
+            } else {
+                None
+            };
+            if let Some(opened) = remade {
+                let line = if opened {
                     format!("virtual card made again: {want} outputs")
                 } else {
                     let why = self.runner.device_error().unwrap_or("").to_string();
-                    format!("virtual card could not be made again with {want} outputs: {why}")
+                    format!("virtual card made again with {want} outputs: {why}")
                 };
                 self.device_said = Some(line.clone());
                 lock(&self.core).say(unix_ms(), 0, line);

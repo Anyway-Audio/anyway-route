@@ -152,9 +152,16 @@ impl SoundSource for NullSource {
     }
 }
 
-/// Opens the null card's outputs, as many as `count` says at each open.
+/// Why a virtual card set to no outputs has no sink: nothing is played.
+pub const NO_OUTPUTS: &str = "the virtual card has no outputs";
+
+/// Opens the null card's outputs, as many as `count` says at each open; with none, there is
+/// nothing to play on ([`NO_OUTPUTS`]).
 pub fn null_sink_opener(count: Count) -> SinkOpener {
-    Box::new(move || Ok(Box::new(NullSink::new(count())) as Box<dyn Sink>))
+    Box::new(move || match count() {
+        0 => Err(NO_OUTPUTS.to_string()),
+        n => Ok(Box::new(NullSink::new(n)) as Box<dyn Sink>),
+    })
 }
 
 /// Opens the null card's inputs, as many as `count` says at each open.
@@ -179,11 +186,7 @@ mod tests {
         );
         drop(sink);
         n.store(0, Ordering::Relaxed);
-        assert_eq!(
-            open().unwrap().channels(),
-            0,
-            "a card with no outputs opens"
-        );
+        assert_eq!(open().err().as_deref(), Some(NO_OUTPUTS));
         let c = n.clone();
         n.store(2, Ordering::Relaxed);
         let mut source = null_source_opener(Arc::new(move || c.load(Ordering::Relaxed)))().unwrap();

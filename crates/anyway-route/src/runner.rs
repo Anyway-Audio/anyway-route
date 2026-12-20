@@ -167,6 +167,8 @@ pub struct Runner {
     second_retry_ns: (i64, i64),
     sink: Option<Box<dyn Sink>>,
     open_sink: SinkOpener,
+    /// The count of outputs a virtual card was last made again for (see `reopen_device_for`).
+    remade_for: Option<usize>,
     /// Why there is no sink.
     device_error: Option<String>,
     held: BTreeMap<u32, Held>,
@@ -689,6 +691,7 @@ impl Runner {
             ),
             sink: None,
             open_sink,
+            remade_for: None,
             device_error: None,
             held: BTreeMap::new(),
             ptp: BTreeMap::new(),
@@ -1111,6 +1114,17 @@ impl Runner {
     /// Lets go of the sound device and opens it again at once (a virtual card whose count of
     /// outputs changed is made again with the new count): the sessions go on, and their feeds
     /// are added to the new one. True when it opened.
+    /// [`Runner::reopen_device`] for a virtual card that is to have `outputs`, once for each
+    /// count asked (a card that fails to be made is not made again at every pass: the device's
+    /// own retries go on). None when it was already tried for that count.
+    pub fn reopen_device_for(&mut self, outputs: usize) -> Option<bool> {
+        if self.remade_for == Some(outputs) && self.outputs() != Some(outputs) {
+            return None;
+        }
+        self.remade_for = Some(outputs);
+        Some(self.reopen_device())
+    }
+
     pub fn reopen_device(&mut self) -> bool {
         self.stop_feeds();
         self.sink = None;
