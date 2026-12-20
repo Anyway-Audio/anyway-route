@@ -101,7 +101,9 @@ fn ptp_never_opens_the_send_on_its_own_clock_and_holds_no_ptp_socket() {
         });
     }
     let mut seen: Vec<String> = Vec::new();
-    let mut held = Vec::new();
+    // Read on Linux only (from /proc); elsewhere it stays empty.
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut held: Vec<u16> = Vec::new();
     let began = Instant::now();
     // Until the default send is sending, and a moment more (several engine passes).
     let mut sending_at = None;
