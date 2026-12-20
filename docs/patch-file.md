@@ -45,14 +45,6 @@ Default places: macOS `~/Library/Application Support/Anyway Route/patch.toml`; L
 `%APPDATA%\Anyway Route\patch.toml`; elsewhere `patch.toml` in the current folder, unless the
 app gives its own path.
 
-**Saved under the old name.** Before it was Anyway Route this program was called Cielo and kept
-the file in `Cielo/patch.toml` (macOS, in Application Support), `cielo/patch.toml` (Linux, same
-folder as above) or `Cielo\patch.toml` (Windows, in `%APPDATA%`). When `anyway-route run` is given
-no `--patch`, finds nothing at the new place and a file at the old one, it copies that one file
-to the new place (the old file is left where it is, and its `.previous`, `.v1`, `.v2` and history log are
-not copied) and says so in its start lines. The file's contents did not change with the name, so
-it loads as it did. Once there is a file at the new place the old one is never looked at again.
-
 **The history log.** `anyway-route run` also writes its history, one line per event, to the patch's
 path with the extension `log` (`patch.log` beside `patch.toml`), or to `patch.log` in
 `--log-dir`; with `--read-only` or `--pinned`, only to `--log-dir`. Each line is the time, the

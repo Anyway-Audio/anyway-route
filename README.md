@@ -72,7 +72,7 @@ With no `--interface` the program chooses one (a wired one first, then the one t
 - [docs/nmos.md](docs/nmos.md): the engine as an AMWA NMOS node (`--nmos`).
 - [docs/design](docs/design): the designs the project is built from; [docs/engine-receive-open-items.md](docs/engine-receive-open-items.md) is what the first build decided and left open.
 - The [wiki](https://github.com/Anyway-Audio/anyway-route/wiki): guides.
-- [CHANGELOG.md](CHANGELOG.md), including how to upgrade from Cielo, this program's earlier name ("Renamed").
+- [CHANGELOG.md](CHANGELOG.md): what changed, release by release.
 
 Anyway Route is built on two libraries: [Anyway Stream](https://github.com/Anyway-Audio/anyway-stream) (AES67 in Rust: PTP, RTP, discovery, sound devices) and [Anyway Control](https://github.com/Anyway-Audio/anyway-control) (AES70 in Rust).
 
