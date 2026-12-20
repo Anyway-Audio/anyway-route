@@ -88,6 +88,7 @@ async function until(what, fn, ms = 15000) {
 
 async function startEngine(label, extra = [], web = null) {
   const port = await freePort();
+  mkdirSync(join(temp, label), { recursive: true });
   web = web ?? (await freePort());
   const args = [
     "run",
@@ -97,8 +98,9 @@ async function startEngine(label, extra = [], web = null) {
     String(port),
     "--web",
     String(web),
+    // A folder each: an engine keeps its device ID beside its patch file.
     "--patch",
-    join(temp, `${label}.toml`),
+    join(temp, label, "patch.toml"),
     "--name",
     `Engine ${label}`,
     "--device",
@@ -560,7 +562,7 @@ async function main() {
 
   // 7. Folding: a device's rows fold to one, a dot where any route inside is on.
   const fold = await browser.evaluate(`(() => {
-    const b = () => [...document.querySelectorAll('#matrix tr.device button.fold')].find((x) => x.textContent.includes('Engine A'));
+    const b = () => [...document.querySelectorAll('#matrix tr.device button.fold')].find((x) => x.getAttribute('aria-label').endsWith(' Engine A'));
     b().click();
     const rows = [...document.querySelectorAll('#matrix tr.group .fold-name')].map((e) => e.textContent);
     const dots = document.querySelectorAll('#matrix tr.device td.sum.on').length;
@@ -579,11 +581,111 @@ async function main() {
   await sleep(2500);
   if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-desktop.png`));
 
+  // 8a. A device opened: its name in the matrix's header opens it in place of the page.
+  await browser.evaluate(`[...document.querySelectorAll('#matrix th.device a.dev')].find((a) => a.textContent === 'Engine A').click()`);
+  await until("Engine A's device view", () =>
+    browser.evaluate(`!document.getElementById('device').hidden && document.getElementById('overview').hidden && document.querySelector('#device input[data-edit="name"]')?.value === 'Engine A'`),
+  );
+  ok(true, "clicking an engine's name opens its device view");
+  const facts = await browser.evaluate(`[...document.querySelectorAll('#device dl.facts dt')].map((x) => x.textContent)`);
+  ok(["Version", "Address", "Uptime", "Access"].every((f) => facts.includes(f)), `the device view says its facts (${facts.join(", ")})`);
+  const setField = (sel, value) =>
+    browser.evaluate(`(() => { const i = document.querySelector(${JSON.stringify(sel)}); i.value = ${JSON.stringify(value)}; i.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  const confirmYes = () =>
+    until("the question", () => browser.evaluate(`document.getElementById('confirm').open ? (document.getElementById('confirm-yes').click(), true) : false`));
+
+  // The engine's name.
+  await setField('#device input[data-edit="name"]', "Engine A1");
+  ok(await until("A renamed", () => ca.snapshot().identity.name === "Engine A1"), "the engine's name is set (SetDeviceName), and another controller is told");
+  // A send's name.
+  await setField('#device input[data-edit="send-name"][data-id="1"]', "Studio mics");
+  ok(await until("A's send renamed", () => sendsOf(ca.snapshot()).find((x) => x.id === 1)?.name === "Studio mics"), "a send is renamed (SetEndpointUserLabel)");
+  // A subscription's label.
+  const subId = subscriptionsOf(ca.snapshot())[0].id;
+  await setField(`#device input[data-edit="sub-label"][data-id="${subId}"]`, "Monitor");
+  ok(
+    await until("A's subscription labelled", () => (ca.snapshot().endpoints ?? []).find((e) => e.IDInternal === subId)?.UserLabel === "Monitor"),
+    "a subscription's label is set (SetEndpointUserLabel)",
+  );
+  // Fewer channels asks first; more do not.
+  await until("the send's row drawn anew", () => browser.evaluate(`document.querySelector('#device select[data-edit="send-ch"][data-id="1"]')?.value === '3'`));
+  await setField('#device select[data-edit="send-ch"][data-id="1"]', "2");
+  await confirmYes();
+  ok(await until("A's send has two channels", () => sendOf(ca, 1) === "2,2"), "fewer channels, once asked: the send carries two (SetEndpointChannelMap)");
+  await until("the count drawn", () => browser.evaluate(`document.querySelector('#device select[data-edit="send-ch"][data-id="1"]')?.value === '2'`));
+  await setField('#device select[data-edit="send-ch"][data-id="1"]', "4");
+  ok(await until("A's send has four channels", () => sendOf(ca, 1).split(",").length === 4), `more channels, not asked: ${sendOf(ca, 1)}`);
+  // A new address, once asked.
+  const before = sendsOf(ca.snapshot()).find((x) => x.id === 1).destination;
+  await browser.evaluate(`document.querySelector('#device button[data-edit="repick"][data-id="1"]').click()`);
+  await confirmYes();
+  const moved = await until("A's send moved", () => {
+    const d = sendsOf(ca.snapshot()).find((x) => x.id === 1).destination;
+    return d && d !== before ? d : null;
+  });
+  ok(moved, "a send is given a new address, once asked (RepickSendGroup)");
+  // Off, once asked; on again without a question.
+  await until("the switch drawn", () => browser.evaluate(`document.querySelector('#device input[data-edit="send-on"][data-id="1"]')?.checked === true`));
+  await browser.evaluate(`document.querySelector('#device input[data-edit="send-on"][data-id="1"]').click()`);
+  await confirmYes();
+  ok(await until("A's send off", () => sendsOf(ca.snapshot()).find((x) => x.id === 1)?.fine === 0), "a send is turned off, once asked (ApplyEndpointCommand)");
+  await until("the switch drawn off", () => browser.evaluate(`document.querySelector('#device input[data-edit="send-on"][data-id="1"]')?.checked === false`));
+  await browser.evaluate(`document.querySelector('#device input[data-edit="send-on"][data-id="1"]').click()`);
+  ok(await until("A's send on", () => (sendsOf(ca.snapshot()).find((x) => x.id === 1)?.fine ?? 0) !== 0), "and on again");
+  const history = await until("the history lists the changes", () =>
+    browser.evaluate(`(() => { const t = document.getElementById('device').innerText; return /History/.test(t) && document.querySelectorAll('#device ul.events li').length > 0; })()`),
+  );
+  ok(history, "the device view lists the engine's history (GetHistory, HistoryAdded)");
+  const deviceWords = await browser.evaluate(`document.getElementById("device").innerText`);
+  ok(!/unknown/i.test(deviceWords), "the device view says no \"unknown\"");
+  await sleep(1500);
+  if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-device.png`));
+  // Back: the crumb.
+  await browser.evaluate(`document.querySelector('#device .crumb a').click()`);
+  await until("the page again", () => browser.evaluate(`!document.getElementById('overview').hidden && document.getElementById('device').hidden`));
+  ok(true, "the crumb goes back to the page");
+
+  // 8b. Clear: alerts are acknowledged, not dropped; events are cut off, not deleted.
+  await until("an alert (C's stream is missing: silence)", () => browser.evaluate(`document.querySelectorAll('#alerts li').length > 0`), 30000);
+  await browser.evaluate(`document.getElementById('alerts-clear').click()`);
+  const acked = await until("acknowledged", () =>
+    browser.evaluate(`(() => { const n = document.querySelectorAll('#alerts li').length; const a = document.getElementById('alerts-acked'); return n === 0 && !a.hidden ? a.textContent : null; })()`),
+  );
+  ok(acked, `Clear acknowledges the alerts standing; they stay listed as "${acked}"`);
+  await browser.evaluate(`document.getElementById('alerts-acked').click()`);
+  ok(
+    await browser.evaluate(`!document.getElementById('alerts-acked-list').hidden && document.querySelectorAll('#alerts-acked-list li').length > 0`),
+    "the acknowledged alerts open on a click",
+  );
+  await browser.evaluate(`document.querySelector('details.events-block').open = true`);
+  await until("events", () => browser.evaluate(`document.querySelectorAll('#events li').length > 0`));
+  await browser.evaluate(`document.getElementById('events-clear').click()`);
+  ok(await until("events cleared", () => browser.evaluate(`document.querySelectorAll('#events li').length === 0`)), "Clear empties the events shown");
+  await click(browser, await cellAt(browser, "Kitchen line 2", outA(2)));
+  ok(
+    await until("a newer event shows", () => browser.evaluate(`document.querySelectorAll('#events li').length > 0`)),
+    "an event after the clear is shown",
+  );
+  await browser.navigate(url);
+  await until("the matrix again", () => browser.evaluate(`document.querySelectorAll('#matrix th.device').length === 3`));
+  ok(
+    await until("still acknowledged after a reload", () =>
+      browser.evaluate(`document.querySelectorAll('#alerts li').length === 0 && !document.getElementById('alerts-acked').hidden`),
+    ),
+    "acknowledged alerts stay acknowledged after a reload (kept by this browser)",
+  );
+
   // 9. The phone: a select per receive channel.
   await viewport(browser, true);
   await until("the lists", () => browser.evaluate(`!document.getElementById('lists').hidden && document.getElementById('matrix').hidden`));
   ok(true, "on a phone the matrix gives way to a list per engine");
   if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-phone.png`));
+  await browser.evaluate(`location.hash = ${JSON.stringify(`#device=${encodeURIComponent(`engine:${keyB}`)}`)}`);
+  await until("B's device view on a phone", () => browser.evaluate(`!document.getElementById('device').hidden`));
+  await sleep(800);
+  if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-device-phone.png`));
+  await browser.evaluate(`location.hash = ''`);
+  await until("the lists again", () => browser.evaluate(`!document.getElementById('lists').hidden`));
   const picked = await browser.evaluate(`(() => {
     const sel = [...document.querySelectorAll('#lists select')].find((x) => x.dataset.col === ${JSON.stringify(outputColKey(keyC, 2))});
     const opt = [...sel.options].find((o) => o.textContent === 'Kitchen line 1');

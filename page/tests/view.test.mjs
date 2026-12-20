@@ -257,7 +257,9 @@ test("a PropertyChanged from AnywayDevice or AnywayEngine gives the property and
       sent: 19,
     },
   ]);
-  assert.deepEqual(decodePropertyChanged([0, 3, 0, 4, 0, 0, 1], DEVICE), { id: "3.4", key: null, value: null });
+  // DeviceStates (3.4): an empty list. A property the page does not read gives no key.
+  assert.deepEqual(decodePropertyChanged([0, 3, 0, 4, 0, 0, 1], DEVICE), { id: "3.4", key: "deviceStates", value: [] });
+  assert.deepEqual(decodePropertyChanged([0, 3, 0, 6, 0, 0, 1], DEVICE), { id: "3.6", key: null, value: null });
   // A paged list's property raises its generation only.
   assert.deepEqual(decodePropertyChanged([0, 3, 0, 2, 0, 0, 1, 2, 1], ENGINE), { id: "3.2", key: "devicesFound", value: 258 });
   assert.deepEqual(decodePropertyChanged([0, 3, 0, 1, 0, 0, 0, 7, 1], ENGINE), { id: "3.1", key: "streamsSeen", value: 7 });
