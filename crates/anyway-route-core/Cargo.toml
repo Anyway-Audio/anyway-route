@@ -15,17 +15,17 @@ categories = ["multimedia::audio", "network-programming"]
 exclude = ["tests/amwa-schemas"]
 
 [dependencies]
-anyway-stream-proto = "=0.1.0-beta.5"
+anyway-stream-proto = "=0.1.0-beta.6"
 
 serde = { version = "1", features = ["derive"] }
 toml = "1"
-anyway-control-device = "=0.1.0-beta.3"
-anyway-control-face = { version = "=0.1.0-beta.3", features = ["std", "engine"] }
-anyway-control-net = { version = "=0.1.0-beta.3", features = ["device", "web"] }
+anyway-control-device = "=0.1.0-beta.4"
+anyway-control-face = { version = "=0.1.0-beta.4", features = ["std", "engine"] }
+anyway-control-net = { version = "=0.1.0-beta.4", features = ["device", "web"] }
 tokio = { version = "1", features = ["rt", "sync"] }
 # The AMWA NMOS model with no I/O (IS-04 v1.3 resources, IS-05 staging and activation, the
 # registration state machine): Anyway Control's anyway-control-nmos.
-anyway-control-nmos = "=0.1.0-beta.3"
+anyway-control-nmos = "=0.1.0-beta.4"
 serde_json = "1"
 
 # Already in the lock file (through other crates); here for flock on a Unix system.
@@ -33,11 +33,11 @@ serde_json = "1"
 libc = "=0.2.191"
 
 [dev-dependencies]
-anyway-control-device = { version = "=0.1.0-beta.3", features = ["test-support"] }
+anyway-control-device = { version = "=0.1.0-beta.4", features = ["test-support"] }
 # A real controller, Primo Mobile's, as a client of the face over loopback TCP
 # (tests/real_controller.rs).
-anyway-control-client = "=0.1.0-beta.3"
-anyway-control-net = { version = "=0.1.0-beta.3", features = ["controller", "device", "web"] }
+anyway-control-client = "=0.1.0-beta.4"
+anyway-control-net = { version = "=0.1.0-beta.4", features = ["controller", "device", "web"] }
 tokio = { version = "1", features = ["rt", "net", "time"] }
 # A JSON Schema validator (draft-04 to 2020-12), MIT OR Apache-2.0: every NMOS resource the
 # engine writes is checked against the AMWA schemas in tests/amwa-schemas.

@@ -23,13 +23,13 @@ path = "src/main.rs"
 
 [dependencies]
 anyway-route = { path = "../../crates/anyway-route", version = "=0.1.0-alpha.5" }
-anyway-stream = "=0.1.0-beta.5"
-anyway-stream-audio = "=0.1.0-beta.5"
+anyway-stream = "=0.1.0-beta.6"
+anyway-stream-audio = "=0.1.0-beta.6"
 # The web listener's options (--web, --page); the same version anyway-route-core serves with.
-anyway-control-net = { version = "=0.1.0-beta.3", features = ["web"] }
+anyway-control-net = { version = "=0.1.0-beta.4", features = ["web"] }
 # DNS-SD: the engine announces its listeners and browses for the other AES70 devices
 # (gate C-B-05); feature server-web announces the web listener as _ocaws._tcp too.
-anyway-control-discovery = { version = "=0.1.0-beta.3", features = ["server-web"] }
+anyway-control-discovery = { version = "=0.1.0-beta.4", features = ["server-web"] }
 clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3", features = ["termination"] }
 tokio = { version = "1", features = ["rt", "time", "macros", "sync", "net", "io-util"] }
@@ -48,4 +48,4 @@ windows-sys = { version = "=0.61.2", features = ["Win32_System_SystemInformation
 [dev-dependencies]
 # Its test-hooks (Mdns::start_for_test: multicast DNS on loopback, on a group and port of the
 # test's own) for the election's tests; the version anyway-control-discovery is built on.
-anyway-dns = { version = "=0.1.0-beta.2", features = ["test-hooks"] }
+anyway-dns = { version = "=0.1.0-beta.3", features = ["test-hooks"] }
