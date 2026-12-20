@@ -7,10 +7,24 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
 
+/// The version a patch without a virtual sound card is written as (and an older file is brought
+/// up to). A patch with one is written as [`CARD_VERSION`].
 pub const PATCH_VERSION: u32 = 3;
 /// The first version that holds `clock_role`: a pin the user chose must not be dropped by an
 /// Anyway Route that does not know it, so it raised the version (docs/patch-file.md, Frozen).
 pub const CLOCK_ROLE_VERSION: u32 = 3;
+/// The first version that holds `[card]`, a virtual sound card and the counts a person set for
+/// it: written only by a patch that has one, so a patch on a hardware device stays version 3,
+/// which earlier Anyway Routes read.
+pub const CARD_VERSION: u32 = 4;
+/// The newest version this Anyway Route reads; a larger one is refused.
+pub const NEWEST_VERSION: u32 = CARD_VERSION;
+/// The most outputs, and the most inputs, a virtual sound card has (the device core's
+/// `MAX_SETTABLE_PORTS`).
+pub const MAX_CARD_PORTS: u16 = 64;
+/// The outputs and the inputs a virtual sound card has when it is first chosen for a patch
+/// that has none.
+pub const DEFAULT_CARD_PORTS: u16 = 2;
 pub const MAX_SUBSCRIPTIONS: usize = 32;
 /// The most sends a patch may hold.
 pub const MAX_SENDS: usize = 16;
@@ -67,6 +81,15 @@ pub struct Patch {
         deserialize_with = "lenient_pin"
     )]
     pub clock_role: ClockPin,
+    /// The engine's sound card when it is virtual, with the counts a person set; None: a
+    /// hardware device (or none), whose outputs and inputs are fixed. New in version 4, where a
+    /// `[card]` that does not read refuses the file; in an older file it is read past.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_card"
+    )]
+    pub card: Option<Card>,
     #[serde(default, rename = "subscription")]
     pub subscriptions: Vec<Subscription>,
     #[serde(default, rename = "send")]
@@ -92,6 +115,56 @@ fn lenient_pin<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ClockPin, D::Er
         Given::Text(t) if t == "backup" => ClockPin::Backup,
         _ => ClockPin::Auto,
     })
+}
+
+/// A `[card]` as the file gives it, or none when it does not read: lenient so that an older
+/// file holding the key still parses; [`Patch::parse_file`] then refuses a version 4 file whose
+/// card does not read, and drops it from an older one.
+fn lenient_card<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Card>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Given {
+        Card(Card),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Given::deserialize(d)? {
+        Given::Card(c) => Some(c),
+        Given::Other(_) => None,
+    })
+}
+
+/// A virtual sound card: its outputs (what programs on the machine hear: where received
+/// channels play) and its inputs (what programs play into it: what sends take) are as many as
+/// a person sets, 0 to [`MAX_CARD_PORTS`] each. They are the first `outputs` names of the
+/// patch's `outputs` and the first `inputs` of its `inputs`; the names past them are kept for
+/// channels that were removed, so that a route on one stays in the patch (missing) and comes
+/// back, named as it was, when the count is raised again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Card {
+    pub kind: CardKind,
+    pub outputs: u16,
+    pub inputs: u16,
+}
+
+/// Which virtual card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CardKind {
+    /// The system's own virtual sound card (PipeWire's on Linux, the Anyway Card on macOS),
+    /// which programs on the machine play to and record from.
+    Virtual,
+    /// A card in the engine alone: nothing on the machine hears its outputs, and its inputs are
+    /// silence. Streams are still received and sent; for routing on a machine with no sound.
+    Null,
+}
+
+impl CardKind {
+    pub fn words(self) -> &'static str {
+        match self {
+            CardKind::Virtual => "the system's virtual sound card",
+            CardKind::Null => "a null virtual card (no sound in or out of the machine)",
+        }
+    }
 }
 
 /// priority1 a pinned primary announces: 1, ahead of every clock at a default (Dante units in
@@ -264,6 +337,8 @@ pub enum PatchError {
     BadPort,
     /// A name that must not be empty (or only spaces) is.
     EmptyText(&'static str),
+    /// The outputs and inputs are a hardware device's, fixed: only a virtual card's are set.
+    PortsFixed,
 }
 
 impl std::fmt::Display for PatchError {
@@ -290,6 +365,10 @@ impl std::fmt::Display for PatchError {
             PatchError::BadSources => write!(f, "a send takes 1 to {MAX_SEND_CHANNELS} sources"),
             PatchError::DuplicateSendName => write!(f, "another send has this name"),
             PatchError::InputsFixed => write!(f, "the inputs are already set"),
+            PatchError::PortsFixed => write!(
+                f,
+                "the outputs and inputs are the hardware device's, fixed (only a virtual card's are set)"
+            ),
             PatchError::OutputsFixed => write!(f, "the outputs are already set"),
             PatchError::BadGroup(g) => write!(f, "{g} is not a multicast group"),
             PatchError::BadPort => write!(f, "the port is 0"),
@@ -359,7 +438,7 @@ pub fn check_sdp(sdp: Option<&str>) -> Result<(), PatchError> {
 pub enum ReadError {
     /// Not TOML, or not the shape of a patch (the parser's own words).
     Syntax(String),
-    /// A version above [`PATCH_VERSION`].
+    /// A version above [`NEWEST_VERSION`].
     Newer(u32),
     /// Readable, but it contradicts itself or passes a limit (the reason).
     Contradicts(String),
@@ -368,13 +447,30 @@ pub enum ReadError {
 impl Patch {
     /// Reads the text of a patch file: parses it, refuses a newer version, checks every rule
     /// of the format (`validate`) and brings an older version up to date (`migrate`). Returns
-    /// the patch and the version it was read as when that was older than [`PATCH_VERSION`].
+    /// the patch and the version it was read as when that was older than [`PATCH_VERSION`]
+    /// (a version 3 or 4 file keeps its version in memory; a save writes [`Patch::file_version`]).
     /// This is the one door a patch file's bytes come through; the loader and the fuzz target
     /// both use it, and it never panics on any text.
     pub fn parse_file(text: &str) -> Result<(Patch, Option<u32>), ReadError> {
         let mut p: Patch = toml::from_str(text).map_err(|e| ReadError::Syntax(e.to_string()))?;
-        if p.version > PATCH_VERSION {
+        if p.version > NEWEST_VERSION {
             return Err(ReadError::Newer(p.version));
+        }
+        if p.version < CARD_VERSION {
+            // Not a field of that version: read past.
+            p.card = None;
+        } else {
+            #[derive(Deserialize)]
+            struct CardOnly {
+                #[allow(dead_code)]
+                card: Option<Card>,
+            }
+            toml::from_str::<CardOnly>(text).map_err(|e| {
+                ReadError::Contradicts(format!(
+                    "card: must be a table with kind = \"virtual\" or \"null\", outputs and inputs ({})",
+                    e.message()
+                ))
+            })?;
         }
         if p.version < CLOCK_ROLE_VERSION {
             // Not a field of that version: read past, as version 2 reads any field it does
@@ -414,14 +510,43 @@ impl Patch {
             default_send_decided: false,
             last_id: 0,
             clock_role: ClockPin::Auto,
+            card: None,
             subscriptions: Vec::new(),
             sends: Vec::new(),
         }
     }
 
-    /// Brings a patch read from an older file up to PATCH_VERSION. Returns the version it was,
-    /// or None when it already is current. Every field an older file has keeps its value; the
-    /// new ones take their defaults (no input device, no inputs, no sends).
+    /// The version a save writes this patch as: [`CARD_VERSION`] with a virtual card, else
+    /// [`PATCH_VERSION`].
+    pub fn file_version(&self) -> u32 {
+        if self.card.is_some() {
+            CARD_VERSION
+        } else {
+            PATCH_VERSION
+        }
+    }
+
+    /// The device's outputs: every name in `outputs`, or with a virtual card the first as many
+    /// as it has.
+    pub fn active_outputs(&self) -> &[String] {
+        match self.card {
+            Some(c) => &self.outputs[..usize::from(c.outputs).min(self.outputs.len())],
+            None => &self.outputs,
+        }
+    }
+
+    /// The device's inputs, as [`Patch::active_outputs`].
+    pub fn active_inputs(&self) -> &[String] {
+        match self.card {
+            Some(c) => &self.inputs[..usize::from(c.inputs).min(self.inputs.len())],
+            None => &self.inputs,
+        }
+    }
+
+    /// Brings a patch read from a version 1 or 2 file up to PATCH_VERSION. Returns the version
+    /// it was, or None when it already is version 3 or 4 (kept as it was read). Every field an
+    /// older file has keeps its value; the new ones take their defaults (no input device, no
+    /// inputs, no sends, no virtual card).
     pub fn migrate(&mut self) -> Option<u32> {
         if self.version >= PATCH_VERSION {
             return None;
@@ -464,6 +589,28 @@ impl Patch {
                 return Err(format!(
                     "input {}: the name is longer than {MAX_TEXT} characters",
                     i + 1
+                ));
+            }
+        }
+        if let Some(c) = self.card {
+            if c.outputs > MAX_CARD_PORTS || c.inputs > MAX_CARD_PORTS {
+                return Err(format!(
+                    "card: {} outputs and {} inputs, at most {MAX_CARD_PORTS} of each are allowed",
+                    c.outputs, c.inputs
+                ));
+            }
+            if usize::from(c.outputs) > self.outputs.len() {
+                return Err(format!(
+                    "card: {} outputs, and only {} are named in outputs",
+                    c.outputs,
+                    self.outputs.len()
+                ));
+            }
+            if usize::from(c.inputs) > self.inputs.len() {
+                return Err(format!(
+                    "card: {} inputs, and only {} are named in inputs",
+                    c.inputs,
+                    self.inputs.len()
                 ));
             }
         }
@@ -1359,8 +1506,8 @@ mod tests {
             Err(ReadError::Syntax(_))
         ));
         assert!(matches!(
-            Patch::parse_file("version = 4\nname = \"n\"\noutputs = []\n"),
-            Err(ReadError::Newer(4))
+            Patch::parse_file("version = 5\nname = \"n\"\noutputs = []\n"),
+            Err(ReadError::Newer(5))
         ));
         assert!(matches!(
             Patch::parse_file("version = 2\nname = \"n\"\noutputs = []\nlast_id = 0\n[[subscription]]\nid = 1\nlabel = \"l\"\nname = \"s\"\nenabled = true\nlast_ptp = false\nredundant_set = 0\n[[subscription.map]]\noutput = 1\nchannel = 1\n"),
@@ -1425,5 +1572,72 @@ mod tests {
         );
         assert_eq!(ClockPin::from_priority1(250, 250), Some(ClockPin::Auto));
         assert_eq!(ClockPin::from_priority1(128, 250), None);
+    }
+
+    #[test]
+    fn a_card_is_read_from_version_4_read_past_in_an_older_file_and_checked() {
+        let v4 = "version = 4\nname = \"n\"\noutputs = [\"a\", \"b\", \"c\"]\ninputs = [\"i\"]\n";
+        let (p, was) = Patch::parse_file(&format!(
+            "{v4}[card]\nkind = \"null\"\noutputs = 2\ninputs = 1\n"
+        ))
+        .unwrap();
+        assert_eq!(was, None);
+        assert_eq!(p.version, CARD_VERSION);
+        assert_eq!(
+            p.card,
+            Some(Card {
+                kind: CardKind::Null,
+                outputs: 2,
+                inputs: 1
+            })
+        );
+        assert_eq!(p.active_outputs(), ["a", "b"]);
+        assert_eq!(p.active_inputs(), ["i"]);
+        assert_eq!(p.file_version(), CARD_VERSION);
+        // Without a card: every name is a port, and it is written as version 3.
+        let (p, _) = Patch::parse_file(v4).unwrap();
+        assert_eq!((p.card, p.active_outputs().len()), (None, 3));
+        assert_eq!(p.file_version(), PATCH_VERSION);
+        // In version 4 a card that does not read, or holds more than it may, refuses the file.
+        for bad in [
+            "[card]\nkind = \"usb\"\noutputs = 2\ninputs = 1\n",
+            "[card]\nkind = \"null\"\noutputs = 2\n",
+            "card = 3\n",
+            "[card]\nkind = \"null\"\noutputs = 4\ninputs = 1\n",
+            "[card]\nkind = \"null\"\noutputs = 2\ninputs = 2\n",
+        ] {
+            assert!(
+                matches!(
+                    Patch::parse_file(&format!("{v4}{bad}")),
+                    Err(ReadError::Contradicts(_))
+                ),
+                "{bad}"
+            );
+        }
+        let many = format!(
+            "version = 4\nname = \"n\"\noutputs = [{}]\n[card]\nkind = \"null\"\noutputs = 65\ninputs = 0\n",
+            vec!["\"o\""; 65].join(", ")
+        );
+        assert!(matches!(
+            Patch::parse_file(&many),
+            Err(ReadError::Contradicts(_))
+        ));
+        // Versions 1 to 3 do not have the field: whatever it holds is read past.
+        for version in [1, 2, 3] {
+            for card in [
+                "[card]\nkind = \"null\"\noutputs = 2\ninputs = 0\n",
+                "card = 3\n",
+            ] {
+                let text =
+                    format!("version = {version}\nname = \"n\"\noutputs = [\"a\", \"b\"]\n{card}");
+                let (p, _) = Patch::parse_file(&text).unwrap();
+                assert_eq!(p.card, None, "{text}");
+            }
+        }
+        // A version above 4 is refused as newer.
+        assert!(matches!(
+            Patch::parse_file("version = 5\nname = \"n\"\noutputs = []\n"),
+            Err(ReadError::Newer(5))
+        ));
     }
 }

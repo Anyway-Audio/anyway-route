@@ -1,0 +1,39 @@
+version = 4
+name = "Golden Engine"
+outputs = [
+    "Out 1",
+    "Out 2",
+    "Out 3",
+]
+inputs = [
+    "In 1",
+    "In 2",
+]
+default_send_decided = true
+last_id = 1
+send = []
+
+[card]
+kind = "virtual"
+outputs = 2
+inputs = 2
+
+[[subscription]]
+id = 1
+label = "Stage"
+name = "Example Stage"
+enabled = true
+last_ptp = true
+redundant_set = 0
+
+[[subscription.map]]
+output = 1
+channel = 1
+
+[[subscription.map]]
+output = 3
+channel = 2
+
+[[subscription.path]]
+endpoint = 1
+# crc32 c97ee4a9: written by Anyway Route over the lines above; remove this line if you edit the file by hand

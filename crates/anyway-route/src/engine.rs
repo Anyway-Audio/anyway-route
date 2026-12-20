@@ -549,6 +549,24 @@ impl Pass {
     /// when it is not there and once when it is.
     fn check_device(&mut self) {
         let now = self.now_ms();
+        // A virtual card is made again when a person changes how many outputs it has.
+        let card_outputs = {
+            let core = lock(&self.core);
+            let p = core.patch();
+            p.card.map(|_| p.active_outputs().len())
+        };
+        if let (Some(want), Some(have)) = (card_outputs, self.runner.outputs()) {
+            if want != have {
+                let line = if self.runner.reopen_device() {
+                    format!("virtual card made again: {want} outputs")
+                } else {
+                    let why = self.runner.device_error().unwrap_or("").to_string();
+                    format!("virtual card could not be made again with {want} outputs: {why}")
+                };
+                self.device_said = Some(line.clone());
+                lock(&self.core).say(unix_ms(), 0, line);
+            }
+        }
         if let Some(why) = self.runner.drop_failed() {
             self.device_lost = true;
             // A device that was there is asked for soon.
@@ -756,8 +774,21 @@ impl Pass {
         if due {
             self.send_at_ms = now + RETRY_MS;
         }
+        // A virtual card is made again when a person changes how many inputs it has.
+        let card_inputs = {
+            let core = lock(&self.core);
+            let p = core.patch();
+            p.card.map(|_| p.active_inputs().len())
+        };
+        let mut remade = false;
+        if let (Some(want), Some(Some(have))) = (card_inputs, self.source_told) {
+            if want != have {
+                self.sends.reopen_source();
+                remade = true;
+            }
+        }
         // A missing input device is asked for after longer waits, as the sound device is.
-        let source_due = now >= self.source_at_ms;
+        let source_due = remade || now >= self.source_at_ms;
         let check = self.sends.check_source(source_due);
         if check.channels.is_some() {
             self.source_backoff.reset();
@@ -771,7 +802,10 @@ impl Pass {
             lock(&self.core).send_source(now, unix_ms(), None);
             self.source_told = Some(None);
         }
-        if check.opened {
+        if check.opened && remade {
+            let n = check.channels.unwrap_or(0);
+            self.say_source(format!("virtual card made again: {n} inputs"));
+        } else if check.opened {
             let again = if self.source_lost { " again" } else { "" };
             self.source_lost = false;
             let n = check.channels.unwrap_or(0);

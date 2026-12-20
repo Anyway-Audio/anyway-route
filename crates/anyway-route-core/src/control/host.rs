@@ -99,6 +99,9 @@ pub fn refused(e: Refused) -> FaceRefused {
         Refused::Pinned => FaceRefused::Locked,
         // A pin the engine could not honour: it runs no clock that may serve.
         Refused::CannotServe => FaceRefused::NotImplemented,
+        // A hardware device's ports (the face answers InvalidRequest before this: the device
+        // does not say its ports are settable).
+        Refused::Patch(PatchError::PortsFixed) => FaceRefused::NotImplemented,
         Refused::Patch(PatchError::TooMany | PatchError::TooManySends) => FaceRefused::TooMany,
         Refused::Patch(
             PatchError::EmptyName
@@ -476,6 +479,17 @@ fn edit(core: &mut Core, now: &FaceTime, change: Change) -> Result<Applied, Face
                 };
                 done(core.set_port_name(unix_ms, output, index, name))
             }
+            // A virtual card's: the face has checked it is the port after the last (AddPort) or
+            // the last (DeletePort).
+            Change::AddPort { port, name } => {
+                let output = matches!(port, PortRef::Output(_));
+                core.add_port(now_ms, unix_ms, output, name)
+                    .map(|_| Applied::Done)
+            }
+            Change::DeletePort(port) => {
+                let output = matches!(port, PortRef::Output(_));
+                done(core.delete_port(now_ms, unix_ms, output))
+            }
             // The clock's role, as the priority1 it announces: pinned primary, pinned backup or
             // automatic (the engine's own). The domain is the program's option and the
             // priority2 the engine's own: only the values in force are taken with it, and it
@@ -501,9 +515,16 @@ fn edit(core: &mut Core, now: &FaceTime, change: Change) -> Result<Applied, Face
 impl anyway_control_face::Host for EngineHost<'_> {
     fn info(&self) -> DeviceFacts {
         let identity = self.core.identity();
+        // A virtual card's ports are set over AES70 (AddPort, DeletePort); a hardware device's
+        // are fixed.
+        let settable = if self.core.patch().card.is_some() {
+            1 << caps::SETTABLE_PORTS
+        } else {
+            0
+        };
         DeviceFacts {
             aid: identity.aid,
-            caps: identity.caps,
+            caps: identity.caps | settable,
             state: self.core.state_bits(),
             boot_counter: 0,
             restart_count: 0,
@@ -536,9 +557,11 @@ impl anyway_control_face::Host for EngineHost<'_> {
     }
 
     fn ports(&self) -> Ports<'_> {
+        // A virtual card's channels in use; the names past them are kept for routes on channels
+        // removed, and are not ports.
         Ports {
-            outputs: &self.core.patch().outputs,
-            inputs: &self.core.patch().inputs,
+            outputs: self.core.patch().active_outputs(),
+            inputs: self.core.patch().active_inputs(),
         }
     }
 

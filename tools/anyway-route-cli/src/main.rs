@@ -19,7 +19,7 @@ use anyway_control_net::web::OriginPolicy;
 use anyway_control_net::web::{OriginList, SdpSource, WebOptions};
 use anyway_route::core::control;
 use anyway_route::core::core::{lock, Core, NewPatch, Shared};
-use anyway_route::core::patch::Patch;
+use anyway_route::core::patch::{CardKind, Patch};
 use anyway_route::core::resolve::RETRY_MS;
 use anyway_route::core::send_state::{SendClock, SendRules};
 use anyway_route::core::store::{
@@ -82,6 +82,24 @@ enum Command {
     Devices,
 }
 
+/// `--card`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum CardArg {
+    Device,
+    Virtual,
+    Null,
+}
+
+impl CardArg {
+    fn kind(self) -> Option<CardKind> {
+        match self {
+            CardArg::Device => None,
+            CardArg::Virtual => Some(CardKind::Virtual),
+            CardArg::Null => Some(CardKind::Null),
+        }
+    }
+}
+
 #[derive(Args)]
 struct Run {
     /// The network interface that carries the audio, by its IPv4 address or its name (as the
@@ -121,6 +139,15 @@ struct Run {
     /// neither names one)
     #[arg(long)]
     input_device: Option<String>,
+    /// The sound card: `device` (the hardware device: --device and --input-device; its outputs
+    /// and inputs are fixed), `virtual` (the system's virtual sound card, whose outputs and
+    /// inputs are set on the routing page: PipeWire's on Linux, built with the feature
+    /// `pipewire`), or `null` (a virtual card in the engine alone: nothing on the machine hears
+    /// it and its inputs are silence; streams are still received and sent, for routing on a
+    /// machine with no sound). The patch's when not given, and saved to the patch when it
+    /// differs (`device` when neither says)
+    #[arg(long, value_enum)]
+    card: Option<CardArg>,
     /// Send on a network that is not wired (Wi-Fi, or a link whose kind is not known), on the
     /// engine's own clock, marked high latency. Not saved: only for this run
     #[arg(long)]
@@ -921,6 +948,74 @@ fn stored_input_device(patch: &Path) -> Option<String> {
         Loaded::Patch(p) | Loaded::Recovered(p, _) => p.input_device,
         Loaded::Absent | Loaded::Unreadable(_) => None,
     }
+}
+
+/// The sound card the patch file names: a virtual card's kind, or None (the hardware device).
+fn stored_card(patch: &Path) -> Option<CardKind> {
+    match Store::at(patch.to_path_buf()).load() {
+        Loaded::Patch(p) | Loaded::Recovered(p, _) => p.card.map(|c| c.kind),
+        Loaded::Absent | Loaded::Unreadable(_) => None,
+    }
+}
+
+/// A card given that is not the patch's is saved to it, with a history line (a pinned patch
+/// keeps its own, and that is said).
+fn adopt_card(core: &Shared, given: Option<CardArg>, (now_ms, unix_ms): (u64, u64)) {
+    let Some(given) = given else { return };
+    let mut core = lock(core);
+    if let Err(e) = core.set_card(now_ms, unix_ms, given.kind()) {
+        core.say(
+            unix_ms,
+            0,
+            format!("the sound card asked for could not be saved, so the patch's is used: {e}"),
+        );
+    }
+}
+
+/// How many outputs (or inputs) the patch's virtual card has now: read at each open of it.
+fn card_count(core: &Shared, outputs: bool) -> anyway_route::card::Count {
+    let core = core.clone();
+    Arc::new(move || {
+        let core = lock(&core);
+        let p = core.patch();
+        if outputs {
+            p.active_outputs().len()
+        } else {
+            p.active_inputs().len()
+        }
+    })
+}
+
+/// The openers of a virtual card's outputs and inputs, with the counts the patch has at each
+/// open. The system's card where this build has it; else the null card, and that is said.
+fn card_openers(core: &Shared, kind: CardKind) -> (SinkOpener, SourceOpener) {
+    let (outputs, inputs) = (card_count(core, true), card_count(core, false));
+    if kind == CardKind::Virtual {
+        if let Some(openers) = system_card_openers(core, outputs.clone(), inputs.clone()) {
+            return openers;
+        }
+        let mut core = lock(core);
+        let unix_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        core.say(unix_ms, 0, SYSTEM_CARD_MISSING.to_string());
+    }
+    (
+        anyway_route::card::null_sink_opener(outputs),
+        anyway_route::card::null_source_opener(inputs),
+    )
+}
+
+/// Said when the system's virtual card is asked for and this build has none.
+const SYSTEM_CARD_MISSING: &str = "the system's virtual sound card is not in this build (on Linux it needs the feature pipewire): the null card runs in its place, heard by nothing";
+
+/// The system's own virtual card, where this build has one.
+fn system_card_openers(
+    _core: &Shared,
+    _outputs: anyway_route::card::Count,
+    _inputs: anyway_route::card::Count,
+) -> Option<(SinkOpener, SourceOpener)> {
+    None
 }
 
 /// The device to open: the one given, else the one the patch names.
@@ -1728,10 +1823,26 @@ fn session(
         Some(p) => (p.device.clone(), p.input_device.clone()),
         None => (stored_device(&path), stored_input_device(&path)),
     };
+    let stored_card = match &carried {
+        Some(p) => p.card.map(|c| c.kind),
+        None => stored_card(&path),
+    };
+    // A virtual card is not a device to probe: the patch gives its outputs and inputs.
+    let card = run.card.map_or(stored_card, CardArg::kind);
     let device = device_to_open(run.device.as_deref(), stored_output.as_deref());
-    let (sound, device_line) = probe(device.as_deref());
     let input_device = device_to_open(run.input_device.as_deref(), stored_input.as_deref());
-    let input = probe_input(input_device.as_deref());
+    let virtual_card: Result<DeviceSink, String> = Err("a virtual card".into());
+    let virtual_input: Result<DeviceSource, String> = Err("a virtual card".into());
+    let ((sound, device_line), input) = match card {
+        None => (
+            probe(device.as_deref()),
+            probe_input(input_device.as_deref()),
+        ),
+        Some(kind) => (
+            (virtual_card, Some(format!("sound card: {}", kind.words()))),
+            virtual_input,
+        ),
+    };
     let mut store = Store::at(path.clone()).with_mode(mode);
     if let Some(p) = carried {
         store = store.with_patch(p);
@@ -1743,6 +1854,7 @@ fn session(
         (&sound, &input),
         clock,
     )?;
+    adopt_card(&core, run.card, clock.now());
     adopt_device(&core, run.device.as_deref(), clock.now().1);
     adopt_input_device(&core, run.input_device.as_deref(), clock.now().1);
     // The device ID, beside the patch file (written only when the store may write there).
@@ -1947,9 +2059,16 @@ fn session(
             ))
         };
         let first = sound.ok();
-        let mut sends = SessionSends::new(address, source_opener(input.ok(), input_device));
+        let (sink_open, source_open) = match card {
+            None => (
+                opener(first, device.clone()),
+                source_opener(input.ok(), input_device),
+            ),
+            Some(kind) => card_openers(&core, kind),
+        };
+        let mut sends = SessionSends::new(address, source_open);
         sends.set_domain(run.domain);
-        let mut runner = Runner::new(address, opener(first, device.clone()));
+        let mut runner = Runner::new(address, sink_open);
         runner.set_domain(run.domain);
         runner.set_may_serve(!run.no_serve);
         // A pinned clock role is refused when no clock may serve.

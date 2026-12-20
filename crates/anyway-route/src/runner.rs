@@ -1108,6 +1108,39 @@ impl Runner {
         Some(failure)
     }
 
+    /// Lets go of the sound device and opens it again at once (a virtual card whose count of
+    /// outputs changed is made again with the new count): the sessions go on, and their feeds
+    /// are added to the new one. True when it opened.
+    pub fn reopen_device(&mut self) -> bool {
+        self.stop_feeds();
+        self.sink = None;
+        for held in self.held.values_mut() {
+            held.feed = None;
+            held.add_pending = held.session.is_some();
+        }
+        self.open();
+        self.sink.is_some()
+    }
+
+    /// Removes every feed from the sink, waiting for their fades (at most FADE_WAIT).
+    fn stop_feeds(&mut self) {
+        for held in self.held.values_mut() {
+            if let (Some(sink), Some((feed, _))) = (self.sink.as_mut(), held.feed.take()) {
+                sink.remove(feed);
+            }
+        }
+        if let Some(sink) = self.sink.as_mut() {
+            let began = std::time::Instant::now();
+            loop {
+                sink.collect();
+                if sink.feeds() == 0 || began.elapsed() >= FADE_WAIT {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+
     /// Opens the sound device if there is none (the engine asks every RETRY_MS): true when it
     /// was opened now.
     pub fn open_if_missing(&mut self) -> bool {

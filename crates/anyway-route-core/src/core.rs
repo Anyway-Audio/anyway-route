@@ -19,8 +19,8 @@ use crate::network::{
     ClockState, FoundEngine, SeenStream, StreamsSeen, MAX_ENGINES, MAX_ENGINES_COUNTED,
 };
 use crate::patch::{
-    check_sdp, check_text, ClockPin, Format, MapEntry, Patch, PatchError, SendStream, Subscription,
-    MAX_TEXT, SEND_PORT,
+    check_sdp, check_text, Card, CardKind, ClockPin, Format, MapEntry, Patch, PatchError,
+    SendStream, Subscription, DEFAULT_CARD_PORTS, MAX_CARD_PORTS, MAX_TEXT, SEND_PORT,
 };
 use crate::resolve::{Action, Fine, Report, Resolver, Sighting, State};
 use crate::send_state::{
@@ -808,6 +808,16 @@ impl Core {
         id: u32,
         map: Vec<MapEntry>,
     ) -> Result<(), Refused> {
+        // A virtual card's channel removed is not a port, so a controller cannot name it: the
+        // subscription's route there is kept, missing, whatever map it is given.
+        let mut map = map;
+        if let (Some(card), Some(s)) = (self.patch.card, self.patch.get(id)) {
+            for m in s.map.iter().filter(|m| m.output > card.outputs) {
+                if !map.iter().any(|n| n.output == m.output) {
+                    map.push(m.clone());
+                }
+            }
+        }
         let mut copy = self.patch.clone();
         let lost = copy.set_map(id, map)?;
         self.commit(unix_ms, copy)?;
@@ -1264,6 +1274,201 @@ impl Core {
             format!("{kind} {index} is now named \"{name}\" (was \"{old}\"); saved"),
         );
         Ok(())
+    }
+
+    /// The engine's sound card, as the program was told: `Some(kind)` a virtual card, whose
+    /// outputs and inputs a person sets; None the hardware device (or none), whose are fixed.
+    /// A patch that had no virtual card keeps as many outputs and inputs as it had named, or
+    /// [`DEFAULT_CARD_PORTS`] when it had none (names "Out n", "In n" are given to the channels
+    /// that have none); one that changes kind keeps its counts. Back to hardware, the card's
+    /// counts go and every name is kept. The same choice again changes nothing. Saved, with a
+    /// history line; refused in a pinned patch. Inputs given for the first time settle the
+    /// default send, as [`Core::set_inputs`] does.
+    pub fn set_card(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        kind: Option<CardKind>,
+    ) -> Result<(), Refused> {
+        if self.patch.card.map(|c| c.kind) == kind {
+            return Ok(());
+        }
+        let mut copy = self.patch.clone();
+        copy.card = kind.map(|kind| match self.patch.card {
+            Some(c) => Card { kind, ..c },
+            None => {
+                let count = |names: &[String]| match names.len() {
+                    0 => DEFAULT_CARD_PORTS,
+                    n => u16::try_from(n)
+                        .unwrap_or(MAX_CARD_PORTS)
+                        .min(MAX_CARD_PORTS),
+                };
+                Card {
+                    kind,
+                    outputs: count(&self.patch.outputs),
+                    inputs: count(&self.patch.inputs),
+                }
+            }
+        });
+        let inputs_were_known = !copy.inputs.is_empty();
+        if let Some(c) = copy.card {
+            name_up_to(&mut copy.outputs, c.outputs, "Out");
+            name_up_to(&mut copy.inputs, c.inputs, "In");
+        }
+        copy.version = copy.file_version();
+        let announced = self.sends.announced_groups();
+        let lines = if inputs_were_known {
+            Vec::new()
+        } else {
+            settle_default_send(&mut copy, &self.send_name, true, &announced, self.random)
+        };
+        let made = copy.sends.len() != self.patch.sends.len();
+        self.commit(unix_ms, copy)?;
+        self.notices.push(Notice::Ports);
+        self.notices.push(Notice::Endpoints);
+        let line = match self.patch.card {
+            Some(c) => format!(
+                "the sound card is now {}: {} outputs and {} inputs, set from the routing page or over AES70; saved",
+                c.kind.words(),
+                c.outputs,
+                c.inputs
+            ),
+            None => "the sound card is now the hardware device: its outputs and inputs are fixed; saved"
+                .to_string(),
+        };
+        self.say(unix_ms, 0, line);
+        for line in lines {
+            self.say(unix_ms, 0, line);
+        }
+        if made {
+            let ids: Vec<u32> = self.patch.sends.iter().map(|s| s.id).collect();
+            for id in ids {
+                self.upsert_send(now_ms, unix_ms, id);
+            }
+            self.sends_changed();
+        }
+        Ok(())
+    }
+
+    /// One more output (or input) on the virtual card, after the last; answers its number. An
+    /// empty name gives it the name it had when it was removed, or "Out n" ("In n"). Routes on
+    /// it that were kept while it was gone play (are sent) again, and are said. Refused on a
+    /// hardware device (PortsFixed) and past [`MAX_CARD_PORTS`] (TooMany).
+    pub fn add_port(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        output: bool,
+        name: String,
+    ) -> Result<u16, Refused> {
+        let Some(card) = self.patch.card else {
+            return Err(PatchError::PortsFixed.into());
+        };
+        let (kind, count) = if output {
+            ("output", card.outputs)
+        } else {
+            ("input", card.inputs)
+        };
+        if count >= MAX_CARD_PORTS {
+            return Err(PatchError::TooMany.into());
+        }
+        if !name.is_empty() {
+            if name.trim().is_empty() {
+                return Err(PatchError::EmptyText(kind).into());
+            }
+            check_text(kind, &name)?;
+        }
+        let n = count + 1;
+        let mut copy = self.patch.clone();
+        let (names, prefix) = if output {
+            (&mut copy.outputs, "Out")
+        } else {
+            (&mut copy.inputs, "In")
+        };
+        name_up_to(names, n, prefix);
+        let slot = &mut names[usize::from(count)];
+        if !name.is_empty() {
+            *slot = name;
+        }
+        let named = slot.clone();
+        let c = copy.card.as_mut().expect("checked above");
+        if output {
+            c.outputs = n;
+        } else {
+            c.inputs = n;
+        }
+        self.commit(unix_ms, copy)?;
+        self.notices.push(Notice::Ports);
+        self.notices.push(Notice::Endpoints);
+        self.say(unix_ms, 0, format!("{kind} {n} added (\"{named}\"); saved"));
+        for (id, line) in self.routes_on(output, n, "is back") {
+            self.say(unix_ms, id, line);
+        }
+        let _ = now_ms;
+        Ok(n)
+    }
+
+    /// The virtual card's last output (or input) removed. A route on it is kept in the patch,
+    /// missing (a subscription's channel there is not played; a send that takes it reads as
+    /// taking an input beyond the device's), until the channel is added again; each is said.
+    /// Refused on a hardware device (PortsFixed) and when there is none left (UnknownOutput 0).
+    pub fn delete_port(&mut self, now_ms: u64, unix_ms: u64, output: bool) -> Result<(), Refused> {
+        let Some(card) = self.patch.card else {
+            return Err(PatchError::PortsFixed.into());
+        };
+        let (kind, count) = if output {
+            ("output", card.outputs)
+        } else {
+            ("input", card.inputs)
+        };
+        if count == 0 {
+            return Err(if output {
+                PatchError::UnknownOutput(0)
+            } else {
+                PatchError::UnknownSource(0)
+            }
+            .into());
+        }
+        let mut copy = self.patch.clone();
+        let c = copy.card.as_mut().expect("checked above");
+        if output {
+            c.outputs -= 1;
+        } else {
+            c.inputs -= 1;
+        }
+        self.commit(unix_ms, copy)?;
+        self.notices.push(Notice::Ports);
+        self.notices.push(Notice::Endpoints);
+        self.say(unix_ms, 0, format!("{kind} {count} removed; saved"));
+        for (id, line) in self.routes_on(output, count, "is kept in the patch, missing") {
+            self.say(unix_ms, id, line);
+        }
+        let _ = now_ms;
+        Ok(())
+    }
+
+    /// A line for each route on output (or input) `n`: a subscription's channel played there,
+    /// or a send that takes it.
+    fn routes_on(&self, output: bool, n: u16, what: &str) -> Vec<(u32, String)> {
+        let mut lines = Vec::new();
+        if output {
+            for s in &self.patch.subscriptions {
+                for m in s.map.iter().filter(|m| m.output == n) {
+                    lines.push((
+                        s.id,
+                        format!("\"{}\" channel {} on output {n} {what}", s.name, m.channel),
+                    ));
+                }
+            }
+        } else {
+            for s in self.patch.sends.iter().filter(|s| s.sources.contains(&n)) {
+                lines.push((
+                    s.id,
+                    format!("send \"{}\" takes input {n}, which {what}", s.name),
+                ));
+            }
+        }
+        lines
     }
 
     /// The names of the sound device's outputs, set once: only while the patch has none (a
@@ -1931,6 +2136,13 @@ fn clean_send_name(name: &str) -> String {
 /// inputs and a name, makes it (inputs 1 and 2, or 1 alone) unless the patch already holds a
 /// send, in which case it only decides, saying nothing; otherwise waits. Returns the history
 /// lines. A patch that is decided is left as it is, for good.
+/// Names the channels up to `n` that have no name: "<prefix> k".
+fn name_up_to(names: &mut Vec<String>, n: u16, prefix: &str) {
+    while names.len() < usize::from(n) {
+        names.push(format!("{prefix} {}", names.len() + 1));
+    }
+}
+
 fn settle_default_send(
     p: &mut Patch,
     name: &str,
