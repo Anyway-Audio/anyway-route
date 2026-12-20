@@ -32,10 +32,24 @@ listed at its end.
 
 ### Changed (the virtual card follow-ups)
 
+- **The Linux card is never made the default output or input by itself** (while there is
+  another one). WirePlumber could
+  pick the card's output as the computer's default (between outputs with no priority it took
+  the older, which could be the card), so everything the computer played went into the card,
+  and the speakers stream fed it back. Its nodes now have a priority below every ordinary
+  device's; a person can still choose the card in the sound settings. A card chosen by hand
+  before stays in WirePlumber's memory of chosen outputs: choose your speakers once to put
+  them first again.
+- **The Linux card's names say which way the sound goes**, for an engine named "studio":
+  the output programs play into is "Anyway Route (studio): to network", the input programs
+  record from "Anyway Route (studio): from network", and the stream to the speakers
+  "Anyway Route (studio): network to speakers" (it was "Anyway Route (studio)" for both and
+  "Anyway Route (studio) to speakers"). The PipeWire node names (`anyway_route.inputs`,
+  `anyway_route.outputs`, `anyway_route.speakers`) are unchanged.
 - **The Linux card is also heard on the speakers.** With `--card virtual` on PipeWire, the
   card's outputs are also played to the default sound output, as the engine played before the
-  card (its first two outputs, left and right): a stream "Anyway Route (*engine name*) to
-  speakers", which can be moved to another output in the sound settings.
+  card (its first two outputs, left and right): a stream "Anyway Route (*engine name*): network
+  to speakers", which can be moved to another output in the sound settings.
   `anyway-route run --no-speakers` turns it off (for the service, in `service.env`). The
   `pw-loopback` step the docs gave before is no longer needed (with it, the sound is doubled:
   remove it or use `--no-speakers`).

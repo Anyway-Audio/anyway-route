@@ -42,6 +42,22 @@ The routing page, in a browser on a phone or computer on this network:
 
 Anyway Route now starts by itself when the computer starts, even before you log in.
 
+### Or with apt
+
+On Debian, Ubuntu or another apt system, instead of the install line (a package that updates with the system, and starts as your service from boot; `sudo` asks for your password). It uses the sound device, not the Anyway Route sound card below: for the card, use the install line.
+
+```
+sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://anyway-audio.github.io/apt/anyway-archive-keyring.gpg | sudo tee /etc/apt/keyrings/anyway-archive-keyring.gpg >/dev/null
+printf 'Types: deb\nURIs: https://anyway-audio.github.io/apt\nSuites: stable\nComponents: main\nSigned-By: /etc/apt/keyrings/anyway-archive-keyring.gpg\n' | sudo tee /etc/apt/sources.list.d/anyway.sources
+sudo apt update
+sudo apt install anyway-route
+```
+
+To check the key first: `gpg --show-keys /etc/apt/keyrings/anyway-archive-keyring.gpg` shows the fingerprint `E013 795F 7B52 6971 474A  F4A6 93A2 C6F3 F159 C694` (`gpg` prints it without the spaces). Its routing page's address: `journalctl --user -u anyway-route -o cat | grep 'web:'` (if that shows nothing yet, wait a few seconds; or open `http://<this computer's name>.local:8080/`, which the install printed).
+
+Use one of the two, the install line or apt, not both: to switch, first remove the one you have (below).
+
 ## 2. Check it is running
 
 Open the first address (the one with numbers) in your browser. You should see the routing page, with this computer's name on it.
@@ -52,10 +68,11 @@ Next: [Your first route](first-route.md).
 
 ## Update or remove
 
-- **Update:** run the install line of step 1 again.
+- **Update:** run the install line of step 1 again (apt: `sudo apt update && sudo apt upgrade`).
 - **See what it is doing:** `journalctl --user -u anyway-route -e`
 - **Stop it / start it:** `systemctl --user stop anyway-route` / `systemctl --user start anyway-route`
-- **Remove it:**
+- **Remove it (apt):** `sudo apt remove anyway-route`
+- **Remove it (install line):**
 
   ```
   curl -fsSL https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scripts/install.sh | sh -s -- --uninstall
@@ -65,14 +82,16 @@ Next: [Your first route](first-route.md).
 
 ## The Anyway Route sound card
 
-In your sound settings (and in any program's list of devices) there is now an output and an input named **Anyway Route (*engine name*)**:
+In your sound settings (and in any program's list of devices) there is now an output and an input, named for which way the sound goes (here for an engine named "studio"):
 
-- **The output**: what a program plays to it goes into the engine's inputs, which its sends send to the network.
-- **The input**: a program recording from it gets what the engine plays, the streams routed to this computer.
+- **The output, Anyway Route (studio): to network**: what a program plays to it goes into the engine's inputs, which its sends send to the network.
+- **The input, Anyway Route (studio): from network**: a program recording from it gets what the engine plays, the streams routed to this computer.
+
+Neither becomes your computer's default output or input by itself while there is another one: your speakers and microphone stay the defaults. Choose the card in the sound settings (or in a program) when you want it.
 
 How many channels each has is set in the routing page, in this computer's device view. With no outputs, there is no input in the sound settings (and the other way round).
 
-**You also hear it on your speakers.** What the engine plays is also played to your default output, as it was before the card: its first two outputs as left and right (a card with one output plays it to both). In the sound settings this is a playing stream, **Anyway Route (*engine name*) to speakers**; move it to another output there as you would any program's sound, and it stays there. Programs recording the Anyway Route input get the same audio, unaffected. If you send the outputs elsewhere and do not want them on the speakers too (or you had set up `pw-loopback` for this before, which would now play them twice), add `--no-speakers` to the `ANYWAY_ROUTE_ARGS` line of `~/.config/anyway-route/service.env`, for example `ANYWAY_ROUTE_ARGS=--card virtual --no-speakers`, then restart the service (`systemctl --user restart anyway-route`). Do the same if you make the Anyway Route output your computer's default output: otherwise what the network sends you would be sent back to it.
+**You also hear it on your speakers.** What the engine plays is also played to your default output, as it was before the card: its first two outputs as left and right (a card with one output plays it to both). In the sound settings this is a playing stream, **Anyway Route (studio): network to speakers**; move it to another output there as you would any program's sound, and it stays there. Programs recording the "from network" input get the same audio, unaffected. If you send the outputs elsewhere and do not want them on the speakers too (or you had set up `pw-loopback` for this before, which would now play them twice), add `--no-speakers` to the `ANYWAY_ROUTE_ARGS` line of `~/.config/anyway-route/service.env`, for example `ANYWAY_ROUTE_ARGS=--card virtual --no-speakers`, then restart the service (`systemctl --user restart anyway-route`). Do the same if you choose the "to network" output as your computer's default output: otherwise what the network sends you would be sent back to it.
 
 **Use the sound device instead** (as before this version: the engine plays straight to your speakers and sends from your microphone input):
 
@@ -154,5 +173,5 @@ curl -fsSL https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scri
 Alpine has no systemd, so it is not started as a service: the line prints how to start it
 (`anyway-route run --card null`). More: [the musl program](../packaging/musl.md).
 
-**Debian, Ubuntu, Raspberry Pi OS:** the `.deb` packages and the apt repository,
-[docs/packaging/apt.md](../packaging/apt.md).
+**Debian, Ubuntu, Raspberry Pi OS:** the signed apt repository, [Or with apt](#or-with-apt)
+above (more: [docs/packaging/apt.md](../packaging/apt.md)).
