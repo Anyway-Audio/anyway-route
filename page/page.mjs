@@ -637,6 +637,9 @@ export function formatHeard(ms) {
   return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
+/** Why an engine's clock idles (GetClock's role 0: no PTP clock runs), in words. */
+export const CLOCK_IDLE = "no PTP clock runs until a stream is received or sent, or the clock is pinned";
+
 /**
  * A computer's clock, as rows of words: `[{label, value}]`. A field the
  * engine does not know (its Known bit clear) says "unknown"; so does every
@@ -669,7 +672,9 @@ export function clockRows(clock, reachable = true, reported = true) {
           : "following, not locked yet"
         : clock.role === 3
           ? "alone: free-running (no leader)"
-          : "no PTP clock";
+          : clock.role === 0
+            ? `idle: ${CLOCK_IDLE}`
+            : "no PTP clock";
   let follows;
   if (clock.role === 1) follows = "nobody: it leads";
   else if (clock.role === 2) {
@@ -680,6 +685,17 @@ export function clockRows(clock, reachable = true, reported = true) {
     }
   } else if (clock.role === 3) follows = "nobody";
   else follows = U;
+  if (clock.role === 0) {
+    // Nothing runs, so nothing is unknown: there is no offset, jitter or timestamping to know.
+    return [
+      { label: "Clock", value: `${role}, domain ${clock.domain}` },
+      { label: "Follows", value: NONE },
+      { label: "Offset", value: NONE },
+      { label: "Jitter", value: NONE },
+      { label: "Steadiness", value: NONE },
+      { label: "Timestamping", value: NONE },
+    ];
+  }
   return [
     { label: "Clock", value: `${role}, domain ${clock.domain}` },
     { label: "Follows", value: follows },
@@ -1307,8 +1323,10 @@ export function clockSummary(p, ranking) {
   const c = p.clock;
   const none = { state: NONE, offset: NONE, rank: NONE, warning: "" };
   if (!c || !p.reachable) return none;
+  // Role 0: no PTP clock runs. An engine starts one for its first stream received or sent, or
+  // for a pinned role; until then GetClock truly has nothing to say, and the page says it idles.
   const state =
-    c.role === 1 ? "Leader" : c.role === 2 ? (c.locked ? "Follower" : "Locking") : c.role === 3 ? "Free-run" : NONE;
+    c.role === 1 ? "Leader" : c.role === 2 ? (c.locked ? "Follower" : "Locking") : c.role === 3 ? "Free-run" : c.role === 0 ? "Idle" : NONE;
   const offset = c.role === 2 && (c.known & KNOWN.offset) !== 0 ? formatNs(c.offsetNs, true) : NONE;
   const rank = ranking.byEngine.get(p.key);
   const total = ranking.totals?.get(c.domain) ?? ranking.total;
@@ -1472,15 +1490,17 @@ export function buildView(peers, { eventCutoffs = {} } = {}) {
   // The rows, by device: each engine (its inputs, then the streams it sends), then each other
   // address, then the streams no engine sees.
   const devices = new Map();
-  const device = (key, name, order) => {
+  const device = (key, name, order, kind) => {
     let d = devices.get(key);
-    if (!d) devices.set(key, (d = { key, name, order, groups: [] }));
+    if (!d) devices.set(key, (d = { key, name, order, kind, groups: [] }));
     return d;
   };
+  // Every engine is a device of the Send side, with inputs or not.
   engines.forEach((p, i) => {
+    const d = device(p.key, engineName(p), i, "engine");
     const { inputs } = portsOf(p);
     if (!inputs.length) return;
-    device(p.key, engineName(p), i).groups.push({
+    d.groups.push({
       key: `${p.key}${SEP}inputs`,
       kind: "inputs",
       name: "Inputs",
@@ -1490,17 +1510,24 @@ export function buildView(peers, { eventCutoffs = {} } = {}) {
       channels: inputs.map((x) => ({ key: inputRowKey(p.key, x.index), n: x.index, label: x.name, row: { kind: "input", engine: p.key, index: x.index } })),
     });
   });
+  // Every other device found, by its address, with no stream or with some: an AES70 device an
+  // engine found by DNS-SD (AnywayEngine DevicesFound) that is no engine here, and a device
+  // opened that is not an Anyway device. Streams announced from its address go under it.
+  const hostNames = new Map();
+  for (const f of foundDevices(list, engines)) {
+    if (!hostNames.has(f.host) || (!hostNames.get(f.host) && f.name)) hostNames.set(f.host, f.name);
+  }
+  const hostDevice = (host) =>
+    device(`\u0002host${SEP}${host}`, hostNames.get(host) || host || NONE, engines.length, host ? "host" : "none");
+  for (const host of hostNames.keys()) hostDevice(host);
   const named = new Map();
   for (const s of streams.values()) if (!s.missing) named.set(s.name, (named.get(s.name) ?? 0) + 1);
   const sorted = [...streams.values()].sort((a, b) => a.name.localeCompare(b.name) || a.destination.localeCompare(b.destination));
   for (const s of sorted) {
     let d;
-    if (s.missing) d = device("\u0002missing", "Not seen", engines.length + 2);
-    else if (s.sendOf) d = device(s.sendOf.key, engineName(s.sendOf), engines.indexOf(s.sendOf));
-    else {
-      const host = s.hosts[0] || "";
-      d = device(`\u0002host${SEP}${host}`, host || NONE, engines.length);
-    }
+    if (s.missing) d = device("\u0002missing", "Not seen", engines.length + 2, "none");
+    else if (s.sendOf) d = device(s.sendOf.key, engineName(s.sendOf), engines.indexOf(s.sendOf), "engine");
+    else d = hostDevice(s.hosts[0] || "");
     const count = Math.max(s.channels ?? 0, s.used, s.channels === null ? 1 : 0);
     const shared = !s.missing && named.get(s.name) > 1;
     const facts = [];
@@ -1531,6 +1558,8 @@ export function buildView(peers, { eventCutoffs = {} } = {}) {
     });
   }
   const sends = [...devices.values()].sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+  // A device with nothing to send says so in a word, in place of rows.
+  for (const d of sends) d.note = d.groups.length ? "" : d.kind === "engine" ? "no inputs" : "no streams";
 
   const ranking = clockRanking(engines);
   const clocks = engines.map((p) => ({
@@ -1571,6 +1600,56 @@ export function buildView(peers, { eventCutoffs = {} } = {}) {
 
 function engineName(p) {
   return (p.identity && p.identity.name) || p.foundName || p.key;
+}
+
+/** The host of an address `host:port` or `[v6]:port` (a found device's AES70 address), or of a URL. */
+export function addressHost(address) {
+  const a = String(address ?? "");
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(a)) {
+    try {
+      return new URL(a).hostname.replace(/^\[(.*)\]$/, "$1");
+    } catch {
+      return "";
+    }
+  }
+  const v6 = /^\[([^\]]*)\](?::\d+)?$/.exec(a);
+  if (v6) return v6[1];
+  const colons = (a.match(/:/g) ?? []).length;
+  // One colon: host and port. More: an IPv6 address without a port.
+  return colons === 1 ? a.slice(0, a.indexOf(":")) : a;
+}
+
+/**
+ * The devices found that are no engine the page has (`[{host, name}]`): each engine's
+ * DevicesFound entry (DNS-SD's _ocaws._tcp) whose device ID, address or name and host is no
+ * engine's, and each device opened that is not an Anyway device. A device that announces
+ * nothing (Dante alone, say) is not among them: nothing finds it.
+ */
+export function foundDevices(list, engines) {
+  const aids = new Set();
+  const keys = new Set();
+  const named = new Set();
+  for (const p of engines) {
+    keys.add(normalUrl(p.key));
+    if (p.deviceInfo && p.deviceInfo.aid && p.deviceInfo.aid !== NO_AID) aids.add(p.deviceInfo.aid);
+    named.add(`${engineName(p)}${SEP}${addressHost(p.url ?? p.key)}`);
+  }
+  const out = [];
+  for (const p of engines) {
+    for (const f of p.devicesFound ?? []) {
+      if (f.aid && f.aid !== NO_AID && aids.has(f.aid)) continue;
+      if (f.wsUrl && keys.has(normalUrl(f.wsUrl))) continue;
+      const host = addressHost(f.address) || addressHost(f.wsUrl);
+      if (!host || named.has(`${f.name}${SEP}${host}`)) continue;
+      out.push({ host, name: String(f.name ?? "") });
+    }
+  }
+  for (const p of list) {
+    if (p.isAnyway !== false) continue;
+    const host = addressHost(p.url ?? p.key);
+    if (host) out.push({ host, name: (p.identity && (p.identity.name || p.identity.model)) || "" });
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------
@@ -1961,13 +2040,10 @@ export function engineDetail(peers, key, ranking = null) {
  * it, with the engines that see it.
  */
 export function hostDetail(peers, host) {
-  const engines = (Array.isArray(peers) ? peers : []).filter((p) => p.isAnyway === true && p.reachable);
+  const list = Array.isArray(peers) ? peers : [];
+  const engines = list.filter((p) => p.isAnyway === true && p.reachable);
   let name = "";
-  for (const p of engines) {
-    for (const f of p.devicesFound ?? []) {
-      if (!name && f.address && f.address.split(":")[0] === host) name = f.name;
-    }
-  }
+  for (const f of foundDevices(list, engines)) if (!name && f.host === host) name = f.name;
   const streams = new Map();
   for (const p of engines) {
     for (const st of p.streamsSeen ?? []) {
@@ -3429,7 +3505,9 @@ function start() {
     const out = [];
     for (const d of v.receives) {
       const all = d.blocks.flatMap((b) => b.channels);
-      if (folded.has(`c:${d.key}`)) out.push({ key: `c:${d.key}`, device: d, fold: all, block: null });
+      // An engine with no outputs and no sends: one column, nothing to route to, its name kept.
+      if (!all.length) out.push({ key: `e:${d.key}`, device: d, block: null, empty: true });
+      else if (folded.has(`c:${d.key}`)) out.push({ key: `c:${d.key}`, device: d, fold: all, block: null });
       else for (const b of d.blocks) for (const c of b.channels) out.push({ key: c.key, device: d, block: b, ch: c });
     }
     return out;
@@ -3441,6 +3519,10 @@ function start() {
     for (const d of v.sends) {
       const dKey = `r:${d.key}`;
       const dFold = folded.has(dKey);
+      if (d.note) {
+        out.push({ type: "device", key: dKey, device: d.key, name: d.name, note: d.note, fold: null });
+        continue;
+      }
       out.push({ type: "device", key: dKey, device: d.key, name: d.name, fold: dFold ? d.groups.flatMap((g) => g.channels) : null });
       if (dFold) continue;
       for (const g of d.groups) {
@@ -3491,6 +3573,13 @@ function start() {
     return [b, name];
   }
 
+  /** A device's name alone, which opens it: for a device with nothing to fold. */
+  function deviceName(label, href) {
+    const name = el(href ? "a" : "span", href ? "dev fold-name alone" : "fold-name alone", label);
+    if (href) name.href = href;
+    return name;
+  }
+
   /** Where a row's device opens: an engine, or an address streams come from; none for "Not seen". */
   function rowDeviceHref(v, key) {
     if (v.receives.some((d) => d.key === key)) return deviceHash("engine", key);
@@ -3519,12 +3608,24 @@ function start() {
     h3.append(corner("c3", "Send ↓"));
     for (const d of v.receives) {
       const fold = folded.has(`c:${d.key}`);
-      const span = fold ? 1 : d.blocks.reduce((n, b) => n + b.channels.length, 0);
-      if (span === 0) continue;
+      const span = d.blocks.reduce((n, b) => n + b.channels.length, 0);
       const th = el("th", "device");
-      th.colSpan = span;
+      th.colSpan = fold || span === 0 ? 1 : span;
       th.scope = "colgroup";
       th.dataset.engine = d.key;
+      if (span === 0) {
+        // No outputs, no sends: its name, which opens it, over one column that routes nothing.
+        th.append(deviceName(d.name, deviceHash("engine", d.key)));
+        h1.append(th);
+        const a = el("th", "blk");
+        a.append(el("span", "b", NONE));
+        a.title = `${d.name}: no outputs, no sends`;
+        const b = el("th", "ch");
+        b.dataset.col = `e:${d.key}`;
+        h2.append(a);
+        h3.append(b);
+        continue;
+      }
       th.append(...deviceHead(`c:${d.key}`, d.name, deviceHash("engine", d.key)));
       h1.append(th);
       if (fold) {
@@ -3560,7 +3661,10 @@ function start() {
       const th = el("th", "rh");
       th.scope = "row";
       if (r.type === "device") {
-        th.append(...deviceHead(r.key, r.name, rowDeviceHref(v, r.device)));
+        if (r.note) {
+          // Nothing to send (an engine with no inputs, a device with no stream): its name, and why.
+          th.append(deviceName(r.name, rowDeviceHref(v, r.device)), el("span", "detail", r.note));
+        } else th.append(...deviceHead(r.key, r.name, rowDeviceHref(v, r.device)));
       } else if (r.type === "group") {
         const g = r.group;
         const b = foldButton(r.key, g.name, g.title);
@@ -3584,7 +3688,8 @@ function start() {
         for (const c of columns) {
           const td = el("td");
           td.dataset.col = c.key;
-          if (r.type !== "channel" || c.fold) {
+          if (c.empty) td.className = "na";
+          else if (r.type !== "channel" || c.fold) {
             td.className = "sum";
             td.dataset.rows = r.key;
           } else if (routable(r.ch.row, c.ch.col)) {
@@ -3748,11 +3853,22 @@ function start() {
     const byRow = new Map();
     for (const dev of v.sends) for (const g of dev.groups) for (const ch of g.channels) byRow.set(ch.key, { group: g, ch });
     rows = byRow;
-    const parts = [];
+    // The name of each device opens it: a link the size of a finger.
+    const head = (name, href) => {
+      const h = el("h3");
+      if (href) {
+        const a = el("a", "dev", name);
+        a.href = href;
+        h.append(a);
+      } else h.append(el("span", "", name));
+      return h;
+    };
+    const parts = [el("p", "axis", "Receive")];
     for (const d of v.receives) {
       const sec = el("section", "engine-list");
       sec.dataset.engine = d.key;
-      sec.append(el("h3", "", d.name));
+      sec.append(head(d.name, deviceHash("engine", d.key)));
+      if (!d.blocks.length) sec.append(el("p", "empty", d.ready ? "no outputs" : NONE));
       for (const b of d.blocks) {
         sec.append(el("p", "block-name", b.name));
         const dl = el("dl", "picks");
@@ -3775,6 +3891,26 @@ function start() {
           dl.append(dt, dd);
         }
         sec.append(dl);
+      }
+      parts.push(sec);
+    }
+    // The Send side: every device, what it sends, or that it sends nothing. Its channels are
+    // picked in the Receive side's lists.
+    parts.push(el("p", "axis", "Send"));
+    for (const dev of v.sends) {
+      const sec = el("section", "send-list");
+      sec.dataset.device = dev.key;
+      sec.append(head(dev.name, rowDeviceHref(v, dev.key)));
+      if (dev.note) sec.append(el("p", "empty", dev.note));
+      for (const g of dev.groups) {
+        const line = el("p", "send-line");
+        line.title = g.title;
+        line.append(el("span", g.kind === "inputs" ? "name mute" : "name", g.name));
+        const detail = g.detail || `${g.channels.length} ch`;
+        line.append(el("span", "detail", detail));
+        if (g.missing) line.append(el("span", "flag", "not seen"));
+        if (g.shared) line.append(el("span", "flag", "≡"));
+        sec.append(line);
       }
       parts.push(sec);
     }
@@ -3852,6 +3988,7 @@ function start() {
       } else role.textContent = NONE;
       const s = c.summary ?? { state: NONE, offset: NONE, rank: c.rows.find((r) => r.label === "Rank")?.value ?? NONE, warning: "" };
       const state = el("td", "state", s.state);
+      if (s.state === "Idle") state.title = `Idle: ${CLOCK_IDLE}`;
       if (s.warning) {
         const w = el("span", "warn", " !");
         w.title = s.warning;
@@ -4440,11 +4577,13 @@ function start() {
     const sig = JSON.stringify([
       small,
       small
-        ? view.receives.map((d) => [d.key, d.name, d.inputs.map((i) => i.name), d.blocks.map((b) => [b.name, b.channels.map((c) => c.key + c.label)])])
+        ? view.receives.map((d) => [d.key, d.name, d.ready, d.inputs.map((i) => i.name), d.blocks.map((b) => [b.name, b.channels.map((c) => c.key + c.label)])])
         : null,
-      small ? view.sends.map((d) => [d.name, d.groups.map((g) => [g.key, g.channels.length])]) : null,
+      small
+        ? view.sends.map((d) => [d.key, d.name, d.note, d.groups.map((g) => [g.key, g.name, g.detail, g.title, g.missing, g.shared, g.channels.length])])
+        : null,
       small ? null : columns.map((c) => c.key + (c.ch ? c.ch.label : "") + c.device.name + (c.block ? c.block.name + (c.block.words ?? "") : "")),
-      small ? null : rowList.map((r) => [r.key, r.type === "group" ? [r.group.name, r.group.detail, r.group.title, r.group.missing, r.group.shared] : r.type === "channel" ? r.ch.label : r.name]),
+      small ? null : rowList.map((r) => [r.key, r.type === "group" ? [r.group.name, r.group.detail, r.group.title, r.group.missing, r.group.shared] : r.type === "channel" ? r.ch.label : [r.name, r.note ?? ""]]),
     ]);
     if (sig !== shape) {
       const active = document.activeElement;
