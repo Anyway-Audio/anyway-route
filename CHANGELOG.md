@@ -31,8 +31,8 @@ listed at its end.
   subscription's label and on/off, and the clock role, each changed over AES70 and said done
   or not done; its facts (version, device ID, address, page, uptime, device-wide faults, your
   access), its inputs and outputs, the clock in full with its last five minutes, and its
-  history. Turning a send or a subscription off, dropping a send's channels and a new address
-  ask first: what receives them goes silent. A viewer, a pinned engine or one being read shows
+  history. Turning a send or a subscription off, renaming a send, changing its channel count
+  and a new address ask first: what receives them goes silent, at least briefly. A viewer, a pinned engine or one being read shows
   the controls disabled, saying why. An address streams come from (an AVIO, any AES67
   sender) and a clock that is no engine's open read-only. What the engine cannot change yet
   (channel labels, a chosen address or port, latency, the PTP domain) is not on the page.

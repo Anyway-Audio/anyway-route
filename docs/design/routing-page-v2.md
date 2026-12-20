@@ -190,7 +190,7 @@ that is no engine's (Clocks) `#device=clock:<identity>`: both read-only.
 | Block | What it shows | What can be changed, and how |
 |---|---|---|
 | Device | Name; model, version, device ID, address (its AES70 WebSocket), page, uptime, state (Normal, or Fault and the device states' texts), access (Viewer, Operator, Admin), "Pinned" when it is | The name: the device manager's SetDeviceName (admin). Kept in the patch's `name`; every controller is told (the page subscribes to the device manager's PropertyChanged) |
-| Sends | Name, channels, address, on, state | Name: SetEndpointUserLabel (admin). Channels 1 to 8: SetEndpointChannelMap; fewer drop the last channels (asks first), each one more carries the input after the one before. Address: "New", AnywayDevice RepickSendGroup (asks first; the engine picks it). On: ApplyEndpointCommand Start/Stop (off asks first) |
+| Sends | Name, channels, address, on, state | Name: SetEndpointUserLabel (admin; asks first: a send's name is its stream's name, by which subscriptions find it). Channels 1 to 8: SetEndpointChannelMap (asks first: the stream's format changes and its receivers join it again); fewer drop the last channels, each one more carries the input after the one before. Address: "New", AnywayDevice RepickSendGroup (asks first; the engine picks it). On: ApplyEndpointCommand Start/Stop (off asks first) |
 | Receives | Each subscription: stream, label, outputs it plays on, delay, on, state | Label: SetEndpointUserLabel (admin). On: ApplyEndpointCommand (off asks first). Which stream and which outputs: the matrix |
 | Inputs, Outputs | Number and name of each | Nothing (below) |
 | Clock | Role, then the clock in full (Clocks' details), domain, priority2, never lead, the health, and the last five minutes summed up (seconds locked, path delay and jitter ranges) | Role: SetClockSettings (admin), as in Clocks |
@@ -199,8 +199,10 @@ that is no engine's (Clocks) `#device=clock:<identity>`: both read-only.
 Every edit is said in the status line, "… · done" or "… · not done: <the engine's refusal in
 words>", and the view is drawn again from what the engine then says. A field being typed in is
 not redrawn under the person; Enter or leaving it applies, Escape puts back the engine's value.
-The only questions are before what makes something go silent: a send or subscription off,
-fewer channels, a new address. Controls the session may not use are drawn disabled with the
+The only questions are before what makes something go silent, even briefly: a send or
+subscription off, a send renamed (its receivers find it by name), a new channel count, a new
+address. Each control acts on the engine it was drawn for, whatever the address says when the
+edit lands. A page address is a link only when it is `http:` or `https:`. Controls the session may not use are drawn disabled with the
 reason in their tooltip and one line "Read only · <why>": not reachable, being read, pinned
 (the device info's state bit 1), locked (GetMyAccess), viewer; an operator sees the name, the
 labels and the clock role disabled ("needs admin"), as the face's `Change::need()` has them.
@@ -260,14 +262,17 @@ acknowledged alert never vanishes silently: it sits under a quiet "n acknowledge
 opens them, greyed). It comes back to the list when its text changes (its condition did: a
 newer leader change, a new count) or when it is raised again (a new alert, a new number). An
 alert that stops being raised while the page watches stays listed, greyed, with when it began
-and ended, until Clear (at most 32 kept). An engine the page cannot read resolves none of its
+and ended, until Clear (at most 32 kept; what stands is not kept across a reload, so an alert
+that ends while no page is open is not said to have ended then: the event log has it). An engine the page cannot read resolves none of its
 alerts. An alert is known by the engine's device ID, its number and when it was raised, so a
 second address of one engine agrees, and an engine that restarts and numbers alerts again does
 not inherit an old acknowledgement.
 
 **Events.** "Clear" (in the opened Events) sets a cutoff per engine at its newest event, its
 number and time: an event at or before both is not shown. Newer events show as before; an
-engine that restarts (numbers from 1 again, later times) shows its new ones. The engine's log
+engine that restarts (numbers from 1 again, later times) shows its new ones; an event whose
+time the engine does not know (0) is always shown. At most 64 engines' cutoffs are kept, the
+newest. The engine's log
 (the F35 event log) is not touched and every other controller sees all of it.
 
 **Kept by this browser, for now.** Both are in the browser's localStorage
