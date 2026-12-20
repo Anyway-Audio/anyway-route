@@ -7,6 +7,11 @@ import assert from "node:assert/strict";
 
 import {
   leaderAlarms,
+  observeAlerts,
+  loadAlertBook,
+  alertSections,
+  settledAlarms,
+  leaderAlerts,
   trustedLeaders,
   Reader,
   engineDetail,
@@ -1695,4 +1700,25 @@ test("trusting the leaders seen now lists each domain's leader, and reads back w
   assert.deepEqual(trustedLeaders.now(clockRanking(engines)), [STRANGER.identity]);
   assert.deepEqual([...trustedLeaders.read(JSON.stringify(["02-00-00-FF-FE-AA-BB-CC", 7, "bad"]))], ["02-00-00-FF-FE-AA-BB-CC"]);
   assert.deepEqual([...trustedLeaders.read("not json")], []);
+});
+
+test("a leader alarm is listed once it has stood its settling time, with a steady ID and since", () => {
+  const engines = followers(STRANGER);
+  const seen = new Map();
+  const at = (now) => buildView(engines, { now, alarmsSeen: seen, settleMs: 10_000 }).alerts.filter((a) => a.engine === "Clocks");
+  assert.deepEqual(at(1_000), [], "not yet: a leading engine may be out of reach a moment");
+  const [a] = at(11_000);
+  assert.equal(a.id, "clocks#unknown-0-02-00-00-FF-FE-AA-BB-CC#0");
+  assert.equal(a.since, 1_000);
+  assert.equal(at(20_000)[0].since, 1_000, "since holds across draws");
+  // Gone (the leader trusted, say): forgotten, so a new one settles again.
+  assert.deepEqual(settledAlarms([], 21_000, seen, 10_000), []);
+  assert.equal(seen.size, 0);
+  // In the alert book: acknowledged in this browser, resolved once it goes.
+  const book = loadAlertBook(null);
+  observeAlerts(book, [a], new Set(["clocks"]), 20_000);
+  assert.equal(alertSections(book, [a]).standing.length, 1);
+  observeAlerts(book, [], new Set(["clocks"]), 30_000);
+  assert.equal(book.resolved[0].id, a.id);
+  assert.deepEqual(leaderAlerts([]), []);
 });

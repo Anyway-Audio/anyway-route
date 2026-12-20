@@ -48,6 +48,11 @@ impl PtpWatch {
         self.take(&events)
     }
 
+    /// No service runs: the next one read starts afresh, even at the address of the last.
+    pub fn reset(&mut self) {
+        *self = PtpWatch::default();
+    }
+
     /// What `events` (oldest first) tell of.
     pub fn take(&mut self, events: &[Timed]) -> Vec<ClockEvent> {
         let mut out = Vec::new();
@@ -159,6 +164,18 @@ mod tests {
             PtpEvent::Locked { grandmaster: A },
         ]));
         assert!(served.is_empty());
+    }
+
+    #[test]
+    fn a_reset_forgets_the_lock_so_a_new_service_starts_afresh() {
+        let mut w = PtpWatch::default();
+        w.take(&timed(vec![PtpEvent::Locked { grandmaster: A }]));
+        w.reset();
+        let told = w.take(&timed(vec![
+            PtpEvent::TimeStepped { by_ns: 80_000_000 },
+            PtpEvent::Locked { grandmaster: A },
+        ]));
+        assert!(told.is_empty(), "a new service's first lock is no step");
     }
 
     #[test]

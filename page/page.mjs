@@ -1620,7 +1620,7 @@ export function clockSummary(p, ranking) {
  * - `alerts`, `events` (those after `eventCutoffs`, see clearEvents), `others` (AES70 devices
  *   found that are not Anyway devices).
  */
-export function buildView(peers, { eventCutoffs = {}, knownLeaders = new Set(), now = 0, alarmsSeen = new Map() } = {}) {
+export function buildView(peers, { eventCutoffs = {}, knownLeaders = new Set(), now = 0, alarmsSeen = new Map(), settleMs = 0 } = {}) {
   const list = Array.isArray(peers) ? peers : [];
   const engines = list.filter((p) => p.isAnyway === true);
   engines.sort((a, b) => Number(Boolean(b.served)) - Number(Boolean(a.served)) || engineName(a).localeCompare(engineName(b)));
@@ -1827,13 +1827,13 @@ export function buildView(peers, { eventCutoffs = {}, knownLeaders = new Set(), 
   clocks.sort((a, b) => a.name.localeCompare(b.name));
   // The clocks no engine is (a Dante unit, the grandmaster appliance), after the engines'.
   const danteFound = new Set(foundDevices(list, engines).filter((f) => f.dante && f.clock).map((f) => f.clock));
-  const alarms = leaderAlarms(engines, ranking, { known: knownLeaders, dante: danteFound });
+  const alarms = settledAlarms(leaderAlarms(engines, ranking, { known: knownLeaders, dante: danteFound }), now, alarmsSeen, settleMs);
   const alarmOf = (o) => alarms.find((a) => a.domain === o.domain && a.identity === o.identity) ?? null;
   clocks.push(...ranking.others.map((o) => otherClockItem(o, danteClocks.get(o.identity) ?? "", ranking.leaders, alarmOf(o))));
   const others = list
     .filter((p) => p.isAnyway === false)
     .map((p) => ({ key: p.key, name: (p.identity && (p.identity.name || p.identity.model)) || p.key }));
-  const alerts = [...leaderAlerts(alarms, now, alarmsSeen), ...alertList(engines)];
+  const alerts = [...leaderAlerts(alarms, alarmsSeen), ...alertList(engines)];
   const events = eventList(engines, EVENTS_SHOWN, eventCutoffs);
   return {
     sends,
@@ -1849,15 +1849,25 @@ export function buildView(peers, { eventCutoffs = {}, knownLeaders = new Set(), 
   };
 }
 
+/** A leader alarm's ID, as an engine's alert ID reads (engine#number#since), so that the alert book forgets it alike. */
+const alarmId = (a) => `clocks#${a.kind}-${a.domain}-${a.identity}#0`;
+
 /**
- * The leader alarms as alerts the page raises itself (engine "Clocks"), kept by this browser:
- * `seen` keeps when each was first seen (it is the page's, across draws), so its `since` holds.
+ * The leader alarms that have stood `settleMs` (the page gives 10 s): a leading engine out of
+ * reach for a moment, whose followers still name it, is not called an unknown leader. `seen`
+ * keeps when each was first seen (the page's, across draws); one no longer raised is forgotten.
  */
-export function leaderAlerts(alarms, now, seen = new Map()) {
-  const out = alarms.map((a) => {
-    // As an engine's alert ID reads (engine#number#since), so that the book forgets it alike.
-    const id = `clocks#${a.kind}-${a.domain}-${a.identity}#0`;
-    if (!seen.has(id)) seen.set(id, now);
+export function settledAlarms(alarms, now, seen = new Map(), settleMs = 0) {
+  const live = new Set(alarms.map(alarmId));
+  for (const id of [...seen.keys()]) if (!live.has(id)) seen.delete(id);
+  for (const id of live) if (!seen.has(id)) seen.set(id, now);
+  return alarms.filter((a) => now - seen.get(alarmId(a)) >= settleMs);
+}
+
+/** The leader alarms as alerts the page raises itself (engine "Clocks"), kept by this browser; `since` is when each was first seen. */
+export function leaderAlerts(alarms, seen = new Map()) {
+  return alarms.map((a) => {
+    const id = alarmId(a);
     return {
       seq: 0,
       engineKeeps: false,
@@ -1869,13 +1879,10 @@ export function leaderAlerts(alarms, now, seen = new Map()) {
       engine: "Clocks",
       level: "fail",
       text: a.text,
-      since: seen.get(id),
+      since: seen.get(id) ?? 0,
       about: `domain ${a.domain}`,
     };
   });
-  const live = new Set(out.map((a) => a.id));
-  for (const id of seen.keys()) if (!live.has(id)) seen.delete(id);
-  return out;
 }
 
 function engineName(p) {
@@ -5467,7 +5474,7 @@ function start() {
 
   function draw() {
     if (!network) return;
-    view = buildView(network.snapshots(), { eventCutoffs: cutoffs, knownLeaders: trusted, now: Date.now(), alarmsSeen });
+    view = buildView(network.snapshots(), { eventCutoffs: cutoffs, knownLeaders: trusted, now: Date.now(), alarmsSeen, settleMs: 10_000 });
     drawDevice(view);
     const small = narrow.matches;
     const columns = columnsOf(view);

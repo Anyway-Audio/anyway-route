@@ -2419,6 +2419,14 @@ fn a_clock_role_set_from_another_host_raises_an_alert_naming_who_and_from_where(
     })
     .unwrap();
     assert!(role_alerts(&c).is_empty(), "set on this machine");
+    c.made_by(session(2, "", "[::ffff:127.0.0.1]:50000"), |c| {
+        c.set_clock_pin(1_500, crate::patch::ClockPin::Auto)
+    })
+    .unwrap();
+    assert!(
+        role_alerts(&c).is_empty(),
+        "set on this machine, IPv4 mapped"
+    );
     c.made_by(session(2, "", "192.0.2.7:50000"), |c| {
         c.set_clock_pin(2_000, crate::patch::ClockPin::Primary)
     })

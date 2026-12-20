@@ -2261,7 +2261,7 @@ fn remote_session(who: &FaceSource) -> Option<String> {
     }
     // No peer: a session inside this process (a transport always gives its peer).
     let peer: std::net::SocketAddr = who.peer.parse().ok()?;
-    if peer.ip().is_loopback() {
+    if peer.ip().to_canonical().is_loopback() {
         return None;
     }
     let name = if !who.name.is_empty() {

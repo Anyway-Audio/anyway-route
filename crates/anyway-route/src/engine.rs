@@ -1159,7 +1159,13 @@ impl Pass {
         let running = self.runner.running_ptp(domain);
         let clock = clock_state(domain, running.as_deref());
         let counts = running.as_deref().map(ptp_counts);
-        let told = running.map_or_else(Vec::new, |s| self.ptp_watch.read(&s));
+        let told = match running {
+            Some(s) => self.ptp_watch.read(&s),
+            None => {
+                self.ptp_watch.reset();
+                Vec::new()
+            }
+        };
         {
             let mut core = lock(&self.core);
             core.set_clock(clock);
