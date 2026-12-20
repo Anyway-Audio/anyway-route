@@ -13,11 +13,11 @@ listed at its end.
 
 - **An engine on a computer with two interfaces on one network (wired and Wi-Fi, say) is
   reached on the one it serves.** Its multicast DNS ran on every interface, and each answered
-  for the engine's host name (`<computer>-mdns.local`, the SRV target) with its own address:
+  for the engine's host name (anyway-dns's, the SRV target) with its own address:
   the other engines took whichever came last, often the address nothing listens on, and the
   engine dropped off their routing pages. Multicast DNS (the AES70 announcement, the browse
   for engines and Dante devices) now runs on the engine's interface only, as its NMOS node's
-  and the anyway.local election's did. Engines and Dante devices on another network, reachable only
+  and the page name's election did. Engines and Dante devices on another network, reachable only
   through another interface of this computer (the `--second-interface` network of ST 2022-7, a
   Dante secondary network), are no longer browsed or announced to (nothing of the engine
   listens there; a Dante device is found on its primary network). A loopback engine's multicast
