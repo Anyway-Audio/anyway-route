@@ -135,7 +135,10 @@ fn ptp_never_opens_the_send_on_its_own_clock_and_holds_no_ptp_socket() {
     }
     let _ = std::fs::remove_dir_all(&state);
     let all = seen.join("\n");
-    assert!(sending_at.is_some(), "the default send never opened:\n{all}");
+    assert!(
+        sending_at.is_some(),
+        "the default send never opened:\n{all}"
+    );
     assert!(all.contains("ptp: never (--ptp never)"), "{all}");
     assert!(all.contains("timed by its own clock"), "{all}");
     assert!(!all.contains("PTP in domain"), "PTP was tried:\n{all}");
