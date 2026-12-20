@@ -822,10 +822,10 @@ impl Runner {
 
     /// Whether the holder of `held`, the serving domain's running clock, should let it go so
     /// that it is started again in the role the patch now gives: only where a running clock's
-    /// role cannot be changed (no setter; never in this build), only for a clock started to serve in another role,
-    /// and only when nothing but the runner and that holder holds it (no send timed by it, no
-    /// join of its domain). The next pass then stops it and the next ask starts it in the new
-    /// role, which can step the network to the new clock's time.
+    /// role cannot be changed (no setter; never in this build), only for a clock started to
+    /// serve in another role, and only when nothing but the runner and that holder holds it (no
+    /// send timed by it, no join of its domain). The next pass then stops it and the next ask
+    /// starts it in the new role, which can step the network to the new clock's time.
     pub fn should_restart_for_role(&self, domain: u8, held: &Arc<PtpService>) -> bool {
         let Some(clock) = self.ptp.get(&domain) else {
             return false;
@@ -2652,21 +2652,19 @@ pub(crate) mod tests {
         assert_eq!(*asked.lock().unwrap(), [Serve::ByQuality]);
         assert_eq!(primary.advertised().map(|a| a.priority1), Some(250));
         let identity = primary.status().identity;
-        // Polled as the engine does: pinned only once locked to the backup.
+        // Polled as the engine does: pinned only once locked to the backup. The status is read
+        // after each pass, so a clock that locks during a pass is seen pinned and locked.
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
         loop {
-            let status = primary.status();
-            assert_ne!(status.role, Role::Master, "it served before it was pinned");
-            let locked = status.follower.state == LockState::Locked;
             assert_eq!(runner.take_roles(), None, "Stream took the role");
-            if locked {
+            let status = primary.status();
+            if runner.running_role(0) == Some(ClockPin::Primary) {
+                assert_eq!(status.follower.state, LockState::Locked, "pinned unlocked");
                 break;
             }
-            assert_eq!(
-                runner.running_role(0),
-                Some(ClockPin::Auto),
-                "pinned before it locked"
-            );
+            assert_ne!(status.role, Role::Master, "it served before it was pinned");
             assert_eq!(primary.advertised().map(|a| a.priority1), Some(250));
+            assert!(std::time::Instant::now() < deadline, "it never locked");
             std::thread::sleep(Duration::from_millis(50));
         }
         assert_eq!(runner.running_role(0), Some(ClockPin::Primary));

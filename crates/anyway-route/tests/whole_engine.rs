@@ -2245,18 +2245,22 @@ fn a_known_loss_is_said_exactly_in_the_history_and_by_the_counter_set() {
     let Some(out) = lose_packets("known loss", group, 5150, 300, true) else {
         return;
     };
-    // Exactly the 300 packets dropped, unless the sender itself stalled or was refused a send
-    // during the run (a loaded macOS runner once lost 123 more next to the gap): those are lost
-    // on the loopback too, and the engine rightly counts them. The history line, the counters
-    // and AES70 must then still say one and the same loss, no less than 300 and no more than
-    // the sender's trouble explains.
+    // Exactly the 300 packets dropped, unless the sender itself stalled (a resync, which skips
+    // every packet due meanwhile) or was refused a send during the run: a loaded macOS runner
+    // once lost 123 more next to the gap. Those are lost on the loopback too, and the engine
+    // rightly counts them. The history line, the counters and AES70 must then still say one
+    // and the same loss, of at least 300.
     let lost = out.counted.since_start.lost;
-    assert!(
-        (300..=300 + out.sender_troubled).contains(&lost),
-        "lost {lost}, the sender troubled {}: {:?}",
-        out.sender_troubled,
-        out.said
-    );
+    if out.sender_troubled == 0 {
+        assert_eq!(lost, 300, "{:?}", out.said);
+    } else {
+        assert!(
+            lost >= 300,
+            "lost {lost}, the sender troubled {}: {:?}",
+            out.sender_troubled,
+            out.said
+        );
+    }
     let line = assert_one_line(
         &out,
         lost..=lost,
