@@ -86,9 +86,16 @@ async function until(what, fn, ms = 15000) {
 
 // --- the engines
 
-async function startEngine(label, extra = [], web = null) {
+/** A patch with no outputs and no inputs, and no default send to make: an engine with no sound device, as on a Pi with no sound card. */
+const BARE_PATCH = (label) =>
+  `version = 3\nname = "Engine ${label}"\noutputs = []\ninputs = []\ndefault_send_decided = true\nlast_id = 0\nsubscription = []\nsend = []\n`;
+
+async function startEngine(label, extra = [], web = null, { sound = true } = {}) {
   const port = await freePort();
   mkdirSync(join(temp, label), { recursive: true });
+  // No sound device: a device no computer has, and a patch that has none either.
+  if (!sound) writeFileSync(join(temp, label, "patch.toml"), BARE_PATCH(label));
+  const device = sound ? DEVICE : "anyway-e2e-no-such-device";
   web = web ?? (await freePort());
   const args = [
     "run",
@@ -104,9 +111,9 @@ async function startEngine(label, extra = [], web = null) {
     "--name",
     `Engine ${label}`,
     "--device",
-    DEVICE,
+    device,
     "--input-device",
-    DEVICE,
+    device,
     "--send-on-wifi",
     "--send-own-clock",
     // Nothing announced to, or found on, the real network: the page sees these three only.
@@ -811,13 +818,138 @@ async function main() {
   ok(gone, `an engine gone: ${gone.label}`);
 
   ok(browser.errors.length === 0, `no script errors in the page${browser.errors.length ? `: ${browser.errors.join("; ")}` : ""}`);
-  browser.close();
   ca.close();
   cb.close();
+  return browser;
+}
+
+// --- engines with no sound device
+
+/**
+ * Two engines with no sound device (no outputs, no inputs, no sends: a Pi with no sound card)
+ * and one with a send: both layouts list every engine on both sides, the sender, and each
+ * name opens its device view. The fixtures above always had outputs and streams; these have
+ * none, which is what the owner's bench has.
+ */
+async function bareEngines(browser) {
+  const dWeb = await freePort();
+  const allow = ["--allow-page", `http://127.0.0.1:${dWeb}`];
+  const D = await startEngine("D", ["--page", PAGE], dWeb, { sound: false });
+  const E = await startEngine("E", allow, null, { sound: false });
+  const F = await startEngine("F", allow);
+  const cf = await checker(F);
+  await cf.call("SetEndpointUserLabel", [1, "Garage feed"]);
+  const keyD = normalUrl(`ws://127.0.0.1:${D.web}/`);
+  const keyE = normalUrl(E.ws);
+  const keyF = normalUrl(F.ws);
+  const href = (k) => `#device=${encodeURIComponent(`engine:${k}`)}`;
+  await viewport(browser, false);
+  await browser.navigate(`http://127.0.0.1:${D.web}/?engine=${encodeURIComponent(E.ws)}&engine=${encodeURIComponent(F.ws)}`);
+
+  // The desktop: a Receive column for each engine, a Send row for each, and the sender's stream.
+  const desk = await until("the matrix with the bare engines", () =>
+    browser.evaluate(`(() => {
+      const cols = [...document.querySelectorAll('#matrix th.device a.dev')].map((a) => [a.textContent, a.getAttribute('href')]);
+      const rows = [...document.querySelectorAll('#matrix tr.device th.rh')].map((th) => [th.querySelector('.fold-name').textContent, th.querySelector('a.dev')?.getAttribute('href') ?? '', th.querySelector(':scope > .detail')?.textContent ?? '']);
+      const groups = [...document.querySelectorAll('#matrix tr.group .fold-name')].map((e) => e.textContent);
+      return cols.length === 3 && rows.length >= 3 && groups.includes('Garage feed') ? { cols, rows, groups } : null;
+    })()`),
+  );
+  const colNames = desk.cols.map(([n]) => n).sort();
+  ok(same(colNames, ["Engine D", "Engine E", "Engine F"]), `desktop: a Receive column for every engine, sound device or not (${colNames.join(", ")})`);
+  ok(
+    same(
+      desk.cols.map(([n, h]) => [n, h]).sort(),
+      [
+        ["Engine D", href(keyD)],
+        ["Engine E", href(keyE)],
+        ["Engine F", href(keyF)],
+      ],
+    ),
+    "desktop: each Receive name is a link to its device view",
+  );
+  const bareRows = desk.rows.filter(([n]) => n === "Engine D" || n === "Engine E");
+  ok(
+    bareRows.length === 2 && bareRows.every(([, h, d]) => h.startsWith("#device=engine") && d === "no inputs"),
+    `desktop: the engines with no sound device are Send devices, linked, saying "no inputs" (${JSON.stringify(bareRows)})`,
+  );
+  ok(desk.rows.some(([n, h]) => n === "Engine F" && h === href(keyF)) && desk.groups.includes("Garage feed"), "desktop: the sender and its stream are listed");
+  ok(
+    await browser.evaluate(
+      `[...document.querySelectorAll('#matrix th.device')].filter((th) => !th.querySelector('button.fold')).length === 2`,
+    ),
+    "desktop: an engine with nothing to route to has one column and no fold",
+  );
+  // Its column routes nothing: no crosspoint under it.
+  ok(
+    await browser.evaluate(`document.querySelectorAll('#matrix button.x[data-col^="e:"]').length === 0`),
+    "desktop: no crosspoint under an engine with no outputs and no sends",
+  );
+  await until("both bare clocks idle", () =>
+    browser.evaluate(`(() => {
+      const rows = [...document.querySelectorAll('#clocks tr.clock')].map((tr) => [tr.querySelector('th').textContent, tr.querySelector('td.state').textContent]);
+      return ['Engine D', 'Engine E'].every((n) => rows.some(([m, s]) => m === n && s === 'Idle'));
+    })()`),
+  );
+  ok(true, 'desktop: an engine running no PTP clock says "Idle", not a dash');
+  if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-bare.png`));
+  // A click on a name opens the device.
+  const eName = await browser.evaluate(
+    `(() => { ${HELPERS}; const a = [...document.querySelectorAll('#matrix th.device a.dev')].find((x) => x.textContent === 'Engine E'); return a ? __center(a) : null; })()`,
+  );
+  await click(browser, eName);
+  ok(
+    await until("E's device view", () =>
+      browser.evaluate(`!document.getElementById('device').hidden && document.querySelector('#device .crumb').textContent.includes('Engine E')`),
+    ),
+    "desktop: a click on an engine's name with no sound device opens its device view",
+  );
+  await browser.evaluate(`location.hash = ''`);
+  await until("the matrix again", () => browser.evaluate(`!document.getElementById('overview').hidden`));
+
+  // The phone: the Receive lists and the Send side, every name a link a finger can hit.
+  await viewport(browser, true);
+  const phone = await until("the phone's lists with the bare engines", () =>
+    browser.evaluate(`(() => {
+      if (document.getElementById('lists').hidden) return null;
+      const rec = [...document.querySelectorAll('#lists section.engine-list')].map((s) => [s.querySelector('h3 a.dev')?.textContent ?? '', s.querySelector('h3 a.dev')?.getAttribute('href') ?? '', s.querySelector('.empty')?.textContent ?? '', Math.round(s.querySelector('h3 a.dev')?.getBoundingClientRect().height ?? 0)]);
+      const snd = [...document.querySelectorAll('#lists section.send-list')].map((s) => [s.querySelector('h3 a.dev')?.textContent ?? '', s.querySelector('h3 a.dev')?.getAttribute('href') ?? '', [...s.querySelectorAll('.send-line .name')].map((n) => n.textContent)]);
+      return rec.length === 3 && snd.some(([, , g]) => g.includes('Garage feed')) ? { rec, snd } : null;
+    })()`),
+  );
+  const recBare = phone.rec.filter(([n]) => n === "Engine D" || n === "Engine E");
+  ok(
+    same(phone.rec.map(([n]) => n).sort(), ["Engine D", "Engine E", "Engine F"]) && recBare.every(([, h, e]) => h.startsWith("#device=engine") && e === "no outputs"),
+    `phone: every engine is listed to receive, linked; those with no outputs say so (${JSON.stringify(phone.rec)})`,
+  );
+  ok(phone.rec.every(([, , , hgt]) => hgt >= 44), `phone: each engine's name is at least 44 px tall (${phone.rec.map((r) => r[3]).join(", ")})`);
+  const sndNames = phone.snd.map(([n]) => n);
+  ok(
+    ["Engine D", "Engine E", "Engine F"].every((n) => sndNames.includes(n)) && phone.snd.every(([, h]) => h.startsWith("#device=")),
+    `phone: the Send side lists every engine, linked (${sndNames.join(", ")})`,
+  );
+  ok(phone.snd.some(([n, , g]) => n === "Engine F" && g.includes("Garage feed")), "phone: the sender's stream is listed under it");
+  if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-bare-phone.png`));
+  const dLink = await browser.evaluate(
+    `(() => { ${HELPERS}; const a = [...document.querySelectorAll('#lists section.engine-list h3 a.dev')].find((x) => x.textContent === 'Engine D'); return a ? __center(a) : null; })()`,
+  );
+  await browser.tap(dLink);
+  ok(
+    await until("D's device view on a phone", () =>
+      browser.evaluate(`!document.getElementById('device').hidden && document.querySelector('#device .crumb').textContent.includes('Engine D')`),
+    ),
+    "phone: a tap on an engine's name opens its device view",
+  );
+  await browser.evaluate(`location.hash = ''`);
+  await viewport(browser, false);
+  ok(browser.errors.length === 0, `no script errors in the page${browser.errors.length ? `: ${browser.errors.join("; ")}` : ""}`);
+  cf.close();
 }
 
 try {
-  await main();
+  const browser = await main();
+  await bareEngines(browser);
+  browser.close();
 } catch (e) {
   failures += 1;
   console.log(`FAIL ${e && e.message}`);

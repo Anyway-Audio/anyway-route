@@ -374,6 +374,18 @@ table {
   text-overflow: ellipsis;
 }
 
+/* A device with nothing to fold: its name where a folding one's stands, and why. */
+.fold-name.alone {
+  margin-left: 14px;
+}
+
+.matrix th.rh > .detail {
+  color: var(--mute);
+  font-size: 11px;
+  margin-left: 4px;
+  font-weight: 400;
+}
+
 .fold .detail,
 .fold .flag {
   color: var(--mute);
@@ -825,6 +837,63 @@ dialog::backdrop {
   text-transform: uppercase;
   letter-spacing: 0.08em;
   color: var(--mute);
+}
+
+.lists .axis {
+  margin: calc(2 * var(--u)) 0 0;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--mute);
+}
+
+.lists .axis:first-child {
+  margin-top: 0;
+}
+
+/* A device's name opens it: a target a finger finds (44 px). */
+.lists h3 a.dev {
+  display: flex;
+  align-items: center;
+  min-height: calc(5.5 * var(--u));
+}
+
+.lists .empty {
+  border-bottom: 1px solid var(--line);
+  min-height: calc(5 * var(--u));
+  display: flex;
+  align-items: center;
+}
+
+.send-line {
+  margin: 0;
+  min-height: calc(5 * var(--u));
+  display: flex;
+  align-items: center;
+  gap: var(--u);
+  border-bottom: 1px solid var(--line);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.send-line .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.send-line .name.mute,
+.send-line .detail {
+  color: var(--mute);
+}
+
+.send-line .detail,
+.send-line .flag {
+  font-size: 11px;
+  flex: none;
+}
+
+.send-line .flag {
+  color: var(--red);
 }
 
 .picks {
