@@ -1,0 +1,52 @@
+Anyway Route on Fedora, RHEL, AlmaLinux and Rocky Linux
+=======================================================
+
+The program is /usr/bin/anyway-route, a link to one of two in /usr/libexec/anyway-route:
+anyway-route-pipewire (with the Anyway Route sound card, --card virtual) where PipeWire's
+library (pipewire-libs) is installed, anyway-route (the plain program) where it is not. The
+link is made again when pipewire-libs is installed or removed.
+
+Two systemd units come with it:
+
+* The user service (/usr/lib/systemd/user/anyway-route.service), the default. Installed
+  with sudo, the package enables and starts it for that user, and lets it run from boot
+  (loginctl enable-linger). On a desktop whose sound server is PipeWire, and where that
+  user has no ~/.config/anyway-route/service.env yet, it writes one with
+  ANYWAY_ROUTE_ARGS=--card virtual: the engine's own sound card, "Anyway Route", among the
+  system's outputs and inputs. Any other user:
+      systemctl --user enable --now anyway-route
+      sudo loginctl enable-linger "$USER"      # from boot, before a login
+  Options for it: ANYWAY_ROUTE_ARGS=... in ~/.config/anyway-route/service.env (--card
+  virtual, null or device, --interface ...).
+  What it says, with the routing page's address:
+      journalctl --user -u anyway-route -o cat | grep 'web:'
+
+* The system service (/usr/lib/systemd/system/anyway-route.service), not enabled: its own
+  user (DynamicUser, in the audio group), ALSA directly, the patch in
+  /var/lib/anyway-route. For a box with no desktop sound server. Use one or the other,
+  not both:
+      systemctl --user disable --now anyway-route
+      sudo systemctl enable --now anyway-route
+  Options: ANYWAY_ROUTE_ARGS=... in /etc/default/anyway-route.
+
+The package gives both programs PTP's ports 319 and 320 and real-time priority as file
+capabilities (cap_net_bind_service, cap_sys_nice). Real-time priority for the user service
+also needs the user's limit, for example "@audio - rtprio 95" in
+/etc/security/limits.d/audio.conf with the user in the audio group.
+
+In a container whose capability bounding set lacks CAP_SYS_NICE (Docker's and Podman's
+default), the kernel refuses to start a program with that file capability ("Operation not
+permitted"): there, remove it with
+    sudo setcap -r /usr/libexec/anyway-route/anyway-route
+    sudo setcap -r /usr/libexec/anyway-route/anyway-route-pipewire
+(PTP's ports then need the container to allow binding them).
+
+Firewall: the package does not change it. firewalld (Fedora's and RHEL's):
+    sudo firewall-cmd --permanent --add-port=319-320/udp --add-port=5004/udp \
+      --add-port=9875/udp --add-port=8080/tcp --add-port=65000-65001/tcp \
+      --add-service=mdns --add-protocol=igmp && sudo firewall-cmd --reload
+
+Removing the package stops and disables the service for each user whose session is
+running. Each user's patch is kept.
+
+There is no login on the routing page: anyone on the network can change the routing.
