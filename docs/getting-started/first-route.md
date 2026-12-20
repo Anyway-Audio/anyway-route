@@ -59,7 +59,7 @@ Now try:
 - **Finding the address:** the install printed it. Later: on Linux and the Raspberry Pi, `journalctl --user -u anyway-route -o cat | grep 'web:'`; on a Mac, `grep 'web:' ~/Library/Logs/anyway-route/output.log`; or your router's list of connected devices (the computer's name, then its IP address), followed by `:8080`.
 - The page is served only to your local network: a phone on mobile data, or on a guest Wi-Fi, cannot open it.
 - Check that Anyway Route is running: Linux and Raspberry Pi `systemctl --user status anyway-route`; Mac `tail ~/Library/Logs/anyway-route/output.log`.
-- Fedora: the install opens the firewall for you. With another firewall, open TCP 8080 and 65000-65001, and UDP 319-320, 5004, 5353 and 9875.
+- Fedora: the install opens the firewall for you. With another firewall, open TCP 8080 and 65000-65001, and UDP 319-320, 5004, 5353 and 9875, and let IGMP in.
 
 **My Dante device's stream is not listed.**
 
@@ -72,6 +72,8 @@ Now try:
 - Check the computer's own volume and output. Anyway Route plays on the system's default output; choose another with `--device` (see below).
 - The page shows why for a route that does not play: hold the pointer over the square, or open the alerts.
 - On Linux and the Raspberry Pi, the install asks for your password to give Anyway Route the right to keep time (PTP). If you skipped it, run the install again.
+
+**A stream plays for about 70 seconds, stops, and comes back half a minute later, over and over** (the log says "stopped receiving after 72 s ... 0 lost", then "missing for 30 s: joining again"). The network's switch stops sending the stream because this computer never answers its "who still wants this stream?" questions (IGMP): a firewall drops them. On Fedora and other firewalld systems, run `sudo firewall-cmd --add-protocol=igmp && sudo firewall-cmd --permanent --add-protocol=igmp` (the install does this, but a rule added only for the running firewall is gone after a restart). With another firewall, let IGMP (IP protocol 2) in. The same cause hides streams announced after the engine started (a send added on another engine is not found until this one restarts). At start the log says what firewalld drops, with the lines to run (`firewall: ...`). PTP (319-320/udp) dropped too makes this computer lead the clock when it should follow another.
 
 **It picked the wrong network, or the wrong sound output.** Give it options:
 
