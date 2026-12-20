@@ -608,21 +608,37 @@ if [ "$os" = Linux ]; then
     say "firewalld is running: opening the ports Anyway Route uses (PTP 319-320/udp,"
     say "audio 5004/udp, announcements 9875/udp, multicast DNS, IGMP, the routing page"
     say "8080/tcp, AES70 65000-65001/tcp), now and after a restart."
+    # firewall-cmd takes one kind of --add-* option per call (--add-port with --add-protocol
+    # or --add-service is refused: "argument --add-port: not allowed with argument
+    # --add-protocol"), so each kind is a call of its own, now and with --permanent.
     fw_ok=yes
+    fw_cmds=""
+    if [ "$(id -u)" = 0 ] || { [ "$use_sudo" = yes ] && command -v sudo >/dev/null 2>&1; }; then
+      fw_quiet=yes
+    else
+      fw_quiet=no
+    fi
     for scope in "" "--permanent"; do
-      # Quiet only when it runs: the line to run by hand is printed otherwise.
-      # shellcheck disable=SC2086
-      if [ "$(id -u)" = 0 ] || { [ "$use_sudo" = yes ] && command -v sudo >/dev/null 2>&1; }; then
-        as_root firewall-cmd $scope --add-port=319-320/udp --add-port=5004/udp \
-          --add-port=9875/udp --add-port=8080/tcp --add-port=65000-65001/tcp \
-          --add-service=mdns --add-protocol=igmp >/dev/null || fw_ok=no
-      else
-        as_root firewall-cmd $scope --add-port=319-320/udp --add-port=5004/udp \
-          --add-port=9875/udp --add-port=8080/tcp --add-port=65000-65001/tcp \
-          --add-service=mdns --add-protocol=igmp || fw_ok=no
-      fi
+      for fw_args in \
+        "--add-port=319-320/udp --add-port=5004/udp --add-port=9875/udp --add-port=8080/tcp --add-port=65000-65001/tcp" \
+        "--add-service=mdns" \
+        "--add-protocol=igmp"; do
+        fw_cmds="$fw_cmds
+  sudo firewall-cmd${scope:+ $scope} $fw_args"
+        # Quiet only when it runs: its error (if any) is shown, never hidden.
+        # shellcheck disable=SC2086
+        if [ "$fw_quiet" = yes ]; then
+          as_root firewall-cmd $scope $fw_args >/dev/null || fw_ok=no
+        else
+          as_root firewall-cmd $scope $fw_args || fw_ok=no
+        fi
+      done
     done
-    if [ "$fw_ok" = yes ]; then say "  done."; else say "  (not done: run the lines above)"; fi
+    if [ "$fw_ok" = yes ]; then
+      say "  done."
+    else
+      say "  FAILED: firewalld was not fully opened (see the error above). Run these by hand:$fw_cmds"
+    fi
   elif [ -r /etc/ufw/ufw.conf ] && grep -q '^ENABLED=yes' /etc/ufw/ufw.conf; then
     say ""
     say "ufw is active. Open the ports Anyway Route uses:"

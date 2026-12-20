@@ -130,7 +130,9 @@ echo "The routing page: http://<this computer's address>:8080/ or http://$(hostn
 if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
   echo "firewalld is running: open the ports (see %{_docdir}/%{name}/README.Fedora):"
   echo "  sudo firewall-cmd --permanent --add-port=319-320/udp --add-port=5004/udp --add-port=9875/udp \\"
-  echo "    --add-port=8080/tcp --add-port=65000-65001/tcp --add-service=mdns --add-protocol=igmp"
+  echo "    --add-port=8080/tcp --add-port=65000-65001/tcp"
+  echo "  sudo firewall-cmd --permanent --add-service=mdns"
+  echo "  sudo firewall-cmd --permanent --add-protocol=igmp"
   echo "  sudo firewall-cmd --reload"
 fi
 exit 0

@@ -38,8 +38,11 @@ AES70 65000-65001/tcp.
   ufw:        sudo ufw allow 319:320/udp && sudo ufw allow 5004/udp && sudo ufw allow 9875/udp
               sudo ufw allow 5353/udp && sudo ufw allow 8080/tcp && sudo ufw allow 65000:65001/tcp
   firewalld:  sudo firewall-cmd --permanent --add-port=319-320/udp --add-port=5004/udp \
-                --add-port=9875/udp --add-port=8080/tcp --add-port=65000-65001/tcp \
-                --add-service=mdns --add-protocol=igmp && sudo firewall-cmd --reload
+                --add-port=9875/udp --add-port=8080/tcp --add-port=65000-65001/tcp
+              sudo firewall-cmd --permanent --add-service=mdns
+              sudo firewall-cmd --permanent --add-protocol=igmp
+              sudo firewall-cmd --reload
+              (one kind of --add-* option per firewall-cmd call)
 
 Removing the package stops and disables the service for each user whose session is
 running. Each user's patch is kept.

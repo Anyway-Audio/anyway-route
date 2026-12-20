@@ -62,6 +62,33 @@ pub fn service_of(query: &str) -> Option<&'static str> {
     }
 }
 
+/// The commands that open `open` (`--add-port=..`, `--add-protocol=..`, `--add-service=..`) in
+/// `zone`, joined with `&&`: now, then permanently. firewall-cmd takes only one kind of
+/// `--add-*` option in a call (they are one mutually exclusive group in its parser: "argument
+/// --add-port: not allowed with argument --add-protocol"), so each kind is a call of its own;
+/// the same kind may repeat in one call.
+pub fn open_commands(zone: &str, open: &[&str]) -> String {
+    let mut calls: Vec<(&str, Vec<&str>)> = Vec::new();
+    for o in open {
+        let kind = o.split('=').next().unwrap_or(o);
+        match calls.iter_mut().find(|(k, _)| *k == kind) {
+            Some((_, args)) => args.push(o),
+            None => calls.push((kind, vec![o])),
+        }
+    }
+    let mut cmds = Vec::new();
+    for permanent in [false, true] {
+        for (_, args) in &calls {
+            let perm = if permanent { " --permanent" } else { "" };
+            cmds.push(format!(
+                "sudo firewall-cmd{perm} --zone={zone} {}",
+                args.join(" ")
+            ));
+        }
+    }
+    cmds.join(" && ")
+}
+
 /// The line for a zone that lets in none of `missing` (each `(what, to open it)`), or None
 /// when nothing is missing.
 pub fn line(zone: &str, missing: &[(String, String)]) -> Option<String> {
@@ -75,7 +102,6 @@ pub fn line(zone: &str, missing: &[(String, String)]) -> Option<String> {
             open.push(o);
         }
     }
-    let open = open.join(" ");
     let mut why = Vec::new();
     if what.contains(&"IGMP") {
         why.push("a stream stops about 70 s after it is joined on a switch with IGMP snooping, and new streams are not found");
@@ -89,8 +115,9 @@ pub fn line(zone: &str, missing: &[(String, String)]) -> Option<String> {
         format!(" ({})", why.join("; "))
     };
     Some(format!(
-        "firewall: firewalld's zone {zone} does not let in {}{why}; open them with: sudo firewall-cmd --zone={zone} {open} && sudo firewall-cmd --permanent --zone={zone} {open}",
-        what.join(", ")
+        "firewall: firewalld's zone {zone} does not let in {}{why}; open them with: {}",
+        what.join(", "),
+        open_commands(zone, &open)
     ))
 }
 
@@ -152,13 +179,39 @@ mod tests {
             .collect();
         assert_eq!(
             line("Desk", &missing).unwrap(),
-            "firewall: firewalld's zone Desk does not let in IGMP, PTP 319/udp, PTP 320/udp (a stream stops about 70 s after it is joined on a switch with IGMP snooping, and new streams are not found; other PTP clocks are not heard); open them with: sudo firewall-cmd --zone=Desk --add-protocol=igmp --add-port=319-320/udp && sudo firewall-cmd --permanent --zone=Desk --add-protocol=igmp --add-port=319-320/udp"
+            "firewall: firewalld's zone Desk does not let in IGMP, PTP 319/udp, PTP 320/udp (a stream stops about 70 s after it is joined on a switch with IGMP snooping, and new streams are not found; other PTP clocks are not heard); open them with: sudo firewall-cmd --zone=Desk --add-protocol=igmp && sudo firewall-cmd --zone=Desk --add-port=319-320/udp && sudo firewall-cmd --permanent --zone=Desk --add-protocol=igmp && sudo firewall-cmd --permanent --zone=Desk --add-port=319-320/udp"
         );
         assert_eq!(line("Desk", &[]), None);
         assert_eq!(
             line("Desk", &[("8080/tcp".into(), "--add-port=8080/tcp".into())]).unwrap(),
             "firewall: firewalld's zone Desk does not let in 8080/tcp; open them with: sudo firewall-cmd --zone=Desk --add-port=8080/tcp && sudo firewall-cmd --permanent --zone=Desk --add-port=8080/tcp"
         );
+    }
+
+    #[test]
+    fn one_kind_of_add_option_per_firewall_cmd_call() {
+        let open = [
+            "--add-port=319-320/udp",
+            "--add-protocol=igmp",
+            "--add-service=mdns",
+            "--add-port=8080/tcp",
+        ];
+        let cmds = open_commands("public", &open);
+        assert_eq!(
+            cmds,
+            "sudo firewall-cmd --zone=public --add-port=319-320/udp --add-port=8080/tcp && sudo firewall-cmd --zone=public --add-protocol=igmp && sudo firewall-cmd --zone=public --add-service=mdns && sudo firewall-cmd --permanent --zone=public --add-port=319-320/udp --add-port=8080/tcp && sudo firewall-cmd --permanent --zone=public --add-protocol=igmp && sudo firewall-cmd --permanent --zone=public --add-service=mdns"
+        );
+        // No call mixes kinds, whatever the zone and needs.
+        for (zone, kinds) in [("Desk", &open[..]), ("x", &open[..2])] {
+            for call in open_commands(zone, kinds).split(" && ") {
+                let n = ["--add-port", "--add-protocol", "--add-service"]
+                    .iter()
+                    .filter(|k| call.contains(*k))
+                    .count();
+                assert_eq!(n, 1, "{call}");
+                assert!(call.contains(&format!("--zone={zone} ")));
+            }
+        }
     }
 
     #[test]
