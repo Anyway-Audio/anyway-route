@@ -123,8 +123,13 @@ It writes `docs/packaging/winget/manifests/a/Anyway/AnywayRoute/<version>/`, the
 and try them with `winget install --manifest <that folder>` (needs `winget settings
 --enable LocalManifestFiles`, as an administrator).
 
-**Submitting is a pull request to Microsoft's repository, outward-facing: the owner decides.**
-When agreed: fork microsoft/winget-pkgs, add the folder, open the pull request (or
+**Submitted (pending):** 0.1.0-alpha.3 is
+[microsoft/winget-pkgs#511998](https://github.com/microsoft/winget-pkgs/pull/511998), its
+manifests in `winget/manifests/` here. Until Microsoft merges it, `winget install` does not
+find the package, and no guide shows that line. Microsoft's CLA bot asks the account that
+opened it to agree, in a comment: the owner's step.
+
+Submitting is a pull request to Microsoft's repository (the owner agreed for alpha.3): fork microsoft/winget-pkgs, add the folder, open the pull request (or
 `wingetcreate submit <folder>`). Microsoft's validation installs the MSI in a sandbox; an
 unsigned MSI is accepted, though SmartScreen-flagged files can be held for manual review.
 Each later release is a new folder and a new pull request (`wingetcreate update
