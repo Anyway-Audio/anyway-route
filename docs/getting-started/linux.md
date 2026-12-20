@@ -171,5 +171,5 @@ curl -fsSL https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scri
 Alpine has no systemd, so it is not started as a service: the line prints how to start it
 (`anyway-route run --card null`). More: [the musl program](../packaging/musl.md).
 
-**Debian, Ubuntu, Raspberry Pi OS:** the `.deb` packages and the apt repository,
-[docs/packaging/apt.md](../packaging/apt.md).
+**Debian, Ubuntu, Raspberry Pi OS:** the signed apt repository, [Or with apt](#or-with-apt)
+above (more: [docs/packaging/apt.md](../packaging/apt.md)).
