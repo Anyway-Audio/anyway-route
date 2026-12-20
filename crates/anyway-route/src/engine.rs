@@ -1384,6 +1384,9 @@ impl Drop for Engine {
 
 #[cfg(test)]
 mod tests {
+    // Without the feature `ptp` the tests that start PTP clocks are not built, nor is what
+    // only they use.
+    #![cfg_attr(not(feature = "ptp"), allow(unused_imports, dead_code))]
     use std::net::Ipv4Addr;
     use std::path::PathBuf;
 
@@ -1911,6 +1914,7 @@ mod tests {
     use anyway_route_core::core::NewPatch;
     use anyway_route_core::send_state::{Close, SendFine};
 
+    #[cfg(feature = "ptp")]
     use crate::runner::tests::Asked;
     use crate::runner::SinkOpener;
     use crate::send_runner::SourceCheck;
@@ -2193,6 +2197,7 @@ mod tests {
     }
 
     /// A Fake whose runner records the PTP clocks it is asked to start, and starts none.
+    #[cfg(feature = "ptp")]
     fn recording(tag: &str, rules: SendRules) -> (Fake, Asked) {
         let mut fake = Fake::new(tag, rules, Some(2));
         let asked = Arc::new(Mutex::new(Vec::new()));
@@ -2203,6 +2208,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "ptp")]
     fn an_enabled_send_timed_by_ptp_serves_its_domain_by_quality() {
         let rules = SendRules {
             allow_wifi: false,
@@ -2236,7 +2242,43 @@ mod tests {
         assert_eq!(*asked.lock().unwrap(), [(0, Serve::Never)]);
     }
 
+    /// Under PtpPolicy::Never an enabled send timed by PTP starts no clock, at any pass, and a
+    /// pinned clock role starts none either: the send waits for a clock that never comes.
     #[test]
+    #[cfg(feature = "ptp")]
+    fn under_never_a_send_timed_by_ptp_starts_no_clock() {
+        let rules = SendRules {
+            allow_wifi: false,
+            clock: SendClock::Ptp { domain: 0 },
+        };
+        let (mut fake, asked) = recording("never-send", rules);
+        fake.pass
+            .runner
+            .set_ptp_policy(crate::runner::PtpPolicy::Never);
+        for _ in 0..3 {
+            fake.pass();
+            fake.pass.send_at_ms = 0;
+            fake.pass.source_at_ms = 0;
+        }
+        lock(&fake.pass.core)
+            .set_clock_pin(1_000, ClockPin::Primary)
+            .unwrap();
+        fake.pass();
+        assert!(
+            asked.lock().unwrap().is_empty(),
+            "{:?}",
+            asked.lock().unwrap()
+        );
+        assert_eq!(
+            fake.pass.runner.ptp_service(0).err().as_deref(),
+            Some(crate::runner::PTP_NEVER)
+        );
+        assert!(fake.pass.runner.running_ptp(0).is_none());
+        assert!(asked.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    #[cfg(feature = "ptp")]
     fn a_pinned_clock_serves_its_domain_with_no_send_enabled() {
         let rules = SendRules {
             allow_wifi: false,
@@ -2272,6 +2314,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "ptp")]
     fn with_no_serve_a_send_timed_by_ptp_serves_nothing() {
         let rules = SendRules {
             allow_wifi: false,
@@ -2290,6 +2333,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "ptp")]
     fn with_the_sends_on_the_engines_own_clock_nothing_is_served() {
         // What --send-own-clock asks for.
         let (mut fake, asked) = recording("own-clock-serves-nothing", own_clock());
@@ -2977,6 +3021,7 @@ mod tests {
     // machine's documentation range, which no local interface holds.
 
     #[test]
+    #[cfg(feature = "ptp")]
     fn a_ptp_service_that_cannot_start_is_said_and_the_send_waits_for_a_clock() {
         let rules = SendRules {
             allow_wifi: false,
@@ -3003,6 +3048,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "ptp")]
     fn an_open_timed_by_ptp_whose_service_cannot_start_is_a_send_that_died() {
         let rules = SendRules {
             allow_wifi: false,

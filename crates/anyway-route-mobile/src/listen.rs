@@ -9,7 +9,7 @@
 //! writes its history to `listen-history.log` in `state_dir`; while it listens a line of counts
 //! goes to `listen-stats.csv` there once a second.
 //!
-//! No PTP: see `packet_timed_only`, the one place that keeps the engine off it.
+//! No PTP: see `ptp_never`, the one place that keeps the engine off it.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
@@ -27,12 +27,12 @@ use anyway_route::core::send_state::{SendClock, SendRules};
 use anyway_route::core::store::{Mode, Store};
 use anyway_route::discover::{Discover, DiscoveryStart};
 use anyway_route::engine::{Clock, Engine, EngineOptions};
-use anyway_route::runner::Runner;
+use anyway_route::runner::{PtpPolicy, Runner};
 use anyway_route::send_runner::SessionSends;
 use anyway_route::sink::Sink;
 use anyway_stream::browse::{Lookup, StreamEvent};
 use anyway_stream::delivery::{RunCursor, SilenceCause};
-use anyway_stream::proto::sdp::{RefClock, StreamInfo};
+use anyway_stream::proto::sdp::StreamInfo;
 use anyway_stream_audio::{AddError, FeedConfig, FeedId, PlayerStats};
 
 use crate::api::{CoreError, ListenStats};
@@ -114,28 +114,20 @@ impl Sink for Seam {
 // ---------------------------------------------------------------------
 // No PTP.
 
-/// The one place the listen engine is kept off PTP.
-///
-/// Route's `PtpPolicy::Never` (anyway-route `runner::Runner::set_ptp_policy`, in the PTP-off
-/// change under way for the phone) belongs here, and nothing else changes when it lands. Until
-/// then, as this build of Route has it: the runner may not serve a clock, the engine's sends
-/// (it has none) are on its own clock, and [`packet_timed`] gives the subscription a
-/// description that names the sender's own clock, so no stream it plays names a PTP domain and
-/// the runner starts no PTP clock (`runner::ptp_domain` is None for `RefClock::Local`). A test
-/// checks that no socket on UDP 319 or 320 is ever opened while listening.
-fn packet_timed_only(runner: &mut Runner) -> SendRules {
-    runner.set_may_serve(false);
+/// The one place the listen engine is kept off PTP: Route's own `PtpPolicy::Never`, the
+/// policy desktop engines run with `anyway-route run --ptp never`. No PTP clock is ever
+/// started, so no socket is opened on UDP 319 or 320; every stream, one whose description
+/// names PTP included, is played by its own packets, with no wait for a lock. This crate also
+/// builds anyway-route without its feature `ptp`, so the code that starts a clock is not in
+/// the phone's build at all (and Never is the only policy there). The engine's sends (it has
+/// none) are on its own clock. A test checks that no socket on UDP 319 or 320 is ever opened
+/// while listening to a stream that names PTP.
+fn ptp_never(runner: &mut Runner) -> SendRules {
+    runner.set_ptp_policy(PtpPolicy::Never);
     SendRules {
         allow_wifi: true,
         clock: SendClock::Own,
     }
-}
-
-/// `stream` as the listen engine is given it: timed by its own packets.
-fn packet_timed(stream: &StreamInfo) -> StreamInfo {
-    let mut s = stream.clone();
-    s.ref_clock = RefClock::Local;
-    s
 }
 
 /// Discovery that finds nothing, opens nothing: the engine plays the description it is given.
@@ -341,7 +333,7 @@ impl Listener {
             })
         };
         let mut runner = Runner::new(self.interface, opener);
-        let rules = packet_timed_only(&mut runner);
+        let rules = ptp_never(&mut runner);
         let core = Core::open_with(
             Store::at(self.state_dir.join(STORE_FILE)).with_mode(Mode::ReadOnly),
             Some(&self.state_dir.join(HISTORY_FILE)),
@@ -374,7 +366,7 @@ impl Listener {
                     map,
                     paths: vec![PathEntry {
                         endpoint: SUB,
-                        sdp: Some(packet_timed(stream).to_sdp()),
+                        sdp: Some(stream.to_sdp()),
                     }],
                 },
             )

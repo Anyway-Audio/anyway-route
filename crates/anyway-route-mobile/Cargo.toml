@@ -30,8 +30,8 @@ bindgen = ["uniffi/cli"]
 
 [dependencies]
 # Route's engine (and its core, as anyway_route::core) for listening. Default features off:
-# the phone's build leaves out what it never runs (PTP, when Route's `ptp` feature lands; see
-# src/listen.rs, packet_timed_only).
+# without its feature `ptp` the code that starts a PTP clock is not built in, and
+# PtpPolicy::Never is the only policy (see src/listen.rs, ptp_never).
 anyway-route = { path = "../anyway-route", default-features = false }
 anyway-stream = "=0.1.0-beta.5"
 anyway-stream-audio = "=0.1.0-beta.5"

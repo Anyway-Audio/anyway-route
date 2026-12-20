@@ -28,6 +28,12 @@ alsa-sys = "=0.4.0"
 pipewire = { version = "0.10", features = ["v0_3_49"], optional = true }
 
 [features]
+default = ["ptp"]
+# PTP: the clocks a stream or a send that names PTP is timed by (`PtpPolicy::Auto`). Off, as a
+# phone's build has it, the code that starts a PTP clock is not compiled in and
+# `PtpPolicy::Never` is the only policy: packet-timed only, no PTP socket, nothing sent to UDP
+# 319 or 320.
+ptp = []
 # The system's virtual sound card on Linux, through PipeWire (see src/pipewire_card.rs).
 pipewire = ["dep:pipewire"]
 
