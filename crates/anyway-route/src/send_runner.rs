@@ -1096,7 +1096,10 @@ mod tests {
             let began = Instant::now();
             let mut buf = [0u8; 4096];
             loop {
-                assert!(began.elapsed() < DEADLINE, "{name} not announced over SAP");
+                assert!(
+                    began.elapsed() < DEADLINE,
+                    "the send was not announced over SAP within {DEADLINE:?}"
+                );
                 let Ok(n) = sap_socket.recv(&mut buf) else {
                     continue;
                 };
