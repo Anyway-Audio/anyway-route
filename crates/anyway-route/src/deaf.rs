@@ -429,7 +429,7 @@ mod tests {
         use anyway_stream::proto::sdp::Sdp;
         let sdp = |gm: &str, domain: u8| {
             format!(
-                "v=0\r\no=- 1 1 IN IP4 10.0.0.2\r\ns=a\r\nc=IN IP4 239.69.0.1/32\r\nt=0 0\r\nm=audio 5004 RTP/AVP 96\r\na=rtpmap:96 L24/48000/2\r\na=ptime:1\r\na=ts-refclk:ptp=IEEE1588-2008:{gm}:{domain}\r\na=mediaclk:direct=0\r\n"
+                "v=0\r\no=- 1 1 IN IP4 192.0.2.2\r\ns=a\r\nc=IN IP4 239.69.0.1/32\r\nt=0 0\r\nm=audio 5004 RTP/AVP 96\r\na=rtpmap:96 L24/48000/2\r\na=ptime:1\r\na=ts-refclk:ptp=IEEE1588-2008:{gm}:{domain}\r\na=mediaclk:direct=0\r\n"
             )
         };
         let found = |gm: &str, domain: u8, from: [u8; 4], id: u64| {
@@ -450,13 +450,13 @@ mod tests {
                 },
             }
         };
-        let own = Ipv4Addr::new(10, 0, 0, 9);
+        let own = Ipv4Addr::new(192, 0, 2, 9);
         let mut t = TimedBy::default();
         t.note(
             &[
-                found("02-00-00-FF-FE-00-00-01", 0, [10, 0, 0, 2], 1),
-                found("02-00-00-FF-FE-00-00-07", 0, [10, 0, 0, 9], 2),
-                found("02-00-00-FF-FE-00-00-05", 5, [10, 0, 0, 3], 3),
+                found("02-00-00-FF-FE-00-00-01", 0, [192, 0, 2, 2], 1),
+                found("02-00-00-FF-FE-00-00-07", 0, [192, 0, 2, 9], 2),
+                found("02-00-00-FF-FE-00-00-05", 5, [192, 0, 2, 3], 3),
             ],
             own,
         );
@@ -469,7 +469,7 @@ mod tests {
         assert_eq!(t.other_grandmaster(5, gm(7)), Some(gm(5)));
         // A new version of the session names this clock: no other grandmaster then.
         t.note(
-            &[found("02-00-00-FF-FE-00-00-07", 0, [10, 0, 0, 2], 1)],
+            &[found("02-00-00-FF-FE-00-00-07", 0, [192, 0, 2, 2], 1)],
             own,
         );
         assert_eq!(t.other_grandmaster(0, gm(7)), None);
