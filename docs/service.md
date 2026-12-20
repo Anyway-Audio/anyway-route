@@ -100,13 +100,18 @@ PulseAudio, use the user service below.
 
 [`dist/systemd/user/anyway-route.service`](../dist/systemd/user/anyway-route.service): the
 same restart, notify and watchdog settings, running as the logged-in user with that user's
-sound devices and the patch at the default place.
+sound devices and the patch at the default place. With no options the program chooses its
+interface itself (`--interface auto`; see [running.md](running.md)).
+
+[`scripts/install.sh`](../scripts/install.sh) does all of this from a release, with the
+`setcap` line below, the firewall where firewalld runs, and lingering
+([getting-started](getting-started/linux.md)). By hand:
 
 ```sh
 install -m 0755 anyway-route ~/.local/bin/anyway-route
 install -D -m 0644 dist/systemd/user/anyway-route.service ~/.config/systemd/user/anyway-route.service
 mkdir -p ~/.config/anyway-route
-echo 'ANYWAY_ROUTE_ARGS=--interface eth0' > ~/.config/anyway-route/service.env
+echo 'ANYWAY_ROUTE_ARGS=--interface eth0' > ~/.config/anyway-route/service.env   # optional
 systemctl --user daemon-reload
 systemctl --user enable --now anyway-route
 loginctl enable-linger "$USER"     # to start at boot, before anyone logs in
@@ -127,15 +132,19 @@ A user service cannot be given capabilities. Two things then need the system's h
 [`dist/launchd/audio.anyway.route.plist`](../dist/launchd/audio.anyway.route.plist), as a
 LaunchAgent: it runs as the logged-in user, with that user's sound devices, from login.
 
+[`scripts/install.sh`](../scripts/install.sh) puts it in place and starts it
+([getting-started](getting-started/macos.md)). By hand:
+
 ```sh
 mkdir -p ~/Library/Logs/anyway-route
-# Edit the interface (en0) and the path to the binary in the file first.
-sed "s|HOME_FOLDER|$HOME|g" dist/launchd/audio.anyway.route.plist > ~/Library/LaunchAgents/audio.anyway.route.plist
+sed -e "s|HOME_FOLDER|$HOME|g" -e "s|PROGRAM_PATH|$HOME/.local/bin/anyway-route|g" \
+  dist/launchd/audio.anyway.route.plist > ~/Library/LaunchAgents/audio.anyway.route.plist
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/audio.anyway.route.plist
 launchctl print gui/$(id -u)/audio.anyway.route
 ```
 
-`KeepAlive` starts it again whenever it ends; `ThrottleInterval` 2 s between starts (launchd's
+The program chooses its interface; to name one, add `--interface` and its name (`en0`) to
+`ProgramArguments` after `run`. `KeepAlive` starts it again whenever it ends; `ThrottleInterval` 2 s between starts (launchd's
 own default is 10 s). Its output goes to `~/Library/Logs/anyway-route/output.log` (launchd
 needs the whole path, so the install writes the home folder in; a file in a folder of the
 user's own, not in the shared `/tmp`). launchd does not rotate it; the history log is beside the
@@ -155,8 +164,12 @@ work.
 ## Windows (a later step)
 
 The program cannot run as a Windows service yet: that needs a service entry point (the service
-control manager's start, stop and status calls) in the binary, which is a later step. Until
-then, a scheduled task started at boot and started again when it ends is the nearest thing
+control manager's start, stop and status calls) in the binary, which is a later step.
+[`scripts/install.ps1`](../scripts/install.ps1) registers a scheduled task of the user's own,
+at logon, that runs the program from a hidden PowerShell loop which starts it again 2 s after
+it ends (a crash, or status 70), and a firewall rule for the program on private networks (one
+User Account Control prompt); see [getting-started/windows.md](getting-started/windows.md).
+Not run on a real network yet. A task at boot, before a logon, run by the system instead
 (not tested):
 
 ```powershell
