@@ -23,7 +23,7 @@ Then: [Your first route](first-route.md): open the page, see your devices, make 
 
 ## From crates.io (developers)
 
-If you have Rust 1.88 or later, you can build the program from crates.io instead of using a ready-made one:
+If you have Rust 1.95 or later, you can build the program from crates.io instead of using a ready-made one:
 
     cargo install anyway-route-cli --version 0.1.0-alpha.5 --locked
 

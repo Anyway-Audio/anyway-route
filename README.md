@@ -42,7 +42,7 @@ downloads the prebuilt program from the newest release, checks it against the re
 
 Packages instead, on Linux: an `.rpm` for Fedora and RHEL 9 (`dnf`), the AUR package `anyway-route-bin` for Arch, and a static musl program for Alpine and containers (which `install.sh` picks there): [docs/getting-started/linux.md](docs/getting-started/linux.md#other-ways-to-install-packages).
 
-**To build it from source**: building needs Rust 1.88 or later, a C compiler and, on Linux, the ALSA development files (Fedora: `sudo dnf install gcc pkgconf-pkg-config alsa-lib-devel git`; Debian and Ubuntu: `libasound2-dev` in place of `alsa-lib-devel`, not tried). On macOS, Xcode's command line tools.
+**To build it from source**: building needs Rust 1.95 or later, a C compiler and, on Linux, the ALSA development files (Fedora: `sudo dnf install gcc pkgconf-pkg-config alsa-lib-devel git`; Debian and Ubuntu: `libasound2-dev` in place of `alsa-lib-devel`, not tried). On macOS, Xcode's command line tools.
 
 ```sh
 cargo build --release -p anyway-route-cli        # makes target/release/anyway-route

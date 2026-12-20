@@ -40,7 +40,7 @@ root="$PWD"
 NAMES=(index.html page.css page.mjs favicon.svg anyway_control_web.js anyway_control_web_bg.wasm)
 # The toolchain the page is built with: the workspace's rust-version, so that
 # it does not move with stable (a new rustc gives other bytes).
-toolchain="${PAGE_TOOLCHAIN:-1.88}"
+toolchain="${PAGE_TOOLCHAIN:-1.95}"
 embedded="$root/tools/anyway-route-cli/page"
 
 mode=build

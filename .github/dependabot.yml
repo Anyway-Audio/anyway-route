@@ -19,12 +19,6 @@ updates:
     open-pull-requests-limit: 5
     ignore:
       - dependency-name: "anyway-*"
-      # anyway-route-cli takes windows-sys at the version already in the
-      # lock file, the one tokio, mio, socket2, ctrlc and rustix use
-      # (0.61.2 at present). A newer one would be a version more in the
-      # build, not one fewer. Moved by hand when those crates move.
-      - dependency-name: "windows-sys"
-        versions: [">=0.62"]
     groups:
       cargo-minor-and-patch:
         update-types:

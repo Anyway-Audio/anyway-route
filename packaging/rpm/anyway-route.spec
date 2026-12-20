@@ -56,8 +56,8 @@ URL:            https://github.com/Anyway-Audio/anyway-route
 Source0:        anyway-route-%{upstream_version}.tar.gz
 ExclusiveArch:  x86_64 aarch64
 
-BuildRequires:  cargo >= 1.88
-BuildRequires:  rust >= 1.88
+BuildRequires:  cargo >= 1.95
+BuildRequires:  rust >= 1.95
 BuildRequires:  gcc
 BuildRequires:  pkgconfig(alsa)
 BuildRequires:  %{python}
