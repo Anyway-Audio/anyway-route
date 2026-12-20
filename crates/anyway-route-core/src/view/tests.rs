@@ -923,16 +923,55 @@ fn names_differing_only_in_case_are_ordered_exactly_then_by_id() {
 #[test]
 fn engines_are_ordered_by_the_name_shown() {
     let all = [
-        engine("192.0.2.9:65000", "zeta"),
-        engine("192.0.2.1:65000", "   "),
-        engine("192.0.2.5:65000", "Mid"),
+        engine("192.0.2.9:65000", "   "),
+        engine("192.0.2.1:65000", "#1 stage"),
     ];
     let order: Vec<&str> = engines(&all).iter().map(|d| d.id.as_str()).collect();
-    // "   " is shown by its address, which sorts first.
-    assert_eq!(
-        order,
-        ["192.0.2.1:65000", "192.0.2.5:65000", "192.0.2.9:65000"]
+    // The blank one is shown by its address, which sorts after "#1 stage" (taken as it is,
+    // "   " would sort first).
+    assert_eq!(order, ["192.0.2.1:65000", "192.0.2.9:65000"]);
+}
+
+#[test]
+fn a_blank_name_is_passed_over_wherever_a_name_falls_back() {
+    // A subscription whose state names it blank: the adaptation's name.
+    let mut d = with(
+        engine("192.0.2.1:65000", "E"),
+        vec![sub(1, "Desk", stereo())],
     );
+    d.states = vec![state(1, 1, " \u{feff}")];
+    assert_eq!(subscriptions_of(&d)[0].name, "Desk");
+    // A send whose state names it blank: its user label; with that blank too, "Send N".
+    let mut s = with(
+        engine("192.0.2.1:65000", "E"),
+        vec![send(4, "Booth", &[1, 2])],
+    );
+    s.send_states = vec![SendStateEntry {
+        endpoint: 4,
+        name: "  ".into(),
+        ..SendStateEntry::default()
+    }];
+    assert_eq!(sends_of(&s)[0].name, "Booth");
+    if let Some(e) = s.endpoints.as_mut().and_then(|e| e.first_mut()) {
+        e.user_label = "\t".into();
+    }
+    assert_eq!(sends_of(&s)[0].name, "Send 4");
+    // A Dante device one engine names blank and another names: the name.
+    let mut a = engine("192.0.2.1:65000", "A");
+    a.devices_found = vec![FoundDeviceEntry {
+        name: "   ".into(),
+        address: "192.0.2.40".into(),
+        caps: 1 << caps::DANTE_FOUND,
+        ..Default::default()
+    }];
+    let mut b = engine("192.0.2.2:65000", "B");
+    b.devices_found = vec![FoundDeviceEntry {
+        name: "AVIO 1".into(),
+        address: "192.0.2.40".into(),
+        caps: 1 << caps::DANTE_FOUND,
+        ..Default::default()
+    }];
+    assert_eq!(dante_found(&[a, b])[0].name, "AVIO 1");
 }
 
 #[test]
