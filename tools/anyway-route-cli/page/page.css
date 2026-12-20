@@ -621,6 +621,13 @@ table.clocks .num {
   text-align: right;
 }
 
+/* A leader alarm (unknown leader, leader by priority): a red line under its clock. */
+table.clocks tr.alarm td {
+  white-space: normal;
+  height: auto;
+  padding: 2px 0 calc(1 * var(--u));
+}
+
 table.clocks select {
   border: 0;
   border-bottom: 1px solid var(--line);

@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::dropouts::{Counters, Dropouts, Sample};
 use crate::event_log::{EventLog, Kind, RouteChange, Source};
-use crate::health::{identity_text, AlertKind, Change, Health, LinkInput};
+use crate::health::{identity_text, AlertKind, Change, ClockEvent, Health, LinkInput};
 use crate::history::History;
 use crate::ident::{new_session_id, new_uid, random_u64};
 use crate::labels::{self, LabelOf, Labels};
@@ -166,6 +166,8 @@ pub struct Core {
     clock_servable: bool,
     /// The engine's PTP clock, as the engine last read it.
     clock: ClockState,
+    /// What the engine's PTP clock received (for /metrics); None while no clock runs.
+    ptp_counts: Option<crate::network::PtpCounts>,
     /// The clock's and the subscriptions' recent history, and the alerts.
     health: Health,
     /// Typed events: route changes, leader changes, alerts, start and stop.
@@ -534,6 +536,7 @@ impl Core {
             web_url: String::new(),
             metrics_url: String::new(),
             clock: ClockState::default(),
+            ptp_counts: None,
             clock_servable: true,
             health: Health::new(),
             events: EventLog::new(),
@@ -1194,7 +1197,24 @@ impl Core {
         self.say(unix_ms, 0, format!("{}; saved", kind.text()));
         self.log(unix_ms, 0, Source::Aes70, kind);
         self.notices.push(Notice::Clock);
+        // ER 1009 5.14 over AES70: until secure control (F4) makes it an authenticated
+        // Administer, a role set from another host is an alert naming who and from where.
+        if let Some(by) = remote_session(&self.who) {
+            let detail = format!("{} by {by}", pin.words());
+            let changes = self.health.role_changed(unix_ms, detail);
+            self.take_held(unix_ms, changes, true);
+        }
         Ok(())
+    }
+
+    /// What the engine's PTP clock told of (Anyway Stream's events, read by the engine): an
+    /// event in the log, and an alert raised, or the standing one says the newest.
+    pub fn clock_event(&mut self, unix_ms: u64, event: ClockEvent) {
+        let changes = self.health.clock_event(unix_ms, &event);
+        let kind = Kind::Clock { event };
+        self.say(unix_ms, 0, kind.text());
+        self.log(unix_ms, 0, Source::Engine, kind);
+        self.take_held(unix_ms, changes, true);
     }
 
     /// Whether this engine can serve a clock at all: false when started with `--no-serve` or
@@ -2064,6 +2084,15 @@ impl Core {
         &self.clock
     }
 
+    /// What the engine's PTP clock received, as read now; None while no clock runs.
+    pub fn set_ptp_counts(&mut self, counts: Option<crate::network::PtpCounts>) {
+        self.ptp_counts = counts;
+    }
+
+    pub fn ptp_counts(&self) -> Option<&crate::network::PtpCounts> {
+        self.ptp_counts.as_ref()
+    }
+
     /// Whether notices are waiting, without taking them.
     pub fn has_notices(&self) -> bool {
         !self.notices.is_empty()
@@ -2272,3 +2301,31 @@ fn make_send(
 
 #[cfg(test)]
 mod tests;
+
+/// Who a session is and where from, for people (`anonymous from 192.0.2.7:50000`), when it is
+/// a controller on another host; None for the engine itself, the patch file, and a session on
+/// this machine (a loopback peer, the local way in, or no peer: inside this process).
+fn remote_session(who: &FaceSource) -> Option<String> {
+    use anyway_control_face::numbers::{source_kind, via};
+    if who.kind == source_kind::DEVICE || who.via == via::LOCAL {
+        return None;
+    }
+    // No peer: a session inside this process (a transport always gives its peer).
+    let peer: std::net::SocketAddr = who.peer.parse().ok()?;
+    if peer.ip().to_canonical().is_loopback() {
+        return None;
+    }
+    let name = if !who.name.is_empty() {
+        who.name.clone()
+    } else if !who.principal.is_empty() {
+        format!("principal {}", who.principal)
+    } else {
+        match who.kind {
+            source_kind::ANONYMOUS => "anonymous".to_string(),
+            source_kind::LOCAL => "a local user".to_string(),
+            source_kind::ENGINE => "an engine".to_string(),
+            _ => "a session".to_string(),
+        }
+    };
+    Some(format!("{name} from {peer}"))
+}

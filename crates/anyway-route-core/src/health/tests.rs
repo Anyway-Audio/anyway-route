@@ -411,3 +411,155 @@ fn a_point_is_due_once_a_second_and_a_link_point_stays_small() {
     assert!(std::mem::size_of::<LinkPoint>() <= 32);
     assert!(std::mem::size_of::<ClockPoint>() <= 80);
 }
+
+// ER 1009 5.11 (BMCA thrashing): three leader changes within 10 minutes is a fail, naming the
+// clocks; it clears once 10 minutes pass with no change.
+#[test]
+fn three_leader_changes_in_ten_minutes_raise_thrashing_naming_the_clocks() {
+    let mut h = Health::new();
+    run(&mut h, 0, 1, &locked(LEADER_A), &[]);
+    run(&mut h, 2, 100, &locked(LEADER_B), &[]);
+    let c = run(&mut h, 101, 200, &locked(LEADER_A), &[]);
+    assert!(
+        !raised(&c).contains(&(AlertKind::LeaderThrashing, 0)),
+        "two changes are not thrashing"
+    );
+    let c = run(&mut h, 201, 201, &locked(LEADER_B), &[]);
+    assert!(raised(&c).contains(&(AlertKind::LeaderThrashing, 0)));
+    let a = h
+        .alerts()
+        .iter()
+        .find(|a| a.kind == AlertKind::LeaderThrashing)
+        .unwrap();
+    assert_eq!(a.level(), Level::Fail);
+    assert!(a.text.contains("3 changes in 10 min"), "{}", a.text);
+    assert!(
+        a.text.contains(LEADER_A) && a.text.contains(LEADER_B),
+        "{}",
+        a.text
+    );
+    // Held while no 10 minutes pass without a change.
+    let c = run(&mut h, 202, 800, &locked(LEADER_B), &[]);
+    assert!(!cleared(&c).contains(&(AlertKind::LeaderThrashing, 0)));
+    let c = run(&mut h, 801, 801, &locked(LEADER_B), &[]);
+    assert_eq!(cleared(&c), [(AlertKind::LeaderThrashing, 0)]);
+}
+
+#[test]
+fn three_changes_spread_over_more_than_ten_minutes_are_not_thrashing() {
+    let mut h = Health::new();
+    run(&mut h, 0, 1, &locked(LEADER_A), &[]);
+    run(&mut h, 2, 400, &locked(LEADER_B), &[]);
+    run(&mut h, 401, 700, &locked(LEADER_A), &[]);
+    let c = run(&mut h, 701, 701, &locked(LEADER_B), &[]);
+    assert!(!raised(&c).contains(&(AlertKind::LeaderThrashing, 0)));
+}
+
+// ER 1009 5.4, 5.5: Stream's MasterContested is a fail, held 10 minutes from the newest.
+#[test]
+fn a_contested_master_is_a_fail_held_ten_minutes_from_the_newest() {
+    let mut h = Health::new();
+    run(&mut h, 0, 1, &locked(LEADER_A), &[]);
+    let c = h.clock_event(
+        1_700_000_002_000,
+        &ClockEvent::Contested {
+            master: format!("{LEADER_A}/1"),
+        },
+    );
+    assert_eq!(raised(&c), [(AlertKind::MasterContested, 0)]);
+    let a = h.alerts().last().unwrap();
+    assert_eq!(a.level(), Level::Fail);
+    assert!(a.text.contains(&format!("{LEADER_A}/1")), "{}", a.text);
+    run(&mut h, 2, 300, &locked(LEADER_A), &[]);
+    // Again 5 minutes on: the one alert, held again.
+    let c = h.clock_event(
+        1_700_000_301_000,
+        &ClockEvent::Contested {
+            master: format!("{LEADER_A}/1"),
+        },
+    );
+    assert!(raised(&c).is_empty());
+    let c = run(&mut h, 301, 900, &locked(LEADER_A), &[]);
+    assert!(cleared(&c).is_empty(), "held from the newest");
+    let c = run(&mut h, 901, 902, &locked(LEADER_A), &[]);
+    assert_eq!(cleared(&c), [(AlertKind::MasterContested, 0)]);
+}
+
+// ER 1009 5.12, 5.13: the leader's time stepped, or the path delay jumped, are warnings that
+// say by how much.
+#[test]
+fn a_step_of_the_same_leader_and_a_path_delay_jump_are_warnings_saying_how_much() {
+    let mut h = Health::new();
+    run(&mut h, 0, 1, &locked(LEADER_A), &[]);
+    let c = h.clock_event(
+        1_700_000_002_000,
+        &ClockEvent::Stepped {
+            leader: LEADER_A.into(),
+            by_ns: -120_500_000,
+        },
+    );
+    assert_eq!(raised(&c), [(AlertKind::LeaderStepped, 0)]);
+    let a = h.alerts().last().unwrap();
+    assert_eq!(a.level(), Level::Warn);
+    assert!(
+        a.text.contains("-120.5 ms") && a.text.contains(LEADER_A),
+        "{}",
+        a.text
+    );
+    let c = h.clock_event(
+        1_700_000_003_000,
+        &ClockEvent::PathDelayChanged {
+            leader: LEADER_A.into(),
+            from_ns: 25_000,
+            to_ns: 2_025_000,
+        },
+    );
+    assert_eq!(raised(&c), [(AlertKind::PathDelayJumped, 0)]);
+    let a = h.alerts().last().unwrap();
+    assert_eq!(a.level(), Level::Warn);
+    assert!(
+        a.text.contains("25 µs") && a.text.contains("2025 µs"),
+        "{}",
+        a.text
+    );
+    let c = run(&mut h, 2, 601, &locked(LEADER_A), &[]);
+    assert!(cleared(&c).is_empty());
+    let c = run(&mut h, 602, 604, &locked(LEADER_A), &[]);
+    assert_eq!(
+        cleared(&c),
+        [
+            (AlertKind::LeaderStepped, 0),
+            (AlertKind::PathDelayJumped, 0)
+        ]
+    );
+}
+
+// ER 1009 5.14 (via AES70): a clock role set from another host is a warning naming who and
+// from where, held an hour.
+#[test]
+fn a_clock_role_set_from_another_host_is_a_warning_held_an_hour() {
+    let mut h = Health::new();
+    run(&mut h, 0, 1, &locked(LEADER_A), &[]);
+    let c = h.role_changed(
+        1_700_000_002_000,
+        "pinned primary by anonymous from 192.0.2.7:50000".into(),
+    );
+    assert_eq!(raised(&c), [(AlertKind::ClockRoleChanged, 0)]);
+    let a = h.alerts().last().unwrap();
+    assert_eq!(a.level(), Level::Warn);
+    assert!(a.text.contains("192.0.2.7:50000"), "{}", a.text);
+    let c = run(&mut h, 2, 3601, &locked(LEADER_A), &[]);
+    assert!(cleared(&c).is_empty());
+    let c = run(&mut h, 3602, 3603, &locked(LEADER_A), &[]);
+    assert_eq!(cleared(&c), [(AlertKind::ClockRoleChanged, 0)]);
+}
+
+#[test]
+fn every_alert_kind_has_its_own_number_and_name() {
+    let numbers: BTreeSet<u8> = AlertKind::ALL.iter().map(|k| k.number()).collect();
+    let names: BTreeSet<&str> = AlertKind::ALL.iter().map(|k| k.name()).collect();
+    assert_eq!(numbers.len(), AlertKind::ALL.len());
+    assert_eq!(names.len(), AlertKind::ALL.len());
+    assert_eq!(AlertKind::LeaderThrashing.number(), 15);
+    assert_eq!(AlertKind::ClockRoleChanged.number(), 19);
+}

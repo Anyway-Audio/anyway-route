@@ -36,6 +36,23 @@ listed at its end.
   Content-Security-Policy (`default-src 'self'`) blocks; it is now a file the engine serves,
   `favicon.svg`, built into the program with the page.
 
+### Added (PTP security alarms, from the SMPTE ER 1009 review)
+
+Detection only: the best clock still leads. Sections are SMPTE ER 1009:2023's.
+
+- **Unknown leader and leader by priority** (5.2, 5.14, 6.4), fails the routing page raises
+  under Clocks and in Alerts: a leader that is not an engine, a Dante device found or a clock
+  you trust, saying whether it won by priority or by quality; and a known leader that wins by
+  priority1 under 128 without being a pin. **Trust leaders** adds the leaders seen now to the
+  clocks this browser trusts (the Anyway Clock appliance, say).
+- **Engine alerts 15 to 19:** leader thrashing (3 or more changes in 10 min, fail; 5.11),
+  master contested (another host sends as the master followed, fail; 5.4, 5.5), the leader's
+  time stepped and the path delay jumped (warn; 5.12, 5.13), and the clock role set from another
+  host, naming the session and its address (warn, 1 h; 5.14 over AES70, until secure control).
+  The event log is version 3: kinds 8 to 10 for the PTP events.
+- **PTP counters in /metrics:** `anyway_route_ptp_received_total`,
+  `anyway_route_ptp_messages_total{type}` and `anyway_route_ptp_refused_total{why}`.
+
 ## 0.1.0-alpha.5 (2026-12-20)
 
 ### Added (the sound card through dnf and apt)
