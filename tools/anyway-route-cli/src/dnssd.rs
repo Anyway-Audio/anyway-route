@@ -8,10 +8,10 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
-use anyway_control_discovery::net::anyway_dns::driver::MdnsConfig;
+use anyway_control_discovery::net::anyway_dns::driver::{InterfaceChoice, MdnsConfig};
 pub use anyway_control_discovery::net::Listener;
 use anyway_control_discovery::net::{
     Announcement, AnnouncementEnd, AnnouncementState, AnywayEngine, BrowseOptions, DeviceBrowser,
@@ -39,17 +39,20 @@ pub type Own = Option<Option<String>>;
 pub struct Dnssd {
     pub engine: AnywayEngine,
     /// The engine's own interface address, by which a Dante device's addresses are ranked.
-    pub near: std::sync::Mutex<Option<std::net::Ipv4Addr>>,
+    pub near: std::sync::Mutex<Option<Ipv4Addr>>,
     own: Arc<watch::Sender<Own>>,
     say: Say,
 }
 
 impl Dnssd {
-    /// Starts multicast DNS (anyway-dns, beside the system's responder); the error says why it
-    /// could not.
-    pub fn start(say: Say) -> Result<Dnssd, String> {
-        let engine = AnywayEngine::start(MdnsConfig::default()).map_err(|e| e.to_string())?;
-        Ok(Dnssd::on(engine, say))
+    /// Starts multicast DNS (anyway-dns, beside the system's responder) on the interface holding
+    /// `address`, the engine's own ([`mdns_config`]); the error says why it could not.
+    pub fn start(address: Ipv4Addr, say: Say) -> Result<Dnssd, String> {
+        let engine = AnywayEngine::start(mdns_config(address)).map_err(|e| e.to_string())?;
+        let d = Dnssd::on(engine, say);
+        // A Dante device on two networks is listed at its address nearest this one.
+        *d.near.lock().unwrap_or_else(|p| p.into_inner()) = Some(address);
+        Ok(d)
     }
 
     /// On a multicast DNS engine already started (a test's, on loopback).
@@ -163,6 +166,26 @@ impl Dnssd {
             told,
         ))
     }
+}
+
+/// Multicast DNS on the interface holding `address` only (loopback when it is loopback), as the
+/// NMOS node's and the page name's election's (claim.rs) are: the engine's listeners are bound to that
+/// address and no other. On every interface (anyway-dns's default), a computer with two
+/// interfaces on one network (wired and Wi-Fi, say) answers for its host name
+/// (anyway-dns's own, the SRV target) on both, each with its own address in a unique
+/// (cache-flush) A record: the other engines then take whichever answer came last, and half the
+/// time it is the address nothing listens on. On the one interface the A record is only the
+/// address the engine serves. The second interface (`--second-interface`, ST 2022-7) carries the
+/// second paths' media only; nothing is announced or browsed there, as nothing listens there,
+/// and nor are a Dante device's secondary network nor any other network reached only through
+/// another interface. A loopback engine has multicast DNS on loopback only. An engine on every
+/// interface (`--interface 0.0.0.0`) has it on every interface, as before.
+pub fn mdns_config(address: Ipv4Addr) -> MdnsConfig {
+    let mut config = MdnsConfig::default();
+    if !address.is_unspecified() {
+        config.interfaces = InterfaceChoice::Addresses(vec![address]);
+    }
+    config
 }
 
 /// The announcement's and the browse's threads hold clones of the multicast DNS engine and end
@@ -1071,11 +1094,25 @@ mod tests {
     }
 
     #[test]
+    fn multicast_dns_runs_on_the_engines_interface_only() {
+        let address = Ipv4Addr::new(192, 0, 2, 10);
+        let config = mdns_config(address);
+        assert_eq!(config.interfaces, InterfaceChoice::Addresses(vec![address]));
+        // The host name stays anyway-dns's own (from the computer's), never the system's.
+        assert_eq!(config.host, None);
+        // On every interface: every interface, as anyway-dns's default.
+        assert_eq!(
+            mdns_config(Ipv4Addr::UNSPECIFIED).interfaces,
+            InterfaceChoice::AllMulticast
+        );
+    }
+
+    #[test]
     fn a_dnssd_dropped_stops_multicast_dns_for_every_handle() {
         let (say, _) = sayer();
         // Needs a multicast DNS socket (port 5353, shared); where none can be had, nothing to
         // test.
-        let Ok(d) = Dnssd::start(say) else {
+        let Ok(d) = Dnssd::start(Ipv4Addr::LOCALHOST, say) else {
             eprintln!("multicast DNS could not start here: not tested");
             return;
         };
@@ -1092,6 +1129,155 @@ mod tests {
             "bounded: {:?}",
             t.elapsed()
         );
+    }
+
+    /// A computer with two interfaces on one network (wired and Wi-Fi, say), and another engine
+    /// on that network, in network namespaces that scripts/test-two-interfaces.sh makes (two
+    /// veths on one bridge, 192.0.2.10 and 192.0.2.11, and a peer namespace at 192.0.2.20; real
+    /// multicast DNS, on port 5353, inside them only). The engine serves 192.0.2.10 only and is
+    /// announced there; the peer finds it, and only ever at 192.0.2.10, where it connects.
+    /// Before multicast DNS ran on the engine's interface only, the peer was answered for the
+    /// engine's host name from both interfaces, and took 192.0.2.11 in turn.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "needs network namespaces: run scripts/test-two-interfaces.sh"]
+    async fn a_computer_with_two_interfaces_on_one_network_is_found_at_the_address_it_serves() {
+        use std::os::fd::AsRawFd;
+        use std::sync::Mutex;
+        let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} not set"));
+        let served: Ipv4Addr = env("ANYWAY_TEST_SERVED").parse().unwrap();
+        let other: Ipv4Addr = env("ANYWAY_TEST_OTHER").parse().unwrap();
+        let peer_ns = env("ANYWAY_TEST_PEER_NETNS");
+
+        // The engine, in this namespace: listening on `served` only.
+        let tcp = std::net::TcpListener::bind((served, 0)).unwrap();
+        let ws = std::net::TcpListener::bind((served, 0)).unwrap();
+        let (say, _) = sayer();
+        let engine = Dnssd::start(served, say).expect("multicast DNS");
+        let listeners = [
+            Listener::tcp(tcp.local_addr().unwrap()),
+            Listener::websocket(ws.local_addr().unwrap(), None),
+        ];
+        let _announcement = engine.announce(
+            &listeners,
+            || ("Laptop".to_string(), "Anyway Route engine".to_string()),
+            || AnywayKeys::new([0x1a; 16], 0, 0, "0.1.0"),
+            |_| {},
+        );
+
+        // The peer, in its own namespace: its multicast DNS driver's thread is started from a
+        // thread moved there, and so runs there.
+        fn in_peer<T: Send + 'static>(ns: &str, f: impl FnOnce() -> T + Send + 'static) -> T {
+            let ns = std::fs::File::open(ns).unwrap();
+            std::thread::spawn(move || {
+                // SAFETY: setns on a file descriptor held open for the call; it moves this
+                // thread only.
+                let r = unsafe { libc::setns(ns.as_raw_fd(), libc::CLONE_NEWNET) };
+                assert_eq!(r, 0, "setns: {}", std::io::Error::last_os_error());
+                f()
+            })
+            .join()
+            .unwrap()
+        }
+        let peer = in_peer(&peer_ns, || {
+            // A host name of its own: the namespaces share the computer's name, which would
+            // otherwise give both engines one host name (anyway-dns's, from it).
+            let mut config = MdnsConfig::default();
+            config.host = Some(anyway_dns::Name::new("peer.example").unwrap());
+            AnywayEngine::start(config).expect("the peer's multicast DNS")
+        });
+        let (say, peer_lines) = sayer();
+        let peer = Dnssd::on(peer, say);
+        // Announced too, so that its browse knows its own name and lists what it finds.
+        let peer_at: Ipv4Addr = env("ANYWAY_TEST_PEER").parse().unwrap();
+        let _peer_announcement = peer.announce(
+            &[Listener::tcp(SocketAddr::from((peer_at, 65000)))],
+            || ("Peer".to_string(), "Anyway Route engine".to_string()),
+            || AnywayKeys::new([0x2b; 16], 0, 0, "0.1.0"),
+            |_| {},
+        );
+        // Every way the peer was told the laptop is at, as told.
+        let told: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+        // And the engine's host name (the SRV target), from the origins of its page.
+        let host: Arc<Mutex<Option<String>>> = Arc::default();
+        let (t, h) = (told.clone(), host.clone());
+        let _browse = peer.browse(move |list, origins| {
+            for e in list.into_iter().filter(|e| e.name == "Laptop") {
+                t.lock().unwrap().push((e.ws_url, e.address));
+            }
+            if let Some(name) = origins.list.iter().find_map(|o| {
+                let name = o.strip_prefix("http://")?.split(':').next()?;
+                name.contains("-mdns").then(|| name.to_string())
+            }) {
+                *h.lock().unwrap() = Some(name);
+            }
+        });
+        // Long enough for the announcements on every interface, and the peer's queries again.
+        tokio::time::sleep(std::time::Duration::from_secs(12)).await;
+        let told = told.lock().unwrap().clone();
+        assert!(
+            !told.is_empty(),
+            "the laptop is found; the peer said {:?}",
+            peer_lines.lock().unwrap()
+        );
+        let at = served.to_string();
+        // A way not resolved yet is told empty.
+        for (ws_url, address) in &told {
+            assert!(
+                (ws_url.is_empty() || ws_url.starts_with(&format!("ws://{at}:")))
+                    && (address.is_empty() || address.starts_with(&format!("{at}:"))),
+                "found at {ws_url} and {address}, not {served} only (the other interface is \
+                 {other}); all told: {told:?}"
+            );
+        }
+        // Asked for the host name's address (a one-shot query, RFC 6762 §5.1, answered by
+        // unicast to it), every answer, from whichever interface, gives the address served only.
+        // Before, the other interface answered with its own (the A record a peer refreshes from
+        // when its cache runs low, about every 100 s).
+        let host = host
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("the engine's host name");
+        let answered = in_peer(&peer_ns, move || {
+            use anyway_dns::{Message, Name, Question, RecordData, TYPE_A};
+            let socket = std::net::UdpSocket::bind((peer_at, 0)).unwrap();
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_millis(200)))
+                .unwrap();
+            let query = Message::query(vec![Question::new(Name::new(&host).unwrap(), TYPE_A)])
+                .write()
+                .unwrap();
+            let mut answered = Vec::new();
+            for _ in 0..10 {
+                socket.send_to(&query, ("224.0.0.251", 5353)).unwrap();
+                let mut buf = [0u8; 9000];
+                while let Ok(n) = socket.recv(&mut buf) {
+                    let Ok(m) = Message::parse(&buf[..n]) else {
+                        continue;
+                    };
+                    for r in m.answers.iter().chain(&m.additionals) {
+                        if let RecordData::A(a) = r.data {
+                            answered.push(a);
+                        }
+                    }
+                }
+            }
+            answered
+        });
+        assert!(!answered.is_empty(), "the host name is answered");
+        assert!(
+            answered.iter().all(|a| *a == served),
+            "answered with {answered:?}, not {served} only (the other interface is {other})"
+        );
+        // And reached there.
+        let address = told
+            .iter()
+            .rev()
+            .map(|(_, a)| a)
+            .find(|a| !a.is_empty())
+            .expect("its OCP.1 address is found");
+        std::net::TcpStream::connect(address.as_str()).expect("connected where it is found");
     }
 
     /// Two engines on multicast DNS on loopback (anyway-dns's test network: a group and port of

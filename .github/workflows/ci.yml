@@ -65,6 +65,25 @@ jobs:
           node-22 --version
           node-22 --test page/tests/*.test.mjs
 
+  two-interfaces:
+    # A computer with two interfaces on one network (wired and Wi-Fi), in network namespaces:
+    # on the runner itself (a container cannot make them), as root by sudo.
+    name: Linux (two interfaces on one network)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Packages
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libasound2-dev pkg-config
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Test
+        run: |
+          bin=$(cargo test -p anyway-route-cli --bin anyway-route --no-run --message-format=json |
+            sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | tail -n 1)
+          sudo ANYWAY_TEST_BIN="$bin" scripts/test-two-interfaces.sh
+
   # The system's virtual sound card on Linux (feature `pipewire`), as Anyway
   # Stream's CI builds its own: Fedora with PipeWire's headers and libclang
   # (the bindings are made by bindgen). Lints, docs and the engine's tests
