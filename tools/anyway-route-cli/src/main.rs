@@ -68,13 +68,15 @@ const SOURCE: &str = source_url!();
     )
 )]
 struct Cli {
+    /// None: `run` with every option at its default (the program started with no arguments).
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Runs the engine and its AES70 server until Ctrl-C
+    /// Runs the engine and its AES70 server until Ctrl-C (what the program does when given no
+    /// command)
     Run(Box<Run>),
     /// Lists the output and input devices
     Devices,
@@ -85,8 +87,10 @@ struct Run {
     /// The network interface that carries the audio, by its IPv4 address or its name (as the
     /// system lists it: `eth0`, `en0`, `Ethernet`); AES70 listens on it too. By name, the
     /// engine takes the interface's address and follows it when it changes (a DHCP renewal, a
-    /// link-local fallback), starting again on the new one
-    #[arg(long, value_parser = interface::parse)]
+    /// link-local fallback), starting again on the new one. `auto` (the default): the program
+    /// chooses one at start (a wired one first, then the one the default route leaves by; never
+    /// a container's, a VPN's or loopback), says which, and follows it by its name
+    #[arg(long, value_parser = interface::parse, default_value = "auto")]
     interface: InterfaceArg,
     /// At start, wait this long for the --interface address to be there (a machine starting
     /// before its network), saying so once, instead of failing at once; then the program ends
@@ -212,9 +216,9 @@ struct Run {
     /// devices on the network (nor, with --nmos, for NMOS registries)
     #[arg(long)]
     no_announce: bool,
-    /// The engine's name, for a new patch
-    #[arg(long, default_value = "Anyway Route engine")]
-    name: String,
+    /// The engine's name, for a new patch [default: the computer's name, as the default send's]
+    #[arg(long)]
+    name: Option<String>,
     /// Look for streams by asking this DNS server (ip:port), not with multicast
     #[arg(long, requires = "dns_domain")]
     dns_server: Option<SocketAddrV4>,
@@ -766,7 +770,8 @@ fn open_core(
     };
     let (now_ms, unix_ms) = clock.now();
     let new = NewPatch {
-        name: run.name.clone(),
+        // Two engines installed with no options are told apart by their computers' names.
+        name: run.name.clone().unwrap_or_else(send_name),
         device: device.map(str::to_string),
         outputs,
         input_device: input_device.map(str::to_string),
@@ -1331,6 +1336,10 @@ struct Program {
     first_lines: Vec<String>,
     /// `--interfaces-from`, for tests.
     interfaces_from: Option<PathBuf>,
+    /// `--interface auto`: the interface was chosen by the program, which may choose again.
+    auto: bool,
+    /// Chosen again by the session that ended (auto): the interface to follow from now on.
+    rechosen: Option<String>,
 }
 
 impl Program {
@@ -1356,7 +1365,7 @@ fn interfaces_listed(from: Option<&Path>) -> Vec<(String, Ipv4Addr)> {
         .collect()
 }
 
-fn run(run: Run) -> Result<(), String> {
+fn run(mut run: Run) -> Result<(), String> {
     let storage = run.storage(default_path);
     // Without --patch or --state-dir, a patch file kept where Cielo kept it (this program's old
     // name) is copied to the new place once, and the old file is left alone. Said in the start
@@ -1408,7 +1417,15 @@ fn run(run: Run) -> Result<(), String> {
         notify,
         first_lines,
         interfaces_from: run.interfaces_from.clone(),
+        auto: run.interface == InterfaceArg::Auto,
+        rechosen: None,
     };
+    if run.interface == InterfaceArg::Auto {
+        match choose_interface(run.wait_interface, &program)? {
+            Some(name) => run.interface = InterfaceArg::Name(name),
+            None => return Ok(()),
+        }
+    }
     let mut address = None;
     let mut carried = None;
     loop {
@@ -1422,6 +1439,9 @@ fn run(run: Run) -> Result<(), String> {
         match session(&run, &mut program, at, carried.take())? {
             Ended::Stopped => return Ok(()),
             Ended::Readdressed(to, patch) => {
+                if let Some(name) = program.rechosen.take() {
+                    run.interface = InterfaceArg::Name(name);
+                }
                 println!(
                     "interface {}: its address changed from {at} to {to}; starting the engine again on it",
                     run.interface
@@ -1432,6 +1452,72 @@ fn run(run: Run) -> Result<(), String> {
                 address = Some(to);
                 carried = patch;
             }
+        }
+    }
+}
+
+/// The address the machine's default route would send from, if it has one: a UDP socket
+/// connected to an address of the documentation range (192.0.2.0/24) sends nothing, and the
+/// system gives it the source address of the route there. None with no default route.
+fn default_route_address() -> Option<Ipv4Addr> {
+    let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    match socket.local_addr().ok()? {
+        SocketAddr::V4(a) if !a.ip().is_unspecified() => Some(*a.ip()),
+        _ => None,
+    }
+}
+
+/// `--interface auto`: the name of the interface to use ([`interface::choose`]), said once;
+/// waited for as an address is (up to `wait_s` seconds, said once) when the machine has none
+/// yet. None if a stop is asked while waiting; an error once the wait is over.
+fn choose_interface(wait_s: Option<u64>, program: &Program) -> Result<Option<String>, String> {
+    let look = || {
+        interface::choose(
+            &program.interfaces(),
+            |a| anyway_stream::net::link_kind(a) == anyway_stream::net::LinkKind::Wired,
+            default_route_address(),
+        )
+    };
+    let chosen = |(name, address): (String, Ipv4Addr)| {
+        println!(
+            "interface: {name} ({address}), chosen by the program; --interface <name or address> chooses another"
+        );
+        Some(name)
+    };
+    if let Some(c) = look() {
+        return Ok(chosen(c));
+    }
+    let what = "no network interface the program would choose has an IPv4 address";
+    if wait_s == Some(0) {
+        return Err(format!("--interface auto: {what}; give --interface"));
+    }
+    match wait_s {
+        Some(s) => println!("interface: {what} yet; waiting up to {s} s for one"),
+        None => println!("interface: {what} yet; waiting for one, however long it takes"),
+    }
+    program
+        .notify
+        .send("STATUS=waiting for a network interface with an address");
+    let began = program.clock.now_ms();
+    let mut backoff = interface::Backoff::new();
+    loop {
+        let mut left = backoff.pause_ms();
+        while left > 0 && !program.stop.load(Ordering::SeqCst) {
+            let slice = left.min(250);
+            std::thread::sleep(Duration::from_millis(slice));
+            left -= slice;
+        }
+        if program.stop.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        if let Some(c) = look() {
+            return Ok(chosen(c));
+        }
+        if let Some(s) = wait_s.filter(|s| program.clock.now_ms() - began >= s * 1000) {
+            return Err(format!(
+                "--interface auto: {what} after {s} s of waiting (--wait-interface); ending, for a supervisor to start the program again"
+            ));
         }
     }
 }
@@ -1449,6 +1535,7 @@ fn wait_for_address(
         return Ok(Some(a));
     }
     let what = match arg {
+        InterfaceArg::Auto => "no interface was chosen".to_string(),
         InterfaceArg::Address(a) => format!("the address {a} is not on this machine"),
         InterfaceArg::Name(n) => format!("the interface {n} has no IPv4 address"),
     };
@@ -1457,7 +1544,7 @@ fn wait_for_address(
         // so); a name with no address has nothing to try.
         return match arg {
             InterfaceArg::Address(a) => Ok(Some(*a)),
-            InterfaceArg::Name(_) => Err(format!("--interface: {what}")),
+            InterfaceArg::Name(_) | InterfaceArg::Auto => Err(format!("--interface: {what}")),
         };
     }
     match wait_s {
@@ -1726,6 +1813,8 @@ fn session(
     let sd = program.notify.clone();
     let from = program.interfaces_from.clone();
     let interfaces = move || interfaces_listed(from.as_deref());
+    let auto = program.auto;
+    let mut rechosen: Option<String> = None;
     let ended = rt.block_on(async {
         let addr = SocketAddr::from((address, run.port));
         let mut listening = Listening {
@@ -1881,16 +1970,43 @@ fn session(
         // A named interface is followed; an address given is not.
         let mut follow = match &run.interface {
             InterfaceArg::Name(n) => Some((n.clone(), interface::Follow::new(address))),
-            InterfaceArg::Address(_) => None,
+            // Auto was made a name before the first engine.
+            InterfaceArg::Address(_) | InterfaceArg::Auto => None,
         };
         let mut look_at = clock.now_ms() + interface::CHECK_MS;
         let mut moved = None;
+        let mut rechoose = interface::Rechoose::new();
+        let wired = |a: Ipv4Addr| {
+            anyway_stream::net::link_kind(a) == anyway_stream::net::LinkKind::Wired
+        };
         while !stop.load(Ordering::SeqCst) {
             seen = print_new(&core, seen);
             watchdog.beat();
             if let Some((name, f)) = follow.as_mut().filter(|_| clock.now_ms() >= look_at) {
                 look_at = clock.now_ms() + interface::CHECK_MS;
-                if let Some(to) = f.look(name, &interfaces()) {
+                let listing = interfaces();
+                if auto {
+                    let held = interface::pick(Some(address), &interface::addresses_of(name, &listing));
+                    let best = interface::choose(&listing, wired, default_route_address());
+                    let best_wired = best.as_ref().is_some_and(|(_, a)| wired(*a));
+                    if let Some((to_name, to)) = rechoose.look(
+                        clock.now_ms(),
+                        name,
+                        held.map(wired),
+                        best,
+                        best_wired,
+                    ) {
+                        lock(&core).say(
+                            clock.now().1,
+                            0,
+                            format!("interface: {to_name} ({to}) is a better choice than {name}; the engine starts again on it"),
+                        );
+                        rechosen = Some(to_name);
+                        moved = Some(to);
+                        break;
+                    }
+                }
+                if let Some(to) = f.look(name, &listing) {
                     lock(&core).say(
                         clock.now().1,
                         0,
@@ -1928,6 +2044,7 @@ fn session(
         }
         Ok::<Option<Ipv4Addr>, String>(moved)
     })?;
+    program.rechosen = rechosen;
     if let Some(c) = claimer.take() {
         c.stop();
     }
@@ -1947,9 +2064,18 @@ fn session(
     })
 }
 
+/// The program started with no command: `run` with every option at its default.
+fn default_command() -> Command {
+    Cli::try_parse_from(["anyway-route", "run"])
+        .ok()
+        .and_then(|c| c.command)
+        .expect("`run` with no options parses")
+}
+
 fn main() -> ExitCode {
     let _ = metrics::started();
-    match Cli::parse().command {
+    let command = Cli::parse().command.unwrap_or_else(default_command);
+    match command {
         Command::Devices => devices(),
         Command::Run(r) => match run(*r) {
             Ok(()) => ExitCode::SUCCESS,
@@ -1993,7 +2119,7 @@ mod tests {
     #[test]
     fn a_new_patch_with_no_sound_device_starts_headless_and_keeps_its_file() {
         let d = dir("headless");
-        let Command::Run(run) = parse(&["run", "--interface", "192.0.2.10"])
+        let Some(Command::Run(run)) = parse(&["run", "--interface", "192.0.2.10"])
             .unwrap()
             .command
         else {
@@ -2032,10 +2158,22 @@ mod tests {
     }
 
     #[test]
-    fn run_needs_an_interface() {
-        assert!(parse(&["run"]).is_err());
+    fn no_command_and_no_interface_mean_run_on_an_interface_chosen() {
+        assert!(parse(&[]).unwrap().command.is_none());
+        let Command::Run(run) = default_command() else {
+            panic!("not run")
+        };
+        assert_eq!(run.interface, InterfaceArg::Auto);
+        let Some(Command::Run(run)) = parse(&["run"]).unwrap().command else {
+            panic!("not run")
+        };
+        assert_eq!(run.interface, InterfaceArg::Auto);
+    }
+
+    #[test]
+    fn run_takes_an_interface() {
         let cli = parse(&["run", "--interface", "192.0.2.10"]).unwrap();
-        let Command::Run(run) = cli.command else {
+        let Some(Command::Run(run)) = cli.command else {
             panic!("not run")
         };
         assert_eq!(
@@ -2047,14 +2185,15 @@ mod tests {
         assert_eq!(run.mode(), Mode::Normal);
         assert_eq!(run.second_interface, None);
         assert_eq!(run.port, 65000);
-        assert_eq!(run.name, "Anyway Route engine");
+        assert_eq!(run.name, None);
         assert!(run.patch.is_none() && run.device.is_none());
         assert!(run.input_device.is_none());
         assert_eq!(run.send_rules(), SendRules::default());
         assert!(!run.no_announce, "announced unless asked not to");
-        let Command::Run(quiet) = parse(&["run", "--interface", "192.0.2.10", "--no-announce"])
-            .unwrap()
-            .command
+        let Some(Command::Run(quiet)) =
+            parse(&["run", "--interface", "192.0.2.10", "--no-announce"])
+                .unwrap()
+                .command
         else {
             panic!("not run")
         };
@@ -2063,7 +2202,7 @@ mod tests {
 
     #[test]
     fn the_interface_may_be_named() {
-        let Command::Run(run) = parse(&["run", "--interface", "eth0", "--watchdog", "0"])
+        let Some(Command::Run(run)) = parse(&["run", "--interface", "eth0", "--watchdog", "0"])
             .unwrap()
             .command
         else {
@@ -2132,18 +2271,26 @@ mod tests {
 
     #[test]
     fn each_service_unit_starts_the_program_with_the_arguments_meant() {
-        for unit in [
-            include_str!("../../../dist/systemd/anyway-route.service"),
-            include_str!("../../../dist/systemd/user/anyway-route.service"),
+        // The system unit names eth0 (a Raspberry Pi's); the user unit, which install.sh puts
+        // in place, leaves the choice to the program.
+        for (unit, interface) in [
+            (
+                include_str!("../../../dist/systemd/anyway-route.service"),
+                InterfaceArg::Name("eth0".into()),
+            ),
+            (
+                include_str!("../../../dist/systemd/user/anyway-route.service"),
+                InterfaceArg::Auto,
+            ),
         ] {
             let argv = unit_argv(unit);
             assert!(argv[0].ends_with("/anyway-route"), "{argv:?}");
             let cli = Cli::try_parse_from(argv.iter().map(String::as_str))
                 .unwrap_or_else(|e| panic!("{argv:?}: {e}"));
-            let Command::Run(run) = cli.command else {
+            let Some(Command::Run(run)) = cli.command else {
                 panic!("not run: {argv:?}");
             };
-            assert_eq!(run.interface, InterfaceArg::Name("eth0".into()), "{argv:?}");
+            assert_eq!(run.interface, interface, "{argv:?}");
         }
         // The reader is systemd's: unquoted, the value would end at the space.
         assert_eq!(
@@ -2156,7 +2303,7 @@ mod tests {
         let mut all = vec!["run", "--interface", "192.0.2.10"];
         all.extend_from_slice(args);
         match parse(&all).unwrap().command {
-            Command::Run(run) => run,
+            Some(Command::Run(run)) => run,
             _ => panic!("not run"),
         }
     }
@@ -2208,7 +2355,7 @@ mod tests {
             "--send-own-clock",
         ])
         .unwrap();
-        let Command::Run(run) = cli.command else {
+        let Some(Command::Run(run)) = cli.command else {
             panic!("not run")
         };
         assert_eq!(run.input_device.as_deref(), Some("Example Mic"));
@@ -2220,7 +2367,7 @@ mod tests {
             }
         );
         let wifi_only = parse(&["run", "--interface", "192.0.2.10", "--send-on-wifi"]).unwrap();
-        let Command::Run(run) = wifi_only.command else {
+        let Some(Command::Run(run)) = wifi_only.command else {
             panic!("not run")
         };
         assert_eq!(
@@ -2266,7 +2413,7 @@ mod tests {
             "198.51.100.10",
         ])
         .unwrap();
-        let Command::Run(run) = cli.command else {
+        let Some(Command::Run(run)) = cli.command else {
             panic!("not run")
         };
         assert_eq!(run.second_interface, Some(Ipv4Addr::new(198, 51, 100, 10)));
@@ -2283,14 +2430,14 @@ mod tests {
     #[test]
     fn the_ptp_domain_and_no_serve_are_taken_as_paradiso_takes_them() {
         let default = parse(&["run", "--interface", "192.0.2.10"]).unwrap();
-        let Command::Run(run) = default.command else {
+        let Some(Command::Run(run)) = default.command else {
             panic!("not run")
         };
         assert_eq!((run.domain, run.no_serve), (0, false));
         for flag in ["--domain", "--ptp-domain"] {
             let cli =
                 parse(&["run", "--interface", "192.0.2.10", flag, "7", "--no-serve"]).unwrap();
-            let Command::Run(run) = cli.command else {
+            let Some(Command::Run(run)) = cli.command else {
                 panic!("not run")
             };
             assert_eq!((run.domain, run.no_serve), (7, true));
@@ -2612,7 +2759,7 @@ mod tests {
     fn metrics_names_needs_metrics() {
         let base = ["run", "--interface", "127.0.0.1"];
         assert!(parse(&[&base[..], &["--metrics-names"]].concat()).is_err());
-        let Command::Run(r) =
+        let Some(Command::Run(r)) =
             parse(&[&base[..], &["--metrics", "9100", "--metrics-names"]].concat())
                 .unwrap()
                 .command
@@ -2620,7 +2767,7 @@ mod tests {
             panic!("not run");
         };
         assert_eq!((r.metrics, r.metrics_names), (Some(9100), true));
-        let Command::Run(r) = parse(&base).unwrap().command else {
+        let Some(Command::Run(r)) = parse(&base).unwrap().command else {
             panic!("not run");
         };
         assert_eq!(r.metrics, None, "off unless asked for");
@@ -2980,7 +3127,7 @@ mod tests {
     fn the_page_is_on_by_default_on_port_8080_and_web_and_no_web_change_it() {
         let base = ["run", "--interface", "192.0.2.10"];
         let with = |extra: &[&str]| parse(&[&base[..], extra].concat());
-        let Command::Run(plain) = with(&[]).unwrap().command else {
+        let Some(Command::Run(plain)) = with(&[]).unwrap().command else {
             panic!("not run")
         };
         assert_eq!(plain.web_port(), Some(DEFAULT_WEB_PORT));
@@ -2996,12 +3143,12 @@ mod tests {
         assert_eq!(options.origin_policy, OriginPolicy::Listed);
         assert_eq!(lines, ["page: the routing page built into this program"]);
 
-        let Command::Run(web) = with(&["--web", "9000"]).unwrap().command else {
+        let Some(Command::Run(web)) = with(&["--web", "9000"]).unwrap().command else {
             panic!("not run")
         };
         assert_eq!((web.web_port(), web.web_is_default()), (Some(9000), false));
 
-        let Command::Run(off) = with(&["--no-web"]).unwrap().command else {
+        let Some(Command::Run(off)) = with(&["--no-web"]).unwrap().command else {
             panic!("not run")
         };
         assert_eq!(off.web_port(), None);
@@ -3011,7 +3158,8 @@ mod tests {
         assert!(with(&["--no-web", "--web", "9000"]).is_err());
         assert!(with(&["--no-web", "--page", "somewhere"]).is_err());
 
-        let Command::Run(missing) = with(&["--page", "/no/such/page/dir"]).unwrap().command else {
+        let Some(Command::Run(missing)) = with(&["--page", "/no/such/page/dir"]).unwrap().command
+        else {
             panic!("not run")
         };
         let e = missing.page(&OriginList::new()).expect_err("refused");
@@ -3022,7 +3170,7 @@ mod tests {
     fn allow_page_takes_well_formed_origins_and_may_be_repeated() {
         let base = ["run", "--interface", "127.0.0.1"];
         let with = |extra: &[&str]| parse(&[&base[..], extra].concat());
-        let Command::Run(two) = with(&[
+        let Some(Command::Run(two)) = with(&[
             "--allow-page",
             "http://127.0.0.1:41000",
             "--allow-page",
@@ -3266,7 +3414,7 @@ mod tests {
             "example.test",
         ])
         .unwrap();
-        let Command::Run(run) = cli.command else {
+        let Some(Command::Run(run)) = cli.command else {
             panic!("not run")
         };
         assert!(matches!(run.lookup(), Lookup::Dns { .. }));
@@ -3421,7 +3569,7 @@ mod tests {
     fn devices_takes_nothing() {
         assert!(matches!(
             parse(&["devices"]).unwrap().command,
-            Command::Devices
+            Some(Command::Devices)
         ));
     }
 
