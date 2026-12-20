@@ -4062,6 +4062,16 @@ function start() {
     return null;
   }
 
+  /**
+   * A column device's header, held to the width of its columns: a long name is cut short (the
+   * header's title says it whole) rather than widening them, so every crosspoint stays square.
+   */
+  function headName(...parts) {
+    const h = el("span", "dh");
+    h.append(...parts);
+    return h;
+  }
+
   function buildMatrix(v, columns, rowList) {
     const table = ui.matrix;
     cells = new Map();
@@ -4089,7 +4099,7 @@ function start() {
       th.dataset.engine = d.key;
       if (span === 0) {
         // No outputs, no sends: its name, which opens it, over one column that routes nothing.
-        th.append(deviceName(d.name, deviceHash("engine", d.key)));
+        th.append(headName(deviceName(d.name, deviceHash("engine", d.key))));
         h1.append(th);
         const a = el("th", "blk");
         a.append(el("span", "b", NONE));
@@ -4100,7 +4110,7 @@ function start() {
         h3.append(b);
         continue;
       }
-      th.append(...deviceHead(`c:${d.key}`, d.name, deviceHash("engine", d.key)));
+      th.append(headName(...deviceHead(`c:${d.key}`, d.name, deviceHash("engine", d.key))));
       h1.append(th);
       if (fold) {
         const a = el("th", "blk");

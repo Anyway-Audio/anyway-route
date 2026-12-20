@@ -425,6 +425,26 @@ const HELPERS = `
   };
 `;
 
+/**
+ * Every cell of the matrix's body square and the same size, in every column (a folded device's
+ * taller row draws its square at its foot), and every channel header as wide: what a page
+ * evaluates to `{ ok, sizes, bad }`.
+ */
+const SQUARES = `(() => {
+  const r1 = (x) => Math.round(x * 2) / 2;
+  const sizes = new Set();
+  const bad = [];
+  for (const td of document.querySelectorAll('#matrix tbody td:not(.rule)')) {
+    const r = td.getBoundingClientRect();
+    const device = td.parentElement.classList.contains('device');
+    const h = device ? parseFloat(getComputedStyle(td, '::before').height) : r.height;
+    sizes.add(r1(r.width));
+    if (Math.abs(r.width - h) > 1) bad.push([td.parentElement.className, td.dataset.col, r1(r.width), r1(h)]);
+  }
+  for (const th of document.querySelectorAll('#matrix th.ch')) sizes.add(r1(th.getBoundingClientRect().width));
+  return { ok: sizes.size === 1 && bad.length === 0, sizes: [...sizes], bad: bad.slice(0, 5) };
+})()`;
+
 /** The middle of the crosspoint of row `row` (a stream's "name channel", or a row key) and column `col`. */
 async function cellAt(browser, row, col) {
   await browser.evaluate(HELPERS);
@@ -583,11 +603,13 @@ async function main() {
     b().click();
     const rows = [...document.querySelectorAll('#matrix tr.group .fold-name')].map((e) => e.textContent);
     const dots = document.querySelectorAll('#matrix tr.device td.sum.on').length;
+    const squares = ${SQUARES};
     b().click();
     const again = [...document.querySelectorAll('#matrix tr.group .fold-name')].map((e) => e.textContent);
-    return { hidden: !rows.includes('Studio desk'), dots, back: again.includes('Studio desk') };
+    return { hidden: !rows.includes('Studio desk'), dots, back: again.includes('Studio desk'), squares };
   })()`);
   ok(fold.hidden && fold.dots >= 1 && fold.back, `a folded device hides its streams, shows a dot per column with a route (${fold.dots}), and unfolds`);
+  ok(fold.squares.ok, `folded, every cell is square and the same size (${JSON.stringify(fold.squares)})`);
 
   // 8. Clocks: one row each.
   const clocks = await browser.evaluate(`document.querySelectorAll('#clocks tbody tr.clock').length`);
@@ -609,7 +631,17 @@ async function main() {
   // Let the state settle (on loopback two engines on their own clocks resync often), then the
   // pictures.
   await sleep(2500);
+  const squares = await browser.evaluate(SQUARES);
+  ok(squares.ok, `every crosspoint is square and the same size in every column (${JSON.stringify(squares)})`);
+  // A name longer than its columns is cut short, not widening them, and said whole in the title.
+  const longName = await browser.evaluate(`(() => {
+    const th = [...document.querySelectorAll('#matrix th.device')].find((t) => t.querySelector('.fold-name')?.textContent === 'Engine A');
+    const n = th.querySelector('.fold-name');
+    return { cut: n.scrollWidth > n.clientWidth, title: th.title.split('\\n')[0] };
+  })()`);
+  ok(longName.cut && longName.title === "Engine A", `a long device name is cut short, whole in its title (${JSON.stringify(longName)})`);
   if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-desktop.png`));
+  if (SHOTS) await screenshot(browser, join(SHOTS, `square-desktop.png`));
 
   // 8a. A device opened: its name in the matrix's header opens it in place of the page.
   await browser.evaluate(`[...document.querySelectorAll('#matrix th.device a.dev')].find((a) => a.textContent === 'Engine A').click()`);
@@ -815,6 +847,15 @@ async function main() {
   await until("the lists", () => browser.evaluate(`!document.getElementById('lists').hidden && document.getElementById('matrix').hidden`));
   ok(true, "on a phone the matrix gives way to a list per engine");
   if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-phone.png`));
+  if (SHOTS) await screenshot(browser, join(SHOTS, `square-phone.png`));
+  // A phone on its side, or a small tablet: the matrix again, its cells square.
+  await viewport(browser, false, 760);
+  await until("the matrix at 760 px", () => browser.evaluate(`!document.getElementById('matrix').hidden`));
+  const narrowSquares = await browser.evaluate(SQUARES);
+  ok(narrowSquares.ok, `at 760 px every crosspoint is square and the same size (${JSON.stringify(narrowSquares)})`);
+  if (SHOTS) await screenshot(browser, join(SHOTS, `square-narrow.png`));
+  await viewport(browser, true);
+  await until("the lists again", () => browser.evaluate(`!document.getElementById('lists').hidden && document.getElementById('matrix').hidden`));
   await browser.evaluate(`location.hash = ${JSON.stringify(`#device=${encodeURIComponent(`engine:${keyB}`)}`)}`);
   await until("B's device view on a phone", () => browser.evaluate(`!document.getElementById('device').hidden`));
   await sleep(800);

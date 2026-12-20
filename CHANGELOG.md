@@ -9,6 +9,12 @@ listed at its end.
 
 ## Unreleased
 
+### Changed (the routing page's cells)
+
+- **Every cell of the matrix is a 24 px square, the same in every column.** A device's name
+  wider than its columns widened them before; it is now cut short with "…", and its header's
+  tooltip says it whole. A folded device's row draws its cells square too.
+
 ### Added (more Linux packages)
 
 - **An RPM package for Fedora, RHEL 9, AlmaLinux 9 and Rocky Linux 9**, x86-64 and arm64:
