@@ -1,0 +1,138 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: AGPL-3.0-or-later
+  Copyright (C) 2026 Chase Fiore
+
+  The Windows installer (MSI) for Anyway Route, built with WiX Toolset 5 by
+  packaging/windows/build-msi.ps1 (and by .github/workflows/release.yml). Per machine, into
+  Program Files\Anyway Route:
+
+  - anyway-route.exe, its licence and notices, and three small PowerShell scripts;
+  - a Start-menu link, "Anyway Route", that starts it for this user if it is not running and
+    opens the routing page (open-page.ps1);
+  - the scheduled task "Anyway Route": at each user's sign-in, the program runs hidden in that
+    user's session and is started again when it ends (setup-task.ps1, route-loop.ps1). Not a
+    Windows service: see setup-task.ps1 and docs/service.md;
+  - two inbound firewall rules for the program, one for private and one for domain networks
+    (scripts/install.ps1 makes one rule for both);
+  - an entry in Settings, Apps, which removes all of it. Each user's patch (the routing, in
+    %APPDATA%\Anyway Route) and the program's output (%LOCALAPPDATA%\Anyway Route) are kept.
+
+  Variables (wix build -d): Version (the release, 0.1.0-alpha.3), MsiVersion (its MSI form,
+  build-msi.ps1), BinDir (anyway-route.exe), DocDir (LICENSE, README.md, CHANGELOG.md,
+  COMMERCIAL.md, TRADEMARKS.md, THIRD-PARTY-NOTICES.txt), ScriptDir (this folder).
+
+  The UpgradeCode never changes: it is how a newer MSI finds the one installed and replaces it.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:fw="http://wixtoolset.org/schemas/v4/wxs/firewall">
+  <Package Name="Anyway Route"
+           Manufacturer="Anyway Audio"
+           Version="$(var.MsiVersion)"
+           UpgradeCode="447dfc8e-bc97-41a9-8de1-32a7389b7514"
+           Scope="perMachine"
+           Language="1033"
+           Compressed="yes">
+    <SummaryInformation Description="Anyway Route $(var.Version)" />
+
+    <!-- A same-version MSI replaces the one installed too (two pre-releases can share an MSI
+         version only if build-msi.ps1's mapping is changed; it is kept so a rebuilt MSI can be
+         installed over its first build). -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Anyway Route is already installed. Remove it first (Settings, Apps) to install this one." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- NOSTART passes to the elevated part of an install started by a user who is not an
+         administrator. -->
+    <Property Id="NOSTART" Secure="yes" />
+    <!-- No Restart Manager: TaskRemove stops the program and its loop before the files are
+         replaced, so a silent upgrade neither shuts applications down nor asks for a restart. -->
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+
+    <Property Id="ARPURLINFOABOUT" Value="https://anyway.audio/" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/Anyway-Audio/anyway-route/blob/main/docs/getting-started/windows.md" />
+    <Property Id="ARPCOMMENTS" Value="Anyway Route $(var.Version): AES67 audio routing, with its routing page" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Anyway Route" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="ProgramFiles" Directory="INSTALLFOLDER">
+      <!-- A fixed GUID, kept across versions. Safe while MajorUpgrade keeps its default
+           schedule (afterInstallValidate: the old product is removed before anything of the new
+           one is installed), so the files in it may change between versions. Moving the
+           schedule later would break component rules: keep it. -->
+      <Component Id="Program" Guid="655cdb60-a796-4585-a5f6-2810e8540bd0" Bitness="always64">
+        <File Id="AnywayRouteExe" Source="$(var.BinDir)\anyway-route.exe" KeyPath="yes">
+          <fw:FirewallException Id="FirewallPrivate" Name="Anyway Route (private networks)"
+                                Description="Anyway Route: AES67 audio, PTP, AES70 and the routing page"
+                                Profile="private" Scope="any" />
+          <fw:FirewallException Id="FirewallDomain" Name="Anyway Route (domain networks)"
+                                Description="Anyway Route: AES67 audio, PTP, AES70 and the routing page"
+                                Profile="domain" Scope="any" />
+        </File>
+        <!-- One component, keyed by the versioned program, so its files go and come with it. -->
+        <File Id="RouteLoop" Source="$(var.ScriptDir)\route-loop.ps1" />
+        <File Id="OpenPage" Source="$(var.ScriptDir)\open-page.ps1" />
+        <File Id="SetupTask" Source="$(var.ScriptDir)\setup-task.ps1" />
+        <File Id="License" Source="$(var.DocDir)\LICENSE" />
+        <File Id="Readme" Source="$(var.DocDir)\README.md" />
+        <File Id="Changelog" Source="$(var.DocDir)\CHANGELOG.md" />
+        <File Id="Commercial" Source="$(var.DocDir)\COMMERCIAL.md" />
+        <File Id="Trademarks" Source="$(var.DocDir)\TRADEMARKS.md" />
+        <File Id="Notices" Source="$(var.DocDir)\THIRD-PARTY-NOTICES.txt" />
+      </Component>
+    </ComponentGroup>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuLink" Bitness="always64">
+        <Shortcut Id="OpenPageShortcut"
+                  Name="Anyway Route"
+                  Description="Open the routing page (and start Anyway Route if it is not running)"
+                  Target="[System64Folder]WindowsPowerShell\v1.0\powershell.exe"
+                  Arguments="-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File &quot;[INSTALLFOLDER]open-page.ps1&quot;"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Show="minimized" />
+        <RegistryValue Root="HKLM" Key="Software\Anyway Audio\Anyway Route" Name="StartMenuLink"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="Anyway Route">
+      <ComponentGroupRef Id="ProgramFiles" />
+      <ComponentRef Id="StartMenuLink" />
+    </Feature>
+
+    <!-- The scheduled task, by setup-task.ps1, elevated (deferred, not impersonated). Added
+         after the files are in place; removed (and the program stopped) before they go,
+         including when a newer MSI replaces this one. -->
+    <!-- msiexec ... NOSTART=1: the task is added but not started now (the program then starts
+         at the next sign-in, or from the Start-menu link). -->
+    <SetProperty Id="TASKSTARTFLAG" Sequence="execute" Before="SetTaskAdd" Value="-NoStart" Condition="NOSTART" />
+    <SetProperty Id="TaskAdd" Sequence="execute" Before="TaskAdd"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]setup-task.ps1&quot; install [TASKSTARTFLAG]" />
+    <SetProperty Id="TaskAddRollback" Sequence="execute" Before="TaskAddRollback"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]setup-task.ps1&quot; remove" />
+    <SetProperty Id="TaskRemove" Sequence="execute" Before="TaskRemove"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]setup-task.ps1&quot; remove" />
+    <CustomAction Id="TaskAddRollback" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="rollback" Impersonate="no" Return="ignore" />
+    <CustomAction Id="TaskAdd" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <SetProperty Id="TaskRemoveRollback" Sequence="execute" Before="TaskRemoveRollback"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]setup-task.ps1&quot; install -NoStart" />
+    <!-- A removal (or an upgrade) that fails after TaskRemove: the task is put back once the
+         files are restored (rollback runs in reverse order). -->
+    <CustomAction Id="TaskRemoveRollback" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="rollback" Impersonate="no" Return="ignore" />
+    <CustomAction Id="TaskRemove" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="TaskRemoveRollback" Before="TaskRemove" Condition="REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="TaskRemove" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="TaskAddRollback" After="InstallFiles" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="TaskAdd" After="TaskAddRollback" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

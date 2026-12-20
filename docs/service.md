@@ -169,7 +169,9 @@ control manager's start, stop and status calls) in the binary, which is a later 
 at logon, that runs the program from a hidden PowerShell loop which starts it again 2 s after
 it ends (a crash, or status 70), and a firewall rule for the program on private networks (one
 User Account Control prompt); see [getting-started/windows.md](getting-started/windows.md).
-Not run on a real network yet. A task at boot, before a logon, run by the system instead
+The MSI installer (from 0.1.0-alpha.3) registers the same kind of task for every user of the
+machine, from `C:\Program Files\Anyway Route`, and the firewall rules; see
+[packaging/windows.md](packaging/windows.md). Not run on a real network yet. A task at boot, before a logon, run by the system instead
 (not tested):
 
 ```powershell

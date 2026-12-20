@@ -9,6 +9,16 @@ listed at its end.
 
 ## Unreleased
 
+### Added (installers)
+
+- **A Windows installer**, `anyway-route-<version>-x86_64-pc-windows-msvc.msi`, in each
+  release: per machine into `C:\Program Files\Anyway Route`, a Start-menu link that opens the
+  routing page, a scheduled task that runs the program hidden at each user's sign-in and starts
+  it again when it ends, the firewall rules, and a clean removal from Settings, Apps (each
+  user's patch is kept). Not signed, so SmartScreen warns. winget manifests are made from a
+  release (`docs/packaging/winget/`). See `docs/packaging/windows.md`. Windows is still not
+  supported.
+
 ### Added (every Dante device on the page)
 
 - **Every Dante device on the network is listed, by its name,** not only those sending an
