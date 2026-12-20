@@ -47,6 +47,18 @@ listed at its end.
   virtual sound card (9.8 MB on x86-64, 8.7 MB on arm64). **Changed:** `scripts/install.sh` installs it on a musl system,
   where it stopped before. See docs/packaging/musl.md.
 
+### Fixed (no pop on the Linux card when the network changes)
+
+- **The virtual card no longer pops when a stream breaks off or jumps.** A cable pulled or
+  plugged in stopped a stream dead mid-block (its received audio ran out, or its interface went
+  away), and a resync (the clock stepped: a new PTP leader, or the timing moving between PTP and
+  the stream's packets) or a moved link offset spliced it: each a step in what the card played.
+  The card now holds its output back 5 ms and fades a feed's outputs out over that when it
+  breaks, keeps them silent while it lasts, and fades them in over 5 ms once it plays whole
+  again. **Changed:** the card's own delay is 5 ms more, so a link offset chosen automatically
+  is 5 ms longer; the outputs stay in time with the network. In steady state nothing is
+  scaled. A sound device the engine opens itself is not changed.
+
 ### Changed (the virtual card follow-ups)
 
 - **The Linux card is never made the default output or input by itself** (while there is

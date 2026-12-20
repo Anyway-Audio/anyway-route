@@ -1,0 +1,705 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! Click-free edges on the engine's own outputs (the virtual card's, and a test's).
+//!
+//! The mixer fades a feed in when it is added and out when it is removed, and the playout fades
+//! the edges of lost packets. A feed that stays can still break off or jump inside a block, with
+//! no fade: its stream stops (a cable pulled: the audio received runs out), its interface is
+//! away, playback is held, the playout resyncs (the clock stepped: a PTP leader changed, or the
+//! timing moved between PTP and the stream's own packets), or its link offset moves. Each is a
+//! step in what the card plays, heard as a pop.
+//!
+//! [`Guard`] holds the mixer's output back by [`HOLD_MS`] and reads each feed's counters after
+//! every block. When a block of a feed that has played holds silence the playout did not fade, a
+//! resync, or a moved offset, the outputs the feed plays on fade out over the audio held back
+//! (which leads up to the block) and stay silent while it lasts; they fade in again over
+//! [`HOLD_MS`] once a block of the feed is whole audio. The mixer renders each block
+//! [`HOLD_MS`] before it plays, and is told so: the card stays in time with the network, and its
+//! delay (so a link offset chosen automatically) is [`HOLD_MS`] more. In steady state nothing is
+//! scaled: what the card plays is what the mixer rendered, sample for sample. A held output is
+//! silent for every feed on it, not only the one that broke (two feeds share an output only
+//! while one takes it from the other).
+//!
+//! The render thread asks for no memory and frees none once made: feeds come and go through
+//! bounded channels used with `try_send` and `try_recv`, and a feed let go goes back out to be
+//! dropped by the engine's side (see [`GuardHandle::collect`]).
+
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
+use std::sync::Arc;
+
+use anyway_stream::delivery::DeliveryLog;
+use anyway_stream_audio::mixer::{Mixer, MAX_FEEDS};
+use anyway_stream_audio::{FeedId, PlayerStats};
+
+/// How long the output is held back, and how long each fade takes.
+pub const HOLD_MS: u32 = 5;
+
+/// Room in the guard's channels: more than the most feeds there can be.
+const CHANNEL_CAPACITY: usize = 4 * MAX_FEEDS;
+
+/// What the guard is told between blocks.
+enum Command {
+    Watch(Box<Watched>),
+    Unwatch(FeedId),
+}
+
+/// The counters of a feed as of a block.
+#[derive(Clone, Copy, PartialEq)]
+struct Seen {
+    audio: u64,
+    silent: u64,
+    resyncs: u64,
+    gaps: u64,
+    offset: Option<(f64, u64)>,
+}
+
+/// A feed the guard watches.
+struct Watched {
+    id: FeedId,
+    stats: Arc<PlayerStats>,
+    log: Arc<DeliveryLog>,
+    /// By output channel: whether the feed plays there.
+    outputs: Vec<bool>,
+    last: Option<Seen>,
+    /// It has played audio since it was added: silence before that is its start.
+    sounded: bool,
+    /// It broke off or jumped, and has not had a whole block of audio since.
+    holding: bool,
+    /// Its playout is playing a run of lost audio, which it fades itself: counted as a gap in
+    /// the block that began it, not in the blocks after that carry on or end it.
+    in_gap: bool,
+}
+
+impl Watched {
+    fn seen(&self) -> Option<Seen> {
+        let counts = self.log.try_counts()?;
+        Some(Seen {
+            audio: counts.audio_frames,
+            silent: counts.silent_frames,
+            resyncs: self.stats.read().2,
+            gaps: self.stats.gaps(),
+            offset: self.stats.offset(),
+        })
+    }
+
+    /// Reads the counters after a block: true when the feed broke off or jumped in it.
+    fn judge(&mut self) -> bool {
+        let Some(now) = self.seen() else {
+            return false;
+        };
+        let Some(before) = self.last.replace(now) else {
+            self.sounded = now.audio > 0;
+            return false;
+        };
+        let audio = now.audio > before.audio;
+        let silent = now.silent > before.silent;
+        let jumped = now.resyncs != before.resyncs || now.offset != before.offset;
+        // Silence in a block with a gap counted, or in the blocks after that while the run goes
+        // on, is lost audio the playout faded itself.
+        let gap = now.gaps != before.gaps;
+        let lost = silent && (gap || self.in_gap);
+        self.in_gap = silent && lost;
+        let cut = silent && !lost;
+        let broke = self.sounded && (jumped || cut);
+        if broke {
+            self.holding = true;
+        } else if self.holding && audio && !silent && !jumped {
+            self.holding = false;
+        }
+        self.sounded |= audio;
+        broke
+    }
+}
+
+/// The engine's side of a [`Guard`]: tells it of the feeds, from outside the render thread.
+pub struct GuardHandle {
+    commands: SyncSender<Command>,
+    returned: Receiver<Box<Watched>>,
+    /// Feeds to let go that the command channel had no room for, oldest first.
+    unwatch: Vec<FeedId>,
+    channels: usize,
+}
+
+impl GuardHandle {
+    /// Watches feed `id`, playing by `map` (an entry per output channel), whose counters are
+    /// `stats`. Not watched if the channel is full: its edges are then the mixer's alone.
+    pub fn watch(&mut self, id: FeedId, stats: &Arc<PlayerStats>, map: &[Option<u16>]) {
+        self.collect();
+        let mut outputs = vec![false; self.channels];
+        for (out, used) in outputs.iter_mut().zip(map) {
+            *out = used.is_some();
+        }
+        let watched = Box::new(Watched {
+            id,
+            stats: stats.clone(),
+            log: stats.delivery_log(),
+            outputs,
+            last: None,
+            sounded: false,
+            holding: false,
+            in_gap: false,
+        });
+        let _ = self.commands.try_send(Command::Watch(watched));
+    }
+
+    /// Stops watching feed `id` (it is being removed, and the mixer fades it).
+    pub fn unwatch(&mut self, id: FeedId) {
+        if !self.unwatch.contains(&id) {
+            self.unwatch.push(id);
+        }
+        self.collect();
+    }
+
+    /// Drops the feeds the guard let go, and sends the removals waiting for room. Never blocks.
+    pub fn collect(&mut self) {
+        while self.returned.try_recv().is_ok() {}
+        while let Some(&id) = self.unwatch.first() {
+            if self.commands.try_send(Command::Unwatch(id)).is_err() {
+                break;
+            }
+            self.unwatch.remove(0);
+        }
+    }
+}
+
+/// Holds a mixer's output back by [`HOLD_MS`] to fade it around the edges of its feeds.
+pub struct Guard {
+    channels: usize,
+    /// Frames held back, and frames in a fade.
+    hold: usize,
+    hold_ns: i64,
+    /// The frames held back, then the block being rendered, interleaved.
+    line: Vec<f32>,
+    /// Each output's gain, in frames of a fade: `hold` is unity.
+    levels: Vec<usize>,
+    /// Each output held silent this block.
+    held: Vec<bool>,
+    was_held: Vec<bool>,
+    commands: Receiver<Command>,
+    returned: SyncSender<Box<Watched>>,
+    // Boxed so that a feed comes and goes as the box it was made in.
+    #[allow(clippy::vec_box)]
+    feeds: Vec<Box<Watched>>,
+    #[allow(clippy::vec_box)]
+    returning: Vec<Box<Watched>>,
+}
+
+impl Guard {
+    /// A guard for `channels` outputs at `rate`, with room for blocks of up to `most_frames`
+    /// (a longer block is made room for, which asks for memory), and its handle.
+    pub fn new(channels: usize, rate: u32, most_frames: usize) -> (Guard, GuardHandle) {
+        let (commands_tx, commands) = sync_channel(CHANNEL_CAPACITY);
+        let (returned, returned_rx) = sync_channel(CHANNEL_CAPACITY);
+        let hold = (rate as usize * HOLD_MS as usize / 1000).max(1);
+        let guard = Guard {
+            channels,
+            hold,
+            hold_ns: hold as i64 * 1_000_000_000 / i64::from(rate),
+            line: vec![0.0; (hold + most_frames) * channels],
+            levels: vec![hold; channels],
+            held: vec![false; channels],
+            was_held: vec![false; channels],
+            commands,
+            returned,
+            feeds: Vec::with_capacity(MAX_FEEDS),
+            returning: Vec::with_capacity(MAX_FEEDS),
+        };
+        let handle = GuardHandle {
+            commands: commands_tx,
+            returned: returned_rx,
+            unwatch: Vec::new(),
+            channels,
+        };
+        (guard, handle)
+    }
+
+    /// How long the output is held back, in ns.
+    pub fn hold_ns(&self) -> i64 {
+        self.hold_ns
+    }
+
+    /// Renders `mixer` into `data` (interleaved, the guard's channels), as [`Mixer::render`]
+    /// would for a block whose first frame reaches the converter at `play_local_ns`, `ahead_ns`
+    /// from now: the mixer renders for [`HOLD_MS`] later, and `data` gets what it rendered
+    /// [`HOLD_MS`] before, faded around any feed's break.
+    pub fn render(
+        &mut self,
+        mixer: &mut Mixer,
+        data: &mut [f32],
+        play_local_ns: i64,
+        ahead_ns: i64,
+    ) {
+        self.take_commands();
+        let channels = self.channels;
+        let frames = data.len() / channels;
+        let (held_len, len) = (self.hold * channels, (self.hold + frames) * channels);
+        if self.line.len() < len {
+            self.line.resize(len, 0.0);
+        }
+        mixer.render(
+            &mut self.line[held_len..len],
+            play_local_ns + self.hold_ns,
+            ahead_ns + self.hold_ns,
+        );
+        self.held.fill(false);
+        for feed in &mut self.feeds {
+            let broke = feed.judge();
+            if broke || feed.holding {
+                for (held, used) in self.held.iter_mut().zip(&feed.outputs) {
+                    *held |= *used;
+                }
+            }
+        }
+        let hold = self.hold;
+        for channel in 0..channels {
+            let held = self.held[channel];
+            if held && !self.was_held[channel] {
+                // Fades out over what is held back, which leads up to this block.
+                for (index, frame) in self.line[..held_len].chunks_exact_mut(channels).enumerate() {
+                    frame[channel] *= (hold - 1 - index) as f32 / hold as f32;
+                }
+            }
+            self.was_held[channel] = held;
+            let level = &mut self.levels[channel];
+            if held {
+                *level = 0;
+                for frame in self.line[held_len..len].chunks_exact_mut(channels) {
+                    frame[channel] = 0.0;
+                }
+            } else if *level < hold {
+                for frame in self.line[held_len..len].chunks_exact_mut(channels) {
+                    if *level >= hold {
+                        break;
+                    }
+                    *level += 1;
+                    frame[channel] *= *level as f32 / hold as f32;
+                }
+            }
+        }
+        data.copy_from_slice(&self.line[..frames * channels]);
+        self.line.copy_within(frames * channels..len, 0);
+    }
+
+    fn take_commands(&mut self) {
+        self.send_returned();
+        while self.returning.len() < self.returning.capacity() {
+            match self.commands.try_recv() {
+                Ok(Command::Watch(feed)) => {
+                    if self.feeds.len() < self.feeds.capacity()
+                        && feed.outputs.len() == self.channels
+                        && !self.feeds.iter().any(|f| f.id == feed.id)
+                    {
+                        self.feeds.push(feed);
+                    } else {
+                        self.give_back(feed);
+                    }
+                }
+                Ok(Command::Unwatch(id)) => {
+                    if let Some(index) = self.feeds.iter().position(|f| f.id == id) {
+                        let feed = self.feeds.swap_remove(index);
+                        self.give_back(feed);
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    }
+
+    fn give_back(&mut self, feed: Box<Watched>) {
+        if !self.returning.is_empty() {
+            self.returning.push(feed);
+            return;
+        }
+        if let Err(TrySendError::Full(feed) | TrySendError::Disconnected(feed)) =
+            self.returned.try_send(feed)
+        {
+            self.returning.push(feed);
+        }
+    }
+
+    fn send_returned(&mut self) {
+        while !self.returning.is_empty() {
+            let feed = self.returning.remove(0);
+            if let Err(TrySendError::Full(feed) | TrySendError::Disconnected(feed)) =
+                self.returned.try_send(feed)
+            {
+                self.returning.insert(0, feed);
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f64::consts::TAU;
+    use std::sync::atomic::AtomicU32;
+
+    use anyway_stream::anchor::AnchorWriter;
+    use anyway_stream::clock::{ClockModel, MediaClock};
+    use anyway_stream::playout::LinkOffset;
+    use anyway_stream::ring::{ring, RingWriter};
+    use anyway_stream::stream_clock::SharedStreamClock;
+    use anyway_stream_audio::mixer::{feed_state, FeedState, MixerCommand};
+    use anyway_stream_audio::FeedConfig;
+
+    use super::*;
+
+    const RATE: u32 = 48_000;
+    const PTP_START: i64 = 1_797_000_000_000_000_000;
+    const MEDIA: MediaClock = MediaClock {
+        sample_rate: RATE,
+        offset: 0,
+    };
+    /// 50 ms: well beyond what this card needs.
+    const OFFSET: u32 = 2400;
+    /// A tone that lands on every phase at a block's edge.
+    const FREQ: f64 = 441.0;
+    const LEVEL: f32 = 0.5;
+
+    /// The largest change between samples of the tone: what it does by itself.
+    fn tone_step() -> f32 {
+        (f64::from(LEVEL) * 2.0 * (std::f64::consts::PI * FREQ / f64::from(RATE)).sin()) as f32
+    }
+
+    /// The most a fade may add to the tone's own step: its level over a fade's frames.
+    fn allowed() -> f32 {
+        tone_step() + LEVEL / (RATE * HOLD_MS / 1000) as f32 + 1e-4
+    }
+
+    fn largest_step(samples: &[f32]) -> (f32, usize) {
+        samples
+            .windows(2)
+            .enumerate()
+            .map(|(at, pair)| ((pair[1] - pair[0]).abs(), at))
+            .fold(
+                (0.0, 0),
+                |most, step| if step.0 > most.0 { step } else { most },
+            )
+    }
+
+    fn peak(samples: &[f32]) -> f32 {
+        samples.iter().fold(0.0, |p, s| p.max(s.abs()))
+    }
+
+    /// A sender of a sine, writing a ring as packets would, a millisecond at a time.
+    struct Tone {
+        writer: RingWriter,
+        next: i64,
+        sending: bool,
+        /// Packets still to lose on the way.
+        lose: u32,
+    }
+
+    /// A one-output card rendering one feed, with exact timing, through a guard or not.
+    struct Bench {
+        mixer: Mixer,
+        commands: SyncSender<MixerCommand>,
+        _retired: Receiver<Box<FeedState>>,
+        guard: Option<(Guard, GuardHandle)>,
+        clock: Arc<SharedStreamClock>,
+        /// The PTP time the clock gives at local time 0.
+        ptp_at_zero: i64,
+        tone: Tone,
+        block: usize,
+        rendered: u64,
+        out: Vec<f32>,
+        /// With no guard: render [`HOLD_MS`] later and hold it back by hand, as the guard
+        /// does, scaling nothing.
+        by_hand: Option<std::collections::VecDeque<f32>>,
+        /// Says whether the stream's interface is away.
+        anchor: AnchorWriter,
+    }
+
+    impl Bench {
+        fn new(guarded: bool, block: usize) -> Bench {
+            let (commands, command_rx) = sync_channel(16);
+            let (retired_tx, retired) = sync_channel(16);
+            let clock = Arc::new(SharedStreamClock::new());
+            clock.publish(Some(ClockModel::fixed(0, PTP_START)));
+            let (writer, reader) = ring(1, RATE as usize);
+            let mut config = FeedConfig::new(
+                reader,
+                clock.clone(),
+                MEDIA,
+                LinkOffset::fixed(RATE, OFFSET),
+                1,
+                vec![Some(0)],
+            );
+            config.running_late = Arc::new(AtomicU32::new(0));
+            let map = config.map.clone();
+            let mut feed = feed_state(config, RATE, 1).unwrap();
+            let anchor = AnchorWriter::new(0);
+            feed.anchor_to(anchor.reader());
+            let mut guard = guarded.then(|| Guard::new(1, RATE, 4096));
+            if let Some((_, handle)) = guard.as_mut() {
+                handle.watch(FeedId(1), &feed.stats(), &map);
+            }
+            commands
+                .try_send(MixerCommand::Add(FeedId(1), feed))
+                .unwrap();
+            Bench {
+                mixer: Mixer::new(1, RATE, command_rx, retired_tx),
+                commands,
+                _retired: retired,
+                guard,
+                clock,
+                ptp_at_zero: PTP_START,
+                tone: Tone {
+                    writer,
+                    next: MEDIA.frame(PTP_START),
+                    sending: true,
+                    lose: 0,
+                },
+                block,
+                rendered: 0,
+                out: Vec::new(),
+                by_hand: None,
+                anchor,
+            }
+        }
+
+        fn local_ns(&self) -> i64 {
+            (self.rendered * 1_000_000_000 / u64::from(RATE)) as i64
+        }
+
+        /// The sender's frame now: its clock is the true one, whatever the receiver's says.
+        fn now_frame(&self) -> i64 {
+            MEDIA.frame(PTP_START + self.local_ns())
+        }
+
+        fn send_until(&mut self, end: i64) {
+            let tone = &mut self.tone;
+            if !tone.sending {
+                tone.next = end;
+                return;
+            }
+            while tone.next + 48 <= end {
+                let samples: Vec<f32> = (tone.next..tone.next + 48)
+                    .map(|frame| {
+                        let cycles =
+                            frame.rem_euclid(i64::from(RATE)) as f64 * FREQ / f64::from(RATE);
+                        (cycles * TAU).sin() as f32 * LEVEL
+                    })
+                    .collect();
+                if tone.lose > 0 {
+                    tone.lose -= 1;
+                } else {
+                    tone.writer.put(MEDIA.timestamp(tone.next), &samples);
+                }
+                tone.next += 48;
+            }
+        }
+
+        /// Renders for `ms` milliseconds of the card's time.
+        fn run_ms(&mut self, ms: u64) {
+            let end = self.rendered + ms * u64::from(RATE) / 1000;
+            let mut data = vec![0.0f32; self.block];
+            while self.rendered < end {
+                self.send_until(self.now_frame());
+                let local = self.local_ns();
+                let ahead = 2_000_000;
+                data.fill(1.0);
+                match (self.guard.as_mut(), self.by_hand.as_mut()) {
+                    (Some((guard, _)), _) => {
+                        guard.render(&mut self.mixer, &mut data, local + ahead, ahead);
+                        self.out.extend_from_slice(&data);
+                    }
+                    (None, Some(line)) => {
+                        let hold = 5_000_000;
+                        self.mixer
+                            .render(&mut data, local + ahead + hold, ahead + hold);
+                        line.extend(data.iter());
+                        self.out.extend(line.drain(..data.len()));
+                    }
+                    (None, None) => {
+                        self.mixer.render(&mut data, local + ahead, ahead);
+                        self.out.extend_from_slice(&data);
+                    }
+                }
+                self.rendered += self.block as u64;
+            }
+        }
+
+        /// The receiver's clock steps by `ns` (a new PTP leader, or a jump in the media clock).
+        fn step_clock(&mut self, ns: i64) {
+            self.ptp_at_zero += ns;
+            self.clock
+                .publish(Some(ClockModel::fixed(0, self.ptp_at_zero)));
+        }
+
+        fn remove(&mut self) {
+            if let Some((_, handle)) = self.guard.as_mut() {
+                handle.unwatch(FeedId(1));
+            }
+            self.commands
+                .try_send(MixerCommand::Remove(FeedId(1)))
+                .unwrap();
+        }
+    }
+
+    /// Plays 400 ms, does `event`, plays `after_ms`; the output from 300 ms on.
+    fn around(guarded: bool, block: usize, event: impl Fn(&mut Bench), after_ms: u64) -> Vec<f32> {
+        played(Bench::new(guarded, block), event, after_ms)
+    }
+
+    /// [`around`] with no guard, rendered later and held back by hand as the guard does.
+    fn by_hand(block: usize, event: impl Fn(&mut Bench), after_ms: u64) -> Vec<f32> {
+        let mut bench = Bench::new(false, block);
+        let hold = (RATE * HOLD_MS / 1000) as usize;
+        bench.by_hand = Some(std::iter::repeat_n(0.0, hold).collect());
+        played(bench, event, after_ms)
+    }
+
+    fn played(mut bench: Bench, event: impl Fn(&mut Bench), after_ms: u64) -> Vec<f32> {
+        bench.run_ms(400);
+        assert!(
+            peak(&bench.out[bench.out.len() - 4800..]) > 0.45,
+            "the tone is not playing"
+        );
+        event(&mut bench);
+        bench.run_ms(after_ms);
+        bench.out.split_off(300 * 48)
+    }
+
+    fn unplug(bench: &mut Bench) {
+        bench.tone.sending = false;
+    }
+
+    fn unplug_and_replug(bench: &mut Bench) {
+        bench.tone.sending = false;
+        bench.run_ms(700);
+        bench.tone.sending = true;
+    }
+
+    /// The cable pulled and put back, as the receive session says it: the interface away (the
+    /// audio still in the ring is not played), and back.
+    fn away_and_back(bench: &mut Bench) {
+        bench.tone.sending = false;
+        bench.anchor.set_away(true);
+        bench.run_ms(700);
+        bench.anchor.set_away(false);
+        bench.tone.sending = true;
+    }
+
+    fn assert_click_free(out: &[f32], what: &str) {
+        let (step, at) = largest_step(out);
+        assert!(
+            step <= allowed(),
+            "{what}: a step of {step} at {at}, {} allowed",
+            allowed()
+        );
+    }
+
+    #[test]
+    fn steady_audio_is_the_mixers_sample_for_sample() {
+        for block in [128, 256, 1024] {
+            let guarded = around(true, block, |_| {}, 600);
+            assert_eq!(by_hand(block, |_| {}, 600), guarded, "block {block}");
+            // Told to render that much later, it stays in time with a card with no guard
+            // (within the resampler's rounding).
+            let plain = around(false, block, |_| {}, 600);
+            for (at, (a, b)) in plain.iter().zip(&guarded).enumerate() {
+                assert!(
+                    (a - b).abs() < 1e-6,
+                    "block {block}, at {at}: {a} against {b}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_stream_stopping_is_a_cut_unguarded_and_a_fade_guarded() {
+        // The audio received runs out: unguarded, the card stops dead.
+        let plain = around(false, 256, unplug, 600);
+        let (step, _) = largest_step(&plain);
+        assert!(step > 2.0 * allowed(), "no cut to guard against: {step}");
+        for block in [128, 256, 1024] {
+            let out = around(true, block, unplug, 600);
+            assert_click_free(&out, &format!("stopping, block {block}"));
+            assert_eq!(peak(&out[out.len() - 4800..]), 0.0, "sound after the stop");
+        }
+    }
+
+    #[test]
+    fn the_stream_coming_back_fades_in() {
+        for block in [128, 256, 1024] {
+            let out = around(true, block, unplug_and_replug, 600);
+            assert_click_free(&out, &format!("back, block {block}"));
+            assert!(
+                peak(&out[out.len() - 4800..]) > 0.45,
+                "not back at full level, block {block}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_interface_going_away_and_back_fades_out_and_in() {
+        let plain = around(false, 256, away_and_back, 600);
+        let (step, _) = largest_step(&plain);
+        assert!(step > 2.0 * allowed(), "no cut to guard against: {step}");
+        for block in [128, 256, 1024] {
+            let out = around(true, block, away_and_back, 600);
+            assert_click_free(&out, &format!("away, block {block}"));
+            assert!(
+                peak(&out[out.len() - 4800..]) > 0.45,
+                "not back, block {block}"
+            );
+        }
+    }
+
+    #[test]
+    fn lost_packets_keep_the_playouts_own_fades_wherever_they_fall() {
+        // A hole behind the newest frame received is faded by the playout, and counted as a gap
+        // only in the block that begins it: the guard leaves it alone however the blocks fall.
+        for block in [128, 256, 1024] {
+            for packets in [1, 3, 30] {
+                for ms in 0..6 {
+                    let lose = |bench: &mut Bench| {
+                        bench.run_ms(ms);
+                        bench.tone.lose = packets;
+                    };
+                    let guarded = around(true, block, lose, 300);
+                    let what = format!("block {block}, {packets} lost, {ms} ms on");
+                    let whole = by_hand(block, |bench: &mut Bench| bench.run_ms(ms), 300);
+                    assert!(whole != guarded, "{what}: nothing was lost");
+                    assert!(
+                        by_hand(block, lose, 300) == guarded,
+                        "{what}: the guard changed it"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_clock_step_is_faded_out_and_in() {
+        // A new PTP leader, or the switch between PTP and the stream's own timing, steps the
+        // receiver's clock; the playout resyncs to it, which unguarded splices the audio.
+        for ms in [3, 30] {
+            let step_by = |bench: &mut Bench| bench.step_clock(ms * 1_000_000);
+            let plain = around(false, 256, step_by, 600);
+            let (step, _) = largest_step(&plain);
+            assert!(
+                step > 2.0 * allowed(),
+                "{ms} ms: no splice to guard against: {step}"
+            );
+            for block in [128, 256, 1024] {
+                let out = around(true, block, step_by, 600);
+                assert_click_free(&out, &format!("{ms} ms step, block {block}"));
+                assert!(
+                    peak(&out[out.len() - 4800..]) > 0.45,
+                    "not back, block {block}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_removed_feed_keeps_the_mixers_own_fade() {
+        let guarded = around(true, 256, Bench::remove, 200);
+        assert_eq!(by_hand(256, Bench::remove, 200), guarded);
+        assert_click_free(&guarded, "removed");
+    }
+}
