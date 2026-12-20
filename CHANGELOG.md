@@ -9,6 +9,8 @@ listed at its end.
 
 ## Unreleased
 
+## 0.1.0-alpha.5 (2026-12-20)
+
 ### Added (the sound card through dnf and apt)
 
 - **`anyway-route-desktop`, a package with the Anyway Route sound card,** as `.rpm` (Fedora,
