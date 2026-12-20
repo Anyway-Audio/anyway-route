@@ -36,6 +36,8 @@ use clap::{Args, Parser, Subcommand};
 mod claim;
 mod dante;
 mod dnssd;
+#[cfg(target_os = "linux")]
+mod firewall;
 mod interface;
 mod metrics;
 mod nmos;
@@ -1935,7 +1937,14 @@ fn session(
     address: Ipv4Addr,
     carried: Option<Patch>,
 ) -> Result<Ended, String> {
-    let local: Vec<Ipv4Addr> = program.interfaces().into_iter().map(|(_, a)| a).collect();
+    let listed = program.interfaces();
+    let local: Vec<Ipv4Addr> = listed.iter().map(|(_, a)| *a).collect();
+    // The engine's interface's name, for the firewall's zone.
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+    let own_interface = listed
+        .iter()
+        .find(|(_, a)| *a == address)
+        .map(|(n, _)| n.clone());
     let second_line = second_interface_line(run.second_interface, address, &local)?;
     let same_network = {
         use anyway_control_discovery::net::anyway_dns::driver::list_interfaces;
@@ -2090,6 +2099,22 @@ fn session(
             (&mut std::io::stdout(), &mut std::io::stderr()),
         )
         .await?;
+        // What firewalld drops of what the engine needs, said once it is known (firewall-cmd
+        // takes about 0.2 s a query).
+        #[cfg(target_os = "linux")]
+        if !address.is_loopback() && !address.is_unspecified() {
+            let tcp: Vec<u16> = [Some(bound.tcp), bound.web, bound.core_web]
+                .into_iter()
+                .flatten()
+                .map(|a| a.port())
+                .collect();
+            let (core, interface) = (core.clone(), own_interface.clone());
+            std::thread::spawn(move || {
+                if let Some(line) = firewall::check(interface.as_deref(), &tcp) {
+                    lock(&core).say(clock.now().1, 0, line);
+                }
+            });
+        }
         // The pages let in: this engine's own (on the port bound), anyway.local's while it is
         // held, and the engines' as DNS-SD finds them.
         let admit = Arc::new(Mutex::new(Admit::new(

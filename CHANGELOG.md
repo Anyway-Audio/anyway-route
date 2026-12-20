@@ -17,11 +17,20 @@ listed at its end.
   the other engines took whichever came last, often the address nothing listens on, and the
   engine dropped off their routing pages. Multicast DNS (the AES70 announcement, the browse
   for engines and Dante devices) now runs on the engine's interface only, as its NMOS node's
-  and the anyway.local election's did. Engines on another network, reachable only through a
-  second interface of this computer, are no longer listed (nothing of the engine listens
-  there). A start line names the other interface on the same network.
-- **Docs: a stream that stops every 70 seconds** and comes back half a minute later is a
-  firewall dropping IGMP queries; the troubleshooting section says how to let them in.
+  and the anyway.local election's did. Engines and Dante devices on another network, reachable only
+  through another interface of this computer (the `--second-interface` network of ST 2022-7, a
+  Dante secondary network), are no longer browsed or announced to (nothing of the engine
+  listens there; a Dante device is found on its primary network). A loopback engine's multicast
+  DNS is on loopback only; `--interface 0.0.0.0` keeps every interface. A start line names the other interface on the same network.
+- **A firewall that drops IGMP or PTP is said at start** (Linux, firewalld): a line
+  "firewall: firewalld's zone ... does not let in IGMP, PTP 319/udp, ..." with the
+  `firewall-cmd` lines that open them, for the engine's ports too. Dropped IGMP queries make a
+  switch with IGMP snooping stop each multicast group about 70 s after it is joined: a stream
+  stops ("stopped receiving after 72 s ... 0 lost"), and comes back only when the engine joins
+  again 30 s later; and the SAP announcements stop, so a stream announced later (a send added
+  on another engine, or one restarted) is not found until the engine restarts. Dropped PTP
+  keeps the other clocks from being heard, so the engine may lead the clock itself. The
+  troubleshooting section says the same.
 
 ### Changed (the virtual card follow-ups)
 

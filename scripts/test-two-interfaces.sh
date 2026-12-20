@@ -15,7 +15,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 test_name=dnssd::tests::a_computer_with_two_interfaces_on_one_network_is_found_at_the_address_it_serves
-bin=${ANYWAY_TEST_BIN:-$(cargo test -p anyway-route-cli --bin anyway-route --no-run --message-format=json 2>/dev/null |
+bin=${ANYWAY_TEST_BIN:-$(cargo test -p anyway-route-cli --bin anyway-route --no-run --message-format=json |
   sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | tail -n 1)}
 [ -x "$bin" ] || { echo "the test binary was not built" >&2; exit 1; }
 
@@ -26,7 +26,12 @@ exec $wrap sh -eu -c '
   unshare -n sleep 600 &
   peer=$!
   trap "kill $peer 2>/dev/null || true" EXIT
-  sleep 0.2
+  # Until the child is in a namespace of its own.
+  tries=0
+  while [ "$(readlink /proc/$peer/ns/net)" = "$(readlink /proc/$$/ns/net)" ]; do
+    tries=$((tries + 1)); [ "$tries" -le 100 ] || { echo "no peer namespace" >&2; exit 1; }
+    sleep 0.05
+  done
   ip link set lo up
   ip link add br0 type bridge
   ip link add a0 type veth peer name a1

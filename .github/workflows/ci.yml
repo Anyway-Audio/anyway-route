@@ -65,10 +65,6 @@ jobs:
           node-22 --version
           node-22 --test page/tests/*.test.mjs
 
-  # The system's virtual sound card on Linux (feature `pipewire`), as Anyway
-  # Stream's CI builds its own: Fedora with PipeWire's headers and libclang
-  # (the bindings are made by bindgen). Lints, docs and the engine's tests
-  # with the feature; the card's own tests need no PipeWire running.
   two-interfaces:
     # A computer with two interfaces on one network (wired and Wi-Fi), in network namespaces:
     # on the runner itself (a container cannot make them), as root by sudo.
@@ -88,6 +84,10 @@ jobs:
             sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | tail -n 1)
           sudo ANYWAY_TEST_BIN="$bin" scripts/test-two-interfaces.sh
 
+  # The system's virtual sound card on Linux (feature `pipewire`), as Anyway
+  # Stream's CI builds its own: Fedora with PipeWire's headers and libclang
+  # (the bindings are made by bindgen). Lints, docs and the engine's tests
+  # with the feature; the card's own tests need no PipeWire running.
   linux-pipewire:
     name: Linux (pipewire)
     runs-on: ubuntu-latest

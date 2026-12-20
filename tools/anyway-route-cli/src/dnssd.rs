@@ -176,10 +176,15 @@ impl Dnssd {
 /// (cache-flush) A record: the other engines then take whichever answer came last, and half the
 /// time it is the address nothing listens on. On the one interface the A record is only the
 /// address the engine serves. The second interface (`--second-interface`, ST 2022-7) carries the
-/// second paths' media only; nothing is announced or browsed there, as nothing listens there.
+/// second paths' media only; nothing is announced or browsed there, as nothing listens there,
+/// and nor are a Dante device's secondary network nor any other network reached only through
+/// another interface. A loopback engine has multicast DNS on loopback only. An engine on every
+/// interface (`--interface 0.0.0.0`) has it on every interface, as before.
 pub fn mdns_config(address: Ipv4Addr) -> MdnsConfig {
     let mut config = MdnsConfig::default();
-    config.interfaces = InterfaceChoice::Addresses(vec![address]);
+    if !address.is_unspecified() {
+        config.interfaces = InterfaceChoice::Addresses(vec![address]);
+    }
     config
 }
 
@@ -1095,6 +1100,11 @@ mod tests {
         assert_eq!(config.interfaces, InterfaceChoice::Addresses(vec![address]));
         // The host name stays anyway-dns's own (`<computer>-mdns.local`), never the system's.
         assert_eq!(config.host, None);
+        // On every interface: every interface, as anyway-dns's default.
+        assert_eq!(
+            mdns_config(Ipv4Addr::UNSPECIFIED).interfaces,
+            InterfaceChoice::AllMulticast
+        );
     }
 
     #[test]
@@ -1170,7 +1180,11 @@ mod tests {
             .unwrap()
         }
         let peer = in_peer(&peer_ns, || {
-            AnywayEngine::start(MdnsConfig::default()).expect("the peer's multicast DNS")
+            // A host name of its own: the namespaces share the computer's name, which would
+            // otherwise be both engines' (`<computer>-mdns.local`).
+            let mut config = MdnsConfig::default();
+            config.host = Some(anyway_dns::Name::new("peer-test.local").unwrap());
+            AnywayEngine::start(config).expect("the peer's multicast DNS")
         });
         let (say, peer_lines) = sayer();
         let peer = Dnssd::on(peer, say);
@@ -1193,7 +1207,7 @@ mod tests {
             }
             if let Some(name) = origins.list.iter().find_map(|o| {
                 let name = o.strip_prefix("http://")?.split(':').next()?;
-                name.ends_with(".local").then(|| name.to_string())
+                (name.ends_with("-mdns.local") || name.contains("-mdns-")).then(|| name.to_string())
             }) {
                 *h.lock().unwrap() = Some(name);
             }
