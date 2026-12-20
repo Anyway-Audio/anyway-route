@@ -91,14 +91,36 @@ struct Ran {
 /// Runs the engine on 127.0.0.1 with `--card null --domain 123` and `args`, its state in a
 /// folder of its own (written first by `prepare`), until a line `until` takes has come and two
 /// seconds more (several engine passes), or 20 s at most.
-fn run(tag: &str, args: &[&str], prepare: impl FnOnce(&std::path::Path), until: &str) -> Ran {
-    let state = std::env::temp_dir().join(format!(
-        "anyway-route-ptp-never-{tag}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&state);
-    std::fs::create_dir_all(&state).unwrap();
-    prepare(&state);
+///
+/// The AES70 ports are free when picked but let go for the engine to take, so another test (or
+/// program) may take one first: the engine then ends at start with "Address already in use",
+/// and the run is made again on two other ports, up to five times.
+fn run(tag: &str, args: &[&str], prepare: impl Fn(&std::path::Path), until: &str) -> Ran {
+    let mut ran = None;
+    for attempt in 1..=5 {
+        let state = std::env::temp_dir().join(format!(
+            "anyway-route-ptp-never-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&state);
+        std::fs::create_dir_all(&state).unwrap();
+        prepare(&state);
+        let this = run_once(&state, args, until);
+        let _ = std::fs::remove_dir_all(&state);
+        let taken = this.lines.contains("Address already in use");
+        if taken {
+            eprintln!("run {attempt}: a port was taken first; again on others");
+        }
+        ran = Some(this);
+        if !taken {
+            break;
+        }
+    }
+    ran.expect("at least one run")
+}
+
+/// One run of [`run`], its state in `state`.
+fn run_once(state: &std::path::Path, args: &[&str], until: &str) -> Ran {
     let port = free_port();
     let ws_port = free_port();
     let mut child = Command::new(env!("CARGO_BIN_EXE_anyway-route"))
@@ -113,7 +135,7 @@ fn run(tag: &str, args: &[&str], prepare: impl FnOnce(&std::path::Path), until: 
             &ws_port.to_string(),
         ])
         .arg("--state-dir")
-        .arg(&state)
+        .arg(state)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -161,7 +183,6 @@ fn run(tag: &str, args: &[&str], prepare: impl FnOnce(&std::path::Path), until: 
     while let Ok(line) = rx.try_recv() {
         seen.push(line);
     }
-    let _ = std::fs::remove_dir_all(&state);
     Ran {
         lines: seen.join("\n"),
         held,
