@@ -823,6 +823,29 @@ impl Runner {
         });
     }
 
+    /// Stops the runner's hold on the clock of `domain` so that the next ask starts it again in
+    /// the role keep_serving gives then (the engine's, when that clock cannot hear the network
+    /// and must follow only, or may lead again). Each join of the domain is left and kept as
+    /// failed with `why`, since its session holds the old clock: the resolver joins it again
+    /// (RETRY_MS), on the new one. The old clock stops once nothing else holds it (a send timed
+    /// by it closes when the send machine is told it has no lock). Returns whether one ran.
+    pub fn restart_clock(&mut self, domain: u8, why: &str) -> bool {
+        if self.ptp.remove(&domain).is_none() {
+            return false;
+        }
+        let joins: Vec<(u32, StreamInfo)> = self
+            .held
+            .iter()
+            .filter(|(_, h)| h.domain == Some(domain))
+            .map(|(id, h)| (*id, h.stream.clone()))
+            .collect();
+        for (id, stream) in joins {
+            self.leave(id);
+            self.held.insert(id, Held::failed(&stream, why));
+        }
+        true
+    }
+
     /// Whether the holder of `held`, the serving domain's running clock, should let it go so
     /// that it is started again in the role the patch now gives: only where a running clock's
     /// role cannot be changed (no setter; never in this build), only for a clock started to
@@ -2955,6 +2978,36 @@ pub(crate) mod tests {
         let again = runner.ptp_service(0).unwrap();
         assert_eq!(again.advertised().map(|a| a.priority1), Some(2));
         assert_eq!(runner.running_role(0), Some(ClockPin::Backup));
+    }
+
+    /// A clock that cannot hear the network (deaf.rs) is started again to follow only, though
+    /// something still holds it, and to serve again once it may lead.
+    #[test]
+    fn a_clock_restarted_follows_only_while_it_may_not_serve_and_serves_again_after() {
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        runner.set_ptp_start(loopback_ptp(asked.clone()));
+        runner.keep_serving(Some(0));
+        let serving = runner.ptp_service(0).expect("a loopback clock starts");
+        // Kept from leading while a send holds the clock: keep_serving alone keeps it as it is.
+        runner.keep_serving(None);
+        assert!(Arc::ptr_eq(&serving, &runner.running_ptp(0).unwrap()));
+        assert!(runner.restart_clock(0, "the clock is started again, to follow only"));
+        assert!(runner.running_ptp(0).is_none());
+        assert!(!runner.restart_clock(0, "none runs"), "nothing to restart");
+        let following = runner.ptp_service(0).unwrap();
+        assert!(!Arc::ptr_eq(&serving, &following));
+        assert_eq!(following.advertised(), None, "it follows only");
+        // It may lead again.
+        runner.keep_serving(Some(0));
+        assert!(runner.restart_clock(0, "the clock is started again, to lead if it is the best"));
+        let again = runner.ptp_service(0).unwrap();
+        assert_eq!(again.advertised().map(|a| a.priority1), Some(250));
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [Serve::ByQuality, Serve::Never, Serve::ByQuality]
+        );
     }
 
     /// Where a running clock's role cannot be changed (no setter; never in this build).
