@@ -2384,3 +2384,73 @@ fn keys_not_announced_stand_as_an_alert_until_good_keys_go_out() {
     c.keys_refused(3_000, None);
     assert_eq!(standing(&c), 0);
 }
+
+fn session(kind: u8, name: &str, peer: &str) -> FaceSource {
+    FaceSource {
+        kind,
+        principal: String::new(),
+        name: name.into(),
+        via: 2,
+        peer: peer.into(),
+    }
+}
+
+// ER 1009 5.14 over AES70 (F58): a clock role set from another host raises an alert naming who
+// and from where; one set on this machine, or by the engine itself, does not.
+#[test]
+fn a_clock_role_set_from_another_host_raises_an_alert_naming_who_and_from_where() {
+    let d = Dir::new("role-alert");
+    let mut c = open_sends(&d, 2);
+    let role_alerts = |c: &Core| -> Vec<String> {
+        c.health()
+            .alerts()
+            .iter()
+            .filter(|a| a.kind == AlertKind::ClockRoleChanged)
+            .map(|a| a.text.clone())
+            .collect()
+    };
+    c.made_by(session(2, "", "127.0.0.1:50000"), |c| {
+        c.set_clock_pin(1_000, crate::patch::ClockPin::Primary)
+    })
+    .unwrap();
+    assert!(role_alerts(&c).is_empty(), "set on this machine");
+    c.made_by(session(2, "", "[::1]:50000"), |c| {
+        c.set_clock_pin(1_000, crate::patch::ClockPin::Backup)
+    })
+    .unwrap();
+    assert!(role_alerts(&c).is_empty(), "set on this machine");
+    c.made_by(session(2, "", "[::ffff:127.0.0.1]:50000"), |c| {
+        c.set_clock_pin(1_500, crate::patch::ClockPin::Auto)
+    })
+    .unwrap();
+    assert!(
+        role_alerts(&c).is_empty(),
+        "set on this machine, IPv4 mapped"
+    );
+    c.made_by(session(2, "", "192.0.2.7:50000"), |c| {
+        c.set_clock_pin(2_000, crate::patch::ClockPin::Primary)
+    })
+    .unwrap();
+    let said = role_alerts(&c);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("pinned primary")
+            && said[0].contains("anonymous")
+            && said[0].contains("192.0.2.7:50000"),
+        "{}",
+        said[0]
+    );
+    c.made_by(session(3, "Desk tablet", "192.0.2.8:50001"), |c| {
+        c.set_clock_pin(3_000, crate::patch::ClockPin::Auto)
+    })
+    .unwrap();
+    let said = role_alerts(&c);
+    assert_eq!(said.len(), 1, "one alert, saying the newest");
+    assert!(
+        said[0].contains("automatic")
+            && said[0].contains("Desk tablet")
+            && said[0].contains("192.0.2.8"),
+        "{}",
+        said[0]
+    );
+}

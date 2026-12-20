@@ -78,6 +78,15 @@ pub const RECENT_MS: u64 = 10_000;
 pub const CLOCK_UNLOCKED_RAISE_MS: u64 = 10_000;
 pub const CLOCK_UNLOCKED_CLEAR_MS: u64 = 10_000;
 pub const LEADER_CHANGED_HOLD_MS: u64 = 60_000;
+/// Leader changes within this span that make thrashing (ER 1009 5.11), and how long without a
+/// change clears it.
+pub const THRASHING_SPAN_MS: u64 = 600_000;
+pub const THRASHING_CHANGES: usize = 3;
+/// How long a contested master, a step of the leader's time or a path delay jump stays raised
+/// after the newest.
+pub const PTP_EVENT_HOLD_MS: u64 = 600_000;
+/// How long a clock role set from another host stays raised.
+pub const ROLE_CHANGED_HOLD_MS: u64 = 3_600_000;
 pub const SILENCE_RAISE_MS: u64 = 5_000;
 pub const SILENCE_CLEAR_MS: u64 = 5_000;
 pub const SYNC_LOST_RAISE_MS: u64 = 2_000;
@@ -203,10 +212,21 @@ pub enum AlertKind {
     StreamsSeenFull,
     DevicesFoundFull,
     KeysNotAnnounced,
+    /// The leader changed 3 or more times in 10 minutes (ER 1009 5.11).
+    LeaderThrashing,
+    /// Another host sends in the name of the master followed (Anyway Stream's MasterContested;
+    /// ER 1009 5.4, 5.5).
+    MasterContested,
+    /// The leader's time stepped while the leader stayed the same (ER 1009 5.12, 5.13).
+    LeaderStepped,
+    /// The path delay to the leader jumped beyond the lock bound (ER 1009 5.12, 5.13).
+    PathDelayJumped,
+    /// The clock role was set by a controller on another host (ER 1009 5.14, over AES70).
+    ClockRoleChanged,
 }
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 14] = [
+    pub const ALL: [AlertKind; 19] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -221,6 +241,11 @@ impl AlertKind {
         AlertKind::StreamsSeenFull,
         AlertKind::DevicesFoundFull,
         AlertKind::KeysNotAnnounced,
+        AlertKind::LeaderThrashing,
+        AlertKind::MasterContested,
+        AlertKind::LeaderStepped,
+        AlertKind::PathDelayJumped,
+        AlertKind::ClockRoleChanged,
     ];
 
     pub fn number(self) -> u8 {
@@ -239,6 +264,11 @@ impl AlertKind {
             AlertKind::StreamsSeenFull => 12,
             AlertKind::DevicesFoundFull => 13,
             AlertKind::KeysNotAnnounced => 14,
+            AlertKind::LeaderThrashing => 15,
+            AlertKind::MasterContested => 16,
+            AlertKind::LeaderStepped => 17,
+            AlertKind::PathDelayJumped => 18,
+            AlertKind::ClockRoleChanged => 19,
         }
     }
 
@@ -259,14 +289,21 @@ impl AlertKind {
             AlertKind::StreamsSeenFull => "streams_seen_full",
             AlertKind::DevicesFoundFull => "devices_found_full",
             AlertKind::KeysNotAnnounced => "keys_not_announced",
+            AlertKind::LeaderThrashing => "leader_thrashing",
+            AlertKind::MasterContested => "master_contested",
+            AlertKind::LeaderStepped => "leader_stepped",
+            AlertKind::PathDelayJumped => "path_delay_jumped",
+            AlertKind::ClockRoleChanged => "clock_role_changed",
         }
     }
 
     pub fn level(self) -> Level {
         match self {
-            AlertKind::ClockUnlocked | AlertKind::Silence | AlertKind::PatchUnreadable => {
-                Level::Fail
-            }
+            AlertKind::ClockUnlocked
+            | AlertKind::Silence
+            | AlertKind::PatchUnreadable
+            | AlertKind::LeaderThrashing
+            | AlertKind::MasterContested => Level::Fail,
             // A choice made when the engine was set up, not a fault: said, not warned of.
             AlertKind::Pinned => Level::Info,
             _ => Level::Warn,
@@ -304,6 +341,11 @@ impl AlertKind {
             AlertKind::KeysNotAnnounced => {
                 "DNS-SD does not carry this engine's device ID, capabilities and state as they are"
             }
+            AlertKind::LeaderThrashing => "PTP leader thrashing",
+            AlertKind::MasterContested => "PTP leader contested: another host sends as it",
+            AlertKind::LeaderStepped => "PTP leader's time jumped",
+            AlertKind::PathDelayJumped => "PTP path delay jumped",
+            AlertKind::ClockRoleChanged => "clock role set from another host",
         }
     }
 }
@@ -395,6 +437,60 @@ pub enum Change {
         from: Option<[u8; 8]>,
         to: Option<[u8; 8]>,
     },
+}
+
+/// What the engine's PTP clock (Anyway Stream) told of, that the alerts say.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ClockEvent {
+    /// Another host sends in the name of the master followed (`master`, its port identity
+    /// `<clock identity>/<port>`).
+    Contested { master: String },
+    /// The time given stepped by `by_ns` while the leader stayed `leader`.
+    Stepped { leader: String, by_ns: i64 },
+    /// The path delay to `leader` moved from `from_ns` to `to_ns`, beyond the lock bound.
+    PathDelayChanged {
+        leader: String,
+        from_ns: i64,
+        to_ns: i64,
+    },
+}
+
+impl ClockEvent {
+    /// Its words for people, as its alert says it.
+    pub fn text(&self) -> String {
+        let (kind, detail) = self.alert();
+        format!("{}: {detail}", kind.words())
+    }
+
+    fn alert(&self) -> (AlertKind, String) {
+        match self {
+            ClockEvent::Contested { master } => (
+                AlertKind::MasterContested,
+                format!("{master}: one numbering with two contents, or two at once; the time may be pulled"),
+            ),
+            ClockEvent::Stepped { leader, by_ns } => (
+                AlertKind::LeaderStepped,
+                format!("by {} ms, same leader {leader}", ms_text(*by_ns)),
+            ),
+            ClockEvent::PathDelayChanged {
+                leader,
+                from_ns,
+                to_ns,
+            } => (
+                AlertKind::PathDelayJumped,
+                format!(
+                    "{} µs to {} µs, leader {leader}",
+                    from_ns / 1_000,
+                    to_ns / 1_000
+                ),
+            ),
+        }
+    }
+}
+
+/// Nanoseconds as milliseconds with one decimal.
+fn ms_text(ns: i64) -> String {
+    format!("{:.1}", ns as f64 / 1e6)
 }
 
 /// A condition with hysteresis.
@@ -518,6 +614,11 @@ pub struct Health {
     leader: Option<[u8; 8]>,
     leader_changed_ms: Option<u64>,
     leader_changes: u64,
+    /// The recent leader changes (when, and the leader each changed to), for thrashing.
+    recent_changes: std::collections::VecDeque<(u64, [u8; 8])>,
+    /// Alerts held for a time after the newest that raised them, until when (None: from the
+    /// next point, which gives the time they are measured on).
+    held: BTreeMap<AlertKind, (u64, Option<u64>)>,
     links: BTreeMap<u32, Link>,
     alerts: Vec<Alert>,
     next_seq: u64,
@@ -562,6 +663,8 @@ impl Health {
             leader: None,
             leader_changed_ms: None,
             leader_changes: 0,
+            recent_changes: std::collections::VecDeque::with_capacity(THRASHING_CHANGES + 1),
+            held: BTreeMap::new(),
             links: BTreeMap::new(),
             alerts: Vec::new(),
             next_seq: 1,
@@ -671,8 +774,20 @@ impl Health {
                     self.raise(AlertKind::LeaderChanged, 0, unix_ms, text, out);
                 }
             }
+            if self.leader.is_some_and(|from| from != to) {
+                self.thrashing(now_ms, unix_ms, self.leader, to, out);
+            }
             self.leader = Some(to);
         }
+        if self
+            .recent_changes
+            .back()
+            .is_some_and(|&(at, _)| now_ms.saturating_sub(at) >= THRASHING_SPAN_MS)
+        {
+            self.recent_changes.clear();
+            self.clear(AlertKind::LeaderThrashing, 0, out);
+        }
+        self.held_point(now_ms, out);
         if self
             .leader_changed_ms
             .is_some_and(|at| now_ms.saturating_sub(at) >= LEADER_CHANGED_HOLD_MS)
@@ -820,6 +935,119 @@ impl Health {
             _ => {}
         }
         (out, false)
+    }
+
+    /// A leader change at `now_ms`: thrashing is raised (or says the newest) once
+    /// THRASHING_CHANGES fall within THRASHING_SPAN_MS. Only the newest few are kept.
+    fn thrashing(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        from: Option<[u8; 8]>,
+        to: [u8; 8],
+        out: &mut Vec<Change>,
+    ) {
+        if self.recent_changes.is_empty() {
+            if let Some(from) = from {
+                // The leader before the first change is one of the clocks taking turns.
+                self.recent_changes.push_back((u64::MAX, from));
+            }
+        }
+        self.recent_changes.push_back((now_ms, to));
+        while self.recent_changes.len() > THRASHING_CHANGES + 1 {
+            self.recent_changes.pop_front();
+        }
+        let changes = self
+            .recent_changes
+            .iter()
+            .filter(|&&(at, _)| at != u64::MAX && now_ms.saturating_sub(at) < THRASHING_SPAN_MS)
+            .count();
+        if changes < THRASHING_CHANGES {
+            return;
+        }
+        let mut clocks: Vec<String> = Vec::new();
+        for (_, id) in &self.recent_changes {
+            let text = identity_text(id);
+            if !clocks.contains(&text) {
+                clocks.push(text);
+            }
+        }
+        let detail = format!(
+            "{changes} changes in {} min, between {}",
+            THRASHING_SPAN_MS / 60_000,
+            clocks.join(", ")
+        );
+        self.raise_or_say(AlertKind::LeaderThrashing, unix_ms, detail, out);
+    }
+
+    /// Raises `kind` about the engine, or, while it stands, says `detail` in its text.
+    fn raise_or_say(
+        &mut self,
+        kind: AlertKind,
+        unix_ms: u64,
+        detail: String,
+        out: &mut Vec<Change>,
+    ) {
+        let text = format!("{}: {detail}", kind.words());
+        if let Some(a) = self
+            .alerts
+            .iter_mut()
+            .find(|a| a.kind == kind && a.endpoint == 0)
+        {
+            if a.text != text {
+                a.text = text;
+            }
+        } else {
+            self.raise(kind, 0, unix_ms, detail, out);
+        }
+    }
+
+    /// Raises `kind` about the engine (or says the newest in it), held `hold_ms` from the next
+    /// point.
+    fn raise_held(
+        &mut self,
+        kind: AlertKind,
+        hold_ms: u64,
+        unix_ms: u64,
+        detail: String,
+    ) -> Vec<Change> {
+        let mut out = Vec::new();
+        self.raise_or_say(kind, unix_ms, detail, &mut out);
+        self.held.insert(kind, (hold_ms, None));
+        out
+    }
+
+    /// Clears what was held long enough; starts the hold of what was raised since the last point.
+    fn held_point(&mut self, now_ms: u64, out: &mut Vec<Change>) {
+        let mut done = Vec::new();
+        for (kind, (hold_ms, from)) in self.held.iter_mut() {
+            let from = *from.get_or_insert(now_ms);
+            if now_ms.saturating_sub(from) >= *hold_ms {
+                done.push(*kind);
+            }
+        }
+        for kind in done {
+            self.held.remove(&kind);
+            self.clear(kind, 0, out);
+        }
+    }
+
+    /// What the engine's PTP clock told of (Anyway Stream's events): raised, or the standing
+    /// alert says the newest, held PTP_EVENT_HOLD_MS from the next point.
+    pub fn clock_event(&mut self, unix_ms: u64, event: &ClockEvent) -> Vec<Change> {
+        let (kind, detail) = event.alert();
+        self.raise_held(kind, PTP_EVENT_HOLD_MS, unix_ms, detail)
+    }
+
+    /// The clock role was set by a controller on another host: `detail` says to what, by whom
+    /// and from where. Held ROLE_CHANGED_HOLD_MS from the next point.
+    pub fn role_changed(&mut self, unix_ms: u64, detail: String) -> Vec<Change> {
+        self.raise_held(
+            AlertKind::ClockRoleChanged,
+            ROLE_CHANGED_HOLD_MS,
+            unix_ms,
+            detail,
+        )
     }
 
     fn raise(

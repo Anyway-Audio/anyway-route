@@ -16,6 +16,7 @@ pub mod discover;
 pub mod engine;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 pub mod pipewire_card;
+pub mod ptp_watch;
 pub mod runner;
 pub mod send_runner;
 pub mod sink;

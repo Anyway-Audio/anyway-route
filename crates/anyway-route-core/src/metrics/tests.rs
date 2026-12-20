@@ -421,3 +421,62 @@ fn series_stay_within_the_patch_s_limits() {
         "not set: left out"
     );
 }
+
+// ER 1009 5.4 to 5.7 (F65): the PTP messages the clock received, by type, and those refused,
+// by why, as counters a user can graph and alert on.
+#[test]
+fn the_ptp_messages_received_are_counted_by_type_and_refusal() {
+    let d = Dir::new("ptp-counts");
+    let mut c = core(&d);
+    let samples = parse_strict(&render(&c, Options::default()));
+    assert!(
+        value(
+            &samples,
+            "anyway_route_ptp_messages_total",
+            &[("type", "sync")]
+        )
+        .is_none(),
+        "no clock: no series"
+    );
+    c.set_ptp_counts(Some(crate::network::PtpCounts {
+        received: 100,
+        accepted: 90,
+        malformed: 1,
+        other_domain: 4,
+        off_link: 3,
+        not_for_us: 2,
+        announces: 10,
+        syncs: 40,
+        follow_ups: 38,
+        delay_resps: 2,
+    }));
+    let samples = parse_strict(&render(&c, Options::default()));
+    for (t, n) in [
+        ("announce", 10.0),
+        ("sync", 40.0),
+        ("follow_up", 38.0),
+        ("delay_resp", 2.0),
+    ] {
+        assert_eq!(
+            value(&samples, "anyway_route_ptp_messages_total", &[("type", t)]),
+            Some(n),
+            "{t}"
+        );
+    }
+    assert_eq!(
+        value(&samples, "anyway_route_ptp_received_total", &[]),
+        Some(100.0)
+    );
+    for (why, n) in [
+        ("malformed", 1.0),
+        ("other_domain", 4.0),
+        ("off_link", 3.0),
+        ("not_for_us", 2.0),
+    ] {
+        assert_eq!(
+            value(&samples, "anyway_route_ptp_refused_total", &[("why", why)]),
+            Some(n),
+            "{why}"
+        );
+    }
+}

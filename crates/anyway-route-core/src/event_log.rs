@@ -27,6 +27,15 @@
 //! |---|---|---|---|---|
 //! | clock role set | 7 | 0 | who made it | `clock role set to pinned primary (priority1 1), was automatic (by quality)` |
 //!
+//! Version 3 adds what the engine's PTP clock told of (Anyway Stream's events; ER 1009 5.4, 5.5,
+//! 5.12, 5.13), each also an alert:
+//!
+//! | Kind | Number | Endpoint | Source | Text (for people) |
+//! |---|---|---|---|---|
+//! | master contested | 8 | 0 | `engine` | `PTP leader contested: another host sends as it: <port identity>: ...` |
+//! | leader stepped | 9 | 0 | `engine` | `PTP leader's time jumped: by <ms> ms, same leader <identity>` |
+//! | path delay jumped | 10 | 0 | `engine` | `PTP path delay jumped: <µs> µs to <µs> µs, leader <identity>` |
+//!
 //! **Sources** ([`Source`]) say how a change came: `aes70` (a controller over AES70, the routing
 //! page among them), `patch-file` (read from the patch file at start), `engine` (the engine's
 //! own doing). Each event also keeps who made it ([`LogEvent::who`], the device core's
@@ -37,7 +46,7 @@
 use std::collections::VecDeque;
 
 /// The version of the kinds' numbering.
-pub const EVENT_LOG_VERSION: u8 = 2;
+pub const EVENT_LOG_VERSION: u8 = 3;
 /// Events kept, newest first.
 pub const EVENT_LOG_LEN: usize = 256;
 
@@ -120,6 +129,10 @@ pub enum Kind {
         from: crate::patch::ClockPin,
         to: crate::patch::ClockPin,
     },
+    /// What the engine's PTP clock told of (version 3).
+    Clock {
+        event: crate::health::ClockEvent,
+    },
 }
 
 impl Kind {
@@ -133,6 +146,11 @@ impl Kind {
             Kind::AlertRaised { .. } => 5,
             Kind::AlertCleared { .. } => 6,
             Kind::ClockRoleSet { .. } => 7,
+            Kind::Clock { event } => match event {
+                crate::health::ClockEvent::Contested { .. } => 8,
+                crate::health::ClockEvent::Stepped { .. } => 9,
+                crate::health::ClockEvent::PathDelayChanged { .. } => 10,
+            },
         }
     }
 
@@ -158,6 +176,7 @@ impl Kind {
                     from.words()
                 )
             }
+            Kind::Clock { event } => event.text(),
         }
     }
 }
