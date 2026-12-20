@@ -108,7 +108,10 @@ write_env_card() {
       }
       { print }' "$1" >"$1.new" || return 1
   else
-    { [ -f "$1" ] && cat "$1"; printf 'ANYWAY_ROUTE_ARGS=--card %s\n' "$2"; } >"$1.new" || return 1
+    {
+      if [ -f "$1" ]; then cat "$1"; [ -n "$(tail -c 1 "$1")" ] && echo; fi
+      printf 'ANYWAY_ROUTE_ARGS=--card %s\n' "$2"
+    } >"$1.new" || return 1
   fi
   mv -f "$1.new" "$1"
 }
@@ -215,6 +218,15 @@ configure() {
         echo "    sed -i 's/--card null/--card virtual/' ~/.config/anyway-route/service.env"
         echo "    systemctl --user restart anyway-route" ;;
     esac
+  elif [ "$pkg" = anyway-route ] && [ "$mode" = first ] && [ "$uid" -ge 1000 ]; then
+    h=$(home_of "$user")
+    if [ "$(env_card "$h/.config/anyway-route/service.env")" = virtual ]; then
+      echo "Note: $h/.config/anyway-route/service.env says --card virtual, which this package"
+      echo "  (no PipeWire) runs as the null card, heard by nothing. For the sound card install"
+      echo "  anyway-route-desktop; for the sound device, as $user:"
+      echo "    sed -i 's/--card virtual/--card device/' ~/.config/anyway-route/service.env"
+      echo "    systemctl --user restart anyway-route"
+    fi
   elif [ "$pkg" = anyway-route-desktop ] && [ "$mode" = first ]; then
     echo "For the Anyway Route sound card, as each user who runs it:"
     echo "  mkdir -p ~/.config/anyway-route"

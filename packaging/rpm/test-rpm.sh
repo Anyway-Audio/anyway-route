@@ -86,9 +86,12 @@ echo "$out" | grep -q "takes anyway-route-desktop's place" || { echo "$out"; fai
 rpm -q anyway-route >/dev/null && ! rpm -q anyway-route-desktop >/dev/null 2>&1 || fail "not swapped to anyway-route"
 [ -f /usr/lib/anyway-route/package.anyway-route ] || fail "no marker of anyway-route"
 [ ! -e /usr/lib/anyway-route/package.anyway-route-desktop ] || fail "the desktop package's marker is left"
-if ldd "$bin" 2>/dev/null | grep -q libpipewire; then fail "the program is still the desktop one"; fi
+[ -x "$bin" ] && [ -s /usr/lib/systemd/user/anyway-route.service ] || fail "the program or the user unit is gone after the swap"
+if ldd "$bin" | grep -q libpipewire; then fail "the program is still the desktop one"; fi
 dnf -y -q install --allowerasing "$desktop_rpm" >/dev/null
 rpm -q anyway-route-desktop >/dev/null && ! rpm -q anyway-route >/dev/null 2>&1 || fail "not swapped back to anyway-route-desktop"
+[ -x "$bin" ] && [ -s /usr/lib/systemd/user/anyway-route.service ] || fail "the program or the user unit is gone after the swap back"
+ldd "$bin" | grep -q libpipewire || fail "the program is not the desktop one after the swap back"
 out=$(dnf -y remove anyway-route-desktop 2>&1)
 if echo "$out" | grep -q "place"; then echo "$out"; fail "a removal on its own took itself for a swap"; fi
 for f in "$bin" /usr/lib/systemd/user/anyway-route.service /usr/lib/anyway-route; do
