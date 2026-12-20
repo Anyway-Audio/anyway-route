@@ -1,0 +1,644 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! The AES70 side: one live mirror per device over OCP.1 on TCP (anyway-control-client over
+//! anyway-control-net), read as the routing page reads it, and the picks carried out as the
+//! routing model plans them.
+//!
+//! Each device has a task of its own: it connects (3 s at most), reads the members the page
+//! reads, subscribes to their objects' property changes and reads an object again when it
+//! says it changed, with a keep-alive every 10 s; when the connection is lost the device is
+//! unreachable and the task connects again after a wait that doubles from 1 s to 30 s. Every
+//! engine's DevicesFound adds the AES70 devices it lists (Dante devices are listed from it as
+//! they are, without a connection).
+//!
+//! A write waits for the device's writes before it (one plan at a time per device, as the page
+//! queues them), plans from the mirror, makes the calls, and reads the engine's endpoints again
+//! before it ends, so the next plan starts from what the engine now holds. All of it within
+//! [`WRITE_WAIT`]; past it the device is unreachable.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use anyway_control_client::generated::calls::oca_device_manager;
+use anyway_control_client::generated::events::oca_root::PROPERTY_CHANGED;
+use anyway_control_client::generated::OcaMediaTransportApplicationProxy;
+use anyway_control_client::model::{
+    OcaMediaStreamEndpointCommand, OcaMediaStreamEndpointState, OcaMultiMap,
+};
+use anyway_control_client::ocp1::{Decode, Encode, Params};
+use anyway_control_client::{generic, Call, Caller, Error, Limits};
+use anyway_control_face::numbers::{device as dv, engine as en, objects, roles};
+use anyway_control_face::wire::{
+    AlertEntry, DeviceClockEntry, DeviceInfoEntry, DeviceStateEntry, FoundDeviceEntry, HealthEntry,
+    SendStateEntry, StateEntry, StreamSeenEntry,
+};
+use anyway_control_net::controller::{connect_tcp, Client};
+use tokio::runtime::Handle;
+use tokio::sync::mpsc;
+
+use crate::api::CoreError;
+use anyway_route::core::view::{self as model, Device};
+
+/// The keep-alive interval: a device silent for three of them is lost.
+pub const KEEP_ALIVE_MS: u32 = 10_000;
+
+/// How long a write may take, all of it: past it the device is unreachable.
+pub const WRITE_WAIT: Duration = Duration::from_secs(3);
+
+/// How long one attempt to connect may take.
+pub const CONNECT_WAIT: Duration = Duration::from_secs(3);
+
+/// The wait after the first failed attempt or loss; it doubles up to [`RETRY_MOST`].
+pub const RETRY_FIRST: Duration = Duration::from_secs(1);
+pub const RETRY_MOST: Duration = Duration::from_secs(30);
+
+/// How often an object whose changes are not heard is read again.
+pub const POLL: Duration = Duration::from_secs(5);
+
+/// The most items a page of StreamsSeen or DevicesFound asks for, and the most pages read.
+const PAGE_ITEMS: u16 = 64;
+const PAGES_MOST: u32 = 32;
+
+/// The default AES70 port.
+pub const DEFAULT_PORT: u16 = 65000;
+
+/// What the mirrors hold, shared with the tasks.
+#[derive(Default)]
+struct Inner {
+    /// By id (`host:port`), in the order added.
+    devices: Vec<Device>,
+    clients: BTreeMap<String, Client>,
+    /// One write at a time per device.
+    writing: BTreeMap<String, Arc<tokio::sync::Mutex<()>>>,
+    tasks: BTreeMap<String, tokio::task::JoinHandle<()>>,
+}
+
+/// The mirrors of every device the phone knows.
+#[derive(Clone)]
+pub struct Control {
+    inner: Arc<Mutex<Inner>>,
+    rt: Handle,
+    changed: Arc<dyn Fn() + Send + Sync>,
+}
+
+fn lock(m: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A device's key from what the app gives: `host:port`.
+pub fn key(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+impl Control {
+    /// No devices yet; `changed` is called after anything a mirror holds changes.
+    pub fn new(rt: Handle, changed: Arc<dyn Fn() + Send + Sync>) -> Control {
+        Control {
+            inner: Arc::new(Mutex::new(Inner::default())),
+            rt,
+            changed,
+        }
+    }
+
+    /// Every device's mirror, as it stands.
+    pub fn snapshot(&self) -> Vec<Device> {
+        lock(&self.inner).devices.clone()
+    }
+
+    /// Starts mirroring `host:port` (nothing when it is mirrored already).
+    pub fn add_address(&self, host: &str, port: u16) {
+        self.add(key(host, port), String::new());
+    }
+
+    fn add(&self, id: String, found_name: String) {
+        {
+            let mut inner = lock(&self.inner);
+            if inner.devices.iter().any(|d| d.id == id) {
+                return;
+            }
+            inner.devices.push(Device {
+                id: id.clone(),
+                found_name,
+                ..Device::default()
+            });
+            inner
+                .writing
+                .insert(id.clone(), Arc::new(tokio::sync::Mutex::new(())));
+            let task = self.rt.spawn(run(self.clone(), id.clone()));
+            inner.tasks.insert(id, task);
+        }
+        (self.changed)();
+    }
+
+    /// Changes what device `id`'s mirror holds, and says so.
+    fn update(&self, id: &str, f: impl FnOnce(&mut Device)) {
+        let found = {
+            let mut inner = lock(&self.inner);
+            let Some(d) = inner.devices.iter_mut().find(|d| d.id == id) else {
+                return;
+            };
+            f(d);
+            model::aes70_found(&inner.devices)
+        };
+        for (address, name) in found {
+            self.add(address, name);
+        }
+        (self.changed)();
+    }
+
+    /// Stops every task and closes every connection.
+    pub fn shutdown(&self) {
+        let mut inner = lock(&self.inner);
+        for (_, t) in std::mem::take(&mut inner.tasks) {
+            t.abort();
+        }
+        for (_, c) in std::mem::take(&mut inner.clients) {
+            c.close();
+        }
+    }
+
+    /// Runs `fut` on the core's runtime, waiting for it up to [`WRITE_WAIT`] (Unreachable past
+    /// it). Called from a thread of the app's, never from the runtime's.
+    fn block<T>(&self, fut: impl Future<Output = Result<T, CoreError>>) -> Result<T, CoreError> {
+        self.rt.block_on(async {
+            tokio::time::timeout(WRITE_WAIT, fut)
+                .await
+                .unwrap_or(Err(CoreError::Unreachable))
+        })
+    }
+
+    /// The engine `id`, its client and its write lock; or why a write cannot be made.
+    fn engine(&self, id: &str) -> Result<(Client, Arc<tokio::sync::Mutex<()>>), CoreError> {
+        let inner = lock(&self.inner);
+        let d = inner
+            .devices
+            .iter()
+            .find(|d| d.id == id)
+            .ok_or(CoreError::NotFound)?;
+        if d.engine == Some(false) {
+            return Err(CoreError::refused("not an Anyway Route engine"));
+        }
+        let client = match (d.reachable, inner.clients.get(id)) {
+            (true, Some(c)) => c.clone(),
+            _ => return Err(CoreError::Unreachable),
+        };
+        Ok((client, inner.writing[id].clone()))
+    }
+
+    /// Plans with `plan` from the mirror of engine `id` and carries it out (see the module).
+    pub fn write(
+        &self,
+        id: &str,
+        plan: impl FnOnce(&[Device], &Device) -> Result<model::Plan, CoreError>,
+    ) -> Result<(), CoreError> {
+        if model::dante_found(&self.snapshot())
+            .iter()
+            .any(|x| x.id == id)
+        {
+            return Err(CoreError::refused(
+                "a Dante device is patched in Dante Controller",
+            ));
+        }
+        let (client, writing) = self.engine(id)?;
+        let this = self.clone();
+        let id = id.to_string();
+        self.block(async move {
+            let _turn = writing.lock().await;
+            let devices = this.snapshot();
+            let d = devices
+                .iter()
+                .find(|d| d.id == id)
+                .ok_or(CoreError::NotFound)?;
+            let calls = plan(&devices, d)?.map_err(CoreError::refused)?;
+            if calls.is_empty() {
+                return Ok(());
+            }
+            this.update(&id, |d| d.endpoints_stale = true);
+            // Whatever ends the write, the mirror is not left stale: past WRITE_WAIT this future
+            // is dropped where it stands, and the guard reads the endpoints again then.
+            let mut settle = Settle {
+                control: this.clone(),
+                id: id.clone(),
+                client: client.clone(),
+                armed: true,
+            };
+            let app: OcaMediaTransportApplicationProxy<Client> = client.object(objects::STREAMS);
+            let mut outcome = Ok(());
+            for call in calls {
+                let r = match call {
+                    model::Call::SetMap { id, map } => {
+                        app.set_endpoint_channel_map(id, OcaMultiMap(map)).await
+                    }
+                    model::Call::Add { endpoint } => app
+                        .add_endpoint(endpoint, OcaMediaStreamEndpointState::Running)
+                        .await
+                        .map(|_| ()),
+                    model::Call::Delete { id } => app.delete_endpoint(id).await,
+                    model::Call::Start { id } => {
+                        app.apply_endpoint_command(id, OcaMediaStreamEndpointCommand::Start)
+                            .await
+                    }
+                };
+                if let Err(e) = r {
+                    outcome = Err(refusal(e));
+                    break;
+                }
+            }
+            // What the engine holds now, whatever happened.
+            let read = read_transport(&client).await;
+            this.update(&id, |d| {
+                if let Ok((ports, endpoints, statuses)) = read {
+                    d.ports = Some(ports);
+                    d.endpoints = Some(endpoints);
+                    d.statuses = statuses;
+                }
+                d.endpoints_stale = false;
+            });
+            settle.armed = false;
+            outcome
+        })
+    }
+    /// Engine `id`'s output `output` fed by `option` (None: nothing), as the routing page's
+    /// phone list does it: a stream's channel is routePlan on; "—" is routePlan off of what fed
+    /// it.
+    pub fn set_feed(
+        &self,
+        id: &str,
+        output: u16,
+        option: Option<model::FeedOption>,
+    ) -> Result<(), CoreError> {
+        self.write(id, move |devices, d| {
+            model::feed_plan(devices, d, output, option.as_ref()).ok_or(CoreError::NotFound)
+        })
+    }
+
+    /// Send `send`'s channel `channel` on engine `id` carrying input `input` (the page's
+    /// pickPlan). A send channel always carries an input: None is refused.
+    pub fn set_send_input(
+        &self,
+        id: &str,
+        send: u32,
+        channel: u16,
+        input: Option<u16>,
+    ) -> Result<(), CoreError> {
+        let Some(input) = input else {
+            return Err(CoreError::refused("a send channel always carries an input"));
+        };
+        self.write(id, move |_, d| {
+            Ok(model::pick_plan(d, send, channel, input))
+        })
+    }
+}
+
+/// Clears a write's stale mark if the write is dropped before it does (see [`Control::write`]),
+/// and reads the engine's endpoints again in the background.
+struct Settle {
+    control: Control,
+    id: String,
+    client: Client,
+    armed: bool,
+}
+
+impl Drop for Settle {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let (control, id, client) = (self.control.clone(), self.id.clone(), self.client.clone());
+        control.update(&id, |d| d.endpoints_stale = false);
+        self.control.rt.spawn(async move {
+            if let Ok((ports, endpoints, statuses)) = read_transport(&client).await {
+                control.update(&id, |d| {
+                    d.ports = Some(ports);
+                    d.endpoints = Some(endpoints);
+                    d.statuses = statuses;
+                });
+            }
+        });
+    }
+}
+
+/// A refused call in the page's words (`view::refusal_text`); a lost connection or no answer
+/// is Unreachable.
+pub fn refusal(e: Error) -> CoreError {
+    let words = match e {
+        Error::Timeout | Error::Closed(_) | Error::TaskEnded => return CoreError::Unreachable,
+        Error::Status(s) => model::refusal_text(s),
+        other => format!("{other}"),
+    };
+    CoreError::Refused { reason: words }
+}
+
+// ---------------------------------------------------------------------
+// One device's task.
+
+fn limits() -> Limits {
+    let mut l = Limits::default();
+    l.keep_alive_ms = KEEP_ALIVE_MS;
+    l.command_timeout_ms = WRITE_WAIT.as_millis() as u64;
+    l
+}
+
+/// Connects to device `id` again and again for as long as the task runs.
+async fn run(control: Control, id: String) {
+    let mut wait = RETRY_FIRST;
+    loop {
+        let attempt = tokio::time::timeout(CONNECT_WAIT, connect_tcp(id.clone(), limits())).await;
+        if let Ok(Ok(client)) = attempt {
+            lock(&control.inner)
+                .clients
+                .insert(id.clone(), client.clone());
+            if session(&control, &id, &client).await {
+                wait = RETRY_FIRST;
+            }
+            client.close();
+            lock(&control.inner).clients.remove(&id);
+        }
+        control.update(&id, |d| {
+            d.reachable = false;
+            d.endpoints_stale = false;
+        });
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(RETRY_MOST);
+    }
+}
+
+/// Which object changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Part {
+    Manager,
+    Transport,
+    Device,
+    Engine,
+}
+
+/// One connection: reads, follows changes, until it is lost. True when it got as far as being
+/// read.
+async fn session(control: &Control, id: &str, client: &Client) -> bool {
+    let engine = matches!(
+        client.call(generic::role_of(objects::ENGINE)).await,
+        Ok(role) if role == roles::ENGINE
+    );
+    // Hear what changes before reading it, so nothing is missed between.
+    let (tx, mut rx) = mpsc::unbounded_channel::<Part>();
+    let mut watched = vec![(1u32, Part::Manager)];
+    if engine {
+        watched.extend([
+            (objects::STREAMS, Part::Transport),
+            (objects::DEVICE, Part::Device),
+            (objects::ENGINE, Part::Engine),
+        ]);
+    }
+    let mut forwarders = Vec::new();
+    // The objects whose changes are not heard (a device that refuses subscriptions): read again
+    // every POLL instead.
+    let mut unheard = Vec::new();
+    for (ono, part) in watched {
+        let Ok(mut sub) = client.subscribe(ono, PROPERTY_CHANGED).await else {
+            unheard.push(part);
+            continue;
+        };
+        let tx = tx.clone();
+        forwarders.push(tokio::spawn(async move {
+            while sub.next().await.is_some() {
+                if tx.send(part).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+    drop(tx);
+    let mut parts = vec![Part::Manager];
+    if engine {
+        parts.extend([Part::Transport, Part::Device, Part::Engine]);
+    }
+    let read = read_parts(client, &parts).await;
+    let Ok(read) = read else {
+        for f in forwarders {
+            f.abort();
+        }
+        return false;
+    };
+    control.update(id, |d| {
+        read.apply(d);
+        d.engine = Some(engine);
+        d.reachable = true;
+    });
+    let mut hearing = !forwarders.is_empty();
+    let mut poll = tokio::time::interval(POLL);
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    poll.tick().await;
+    loop {
+        tokio::select! {
+            _ = client.closed() => break,
+            _ = poll.tick(), if !unheard.is_empty() => {
+                match read_parts(client, &unheard).await {
+                    Ok(read) => control.update(id, |d| read.apply(d)),
+                    Err(_) => break,
+                }
+            }
+            part = rx.recv(), if hearing => {
+                let Some(part) = part else {
+                    // Every subscription has ended, the connection has not: read on a timer.
+                    hearing = false;
+                    unheard = parts.clone();
+                    continue;
+                };
+                // Let a burst of changes settle, then read each object that changed once.
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                let mut parts = vec![part];
+                while let Ok(p) = rx.try_recv() {
+                    if !parts.contains(&p) {
+                        parts.push(p);
+                    }
+                }
+                match read_parts(client, &parts).await {
+                    Ok(read) => control.update(id, |d| read.apply(d)),
+                    Err(_) => break,
+                }
+            }
+        }
+    }
+    for f in forwarders {
+        f.abort();
+    }
+    true
+}
+
+/// What a read of some objects found.
+#[derive(Default)]
+struct Read {
+    name: Option<String>,
+    transport: Option<Transport>,
+    device: Option<DeviceRead>,
+    engine: Option<EngineRead>,
+}
+
+type Transport = (
+    Vec<anyway_control_client::model::OcaPort>,
+    Vec<anyway_control_client::model::OcaMediaStreamEndpoint>,
+    Vec<(
+        u32,
+        anyway_control_client::model::OcaMediaStreamEndpointStatus,
+    )>,
+);
+
+struct DeviceRead {
+    info: Option<DeviceInfoEntry>,
+    states: Vec<StateEntry>,
+    send_states: Vec<SendStateEntry>,
+    device_states: Vec<DeviceStateEntry>,
+    clock: Option<DeviceClockEntry>,
+}
+
+struct EngineRead {
+    streams_seen: Vec<StreamSeenEntry>,
+    devices_found: Vec<FoundDeviceEntry>,
+    alerts: Vec<AlertEntry>,
+    health: Option<HealthEntry>,
+}
+
+impl Read {
+    fn apply(self, d: &mut Device) {
+        if let Some(n) = self.name {
+            d.name = n;
+        }
+        if let Some((ports, endpoints, statuses)) = self.transport {
+            d.ports = Some(ports);
+            d.endpoints = Some(endpoints);
+            d.statuses = statuses;
+        }
+        if let Some(r) = self.device {
+            d.info = r.info.or(d.info.take());
+            d.states = r.states;
+            d.send_states = r.send_states;
+            d.device_states = r.device_states;
+            d.clock = r.clock;
+        }
+        if let Some(r) = self.engine {
+            d.streams_seen = r.streams_seen;
+            d.devices_found = r.devices_found;
+            d.alerts = r.alerts;
+            d.health = r.health;
+        }
+    }
+}
+
+/// Reads the objects named. A lost connection is an error; a member the device does not
+/// answer (an older engine) is left empty.
+async fn read_parts(client: &Client, parts: &[Part]) -> Result<Read, Error> {
+    let mut read = Read::default();
+    for part in parts {
+        match part {
+            Part::Manager => {
+                read.name = Some(
+                    client
+                        .call(oca_device_manager::get_device_name(1))
+                        .await
+                        .map(Some)
+                        .or_else(soft)?
+                        .unwrap_or_default(),
+                );
+            }
+            Part::Transport => read.transport = Some(read_transport(client).await?),
+            Part::Device => {
+                let o = objects::DEVICE;
+                read.device = Some(DeviceRead {
+                    info: client
+                        .call(get(o, dv::GET_DEVICE_INFO))
+                        .await
+                        .or_else(soft)?,
+                    states: listed(client.call(get(o, dv::GET_STATES)).await)?,
+                    send_states: listed(client.call(get(o, dv::GET_SEND_STATES)).await)?,
+                    device_states: listed(client.call(get(o, dv::GET_DEVICE_STATES)).await)?,
+                    clock: client.call(get(o, dv::GET_CLOCK)).await.or_else(soft)?,
+                });
+            }
+            Part::Engine => {
+                let o = objects::ENGINE;
+                read.engine = Some(EngineRead {
+                    streams_seen: paged(client, o, en::GET_STREAMS_SEEN).await?,
+                    devices_found: paged(client, o, en::GET_DEVICES_FOUND).await?,
+                    alerts: listed(client.call(get(o, en::GET_ALERTS)).await)?,
+                    health: client.call(get(o, en::GET_HEALTH)).await.or_else(soft)?,
+                });
+            }
+        }
+    }
+    Ok(read)
+}
+
+/// The transport object's ports, endpoints and their statuses.
+async fn read_transport(client: &Client) -> Result<Transport, Error> {
+    let app: OcaMediaTransportApplicationProxy<Client> = client.object(objects::STREAMS);
+    let ports = app.get_ports().await?;
+    let endpoints = app.get_endpoints().await?;
+    let statuses = app
+        .get_endpoint_statuses()
+        .await
+        .map(|m| m.0)
+        .or_else(|e| soft(e).map(Option::unwrap_or_default))?;
+    Ok((ports, endpoints, statuses))
+}
+
+/// A refusal of one member is no value; a lost connection stays an error.
+fn soft<T>(e: Error) -> Result<Option<T>, Error> {
+    match e {
+        Error::Timeout | Error::Closed(_) | Error::TaskEnded => Err(e),
+        _ => Ok(None),
+    }
+}
+
+fn listed<T>(r: Result<Option<Vec<T>>, Error>) -> Result<Vec<T>, Error> {
+    match r {
+        Ok(v) => Ok(v.unwrap_or_default()),
+        Err(e) => soft::<()>(e).map(|_| Vec::new()),
+    }
+}
+
+/// A method with no inputs and one output, decoded as `T`.
+fn get<T: Decode + Encode + Send + 'static>(
+    ono: u32,
+    method: anyway_control_client::model::MethodId,
+) -> Call<Option<T>> {
+    Call::new(ono, method, &(), |n, bytes| {
+        <(T,) as Params>::decode_params(n, bytes).map(|(v,)| Some(v))
+    })
+}
+
+/// Every page of a paged member (start: u32, count: u16 → total: u32, generation: u32,
+/// items), at most [`PAGES_MOST`] pages.
+async fn paged<T: Decode + Encode + Send + 'static>(
+    client: &Client,
+    ono: u32,
+    method: anyway_control_client::model::MethodId,
+) -> Result<Vec<T>, Error> {
+    let mut out: Vec<T> = Vec::new();
+    for _ in 0..PAGES_MOST {
+        let start = out.len() as u32;
+        let call: Call<(u32, u32, Vec<T>)> =
+            Call::new(ono, method, &(start, PAGE_ITEMS), |n, bytes| {
+                <(u32, u32, Vec<T>) as Params>::decode_params(n, bytes)
+            });
+        let (total, _, items) = match client.call(call).await {
+            Ok(page) => page,
+            Err(e) => {
+                soft::<()>(e)?;
+                return Ok(out);
+            }
+        };
+        let got = items.len();
+        out.extend(items);
+        if got == 0 || out.len() as u32 >= total {
+            break;
+        }
+    }
+    Ok(out)
+}

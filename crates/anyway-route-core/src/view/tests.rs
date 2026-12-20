@@ -1,0 +1,852 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! The routing page's cases (`page/tests/view.test.mjs`, "routing, one channel at a time", and
+//! `page/tests/device.test.mjs`, the virtual card's missing ports and redundant sets), each with
+//! the same fixtures and the same expected calls, so that the phone and the page make the same
+//! change for the same pick. Each test names the page test it ports.
+
+use super::*;
+use anyway_control_device::model::OcaStatus as Status;
+use anyway_control_device::model::{OcaMediaStreamEndpointState as EpState, OcaPort};
+
+fn port(dir: OcaIODirection, i: u16, role: &str) -> OcaPort {
+    OcaPort {
+        owner: 4096,
+        id: OcaPortID {
+            direction: dir,
+            index: i,
+        },
+        role: role.to_string(),
+    }
+}
+
+fn out(i: u16) -> OcaPort {
+    port(OcaIODirection::Output, i, &format!("Out {i}"))
+}
+
+fn out_named(i: u16, role: &str) -> OcaPort {
+    port(OcaIODirection::Output, i, role)
+}
+
+fn inp(i: u16) -> OcaPort {
+    port(OcaIODirection::Input, i, &format!("In {i}"))
+}
+
+/// view.test.mjs's PORTS: two outputs (Speakers L and R), two inputs.
+fn ports() -> Vec<OcaPort> {
+    vec![
+        out_named(1, "Speakers L"),
+        out_named(2, "Speakers R"),
+        inp(1),
+        inp(2),
+    ]
+}
+
+fn stereo() -> Vec<(u16, OcaPortID)> {
+    vec![to_output(1, 1), to_output(2, 2)]
+}
+
+/// view.test.mjs's `sub(id, name, map)`.
+fn sub(id: u32, name: &str, map: Vec<(u16, OcaPortID)>) -> OcaMediaStreamEndpoint {
+    let mut e = new_subscription(name, map, 0);
+    e.id_internal = id;
+    e
+}
+
+fn sub_in_set(id: u32, name: &str, map: Vec<(u16, OcaPortID)>, set: u16) -> OcaMediaStreamEndpoint {
+    let mut e = sub(id, name, map);
+    e.redundant_set_id = set;
+    e
+}
+
+/// view.test.mjs's `send(id, name, inputs)`.
+fn send(id: u32, name: &str, inputs: &[u16]) -> OcaMediaStreamEndpoint {
+    let mut e = new_subscription(name, Vec::new(), 0);
+    e.id_internal = id;
+    e.direction = OcaIODirection::Output;
+    e.user_label = name.to_string();
+    e.adaptation_data = Vec::new();
+    e.channel_map = OcaMultiMap(
+        inputs
+            .iter()
+            .enumerate()
+            .map(|(k, &i)| from_input(k as u16 + 1, i))
+            .collect(),
+    );
+    e
+}
+
+/// view.test.mjs's `engine(key, name, more)`: reachable, read, PORTS, no endpoints.
+fn engine(id: &str, name: &str) -> Device {
+    Device {
+        id: id.to_string(),
+        reachable: true,
+        engine: Some(true),
+        name: name.to_string(),
+        ports: Some(ports()),
+        endpoints: Some(Vec::new()),
+        ..Device::default()
+    }
+}
+
+fn with(mut d: Device, endpoints: Vec<OcaMediaStreamEndpoint>) -> Device {
+    d.endpoints = Some(endpoints);
+    d
+}
+
+fn with_ports(mut d: Device, ports: Vec<OcaPort>) -> Device {
+    d.ports = Some(ports);
+    d
+}
+
+/// The page's `ops(plan)`: each call's method and its first argument ("new" for an endpoint
+/// added).
+fn ops(plan: &Plan) -> Vec<(&'static str, String)> {
+    plan.as_ref()
+        .expect("a plan")
+        .iter()
+        .map(|c| match c {
+            Call::SetMap { id, .. } => ("SetEndpointChannelMap", id.to_string()),
+            Call::Add { .. } => ("AddEndpoint", "new".to_string()),
+            Call::Delete { id } => ("DeleteEndpoint", id.to_string()),
+            Call::Start { id } => ("ApplyEndpointCommand", id.to_string()),
+        })
+        .collect()
+}
+
+fn state(id: u32, fine: u8, name: &str) -> StateEntry {
+    StateEntry {
+        endpoint: id,
+        fine,
+        name: name.to_string(),
+        ..StateEntry::default()
+    }
+}
+
+fn err(plan: Plan) -> String {
+    plan.expect_err("an error")
+}
+
+// --- view.test.mjs, "routing, one channel at a time"
+
+/// "a route to an engine with no subscription to the stream adds one, with that channel
+/// alone, turned on"
+#[test]
+fn a_route_to_an_engine_without_the_stream_adds_a_subscription() {
+    let p = with(engine("a", "A"), vec![send(1, "A", &[1, 2])]);
+    let plan = route_plan(&p, "Desk PC", 2, 1, true).unwrap();
+    assert_eq!(plan.len(), 1);
+    let Call::Add { endpoint } = &plan[0] else {
+        panic!("{plan:?}")
+    };
+    assert_eq!(endpoint.direction, OcaIODirection::Input);
+    assert_eq!(endpoint.channel_map.0, vec![to_output(2, 1)]);
+    assert_eq!(
+        parse_adaptation(&endpoint.adaptation_data),
+        Some(Named {
+            name: "Desk PC".into(),
+            destination: String::new()
+        })
+    );
+    // The page's streamAdaptation, byte for byte.
+    assert_eq!(
+        endpoint.adaptation_data,
+        b"anyway-route-stream 1\nname: Desk PC\n".to_vec()
+    );
+}
+
+/// "a route from a stream the engine has already joins its subscription's map"
+#[test]
+fn a_route_from_a_stream_already_had_joins_its_map() {
+    let p = with_ports(
+        with(
+            engine("a", "A"),
+            vec![sub(2, "Desk", vec![to_output(1, 1)])],
+        ),
+        vec![out(1), out(2), out(3)],
+    );
+    assert_eq!(
+        route_plan(&p, "Desk", 2, 3, true).unwrap(),
+        vec![Call::SetMap {
+            id: 2,
+            map: vec![to_output(1, 1), to_output(2, 3)]
+        }]
+    );
+    // A turned-off one is turned on too.
+    let mut off = p.clone();
+    off.states = vec![state(2, 0, "Desk")];
+    assert_eq!(
+        ops(&route_plan(&off, "Desk", 2, 3, true)),
+        vec![
+            ("SetEndpointChannelMap", "2".into()),
+            ("ApplyEndpointCommand", "2".into())
+        ]
+    );
+}
+
+/// "a route to an output another stream plays takes it: the other loses it, and is removed
+/// when that was its last"
+#[test]
+fn a_route_takes_an_output_from_another_stream() {
+    let p = with_ports(
+        with(
+            engine("a", "A"),
+            vec![
+                sub(2, "Old", vec![to_output(1, 1), to_output(2, 2)]),
+                sub(3, "Lone", vec![to_output(1, 3)]),
+            ],
+        ),
+        vec![out(1), out(2), out(3)],
+    );
+    let plan = route_plan(&p, "New", 1, 1, true);
+    // The new route first, so the output is silent no longer than the engine takes.
+    assert_eq!(
+        ops(&plan),
+        vec![
+            ("AddEndpoint", "new".into()),
+            ("SetEndpointChannelMap", "2".into())
+        ]
+    );
+    assert_eq!(
+        plan.unwrap()[1],
+        Call::SetMap {
+            id: 2,
+            map: vec![to_output(2, 2)]
+        }
+    );
+    assert_eq!(
+        ops(&route_plan(&p, "New", 1, 3, true)),
+        vec![
+            ("AddEndpoint", "new".into()),
+            ("DeleteEndpoint", "3".into())
+        ]
+    );
+    // Another channel of the same stream on that output: its own map changes, nothing else.
+    assert_eq!(
+        route_plan(&p, "Old", 2, 1, true).unwrap(),
+        vec![Call::SetMap {
+            id: 2,
+            map: vec![to_output(2, 2), to_output(2, 1)]
+        }]
+    );
+    // Already so: nothing to do.
+    assert_eq!(route_plan(&p, "Old", 1, 1, true).unwrap(), vec![]);
+}
+
+/// "a route turned off takes its entry out, and removes a subscription left with no output"
+#[test]
+fn a_route_turned_off_takes_its_entry_out() {
+    let p = with_ports(
+        with(
+            engine("a", "A"),
+            vec![
+                sub(2, "Desk", stereo()),
+                sub(3, "Lone", vec![to_output(1, 3)]),
+            ],
+        ),
+        vec![out(1), out(2), out(3)],
+    );
+    assert_eq!(
+        route_plan(&p, "Desk", 1, 1, false).unwrap(),
+        vec![Call::SetMap {
+            id: 2,
+            map: vec![to_output(2, 2)]
+        }]
+    );
+    assert_eq!(
+        route_plan(&p, "Lone", 1, 3, false).unwrap(),
+        vec![Call::Delete { id: 3 }]
+    );
+    assert!(err(route_plan(&p, "Desk", 2, 1, false)).contains("not there"));
+}
+
+/// "of two paths, the first is planned for, and a two-path subscription keeps its second path"
+#[test]
+fn of_two_paths_the_first_is_planned_for() {
+    let p = with(
+        engine("a", "A"),
+        vec![
+            sub_in_set(2, "Two", stereo(), 4),
+            sub_in_set(3, "Two", stereo(), 4),
+        ],
+    );
+    assert_eq!(
+        route_plan(&p, "Two", 1, 2, true).unwrap(),
+        vec![Call::SetMap {
+            id: 2,
+            map: vec![to_output(1, 1), to_output(1, 2)]
+        }]
+    );
+}
+
+/// "a two-path subscription is changed and removed by its first path's ID, both paths with it"
+#[test]
+fn a_two_path_subscription_is_removed_by_its_first_path() {
+    let p = with(
+        engine("a", "A"),
+        vec![
+            sub_in_set(2, "Two", vec![to_output(1, 1)], 4),
+            sub_in_set(3, "Two", vec![to_output(1, 1)], 4),
+        ],
+    );
+    assert_eq!(
+        route_plan(&p, "Two", 1, 1, false).unwrap(),
+        vec![Call::Delete { id: 2 }]
+    );
+    assert_eq!(
+        ops(&route_plan(&p, "Other", 1, 1, true)),
+        vec![
+            ("AddEndpoint", "new".into()),
+            ("DeleteEndpoint", "2".into())
+        ]
+    );
+}
+
+/// "an engine not read yet, or being read again, is not planned for"
+#[test]
+fn an_engine_not_read_is_not_planned_for() {
+    let mut p = engine("a", "A");
+    p.endpoints = None;
+    assert!(err(route_plan(&p, "S", 1, 1, true)).contains("not been read yet"));
+    assert!(err(pick_plan(&p, 1, 1, 1)).contains("not been read yet"));
+    let mut stale = with(engine("a", "A"), vec![sub(2, "Old", stereo())]);
+    stale.endpoints_stale = true;
+    assert!(err(route_plan(&stale, "S", 1, 1, true)).contains("being read again"));
+    assert!(err(pick_plan(&stale, 1, 1, 1)).contains("being read again"));
+}
+
+/// "a route the engine would refuse is not tried"
+#[test]
+fn a_route_the_engine_would_refuse_is_not_tried() {
+    let p = engine("a", "A");
+    assert!(err(route_plan(&p, "a\tb", 1, 1, true)).contains("control character"));
+    assert!(err(route_plan(&p, "S", 1, 3, true)).contains("no such output"));
+    assert!(err(route_plan(&p, "S", 0, 1, true)).contains("no such channel"));
+    assert!(err(route_plan(&p, "S", 65, 1, true)).contains("no such channel"));
+    assert!(err(route_plan(&p, "  ", 1, 1, true)).contains("no name"));
+    let long: String = "é".repeat(256);
+    assert!(err(route_plan(&p, &long, 1, 1, true)).contains("longer than 255"));
+    // 255 characters (510 bytes) is still a name.
+    assert!(route_plan(&p, &"é".repeat(255), 1, 1, true).is_ok());
+}
+
+/// "a route leaves subscriptions that play on no output alone: the page cannot tell whose
+/// they are"
+#[test]
+fn a_route_leaves_subscriptions_on_no_output_alone() {
+    let p = with(
+        engine("a", "A"),
+        vec![sub(5, "Stray", vec![]), sub(6, "New", vec![])],
+    );
+    // One to the same stream with no output yet is joined, not doubled.
+    assert_eq!(
+        ops(&route_plan(&p, "New", 1, 1, true)),
+        vec![("SetEndpointChannelMap", "6".into())]
+    );
+    assert_eq!(
+        ops(&route_plan(&p, "Other", 1, 1, true)),
+        vec![("AddEndpoint", "new".into())]
+    );
+}
+
+/// "an input picked for a send's channel replaces the one it carried; one past the last adds a
+/// channel"
+#[test]
+fn an_input_picked_replaces_the_one_carried() {
+    let p = with(engine("a", "A"), vec![send(1, "A", &[1, 2])]);
+    assert_eq!(
+        pick_plan(&p, 1, 2, 1).unwrap(),
+        vec![Call::SetMap {
+            id: 1,
+            map: vec![from_input(1, 1), from_input(2, 1)]
+        }]
+    );
+    assert_eq!(
+        pick_plan(&p, 1, 3, 2).unwrap(),
+        vec![Call::SetMap {
+            id: 1,
+            map: vec![from_input(1, 1), from_input(2, 2), from_input(3, 2)]
+        }]
+    );
+    assert_eq!(pick_plan(&p, 1, 1, 1).unwrap(), vec![]);
+    assert!(err(pick_plan(&p, 1, 4, 1)).contains("no such channel"));
+    assert!(err(pick_plan(&p, 1, 0, 1)).contains("no such channel"));
+    assert!(err(pick_plan(&p, 1, 1, 3)).contains("no such input"));
+    assert!(err(pick_plan(&p, 9, 1, 1)).contains("send is gone"));
+    let full = with(
+        engine("a", "A"),
+        vec![send(1, "A", &[1, 2, 1, 2, 1, 2, 1, 2])],
+    );
+    assert!(err(pick_plan(&full, 1, 9, 1)).contains("at most 8"));
+}
+
+// --- device.test.mjs
+
+/// device.test.mjs's engine: Desk, PORTS (two outputs, inputs Mic, 2, 3), Stage subscribed on
+/// 1 and 2, send Desk on inputs 1 and 2.
+fn desk() -> Device {
+    Device {
+        id: "192.0.2.10:65000".into(),
+        reachable: true,
+        engine: Some(true),
+        name: "Desk".into(),
+        ports: Some(vec![
+            out_named(1, "Speakers L"),
+            out_named(2, "Speakers R"),
+            port(OcaIODirection::Input, 1, "Mic"),
+            inp(2),
+            inp(3),
+        ]),
+        endpoints: Some(vec![
+            sub(2, "Stage", vec![to_output(1, 1), to_output(2, 2)]),
+            send(1, "Desk", &[1, 2]),
+        ]),
+        states: vec![StateEntry {
+            delay_ms: 3.25,
+            ..state(2, 3, "Stage")
+        }],
+        send_states: vec![SendStateEntry {
+            endpoint: 1,
+            fine: 1,
+            name: "Desk".into(),
+            destination: "239.69.1.2:5004".into(),
+            ..SendStateEntry::default()
+        }],
+        ..Device::default()
+    }
+}
+
+/// "a new subscription gets a redundant set of its own, so a second path needs no remake"
+#[test]
+fn a_new_subscription_gets_a_set_of_its_own() {
+    let mut p = desk();
+    p.endpoints = Some(vec![
+        sub_in_set(2, "Stage", vec![to_output(1, 1)], 1),
+        send(1, "Desk", &[1]),
+    ]);
+    assert_eq!(free_set_id(&p), 2);
+    let plan = route_plan(&p, "Other", 1, 2, true).unwrap();
+    let add = plan
+        .iter()
+        .find_map(|c| match c {
+            Call::Add { endpoint } => Some(endpoint),
+            _ => None,
+        })
+        .expect("an AddEndpoint");
+    assert_eq!(add.redundant_set_id, 2);
+    assert_eq!(new_subscription("x", vec![], 0).redundant_set_id, 0);
+}
+
+/// "a route on an output taken away is kept, missing: said in the device view and kept through
+/// an edit" (the virtual card: Stage plays channel 2 on output 3, which the card no longer has)
+#[test]
+fn a_route_on_an_output_taken_away_is_kept() {
+    let mut p = desk();
+    p.endpoints = Some(vec![
+        sub(2, "Stage", vec![to_output(1, 1), to_output(2, 3)]),
+        send(1, "Desk", &[1, 5]),
+    ]);
+    // A route made beside it: the map given leaves output 3 out (the engine refuses a port it
+    // has not), and the engine keeps it.
+    assert_eq!(
+        route_plan(&p, "Stage", 2, 2, true).unwrap(),
+        vec![Call::SetMap {
+            id: 2,
+            map: vec![to_output(1, 1), to_output(2, 2)]
+        }]
+    );
+    // The last route it plays turned off: the subscription stays, for the route kept.
+    assert_eq!(
+        route_plan(&p, "Stage", 1, 1, false).unwrap(),
+        vec![Call::SetMap { id: 2, map: vec![] }]
+    );
+}
+
+/// "a send or subscription with a channel on a port taken away: an edit that would be refused
+/// is said, not sent"
+#[test]
+fn a_send_with_an_input_taken_away_is_said() {
+    let mut p = desk();
+    p.endpoints = Some(vec![
+        sub(2, "Stage", vec![to_output(1, 1), to_output(2, 3)]),
+        send(1, "Desk", &[1, 5]),
+    ]);
+    assert_eq!(
+        err(pick_plan(&p, 1, 1, 2)),
+        "channel 2 takes an input the card no longer has: give it back first, or pick that channel again"
+    );
+    // That channel itself can be picked again: the map given then names inputs it has.
+    assert_eq!(
+        pick_plan(&p, 1, 2, 3).unwrap(),
+        vec![Call::SetMap {
+            id: 1,
+            map: vec![from_input(1, 1), from_input(2, 3)]
+        }]
+    );
+    // Two gone: neither can be picked alone.
+    p.endpoints = Some(vec![send(1, "Desk", &[7, 5])]);
+    assert_eq!(
+        err(pick_plan(&p, 1, 1, 2)),
+        "channel 2 takes an input the card no longer has: give it back first"
+    );
+    p.endpoints = Some(vec![send(1, "Desk", &[7, 5, 6])]);
+    assert_eq!(
+        err(pick_plan(&p, 1, 1, 2)),
+        "channels 2, 3 take inputs the card no longer has: give them back first"
+    );
+}
+
+// --- the phone list (page.mjs buildLists, optionsFor, currentRow)
+
+fn seen(name: &str, destination: &str, channels: u16, host: &str) -> StreamSeenEntry {
+    StreamSeenEntry {
+        name: name.into(),
+        origin: host.into(),
+        host: host.into(),
+        destination: destination.into(),
+        channels,
+        encoding: "L24".into(),
+        sample_rate: 48_000,
+        packet_time_us: 1000,
+        ..StreamSeenEntry::default()
+    }
+}
+
+#[test]
+fn the_phone_list_offers_every_stream_and_shows_what_feeds_each_output() {
+    let mut a = with(
+        engine("192.0.2.1:65000", "A"),
+        vec![sub(2, "Desk", vec![to_output(2, 1)])],
+    );
+    a.streams_seen = vec![
+        seen("Desk", "239.69.0.1:5004", 2, "192.0.2.20"),
+        seen("Kitchen", "239.69.0.2:5004", 1, "192.0.2.21"),
+    ];
+    let b = with(
+        engine("192.0.2.2:65000", "B"),
+        vec![send(1, "B out", &[1, 2])],
+    );
+    let mut b = b;
+    b.send_states = vec![SendStateEntry {
+        endpoint: 1,
+        fine: 1,
+        name: "B out".into(),
+        destination: "239.69.0.3:5004".into(),
+        ..SendStateEntry::default()
+    }];
+    let devices = vec![a, b];
+    let d = detail(&devices, "192.0.2.1:65000").unwrap();
+    assert_eq!(d.row.kind, DeviceKind::Engine);
+    assert_eq!(
+        d.outputs
+            .iter()
+            .map(|o| o.label.as_str())
+            .collect::<Vec<_>>(),
+        ["Speakers L", "Speakers R"]
+    );
+    // The page's order: the streams engine B sends (an engine first), then those from other
+    // addresses, by name.
+    let groups: Vec<Vec<&str>> = d.outputs[0]
+        .groups
+        .iter()
+        .map(|g| g.options.iter().map(|o| o.label.as_str()).collect())
+        .collect();
+    assert_eq!(
+        groups,
+        vec![
+            vec!["B out 1", "B out 2"],
+            vec!["Desk 1", "Desk 2"],
+            vec!["Kitchen 1"]
+        ]
+    );
+    assert_eq!(
+        d.outputs[0].current,
+        Some(FeedOption {
+            stream: stream_key("Desk", "239.69.0.1:5004"),
+            channel: 2,
+            label: "Desk 2".into()
+        })
+    );
+    assert_eq!(d.outputs[1].current, None);
+    // The send picks: one per channel of each send, over the engine's inputs.
+    let b = detail(&devices, "192.0.2.2:65000").unwrap();
+    assert_eq!(
+        b.sends,
+        vec![
+            SendPick {
+                send: 1,
+                send_name: "B out".into(),
+                channel: 1,
+                current: Some(1),
+                inputs: vec![1, 2]
+            },
+            SendPick {
+                send: 1,
+                send_name: "B out".into(),
+                channel: 2,
+                current: Some(2),
+                inputs: vec![1, 2]
+            }
+        ]
+    );
+}
+
+#[test]
+fn a_stream_no_engine_sees_is_offered_and_shown_as_feeding() {
+    // view.test.mjs: a subscription to a stream no engine sees is listed under "Not seen".
+    let a = with(
+        engine("192.0.2.1:65000", "A"),
+        vec![sub(2, "Gone", vec![to_output(3, 2)])],
+    );
+    let devices = vec![a];
+    let d = detail(&devices, "192.0.2.1:65000").unwrap();
+    let g = &d.outputs[1].groups;
+    assert_eq!(g.len(), 1);
+    // Its channels run to the highest one played.
+    assert_eq!(
+        g[0].options
+            .iter()
+            .map(|o| o.label.as_str())
+            .collect::<Vec<_>>(),
+        ["Gone 1", "Gone 2", "Gone 3"]
+    );
+    assert_eq!(d.outputs[1].current.as_ref().unwrap().label, "Gone 3");
+}
+
+#[test]
+fn of_two_streams_of_one_name_the_one_its_description_names_is_shown() {
+    let mut e = sub(2, "Twin", vec![to_output(1, 1)]);
+    e.adaptation_data = adaptation::write(&Adaptation {
+        name: "Twin".into(),
+        identity: None,
+        sdp: Some(
+            "v=0\r\no=- 1 1 IN IP4 192.0.2.30\r\ns=Twin\r\nc=IN IP4 239.69.0.9/32\r\nt=0 0\r\nm=audio 5004 RTP/AVP 96\r\n".into(),
+        ),
+    });
+    let mut a = with(engine("192.0.2.1:65000", "A"), vec![e]);
+    a.streams_seen = vec![
+        seen("Twin", "239.69.0.8:5004", 2, "192.0.2.31"),
+        seen("Twin", "239.69.0.9:5004", 2, "192.0.2.30"),
+    ];
+    let devices = vec![a];
+    let d = detail(&devices, "192.0.2.1:65000").unwrap();
+    assert_eq!(
+        d.outputs[0].current.as_ref().unwrap().stream,
+        stream_key("Twin", "239.69.0.9:5004")
+    );
+}
+
+#[test]
+fn a_pick_on_the_phone_list_is_the_page_s_route_plan() {
+    // Picking a stream's channel for an output: routePlan(on); picking "—": routePlan(off) of
+    // what fed it. The phone's set_feed takes the same path (control.rs), from the same names.
+    let a = with(
+        engine("192.0.2.1:65000", "A"),
+        vec![sub(2, "Desk", stereo())],
+    );
+    assert_eq!(
+        route_plan(&a, "Desk", 2, 1, true).unwrap(),
+        vec![Call::SetMap {
+            id: 2,
+            map: vec![to_output(2, 2), to_output(2, 1)]
+        }]
+    );
+    assert_eq!(
+        route_plan(&a, "Desk", 2, 2, false).unwrap(),
+        vec![Call::SetMap {
+            id: 2,
+            map: vec![to_output(1, 1)]
+        }]
+    );
+}
+
+// --- the rows
+
+#[test]
+fn rows_say_kind_health_clock_and_reachability() {
+    let mut a = engine("192.0.2.1:65000", "A");
+    a.clock = Some(DeviceClockEntry {
+        clock: anyway_control_face::wire::ClockEntry {
+            role: clock_role::FOLLOWING,
+            locked: true,
+            ..Default::default()
+        },
+        priority1: 250,
+        ..Default::default()
+    });
+    let mut b = engine("192.0.2.2:65000", "B");
+    b.alerts = vec![AlertEntry {
+        level: 1,
+        text: "silence".into(),
+        ..Default::default()
+    }];
+    b.devices_found = vec![
+        FoundDeviceEntry {
+            name: "AVIO 1".into(),
+            address: "192.0.2.40".into(),
+            caps: 1 << caps::DANTE_FOUND,
+            ..Default::default()
+        },
+        FoundDeviceEntry {
+            name: "Amp".into(),
+            address: "192.0.2.41:65000".into(),
+            ..Default::default()
+        },
+    ];
+    let amp = Device {
+        id: "192.0.2.41:65000".into(),
+        reachable: true,
+        engine: Some(false),
+        name: "Amp".into(),
+        ..Device::default()
+    };
+    let gone = Device {
+        id: "192.0.2.42:65000".into(),
+        found_name: "Far".into(),
+        ..Device::default()
+    };
+    let devices = vec![a, b, amp, gone];
+    let rows = rows(&devices);
+    let r = |name: &str| rows.iter().find(|r| r.name == name).unwrap().clone();
+    assert_eq!(rows.len(), 5);
+    assert_eq!(r("A").health, Health::Fine);
+    assert_eq!(
+        (r("A").clock_role.as_str(), r("A").clock_state.as_str()),
+        ("Auto", "Follower")
+    );
+    assert_eq!(r("B").health, Health::Attention);
+    assert_eq!(r("AVIO 1").kind, DeviceKind::Dante);
+    assert_eq!(r("AVIO 1").id, "dante:192.0.2.40");
+    assert_eq!(r("Amp").kind, DeviceKind::Aes70);
+    assert_eq!(r("Far").health, Health::Unknown);
+    assert!(!r("Far").reachable);
+    assert_eq!(
+        aes70_found(&devices),
+        vec![("192.0.2.41:65000".into(), "Amp".into())]
+    );
+    // A Dante device's detail has no pickers.
+    let d = detail(&devices, "dante:192.0.2.40").unwrap();
+    assert!(d.outputs.is_empty() && d.sends.is_empty());
+    assert_eq!(detail(&devices, "nothing"), None);
+    // An unreachable engine's detail has no pickers either.
+    let mut off = devices.clone();
+    off[0].reachable = false;
+    assert!(detail(&off, "192.0.2.1:65000").unwrap().outputs.is_empty());
+}
+
+#[test]
+fn names_from_the_network_come_through_as_they_are() {
+    let long = "名".repeat(300);
+    let devices = vec![
+        engine("192.0.2.1:65000", &long),
+        engine("192.0.2.2:65000", ""),
+    ];
+    let rows = rows(&devices);
+    assert!(rows.iter().any(|r| r.name == long));
+    // An empty name: the address, so the row is never blank (the app shows "(no name)" only
+    // for an empty one).
+    assert!(rows.iter().any(|r| r.name == "192.0.2.2:65000"));
+}
+
+#[test]
+fn statuses_say_on_when_no_state_is_read() {
+    let mut p = with(engine("a", "A"), vec![sub(2, "Desk", stereo())]);
+    p.statuses = vec![(
+        2,
+        OcaMediaStreamEndpointStatus {
+            state: EpState::NotReady,
+            error_code: 0,
+        },
+    )];
+    assert!(!subscriptions_of(&p)[0].on);
+    assert_eq!(
+        ops(&route_plan(&p, "Desk", 1, 2, true)),
+        vec![
+            ("SetEndpointChannelMap", "2".into()),
+            ("ApplyEndpointCommand", "2".into())
+        ]
+    );
+}
+
+#[test]
+fn adaptation_is_read_as_the_page_reads_it() {
+    assert_eq!(
+        parse_adaptation(b"cielo-stream 1\nname: Old\n")
+            .unwrap()
+            .name,
+        "Old"
+    );
+    assert_eq!(parse_adaptation(b"anyway-route-send 1\nname: S\n"), None);
+    assert_eq!(parse_adaptation(&[0xff]), None);
+    let with_sdp = b"anyway-route-stream 1\nname: S\n\nv=0\r\nc=IN IP4 239.1.2.3/32\r\nm=audio 5004 RTP/AVP 96\r\nc=IN IP4 239.1.2.4\r\n";
+    assert_eq!(
+        parse_adaptation(with_sdp).unwrap().destination,
+        "239.1.2.4:5004"
+    );
+}
+
+#[test]
+fn refusals_are_said_as_the_page_says_them() {
+    assert_eq!(
+        refusal_text(Status::Locked),
+        "the engine's patch is pinned, or another controller has locked it"
+    );
+    assert_eq!(
+        refusal_text(Status::BufferOverflow),
+        "the engine has no room for another subscription"
+    );
+}
+
+#[test]
+fn fine_states_are_said_as_the_page_says_them() {
+    use crate::resolve::Fine;
+    // page.mjs FINE_WORDS, by fine number.
+    let page = [
+        (Fine::Disabled, "turned off"),
+        (Fine::Missing, "the stream is not seen on the network"),
+        (Fine::Found, "the stream is found, not playing yet"),
+        (Fine::Receiving, "playing"),
+        (Fine::Conflict, "two sources on the network carry its name"),
+        (Fine::FormatMismatch, "its format cannot be played here"),
+        (Fine::NoOutputDevice, "this computer has no sound device"),
+        (Fine::NoOutputs, "no outputs are given to it"),
+    ];
+    for (f, words) in page {
+        assert_eq!(fine_text(f), words);
+    }
+}
+
+#[test]
+fn a_feed_pick_is_route_plan_on_and_nothing_is_route_plan_off_of_what_fed_it() {
+    let a = with(
+        engine("192.0.2.1:65000", "A"),
+        vec![sub(2, "Desk", stereo())],
+    );
+    let devices = vec![a.clone()];
+    let d = detail(&devices, "192.0.2.1:65000").unwrap();
+    let current = d.outputs[0].current.clone().unwrap();
+    // Nothing on output 1: Desk's channel 1 comes off it.
+    assert_eq!(
+        feed_plan(&devices, &a, 1, None).unwrap().unwrap(),
+        vec![Call::SetMap {
+            id: 2,
+            map: vec![to_output(2, 2)]
+        }]
+    );
+    // What feeds it already: nothing to do.
+    assert_eq!(
+        feed_plan(&devices, &a, 1, Some(&current)).unwrap().unwrap(),
+        vec![]
+    );
+    // An output nothing feeds, set to nothing: nothing to do.
+    let b = with(engine("192.0.2.1:65000", "A"), vec![]);
+    assert_eq!(
+        feed_plan(std::slice::from_ref(&b), &b, 1, None)
+            .unwrap()
+            .unwrap(),
+        vec![]
+    );
+    // Not an engine of the list given.
+    assert!(feed_plan(&[], &a, 1, None).is_none());
+}

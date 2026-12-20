@@ -218,6 +218,8 @@ jobs:
           --skip a_second_path_refused_at_join_is_tried_again_until_it_is_taken
           --skip the_second_path_alone_plays_when_the_first_cannot_be_joined
           --skip a_second_path_announced_at_a_new_group_is_followed_and_stored
+          --skip a_stream_announced_is_listed_played_counted_exported_and_stopped
+          --skip listening_to_a_stream_that_names_ptp_opens_no_ptp_socket
 
   # Not a required check: a Windows build is new and not yet held to the
   # bar of the other two. The macOS job's list is skipped here too, except
@@ -279,6 +281,8 @@ jobs:
           --skip a_gap_of_1_3_s_is_one_line
           --skip a_gap_of_3_s_is_one_line_until_it_stopped_receiving
           --skip a_sender_restart_is_one_line_saying_so
+          --skip a_stream_announced_is_listed_played_counted_exported_and_stopped
+          --skip listening_to_a_stream_that_names_ptp_opens_no_ptp_socket
 
   # A cargo-fuzz target for the patch file's parser (fuzz/README.md), built
   # and run 60 s on the seed corpus. Nightly Rust and cargo-fuzz are installed
