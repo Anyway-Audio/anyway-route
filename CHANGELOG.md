@@ -16,8 +16,15 @@ listed at its end.
   is served over RTSP and HTTP by Anyway Stream's describe server, on the engine's interface
   at a free port. SAP is heard only when it repeats (every 30 s once a send's first burst is
   over), so another engine subscribing later waited up to 30 s; multicast DNS is asked, and
-  another Anyway Route engine or a RAVENNA device finds the send within about a second. A send
-  that cannot be listed is still announced over SAP, and the engine says why once.
+  another Anyway Route engine or a RAVENNA device finds the send within about a second. The
+  description served is the text SAP announces, served again at each new version (a new
+  grandmaster, its time traceable or no longer). The listing is on the engine's own multicast
+  DNS responder, the AES70 announcements' (one responder per engine). A send that cannot be
+  listed is still announced over SAP, and the engine says why once; on every interface
+  (`--interface 0.0.0.0`) sends are not listed, and that is said.
+- **Changed: `--no-announce` keeps the engine off multicast DNS altogether**: besides DNS-SD and
+  NMOS, its sends are not listed, and streams are looked for over SAP only (no RAVENNA
+  sessions), so UDP 5353 is not opened.
 - **A subscription with no description says `missing: not announced yet; still looking`**
   while no stream of its name is announced, in place of a bare `missing`. It keeps looking for
   as long as it is enabled, and joins the first sighting, however late.

@@ -15,7 +15,8 @@
 //! has announced. A `Withdraw` for a send with neither is nothing.
 //!
 //! On a send thread, Anyway Route's own code allocates nothing, takes no lock and prints nothing,
-//! except at a caught panic. Paradiso 0.1.0-alpha.4's `SendSession::send_next`, which it calls,
+//! except at a caught panic, and a try-lock (it never waits) when the session announces a new
+//! version, to copy the announced text for the RAVENNA listing into room made at the open. Paradiso 0.1.0-alpha.4's `SendSession::send_next`, which it calls,
 //! does: it builds each SAP announcement in a new buffer (at 1, 2, 4, 8 and 16 s, then every
 //! 30 s), locks the PTP service once a second on a send timed by PTP (`status()`, for the
 //! grandmaster) and builds a new description when the grandmaster changes, reads the system's
@@ -78,7 +79,8 @@ pub trait SendPath: Send {
 }
 
 /// What a send thread and the engine share. The thread writes the counters after each packet;
-/// Anyway Route's side of it locks nothing but at a panic.
+/// Anyway Route's side of it locks nothing but at a panic, and the announced description when
+/// it changes (`announced_text`, a try-lock that never waits).
 #[derive(Default)]
 struct Shared {
     stop: AtomicBool,
@@ -90,6 +92,41 @@ struct Shared {
     gaps: AtomicU64,
     grandmaster_changes: AtomicU64,
     died: Mutex<Option<String>>,
+    /// The description as the session announces it over SAP (`SendSession::description`),
+    /// copied by the send thread when it changes into room made at the open: what the RAVENNA
+    /// listing serves. Bumped in `announced_texts` after each copy.
+    announced_text: Mutex<String>,
+    announced_texts: AtomicU64,
+}
+
+impl Shared {
+    /// Room for the announced text and later versions of it: twice its length, at least 4 KiB
+    /// (as Anyway Stream's describe server makes).
+    fn with_announced(text: &str) -> Shared {
+        let mut room = String::with_capacity((text.len() * 2).max(4096));
+        room.push_str(text);
+        Shared {
+            announced_text: Mutex::new(room),
+            ..Shared::default()
+        }
+    }
+
+    /// On the send thread: copies the session's announced text, without allocating (a text
+    /// longer than the room is not taken) and without waiting. False if the engine thread held
+    /// it this moment: try again.
+    fn offer_announced(&self, text: &str) -> bool {
+        let mut room = match self.announced_text.try_lock() {
+            Ok(room) => room,
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return false,
+        };
+        if text.len() <= room.capacity() {
+            room.clear();
+            room.push_str(text);
+            self.announced_texts.fetch_add(1, Ordering::Release);
+        }
+        true
+    }
 }
 
 /// What a send thread hands back when it ends: its session, to be withdrawn or parked.
@@ -105,6 +142,8 @@ struct Running {
     stream: StreamInfo,
     sdp: String,
     grandmaster_changes: u64,
+    /// The `Shared::announced_texts` the listing last served.
+    announced_texts: u64,
     ptp: Option<Arc<PtpService>>,
     /// The session this one replaces, parked with its announcement up, until this one has
     /// announced itself.
@@ -139,6 +178,8 @@ pub(crate) fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
 /// `died`); then hands the session back.
 fn run(mut session: SendSession, mut feed: Box<dyn SendFeed>, shared: Arc<Shared>) -> Ended {
     promote_current_thread(1_000_000, 100_000);
+    // The announced text changed and is not copied yet.
+    let mut text_owed = false;
     while !shared.stop.load(Ordering::Relaxed) {
         let sent = catch_unwind(AssertUnwindSafe(|| session.send_next(&mut *feed)));
         match sent {
@@ -151,6 +192,12 @@ fn run(mut session: SendSession, mut feed: Box<dyn SendFeed>, shared: Arc<Shared
                 }
                 if sent.grandmaster_changed {
                     shared.grandmaster_changes.fetch_add(1, Ordering::Relaxed);
+                    // A new version announced (a new grandmaster, or its time traceable or no
+                    // longer): what the listing serves follows it.
+                    text_owed = true;
+                }
+                if text_owed {
+                    text_owed = !shared.offer_announced(session.description());
                 }
                 // A packet that was not a resync is followed in send_next by its first
                 // announcement, when one is due.
@@ -301,7 +348,10 @@ impl SendPath for SessionSends {
             .map_err(|e| e.to_string())?;
         let stream = session.stream().clone();
         let sdp = stream.to_sdp();
-        let shared = Arc::new(Shared::default());
+        // The text SAP announces, which the listing serves: the session's own rendering (with
+        // `ts-refclk`, `ptp=...:traceable` when it is, and the version it announces).
+        let announced = session.description().to_string();
+        let shared = Arc::new(Shared::with_announced(&announced));
         let thread = {
             let shared = shared.clone();
             std::thread::Builder::new()
@@ -310,7 +360,7 @@ impl SendPath for SessionSends {
                 .map_err(|e| format!("the send thread could not start: {e}"))?
         };
         if let Some(listing) = self.listing.as_mut() {
-            listing.list(spec.id, stream.session_id, &stream.name, &sdp);
+            listing.list(spec.id, stream.session_id, &stream.name, &announced);
         }
         // The parked one is held until the new session has announced itself (see settle).
         let predecessor = self.parked.remove(&spec.id);
@@ -323,6 +373,7 @@ impl SendPath for SessionSends {
                 stream,
                 sdp,
                 grandmaster_changes: 0,
+                announced_texts: 0,
                 ptp,
                 predecessor,
             },
@@ -384,9 +435,19 @@ impl SendPath for SessionSends {
                 let grandmaster = r.ptp.as_ref().and_then(|p| p.status().grandmaster());
                 if grandmaster.is_some_and(|g| r.stream.follow_grandmaster(g)) {
                     r.sdp = r.stream.to_sdp();
-                    if let Some(listing) = self.listing.as_mut() {
-                        listing.update(*id, &r.sdp);
-                    }
+                }
+            }
+            // The listing serves what SAP announces, re-served at each new version.
+            let texts = s.announced_texts.load(Ordering::Acquire);
+            if texts != r.announced_texts {
+                r.announced_texts = texts;
+                if let Some(listing) = self.listing.as_mut() {
+                    let text = s
+                        .announced_text
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clone();
+                    listing.update(*id, &text);
                 }
             }
             reports.push((
@@ -1020,6 +1081,33 @@ mod tests {
         sends.set_listing(Listing::start_with(interface, mdns).expect("the describe server"));
         assert!(sends.check_source(true).opened);
         let browser = RavennaBrowser::start_for_test(network).expect("a RAVENNA browser");
+        // What SAP announces, to compare the listing's description with.
+        let sap_socket = net::open_receiver(
+            anyway_stream::proto::sap::MULTICAST,
+            anyway_stream::proto::sap::PORT,
+            interface,
+            true,
+        )
+        .expect("a member of SAP's group on loopback");
+        sap_socket
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let announced = |name: &str| -> String {
+            let began = Instant::now();
+            let mut buf = [0u8; 4096];
+            loop {
+                assert!(began.elapsed() < DEADLINE, "{name} not announced over SAP");
+                let Ok(n) = sap_socket.recv(&mut buf) else {
+                    continue;
+                };
+                let Ok(p) = anyway_stream::proto::sap::SapPacket::parse(&buf[..n]) else {
+                    continue;
+                };
+                if !p.deletion && p.payload.contains(&format!("s={name}\r\n")) {
+                    return p.payload.to_string();
+                }
+            }
+        };
 
         let next = |what: &str| -> RavennaEvent {
             let began = Instant::now();
@@ -1038,12 +1126,14 @@ mod tests {
         let s = spec(1, 4_000_031, 31, 1);
         sends.open(&s, None).unwrap();
         assert!(sends.is_listed(1));
-        let sdp = until_sent(&mut sends, 1).sdp.expect("a description");
+        until_sent(&mut sends, 1);
+        let sap_text = announced(&s.name);
         let RavennaEvent::Added(found) = next("listed") else {
             panic!("not listed first");
         };
         assert_eq!(found.name, s.name);
-        assert_eq!(found.sdp, sdp);
+        // Served as SAP announces it, byte for byte.
+        assert_eq!(found.sdp, sap_text);
         assert_eq!(found.streams.len(), 1);
         assert_eq!(found.streams[0].session_id, s.session_id);
         assert!(sends.take_lines().is_empty());
@@ -1062,11 +1152,11 @@ mod tests {
                 .any(|e| matches!(e, RavennaEvent::Removed { name, .. } if *name == s.name)),
             "{seen:?}"
         );
-        assert!(
-            seen.iter()
-                .any(|e| matches!(e, RavennaEvent::Added(x) if x.name == renamed.name)),
-            "{seen:?}"
-        );
+        let relisted = seen.iter().find_map(|e| match e {
+            RavennaEvent::Added(x) if x.name == renamed.name => Some(x.sdp.clone()),
+            _ => None,
+        });
+        assert_eq!(relisted, Some(announced(&renamed.name)), "{seen:?}");
 
         sends.close(1, Close::Withdraw);
         assert!(!sends.is_listed(1));
@@ -1074,5 +1164,30 @@ mod tests {
             RavennaEvent::Removed { name, .. } => assert_eq!(name, renamed.name),
             other => panic!("not unlisted: {other:?}"),
         }
+    }
+
+    /// The send thread's copy of the announced text: taken when the engine thread does not hold
+    /// it (and counted), refused without waiting when it does, and never grown past its room.
+    #[test]
+    fn the_announced_text_is_copied_without_waiting_or_growing() {
+        let shared = Shared::with_announced("v=0\r\n");
+        let room = shared.announced_text.lock().unwrap().capacity();
+        assert!(shared.offer_announced("v=0\r\ns=new\r\n"));
+        assert_eq!(shared.announced_texts.load(Ordering::Acquire), 1);
+        assert_eq!(*shared.announced_text.lock().unwrap(), "v=0\r\ns=new\r\n");
+        {
+            let _held = shared.announced_text.lock().unwrap();
+            assert!(
+                !shared.offer_announced("v=0\r\ns=later\r\n"),
+                "it waits for nothing"
+            );
+        }
+        assert!(shared.offer_announced(&"x".repeat(room + 1)));
+        assert_eq!(
+            shared.announced_texts.load(Ordering::Acquire),
+            1,
+            "too long: not taken"
+        );
+        assert_eq!(shared.announced_text.lock().unwrap().capacity(), room);
     }
 }

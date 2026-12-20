@@ -173,3 +173,48 @@ impl Drop for Listing {
         self.unlist_all();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    use anyway_dns::driver::TestNetwork;
+
+    use super::*;
+
+    fn get(at: SocketAddrV4, path: &str) -> String {
+        let mut c = TcpStream::connect(at).unwrap();
+        write!(c, "GET {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        c.read_to_string(&mut answer).unwrap();
+        answer
+    }
+
+    /// A new version of a send's description is served from then on.
+    #[test]
+    fn a_new_description_is_served_at_once() {
+        let Some(interface) = crate::discover::loopback() else {
+            return;
+        };
+        let network = TestNetwork {
+            group: Ipv4Addr::new(239, 255, 83, 48),
+            port: 40_000 + ((std::process::id() + 7) % 20_000) as u16,
+        };
+        let mdns = Mdns::start_for_test(MdnsConfig::default(), network)
+            .expect("multicast DNS on loopback");
+        let mut listing = Listing::start_with(interface, mdns).unwrap();
+        let first = "v=0\r\no=- 41 1 IN IP4 127.0.0.1\r\ns=Desk\r\nt=0 0\r\n";
+        let second = "v=0\r\no=- 41 2 IN IP4 127.0.0.1\r\ns=Desk\r\nt=0 0\r\na=ts-refclk:ptp=IEEE1588-2008:traceable\r\n";
+        listing.list(1, 41, "Desk", first);
+        assert!(get(listing.server_address(), "/sdp/41.sdp").ends_with(first));
+        listing.update(1, second);
+        assert!(get(listing.server_address(), "/sdp/41.sdp").ends_with(second));
+        // Listed again under the same session and name: replaced in place, not added twice.
+        listing.list(1, 41, "Desk", first);
+        assert!(get(listing.server_address(), "/sdp/41.sdp").ends_with(first));
+        assert!(listing.take_lines().is_empty());
+        listing.unlist(1);
+        assert!(get(listing.server_address(), "/sdp/41.sdp").starts_with("HTTP/1.1 404"));
+    }
+}

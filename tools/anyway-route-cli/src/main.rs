@@ -266,7 +266,9 @@ struct Run {
     #[arg(long, requires = "nmos")]
     nmos_dev: bool,
     /// Do not announce the engine by DNS-SD (multicast DNS), nor browse for the other AES70
-    /// devices on the network (nor, with --nmos, for NMOS registries)
+    /// devices on the network (nor, with --nmos, for NMOS registries); its sends are not listed
+    /// the RAVENNA way, and streams are looked for over SAP only (no RAVENNA sessions): nothing
+    /// is sent to, or heard on, multicast DNS
     #[arg(long)]
     no_announce: bool,
     /// The engine's name, for a new patch [default: the computer's name, as the default send's]
@@ -1281,6 +1283,38 @@ fn page_url(web: Option<SocketAddr>) -> String {
 
 /// The device core's TXT keys of this engine: its device ID and capability bits as
 /// GetDeviceInfo gives them, its state bits, and its firmware version (`major.minor.build`).
+/// The listing of the sends the RAVENNA way, or why there is none (a line to say once). None
+/// with `--no-announce`, which announces nothing on multicast DNS. On `shared`, the engine's own
+/// multicast DNS; on loopback, which that one leaves out, on one of its own on loopback only.
+/// None on every interface (`--interface 0.0.0.0`): the describe server listens on one address,
+/// and a listing on every interface would point at it from interfaces it does not serve.
+fn listing_for(
+    no_announce: bool,
+    address: Ipv4Addr,
+    shared: Option<nmos::Mdns>,
+) -> Result<anyway_route::listing::Listing, String> {
+    use anyway_route::listing::Listing;
+    const SAP_ONLY: &str = "sends are announced over SAP only, not listed the RAVENNA way";
+    if no_announce {
+        return Err(format!("{SAP_ONLY} (--no-announce)"));
+    }
+    if address.is_unspecified() {
+        return Err(format!(
+            "{SAP_ONLY}: the engine is on every interface (--interface 0.0.0.0), and a description \
+             is served from one address; give the interface to list them"
+        ));
+    }
+    let listing = if address.is_loopback() {
+        Listing::start(address)
+    } else {
+        match shared {
+            Some(mdns) => Listing::start_with(address, mdns),
+            None => return Err(format!("{SAP_ONLY}: multicast DNS did not start")),
+        }
+    };
+    listing.map_err(|e| format!("{SAP_ONLY}: {e}"))
+}
+
 fn anyway_keys(core: &anyway_route::core::core::Core) -> dnssd::AnywayKeys {
     let identity = core.identity();
     dnssd::AnywayKeys::new(
@@ -2278,14 +2312,12 @@ fn session(
         let mut sends = SessionSends::new(address, source_open);
         sends.set_domain(run.domain);
         // Each send is listed the RAVENNA way too, so that a receiver that asks finds it at once,
-        // not at its next SAP announcement (up to 30 s on).
-        match anyway_route::listing::Listing::start(address) {
+        // not at its next SAP announcement (up to 30 s on). On the engine's own multicast DNS
+        // (the AES70 announcements'), so one responder runs, as for NMOS.
+        let shared = dnssd.as_ref().map(|d| d.engine.mdns().clone());
+        match listing_for(run.no_announce, address, shared) {
             Ok(listing) => sends.set_listing(listing),
-            Err(e) => lock(&core).say(
-                clock.now().1,
-                0,
-                format!("sends are announced over SAP only, not listed the RAVENNA way: {e}"),
-            ),
+            Err(why) => lock(&core).say(clock.now().1, 0, why),
         }
         let mut runner = Runner::new(address, sink_open);
         runner.set_domain(run.domain);
@@ -2308,7 +2340,9 @@ fn session(
             EngineOptions {
                 interface: address,
                 lookup: run.lookup(),
-                discovery: None,
+                // --no-announce: nothing on multicast DNS, so SAP alone (no RAVENNA browse).
+                discovery: (run.no_announce && matches!(run.lookup(), Lookup::Multicast))
+                    .then(anyway_route::discover::SapOnly::starter),
                 tick_ms: 50,
                 clock,
                 sends: run.send_rules(),
@@ -2441,6 +2475,27 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sends_are_listed_only_when_announcing_and_on_one_address() {
+        let no = listing_for(true, Ipv4Addr::LOCALHOST, None).err().unwrap();
+        assert_eq!(
+            no,
+            "sends are announced over SAP only, not listed the RAVENNA way (--no-announce)"
+        );
+        let every = listing_for(false, Ipv4Addr::UNSPECIFIED, None)
+            .err()
+            .unwrap();
+        assert!(
+            every.contains("every interface (--interface 0.0.0.0)"),
+            "{every}"
+        );
+        // A real interface with no engine multicast DNS: none started for the listing alone.
+        let none = listing_for(false, Ipv4Addr::new(192, 0, 2, 1), None)
+            .err()
+            .unwrap();
+        assert!(none.ends_with("multicast DNS did not start"), "{none}");
+    }
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
         Cli::try_parse_from(std::iter::once("anyway-route").chain(args.iter().copied()))
