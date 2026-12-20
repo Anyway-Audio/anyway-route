@@ -839,6 +839,11 @@ pub const REOPEN_WAIT: std::time::Duration = std::time::Duration::from_millis(50
 /// send to leave Opening, at most [`REOPEN_WAIT`]. A send that cannot open (disabled, no
 /// network, no clock) is not Opening, and is not waited for. A scheduled activation waits the
 /// same way, so `/active` and the transport file change together.
+///
+/// The caller holds the NMOS node's lock throughout (the listener and the refresh both do), so
+/// other NMOS requests queue behind the wait: bounded by [`REOPEN_WAIT`]. A send held Opening
+/// while the engine waits out a lost lock (`open_waits`) costs the full wait and gains nothing;
+/// the answer is still right.
 fn wait_reopened(core: &Shared, id: Uuid, face: &CoreFace) {
     let until = std::time::Instant::now() + REOPEN_WAIT;
     loop {
