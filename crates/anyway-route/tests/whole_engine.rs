@@ -129,6 +129,10 @@ struct Sender {
     drops: Arc<AtomicU64>,
     /// Restart after this many ms without sending (0 = none asked).
     restart_ms: Arc<AtomicU64>,
+    /// Packets the sender itself could not send on time or at all: resyncs (its thread
+    /// stalled, as on a loaded test machine) and sends the system refused (macOS loopback
+    /// answers a burst with ENOBUFS). The engine counts those as lost too.
+    troubled: Arc<AtomicU64>,
 }
 
 impl Sender {
@@ -140,6 +144,8 @@ impl Sender {
         let to_drop = drops.clone();
         let restart_ms = Arc::new(AtomicU64::new(0));
         let to_restart = restart_ms.clone();
+        let troubled = Arc::new(AtomicU64::new(0));
+        let to_trouble = troubled.clone();
         let mut config = SendConfig::new(name, 2);
         config.destination = Some(group);
         config.port = port;
@@ -164,7 +170,10 @@ impl Sender {
                     std::thread::sleep(Duration::from_millis(pause));
                     session = open(config.clone());
                 }
-                session.send_next(&mut tone);
+                let sent = session.send_next(&mut tone);
+                if sent.resynced || sent.failed {
+                    to_trouble.fetch_add(1, Ordering::Relaxed);
+                }
             }
         });
         let stream = rx.recv().expect("the sender started");
@@ -174,6 +183,7 @@ impl Sender {
             stream,
             drops,
             restart_ms,
+            troubled,
         }
     }
 
@@ -2091,6 +2101,8 @@ struct Outcome {
     /// Lost packets, late packets, gaps played and resyncs, read over AES70.
     over_aes70: Vec<u64>,
     trouble_unix_ms: u64,
+    /// Resyncs and refused sends of the sender (see Sender::troubled) over the whole run.
+    sender_troubled: u64,
 }
 
 /// How long after `done` holds the engine is watched for a line more: a dropout's line is said
@@ -2135,6 +2147,7 @@ fn after(
         counted,
         over_aes70: engine.over_aes70.clone(),
         trouble_unix_ms,
+        sender_troubled: sender.troubled.load(Ordering::Relaxed),
     })
 }
 
@@ -2232,23 +2245,40 @@ fn a_known_loss_is_said_exactly_in_the_history_and_by_the_counter_set() {
     let Some(out) = lose_packets("known loss", group, 5150, 300, true) else {
         return;
     };
+    // Exactly the 300 packets dropped, unless the sender itself stalled or was refused a send
+    // during the run (a loaded macOS runner once lost 123 more next to the gap): those are lost
+    // on the loopback too, and the engine rightly counts them. The history line, the counters
+    // and AES70 must then still say one and the same loss, no less than 300 and no more than
+    // the sender's trouble explains.
+    let lost = out.counted.since_start.lost;
+    assert!(
+        (300..=300 + out.sender_troubled).contains(&lost),
+        "lost {lost}, the sender troubled {}: {:?}",
+        out.sender_troubled,
+        out.said
+    );
     let line = assert_one_line(
         &out,
-        300..=300,
-        "dropout: {len} without audio from {at}, 300 packets lost",
+        lost..=lost,
+        &format!("dropout: {{len}} without audio from {{at}}, {lost} packets lost"),
     );
-    assert_eq!(
-        out.said[0],
-        format!(
-            "dropout: 300 ms without audio from {}, 300 packets lost",
-            line.at
-        )
-    );
-    assert_eq!(out.counted.since_start.lost, 300, "{:?}", out.counted);
-    assert_eq!(out.counted.since_receiving.lost, 300, "{:?}", out.counted);
+    if lost == 300 {
+        assert_eq!(
+            out.said[0],
+            format!(
+                "dropout: 300 ms without audio from {}, 300 packets lost",
+                line.at
+            )
+        );
+    }
+    assert_eq!(out.counted.since_receiving.lost, lost, "{:?}", out.counted);
     assert_eq!(out.counted.since_start.dropouts, 1, "{:?}", out.counted);
     // Over AES70, the endpoint's counter set says the same loss, and no resync.
-    assert_eq!(out.over_aes70[0], 300, "lost packets: {:?}", out.over_aes70);
+    assert_eq!(
+        out.over_aes70[0], lost,
+        "lost packets: {:?}",
+        out.over_aes70
+    );
     assert_eq!(out.over_aes70[3], 0, "resyncs: {:?}", out.over_aes70);
 }
 
