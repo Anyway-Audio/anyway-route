@@ -42,7 +42,6 @@ use std::cell::Cell;
 use std::ffi::CString;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -50,13 +49,14 @@ use std::time::Duration;
 use ::pipewire as pw;
 use anyway_stream::capture::{self, CaptureWriter};
 use anyway_stream::net::local_now_ns;
-use anyway_stream_audio::mixer::{feed_state, FeedState, Mixer, MixerCommand, MAX_FEEDS};
+use anyway_stream_audio::mixer::Mixer;
 use anyway_stream_audio::{AddError, FeedConfig, FeedId, PlayerStats};
 use pw::properties::properties;
 use pw::spa;
 
 use crate::card::{Count, NO_OUTPUTS};
-use crate::declick::{Guard, GuardHandle};
+use crate::declick::Guard;
+use crate::mixer_front::MixerFront;
 use crate::runner::SinkOpener;
 use crate::sink::Sink;
 use crate::source::{SendFeed, SoundSource, SourceOpener};
@@ -67,8 +67,6 @@ pub const RATE: u32 = 48_000;
 const LATENCY_FRAMES: u32 = 256;
 /// How long the node's thread has to make it before the open is given up.
 const MADE_WAIT: Duration = Duration::from_secs(5);
-/// Room in the mixer's channels: more than the most feeds there can be.
-const CHANNEL_CAPACITY: usize = 128;
 /// Frames in the capture buffer: two seconds.
 const CAPTURE_FRAMES: usize = RATE as usize * 2;
 /// The most frames one callback hands over (a cycle of 8192 at most, PipeWire's own limit).
@@ -532,13 +530,7 @@ impl Loopback {
 
 /// The engine's outputs on PipeWire: the mixer, rendered in the `Audio/Source` node.
 pub struct PwSink {
-    commands: SyncSender<MixerCommand>,
-    retired: Receiver<Box<FeedState>>,
-    held: Vec<FeedId>,
-    removals: Vec<FeedId>,
-    next_id: u32,
-    channels: usize,
-    guard: GuardHandle,
+    front: MixerFront,
     node: Node,
 }
 
@@ -549,86 +541,35 @@ impl PwSink {
         if channels == 0 {
             return Err(NO_OUTPUTS.to_string());
         }
-        let (commands, command_rx) = sync_channel(CHANNEL_CAPACITY);
-        let (retired_tx, retired) = sync_channel(CHANNEL_CAPACITY);
-        let mixer = Box::new(Mixer::new(channels, RATE, command_rx, retired_tx));
-        let (guard, handle) = Guard::new(channels, RATE, MOST_FRAMES);
+        let (front, mixer, guard) = MixerFront::new(channels, RATE, MOST_FRAMES);
         let speakers = speakers.then(|| speakers_args(name, channels));
         let work = Work::Render(mixer, Box::new(guard));
         let node = start(Side::Outputs, name, channels, work, speakers)?;
-        Ok(PwSink {
-            commands,
-            retired,
-            held: Vec::new(),
-            removals: Vec::new(),
-            next_id: 0,
-            channels,
-            guard: handle,
-            node,
-        })
-    }
-
-    fn drain(&mut self) {
-        self.guard.collect();
-        while let Ok(feed) = self.retired.try_recv() {
-            if let Some(id) = feed.id() {
-                self.held.retain(|h| *h != id);
-                self.removals.retain(|r| *r != id);
-            }
-        }
-        while let Some(&id) = self.removals.first() {
-            if self.commands.try_send(MixerCommand::Remove(id)).is_err() {
-                break;
-            }
-            self.removals.remove(0);
-        }
+        Ok(PwSink { front, node })
     }
 }
 
 impl Sink for PwSink {
     fn channels(&self) -> usize {
-        self.channels
+        self.front.channels()
     }
     fn rate(&self) -> u32 {
         RATE
     }
     fn add(&mut self, config: FeedConfig) -> Result<(FeedId, Arc<PlayerStats>), AddError> {
-        self.drain();
-        if self.held.len() >= MAX_FEEDS {
-            return Err(AddError::Full);
-        }
-        let map = config.map.clone();
-        let state = feed_state(config, RATE, self.channels).map_err(AddError::Map)?;
-        let stats = state.stats();
-        let id = FeedId(self.next_id);
-        self.next_id = self.next_id.checked_add(1).ok_or(AddError::Full)?;
-        self.guard.watch(id, &stats, &map);
-        if self
-            .commands
-            .try_send(MixerCommand::Add(id, state))
-            .is_err()
-        {
-            self.guard.unwatch(id);
-            return Err(AddError::Busy);
-        }
-        self.held.push(id);
-        Ok((id, stats))
+        self.front.add(config)
     }
     fn remove(&mut self, id: FeedId) {
-        if self.held.contains(&id) && !self.removals.contains(&id) {
-            self.removals.push(id);
-            self.guard.unwatch(id);
-        }
-        self.drain();
+        self.front.remove(id);
     }
     fn collect(&mut self) {
-        self.drain();
+        self.front.collect();
     }
     fn failed(&self) -> Option<String> {
         self.node.trouble.get()
     }
     fn feeds(&self) -> usize {
-        self.held.len()
+        self.front.feeds()
     }
 }
 

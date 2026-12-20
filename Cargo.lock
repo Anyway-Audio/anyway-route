@@ -114,6 +114,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
+name = "anyway-card"
+version = "0.1.0-alpha.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ad62b58a2ff2ccb8794749774d878bd8a21e901fee91988d173f0c087b59a84e"
+dependencies = [
+ "anyway-card-layout",
+ "libc",
+]
+
+[[package]]
+name = "anyway-card-bridge"
+version = "0.1.0-beta.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "993e149ca82058a25f8900077e78ace9729d8790bf51e98849b1ba2ab04be1a5"
+dependencies = [
+ "anyway-card",
+ "anyway-stream",
+ "libc",
+]
+
+[[package]]
+name = "anyway-card-layout"
+version = "0.1.0-alpha.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "610361c75683d112634894df0dd9b1f9aaadf9908f6eead8dd1d64fd656060c9"
+
+[[package]]
 name = "anyway-control-client"
 version = "0.1.0-beta.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -225,6 +252,7 @@ name = "anyway-route"
 version = "0.1.0-alpha.5"
 dependencies = [
  "alsa-sys",
+ "anyway-card-bridge",
  "anyway-control-device",
  "anyway-route-core",
  "anyway-stream",
