@@ -266,13 +266,13 @@ async function startChrome() {
       if (k === "Enter") await page("Input.dispatchKeyEvent", { type: "char", text: "\r", ...base });
       await page("Input.dispatchKeyEvent", { type: "keyUp", ...base });
     },
-    async viewport(phone) {
+    async viewport(phone, width = 1280) {
       if (phone) {
         await page("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
         await page("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
       } else {
         await page("Emulation.setTouchEmulationEnabled", { enabled: false });
-        await page("Emulation.setDeviceMetricsOverride", { width: 1280, height: 1000, deviceScaleFactor: 1, mobile: false });
+        await page("Emulation.setDeviceMetricsOverride", { width, height: 1000, deviceScaleFactor: 1, mobile: false });
       }
     },
     async screenshot() {
@@ -400,10 +400,10 @@ async function startFirefox() {
         context,
         actions: [{ type: "key", id: "keyboard", actions: [{ type: "keyDown", value: KEYS[k] ?? k }, { type: "keyUp", value: KEYS[k] ?? k }] }],
       }),
-    viewport: (phone) =>
+    viewport: (phone, width = 1280) =>
       send("browsingContext.setViewport", {
         context,
-        viewport: phone ? { width: 390, height: 844 } : { width: 1280, height: 1000 },
+        viewport: phone ? { width: 390, height: 844 } : { width, height: 1000 },
         devicePixelRatio: phone ? 2 : 1,
       }),
     async screenshot() {
@@ -443,8 +443,8 @@ const cellState = (browser, row, col) =>
 const click = (b, p) => b.click(p);
 const key = (b, k, code = k, keyCode = 0) => b.key(k, code, keyCode);
 
-async function viewport(browser, phone) {
-  await browser.viewport(phone);
+async function viewport(browser, phone, width = 1280) {
+  await browser.viewport(phone, width);
   await sleep(400);
 }
 
@@ -507,6 +507,13 @@ async function main() {
     })()`),
   );
   ok(true, "the matrix shows three engines' columns and every stream's rows");
+  // At 1400 px no Send header is cut off (an ellipsis): a name and its note fit their cell.
+  await viewport(browser, false, 1400);
+  const cut = await browser.evaluate(`[...document.querySelectorAll('#matrix tbody th.rh')]
+    .filter((th) => th.scrollWidth > th.clientWidth + 1)
+    .map((th) => th.textContent.trim())`);
+  ok(cut.length === 0, `at 1400 px no Send header ellipsizes${cut.length ? ": " + JSON.stringify(cut) : ""}`);
+  await viewport(browser, false);
   ok(
     await browser.evaluate(`document.querySelector('#matrix b, #matrix img') === null`),
     "a name holding markup is shown as text, not made into elements",
