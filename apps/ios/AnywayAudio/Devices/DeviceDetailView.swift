@@ -72,7 +72,7 @@ struct DeviceDetailView: View {
                 } header: { Text("Alerts").sectionTitle() }
             }
             .listStyle(.plain)
-            .navigationTitle(model.displayName(d.row.name))
+            .navigationTitle(d.row.displayName)
             .navigationBarTitleDisplayMode(.inline)
         } else {
             Text("This device is gone").foregroundStyle(Style.quiet)

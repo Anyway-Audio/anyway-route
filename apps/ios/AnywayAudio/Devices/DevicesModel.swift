@@ -21,7 +21,7 @@ final class DevicesModel {
     }
 
     func refresh() {
-        rows = core.devices().sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        rows = core.devices()
         revision += 1
     }
 
@@ -40,9 +40,9 @@ final class DevicesModel {
         row.health == .attention ? Style.attention : nil
     }
 
-    /// A name from the network as shown: the whole name, or "(no name)" when it is blank.
+    /// A name from the network as shown (the core's rule): the whole name, or "(no name)".
     func displayName(_ name: String) -> String {
-        name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "(no name)" : name
+        CoreRules.displayName(name)
     }
 
     /// Mirrors the AES70 device at `host`:`port` (one Bonjour does not find: another network,
@@ -69,7 +69,7 @@ final class DevicesModel {
             try change()
             lastProblem = nil
         } catch {
-            let name = displayName(rows.first { $0.id == device }?.name ?? device)
+            let name = rows.first { $0.id == device }?.displayName ?? displayName(device)
             switch error {
             case .refused(let why): lastProblem = "\(name) refused: \(why)"
             case .unreachable: lastProblem = "\(name) is not reachable"

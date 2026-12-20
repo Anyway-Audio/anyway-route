@@ -93,7 +93,7 @@ private extension Health {
 
 private extension DeviceRow {
     init(_ r: AnywayRouteMobile.DeviceRow) {
-        self.init(id: r.id, name: r.name, kind: DeviceKind(r.kind), health: Health(r.health),
+        self.init(id: r.id, name: r.name, displayName: r.displayName, kind: DeviceKind(r.kind), health: Health(r.health),
                   clockRole: r.clockRole, clockState: r.clockState, reachable: r.reachable)
     }
 }
@@ -124,7 +124,8 @@ private extension DeviceDetail {
 
 private extension StreamRow {
     init(_ s: AnywayRouteMobile.StreamRow) {
-        self.init(id: s.id, name: s.name, origin: s.origin, format: s.format, channels: s.channels)
+        self.init(id: s.id, name: s.name, displayName: s.displayName, origin: s.origin, format: s.format,
+                  channels: s.channels)
     }
 }
 

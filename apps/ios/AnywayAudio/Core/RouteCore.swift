@@ -12,12 +12,28 @@ enum Health: Sendable, Equatable { case fine, attention, unknown }
 
 struct DeviceRow: Identifiable, Sendable, Equatable {
     let id: String
+    /// As the network gives it.
     let name: String
+    /// As shown (the core's rule): what the list shows.
+    let displayName: String
     let kind: DeviceKind
     let health: Health
     let clockRole: String
     let clockState: String
     let reachable: Bool
+
+    /// `displayName` from the core's rule when not given (the fake core).
+    init(id: String, name: String, displayName: String? = nil, kind: DeviceKind, health: Health,
+         clockRole: String, clockState: String, reachable: Bool) {
+        self.id = id
+        self.name = name
+        self.displayName = displayName ?? CoreRules.displayName(name)
+        self.kind = kind
+        self.health = health
+        self.clockRole = clockRole
+        self.clockState = clockState
+        self.reachable = reachable
+    }
 }
 
 /// One channel of one stream that can feed a receive channel.
@@ -62,9 +78,20 @@ struct DeviceDetail: Sendable, Equatable {
 struct StreamRow: Identifiable, Sendable, Equatable {
     let id: String
     let name: String
+    /// As shown (the core's rule).
+    let displayName: String
     let origin: String
     let format: String
     let channels: UInt16
+
+    init(id: String, name: String, displayName: String? = nil, origin: String, format: String, channels: UInt16) {
+        self.id = id
+        self.name = name
+        self.displayName = displayName ?? CoreRules.displayName(name)
+        self.origin = origin
+        self.format = format
+        self.channels = channels
+    }
 }
 
 /// What the listener reports, in Anyway Route's names.
@@ -85,6 +112,7 @@ protocol CoreObserver: AnyObject, Sendable {
 }
 
 protocol RouteCore: AnyObject, Sendable {
+    /// Every device, in the core's order (by the name shown).
     func devices() -> [DeviceRow]
     func device(id: String) -> DeviceDetail?
     func setFeed(device: String, output: UInt16, option: FeedOption?) throws(CoreError)

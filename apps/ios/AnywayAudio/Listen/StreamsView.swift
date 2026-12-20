@@ -12,7 +12,7 @@ struct StreamsView: View {
             List(model.streams) { s in
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(s.name).lineLimit(1).truncationMode(.middle)
+                        Text(s.displayName).lineLimit(1).truncationMode(.middle)
                         Text("\(s.origin) · \(s.format) · \(s.channels) ch")
                             .font(.caption).foregroundStyle(Style.quiet).lineLimit(1)
                     }
@@ -23,7 +23,7 @@ struct StreamsView: View {
                         }
                     } label: {
                         Image(systemName: model.current?.stream.id == s.id ? "speaker.wave.2.fill" : "play.fill")
-                            .accessibilityLabel("Listen to \(s.name)")
+                            .accessibilityLabel("Listen to \(s.displayName)")
                     } primaryAction: {
                         model.listen(s, channel: 1)
                     }

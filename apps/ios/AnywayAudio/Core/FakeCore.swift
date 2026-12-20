@@ -39,7 +39,8 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         let lobby = DeviceRow(id: "d-lobby", name: "Lobby engine", kind: .engine, health: .attention, clockRole: "follower", clockState: "no clock", reachable: true)
         let amp = DeviceRow(id: "d-amp", name: "Amp", kind: .aes70, health: .unknown, clockRole: "—", clockState: "—", reachable: true)
         let dante = DeviceRow(id: "d-dante", name: "Dante 8x8", kind: .dante, health: .unknown, clockRole: "—", clockState: "—", reachable: true)
-        rows = [stage, booth, lobby, amp, dante]
+        // In the core's order: by the name shown, without regard to case.
+        rows = [amp, booth, dante, lobby, stage]
         details = [
             stage.id: DeviceDetail(row: stage, outputs: outputs(4), sends: [
                 SendPick(send: 1, sendName: "Stage out", channel: 1, current: 1, inputs: [1, 2]),
@@ -126,7 +127,7 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         lock.withLock {
             guard let d = details[id] else { return }
             let r = d.row
-            let row = DeviceRow(id: r.id, name: r.name, kind: r.kind, health: r.health, clockRole: r.clockRole, clockState: r.clockState, reachable: reachable)
+            let row = DeviceRow(id: r.id, name: r.name, displayName: r.displayName, kind: r.kind, health: r.health, clockRole: r.clockRole, clockState: r.clockState, reachable: reachable)
             details[id] = DeviceDetail(row: row, outputs: d.outputs, sends: d.sends, alerts: d.alerts)
             rows = rows.map { $0.id == id ? row : $0 }
         }

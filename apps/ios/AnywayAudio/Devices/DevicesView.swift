@@ -41,7 +41,7 @@ struct DeviceRowView: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(model.displayName(row.name)).lineLimit(1).truncationMode(.middle)
+            Text(row.displayName).lineLimit(1).truncationMode(.middle)
             if row.kind == .dante {
                 Text("Dante").font(.caption).foregroundStyle(Style.quiet)
             }

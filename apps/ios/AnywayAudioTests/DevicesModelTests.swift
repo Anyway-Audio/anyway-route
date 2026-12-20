@@ -8,11 +8,11 @@ import Testing
 struct DevicesModelTests {
     let core = FakeCore()
 
-    @Test func rowsSortedByName() {
+    /// The app keeps the core's order (by the name shown); it sorts nothing itself.
+    @Test func rowsInTheCoresOrder() {
         let model = DevicesModel(core: core)
-        let names = model.rows.map(\.name)
-        #expect(names == names.sorted { $0.localizedStandardCompare($1) == .orderedAscending })
-        #expect(names.count == 5)
+        #expect(model.rows.map(\.id) == core.devices().map(\.id))
+        #expect(model.rows.map(\.displayName) == ["Amp", "Booth engine", "Dante 8x8", "Lobby engine", "Stage engine"])
     }
 
     @Test func attentionMarked() throws {
@@ -69,5 +69,14 @@ struct DevicesModelTests {
         #expect(model.displayName(long) == long)
         #expect(model.displayName("") == "(no name)")
         #expect(model.displayName("   ") == "(no name)")
+        // The core's blank, as the routing page's: U+FEFF is blank, U+0085 is not.
+        #expect(model.displayName("\u{FEFF}") == "(no name)")
+        #expect(model.displayName("\u{85}") == "\u{85}")
+    }
+
+    @Test func aBlankRowNameIsShownAsTheCoreSays() {
+        let row = DeviceRow(id: "x", name: " ", kind: .aes70, health: .unknown, clockRole: "", clockState: "", reachable: true)
+        #expect(row.displayName == "(no name)")
+        #expect(row.name == " ")
     }
 }

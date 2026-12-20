@@ -39,4 +39,17 @@ struct ListenSelectionTests {
         #expect(s.channels == [3])
         #expect(s.isDualMono)
     }
+
+    /// The core's rules, which the app no longer holds: no channel 0, no repeat.
+    @Test func theCoresRulesForOddInput() {
+        #expect(ListenSelection(first: 0).channels.isEmpty)
+        var s = ListenSelection(first: 0)
+        s.add(4)
+        #expect(s.channels == [4])
+        s.add(0)
+        #expect(s.channels == [4])
+        #expect(CoreRules.listenValid([4], channelCount: 4))
+        #expect(!CoreRules.listenValid([5], channelCount: 4))
+        #expect(!CoreRules.listenValid([2, 2], channelCount: 4))
+    }
 }
