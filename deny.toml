@@ -21,7 +21,12 @@ unmaintained = "all"
 unsound = "all"
 yanked = "deny"
 # Each ignored advisory needs its id, a reason and an issue.
-ignore = []
+ignore = [
+    # basic-toml, unmaintained: through UniFFI's Swift generator (uniffi_bindgen, askama), which
+    # the phone core's bindings test and its uniffi-bindgen-swift bin run at build time; never
+    # linked into the app or a shipped binary. Issue #84.
+    { id = "RUSTSEC-2026-0374", reason = "build-time only, through UniFFI's Swift generator (#84)" },
+]
 
 [licenses]
 # Every licence in Cargo.lock, each one that code under AGPL-3.0-or-later
