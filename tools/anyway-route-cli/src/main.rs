@@ -192,7 +192,7 @@ struct Run {
     /// nothing is written beside it. The file must be there
     #[arg(long)]
     pinned: bool,
-    /// The AES70 port
+    /// The AES70 port (OCP.1 over TCP; 49152 to 65535)
     #[arg(long, default_value_t = 65000)]
     port: u16,
     /// Serve the routing page, and AES70 over WebSocket, on this port of the --interface
@@ -205,7 +205,7 @@ struct Run {
     no_web: bool,
     /// Serve AES70 over WebSocket for every controller (the device core's listener, announced
     /// as `_ocaws._tcp`) on this port of the --interface address (to the local network only)
-    /// [default: 65001; taken, the engine goes on without it]
+    /// [default: 65001; taken, the engine goes on without it; 49152 to 65535]
     #[arg(long, value_name = "PORT")]
     ws_port: Option<u16>,
     /// Serve the routing page's files from this folder (read once, at start), not the page
@@ -517,12 +517,15 @@ impl Run {
     /// The web listener's options for `files`: anyway-control-net's rules, and for the pages
     /// that may open the WebSocket, this engine's own and those whose origins are in `list`
     /// (`OriginPolicy::Listed`): the pages of the engines found by DNS-SD, kept up to date as
-    /// they come and go (`set_origins`). See docs/aes70.md, "Connecting".
+    /// they come and go (`set_origins`). Private (`WebOptions::private`): the page's own channel,
+    /// not an AES70 transport, so it may keep port 8080 (outside AES70-3-2024 8.4.3.4.1's
+    /// range) and is never announced; the device core's AES70 WebSocket is the 65001 listener.
+    /// See docs/aes70.md, "Connecting".
     fn web_options(
         files: &'static [anyway_control_net::web::File],
         list: &OriginList,
     ) -> WebOptions {
-        WebOptions::new(files).listed(list.clone())
+        WebOptions::new(files).listed(list.clone()).private()
     }
 
     /// The page's files and the start lines that say what they are: the page built into the

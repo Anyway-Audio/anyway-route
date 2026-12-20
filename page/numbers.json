@@ -1,13 +1,13 @@
 {
   "register": "anyway-control-face",
   "provisional": true,
-  "organisation_id": [255, 255, 255],
+  "organisation_id": [0, 0, 0],
   "organisation_id_placeholder": true,
   "core_version": 1,
   "classes": {
     "AnywayDevice": {
       "index": 2,
-      "class_id": [1, 2, 65535, 255, 65535, 2],
+      "class_id": [1, 2, 65535, 0, 0, 2],
       "class_version": 1,
       "role": "Anyway Device",
       "object": 4097,
@@ -42,7 +42,7 @@
     },
     "AnywayEngine": {
       "index": 3,
-      "class_id": [1, 2, 65535, 255, 65535, 3],
+      "class_id": [1, 2, 65535, 0, 0, 3],
       "class_version": 2,
       "role": "Anyway Engine",
       "object": 4098,
@@ -77,7 +77,7 @@
   },
   "roles": {"streams": "Streams", "device": "Anyway Device", "engine": "Anyway Engine"},
   "txt": {"keys": ["anyway", "aid", "caps", "st", "fw"], "fw_max_len": 23, "key_max_len": 9},
-  "adaptation": {"stream": "anyway-route-stream 1", "send": "anyway-route-send 1", "legacy_stream": "cielo-stream 1", "legacy_send": "cielo-send 1"},
+  "adaptation": {"identifier": "Anyway1", "stream": "anyway-route-stream 1", "send": "anyway-route-send 1", "legacy_stream": "cielo-stream 1", "legacy_send": "cielo-send 1"},
   "max_settable_ports": 64,
   "namespaces": {"nmos": "e25efd54-a575-49eb-bb0c-29a6bf29e2b4", "hardware_aid": "3fad98f0-0ef2-4bad-bc2c-067f3ecc10b1"},
   "class_index": {

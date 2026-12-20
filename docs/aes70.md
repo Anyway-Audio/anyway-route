@@ -29,7 +29,12 @@ one more session of the same device, on two web listeners of that address
   `--page <dir>` a folder's) and, at `/`, AES70 over WebSocket for the engine's own page. It
   is not announced as `_ocaws._tcp`. A page reaches the engine that served it at `ws://` +
   `location.host` + `/`, and every other device at the WebSocket URL GetDevicesFound gives
-  (see "AnywayEngine"), which is that device's core listener.
+  (see "AnywayEngine"), which is that device's core listener. It is a **private** listener
+  (anyway-control-net's `WebOptions::private`): the engine's own page's channel, not an AES70
+  transport. AES70-3-2024 8.4.3.4.1 holds an AES70 WebSocket listener to port 80 or 49152 to
+  65535 and has it advertised; a private listener is outside that rule, so it may keep port
+  8080 and is never announced. Third-party controllers use the core listener (65001), which
+  is in that range and announced, or OCP.1 over TCP (65000).
 
 Who may connect:
 
@@ -220,7 +225,9 @@ had it.
 | GetEndpointStatuses, GetEndpointStatus | The state (below). |
 | GetEndpointCounterSets, GetEndpointCounterSet, GetEndpointCounter | Four counters per endpoint: 1 "Lost packets", 2 "Late packets", 3 "Gaps played", 4 "Resyncs". They are the current session's and feed's, and count from zero again when the engine joins the stream again. These counter sets are the only counts a controller reads over AES70: the engine's own counts across sessions (received, reordered, dropouts) go to the history and the metrics (below). A send's: 1 "Sent packets", 2 "Failed packets", 3 "Resyncs", 4 "Source gaps". |
 | ResetEndpointCounterSet | Counts the endpoint's counters from zero again for every session (the engine is not restarted; the reset is not saved, and is kept by the face, not the engine). A send's counters start from zero at each open: a reopen after a reset drops the reset, and they read as counted. A counter falls only at a reset or a reopen. |
-| GetLabel, GetOwner, GetPath | "Streams"; the root block (100); the path ["Streams"]. |
+| GetLabel, SetLabel | The object's Label: its role, "Streams", until one is set. SetLabel (AES70-1-2024 8.3.2) is Administer; the label is kept in the labels file beside the patch file (below, "Labels"), said in the history (`the streams object's label is now "Stage"; saved`), and the object's Label (property 2.1) raised. A control character or past 255 characters: ParameterError (past the face's text limit, ParameterOutOfRange); the same label: nothing changes. Refused as locked when the patch is pinned. |
+| GetOwner, GetPath | The root block (100); the path ["Streams"]. |
+| GetAdaptationIdentifier | `Anyway1` (AES70-1-2024 7.1; the register's `adaptation`). |
 
 Every other method answers NotImplemented. A controller that subscribes to the object's
 PropertyChanged event is told when the ports (property 3.1), the endpoints (3.10) or their
@@ -543,10 +550,14 @@ What the standard class has no place for is in two classes of the device core (a
 `anyway-control-face`): **AnywayDevice** (class index 2, role `Anyway Device`), which every
 Anyway device serves, and **AnywayEngine** (class index 3, role `Anyway Engine`), which only a
 device with capability bit 4 serves, as Anyway Route's engine does. Both derive from OcaAgent
-(they also answer GetLabel, their role; GetOwner; GetPath); SetLabel answers NotImplemented. Their
-class IDs are OcaAgent's, `1.2`, followed by the proprietary fields `65535`, the organisation
-ID in two fields (`255.65535` for the placeholder `FF FF FF`), and the class index: AnywayDevice
-`1.2.65535.255.65535.2`, AnywayEngine `1.2.65535.255.65535.3`. AnywayDevice is class version
+(they also answer GetLabel, their role until a label is set; SetLabel, as on the transport
+object (Administer, kept in the labels file, below); GetOwner; GetPath). Their class IDs are
+OcaAgent's, `1.2`, followed by the proprietary fields `65535`, the organisation ID in two fields
+(`0.0` for `00 00 00`, the value AES70-1-2024 6.2.2.5.4 defines as undefined authority, until an
+IEEE Company ID is registered), and the class index: AnywayDevice `1.2.65535.0.0.2`,
+AnywayEngine `1.2.65535.0.0.3`. Anyway Route built with anyway-control 0.1.0-beta.2 or earlier
+served the placeholder `FF FF FF` (`1.2.65535.255.65535.<index>`); a controller that finds the
+objects by role, as the routing page does, is not affected. AnywayDevice is class version
 1, AnywayEngine class version 2 (version 2 added AcknowledgeAlert, ClearEvents and the
 metrics' address; a version 1 engine answers them BadMethod), their members at level 3. A method a class does not have answers BadMethod.
 
@@ -579,6 +590,20 @@ page (a larger count is taken as 64), from the item numbered `start` (0 the firs
 generation rises whenever the list changes, and its property is raised with the new
 generation only (a u32), not the list: a controller reads the pages again when it changes, and
 keeps a list only when every page it read has the same generation.
+
+### Labels
+
+SetLabel on the transport object, AnywayDevice and AnywayEngine (AES70-1-2024 8.3.2) is kept in
+`labels.toml`, a file beside the patch file (in `--state-dir`, as `device-id` is), so a label
+survives a restart. It is not in the patch file: a label is a person's choice, and an older
+Anyway Route that does not know a new patch field would drop it at its next save
+([patch-file.md](patch-file.md), "Frozen"); a file of its own is left alone by an older Anyway
+Route. The file holds one key per label set, `streams`, `device` and `engine`, each a string; a
+key not set answers the role. It is written whole (a synced temporary file renamed over it).
+With `--read-only` a label is kept in memory only; with `--pinned` SetLabel is refused as
+locked. A file that does not read (not TOML, an unknown key, a control character or more than
+255 characters, larger than 16 KiB) is said in the history at start, the labels start unset,
+and the next label set replaces it.
 
 ### AnywayDevice (role `Anyway Device`)
 
@@ -1268,7 +1293,8 @@ built on, nor the device core's face settles them. They may change:
 - an event's source (who made it) is the session's for a change over AES70, the engine itself (kind 0) for its own doing, and the engine itself named patch-file for what the patch file said at start
 - the generation of the streams seen rises when the streams seen or the sends change; that of the devices found when the list changes; that of the events is the newest event's sequence number
 - the controller port is 65000 by default, as Primo Mobile's virtual amp
-- the device core's WebSocket listener is on port 65001 by default (anyway-control-net's WebOptions::device_core: the stateless local-network Origin rule, with the hosts of the --allow-page origins allowed too, GET /sdp/<endpoint>), announced as _ocaws._tcp; the page's listener on 8080 keeps its WebSocket for the engines' own pages and is not announced
+- the device core's WebSocket listener is on port 65001 by default (anyway-control-net's WebOptions::device_core: the stateless local-network Origin rule, with the hosts of the --allow-page origins allowed too, GET /sdp/<endpoint>), announced as _ocaws._tcp; the page's listener on 8080 keeps its WebSocket for the engines' own pages, is private (anyway-control-net's WebOptions::private: not an AES70 transport, so outside AES70-3-2024 8.4.3.4.1's port range) and is not announced
+- the Labels set over AES70 on the transport object, AnywayDevice and AnywayEngine are kept in the file labels.toml beside the patch file (keys streams, device, engine), not in the patch file; a file that does not read is said in the history and replaced at the next label set
 - the page's web listener lets in the pages of the engines found by DNS-SD and its own (anyway-control-net's OriginPolicy::Listed, an OriginList of at most 256, set again at each change of the devices found): each device's announced _ocaws._tcp way by address, by its SRV host and by the computer name read from anyway-dns's <computer>-mdns.local (since the device core, those ways are the devices' 65001 listeners, which serve no page: another engine's page reaches this engine at its own 65001 listener instead), and http://anyway.local:8080 while an engine (this one, or one found that announces itself its holder) holds that name; only hosts that pass the Host rule, not loopback nor localhost, are listed; names that are not ASCII are left out; each origin given to --allow-page is listed too
 
 The face's own rules (the transport object, AnywayDevice and AnywayEngine, the adaptation data,

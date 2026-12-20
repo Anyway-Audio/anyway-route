@@ -96,7 +96,7 @@ fn the_web_listener_serves_the_page_and_the_face_over_websocket() {
             face,
             Listen {
                 tcp: loopback,
-                web: Some((loopback, WebOptions::new(FILES))),
+                web: Some((loopback, WebOptions::new(FILES).private())),
                 core_web: Some((loopback, WebOptions::device_core().with_sdp(sdp))),
             },
         )

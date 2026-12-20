@@ -84,7 +84,7 @@ pub fn device_id(dir: &std::path::Path, write: bool) -> ([u8; 16], Option<String
 
 /// Writes `bytes` to `path` whole or not at all: to a file beside it, flushed to disk, then
 /// renamed over it, so a crash leaves the old file or the new one, never a part.
-fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut part = path.as_os_str().to_owned();
     part.push(".new");

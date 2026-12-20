@@ -29,7 +29,8 @@ pub use host::{cell, Clock, CoreCell, ENGINE_CAPS};
 pub const DEFAULT_PORT: u16 = 65000;
 
 /// The device core's WebSocket port, announced as `_ocaws._tcp`, when none is given (AES70-3
-/// 8.4.3.4.1's range). The engine's page stays on 8080, with its own WebSocket for its own page.
+/// 8.4.3.4.1's range). The engine's page stays on 8080, with its own WebSocket for its own page,
+/// a private listener (`WebOptions::private`): not an AES70 transport, and never announced.
 pub const CORE_WEB_PORT: u16 = 65001;
 
 /// Rules this face follows that neither the AES70 model, anyway-control-device nor the device
@@ -49,7 +50,8 @@ pub const PROVISIONAL: &[&str] = &[
     "an event's source (who made it) is the session's for a change over AES70, the engine itself (kind 0) for its own doing, and the engine itself named patch-file for what the patch file said at start",
     "the generation of the streams seen rises when the streams seen or the sends change; that of the devices found when the list changes; that of the events is the newest event's sequence number",
     "the controller port is 65000 by default, as Primo Mobile's virtual amp",
-    "the device core's WebSocket listener is on port 65001 by default (anyway-control-net's WebOptions::device_core: the stateless local-network Origin rule, with the hosts of the --allow-page origins allowed too, GET /sdp/<endpoint>), announced as _ocaws._tcp; the page's listener on 8080 keeps its WebSocket for the engines' own pages and is not announced",
+    "the device core's WebSocket listener is on port 65001 by default (anyway-control-net's WebOptions::device_core: the stateless local-network Origin rule, with the hosts of the --allow-page origins allowed too, GET /sdp/<endpoint>), announced as _ocaws._tcp; the page's listener on 8080 keeps its WebSocket for the engines' own pages, is private (anyway-control-net's WebOptions::private: not an AES70 transport, so outside AES70-3-2024 8.4.3.4.1's port range) and is not announced",
+    "the Labels set over AES70 on the transport object, AnywayDevice and AnywayEngine are kept in the file labels.toml beside the patch file (keys streams, device, engine), not in the patch file; a file that does not read is said in the history and replaced at the next label set",
     "the page's web listener lets in the pages of the engines found by DNS-SD and its own (anyway-control-net's OriginPolicy::Listed, an OriginList of at most 256, set again at each change of the devices found): each device's announced _ocaws._tcp way by address, by its SRV host and by the computer name read from anyway-dns's <computer>-mdns.local (since the device core, those ways are the devices' 65001 listeners, which serve no page: another engine's page reaches this engine at its own 65001 listener instead), and http://anyway.local:8080 while an engine (this one, or one found that announces itself its holder) holds that name; only hosts that pass the Host rule, not loopback nor localhost, are listed; names that are not ASCII are left out; each origin given to --allow-page is listed too",
 ];
 

@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::dropouts::{Counters, Dropouts, Sample};
@@ -15,6 +15,7 @@ use crate::event_log::{EventLog, Kind, RouteChange, Source};
 use crate::health::{identity_text, AlertKind, Change, Health, LinkInput};
 use crate::history::History;
 use crate::ident::{new_session_id, new_uid, random_u64};
+use crate::labels::{self, LabelOf, Labels};
 use crate::network::{
     ClockState, FoundEngine, SeenStream, StreamsSeen, MAX_ENGINES, MAX_ENGINES_COUNTED,
 };
@@ -179,6 +180,10 @@ pub struct Core {
     identity: Identity,
     /// When the core was opened (now_ms), for the device's uptime.
     opened_ms: u64,
+    /// The Labels set over AES70 on the face's objects, and the file beside the patch file
+    /// that keeps them (`labels`).
+    labels: Labels,
+    labels_path: PathBuf,
     /// Raised by one each time the streams seen, or the devices found, may have changed: the
     /// generations AnywayEngine's paged lists carry.
     seen_generation: u32,
@@ -501,6 +506,11 @@ impl Core {
         };
         let (resolver, acts) = Resolver::new(&patch.subscriptions, device_present, now_ms);
         let (sends, send_acts) = SendMachine::new(&patch.sends, rules, now_ms);
+        let labels_path = labels::path_beside(store.path());
+        let (labels, labels_unread) = labels::load(&labels_path);
+        if let Some(line) = labels_unread {
+            say(&mut history, line);
+        }
         let mut core = Core {
             patch,
             send_name,
@@ -534,6 +544,8 @@ impl Core {
                 caps: crate::control::ENGINE_CAPS,
             },
             opened_ms: now_ms,
+            labels,
+            labels_path,
             seen_generation: 0,
             found_generation: 0,
             sap: SapDirectory::default(),
@@ -1220,6 +1232,45 @@ impl Core {
             None => "the sound device is now the default output; saved".to_string(),
         };
         self.say(unix_ms, 0, line);
+        Ok(())
+    }
+
+    /// The Label set over AES70 on one of the face's objects, if one was.
+    pub fn object_label(&self, of: LabelOf) -> Option<&str> {
+        self.labels.get(of)
+    }
+
+    /// Sets the Label of one of the face's objects (SetLabel, AES70-1-2024 8.3.2): kept in the
+    /// labels file beside the patch file (in memory only with `--read-only`), with a history
+    /// line. The label it already has changes nothing and says nothing. Refused, changing
+    /// nothing, for text the patch could not hold, a pinned patch, or a write that fails.
+    pub fn set_object_label(
+        &mut self,
+        unix_ms: u64,
+        of: LabelOf,
+        label: String,
+    ) -> Result<(), Refused> {
+        if self.labels.get(of) == Some(label.as_str()) {
+            return Ok(());
+        }
+        check_text("label", &label)?;
+        let mut copy = self.labels.clone();
+        copy.set(of, label.clone());
+        let kept = match self.store.store_mode() {
+            Mode::Pinned => return Err(Refused::Pinned),
+            Mode::ReadOnly => "kept in memory only (--read-only)",
+            Mode::Normal => {
+                labels::save(&self.labels_path, &copy)
+                    .map_err(|e| Refused::NotSaved(e.to_string()))?;
+                "saved"
+            }
+        };
+        self.labels = copy;
+        self.say(
+            unix_ms,
+            0,
+            format!("the {} object's label is now \"{label}\"; {kept}", of.key()),
+        );
         Ok(())
     }
 

@@ -359,8 +359,6 @@ fn the_transport_is_streams_in_the_root_block_and_the_rest_is_not_implemented() 
         .call(&mut dev, t, MethodId { level: 1, index: 5 }, &())
         .unwrap();
     assert_eq!(role, roles::STREAMS);
-    let got: Result<(), _> = p.call(&mut dev, t, na::SET_LABEL, &("x".to_string(),));
-    assert_eq!(got, Err(OcaStatus::NotImplemented));
     let got: Result<(OcaPortID,), _> = p.call(
         &mut dev,
         t,
@@ -369,6 +367,61 @@ fn the_transport_is_streams_in_the_root_block_and_the_rest_is_not_implemented() 
     );
     // A hardware device's ports are fixed (the device does not say they are settable).
     assert_eq!(got, Err(OcaStatus::InvalidRequest));
+}
+
+/// SetLabel on the face's three objects (AES70-1-2024 8.3.2) is kept in the labels file beside
+/// the patch file, so a restarted engine answers it; the patch file is not touched.
+#[test]
+fn a_label_set_on_the_face_objects_survives_a_restart() {
+    let d = Dir::new("object-labels");
+    let before = {
+        let core = open(&d);
+        let (mut dev, t, x, mut p, h) = rig(&core);
+        let e = engine_ono(&h);
+        let before = fs::read(d.file()).unwrap();
+        for (ono, label) in [(t, "Stage streams"), (x, "Stage rack"), (e, "")] {
+            let got: Result<(), _> = p.call(&mut dev, ono, na::SET_LABEL, &(label.to_string(),));
+            assert_eq!(got, Ok(()), "{ono}");
+        }
+        // Text the patch could not hold is refused, and changes nothing.
+        let bad: Result<(), _> = p.call(&mut dev, x, na::SET_LABEL, &("a\u{7}b".to_string(),));
+        assert!(bad.is_err());
+        before
+    };
+    assert_eq!(
+        fs::read(d.file()).unwrap(),
+        before,
+        "the patch file is not written"
+    );
+    assert!(d.0.join(crate::labels::LABELS_FILE).exists());
+    let core = open(&d);
+    let (mut dev, t, x, mut p, h) = rig(&core);
+    let e = engine_ono(&h);
+    for (ono, label) in [(t, "Stage streams"), (x, "Stage rack"), (e, "")] {
+        let (got,): (String,) = p.call(&mut dev, ono, na::GET_LABEL, &()).unwrap();
+        assert_eq!(got, label, "{ono}");
+    }
+}
+
+/// A pinned engine refuses SetLabel as it refuses every edit, and writes nothing.
+#[test]
+fn a_pinned_engine_refuses_a_label() {
+    let d = Dir::new("object-labels-pinned");
+    drop(open(&d));
+    let core = Arc::new(Mutex::new(Core::open(
+        Store::at(d.file()).with_mode(crate::store::Mode::Pinned),
+        None,
+        "Anyway Route test",
+        None,
+        (1..=4).map(|n| format!("Out {n}")).collect(),
+        true,
+        0,
+        1_000,
+    )));
+    let (mut dev, _, x, mut p, _) = rig(&core);
+    let got: Result<(), _> = p.call(&mut dev, x, na::SET_LABEL, &("Rack".to_string(),));
+    assert_eq!(got, Err(OcaStatus::Locked));
+    assert!(!d.0.join(crate::labels::LABELS_FILE).exists());
 }
 
 #[test]
@@ -1163,7 +1216,7 @@ fn the_device_and_engine_objects_have_the_registers_class_ids_and_are_agents() {
             .unwrap();
         assert_eq!(label, role);
     }
-    // The organisation ID placeholder is the register's.
+    // The organisation ID (00 00 00, undefined authority) is the register's.
     let o = numbers::ORGANISATION_ID;
     assert_eq!(
         numbers::class_id(class_index::DEVICE),
@@ -1722,23 +1775,6 @@ fn setting_the_device_name_it_already_has_writes_no_history() {
     );
     assert_eq!(got, Ok(()));
     assert_eq!(lock(&core).history().newest(1), before);
-}
-
-#[test]
-fn the_device_and_engine_objects_labels_cannot_be_set() {
-    let d = Dir::new("ext-label");
-    let core = open(&d);
-    let (mut dev, _, x, mut p, h) = rig(&core);
-    let e = engine_ono(&h);
-    for (ono, role) in [(x, roles::DEVICE), (e, roles::ENGINE)] {
-        let set = MethodId { level: 2, index: 2 };
-        let refused: Result<(), _> = p.call(&mut dev, ono, set, &("Other".to_string(),));
-        assert_eq!(refused, Err(OcaStatus::NotImplemented));
-        let (label,): (String,) = p
-            .call(&mut dev, ono, MethodId { level: 2, index: 1 }, &())
-            .unwrap();
-        assert_eq!(label, role);
-    }
 }
 
 #[test]
