@@ -9,6 +9,16 @@ listed at its end.
 
 ## Unreleased
 
+## 0.1.0-alpha.3 (2026-12-20)
+
+### Changed (on crates.io again)
+
+- **`cargo install anyway-route-cli --version 0.1.0-alpha.3 --locked` builds the program
+  from crates.io.** Every Anyway Control crate now comes from crates.io at `=0.1.0-beta.2`
+  (`anyway-control-nmos` included): no git dependency is left, and deny.toml allows no git
+  source. The crates are published through `publish.yml` (trusted publishing) for the first
+  time. The guide's new section "From crates.io (developers)" says what a build needs.
+
 ### Added (a virtual sound card, its channel counts set by a person)
 
 - **`anyway-route run --card virtual`**: the engine's outputs and inputs are a virtual sound
