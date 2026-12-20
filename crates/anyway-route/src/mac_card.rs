@@ -321,6 +321,8 @@ impl Card {
         if channels == 0 {
             return Err(NO_OUTPUTS.to_string());
         }
+        // No wider than the card can be: the card's thread renders at most that many.
+        let channels = channels.min(MOST_CHANNELS);
         self.ensure()?;
         let generation = self.generation();
         let (front, mixer, guard) = MixerFront::new(channels, RATE, MOST_FRAMES);
@@ -341,6 +343,7 @@ impl Card {
 
     /// Opens the engine's inputs, `channels` wide, on the card; with none, nothing is read.
     fn open_source(self: &Arc<Card>, channels: usize) -> Result<MacSource, String> {
+        let channels = channels.min(MOST_CHANNELS);
         self.ensure()?;
         let generation = self.generation();
         let id = self.id();
@@ -965,6 +968,16 @@ mod tests {
                 .map(|(inner, watch)| Watched { inner, watch })
                 .ok_or(OwnError::Missing)
         })
+    }
+
+    #[test]
+    fn a_patch_wider_than_the_card_is_opened_as_wide_as_the_card() {
+        let (card, handle) = fake(300, 300);
+        let sink = sink_opener(card.clone())().unwrap();
+        let source = source_opener(card.clone())().unwrap();
+        assert_eq!(sink.channels(), MOST_CHANNELS);
+        assert_eq!(source.channels(), MOST_CHANNELS);
+        wait_for(|| handle.channels() == (MOST_CHANNELS, MOST_CHANNELS));
     }
 
     #[test]
