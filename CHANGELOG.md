@@ -9,6 +9,14 @@ listed at its end.
 
 ## Unreleased
 
+### Fixed (firewalld lines)
+
+- **The `firewall-cmd` lines that open the ports work.** firewall-cmd refuses `--add-port`,
+  `--add-service` and `--add-protocol` in one call ("argument --add-port: not allowed with
+  argument --add-protocol"), and the start-up `firewall:` line, the installer, the RPM and Debian
+  notes gave exactly that. Each kind is a call of its own now; the installer says when firewalld
+  was not opened and prints the lines to run by hand.
+
 ### Fixed (a computer on one network twice)
 
 - **An engine on a computer with two interfaces on one network (wired and Wi-Fi, say) is
