@@ -13,10 +13,10 @@ version of 0.1.0-alpha.3 is `0.1.0~alpha.3`, which sorts before 0.1.0.
 
     sudo dnf install ./anyway-route-<version>-x86_64-unknown-linux-gnu.rpm
 
-Through the Fedora COPR, **after the owner's account step**
+Through the Fedora COPR
 ([packaging/rpm/COPR.md](../../packaging/rpm/COPR.md)), with upgrades by `dnf upgrade`:
 
-    sudo dnf copr enable <copr-user>/anyway-route     # EL9 first: sudo dnf install 'dnf-command(copr)'
+    sudo dnf copr enable anyway-audio/anyway-route     # EL9 first: sudo dnf install 'dnf-command(copr)'
     sudo dnf install anyway-route
 
 | What | Where |
@@ -80,5 +80,11 @@ chosen for the user (`--card virtual` in `service.env`), as `install.sh` does.
   `SUDO_USER=tester dnf install` turned lingering on, enabled the user service and started it
   (it then ran, once the file capabilities were removed for the container); `dnf remove`
   stopped and disabled it.
-- Not tested: a real Fedora desktop, an upgrade from one package to the next, SELinux enforcing on a host, the COPR builds (no
-  project yet).
+- The COPR build of 0.1.0-alpha.4 (build 11565131): Fedora 43, 44, 45 and ELN on x86_64 and
+  aarch64, and EPEL 9 x86_64, succeeded; EPEL 9 aarch64 failed in COPR's own set-up (its
+  bootstrap image could not be fetched; the spec never ran). In clean containers, `dnf copr
+  enable anyway-audio/anyway-route` then `dnf install anyway-route` installed
+  `0.1.0~alpha.4-1.fc45` on Fedora 45 and `0.1.0~alpha.4-1.el9` on AlmaLinux 9 (x86_64), and
+  `anyway-route --version` said 0.1.0-alpha.4 once the file capabilities were removed for the
+  container.
+- Not tested: a real Fedora desktop, an upgrade from one package to the next, SELinux enforcing on a host.

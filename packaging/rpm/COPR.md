@@ -3,19 +3,20 @@
 [COPR](https://copr.fedorainfracloud.org/) is Fedora's free build service for third-party
 repositories. With it set up, a user on Fedora, RHEL 9, AlmaLinux 9 or Rocky Linux 9 runs:
 
-    sudo dnf copr enable <copr-user>/anyway-route     # EL9 first: sudo dnf install 'dnf-command(copr)'
+    sudo dnf copr enable anyway-audio/anyway-route     # EL9 first: sudo dnf install 'dnf-command(copr)'
     sudo dnf install anyway-route
 
 and `dnf upgrade` brings each new release. COPR builds the package itself, for each Fedora
 release and EPEL 9, on x86_64 and aarch64, from this repository's spec
 (`packaging/rpm/anyway-route.spec`), and signs the repository with a key of its own for the
-project. It needs a Fedora account, which only the owner can make. Nothing below has been
-done by the project's agents: no account, no project.
+project. It needs a Fedora account, which only the owner can make. The owner made the account
+`anyway-audio`, the project and the webhook (steps 1 to 4); 0.1.0-alpha.4 is the first release
+in it.
 
 ## 1. A Fedora account
 
 At <https://accounts.fedoraproject.org/>, *Create an account*, with the Anyway Audio address
-(chase@anyway.audio), not a personal one. The username chosen is `<copr-user>` above: it is
+(chase@anyway.audio), not a personal one. The username chosen is `anyway-audio` above: it is
 in every user's `dnf copr enable` line, so pick one that can stay (for example
 `anywayaudio`). Sign the Fedora contributor agreement only if asked (COPR does not need it).
 
@@ -53,7 +54,13 @@ secret token: do not paste it into an issue or a file in a repository.
 
 In GitHub, Anyway-Audio/anyway-route, *Settings*, *Webhooks*, *Add webhook*:
 
-- **Payload URL:** that URL. **Content type:** `application/json`.
+- **Payload URL:** that URL **with the package's name added at its end**, `anyway-route/`
+  (`…/webhooks/github/<project id>/<secret>/anyway-route/`). **Content type:** `application/json`.
+  Without the name, COPR answers a tag 200 OK and builds nothing: it takes a tag for a package
+  only when the tag is named like the package with a version (`anyway-route-0.1.0`), or the
+  URL names the package (`_tag_belongs_to_package` in COPR's `packages_logic.py`). Our tags are
+  `v<version>`. The 0.1.0-alpha.4 tag built nothing for this reason until the URL got the name
+  and its delivery was sent again.
 - **Which events:** *Let me select individual events*, then only **Branch or tag creation**
   (not *Pushes*: a build for each push to main is not wanted).
 
@@ -66,12 +73,12 @@ The same works with `copr-cli build anyway-route anyway-route-<version>.src.rpm`
 
 When the first build is green for every chroot, on a Fedora machine or container:
 
-    sudo dnf copr enable <copr-user>/anyway-route
+    sudo dnf copr enable anyway-audio/anyway-route
     sudo dnf install anyway-route
     anyway-route --version
 
-Then replace `<copr-user>` with the account's name in `docs/getting-started/linux.md`,
-`docs/packaging/rpm.md` and this file, and remove "after the owner's account step" there.
+Then put the account's name in the `dnf copr enable` lines of `docs/getting-started/linux.md`,
+`docs/packaging/rpm.md` and this file (done for 0.1.0-alpha.4).
 
 If an EPEL 9 build fails because its Rust is older than the workspace's `rust-version`
 (1.88; AlmaLinux 9.9 has 1.97), drop the epel chroots until it is not: the `.rpm` in each
