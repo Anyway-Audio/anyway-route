@@ -28,7 +28,15 @@ fn run_says_the_unreadable_patch_before_it_fails_to_listen() {
     let port = taken.local_addr().unwrap().port();
 
     let out = Command::new(env!("CARGO_BIN_EXE_anyway-route"))
-        .args(["run", "--interface", "127.0.0.1", "--no-announce", "--port"])
+        .args([
+            "run",
+            "--interface",
+            "127.0.0.1",
+            "--no-announce",
+            "--discovery",
+            "sap",
+            "--port",
+        ])
         .arg(port.to_string())
         .arg("--patch")
         .arg(&patch)
@@ -64,7 +72,15 @@ fn run_with_web_on_a_taken_port_says_every_address_it_cannot_listen_on() {
     drop(free_ws);
 
     let out = Command::new(env!("CARGO_BIN_EXE_anyway-route"))
-        .args(["run", "--interface", "127.0.0.1", "--no-announce", "--port"])
+        .args([
+            "run",
+            "--interface",
+            "127.0.0.1",
+            "--no-announce",
+            "--discovery",
+            "sap",
+            "--port",
+        ])
         .arg(port.to_string())
         .arg("--web")
         .arg(web.to_string())

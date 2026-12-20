@@ -305,7 +305,7 @@ fn without_a_stored_description_it_is_missing_until_found() {
     let mut sim = sim(&[sub(1, "Desk Mix", None)]);
     assert!(joins(&sim.start).is_empty());
     assert_eq!(sim.fine(1), Fine::Missing);
-    assert_eq!(said(&sim.start, 1), Some("missing"));
+    assert_eq!(said(&sim.start, 1), Some(NOT_ANNOUNCED));
 
     let s = stream("Desk Mix", "239.10.0.1", 5004);
     let acts = sim.found(&s, 10, None);
@@ -321,6 +321,33 @@ fn without_a_stored_description_it_is_missing_until_found() {
             last_ptp: None,
         }]
     );
+}
+
+/// A subscription by name alone never stops looking: a day of ticks (and of other streams
+/// coming and going) with its stream announced nowhere changes nothing and says nothing more,
+/// and the first sighting, however late, is joined at once.
+#[test]
+fn without_a_stored_description_it_keeps_looking_for_as_long_as_it_takes() {
+    let mut sim = sim(&[sub(1, "Desk Mix", None)]);
+    assert_eq!(said(&sim.start, 1), Some(NOT_ANNOUNCED));
+    let other = stream("Stage", "239.10.0.9", 5004);
+    let day = 24 * 3_600_000;
+    for ms in (1_000..day).step_by(997) {
+        let mut acts = sim.at(ms);
+        if ms % 3_600_000 < 997 {
+            acts.extend(sim.found(&other, 20, None));
+        }
+        assert!(
+            joins(&acts).is_empty() && said(&acts, 1).is_none(),
+            "at {ms} ms: {acts:?}"
+        );
+        assert_eq!(sim.fine(1), Fine::Missing);
+    }
+    sim.now = day;
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let acts = sim.found(&s, 10, None);
+    assert_eq!(joins(&acts), vec![&s]);
+    assert_eq!(sim.fine(1), Fine::Found);
 }
 
 #[test]

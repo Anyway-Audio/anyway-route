@@ -64,8 +64,9 @@ impl Discover for Browser {
 /// `EngineOptions::discovery`).
 pub type DiscoveryStart = Box<dyn Fn(Ipv4Addr) -> io::Result<Box<dyn Discover>> + Send>;
 
-/// For tests only: SAP announcements only. No multicast DNS, so no RAVENNA sessions, and port 5353
-/// is not opened (`ravenna_unavailable` says so). Streams are found and lost as Paradiso's `Browser` finds and loses them (the same directory
+/// SAP announcements only: for the tests, and for an engine asked to keep off multicast DNS
+/// (`--no-announce`). No multicast DNS, so no RAVENNA sessions, and port 5353 is not opened
+/// (`ravenna_unavailable` says so). Streams are found and lost as Paradiso's `Browser` finds and loses them (the same directory
 /// and events).
 pub struct SapOnly {
     socket: UdpSocket,
@@ -84,7 +85,7 @@ impl SapOnly {
         })
     }
 
-    /// For tests only: the way to give it to the engine, in `EngineOptions::discovery`.
+    /// The way to give it to the engine, in `EngineOptions::discovery`.
     pub fn starter() -> DiscoveryStart {
         Box::new(|interface| Ok(Box::new(SapOnly::start(interface)?) as Box<dyn Discover>))
     }

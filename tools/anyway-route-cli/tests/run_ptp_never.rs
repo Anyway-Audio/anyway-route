@@ -125,7 +125,14 @@ fn run_once(state: &std::path::Path, args: &[&str], until: &str) -> Ran {
     let ws_port = free_port();
     let mut child = Command::new(env!("CARGO_BIN_EXE_anyway-route"))
         .arg("run")
-        .args(["--interface", "127.0.0.1", "--no-announce", "--no-web"])
+        .args([
+            "--interface",
+            "127.0.0.1",
+            "--no-announce",
+            "--discovery",
+            "sap",
+            "--no-web",
+        ])
         .args(["--card", "null", "--domain", "123"])
         .args(args)
         .args([

@@ -9,6 +9,28 @@ listed at its end.
 
 ## Unreleased
 
+### Changed (finding streams sooner)
+
+- **Changed: each send is listed the RAVENNA way as well as announced over SAP**: a multicast
+  DNS service (`_rtsp._tcp`, subtype `_ravenna_session`, named as the send) whose description
+  is served over RTSP and HTTP by Anyway Stream's describe server, on the engine's interface
+  at a free port. SAP is heard only when it repeats (every 30 s once a send's first burst is
+  over), so another engine subscribing later waited up to 30 s; multicast DNS is asked, and
+  another Anyway Route engine or a RAVENNA device finds the send within about a second. The
+  description served is the text SAP announces, served again at each new version (a new
+  grandmaster, its time traceable or no longer). The listing is on the engine's own multicast
+  DNS responder, the AES70 announcements' (one responder per engine). A send that cannot be
+  listed is still announced over SAP, and the engine says why once; on every interface
+  (`--interface 0.0.0.0`) sends are not listed, and that is said.
+- **`--no-announce` also leaves the sends unlisted.** It still looks for RAVENNA sessions.
+- **Added: `--discovery sap`** (values `all`, the default, and `sap`): streams are looked for over
+  SAP only, and the engine keeps off multicast DNS altogether, so UDP 5353 is never opened: no
+  RAVENNA sessions found, no sends listed, no DNS-SD, no NMOS registries looked for by DNS-SD.
+  For a small or quiet network, and for the tests, which all run with it.
+- **A subscription with no description says `missing: not announced yet; still looking`**
+  while no stream of its name is announced, in place of a bare `missing`. It keeps looking for
+  as long as it is enabled, and joins the first sighting, however late.
+
 ### Fixed (the virtual sound card on Linux)
 
 - **The card is at unity gain (100 %, 0 dB) both ways each time it is made.** WirePlumber

@@ -79,7 +79,7 @@ Who may connect:
   in there. It does not keep out a host of the local network either, which can connect without
   a browser at all. DNS-SD is not authenticated: any host on the local network can announce
   itself as a device, and its address is then listed on the page's listener, and opened by the
-  routing page. The same holds for `anyway.local` (below). With `--no-announce` nothing is
+  routing page. The same holds for `anyway.local` (below). With `--no-announce` (or `--discovery sap`) nothing is
   found and the engine does not stand, so the page shows only this engine and those named
   with `?engine=` in its address.
 
@@ -99,7 +99,7 @@ change, the records are updated in place (anyway-control-discovery's `set_anyway
 at most ten updates a minute, the latest winning). Keys the announcer refuses (a `fw=` not
 `major.minor.build`), or a record it could not write, raise alert 14 (keys not announced), which
 stands until good keys go out. It also browses for the other AES70 devices on the
-network (GetDevicesFound, below). `--no-announce` turns both off.
+network (GetDevicesFound, below). `--no-announce` (or `--discovery sap`) turns both off.
 
 ### anyway.local
 
@@ -862,7 +862,7 @@ A device found (one entry of GetDevicesFound):
   engine itself), so that while more than 1024 are found alert 13 (devices found full) stands
   and says how many were found ("at least" when the browse is full too) and how many are listed;
   it clears when all are listed again. GetDevicesFound's total is the number listed.
-- The list is empty when the engine was started without DNS-SD (`--no-announce`), or could not
+- The list is empty when the engine was started without DNS-SD (`--no-announce` or `--discovery sap`), or could not
   start multicast DNS (a start line says why).
 
 The WebURL is `http://` and the address and port the page's listener is bound to, ending in

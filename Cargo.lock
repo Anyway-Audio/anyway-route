@@ -254,6 +254,7 @@ dependencies = [
  "alsa-sys",
  "anyway-card-bridge",
  "anyway-control-device",
+ "anyway-dns",
  "anyway-route-core",
  "anyway-stream",
  "anyway-stream-audio",
