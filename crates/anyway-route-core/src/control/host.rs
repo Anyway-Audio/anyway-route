@@ -19,7 +19,7 @@ use anyway_control_face::wire::{
 use anyway_control_face::{
     Applied, Change, ChangeSource, ClockSettings, ClockStatus, DeviceFacts, DeviceLimits,
     DeviceState as FaceDeviceState, EndpointId, EngineFacts, FaceTime, Fine as FaceFine, History,
-    HostCell, Latency, MapEntry as FaceMap, NewSender, Notice as FaceNotice, Page, Ports,
+    HostCell, Latency, MapEntry as FaceMap, NewSender, Notice as FaceNotice, Page, PortRef, Ports,
     ReceiverConfig, ReceiverStatus, Refused as FaceRefused, SecondPath, SendFine as FaceSendFine,
     SenderConfig, SenderStatus, StreamFacts, StreamRef,
 };
@@ -101,7 +101,10 @@ pub fn refused(e: Refused) -> FaceRefused {
         Refused::CannotServe => FaceRefused::NotImplemented,
         Refused::Patch(PatchError::TooMany | PatchError::TooManySends) => FaceRefused::TooMany,
         Refused::Patch(
-            PatchError::EmptyName | PatchError::BadText(_) | PatchError::DuplicateSendName,
+            PatchError::EmptyName
+            | PatchError::EmptyText(_)
+            | PatchError::BadText(_)
+            | PatchError::DuplicateSendName,
         ) => FaceRefused::BadText,
         Refused::Patch(PatchError::TooLong(_)) => FaceRefused::TooLong,
         Refused::Patch(
@@ -466,6 +469,13 @@ fn edit(core: &mut Core, now: &FaceTime, change: Change) -> Result<Applied, Face
                         Applied::Destination(format!("{group}:{port}"))
                     })
             }
+            Change::SetPortName { port, name } => {
+                let (output, index) = match port {
+                    PortRef::Output(n) => (true, n),
+                    PortRef::Input(n) => (false, n),
+                };
+                done(core.set_port_name(unix_ms, output, index, name))
+            }
             // The clock's role, as the priority1 it announces: pinned primary, pinned backup or
             // automatic (the engine's own). The domain is the program's option and the
             // priority2 the engine's own: only the values in force are taken with it, and it
@@ -577,6 +587,7 @@ impl anyway_control_face::Host for EngineHost<'_> {
                 Notice::Clock => &[FaceNotice::Clock],
                 Notice::Alerts => &[FaceNotice::Alerts],
                 Notice::Event(_) => &[FaceNotice::Event],
+                Notice::Ports => &[FaceNotice::Ports],
             };
             for m in more {
                 if !out.contains(m) {
@@ -641,6 +652,10 @@ impl EngineFacts for EngineHost<'_> {
 
     fn web_url(&self) -> &str {
         self.core.web_url()
+    }
+
+    fn metrics_url(&self) -> &str {
+        self.core.metrics_url()
     }
 
     fn alerts(&self, out: &mut Vec<AlertEntry>) {

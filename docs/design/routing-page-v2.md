@@ -222,12 +222,30 @@ states and the access are read for every engine (the history again on each Histo
 
 | Wanted | Why not | What it would take |
 |---|---|---|
-| Channel labels (input and output names) | The patch holds them (`inputs`, `outputs`, one name each) and GetPorts reads them, but the transport object answers SetPortName NotImplemented | The standard OcaMediaTransportApplication SetPortName as a new face `Change` (anyway-control-face), the engine saving it into `outputs`/`inputs` (same fields, same meaning: no patch version change). The page then makes the names fields |
 | A send's address and port of one's choosing | AES70: the engine picks the group (RepickSendGroup) and keeps port 5004; it reads no address from AddEndpoint's adaptation data (`Host::takes_send_address` false) | The engine taking a send's address over AES70 as the sound card's host does. (IS-05 can already set it, over NMOS, not AES70) |
 | A receive's latency or buffer | SetLinkOffset answers NotImplemented: the engine keeps no link offset; its delay is shown read-only | A link offset in the engine's player and the patch (a version 4 field: one a person chooses) |
 | The PTP domain, priority2, never lead | SetClockSettings takes only the engine's `--domain`, priority2 128 and never lead false; the domain is a start option | Shown read-only |
-| A metrics link | The engine does not say its `--metrics` port over AES70 | A property beside WebURL |
-| A second path (ST 2022-7) | AddEndpoint with a redundant set ID works; the page has no place to give the second address yet | A row action under Receives |
+
+**Closed since** (the face's additions are in anyway-control main, not yet released: Route pins
+it by git rev until the next Control release):
+
+- **Channel labels.** Inputs and Outputs are fields (Administer): the transport object's
+  SetPortName, a new face `Change` (`SetPortName { port, name }`). The engine keeps the name in
+  the patch's `inputs`/`outputs` (no patch version change), says it in the history (`output 1
+  is now named "Speakers L" (was "Out 1"); saved`) and raises Ports, so every controller's
+  matrix headers follow. An empty name, a control character or past 255 characters is refused.
+- **A metrics link.** AnywayEngine's MetricsURL (property 3.8, GetMetricsURL 3.12), read-only:
+  `http://a.b.c.d:port/metrics` while the engine serves `--metrics` on a given address, else
+  empty. Device: Metrics links it.
+- **A second path (ST 2022-7).** Receives has a "Path 2" column: the second path's address
+  with Remove (DeleteEndpoint by the path's ID), or a field to give one (`a.b.c.d:port`; asked
+  first, since the stream is joined again). The page adds it with AddEndpoint in the
+  subscription's redundant set, its adaptation data the first path's description moved to the
+  new address (the engine takes the format from the first path). A subscription the page
+  makes now has a redundant set of its own; one in no set (made before, or by another
+  controller) is made again in a new set (same stream, label, map, on or off), the path added,
+  the old one removed. The receive's State says "path 1 down", "path 2 down" or "not played"
+  from AnywayDevice's flags 128, 256 and 32.
 
 ### AES70 coverage (what the engine serves, where the page uses it)
 
@@ -250,7 +268,9 @@ states and the access are read for every engine (the history again on each Histo
 | GetHistory, HistoryAdded | History |
 | GetMyAccess | Device: Access; disabled controls |
 | GetLatencies, SetLinkOffset, Get/SetPowerLossRestore, Restart, FactoryReset | Not shown: the engine holds none or answers NotImplemented. They are device classes' members (latencies, phantom power, a restart, a reset), for hardware that does them; the page can show them for such a device later |
-| AnywayEngine GetStreamsSeen, GetDevicesFound, GetWebURL | Matrix rows; engines opened; Device: Page; a third-party device's name |
+| Transport: SetPortName, Ports raised | Inputs, Outputs (fields); the matrix's headers |
+| AnywayEngine GetStreamsSeen, GetDevicesFound, GetWebURL, GetMetricsURL | Matrix rows; engines opened; Device: Page, Metrics; a third-party device's name |
+| AcknowledgeAlert, GetAcknowledgedAlerts; ClearEvents, GetEventsCleared (class version 2) | Alerts: Clear; Events: Clear (below) |
 | GetAlerts, GetHealth, GetEvents, EventAdded | Alerts; link grades in tooltips; Clock (health); Events |
 | GetClockHistory | Clock: the last five minutes (while the view shows it) |
 
@@ -275,18 +295,24 @@ time the engine does not know (0) is always shown. At most 64 engines' cutoffs a
 newest. The engine's log
 (the F35 event log) is not touched and every other controller sees all of it.
 
-**Kept by this browser, for now.** Both are in the browser's localStorage
-(`anyway-route-alerts`, `anyway-route-events-cleared`), by the engine's device ID: they last
-across reloads, and another browser does not see them. AES70 has no place for them: the face
-(anyway-control-face 0.1.0-alpha.10, and beta.1) has no member to acknowledge an alert or to
-keep a cutoff, and a host cannot add one. Keeping them on the engine, so every browser agrees,
-is a face addition, AnywayEngine class version 2, numbered in anyway-control's NUMBERS.md
-first: AcknowledgeAlert(sequence u64, text string) with the acknowledged set in GetAlerts (a
-flag per alert) and the Alerts property raised; ClearEvents() keeping the newest sequence as
-a cutoff (a property, raised), which GetEvents reports and the log itself never loses; both
-Operate. The engine keeps them in memory (alerts and events are already per run). The page
-would use them when the engine has them and fall back to the browser when it answers
-BadMethod, as it does for every member.
+**Kept by the engine, so every browser agrees.** AnywayEngine class version 2 (numbered in
+anyway-control's NUMBERS.md; additive, so a beta.1 controller reads the engine as before):
+
+- AcknowledgeAlert(sequence u64, text string), Operate: acknowledges the alert standing with
+  that number, as its text reads (another number or text: ParameterOutOfRange, and the page
+  leaves that alert standing). GetAcknowledgedAlerts and the AcknowledgedAlerts property
+  (3.6, raised) list them. An acknowledgement goes when its alert ends or its text changes,
+  so a changed condition stands again.
+- ClearEvents(), Operate: the newest event (its number and time) becomes the cutoff,
+  GetEventsCleared and the EventsCleared property (3.7, raised). The log itself is kept whole:
+  GetEvents still answers every event, and a controller hides those at or before the cutoff.
+
+The face keeps both in memory (alerts and events are already per run); they never reach the
+host. The page uses them when the engine has them, and falls back to the browser's
+localStorage (`anyway-route-alerts`, `anyway-route-events-cleared`, by the engine's device ID)
+for an engine that answers BadMethod (class version 1), as it does for every member. The
+ended alerts the page lists greyed until Clear are this page's (the engine lists only what
+stands).
 
 ## Screenshots
 
