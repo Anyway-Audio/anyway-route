@@ -201,8 +201,12 @@ export const CAPS = Object.freeze({ danteFound: 16 });
 /** Whether a device found is a Dante device (capability bit 16). */
 export const isDanteFound = (f) => Boolean(f) && ((Number(f.caps) >>> CAPS.danteFound) & 1) === 1;
 
-/** What a Dante device that sends no AES67 stream says on the Send side. */
+/**
+ * What a Dante device that sends no AES67 stream says: `DANTE_ONLY_SHORT` on the Send side (a
+ * link to its view, the whole hint in its title), the whole hint `DANTE_ONLY` in its view.
+ */
 export const DANTE_ONLY = "Dante only: turn on AES67 and add a multicast flow in Dante Controller";
+export const DANTE_ONLY_SHORT = "Dante only";
 
 /**
  * A Dante device's clock identity, as the engines write one (`00-1D-C1-FF-FE-12-34-56`), from its
@@ -1682,7 +1686,9 @@ export function buildView(peers, { eventCutoffs = {} } = {}) {
   // An engine whose ports are not read yet is not said to have none: a dash until they are.
   // A Dante device with no stream says how to make one.
   for (const d of sends) {
-    d.note = d.groups.length ? "" : d.dante ? DANTE_ONLY : d.kind !== "engine" ? "no streams" : d.ready === false ? NONE : "no inputs";
+    d.note = d.groups.length ? "" : d.dante ? DANTE_ONLY_SHORT : d.kind !== "engine" ? "no streams" : d.ready === false ? NONE : "no inputs";
+    // The whole hint, for the note's title; the note links to the view, which gives it too.
+    d.noteTitle = d.note === DANTE_ONLY_SHORT ? DANTE_ONLY : "";
   }
 
   const ranking = clockRanking(engines);
@@ -3921,7 +3927,7 @@ function start() {
       const dKey = `r:${d.key}`;
       const dFold = folded.has(dKey);
       if (d.note) {
-        out.push({ type: "device", key: dKey, device: d.key, name: d.name, note: d.note, fold: null });
+        out.push({ type: "device", key: dKey, device: d.key, name: d.name, note: d.note, noteTitle: d.noteTitle, fold: null });
         continue;
       }
       out.push({ type: "device", key: dKey, device: d.key, name: d.name, fold: dFold ? d.groups.flatMap((g) => g.channels) : null });
@@ -3975,6 +3981,18 @@ function start() {
   }
 
   /** A device's name alone, which opens it: for a device with nothing to fold. */
+  /**
+   * A device's note: plain text, or, with a hint (`title`), a link to its view (`href`) carrying
+   * the hint as its title, in the note's own quiet style.
+   */
+  function noteOf(note, title, href, cls) {
+    if (!title || !href) return el("span", cls, note);
+    const a = el("a", `${cls} hint`.trim(), note);
+    a.href = href;
+    a.title = title;
+    return a;
+  }
+
   function deviceName(label, href) {
     const name = el(href ? "a" : "span", href ? "dev fold-name alone" : "fold-name alone", label);
     if (href) name.href = href;
@@ -4064,7 +4082,7 @@ function start() {
       if (r.type === "device") {
         if (r.note) {
           // Nothing to send (an engine with no inputs, a device with no stream): its name, and why.
-          th.append(deviceName(r.name, rowDeviceHref(v, r.device)), el("span", "detail", r.note));
+          th.append(deviceName(r.name, rowDeviceHref(v, r.device)), noteOf(r.note, r.noteTitle, rowDeviceHref(v, r.device), "detail"));
         } else th.append(...deviceHead(r.key, r.name, rowDeviceHref(v, r.device)));
       } else if (r.type === "group") {
         const g = r.group;
@@ -4302,7 +4320,11 @@ function start() {
       const sec = el("section", "send-list");
       sec.dataset.device = dev.key;
       sec.append(head(dev.name, rowDeviceHref(v, dev.key)));
-      if (dev.note) sec.append(el("p", "empty", dev.note));
+      if (dev.note) {
+        const p = el("p", "empty");
+        p.append(noteOf(dev.note, dev.noteTitle, rowDeviceHref(v, dev.key), ""));
+        sec.append(p);
+      }
       for (const g of dev.groups) {
         const line = el("p", "send-line");
         line.title = g.title;

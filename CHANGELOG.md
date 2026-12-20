@@ -19,8 +19,9 @@ listed at its end.
   its cmc `id=` as its device ID. Additive: a controller that does not know the bit sees a
   device it cannot open. The engine's history says each one found with its maker, model and
   version.
-- On the page, a Dante device with no AES67 stream says "Dante only: turn on AES67 and add a
-  multicast flow in Dante Controller"; a stream from a Dante device is under the device's name
+- On the page, a Dante device with no AES67 stream says "Dante only" (a link to its view; the
+  whole hint, "turn on AES67 and add a multicast flow in Dante Controller", is its tooltip and is
+  in the view); a stream from a Dante device is under the device's name
   (not its address); its view (read only) gives its address, name, the streams seen from it,
   and its clock when an engine follows it; in Clocks a Dante leader is named by its device.
 

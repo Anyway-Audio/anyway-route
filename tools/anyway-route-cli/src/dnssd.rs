@@ -816,6 +816,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn bit_16_announced_in_an_aes70_devices_own_txt_is_not_kept() {
+        use anyway_route::core::network::CAP_DANTE_FOUND;
+        let mut table = DeviceTable::new(TableLimits::default());
+        let addresses = [IpAddr::V4(Ipv4Addr::new(192, 0, 2, 30))];
+        // Bits 0, 4 and 16 announced: 16 is the engine's own mark for a Dante device.
+        let keys = AnywayKeys::new([0x5a; 16], 1 | (1 << 4) | CAP_DANTE_FOUND, 0, "0.1.7");
+        let txt = Txt::for_service(Transport::WebSocket, None)
+            .unwrap()
+            .with_anyway(&keys)
+            .unwrap()
+            .to_strings();
+        let seen = Seen::new("_ocaws._tcp.local.", "Claims Dante", 1, "c.example.", 65001)
+            .with_addresses(&addresses)
+            .with_txt(&txt);
+        table.seen(&seen).unwrap();
+        let f = found_engine(table.get("Claims Dante").unwrap());
+        assert_eq!(f.aid, [0x5a; 16], "its keys are read");
+        assert_eq!(f.caps, 1 | (1 << 4), "bit 16 dropped, the others kept");
+    }
+
     #[tokio::test]
     async fn the_dante_devices_are_told_in_the_same_list_in_the_order_of_name() {
         use anyway_route::core::network::CAP_DANTE_FOUND;

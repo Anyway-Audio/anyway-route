@@ -681,6 +681,16 @@ a.dev:hover {
   text-decoration: underline;
 }
 
+/* A note that is a link (a hint, whole in its title and in the device's view): its quiet style kept. */
+a.hint {
+  color: inherit;
+  text-decoration: none;
+}
+
+a.hint:hover {
+  text-decoration: underline;
+}
+
 /* --- a device opened: the page's grid and type, nothing new */
 
 .crumb {
