@@ -1066,7 +1066,6 @@ mod tests {
     #[test]
     fn a_send_is_listed_the_ravenna_way_found_by_asking_and_unlisted_when_withdrawn() {
         use anyway_dns::driver::{Mdns, MdnsConfig, TestNetwork};
-        use anyway_dns::Name;
         use anyway_stream::ravenna::{RavennaBrowser, RavennaEvent};
 
         let Some(interface) = interface() else { return };
@@ -1074,9 +1073,9 @@ mod tests {
             group: Ipv4Addr::new(239, 255, 83, 47),
             port: 40_000 + (std::process::id() % 20_000) as u16,
         };
-        let mut config = MdnsConfig::default();
-        config.host = Some(Name::new("route-listing-test.local").unwrap());
-        let mdns = Mdns::start_for_test(config, network).expect("multicast DNS on loopback");
+        // The driver's own host name, as in listing.rs's test.
+        let mdns = Mdns::start_for_test(MdnsConfig::default(), network)
+            .expect("multicast DNS on loopback");
         let mut sends = SessionSends::new(interface, tone(2));
         sends.set_listing(Listing::start_with(interface, mdns).expect("the describe server"));
         assert!(sends.check_source(true).opened);
