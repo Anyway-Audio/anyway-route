@@ -165,7 +165,7 @@ fn chosen_interface_in(
     given: Option<&str>,
     interfaces: &[(String, Ipv4Addr)],
 ) -> Result<Option<Ipv4Addr>, String> {
-    let Some(given) = given.map(str::trim) else {
+    let Some(given) = given.map(str::trim).filter(|g| !g.is_empty()) else {
         return Ok(None);
     };
     if let Ok(address) = given.parse::<Ipv4Addr>() {
@@ -467,6 +467,9 @@ mod interface_tests {
     #[test]
     fn an_interface_is_given_by_the_address_or_the_name_of_one_there() {
         assert_eq!(chosen_interface_in(None, &list()), Ok(None));
+        // An empty one is none given.
+        assert_eq!(chosen_interface_in(Some(""), &list()), Ok(None));
+        assert_eq!(chosen_interface_in(Some("  "), &list()), Ok(None));
         assert_eq!(
             chosen_interface_in(Some("192.0.2.5"), &list()),
             Ok(Some(Ipv4Addr::new(192, 0, 2, 5)))
