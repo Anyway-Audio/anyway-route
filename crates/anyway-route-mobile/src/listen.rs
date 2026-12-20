@@ -302,6 +302,8 @@ pub struct Listener {
     audio: OpenAudio,
     active: Arc<AtomicBool>,
     running: Mutex<Option<Arc<Running>>>,
+    /// One listen or stop at a time: two listens at once would both start an engine.
+    turn: Mutex<()>,
     changed: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -318,6 +320,7 @@ impl Listener {
             audio,
             active: Arc::new(AtomicBool::new(true)),
             running: Mutex::new(None),
+            turn: Mutex::new(()),
             changed,
         }
     }
@@ -325,7 +328,8 @@ impl Listener {
     /// Plays `channels` of `stream` (its id `id`); stops what played before.
     pub fn listen(&self, id: &str, stream: &StreamInfo, channels: &[u16]) -> Result<(), CoreError> {
         let map = listen_map(channels, stream.channels)?;
-        self.stop();
+        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        self.stop_now();
         std::fs::create_dir_all(&self.state_dir)
             .map_err(|e| CoreError::refused(format!("cannot write the state folder: {e}")))?;
         let clock = Clock::new();
@@ -446,6 +450,12 @@ impl Listener {
 
     /// Stops listening (nothing when idle).
     pub fn stop(&self) {
+        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        self.stop_now();
+    }
+
+    /// `stop`, with the turn held.
+    fn stop_now(&self) {
         let taken = self
             .running
             .lock()

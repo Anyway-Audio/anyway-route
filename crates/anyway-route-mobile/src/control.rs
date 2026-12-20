@@ -55,6 +55,9 @@ pub const CONNECT_WAIT: Duration = Duration::from_secs(3);
 pub const RETRY_FIRST: Duration = Duration::from_secs(1);
 pub const RETRY_MOST: Duration = Duration::from_secs(30);
 
+/// How often an object whose changes are not heard is read again.
+pub const POLL: Duration = Duration::from_secs(5);
+
 /// The most items a page of StreamsSeen or DevicesFound asks for, and the most pages read.
 const PAGE_ITEMS: u16 = 64;
 const PAGES_MOST: u32 = 32;
@@ -218,6 +221,14 @@ impl Control {
                 return Ok(());
             }
             this.update(&id, |d| d.endpoints_stale = true);
+            // Whatever ends the write, the mirror is not left stale: past WRITE_WAIT this future
+            // is dropped where it stands, and the guard reads the endpoints again then.
+            let mut settle = Settle {
+                control: this.clone(),
+                id: id.clone(),
+                client: client.clone(),
+                armed: true,
+            };
             let app: OcaMediaTransportApplicationProxy<Client> = client.object(objects::STREAMS);
             let mut outcome = Ok(());
             for call in calls {
@@ -250,6 +261,7 @@ impl Control {
                 }
                 d.endpoints_stale = false;
             });
+            settle.armed = false;
             outcome
         })
     }
@@ -307,6 +319,34 @@ impl Control {
         self.write(id, move |_, d| {
             Ok(model::pick_plan(d, send, channel, input))
         })
+    }
+}
+
+/// Clears a write's stale mark if the write is dropped before it does (see [`Control::write`]),
+/// and reads the engine's endpoints again in the background.
+struct Settle {
+    control: Control,
+    id: String,
+    client: Client,
+    armed: bool,
+}
+
+impl Drop for Settle {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let (control, id, client) = (self.control.clone(), self.id.clone(), self.client.clone());
+        control.update(&id, |d| d.endpoints_stale = false);
+        self.control.rt.spawn(async move {
+            if let Ok((ports, endpoints, statuses)) = read_transport(&client).await {
+                control.update(&id, |d| {
+                    d.ports = Some(ports);
+                    d.endpoints = Some(endpoints);
+                    d.statuses = statuses;
+                });
+            }
+        });
     }
 }
 
@@ -396,8 +436,12 @@ async fn session(control: &Control, id: &str, client: &Client) -> bool {
         ]);
     }
     let mut forwarders = Vec::new();
+    // The objects whose changes are not heard (a device that refuses subscriptions): read again
+    // every POLL instead.
+    let mut unheard = Vec::new();
     for (ono, part) in watched {
         let Ok(mut sub) = client.subscribe(ono, PROPERTY_CHANGED).await else {
+            unheard.push(part);
             continue;
         };
         let tx = tx.clone();
@@ -426,11 +470,26 @@ async fn session(control: &Control, id: &str, client: &Client) -> bool {
         d.engine = Some(engine);
         d.reachable = true;
     });
+    let mut hearing = !forwarders.is_empty();
+    let mut poll = tokio::time::interval(POLL);
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    poll.tick().await;
     loop {
         tokio::select! {
             _ = client.closed() => break,
-            part = rx.recv() => {
-                let Some(part) = part else { break };
+            _ = poll.tick(), if !unheard.is_empty() => {
+                match read_parts(client, &unheard).await {
+                    Ok(read) => control.update(id, |d| read.apply(d)),
+                    Err(_) => break,
+                }
+            }
+            part = rx.recv(), if hearing => {
+                let Some(part) = part else {
+                    // Every subscription has ended, the connection has not: read on a timer.
+                    hearing = false;
+                    unheard = parts.clone();
+                    continue;
+                };
                 // Let a burst of changes settle, then read each object that changed once.
                 tokio::time::sleep(Duration::from_millis(30)).await;
                 let mut parts = vec![part];

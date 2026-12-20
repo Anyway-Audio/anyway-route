@@ -121,7 +121,11 @@ impl Drop for Coalescer {
         m.lock().unwrap_or_else(PoisonError::into_inner).stop = true;
         cv.notify_one();
         if let Some(t) = self.thread.take() {
-            let _ = t.join();
+            // The last hold on the core may be let go inside core_changed, on the observer's
+            // own thread: it cannot wait for itself, and ends at its next look at `stop`.
+            if t.thread().id() != std::thread::current().id() {
+                let _ = t.join();
+            }
         }
     }
 }
@@ -351,5 +355,50 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert!(began.elapsed() < Duration::from_millis(50));
+    }
+
+    /// Holds the core, and lets it go inside the callback: the last hold released on the
+    /// observer's own thread, as Swift may.
+    struct LastHold(Mutex<Option<Arc<MobileCore>>>, Arc<AtomicUsize>);
+
+    impl CoreObserver for LastHold {
+        fn core_changed(&self) {
+            let core = self.0.lock().unwrap().take();
+            if core.is_some() {
+                drop(core);
+                self.1.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    #[test]
+    fn the_core_let_go_inside_the_callback_stops_without_waiting_for_itself() {
+        let dir =
+            std::env::temp_dir().join(format!("anyway-route-mobile-last-{}", std::process::id()));
+        let core = MobileCore::with_options(
+            CoreConfig {
+                state_dir: dir.to_string_lossy().into_owned(),
+            },
+            Options {
+                interface: Some(Ipv4Addr::LOCALHOST),
+                audio: Arc::new(|| Err("no output in this test".into())),
+                sap: false,
+            },
+        );
+        let done = Arc::new(AtomicUsize::new(0));
+        core.set_observer(Some(Box::new(LastHold(
+            Mutex::new(Some(core.clone())),
+            done.clone(),
+        ))));
+        drop(core);
+        let began = Instant::now();
+        while done.load(Ordering::Relaxed) == 0 {
+            assert!(
+                began.elapsed() < Duration::from_secs(5),
+                "the core was not let go inside the callback"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

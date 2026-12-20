@@ -371,3 +371,130 @@ fn an_address_where_nothing_answers_is_listed_unreachable() {
     core.add_address("127.0.0.1".into(), port);
     assert_eq!(core.devices().len(), 1);
 }
+
+/// A write that runs out of time (the engine answers nothing for 4 s) is Unreachable, and does
+/// not leave the mirror marked as being read again: the next pick, once the engine answers, is
+/// made. The connection itself stays up through it.
+#[test]
+fn a_write_that_times_out_leaves_the_next_pick_free() {
+    let dir = Folder::new("timeout");
+    let face = Face::serve(&dir, "t.toml", "Slow", Mode::Normal);
+    let core = phone(&dir);
+    core.add_address("127.0.0.1".into(), face.port);
+    let id = face.id();
+    until("the engine is read", || {
+        core.device(id.clone())
+            .is_some_and(|d| !d.outputs.is_empty() && !d.outputs[0].groups.is_empty())
+    });
+    let option = core.device(id.clone()).unwrap().outputs[0].groups[0].options[0].clone();
+    // The engine's face waits on its core, held here past WRITE_WAIT.
+    let held = face.core.clone();
+    let (taken_tx, taken_rx) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let _core = lock(&held);
+        taken_tx.send(()).unwrap();
+        std::thread::sleep(Duration::from_secs(4));
+    });
+    taken_rx.recv().unwrap();
+    let started = Instant::now();
+    assert_eq!(
+        core.set_feed(id.clone(), 2, Some(option.clone())),
+        Err(CoreError::Unreachable)
+    );
+    assert!(started.elapsed() < Duration::from_millis(3_500));
+    holder.join().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(core.devices().iter().any(|r| r.id == id && r.reachable));
+    // Not "being read again": the pick is planned and made.
+    core.set_feed(id.clone(), 1, Some(option.clone())).unwrap();
+    let d = core.device(id.clone()).unwrap();
+    assert_eq!(d.outputs[0].current.as_ref(), Some(&option));
+}
+
+/// A device that answers every command "not implemented", subscriptions included, and answers
+/// keep-alives: AES70 as a minimal device may speak it. It counts the connections it takes.
+struct Refuser {
+    port: u16,
+    connections: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Refuser {
+    fn start() -> Refuser {
+        use anyway_control_client::model::OcaStatus;
+        use anyway_control_client::ocp1::{decode_pdu, encode_pdu, Framer, Pdu, Response};
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = connections.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                counted.fetch_add(1, Ordering::Relaxed);
+                std::thread::spawn(move || {
+                    let mut framer = Framer::new(65_536);
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        let n = match stream.read(&mut buf) {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => n,
+                        };
+                        framer.push(&buf[..n]);
+                        while let Ok(Some(pdu)) = framer.next_pdu() {
+                            let Ok(decoded) = decode_pdu(&pdu) else {
+                                return;
+                            };
+                            let answer = match decoded.pdu {
+                                Pdu::Commands { messages, .. } => Pdu::Responses(
+                                    messages
+                                        .iter()
+                                        .map(|c| Response {
+                                            handle: c.handle,
+                                            status: OcaStatus::NotImplemented as u8,
+                                            param_count: 0,
+                                            params: &[],
+                                        })
+                                        .collect(),
+                                ),
+                                Pdu::KeepAlive(k) => Pdu::KeepAlive(k),
+                                _ => continue,
+                            };
+                            let mut out = Vec::new();
+                            if encode_pdu(&answer, &mut out).is_err()
+                                || stream.write_all(&out).is_err()
+                            {
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        Refuser { port, connections }
+    }
+}
+
+/// A device that refuses subscriptions is read on a timer, on one connection: it is not left
+/// and joined again each second (which would flap its reachable flag and wake the app).
+#[test]
+fn a_device_that_refuses_subscriptions_stays_on_one_connection() {
+    let dir = Folder::new("refuser");
+    let device = Refuser::start();
+    let core = phone(&dir);
+    core.add_address("127.0.0.1".into(), device.port);
+    let id = format!("127.0.0.1:{}", device.port);
+    until("the device is read", || {
+        core.devices()
+            .iter()
+            .any(|r| r.id == id && r.reachable && r.kind == DeviceKind::Aes70)
+    });
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_secs(3) {
+        assert!(
+            core.devices().iter().any(|r| r.id == id && r.reachable),
+            "it went unreachable"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(device.connections.load(Ordering::Relaxed), 1);
+}
