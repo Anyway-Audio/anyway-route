@@ -81,6 +81,12 @@ jobs:
               exit 1
             fi
           fi
+          # The Windows installer's version takes only these shapes (packaging/windows/build-msi.ps1):
+          # refused here, before anything is built, rather than in the Windows build.
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]; then
+            echo "::error::version '$version': a release is MAJOR.MINOR.PATCH, or with -alpha.N, -beta.N or -rc.N (docs/packaging/windows.md, \"Version numbers\")"
+            exit 1
+          fi
           core=${version%%+*}
           if [[ "$core" == *-* ]]; then prerelease=true; else prerelease=false; fi
           echo "version=$version" >>"$GITHUB_OUTPUT"

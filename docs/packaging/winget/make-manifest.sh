@@ -23,10 +23,16 @@ sha=$(curl -fsSL "https://github.com/$repo/releases/download/v$version/SHA256SUM
 
 # The MSI's version, as packaging/windows/build-msi.ps1 makes it (Settings, Apps shows it).
 msi_version=$(printf '%s\n' "$version" | awk -F'[.-]' '
-  NF == 3 { printf "%d.%d.%d\n", $1, $2, $3 * 1000 + 900; exit }
-  NF == 5 && $4 == "alpha" { printf "%d.%d.%d\n", $1, $2, $3 * 1000 + 100 + $5; exit }
-  NF == 5 && $4 == "beta" { printf "%d.%d.%d\n", $1, $2, $3 * 1000 + 300 + $5; exit }
-  NF == 5 && $4 == "rc" { printf "%d.%d.%d\n", $1, $2, $3 * 1000 + 500 + $5; exit }
+  function out(base) {
+    if ($1 > 255 || $2 > 255 || $3 > 64) exit 1
+    printf "%d.%d.%d\n", $1, $2, $3 * 1000 + base; exit 0
+  }
+  $0 !~ /^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$/ { exit 1 }
+  NF == 3 { out(900) }
+  $5 > 99 { exit 1 }
+  $4 == "alpha" { out(100 + $5) }
+  $4 == "beta" { out(300 + $5) }
+  $4 == "rc" { out(500 + $5) }
   { exit 1 }') || { echo "make-manifest.sh: '$version' has no MSI version" >&2; exit 1; }
 
 out="$here/manifests/a/Anyway/AnywayRoute/$version"

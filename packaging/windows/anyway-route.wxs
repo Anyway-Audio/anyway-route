@@ -13,8 +13,8 @@
   - the scheduled task "Anyway Route": at each user's sign-in, the program runs hidden in that
     user's session and is started again when it ends (setup-task.ps1, route-loop.ps1). Not a
     Windows service: see setup-task.ps1 and docs/service.md;
-  - an inbound firewall rule for the program, on private and domain networks (as
-    scripts/install.ps1 makes);
+  - two inbound firewall rules for the program, one for private and one for domain networks
+    (scripts/install.ps1 makes one rule for both);
   - an entry in Settings, Apps, which removes all of it. Each user's patch (the routing, in
     %APPDATA%\Anyway Route) and the program's output (%LOCALAPPDATA%\Anyway Route) are kept.
 
@@ -42,6 +42,13 @@
                   DowngradeErrorMessage="A newer version of Anyway Route is already installed. Remove it first (Settings, Apps) to install this one." />
     <MediaTemplate EmbedCab="yes" />
 
+    <!-- NOSTART passes to the elevated part of an install started by a user who is not an
+         administrator. -->
+    <Property Id="NOSTART" Secure="yes" />
+    <!-- No Restart Manager: TaskRemove stops the program and its loop before the files are
+         replaced, so a silent upgrade neither shuts applications down nor asks for a restart. -->
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+
     <Property Id="ARPURLINFOABOUT" Value="https://anyway.audio/" />
     <Property Id="ARPHELPLINK" Value="https://github.com/Anyway-Audio/anyway-route/blob/main/docs/getting-started/windows.md" />
     <Property Id="ARPCOMMENTS" Value="Anyway Route $(var.Version): AES67 audio routing, with its routing page" />
@@ -52,9 +59,10 @@
     </StandardDirectory>
 
     <ComponentGroup Id="ProgramFiles" Directory="INSTALLFOLDER">
-      <!-- A fixed GUID: the program has no version resource, so WiX cannot make one. A major
-           upgrade removes the old product first (MajorUpgrade's default schedule), so the
-           files in it may change between versions. -->
+      <!-- A fixed GUID, kept across versions. Safe while MajorUpgrade keeps its default
+           schedule (afterInstallValidate: the old product is removed before anything of the new
+           one is installed), so the files in it may change between versions. Moving the
+           schedule later would break component rules: keep it. -->
       <Component Id="Program" Guid="655cdb60-a796-4585-a5f6-2810e8540bd0" Bitness="always64">
         <File Id="AnywayRouteExe" Source="$(var.BinDir)\anyway-route.exe" KeyPath="yes">
           <fw:FirewallException Id="FirewallPrivate" Name="Anyway Route (private networks)"
@@ -112,9 +120,16 @@
                   Execute="rollback" Impersonate="no" Return="ignore" />
     <CustomAction Id="TaskAdd" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
                   Execute="deferred" Impersonate="no" Return="check" />
+    <SetProperty Id="TaskRemoveRollback" Sequence="execute" Before="TaskRemoveRollback"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]setup-task.ps1&quot; install -NoStart" />
+    <!-- A removal (or an upgrade) that fails after TaskRemove: the task is put back once the
+         files are restored (rollback runs in reverse order). -->
+    <CustomAction Id="TaskRemoveRollback" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="rollback" Impersonate="no" Return="ignore" />
     <CustomAction Id="TaskRemove" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
                   Execute="deferred" Impersonate="no" Return="ignore" />
     <InstallExecuteSequence>
+      <Custom Action="TaskRemoveRollback" Before="TaskRemove" Condition="REMOVE~=&quot;ALL&quot;" />
       <Custom Action="TaskRemove" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot;" />
       <Custom Action="TaskAddRollback" After="InstallFiles" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="TaskAdd" After="TaskAddRollback" Condition="NOT REMOVE~=&quot;ALL&quot;" />

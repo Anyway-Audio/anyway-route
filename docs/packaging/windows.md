@@ -48,6 +48,15 @@ Do not keep both an `install.ps1` copy and the MSI: both name their task "Anyway
 two engines on one computer contend for the same ports. Remove the script's first
 (`install-anyway-route.ps1 -Uninstall`).
 
+## Managed computers
+
+`setup-task.ps1`, `route-loop.ps1` and `open-page.ps1` are not signed, and are run with
+`-ExecutionPolicy Bypass`. Where Group Policy sets the PowerShell execution policy
+(MachinePolicy or UserPolicy, `AllSigned` say), that is not overridden: the install fails
+and rolls back (exit 1603, "setup-task.ps1 cannot be loaded" in an `msiexec /l*v` log), and
+the program would not start at sign-in either. Signing the scripts needs a code-signing
+certificate (below).
+
 ## Command lines
 
     msiexec /i anyway-route-<version>-x86_64-pc-windows-msvc.msi              # with progress
@@ -96,7 +105,8 @@ in the release workflow's Windows build, with the key never in the repository.
 - On every release run and on each pull request that changes the packaging: build, silent
   install with `NOSTART=1`, the same checks, silent removal, nothing left
   (release.yml, job "MSI on windows-latest").
-- Not tested: the Start-menu link (needs a signed-in desktop; `open-page.ps1`), a second user
+- Not tested: an upgrade while the program runs (the MSI turns Restart Manager off and stops
+  the program itself before replacing it), the Start-menu link (needs a signed-in desktop; `open-page.ps1`), a second user
   signing in, an install by a user who is not an administrator (the UAC prompt).
 
 ## winget
