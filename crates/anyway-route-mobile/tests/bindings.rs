@@ -45,7 +45,9 @@ fn swift_bindings_are_made_and_say_the_agreed_surface() {
         source: library().to_string_lossy().into_owned().into(),
         out_dir: out.to_string_lossy().into_owned().into(),
         xcframework: false,
-        module_name: Some("AnywayRouteMobileFFI".to_string()),
+        // The module the Swift imports (`anyway_route_mobileFFI`, UniFFI's FFI module name):
+        // the module map must declare the same one.
+        module_name: Some("anyway_route_mobileFFI".to_string()),
         modulemap_filename: Some("module.modulemap".to_string()),
         metadata_no_deps: false,
         link_frameworks: Vec::new(),
@@ -92,11 +94,18 @@ fn swift_bindings_are_made_and_say_the_agreed_surface() {
         assert!(swift.contains(item), "the Swift lacks `{item}`");
     }
     assert!(out.join("anyway_route_mobileFFI.h").exists());
-    assert!(out.join("module.modulemap").exists());
+    // The module the Swift imports is the one the module map declares (checked here too, where
+    // there is no swiftc to find out).
+    let modulemap = std::fs::read_to_string(out.join("module.modulemap")).unwrap();
+    assert!(
+        modulemap.contains("module anyway_route_mobileFFI {"),
+        "{modulemap}"
+    );
+    assert!(swift.contains("import anyway_route_mobileFFI"));
 
     // Type-checked where Swift is installed (the Mac; not Linux CI).
     if Command::new("swiftc").arg("--version").output().is_ok() {
-        let status = Command::new("swiftc")
+        let checked = Command::new("swiftc")
             .arg("-typecheck")
             .arg("-Xcc")
             .arg(format!(
@@ -106,9 +115,13 @@ fn swift_bindings_are_made_and_say_the_agreed_surface() {
             .arg("-I")
             .arg(&out)
             .arg(out.join("anyway_route_mobile.swift"))
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success(), "swiftc -typecheck failed");
+        assert!(
+            checked.status.success(),
+            "swiftc -typecheck failed:\n{}",
+            String::from_utf8_lossy(&checked.stderr)
+        );
     }
     let _ = std::fs::remove_dir_all(&out);
 }
