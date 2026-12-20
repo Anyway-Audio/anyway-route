@@ -1,0 +1,133 @@
+# The macOS package, Local Network privacy, and Homebrew
+
+## The installer package (.pkg)
+
+`anyway-route-<version>-aarch64-apple-darwin.pkg`, built by the release workflow from
+[`packaging/macos/`](../../packaging/macos), is released only when it is signed with a
+Developer ID Installer certificate, notarized and stapled: that needs the secrets in
+[macos-signing.md](macos-signing.md). Until they are added, Mac users install with the
+script or Homebrew (docs/getting-started/macos.md).
+
+Why a package and not the bare program: a notarization ticket can be stapled to a package,
+not to a bare executable, so a package opens from a browser download with no network check and
+no warning; and it installs where any user's shell finds it.
+
+It installs:
+
+| What | Where |
+|---|---|
+| `anyway-route` (signed, hardened runtime, with the Info.plist below in it) | `/usr/local/bin` |
+| The launchd agent's template (`dist/launchd/audio.anyway.route.plist`), `start-agent.sh`, `uninstall.sh` | `/usr/local/share/anyway-route` |
+| `LICENSE`, `README.md`, `CHANGELOG.md`, `COMMERCIAL.md`, `TRADEMARKS.md`, `THIRD-PARTY-NOTICES.txt` | `/usr/local/share/doc/anyway-route` |
+
+Its postinstall sets up and starts the launchd agent for the user signed in at the screen,
+the same agent `scripts/install.sh` makes (`~/Library/LaunchAgents/audio.anyway.route.plist`,
+output in `~/Library/Logs/anyway-route/output.log`), but running `/usr/local/bin/anyway-route`.
+It replaces an agent made by `scripts/install.sh` (same label; it says so); that program, in
+`~/.local/bin`, is left where it was. Another user of the Mac runs `/usr/local/share/anyway-route/start-agent.sh` once. Remove it
+all with `sudo sh /usr/local/share/anyway-route/uninstall.sh` (each user's patch, in
+`~/Library/Application Support/Anyway Route`, is kept).
+
+A LaunchAgent, not a LaunchDaemon: the engine plays to the signed-in user's sound devices,
+keeps that user's patch, and is what Local Network privacy (below) can be granted to by that
+user. A daemon at boot is in docs/service.md, by hand.
+
+Tried on every release run and on each pull request that changes the packaging or
+`build.rs`, unsigned
+there: `installer -pkg` on a macOS runner, the program's version and its embedded Info.plist,
+the receipt, the agent, then `uninstall.sh` leaving nothing (release.yml, "pkg on
+macos-latest"). Not tried yet: a signed and notarized package (no secrets yet), or a package
+opened by a person on a Mac.
+
+## Local Network privacy (macOS 15 and later)
+
+The question from the review: is a program started by launchd, not in an app bundle, ever
+granted Local Network access? From Apple's
+[TN3179: Understanding local network privacy](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy),
+"macOS considerations" (read 2026-12-19):
+
+> macOS automatically allows local network access by:
+> - Any daemon started by `launchd`
+> - Any program running as root
+> - Command-line tools run from Terminal or over SSH, including any child processes they spawn
+>
+> The exception for `launchd` daemons doesn't apply to `launchd` agents. If you're building a
+> `launchd` agent, see the discussion below.
+
+> If you're creating some other type of program, expect the system to block its local network
+> operations until the user grants it the Local Network privilege.
+
+> If you ship a `launchd` agent that's not installed using `SMAppService`, make macOS aware of
+> the responsible code by setting the `AssociatedBundleIdentifiers` property in your `launchd`
+> property list.
+
+> Most standalone executables—that is, executables that aren't the main executable for a
+> bundle—don't need the `NSLocalNetworkUsageDescription` property because they're either:
+> Automatically allowed local network access, for example, daemons and command-line tools; Have
+> an app that acts as their responsible code, for example, a helper tool.
+>
+> If you manage to create a standalone executable that does need the
+> `NSLocalNetworkUsageDescription` property, add it to an `Info.plist` that's embedded in your
+> executable.
+
+> macOS fails to display the local network alert when a process with a very short lifespan
+> performs a local network operation (FB16131937).
+
+What follows for Anyway Route:
+
+- Typed in Terminal (`anyway-route run`), it is allowed with no prompt: a command-line tool run
+  from Terminal. `install.sh` does not count: it hands
+  the program to launchd, which starts it as an agent.
+- As the launchd agent (install.sh, the package, or `brew services`), it is **not** exempt: it
+  is blocked until the user grants it Local Network. It has no app to be its responsible code,
+  so it is the "standalone executable that does need" the property.
+- So the program now carries an **Info.plist embedded in the executable** (the `__TEXT,
+  __info_plist` section, written by `tools/anyway-route-cli/build.rs` on macOS only):
+  `CFBundleIdentifier` `audio.anyway.route`, `CFBundleName` "Anyway Route", the version,
+  `NSLocalNetworkUsageDescription` (the reason shown in the alert), and `NSBonjourServices`
+  with the DNS-SD types the engine announces and browses (`_oca._tcp`, `_ocaws._tcp`,
+  `_http._tcp`, `_netaudio-arc._udp`, `_netaudio-cmc._udp`, `_nmos-node._tcp`,
+  `_nmos-register._tcp`). The release build checks it is there (`launchctl plist
+  __TEXT,__info_plist`). A minimal `.app` wrapper is therefore not needed.
+- `AssociatedBundleIdentifiers` (in the launchd property list) names an app to be an agent's
+  responsible code. Anyway Route has no app: the executable, with its embedded Info.plist, is
+  its own, so the property is not set.
+- The program reads its input device for sends, so the embedded Info.plist also has
+  `NSMicrophoneUsageDescription`, and the signed program the entitlement
+  `com.apple.security.device.audio-input` (`packaging/macos/entitlements.plist`): under the
+  hardened runtime, Core Audio input is refused without it.
+- The engine runs for a long time and retries, so the short-lifespan bug above does not apply.
+- With only the ad-hoc signature (install.sh's program today), macOS identifies the program by
+  its code hash, which changes at each release: the alert may come again after each update.
+  Signed with the Developer ID, it is identified by `audio.anyway.route` and the team, and the
+  choice should be kept across updates (*not verified*: the owner's Mac test).
+- Not verified on a Mac yet: that the alert appears for the agent, names "Anyway Route" with
+  the reason, and that once allowed the engine sees the network. The owner's Mac test: install
+  (any way), watch for the alert, allow it, and check the page lists the other engines.
+
+## Homebrew
+
+[Anyway-Audio/homebrew-tap](https://github.com/Anyway-Audio/homebrew-tap):
+
+    brew install anyway-audio/tap/anyway-route
+    brew services start anyway-route
+
+A formula (not a cask) that installs the release's prebuilt program from the `.tar.gz` for
+macOS on Apple silicon and Linux on x86-64 and arm64, with the SHA-256 of `SHA256SUMS`.
+Homebrew downloads with curl, so the program is not quarantined, signed or not. `brew
+services` runs it as Homebrew's own launchd agent (`homebrew.mxcl.anyway-route`; Local Network
+as above) or systemd user unit; its output is in `$(brew --prefix)/var/log/anyway-route.log`.
+Do not run both the Homebrew service and install.sh's or the package's agent: two engines on
+one computer contend for the same ports.
+
+The tap updates itself: its workflow `update.yml` looks every hour for a newer release with
+the archives, writes the formula with `scripts/update-formula.sh`, installs it on Linux and
+macOS runners, and commits it with the tap's own token (no secret in this repository).
+
+Tested: in the `homebrew/brew` container (Linux x86-64): `brew style`, `brew audit --strict
+--online`, `brew install`, `anyway-route --version`, `brew test`, `brew uninstall`; on push, the
+tap's `test.yml` does the same on ubuntu-latest and macos-latest. Not tested: `brew services`
+on a Mac (the owner's Mac test). There is no `--build-from-source`: the formula installs the
+prebuilt program; building from source is `cargo install anyway-route-cli` once Anyway Route
+is on crates.io again (docs/RELEASING.md). A cask for the package can follow once the package
+is released.

@@ -61,6 +61,16 @@ listed at its end.
   user's patch is kept). Not signed, so SmartScreen warns. winget manifests are made from a
   release (`docs/packaging/winget/`). See `docs/packaging/windows.md`. Windows is still not
   supported.
+- **macOS: the program carries an Info.plist** (embedded in the executable): its identity
+  `audio.anyway.route` and the reason macOS shows when it asks for Local Network access, which
+  a launchd agent needs on macOS 15 (Apple TN3179). See `docs/packaging/macos.md`.
+- **A macOS installer package**, `anyway-route-<version>-aarch64-apple-darwin.pkg`, signed
+  with a Developer ID, notarized and stapled, in a release made once the signing secrets are
+  on the repository (`docs/packaging/macos-signing.md`); the Mac program in the archive is then
+  signed and notarized too. It installs `/usr/local/bin/anyway-route` and starts the launchd
+  agent; `/usr/local/share/anyway-route/uninstall.sh` removes it.
+- **Homebrew**: `brew install anyway-audio/tap/anyway-route` (macOS on Apple silicon, Linux),
+  from the tap Anyway-Audio/homebrew-tap, which follows each release by itself.
 
 ### Added (every Dante device on the page)
 

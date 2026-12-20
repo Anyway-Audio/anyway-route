@@ -21,9 +21,14 @@
 # changes this file, an install script or third-party-notices.py, it is a dry run:
 # the same builds and SHA256SUMS, kept as the run's artifacts, and no release.
 #
+# On macOS it also builds the installer package (packaging/macos/) and installs and removes it
+# on a macOS runner.
+#
 # Only the `release` job can write, and only to this repository's contents
-# (the release and its files), and only on a tag push. No secrets are used.
-# No build cache: a release is built from nothing.
+# (the release and its files), and only on a tag push. The only secrets read are the macOS
+# signing ones (docs/packaging/macos-signing.md), by the macOS build, on a tag push or a run
+# by hand, never on a pull request; with none, the Mac files are unsigned and the package is
+# not released. No build cache: a release is built from nothing.
 name: Release
 
 on:
@@ -41,6 +46,7 @@ on:
       - scripts/third-party-notices.py
       - dist/**
       - packaging/**
+      - tools/anyway-route-cli/build.rs
 
 permissions:
   contents: read
@@ -130,6 +136,8 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       TARGET: ${{ matrix.target }}
       ARCHIVE: ${{ matrix.archive }}
+      # Whether the repository has the macOS signing secrets (docs/packaging/macos-signing.md).
+      MAC_SIGNING: ${{ secrets.MACOS_CERTIFICATES_P12 != '' && secrets.MACOS_CERTIFICATES_PASSWORD != '' && secrets.APPLE_API_KEY_P8 != '' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_ISSUER_ID != '' }}
     steps:
       - name: Packages (Linux)
         if: runner.os == 'Linux'
@@ -160,26 +168,64 @@ jobs:
           fi
           "$bin" --help >/dev/null
 
-      # TODO(G2, macOS Developer ID signing and notarization): not done yet,
-      # so the Mac binary is unsigned beyond the linker's ad-hoc signature,
-      # and a copy downloaded by a browser is quarantined by Gatekeeper
-      # (README, "Install"). Where the keys live is the owner's ruling
-      # (beta plan G2; recommendation: the Mac's keychain, signing by hand).
-      # If it is done here instead, this step becomes, with the certificate
-      # (.p12) and an App Store Connect API key in the `release` environment
-      # and imported into a temporary keychain:
-      #   codesign --force --options runtime --timestamp \
-      #     --sign "Developer ID Application: <name> (<team id>)" "$bin"
-      #   ditto -c -k --keepParent "$bin" anyway-route-notarize.zip
-      #   xcrun notarytool submit anyway-route-notarize.zip --key ... --key-id ... \
-      #     --issuer ... --wait
-      # A bare executable cannot be stapled (stapler takes apps, pkgs and
-      # disk images), so Gatekeeper looks the ticket up online; the signed
-      # pkg of G2 can be stapled. Signing must come after the build and
-      # before packing, so the archive's checksum is of the signed file.
-      - name: macOS signing (not yet; track G2)
+      # macOS Developer ID signing (docs/packaging/macos-signing.md): on a tag push or a run by
+      # hand, when the repository has the signing secrets. The binary is signed with the
+      # hardened runtime and a timestamp before it is packed, so the archive's checksum is of
+      # the signed file; the .pkg (below) is signed, notarized and stapled, which notarizes this
+      # binary too (a bare executable cannot be stapled; Gatekeeper finds its ticket online).
+      # On a pull request, or with no secrets, this is skipped and the binary keeps the
+      # linker's ad-hoc signature.
+      - name: macOS signing keychain
+        id: mac-sign
+        if: runner.os == 'macOS' && env.MAC_SIGNING == 'true' && github.event_name != 'pull_request'
+        env:
+          P12: ${{ secrets.MACOS_CERTIFICATES_P12 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERTIFICATES_PASSWORD }}
+        run: |
+          set -euo pipefail
+          kc="$RUNNER_TEMP/signing.keychain-db"
+          kc_password=$(openssl rand -hex 24)
+          printf '%s' "$P12" | base64 --decode >"$RUNNER_TEMP/certs.p12"
+          security create-keychain -p "$kc_password" "$kc"
+          security set-keychain-settings -lut 3600 "$kc"
+          security unlock-keychain -p "$kc_password" "$kc"
+          security import "$RUNNER_TEMP/certs.p12" -k "$kc" -P "$P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/pkgbuild -T /usr/bin/productsign
+          rm -f "$RUNNER_TEMP/certs.p12"
+          # Apple's Developer ID intermediate, in case the .p12 does not carry it: without it the
+          # identities are not valid and find-identity -v lists none.
+          curl -fsSL -o "$RUNNER_TEMP/DeveloperIDG2CA.cer" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+          security import "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$kc" || true
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kc_password" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          app=$(security find-identity -v -p codesigning "$kc" | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -n 1)
+          inst=$(security find-identity -v -p basic "$kc" | sed -n 's/.*"\(Developer ID Installer: .*\)"/\1/p' | head -n 1)
+          [ -n "$app" ] || { echo "::error::the .p12 has no Developer ID Application identity"; exit 1; }
+          [ -n "$inst" ] || { echo "::error::the .p12 has no Developer ID Installer identity"; exit 1; }
+          echo "app=$app" >>"$GITHUB_OUTPUT"
+          echo "installer=$inst" >>"$GITHUB_OUTPUT"
+          echo "keychain=$kc" >>"$GITHUB_OUTPUT"
+      - name: macOS signing of the binary
+        if: steps.mac-sign.outputs.app != ''
+        env:
+          IDENTITY: ${{ steps.mac-sign.outputs.app }}
+        run: |
+          set -euo pipefail
+          bin="target/$TARGET/release/anyway-route"
+          codesign --force --options runtime --timestamp --identifier audio.anyway.route \
+            --entitlements packaging/macos/entitlements.plist --sign "$IDENTITY" "$bin"
+          codesign --verify --strict --verbose=2 "$bin"
+          codesign -dv "$bin" 2>&1 | grep -E 'Identifier|TeamIdentifier|flags|Info.plist'
+      - name: macOS embedded Info.plist (Local Network privacy)
         if: runner.os == 'macOS'
-        run: echo "::notice::the macOS binary is not Developer ID signed or notarized yet (track G2)"
+        run: |
+          set -euo pipefail
+          bin="target/$TARGET/release/anyway-route"
+          # The section's XML is plain text in the file. (launchctl plist shows it parsed, where the
+          # runner still has that old subcommand; only shown, not relied on.)
+          grep -a -q '<key>NSLocalNetworkUsageDescription</key>' "$bin"
+          grep -a -q '<string>audio.anyway.route</string>' "$bin"
+          otool -l "$bin" | grep -A2 '__info_plist' | head -n 3
+          launchctl plist __TEXT,__info_plist "$bin" 2>/dev/null || true
 
       - name: Third-party licence notices
         run: |
@@ -233,6 +279,65 @@ jobs:
           name: anyway-route-msi-${{ matrix.target }}
           path: out/anyway-route-${{ needs.version.outputs.version }}-${{ matrix.target }}.msi
           if-no-files-found: error
+
+      # The macOS installer package (packaging/macos/), built on every run. Signed, notarized
+      # (notarytool, an App Store Connect API key) and stapled only when the binary was signed
+      # above; then it is a release file. Unsigned (a pull request, or no secrets) it is kept
+      # as a run artifact for the "pkg on macos-latest" job only, never released: macOS refuses
+      # an unsigned package downloaded by a browser.
+      - name: macOS package
+        id: pkg
+        if: runner.os == 'macOS'
+        env:
+          INSTALLER: ${{ steps.mac-sign.outputs.installer }}
+        run: |
+          set -euo pipefail
+          name="anyway-route-$VERSION-$TARGET.pkg"
+          mkdir -p pkg
+          sh packaging/macos/build-pkg.sh "$VERSION" "target/$TARGET/release/anyway-route" . "pkg/$name" "$INSTALLER"
+          echo "file=$name" >>"$GITHUB_OUTPUT"
+      - name: macOS notarization of the package
+        if: runner.os == 'macOS' && steps.mac-sign.outputs.installer != ''
+        env:
+          API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          PKG: pkg/${{ steps.pkg.outputs.file }}
+        run: |
+          set -euo pipefail
+          key="$RUNNER_TEMP/AuthKey.p8"
+          printf '%s' "$API_KEY_P8" >"$key"
+          result=$(xcrun notarytool submit "$PKG" --key "$key" --key-id "$API_KEY_ID" --issuer "$API_ISSUER_ID" --wait --output-format json) || true
+          echo "$result"
+          status=$(printf '%s' "$result" | python3 -I -c 'import json, sys; print(json.load(sys.stdin).get("status", "none"))' 2>/dev/null || echo none)
+          if [ "$status" != Accepted ]; then
+            id=$(printf '%s' "$result" | python3 -I -c 'import json, sys; print(json.load(sys.stdin).get("id", ""))' 2>/dev/null || true)
+            [ -n "$id" ] && xcrun notarytool log "$id" --key "$key" --key-id "$API_KEY_ID" --issuer "$API_ISSUER_ID" || true
+            rm -f "$key"
+            echo "::error::notarization: $status"; exit 1
+          fi
+          rm -f "$key"
+          xcrun stapler staple "$PKG"
+          xcrun stapler validate "$PKG"
+          spctl --assess --type install --verbose=2 "$PKG"
+          cp "$PKG" out/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'macOS' && steps.mac-sign.outputs.installer != ''
+        with:
+          name: anyway-route-pkg-${{ matrix.target }}
+          path: out/${{ steps.pkg.outputs.file }}
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'macOS'
+        with:
+          name: pkg-for-test-${{ matrix.target }}
+          path: pkg/${{ steps.pkg.outputs.file }}
+          if-no-files-found: error
+      - name: Remove the signing keychain
+        if: always() && steps.mac-sign.outputs.keychain != ''
+        env:
+          KC: ${{ steps.mac-sign.outputs.keychain }}
+        run: security delete-keychain "$KC" || true
 
   # The Linux programs again with the system's virtual sound card (feature
   # `pipewire`): `anyway-route-<version>-<target>-pipewire.tar.gz`, which
@@ -480,9 +585,53 @@ jobs:
           if (Get-NetFirewallRule -DisplayName 'Anyway Route (*' -ErrorAction SilentlyContinue) { throw 'a firewall rule is still there' }
           Write-Host 'MSI: installed, checked and removed'
 
+  # The macOS package installed and removed on a macOS runner: the program in /usr/local/bin
+  # with its embedded Info.plist, the launchd agent of the runner's user (started, then
+  # stopped by the uninstaller), /usr/local/share/anyway-route/uninstall.sh leaving nothing.
+  pkg:
+    name: pkg on macos-latest
+    needs: [version, build]
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pkg-for-test-aarch64-apple-darwin
+          path: ${{ runner.temp }}/pkg
+      - name: Install, check, remove, check
+        run: |
+          set -euo pipefail
+          pkg="$RUNNER_TEMP/pkg/anyway-route-$VERSION-aarch64-apple-darwin.pkg"
+          pkgutil --check-signature "$pkg" || echo "(not signed: a pull request, or no signing secrets)"
+          sudo installer -pkg "$pkg" -target /
+          out=$(/usr/local/bin/anyway-route --version)
+          [ "$out" = "anyway-route $VERSION" ] || { echo "::error::installed anyway-route says '$out'"; exit 1; }
+          grep -a -q '<key>NSLocalNetworkUsageDescription</key>' /usr/local/bin/anyway-route
+          pkgutil --pkg-info audio.anyway.route.pkg
+          test -x /usr/local/share/anyway-route/uninstall.sh
+          test -s /usr/local/share/doc/anyway-route/THIRD-PARTY-NOTICES.txt
+          plist="$HOME/Library/LaunchAgents/audio.anyway.route.plist"
+          if [ -f "$plist" ]; then
+            grep -q '<string>/usr/local/bin/anyway-route</string>' "$plist"
+            launchctl print "gui/$(id -u)/audio.anyway.route" | head -n 20 || true
+          else
+            echo "::warning::no launchd agent: the runner's user is not the one at the screen"
+          fi
+          sudo sh /usr/local/share/anyway-route/uninstall.sh
+          for f in /usr/local/bin/anyway-route /usr/local/share/anyway-route /usr/local/share/doc/anyway-route "$plist"; do
+            if [ -e "$f" ]; then echo "::error::$f is still there after uninstall.sh"; exit 1; fi
+          done
+          if launchctl print "gui/$(id -u)/audio.anyway.route" >/dev/null 2>&1; then
+            echo "::error::the agent is still loaded"; exit 1
+          fi
+          if pkgutil --pkg-info audio.anyway.route.pkg >/dev/null 2>&1; then
+            echo "::error::the package receipt is still there"; exit 1
+          fi
+
   release:
     name: GitHub release
-    needs: [version, checksums, install-script, install-script-windows, msi]
+    needs: [version, checksums, install-script, install-script-windows, msi, pkg]
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
@@ -519,7 +668,7 @@ jobs:
 
           - Linux x86-64 and arm64 (glibc 2.35 or later; Raspberry Pi OS 64-bit), macOS on Apple silicon: \`scripts/install.sh\` downloads, checks, installs and starts it.
           - Linux \`-pipewire\` archives: the same program with the virtual sound card (\`--card virtual\`), for a desktop whose sound server is PipeWire (libpipewire 0.3.49 or later). \`scripts/install.sh\` picks it where PipeWire runs.
-          - The macOS program is not signed with a Developer ID or notarized yet.
+          - macOS: the installer package \`anyway-route-$VERSION-aarch64-apple-darwin.pkg\` when this release has one (signed with a Developer ID and notarized), and the program in the archive signed the same way; without it, the program has only an ad-hoc signature.
           - Windows x86-64: the installer \`anyway-route-$VERSION-x86_64-pc-windows-msvc.msi\` (not signed: Windows SmartScreen warns; *More info*, *Run anyway*), or \`scripts/install.ps1\`. Built and tested on loopback only, **not supported yet**.
 
           Check a download against SHA256SUMS: \`grep ' anyway-route-$VERSION-<target>' SHA256SUMS | sha256sum -c\` (macOS: \`shasum -a 256 -c\` in place of \`sha256sum -c\`).
