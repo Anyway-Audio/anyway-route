@@ -43,7 +43,12 @@ PipeWire nodes, both named "Anyway Route (*engine name*)" in the sound settings:
   are not played twice and programs recording them are not affected. It goes and comes with the
   outputs node (a count changed, PipeWire restarting), and is taken down first.
   `anyway-route run --no-speakers` (not saved: in `service.env` for the service) leaves it out;
-  the start-up lines say which. Checked on a private PipeWire 1.6 with WirePlumber 0.5: a
+  the start-up lines say which. Needs PipeWire 0.3.64 or later (the first with
+  `target.object`); on an older one it is left out, and a line on standard error says so
+  (as it does if the module cannot be loaded). **Do not make the card's own input ("Anyway
+  Route" among the outputs) the default output while this is on:** the speakers stream would
+  then play the outputs into the card's inputs, which the sends send, a loop if a route brings
+  them back. Use `--no-speakers` there. Checked on a private PipeWire 1.6 with WirePlumber 0.5: a
   tone played into the inputs, sent, received into the outputs, and recorded at the default
   sink at the same level (not doubled), left and right in place, for 1, 2 and 4 outputs; with
   `--no-speakers` silence there; on stop no link to another source.

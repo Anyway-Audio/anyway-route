@@ -104,7 +104,7 @@ card per clock, about thirteen rows, most of them "unknown", one with a paragrap
 
 ## Clocks
 
-One row per clock, five columns, then an expand button:
+One row per clock, five columns (no expand button: the clock's name opens its view, with every detail):
 
 | Clock | Role | State | Offset | Rank |
 |---|---|---|---|---|
@@ -114,10 +114,10 @@ One row per clock, five columns, then an expand button:
 
 State is one word: Leader, Follower, Locking, Free-run, or "—". Rank is "n/total" within
 the clock's domain. A warning (two pins of one role, a hand-set clock with a pin's
-priority1) adds a red "!" after the state, its text in the tooltip and in the details. The
-expanded row is the full list the page had before (clock, follows, offset, jitter,
-steadiness, timestamping, role, rank, quality, path delay, jitter over the last minute,
-leader changes, set by), each "unknown" shown as "—".
+priority1) adds a red "!" after the state, its text in the tooltip and in the clock's view. That view
+has the full list the page had before (clock, follows, offset, jitter, steadiness,
+timestamping, role, rank, quality, path delay, jitter over the last minute, leader changes,
+set by), each "unknown" shown as "—".
 
 ## The phone
 
@@ -126,7 +126,7 @@ receive channels, each a label and a native `<select>` of what can feed it ("—
 then each stream's channels grouped by stream; for a send channel, the engine's inputs). An
 output and a send channel each take exactly one channel, so a select says everything the
 column of the matrix says, and native selects are the best picker a phone has. Clocks show
-name, role, state and rank; Offset goes into the expanded row. No parity beyond that.
+name, role, state and rank; Offset is in the clock's view. No parity beyond that.
 
 ## What the engine can do (checked 2026-12-19, page-engine at bb32dd9)
 

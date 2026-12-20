@@ -639,7 +639,7 @@ if [ "$service" = yes ] && [ "$os" = Linux ]; then
     fi
     # The PipeWire card's outputs also play to the speakers unless --no-speakers is given.
     if [ "${card:-$had_card}" = virtual ] && [ -n "${variant:-}" ]; then
-      if grep -q -- '--no-speakers' "$env_file" 2>/dev/null; then
+      if grep '^ANYWAY_ROUTE_ARGS=' "$env_file" 2>/dev/null | grep -q -- '--no-speakers'; then
         say "  Its outputs are not played to your speakers (--no-speakers in $env_file)."
       else
         say "  Its outputs also play to your speakers (the default output). To turn that off, add"

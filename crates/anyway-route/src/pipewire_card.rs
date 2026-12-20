@@ -136,6 +136,10 @@ fn node_props(side: Side, name: &str, channels: usize) -> pw::properties::Proper
     }
 }
 
+/// The oldest PipeWire the outputs are played to the speakers on: 0.3.64, the first with
+/// `target.object` (Debian 12 has 0.3.65).
+const SPEAKERS_SINCE: (i32, i32, i32) = (0, 3, 64);
+
 /// The name of the loopback's stream that plays the outputs to the speakers.
 pub const SPEAKERS_NODE: &str = "anyway_route.speakers";
 
@@ -170,7 +174,8 @@ fn speakers_args(name: &str, channels: usize) -> String {
     format!(
         "{{ node.description = {description} \
            capture.props = {{ node.name = \"anyway_route.speakers.capture\" \
-             target.object = \"anyway_route.outputs\" node.dont-reconnect = true \
+             target.object = \"anyway_route.outputs\" node.target = \"anyway_route.outputs\" \
+             node.dont-reconnect = true \
              node.dont-fallback = true node.dont-move = true stream.dont-remix = true \
              audio.channels = {wide} audio.position = {capture} }} \
            playback.props = {{ node.name = \"{SPEAKERS_NODE}\" media.role = \"Music\" \
@@ -423,8 +428,18 @@ struct Loopback(Cell<Option<std::ptr::NonNull<pw::sys::pw_impl_module>>>);
 
 impl Loopback {
     /// Loads `libpipewire-module-loopback` with `args` in `context` (as `pw-loopback` does).
+    /// Not on a PipeWire older than [`SPEAKERS_SINCE`], whose session managers may not keep
+    /// the capture side on the card (`target.object`, `node.dont-fallback`), and could play
+    /// the default source (a microphone) instead.
     fn load(&self, context: &pw::context::ContextRc, args: &str) -> Result<(), String> {
         self.unload();
+        let (major, minor, micro) = SPEAKERS_SINCE;
+        // SAFETY: a pure query of the library's version; no pointers are kept.
+        if !unsafe { pw::sys::pw_check_library_version(major, minor, micro) } {
+            return Err(format!(
+                "PipeWire is older than {major}.{minor}.{micro}, which this needs"
+            ));
+        }
         let name = c"libpipewire-module-loopback";
         let args = CString::new(args).map_err(|_| "its arguments hold a NUL".to_string())?;
         // SAFETY: the context is alive (held by the caller) and on this thread, the only one
