@@ -110,3 +110,66 @@ ANYWAY_ROUTE_ARGS=--card virtual --interface eth1
 ```
 
 then `systemctl --user restart anyway-route`.
+
+## Other ways to install: packages
+
+The install line above works on every Linux it supports. These install the same program
+through the system's own package tool instead, in `/usr/bin`. Use one way, not two: remove an
+install made by the line first (`... | sh -s -- --uninstall`, above; your routing is kept).
+
+**Fedora, RHEL 9, AlmaLinux 9, Rocky Linux 9** (x86-64, arm64). Download
+`anyway-route-<version>-x86_64-unknown-linux-gnu.rpm` (or `aarch64`) from the
+[newest release](https://github.com/Anyway-Audio/anyway-route/releases), then:
+
+```
+sudo dnf install ./anyway-route-<version>-x86_64-unknown-linux-gnu.rpm
+```
+
+It starts Anyway Route as your service, from boot, as the install line does, playing through
+your sound device. It has **no Anyway Route sound card** (as the Debian package): on a
+desktop, for the card, use the install line instead. Remove it with
+`sudo dnf remove anyway-route`.
+More: [the RPM package](../packaging/rpm.md).
+
+With updates through `dnf upgrade`, from the Fedora COPR repository (**after the owner's
+account step**: [COPR.md](../../packaging/rpm/COPR.md); not there yet):
+
+```
+sudo dnf copr enable <copr-user>/anyway-route
+sudo dnf install anyway-route
+```
+
+(On RHEL, AlmaLinux and Rocky Linux, first `sudo dnf install 'dnf-command(copr)'`.)
+
+**Arch Linux** (x86-64; arm64 untested): the AUR package `anyway-route-bin` (**after the
+owner's account step**: [PUBLISHING.md](../../packaging/aur/PUBLISHING.md); not there yet),
+with an AUR helper or by hand:
+
+```
+yay -S anyway-route-bin
+# or: git clone https://aur.archlinux.org/anyway-route-bin.git && cd anyway-route-bin && makepkg -si
+```
+
+As Arch packages do, it starts nothing by itself. Then:
+
+```
+mkdir -p ~/.config/anyway-route
+echo 'ANYWAY_ROUTE_ARGS=--card virtual' >> ~/.config/anyway-route/service.env   # the Anyway Route sound card (PipeWire)
+systemctl --user enable --now anyway-route
+sudo loginctl enable-linger "$USER"    # from boot, before a login
+```
+
+**Alpine, containers, small boards** (x86-64, arm64): the static program
+(`anyway-route-<version>-<arch>-unknown-linux-musl.tar.gz`), with no library to install and no
+virtual sound card. The install line picks it on Alpine by itself:
+
+```
+apk add curl
+curl -fsSL https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scripts/install.sh | sh
+```
+
+Alpine has no systemd, so it is not started as a service: the line prints how to start it
+(`anyway-route run --card null`). More: [the musl program](../packaging/musl.md).
+
+**Debian, Ubuntu, Raspberry Pi OS:** the `.deb` packages and the apt repository,
+[docs/packaging/apt.md](../packaging/apt.md).
