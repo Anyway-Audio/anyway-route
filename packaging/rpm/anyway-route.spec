@@ -7,24 +7,19 @@
 # that packaging/rpm/make-srpm.sh makes, which defines upstream_version (the release, as
 # 0.1.0-alpha.3; RPM's Version is 0.1.0~alpha.3, which sorts before 0.1.0).
 #
-# Two programs in one package, as scripts/install.sh chooses between the two archives: the
-# plain one, and the one with the system's virtual sound card (feature `pipewire`, linked to
-# libpipewire-0.3.so.0, which servers and minimal systems do not have). Both are in
-# /usr/libexec/anyway-route; /usr/bin/anyway-route is a link to the PipeWire one where
-# libpipewire-0.3.so.0 is installed and to the plain one where it is not, made at install
-# and made again when pipewire-libs is installed or removed (the triggers below).
+# The plain program, as the Debian package (packaging/debian/): no virtual sound card (feature
+# `pipewire`), so no libpipewire; the engine uses the sound device by default (--card device).
+# On a desktop the Anyway Route sound card comes only from scripts/install.sh, which installs
+# the `-pipewire` archive (docs/packaging/rpm.md).
 #
 # The build downloads the crates (cargo, --locked): COPR needs the project's "Enable internet
 # access during builds" (COPR.md).
 
 %{!?upstream_version:%{error:upstream_version is not defined: build the source package with packaging/rpm/make-srpm.sh}}
 %global rpm_version %(echo '%{upstream_version}' | tr - '~')
-# A Rust program: no debuginfo subpackage, and no libpipewire requirement for the program
-# that is used only when the library is there.
+# A Rust program: no debuginfo subpackage.
 %global debug_package %{nil}
-%global __requires_exclude ^libpipewire-0\\.3\\.so
 %global rust_target %{_arch}-unknown-linux-gnu
-%global progdir %{_libexecdir}/anyway-route
 %if 0%{?rhel} && 0%{?rhel} < 10
 %global python python3.11
 %else
@@ -46,8 +41,6 @@ BuildRequires:  cargo >= 1.88
 BuildRequires:  rust >= 1.88
 BuildRequires:  gcc
 BuildRequires:  pkgconfig(alsa)
-BuildRequires:  pkgconfig(libpipewire-0.3) >= 0.3.49
-BuildRequires:  clang-devel
 BuildRequires:  %{python}
 BuildRequires:  systemd-rpm-macros
 # The scriptlets: runuser, getent, loginctl and systemctl where systemd runs.
@@ -61,9 +54,8 @@ them), follows PTP time, is controlled over AES70, and serves a routing page on
 port 8080 to the local network: a grid of every channel sent and every output
 that can play it.
 
-On a desktop with PipeWire it has a sound card of its own, "Anyway Route", among
-the system's outputs and inputs. Installed with sudo, it runs as a service of that
-user (systemd --user), from boot.
+Installed with sudo, it runs as a service of that user (systemd --user), from
+boot, playing through the sound device. This package has no virtual sound card.
 
 %prep
 %autosetup -n anyway-route-%{upstream_version}
@@ -73,24 +65,12 @@ export CARGO_HOME="$PWD/.cargo-home"
 # Not the distribution's RUSTFLAGS: the program is built as the release archives are.
 unset RUSTFLAGS
 cargo build --release --locked -p anyway-route-cli --target %{rust_target}
-cp target/%{rust_target}/release/anyway-route anyway-route.plain
-cargo build --release --locked -p anyway-route-cli --target %{rust_target} --features pipewire
-cp target/%{rust_target}/release/anyway-route anyway-route.pipewire
-for p in plain pipewire; do
-  out=$(./anyway-route.$p --version)
-  [ "$out" = "anyway-route %{upstream_version}" ] || { echo "anyway-route.$p --version said '$out'" >&2; exit 1; }
-done
-# The pipewire program's crates are those of the plain one and PipeWire's bindings: its
-# notices cover both.
-%{python} -I scripts/third-party-notices.py --target %{rust_target} \
-  --features anyway-route-cli/pipewire -o THIRD-PARTY-NOTICES.txt
+out=$(target/%{rust_target}/release/anyway-route --version)
+[ "$out" = "anyway-route %{upstream_version}" ] || { echo "anyway-route --version said '$out'" >&2; exit 1; }
+%{python} -I scripts/third-party-notices.py --target %{rust_target} -o THIRD-PARTY-NOTICES.txt
 
 %install
-install -D -m 0755 anyway-route.plain %{buildroot}%{progdir}/anyway-route
-install -D -m 0755 anyway-route.pipewire %{buildroot}%{progdir}/anyway-route-pipewire
-# Made by the scriptlets (see the top); here so that the package owns it.
-install -d %{buildroot}%{_bindir}
-ln -s ../libexec/anyway-route/anyway-route %{buildroot}%{_bindir}/anyway-route
+install -D -m 0755 target/%{rust_target}/release/anyway-route %{buildroot}%{_bindir}/anyway-route
 # The units of dist/, with the program at /usr/bin, as the Debian package
 # (packaging/debian/build-deb.sh): the system unit with no --interface by default.
 install -d %{buildroot}%{_userunitdir} %{buildroot}%{_unitdir}
@@ -104,20 +84,13 @@ grep -q '^ExecStart=/usr/bin/anyway-route ' %{buildroot}%{_unitdir}/anyway-route
 grep -q '^Environment=ANYWAY_ROUTE_ARGS=$' %{buildroot}%{_unitdir}/anyway-route.service
 install -D -m 0644 packaging/rpm/README.Fedora %{buildroot}%{_docdir}/%{name}/README.Fedora
 
-# Points /usr/bin/anyway-route at the program this system can run (see the top).
-%global choose_program \
-if [ -e %{_libdir}/libpipewire-0.3.so.0 ]; then p=anyway-route-pipewire; else p=anyway-route; fi \
-ln -sfn ../libexec/anyway-route/$p %{_bindir}/anyway-route
-
 %post
-%{choose_program}
-# The rest is as the Debian package's postinst (packaging/debian/postinst): on a first install,
+# As the Debian package's postinst (packaging/debian/postinst): on a first install,
 # for the person who ran dnf through sudo (unless the system service is enabled), lingering
 # and the user service, enabled and started; on an upgrade, the running services started
 # again. Through each user's own systemd manager's socket: no D-Bus session bus needed.
 user_cmd() { u=$1; shift; runuser -u "$u" -- env XDG_RUNTIME_DIR="/run/user/$(id -u "$u")" systemctl --user "$@" 2>/dev/null; }
 started=no
-card_note=""
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   if [ "$1" -ge 2 ]; then
     systemctl try-restart anyway-route.service 2>/dev/null || true
@@ -132,19 +105,6 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     if systemctl is-enabled --quiet anyway-route.service 2>/dev/null; then
       echo "anyway-route: the system service is enabled; the user service is left off."
     elif [ "$uid" -ge 1000 ]; then
-      # The sound card, as scripts/install.sh chooses it: the virtual card where PipeWire is
-      # the user's sound server and the PipeWire program is the one linked; written only where
-      # the user has no service.env yet.
-      home=$(getent passwd "$user" | cut -d: -f6)
-      env_file="$home/.config/anyway-route/service.env"
-      if [ "$p" = anyway-route-pipewire ] && [ -S "/run/user/$uid/pipewire-0" ] &&
-        ! pgrep -u "$uid" -x pulseaudio >/dev/null 2>&1; then
-        if [ ! -e "$env_file" ] && runuser -u "$user" -- sh -c 'mkdir -p "$(dirname "$1")" && printf "ANYWAY_ROUTE_ARGS=--card virtual\n" >"$1"' sh "$env_file"; then
-          card_note="Sound card: --card virtual (PipeWire is $user's sound server), written to $env_file."
-        elif [ -e "$env_file" ]; then
-          card_note="$env_file is kept as it is; for the Anyway Route sound card, --card virtual in its ANYWAY_ROUTE_ARGS."
-        fi
-      fi
       loginctl enable-linger "$user" 2>/dev/null || true
       i=0
       while [ ! -S "/run/user/$uid/systemd/private" ] && [ "$i" -lt 10 ]; do sleep 1; i=$((i + 1)); done
@@ -160,7 +120,6 @@ if [ "$1" -ge 2 ]; then
   echo "Anyway Route is upgraded; a running service of it was started again."
 elif [ "$started" = yes ]; then
   echo "Anyway Route runs as a service of $user (systemd --user), from boot (lingering)."
-  [ -n "$card_note" ] && echo "$card_note"
   echo "Its routing page's address:  journalctl --user -u anyway-route -o cat | grep 'web:'   (as $user)"
 else
   echo "Anyway Route is installed. To run it as a service of your own user, from boot:"
@@ -175,13 +134,6 @@ if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>
   echo "  sudo firewall-cmd --reload"
 fi
 exit 0
-
-%triggerin -- pipewire-libs
-%{choose_program}
-
-%triggerpostun -- pipewire-libs
-[ "$2" -eq 0 ] || exit 0
-%{choose_program}
 
 %preun
 # On removal (not an upgrade): the user service of every user whose systemd manager runs, and
@@ -202,12 +154,8 @@ exit 0
 %license LICENSE THIRD-PARTY-NOTICES.txt
 %doc README.md CHANGELOG.md COMMERCIAL.md TRADEMARKS.md
 %{_docdir}/%{name}/README.Fedora
-%dir %{progdir}
 # PTP's ports 319 and 320 and real-time priority, as the Debian package's setcap: set by rpm.
-%caps(cap_net_bind_service,cap_sys_nice=ep) %{progdir}/anyway-route
-%caps(cap_net_bind_service,cap_sys_nice=ep) %{progdir}/anyway-route-pipewire
-# Pointed at one of the two by the scriptlets, so not checked by rpm -V.
-%verify(not link) %{_bindir}/anyway-route
+%caps(cap_net_bind_service,cap_sys_nice=ep) %{_bindir}/anyway-route
 %{_userunitdir}/anyway-route.service
 %{_unitdir}/anyway-route.service
 
