@@ -120,7 +120,12 @@ Times are TAI read from the system clock.
 - `source_port` is shown as the destination port and is **not** what the stream is sent from:
   the system picks that port, and the engine does not read it yet. A value given is ignored.
 - The `transportfile` is the send's SDP while it is sending; 404 while it is not (disabled, no
-  clock yet, or reopening after a change).
+  clock yet, or reopening after a change). IS-05 lets an unconfigured Sender answer 404, and
+  IS-04 lets `manifest_href` answer 404 while the Sender is not active. Anyway Stream's
+  description catalogue (`describe_server`, 0.1.0-beta.5) changes nothing here: it holds only
+  what a send announces, from the moment it opens, so it has nothing to serve either until the
+  send opens. A description made up before then would be wrong: its clock reference (the
+  grandmaster's identity) and its media clock offset are only known once the send opens.
 
 ## The listener's rules
 
