@@ -111,7 +111,12 @@ Times are TAI read from the system clock.
      so other NMOS requests wait). The file is used only if its stream is at the
      `multicast_ip`, `destination_port` and `source_ip` given (those not null or `auto`): if it
      is elsewhere, the `sender_id` and the parameters disagree, and the file is not used for a
-     stream at another address.
+     stream at another address. A `destination_port` of 5004 with no `multicast_ip` and no
+     `source_ip` is what a Receiver with nothing held shows (and so stages), so it is not
+     taken as asked for: a controller that gives only a `sender_id` gets the Sender on its port.
+     The `manifest_href` must be `http://` with an IP address (no name is looked up), nothing
+     in it but a path, and not a loopback, link-local, multicast or unspecified address
+     (loopback only when the registry is on loopback too).
   2. Else the stream discovery holds (SAP, RAVENNA: the first stream of each announcement) at
      the `multicast_ip` given, and at the `destination_port` and `source_ip` where given (a
      stream with no source filter is from its origin's address); the newest sighting is taken.
@@ -121,7 +126,10 @@ Times are TAI read from the system clock.
      (an assumed L24/48 kHz/2 channels would play noise from any other stream).
 
   The file found is used as a file given, the parameters given written into it as above; it is
-  what `/active` shows.
+  what `/active` shows. A Receiver already receiving, activated with a `sender_id` and no
+  transport file staged (IS-05 keeps a staged file until it is set to null), asks the registry
+  too, so it moves to that Sender's stream; if the registry has no file that fits, the
+  subscription's own SDP is used, as before.
 - `master_enable` false disables the subscription, keeping its map (a held SDP is not checked
   again: a Receiver can always be turned off); if it also feeds other outputs, this pair's
   outputs are taken from it instead. Parked with a transport file and nothing held, a disabled
@@ -175,9 +183,12 @@ Times are TAI read from the system clock.
 - **Registration is not authenticated** either way: a host that announces `_nmos-register._tcp`
   with a better priority receives the node's registration. In a plant, give the registry with
   `--nmos-registry`; on a small network, nothing protects it. The same holds for the transport
-  file a Receiver given only parameters takes from the registry: the engine fetches whatever
+  file a Receiver given only parameters takes from the registry: the engine fetches the
   `http://` URL the registry gives as the Sender's `manifest_href` (one GET, at most 64 KiB,
-  within the 2 s), and a `_nmos-query._tcp` on the registry's host is believed.
+  within the 2 s; an IP address on the network, not this computer's loopback or link-local
+  addresses), and a `_nmos-query._tcp` on the registry's host is believed. While it fetches,
+  the NMOS node's lock is held, so other NMOS requests and the registration's next heartbeat
+  wait up to 2 s (well inside the registry's 12 s expiry).
 - Not yet: unicast DNS-SD, IS-09, BCP-004-01 receiver capabilities, IS-08, BCP-008, IS-12; the
   routing page as an NMOS controller; a Receiver's second leg applied; the `sender_id` kept in
   the patch file (it is kept while the engine runs); a transport file for a send that is not

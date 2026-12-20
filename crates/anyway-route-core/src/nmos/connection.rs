@@ -656,19 +656,26 @@ struct Wanted {
 }
 
 impl Wanted {
+    /// A Receiver with nothing held shows (and so stages, until a controller changes it)
+    /// [`DEFAULT_RTP_PORT`] with no group and no source: that port alone is not taken as
+    /// asked for, so a controller that gives only a `sender_id` gets the Sender wherever it is.
     fn of(leg: Option<&ReceiverLeg>) -> Wanted {
         let v4 = |a: Option<Option<IpAddr>>| match a {
             Some(Some(IpAddr::V4(a))) => Some(a),
             _ => None,
         };
-        Wanted {
+        let mut w = Wanted {
             group: leg.and_then(|l| v4(l.multicast_ip)),
             port: leg.and_then(|l| match l.destination_port {
                 Some(PortOrAuto::Port(p)) => Some(p),
                 _ => None,
             }),
             source: leg.and_then(|l| v4(l.source_ip)),
+        };
+        if w.group.is_none() && w.source.is_none() && w.port == Some(DEFAULT_RTP_PORT) {
+            w.port = None;
         }
+        w
     }
 
     /// Where it was looked for: `239.69.3.3:5030`, `239.69.3.3 (any port)`, `port 5030`.
@@ -700,24 +707,29 @@ impl Wanted {
     }
 }
 
-/// The parameters with a transport file found for them: the first leg's null and `auto`
-/// fields filled from it, as a transport file given in the request fills them, so only what
-/// was given is written into it.
-fn with_found(params: &ReceiverStaged, sdp: String, s: &StreamInfo) -> ReceiverStaged {
+/// The parameters with a transport file found for them: the first leg's fields not asked for
+/// (see [`Wanted::of`]) filled from it, as a transport file given in the request fills them,
+/// so only what was asked for is written into it.
+fn with_found(
+    params: &ReceiverStaged,
+    want: Wanted,
+    sdp: String,
+    s: &StreamInfo,
+) -> ReceiverStaged {
     let mut p = params.clone();
     p.transport_file = TransportFile::sdp(sdp);
     if let Some(leg) = p.transport_params.first_mut() {
-        if !matches!(leg.multicast_ip, Some(Some(_))) {
+        if want.group.is_none() {
             leg.multicast_ip = Some(
                 s.destination
                     .is_multicast()
                     .then_some(IpAddr::V4(s.destination)),
             );
         }
-        if !matches!(leg.source_ip, Some(Some(_))) {
+        if want.source.is_none() {
             leg.source_ip = Some(s.source.map(IpAddr::V4));
         }
-        if !matches!(leg.destination_port, Some(PortOrAuto::Port(_))) {
+        if want.port.is_none() {
             leg.destination_port = Some(PortOrAuto::Port(s.port));
         }
     }
@@ -796,11 +808,14 @@ impl CoreFace {
         receiver_firsts(core.patch().outputs.len()).find(|&f| receiver_id(&ids, f) == id)
     }
 
-    /// For a Receiver enabled with no transport file and none held: the parameters with one
-    /// found (see the module's notes), or 500 saying where it was looked for. None: nothing
-    /// to find (parked, a file given, or a subscription held). The registry is asked with the
-    /// core's lock let go; a change made meanwhile is met by the activation, which takes the
-    /// lock again and uses the file found as a file given.
+    /// For a Receiver enabled with no transport file: the parameters with one found (see the
+    /// module's notes), or 500 saying where it was looked for. None: nothing to find (parked,
+    /// or a file given), or a subscription held and the registry gave no file that fits (the
+    /// held one is used, as before). With a subscription held and a `sender_id`, the registry
+    /// is still asked, so a Receiver moved to another Sender takes that Sender's file and does
+    /// not go on receiving the old stream under the new `sender_id`. The registry is asked with
+    /// the core's lock let go; a change made meanwhile is met by the activation, which takes
+    /// the lock again and uses the file found as a file given.
     fn find_file(
         &self,
         id: Uuid,
@@ -809,21 +824,22 @@ impl CoreFace {
         if !params.master_enable || params.transport_file.data.is_some() {
             return Ok(None);
         }
-        {
+        let held = {
             let c = lock(&self.core);
             let first = self
                 .first_of(&c, id)
                 .ok_or_else(|| NmosError::not_found("no such Receiver"))?;
-            if held_by(c.patch(), first).is_some() {
-                return Ok(None);
-            }
+            held_by(c.patch(), first).is_some()
+        };
+        if held && (params.sender_id.is_none() || self.find.is_none()) {
+            return Ok(None);
         }
         let want = Wanted::of(params.transport_params.first());
         let mut why = Vec::new();
         if let (Some(sender), Some(find)) = (params.sender_id, &self.find) {
             match find.sender_sdp(sender).map(|sdp| (first_stream(&sdp), sdp)) {
                 Ok((Some(s), sdp)) => match want.clash(&s) {
-                    None => return Ok(Some(with_found(params, sdp, &s))),
+                    None => return Ok(Some(with_found(params, want, sdp, &s))),
                     // The Sender is not where the parameters say: one of the two is wrong,
                     // and which cannot be told, so its format is not used for another stream.
                     Some(at) => why.push(format!(
@@ -837,11 +853,14 @@ impl CoreFace {
                 Err(e) => why.push(format!("Sender {sender}: {e}")),
             }
         }
+        if held {
+            return Ok(None);
+        }
         match want.group {
             Some(g) => {
                 let found = lock(&self.core).sighted_at(g, want.port, want.source);
                 if let Some(s) = found {
-                    return Ok(Some(with_found(params, s.to_sdp(), &s)));
+                    return Ok(Some(with_found(params, want, s.to_sdp(), &s)));
                 }
                 why.push("discovery (SAP, RAVENNA) holds no stream there".into());
             }

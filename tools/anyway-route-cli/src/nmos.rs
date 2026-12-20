@@ -984,7 +984,7 @@ pub fn query_sender_sdp(
     let found = apis
         .iter()
         .find_map(|api| match http_get(*api, &api.to_string(), &path, until) {
-            Ok((200, body)) => Some(body),
+            Ok((200, body)) => Some((*api, body)),
             Ok((status, _)) => {
                 why.push(format!("the Query API at {api} answered {status}"));
                 None
@@ -994,7 +994,7 @@ pub fn query_sender_sdp(
                 None
             }
         });
-    let body = found.ok_or_else(|| why.join("; "))?;
+    let (api, body) = found.ok_or_else(|| why.join("; "))?;
     let json: serde_json::Value = serde_json::from_slice(&body)
         .map_err(|_| "the registry's answer for the Sender is not JSON".to_string())?;
     if !json["transport"]
@@ -1006,7 +1006,7 @@ pub fn query_sender_sdp(
     let href = json["manifest_href"]
         .as_str()
         .ok_or("the registry's Sender has no manifest_href")?;
-    let (to, host, path) = read_href(href, until)?;
+    let (to, host, path) = read_href(href, api)?;
     match http_get(to, &host, &path, until)? {
         (200, body) => {
             String::from_utf8(body).map_err(|_| format!("its manifest_href {href} is not text"))
@@ -1015,51 +1015,43 @@ pub fn query_sender_sdp(
     }
 }
 
-/// An `http://` URL's address (a name looked up by `until`), Host and path.
-fn read_href(href: &str, until: Instant) -> Result<(SocketAddr, String, String), String> {
-    let bad = || format!("its manifest_href {href:?} is not an http:// URL Route can fetch");
+/// An `http://` URL's address, Host and path. The URL comes from the registry (a Sender's
+/// `manifest_href`), so it is held to what a transport file is fetched from: an IP literal (no
+/// name is looked up), with no control character, space, credentials or fragment (nothing can
+/// be written into the request but its path), and not a loopback, link-local, multicast,
+/// broadcast or unspecified address, unless the Query API (`api`) is itself on loopback (a
+/// registry on this computer).
+fn read_href(href: &str, api: SocketAddr) -> Result<(SocketAddr, String, String), String> {
+    let bad = || format!("its manifest_href {href:?} is not an http:// URL with an IP address");
+    if href.bytes().any(|b| b <= b' ' || b == 0x7f || b == b'#') {
+        return Err(bad());
+    }
     let rest = href.strip_prefix("http://").ok_or_else(bad)?;
     let (host, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
     };
-    if host.is_empty() || host.contains('@') {
-        return Err(bad());
-    }
-    if let Ok(a) = host.parse::<SocketAddr>() {
-        return Ok((a, host.into(), path.into()));
-    }
-    let named = if host
-        .rsplit_once(':')
-        .is_some_and(|(_, p)| p.parse::<u16>().is_ok())
-    {
-        host.to_string()
-    } else {
-        format!("{host}:80")
+    let to = host
+        .parse::<SocketAddr>()
+        .or_else(|_| format!("{host}:80").parse::<SocketAddr>())
+        .or_else(|_| format!("[{host}]:80").parse::<SocketAddr>())
+        .map_err(|_| bad())?;
+    let refused = match to.ip() {
+        IpAddr::V4(a) => {
+            a.is_loopback()
+                || a.is_link_local()
+                || a.is_multicast()
+                || a.is_broadcast()
+                || a.is_unspecified()
+        }
+        IpAddr::V6(a) => a.is_loopback() || a.is_multicast() || a.is_unspecified(),
     };
-    if let Ok(a) = named.parse::<SocketAddr>() {
-        return Ok((a, host.into(), path.into()));
+    if refused && !(api.ip().is_loopback() && to.ip().is_loopback()) {
+        return Err(format!(
+            "its manifest_href {href:?} is at an address a transport file is not fetched from"
+        ));
     }
-    // A name: looked up off this thread, waited for until `until` only.
-    let (tx, rx) = std::sync::mpsc::channel();
-    let lookup = named.clone();
-    std::thread::spawn(move || {
-        use std::net::ToSocketAddrs;
-        let _ = tx.send(
-            lookup
-                .to_socket_addrs()
-                .map(|mut a| a.find(SocketAddr::is_ipv4)),
-        );
-    });
-    match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
-        Ok(Ok(Some(a))) => Ok((a, host.into(), path.into())),
-        Ok(_) => Err(format!(
-            "its manifest_href's host {host} has no IPv4 address"
-        )),
-        Err(_) => Err(format!(
-            "its manifest_href's host {host} was not looked up in time"
-        )),
-    }
+    Ok((to, host.into(), path.into()))
 }
 
 /// One GET to `to`, by `until`: its status and body (by Content-Length, chunked, or to the
@@ -1079,7 +1071,8 @@ fn http_get(
     };
     let mut s = std::net::TcpStream::connect_timeout(&to, left().ok_or_else(late)?)
         .map_err(|e| format!("no connection ({e})"))?;
-    s.set_write_timeout(left()).map_err(|e| e.to_string())?;
+    s.set_write_timeout(Some(left().ok_or_else(late)?))
+        .map_err(|e| e.to_string())?;
     s.write_all(request_head("GET", host, path, None).as_bytes())
         .map_err(|e| format!("not sent ({e})"))?;
     let mut buf = Vec::new();
@@ -1142,7 +1135,7 @@ fn answer_head(buf: &[u8]) -> Result<Option<AnswerHead>, String> {
                     .map_err(|_| "an unreadable Content-Length")?,
             );
         } else if k.eq_ignore_ascii_case("transfer-encoding") {
-            chunked = v.to_ascii_lowercase().contains("chunked");
+            chunked |= v.to_ascii_lowercase().contains("chunked");
         }
     }
     Ok(Some(AnswerHead {
@@ -1196,17 +1189,20 @@ fn dechunk(mut body: &[u8]) -> Result<Option<Vec<u8>>, String> {
         };
         let size = std::str::from_utf8(&body[..eol])
             .ok()
-            .and_then(|l| usize::from_str_radix(l.split(';').next()?.trim(), 16).ok())
+            .map(|l| l.split(';').next().unwrap_or("").trim())
+            .filter(|h| !h.is_empty() && h.len() <= 8 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|h| usize::from_str_radix(h, 16).ok())
+            .filter(|&n| n <= MAX_QUERY_ANSWER)
             .ok_or("an unreadable chunk")?;
         let rest = &body[eol + 2..];
         if size == 0 {
             return Ok(Some(out));
         }
-        if rest.len() < size + 2 {
+        let Some(next) = rest.get(size + 2..) else {
             return Ok(None);
-        }
+        };
         out.extend_from_slice(&rest[..size]);
-        body = &rest[size + 2..];
+        body = next;
     }
 }
 

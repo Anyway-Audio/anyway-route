@@ -1717,7 +1717,7 @@ mod is05 {
         assert_eq!(s, 200, "{body}");
         assert_eq!(reg.calls(), 0);
         assert!(lock(&n.core).patch().subscriptions.is_empty());
-        // A file given, or one held, is used as before: the registry is not asked.
+        // A file given is used as before: the registry is not asked.
         let (s, body) = n.call(
             "PATCH",
             &format!("/x-nmos/connection/v1.2/single/receivers/{rx}/staged"),
@@ -1727,12 +1727,65 @@ mod is05 {
             ),
         );
         assert_eq!(s, 200, "{body}");
+        assert_eq!(reg.calls(), 0);
+        // Held, with no sender_id: the held file, no registry asked.
         let (s, body) = n.call(
             "PATCH",
             &format!("/x-nmos/connection/v1.2/single/receivers/{rx}/staged"),
-            Some(json!({"master_enable": true, "activation": immediate()})),
+            Some(json!({"sender_id": null, "master_enable": true, "activation": immediate()})),
         );
         assert_eq!(s, 200, "{body}");
         assert_eq!(reg.calls(), 0);
+    }
+
+    #[test]
+    fn a_held_receiver_moved_to_another_sender_takes_that_senders_file() {
+        let mut n = Node::new("moved", 2);
+        let desk_b = DESK
+            .replace("Desk A", "Desk B")
+            .replace("239.69.1.2", "239.69.9.9");
+        let reg = FakeRegistry::new(&n, Ok(&desk_b));
+        n.find = Some(reg.clone());
+        let rx = n.receiver(0);
+        let target = format!("/x-nmos/connection/v1.1/single/receivers/{rx}/staged");
+        let (s, body) = n.call(
+            "PATCH",
+            &target,
+            Some(json!({"master_enable": true, "activation": immediate(),
+                        "transport_file": {"data": DESK, "type": "application/sdp"}})),
+        );
+        assert_eq!(s, 200, "{body}");
+        // A sender_id with no file (the staged one cleared): the registry's, not the old
+        // stream under the new name.
+        let mut moved = params_only(
+            Some(SENDER),
+            json!({"multicast_ip": "239.69.9.9", "destination_port": 5004}),
+        );
+        moved["transport_file"] = json!({"data": null, "type": null});
+        let (s, body) = n.call("PATCH", &target, Some(moved));
+        assert_eq!(s, 200, "{body}");
+        assert_eq!(reg.calls(), 1);
+        assert_eq!(lock(&n.core).patch().subscriptions[0].name, "Desk B");
+    }
+
+    #[test]
+    fn a_receiver_given_only_a_sender_id_takes_it_on_whatever_port_it_sends_to() {
+        let mut n = Node::new("onlyid", 2);
+        // Nothing held: /active, so the staging, shows port 5004 with no group.
+        let elsewhere = DESK.replace("m=audio 5004", "m=audio 5006");
+        let reg = FakeRegistry::new(&n, Ok(&elsewhere));
+        n.find = Some(reg.clone());
+        let rx = n.receiver(0);
+        let (s, body) = n.call(
+            "PATCH",
+            &format!("/x-nmos/connection/v1.1/single/receivers/{rx}/staged"),
+            Some(json!({"sender_id": SENDER, "master_enable": true, "activation": immediate()})),
+        );
+        assert_eq!(s, 200, "{body}");
+        let c = lock(&n.core);
+        assert_eq!(
+            c.patch().subscriptions[0].paths[0].sdp.as_deref(),
+            Some(elsewhere.as_str())
+        );
     }
 }

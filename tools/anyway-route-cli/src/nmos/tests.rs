@@ -1092,3 +1092,40 @@ fn a_sender_unknown_or_without_a_manifest_or_a_silent_registry_is_an_error_withi
     assert!(e.contains("not registered"), "{e}");
     assert!(QUERY_WAIT <= Duration::from_secs(2));
 }
+
+#[test]
+fn a_manifest_href_is_an_ip_literal_with_nothing_but_a_path_and_not_a_local_address() {
+    let api: SocketAddr = "192.0.2.40:8010".parse().unwrap();
+    let (to, host, path) = read_href("http://192.0.2.41:8080/x/transportfile", api).unwrap();
+    assert_eq!(to, "192.0.2.41:8080".parse().unwrap());
+    assert_eq!(
+        (host.as_str(), path.as_str()),
+        ("192.0.2.41:8080", "/x/transportfile")
+    );
+    assert_eq!(read_href("http://192.0.2.41/x", api).unwrap().0.port(), 80);
+    for bad in [
+        "https://192.0.2.41/x",
+        "http://registry.example/x",
+        "http://user@192.0.2.41/x",
+        "http://192.0.2.41/x HTTP/1.1\r\nX-Smuggled: 1\r\n\r\nGET /y",
+        "http://192.0.2.41/x#frag",
+        "http://127.0.0.1:9100/metrics",
+        "http://169.254.169.254/latest",
+        "http://239.69.1.2/x",
+        "http://0.0.0.0/x",
+        "http://[::1]:80/x",
+    ] {
+        assert!(read_href(bad, api).is_err(), "{bad:?} let through");
+    }
+    // A registry on this computer may point to this computer.
+    let local: SocketAddr = "127.0.0.1:8010".parse().unwrap();
+    assert!(read_href("http://127.0.0.1:8011/x", local).is_ok());
+}
+
+#[test]
+fn a_hostile_chunk_size_is_refused_not_a_panic() {
+    assert!(dechunk(b"ffffffffffffffff\r\nab\r\n0\r\n\r\n").is_err());
+    assert!(dechunk(b"+5\r\nabcde\r\n0\r\n\r\n").is_err());
+    assert_eq!(dechunk(b"3\r\nabc\r\n0\r\n\r\n").unwrap().unwrap(), b"abc");
+    assert_eq!(dechunk(b"3\r\nab").unwrap(), None);
+}
