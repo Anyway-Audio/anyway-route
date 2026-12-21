@@ -1546,7 +1546,7 @@ fn a_migrated_store_never_gets_a_default_send() {
 }
 
 #[test]
-fn inputs_known_but_empty_decide_with_one_history_line() {
+fn a_card_with_no_input_decides_with_one_history_line() {
     let d = Dir::new("knownempty");
     let c = open_sends(&d, 0);
     assert!(c.patch().default_send_decided);
@@ -1555,14 +1555,14 @@ fn inputs_known_but_empty_decide_with_one_history_line() {
     drop(c);
     assert_eq!(says_about_inputs(&open_sends(&d, 0)), 0);
 
-    // Told later, with the same effect, once.
+    // A sound device told later to have none decides nothing and says nothing: only a card's
+    // inputs are ever sent unasked, and a card given later still gets the send.
     let d = Dir::new("knownemptylater");
     let mut c = open_new(&d, named_without_inputs("example-host"));
     c.set_inputs(0, 1_000, vec![]).unwrap();
     c.set_inputs(0, 1_000, vec![]).unwrap();
-    assert!(c.patch().default_send_decided && c.patch().sends.is_empty());
-    assert_eq!(says_about_inputs(&c), 1);
-    assert!(saved(&d).default_send_decided);
+    assert!(!c.patch().default_send_decided && c.patch().sends.is_empty());
+    assert_eq!(says_about_inputs(&c), 0);
 }
 
 fn history_lines(c: &Core) -> Vec<String> {
@@ -1663,6 +1663,17 @@ fn going_back_to_the_sound_device_switches_the_sends_off() {
     c.set_send_enabled(2, 1_000, c.patch().sends[0].id, true)
         .unwrap();
     assert!(c.patch().sends[0].enabled);
+}
+
+/// A sound device with no input decides nothing: a card given at a later start still gets the
+/// default send.
+#[test]
+fn a_device_with_no_input_leaves_the_default_send_to_a_later_card() {
+    let d = Dir::new("noinputthencard");
+    let mut c = open_new(&d, new_patch(0));
+    assert!(c.patch().sends.is_empty() && !c.patch().default_send_decided);
+    c.set_card(1, 1_000, Some(CardKind::Virtual)).unwrap();
+    assert_eq!(c.patch().sends.len(), 1);
 }
 
 /// A null card is a virtual card too (its inputs are silence, never a microphone): it gets the

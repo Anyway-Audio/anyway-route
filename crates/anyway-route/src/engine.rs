@@ -861,7 +861,9 @@ impl Pass {
         // The input device is held only while an enabled send takes it (a virtual card always:
         // apps play into it). With none, it is let go of once its inputs are known, so that its
         // IO stops; the inputs stay known to the core, and it is opened again with the first
-        // send enabled.
+        // send enabled. An enabled send that cannot send just now (on Wi-Fi without
+        // --send-on-wifi, say) still holds it: a person switched it on, and it sends the moment
+        // it may.
         let wanted =
             card_inputs.is_some() || lock(&self.core).patch().sends.iter().any(|s| s.enabled);
         if !wanted && matches!(self.source_told, Some(Some(_))) {
@@ -2699,24 +2701,37 @@ mod tests {
             .filter(|l| l.starts_with("input device lost") || l.starts_with("no input device:"))
             .collect();
         assert!(said.is_empty(), "{said:?}");
-        assert!(
-            !said
-                .iter()
-                .any(|l| l.contains("lost") || l.contains("no input")),
-            "{said:?}"
-        );
         assert_eq!(
             fake.pass.source_told,
             Some(Some(2)),
             "the inputs stay known"
         );
-        // On again: the device is opened, and the send with it.
+        // On again: the device is opened at the next pass, not after the wait for a missing
+        // device (RETRY_MS or longer), and the send with it.
         lock(&fake.pass.core)
             .set_send_enabled(0, 1_000, 1, true)
             .unwrap();
-        fake.pass();
+        fake.pass.send_at_ms = 0;
+        fake.pass.source_at_ms = fake.pass.now_ms() + 60_000;
+        fake.pass.once();
         assert_eq!(fake.path.world().source_asks.last(), Some(&true));
         assert_eq!(fake.calls(), ["open 1 g2"]);
+    }
+
+    /// A virtual card is never let go of, sends or not: it is the device programs play to.
+    #[test]
+    fn a_virtual_card_is_held_with_no_send_enabled() {
+        let mut fake = Fake::new("card-held", own_clock(), Some(2));
+        lock(&fake.pass.core)
+            .set_card(0, 1_000, Some(anyway_route_core::patch::CardKind::Virtual))
+            .unwrap();
+        fake.pass();
+        lock(&fake.pass.core)
+            .set_send_enabled(0, 1_000, 1, false)
+            .unwrap();
+        fake.pass();
+        fake.pass();
+        assert_eq!(fake.path.world().releases, 0, "the card is held");
     }
 
     #[test]

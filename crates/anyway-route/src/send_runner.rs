@@ -327,6 +327,11 @@ impl SendPath for SessionSends {
                 self.park(spec.id, session);
             }
         }
+        // Released (no send took it) and a send enabled since the engine last looked: opened
+        // here, rather than the send failing until the next pass.
+        if self.source.is_none() {
+            let _ = self.check_source(true);
+        }
         let source = self.source.as_mut().ok_or("no input device")?;
         let pick: Vec<u16> = spec.sources.iter().map(|s| s.saturating_sub(1)).collect();
         let feed = source.packet_source(&pick)?;
@@ -905,6 +910,30 @@ mod tests {
         let back = sends.check_source(true);
         assert!(back.opened && back.channels == Some(2));
         assert_eq!(opens.load(Ordering::Relaxed), 2);
+    }
+
+    /// A send opened while the source is released (enabled between the engine's look at the
+    /// source and its opens) opens the source itself rather than failing.
+    #[test]
+    fn a_send_opened_while_the_source_is_released_opens_it_again() {
+        let Some(interface) = interface() else { return };
+        let opens = Arc::new(AtomicU64::new(0));
+        let opener: SourceOpener = {
+            let opens = opens.clone();
+            Box::new(move || {
+                opens.fetch_add(1, Ordering::Relaxed);
+                Ok(Box::new(ToneSource::new(2)) as Box<dyn SoundSource>)
+            })
+        };
+        let mut sends = SessionSends::new(interface, opener);
+        assert_eq!(sends.check_source(true).channels, Some(2));
+        sends.release_source();
+        let mut s = spec(1, 4_000_011, 5, 1);
+        s.sources = vec![1];
+        assert_eq!(sends.open(&s, None), Ok(()));
+        assert_eq!(opens.load(Ordering::Relaxed), 2);
+        assert_eq!(sends.check_source(false).channels, Some(2), "held again");
+        sends.stop_all();
     }
 
     /// Every SAP packet of one session on the interface: (deletion, hash), in arrival order.

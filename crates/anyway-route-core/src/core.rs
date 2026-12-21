@@ -1369,8 +1369,9 @@ impl Core {
     /// [`DEFAULT_CARD_PORTS`] when it had none (names "Out n", "In n" are given to the channels
     /// that have none); one that changes kind keeps its counts. Back to hardware, the card's
     /// counts go and every name is kept. The same choice again changes nothing. Saved, with a
-    /// history line; refused in a pinned patch. Inputs given for the first time settle the
-    /// default send, as [`Core::set_inputs`] does.
+    /// history line; refused in a pinned patch. A virtual card given settles the default send
+    /// (made of its inputs, unless the patch has decided it); going back to the sound device
+    /// switches every enabled send off, said, since it would then send the device's input.
     pub fn set_card(
         &mut self,
         now_ms: u64,
@@ -1397,7 +1398,6 @@ impl Core {
                 }
             }
         });
-        let inputs_were_known = !copy.inputs.is_empty();
         if let Some(c) = copy.card {
             name_up_to(&mut copy.outputs, c.outputs, "Out");
             name_up_to(&mut copy.inputs, c.inputs, "In");
@@ -1406,7 +1406,6 @@ impl Core {
         let announced = self.sends.announced_groups();
         // The virtual card given settles the default send (a patch that has decided it keeps
         // its decision).
-        let _ = inputs_were_known;
         let mut lines =
             settle_default_send(&mut copy, &self.send_name, true, &announced, self.random);
         // Back to the sound device, a send would carry its input (a laptop's microphone) with
@@ -2274,13 +2273,6 @@ fn settle_default_send(
     if p.default_send_decided || !inputs_known {
         return Vec::new();
     }
-    if p.inputs.is_empty() {
-        p.default_send_decided = true;
-        return vec!["the sound input device has no input, so there is no send".to_string()];
-    }
-    if name.is_empty() {
-        return Vec::new();
-    }
     if !p.sends.is_empty() {
         // A person made a send first: the endpoint is on air already.
         p.default_send_decided = true;
@@ -2290,6 +2282,13 @@ fn settle_default_send(
     // silence), never a sound device's input: on a laptop that is its microphone, the room put
     // on the network. Left undecided, so that a virtual card given at a later start makes it.
     if p.card.is_none() {
+        return Vec::new();
+    }
+    if p.inputs.is_empty() {
+        p.default_send_decided = true;
+        return vec!["the virtual card has no input, so there is no send".to_string()];
+    }
+    if name.is_empty() {
         return Vec::new();
     }
     let sources: Vec<u16> = (1..=p.inputs.len().min(2) as u16).collect();
