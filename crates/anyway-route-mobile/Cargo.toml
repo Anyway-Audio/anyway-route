@@ -41,6 +41,8 @@ anyway-control-client = "=0.1.0-beta.5"
 anyway-control-net = { version = "=0.1.0-beta.5", features = ["controller"] }
 anyway-control-face = { version = "=0.1.0-beta.5", features = ["std", "engine"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
+# The phone's interfaces with their netmasks (the search's subnet), as Anyway Stream reads them.
+if-addrs = "0.16"
 # The interface to Swift (proc-macros, no UDL). MPL-2.0.
 uniffi = "=0.33.0"
 

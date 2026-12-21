@@ -228,6 +228,7 @@ fn a_stream_announced_is_listed_played_counted_exported_and_stopped() {
                 interface: Some(interface),
                 audio: Arc::new(move || Ok(Box::new(sink.clone()) as _)),
                 sap: true,
+                pair_loopback: false,
             },
         )
     };
@@ -324,7 +325,7 @@ fn listening_to_a_stream_that_names_ptp_opens_no_ptp_socket() {
     let opened = sink.clone();
     let listener = Listener::new(
         dir.0.clone(),
-        interface,
+        Arc::new(move || interface),
         Arc::new(move || Ok(Box::new(opened.clone()) as _)),
         Arc::new(|| {}),
     );
@@ -387,7 +388,7 @@ fn a_stream_sent_to_the_phones_own_address_is_played() {
     let opened = sink.clone();
     let listener = Listener::new(
         dir.0.clone(),
-        interface,
+        Arc::new(move || interface),
         Arc::new(move || Ok(Box::new(opened.clone()) as _)),
         Arc::new(|| {}),
     );
@@ -423,7 +424,7 @@ fn unheard_on(name: &str, group: Ipv4Addr, port: u16) -> ListenStats {
     let opened = sink.clone();
     let listener = Listener::new(
         dir.0.clone(),
-        interface,
+        Arc::new(move || interface),
         Arc::new(move || Ok(Box::new(opened.clone()) as _)),
         Arc::new(|| {}),
     );

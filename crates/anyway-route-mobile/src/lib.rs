@@ -17,6 +17,7 @@ uniffi::setup_scaffolding!();
 
 pub mod api;
 pub mod control;
+pub mod files;
 pub mod known;
 pub mod listen;
 pub mod pairing;
@@ -151,6 +152,9 @@ pub struct Options {
     pub audio: listen::OpenAudio,
     /// Whether to listen for SAP at all.
     pub sap: bool,
+    /// Whether a pairing code may point at loopback (tests, whose engines listen there; never
+    /// on a phone).
+    pub pair_loopback: bool,
 }
 
 impl Default for Options {
@@ -159,6 +163,7 @@ impl Default for Options {
             interface: None,
             audio: listen::system_output(),
             sap: true,
+            pair_loopback: false,
         }
     }
 }
@@ -202,13 +207,26 @@ fn chosen_interface(given: Option<&str>) -> Option<Ipv4Addr> {
     }
 }
 
-/// The phone's interface: Wi-Fi (`en0`) when it is up, else the first up.
-fn phone_interface() -> Ipv4Addr {
-    let all = anyway_stream::net::interfaces();
-    all.iter()
-        .find(|(name, _)| name == "en0")
-        .or(all.first())
-        .map_or(Ipv4Addr::LOCALHOST, |(_, a)| *a)
+/// Where the phone is on the network now, read again at each use (a listen, a send asked for, a
+/// search): the network can change under the core.
+pub type Here = Arc<dyn Fn() -> Ipv4Addr + Send + Sync>;
+
+/// The system's IPv4 interfaces now: name, address, netmask.
+fn system_interfaces() -> Vec<(String, Ipv4Addr, Ipv4Addr)> {
+    if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|i| match i.addr {
+            if_addrs::IfAddr::V4(v4) => Some((i.name, v4.ip, v4.netmask)),
+            if_addrs::IfAddr::V6(_) => None,
+        })
+        .collect()
+}
+
+/// The phone's address now: Wi-Fi, else a wired adapter ([`search::lan`]; never the cellular
+/// link); loopback when neither is up.
+fn phone_address() -> Ipv4Addr {
+    search::lan(&system_interfaces()).map_or(Ipv4Addr::LOCALHOST, |(a, _)| a)
 }
 
 /// How long each address of a pairing code may take to connect, and then to answer as an
@@ -234,8 +252,10 @@ pub struct MobileCore {
     control: control::Control,
     runtime: Option<tokio::runtime::Runtime>,
     coalescer: Coalescer,
-    /// The phone's address, whose /24 a search tries.
-    interface: Ipv4Addr,
+    /// Where the phone is now: whose subnet a search tries.
+    here: Here,
+    /// What a pairing code may point at beyond the phone's networks.
+    pair_allow: pairing::Allow,
     /// A search is under way (one at a time).
     searching: Arc<std::sync::atomic::AtomicBool>,
     /// The streams listed last.
@@ -255,10 +275,14 @@ impl MobileCore {
             .enable_all()
             .build()
             .expect("the core's runtime starts");
-        let interface = options
+        let here: Here = match options
             .interface
             .or_else(|| chosen_interface(config.interface.as_deref()))
-            .unwrap_or_else(phone_interface);
+        {
+            Some(fixed) => Arc::new(move || fixed),
+            None => Arc::new(phone_address),
+        };
+        let interface = here();
         let state_dir = PathBuf::from(&config.state_dir);
         // What the core keeps there is written as it goes: the directory must be there.
         let _ = std::fs::create_dir_all(&state_dir);
@@ -273,11 +297,11 @@ impl MobileCore {
             .then(|| streams::Sap::start(interface, changed.clone()));
         let listener = Arc::new(listen::Listener::new(
             state_dir,
-            interface,
+            here.clone(),
             options.audio,
             changed.clone(),
         ));
-        let phone_send = phone_send::Keeper::new(control.clone(), listener.clone(), interface);
+        let phone_send = phone_send::Keeper::new(control.clone(), listener.clone(), here.clone());
         Arc::new(MobileCore {
             listener,
             phone_send,
@@ -285,7 +309,10 @@ impl MobileCore {
             control,
             runtime: Some(runtime),
             coalescer,
-            interface,
+            here,
+            pair_allow: pairing::Allow {
+                loopback: options.pair_loopback,
+            },
             searching: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             changed,
             stream_cache,
@@ -386,15 +413,17 @@ impl MobileCore {
         let info = view::streams::description(&devices, &self.heard(), &stream)
             .ok_or(CoreError::NotFound)?;
         crate::listen::listen_map(&channels, info.channels)?;
-        self.listener.stop();
+        // The send held and its keeping end first: once the listener has stopped, nothing
+        // starts it again from the send before.
         self.phone_send.end();
+        self.listener.stop();
         let source = phone_send::source_of(&devices, &stream);
         let mut kept = None;
         let info = match &source {
             Some((engine, inputs)) => match self.phone_send.ask(engine, &stream, inputs)? {
-                Some(to_phone) => {
-                    kept = Some((engine.clone(), inputs.clone()));
-                    to_phone
+                Some(asked) => {
+                    kept = Some((engine.clone(), inputs.clone(), asked.generation));
+                    asked.info
                 }
                 None => info,
             },
@@ -403,9 +432,9 @@ impl MobileCore {
         let played = self.listener.listen(&stream, &info, &channels);
         match (&played, kept) {
             (Err(_), _) => self.phone_send.end(),
-            (Ok(()), Some((engine, inputs))) => {
-                self.phone_send.keep(engine, stream, inputs, channels)
-            }
+            (Ok(()), Some((engine, inputs, generation))) => self
+                .phone_send
+                .keep(engine, stream, inputs, channels, generation),
             (Ok(()), None) => {}
         }
         played
@@ -459,7 +488,12 @@ impl MobileCore {
             self.searching.clone(),
             self.changed.clone(),
         );
-        let hosts = search::targets(self.interface);
+        let phone = (self.here)();
+        let hosts = system_interfaces()
+            .into_iter()
+            .find(|(_, a, _)| *a == phone)
+            .map(|(_, a, mask)| search::targets(a, mask))
+            .unwrap_or_default();
         (self.changed)();
         rt.spawn(async move {
             let port = control::DEFAULT_PORT;
@@ -478,7 +512,7 @@ impl MobileCore {
     /// then remembered like any engine reached). Its id; refused for a code that is not an
     /// engine's or when no address answers. Blocks while it tries: call it off the main thread.
     pub fn pair(&self, code: String) -> Result<String, CoreError> {
-        let c = pairing::parse(&code)?;
+        let c = pairing::parse_with(&code, self.pair_allow)?;
         let rt = self.runtime.as_ref().ok_or(CoreError::Unreachable)?;
         let first = rt.block_on(async {
             for a in &c.addresses {
@@ -519,6 +553,8 @@ impl MobileCore {
 
 impl Drop for MobileCore {
     fn drop(&mut self) {
+        // The next start reads what was listed last.
+        self.stream_cache.settle();
         self.listener.stop();
         self.phone_send.end();
         self.control.shutdown();
@@ -609,6 +645,7 @@ mod tests {
                 interface: Some(Ipv4Addr::LOCALHOST),
                 audio: Arc::new(|| Err("no output in this test".into())),
                 sap: false,
+                pair_loopback: false,
             },
         );
         let done = Arc::new(AtomicUsize::new(0));

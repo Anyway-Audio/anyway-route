@@ -143,6 +143,24 @@ match 192.168.0.1 crates/anyway-route-mobile/src/pairing.rs 2 -- an example of a
 match 100.64.0.1 crates/anyway-route-mobile/src/pairing.rs 2 -- an example of a local range in the test that a pairing code may name only local addresses (no machine's)
 match 169.254.0.1 crates/anyway-route-mobile/src/pairing.rs 2 -- an example of a local range in the test that a pairing code may name only local addresses (no machine's)
 match fd00::1 crates/anyway-route-mobile/src/pairing.rs 2 -- an example of a local range in the test that a pairing code may name only local addresses (no machine's)
-match fe80::1 crates/anyway-route-mobile/src/pairing.rs 2 -- an example of a local range in the test that a pairing code may name only local addresses (no machine's)
+match fe80::1 crates/anyway-route-mobile/src/pairing.rs 1 -- an example of a local range in the test that a pairing code may name only local addresses (no machine's)
 match Ipv6Addr::new(0xfe80 tools/anyway-route-cli/src/pair.rs 1 -- the pairing link leaves out an IPv6 link-local address (fe80::1, no host's)
 match 169.254.3.4 tools/anyway-route-cli/src/pair.rs 1 -- the pairing link leaves out an IPv4 link-local address (no host's)
+
+# The phone's search (it sweeps only from a private network) and pairing (IPv6 link-local only
+# with a scope id).
+match fe80::1%254 crates/anyway-route-mobile/src/pairing.rs 1 -- an IPv6 link-local address with its scope id, in the test that a pairing code needs one
+match fe80::1%4 crates/anyway-route-mobile/src/pairing.rs 1 -- an IPv6 link-local address with its scope id, in the test that a pairing code needs one
+match 100.64.0.10 crates/anyway-route-mobile/src/search.rs 1 -- test address: the phone sweeps only from a private network, so its tests need one
+match 10.1.2.3 crates/anyway-route-mobile/src/search.rs 1 -- test address: the phone sweeps only from a private network, so its tests need one
+match 172.16.0.5 crates/anyway-route-mobile/src/search.rs 1 -- test address: the phone sweeps only from a private network, so its tests need one
+match 10.77.7.70 crates/anyway-route-mobile/src/search.rs 1 -- test address: the phone sweeps only from a private network, so its tests need one
+match 10.77.7.64 crates/anyway-route-mobile/src/search.rs 1 -- test address: the phone sweeps only from a private network, so its tests need one
+match 10.0.3.9 crates/anyway-route-mobile/src/search.rs 1 -- test address: the phone sweeps only from a private network, so its tests need one
+match 10.77.1.20 crates/anyway-route-mobile/src/search.rs 1 -- test address: the phone sweeps only from a private network, so its tests need one
+match 172.20.5.20 crates/anyway-route-mobile/src/search.rs 1 -- test address: the phone sweeps only from a private network, so its tests need one
+match 172.20.5.10 crates/anyway-route-mobile/src/search.rs 2 -- test address: the phone sweeps only from a private network, so its tests need one
+match 172.20.5.0 crates/anyway-route-mobile/src/search.rs 1 -- test address: the phone sweeps only from a private network, so its tests need one
+match 172.20.5.255 crates/anyway-route-mobile/src/search.rs 1 -- test address: the phone sweeps only from a private network, so its tests need one
+match 172.20.5.9 crates/anyway-route-mobile/src/search.rs 1 -- test address: the phone sweeps only from a private network, so its tests need one
+match 172.20.5.11 crates/anyway-route-mobile/src/search.rs 1 -- test address: the phone sweeps only from a private network, so its tests need one

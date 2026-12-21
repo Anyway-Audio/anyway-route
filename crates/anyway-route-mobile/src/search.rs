@@ -22,20 +22,43 @@ pub const TRY_WAIT: Duration = Duration::from_millis(600);
 /// The most addresses tried at once.
 pub const AT_ONCE: usize = 32;
 
-/// The addresses tried from `own`: the rest of its /24 (not the network's nor the broadcast
-/// address), nearest first. None for an address no other device can share (loopback,
-/// link-local, unspecified).
-pub fn targets(own: Ipv4Addr) -> Vec<Ipv4Addr> {
-    if own.is_loopback() || own.is_link_local() || own.is_unspecified() || own.is_multicast() {
+/// The addresses tried from `own`, an address of the phone's on a network whose netmask is
+/// `netmask`: the rest of that subnet (cut to `own`'s /24 when it is wider; not the subnet's own
+/// nor its broadcast address), nearest first. None unless `own` is a private (RFC 1918)
+/// address: a carrier's or a public network is never swept.
+pub fn targets(own: Ipv4Addr, netmask: Ipv4Addr) -> Vec<Ipv4Addr> {
+    if !own.is_private() {
         return Vec::new();
     }
-    let [a, b, c, d] = own.octets();
-    let mut out: Vec<Ipv4Addr> = (1..=254u8)
-        .filter(|&h| h != d)
-        .map(|h| Ipv4Addr::new(a, b, c, h))
+    let mask = u32::from(netmask) | 0xffff_ff00;
+    let net = u32::from(own) & mask;
+    let last = net | !mask;
+    let me = u32::from(own);
+    let mut out: Vec<Ipv4Addr> = (net + 1..last)
+        .filter(|&h| h != me)
+        .map(Ipv4Addr::from)
         .collect();
-    out.sort_by_key(|x| (i16::from(x.octets()[3]) - i16::from(d)).abs());
+    out.sort_by_key(|x| u32::from(*x).abs_diff(me));
     out
+}
+
+/// The phone's own network, of `interfaces` (name, address, netmask): Wi-Fi (`en0`) first,
+/// then a wired adapter (another `en`), each only with an address another device can share.
+/// Never the cellular data link (`pdp_ip`), whose network is the carrier's.
+pub fn lan(interfaces: &[(String, Ipv4Addr, Ipv4Addr)]) -> Option<(Ipv4Addr, Ipv4Addr)> {
+    let usable = |a: &Ipv4Addr| !(a.is_loopback() || a.is_link_local() || a.is_unspecified());
+    let named = |want: &dyn Fn(&str) -> bool| {
+        interfaces
+            .iter()
+            .find(|(n, a, _)| want(n) && usable(a))
+            .map(|(_, a, m)| (*a, *m))
+    };
+    named(&|n| n == "en0").or_else(|| {
+        named(&|n| {
+            n.strip_prefix("en")
+                .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+        })
+    })
 }
 
 /// Each of `hosts` that answers on `port` within [`TRY_WAIT`], [`AT_ONCE`] at a time,
@@ -85,28 +108,79 @@ pub async fn well_known(port: u16) -> Vec<Ipv4Addr> {
 mod tests {
     use super::*;
 
+    const SLASH_24: Ipv4Addr = Ipv4Addr::new(255, 255, 255, 0);
+
+    #[test]
+    fn only_a_private_network_is_swept() {
+        // 192.0.2.0/24 is documentation space, not RFC 1918: a carrier's or a public network
+        // looks the same to the phone, and is never swept.
+        assert!(targets(Ipv4Addr::new(192, 0, 2, 10), SLASH_24).is_empty());
+        assert!(
+            targets(Ipv4Addr::new(100, 64, 0, 10), SLASH_24).is_empty(),
+            "carrier-grade NAT"
+        );
+        assert!(!targets(Ipv4Addr::new(10, 1, 2, 3), SLASH_24).is_empty());
+        assert!(!targets(Ipv4Addr::new(172, 16, 0, 5), SLASH_24).is_empty());
+    }
+
+    #[test]
+    fn a_narrower_netmask_is_kept_and_a_wider_one_is_cut_to_a_24() {
+        let t = targets(
+            Ipv4Addr::new(10, 77, 7, 70),
+            Ipv4Addr::new(255, 255, 255, 192),
+        );
+        // 10.77.7.64/26: .65 to .126, less the phone's own.
+        assert_eq!(t.len(), 61);
+        assert!(
+            t.iter().all(|a| (65..=126).contains(&a.octets()[3])),
+            "{t:?}"
+        );
+        let wide = targets(Ipv4Addr::new(10, 0, 3, 9), Ipv4Addr::new(255, 255, 0, 0));
+        assert_eq!(wide.len(), 253);
+        assert!(wide.iter().all(|a| a.octets()[..3] == [10, 0, 3]));
+    }
+
+    #[test]
+    fn the_sweep_is_from_wifi_or_ethernet_never_cellular() {
+        let up = |n: &str, a: [u8; 4]| (n.to_string(), Ipv4Addr::from(a), SLASH_24);
+        let cell_first = [up("pdp_ip0", [10, 20, 30, 40]), up("en0", [10, 77, 1, 20])];
+        assert_eq!(
+            lan(&cell_first),
+            Some((Ipv4Addr::new(10, 77, 1, 20), SLASH_24))
+        );
+        let wired = [up("pdp_ip0", [10, 20, 30, 40]), up("en5", [172, 20, 5, 20])];
+        assert_eq!(
+            lan(&wired).map(|l| l.0),
+            Some(Ipv4Addr::new(172, 20, 5, 20))
+        );
+        let cell_only = [up("pdp_ip0", [10, 20, 30, 40]), up("lo0", [127, 0, 0, 1])];
+        assert_eq!(lan(&cell_only), None);
+        let link_local = [up("en0", [169, 254, 3, 4])];
+        assert_eq!(lan(&link_local), None);
+    }
+
     #[test]
     fn the_rest_of_the_phones_24_is_tried_nearest_first() {
-        let t = targets(Ipv4Addr::new(192, 0, 2, 10));
+        let t = targets(Ipv4Addr::new(172, 20, 5, 10), SLASH_24);
         assert_eq!(t.len(), 253);
         assert!(
-            !t.contains(&Ipv4Addr::new(192, 0, 2, 10)),
+            !t.contains(&Ipv4Addr::new(172, 20, 5, 10)),
             "not the phone's own"
         );
-        assert!(!t.contains(&Ipv4Addr::new(192, 0, 2, 0)));
-        assert!(!t.contains(&Ipv4Addr::new(192, 0, 2, 255)));
+        assert!(!t.contains(&Ipv4Addr::new(172, 20, 5, 0)));
+        assert!(!t.contains(&Ipv4Addr::new(172, 20, 5, 255)));
         assert_eq!(
             &t[..2],
-            [Ipv4Addr::new(192, 0, 2, 9), Ipv4Addr::new(192, 0, 2, 11)]
+            [Ipv4Addr::new(172, 20, 5, 9), Ipv4Addr::new(172, 20, 5, 11)]
         );
-        assert!(t.iter().all(|a| a.octets()[..3] == [192, 0, 2]));
+        assert!(t.iter().all(|a| a.octets()[..3] == [172, 20, 5]));
     }
 
     #[test]
     fn no_addresses_from_one_no_other_device_shares() {
-        assert!(targets(Ipv4Addr::LOCALHOST).is_empty());
-        assert!(targets(Ipv4Addr::new(169, 254, 1, 2)).is_empty());
-        assert!(targets(Ipv4Addr::UNSPECIFIED).is_empty());
+        assert!(targets(Ipv4Addr::LOCALHOST, SLASH_24).is_empty());
+        assert!(targets(Ipv4Addr::new(169, 254, 1, 2), SLASH_24).is_empty());
+        assert!(targets(Ipv4Addr::UNSPECIFIED, SLASH_24).is_empty());
     }
 
     #[test]

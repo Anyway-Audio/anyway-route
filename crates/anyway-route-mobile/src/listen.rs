@@ -13,7 +13,6 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
-use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -327,7 +326,8 @@ fn open_csv(path: &Path) -> io::Result<File> {
 /// The phone's listening: at most one stream at a time.
 pub struct Listener {
     state_dir: PathBuf,
-    interface: Ipv4Addr,
+    /// Where the phone is: read at each listen.
+    here: crate::Here,
     audio: OpenAudio,
     active: Arc<AtomicBool>,
     running: Mutex<Option<Arc<Running>>>,
@@ -339,13 +339,13 @@ pub struct Listener {
 impl Listener {
     pub fn new(
         state_dir: PathBuf,
-        interface: Ipv4Addr,
+        here: crate::Here,
         audio: OpenAudio,
         changed: Arc<dyn Fn() + Send + Sync>,
     ) -> Listener {
         Listener {
             state_dir,
-            interface,
+            here,
             audio,
             active: Arc::new(AtomicBool::new(true)),
             running: Mutex::new(None),
@@ -378,7 +378,8 @@ impl Listener {
                 }) as Box<dyn Sink>)
             })
         };
-        let mut runner = Runner::new(self.interface, opener);
+        let interface = (self.here)();
+        let mut runner = Runner::new(interface, opener);
         let rules = ptp_never(&mut runner);
         let core = Core::open_with(
             Store::at(self.state_dir.join(STORE_FILE)).with_mode(Mode::ReadOnly),
@@ -423,11 +424,11 @@ impl Listener {
             core.clone(),
             runner,
             Box::new(SessionSends::new(
-                self.interface,
+                interface,
                 Box::new(|| Err("the phone does not send".to_string())),
             )),
             EngineOptions {
-                interface: self.interface,
+                interface,
                 lookup: Lookup::Multicast,
                 discovery: Some(no_discovery()),
                 tick_ms: 50,

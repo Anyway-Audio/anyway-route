@@ -17,3 +17,7 @@ Needs Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
     ./scripts/test.sh     # unit tests on the iPhone Simulator (SIM=<name> to pick one)
 
 The project file is generated and not kept in git; edit `project.yml`.
+
+To build for a phone, give Xcode your signing team once:
+
+    sed 's/YOURTEAMID/<your team ID>/' Signing.xcconfig.example > Signing.xcconfig

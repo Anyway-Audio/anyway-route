@@ -502,8 +502,10 @@ async fn session(control: &Control, id: &str, client: &Client) -> bool {
         d.engine = Some(engine);
         d.reachable = true;
     });
-    if let Some(k) = lock(&control.inner).known.as_mut() {
-        k.remember(id);
+    // Written after the lock is let go: the screens' reads wait on it.
+    let note = lock(&control.inner).known.as_mut().and_then(|k| k.note(id));
+    if let Some(note) = note {
+        note.write();
     }
     let mut hearing = !forwarders.is_empty();
     let mut poll = tokio::time::interval(POLL);

@@ -46,7 +46,8 @@ pub struct Keeper {
 struct Inner {
     control: Control,
     listener: Arc<Listener>,
-    interface: Ipv4Addr,
+    /// Where the phone is: read at each ask.
+    here: crate::Here,
     /// The send held: (engine, endpoint).
     held: Mutex<Option<(String, u32)>>,
     /// Raised by every end: a keeping, or an ask, of an older one stops.
@@ -54,12 +55,12 @@ struct Inner {
 }
 
 impl Keeper {
-    pub fn new(control: Control, listener: Arc<Listener>, interface: Ipv4Addr) -> Keeper {
+    pub fn new(control: Control, listener: Arc<Listener>, here: crate::Here) -> Keeper {
         Keeper {
             inner: Arc::new(Inner {
                 control,
                 listener,
-                interface,
+                here,
                 held: Mutex::new(None),
                 generation: AtomicU64::new(0),
             }),
@@ -87,15 +88,16 @@ impl Keeper {
     /// Asks engine `engine` for a send of `inputs` to the phone, for stream `stream` (its
     /// key), and waits for its description ([`SEND_WAIT`] at most). None: the engine does
     /// not make sends to a phone (what it made instead is deleted), so the stream is heard by
-    /// multicast.
+    /// multicast. With the description, the generation it was asked in, for [`Keeper::keep`]:
+    /// an [`Keeper::end`] or [`Keeper::cancel`] after the ask then ends the keeping too.
     pub fn ask(
         &self,
         engine: &str,
         stream: &str,
         inputs: &[u16],
-    ) -> Result<Option<StreamInfo>, CoreError> {
+    ) -> Result<Option<Asked>, CoreError> {
         let generation = self.generation();
-        let (control, phone) = (&self.inner.control, self.inner.interface);
+        let (control, phone) = (&self.inner.control, (self.inner.here)());
         let port = free_port(phone)
             .map_err(|e| CoreError::refused(format!("no port to receive on: {e}")))?;
         let name = send_name(&model::stream_name(stream).unwrap_or_default(), port);
@@ -104,24 +106,18 @@ impl Keeper {
             request(&name, inputs, SocketAddrV4::new(phone, port)),
         )?;
         let endpoint = made.id_internal;
-        if !is_to_phone(&made) {
-            let _ = control.delete_endpoint(engine, endpoint);
+        if deleted_unless_to_phone(&made, |ep| {
+            let _ = control.delete_endpoint(engine, ep);
+        }) {
             return Ok(None);
         }
-        {
-            let mut held = self
-                .inner
-                .held
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if self.generation() != generation {
-                // Ended while it was asked for.
-                drop(held);
-                let _ = control.delete_endpoint(engine, endpoint);
-                return Err(CoreError::refused("the listening stopped"));
-            }
-            *held = Some((engine.to_string(), endpoint));
-        }
+        // Held before the wait looks at the generation: an end while it was asked for (which
+        // found nothing held) is seen there, and this send let go of.
+        *self
+            .inner
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some((engine.to_string(), endpoint));
         let looked = wait_open(
             &self.inner.generation,
             generation,
@@ -135,13 +131,14 @@ impl Keeper {
             },
         );
         match looked {
-            Ok(Waited::Open(info)) => Ok(Some(info)),
+            Ok(Waited::Open(info)) => Ok(Some(Asked { info, generation })),
             Ok(Waited::Stopped) => {
                 self.let_go(engine, endpoint);
                 Err(CoreError::refused("the listening stopped"))
             }
             Ok(Waited::TimedOut) => {
-                self.end();
+                // Only this send: the keeping that asked goes on asking (its generation stays).
+                self.let_go(engine, endpoint);
                 Err(CoreError::refused(
                     "the engine has not started its send to the phone (it may need a wired network or a PTP clock)",
                 ))
@@ -184,9 +181,15 @@ impl Keeper {
     /// Keeps the send held while the listening it plays goes on (until the next [`Keeper::end`]):
     /// once engine `engine` is reached and no longer holds it, it is asked for again, and
     /// `stream`'s `channels` played from it.
-    pub fn keep(&self, engine: String, stream: String, inputs: Vec<u16>, channels: Vec<u16>) {
+    pub fn keep(
+        &self,
+        engine: String,
+        stream: String,
+        inputs: Vec<u16>,
+        channels: Vec<u16>,
+        generation: u64,
+    ) {
         let this = self.clone();
-        let generation = self.generation();
         let _ = std::thread::Builder::new()
             .name("phone-send".into())
             .spawn(move || this.keeping(generation, &engine, &stream, &inputs, &channels));
@@ -242,7 +245,7 @@ impl Keeper {
                 return;
             }
             match self.ask(engine, stream, inputs) {
-                Ok(Some(info)) if self.generation() == generation => {
+                Ok(Some(Asked { info, .. })) if self.generation() == generation => {
                     again = ASK_AGAIN_FIRST;
                     let _ = self.inner.listener.listen(stream, &info, channels);
                     // Stopped meanwhile: what was just started stops too.
@@ -309,6 +312,23 @@ pub fn request(name: &str, inputs: &[u16], to: SocketAddrV4) -> OcaMediaStreamEn
     }
 }
 
+/// A send to the phone that opened: its description, and the generation it was asked in.
+#[derive(Debug)]
+pub struct Asked {
+    pub info: StreamInfo,
+    pub generation: u64,
+}
+
+/// Whether `made`, the engine's answer to a send to the phone, is not one (an engine that does
+/// not make sends to a phone makes a multicast send instead): then it is deleted with `delete`.
+pub fn deleted_unless_to_phone(made: &OcaMediaStreamEndpoint, delete: impl FnOnce(u32)) -> bool {
+    if is_to_phone(made) {
+        return false;
+    }
+    delete(made.id_internal);
+    true
+}
+
 /// How often an engine is asked whether the send to the phone has opened.
 pub const POLL_EVERY: Duration = Duration::from_millis(100);
 
@@ -373,6 +393,24 @@ pub fn free_port(interface: Ipv4Addr) -> std::io::Result<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_that_is_not_a_send_to_the_phone_is_deleted() {
+        let mut made = request(
+            "Desk (phone 50000)",
+            &[1],
+            SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 9), 50000),
+        );
+        made.id_internal = 7;
+        made.stream_cast_mode = OcaMediaStreamCastMode::Multicast;
+        let mut deleted = None;
+        assert!(deleted_unless_to_phone(&made, |ep| deleted = Some(ep)));
+        assert_eq!(deleted, Some(7));
+        made.stream_cast_mode = OcaMediaStreamCastMode::Unicast;
+        let mut touched = false;
+        assert!(!deleted_unless_to_phone(&made, |_| touched = true));
+        assert!(!touched);
+    }
 
     #[test]
     fn a_wait_for_a_send_ends_within_a_poll_of_a_stop() {

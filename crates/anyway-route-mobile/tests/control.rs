@@ -142,6 +142,7 @@ fn phone(dir: &Folder) -> Arc<MobileCore> {
             interface: Some(Ipv4Addr::LOCALHOST),
             audio: Arc::new(|| Ok(Box::new(TestSink::new(2, 48_000)) as _)),
             sap: false,
+            pair_loopback: true,
         },
     )
 }
@@ -910,4 +911,161 @@ fn a_send_to_the_phone_the_engine_ended_is_asked_for_again_while_listening() {
     );
     assert!(core.stats().is_none());
     stop.store(true, Ordering::Relaxed);
+}
+
+/// An engine with a send "Stage" of `sources`, announced back to it as SAP does, served; the
+/// stream's id.
+fn stage_engine(dir: &Folder, sources: Vec<u16>) -> (Face, String) {
+    let face = Face::serve(dir, "a.toml", "Desk", Mode::Normal);
+    let channels = sources.len() as u16;
+    let (group, port) = {
+        let mut c = lock(&face.core);
+        c.add_send(
+            0,
+            1_000,
+            NewSend {
+                name: "Stage".into(),
+                sources,
+                enabled: true,
+            },
+        )
+        .unwrap();
+        let s = c.patch().sends.iter().find(|s| s.name == "Stage").unwrap();
+        (s.group, s.port)
+    };
+    lock(&face.core).seen_announced(
+        1_000,
+        "sap stage",
+        vec![SeenStream {
+            name: "Stage".into(),
+            origin: Ipv4Addr::new(198, 51, 100, 1),
+            session_id: 1,
+            host: Ipv4Addr::new(198, 51, 100, 1).into(),
+            destination: group,
+            port,
+            channels,
+            encoding: "L24",
+            sample_rate: 48_000,
+            packet_time_us: 1_000,
+        }],
+    );
+    (face, format!("{group}:{port}|Stage"))
+}
+
+/// The phone mirroring `face` until `stream` and its send are seen.
+fn phone_seeing(dir: &Folder, face: &Face, stream: &str) -> Arc<MobileCore> {
+    let core = phone(dir);
+    core.add_address("127.0.0.1".into(), face.port);
+    until("the stream and its send are mirrored", || {
+        core.streams().iter().any(|s| s.id == stream)
+            && core
+                .device(face.id())
+                .is_some_and(|d| d.sends.iter().any(|s| s.send_name == "Stage"))
+    });
+    core
+}
+
+/// The ids of the engine's sends to the phone, as the phone mirrors them.
+fn phone_sends(core: &MobileCore, face: &Face) -> std::collections::BTreeSet<u32> {
+    core.device(face.id()).map_or_else(Default::default, |d| {
+        d.sends
+            .iter()
+            .filter(|s| s.send_name.contains("(phone"))
+            .map(|s| s.send)
+            .collect()
+    })
+}
+
+fn sends_to_phone(core: &MobileCore, face: &Face) -> usize {
+    phone_sends(core, face).len()
+}
+
+/// A send asked for again while listening that does not open in time is let go of, and asked
+/// for again after a longer wait (not given up on: the listening goes on); once the listening
+/// stops, it is not.
+#[test]
+fn a_send_asked_for_again_that_does_not_open_is_asked_for_again_later() {
+    let dir = Folder::new("phonesendlater");
+    let (face, stream) = stage_engine(&dir, vec![1, 2]);
+    let stop = Arc::new(AtomicBool::new(false));
+    let opened = run_sends(face.core.clone(), stop.clone());
+    let core = phone_seeing(&dir, &face, &stream);
+    core.listen(stream, vec![1, 2]).expect("listening");
+    let first = opened
+        .lock()
+        .unwrap()
+        .opens
+        .iter()
+        .find(|(_, g, _, _)| *g == Ipv4Addr::LOCALHOST)
+        .map(|(id, _, _, _)| *id)
+        .expect("a send to the phone");
+    // The engine stops opening sends, and ends the one held.
+    stop.store(true, Ordering::Relaxed);
+    std::thread::sleep(Duration::from_millis(100));
+    lock(&face.core).remove_send(5_000, 6_000, first).unwrap();
+    let mut second = None;
+    until("asked for again", || {
+        second = phone_sends(&core, &face)
+            .into_iter()
+            .find(|id| *id != first);
+        second.is_some()
+    });
+    let second = second.unwrap();
+    until("let go of when it did not open", || {
+        !phone_sends(&core, &face).contains(&second)
+    });
+    // The engine opens sends again: the next ask, after a longer wait, is heard.
+    let again = Arc::new(AtomicBool::new(false));
+    let reopened = run_sends(face.core.clone(), again.clone());
+    until("asked for and opened again", || {
+        reopened
+            .lock()
+            .unwrap()
+            .opens
+            .iter()
+            .any(|(id, g, _, _)| *g == Ipv4Addr::LOCALHOST && *id != second)
+    });
+    assert!(core.stats().is_some(), "still listening");
+    core.stop();
+    until("ended", || sends_to_phone(&core, &face) == 0);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(
+        sends_to_phone(&core, &face),
+        0,
+        "not asked for after the stop"
+    );
+    again.store(true, Ordering::Relaxed);
+}
+
+/// A listen cut short (a newer pick on the phone) gives up within a poll, well before the
+/// engine's send could time out, and leaves no send behind.
+#[test]
+fn an_interrupted_listen_gives_up_at_once_and_leaves_no_send() {
+    let dir = Folder::new("phonesendcut");
+    let (face, stream) = stage_engine(&dir, vec![1]);
+    // No send runner: the send to the phone never opens.
+    let core = phone_seeing(&dir, &face, &stream);
+    let cutter = {
+        let core = core.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            core.interrupt();
+        })
+    };
+    let began = Instant::now();
+    let said = core.listen(stream, vec![1]);
+    cutter.join().unwrap();
+    assert!(
+        matches!(&said, Err(CoreError::Refused { reason }) if reason.contains("stopped")),
+        "{said:?}"
+    );
+    assert!(
+        began.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        began.elapsed()
+    );
+    assert!(core.stats().is_none());
+    until("no send to the phone is left", || {
+        sends_to_phone(&core, &face) == 0
+    });
 }

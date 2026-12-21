@@ -8,10 +8,13 @@ options:
   deploymentTarget:
     iOS: "18.0"
   createIntermediateGroups: true
+# The signing team comes from Signing.xcconfig, kept out of git (see Base.xcconfig).
+configFiles:
+  Debug: Base.xcconfig
+  Release: Base.xcconfig
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    DEVELOPMENT_TEAM: 576U2N2LEB
     CODE_SIGN_STYLE: Automatic
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"

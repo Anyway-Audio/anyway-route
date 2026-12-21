@@ -19,7 +19,9 @@ pub const FILE: &str = "streams-last.tsv";
 pub const MOST: usize = 512;
 
 pub struct StreamCache {
-    path: PathBuf,
+    file: std::sync::Arc<crate::files::Kept>,
+    /// The write under way, off the caller's thread (the screens list streams on theirs).
+    writing: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// What the file holds, as written last.
     rows: Mutex<Vec<StreamRow>>,
 }
@@ -62,7 +64,8 @@ impl StreamCache {
             .take(MOST)
             .collect();
         StreamCache {
-            path,
+            file: std::sync::Arc::new(crate::files::Kept::new(path)),
+            writing: Mutex::new(None),
             rows: Mutex::new(rows),
         }
     }
@@ -75,8 +78,20 @@ impl StreamCache {
             .clone()
     }
 
+    /// Waits for the last write (for tests).
+    pub fn settle(&self) {
+        let t = self
+            .writing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(t) = t {
+            let _ = t.join();
+        }
+    }
+
     /// Keeps `rows` (seen now) for the next start, less those stale (no longer sent); written
-    /// only when they differ from what is kept.
+    /// only when they differ from what is kept, on a thread of its own.
     pub fn keep(&self, rows: &[StreamRow]) {
         let kept: Vec<StreamRow> = rows
             .iter()
@@ -108,8 +123,15 @@ impl StreamCache {
                 )
             })
             .collect();
-        let part = self.path.with_extension("part");
-        let _ = std::fs::write(&part, text).and_then(|()| std::fs::rename(&part, &self.path));
+        let (file, number) = (self.file.clone(), self.file.number());
+        let thread = std::thread::Builder::new()
+            .name("mobile-streams-file".into())
+            .spawn(move || file.write(number, &text))
+            .ok();
+        *self
+            .writing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = thread;
         *held = kept;
     }
 }
@@ -186,7 +208,11 @@ mod tests {
     #[test]
     fn a_stream_no_longer_sent_is_not_kept_for_the_next_start() {
         let path = temp("gone");
-        StreamCache::load(path.clone()).keep(&[row("a", "A"), stale(row("b", "B"))]);
+        {
+            let c = StreamCache::load(path.clone());
+            c.keep(&[row("a", "A"), stale(row("b", "B"))]);
+            c.settle();
+        }
         let back = StreamCache::load(path).stale();
         assert_eq!(back.len(), 1);
         assert_eq!(back[0].name, "A");
@@ -202,10 +228,14 @@ mod tests {
     #[test]
     fn what_is_kept_is_loaded_again_as_stale() {
         let path = temp("again");
-        StreamCache::load(path.clone()).keep(&[
-            row("239.69.1.1:5004|A", "A"),
-            row("239.69.1.2:5004|B\tC", "B\tC"),
-        ]);
+        {
+            let c = StreamCache::load(path.clone());
+            c.keep(&[
+                row("239.69.1.1:5004|A", "A"),
+                row("239.69.1.2:5004|B\tC", "B\tC"),
+            ]);
+            c.settle();
+        }
         let back = StreamCache::load(path).stale();
         assert_eq!(back.len(), 2);
         assert!(back.iter().all(|r| r.stale));

@@ -15,6 +15,16 @@ use crate::control::DEFAULT_PORT;
 /// The most addresses taken from one code.
 pub const MOST_ADDRESSES: usize = 16;
 
+/// The most characters of a name taken from one code: the rest is cut.
+pub const MOST_NAME: usize = 64;
+
+/// What a code may give beyond the phone's own networks.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Allow {
+    /// Loopback: the phone itself (tests, whose engines listen there). Never on a phone.
+    pub loopback: bool,
+}
+
 /// What a code says.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct EngineCode {
@@ -52,7 +62,7 @@ fn decode(s: &str) -> Option<String> {
 }
 
 /// One address as a device key: `ip:port`, `[v6]:port`, or an address alone (port 65000).
-fn address(s: &str) -> Option<String> {
+fn address(s: &str, allow: Allow) -> Option<String> {
     let a = s
         .parse::<SocketAddr>()
         .ok()
@@ -68,13 +78,24 @@ fn address(s: &str) -> Option<String> {
                 .ok()
                 .map(|ip| SocketAddr::new(ip, DEFAULT_PORT))
         })?;
-    (a.port() != 0 && local(a.ip())).then(|| a.to_string())
+    let scoped = match a {
+        SocketAddr::V6(v6) => !is_link_local_v6(v6.ip()) || v6.scope_id() != 0,
+        SocketAddr::V4(_) => true,
+    };
+    let looped = a.ip().is_loopback() && !allow.loopback;
+    (a.port() != 0 && local(a.ip()) && scoped && !looped).then(|| a.to_string())
+}
+
+/// fe80::/10: reached only through the interface the scope id names.
+fn is_link_local_v6(ip: &std::net::Ipv6Addr) -> bool {
+    (ip.segments()[0] & 0xffc0) == 0xfe80
 }
 
 /// An address on the phone's own networks, the only kind a code may send it to (a link any
 /// web page can open must not point the phone at the internet): private (RFC 1918), shared
-/// (RFC 6598, as VPNs use), link-local, loopback (the phone itself), IPv6 unique-local, and
-/// the documentation ranges (nothing answers there; tests use them).
+/// (RFC 6598, as VPNs use), link-local (IPv6 only with its interface's scope id), IPv6
+/// unique-local, and the documentation ranges (nothing answers there; tests use them).
+/// Loopback only as [`Allow`] says.
 fn local(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v) => {
@@ -97,6 +118,11 @@ fn local(ip: IpAddr) -> bool {
 
 /// Reads a pairing code.
 pub fn parse(text: &str) -> Result<EngineCode, CoreError> {
+    parse_with(text, Allow::default())
+}
+
+/// [`parse`], taking what `allow` allows too.
+pub fn parse_with(text: &str, allow: Allow) -> Result<EngineCode, CoreError> {
     let text = text.trim();
     let not_ours = || CoreError::refused("not an Anyway engine code");
     let (scheme, rest) = text.split_once("://").ok_or_else(not_ours)?;
@@ -116,9 +142,9 @@ pub fn parse(text: &str) -> Result<EngineCode, CoreError> {
             "v" if v != "1" => {
                 return Err(CoreError::refused("made by a newer engine: update the app"));
             }
-            "name" => name = v,
+            "name" => name = v.chars().take(MOST_NAME).collect(),
             "a" => {
-                if let Some(a) = address(v.trim()) {
+                if let Some(a) = address(v.trim(), allow) {
                     if !addresses.contains(&a) && addresses.len() < MOST_ADDRESSES {
                         addresses.push(a);
                     }
@@ -204,7 +230,7 @@ mod tests {
 
     #[test]
     fn only_addresses_on_the_phones_own_networks_are_taken() {
-        let c = parse("anyway://engine?v=1&a=8.8.8.8:65000&a=[2606:4700::1111]:65000&a=10.0.0.1&a=192.168.0.1&a=100.64.0.1&a=169.254.0.1&a=[fd00::1]&a=[fe80::1]&a=127.0.0.1:1").unwrap();
+        let c = parse("anyway://engine?v=1&a=8.8.8.8:65000&a=[2606:4700::1111]:65000&a=10.0.0.1&a=192.168.0.1&a=100.64.0.1&a=169.254.0.1&a=[fd00::1]&a=[fe80::1%254]:65001&a=[fe80::1]&a=127.0.0.1:1&a=[::1]:65000").unwrap();
         assert_eq!(
             c.addresses,
             [
@@ -213,14 +239,35 @@ mod tests {
                 "100.64.0.1:65000",
                 "169.254.0.1:65000",
                 "[fd00::1]:65000",
-                "[fe80::1]:65000",
-                "127.0.0.1:1"
-            ]
+                "[fe80::1%4]:65001",
+            ],
+            "not loopback (a code never points the phone at itself), nor an IPv6 link-local \
+             address with no interface to reach it on"
         );
         assert_eq!(
             refused(parse("anyway://engine?v=1&a=8.8.8.8:65000")),
             "the code gives no address to connect to"
         );
+    }
+
+    #[test]
+    fn loopback_is_taken_only_when_allowed() {
+        let code = "anyway://engine?v=1&a=127.0.0.1:65001";
+        assert!(parse(code).is_err());
+        assert_eq!(
+            parse_with(code, Allow { loopback: true })
+                .unwrap()
+                .addresses,
+            ["127.0.0.1:65001"]
+        );
+    }
+
+    #[test]
+    fn a_long_name_is_cut_to_64_characters() {
+        let long = "\u{e9}".repeat(100);
+        let c = parse(&format!("anyway://engine?v=1&name={long}&a=192.0.2.1")).unwrap();
+        assert_eq!(c.name.chars().count(), MOST_NAME);
+        assert_eq!(MOST_NAME, 64);
     }
 
     #[test]

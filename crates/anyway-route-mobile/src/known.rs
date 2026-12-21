@@ -7,6 +7,9 @@
 
 use std::net::SocketAddrV4;
 use std::path::PathBuf;
+use std::sync::Arc;
+
+use crate::files::Kept;
 
 /// The file in the core's state directory.
 pub const FILE: &str = "known-devices.txt";
@@ -16,8 +19,21 @@ pub const MOST: usize = 64;
 
 /// The list, and where it is kept.
 pub struct Known {
-    path: PathBuf,
+    file: Arc<Kept>,
     ids: Vec<String>,
+}
+
+/// The list as it is to be written: by [`Note::write`], after the lock it was made under.
+pub struct Note {
+    file: Arc<Kept>,
+    number: u64,
+    text: String,
+}
+
+impl Note {
+    pub fn write(self) {
+        self.file.write(self.number, &self.text);
+    }
 }
 
 impl Known {
@@ -35,7 +51,10 @@ impl Known {
         }
         let over = ids.len().saturating_sub(MOST);
         ids.drain(..over);
-        Known { path, ids }
+        Known {
+            file: Arc::new(Kept::new(path)),
+            ids,
+        }
     }
 
     pub fn ids(&self) -> &[String] {
@@ -46,12 +65,16 @@ impl Known {
     /// written, when `id` is not an IPv4 address and port (a Dante device's key) or is already
     /// the last one.
     pub fn remember(&mut self, id: &str) -> bool {
-        let Ok(a) = id.parse::<SocketAddrV4>() else {
-            return false;
-        };
+        self.note(id).map(Note::write).is_some()
+    }
+
+    /// As [`Known::remember`], the list to write given back, to be written once the lock
+    /// `self` is held under is let go.
+    pub fn note(&mut self, id: &str) -> Option<Note> {
+        let a = id.parse::<SocketAddrV4>().ok()?;
         let id = a.to_string();
         if self.ids.last() == Some(&id) {
-            return false;
+            return None;
         }
         self.ids.retain(|i| i != &id);
         self.ids.push(id);
@@ -59,10 +82,11 @@ impl Known {
         self.ids.drain(..over);
         let mut text = self.ids.join("\n");
         text.push('\n');
-        // Written whole, then put in place: a stop halfway leaves the old list.
-        let part = self.path.with_extension("part");
-        let _ = std::fs::write(&part, text).and_then(|()| std::fs::rename(&part, &self.path));
-        true
+        Some(Note {
+            file: self.file.clone(),
+            number: self.file.number(),
+            text,
+        })
     }
 }
 

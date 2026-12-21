@@ -154,6 +154,22 @@ listed at its end.
   starting replaces it and cuts it short (`MobileCore::interrupt`: the wait for an engine's
   send to the phone ends within a poll, and the send it was being given is deleted). A routing
   change waits for the engine off the main thread too, shown as "applying…".
+- **The phone's search looks only where it should.** It tries the rest of the phone's own
+  subnet (its netmask, never wider than a /24), and only from Wi-Fi or a wired adapter with a
+  private (RFC 1918) address: never on the cellular link, a carrier's or a public network.
+  Where the phone is is read again at each search, listen and send asked for, so a change of
+  network is followed without a restart. A send to the phone that does not open in time is
+  deleted and asked for again (it no longer ends the listening's keeping), and a new listen
+  ends the keeping of the last before it stops it.
+- **Pairing codes** may not point the phone at itself (loopback), nor at an IPv6 link-local
+  address with no scope id; a name is cut to 64 characters (`MOST_NAME`).
+- **The phone's files are written off the screens' paths**: the stream list's file on a thread
+  of its own, the devices reached after the lock the screens read through is let go. Its state
+  folder is kept out of iCloud and computer backups.
+- **The app's signing team is not kept in git**: `apps/ios/Signing.xcconfig` (from
+  `Signing.xcconfig.example`), included by `Base.xcconfig`; without it the app builds for the
+  Simulator only. New dependency of `anyway-route-mobile`: `if-addrs` (already built, through
+  Anyway Stream), for the netmasks.
 - **The routing model's presentation rules are shared** (`anyway-route-core`'s `view`), so the
   phone, the desktop and the routing page follow one copy: a name is shown whole, or as
   "(no name)" when blank, and a blank name is passed over wherever a name falls back (a
