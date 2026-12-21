@@ -8,7 +8,7 @@
 //! sees a change; the core keeps its own rules (the patch's limits, a pinned patch) and answers
 //! a refusal as the face's `Refused`.
 
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::{Arc, Mutex};
 
 use anyway_control_face::numbers::{caps, clock_role};
@@ -21,8 +21,8 @@ use anyway_control_face::{
     DeviceState as FaceDeviceState, EndpointId, EngineFacts, FaceObject, FaceTime,
     Fine as FaceFine, History, HostCell, Latency, MapEntry as FaceMap, NewSender,
     Notice as FaceNotice, Page, PortRef, Ports, ReceiverConfig, ReceiverStatus,
-    Refused as FaceRefused, SecondPath, SendFine as FaceSendFine, SenderConfig, SenderStatus,
-    StreamFacts, StreamRef,
+    Refused as FaceRefused, RelayAnswer, RelayAsk, RelayFacts, SecondPath,
+    SendFine as FaceSendFine, SenderConfig, SenderStatus, StreamFacts, StreamRef,
 };
 use anyway_stream_proto::sdp::Sdp;
 
@@ -36,16 +36,18 @@ use crate::patch::{
     ClockPin, MapEntry, PatchError, PathEntry, SendStream, Subscription, BACKUP_PRIORITY1,
     MAX_CHANNELS, MAX_SENDS, MAX_SEND_CHANNELS, MAX_SUBSCRIPTIONS, PRIMARY_PRIORITY1,
 };
+use crate::relay::RelayRefused;
 use crate::resolve::{Fine, Flags, State};
 use crate::send_state::{SendFine, SendFlags, SendState};
 
 /// The capability bits of an engine: sends and receives AES67, follows streams by name, has
-/// the engine's facts (AnywayEngine), and is a hosted program. The program adds bit 3 when it
-/// serves the page.
+/// the engine's facts (AnywayEngine), relays streams by unicast (AnywayEngine's StartRelay),
+/// and is a hosted program. The program adds bit 3 when it serves the page.
 pub const ENGINE_CAPS: u32 = 1 << caps::SENDS
     | 1 << caps::RECEIVES
     | 1 << caps::FOLLOWS_BY_NAME
     | 1 << caps::ENGINE_FACTS
+    | 1 << caps::RELAY
     | 1 << caps::HOSTED;
 
 /// What an engine keeps, in GetDeviceInfo; a subscription takes a stream of at most 64
@@ -125,6 +127,32 @@ pub fn refused(e: Refused) -> FaceRefused {
             | PatchError::BadGroup(_)
             | PatchError::BadPort,
         ) => FaceRefused::OutOfRange,
+    }
+}
+
+/// A relay refused, as the face answers it: past a cap BufferOverflow, an unknown stream or
+/// relay ParameterOutOfRange.
+pub fn relay_refused(e: RelayRefused) -> FaceRefused {
+    match e {
+        RelayRefused::Full | RelayRefused::DestinationFull => FaceRefused::TooMany,
+        RelayRefused::UnknownStream | RelayRefused::UnknownRelay => FaceRefused::Unknown,
+    }
+}
+
+/// The wall-clock milliseconds of a face time (0 when it has none).
+fn unix_ms_of(t: &FaceTime) -> u64 {
+    t.time.seconds * 1000 + u64::from(t.time.nanoseconds / 1_000_000)
+}
+
+/// The IPv4 destination of a relay: an IPv4 address, or one in IPv6 form; another IPv6 address
+/// is not relayed to (the engine's streams and its sending are IPv4).
+fn relay_destination(to: SocketAddr) -> Option<SocketAddrV4> {
+    match to {
+        SocketAddr::V4(v4) => Some(v4),
+        SocketAddr::V6(v6) => v6
+            .ip()
+            .to_ipv4_mapped()
+            .map(|ip| SocketAddrV4::new(ip, v6.port())),
     }
 }
 
@@ -635,6 +663,7 @@ impl anyway_control_face::Host for EngineHost<'_> {
                 Notice::Alerts => &[FaceNotice::Alerts],
                 Notice::Event(_) => &[FaceNotice::Event],
                 Notice::Ports => &[FaceNotice::Ports],
+                Notice::Relays => &[FaceNotice::Relays],
             };
             for m in more {
                 if !out.contains(m) {
@@ -646,6 +675,57 @@ impl anyway_control_face::Host for EngineHost<'_> {
 
     fn history(&self) -> &History {
         self.core.history().ring()
+    }
+
+    fn relay(
+        &mut self,
+        now: FaceTime,
+        src: &ChangeSource,
+        ask: RelayAsk,
+    ) -> Result<RelayAnswer, FaceRefused> {
+        self.now = now.clone();
+        let (now_ms, unix_ms) = (now.mono_ms, unix_ms_of(&now));
+        let lease = |core: &Core, id: u32| {
+            core.relays()
+                .iter()
+                .find(|r| r.id == id)
+                .map_or(0, |r| r.lease_left_s(now_ms))
+        };
+        self.core.made_by(src.source(), |core| match ask {
+            RelayAsk::Start {
+                origin,
+                session_id,
+                stream,
+                to,
+            } => {
+                let origin: Ipv4Addr = origin.parse().map_err(|_| FaceRefused::Unknown)?;
+                let at: SocketAddrV4 = stream.parse().map_err(|_| FaceRefused::Unknown)?;
+                let to = relay_destination(to).ok_or(FaceRefused::NotImplemented)?;
+                let (id, sdp) = core
+                    .start_relay(
+                        now_ms,
+                        unix_ms,
+                        (origin, session_id, *at.ip(), at.port()),
+                        to,
+                    )
+                    .map_err(relay_refused)?;
+                Ok(RelayAnswer::Started {
+                    id,
+                    lease_s: lease(core, id),
+                    sdp,
+                })
+            }
+            RelayAsk::Renew(id) => {
+                core.renew_relay(now_ms, id).map_err(relay_refused)?;
+                Ok(RelayAnswer::Renewed {
+                    lease_s: lease(core, id),
+                })
+            }
+            RelayAsk::Stop(id) => {
+                core.stop_relay(unix_ms, id).map_err(relay_refused)?;
+                Ok(RelayAnswer::Stopped)
+            }
+        })
     }
 
     fn engine(&self) -> Option<&dyn EngineFacts> {
@@ -801,6 +881,21 @@ impl EngineFacts for EngineHost<'_> {
 
     fn events_since(&self, seq: u64, out: &mut Vec<EventEntry>) {
         out.extend(self.core.events().since(seq).map(event_entry));
+    }
+
+    fn relays(&self, out: &mut Vec<RelayFacts>) -> u32 {
+        let now_ms = self.now.mono_ms;
+        out.extend(self.core.relays().iter().map(|r| RelayFacts {
+            id: r.id,
+            origin: r.origin.to_string(),
+            session_id: r.session_id,
+            stream: format!("{}:{}", r.group, r.port),
+            to: SocketAddr::V4(r.to),
+            lease_left_s: r.lease_left_s(now_ms),
+            packets: r.packets,
+            bytes: r.bytes,
+        }));
+        self.core.relays_generation()
     }
 }
 

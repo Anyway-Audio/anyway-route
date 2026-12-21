@@ -1230,7 +1230,7 @@ fn the_device_and_engine_objects_have_the_registers_class_ids_and_are_agents() {
         ]
     );
     // Past their last members.
-    for (ono, index) in [(x, 16), (e, 13)] {
+    for (ono, index) in [(x, 16), (e, 17)] {
         let none: Result<(), _> = p.call(&mut dev, ono, MethodId { level: 3, index }, &());
         assert_eq!(none, Err(OcaStatus::BadMethod), "{ono}");
     }
@@ -1248,6 +1248,7 @@ fn seen(name: &str, host: [u8; 4], group: [u8; 4], session: u64) -> SeenStream {
         encoding: "L24",
         sample_rate: 48_000,
         packet_time_us: 1_000,
+        sdp: String::new(),
     }
 }
 
@@ -4040,4 +4041,218 @@ fn a_send_on_a_removed_input_is_kept_and_said() {
         .newest(5)
         .iter()
         .any(|l| l.line == line));
+}
+
+// The relays (AnywayEngine class version 3): a stream seen, forwarded by unicast to a phone.
+
+/// A session of `role` from `address` (port 50000).
+fn peer_at(dev: &mut Device, role: Role, address: &str) -> Peer {
+    let at = std::net::SocketAddr::new(address.parse().unwrap(), 50_000);
+    let grant = Grant::new(Principal::anonymous().with_name("phone"), role, Via::Tcp).with_peer(at);
+    Peer::connect_as(dev, grant)
+}
+
+type Started = (u32, u16, String);
+
+fn start_relay(
+    p: &mut Peer,
+    dev: &mut Device,
+    e: u32,
+    stream: &str,
+    address: &str,
+    port: u16,
+) -> Result<Started, OcaStatus> {
+    p.call(
+        dev,
+        e,
+        en::START_RELAY,
+        &(
+            "192.0.2.20".to_string(),
+            7u64,
+            stream.to_string(),
+            address.to_string(),
+            port,
+        ),
+    )
+}
+
+fn seen_relayable(core: &Shared, group: [u8; 4]) {
+    let g = Ipv4Addr::from(group);
+    lock(core).seen_announced(
+        1_000,
+        &format!("sap 192.0.2.20 7 {g}"),
+        vec![SeenStream {
+            sdp: format!(
+                "v=0\r\no=- 7 1 IN IP4 192.0.2.20\r\ns=Studio\r\nc=IN IP4 {g}/32\r\nt=0 0\r\n\
+                 m=audio {SEND_PORT} RTP/AVP 97\r\nc=IN IP4 {g}/32\r\n\
+                 a=source-filter: incl IN IP4 {g} 192.0.2.20\r\na=rtpmap:97 L24/48000/2\r\n"
+            ),
+            ..seen("Studio", [192, 0, 2, 20], group, 7)
+        }],
+    );
+}
+
+#[test]
+fn a_phone_starts_a_relay_to_its_own_address_and_reads_renews_and_stops_it() {
+    let d = Dir::new("relay");
+    let core = open(&d);
+    seen_relayable(&core, [239, 69, 3, 4]);
+    let (mut dev, _, x, _, h) = rig(&core);
+    let e = engine_ono(&h);
+    // The engine says it relays (capability bit 8).
+    let (info,): (DeviceInfoEntry,) = Peer::connect(&mut dev)
+        .call(&mut dev, x, dv::GET_DEVICE_INFO, &())
+        .unwrap();
+    assert_ne!(info.caps & (1 << numbers::caps::RELAY), 0);
+    let mut phone = peer_at(&mut dev, Role::Operator, "192.0.2.77");
+    subscribe(&mut phone, &mut dev, e, CHANGED);
+    tell(&mut dev, &h);
+    notified(&mut phone, &mut dev);
+    let stream = format!("239.69.3.4:{SEND_PORT}");
+    let (id, lease, sdp) = start_relay(&mut phone, &mut dev, e, &stream, "", 50_004).unwrap();
+    assert_eq!(lease, 20);
+    assert_eq!(
+        sdp,
+        "v=0\r\no=- 7 1 IN IP4 192.0.2.20\r\ns=Studio\r\nc=IN IP4 192.0.2.77\r\nt=0 0\r\n\
+         m=audio 50004 RTP/AVP 97\r\nc=IN IP4 192.0.2.77\r\na=rtpmap:97 L24/48000/2\r\n",
+        "unicast to the phone, at its port, no TTL, no source filter"
+    );
+    let all = notified(&mut phone, &mut dev);
+    let generation: u32 = raised(&all, e, en::PROP_RELAYS);
+    let (now, list): (u32, Vec<RelayEntry>) = phone.call(&mut dev, e, en::GET_RELAYS, &()).unwrap();
+    assert_eq!(now, generation);
+    assert_eq!(
+        list,
+        [RelayEntry {
+            relay_id: id,
+            origin: "192.0.2.20".into(),
+            session_id: 7,
+            stream: stream.clone(),
+            destination: "192.0.2.77:50004".into(),
+            lease_left: 20,
+            packets: 0,
+            bytes: 0,
+        }]
+    );
+    // The counts the forwarder reports are read back.
+    lock(&core).relay_counts(&[(id, 1_000, 312_000)]);
+    let (_, list): (u32, Vec<RelayEntry>) = phone.call(&mut dev, e, en::GET_RELAYS, &()).unwrap();
+    assert_eq!((list[0].packets, list[0].bytes), (1_000, 312_000));
+    let (lease,): (u16,) = phone.call(&mut dev, e, en::RENEW_RELAY, &(id,)).unwrap();
+    assert_eq!(lease, 20);
+    let () = phone.call(&mut dev, e, en::STOP_RELAY, &(id,)).unwrap();
+    assert!(lock(&core).relays().is_empty());
+    let gone: Result<(u16,), _> = phone.call(&mut dev, e, en::RENEW_RELAY, &(id,));
+    assert_eq!(gone.unwrap_err(), OcaStatus::ParameterOutOfRange);
+    // Said in the history, as the session that asked.
+    let lines: Vec<String> = lock(&core)
+        .history()
+        .since(0)
+        .into_iter()
+        .map(|l| l.line)
+        .filter(|l| l.starts_with("relay "))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            format!("relay {id} of \"Studio\" to 192.0.2.77:50004 started"),
+            format!(
+                "relay {id} of \"Studio\" to 192.0.2.77:50004 stopped: stopped by a controller"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_relay_to_another_host_is_an_admins_and_the_engines_caps_hold() {
+    let d = Dir::new("relay-rules");
+    let core = open(&d);
+    for n in 0..20 {
+        seen_relayable(&core, [239, 69, 4, n]);
+    }
+    let (mut dev, _, _, _, h) = rig(&core);
+    let e = engine_ono(&h);
+    let stream = |n: u8| format!("239.69.4.{n}:{SEND_PORT}");
+    let mut phone = peer_at(&mut dev, Role::Operator, "192.0.2.77");
+    assert_eq!(
+        start_relay(&mut phone, &mut dev, e, &stream(0), "192.0.2.99", 50_004),
+        Err(OcaStatus::PermissionDenied),
+        "not a reflector"
+    );
+    let mut viewer = peer_at(&mut dev, Role::Viewer, "192.0.2.78");
+    assert_eq!(
+        start_relay(&mut viewer, &mut dev, e, &stream(0), "", 50_004),
+        Err(OcaStatus::PermissionDenied)
+    );
+    assert_eq!(
+        start_relay(
+            &mut phone,
+            &mut dev,
+            e,
+            &format!("239.69.9.9:{SEND_PORT}"),
+            "",
+            50_004
+        ),
+        Err(OcaStatus::ParameterOutOfRange),
+        "a stream the engine does not see"
+    );
+    // Four to one address.
+    for n in 0..4 {
+        start_relay(&mut phone, &mut dev, e, &stream(n), "", 50_004).unwrap();
+    }
+    assert_eq!(
+        start_relay(&mut phone, &mut dev, e, &stream(4), "", 50_004),
+        Err(OcaStatus::BufferOverflow)
+    );
+    // An admin may aim at other hosts; sixteen in all.
+    let mut admin = peer_at(&mut dev, Role::Admin, "192.0.2.5");
+    for n in 4..16 {
+        let host = format!("192.0.2.{}", 100 + n / 4);
+        start_relay(&mut admin, &mut dev, e, &stream(n), &host, 50_004).unwrap();
+    }
+    assert_eq!(
+        start_relay(&mut admin, &mut dev, e, &stream(16), "192.0.2.120", 50_004),
+        Err(OcaStatus::BufferOverflow)
+    );
+    // An IPv6 destination is not relayed to: the engine's streams are IPv4.
+    let mut six = peer_at(&mut dev, Role::Admin, "2001:db8::77");
+    let id = lock(&core).relays()[0].id;
+    let () = six.call(&mut dev, e, en::STOP_RELAY, &(id,)).unwrap();
+    assert_eq!(
+        start_relay(&mut six, &mut dev, e, &stream(17), "", 50_004),
+        Err(OcaStatus::NotImplemented)
+    );
+    // Another's relay is not an operator's to stop.
+    let theirs = lock(&core).relays().last().unwrap().id;
+    let refused: Result<(), _> = phone.call(&mut dev, e, en::STOP_RELAY, &(theirs,));
+    assert_eq!(refused, Err(OcaStatus::PermissionDenied));
+}
+
+#[test]
+fn a_relay_whose_stream_is_withdrawn_or_lease_lapses_ends_and_is_raised() {
+    let d = Dir::new("relay-ends");
+    let core = open(&d);
+    seen_relayable(&core, [239, 69, 3, 4]);
+    seen_relayable(&core, [239, 69, 3, 5]);
+    let (mut dev, _, _, _, h) = rig(&core);
+    let e = engine_ono(&h);
+    let mut phone = peer_at(&mut dev, Role::Operator, "192.0.2.77");
+    subscribe(&mut phone, &mut dev, e, CHANGED);
+    for n in [4, 5] {
+        let s = format!("239.69.3.{n}:{SEND_PORT}");
+        start_relay(&mut phone, &mut dev, e, &s, "", 50_004).unwrap();
+    }
+    tell(&mut dev, &h);
+    notified(&mut phone, &mut dev);
+    lock(&core).seen_withdrawn(2_000, "sap 192.0.2.20 7 239.69.3.4");
+    tell(&mut dev, &h);
+    let all = notified(&mut phone, &mut dev);
+    assert!(changed(&all, e).contains(&en::PROP_RELAYS));
+    assert_eq!(lock(&core).relays().len(), 1);
+    // The clock is fixed at 5 ms: a tick past the lease ends the other.
+    lock(&core).tick(5 + 20_000, 6_000);
+    tell(&mut dev, &h);
+    assert!(changed(&notified(&mut phone, &mut dev), e).contains(&en::PROP_RELAYS));
+    let (_, list): (u32, Vec<RelayEntry>) = phone.call(&mut dev, e, en::GET_RELAYS, &()).unwrap();
+    assert!(list.is_empty());
 }

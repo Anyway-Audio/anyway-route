@@ -384,6 +384,7 @@ fn seen_stream(stream: &StreamInfo, from: IpAddr) -> SeenStream {
         encoding: stream.encoding.name(),
         sample_rate: stream.sample_rate,
         packet_time_us: u32::try_from(stream.packet_time_us()).unwrap_or(u32::MAX),
+        sdp: stream.to_sdp(),
     }
 }
 
@@ -523,6 +524,8 @@ struct Pass {
     kept_from_leading: Option<Deaf>,
     /// The send domain's clock's events, read for the alerts (ptp_watch.rs).
     ptp_watch: crate::ptp_watch::PtpWatch,
+    /// The relays carried out (relay.rs).
+    relays: crate::relay::Forwarder,
 }
 
 impl Pass {
@@ -1159,6 +1162,7 @@ impl Pass {
         }
 
         self.apply_sends(send_actions);
+        self.follow_relays();
 
         self.report();
         // Lines from sessions started or feeds added in reports, said by the same rule.
@@ -1191,6 +1195,21 @@ impl Pass {
         let waiting = lock(&self.core).has_notices();
         if waiting {
             (self.notify)();
+        }
+    }
+
+    /// The relays the core keeps, carried out, and their counts told to the core.
+    fn follow_relays(&mut self) {
+        let routes: Vec<crate::relay::Route> = {
+            let mut core = lock(&self.core);
+            core.relay_counts(&self.relays.counts());
+            core.relays()
+                .iter()
+                .map(|r| (r.id, r.group, r.port, r.to))
+                .collect()
+        };
+        for line in self.relays.follow(&routes) {
+            self.say(line);
         }
     }
 
@@ -1260,6 +1279,7 @@ impl Pass {
                 panic_text(panic.as_ref())
             ));
         }
+        self.relays.stop_all();
         self.runner.stop_all();
     }
 
@@ -1270,6 +1290,7 @@ impl Pass {
         options: EngineOptions,
         notify: Box<dyn Fn() + Send>,
     ) -> Pass {
+        let interface = options.interface;
         Pass {
             core,
             runner,
@@ -1311,6 +1332,7 @@ impl Pass {
             restart_wait_ms: RESTART_WAIT_MS.0,
             kept_from_leading: None,
             ptp_watch: Default::default(),
+            relays: crate::relay::Forwarder::new(interface),
         }
     }
 }

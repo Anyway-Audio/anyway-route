@@ -6,7 +6,7 @@
 //! consequence (a state shown, a line of history, a session to start or stop) is recorded.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -23,6 +23,7 @@ use crate::patch::{
     check_sdp, check_text, Card, CardKind, ClockPin, Format, MapEntry, Patch, PatchError,
     SendStream, Subscription, DEFAULT_CARD_PORTS, MAX_CARD_PORTS, MAX_TEXT, SEND_PORT,
 };
+use crate::relay::{unicast_sdp, Relay, RelayRefused, Relays};
 use crate::resolve::{Action, Fine, Report, Resolver, Sighting, State};
 use crate::send_state::{
     Announced, ClockChange, DeviceState, LinkKind, PtpState, SendAction, SendMachine, SendReport,
@@ -96,6 +97,8 @@ pub enum Notice {
     Event(u64),
     /// The names of the outputs or the inputs changed.
     Ports,
+    /// A relay started or ended (see `Core::relays`).
+    Relays,
 }
 
 /// What a new patch is made of when there is no patch file yet.
@@ -192,6 +195,8 @@ pub struct Core {
     found_generation: u32,
     /// The SAP directory as last told (`sap_directory`).
     sap: SapDirectory,
+    /// The streams relayed by unicast to controllers (`relay`).
+    relays: Relays,
 }
 
 /// The SAP directory's sessions at most (anyway-stream's `discovery::MAX_SESSIONS`).
@@ -552,6 +557,7 @@ impl Core {
             seen_generation: 0,
             found_generation: 0,
             sap: SapDirectory::default(),
+            relays: Relays::default(),
         };
         core.log(unix_ms, 0, Source::Engine, Kind::EngineStarted);
         match mode {
@@ -1708,6 +1714,8 @@ impl Core {
         let acts = self.sends.tick(now_ms);
         self.apply_sends(unix_ms, acts);
         self.health_tick(now_ms, unix_ms);
+        let lapsed = self.relays.expire(now_ms);
+        self.relays_ended(unix_ms, lapsed, "its lease lapsed");
     }
 
     /// Takes a point of the health history when one is due, and says what the alerts did: a
@@ -1916,6 +1924,7 @@ impl Core {
     pub fn seen_announced(&mut self, unix_ms: u64, key: &str, streams: Vec<SeenStream>) {
         if self.seen.announced(key, streams) {
             self.seen_changed();
+            self.relays_follow_seen(unix_ms);
         }
         self.seen_full(unix_ms);
     }
@@ -1924,8 +1933,87 @@ impl Core {
     pub fn seen_withdrawn(&mut self, unix_ms: u64, key: &str) {
         if self.seen.withdrawn(key) {
             self.seen_changed();
+            self.relays_follow_seen(unix_ms);
         }
         self.seen_full(unix_ms);
+    }
+
+    /// Ends every relay whose stream is no longer among the streams seen (its announcement
+    /// withdrawn or timed out, or announced again at another group or port).
+    fn relays_follow_seen(&mut self, unix_ms: u64) {
+        let seen = self.seen.list();
+        let ended = self.relays.end_unless(|r| seen.iter().any(|s| r.is_of(s)));
+        self.relays_ended(unix_ms, ended, "its stream is no longer announced");
+    }
+
+    /// Says each relay of `ended` in the history, with `why`, and tells controllers.
+    fn relays_ended(&mut self, unix_ms: u64, ended: Vec<Relay>, why: &str) {
+        if ended.is_empty() {
+            return;
+        }
+        for r in ended {
+            let line = format!("relay {} of {:?} to {} stopped: {why}", r.id, r.name, r.to);
+            self.say(unix_ms, 0, line);
+        }
+        self.notices.push(Notice::Relays);
+    }
+
+    /// The relays running.
+    pub fn relays(&self) -> &[Relay] {
+        self.relays.list()
+    }
+
+    /// Their generation: raised when one starts or ends.
+    pub fn relays_generation(&self) -> u32 {
+        self.relays.generation()
+    }
+
+    /// Starts relaying the stream seen of `origin`, `session_id`, `group` and `port` to `to`
+    /// (or renews the relay that does already), at `now_ms`: its ID and its description made
+    /// unicast to `to`. Said in the history when it is new.
+    pub fn start_relay(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        stream: (Ipv4Addr, u64, Ipv4Addr, u16),
+        to: SocketAddrV4,
+    ) -> Result<(u32, String), RelayRefused> {
+        let (origin, session_id, group, port) = stream;
+        let seen = self
+            .seen
+            .list()
+            .into_iter()
+            .find(|s| {
+                (s.origin, s.session_id, s.destination, s.port) == (origin, session_id, group, port)
+            })
+            .cloned()
+            .ok_or(RelayRefused::UnknownStream)?;
+        let (id, new) = self.relays.start(now_ms, &seen, to)?;
+        if new {
+            let line = format!("relay {id} of {:?} to {to} started", seen.name);
+            self.say(unix_ms, 0, line);
+            self.notices.push(Notice::Relays);
+        }
+        Ok((id, unicast_sdp(&seen.sdp, to)))
+    }
+
+    /// Renews relay `id`'s lease at `now_ms`.
+    pub fn renew_relay(&mut self, now_ms: u64, id: u32) -> Result<(), RelayRefused> {
+        self.relays.renew(now_ms, id)
+    }
+
+    /// Stops relay `id`, saying so.
+    pub fn stop_relay(&mut self, unix_ms: u64, id: u32) -> Result<(), RelayRefused> {
+        let r = self.relays.stop(id)?;
+        self.relays_ended(unix_ms, vec![r], "stopped by a controller");
+        Ok(())
+    }
+
+    /// What each relay has forwarded so far: (ID, datagrams, bytes), totals.
+    pub fn relay_counts(&mut self, counts: &[(u32, u64, u64)]) {
+        for &(id, packets, bytes) in counts {
+            self.relays.count(id, packets, bytes);
+        }
     }
 
     /// The streams seen changed, or the sends (a stream's own flag follows them): their

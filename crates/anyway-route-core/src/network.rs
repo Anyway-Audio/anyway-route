@@ -67,6 +67,10 @@ pub struct SeenStream {
     pub sample_rate: u32,
     /// The audio in one packet, in microseconds.
     pub packet_time_us: u32,
+    /// Its description, as the engine writes it from the announcement it read (the stream's
+    /// session-level lines and its own media section): what a relay of it gives a controller,
+    /// made unicast (`relay::unicast_sdp`). Empty when not known.
+    pub sdp: String,
 }
 
 impl SeenStream {
@@ -308,6 +312,7 @@ mod tests {
             encoding: "L24",
             sample_rate: 48_000,
             packet_time_us: 1_000,
+            sdp: String::new(),
         }
     }
 

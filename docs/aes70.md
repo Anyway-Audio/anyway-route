@@ -558,8 +558,8 @@ IEEE Company ID is registered), and the class index: AnywayDevice `1.2.65535.0.0
 AnywayEngine `1.2.65535.0.0.3`. Anyway Route built with anyway-control 0.1.0-beta.2 or earlier
 served the placeholder `FF FF FF` (`1.2.65535.255.65535.<index>`); a controller that finds the
 objects by role, as the routing page does, is not affected. AnywayDevice is class version
-1, AnywayEngine class version 2 (version 2 added AcknowledgeAlert, ClearEvents and the
-metrics' address; a version 1 engine answers them BadMethod), their members at level 3. A method a class does not have answers BadMethod.
+1, AnywayEngine class version 3 (version 2 added AcknowledgeAlert, ClearEvents and the
+metrics' address, version 3 the relays; an engine of an earlier version answers them BadMethod), their members at level 3. A method a class does not have answers BadMethod.
 
 Every number, role, wire layout and TXT key is in the device core's register,
 anyway-control's `crates/anyway-control-face/NUMBERS.md` (constants in `src/numbers.rs`,
@@ -742,7 +742,9 @@ once.
 What a controller needs to draw the network as sources and players, from any one engine: the
 streams announced (the sources), the other devices (the players, and where to reach them), and
 the engine's own page; and the engine's health. All read-only, except AcknowledgeAlert and
-ClearEvents (Operate), which change only what every controller shows.
+ClearEvents (Operate), which change only what every controller shows, and the relays
+(Operate), which forward a stream to a controller that cannot hear multicast (see
+[phone.md](phone.md)).
 
 | ID | Member | Carries |
 |---|---|---|
@@ -758,6 +760,10 @@ ClearEvents (Operate), which change only what every controller shows.
 | Method 3.10 | ClearEvents() | Operate. The newest event becomes the cutoff (GetEventsCleared): a controller hides the events at or before it. The log itself is not touched: GetEvents still answers every event |
 | Method 3.11 | GetEventsCleared() | The cutoff: (Sequence: u64, Time: AnywayTime), the newest event's when ClearEvents was last called; 0 and no time when never |
 | Method 3.12 | GetMetricsURL() | The address of the engine's metrics, `http://a.b.c.d:port/metrics`, while it serves `--metrics` on a given address; empty otherwise (none, or on every address, `0.0.0.0`) |
+| Method 3.13 | StartRelay(origin: string, session ID: u64, stream: string, address: string, port: u16) | Operate. Relays the stream seen of that Origin, SessionID and Destination (`a.b.c.d:port`, as GetStreamsSeen gives them) by unicast to address:port (empty address: the session's own; another needs Administer; port 1024 or above). Answers (RelayID: u32, Lease: u16 seconds, SDP: string). See [phone.md](phone.md) |
+| Method 3.14 | RenewRelay(relay ID: u32) | Operate. Answers the lease, in seconds, from now. Only a relay aimed at the session's own address, unless Administer |
+| Method 3.15 | StopRelay(relay ID: u32) | Operate. As RenewRelay |
+| Method 3.16 | GetRelays() | (Generation: u32, a list of AnywayRelay: RelayID, Origin, SessionID, Stream, Destination, LeaseLeft s, Packets, Bytes) |
 | Property 3.1 | StreamsSeen | Raised as PropertyChanged with the list's new generation when the streams seen or the sends change |
 | Property 3.2 | DevicesFound | Raised as PropertyChanged with the list's new generation when the devices found change |
 | Property 3.3 | WebURL | Read with GetWebURL. Read-only, and never raised: it is set each time the AES70 server starts, and stays the same while the server runs |
@@ -766,6 +772,7 @@ ClearEvents (Operate), which change only what every controller shows.
 | Property 3.6 | AcknowledgedAlerts | Raised as PropertyChanged, with the GetAcknowledgedAlerts list, when it changes |
 | Property 3.7 | EventsCleared | Raised as PropertyChanged, with the cutoff, when ClearEvents moves it |
 | Property 3.8 | MetricsURL | Read with GetMetricsURL. Read-only, and never raised: it is set when the metrics listener starts |
+| Property 3.9 | Relays | Raised as PropertyChanged with the relays' new generation when one starts or ends (not for its counts) |
 | Event 3.1 | EventAdded | One event of the event log, each time one is added |
 
 The generation of the events is the newest event's sequence number (as a u32); it has no
@@ -1294,7 +1301,7 @@ These rules are Anyway Route's choices where neither the AES70 model, the AES70 
 built on, nor the device core's face settles them. They may change:
 
 - the engine's numbers, roles, wire layouts and TXT keys are the device core's register (anyway-control-face's NUMBERS.md); AnywayRouteSubscriptions (class index 1, role "Anyway Route") is withdrawn and its numbers are never reused
-- the engine's capability bits are 0 (sends), 1 (receives), 2 (follows streams by name), 4 (AnywayEngine) and 14 (hosted program), 3 (page host) while it serves the page, and 17 (settable ports) while it runs a virtual sound card
+- the engine's capability bits are 0 (sends), 1 (receives), 2 (follows streams by name), 4 (AnywayEngine), 8 (relays streams by unicast) and 14 (hosted program), 3 (page host) while it serves the page, and 17 (settable ports) while it runs a virtual sound card
 - the engine's device ID is 16 random bytes made once and kept in the file device-id beside the patch file, as 32 lower-case hex digits; a file that does not read is replaced by a new ID, which is said
 - the engine's GetDeviceInfo and TXT st= say state bit 1 (locked) while it is pinned and bit 3 (the store fell back) while alert 7 or 8 stands, and no other, a boot counter and a restart count of 0 (not counted yet), and its limits: 16 sends, 32 subscriptions, 8 channels a send, a history of 1000 lines; GetMaxChannelsPerEndpoint says 64 channels a received stream
 - the engine takes SetClockSettings only as a clock role (priority1 1 pinned primary, 2 pinned backup, 250 automatic, in its own domain, priority2 128, may lead; anything else is ParameterOutOfRange; a pinned role on an engine that serves no clock, started with --no-serve or --send-own-clock, is NotImplemented, and its GetClock settings then say automatic), and answers NotImplemented to SetLinkOffset, Restart and FactoryReset once the face's own checks pass (a domain over 127, a link offset on what is not a receiver, a wrong device ID are refused first, as the face refuses them), and ParameterOutOfRange to SetPowerLossRestore, having no phantom power to switch: its clock's domain is the program's option, it keeps no link offset, it has no phantom power, it is restarted by its service manager, and its patch file is its own to reset; GetLatencies answers no entry
@@ -1304,6 +1311,7 @@ built on, nor the device core's face settles them. They may change:
 - a Dante device found by `_netaudio-arc._udp` or `_netaudio-cmc._udp` is a DevicesFound entry with capability bit 16 alone, no WebSocket URL, its bare address, and its cmc `id=` then 8 zero bytes as its Device ID
 - the engine lists at most 1024 devices found (its browse holds 2048) and holds at most 1024 announcements of streams seen, with up to 1024 more waiting for room; past either, alert 13 (devices found full) or 12 (streams seen full) stands and says the count; alert 12 also stands while the SAP directory is full or dropped a session in the last 300 s
 - the engine's MetricsURL is said only when `--metrics` listens on one address (its own interface's, or a given one), not on every address; acknowledged alerts and the events' cutoff are kept in memory, per run, as the alerts and the log are
+- the engine relays at most 16 streams at once and at most 4 to one destination address (BufferOverflow past either), each under a lease of 20 s from its start or its last RenewRelay; a relay ends when its lease lapses, when a controller stops it, or when its stream is no longer among the streams seen (withdrawn, timed out, or announced again at another group or port), and each start and end is a history line; a relay is aimed at an IPv4 destination only (an IPv6 one is NotImplemented); StartRelay's SDP is the engine's writing of the stream's announcement (not its bytes as announced), with every c= line the destination's address and no TTL, the media port the destination's, and no a=source-filter or a=rtcp line; RTCP is not relayed; a StartRelay of a stream already relayed to the same destination renews that relay and answers its ID
 - an edit refused because the engine is pinned (`anyway-route run --pinned`) answers Locked
 - an event's source (who made it) is the session's for a change over AES70, the engine itself (kind 0) for its own doing, and the engine itself named patch-file for what the patch file said at start
 - the generation of the streams seen rises when the streams seen or the sends change; that of the devices found when the list changes; that of the events is the newest event's sequence number

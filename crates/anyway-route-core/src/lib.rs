@@ -17,6 +17,7 @@ pub mod metrics;
 pub mod network;
 pub mod nmos;
 pub mod patch;
+pub mod relay;
 pub mod resolve;
 pub mod send_state;
 pub mod store;

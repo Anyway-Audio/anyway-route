@@ -9,6 +9,19 @@ listed at its end.
 
 ## Unreleased
 
+### Added
+
+- **The relay: a phone listens with no multicast.** A controller that cannot hear multicast (a
+  phone on Wi-Fi, an iPhone app without the multicast entitlement) asks the engine over AES70
+  to relay a stream it sees, a Dante AES67 stream heard by SAP among them, to its own address
+  and port: AnywayEngine's StartRelay, RenewRelay, StopRelay and GetRelays (class version 3,
+  from anyway-control 0.1.0-beta.5), capability bit 8. The engine joins the stream's group and
+  sends each RTP datagram on by unicast, unchanged, under a 20 s lease; it stops when the lease
+  lapses, when stopped, or when the stream is no longer announced, and leaves the group. A
+  session that may not administer the engine may aim a relay only at its own address. At most
+  16 relays, 4 to one address. Each start and end is a history line; each relay counts its
+  datagrams and bytes. See docs/phone.md.
+
 ## 0.1.0-alpha.6 (2026-12-20)
 
 ### Added (the sound card on macOS)
