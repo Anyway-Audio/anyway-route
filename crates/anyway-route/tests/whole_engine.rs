@@ -1369,16 +1369,17 @@ fn an_engine_with_no_enabled_send_never_opens_a_probed_input_device() {
     // Many passes (50 ms each) with no send.
     std::thread::sleep(Duration::from_millis(1_500));
     assert_eq!(opens.load(Ordering::Relaxed), 0, "opened with no send");
-    let (id, _, _) = add_send(
+    // A send enabled opens it (waited for as an open, not as sending: Windows sends nothing on
+    // loopback to a group no socket has joined, see ci.yml).
+    add_send(
         &core,
         engine.now_ms(),
         "anyway-route probed input",
         vec![1, 2],
     );
-    wait(DEADLINE, "sending", || {
-        send_fine(&core, id) == Some(SendFine::Sending)
+    wait(DEADLINE, "the input device opened for the send", || {
+        opens.load(Ordering::Relaxed) >= 1
     });
-    assert!(opens.load(Ordering::Relaxed) >= 1, "opened for the send");
 }
 
 #[test]
