@@ -1469,3 +1469,40 @@ fn a_send_nothing_is_heard_of_fails_after_no_report_ms() {
     }
     assert_eq!(sim.fine(1), SendFine::Opening);
 }
+
+#[test]
+fn a_send_to_a_unicast_address_opens_on_wifi_with_no_ptp_lock_on_its_own_clock() {
+    let mut phone = send(1, "Phone");
+    phone.group = Ipv4Addr::new(192, 0, 2, 7);
+    let mut s = sim(&[phone.clone(), send(2, "Desk")]);
+    // Wi-Fi, not allowed by the start options, and no PTP lock: the group send waits.
+    s.link(LinkKind::Wireless);
+    s.clock(PtpState::Unlocked);
+    let acts = s.source(Some(2));
+    let opened = opens(&acts);
+    assert_eq!(opened.len(), 1, "{acts:?}");
+    assert_eq!((opened[0].id, opened[0].clock), (1, SendClock::Own));
+    assert_eq!(s.fine(2), SendFine::NeedsWired);
+    assert!(s
+        .m
+        .device_states()
+        .contains(&DeviceState::NeedsWiredNetwork));
+    s.report(1, sent(10));
+    assert_eq!(s.fine(1), SendFine::Sending);
+    assert!(s.flags(1).own_clock);
+    // A wired link and a lock: the group send opens on PTP; the phone's is not reopened.
+    let mut acts = s.link(LinkKind::Wired);
+    acts.extend(s.clock(PtpState::Following));
+    let opened = opens(&acts);
+    assert_eq!(opened.len(), 1, "{acts:?}");
+    assert_eq!(opened[0].id, 2);
+    assert!(closes(&acts).is_empty(), "{acts:?}");
+    // The phone's send alone on Wi-Fi: no NeedsWiredNetwork.
+    s.remove(2);
+    s.link(LinkKind::Wireless);
+    assert!(!s
+        .m
+        .device_states()
+        .contains(&DeviceState::NeedsWiredNetwork));
+    assert_eq!(s.fine(1), SendFine::Sending);
+}

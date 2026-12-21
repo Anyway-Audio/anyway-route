@@ -68,6 +68,44 @@ listed at its end.
   `dasp_sample`, whose packages have no licence file (`scripts/third-party-notices.py`).
   `anyway-route pair --port` takes 49152 to 65535.
 
+### Added: a send to a phone's own address
+
+- **A controller may ask for a send to its own unicast address** (a phone whose Wi-Fi passes no
+  multicast to it, or whose app may not join a group): AddEndpoint for an output, as for any
+  send, with adaptation data `anyway-route-send 1`, `name: ...` and `group: <its address>:<port>`.
+  It is an ordinary send of the engine's inputs, its destination the phone: nothing is relayed.
+  A session names only its own peer address, whatever its role (any other is PermissionDenied),
+  and must have set a keep-alive of at most 10 s (else ParameterError), and keep it: a session
+  that later turns it off or past 10 s loses the send within a second, said. The send lasts while
+  that AES70 session is open and ends within a second of it closing or timing out (said in the
+  history). It is kept in memory only: never written to the patch file, and adding or ending it
+  saves nothing, so it ends even when the file cannot be written. It is not announced over SAP,
+  listed the RAVENNA way or over NMOS. It is packet-timed on the engine's own clock, and opens on
+  Wi-Fi without `--send-on-wifi` and with no PTP lock (multicast sends keep today's rules). Its
+  description, with `c=` the phone's address and no time to live, is in the endpoint's
+  adaptation data once it is open, and at `GET /sdp/<endpoint>`. At most 4 at once. A pinned
+  engine answers Locked, as for any send. See docs/aes70.md, "A send to a phone". Needs Anyway
+  Control 0.1.0-beta.5 (`Host::takes_unicast_send_address`, `Context::keep_alive_ms`,
+  `Device::keep_alive_ms`, `Device::grants`).
+
+### Changed (sends to a phone)
+
+- On **Anyway Control 0.1.0-beta.5** (was 0.1.0-beta.4): every `anyway-control-*` pin is
+  `=0.1.0-beta.5`, and the routing page built into the program is rebuilt from
+  anyway-control-web 0.1.0-beta.5 (toolchain 1.95).
+- docs/routing-page.md links Anyway Stream's network guide for operators, with its note on
+  Flatpak browsers, which do not resolve `.local` names (open the page by address there).
+- AddEndpoint for a send whose adaptation data asks for a unicast address is now read and
+  answered as above (before, all adaptation data was ignored and the engine picked a multicast
+  group). Other adaptation data is still ignored.
+- A send found in the patch file going to a unicast address is now dropped as the engine opens,
+  with a history line (before, the file was unreadable: a send's group had to be multicast).
+- Reworded refusals, same statuses: a send's group refused reads `<address> is not a group or
+  address a send may use` (was `<address> is not a multicast group`); too many sends reads `too
+  many sends (at most 16, 4 of them to unicast addresses)` (was `too many sends (at most 16)`).
+- IS-05: a PATCH naming a send to a unicast address is answered as for an unknown Sender (the
+  send is not listed over NMOS).
+
 ## 0.1.0-alpha.6 (2026-12-20)
 
 ### Added (the sound card on macOS)

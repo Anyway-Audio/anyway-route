@@ -562,13 +562,21 @@ impl Store {
                 "the patch file could not be read, so it is left alone",
             ));
         }
-        // Written as the version its fields need: 4 with a virtual card, else 3.
+        // Written as the version its fields need: 4 with a virtual card, else 3. A send to a
+        // unicast address is a controller session's, gone with it: never written.
         let fixed;
-        let patch = if patch.version == patch.file_version() {
+        let unicast = patch.sends.iter().any(|s| s.is_unicast());
+        let patch = if patch.version == patch.file_version() && !unicast {
             patch
         } else {
             fixed = Patch {
                 version: patch.file_version(),
+                sends: patch
+                    .sends
+                    .iter()
+                    .filter(|s| !s.is_unicast())
+                    .cloned()
+                    .collect(),
                 ..patch.clone()
             };
             &fixed
@@ -1236,7 +1244,7 @@ endpoint = 3
     }
 
     #[test]
-    fn a_send_in_the_file_with_a_group_that_is_not_multicast_or_port_0_is_unreadable() {
+    fn a_send_in_the_file_to_no_address_or_port_0_is_unreadable_and_a_unicast_one_not_written() {
         let d = Dir::new("badgroup");
         let mut p = sample();
         p.inputs = vec!["In 1".into()];
@@ -1253,10 +1261,21 @@ endpoint = 3
         });
         let good = toml::to_string(&p).unwrap();
         assert!(matches!(load_text(&d, &good), Loaded::Patch(_)));
-        let reason = unreadable_reason(load_text(&d, &good.replace("239.69.0.1", "192.0.2.1")));
+        let reason = unreadable_reason(load_text(&d, &good.replace("239.69.0.1", "0.0.0.0")));
         assert!(reason.contains("group"), "{reason}");
         let reason = unreadable_reason(load_text(&d, &good.replace("port = 5004", "port = 0")));
         assert!(reason.contains("port"), "{reason}");
+        // A unicast address reads here (one written by hand, or by another program: the core
+        // drops it as it opens, with a history line), and is never written back.
+        let Loaded::Patch(read) = load_text(&d, &good.replace("239.69.0.1", "192.0.2.1")) else {
+            panic!("a unicast send reads");
+        };
+        assert!(read.sends[0].is_unicast());
+        Store::at(d.file()).save(&read).unwrap();
+        let Loaded::Patch(back) = Store::at(d.file()).load() else {
+            panic!("saved");
+        };
+        assert!(back.sends.is_empty());
     }
 
     #[test]

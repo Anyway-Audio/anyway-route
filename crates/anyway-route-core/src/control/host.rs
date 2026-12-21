@@ -8,7 +8,7 @@
 //! sees a change; the core keeps its own rules (the patch's limits, a pinned patch) and answers
 //! a refusal as the face's `Refused`.
 
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::{Arc, Mutex};
 
 use anyway_control_face::numbers::{caps, clock_role};
@@ -34,7 +34,7 @@ use crate::labels::LabelOf;
 use crate::network::{ClockRole, ClockState, Timestamping};
 use crate::patch::{
     ClockPin, MapEntry, PatchError, PathEntry, SendStream, Subscription, BACKUP_PRIORITY1,
-    MAX_CHANNELS, MAX_SENDS, MAX_SEND_CHANNELS, MAX_SUBSCRIPTIONS, PRIMARY_PRIORITY1,
+    MAX_CHANNELS, MAX_SENDS, MAX_SEND_CHANNELS, MAX_SUBSCRIPTIONS, PRIMARY_PRIORITY1, SEND_PORT,
 };
 use crate::resolve::{Fine, Flags, State};
 use crate::send_state::{SendFine, SendFlags, SendState};
@@ -388,8 +388,14 @@ fn is_send(core: &Core, id: u32) -> bool {
     core.patch().send(id).is_some()
 }
 
-/// Applies one change to the core, at `now`.
-fn edit(core: &mut Core, now: &FaceTime, change: Change) -> Result<Applied, FaceRefused> {
+/// Applies one change to the core, at `now`, for the session whose peer is `peer` (None: the
+/// engine's own code, or a session inside this process).
+fn edit(
+    core: &mut Core,
+    now: &FaceTime,
+    change: Change,
+    peer: Option<SocketAddr>,
+) -> Result<Applied, FaceRefused> {
     let (now_ms, unix_ms) = (now.mono_ms, now.epoch_ms());
     let r: Result<Applied, Refused> = {
         let done = |r: Result<(), Refused>| r.map(|()| Applied::Done);
@@ -450,7 +456,11 @@ fn edit(core: &mut Core, now: &FaceTime, change: Change) -> Result<Applied, Face
             Change::SetSource { id, stream } => {
                 done(core.set_source(now_ms, unix_ms, id.0, stream.name, stream.sdp))
             }
-            Change::AddSender { sender, .. } => {
+            // Of the address asked for, only a unicast one is taken (the face has checked it is
+            // the session's own, or the session may administer): the send is that session's,
+            // and goes to its port, 5004 when none is asked. A group, port or session id asked
+            // of a multicast send is the engine's to pick, as before.
+            Change::AddSender { sender, at } => {
                 let NewSender {
                     name,
                     enabled,
@@ -461,8 +471,21 @@ fn edit(core: &mut Core, now: &FaceTime, change: Change) -> Result<Applied, Face
                     sources,
                     enabled,
                 };
-                core.add_send(now_ms, unix_ms, s)
-                    .map(|id| Applied::Endpoint(EndpointId(id)))
+                match at.group.filter(|g| !g.is_multicast()) {
+                    Some(to) => {
+                        // Only to the session's own address (asked first, in may_send_to;
+                        // checked again here, as this is where the send is made).
+                        let Some(session) =
+                            peer.filter(|p| p.ip().to_canonical() == std::net::IpAddr::V4(to))
+                        else {
+                            return Err(FaceRefused::NotImplemented);
+                        };
+                        let to = SocketAddrV4::new(to, at.port.unwrap_or(SEND_PORT));
+                        core.add_unicast_send(now_ms, unix_ms, s, to, session)
+                    }
+                    None => core.add_send(now_ms, unix_ms, s),
+                }
+                .map(|id| Applied::Endpoint(EndpointId(id)))
             }
             Change::SetSenderSources { id, sources } => {
                 done(core.set_send_sources(now_ms, unix_ms, id.0, sources))
@@ -529,7 +552,46 @@ fn label_of(object: FaceObject) -> Option<LabelOf> {
     }
 }
 
+/// Whether the session `src` may have the send `change` asks for: a send to a unicast address
+/// only to the session's own peer address (IPv4, or IPv4-mapped IPv6), whatever its role (no
+/// administrator names another host's: the engine is no reflector), else `PermissionDenied`.
+/// Every other change is allowed, as the face's default hook allows it.
+fn may_send_to(src: &ChangeSource, change: &Change) -> Result<(), anyway_control_device::Refusal> {
+    let Change::AddSender { at, .. } = change else {
+        return Ok(());
+    };
+    let Some(to) = at.group.filter(|g| !g.is_multicast()) else {
+        return Ok(());
+    };
+    let own = src
+        .grant
+        .peer
+        .is_some_and(|p| p.ip().to_canonical() == std::net::IpAddr::V4(to));
+    if own {
+        Ok(())
+    } else {
+        Err(anyway_control_device::Refusal::PermissionDenied)
+    }
+}
+
 impl anyway_control_face::Host for EngineHost<'_> {
+    /// The engine takes only a unicast address (and its port) from a send's adaptation data:
+    /// a send for the session that asks, to its own address (see [`edit`] and
+    /// [`may_send_to`]). Any other text is not read, as before.
+    fn takes_unicast_send_address(&self) -> bool {
+        true
+    }
+
+    /// A send to a unicast address goes only to the asking session's own address
+    /// ([`may_send_to`]).
+    fn authorize(
+        &self,
+        src: &ChangeSource,
+        change: &Change,
+    ) -> Result<(), anyway_control_device::Refusal> {
+        may_send_to(src, change)
+    }
+
     /// The Label set on the object, kept by the core beside the patch file.
     fn object_label(&self, object: FaceObject) -> Option<String> {
         label_of(object)
@@ -616,8 +678,9 @@ impl anyway_control_face::Host for EngineHost<'_> {
     ) -> Result<Applied, FaceRefused> {
         self.now = now.clone();
         // Its history lines and events carry who made it.
-        self.core
-            .made_by(src.source(), |core| edit(core, &now, change))
+        self.core.made_by(src.source(), |core| {
+            edit(core, &now, change, src.grant.peer)
+        })
     }
 
     fn take_notices(&mut self, out: &mut Vec<FaceNotice>) {
@@ -811,3 +874,70 @@ pub fn cell(core: Shared, clock: Clock) -> CoreCell {
 
 /// For a host that is only the core (a test, say): the core behind a plain mutex.
 pub type SharedCore = Arc<Mutex<Core>>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::NewPatch;
+    use crate::send_state::SendRules;
+    use crate::store::Store;
+    use anyway_control_face::SendAt;
+
+    /// `edit` itself (the hook not asked) makes a send to a unicast address only to the
+    /// asking session's own: the check where the send is made, not only in `may_send_to`.
+    #[test]
+    fn edit_makes_a_send_to_a_unicast_address_only_to_the_sessions_own() {
+        let d = std::env::temp_dir().join(format!("anyway-route-host-edit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let mut core = Core::open_with(
+            Store::at(d.join("patch.toml")),
+            None,
+            NewPatch {
+                name: "Anyway Route test".into(),
+                device: None,
+                outputs: vec!["Out 1".into()],
+                input_device: Some("Example Input".into()),
+                inputs: vec!["In 1".into(), "In 2".into()],
+                send_name: String::new(),
+                card: None,
+            },
+            SendRules::default(),
+            true,
+            0,
+            1_000,
+        );
+        let ask = |group: [u8; 4]| Change::AddSender {
+            sender: NewSender {
+                name: "Phone".into(),
+                enabled: true,
+                sources: vec![1],
+            },
+            at: SendAt {
+                group: Some(Ipv4Addr::from(group)),
+                port: Some(50_004),
+                session: None,
+            },
+        };
+        let now = FaceTime::mono(10);
+        let phone: SocketAddr = "192.0.2.7:50123".parse().unwrap();
+        let mapped: SocketAddr = "[::ffff:192.0.2.7]:50123".parse().unwrap();
+        // Another host's address, no peer, refused; nothing made.
+        assert_eq!(
+            edit(&mut core, &now, ask([192, 0, 2, 8]), Some(phone)),
+            Err(FaceRefused::NotImplemented)
+        );
+        assert_eq!(
+            edit(&mut core, &now, ask([192, 0, 2, 7]), None),
+            Err(FaceRefused::NotImplemented)
+        );
+        assert!(core.patch().sends.is_empty());
+        // Its own, as IPv4 or IPv4-mapped IPv6: made.
+        assert!(matches!(
+            edit(&mut core, &now, ask([192, 0, 2, 7]), Some(mapped)),
+            Ok(Applied::Endpoint(_))
+        ));
+        assert_eq!(core.patch().sends.len(), 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

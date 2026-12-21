@@ -20,7 +20,10 @@
 //! - **S2, the link.** Wireless is not wired, and nor is Unknown (said, in the line for
 //!   NeedsWired). With `allow_wifi` (a start option, not stored) a send on a link that is not
 //!   wired opens on its own clock, flagged `high_latency` and `own_clock`; when a wired link
-//!   returns it reopens on PTP by itself (rule S7).
+//!   returns it reopens on PTP by itself (rule S7). A send to a unicast address (a phone's,
+//!   packet-timed and on Wi-Fi itself) is always on its own clock, wired or not, with or
+//!   without `allow_wifi` and a PTP lock: never NeedsWired nor NoClock, and it counts for no
+//!   NeedsWiredNetwork (S8).
 //! - **S3, the clock.** The clock service says one of: no lock (Unlocked), following a master
 //!   on the network (Following), or the engine serving as the master itself, there being no
 //!   other (Serving). A short loss of lock is not this machine's to hold: the engine says
@@ -342,6 +345,10 @@ fn supported(f: &Format) -> bool {
 }
 
 fn clock_words(spec: &SendSpec, world: &World) -> String {
+    if !spec.group.is_multicast() {
+        return "timed by its own clock: a send to a unicast address is packet-timed, wired or not"
+            .to_string();
+    }
     match spec.clock {
         SendClock::Ptp { domain } => format!("timed by PTP domain {domain}"),
         SendClock::Own if !world.wired() => {
@@ -446,7 +453,7 @@ impl Send {
             return Some((SendFine::NoNetwork, "no network".to_string()));
         }
         // S2.
-        if !world.wired() && !world.rules.allow_wifi {
+        if !world.wired() && !world.rules.allow_wifi && !s.is_unicast() {
             let line = if world.link == LinkKind::Unknown {
                 "needs a wired network (the network's kind is not known, so it is treated as not wired)"
             } else {
@@ -491,7 +498,7 @@ impl Send {
     fn spec(&self, world: &World) -> SendSpec {
         let s = &self.stream;
         // S2.
-        let clock = if world.wired() {
+        let clock = if world.wired() && !s.is_unicast() {
             world.rules.clock
         } else {
             SendClock::Own
@@ -514,7 +521,8 @@ impl Send {
         let own = spec.clock == SendClock::Own;
         // Said with the open that changes them.
         self.state.flags.own_clock = own;
-        self.state.flags.high_latency = own && !world.wired();
+        // A send to a unicast address is packet-timed wherever it is: high latency, wired or not.
+        self.state.flags.high_latency = own && (!world.wired() || !spec.group.is_multicast());
         let serving = !own && world.ptp == PtpState::Serving;
         self.set_flag(
             |f| &mut f.serving_clock,
@@ -942,9 +950,14 @@ impl SendMachine {
     /// S8: the device states as they are now.
     fn device_now(&self) -> Vec<DeviceState> {
         let enabled = self.sends.values().any(|s| s.stream.enabled);
+        // A send to a unicast address needs no wired network (S2).
+        let needs_wired = self
+            .sends
+            .values()
+            .any(|s| s.stream.enabled && !s.stream.is_unicast());
         let w = &self.world;
         let mut states = Vec::new();
-        if enabled && !w.wired() && w.link != LinkKind::Absent && !w.rules.allow_wifi {
+        if needs_wired && !w.wired() && w.link != LinkKind::Absent && !w.rules.allow_wifi {
             states.push(DeviceState::NeedsWiredNetwork);
         }
         if enabled && w.source.is_none() {
