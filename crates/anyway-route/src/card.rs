@@ -43,15 +43,13 @@ pub struct NullSink {
 
 impl NullSink {
     pub fn new(channels: usize) -> NullSink {
-        // One start time for the mixer's clock and the thread's frames due: the thread plays at
-        // the mixer's own time.
-        let began = local_now_ns();
-        let mixer = TestSink::starting_at(channels, NULL_RATE, began);
+        let mixer = TestSink::new(channels, NULL_RATE);
         let stop = Arc::new(AtomicBool::new(false));
         let (m, s) = (mixer.clone(), stop.clone());
         let thread = std::thread::Builder::new()
             .name("anyway-null-card".into())
             .spawn(move || {
+                let began = local_now_ns();
                 let mut played: u64 = 0;
                 while !s.load(Ordering::Relaxed) {
                     let elapsed = u64::try_from(local_now_ns() - began).unwrap_or(0);

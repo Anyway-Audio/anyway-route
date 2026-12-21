@@ -222,6 +222,8 @@ struct Card {
 
 impl Card {
     fn new(sink: &TestSink) -> Card {
+        // The sink plays at the card's time: its clock starts with the card.
+        sink.start_clock_at(net::local_now_ns());
         Card {
             sink: sink.clone(),
             began: Instant::now(),
