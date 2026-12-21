@@ -497,6 +497,9 @@ struct GateState {
     marked: Vec<u32>,
     /// Every answer to the phone is held (from the first command marked).
     hold_all: bool,
+    /// Notices to the phone are put aside (from the first command marked until let go): no
+    /// read is asked for after the one marked until the write is let go.
+    hold_notices: bool,
     /// Answers to the second command marked are put aside until let go.
     held: Option<u32>,
     aside: Vec<Vec<u8>>,
@@ -551,7 +554,7 @@ impl Gate {
                                         if g.marking {
                                             g.marked.push(m.handle);
                                             match g.marked.len() {
-                                                1 => g.hold_all = true,
+                                                1 => (g.hold_all, g.hold_notices) = (true, true),
                                                 _ => {
                                                     g.held = Some(m.handle);
                                                     g.marking = false;
@@ -591,7 +594,13 @@ impl Gate {
                         {
                             (g.armed, g.marking) = (false, true);
                         }
-                        if let (Some(h), false) = (g.held, g.let_go) {
+                        if g.hold_notices
+                            && decode_pdu(&pdu).is_ok_and(|d| {
+                                matches!(d.pdu, Pdu::Notifications1(_) | Pdu::Notifications2(_))
+                            })
+                        {
+                            g.aside.push(std::mem::take(&mut out));
+                        } else if let (Some(h), false) = (g.held, g.let_go) {
                             if let Ok(d) = decode_pdu(&pdu) {
                                 if let Pdu::Responses(rs) = d.pdu {
                                     let (mine, rest): (Vec<_>, Vec<_>) =
@@ -653,7 +662,7 @@ impl Gate {
     fn let_go(&self) {
         let aside = {
             let mut g = self.state.0.lock().unwrap();
-            g.let_go = true;
+            (g.let_go, g.hold_notices) = (true, false);
             std::mem::take(&mut g.aside)
         };
         let mut w = self.to_phone.lock().unwrap();
@@ -736,9 +745,18 @@ fn a_read_asked_for_before_a_write_began_is_not_kept_when_it_answers_during_the_
     // The write has begun: its first call is made, and its answer will be put aside.
     gate.marked(2);
     gate.open();
-    until("the read asked for before the write is applied", || {
-        core.streams().iter().any(|s| s.id.ends_with("|Elsewhere"))
-    });
+    // Until the read asked for before the write is applied (the stream seen shows it), for a
+    // second at most: the write must end within WRITE_WAIT. The engine's notices are put aside
+    // meanwhile, so no read asked for after the write began comes in: only a read asked for
+    // before it can show the subscription now. (Should the notices have come in two bursts and
+    // the first held read not carry the stream seen, this waits its second and checks all the
+    // same.)
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_secs(1)
+        && !core.streams().iter().any(|s| s.id.ends_with("|Elsewhere"))
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     assert_eq!(
         core.device(id.clone()).unwrap().outputs[0].current,
         None,
