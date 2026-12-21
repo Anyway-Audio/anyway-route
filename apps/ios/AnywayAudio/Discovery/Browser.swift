@@ -14,6 +14,13 @@ final class Browser: @unchecked Sendable {
     /// Only touched on `queue`.
     private var browser: NWBrowser?
     private var resolving: [NWConnection] = []
+    /// Only touched on `queue`: which endpoints are being resolved, so each is resolved once at
+    /// a time and only so many at once, whatever the network advertises.
+    private var gate = ResolveGate(most: Browser.mostResolving)
+    static let mostResolving = 16
+    /// A resolve still not ready after this is given up (the browser hands the endpoint on
+    /// again with its next results).
+    static let resolveLimit: DispatchTimeInterval = .seconds(10)
 
     init(core: RouteCore, type: String = "_oca._tcp") {
         self.core = core
@@ -56,12 +63,15 @@ final class Browser: @unchecked Sendable {
             browser = nil
             resolving.forEach { $0.cancel() }
             resolving.removeAll()
+            gate = ResolveGate(most: Browser.mostResolving)
         }
     }
 
     /// Opens a short connection to the service over IPv4 to learn its address and port; the
     /// connection is closed as soon as it is ready (or fails).
     private func resolve(_ endpoint: NWEndpoint) {
+        let key = "\(endpoint)"
+        guard gate.begin(key) else { return }
         let parameters = NWParameters.tcp
         if let ip = parameters.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options {
             ip.version = .v4
@@ -75,22 +85,28 @@ final class Browser: @unchecked Sendable {
                    let address = Browser.ipv4(host) {
                     core.addAddress(host: address, port: port.rawValue)
                 }
-                finish(connection)
+                finish(connection, key)
             // .waiting is not given up on: it is the state while local network access is asked
             // for, and it goes on to .ready once allowed.
             case .failed, .cancelled:
-                finish(connection)
+                finish(connection, key)
             default:
                 break
             }
         }
         resolving.append(connection)
         connection.start(queue: queue)
+        queue.asyncAfter(deadline: .now() + Browser.resolveLimit) { [weak self, weak connection] in
+            guard let self, let connection else { return }
+            finish(connection, key)
+        }
     }
 
-    private func finish(_ connection: NWConnection) {
+    private func finish(_ connection: NWConnection, _ key: String) {
+        guard resolving.contains(where: { $0 === connection }) else { return }
         connection.cancel()
         resolving.removeAll { $0 === connection }
+        gate.end(key)
     }
 
     /// The dotted IPv4 address of `host`, without the interface Network adds (`%en0`).
@@ -99,4 +115,21 @@ final class Browser: @unchecked Sendable {
         let text = "\(address)"
         return String(text.prefix { $0 != "%" })
     }
+}
+
+/// Which endpoints are being resolved: each one once at a time, and at most `most` at once.
+struct ResolveGate {
+    let most: Int
+    private(set) var pending: Set<String> = []
+
+    init(most: Int) { self.most = most }
+
+    /// True, and `key` is pending, when it is not pending already and there is room.
+    mutating func begin(_ key: String) -> Bool {
+        guard !pending.contains(key), pending.count < most else { return false }
+        pending.insert(key)
+        return true
+    }
+
+    mutating func end(_ key: String) { pending.remove(key) }
 }
