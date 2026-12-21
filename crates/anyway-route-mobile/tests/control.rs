@@ -133,6 +133,14 @@ impl Drop for Face {
 }
 
 fn phone(dir: &Folder) -> Arc<MobileCore> {
+    phone_with(
+        dir,
+        Arc::new(|| Ok(Box::new(TestSink::new(2, 48_000)) as _)),
+    )
+}
+
+/// A phone whose sound output is opened by `audio`.
+fn phone_with(dir: &Folder, audio: anyway_route_mobile::listen::OpenAudio) -> Arc<MobileCore> {
     MobileCore::with_options(
         CoreConfig {
             state_dir: dir.0.join("phone").to_string_lossy().into_owned(),
@@ -140,7 +148,7 @@ fn phone(dir: &Folder) -> Arc<MobileCore> {
         },
         Options {
             interface: Some(Ipv4Addr::LOCALHOST),
-            audio: Arc::new(|| Ok(Box::new(TestSink::new(2, 48_000)) as _)),
+            audio,
             sap: false,
             pair_loopback: true,
         },
@@ -476,6 +484,275 @@ impl Refuser {
         });
         Refuser { port, connections }
     }
+}
+
+/// What [`Gate`] does with the engine's answers to the phone.
+#[derive(Default)]
+struct GateState {
+    /// Set by the test: once the next notice has gone to the phone, the next two commands from
+    /// the phone are marked.
+    armed: bool,
+    marking: bool,
+    /// The handles of the commands marked since it was armed.
+    marked: Vec<u32>,
+    /// Every answer to the phone is held (from the first command marked).
+    hold_all: bool,
+    /// Answers to the second command marked are put aside until let go.
+    held: Option<u32>,
+    aside: Vec<Vec<u8>>,
+    let_go: bool,
+}
+
+/// An OCP.1 connection between the phone and an engine's face, passed through as it is, but
+/// for what the test asks of it: once armed, and a notice has gone to the phone, the answers to
+/// the phone's next command are held back until [`Gate::open`], and those to the command after
+/// it until [`Gate::let_go`].
+struct Gate {
+    port: u16,
+    state: Arc<(Mutex<GateState>, std::sync::Condvar)>,
+    to_phone: Arc<Mutex<Option<std::net::TcpStream>>>,
+}
+
+impl Gate {
+    fn start(engine_port: u16) -> Gate {
+        use anyway_control_client::ocp1::{decode_pdu, encode_pdu, Framer, Pdu};
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let state = Arc::new((Mutex::new(GateState::default()), std::sync::Condvar::new()));
+        let to_phone: Arc<Mutex<Option<std::net::TcpStream>>> = Arc::new(Mutex::new(None));
+        let (st, tp) = (state.clone(), to_phone.clone());
+        std::thread::spawn(move || {
+            // One connection at a time: the phone's.
+            for phone in listener.incoming() {
+                let Ok(mut phone) = phone else { return };
+                let Ok(mut engine) =
+                    std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, engine_port))
+                else {
+                    return;
+                };
+                *tp.lock().unwrap() = phone.try_clone().ok();
+                // The phone's commands: marked once armed, and passed on.
+                let (st2, mut to_engine) = (st.clone(), engine.try_clone().unwrap());
+                std::thread::spawn(move || {
+                    let mut framer = Framer::new(1 << 20);
+                    let mut buf = [0u8; 8192];
+                    loop {
+                        let n = match phone.read(&mut buf) {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => n,
+                        };
+                        framer.push(&buf[..n]);
+                        while let Ok(Some(pdu)) = framer.next_pdu() {
+                            if let Ok(d) = decode_pdu(&pdu) {
+                                if let Pdu::Commands { messages, .. } = d.pdu {
+                                    let mut g = st2.0.lock().unwrap();
+                                    for m in &messages {
+                                        if g.marking {
+                                            g.marked.push(m.handle);
+                                            match g.marked.len() {
+                                                1 => g.hold_all = true,
+                                                _ => {
+                                                    g.held = Some(m.handle);
+                                                    g.marking = false;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    st2.1.notify_all();
+                                }
+                            }
+                            if to_engine.write_all(&pdu).is_err() {
+                                return;
+                            }
+                        }
+                    }
+                });
+                // The engine's answers and notices: passed on, but for what is held.
+                let (st3, tp3) = (st.clone(), tp.clone());
+                let mut framer = Framer::new(1 << 20);
+                let mut buf = [0u8; 8192];
+                loop {
+                    let n = match engine.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    framer.push(&buf[..n]);
+                    while let Ok(Some(pdu)) = framer.next_pdu() {
+                        let (lock, wake) = &*st3;
+                        let mut g = wake
+                            .wait_while(lock.lock().unwrap(), |g| g.hold_all)
+                            .unwrap();
+                        let mut out = pdu.clone();
+                        if g.armed
+                            && decode_pdu(&pdu).is_ok_and(|d| {
+                                matches!(d.pdu, Pdu::Notifications1(_) | Pdu::Notifications2(_))
+                            })
+                        {
+                            (g.armed, g.marking) = (false, true);
+                        }
+                        if let (Some(h), false) = (g.held, g.let_go) {
+                            if let Ok(d) = decode_pdu(&pdu) {
+                                if let Pdu::Responses(rs) = d.pdu {
+                                    let (mine, rest): (Vec<_>, Vec<_>) =
+                                        rs.into_iter().partition(|r| r.handle == h);
+                                    if !mine.is_empty() {
+                                        let mut aside = Vec::new();
+                                        encode_pdu(&Pdu::Responses(mine), &mut aside).unwrap();
+                                        g.aside.push(aside);
+                                        out.clear();
+                                        if !rest.is_empty() {
+                                            encode_pdu(&Pdu::Responses(rest), &mut out).unwrap();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        drop(g);
+                        if !out.is_empty() {
+                            let mut w = tp3.lock().unwrap();
+                            if w.as_mut().is_none_or(|w| w.write_all(&out).is_err()) {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        Gate {
+            port,
+            state,
+            to_phone,
+        }
+    }
+
+    fn arm(&self) {
+        self.state.0.lock().unwrap().armed = true;
+    }
+
+    /// Waits until `n` commands are marked.
+    fn marked(&self, n: usize) {
+        let (lock, wake) = &*self.state;
+        let (g, timeout) = wake
+            .wait_timeout_while(lock.lock().unwrap(), PATIENCE, |g| g.marked.len() < n)
+            .unwrap();
+        assert!(
+            !timeout.timed_out(),
+            "{n} commands marked: not in time ({:?})",
+            g.marked
+        );
+    }
+
+    /// The answers held back go on (but for those put aside).
+    fn open(&self) {
+        self.state.0.lock().unwrap().hold_all = false;
+        self.state.1.notify_all();
+    }
+
+    /// The answers put aside go on, and nothing more is.
+    fn let_go(&self) {
+        let aside = {
+            let mut g = self.state.0.lock().unwrap();
+            g.let_go = true;
+            std::mem::take(&mut g.aside)
+        };
+        let mut w = self.to_phone.lock().unwrap();
+        let w = w.as_mut().expect("the phone is connected");
+        for pdu in aside {
+            use std::io::Write;
+            w.write_all(&pdu).unwrap();
+        }
+    }
+}
+
+/// A read of an engine's endpoints asked for before a write began is not kept, even when it
+/// answers while the write is under way and before the write's own read back: what it found is
+/// older than the write. Here a change made in the engine (a subscription of its own, and a
+/// stream it now sees) is read on its notice; that read is held back until the phone's write
+/// has begun, then answered while the write's first call is held. The stream seen shows that
+/// read was applied; its endpoints are not kept (the subscription is not shown) until the
+/// write's read back, which is.
+#[test]
+fn a_read_asked_for_before_a_write_began_is_not_kept_when_it_answers_during_the_write() {
+    let dir = Folder::new("beforewrite");
+    let face = Face::serve(&dir, "w.toml", "Desk", Mode::Normal);
+    let gate = Gate::start(face.port);
+    let core = phone(&dir);
+    core.add_address("127.0.0.1".into(), gate.port);
+    let id = format!("127.0.0.1:{}", gate.port);
+    until("the engine is read", || {
+        core.device(id.clone())
+            .is_some_and(|d| !d.outputs.is_empty() && !d.outputs[0].groups.is_empty())
+    });
+    let option = core.device(id.clone()).unwrap().outputs[0].groups[0].options[0].clone();
+    gate.arm();
+    {
+        let mut c = lock(&face.core);
+        c.seen_announced(
+            1_000,
+            "sap elsewhere",
+            vec![SeenStream {
+                name: "Elsewhere".into(),
+                origin: Ipv4Addr::new(198, 51, 100, 2),
+                session_id: 9,
+                host: Ipv4Addr::new(198, 51, 100, 2).into(),
+                destination: Ipv4Addr::new(239, 69, 9, 9),
+                port: 5004,
+                channels: 2,
+                encoding: "L24",
+                sample_rate: 48_000,
+                packet_time_us: 1_000,
+            }],
+        );
+        c.add(
+            0,
+            1_000,
+            Subscription {
+                id: 40,
+                label: "Desk".into(),
+                name: "Desk".into(),
+                identity: None,
+                enabled: true,
+                last_ptp: false,
+                redundant_set: 0,
+                map: vec![MapEntry {
+                    output: 1,
+                    channel: 2,
+                }],
+                paths: vec![PathEntry {
+                    endpoint: 40,
+                    sdp: None,
+                }],
+            },
+        )
+        .unwrap();
+    }
+    // The read on the notice has asked; its answers are held.
+    gate.marked(1);
+    let writer = {
+        let (core, id) = (core.clone(), id.clone());
+        std::thread::spawn(move || core.set_feed(id, 2, Some(option)))
+    };
+    // The write has begun: its first call is made, and its answer will be put aside.
+    gate.marked(2);
+    gate.open();
+    until("the read asked for before the write is applied", || {
+        core.streams().iter().any(|s| s.id.ends_with("|Elsewhere"))
+    });
+    assert_eq!(
+        core.device(id.clone()).unwrap().outputs[0].current,
+        None,
+        "the endpoints read before the write began were kept"
+    );
+    gate.let_go();
+    writer.join().unwrap().expect("the write is made");
+    // The write's read back: what the engine now holds, the subscription made there included.
+    let d = core.device(id.clone()).unwrap();
+    assert!(d.outputs[0]
+        .current
+        .as_ref()
+        .is_some_and(|c| c.label == "Desk 2"));
+    assert!(d.outputs[1].current.is_some());
 }
 
 /// A device that refuses subscriptions is read on a timer, on one connection: it is not left
@@ -954,7 +1231,11 @@ fn stage_engine(dir: &Folder, sources: Vec<u16>) -> (Face, String) {
 
 /// The phone mirroring `face` until `stream` and its send are seen.
 fn phone_seeing(dir: &Folder, face: &Face, stream: &str) -> Arc<MobileCore> {
-    let core = phone(dir);
+    mirroring(phone(dir), face, stream)
+}
+
+/// `core` mirroring `face` until `stream` and its send are seen.
+fn mirroring(core: Arc<MobileCore>, face: &Face, stream: &str) -> Arc<MobileCore> {
     core.add_address("127.0.0.1".into(), face.port);
     until("the stream and its send are mirrored", || {
         core.streams().iter().any(|s| s.id == stream)
@@ -991,6 +1272,24 @@ fn a_send_asked_for_again_that_does_not_open_is_asked_for_again_later() {
     let opened = run_sends(face.core.clone(), stop.clone());
     let core = phone_seeing(&dir, &face, &stream);
     core.listen(stream, vec![1, 2]).expect("listening");
+    // Watched closely from here until the stop: the listening goes on throughout, so it never
+    // reads as idle, not even while the send asked for again starts its listen afresh.
+    let (watching, idle_seen) = (
+        Arc::new(AtomicBool::new(true)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let watcher = {
+        let (core, watching, idle_seen) = (core.clone(), watching.clone(), idle_seen.clone());
+        std::thread::spawn(move || {
+            while watching.load(Ordering::Relaxed) {
+                if core.stats().is_none() {
+                    eprintln!("IDLE");
+                    idle_seen.store(true, Ordering::Relaxed);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        })
+    };
     let first = opened
         .lock()
         .unwrap()
@@ -1025,7 +1324,21 @@ fn a_send_asked_for_again_that_does_not_open_is_asked_for_again_later() {
             .iter()
             .any(|(id, g, _, _)| *g == Ipv4Addr::LOCALHOST && *id != second)
     });
-    assert!(core.stats().is_some(), "still listening");
+    // Until the send asked for again is played: a second listen engine has started (its
+    // history says so) and taken the place of the first.
+    let history = dir.0.join("phone").join("listen-history.log");
+    until("played from the send asked for again", || {
+        std::fs::read_to_string(&history).is_ok_and(|h| {
+            h.matches("joining the last known description").count() == 2
+                && h.matches("the engine is stopping").count() == 1
+        }) && core.stats().is_some()
+    });
+    watching.store(false, Ordering::Relaxed);
+    watcher.join().unwrap();
+    assert!(
+        !idle_seen.load(Ordering::Relaxed),
+        "read as idle while still listening"
+    );
     core.stop();
     until("ended", || sends_to_phone(&core, &face) == 0);
     std::thread::sleep(Duration::from_secs(3));
@@ -1035,6 +1348,108 @@ fn a_send_asked_for_again_that_does_not_open_is_asked_for_again_later() {
         "not asked for after the stop"
     );
     again.store(true, Ordering::Relaxed);
+}
+
+/// A sound output that, when the listen engine lets it go, notes how many sends to a unicast
+/// address (sends to a phone) `engine` holds at that moment.
+struct Watched {
+    inner: TestSink,
+    engine: Shared,
+    held_at_close: Arc<Mutex<Vec<usize>>>,
+}
+
+impl anyway_route::sink::Sink for Watched {
+    fn channels(&self) -> usize {
+        self.inner.channels()
+    }
+    fn rate(&self) -> u32 {
+        self.inner.rate()
+    }
+    fn add(
+        &mut self,
+        config: anyway_stream_audio::FeedConfig,
+    ) -> Result<
+        (
+            anyway_stream_audio::FeedId,
+            Arc<anyway_stream_audio::PlayerStats>,
+        ),
+        anyway_stream_audio::AddError,
+    > {
+        self.inner.add(config)
+    }
+    fn remove(&mut self, id: anyway_stream_audio::FeedId) {
+        self.inner.remove(id)
+    }
+    fn collect(&mut self) {
+        self.inner.collect()
+    }
+    fn failed(&self) -> Option<String> {
+        self.inner.failed()
+    }
+    fn feeds(&self) -> usize {
+        self.inner.feeds()
+    }
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        let held = lock(&self.engine)
+            .patch()
+            .sends
+            .iter()
+            .filter(|s| s.is_unicast())
+            .count();
+        self.held_at_close.lock().unwrap().push(held);
+    }
+}
+
+/// A listen again (a new pick on the phone) ends the send to the phone held, and its keeping,
+/// before the listener stops: once the listener has stopped, nothing can start it again from
+/// the send before. So by the time the first listen lets its sound output go, the engine no
+/// longer holds that send.
+#[test]
+fn a_listen_again_ends_the_send_held_before_the_listener_stops() {
+    let dir = Folder::new("phonesendorder");
+    let (face, stream) = stage_engine(&dir, vec![1, 2]);
+    let stop = Arc::new(AtomicBool::new(false));
+    let _opened = run_sends(face.core.clone(), stop.clone());
+    let held_at_close = Arc::new(Mutex::new(Vec::new()));
+    let opens = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let audio: anyway_route_mobile::listen::OpenAudio = {
+        let (engine, held_at_close, opens) =
+            (face.core.clone(), held_at_close.clone(), opens.clone());
+        Arc::new(move || {
+            opens.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(Watched {
+                inner: TestSink::new(2, 48_000),
+                engine: engine.clone(),
+                held_at_close: held_at_close.clone(),
+            }) as _)
+        })
+    };
+    let core = mirroring(phone_with(&dir, audio), &face, &stream);
+    core.listen(stream.clone(), vec![1, 2]).expect("listening");
+    until("the sound output is open", || {
+        opens.load(Ordering::SeqCst) > 0
+    });
+    let unicast = |c: &Shared| {
+        lock(c)
+            .patch()
+            .sends
+            .iter()
+            .filter(|s| s.is_unicast())
+            .count()
+    };
+    assert_eq!(unicast(&face.core), 1);
+    core.listen(stream, vec![1, 2]).expect("listening again");
+    let held = held_at_close.lock().unwrap().clone();
+    assert_eq!(
+        held.first(),
+        Some(&0),
+        "the send before was still held when the listener stopped: {held:?}"
+    );
+    core.stop();
+    stop.store(true, Ordering::Relaxed);
 }
 
 /// A listen cut short (a newer pick on the phone) gives up within a poll, well before the

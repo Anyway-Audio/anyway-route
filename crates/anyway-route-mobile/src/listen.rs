@@ -355,10 +355,48 @@ impl Listener {
     }
 
     /// Plays `channels` of `stream` (its id `id`); stops what played before.
+    ///
+    /// The same stream again (its send to the phone asked for again while listening): the
+    /// listen before is ended but stays in place until this one has started, so the listening
+    /// never reads as idle ([`Listener::stats`] None) between the two; it goes if this one
+    /// fails to start.
     pub fn listen(&self, id: &str, stream: &StreamInfo, channels: &[u16]) -> Result<(), CoreError> {
         let map = listen_map(channels, stream.channels)?;
         let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
-        self.stop_now();
+        let before = self
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .filter(|r| r.stream == id);
+        match before {
+            Some(r) => r.end(),
+            None => self.stop_now(),
+        }
+        let started = self.start(id, stream, map);
+        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        let said = match started {
+            Ok(r) => {
+                *running = Some(r);
+                Ok(())
+            }
+            Err(e) => {
+                *running = None;
+                Err(e)
+            }
+        };
+        drop(running);
+        (self.changed)();
+        said
+    }
+
+    /// Starts the listen engine for `stream` with `map`, the listen before already ended.
+    fn start(
+        &self,
+        id: &str,
+        stream: &StreamInfo,
+        map: Vec<MapEntry>,
+    ) -> Result<Arc<Running>, CoreError> {
         std::fs::create_dir_all(&self.state_dir)
             .map_err(|e| CoreError::refused(format!("cannot write the state folder: {e}")))?;
         let clock = Clock::new();
@@ -477,9 +515,7 @@ impl Listener {
             .writer
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = writer;
-        *self.running.lock().unwrap_or_else(PoisonError::into_inner) = Some(running);
-        (self.changed)();
-        Ok(())
+        Ok(running)
     }
 
     /// Stops listening (nothing when idle).
