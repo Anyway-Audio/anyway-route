@@ -35,6 +35,8 @@ fn core(d: &Dir) -> Shared {
         Store::at(d.0.join("patch.toml")),
         None,
         NewPatch {
+            // The default send, on the virtual card's inputs.
+            card: Some(anyway_route::core::patch::CardKind::Virtual),
             name: "Studio A".into(),
             device: Some("Example Output".into()),
             outputs: (1..=4).map(|n| format!("Out {n}")).collect(),

@@ -1867,6 +1867,7 @@ fn open_sending_with(d: &Dir, rules: SendRules) -> Shared {
         Store::at(d.file()),
         None,
         NewPatch {
+            card: None,
             name: "Anyway Route test".into(),
             device: None,
             outputs: (1..=4).map(|n| format!("Out {n}")).collect(),
@@ -4310,6 +4311,7 @@ fn a_pinned_engine_refuses_a_send_to_a_phone_as_locked() {
             input_device: Some("Example Input".into()),
             inputs: (1..=10).map(|n| format!("In {n}")).collect(),
             send_name: String::new(),
+            card: None,
         },
         SendRules::default(),
         true,

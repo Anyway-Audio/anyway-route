@@ -11,6 +11,7 @@ inputs = [
 ]
 default_send_decided = true
 last_id = 1
+sends_on_card = true
 send = []
 
 [card]
@@ -36,4 +37,4 @@ channel = 2
 
 [[subscription.path]]
 endpoint = 1
-# crc32 c97ee4a9: written by Anyway Route over the lines above; remove this line if you edit the file by hand
+# crc32 ad6ee0c8: written by Anyway Route over the lines above; remove this line if you edit the file by hand

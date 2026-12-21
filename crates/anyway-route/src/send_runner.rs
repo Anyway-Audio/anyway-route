@@ -69,6 +69,9 @@ pub trait SendPath: Send {
     fn check_source(&mut self, open: bool) -> SourceCheck;
     /// Withdraws every send; at the engine's stop.
     fn stop_all(&mut self);
+    /// Lets go of the source while no enabled send takes it, so that its IO stops (on a Mac,
+    /// the microphone indicator goes off); the next `check_source` that may open opens it.
+    fn release_source(&mut self) {}
     /// Lets go of the source, so that the next `check_source` opens it again (a virtual card
     /// whose count of inputs changed is made again with the new count).
     fn reopen_source(&mut self) {}
@@ -226,6 +229,8 @@ pub struct SessionSends {
     open_source: SourceOpener,
     source: Option<Box<dyn SoundSource>>,
     source_error: Option<String>,
+    /// The source was let go of (release_source) and not opened since: an open opens it.
+    released: bool,
     running: BTreeMap<u32, Running>,
     /// Closed with LeaveAnnounced: their announcement is up, nothing is sent.
     parked: BTreeMap<u32, SendSession>,
@@ -243,6 +248,7 @@ impl SessionSends {
             open_source,
             source: None,
             source_error: None,
+            released: false,
             running: BTreeMap::new(),
             parked: BTreeMap::new(),
             domain: 0,
@@ -335,6 +341,12 @@ impl SendPath for SessionSends {
             if let Some(session) = SessionSends::stop(running) {
                 self.park(spec.id, session);
             }
+        }
+        // Released (no send took it) and a send enabled since the engine last looked: opened
+        // here, rather than the send failing until the next pass.
+        // Only one let go of: a missing device is asked for by the engine, after its waits.
+        if self.source.is_none() && self.released {
+            let _ = self.check_source(true);
         }
         let source = self.source.as_mut().ok_or("no input device")?;
         let pick: Vec<u16> = spec.sources.iter().map(|s| s.saturating_sub(1)).collect();
@@ -485,6 +497,13 @@ impl SendPath for SessionSends {
     fn reopen_source(&mut self) {
         self.source = None;
         self.source_error = None;
+    }
+
+    fn release_source(&mut self) {
+        // Dropping the input stops its IO; a send still closing reads its last captured audio.
+        self.source = None;
+        self.source_error = None;
+        self.released = true;
     }
 
     fn take_lines(&mut self) -> Vec<String> {
@@ -900,6 +919,102 @@ mod tests {
         let back = sends.check_source(true);
         assert!(back.opened && back.channels == Some(6) && back.error.is_none());
         assert_eq!(calls.load(Ordering::Relaxed), 3);
+    }
+
+    /// A source that says when it is dropped: a device's input whose IO has stopped.
+    struct Dropping(Arc<AtomicU64>);
+
+    impl SoundSource for Dropping {
+        fn channels(&self) -> usize {
+            2
+        }
+        fn failed(&self) -> Option<String> {
+            None
+        }
+        fn packet_source(&mut self, _: &[u16]) -> Result<Box<dyn SendFeed>, String> {
+            Err("not in this test".to_string())
+        }
+    }
+
+    impl Drop for Dropping {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Released, the input device is dropped (its IO stops) and nothing opens it until a look
+    /// that may open; that look opens it again.
+    #[test]
+    fn a_released_source_is_dropped_and_opened_again_only_when_asked() {
+        let Some(interface) = interface() else { return };
+        let (opens, drops) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let opener: SourceOpener = {
+            let (opens, drops) = (opens.clone(), drops.clone());
+            Box::new(move || {
+                opens.fetch_add(1, Ordering::Relaxed);
+                Ok(Box::new(Dropping(drops.clone())) as Box<dyn SoundSource>)
+            })
+        };
+        let mut sends = SessionSends::new(interface, opener);
+        assert_eq!(sends.check_source(true).channels, Some(2));
+        sends.release_source();
+        assert_eq!(drops.load(Ordering::Relaxed), 1, "dropped at the release");
+        assert_eq!(sends.check_source(false).channels, None);
+        assert_eq!(opens.load(Ordering::Relaxed), 1, "not opened unasked");
+        let back = sends.check_source(true);
+        assert!(back.opened && back.channels == Some(2));
+        assert_eq!(opens.load(Ordering::Relaxed), 2);
+    }
+
+    /// A send opened while the source is released (enabled between the engine's look at the
+    /// source and its opens) opens the source itself rather than failing.
+    #[test]
+    fn a_send_opened_while_the_source_is_released_opens_it_again() {
+        let Some(interface) = interface() else { return };
+        let opens = Arc::new(AtomicU64::new(0));
+        let opener: SourceOpener = {
+            let opens = opens.clone();
+            Box::new(move || {
+                opens.fetch_add(1, Ordering::Relaxed);
+                Ok(Box::new(ToneSource::new(2)) as Box<dyn SoundSource>)
+            })
+        };
+        let mut sends = SessionSends::new(interface, opener);
+        assert_eq!(sends.check_source(true).channels, Some(2));
+        sends.release_source();
+        let mut s = spec(1, 4_000_011, 5, 1);
+        s.sources = vec![1];
+        assert_eq!(sends.open(&s, None), Ok(()));
+        assert_eq!(opens.load(Ordering::Relaxed), 2);
+        assert_eq!(sends.check_source(false).channels, Some(2), "held again");
+        sends.stop_all();
+    }
+
+    /// A missing input device (not one let go of) is not asked for by an open: the engine asks
+    /// for it after its own waits, so a failing open does not try the device on every pass.
+    #[test]
+    fn an_open_does_not_ask_for_a_missing_device() {
+        let Some(interface) = interface() else { return };
+        let opens = Arc::new(AtomicU64::new(0));
+        let opener: SourceOpener = {
+            let opens = opens.clone();
+            Box::new(move || {
+                opens.fetch_add(1, Ordering::Relaxed);
+                Err("no such device".to_string())
+            })
+        };
+        let mut sends = SessionSends::new(interface, opener);
+        assert_eq!(sends.check_source(true).channels, None);
+        let mut s = spec(1, 4_000_012, 5, 1);
+        s.sources = vec![1];
+        assert!(sends.open(&s, None).is_err());
+        assert!(sends.open(&s, None).is_err());
+        assert_eq!(
+            opens.load(Ordering::Relaxed),
+            1,
+            "asked once, by the engine"
+        );
+        sends.stop_all();
     }
 
     /// Every SAP packet of one session on the interface: (deletion, hash), in arrival order.

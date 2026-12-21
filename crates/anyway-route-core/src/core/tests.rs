@@ -990,14 +990,20 @@ fn new_patch(inputs: usize) -> NewPatch {
         input_device: Some("Example Input".into()),
         inputs: (1..=inputs).map(|n| format!("In {n}")).collect(),
         send_name: "example-host".into(),
+        card: None,
     }
 }
 
+/// A core on a new patch on the virtual card, whose inputs (what programs play to it) are the
+/// only ones a default send is made of.
 fn open_sends(d: &Dir, inputs: usize) -> Core {
     Core::open_with(
         Store::at(d.file()),
         None,
-        new_patch(inputs),
+        NewPatch {
+            card: Some(CardKind::Virtual),
+            ..new_patch(inputs)
+        },
         SendRules::default(),
         true,
         0,
@@ -1018,7 +1024,8 @@ fn a_new_store_gets_one_default_send_of_inputs_1_and_2() {
     let d = Dir::new("default2");
     let c = open_sends(&d, 4);
     let p = c.patch();
-    assert_eq!(p.version, PATCH_VERSION);
+    // On the virtual card: a patch with a card is written as the version that reads it.
+    assert_eq!(p.version, p.file_version());
     assert_eq!(p.input_device.as_deref(), Some("Example Input"));
     assert_eq!(p.inputs, vec!["In 1", "In 2", "In 3", "In 4"]);
     assert_eq!(p.sends.len(), 1);
@@ -1097,6 +1104,9 @@ fn a_version_2_file_is_said_migrated_keeps_its_sends_and_is_copied_to_v2() {
         (c.patch().sends.len(), c.patch().subscriptions.len()),
         (2, 2)
     );
+    // Its enabled send, with no card, would send the sound device's input: switched off at
+    // this first start, and so saved at once (the version 2 bytes copied to patch.toml.v2).
+    assert!(c.patch().sends.iter().all(|s| !s.enabled));
     assert_eq!(c.patch().clock_role, crate::patch::ClockPin::Auto);
     let said: Vec<String> = c
         .history()
@@ -1110,7 +1120,7 @@ fn a_version_2_file_is_said_migrated_keeps_its_sends_and_is_copied_to_v2() {
             && l.contains("patch.toml.v2")),
         "{said:?}"
     );
-    assert_eq!(fs::read_to_string(d.file()).unwrap(), v2);
+    assert!(!saved(&d).sends.iter().any(|s| s.enabled));
     c.set_clock_pin(1_000, crate::patch::ClockPin::Primary)
         .unwrap();
     assert_eq!(saved(&d).version, PATCH_VERSION);
@@ -1326,7 +1336,7 @@ fn a_send_edit_is_a_notice_and_the_unknown_send_is_refused() {
 #[test]
 fn outputs_are_set_only_while_empty_and_saved() {
     let d = Dir::new("outputs");
-    let mut c = open_sends(&d, 0);
+    let mut c = open_new(&d, new_patch(0));
     c.patch.outputs.clear();
     assert_eq!(c.set_outputs(1_000, vec![]), Ok(()));
     c.set_outputs(1_000, vec!["Out 1".into(), "Out 2".into()])
@@ -1392,7 +1402,7 @@ fn a_newer_version_is_unreadable() {
     let d = Dir::new("v3");
     let text = fs::read_to_string(open_sends_path(&d))
         .unwrap()
-        .replace("version = 3", "version = 5");
+        .replace("version = 4", "version = 5");
     // No checksum line: with one that fails, a version number is read as damage.
     let text: String = text
         .lines()
@@ -1463,13 +1473,16 @@ fn a_new_store_opened_with_no_inputs_gets_no_send_says_nothing_and_stays_undecid
 }
 
 #[test]
-fn the_default_send_appears_when_inputs_are_set_later_exactly_once() {
+fn the_default_send_appears_when_the_card_is_given_later_exactly_once() {
     let d = Dir::new("later");
     let mut c = open_new(&d, named_without_inputs("example-host"));
     assert!(c.patch().sends.is_empty() && !c.patch().default_send_decided);
     c.take_notices();
+    // A sound device's inputs given later: still no send.
     c.set_inputs(0, 1_000, vec!["In 1".into(), "In 2".into(), "In 3".into()])
         .unwrap();
+    assert!(c.patch().sends.is_empty() && !c.patch().default_send_decided);
+    c.set_card(0, 1_000, Some(CardKind::Virtual)).unwrap();
     assert_eq!(c.patch().sends.len(), 1);
     let s = c.patch().sends[0].clone();
     assert_eq!(
@@ -1488,31 +1501,34 @@ fn the_default_send_appears_when_inputs_are_set_later_exactly_once() {
 }
 
 #[test]
-fn a_store_made_without_inputs_gets_its_default_send_when_a_later_open_knows_them() {
+fn a_store_made_without_inputs_takes_them_later_and_gets_its_send_only_with_the_card() {
     let d = Dir::new("laterstart");
     drop(open(&d));
-    let c = open_sends(&d, 2);
-    assert_eq!(c.patch().sends.len(), 1);
-    assert_eq!(c.patch().sends[0].sources, vec![1, 2]);
+    let mut c = open_sends(&d, 2);
     assert_eq!(c.patch().inputs, vec!["In 1", "In 2"]);
     assert_eq!(c.patch().input_device.as_deref(), Some("Example Input"));
+    // A sound device's inputs: no send, and still undecided.
+    assert!(c.patch().sends.is_empty());
+    assert!(!saved(&d).default_send_decided);
+    c.set_card(0, 1_000, Some(CardKind::Virtual)).unwrap();
+    assert_eq!(c.patch().sends.len(), 1);
+    assert_eq!(c.patch().sends[0].sources, vec![1, 2]);
     assert!(saved(&d).default_send_decided);
     assert_eq!(saved(&d).sends.len(), 1);
 }
 
 #[test]
-fn a_deleted_default_send_stays_deleted_when_inputs_arrive_later_and_across_reloads() {
+fn a_deleted_default_send_stays_deleted_when_the_card_is_given_again_and_across_reloads() {
     let d = Dir::new("deletedlater");
     let mut c = open_new(&d, named_without_inputs("example-host"));
-    c.set_inputs(0, 1_000, vec!["In 1".into(), "In 2".into()])
-        .unwrap();
+    c.set_card(0, 1_000, Some(CardKind::Virtual)).unwrap();
     c.remove_send(1, 1_000, 1).unwrap();
     drop(c);
     let mut c = open_sends(&d, 2);
     assert!(c.patch().sends.is_empty());
     assert!(c.patch().default_send_decided);
-    c.set_inputs(0, 1_000, vec!["In 1".into(), "In 2".into()])
-        .unwrap();
+    c.set_card(0, 1_000, Some(CardKind::Null)).unwrap();
+    c.set_card(0, 1_000, Some(CardKind::Virtual)).unwrap();
     assert!(c.patch().sends.is_empty());
     drop(c);
     assert!(open_sends(&d, 2).patch().sends.is_empty());
@@ -1533,7 +1549,7 @@ fn a_migrated_store_never_gets_a_default_send() {
 }
 
 #[test]
-fn inputs_known_but_empty_decide_with_one_history_line() {
+fn a_card_with_no_input_decides_with_one_history_line() {
     let d = Dir::new("knownempty");
     let c = open_sends(&d, 0);
     assert!(c.patch().default_send_decided);
@@ -1542,14 +1558,14 @@ fn inputs_known_but_empty_decide_with_one_history_line() {
     drop(c);
     assert_eq!(says_about_inputs(&open_sends(&d, 0)), 0);
 
-    // Told later, with the same effect, once.
+    // A sound device told later to have none decides nothing and says nothing: only a card's
+    // inputs are ever sent unasked, and a card given later still gets the send.
     let d = Dir::new("knownemptylater");
     let mut c = open_new(&d, named_without_inputs("example-host"));
     c.set_inputs(0, 1_000, vec![]).unwrap();
     c.set_inputs(0, 1_000, vec![]).unwrap();
-    assert!(c.patch().default_send_decided && c.patch().sends.is_empty());
-    assert_eq!(says_about_inputs(&c), 1);
-    assert!(saved(&d).default_send_decided);
+    assert!(!c.patch().default_send_decided && c.patch().sends.is_empty());
+    assert_eq!(says_about_inputs(&c), 0);
 }
 
 fn history_lines(c: &Core) -> Vec<String> {
@@ -1592,10 +1608,192 @@ fn a_send_added_by_a_person_before_the_name_is_known_means_no_default_send() {
     assert!(!history_lines(&c).iter().any(|l| l.contains("default send")));
 }
 
+/// A sound device's input (a laptop's built-in microphone, say) never gets a default send: it
+/// would put the room on the network unasked. Nothing is sent until a person makes a send.
+#[test]
+fn a_fresh_patch_with_a_device_input_gets_no_default_send() {
+    let d = Dir::new("nodevicesend");
+    let c = open_new(&d, new_patch(2));
+    assert!(c.patch().sends.is_empty(), "{:?}", c.patch().sends);
+    assert!(saved(&d).sends.is_empty());
+    assert!(!history_lines(&c)
+        .iter()
+        .any(|l| l.contains("made the default send")));
+}
+
+/// What programs play to the virtual card is the default send, enabled, as before: given at the
+/// first start or at a later one (a patch first opened without a card).
+#[test]
+fn the_virtual_card_gets_the_default_send_of_its_inputs() {
+    let d = Dir::new("cardsend");
+    let mut c = open_new(&d, named_without_inputs("host"));
+    assert!(c.patch().sends.is_empty());
+    c.set_card(1, 1_000, Some(CardKind::Virtual)).unwrap();
+    assert_eq!(c.patch().sends.len(), 1);
+    let s = &c.patch().sends[0];
+    assert!(s.enabled);
+    assert_eq!(s.sources, [1, 2]);
+    assert_eq!(saved(&d).sends, c.patch().sends);
+    assert!(c.patch().default_send_decided);
+
+    let d = Dir::new("cardsendlater");
+    let mut c = open_new(&d, new_patch(2));
+    assert!(c.patch().sends.is_empty());
+    c.set_card(1, 1_000, Some(CardKind::Virtual)).unwrap();
+    assert_eq!(c.patch().sends.len(), 1);
+    assert_eq!(c.patch().sends[0].sources, [1, 2]);
+}
+
+/// Back from a virtual card to the sound device, a send would carry the device's input (a
+/// microphone) without anyone having asked: every enabled send is switched off, and said; a
+/// person switches on what is to be sent.
+#[test]
+fn going_back_to_the_sound_device_switches_the_sends_off() {
+    let d = Dir::new("cardback");
+    let mut c = open_sends(&d, 2);
+    assert!(c.patch().sends[0].enabled);
+    c.take_notices();
+    c.set_card(1, 1_000, None).unwrap();
+    assert!(!c.patch().sends[0].enabled, "no send left on");
+    assert!(!saved(&d).sends[0].enabled);
+    assert!(c.take_notices().contains(&Notice::Sends));
+    let lines = history_lines(&c);
+    assert!(
+        lines.iter().any(|l| l.contains("switched off")),
+        "{lines:?}"
+    );
+    // Switched on again by a person, it sends.
+    c.set_send_enabled(2, 1_000, c.patch().sends[0].id, true)
+        .unwrap();
+    assert!(c.patch().sends[0].enabled);
+}
+
+/// A sound device with no input decides nothing: a card given at a later start still gets the
+/// default send.
+#[test]
+fn a_device_with_no_input_leaves_the_default_send_to_a_later_card() {
+    let d = Dir::new("noinputthencard");
+    let mut c = open_new(&d, new_patch(0));
+    assert!(c.patch().sends.is_empty() && !c.patch().default_send_decided);
+    c.set_card(1, 1_000, Some(CardKind::Virtual)).unwrap();
+    assert_eq!(c.patch().sends.len(), 1);
+}
+
+/// A patch with no card whose enabled sends were never checked (a file from an earlier
+/// release, whose default send took the input device's inputs 1 and 2: a laptop's microphone)
+/// has them switched off at its first start, said; once only: a send switched on again stays on.
+#[test]
+fn an_earlier_releases_device_send_is_switched_off_once() {
+    let d = Dir::new("olddevicesend");
+    let mut c = open_new(&d, new_patch(2));
+    c.add_send(0, 1_000, new_send("Room", &[1, 2])).unwrap();
+    let mut old = c.patch().clone();
+    drop(c);
+    // As an earlier release wrote it: no marker.
+    old.sends_on_card = None;
+    Store::at(d.file()).save(&old).unwrap();
+    let mut c = open_new(&d, new_patch(2));
+    assert!(!c.patch().sends[0].enabled, "switched off");
+    assert!(!saved(&d).sends[0].enabled);
+    let lines = history_lines(&c);
+    assert!(
+        lines.iter().any(|l| l.contains("\"Room\" switched off")),
+        "{lines:?}"
+    );
+    // Switched on by a person, it stays on across starts.
+    c.set_send_enabled(1, 1_000, 1, true).unwrap();
+    drop(c);
+    let c = open_new(&d, new_patch(2));
+    assert!(c.patch().sends[0].enabled, "not switched off again");
+}
+
+/// A send switched on again after the card went (set_card) is the person's: kept at a restart.
+#[test]
+fn a_send_switched_on_after_the_card_went_stays_on_at_a_restart() {
+    let d = Dir::new("cardgoneon");
+    let mut c = open_sends(&d, 2);
+    c.set_card(1, 1_000, None).unwrap();
+    assert!(!c.patch().sends[0].enabled);
+    let id = c.patch().sends[0].id;
+    c.set_send_enabled(1, 1_000, id, true).unwrap();
+    drop(c);
+    let c = open_new(&d, new_patch(2));
+    assert!(c.patch().sends[0].enabled, "kept on");
+}
+
+/// A pinned patch is no exception: its device sends are off in memory (the file is left as it
+/// is), and said with how to keep one on: `sends_on_card = false` in the file.
+#[test]
+fn a_pinned_patchs_device_send_is_off_in_memory() {
+    let d = Dir::new("pinneddevicesend");
+    let mut c = open_new(&d, new_patch(2));
+    c.add_send(0, 1_000, new_send("Room", &[1, 2])).unwrap();
+    let mut old = c.patch().clone();
+    drop(c);
+    old.sends_on_card = None;
+    Store::at(d.file()).save(&old).unwrap();
+    let before = fs::read(d.file()).unwrap();
+    let c = open_in(&d, Mode::Pinned);
+    assert!(!c.patch().sends[0].enabled);
+    assert_eq!(
+        fs::read(d.file()).unwrap(),
+        before,
+        "the file is the person's"
+    );
+    assert!(history_lines(&c)
+        .iter()
+        .any(|l| l.contains("sends_on_card = false")));
+}
+
+/// A patch that lost its card outside the engine (`[card]` deleted by hand) would send the
+/// device's input with the sends made for the card: they are switched off at the start, said.
+#[test]
+fn a_card_removed_by_hand_switches_the_sends_off() {
+    let d = Dir::new("cardbyhand");
+    let c = open_sends(&d, 2);
+    assert!(c.patch().sends[0].enabled);
+    let mut edited = c.patch().clone();
+    drop(c);
+    edited.card = None;
+    edited.version = edited.file_version();
+    Store::at(d.file()).save(&edited).unwrap();
+    let c = open_new(&d, new_patch(2));
+    assert!(!c.patch().sends[0].enabled);
+    assert!(history_lines(&c).iter().any(|l| l.contains("switched off")));
+}
+
+/// A device send a person made and switched on, with no card, is theirs: kept on.
+#[test]
+fn a_device_send_a_person_switched_on_stays_on() {
+    let d = Dir::new("persondevicesend");
+    let mut c = open_new(&d, new_patch(2));
+    c.add_send(0, 1_000, new_send("Room", &[1])).unwrap();
+    assert!(c.patch().sends[0].enabled);
+    drop(c);
+    let c = open_new(&d, new_patch(2));
+    assert!(c.patch().sends[0].enabled);
+    assert!(!history_lines(&c).iter().any(|l| l.contains("switched off")));
+}
+
+/// A null card is a virtual card too (its inputs are silence, never a microphone): it gets the
+/// default send, as engines run without sound (tests, routing-only machines) always have.
+#[test]
+fn a_null_card_gets_the_default_send_too() {
+    let d = Dir::new("nullsend");
+    let mut c = open_new(&d, named_without_inputs("host"));
+    c.set_card(1, 1_000, Some(CardKind::Null)).unwrap();
+    assert_eq!(c.patch().sends.len(), 1);
+}
+
 #[test]
 fn a_default_send_that_cannot_be_made_leaves_the_store_undecided_and_says_so() {
     let mut p = Patch::new("x", None, vec![]);
     p.inputs = vec!["In 1".into()];
+    p.card = Some(Card {
+        kind: CardKind::Virtual,
+        outputs: 0,
+        inputs: 1,
+    });
     // The id counter is at its top, so no send can be added: not reachable through the
     // Core's edits (the settle step runs only with no send, and a name that is clean).
     p.last_id = u32::MAX;
@@ -1640,9 +1838,11 @@ fn a_failed_save_at_open_leaves_memory_as_the_disk_and_the_next_start_makes_the_
         .any(|l| l.contains("could not be saved")));
     assert!(saved(&d).sends.is_empty());
     allow_saves(&d);
-    // The next set_inputs (the same names are adopted only by a start): a start does it.
+    // A start that can save adopts the inputs; the card given then makes the one send.
     drop(c);
     c = open_sends(&d, 2);
+    assert!(c.patch().sends.is_empty(), "a device's inputs get no send");
+    c.set_card(0, 1_000, Some(CardKind::Virtual)).unwrap();
     assert_eq!(c.patch().sends.len(), 1);
     assert_eq!(saved(&d).sends, c.patch().sends);
 }
@@ -1686,7 +1886,7 @@ fn stored_inputs_keep_their_device_when_a_later_start_names_another() {
     );
     assert_eq!(c.patch().input_device.as_deref(), Some("Device A"));
     assert_eq!(c.patch().inputs, vec!["Only"]);
-    assert_eq!(c.patch().sends[0].sources, vec![1]);
+    assert!(c.patch().sends.is_empty(), "a device's input gets no send");
 }
 
 #[test]
@@ -1897,13 +2097,12 @@ fn the_send_rules_are_start_options_never_stored() {
 }
 
 #[test]
-fn a_default_send_made_when_inputs_arrive_is_told_to_the_send_machine() {
+fn a_default_send_made_when_the_card_is_given_is_told_to_the_send_machine() {
     let d = Dir::new("sendlate");
     let mut c = open_new(&d, named_without_inputs("example-host"));
     assert!(c.patch().sends.is_empty());
     ready_to_send(&mut c, 0);
-    c.set_inputs(0, 1_000, vec!["In 1".into(), "In 2".into()])
-        .unwrap();
+    c.set_card(0, 1_000, Some(CardKind::Virtual)).unwrap();
     let id = c.patch().sends[0].id;
     assert_eq!(c.send_state(id).unwrap().fine, SendFine::Opening);
     assert_eq!(send_opens(&c.take_send_actions()), vec![id]);
@@ -2063,13 +2262,12 @@ fn a_send_added_from_a_fixed_start_passes_over_the_announced_groups() {
 }
 
 #[test]
-fn a_default_send_made_when_inputs_arrive_passes_over_the_announced_groups() {
+fn a_default_send_made_when_the_card_is_given_passes_over_the_announced_groups() {
     let d = Dir::new("default-fixed");
     let mut c = open_new(&d, named_without_inputs("example-host"));
     c.set_random(|| 0);
     announce_first_groups(&mut c, 5);
-    c.set_inputs(0, 1_000, vec!["In 1".into(), "In 2".into()])
-        .unwrap();
+    c.set_card(0, 1_000, Some(CardKind::Virtual)).unwrap();
     assert_eq!(c.patch().sends[0].group, Ipv4Addr::new(239, 69, 0, 6));
 }
 

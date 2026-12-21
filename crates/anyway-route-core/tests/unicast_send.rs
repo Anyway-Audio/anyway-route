@@ -63,6 +63,7 @@ async fn serve(dir: &Folder) -> (SocketAddr, Shared) {
             input_device: Some("Example Input".into()),
             inputs: vec!["In 1".into(), "In 2".into()],
             send_name: String::new(),
+            card: None,
         },
         SendRules::default(),
         true,

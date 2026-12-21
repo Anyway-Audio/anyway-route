@@ -74,6 +74,7 @@ fn the_web_listener_serves_the_page_and_the_face_over_websocket() {
             Store::at(dir.0.join("patch.toml")),
             None,
             NewPatch {
+                card: None,
                 name: "Web listener test".into(),
                 device: None,
                 outputs: vec!["Out 1".into(), "Out 2".into()],
@@ -175,11 +176,12 @@ fn the_device_cores_listener_gives_an_open_sends_description() {
         .build()
         .unwrap();
     rt.block_on(async {
-        // A new patch with an input device gets one send, of inputs 1 and 2.
+        // A new patch on the virtual card gets one send, of inputs 1 and 2.
         let core = Arc::new(Mutex::new(Core::open_with(
             Store::at(dir.0.join("patch.toml")),
             None,
             NewPatch {
+                card: Some(anyway_route_core::patch::CardKind::Virtual),
                 name: "SDP test".into(),
                 device: None,
                 outputs: vec!["Out 1".into()],

@@ -33,6 +33,12 @@ anyway-control-discovery = { version = "=0.1.0-beta.4", features = ["server-web"
 clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3", features = ["termination"] }
 tokio = { version = "1", features = ["rt", "time", "macros", "sync", "net", "io-util"] }
+# The pairing link's QR code (`anyway-route pair`, the page's /pair.svg): Nayuki's encoder,
+# MIT, no dependencies.
+qrcodegen = "1.8"
+# The machine's IPv4 and IPv6 addresses, for the pairing link (already in the lock file, through
+# Anyway Stream).
+if-addrs = "0.13"
 # The NMOS listener's error bodies (the version anyway-control-nmos writes JSON with).
 serde_json = "1"
 
@@ -45,6 +51,8 @@ libc = "=0.2.191"
 windows-sys = { version = "=0.101.0", features = ["Win32_System_SystemInformation"] }
 
 [dev-dependencies]
+# Reads the pairing QR code back in its tests (no image crate: default features off).
+rqrr = { version = "0.11", default-features = false }
 # Its test-hooks (Mdns::start_for_test: multicast DNS on loopback, on a group and port of the
 # test's own) for the election's tests; the version anyway-control-discovery is built on.
 anyway-dns = { version = "=0.1.0-beta.3", features = ["test-hooks"] }
