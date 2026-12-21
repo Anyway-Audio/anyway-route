@@ -33,6 +33,12 @@ listed at its end.
   found (SAP only, and every engine's StreamsSeen), and listening to one stream on the phone's
   sound output, packet-timed with no PTP (`PtpPolicy::Never`, below). See
   crates/anyway-route-mobile/README.md.
+- **The phone hears an Anyway engine's stream on a Wi-Fi that keeps multicast off the air**:
+  it asks that engine for a send of the same inputs to the phone's own address (an AES70 send to
+  a phone, for the life of the phone's session), plays it from the description the engine
+  gives, and ends it when the listening stops. Any other stream (a Dante device's) is heard by
+  multicast; nothing heard after 4 s is said, with the likely reason. An engine that does not
+  make sends to a phone is not left holding one: what it made instead is deleted at once.
 - **The routing model's presentation rules are shared** (`anyway-route-core`'s `view`), so the
   phone, the desktop and the routing page follow one copy: a name is shown whole, or as
   "(no name)" when blank, and a blank name is passed over wherever a name falls back (a

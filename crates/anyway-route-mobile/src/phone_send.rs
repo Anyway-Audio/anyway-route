@@ -1,0 +1,224 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! A send to the phone: an Anyway engine's ordinary send of the inputs a stream carries, to the
+//! phone's own address (Route docs/aes70.md, "A send to a phone"). For a phone whose Wi-Fi does
+//! not pass multicast to it. Nothing is relayed: the engine sends to the phone as to any
+//! receiver. It lives as long as the phone's AES70 session with that engine (its mirror, with a
+//! keep-alive of [`crate::control::KEEP_ALIVE_MS`]); the core ends it when the listening stops
+//! or moves on.
+//!
+//! Only an engine's streams: a Dante device's stream is heard by multicast or not at all.
+
+use std::net::{Ipv4Addr, SocketAddrV4};
+
+use anyway_control_client::model::{
+    OcaIODirection, OcaMediaStreamCastMode, OcaMediaStreamEndpoint, OcaMultiMap, OcaSecurityType,
+};
+use anyway_control_face::transport::no_stream_mode;
+use anyway_route::core::view::{self as model, Device};
+use anyway_stream::proto::sdp::{Sdp, StreamInfo};
+
+/// The engine whose send stream `stream` (its key) is, and the inputs its channels carry,
+/// channel 1 first. None when no engine reached sends it (a Dante device's stream, or one only
+/// SAP announces).
+pub fn source_of(devices: &[Device], stream: &str) -> Option<(String, Vec<u16>)> {
+    devices
+        .iter()
+        .filter(|d| d.reachable && d.engine == Some(true))
+        .find_map(|d| {
+            model::sends_of(d)
+                .into_iter()
+                .find(|s| {
+                    !s.inputs.is_empty() && model::stream_key(&s.name, &s.destination) == stream
+                })
+                .map(|s| (d.id.clone(), s.inputs))
+        })
+}
+
+/// The send's name: the stream's, and the phone's port, so that two phones listening to one
+/// stream ask for two sends of two names.
+pub fn send_name(stream_name: &str, port: u16) -> String {
+    let head: String = stream_name.chars().take(200).collect();
+    format!("{head} (phone {port})")
+}
+
+/// AddEndpoint's endpoint: a send named `name` of `inputs` (channel 1 first) to `to`.
+pub fn request(name: &str, inputs: &[u16], to: SocketAddrV4) -> OcaMediaStreamEndpoint {
+    let map = inputs
+        .iter()
+        .zip(1u16..)
+        .map(|(&input, k)| model::from_input(k, input))
+        .collect();
+    OcaMediaStreamEndpoint {
+        id_internal: 0,
+        id_external: Vec::new(),
+        direction: OcaIODirection::Output,
+        user_label: name.to_string(),
+        network_assignment_i_ds: Vec::new(),
+        stream_mode_capability_i_ds: Vec::new(),
+        clock_o_no: 0,
+        channel_map_dynamic: true,
+        channel_map: OcaMultiMap(map),
+        alignment_level: 0.0,
+        current_stream_mode: no_stream_mode(),
+        security_type: OcaSecurityType::None,
+        stream_cast_mode: OcaMediaStreamCastMode::Unknown,
+        adaptation_data: format!("anyway-route-send 1\nname: {name}\ngroup: {to}\n").into_bytes(),
+        redundant_set_id: 0,
+    }
+}
+
+/// Whether the engine made the send asked for: one to a unicast address. An engine that does
+/// not know such sends makes an ordinary multicast send of it, which the core deletes at once.
+pub fn is_to_phone(answered: &OcaMediaStreamEndpoint) -> bool {
+    answered.stream_cast_mode == OcaMediaStreamCastMode::Unicast
+}
+
+/// The description the engine gives once the send is open (after a blank line in the
+/// adaptation data), when it is to `phone`; None before.
+pub fn description(adaptation: &[u8], phone: Ipv4Addr) -> Option<StreamInfo> {
+    let text = std::str::from_utf8(adaptation).ok()?;
+    let at = text
+        .find("\n\n")
+        .map(|i| i + 2)
+        .or_else(|| text.find("\r\n\r\n").map(|i| i + 4))?;
+    let info = Sdp::parse(&text[at..]).ok()?.streams().into_iter().next()?;
+    (info.destination == phone).then_some(info)
+}
+
+/// A free UDP port on `interface`, for the engine to send to (the listening binds it next).
+pub fn free_port(interface: Ipv4Addr) -> std::io::Result<u16> {
+    let socket = std::net::UdpSocket::bind((interface, 0))?;
+    Ok(socket.local_addr()?.port())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyway_control_face::wire::SendStateEntry;
+
+    const PHONE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 7);
+
+    fn engine(id: &str, sends: &[(u32, &str, &str, &[u16])]) -> Device {
+        let mut endpoints = Vec::new();
+        let mut states = Vec::new();
+        for &(ep, name, destination, inputs) in sends {
+            let mut e = request(name, inputs, SocketAddrV4::new(PHONE, 1));
+            e.id_internal = ep;
+            endpoints.push(e);
+            states.push(SendStateEntry {
+                endpoint: ep,
+                fine: 0,
+                flags: 0,
+                name: name.into(),
+                uid: String::new(),
+                destination: destination.into(),
+                sent: 0,
+            });
+        }
+        Device {
+            id: id.into(),
+            reachable: true,
+            engine: Some(true),
+            endpoints: Some(endpoints),
+            send_states: states,
+            ..Device::default()
+        }
+    }
+
+    #[test]
+    fn a_stream_an_engine_sends_is_found_with_its_inputs() {
+        let devices = vec![
+            engine(
+                "198.51.100.1:65000",
+                &[(1, "Desk", "239.69.1.1:5004", &[1, 2])],
+            ),
+            engine(
+                "198.51.100.2:65000",
+                &[(4, "Stage", "239.69.1.2:5004", &[3, 1])],
+            ),
+        ];
+        assert_eq!(
+            source_of(&devices, &model::stream_key("Stage", "239.69.1.2:5004")),
+            Some(("198.51.100.2:65000".to_string(), vec![3, 1]))
+        );
+        assert_eq!(
+            source_of(&devices, &model::stream_key("Dante", "239.69.9.9:5004")),
+            None
+        );
+    }
+
+    #[test]
+    fn an_engine_not_reached_is_not_asked() {
+        let mut d = engine(
+            "198.51.100.1:65000",
+            &[(1, "Desk", "239.69.1.1:5004", &[1])],
+        );
+        d.reachable = false;
+        assert_eq!(
+            source_of(&[d], &model::stream_key("Desk", "239.69.1.1:5004")),
+            None
+        );
+    }
+
+    #[test]
+    fn the_request_names_the_phone_and_carries_the_inputs_in_order() {
+        let e = request(
+            "Desk (phone 50004)",
+            &[3, 1],
+            SocketAddrV4::new(PHONE, 50004),
+        );
+        assert_eq!(e.direction, OcaIODirection::Output);
+        assert_eq!(e.user_label, "Desk (phone 50004)");
+        assert_eq!(
+            e.channel_map.0,
+            vec![model::from_input(1, 3), model::from_input(2, 1)]
+        );
+        assert_eq!(
+            e.adaptation_data,
+            b"anyway-route-send 1\nname: Desk (phone 50004)\ngroup: 192.0.2.7:50004\n".to_vec()
+        );
+    }
+
+    #[test]
+    fn a_multicast_send_made_of_the_request_is_not_the_phones() {
+        let mut e = request("Desk", &[1], SocketAddrV4::new(PHONE, 5004));
+        e.stream_cast_mode = OcaMediaStreamCastMode::Multicast;
+        assert!(!is_to_phone(&e));
+        e.stream_cast_mode = OcaMediaStreamCastMode::Unicast;
+        assert!(is_to_phone(&e));
+    }
+
+    const SDP: &str = "v=0\r\no=- 1 0 IN IP4 198.51.100.1\r\ns=Desk (phone 50004)\r\n\
+        c=IN IP4 192.0.2.7\r\nt=0 0\r\nm=audio 50004 RTP/AVP 98\r\n\
+        a=rtpmap:98 L24/48000/2\r\na=ptime:1\r\na=ts-refclk:local\r\na=mediaclk:direct=0\r\n";
+
+    #[test]
+    fn the_description_is_read_once_the_send_is_open() {
+        let closed = b"anyway-route-send 1\nname: Desk\nidentity: 00\ngroup: 192.0.2.7:50004\n";
+        assert_eq!(description(closed, PHONE), None);
+        let open = format!(
+            "anyway-route-send 1\nname: Desk\nidentity: 00\ngroup: 192.0.2.7:50004\n\n{SDP}"
+        );
+        let info = description(open.as_bytes(), PHONE).expect("read");
+        assert_eq!(
+            (info.destination, info.port, info.channels),
+            (PHONE, 50004, 2)
+        );
+        // Sent somewhere else: not the phone's.
+        assert_eq!(
+            description(open.as_bytes(), Ipv4Addr::new(192, 0, 2, 8)),
+            None
+        );
+    }
+
+    #[test]
+    fn two_phones_ask_for_two_names() {
+        assert_ne!(send_name("Desk", 50004), send_name("Desk", 50006));
+        assert_eq!(
+            send_name(&"x".repeat(300), 1).chars().count(),
+            200 + " (phone 1)".len()
+        );
+    }
+}

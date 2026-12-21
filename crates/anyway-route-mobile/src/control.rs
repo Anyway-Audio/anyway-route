@@ -315,6 +315,47 @@ impl Control {
     }
 }
 
+impl Control {
+    /// Asks engine `id` for `endpoint` (a send to the phone, see [`crate::phone_send`]); the
+    /// endpoint as the engine made it.
+    pub fn ask_send(
+        &self,
+        id: &str,
+        endpoint: anyway_control_client::model::OcaMediaStreamEndpoint,
+    ) -> Result<anyway_control_client::model::OcaMediaStreamEndpoint, CoreError> {
+        let (client, writing) = self.engine(id)?;
+        self.block(async move {
+            let _turn = writing.lock().await;
+            let app: OcaMediaTransportApplicationProxy<Client> = client.object(objects::STREAMS);
+            app.add_endpoint(endpoint, OcaMediaStreamEndpointState::Running)
+                .await
+                .map_err(refusal)
+        })
+    }
+
+    /// Engine `id`'s endpoint `endpoint`'s adaptation data, read now.
+    pub fn adaptation_of(&self, id: &str, endpoint: u32) -> Result<Vec<u8>, CoreError> {
+        let (client, _) = self.engine(id)?;
+        self.block(async move {
+            let app: OcaMediaTransportApplicationProxy<Client> = client.object(objects::STREAMS);
+            app.get_endpoint(endpoint)
+                .await
+                .map(|e| e.adaptation_data)
+                .map_err(refusal)
+        })
+    }
+
+    /// Deletes engine `id`'s endpoint `endpoint` (a send to the phone ending).
+    pub fn delete_endpoint(&self, id: &str, endpoint: u32) -> Result<(), CoreError> {
+        let (client, writing) = self.engine(id)?;
+        self.block(async move {
+            let _turn = writing.lock().await;
+            let app: OcaMediaTransportApplicationProxy<Client> = client.object(objects::STREAMS);
+            app.delete_endpoint(endpoint).await.map_err(refusal)
+        })
+    }
+}
+
 /// Clears a write's stale mark if the write is dropped before it does (see [`Control::write`]),
 /// and reads the engine's endpoints again in the background.
 struct Settle {

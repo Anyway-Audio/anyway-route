@@ -12,10 +12,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyway_route::core::control::{self, Clock, Listen};
-use anyway_route::core::core::{lock, Core, NewPatch, Shared};
-use anyway_route::core::network::{FoundEngine, CAP_DANTE_FOUND};
+use anyway_route::core::core::{lock, Core, NewPatch, NewSend, Shared};
+use anyway_route::core::network::{FoundEngine, SeenStream, CAP_DANTE_FOUND};
 use anyway_route::core::patch::{MapEntry, PathEntry, Subscription};
-use anyway_route::core::send_state::SendRules;
+use anyway_route::core::send_state::{LinkKind, PtpState, SendAction, SendReport, SendRules};
 use anyway_route::core::store::{Mode, Store};
 use anyway_route::sink::TestSink;
 use anyway_route_mobile::{CoreConfig, CoreError, DeviceKind, FeedOption, MobileCore, Options};
@@ -624,4 +624,208 @@ fn pairing_with_something_that_is_not_an_engine_is_refused() {
     );
     assert!(core.devices().is_empty());
     drop(other);
+}
+
+/// What the test engine opened: (endpoint, group, port, sources) of each send, and the ids closed.
+#[derive(Default)]
+struct Opened {
+    opens: Vec<(u32, Ipv4Addr, u16, Vec<u16>)>,
+    closes: Vec<u32>,
+}
+
+/// Stands in for the engine's send runner: a wired link, a clock served, an input device; each
+/// send opened is reported sending at once, with a description of where it goes.
+fn run_sends(core: Shared, stop: Arc<AtomicBool>) -> Arc<Mutex<Opened>> {
+    {
+        let mut c = lock(&core);
+        c.send_link(1, 1_000, LinkKind::Wired);
+        c.send_clock(1, 1_000, PtpState::Serving);
+        c.send_source(1, 1_000, Some(2));
+    }
+    let opened = Arc::new(Mutex::new(Opened::default()));
+    let seen = opened.clone();
+    std::thread::spawn(move || {
+        let mut now = 2;
+        while !stop.load(Ordering::Relaxed) {
+            let actions = lock(&core).take_send_actions();
+            for action in actions {
+                match action {
+                    SendAction::Open { spec } => {
+                        let sdp = format!(
+                            "v=0\r\no=- {sid} 0 IN IP4 198.51.100.1\r\ns={name}\r\nc=IN IP4 {group}\r\n\
+                             t=0 0\r\nm=audio {port} RTP/AVP 98\r\na=rtpmap:98 L24/48000/{ch}\r\n\
+                             a=ptime:1\r\na=ts-refclk:local\r\na=mediaclk:direct=0\r\n",
+                            sid = spec.session_id,
+                            name = spec.name,
+                            group = spec.group,
+                            port = spec.port,
+                            ch = spec.sources.len(),
+                        );
+                        seen.lock().unwrap().opens.push((
+                            spec.id,
+                            spec.group,
+                            spec.port,
+                            spec.sources.clone(),
+                        ));
+                        lock(&core).send_report(
+                            now,
+                            1_000 + now,
+                            spec.id,
+                            SendReport {
+                                open: true,
+                                sent: 1,
+                                failed: 0,
+                                resyncs: 0,
+                                source_gaps: 0,
+                                sdp: Some(sdp),
+                                died: None,
+                                generation: spec.generation,
+                            },
+                        );
+                    }
+                    SendAction::Close { id, .. } => seen.lock().unwrap().closes.push(id),
+                    _ => {}
+                }
+            }
+            now += 20;
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    opened
+}
+
+/// A stream an Anyway engine sends is asked of that engine as a send to the phone's own
+/// address, of the same inputs, and played from the description the engine gives it; stopping
+/// ends the send.
+#[test]
+#[ignore = "needs the engine's sends to a phone (Route #107); run with --ignored against it"]
+fn a_stream_an_engine_sends_is_heard_by_a_send_to_the_phone() {
+    let dir = Folder::new("phonesend");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let (group, port) = {
+        let mut c = lock(&face.core);
+        c.add_send(
+            0,
+            1_000,
+            NewSend {
+                name: "Stage".into(),
+                sources: vec![2, 1],
+                enabled: true,
+            },
+        )
+        .unwrap();
+        let s = c.patch().sends.iter().find(|s| s.name == "Stage").unwrap();
+        (s.group, s.port)
+    };
+    // As SAP brings the engine's own announcement back to it.
+    lock(&face.core).seen_announced(
+        1_000,
+        "sap stage",
+        vec![SeenStream {
+            name: "Stage".into(),
+            origin: Ipv4Addr::new(198, 51, 100, 1),
+            session_id: 1,
+            host: Ipv4Addr::new(198, 51, 100, 1).into(),
+            destination: group,
+            port,
+            channels: 2,
+            encoding: "L24",
+            sample_rate: 48_000,
+            packet_time_us: 1_000,
+        }],
+    );
+    let stop = Arc::new(AtomicBool::new(false));
+    let opened = run_sends(face.core.clone(), stop.clone());
+    let core = phone(&dir);
+    core.add_address("127.0.0.1".into(), face.port);
+    let stream = format!("{group}:{port}|Stage");
+    until("the stream and its send are mirrored", || {
+        core.streams().iter().any(|s| s.id == stream)
+            && core
+                .device(face.id())
+                .is_some_and(|d| d.sends.iter().any(|s| s.send_name == "Stage"))
+    });
+
+    core.listen(stream.clone(), vec![1]).expect("listening");
+    let to_phone: Vec<(u32, u16, Vec<u16>)> = opened
+        .lock()
+        .unwrap()
+        .opens
+        .iter()
+        .filter(|(_, g, _, _)| *g == Ipv4Addr::LOCALHOST)
+        .map(|(id, _, p, s)| (*id, *p, s.clone()))
+        .collect();
+    assert_eq!(to_phone.len(), 1, "one send to the phone");
+    let (id, _, sources) = &to_phone[0];
+    assert_eq!(
+        sources,
+        &vec![2, 1],
+        "the inputs the stream carries, in order"
+    );
+    assert!(core.stats().is_some());
+
+    core.stop();
+    until("the send to the phone is ended", || {
+        opened.lock().unwrap().closes.contains(id)
+    });
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// An engine whose send to the phone does not open (no network it may send on) is said so, and
+/// the send is ended rather than left behind.
+#[test]
+#[ignore = "needs the engine's sends to a phone (Route #107); run with --ignored against it"]
+fn a_send_to_the_phone_that_does_not_open_is_said_and_ended() {
+    let dir = Folder::new("phonesendshut");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let (group, port) = {
+        let mut c = lock(&face.core);
+        c.add_send(
+            0,
+            1_000,
+            NewSend {
+                name: "Stage".into(),
+                sources: vec![1],
+                enabled: true,
+            },
+        )
+        .unwrap();
+        let s = c.patch().sends.iter().find(|s| s.name == "Stage").unwrap();
+        (s.group, s.port)
+    };
+    lock(&face.core).seen_announced(
+        1_000,
+        "sap stage",
+        vec![SeenStream {
+            name: "Stage".into(),
+            origin: Ipv4Addr::new(198, 51, 100, 1),
+            session_id: 1,
+            host: Ipv4Addr::new(198, 51, 100, 1).into(),
+            destination: group,
+            port,
+            channels: 1,
+            encoding: "L24",
+            sample_rate: 48_000,
+            packet_time_us: 1_000,
+        }],
+    );
+    let core = phone(&dir);
+    core.add_address("127.0.0.1".into(), face.port);
+    let stream = format!("{group}:{port}|Stage");
+    until("the stream and its send are mirrored", || {
+        core.streams().iter().any(|s| s.id == stream)
+            && core
+                .device(face.id())
+                .is_some_and(|d| d.sends.iter().any(|s| s.send_name == "Stage"))
+    });
+    let said = core.listen(stream, vec![1]);
+    assert!(
+        matches!(&said, Err(CoreError::Refused { reason }) if reason.contains("has not started its send to the phone")),
+        "{said:?}"
+    );
+    assert!(core.stats().is_none());
+    until("no send to the phone is left", || {
+        core.device(face.id())
+            .is_some_and(|d| d.sends.iter().all(|s| !s.send_name.contains("(phone")))
+    });
 }

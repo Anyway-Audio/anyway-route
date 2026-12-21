@@ -20,6 +20,7 @@ pub mod control;
 pub mod known;
 pub mod listen;
 pub mod pairing;
+pub mod phone_send;
 pub mod search;
 pub mod stream_cache;
 pub mod streams;
@@ -53,6 +54,9 @@ pub struct CoreConfig {
 pub trait CoreObserver: Send + Sync {
     fn core_changed(&self);
 }
+
+/// How long a listen waits for an engine's send to the phone to open.
+pub const PHONE_SEND_WAIT: Duration = Duration::from_secs(5);
 
 /// The fastest the observer is told: 10 times a second.
 pub const OBSERVER_GAP: Duration = Duration::from_millis(100);
@@ -237,6 +241,8 @@ pub struct MobileCore {
     searching: Arc<std::sync::atomic::AtomicBool>,
     /// The streams listed last.
     stream_cache: stream_cache::StreamCache,
+    /// The send to the phone the listening plays, (engine, endpoint): ended when it stops.
+    phone_send: Mutex<Option<(String, u32)>>,
     changed: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -278,6 +284,7 @@ impl MobileCore {
             searching: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             changed,
             stream_cache,
+            phone_send: Mutex::new(None),
         })
     }
 
@@ -289,6 +296,59 @@ impl MobileCore {
             rt.spawn(search::sweep(hosts, port, move |h| {
                 control.add_address(&h.to_string(), port);
             }));
+        }
+    }
+
+    /// Ends the send to the phone, if one was asked for (an engine gone ends it by itself).
+    fn end_phone_send(&self) {
+        let asked = self
+            .phone_send
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some((engine, endpoint)) = asked {
+            let _ = self.control.delete_endpoint(&engine, endpoint);
+        }
+    }
+
+    /// Asks engine `engine` for a send of `inputs` to the phone, for stream `stream`, and
+    /// waits for its description ([`PHONE_SEND_WAIT`] at most). None: the engine does not
+    /// make sends to a phone (what it made instead is deleted), so the stream is heard by
+    /// multicast.
+    fn ask_phone_send(
+        &self,
+        engine: &str,
+        stream: &str,
+        inputs: &[u16],
+    ) -> Result<Option<anyway_stream::proto::sdp::StreamInfo>, CoreError> {
+        let port = phone_send::free_port(self.interface)
+            .map_err(|e| CoreError::refused(format!("no port to receive on: {e}")))?;
+        let name = phone_send::send_name(&view::stream_name(stream).unwrap_or_default(), port);
+        let to = std::net::SocketAddrV4::new(self.interface, port);
+        let made = self
+            .control
+            .ask_send(engine, phone_send::request(&name, inputs, to))?;
+        if !phone_send::is_to_phone(&made) {
+            let _ = self.control.delete_endpoint(engine, made.id_internal);
+            return Ok(None);
+        }
+        *self
+            .phone_send
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some((engine.to_string(), made.id_internal));
+        let start = std::time::Instant::now();
+        loop {
+            let data = self.control.adaptation_of(engine, made.id_internal)?;
+            if let Some(info) = phone_send::description(&data, self.interface) {
+                return Ok(Some(info));
+            }
+            if start.elapsed() >= PHONE_SEND_WAIT {
+                self.end_phone_send();
+                return Err(CoreError::refused(
+                    "the engine has not started its send to the phone (it may need a wired network or a PTP clock)",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
     }
 
@@ -362,15 +422,34 @@ impl MobileCore {
 
     /// Plays `channels` of stream `stream`: one channel in both ears, two as left and right.
     /// Stops what played before.
+    ///
+    /// A stream an Anyway engine sends is asked of that engine as a send to the phone (see
+    /// [`phone_send`]), which a Wi-Fi that keeps multicast off the air does not stop; any
+    /// other stream is heard by multicast.
     pub fn listen(&self, stream: String, channels: Vec<u16>) -> Result<(), CoreError> {
-        let info = view::streams::description(&self.control.snapshot(), &self.heard(), &stream)
+        let devices = self.control.snapshot();
+        let info = view::streams::description(&devices, &self.heard(), &stream)
             .ok_or(CoreError::NotFound)?;
-        self.listener.listen(&stream, &info, &channels)
+        crate::listen::listen_map(&channels, info.channels)?;
+        self.listener.stop();
+        self.end_phone_send();
+        let info = match phone_send::source_of(&devices, &stream) {
+            Some((engine, inputs)) => self
+                .ask_phone_send(&engine, &stream, &inputs)?
+                .unwrap_or(info),
+            None => info,
+        };
+        let played = self.listener.listen(&stream, &info, &channels);
+        if played.is_err() {
+            self.end_phone_send();
+        }
+        played
     }
 
     /// Stops listening; nothing when idle.
     pub fn stop(&self) {
         self.listener.stop();
+        self.end_phone_send();
     }
 
     /// The counts while listening; None when idle.
@@ -465,6 +544,7 @@ impl MobileCore {
 impl Drop for MobileCore {
     fn drop(&mut self) {
         self.listener.stop();
+        self.end_phone_send();
         self.control.shutdown();
         if let Some(rt) = self.runtime.take() {
             rt.shutdown_background();
