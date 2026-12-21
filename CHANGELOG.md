@@ -9,6 +9,31 @@ listed at its end.
 
 ## Unreleased
 
+### Fixed
+
+- **The phone app no longer reads as stopped for a moment while it listens.** When a send to
+  the phone was asked for again (the engine had ended it), the listen restarted on the new
+  send, and between the old listen's end and the new one's start (290 ms in one local run) the
+  core said nothing was playing. The old listen now stays in place until the new one has
+  started (it goes if the new one fails to start). This was the cause of the macOS CI failure
+  "still listening" in `a_send_asked_for_again_that_does_not_open_is_asked_for_again_later`;
+  that test now watches every millisecond from the listen to the stop and fails on any idle
+  reading.
+- The phone core's keeping of a send to the phone is not started at all when the listening
+  stopped or moved on between the ask and the keep (it used to start and end at its first
+  look).
+- Tests (no change in behaviour): new tests that fail with each surviving mutant from the
+  #92 and #109 reviews: a keep after a cancel since the ask keeps nothing; an answer that is
+  not a send to the phone is deleted on that engine; a new listen ends the send held before
+  the listener stops (the sound output, as it is let go, sees no send to the phone left on the
+  engine); and a read of an engine's endpoints asked for before a write began is not kept even
+  when it answers during the write (over a test relay that holds the engine's answers back).
+  The phone's send keeper takes its engines through a trait (`phone_send::Engines`) so that a
+  test can stand in for them. `a_fault_in_a_pass_is_said_and_the_engine_carries_on` now starts
+  its card 400 ms after its sink is made, as a slow runner did when it heard
+  "output 3 at -inf dBFS" (B-2026-12-20-a, fixed at its cause by `TestSink::start_clock_at` in
+  0.1.0-beta.1; the test fails without that).
+
 ## 0.1.0-beta.1 (2026-12-21)
 
 The first beta. Since 0.1.0-alpha.6: pairing a phone by QR code, sends to a phone's own

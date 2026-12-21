@@ -432,9 +432,11 @@ impl MobileCore {
         let played = self.listener.listen(&stream, &info, &channels);
         match (&played, kept) {
             (Err(_), _) => self.phone_send.end(),
-            (Ok(()), Some((engine, inputs, generation))) => self
-                .phone_send
-                .keep(engine, stream, inputs, channels, generation),
+            (Ok(()), Some((engine, inputs, generation))) => {
+                let _ = self
+                    .phone_send
+                    .keep(engine, stream, inputs, channels, generation);
+            }
             (Ok(()), None) => {}
         }
         played

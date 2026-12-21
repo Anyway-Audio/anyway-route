@@ -35,16 +35,62 @@ pub const LOOK_EVERY: Duration = Duration::from_secs(1);
 pub const ASK_AGAIN_FIRST: Duration = Duration::from_secs(1);
 pub const ASK_AGAIN_MOST: Duration = Duration::from_secs(30);
 
+/// What a [`Keeper`] asks of the engines: the phone's mirrors ([`Control`]), or a stand-in in
+/// a test.
+pub trait Engines: Send + Sync + 'static {
+    /// Every device's mirror, as it stands.
+    fn snapshot(&self) -> Vec<Device>;
+    /// Asks engine `engine` for `endpoint`; the endpoint as the engine made it.
+    fn ask_send(
+        &self,
+        engine: &str,
+        endpoint: OcaMediaStreamEndpoint,
+    ) -> Result<OcaMediaStreamEndpoint, CoreError>;
+    /// Engine `engine`'s endpoint `endpoint`'s adaptation data, read now.
+    fn adaptation_of(&self, engine: &str, endpoint: u32) -> Result<Vec<u8>, CoreError>;
+    /// Deletes engine `engine`'s endpoint `endpoint`.
+    fn delete_endpoint(&self, engine: &str, endpoint: u32) -> Result<(), CoreError>;
+}
+
+impl Engines for Control {
+    fn snapshot(&self) -> Vec<Device> {
+        Control::snapshot(self)
+    }
+
+    fn ask_send(
+        &self,
+        engine: &str,
+        endpoint: OcaMediaStreamEndpoint,
+    ) -> Result<OcaMediaStreamEndpoint, CoreError> {
+        Control::ask_send(self, engine, endpoint)
+    }
+
+    fn adaptation_of(&self, engine: &str, endpoint: u32) -> Result<Vec<u8>, CoreError> {
+        Control::adaptation_of(self, engine, endpoint)
+    }
+
+    fn delete_endpoint(&self, engine: &str, endpoint: u32) -> Result<(), CoreError> {
+        Control::delete_endpoint(self, engine, endpoint)
+    }
+}
+
 /// The send to the phone the listening plays, kept while it listens: asked for again when the
 /// engine no longer holds it (the phone's session with it closed and opened again, say), with
 /// longer waits while asking fails; ended when the listening stops or moves on.
-#[derive(Clone)]
-pub struct Keeper {
-    inner: Arc<Inner>,
+pub struct Keeper<E: Engines = Control> {
+    inner: Arc<Inner<E>>,
 }
 
-struct Inner {
-    control: Control,
+impl<E: Engines> Clone for Keeper<E> {
+    fn clone(&self) -> Self {
+        Keeper {
+            inner: self.inner.clone(),
+        }
+    }
+}
+
+struct Inner<E> {
+    control: E,
     listener: Arc<Listener>,
     /// Where the phone is: read at each ask.
     here: crate::Here,
@@ -54,8 +100,8 @@ struct Inner {
     generation: AtomicU64,
 }
 
-impl Keeper {
-    pub fn new(control: Control, listener: Arc<Listener>, here: crate::Here) -> Keeper {
+impl<E: Engines> Keeper<E> {
+    pub fn new(control: E, listener: Arc<Listener>, here: crate::Here) -> Keeper<E> {
         Keeper {
             inner: Arc::new(Inner {
                 control,
@@ -180,7 +226,9 @@ impl Keeper {
 
     /// Keeps the send held while the listening it plays goes on (until the next [`Keeper::end`]):
     /// once engine `engine` is reached and no longer holds it, it is asked for again, and
-    /// `stream`'s `channels` played from it.
+    /// `stream`'s `channels` played from it. `generation` is the ask's ([`Asked::generation`]):
+    /// an end or a cancel since that ask, and there is nothing to keep (false; no keeping is
+    /// started).
     pub fn keep(
         &self,
         engine: String,
@@ -188,11 +236,15 @@ impl Keeper {
         inputs: Vec<u16>,
         channels: Vec<u16>,
         generation: u64,
-    ) {
+    ) -> bool {
+        if self.generation() != generation {
+            return false;
+        }
         let this = self.clone();
-        let _ = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("phone-send".into())
-            .spawn(move || this.keeping(generation, &engine, &stream, &inputs, &channels));
+            .spawn(move || this.keeping(generation, &engine, &stream, &inputs, &channels))
+            .is_ok()
     }
 
     /// Sleeps `d`, a little at a time; false once the keeping is over.
@@ -591,6 +643,85 @@ mod tests {
             description(open.as_bytes(), Ipv4Addr::new(192, 0, 2, 8)),
             None
         );
+    }
+
+    /// Stands in for the engines: one engine, "e", reached, holding no endpoint; each send
+    /// asked for is made as endpoint 7, cast as `cast`, and never opens. What is asked of it
+    /// is kept, in order.
+    struct Fake {
+        cast: OcaMediaStreamCastMode,
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl Engines for Arc<Fake> {
+        fn snapshot(&self) -> Vec<Device> {
+            vec![engine("e", &[])]
+        }
+
+        fn ask_send(
+            &self,
+            engine: &str,
+            mut endpoint: OcaMediaStreamEndpoint,
+        ) -> Result<OcaMediaStreamEndpoint, CoreError> {
+            self.calls.lock().unwrap().push(format!("ask {engine}"));
+            endpoint.id_internal = 7;
+            endpoint.stream_cast_mode = self.cast;
+            Ok(endpoint)
+        }
+
+        fn adaptation_of(&self, _: &str, _: u32) -> Result<Vec<u8>, CoreError> {
+            Ok(Vec::new())
+        }
+
+        fn delete_endpoint(&self, engine: &str, endpoint: u32) -> Result<(), CoreError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("delete {engine} {endpoint}"));
+            Ok(())
+        }
+    }
+
+    fn keeper(cast: OcaMediaStreamCastMode) -> (Keeper<Arc<Fake>>, Arc<Fake>) {
+        let fake = Arc::new(Fake {
+            cast,
+            calls: Mutex::new(Vec::new()),
+        });
+        let dir = std::env::temp_dir().join(format!(
+            "anyway-route-mobile-keeper-{}-{cast:?}",
+            std::process::id()
+        ));
+        let listener = Arc::new(Listener::new(
+            dir,
+            Arc::new(|| Ipv4Addr::LOCALHOST),
+            Arc::new(|| Err("no sound output in this test".to_string())),
+            Arc::new(|| {}),
+        ));
+        let here: crate::Here = Arc::new(|| Ipv4Addr::LOCALHOST);
+        (Keeper::new(fake.clone(), listener, here), fake)
+    }
+
+    /// An engine that answered the ask with a multicast send (it does not make sends to a
+    /// phone): that send is deleted on that engine, and the stream is heard by multicast.
+    #[test]
+    fn an_ask_answered_with_a_multicast_send_deletes_it() {
+        let (k, fake) = keeper(OcaMediaStreamCastMode::Multicast);
+        assert!(matches!(k.ask("e", "Stage", &[1, 2]), Ok(None)));
+        assert_eq!(*fake.calls.lock().unwrap(), ["ask e", "delete e 7"]);
+    }
+
+    /// A keeping is of the ask's generation, not of the one current when it is started: an
+    /// end or a cancel that came between the ask and the keep leaves nothing kept.
+    #[test]
+    fn a_keep_after_a_cancel_since_the_ask_keeps_nothing() {
+        let (k, fake) = keeper(OcaMediaStreamCastMode::Unicast);
+        let asked = k.generation();
+        k.cancel();
+        assert!(!k.keep("e".into(), "Stage".into(), vec![1], vec![1], asked));
+        let asked = k.generation();
+        assert!(k.keep("e".into(), "Stage".into(), vec![1], vec![1], asked));
+        k.end();
+        assert!(fake.calls.lock().unwrap().is_empty());
     }
 
     #[test]

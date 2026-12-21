@@ -988,6 +988,10 @@ fn a_fault_in_a_pass_is_said_and_the_engine_carries_on() {
             sub(name, Some(sender.stream.to_sdp())),
         )
         .unwrap();
+    // A runner slow to get here (B-2026-12-20-a: "output 3 at -inf dBFS" once on GitHub Linux):
+    // the sink was made well before the card starts. The card starts the sink's clock, so the
+    // feed is not put that far behind it, and is heard within assert_heard_on's 200 ms.
+    std::thread::sleep(Duration::from_millis(400));
     let mut card = Card::new(&sink);
     let fault_said = || {
         lock(&core)
