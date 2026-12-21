@@ -293,17 +293,21 @@ One stream the engine sends from the input device.
 | `sources` | The inputs the stream carries, 1-based, in the order of its channels: 1 to 8 of them, each an input in `inputs`. An input may be picked by more than one send, and the same input may appear more than once in one send. |
 | `[send.format]` | `encoding` (`"L24"`), `sample_rate` (48000) and `frames_per_packet` (48, which is 1 ms at 48 kHz). Any field left out takes that value. A format this Anyway Route cannot send is kept as it is, not refused. |
 
-**The default send's address** is picked when the store is made (or when its inputs are
-first known), before discovery has run, so the rule that a group be one no announced stream uses
+**The default send's address** is picked when the store is made (or when its card is first
+given), before discovery has run, so the rule that a group be one no announced stream uses
 cannot apply to it: only the groups of the store's own sends are avoided. If another stream is
 announced at its address, it reads `conflict` (see [aes70.md](aes70.md)) and is given another
 with the re-pick, as any send is.
 
-**The default send.** One send is made for a store that has never had one, at the first moment
-both are known: the sound input device's inputs and the computer's name (the send's `name`).
-That is when the store is made, if the program gives both then; otherwise when a later start
-gives them, or when the inputs are set later by the program. It takes `sources = [1, 2]`
-(`[1]` if the device has one input) and `enabled = true`. If the store already holds a send
+**The default send.** It is made only of a virtual card's inputs (`--card virtual`: what
+programs on the machine play to the card; a `--card null` card's silence), never of a sound
+device's input such as a laptop's microphone, which would put the room on the network unasked.
+An engine with no virtual card gets no default send; nothing is sent until a person makes one.
+One send is made for a store that has never had one, at the first moment all three are known:
+the virtual card, its inputs and the computer's name (the send's `name`). That is when the store
+is made, if the program gives them then; otherwise when a later start gives the card (or its
+inputs). A store made without a card stays undecided, so a card given at a later start makes it
+then. It takes `sources = [1, 2]` (`[1]` if the card has one input) and `enabled = true`. If the store already holds a send
 when that moment comes (one a person added first), none is made and nothing is said: the
 endpoint is on air already. If the inputs are known and there are none, no send is made and
 that is said once in the history. A start that cannot save the change makes none and says so;

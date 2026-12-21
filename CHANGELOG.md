@@ -9,6 +9,20 @@ listed at its end.
 
 ## Unreleased
 
+### Changed: no default send of a microphone; the input device held only while a send takes it
+
+- **The default send is made only of a virtual card's inputs** (`--card virtual`, what programs
+  play to the card, or `--card null`), on every platform. An engine with no virtual card gets
+  **no default send**: before, a new patch sent the input device's inputs 1 and 2, which on a
+  laptop is its built-in microphone, put on the network at the first start without anyone
+  asking. Patches that already have a send keep it. A patch made without a card gets the
+  default send when a later start gives one.
+- **The input device is let go of while no enabled send takes it**, so its input stops (on a
+  Mac, the orange microphone indicator goes off), and opened again when a send is enabled. Its
+  inputs stay known meanwhile, so sends can still be made and edited. It is still opened once
+  at start to learn how many inputs it has; a virtual card is held as before.
+- `NewPatch` (`anyway-route-core`) has a `card` field: the virtual card a new patch starts with.
+
 ### Changed: building needs Rust 1.95
 
 - **Building needs Rust 1.95 or later** (the workspace's `rust-version`; it was 1.88), the

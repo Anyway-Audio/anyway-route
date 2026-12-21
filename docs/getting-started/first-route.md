@@ -11,7 +11,7 @@ Anyway Route plays **AES67** streams. Any of these will do:
   2. In the **Routing** view, choose **Device**, **Create Multicast Flow**, select the device, tick **AES67 Flow**, tick the channels to send, and click **Create**.
 
   The device now announces an AES67 stream on the network. Play something into it.
-- **Another computer running Anyway Route.** Each one sends its first two inputs (its microphone, or an audio interface's inputs 1 and 2) as a stream named after the computer, once it is wired and has a clock.
+- **Another computer running Anyway Route with `--card virtual`.** Each one sends what programs play to its virtual card (the card's inputs 1 and 2) as a stream named after the computer, once it is wired and has a clock. Without a virtual card nothing is sent until you make a send: a microphone is never sent unasked.
 - **Any other AES67 device** that announces its streams (SAP).
 
 ## 2. Open the routing page

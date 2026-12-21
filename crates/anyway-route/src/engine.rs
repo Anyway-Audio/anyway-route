@@ -487,6 +487,8 @@ struct Pass {
     send_ptp_said: Option<String>,
     /// The input device was lost and has not been opened since.
     source_lost: bool,
+    /// The input device was let go of because no enabled send took it (see `check_sends`).
+    source_released: bool,
     browser: Option<Box<dyn Discover>>,
     /// When to try starting discovery again.
     browse_at_ms: u64,
@@ -856,47 +858,61 @@ impl Pass {
                 remade = true;
             }
         }
-        // A missing input device is asked for after longer waits, as the sound device is.
-        let source_due = remade || now >= self.source_at_ms;
-        let check = self.sends.check_source(source_due);
-        if check.channels.is_some() {
-            self.source_backoff.reset();
-            self.source_at_ms = now + RETRY_MS;
-        } else if source_due {
-            self.source_at_ms = now + self.source_backoff.wait_ms();
-        }
-        if let Some(why) = &check.lost {
-            self.source_lost = true;
-            self.say_source(format!("input device lost: {why}"));
-            lock(&self.core).send_source(now, unix_ms(), None);
-            self.source_told = Some(None);
-        }
-        if check.opened && remade {
-            let n = check.channels.unwrap_or(0);
-            self.say_source(format!("virtual card made again: {n} inputs"));
-        } else if check.opened {
-            let again = if self.source_lost { " again" } else { "" };
-            self.source_lost = false;
-            let n = check.channels.unwrap_or(0);
-            if card_inputs.is_some() {
-                self.say_source(format!("virtual card opened{again}: {n} inputs"));
-            } else {
-                self.say_source(format!("input device opened{again}: {n} inputs"));
+        // The input device is held only while an enabled send takes it (a virtual card always:
+        // apps play into it). With none, it is let go of once its inputs are known, so that its
+        // IO stops; the inputs stay known to the core, and it is opened again with the first
+        // send enabled.
+        let wanted =
+            card_inputs.is_some() || lock(&self.core).patch().sends.iter().any(|s| s.enabled);
+        if !wanted && matches!(self.source_told, Some(Some(_))) {
+            if !self.source_released {
+                self.sends.release_source();
+                self.source_released = true;
             }
-            let mut core = lock(&self.core);
-            // A patch made with no input device takes the inputs of the first one opened.
-            if core.patch().inputs.is_empty() && n > 0 {
-                let names = (1..=n).map(|k| format!("In {k}")).collect();
-                if let Err(e) = core.set_inputs(now, unix_ms(), names) {
-                    core.say(unix_ms(), 0, format!("the inputs could not be saved: {e}"));
+        } else {
+            let back = std::mem::take(&mut self.source_released);
+            // A missing input device is asked for after longer waits, as the sound device is.
+            let source_due = remade || back || now >= self.source_at_ms;
+            let check = self.sends.check_source(source_due);
+            if check.channels.is_some() {
+                self.source_backoff.reset();
+                self.source_at_ms = now + RETRY_MS;
+            } else if source_due {
+                self.source_at_ms = now + self.source_backoff.wait_ms();
+            }
+            if let Some(why) = &check.lost {
+                self.source_lost = true;
+                self.say_source(format!("input device lost: {why}"));
+                lock(&self.core).send_source(now, unix_ms(), None);
+                self.source_told = Some(None);
+            }
+            if check.opened && remade {
+                let n = check.channels.unwrap_or(0);
+                self.say_source(format!("virtual card made again: {n} inputs"));
+            } else if check.opened {
+                let again = if self.source_lost { " again" } else { "" };
+                self.source_lost = false;
+                let n = check.channels.unwrap_or(0);
+                if card_inputs.is_some() {
+                    self.say_source(format!("virtual card opened{again}: {n} inputs"));
+                } else {
+                    self.say_source(format!("input device opened{again}: {n} inputs"));
                 }
+                let mut core = lock(&self.core);
+                // A patch made with no input device takes the inputs of the first one opened.
+                if core.patch().inputs.is_empty() && n > 0 {
+                    let names = (1..=n).map(|k| format!("In {k}")).collect();
+                    if let Err(e) = core.set_inputs(now, unix_ms(), names) {
+                        core.say(unix_ms(), 0, format!("the inputs could not be saved: {e}"));
+                    }
+                }
+            } else if let Some(why) = &check.error {
+                self.say_source(format!("no input device: {why}"));
             }
-        } else if let Some(why) = &check.error {
-            self.say_source(format!("no input device: {why}"));
-        }
-        if self.source_told != Some(check.channels) {
-            lock(&self.core).send_source(now, unix_ms(), check.channels);
-            self.source_told = Some(check.channels);
+            if self.source_told != Some(check.channels) {
+                lock(&self.core).send_source(now, unix_ms(), check.channels);
+                self.source_told = Some(check.channels);
+            }
         }
         if due {
             let interface = self.options.interface;
@@ -1291,6 +1307,7 @@ impl Pass {
             source_said: None,
             send_ptp_said: None,
             source_lost: false,
+            source_released: false,
             browser: None,
             browse_at_ms: 0,
             #[cfg(test)]
@@ -1951,6 +1968,10 @@ mod tests {
         source_error: Option<String>,
         /// What each look at the input device was asked: whether it may open.
         source_asks: Vec<bool>,
+        /// Times the input device was let go of while no send needed it (its IO stopped).
+        releases: u32,
+        /// Let go of and not opened since: the device is not held.
+        let_go: bool,
     }
 
     /// The send path's side of the fake world.
@@ -2020,14 +2041,26 @@ mod tests {
         fn check_source(&mut self, open: bool) -> SourceCheck {
             let mut w = self.world();
             w.source_asks.push(open);
+            if open {
+                w.let_go = false;
+            }
             let lost = w.lost.take();
-            let channels = if lost.is_some() { None } else { w.channels };
+            let channels = if lost.is_some() || w.let_go {
+                None
+            } else {
+                w.channels
+            };
             SourceCheck {
                 channels,
                 error: w.source_error.clone().filter(|_| channels.is_none()),
                 lost,
                 ..SourceCheck::default()
             }
+        }
+        fn release_source(&mut self) {
+            let mut w = self.world();
+            w.releases += 1;
+            w.let_go = true;
         }
         fn stop_all(&mut self) {
             let mut w = self.world();
@@ -2062,10 +2095,11 @@ mod tests {
         /// input device of `channels`, on a wired link.
         fn new(tag: &str, rules: SendRules, channels: Option<usize>) -> Fake {
             let dir = Dir::new(tag);
-            let core = Core::open_with(
+            let mut core = Core::open_with(
                 Store::at(dir.0.join("patch.toml")),
                 None,
                 NewPatch {
+                    card: None,
                     name: "Anyway Route test".into(),
                     device: None,
                     outputs: vec!["Out 1".into(), "Out 2".into()],
@@ -2078,7 +2112,18 @@ mod tests {
                 0,
                 1_000,
             );
-            assert_eq!(core.patch().sends.len(), 1, "no default send");
+            // A device's inputs get no default send: the send is made as a person would.
+            core.add_send(
+                0,
+                1_000,
+                anyway_route_core::core::NewSend {
+                    name: "Example Send".into(),
+                    sources: vec![1, 2],
+                    enabled: true,
+                },
+            )
+            .expect("the send");
+            assert_eq!(core.patch().sends.len(), 1);
             let path = FakePath::default();
             path.world().channels = channels;
             let sink = TestSink::new(2, 48_000);
@@ -2465,6 +2510,7 @@ mod tests {
             Store::at(dir.0.join("patch.toml")),
             None,
             NewPatch {
+                card: None,
                 name: "Anyway Route test".into(),
                 device: None,
                 outputs: outputs.iter().map(|o| o.to_string()).collect(),
@@ -2623,6 +2669,54 @@ mod tests {
         pass.source_at_ms = 0;
         pass.check_sends();
         assert_eq!(pass.source_backoff, Backoff::new());
+    }
+
+    /// The input device (a Mac's built-in microphone, say) is held only while an enabled send
+    /// takes its inputs: with none, it is let go of, so that its IO stops (and macOS's
+    /// microphone indicator goes off), and it is not opened again until one is enabled. The
+    /// inputs stay known meanwhile, so sends can still be made and edited.
+    #[test]
+    fn the_input_device_is_let_go_of_while_no_enabled_send_takes_it() {
+        let mut fake = Fake::new("source-idle", own_clock(), Some(2));
+        fake.pass();
+        assert_eq!(fake.calls(), ["open 1 g1"]);
+        assert_eq!(fake.path.world().releases, 0, "held while the send is on");
+        // The send is turned off: closed, and the device let go of.
+        lock(&fake.pass.core)
+            .set_send_enabled(0, 1_000, 1, false)
+            .unwrap();
+        fake.pass();
+        assert_eq!(fake.calls(), ["close 1 Withdraw"]);
+        assert_eq!(fake.path.world().releases, 1);
+        // Passes while nothing needs it neither open it nor say it is gone.
+        let asked = fake.path.world().source_asks.len();
+        fake.pass();
+        fake.pass();
+        assert_eq!(fake.path.world().source_asks.len(), asked, "not looked at");
+        assert_eq!(fake.path.world().releases, 1, "let go of once");
+        let said: Vec<String> = pass_lines(&fake.pass)
+            .into_iter()
+            .filter(|l| l.starts_with("input device lost") || l.starts_with("no input device:"))
+            .collect();
+        assert!(said.is_empty(), "{said:?}");
+        assert!(
+            !said
+                .iter()
+                .any(|l| l.contains("lost") || l.contains("no input")),
+            "{said:?}"
+        );
+        assert_eq!(
+            fake.pass.source_told,
+            Some(Some(2)),
+            "the inputs stay known"
+        );
+        // On again: the device is opened, and the send with it.
+        lock(&fake.pass.core)
+            .set_send_enabled(0, 1_000, 1, true)
+            .unwrap();
+        fake.pass();
+        assert_eq!(fake.path.world().source_asks.last(), Some(&true));
+        assert_eq!(fake.calls(), ["open 1 g2"]);
     }
 
     #[test]

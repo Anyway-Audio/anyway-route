@@ -56,6 +56,8 @@ impl Face {
             Store::at(dir.0.join(file)).with_mode(mode),
             None,
             NewPatch {
+                // On the virtual card, so that it has its default send to show.
+                card: Some(anyway_route::core::patch::CardKind::Virtual),
                 name: name.into(),
                 device: None,
                 outputs: vec!["Speakers L".into(), "Speakers R".into()],

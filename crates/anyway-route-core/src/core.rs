@@ -114,6 +114,10 @@ pub struct NewPatch {
     /// The name of the default send: the computer's name. Empty = not known, so no default
     /// send is made (the core keeps it, for a default send made when inputs arrive later).
     pub send_name: String,
+    /// The virtual card the engine is started with, if any: a new patch has it from the start,
+    /// its outputs and inputs those named above. Only a virtual card's inputs get a default
+    /// send; a sound device's input (a microphone) never does.
+    pub card: Option<CardKind>,
 }
 
 /// What a controller gives to make a send; the core makes the rest (id, uid, session id, group).
@@ -249,6 +253,7 @@ impl Core {
         unix_ms: u64,
     ) -> Core {
         let new = NewPatch {
+            card: None,
             name: name.to_string(),
             device: device.map(str::to_string),
             outputs,
@@ -298,6 +303,17 @@ impl Core {
                 .iter()
                 .map(|i| i.chars().take(MAX_TEXT).collect())
                 .collect();
+            let count = |n: usize| {
+                u16::try_from(n)
+                    .unwrap_or(MAX_CARD_PORTS)
+                    .min(MAX_CARD_PORTS)
+            };
+            p.card = new.card.map(|kind| Card {
+                kind,
+                outputs: count(p.outputs.len()),
+                inputs: count(p.inputs.len()),
+            });
+            p.version = p.file_version();
             p
         };
         // Inputs are known when the caller named an input device or listed inputs; an empty
@@ -1388,11 +1404,10 @@ impl Core {
         }
         copy.version = copy.file_version();
         let announced = self.sends.announced_groups();
-        let lines = if inputs_were_known {
-            Vec::new()
-        } else {
-            settle_default_send(&mut copy, &self.send_name, true, &announced, self.random)
-        };
+        // The virtual card given settles the default send (a patch that has decided it keeps
+        // its decision).
+        let _ = inputs_were_known;
+        let lines = settle_default_send(&mut copy, &self.send_name, true, &announced, self.random);
         let made = copy.sends.len() != self.patch.sends.len();
         self.commit(unix_ms, copy)?;
         self.notices.push(Notice::Ports);
@@ -2254,6 +2269,12 @@ fn settle_default_send(
     if !p.sends.is_empty() {
         // A person made a send first: the endpoint is on air already.
         p.default_send_decided = true;
+        return Vec::new();
+    }
+    // Only a virtual card's inputs are sent unasked (what programs play to it; a null card's
+    // silence), never a sound device's input: on a laptop that is its microphone, the room put
+    // on the network. Left undecided, so that a virtual card given at a later start makes it.
+    if p.card.is_none() {
         return Vec::new();
     }
     let sources: Vec<u16> = (1..=p.inputs.len().min(2) as u16).collect();

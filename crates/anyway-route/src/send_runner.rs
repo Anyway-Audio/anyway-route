@@ -69,6 +69,9 @@ pub trait SendPath: Send {
     fn check_source(&mut self, open: bool) -> SourceCheck;
     /// Withdraws every send; at the engine's stop.
     fn stop_all(&mut self);
+    /// Lets go of the source while no enabled send takes it, so that its IO stops (on a Mac,
+    /// the microphone indicator goes off); the next `check_source` that may open opens it.
+    fn release_source(&mut self) {}
     /// Lets go of the source, so that the next `check_source` opens it again (a virtual card
     /// whose count of inputs changed is made again with the new count).
     fn reopen_source(&mut self) {}
@@ -472,6 +475,12 @@ impl SendPath for SessionSends {
         self.source_error = None;
     }
 
+    fn release_source(&mut self) {
+        // Dropping the input stops its IO; a send still closing reads its last captured audio.
+        self.source = None;
+        self.source_error = None;
+    }
+
     fn take_lines(&mut self) -> Vec<String> {
         self.listing
             .as_mut()
@@ -851,6 +860,51 @@ mod tests {
         let back = sends.check_source(true);
         assert!(back.opened && back.channels == Some(6) && back.error.is_none());
         assert_eq!(calls.load(Ordering::Relaxed), 3);
+    }
+
+    /// A source that says when it is dropped: a device's input whose IO has stopped.
+    struct Dropping(Arc<AtomicU64>);
+
+    impl SoundSource for Dropping {
+        fn channels(&self) -> usize {
+            2
+        }
+        fn failed(&self) -> Option<String> {
+            None
+        }
+        fn packet_source(&mut self, _: &[u16]) -> Result<Box<dyn SendFeed>, String> {
+            Err("not in this test".to_string())
+        }
+    }
+
+    impl Drop for Dropping {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Released, the input device is dropped (its IO stops) and nothing opens it until a look
+    /// that may open; that look opens it again.
+    #[test]
+    fn a_released_source_is_dropped_and_opened_again_only_when_asked() {
+        let Some(interface) = interface() else { return };
+        let (opens, drops) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let opener: SourceOpener = {
+            let (opens, drops) = (opens.clone(), drops.clone());
+            Box::new(move || {
+                opens.fetch_add(1, Ordering::Relaxed);
+                Ok(Box::new(Dropping(drops.clone())) as Box<dyn SoundSource>)
+            })
+        };
+        let mut sends = SessionSends::new(interface, opener);
+        assert_eq!(sends.check_source(true).channels, Some(2));
+        sends.release_source();
+        assert_eq!(drops.load(Ordering::Relaxed), 1, "dropped at the release");
+        assert_eq!(sends.check_source(false).channels, None);
+        assert_eq!(opens.load(Ordering::Relaxed), 1, "not opened unasked");
+        let back = sends.check_source(true);
+        assert!(back.opened && back.channels == Some(2));
+        assert_eq!(opens.load(Ordering::Relaxed), 2);
     }
 
     /// Every SAP packet of one session on the interface: (deletion, hash), in arrival order.

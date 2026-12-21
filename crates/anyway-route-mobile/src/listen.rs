@@ -340,6 +340,7 @@ impl Listener {
             Store::at(self.state_dir.join(STORE_FILE)).with_mode(Mode::ReadOnly),
             Some(&self.state_dir.join(HISTORY_FILE)),
             NewPatch {
+                card: None,
                 name: "Phone".to_string(),
                 device: None,
                 outputs: vec!["Left".to_string(), "Right".to_string()],

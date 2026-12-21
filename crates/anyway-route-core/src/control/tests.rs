@@ -1867,6 +1867,7 @@ fn open_sending_with(d: &Dir, rules: SendRules) -> Shared {
         Store::at(d.file()),
         None,
         NewPatch {
+            card: None,
             name: "Anyway Route test".into(),
             device: None,
             outputs: (1..=4).map(|n| format!("Out {n}")).collect(),
