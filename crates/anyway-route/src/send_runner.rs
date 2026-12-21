@@ -69,6 +69,9 @@ pub trait SendPath: Send {
     fn check_source(&mut self, open: bool) -> SourceCheck;
     /// Withdraws every send; at the engine's stop.
     fn stop_all(&mut self);
+    /// Lets go of the source while no enabled send takes it, so that its IO stops (on a Mac,
+    /// the microphone indicator goes off); the next `check_source` that may open opens it.
+    fn release_source(&mut self) {}
     /// Lets go of the source, so that the next `check_source` opens it again (a virtual card
     /// whose count of inputs changed is made again with the new count).
     fn reopen_source(&mut self) {}
@@ -226,6 +229,8 @@ pub struct SessionSends {
     open_source: SourceOpener,
     source: Option<Box<dyn SoundSource>>,
     source_error: Option<String>,
+    /// The source was let go of (release_source) and not opened since: an open opens it.
+    released: bool,
     running: BTreeMap<u32, Running>,
     /// Closed with LeaveAnnounced: their announcement is up, nothing is sent.
     parked: BTreeMap<u32, SendSession>,
@@ -243,6 +248,7 @@ impl SessionSends {
             open_source,
             source: None,
             source_error: None,
+            released: false,
             running: BTreeMap::new(),
             parked: BTreeMap::new(),
             domain: 0,
@@ -317,12 +323,30 @@ impl SessionSends {
     }
 }
 
+/// The description Anyway Route reports of a send (an endpoint's adaptation data, `GET
+/// /sdp/<endpoint>`): `StreamInfo::to_sdp`, with no time to live on the `c=` lines of a stream
+/// to a unicast address, as the session's own description has none (a TTL is for a group).
+fn described(stream: &StreamInfo) -> String {
+    let sdp = stream.to_sdp();
+    if stream.destination.is_multicast() {
+        return sdp;
+    }
+    let with_ttl = format!("c=IN IP4 {}/{}\r\n", stream.destination, stream.ttl);
+    sdp.replace(&with_ttl, &format!("c=IN IP4 {}\r\n", stream.destination))
+}
+
 impl SendPath for SessionSends {
     fn open(&mut self, spec: &SendSpec, ptp: Option<Arc<PtpService>>) -> Result<(), String> {
         if let Some(running) = self.running.remove(&spec.id) {
             if let Some(session) = SessionSends::stop(running) {
                 self.park(spec.id, session);
             }
+        }
+        // Released (no send took it) and a send enabled since the engine last looked: opened
+        // here, rather than the send failing until the next pass.
+        // Only one let go of: a missing device is asked for by the engine, after its waits.
+        if self.source.is_none() && self.released {
+            let _ = self.check_source(true);
         }
         let source = self.source.as_mut().ok_or("no input device")?;
         let pick: Vec<u16> = spec.sources.iter().map(|s| s.saturating_sub(1)).collect();
@@ -347,7 +371,7 @@ impl SendPath for SessionSends {
         let session = SendSession::open(self.interface, config, ptp.clone(), model)
             .map_err(|e| e.to_string())?;
         let stream = session.stream().clone();
-        let sdp = stream.to_sdp();
+        let sdp = described(&stream);
         // The text SAP announces, which the listing serves: the session's own rendering (with
         // `ts-refclk`, `ptp=...:traceable` when it is, and the version it announces).
         let announced = session.description().to_string();
@@ -359,7 +383,10 @@ impl SendPath for SessionSends {
                 .spawn(move || run(session, feed, shared))
                 .map_err(|e| format!("the send thread could not start: {e}"))?
         };
-        if let Some(listing) = self.listing.as_mut() {
+        // A send to a unicast address is a controller session's, which has its description
+        // over AES70: not listed (nor announced over SAP, which Anyway Stream does only for a
+        // group).
+        if let Some(listing) = self.listing.as_mut().filter(|_| spec.group.is_multicast()) {
             listing.list(spec.id, stream.session_id, &stream.name, &announced);
         }
         // The parked one is held until the new session has announced itself (see settle).
@@ -434,7 +461,7 @@ impl SendPath for SessionSends {
                 r.grandmaster_changes = changes;
                 let grandmaster = r.ptp.as_ref().and_then(|p| p.status().grandmaster());
                 if grandmaster.is_some_and(|g| r.stream.follow_grandmaster(g)) {
-                    r.sdp = r.stream.to_sdp();
+                    r.sdp = described(&r.stream);
                 }
             }
             // The listing serves what SAP announces, re-served at each new version.
@@ -470,6 +497,13 @@ impl SendPath for SessionSends {
     fn reopen_source(&mut self) {
         self.source = None;
         self.source_error = None;
+    }
+
+    fn release_source(&mut self) {
+        // Dropping the input stops its IO; a send still closing reads its last captured audio.
+        self.source = None;
+        self.source_error = None;
+        self.released = true;
     }
 
     fn take_lines(&mut self) -> Vec<String> {
@@ -636,6 +670,40 @@ mod tests {
         sends.close(1, Close::Withdraw);
         assert!(sends.reports().is_empty());
         assert!(!sends.is_parked(1));
+    }
+
+    #[test]
+    fn a_send_to_a_unicast_address_reaches_it_described_with_no_ttl() {
+        let Some(interface) = interface() else { return };
+        let phone = std::net::UdpSocket::bind((interface, 0)).unwrap();
+        phone
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let port = phone.local_addr().unwrap().port();
+        let mut sends = SessionSends::new(interface, tone(2));
+        sends.check_source(true);
+        let s = SendSpec {
+            group: interface,
+            port,
+            ..spec(1, 4_000_009, 1, 1)
+        };
+        sends.open(&s, None).unwrap();
+        let r = until_sent(&mut sends, 1);
+        let sdp = r.sdp.expect("a description");
+        let c = format!("c=IN IP4 {interface}\r\n");
+        assert_eq!(sdp.matches(&c).count(), 2, "{sdp}");
+        assert!(sdp.contains(&format!("m=audio {port} ")), "{sdp}");
+        // The RTP itself, at the address and port: version 2.
+        let mut packet = [0u8; 1500];
+        let (n, _) = phone
+            .recv_from(&mut packet)
+            .expect("a packet to the address");
+        assert!(
+            n > 12 && packet[0] >> 6 == 2,
+            "{n} bytes: {:?}",
+            &packet[..n.min(16)]
+        );
+        sends.close(1, Close::Withdraw);
     }
 
     #[test]
@@ -851,6 +919,102 @@ mod tests {
         let back = sends.check_source(true);
         assert!(back.opened && back.channels == Some(6) && back.error.is_none());
         assert_eq!(calls.load(Ordering::Relaxed), 3);
+    }
+
+    /// A source that says when it is dropped: a device's input whose IO has stopped.
+    struct Dropping(Arc<AtomicU64>);
+
+    impl SoundSource for Dropping {
+        fn channels(&self) -> usize {
+            2
+        }
+        fn failed(&self) -> Option<String> {
+            None
+        }
+        fn packet_source(&mut self, _: &[u16]) -> Result<Box<dyn SendFeed>, String> {
+            Err("not in this test".to_string())
+        }
+    }
+
+    impl Drop for Dropping {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Released, the input device is dropped (its IO stops) and nothing opens it until a look
+    /// that may open; that look opens it again.
+    #[test]
+    fn a_released_source_is_dropped_and_opened_again_only_when_asked() {
+        let Some(interface) = interface() else { return };
+        let (opens, drops) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let opener: SourceOpener = {
+            let (opens, drops) = (opens.clone(), drops.clone());
+            Box::new(move || {
+                opens.fetch_add(1, Ordering::Relaxed);
+                Ok(Box::new(Dropping(drops.clone())) as Box<dyn SoundSource>)
+            })
+        };
+        let mut sends = SessionSends::new(interface, opener);
+        assert_eq!(sends.check_source(true).channels, Some(2));
+        sends.release_source();
+        assert_eq!(drops.load(Ordering::Relaxed), 1, "dropped at the release");
+        assert_eq!(sends.check_source(false).channels, None);
+        assert_eq!(opens.load(Ordering::Relaxed), 1, "not opened unasked");
+        let back = sends.check_source(true);
+        assert!(back.opened && back.channels == Some(2));
+        assert_eq!(opens.load(Ordering::Relaxed), 2);
+    }
+
+    /// A send opened while the source is released (enabled between the engine's look at the
+    /// source and its opens) opens the source itself rather than failing.
+    #[test]
+    fn a_send_opened_while_the_source_is_released_opens_it_again() {
+        let Some(interface) = interface() else { return };
+        let opens = Arc::new(AtomicU64::new(0));
+        let opener: SourceOpener = {
+            let opens = opens.clone();
+            Box::new(move || {
+                opens.fetch_add(1, Ordering::Relaxed);
+                Ok(Box::new(ToneSource::new(2)) as Box<dyn SoundSource>)
+            })
+        };
+        let mut sends = SessionSends::new(interface, opener);
+        assert_eq!(sends.check_source(true).channels, Some(2));
+        sends.release_source();
+        let mut s = spec(1, 4_000_011, 5, 1);
+        s.sources = vec![1];
+        assert_eq!(sends.open(&s, None), Ok(()));
+        assert_eq!(opens.load(Ordering::Relaxed), 2);
+        assert_eq!(sends.check_source(false).channels, Some(2), "held again");
+        sends.stop_all();
+    }
+
+    /// A missing input device (not one let go of) is not asked for by an open: the engine asks
+    /// for it after its own waits, so a failing open does not try the device on every pass.
+    #[test]
+    fn an_open_does_not_ask_for_a_missing_device() {
+        let Some(interface) = interface() else { return };
+        let opens = Arc::new(AtomicU64::new(0));
+        let opener: SourceOpener = {
+            let opens = opens.clone();
+            Box::new(move || {
+                opens.fetch_add(1, Ordering::Relaxed);
+                Err("no such device".to_string())
+            })
+        };
+        let mut sends = SessionSends::new(interface, opener);
+        assert_eq!(sends.check_source(true).channels, None);
+        let mut s = spec(1, 4_000_012, 5, 1);
+        s.sources = vec![1];
+        assert!(sends.open(&s, None).is_err());
+        assert!(sends.open(&s, None).is_err());
+        assert_eq!(
+            opens.load(Ordering::Relaxed),
+            1,
+            "asked once, by the engine"
+        );
+        sends.stop_all();
     }
 
     /// Every SAP packet of one session on the interface: (deletion, hash), in arrival order.
@@ -1171,6 +1335,23 @@ mod tests {
             RavennaEvent::Removed { name, .. } => assert_eq!(name, renamed.name),
             other => panic!("not unlisted: {other:?}"),
         }
+
+        // A send to a unicast address (a phone's): opened and sending, never listed.
+        let phone = std::net::UdpSocket::bind((interface, 0)).unwrap();
+        let to_phone = SendSpec {
+            group: interface,
+            port: phone.local_addr().unwrap().port(),
+            ..spec(2, 4_000_032, 32, 1)
+        };
+        sends.open(&to_phone, None).unwrap();
+        until_sent(&mut sends, 2);
+        assert!(sends.is_open(2) && !sends.is_listed(2));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            browser.next_event().is_none(),
+            "the phone's send is not listed"
+        );
+        sends.close(2, Close::Withdraw);
     }
 
     /// The send thread's copy of the announced text: taken when the engine thread does not hold

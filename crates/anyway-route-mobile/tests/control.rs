@@ -56,6 +56,8 @@ impl Face {
             Store::at(dir.0.join(file)).with_mode(mode),
             None,
             NewPatch {
+                // On the virtual card, so that it has its default send to show.
+                card: Some(anyway_route::core::patch::CardKind::Virtual),
                 name: name.into(),
                 device: None,
                 outputs: vec!["Speakers L".into(), "Speakers R".into()],
@@ -698,7 +700,6 @@ fn run_sends(core: Shared, stop: Arc<AtomicBool>) -> Arc<Mutex<Opened>> {
 /// address, of the same inputs, and played from the description the engine gives it; stopping
 /// ends the send.
 #[test]
-#[ignore = "needs the engine's sends to a phone (Route #107); run with --ignored against it"]
 fn a_stream_an_engine_sends_is_heard_by_a_send_to_the_phone() {
     let dir = Folder::new("phonesend");
     let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
@@ -774,7 +775,6 @@ fn a_stream_an_engine_sends_is_heard_by_a_send_to_the_phone() {
 /// An engine whose send to the phone does not open (no network it may send on) is said so, and
 /// the send is ended rather than left behind.
 #[test]
-#[ignore = "needs the engine's sends to a phone (Route #107); run with --ignored against it"]
 fn a_send_to_the_phone_that_does_not_open_is_said_and_ended() {
     let dir = Folder::new("phonesendshut");
     let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
@@ -834,7 +834,6 @@ fn a_send_to_the_phone_that_does_not_open_is_said_and_ended() {
 /// is asked for again while the phone listens, and played from the new one; once the listening
 /// stops it is not asked for again.
 #[test]
-#[ignore = "needs the engine's sends to a phone (Route #107); run with --ignored against it"]
 fn a_send_to_the_phone_the_engine_ended_is_asked_for_again_while_listening() {
     let dir = Folder::new("phonesendagain");
     let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);

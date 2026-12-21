@@ -42,6 +42,7 @@ mod interface;
 mod metrics;
 mod nmos;
 mod page;
+mod pair;
 mod supervise;
 
 use interface::InterfaceArg;
@@ -83,6 +84,36 @@ enum Command {
     Run(Box<Run>),
     /// Lists the output and input devices
     Devices,
+    /// Prints the link a phone pairs with, and its QR code, for the Anyway app to scan: the
+    /// engine's name and the addresses its AES70 listener is reached at (the routing page shows
+    /// the same code)
+    Pair(Pair),
+}
+
+#[derive(Args)]
+struct Pair {
+    /// The interface the engine runs on, as `run --interface` takes it (`auto`: the one the
+    /// program would choose)
+    #[arg(long, value_parser = interface::parse, default_value = "auto")]
+    interface: InterfaceArg,
+    /// The AES70 port, as `run --port` (49152 to 65535)
+    #[arg(long, default_value_t = 65000, value_parser = clap::value_parser!(u16).range(49152..))]
+    port: u16,
+    /// The engine's name [default: the patch file's, else the program's model name]
+    #[arg(long)]
+    name: Option<String>,
+    /// The patch file the name is read from, as `run --patch`
+    #[arg(long, conflicts_with = "state_dir")]
+    patch: Option<PathBuf>,
+    /// The engine's state folder the name is read from, as `run --state-dir`
+    #[arg(long, value_name = "DIR")]
+    state_dir: Option<PathBuf>,
+    /// Print only the link, no code
+    #[arg(long)]
+    link_only: bool,
+    /// Draw the code for a terminal with a light ground (by default it is drawn for a dark one)
+    #[arg(long)]
+    invert: bool,
 }
 
 /// `--card`.
@@ -584,18 +615,48 @@ impl Run {
     }
 
     /// The page's files and the start lines that say what they are: the page built into the
-    /// program, or with `--page` the folder's; nothing with `--no-web`.
-    fn page(&self, list: &OriginList) -> Result<(Option<WebOptions>, Vec<String>), String> {
+    /// program, or with `--page` the folder's; nothing with `--no-web`. With `pairing` (the
+    /// engine's name and its AES70 listener's address), the pairing code is served beside them
+    /// at /pair.svg, and its link said.
+    fn page(
+        &self,
+        list: &OriginList,
+        pairing: Option<(&str, SocketAddr)>,
+    ) -> Result<(Option<WebOptions>, Vec<String>), String> {
+        let (options, mut lines) = self.page_files()?;
+        let Some(files) = options else {
+            return Ok((None, lines));
+        };
+        let paired = pairing.and_then(|(name, bound)| with_pairing(files, name, bound));
+        let files = match paired {
+            Some((with, link)) => {
+                lines.push(format!(
+                    "pair: {link} (its QR code on the routing page, and from `anyway-route pair`)"
+                ));
+                with
+            }
+            None => files,
+        };
+        Ok((Some(Run::web_options(files, list)), lines))
+    }
+
+    /// The page's files, as [`Run::page`] says them, without the pairing code.
+    fn page_files(
+        &self,
+    ) -> Result<
+        (
+            Option<&'static [anyway_control_net::web::File]>,
+            Vec<String>,
+        ),
+        String,
+    > {
         if self.web_port().is_none() {
             let said = "web: off (--no-web): no routing page";
             return Ok((None, vec![said.to_string()]));
         }
         let Some(dir) = &self.page else {
             let said = "page: the routing page built into this program";
-            return Ok((
-                Some(Run::web_options(&page::EMBEDDED, list)),
-                vec![said.to_string()],
-            ));
+            return Ok((Some(&page::EMBEDDED), vec![said.to_string()]));
         };
         // Read once for the program: an engine started again on a new address serves the
         // same files, and the folder's bytes (kept for the program's life) are not read again.
@@ -615,7 +676,7 @@ impl Run {
                 .iter()
                 .map(|l| format!("page: left out {l}")),
         );
-        Ok((Some(Run::web_options(loaded.files, list)), lines))
+        Ok((Some(loaded.files), lines))
     }
 
     fn lookup(&self) -> Lookup {
@@ -829,6 +890,84 @@ fn input_names(channels: usize) -> Vec<String> {
     (1..=channels).map(|n| format!("In {n}")).collect()
 }
 
+/// `anyway-route pair`: the link and its code, for the engine on `--interface` at `--port`.
+fn pair_command(p: &Pair) -> ExitCode {
+    let listing = anyway_stream::net::interfaces();
+    let address = match &p.interface {
+        InterfaceArg::Auto => interface::choose(
+            &listing,
+            |a| anyway_stream::net::link_kind(a) == anyway_stream::net::LinkKind::Wired,
+            default_route_address(),
+        )
+        .map(|(_, a)| a),
+        other => interface::resolve(other, &listing),
+    };
+    let Some(address) = address else {
+        eprintln!(
+            "anyway-route pair: --interface {}: no IPv4 address to pair with",
+            p.interface
+        );
+        return ExitCode::FAILURE;
+    };
+    let name = p.name.clone().unwrap_or_else(|| {
+        let path = match (&p.patch, &p.state_dir) {
+            (Some(f), _) => f.clone(),
+            (None, Some(d)) => d.join("patch.toml"),
+            (None, None) => default_path(),
+        };
+        match Store::at(path).load() {
+            Loaded::Patch(patch) | Loaded::Recovered(patch, _) if !patch.name.is_empty() => {
+                patch.name
+            }
+            _ => control::MODEL.to_string(),
+        }
+    });
+    let bound = SocketAddr::from((address, p.port));
+    let addresses = pair::listener_addresses(bound, &pair::system_addresses());
+    if addresses.is_empty() {
+        eprintln!("anyway-route pair: {bound} is not reached from another machine (loopback)");
+        return ExitCode::FAILURE;
+    }
+    let link = pair::link(&name, &addresses);
+    if !p.link_only {
+        match pair::code(&link) {
+            Some(qr) => print!("{}", pair::terminal(&qr, p.invert)),
+            None => eprintln!("anyway-route pair: the link is too long for a QR code"),
+        }
+    }
+    println!("{link}");
+    ExitCode::SUCCESS
+}
+
+/// The routing page's files with the pairing code added at [`pair::SVG_PATH`], for an engine
+/// named `name` whose AES70 listener is bound to `bound`. Made once for each start of the engine
+/// (on a new address, say) and kept for the program's life: a few kilobytes each time. None
+/// when no other machine reaches the listener (on loopback), or the link does not fit a code.
+/// With the files, the link.
+fn with_pairing(
+    files: &'static [anyway_control_net::web::File],
+    name: &str,
+    bound: SocketAddr,
+) -> Option<(&'static [anyway_control_net::web::File], String)> {
+    let addresses = pair::listener_addresses(bound, &pair::system_addresses());
+    if addresses.is_empty() {
+        return None;
+    }
+    let link = pair::link(name, &addresses);
+    let svg: &'static str = Box::leak(pair::svg(&pair::code(&link)?).into_boxed_str());
+    let mut all: Vec<anyway_control_net::web::File> = files
+        .iter()
+        .filter(|f| f.path != pair::SVG_PATH)
+        .cloned()
+        .collect();
+    all.push(anyway_control_net::web::File::new(
+        pair::SVG_PATH,
+        "image/svg+xml",
+        svg.as_bytes(),
+    ));
+    Some((Box::leak(all.into_boxed_slice()), link))
+}
+
 fn devices() -> ExitCode {
     // Rust ignores SIGPIPE, so a closed pipe (`anyway-route devices | head`) would make the listing's
     // println! panic. A listing ends quietly there, as any command-line tool does.
@@ -864,6 +1003,7 @@ fn open_core(
     };
     let (now_ms, unix_ms) = clock.now();
     let new = NewPatch {
+        card: None,
         // Two engines installed with no options are told apart by their computers' names.
         name: run.name.clone().unwrap_or_else(send_name),
         device: device.map(str::to_string),
@@ -2154,7 +2294,11 @@ fn session(
         !run.no_speakers,
     ));
     let origin_list = OriginList::with_limit(ORIGIN_LIMIT);
-    let (web, page_lines) = run.page(&origin_list)?;
+    let engine_name = lock(&core).patch().name.clone();
+    let (web, page_lines) = run.page(
+        &origin_list,
+        Some((&engine_name, SocketAddr::from((address, run.port)))),
+    )?;
     described.extend(page_lines);
     // Said in the history, so printed at start (with the history made so far) and kept.
     if web.is_some() {
@@ -2510,6 +2654,7 @@ fn main() -> ExitCode {
     let command = Cli::parse().command.unwrap_or_else(default_command);
     match command {
         Command::Devices => devices(),
+        Command::Pair(p) => pair_command(&p),
         Command::Run(r) => match run(*r) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -3767,7 +3912,7 @@ mod tests {
         assert_eq!(plain.web_port(), Some(DEFAULT_WEB_PORT));
         assert_eq!(DEFAULT_WEB_PORT, 8080);
         assert!(plain.web_is_default());
-        let (options, lines) = plain.page(&OriginList::new()).unwrap();
+        let (options, lines) = plain.page(&OriginList::new(), None).unwrap();
         let options = options.expect("a web listener");
         assert_eq!(
             options.files.len(),
@@ -3786,7 +3931,7 @@ mod tests {
             panic!("not run")
         };
         assert_eq!(off.web_port(), None);
-        let (options, lines) = off.page(&OriginList::new()).unwrap();
+        let (options, lines) = off.page(&OriginList::new(), None).unwrap();
         assert!(options.is_none(), "no web listener");
         assert_eq!(lines, ["web: off (--no-web): no routing page"]);
         assert!(with(&["--no-web", "--web", "9000"]).is_err());
@@ -3796,7 +3941,7 @@ mod tests {
         else {
             panic!("not run")
         };
-        let e = missing.page(&OriginList::new()).expect_err("refused");
+        let e = missing.page(&OriginList::new(), None).expect_err("refused");
         assert!(e.starts_with("--page: cannot read "), "{e}");
     }
 
@@ -4197,6 +4342,59 @@ mod tests {
         )
         .await;
         assert!(said.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_page_serves_the_pairing_code_beside_its_files_unless_on_loopback() {
+        let at: SocketAddr = "192.0.2.10:65000".parse().unwrap();
+        let (files, link) = with_pairing(&page::EMBEDDED, "Desk", at).expect("a code");
+        assert_eq!(link, "anyway://engine?v=1&name=Desk&a=192.0.2.10:65000");
+        assert_eq!(files.len(), page::EMBEDDED.len() + 1);
+        let svg = files
+            .iter()
+            .find(|f| f.path == pair::SVG_PATH)
+            .expect("/pair.svg");
+        assert_eq!(svg.content_type, "image/svg+xml");
+        assert!(svg.bytes.starts_with(b"<svg "));
+        // Made again (a new address): the old code is replaced, not served twice.
+        let (again, _) = with_pairing(files, "Desk", at).unwrap();
+        assert_eq!(again.len(), files.len());
+        assert!(
+            with_pairing(&page::EMBEDDED, "Desk", "127.0.0.1:65000".parse().unwrap()).is_none()
+        );
+    }
+
+    #[test]
+    fn pair_takes_the_runs_interface_and_port() {
+        let cli = Cli::try_parse_from([
+            "anyway-route",
+            "pair",
+            "--interface",
+            "192.0.2.10",
+            "--port",
+            "65010",
+            "--name",
+            "Desk",
+        ])
+        .unwrap();
+        let Some(Command::Pair(p)) = cli.command else {
+            panic!("pair")
+        };
+        assert_eq!(
+            p.interface,
+            InterfaceArg::Address(Ipv4Addr::new(192, 0, 2, 10))
+        );
+        assert_eq!(
+            (p.port, p.name.as_deref(), p.invert),
+            (65010, Some("Desk"), false)
+        );
+    }
+
+    #[test]
+    fn pair_takes_only_a_dynamic_port() {
+        let at = |port: &str| Cli::try_parse_from(["anyway-route", "pair", "--port", port]);
+        assert!(at("49152").is_ok() && at("65535").is_ok());
+        assert!(at("49151").is_err() && at("8080").is_err() && at("0").is_err());
     }
 
     #[test]

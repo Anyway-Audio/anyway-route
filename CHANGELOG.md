@@ -9,6 +9,103 @@ listed at its end.
 
 ## Unreleased
 
+### Changed: the macOS package's engine runs on the Anyway Card
+
+- **The .pkg's launchd agent runs `anyway-route run --card virtual`**: the engine plays what it
+  receives to the "Anyway Card" and sends what programs play to it, from the first start, with
+  nothing to set. Before, the package installed the card but its engine ran on the Mac's sound
+  device (and, before this release, made a send of the built-in microphone). Only the package
+  does this; Homebrew and `scripts/install.sh` still run on the sound device unless told
+  `--card virtual`. With the card's driver missing, the engine says "the Anyway Card is not
+  installed on this Mac" and keeps running. Installing the package rewrites
+  `~/Library/LaunchAgents/audio.anyway.route.plist`, so a change made there by hand is undone
+  (docs/packaging/macos.md).
+
+### Changed: no default send of a microphone; the input device held only while a send takes it
+
+- **The default send is made only of a virtual card's inputs** (`--card virtual`, what programs
+  play to the card, or `--card null`), on every platform. An engine with no virtual card gets
+  **no default send**: before, a new patch sent the input device's inputs 1 and 2, which on a
+  laptop is its built-in microphone, put on the network at the first start without anyone
+  asking. A patch made without a card gets the default send when a later start gives one.
+- **At the first start of this version, a patch with no virtual card has every enabled send
+  switched off, once**, said in the history and on the routing page: such a send, the default
+  send an earlier release made, carries the sound device's input (a laptop's microphone). If you
+  made a send of your sound device on purpose, switch it on again once; it then stays on. The
+  same happens if a patch loses its card outside the engine (`[card]` deleted by hand, or a
+  copy from before the card read back). The file records the check
+  (`sends_on_card`). An earlier Anyway Route saving the file drops it, and so does running
+  on a `patch.toml.previous` from before the upgrade: such a send is then switched off once
+  more. A pinned patch is switched off in memory at every start; to keep a send of the sound
+  device in one, put `sends_on_card = false` in it.
+- **Going back from a virtual card to the sound device switches every enabled send off**, said
+  in the history: such a send would now carry the device's input (a microphone). A person
+  switches on what is to be sent.
+- **The input device is let go of while no enabled send takes it**, so its input stops (on a
+  Mac, the orange microphone indicator goes off), and opened again when a send is enabled. Its
+  inputs stay known meanwhile, so sends can still be made and edited. It is still opened once
+  at start to learn how many inputs it has; a virtual card is held as before.
+- `NewPatch` (`anyway-route-core`) has a `card` field: the virtual card a new patch starts with.
+
+### Changed: building needs Rust 1.95
+
+- **Building needs Rust 1.95 or later** (the workspace's `rust-version`; it was 1.88), the
+  same in every Anyway repository. The RPM spec asks for `rust >= 1.95` and `cargo >= 1.95`,
+  and the page built into the program is now built with 1.95 (same page, other bytes).
+  `windows-sys` 0.101.0 for the Windows host name (was 0.61.2). Nothing changes in behaviour.
+
+### Added
+
+- **Pairing a phone by QR code.** The routing page shows, under "Pair a phone", a QR code of
+  the link `anyway://engine?v=1&name=<name>&a=<ip>:<port>...`: the engine's name and every
+  address its AES70 listener is reached at (loopback and link-local left out), for the Anyway
+  app to connect by unicast TCP with no multicast DNS and no router change. `anyway-route pair`
+  prints the same code in the terminal, and the link; the start lines say the link. See
+  docs/running.md, "Pairing a phone". New dependencies: `qrcodegen` (MIT, no dependencies) and
+  `if-addrs` (already built, through Anyway Stream); for the tests only, `rqrr`
+  (`(MIT OR Apache-2.0) AND ISC`), which reads the code back; cargo-deny now allows Zlib, for
+  its dependency `foldhash`. The licence notices now carry the MIT texts of `qrcodegen` and
+  `dasp_sample`, whose packages have no licence file (`scripts/third-party-notices.py`).
+  `anyway-route pair --port` takes 49152 to 65535.
+
+### Added: a send to a phone's own address
+
+- **A controller may ask for a send to its own unicast address** (a phone whose Wi-Fi passes no
+  multicast to it, or whose app may not join a group): AddEndpoint for an output, as for any
+  send, with adaptation data `anyway-route-send 1`, `name: ...` and `group: <its address>:<port>`.
+  It is an ordinary send of the engine's inputs, its destination the phone: nothing is relayed.
+  A session names only its own peer address, whatever its role (any other is PermissionDenied),
+  and must have set a keep-alive of at most 10 s (else ParameterError), and keep it: a session
+  that later turns it off or past 10 s loses the send within a second, said. The send lasts while
+  that AES70 session is open and ends within a second of it closing or timing out (said in the
+  history). It is kept in memory only: never written to the patch file, and adding or ending it
+  saves nothing, so it ends even when the file cannot be written. It is not announced over SAP,
+  listed the RAVENNA way or over NMOS. It is packet-timed on the engine's own clock, and opens on
+  Wi-Fi without `--send-on-wifi` and with no PTP lock (multicast sends keep today's rules). Its
+  description, with `c=` the phone's address and no time to live, is in the endpoint's
+  adaptation data once it is open, and at `GET /sdp/<endpoint>`. At most 4 at once. A pinned
+  engine answers Locked, as for any send. See docs/aes70.md, "A send to a phone". Needs Anyway
+  Control 0.1.0-beta.5 (`Host::takes_unicast_send_address`, `Context::keep_alive_ms`,
+  `Device::keep_alive_ms`, `Device::grants`).
+
+### Changed (sends to a phone)
+
+- On **Anyway Control 0.1.0-beta.5** (was 0.1.0-beta.4): every `anyway-control-*` pin is
+  `=0.1.0-beta.5`, and the routing page built into the program is rebuilt from
+  anyway-control-web 0.1.0-beta.5 (toolchain 1.95).
+- docs/routing-page.md links Anyway Stream's network guide for operators, with its note on
+  Flatpak browsers, which do not resolve `.local` names (open the page by address there).
+- AddEndpoint for a send whose adaptation data asks for a unicast address is now read and
+  answered as above (before, all adaptation data was ignored and the engine picked a multicast
+  group). Other adaptation data is still ignored.
+- A send found in the patch file going to a unicast address is now dropped as the engine opens,
+  with a history line (before, the file was unreadable: a send's group had to be multicast).
+- Reworded refusals, same statuses: a send's group refused reads `<address> is not a group or
+  address a send may use` (was `<address> is not a multicast group`); too many sends reads `too
+  many sends (at most 16, 4 of them to unicast addresses)` (was `too many sends (at most 16)`).
+- IS-05: a PATCH naming a send to a unicast address is answered as for an unknown Sender (the
+  send is not listed over NMOS).
+
 ## 0.1.0-alpha.6 (2026-12-20)
 
 ### Added (the sound card on macOS)

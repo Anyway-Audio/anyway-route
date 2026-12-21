@@ -22,10 +22,10 @@ reviews, so the pull request and its checks are the gate:
 - "Linux", "macOS" and "Commits are signed off".
 
 CI (`.github/workflows/ci.yml`) also runs "Privacy scan and licence
-notices", "MSRV, Linux (1.88)" and "Dependency audit
+notices", "MSRV, Linux" and "Dependency audit
 (cargo-deny)". They are not in the ruleset's list until the owner adds
 them; until then a release is made only from a `main` where they were
-green. "MSRV, macOS (1.88)" (`.github/workflows/msrv-macos.yml`) runs on
+green. "MSRV, macOS" (`.github/workflows/msrv-macos.yml`) runs on
 pushes to `main` and nightly, not on pull requests: check it is green on
 the release commit.
 
@@ -218,8 +218,8 @@ After the release is out:
 - **macOS signing and notarization:** with the repository's signing secrets
   ([packaging/macos-signing.md](packaging/macos-signing.md)), which it has, on a tag the
   workflow signs the Mac program (Developer ID, hardened runtime), builds the installer
-  package, notarizes and staples it, and releases it (done for `0.1.0-alpha.4` and
-  `0.1.0-alpha.5`); without them the Mac program has only the linker's ad-hoc signature
+  package, notarizes and staples it, and releases it (done for `0.1.0-alpha.4`,
+  `0.1.0-alpha.5` and `0.1.0-alpha.6`); without them the Mac program has only the linker's ad-hoc signature
   (installed by `install.sh` or Homebrew it runs; a copy downloaded with a browser is
   stopped by Gatekeeper) and no package is released.
 

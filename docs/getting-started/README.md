@@ -15,7 +15,7 @@ Anyway Route lets you patch network audio from a web page: in a grid of every ch
 |---|---|---|
 | Raspberry Pi 4 or 5 (Raspberry Pi OS, 64-bit) | Runs as a service and serves the routing page. Playing audio on a Pi has not been tried yet. | [raspberry-pi.md](raspberry-pi.md) |
 | Linux desktop or laptop (Ubuntu 22.04 or later, Debian 12 or later, Fedora) | Runs, serves the page and finds the other engines. Playing a Dante device's stream on Linux has not been tried yet. | [linux.md](linux.md) |
-| Mac with Apple silicon (M1 or later) | Has received a Dante device's AES67 stream. The program is not signed by Apple yet, and macOS may ask for permission to use the local network. | [macos.md](macos.md) |
+| Mac with Apple silicon (M1 or later) | Has received a Dante device's AES67 stream. The program is signed with a Developer ID and the package notarized by Apple; macOS may ask for permission to use the local network. | [macos.md](macos.md) |
 | Windows 10 or 11 (x86-64) | **Not supported yet.** It has only been run in tests on one computer, never on a real network. Try it only if you want to help find what breaks. | [windows.md](windows.md) |
 | Intel Mac, 32-bit Raspberry Pi OS, Raspberry Pi 3 or older | No ready-made program. | |
 
@@ -23,7 +23,7 @@ Then: [Your first route](first-route.md): open the page, see your devices, make 
 
 ## From crates.io (developers)
 
-If you have Rust 1.88 or later, you can build the program from crates.io instead of using a ready-made one:
+If you have Rust 1.95 or later, you can build the program from crates.io instead of using a ready-made one:
 
     cargo install anyway-route-cli --version 0.1.0-alpha.6 --locked
 

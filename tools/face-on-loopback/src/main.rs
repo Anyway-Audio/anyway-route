@@ -36,6 +36,7 @@ async fn main() -> ExitCode {
         Store::at(folder.join("patch.toml")),
         None,
         NewPatch {
+            card: None,
             name: "Face on loopback".into(),
             device: None,
             outputs: (1..=8).map(|n| format!("Out {n}")).collect(),

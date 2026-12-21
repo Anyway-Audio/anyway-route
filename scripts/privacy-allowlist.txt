@@ -144,3 +144,5 @@ match 100.64.0.1 crates/anyway-route-mobile/src/pairing.rs 2 -- an example of a 
 match 169.254.0.1 crates/anyway-route-mobile/src/pairing.rs 2 -- an example of a local range in the test that a pairing code may name only local addresses (no machine's)
 match fd00::1 crates/anyway-route-mobile/src/pairing.rs 2 -- an example of a local range in the test that a pairing code may name only local addresses (no machine's)
 match fe80::1 crates/anyway-route-mobile/src/pairing.rs 2 -- an example of a local range in the test that a pairing code may name only local addresses (no machine's)
+match Ipv6Addr::new(0xfe80 tools/anyway-route-cli/src/pair.rs 1 -- the pairing link leaves out an IPv6 link-local address (fe80::1, no host's)
+match 169.254.3.4 tools/anyway-route-cli/src/pair.rs 1 -- the pairing link leaves out an IPv4 link-local address (no host's)

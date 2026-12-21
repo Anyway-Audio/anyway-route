@@ -1,6 +1,6 @@
 pkgbase = anyway-route-bin
 	pkgdesc = AES67 audio engine with a web routing page (prebuilt)
-	pkgver = 0.1.0alpha.5
+	pkgver = 0.1.0alpha.6
 	pkgrel = 1
 	url = https://github.com/Anyway-Audio/anyway-route
 	install = anyway-route.install
@@ -16,9 +16,9 @@ pkgbase = anyway-route-bin
 	conflicts = anyway-route
 	options = !strip
 	options = !debug
-	source_x86_64 = https://github.com/Anyway-Audio/anyway-route/releases/download/v0.1.0-alpha.5/anyway-route-0.1.0-alpha.5-x86_64-unknown-linux-gnu-pipewire.tar.gz
-	sha256sums_x86_64 = b01b6d54c0546209c8d8706ea3135efb273a32fb1ec1d2e5e5a8671a68fc3989
-	source_aarch64 = https://github.com/Anyway-Audio/anyway-route/releases/download/v0.1.0-alpha.5/anyway-route-0.1.0-alpha.5-aarch64-unknown-linux-gnu-pipewire.tar.gz
-	sha256sums_aarch64 = d93cc91f9a100cc8df75787848e0e63b96019bc9821faa3671ed0646bc3c413e
+	source_x86_64 = https://github.com/Anyway-Audio/anyway-route/releases/download/v0.1.0-alpha.6/anyway-route-0.1.0-alpha.6-x86_64-unknown-linux-gnu-pipewire.tar.gz
+	sha256sums_x86_64 = 74fb247967047c9134101ab52b05edabc006e2d7e6bacec9cdf0fc7b40d9a567
+	source_aarch64 = https://github.com/Anyway-Audio/anyway-route/releases/download/v0.1.0-alpha.6/anyway-route-0.1.0-alpha.6-aarch64-unknown-linux-gnu-pipewire.tar.gz
+	sha256sums_aarch64 = 5ca9da377289650c8a92d9f3385a4a516bb2c47527b03bf3acfa261a48979c1d
 
 pkgname = anyway-route-bin

@@ -917,9 +917,14 @@ jobs:
           test -f "$driver/Contents/MacOS/Anyway"
           [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$driver/Contents/Info.plist")" = audio.anyway.card ]
           codesign --verify --strict "$driver"
+          # A package with the card runs the engine on it (build-pkg.sh with DRIVER).
+          args=$(plutil -extract ProgramArguments json -o - /usr/local/share/anyway-route/launchd/audio.anyway.route.plist)
+          [ "$args" = '["PROGRAM_PATH","run","--card","virtual"]' ] || { echo "::error::the agent's template runs $args"; exit 1; }
           plist="$HOME/Library/LaunchAgents/audio.anyway.route.plist"
           if [ -f "$plist" ]; then
             grep -q '<string>/usr/local/bin/anyway-route</string>' "$plist"
+            [ "$(plutil -extract ProgramArguments json -o - "$plist")" = '["\/usr\/local\/bin\/anyway-route","run","--card","virtual"]' ] ||
+              { echo "::error::the agent does not run --card virtual"; exit 1; }
             launchctl print "gui/$(id -u)/audio.anyway.route" | head -n 20 || true
           else
             echo "::warning::no launchd agent: the runner's user is not the one at the screen"

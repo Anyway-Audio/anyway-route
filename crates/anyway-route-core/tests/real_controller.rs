@@ -68,6 +68,7 @@ async fn serve(dir: &Folder) -> (String, u32, u32, Shared, Box<dyn Fn() + Send>)
         Store::at(dir.0.join("patch.toml")),
         None,
         NewPatch {
+            card: None,
             name: "Real controller test".into(),
             device: None,
             outputs: (1..=4).map(|n| format!("Out {n}")).collect(),

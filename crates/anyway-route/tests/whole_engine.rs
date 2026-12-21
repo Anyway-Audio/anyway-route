@@ -1175,6 +1175,7 @@ fn send_core(dir: &Dir) -> Shared {
         Store::at(dir.0.join("patch.toml")),
         None,
         NewPatch {
+            card: None,
             name: "Anyway Route send test".to_string(),
             device: None,
             outputs: (1..=OUTPUTS).map(|n| format!("Out {n}")).collect(),
@@ -1560,10 +1561,20 @@ const STRICT: SendRules = SendRules {
 /// A core whose patch has four inputs, the send name given ("" makes no default send), opened
 /// with STRICT.
 fn strict_core(dir: &Dir, send_name: &str) -> Shared {
+    strict_core_with(dir, send_name, None)
+}
+
+/// As [`strict_core`], with the card given: a virtual card's inputs get the default send.
+fn strict_core_with(
+    dir: &Dir,
+    send_name: &str,
+    card: Option<anyway_route_core::patch::CardKind>,
+) -> Shared {
     Arc::new(Mutex::new(Core::open_with(
         Store::at(dir.0.join("patch.toml")),
         None,
         NewPatch {
+            card,
             name: "Anyway Route send test".to_string(),
             device: None,
             outputs: (1..=OUTPUTS).map(|n| format!("Out {n}")).collect(),
@@ -1953,9 +1964,13 @@ fn a_new_store_sends_the_default_stream_at_once() {
     let mut watcher = Watcher::start(lo);
     let dir = Dir::new("send-default");
     let name = "anyway-route engine default send";
-    // A store made for the first time, with the computer's name and the inputs known, holds one
-    // enabled send of inputs 1 and 2.
-    let core = strict_core(&dir, name);
+    // A store made for the first time on the virtual card, with the computer's name and the
+    // inputs known, holds one enabled send of inputs 1 and 2.
+    let core = strict_core_with(
+        &dir,
+        name,
+        Some(anyway_route_core::patch::CardKind::Virtual),
+    );
     let (id, session_id) = {
         let core = lock(&core);
         assert_eq!(core.patch().sends.len(), 1);

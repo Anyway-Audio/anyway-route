@@ -6,7 +6,7 @@
 //! consequence (a state shown, a line of history, a session to start or stop) is recorded.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -29,6 +29,7 @@ use crate::send_state::{
     SendRules, SendState,
 };
 use crate::store::{Loaded, Mode, Store};
+use anyway_control_face::transport::UNICAST_SEND_KEEP_ALIVE_MS;
 use anyway_control_face::{DeviceState as FaceDeviceState, Source as FaceSource};
 
 /// Why an edit was not made.
@@ -114,6 +115,10 @@ pub struct NewPatch {
     /// The name of the default send: the computer's name. Empty = not known, so no default
     /// send is made (the core keeps it, for a default send made when inputs arrive later).
     pub send_name: String,
+    /// The virtual card the engine is started with, if any: a new patch has it from the start,
+    /// its outputs and inputs those named above. Only a virtual card's inputs get a default
+    /// send; a sound device's input (a microphone) never does.
+    pub card: Option<CardKind>,
 }
 
 /// What a controller gives to make a send; the core makes the rest (id, uid, session id, group).
@@ -175,6 +180,10 @@ pub struct Core {
     /// Who the edit under way is made by: a session's, while the face applies its change
     /// (`Core::made_by`); the engine itself otherwise.
     who: FaceSource,
+    /// The AES70 session (by its peer's address and port) each send to a unicast address is
+    /// for: it ends when no open session has that peer, or that session's keep-alive is no
+    /// longer short ([`Core::end_unicast_sends`]).
+    unicast_for: BTreeMap<u32, SocketAddr>,
     /// The device states as the face reads them (code and text), kept beside the send
     /// machine's.
     face_states: Vec<FaceDeviceState>,
@@ -249,6 +258,7 @@ impl Core {
         unix_ms: u64,
     ) -> Core {
         let new = NewPatch {
+            card: None,
             name: name.to_string(),
             device: device.map(str::to_string),
             outputs,
@@ -298,6 +308,18 @@ impl Core {
                 .iter()
                 .map(|i| i.chars().take(MAX_TEXT).collect())
                 .collect();
+            let count = |n: usize| {
+                u16::try_from(n)
+                    .unwrap_or(MAX_CARD_PORTS)
+                    .min(MAX_CARD_PORTS)
+            };
+            p.card = new.card.map(|kind| Card {
+                kind,
+                outputs: count(p.outputs.len()),
+                inputs: count(p.inputs.len()),
+            });
+            p.version = p.file_version();
+            p.sends_on_card = Some(p.card.is_some());
             p
         };
         // Inputs are known when the caller named an input device or listed inputs; an empty
@@ -349,7 +371,7 @@ impl Core {
             }
             other => other,
         };
-        let patch = match loaded {
+        let mut patch = match loaded {
             Loaded::Recovered(p, _) => p,
             Loaded::Patch(mut p) => {
                 if let Some(why) = store.edited() {
@@ -384,6 +406,33 @@ impl Core {
                             p.version
                         ),
                     );
+                }
+                // Sends that would carry the sound device's input unasked (made for a card now
+                // gone, or by an earlier release's default send) are switched off, once. Unlike
+                // the rest, memory does not wait for the disk: a send of the microphone is never
+                // left on because a save failed.
+                // In every mode: a pinned or read-only patch is not saved (the file stays as
+                // it is), so it is switched off in memory at every start, and said so.
+                {
+                    let mut checked = p.clone();
+                    let mut lines = check_sends_against_card(&mut checked);
+                    if !lines.is_empty() && mode != Mode::Normal {
+                        lines.push("the patch file is not written in this mode, so this happens at every start; to keep a send of the sound device on, put sends_on_card = false in the file".to_string());
+                    }
+                    // Only a send switched off is saved at once; the check alone is written with
+                    // the next save, so an older file stays as it is until something changes.
+                    p = checked;
+                    if !lines.is_empty() {
+                        if let Err(e) = store.save(&p) {
+                            say(
+                                &mut history,
+                                format!("the patch could not be saved ({e}); the sends switched off below are still on in the file, and are switched off at the next start too"),
+                            );
+                        }
+                        for line in lines {
+                            say(&mut history, line);
+                        }
+                    }
                 }
                 // A store made without inputs known takes them when a later start knows them.
                 // Memory follows the disk: the settled patch replaces the loaded one only
@@ -506,6 +555,22 @@ impl Core {
                 p
             }
         };
+        // A send to a unicast address is a session's, never the file's: one found there (written
+        // by hand, or by another program) is dropped, not sent.
+        patch.sends.retain(|s| {
+            if s.is_unicast() {
+                say(
+                    &mut history,
+                    format!(
+                        "{} in the patch file goes to the unicast address {}:{}; such a send is only an AES70 session's, so it is dropped (the next save leaves it out)",
+                        send_words(&s.name),
+                        s.group,
+                        s.port
+                    ),
+                );
+            }
+            !s.is_unicast()
+        });
         let (resolver, acts) = Resolver::new(&patch.subscriptions, device_present, now_ms);
         let (sends, send_acts) = SendMachine::new(&patch.sends, rules, now_ms);
         let labels_path = labels::path_beside(store.path());
@@ -541,6 +606,7 @@ impl Core {
             health: Health::new(),
             events: EventLog::new(),
             who: FaceSource::device(),
+            unicast_for: BTreeMap::new(),
             face_states: Vec::new(),
             identity: Identity {
                 aid: [0; 16],
@@ -890,12 +956,122 @@ impl Core {
         Ok(id)
     }
 
-    pub fn remove_send(&mut self, now_ms: u64, unix_ms: u64, id: u32) -> Result<(), Refused> {
+    /// Adds a send to the unicast address and port `to`, for the AES70 session whose peer is
+    /// `session` (its address and port): made as [`Core::add_send`] makes one, with `to` for
+    /// its group and port. It is never written to the patch file, never announced over SAP
+    /// (Anyway Stream announces no unicast stream) nor listed, and ends when that session does
+    /// ([`Core::end_unicast_sends`]). At most `MAX_UNICAST_SENDS` at once.
+    pub fn add_unicast_send(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        s: NewSend,
+        to: SocketAddrV4,
+        session: SocketAddr,
+    ) -> Result<u32, Refused> {
         let mut copy = self.patch.clone();
-        copy.remove_send(id)?;
+        let mut send = make_send(&copy, s, &BTreeSet::new(), &mut || (self.random)());
+        (send.group, send.port) = (*to.ip(), to.port());
+        // Not a group, nor where another send already goes.
+        let taken = |o: &SendStream| (o.group, o.port) == (send.group, send.port);
+        if !send.is_unicast() || copy.sends.iter().any(taken) {
+            return Err(PatchError::BadGroup(send.group).into());
+        }
+        let id = send.id;
+        copy.add_send(send)?;
+        // Pinned, it is refused as every edit is (for now); else kept in memory only.
+        if self.store.store_mode() == Mode::Pinned {
+            return Err(Refused::Pinned);
+        }
+        self.patch = copy;
+        self.unicast_for.insert(id, session);
+        self.route_send(unix_ms, id, RouteChange::Added);
         let what = send_words(self.patch.send(id).map_or("", |s| s.name.as_str()));
-        self.commit(unix_ms, copy)?;
-        self.route(unix_ms, id, Source::Aes70, RouteChange::Removed, what);
+        let line = format!("{what} goes to {to}, for the session from {session}, while it is open");
+        self.say(unix_ms, id, line);
+        self.upsert_send(now_ms, unix_ms, id);
+        self.sends_changed();
+        Ok(id)
+    }
+
+    /// Ends every send to a unicast address whose session is not among `open` (the peers of
+    /// the AES70 sessions open now, each with its keep-alive interval as it stands now, in ms):
+    /// it closed, or timed out; or whose session's keep-alive is now off or longer than
+    /// [`UNICAST_SEND_KEEP_ALIVE_MS`] (changed since it asked), so that a phone gone quiet
+    /// would no longer be found gone soon. Each is said in the history, by the engine. Returns
+    /// how many ended.
+    pub fn end_unicast_sends(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        open: &[(SocketAddr, Option<u64>)],
+    ) -> usize {
+        let ended: Vec<(u32, String)> = self
+            .patch
+            .sends
+            .iter()
+            .filter(|s| s.is_unicast())
+            .filter_map(|s| {
+                let why = match self.unicast_for.get(&s.id) {
+                    None => "no session asked for it".to_string(),
+                    Some(p) => match open.iter().find(|(o, _)| o == p) {
+                        None => format!("the session from {p} is no longer open"),
+                        Some((_, Some(ms))) if *ms <= UNICAST_SEND_KEEP_ALIVE_MS => return None,
+                        Some((_, Some(ms))) => format!(
+                            "the session from {p} set its keep-alive to {ms} ms, past the {} s a send to a phone needs",
+                            UNICAST_SEND_KEEP_ALIVE_MS / 1000
+                        ),
+                        Some((_, None)) => format!(
+                            "the session from {p} turned its keep-alive off, which a send to a phone needs"
+                        ),
+                    },
+                };
+                Some((s.id, why))
+            })
+            .collect();
+        let mut count = 0;
+        for (id, why) in ended {
+            let Some(s) = self.patch.send(id) else {
+                continue;
+            };
+            let (what, to) = (send_words(&s.name), format!("{}:{}", s.group, s.port));
+            let line = format!("{what} to {to} ended: {why}");
+            if self
+                .drop_send(now_ms, unix_ms, id, Source::Engine, what)
+                .is_ok()
+            {
+                self.say(unix_ms, id, line);
+                count += 1;
+            }
+        }
+        count
+    }
+
+    pub fn remove_send(&mut self, now_ms: u64, unix_ms: u64, id: u32) -> Result<(), Refused> {
+        let what = send_words(self.patch.send(id).map_or("", |s| s.name.as_str()));
+        self.drop_send(now_ms, unix_ms, id, Source::Aes70, what)
+    }
+
+    /// Removes send `id`, saved, its history line from `source` saying `what`.
+    fn drop_send(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        id: u32,
+        source: Source,
+        what: String,
+    ) -> Result<(), Refused> {
+        let mut copy = self.patch.clone();
+        let gone = copy.remove_send(id)?;
+        // A send to a unicast address was never in the file: its removal is not saved, so
+        // that it never fails (pinned, or the file not writable).
+        if gone.is_unicast() {
+            self.patch = copy;
+        } else {
+            self.commit(unix_ms, copy)?;
+        }
+        self.unicast_for.remove(&id);
+        self.route(unix_ms, id, source, RouteChange::Removed, what);
         let acts = self.sends.remove(now_ms, id);
         self.apply_sends(unix_ms, acts);
         self.sends_changed();
@@ -920,7 +1096,16 @@ impl Core {
         if copy.sends.iter().any(|o| o.id != id && o.name == send.name) {
             return Err(PatchError::DuplicateSendName.into());
         }
-        self.commit(unix_ms, copy)?;
+        // A send to a unicast address is kept in memory only (refused when pinned, as for now
+        // every edit is); any other is saved.
+        if send.is_unicast() {
+            if self.store.store_mode() == Mode::Pinned {
+                return Err(Refused::Pinned);
+            }
+            self.patch = copy;
+        } else {
+            self.commit(unix_ms, copy)?;
+        }
         self.route_send(unix_ms, id, what);
         self.upsert_send(now_ms, unix_ms, id);
         self.sends_changed();
@@ -964,8 +1149,11 @@ impl Core {
         unix_ms: u64,
         id: u32,
     ) -> Result<Ipv4Addr, Refused> {
-        if self.patch.send(id).is_none() {
-            return Err(PatchError::UnknownId(id).into());
+        match self.patch.send(id) {
+            None => return Err(PatchError::UnknownId(id).into()),
+            // A send to a unicast address goes where its session asked, or ends.
+            Some(s) if s.is_unicast() => return Err(PatchError::BadGroup(s.group).into()),
+            Some(_) => {}
         }
         let announced = self.sends.announced_groups();
         let group = self.patch.pick_group(&announced, &mut || (self.random)());
@@ -993,6 +1181,10 @@ impl Core {
             .send(id)
             .ok_or(PatchError::UnknownId(id))?
             .clone();
+        // A controller session's send to a unicast address is not NMOS's (not listed there).
+        if current.is_unicast() {
+            return Err(PatchError::UnknownId(id).into());
+        }
         if (current.group, current.port, current.enabled) == (group, port, enabled) {
             return Ok(());
         }
@@ -1353,8 +1545,9 @@ impl Core {
     /// [`DEFAULT_CARD_PORTS`] when it had none (names "Out n", "In n" are given to the channels
     /// that have none); one that changes kind keeps its counts. Back to hardware, the card's
     /// counts go and every name is kept. The same choice again changes nothing. Saved, with a
-    /// history line; refused in a pinned patch. Inputs given for the first time settle the
-    /// default send, as [`Core::set_inputs`] does.
+    /// history line; refused in a pinned patch. A virtual card given settles the default send
+    /// (made of its inputs, unless the patch has decided it); going back to the sound device
+    /// switches every enabled send off, said, since it would then send the device's input.
     pub fn set_card(
         &mut self,
         now_ms: u64,
@@ -1381,19 +1574,32 @@ impl Core {
                 }
             }
         });
-        let inputs_were_known = !copy.inputs.is_empty();
         if let Some(c) = copy.card {
             name_up_to(&mut copy.outputs, c.outputs, "Out");
             name_up_to(&mut copy.inputs, c.inputs, "In");
         }
         copy.version = copy.file_version();
         let announced = self.sends.announced_groups();
-        let lines = if inputs_were_known {
-            Vec::new()
-        } else {
-            settle_default_send(&mut copy, &self.send_name, true, &announced, self.random)
-        };
-        let made = copy.sends.len() != self.patch.sends.len();
+        // The virtual card given settles the default send (a patch that has decided it keeps
+        // its decision).
+        let mut lines =
+            settle_default_send(&mut copy, &self.send_name, true, &announced, self.random);
+        // Back to the sound device, a send would carry its input (a laptop's microphone) with
+        // nobody having asked: every enabled send is switched off, and a person switches on
+        // what is to be sent.
+        copy.sends_on_card = Some(copy.card.is_some());
+        let mut switched_off = Vec::new();
+        if self.patch.card.is_some() && copy.card.is_none() {
+            for s in copy.sends.iter_mut().filter(|s| s.enabled) {
+                s.enabled = false;
+                switched_off.push(s.id);
+                lines.push(format!(
+                    "send \"{}\" switched off: it would now send the sound device's input; switch it on to send that",
+                    s.name
+                ));
+            }
+        }
+        let made = copy.sends.len() != self.patch.sends.len() || !switched_off.is_empty();
         self.commit(unix_ms, copy)?;
         self.notices.push(Notice::Ports);
         self.notices.push(Notice::Endpoints);
@@ -2234,6 +2440,25 @@ fn name_up_to(names: &mut Vec<String>, n: u16, prefix: &str) {
     }
 }
 
+/// A patch read with no card whose sends were not last checked without one (`sends_on_card`
+/// not `Some(false)`: a file from an earlier release, or one whose card went outside the engine)
+/// has every enabled send switched off; the check is recorded. Returns the history lines.
+fn check_sends_against_card(p: &mut Patch) -> Vec<String> {
+    let mut lines = Vec::new();
+    let card = p.card.is_some();
+    if !card && p.sends_on_card != Some(false) {
+        for s in p.sends.iter_mut().filter(|s| s.enabled) {
+            s.enabled = false;
+            lines.push(format!(
+                "send \"{}\" switched off: with no virtual card it would send the sound device's input (a microphone, say), which nobody switched on; switch it on to send that",
+                s.name
+            ));
+        }
+    }
+    p.sends_on_card = Some(card);
+    lines
+}
+
 fn settle_default_send(
     p: &mut Patch,
     name: &str,
@@ -2244,16 +2469,22 @@ fn settle_default_send(
     if p.default_send_decided || !inputs_known {
         return Vec::new();
     }
-    if p.inputs.is_empty() {
-        p.default_send_decided = true;
-        return vec!["the sound input device has no input, so there is no send".to_string()];
-    }
-    if name.is_empty() {
-        return Vec::new();
-    }
     if !p.sends.is_empty() {
         // A person made a send first: the endpoint is on air already.
         p.default_send_decided = true;
+        return Vec::new();
+    }
+    // Only a virtual card's inputs are sent unasked (what programs play to it; a null card's
+    // silence), never a sound device's input: on a laptop that is its microphone, the room put
+    // on the network. Left undecided, so that a virtual card given at a later start makes it.
+    if p.card.is_none() {
+        return Vec::new();
+    }
+    if p.inputs.is_empty() {
+        p.default_send_decided = true;
+        return vec!["the virtual card has no input, so there is no send".to_string()];
+    }
+    if name.is_empty() {
         return Vec::new();
     }
     let sources: Vec<u16> = (1..=p.inputs.len().min(2) as u16).collect();

@@ -4,7 +4,8 @@
 
 # Builds the macOS installer package for Anyway Route (docs/packaging/macos.md):
 #   /usr/local/bin/anyway-route
-#   /usr/local/share/anyway-route/launchd/audio.anyway.route.plist  (dist/launchd)
+#   /usr/local/share/anyway-route/launchd/audio.anyway.route.plist  (dist/launchd; with
+#                                       DRIVER it runs `anyway-route run --card virtual`)
 #   /usr/local/share/anyway-route/start-agent.sh, uninstall.sh
 #   /usr/local/share/doc/anyway-route/  LICENSE, README.md, CHANGELOG.md, COMMERCIAL.md,
 #                                       TRADEMARKS.md, THIRD-PARTY-NOTICES.txt
@@ -51,6 +52,19 @@ if [ -n "$driver" ]; then
   cp -RX "$driver" "$hal/Anyway.driver"
   # The scripts' sign that this package carries the driver.
   : >"$scripts/with-driver"
+  # A package with the card runs the engine on it: the agent's template gets --card virtual
+  # (the packaging's choice, as Linux's service.env; the engine's own default stays device).
+  template="$root/usr/local/share/anyway-route/launchd/audio.anyway.route.plist"
+  awk '{ print } /^[[:space:]]*<string>run<\/string>[[:space:]]*$/ {
+      match($0, /^[[:space:]]*/); pad = substr($0, 1, RLENGTH)
+      print pad "<string>--card</string>"; print pad "<string>virtual</string>"; n++ }
+    END { exit n == 1 ? 0 : 1 }' "$template" >"$template.new" ||
+    { echo "dist/launchd/audio.anyway.route.plist: no single <string>run</string> to add --card virtual after" >&2; exit 1; }
+  mv -f "$template.new" "$template"
+  chmod 0644 "$template"
+  args=$(plutil -extract ProgramArguments json -o - "$template")
+  [ "$args" = '["PROGRAM_PATH","run","--card","virtual"]' ] ||
+    { echo "the agent's template runs $args, not run --card virtual" >&2; exit 1; }
   # Installed where it is, never "relocated" to a copy of the bundle found elsewhere.
   # And always: a driver of the same version number already there (one built by hand, of
   # another shared-memory layout) is no reason to skip it.

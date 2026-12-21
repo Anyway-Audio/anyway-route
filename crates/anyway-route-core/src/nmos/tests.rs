@@ -141,6 +141,8 @@ fn open(d: &Dir, outputs: usize) -> Core {
         Store::at(d.file()),
         None,
         NewPatch {
+            // The default send, on the virtual card's inputs.
+            card: Some(crate::patch::CardKind::Virtual),
             name: "Studio A".into(),
             device: Some("Example Output".into()),
             outputs: (1..=outputs).map(|n| format!("Out {n}")).collect(),
@@ -260,6 +262,52 @@ fn an_engine_is_one_node_one_device_a_sender_per_send_and_a_receiver_per_output_
     s.aes70_ws = None;
     assert_eq!(describe(&c, &s).senders[0].manifest_href, None);
     check_is04(&r);
+}
+
+#[test]
+fn a_send_to_a_unicast_address_is_neither_described_nor_routed_over_is05() {
+    use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+    let d = Dir::new("unicast");
+    let mut c = open(&d, 2);
+    let before = describe(&c, &settings());
+    let phone: SocketAddr = "192.0.2.7:50123".parse().unwrap();
+    let id = c
+        .add_unicast_send(
+            0,
+            1_000,
+            NewSend {
+                name: "Phone".into(),
+                sources: vec![1],
+                enabled: true,
+            },
+            SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 7), 50004),
+            phone,
+        )
+        .unwrap();
+    assert_eq!(c.patch().sends.len(), 2);
+    let r = describe(&c, &settings());
+    // The default send alone: no Sender, Flow or Source for the phone's.
+    assert_eq!(
+        (r.senders.len(), r.flows.len(), r.sources.len()),
+        (
+            before.senders.len(),
+            before.flows.len(),
+            before.sources.len()
+        )
+    );
+    assert!(r.senders.iter().all(|s| s.core.label != "Phone"));
+    assert_eq!(r.devices[0].senders, before.devices[0].senders);
+    // IS-05 cannot move it, nor turn it off: it is not NMOS's.
+    let to = (Ipv4Addr::new(239, 69, 1, 2), 5004);
+    assert!(matches!(
+        c.route_send_to(10, 2_000, id, to, false),
+        Err(crate::core::Refused::Patch(crate::patch::PatchError::UnknownId(n))) if n == id
+    ));
+    let held = c.patch().send(id).unwrap();
+    assert_eq!(
+        (held.group, held.port, held.enabled),
+        (Ipv4Addr::new(192, 0, 2, 7), 50004, true)
+    );
 }
 
 #[test]
