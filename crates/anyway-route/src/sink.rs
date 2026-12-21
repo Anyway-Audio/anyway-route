@@ -272,7 +272,10 @@ mod tests {
         let sink = TestSink::new(2, 48_000);
         sink.render(480);
         let next = sink.inner().next_ns;
-        assert!((made..made + 10_000_000 + 5_000_000).contains(&next), "{next} {made}");
+        assert!(
+            (made..made + 10_000_000 + 5_000_000).contains(&next),
+            "{next} {made}"
+        );
         let sink = TestSink::new(2, 48_000);
         let card = local_now_ns() + 50_000_000;
         sink.start_clock_at(card);

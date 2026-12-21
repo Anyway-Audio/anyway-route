@@ -112,8 +112,8 @@ listed at its end.
   that began before a change could finish after the change's own read and put the old
   endpoints back in the phone's view, until the engine's next change notice. Such a read now
   leaves the endpoints alone.
-- Tests (no change in behaviour): the test sound device's clock starts at its first block, not
-  when it is made, so a test no longer hears silence after "playing" when the engine took a
+- Tests (no change in behaviour): the test sound device's clock starts with the test's card,
+  not when it is made, so a test no longer hears silence after "playing" when the engine took a
   while to start (the cause of the flaky `whole_engine.rs:271` and of the runner's
   "output 1 silent" on macOS and Windows; the runner test checks the sound on Windows again).
   The NMOS registration test no longer depends on which child the registrar deletes first, nor
