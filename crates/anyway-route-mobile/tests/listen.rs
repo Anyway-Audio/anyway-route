@@ -11,7 +11,7 @@
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,7 @@ use anyway_route::core::view::streams::key_of;
 use anyway_route::discover;
 use anyway_route::sink::TestSink;
 use anyway_route_mobile::listen::{Listener, HISTORY_FILE, STATS_FILE, STATS_HEADER};
+use anyway_route_mobile::relay;
 use anyway_route_mobile::{CoreConfig, CoreError, MobileCore, Options};
 use anyway_stream::clock::ClockModel;
 use anyway_stream::net;
@@ -391,4 +392,109 @@ fn a_stream_sent_to_the_phones_own_address_is_played() {
     heard(card.levels());
     listener.stop();
     drop(sender);
+}
+
+/// An engine's relay, as the phone sees it: StartRelay starts a sender aimed at the port the
+/// phone asked for (as an engine forwards a stream there) and answers with that stream's
+/// description; the renewals and the stop are counted.
+#[derive(Default)]
+struct Relaying {
+    sender: Mutex<Option<Sender>>,
+    asked: Mutex<Vec<relay::Ask>>,
+    stopped: Mutex<Vec<u32>>,
+}
+
+/// The engine's side of the link (a type of this test's own, for the trait).
+struct EngineSide(Arc<Relaying>);
+
+impl relay::Link for EngineSide {
+    fn start(&self, ask: relay::Ask) -> relay::Answer<relay::Started> {
+        let me = self.0.clone();
+        Box::pin(async move {
+            let sender = Sender::start(
+                Ipv4Addr::LOCALHOST,
+                "Relayed test",
+                Ipv4Addr::LOCALHOST,
+                ask.port,
+            );
+            let sdp = sender.stream.to_sdp();
+            *me.sender.lock().unwrap() = Some(sender);
+            me.asked.lock().unwrap().push(ask);
+            Ok(relay::Started {
+                id: 41,
+                lease_s: 20,
+                sdp,
+            })
+        })
+    }
+    fn renew(&self, _id: u32) -> relay::Answer<u16> {
+        Box::pin(async { Ok(20) })
+    }
+    fn stop(&self, id: u32) -> relay::Answer<()> {
+        let me = self.0.clone();
+        Box::pin(async move {
+            me.stopped.lock().unwrap().push(id);
+            me.sender.lock().unwrap().take();
+            Ok(())
+        })
+    }
+}
+
+/// A stream an engine relays to the phone is asked for on a port the phone opened, played,
+/// and the relay stopped with the listening.
+#[test]
+fn a_stream_relayed_to_the_phone_is_played_and_the_relay_stopped() {
+    let dir = Folder::new("relayed");
+    let sink = TestSink::new(2, RATE);
+    let core = {
+        let sink = sink.clone();
+        MobileCore::with_options(
+            CoreConfig {
+                state_dir: dir.0.to_string_lossy().into_owned(),
+                interface: None,
+            },
+            Options {
+                interface: Some(Ipv4Addr::LOCALHOST),
+                audio: Arc::new(move || Ok(Box::new(sink.clone()) as _)),
+                sap: false,
+            },
+        )
+    };
+    let engine = Arc::new(Relaying::default());
+    let ask = relay::Ask {
+        origin: "192.0.2.20".into(),
+        session_id: 7,
+        stream: "239.69.1.2:5004".into(),
+        port: 0,
+    };
+    core.listen_through(
+        "239.69.1.2:5004|AVIO".into(),
+        vec![1],
+        Arc::new(EngineSide(engine.clone())),
+        ask,
+    )
+    .unwrap();
+    let asked = engine.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1);
+    assert!(
+        asked[0].port >= 1024,
+        "a port the phone opened: {}",
+        asked[0].port
+    );
+    assert_eq!(
+        (asked[0].origin.as_str(), asked[0].session_id),
+        ("192.0.2.20", 7)
+    );
+    let mut card = Card::new(&sink);
+    card.until("receiving the relay", || {
+        core.stats().is_some_and(|s| s.state == "playing")
+    });
+    heard(card.levels());
+    core.stop();
+    let began = Instant::now();
+    while engine.stopped.lock().unwrap().is_empty() {
+        assert!(began.elapsed() < PATIENCE, "the relay is stopped");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(*engine.stopped.lock().unwrap(), [41]);
 }

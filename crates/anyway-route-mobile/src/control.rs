@@ -130,6 +130,11 @@ impl Control {
         lock(&self.inner).devices.clone()
     }
 
+    /// The connection to device `id`, while it is connected.
+    pub fn client(&self, id: &str) -> Option<Client> {
+        lock(&self.inner).clients.get(id).cloned()
+    }
+
     /// Starts mirroring `host:port` (nothing when it is mirrored already).
     pub fn add_address(&self, host: &str, port: u16) {
         self.add(key(host, port), String::new());
