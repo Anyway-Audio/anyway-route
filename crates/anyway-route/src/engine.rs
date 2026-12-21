@@ -858,6 +858,15 @@ impl Pass {
                 remade = true;
             }
         }
+        // An input device whose inputs were read at start without opening it (a probe): the
+        // core is told them, so that it is not opened just to learn them.
+        if self.source_told.is_none() && card_inputs.is_none() {
+            if let Some(n) = self.sends.known_inputs() {
+                self.fill_empty_inputs(now, n);
+                lock(&self.core).send_source(now, unix_ms(), Some(n));
+                self.source_told = Some(Some(n));
+            }
+        }
         // The input device is held only while an enabled send takes it (a virtual card always:
         // apps play into it). With none, it is let go of once its inputs are known, so that its
         // IO stops; the inputs stay known to the core, and it is opened again with the first
@@ -900,14 +909,7 @@ impl Pass {
                 } else {
                     self.say_source(format!("input device opened{again}: {n} inputs"));
                 }
-                let mut core = lock(&self.core);
-                // A patch made with no input device takes the inputs of the first one opened.
-                if core.patch().inputs.is_empty() && n > 0 {
-                    let names = (1..=n).map(|k| format!("In {k}")).collect();
-                    if let Err(e) = core.set_inputs(now, unix_ms(), names) {
-                        core.say(unix_ms(), 0, format!("the inputs could not be saved: {e}"));
-                    }
-                }
+                self.fill_empty_inputs(now, n);
             } else if let Some(why) = &check.error {
                 self.say_source(format!("no input device: {why}"));
             }
@@ -925,6 +927,18 @@ impl Pass {
             }
         }
         self.check_send_clock(due);
+    }
+
+    /// A patch with no inputs takes those of the input device, `n`, when they are first known:
+    /// opened, or probed at start.
+    fn fill_empty_inputs(&self, now: u64, n: usize) {
+        let mut core = lock(&self.core);
+        if core.patch().inputs.is_empty() && n > 0 {
+            let names = (1..=n).map(|k| format!("In {k}")).collect();
+            if let Err(e) = core.set_inputs(now, unix_ms(), names) {
+                core.say(unix_ms(), 0, format!("the inputs could not be saved: {e}"));
+            }
+        }
     }
 
     /// The clock of the send domain: its service is started, to serve in the patch's clock
@@ -1974,6 +1988,8 @@ mod tests {
         releases: u32,
         /// Let go of and not opened since: the device is not held.
         let_go: bool,
+        /// The inputs as probed at start, without opening the device.
+        known: Option<usize>,
     }
 
     /// The send path's side of the fake world.
@@ -2060,6 +2076,9 @@ mod tests {
                 lost,
                 ..SourceCheck::default()
             }
+        }
+        fn known_inputs(&self) -> Option<usize> {
+            self.world().known
         }
         fn release_source(&mut self) {
             let mut w = self.world();
@@ -2640,6 +2659,26 @@ mod tests {
         assert_eq!(lock(&pass.core).patch().outputs, ["A", "B"]);
     }
 
+    /// A patch with no inputs (one whose default send was already settled, so a new patch's
+    /// fill does not run) takes the inputs probed at start, as it would those of the first
+    /// device opened, without the device being opened: else no send could be made to open it.
+    #[test]
+    fn a_patch_with_no_inputs_takes_the_probed_ones_without_an_open() {
+        let opener: SinkOpener = Box::new(|| Err("none".to_string()));
+        let (mut pass, path, _dir) = headless("probed-fill", &[], opener);
+        assert!(lock(&pass.core).patch().inputs.is_empty());
+        path.world().known = Some(2);
+        path.world().let_go = true;
+        pass.source_at_ms = 0;
+        pass.check_sends();
+        assert_eq!(lock(&pass.core).patch().inputs, ["In 1", "In 2"]);
+        assert!(
+            !path.world().source_asks.contains(&true),
+            "{:?}",
+            path.world().source_asks
+        );
+    }
+
     #[test]
     fn a_missing_input_device_is_asked_for_after_longer_waits_and_said_once() {
         let opener: SinkOpener = Box::new(|| Err("none".to_string()));
@@ -2720,6 +2759,36 @@ mod tests {
         fake.pass.once();
         assert_eq!(fake.path.world().source_asks.last(), Some(&true));
         assert_eq!(fake.calls(), ["open 1 g2"]);
+    }
+
+    /// An input device probed at start (its inputs read without opening it) is not opened by a
+    /// start with no enabled send, nor at any pass after, until a send is enabled: then it is.
+    #[test]
+    fn a_probed_input_device_is_not_opened_until_a_send_takes_it() {
+        let mut fake = Fake::new("probed-idle", own_clock(), Some(2));
+        lock(&fake.pass.core)
+            .set_send_enabled(0, 1_000, 1, false)
+            .unwrap();
+        fake.path.world().known = Some(2);
+        // Not opened yet, as after a probe.
+        fake.path.world().let_go = true;
+        for _ in 0..4 {
+            fake.pass();
+        }
+        assert!(
+            !fake.path.world().source_asks.contains(&true),
+            "asked to open: {:?}",
+            fake.path.world().source_asks
+        );
+        assert_eq!(fake.pass.source_told, Some(Some(2)), "the inputs known");
+        assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+        // A send enabled: the device is opened at the next pass, and the send with it.
+        lock(&fake.pass.core)
+            .set_send_enabled(0, 1_000, 1, true)
+            .unwrap();
+        fake.pass();
+        assert_eq!(fake.path.world().source_asks.last(), Some(&true));
+        assert_eq!(fake.calls(), ["open 1 g1"]);
     }
 
     /// A send opened while the device was let go of opens it again; switched off before the

@@ -25,12 +25,12 @@ Then: [Your first route](first-route.md): open the page, see your devices, make 
 
 If you have Rust 1.95 or later, you can build the program from crates.io instead of using a ready-made one:
 
-    cargo install anyway-route-cli --version 0.1.0-alpha.6 --locked
+    cargo install anyway-route-cli --version 0.1.0-beta.1 --locked
 
 The crate is `anyway-route-cli`; the program it installs is `anyway-route`, in `~/.cargo/bin`. On Linux this needs a C compiler and the ALSA development files first (Fedora: `sudo dnf install gcc pkgconf-pkg-config alsa-lib-devel`; Debian, Ubuntu and Raspberry Pi OS: `sudo apt install build-essential pkg-config libasound2-dev`); on macOS, Xcode's command line tools. On Linux, `--features pipewire` adds the virtual sound card (`--card virtual`); it also needs libpipewire-0.3's headers and libclang (Fedora: `pipewire-devel clang-devel`; Debian and Ubuntu: `libpipewire-0.3-dev libclang-dev`). Without it `--card virtual` runs the null card. It installs the program only, not the service files the install scripts above put in place: see [running.md](../running.md) to run it.
 
 ## Things to know first
 
 - **There is no login.** Anyone on your network can open the routing page and change the routing. Use it only on a network you trust.
-- It is early software (alpha). Tell us what went wrong, or right, in [GitHub issues](https://github.com/Anyway-Audio/anyway-route/issues).
+- It is early software (beta). Tell us what went wrong, or right, in [GitHub issues](https://github.com/Anyway-Audio/anyway-route/issues).
 - To update it later, run the same install command again. To remove it, see the end of your computer's guide.

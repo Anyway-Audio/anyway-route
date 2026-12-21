@@ -48,7 +48,7 @@ oldest of the systems, so each package installs on Fedora and on EL9 alike; the 
 built against EL9's PipeWire headers (`pipewire-devel`) with libclang (`clang-devel`), both in
 AppStream, and uses no PipeWire call newer than 0.3.49 (the `pipewire` crate's `v0_3_49`
 feature, as the `-pipewire` archives). The RPM version of 0.1.0-alpha.3 is `0.1.0~alpha.3`,
-which sorts before 0.1.0.
+which sorts before 0.1.0; that of 0.1.0-beta.1 is `0.1.0~beta.1`, after every alpha.
 
 From the Fedora COPR, with upgrades by `dnf upgrade`:
 

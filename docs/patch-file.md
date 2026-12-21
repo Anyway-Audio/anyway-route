@@ -153,8 +153,9 @@ patch is first made.
 
 ## Frozen
 
-**Version 2 was frozen from the first beta, and version 3 is frozen from its first release.**
-Anyway Route's own tests hold both to that (see Tests below). Frozen means this, for each; below,
+**Versions 2, 3 and 4 are frozen from the first beta, 0.1.0-beta.1.** Each was already held to
+these rules from the release that first wrote it; from the beta on they are a promise. Anyway
+Route's own tests hold all three to that (see Tests below). Frozen means this, for each; below,
 "version 2" reads "version 2 or 3" unless it says otherwise.
 
 *Version 3* is version 2 with one field added, `clock_role` (see the table), and one rule that
@@ -165,8 +166,8 @@ Everything else is as version 2.
 version 4 file for it: a `kind` that is not `virtual` or `null`, a count above 64 or above the
 names its `outputs` or `inputs` hold, or a key the table does not have. Every version 3 rule
 stands as it was, in both versions: none is loosened or tightened. A version 4 file is written
-only for a patch with a card; one without is written as version 3. Version 4 is frozen from the
-release that first writes it.
+only for a patch with a card; one without is written as version 3. Version 4 is frozen as
+versions 2 and 3 are.
 
 *What never changes in version 2:*
 
@@ -213,8 +214,8 @@ file, and the way back) as it does from version 1; and the goldens are version 3
 *What frozen does not cover:* the exact spacing, quoting and key order the TOML writer
 produces (they come from the pinned `toml` crate: a change in them that still reads as the same
 patch is fine, but it fails the golden test on purpose, so it is looked at and the golden
-files are made again by a person); the checksum line at the end (a comment, added after the
-first beta: the goldens were made again for it, and the frozen fixtures, which have none, still
+files are made again by a person); the checksum line at the end (a comment, added in
+0.1.0-alpha.2, before the first beta: the goldens were made again for it, and the frozen fixtures, which have none, still
 load); the files `patch.log`, `patch.toml.lock` and `patch.toml.damaged`; and the
 AES70 face, which has its own rules in [aes70.md](aes70.md).
 

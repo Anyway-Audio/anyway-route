@@ -72,7 +72,7 @@ refused.
 Windows Installer takes three numbers and compares only those, so the pre-release is folded
 into the third (`packaging/windows/build-msi.ps1`): `PATCH * 1000 +` 100 + N for alpha.N,
 300 + N for beta.N, 500 + N for rc.N, 900 for the release. Settings, Apps shows 0.1.103 for
-0.1.0-alpha.3 and 0.1.900 for 0.1.0.
+0.1.0-alpha.3, 0.1.301 for 0.1.0-beta.1 (so it upgrades every alpha) and 0.1.900 for 0.1.0.
 
 ## Not signed: SmartScreen
 

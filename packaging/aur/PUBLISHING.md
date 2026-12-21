@@ -68,4 +68,5 @@ A change of the PKGBUILD for the same release (not a new version) raises `pkgrel
 ## Versions
 
 pacman's version cannot hold `-`: 0.1.0-alpha.3 is `0.1.0alpha.3`, which `vercmp` puts before
-`0.1.0` and after `0.1.0alpha.2`, so pre-releases upgrade in order up to the release.
+`0.1.0` and after `0.1.0alpha.2`, so pre-releases upgrade in order up to the release;
+0.1.0-beta.1 is `0.1.0beta.1`, after every alpha.

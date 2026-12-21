@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use anyway_stream::capture::{CaptureReader, CaptureSource, DEFAULT_CAPTURE_DELAY_MS};
 use anyway_stream::clock::{ClockModel, MediaClock};
 use anyway_stream::send_session::{PacketSource, SAMPLE_RATE};
-use anyway_stream_audio::Input;
+use anyway_stream_audio::{Input, InputProbe};
 
 /// One send's audio: the packets, and how many of them had to be sent without the audio they
 /// should have carried (a source gap).
@@ -43,6 +43,17 @@ impl DeviceSource {
         Input::open(device_name_part)
             .map(DeviceSource)
             .map_err(|e| e.to_string())
+    }
+
+    /// Reads the input device's inputs (the default device, or the one `device_name_part`
+    /// names, found as [`DeviceSource::open`] finds it) without opening it: no stream is built
+    /// or started, so the device's input stays off (on a Mac, no microphone indicator). Fails
+    /// as [`DeviceSource::open`] does when the device is not found, will not give its
+    /// configuration or has no inputs; a sample format `open` cannot capture is not checked
+    /// here, and fails at the open.
+    pub fn probe(device_name_part: Option<&str>) -> Result<InputProbe, String> {
+        crate::alsa_quiet::quiet_this_thread();
+        Input::probe(device_name_part).map_err(|e| e.to_string())
     }
 
     pub fn description(&self) -> &str {
