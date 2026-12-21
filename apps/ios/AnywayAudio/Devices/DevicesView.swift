@@ -35,10 +35,10 @@ struct DevicesView: View {
                 "Connect to \(model.offered.map { $0.name.isEmpty ? "this engine" : CoreRules.displayName($0.name) } ?? "")?",
                 isPresented: Binding(get: { model.offered != nil }, set: { if !$0 { model.declineOffered() } }),
                 presenting: model.offered
-            ) { _ in
+            ) { shown in
                 Button("Connect") {
                     connecting = true
-                    Task { _ = await model.connectOffered(); connecting = false }
+                    Task { _ = await model.connect(shown); connecting = false }
                 }
                 Button("Cancel", role: .cancel) { model.declineOffered() }
             } message: { o in

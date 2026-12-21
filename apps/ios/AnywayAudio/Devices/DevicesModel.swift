@@ -49,6 +49,8 @@ final class DevicesModel {
 
     /// Reads a code and offers it; not an engine's code: why, in `lastProblem`.
     func offer(code: String) {
+        // One at a time: a page opening links one after another does not swap the code shown.
+        guard offered == nil else { return }
         guard let c = CoreRules.engineCode(code) else {
             offered = nil
             lastProblem = "not an Anyway engine code"
@@ -60,11 +62,11 @@ final class DevicesModel {
 
     func declineOffered() { offered = nil }
 
-    /// Pairs with the code offered: true when one of its addresses answered as an engine.
-    func connectOffered() async -> Bool {
-        guard let o = offered else { return false }
-        offered = nil
-        return await pair(code: o.text)
+    /// Pairs with `code`, the one the person saw and said Connect to (not whatever is offered
+    /// by the time this runs): true when one of its addresses answered as an engine.
+    func connect(_ code: OfferedCode) async -> Bool {
+        if offered == code { offered = nil }
+        return await pair(code: code.text)
     }
 
     /// Pairs by an engine's code: true when an address in it answered as an engine; else why

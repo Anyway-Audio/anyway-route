@@ -110,14 +110,26 @@ struct DevicesModelTests {
         #expect(!core.calls.contains { $0.hasPrefix("pair") })
     }
 
-    @Test func connectingWhatIsOfferedPairs() async {
+    @Test func connectingWhatIsOfferedPairs() async throws {
         let model = DevicesModel(core: core)
         model.offer(code: "anyway://engine?v=1&name=Desk&a=192.0.2.10:65000")
-        let ok = await model.connectOffered()
+        let shown = try #require(model.offered)
+        // The alert closing clears what is offered before its button's task runs.
+        model.declineOffered()
+        let ok = await model.connect(shown)
         #expect(ok)
         #expect(core.calls.last == "pair anyway://engine?v=1&name=Desk&a=192.0.2.10:65000")
         #expect(model.offered == nil)
         #expect(model.lastProblem == nil)
+    }
+
+    /// While one code waits for an answer, another (a page opening links one after another)
+    /// does not take its place.
+    @Test func aSecondCodeWhileOneWaitsIsPassedOver() {
+        let model = DevicesModel(core: core)
+        model.offer(code: "anyway://engine?v=1&name=Desk&a=192.0.2.10:65000")
+        model.offer(code: "anyway://engine?v=1&name=Other&a=192.0.2.11:65000")
+        #expect(model.offered?.name == "Desk")
     }
 
     @Test func declinedNothingIsConnected() {
