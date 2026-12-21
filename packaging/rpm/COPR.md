@@ -123,5 +123,5 @@ When the first build is green for every chroot, on a Fedora machine or container
 Done for `anyway-route` (the project `anyway-audio/anyway-route` is set up); `anyway-route-desktop` waits for step 3b.
 
 If an EPEL 9 build fails because its Rust is older than the workspace's `rust-version`
-(1.88; AlmaLinux 9.9 has 1.97), drop the epel chroots until it is not: the `.rpm` in each
+(1.95; AlmaLinux 9.9 has 1.97), drop the epel chroots until it is not: the `.rpm` in each
 GitHub release (built in AlmaLinux 9) installs on EL9 with `dnf install ./<file>.rpm`.
