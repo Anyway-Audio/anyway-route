@@ -2500,6 +2500,11 @@ fn session(
             Some(kind) => card_openers(&core, kind, !run.no_speakers),
         };
         let mut sends = SessionSends::new(address, source_open);
+        // The input device's inputs, read at start without opening it: the engine opens it only
+        // when a send takes it. A virtual card is opened as before.
+        if card.is_none() {
+            sends.set_known_inputs(input.as_ref().ok().map(|p| p.channels));
+        }
         sends.set_domain(run.domain);
         // Each send is listed the RAVENNA way too, so that a receiver that asks finds it at once,
         // not at its next SAP announcement (up to 30 s on). On the engine's own multicast DNS

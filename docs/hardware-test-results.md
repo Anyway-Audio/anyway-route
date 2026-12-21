@@ -152,8 +152,8 @@ played into an ALSA loopback device (`snd-aloop`) that the engine takes as its i
 (`--card device --input-device`, so through `anyway_stream_audio::Input`). Seen: a second
 Raspberry Pi counted 1000 packets of it with none lost and read 2000 Hz; an engine on a Linux
 laptop received it (after a restart of the sender it stayed "missing" until it was restarted
-itself: the laptop's firewall dropped IGMP, the cause fixed in 0.1.0-alpha.4, and that case was
-not run again); and the iPhone app played it. The iPhone app has also played an engine's
+itself: the laptop's firewall dropped IGMP, and was opened by hand; since 0.1.0-alpha.4 the
+engine names such a firewall at start; that case was not run again); and the iPhone app played it. The iPhone app has also played an engine's
 send to the phone's own address (unicast, on Wi-Fi), the longest run 174 s, none lost. These
 runs were not timed or recorded as tests are here; the CI tests still send on one machine's own
 interface, with a test tone and a second engine on the same machine. Not yet run:

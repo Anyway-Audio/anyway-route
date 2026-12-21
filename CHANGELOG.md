@@ -49,12 +49,16 @@ stream list, pairing-code checks and the rest) were written by mistake under 0.1
 - Stream's one breaking change (`PtpService` and `SendSession` no longer `UnwindSafe`) needs
   nothing here: the engine already wraps each in `AssertUnwindSafe` where it catches a panic.
 - **The input device is no longer opened at start to learn its inputs**: they are read with
-  Anyway Stream's `Input::probe`, which builds and starts no stream, so the device's input
-  (on a Mac, the microphone indicator) stays off until a send takes it. Before, it was opened
-  at start and its capture handed to the first send, or let go of within a moment when no send
-  took it. The start line names the device as before; a device not found, with no input
-  channels or that will not give its configuration still reads "input device: not available
-  (...); trying again".
+  Anyway Stream's `Input::probe`, which builds and starts no stream, and the engine takes the
+  inputs so read and does not open the device until an enabled send takes it, so its input (on
+  a Mac, the microphone indicator) stays off. Before, it was opened at start and its capture
+  handed to the first send, or let go of within a moment when no send took it. The start line
+  names the device as before; a device not found, with no input channels or that will not
+  give its configuration still reads "input device: not available (...); trying again".
+  Limits: a device not there at start is still looked for by opening it, and let go of at the
+  next pass when no send takes it; and a device whose sample format the engine cannot capture
+  (other than float and 16-, 24- and 32-bit integer) is probed as usable and fails only when a
+  send opens it (`Input::probe` does not check the format).
 
 ### Changed: the macOS package's engine runs on the Anyway Card
 

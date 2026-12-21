@@ -1334,6 +1334,53 @@ fn output_levels(card: &mut Card) -> Vec<f64> {
         .collect()
 }
 
+/// An input device whose inputs were probed at start (read without opening it) is not opened
+/// by an engine with no enabled send, so its input stays off (on a Mac, no microphone
+/// indicator); the first send enabled opens it.
+#[test]
+fn an_engine_with_no_enabled_send_never_opens_a_probed_input_device() {
+    let Some(interface) = interface() else { return };
+    let dir = Dir::new("probed-input");
+    let core = send_core(&dir);
+    let opens = Arc::new(AtomicU64::new(0));
+    let mut sends = {
+        let (opens, tone) = (opens.clone(), ToneSource::new(INPUTS));
+        SessionSends::new(
+            interface,
+            Box::new(move || {
+                opens.fetch_add(1, Ordering::Relaxed);
+                Ok(Box::new(tone.clone()) as Box<dyn SoundSource>)
+            }),
+        )
+    };
+    sends.set_known_inputs(Some(INPUTS));
+    let sink = TestSink::new(OUTPUTS, RATE);
+    let engine = Engine::start(
+        core.clone(),
+        Runner::new(interface, opener(&sink)),
+        Box::new(sends),
+        EngineOptions {
+            sends: ANY_LINK,
+            ..options(interface, Lookup::Multicast)
+        },
+        Box::new(|| {}),
+    )
+    .expect("the engine starts");
+    // Many passes (50 ms each) with no send.
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert_eq!(opens.load(Ordering::Relaxed), 0, "opened with no send");
+    let (id, _, _) = add_send(
+        &core,
+        engine.now_ms(),
+        "anyway-route probed input",
+        vec![1, 2],
+    );
+    wait(DEADLINE, "sending", || {
+        send_fine(&core, id) == Some(SendFine::Sending)
+    });
+    assert!(opens.load(Ordering::Relaxed) >= 1, "opened for the send");
+}
+
 #[test]
 fn a_send_is_announced_as_stored_and_a_second_engine_hears_its_inputs_in_the_order_picked() {
     let Some(interface) = interface() else { return };

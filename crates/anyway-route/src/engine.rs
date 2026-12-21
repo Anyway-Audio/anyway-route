@@ -858,6 +858,14 @@ impl Pass {
                 remade = true;
             }
         }
+        // An input device whose inputs were read at start without opening it (a probe): the
+        // core is told them, so that it is not opened just to learn them.
+        if self.source_told.is_none() && card_inputs.is_none() {
+            if let Some(n) = self.sends.known_inputs() {
+                lock(&self.core).send_source(now, unix_ms(), Some(n));
+                self.source_told = Some(Some(n));
+            }
+        }
         // The input device is held only while an enabled send takes it (a virtual card always:
         // apps play into it). With none, it is let go of once its inputs are known, so that its
         // IO stops; the inputs stay known to the core, and it is opened again with the first
@@ -1974,6 +1982,8 @@ mod tests {
         releases: u32,
         /// Let go of and not opened since: the device is not held.
         let_go: bool,
+        /// The inputs as probed at start, without opening the device.
+        known: Option<usize>,
     }
 
     /// The send path's side of the fake world.
@@ -2060,6 +2070,9 @@ mod tests {
                 lost,
                 ..SourceCheck::default()
             }
+        }
+        fn known_inputs(&self) -> Option<usize> {
+            self.world().known
         }
         fn release_source(&mut self) {
             let mut w = self.world();
@@ -2720,6 +2733,36 @@ mod tests {
         fake.pass.once();
         assert_eq!(fake.path.world().source_asks.last(), Some(&true));
         assert_eq!(fake.calls(), ["open 1 g2"]);
+    }
+
+    /// An input device probed at start (its inputs read without opening it) is not opened by a
+    /// start with no enabled send, nor at any pass after, until a send is enabled: then it is.
+    #[test]
+    fn a_probed_input_device_is_not_opened_until_a_send_takes_it() {
+        let mut fake = Fake::new("probed-idle", own_clock(), Some(2));
+        lock(&fake.pass.core)
+            .set_send_enabled(0, 1_000, 1, false)
+            .unwrap();
+        fake.path.world().known = Some(2);
+        // Not opened yet, as after a probe.
+        fake.path.world().let_go = true;
+        for _ in 0..4 {
+            fake.pass();
+        }
+        assert!(
+            !fake.path.world().source_asks.contains(&true),
+            "asked to open: {:?}",
+            fake.path.world().source_asks
+        );
+        assert_eq!(fake.pass.source_told, Some(Some(2)), "the inputs known");
+        assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+        // A send enabled: the device is opened at the next pass, and the send with it.
+        lock(&fake.pass.core)
+            .set_send_enabled(0, 1_000, 1, true)
+            .unwrap();
+        fake.pass();
+        assert_eq!(fake.path.world().source_asks.last(), Some(&true));
+        assert_eq!(fake.calls(), ["open 1 g1"]);
     }
 
     /// A send opened while the device was let go of opens it again; switched off before the

@@ -1,6 +1,6 @@
 # Help wanted
 
-The engine has been run against one hardware sender on one small network, on a Mac; and engines on two Raspberry Pis and a Linux laptop have sent to and received from each other on that network ([docs/hardware-test-results.md](hardware-test-results.md)). Nothing else has been run on hardware. A report of any of the following, working or not, is the most useful thing you can send:
+The engine has been run against one hardware sender on one small network, on a Mac; and on that network an engine on a Raspberry Pi has sent to another Raspberry Pi and to an engine on a Linux laptop ([docs/hardware-test-results.md](hardware-test-results.md)). Nothing else has been run on hardware. A report of any of the following, working or not, is the most useful thing you can send:
 
 - **Linux, on hardware.** Engines on Linux have received only other engines' sends; a Linux engine receiving a hardware sender's stream has not been recorded, nor a cable pull on Linux. Receive a stream from a hardware sender and play it; say the distribution, the kernel and the sound device.
 - **Windows, on hardware.** The program builds and its tests run on Windows in CI, but it has never been run on a Windows computer against a network or a sound device.

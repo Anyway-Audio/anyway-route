@@ -75,6 +75,12 @@ pub trait SendPath: Send {
     /// Lets go of the source, so that the next `check_source` opens it again (a virtual card
     /// whose count of inputs changed is made again with the new count).
     fn reopen_source(&mut self) {}
+    /// The source's inputs as read without opening it (an input device's probe at start), so
+    /// that the engine knows them without opening the device while no send takes it. None when
+    /// not known: the engine opens the source to learn them.
+    fn known_inputs(&self) -> Option<usize> {
+        None
+    }
     /// Lines for the engine's history since the last call (the RAVENNA listing's).
     fn take_lines(&mut self) -> Vec<String> {
         Vec::new()
@@ -231,6 +237,8 @@ pub struct SessionSends {
     source_error: Option<String>,
     /// The source was let go of (release_source) and not opened since: an open opens it.
     released: bool,
+    /// The source's inputs as probed at start (`set_known_inputs`).
+    known_inputs: Option<usize>,
     running: BTreeMap<u32, Running>,
     /// Closed with LeaveAnnounced: their announcement is up, nothing is sent.
     parked: BTreeMap<u32, SendSession>,
@@ -249,11 +257,18 @@ impl SessionSends {
             source: None,
             source_error: None,
             released: false,
+            known_inputs: None,
             running: BTreeMap::new(),
             parked: BTreeMap::new(),
             domain: 0,
             listing: None,
         }
+    }
+
+    /// The source's inputs as read at start without opening it (an input device's probe):
+    /// the engine then does not open it until a send takes it.
+    pub fn set_known_inputs(&mut self, inputs: Option<usize>) {
+        self.known_inputs = inputs;
     }
 
     /// Lists each send the RAVENNA way as well as announcing it over SAP, so that a browser
@@ -504,6 +519,10 @@ impl SendPath for SessionSends {
         self.source = None;
         self.source_error = None;
         self.released = true;
+    }
+
+    fn known_inputs(&self) -> Option<usize> {
+        self.known_inputs
     }
 
     fn take_lines(&mut self) -> Vec<String> {

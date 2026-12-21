@@ -49,7 +49,8 @@ impl DeviceSource {
     /// names, found as [`DeviceSource::open`] finds it) without opening it: no stream is built
     /// or started, so the device's input stays off (on a Mac, no microphone indicator). Fails
     /// as [`DeviceSource::open`] does when the device is not found, will not give its
-    /// configuration or has no inputs.
+    /// configuration or has no inputs; a sample format `open` cannot capture is not checked
+    /// here, and fails at the open.
     pub fn probe(device_name_part: Option<&str>) -> Result<InputProbe, String> {
         crate::alsa_quiet::quiet_this_thread();
         Input::probe(device_name_part).map_err(|e| e.to_string())
