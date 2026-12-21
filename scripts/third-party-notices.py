@@ -15,6 +15,11 @@ registry writes its name, version, licence expression and repository, then
 the text of every licence file in its package (LICENSE*, LICENCE*, COPYING*,
 NOTICE*, COPYRIGHT*, UNLICENSE*, and the manifest's `license-file`).
 Identical texts are written once, with every crate that carries them.
+A crate whose published package has no licence file takes its text from
+LICENCE_OVERRIDES below (keyed by crate name and version), copied from the
+crate's source or its upstream repository; a new version of such a crate
+falls back to "(no licence file in the published package)" until the entry
+is checked and updated.
 The project's own crates are under LICENSE and are not listed.
 
 Python 3.11 or later, standard library only. Exit status 0 on success, 1
@@ -31,6 +36,46 @@ import sys
 
 ROOT_PACKAGE = "anyway-route-cli"
 LICENCE_FILE = re.compile(r"^(licen[cs]e|copying|notice|copyright|unlicense)", re.I)
+
+MIT_PERMISSION = """\
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+"""
+
+# Licence texts for crates whose published package carries no licence file.
+LICENCE_OVERRIDES = {
+    # MIT, as the header of its src/lib.rs states it (the package has no
+    # licence file).
+    ("qrcodegen", "1.8.0"): [(
+        "MIT, from the header of src/lib.rs",
+        "Copyright (c) Project Nayuki. (MIT License)\n"
+        "https://www.nayuki.io/page/qr-code-generator-library\n\n"
+        + MIT_PERMISSION,
+    )],
+    # MIT OR Apache-2.0; the MIT text is LICENSE-MIT of the upstream
+    # repository (https://github.com/RustAudio/dasp), which the package
+    # does not include.
+    ("dasp_sample", "0.11.0"): [(
+        "LICENSE-MIT, from the upstream repository",
+        "The MIT License (MIT)\n\nCopyright (c) 2016 RustAudio Developers\n\n"
+        + MIT_PERMISSION,
+    )],
+}
 
 
 def metadata(target, features=None):
@@ -121,7 +166,7 @@ def main():
         label = f"{pkg['name']} {pkg['version']}"
         lines.append(f"- {label}: {pkg.get('license') or 'see its licence file'}"
                      + (f" ({pkg['repository']})" if pkg.get("repository") else ""))
-        texts = licence_texts(pkg)
+        texts = licence_texts(pkg) or LICENCE_OVERRIDES.get((pkg["name"], pkg["version"]), [])
         if not texts:
             lines.append("  (no licence file in the published package)")
         for name, text in texts:

@@ -189,6 +189,16 @@ details.block:not([open]) > .body {
   font-size: 11px;
 }
 
+/* --- pairing */
+
+.pair-code {
+  display: block;
+  width: 192px;
+  height: 192px;
+  margin: 8px 0;
+  image-rendering: pixelated;
+}
+
 /* --- the matrix */
 
 .matrix-wrap {
