@@ -47,17 +47,20 @@ final class DevicesModel {
     /// phone by itself).
     private(set) var offered: OfferedCode?
 
-    /// Reads a code and offers it; not an engine's code: why, in `lastProblem`.
-    func offer(code: String) {
-        // One at a time: a page opening links one after another does not swap the code shown.
-        guard offered == nil else { return }
+    /// Reads a code and offers it: true when it is the one now offered. A code from a link
+    /// (`scanned` false: any web page can open one) replaces nothing waiting, so a page opening
+    /// links one after another cannot swap the code asked about; one the person scanned in the
+    /// app replaces a link's. Not an engine's code: why, in `lastProblem`.
+    @discardableResult
+    func offer(code: String, scanned: Bool = false) -> Bool {
+        guard offered == nil || scanned else { return false }
         guard let c = CoreRules.engineCode(code) else {
-            offered = nil
             lastProblem = "not an Anyway engine code"
-            return
+            return false
         }
         lastProblem = nil
         offered = OfferedCode(text: code, name: c.name, addresses: c.addresses)
+        return true
     }
 
     func declineOffered() { offered = nil }

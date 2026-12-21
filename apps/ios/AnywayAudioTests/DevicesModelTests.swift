@@ -132,6 +132,19 @@ struct DevicesModelTests {
         #expect(model.offered?.name == "Desk")
     }
 
+    /// A code the person scans in the app replaces a link's waiting code, so the question asked
+    /// is about what they just scanned; a link replaces nothing.
+    @Test func aScanReplacesALinksCodeButNotTheOtherWayRound() {
+        let model = DevicesModel(core: core)
+        model.offer(code: "anyway://engine?v=1&name=FromLink&a=192.0.2.11:65000")
+        let taken = model.offer(code: "anyway://engine?v=1&name=Scanned&a=192.0.2.10:65000", scanned: true)
+        #expect(taken)
+        #expect(model.offered?.name == "Scanned")
+        let link = model.offer(code: "anyway://engine?v=1&name=FromLink&a=192.0.2.11:65000")
+        #expect(!link)
+        #expect(model.offered?.name == "Scanned")
+    }
+
     @Test func declinedNothingIsConnected() {
         let model = DevicesModel(core: core)
         model.offer(code: "anyway://engine?v=1&name=Desk&a=192.0.2.10:65000")

@@ -18,8 +18,7 @@ struct ScanCodeView: View {
                     CodeScanner { text in
                         guard text.lowercased().hasPrefix("anyway://") else { return }
                         // Offered, not connected: the Devices screen asks first.
-                        model.offer(code: text)
-                        if model.offered != nil { dismiss() } else { problem = model.lastProblem }
+                        if model.offer(code: text, scanned: true) { dismiss() } else { problem = model.lastProblem }
                     }
                     .ignoresSafeArea()
                 } else {
