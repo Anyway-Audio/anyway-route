@@ -1,7 +1,7 @@
 # What tools/anyway-route-cli/page was built from (written by scripts/page.sh --embed;
 # checked by cargo test, page::tests::the_embedded_page_records_what_it_was_built_from).
-toolchain 1.88
-fnv64 b3562e22410cc6c8 scripts/page.sh
+toolchain 1.95
+fnv64 adf32f6871d3d8e2 scripts/page.sh
 fnv64 4c92bd8c52bdb7fe tools/anyway-route-page/Cargo.toml
 fnv64 f5c9a863319982b8 tools/anyway-route-page/src/lib.rs
 lock anyway-control-client 0.1.0-beta.4
@@ -21,8 +21,8 @@ lock wasm-bindgen-macro-support 0.2.130
 lock wasm-bindgen-shared 0.2.130
 built 444b5437f1e9eb4c anyway_control_web.js
 built 14f8893466068e02 anyway_control_web.js.gz
-built 951607ff5f57b00d anyway_control_web_bg.wasm
-built 75a251c612c7f1c4 anyway_control_web_bg.wasm.gz
+built 7c498e560dfba888 anyway_control_web_bg.wasm
+built f54c51ffdb9fa41d anyway_control_web_bg.wasm.gz
 built 8f7b32c4fdf261da favicon.svg
 built ec0902f9f8614c36 favicon.svg.gz
 built ad538d3a7d6a059f index.html

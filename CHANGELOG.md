@@ -9,6 +9,13 @@ listed at its end.
 
 ## Unreleased
 
+### Changed: building needs Rust 1.95
+
+- **Building needs Rust 1.95 or later** (the workspace's `rust-version`; it was 1.88), the
+  same in every Anyway repository. The RPM spec asks for `rust >= 1.95` and `cargo >= 1.95`,
+  and the page built into the program is now built with 1.95 (same page, other bytes).
+  `windows-sys` 0.101.0 for the Windows host name (was 0.61.2). Nothing changes in behaviour.
+
 ### Added
 
 - **Pairing a phone by QR code.** The routing page shows, under "Pair a phone", a QR code of

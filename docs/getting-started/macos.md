@@ -60,9 +60,9 @@ Next: [Your first route](first-route.md).
 
 The installer package also installs the **Anyway Card**, a sound device every program on the Mac can play to and record from. Run the engine with `--card virtual` (or choose the virtual card on the routing page) and set the number of outputs and inputs there: what a program plays to "Anyway Card" can then be sent to the network, and what the engine receives can be recorded from it. Without it the Mac plays through its sound output and sends from its sound input, as above. More in [the virtual card](../virtual-card.md#macos-the-anyway-card).
 
-## About the "not signed" warning
+## About signing
 
-The program is not yet signed by Apple. Installed with the line above it runs without a warning. If you download it by hand from the releases page instead, macOS refuses to open it; the line above is the way to install it for now.
+Since 0.1.0-alpha.4 the program in each release is signed with a Developer ID (Apple's hardened runtime), and the installer package (`anyway-route-<version>-aarch64-apple-darwin.pkg`) is signed, notarized by Apple and stapled. The install line and Homebrew download with `curl`, so macOS does not mark the program as downloaded and it runs without a warning. To install by hand from the [releases page](https://github.com/Anyway-Audio/anyway-route/releases), use the package, which also installs the Anyway Card: a bare program cannot carry a stapled ticket, so for the program from the `.tar.gz` downloaded with a browser macOS looks the ticket up online. (A person opening the package on a Mac has not been tried yet; the release workflow checks it with `spctl`.)
 
 ## Update or remove
 
