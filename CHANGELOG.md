@@ -17,6 +17,9 @@ listed at its end.
   laptop is its built-in microphone, put on the network at the first start without anyone
   asking. Patches that already have a send keep it. A patch made without a card gets the
   default send when a later start gives one.
+- **Going back from a virtual card to the sound device switches every enabled send off**, said
+  in the history: such a send would now carry the device's input (a microphone). A person
+  switches on what is to be sent.
 - **The input device is let go of while no enabled send takes it**, so its input stops (on a
   Mac, the orange microphone indicator goes off), and opened again when a send is enabled. Its
   inputs stay known meanwhile, so sends can still be made and edited. It is still opened once

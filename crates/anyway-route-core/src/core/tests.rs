@@ -1641,6 +1641,30 @@ fn the_virtual_card_gets_the_default_send_of_its_inputs() {
     assert_eq!(c.patch().sends[0].sources, [1, 2]);
 }
 
+/// Back from a virtual card to the sound device, a send would carry the device's input (a
+/// microphone) without anyone having asked: every enabled send is switched off, and said; a
+/// person switches on what is to be sent.
+#[test]
+fn going_back_to_the_sound_device_switches_the_sends_off() {
+    let d = Dir::new("cardback");
+    let mut c = open_sends(&d, 2);
+    assert!(c.patch().sends[0].enabled);
+    c.take_notices();
+    c.set_card(1, 1_000, None).unwrap();
+    assert!(!c.patch().sends[0].enabled, "no send left on");
+    assert!(!saved(&d).sends[0].enabled);
+    assert!(c.take_notices().contains(&Notice::Sends));
+    let lines = history_lines(&c);
+    assert!(
+        lines.iter().any(|l| l.contains("switched off")),
+        "{lines:?}"
+    );
+    // Switched on again by a person, it sends.
+    c.set_send_enabled(2, 1_000, c.patch().sends[0].id, true)
+        .unwrap();
+    assert!(c.patch().sends[0].enabled);
+}
+
 /// A null card is a virtual card too (its inputs are silence, never a microphone): it gets the
 /// default send, as engines run without sound (tests, routing-only machines) always have.
 #[test]

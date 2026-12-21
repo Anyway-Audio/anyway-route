@@ -1407,8 +1407,23 @@ impl Core {
         // The virtual card given settles the default send (a patch that has decided it keeps
         // its decision).
         let _ = inputs_were_known;
-        let lines = settle_default_send(&mut copy, &self.send_name, true, &announced, self.random);
-        let made = copy.sends.len() != self.patch.sends.len();
+        let mut lines =
+            settle_default_send(&mut copy, &self.send_name, true, &announced, self.random);
+        // Back to the sound device, a send would carry its input (a laptop's microphone) with
+        // nobody having asked: every enabled send is switched off, and a person switches on
+        // what is to be sent.
+        let mut switched_off = Vec::new();
+        if self.patch.card.is_some() && copy.card.is_none() {
+            for s in copy.sends.iter_mut().filter(|s| s.enabled) {
+                s.enabled = false;
+                switched_off.push(s.id);
+                lines.push(format!(
+                    "send \"{}\" switched off: it would now send the sound device's input; switch it on to send that",
+                    s.name
+                ));
+            }
+        }
+        let made = copy.sends.len() != self.patch.sends.len() || !switched_off.is_empty();
         self.commit(unix_ms, copy)?;
         self.notices.push(Notice::Ports);
         self.notices.push(Notice::Endpoints);
