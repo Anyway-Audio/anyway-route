@@ -11,6 +11,21 @@ listed at its end.
 
 ### Fixed
 
+- **Linux: the card's outputs are never played back into the card.** With `--card virtual`
+  the outputs are also played to the speakers (`anyway_route.speakers`), which followed the
+  default output: when a person made the card's own "Anyway Route (*name*): to network" sink
+  the default output, what the engine received was played into the card's inputs and sent
+  back to the network, and nothing played on the speakers. The speakers stream now plays to
+  a real sound output the engine picks: the default output when it is not the card's, else
+  the one before it, else the best ranked real sink; it follows sinks coming and going, plays
+  nowhere when there is no real sink (said once on standard error), and a move into the card
+  is undone. See `docs/virtual-card.md`. Checked by a new test on a private PipeWire and
+  WirePlumber in CI.
+- The phone core: a send to the phone asked for again while listening, whose listen then
+  failed to start, is now ended and the listening stopped (the send was held by the engine
+  with nothing playing it until the next end). A stop (or an interrupt) landing between the ask for a send and the listen it is
+  for no longer leaves the listener playing: the listen, the stop and a re-start of the
+  listening now take turns, each looking at the listening's generation in its turn.
 - **The phone app no longer reads as stopped for a moment while it listens.** When a send to
   the phone was asked for again (the engine had ended it), the listen restarted on the new
   send, and between the old listen's end and the new one's start (290 ms in one local run) the

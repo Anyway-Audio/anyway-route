@@ -97,8 +97,9 @@ jobs:
   # with the feature; the card's own unit tests need no PipeWire running. Then
   # the card on a private PipeWire and WirePlumber 0.5
   # (scripts/test-pipewire-card.sh): its names, that WirePlumber never makes
-  # it the default output or input on its own, and that it is at unity gain
-  # even where WirePlumber remembers a lower volume for it.
+  # it the default output or input on its own, that it is at unity gain
+  # even where WirePlumber remembers a lower volume for it, and that its
+  # speakers stream never plays into the card's own sink.
   linux-pipewire:
     name: Linux (pipewire)
     runs-on: ubuntu-latest

@@ -25,23 +25,35 @@
 //! that much more), so that a feed that breaks off or jumps (a cable pulled or plugged in, a new
 //! PTP leader) fades out and in rather than popping (see [`crate::declick`]).
 //!
-//! **To the speakers.** By default the outputs are also played to the default sound output, as
-//! the engine played before it had a card: PipeWire's loopback module, loaded in the outputs'
-//! own context once their node is in the graph, records the first two outputs (one, for a
-//! card of one) and plays them as a stream named `anyway_route.speakers` ("Anyway Route
-//! (*engine name*): network to speakers"), which WirePlumber
-//! links to the default sink and which a person can move to another output, as any program's
-//! sound. It goes with the outputs' node (it is taken down first, so it never falls back to
-//! another source). Its capture side is at unity gain as the card's nodes are; its playing
-//! side's volume is a person's, which WirePlumber remembers, 100 % at first.
-//! The engine renders once; programs recording the outputs are not affected.
-//! `anyway-route run --no-speakers` leaves it out.
+//! **To the speakers.** By default the outputs are also played to a sound output of the
+//! machine, as the engine played before it had a card: PipeWire's loopback module, loaded in
+//! the outputs' own context once their node is in the graph, records the first two outputs
+//! (one, for a card of one) and plays them as a stream named `anyway_route.speakers` ("Anyway
+//! Route (*engine name*): network to speakers"). It never plays to one of Route's own nodes:
+//! the outputs' thread watches PipeWire's registry and its `default` metadata, picks the sink
+//! ([`crate::speakers_target`]: the default output when it is not the card's own "to network"
+//! sink, else the one before it, else the best ranked real sink) and names it in the stream's
+//! `target.object`, with `node.dont-fallback`, so that WirePlumber never falls back to the
+//! default output (which may be the card's sink: what the engine received would be sent back
+//! to the network). When the pick changes (the default output changes, a sink comes or goes)
+//! the loopback is loaded again for the new one; with no real sink it is not loaded, and the
+//! log says so once. A person can move the stream to another output, as any program's sound,
+//! but not into the card: such a move is undone. It goes with the outputs' node (it is taken
+//! down first, so it never falls back to another source). Its capture side is at unity gain
+//! as the card's nodes are; its playing side's volume is a person's, which WirePlumber
+//! remembers, 100 % at first. The engine renders once; programs recording the outputs are
+//! not affected. `anyway-route run --no-speakers` leaves it out.
+//!
+//! Neither of the card's nodes is linked by WirePlumber on its own (they are not connected
+//! with `AUTOCONNECT`), so the only link the engine makes is outputs to the loopback's capture
+//! side (which is kept on the outputs) and its playing side to a real sink.
 //!
 //! Not the card bridge's `PwCard` (anyway-card-bridge): that card drives its graph from the
 //! network's clock through the bridge's own passes and line, which Route's engine, built on a
 //! mixer and capture buffers, does not have.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell, UnsafeCell};
+use std::collections::BTreeSet;
 use std::ffi::CString;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -63,6 +75,7 @@ use crate::mixer_front::MixerFront;
 use crate::runner::SinkOpener;
 use crate::sink::Sink;
 use crate::source::{SendFeed, SoundSource, SourceOpener};
+use crate::speakers_target::SinkChoice;
 
 /// The card's rate: PipeWire converts to and from the graph's.
 pub const RATE: u32 = 48_000;
@@ -218,13 +231,24 @@ fn spa_string(words: &str) -> String {
     out
 }
 
+/// The speakers passthrough of a card of `channels` outputs named `name` (see the module's
+/// text).
+struct Speakers {
+    name: String,
+    channels: usize,
+}
+
 /// The arguments of PipeWire's loopback module that plays a card of `channels` outputs, named
-/// `name`, to the default sound output: its first two outputs as left and right (its one as
+/// `name`, to the sink named `target`: its first two outputs as left and right (its one as
 /// mono). The capture side takes only the card's outputs node, and is never moved to another
 /// source (not at first, not when the node goes); WirePlumber keeps no volume for it, so it
-/// copies at unity. The playing side's volume is a person's, as any program's sound is:
-/// WirePlumber gives it its default (100 %) at first and remembers what a person sets.
-fn speakers_args(name: &str, channels: usize) -> String {
+/// copies at unity. The playing side goes only to `target` (`node.dont-fallback`: never to the
+/// default output, which may be the card's own sink), waits rather than being destroyed when
+/// `target` is not there (`node.linger`), and has no target restored by WirePlumber
+/// (`state.restore-target`); its volume is a person's, as any program's sound is: WirePlumber
+/// gives it its default (100 %) at first and remembers what a person sets. Both sides linger,
+/// so WirePlumber never destroys the module's streams under it.
+fn speakers_args(name: &str, channels: usize, target: &str) -> String {
     let (capture, playback) = match channels {
         1 => ("[ MONO ]", "[ MONO ]"),
         2 => ("[ FL FR ]", "[ FL FR ]"),
@@ -232,14 +256,17 @@ fn speakers_args(name: &str, channels: usize) -> String {
     };
     let wide = channels.min(2);
     let description = spa_string(&format!("{name}: network to speakers"));
+    let target = spa_string(target);
     format!(
         "{{ node.description = {description} \
            capture.props = {{ node.name = \"anyway_route.speakers.capture\" \
              target.object = \"anyway_route.outputs\" node.target = \"anyway_route.outputs\" \
              node.dont-reconnect = true state.restore-props = false \
-             node.dont-fallback = true node.dont-move = true stream.dont-remix = true \
-             audio.channels = {wide} audio.position = {capture} }} \
+             node.dont-fallback = true node.dont-move = true node.linger = true \
+             stream.dont-remix = true audio.channels = {wide} audio.position = {capture} }} \
            playback.props = {{ node.name = \"{SPEAKERS_NODE}\" media.role = \"Music\" \
+             target.object = {target} node.dont-fallback = true node.linger = true \
+             state.restore-target = false \
              audio.channels = {wide} audio.position = {playback} }} }}"
     )
 }
@@ -285,7 +312,7 @@ fn start(
     name: &str,
     channels: usize,
     work: Work,
-    speakers: Option<String>,
+    speakers: Option<Speakers>,
 ) -> Result<Node, String> {
     let trouble = Arc::new(Trouble::default());
     let (made_tx, made_rx) = std::sync::mpsc::channel::<Result<pw::channel::Sender<()>, String>>();
@@ -310,14 +337,14 @@ fn start(
 
 /// The node's thread: makes the stream, runs PipeWire's loop until told to quit, then takes the
 /// stream down (the loopback to the speakers first, if any; then the stream disconnected, its
-/// listener dropped, then the stream). `speakers`: the loopback module's arguments, loaded once
-/// the node is in the graph.
+/// listener dropped, then the stream). `speakers`: the passthrough, whose loopback is loaded
+/// once the node is in the graph and the sink to play to is known (see [`Watch`]).
 fn run(
     side: Side,
     name: &str,
     channels: usize,
     work: Work,
-    speakers: Option<String>,
+    speakers: Option<Speakers>,
     trouble: Arc<Trouble>,
     made: std::sync::mpsc::Sender<Result<pw::channel::Sender<()>, String>>,
 ) {
@@ -337,14 +364,27 @@ fn run(
         Ok(c) => c,
         Err(e) => return said(format!("PipeWire is not running for this user ({e})")),
     };
+    // The speakers passthrough's state, and how the callbacks that change it ask the loop to
+    // look at it again.
+    let watch = speakers.map(|plan| Rc::new(RefCell::new(Watch::new(plan))));
+    let (poke_tx, poke_rx) = pw::channel::channel::<Poke>();
     // PipeWire stopping (or restarting) is told as an error on the core: the engine then drops
     // the card and opens it again, which waits until PipeWire is back.
     let lost = trouble.clone();
+    let (synced, poke) = (watch.clone(), poke_tx.clone());
     let _core_listener = core
         .add_listener_local()
         .error(move |id, _, res, message| {
             if id == pw::core::PW_ID_CORE {
                 lost.set(format!("PipeWire: {message} ({res})"));
+            }
+        })
+        .done(move |id, seq| {
+            let Some(watch) = &synced else { return };
+            let mut w = watch.borrow_mut();
+            if id == pw::core::PW_ID_CORE && w.waiting == Some(seq) {
+                w.waiting = None;
+                let _ = poke.send(Poke::Look);
             }
         })
         .register();
@@ -361,8 +401,8 @@ fn run(
     let leaving = quitting.clone();
     // The loopback to the speakers is loaded from the loop, not from the stream's callback,
     // once the node is in the graph (so that its capture side finds it at once).
-    let (load_tx, load_rx) = pw::channel::channel::<()>();
-    let mut to_load = speakers.is_some();
+    let load_tx = poke_tx.clone();
+    let mut to_load = watch.is_some();
     let listener = stream
         .add_local_listener_with_user_data(())
         .state_changed(move |_, _, _, state| match state {
@@ -372,7 +412,7 @@ fn run(
             }
             pw::stream::StreamState::Paused | pw::stream::StreamState::Streaming if to_load => {
                 to_load = false;
-                let _ = load_tx.send(());
+                let _ = load_tx.send(Poke::InGraph);
             }
             _ => {}
         })
@@ -463,13 +503,34 @@ fn run(
     let stopper = mainloop.clone();
     let _attached = quit_rx.attach(mainloop.loop_(), move |()| stopper.quit());
     let loopback = Rc::new(Loopback::default());
-    let loaded = loopback.clone();
-    let in_context = context.clone();
-    let _speakers = load_rx.attach(mainloop.loop_(), move |()| {
-        if let Some(args) = &speakers {
-            if let Err(why) = loaded.load(&in_context, args) {
-                eprintln!("the card's outputs are not played to the speakers: {why}");
+    // The registry, read for the sinks and the default metadata (speakers only).
+    let registry = match &watch {
+        Some(w) => match core.get_registry_rc() {
+            Ok(r) => Some(r),
+            Err(e) => {
+                eprintln!("the card's outputs are not played to the speakers: PipeWire's registry could not be read ({e})");
+                w.borrow_mut().broken = true;
+                None
             }
+        },
+        None => None,
+    };
+    let _registry_listener = match (&watch, &registry) {
+        (Some(w), Some(r)) => Some(watch_registry(w, r, &core, &poke_tx)),
+        _ => None,
+    };
+    if let (Some(w), Some(_)) = (&watch, &registry) {
+        // The first pick waits for the registry's first burst of globals.
+        w.borrow_mut().waiting = core.sync(0).ok();
+    }
+    let (loaded, in_context, looked) = (loopback.clone(), context.clone(), watch.clone());
+    let _poked = poke_rx.attach(mainloop.loop_(), move |poke| {
+        if let Some(watch) = &looked {
+            let mut w = watch.borrow_mut();
+            if matches!(poke, Poke::InGraph) {
+                w.in_graph = true;
+            }
+            w.settle(&loaded, &in_context);
         }
     });
     if made.send(Ok(quit_tx)).is_err() {
@@ -477,15 +538,256 @@ fn run(
     }
     mainloop.run();
     loopback.unload();
+    if let Some(w) = &watch {
+        w.borrow_mut().metadata = None;
+    }
     leaving.store(true, Ordering::Relaxed);
     let _ = stream.disconnect();
     drop(listener);
     drop(stream);
 }
 
+/// What the callbacks of the outputs' thread tell its loop about the speakers.
+enum Poke {
+    /// The outputs' node is in the graph.
+    InGraph,
+    /// Something the pick reads changed: look again.
+    Look,
+}
+
+/// The speakers passthrough on the outputs' thread: what is known of the graph's sinks and
+/// defaults, and which sink the loopback plays to. Changed only on that thread (by the
+/// registry's, the metadata's and the core's callbacks), and acted on from its loop
+/// ([`Watch::settle`]).
+struct Watch {
+    plan: Speakers,
+    choice: SinkChoice,
+    /// The global ids of the loopbacks' playing sides (by their name, [`SPEAKERS_NODE`]).
+    streams: BTreeSet<u32>,
+    /// Whether the outputs' node is in the graph.
+    in_graph: bool,
+    /// The core sync the first pick waits for (the registry's first burst of globals, then
+    /// the default metadata's values), if any.
+    waiting: Option<spa::utils::result::AsyncSeq>,
+    /// The `default` metadata: its global id, its proxy and its listener.
+    metadata: Option<(u32, pw::metadata::Metadata, pw::metadata::MetadataListener)>,
+    /// Moves of a playing side into the card to undo: its id and the key.
+    undo: Vec<(u32, &'static str)>,
+    /// The sink the loopback was loaded for, if any.
+    playing_to: Option<String>,
+    /// Whether the log has said there is no real sink (said once, until there is one).
+    told_none: bool,
+    /// The loopback cannot be loaded here (an old PipeWire): not tried again.
+    broken: bool,
+}
+
+impl Watch {
+    fn new(plan: Speakers) -> Watch {
+        Watch {
+            plan,
+            choice: SinkChoice::default(),
+            streams: BTreeSet::new(),
+            in_graph: false,
+            waiting: None,
+            metadata: None,
+            undo: Vec::new(),
+            playing_to: None,
+            told_none: false,
+            broken: false,
+        }
+    }
+
+    /// Undoes moves into the card, then, once the node is in the graph and the first burst
+    /// is read, loads the loopback again if the pick changed (or takes it down if there is
+    /// none). A loopback PipeWire took down on its own is loaded again when the pick changes.
+    fn settle(&mut self, loopback: &Loopback, context: &pw::context::ContextRc) {
+        if let Some((_, metadata, _)) = &self.metadata {
+            for (subject, key) in std::mem::take(&mut self.undo) {
+                eprintln!(
+                    "the card's outputs are not played into the card itself: the move is undone"
+                );
+                metadata.set_property(subject, key, None, None);
+            }
+        }
+        if !self.in_graph || self.waiting.is_some() || self.broken {
+            return;
+        }
+        let want = self.choice.choose().map(str::to_string);
+        if want == self.playing_to && (want.is_some() || !loopback.loaded()) {
+            return;
+        }
+        loopback.unload();
+        self.playing_to = None;
+        let Some(target) = want else {
+            if !self.told_none {
+                eprintln!(
+                    "the card's outputs are not played to the speakers: there is no sound output but the card's own"
+                );
+                self.told_none = true;
+            }
+            return;
+        };
+        let args = speakers_args(&self.plan.name, self.plan.channels, &target);
+        match loopback.load(context, &args) {
+            Ok(()) => {
+                eprintln!("the card's outputs are played to the sound output {target}");
+                self.told_none = false;
+                self.playing_to = Some(target);
+            }
+            Err(why) => {
+                eprintln!("the card's outputs are not played to the speakers: {why}");
+                self.broken = true;
+            }
+        }
+    }
+}
+
+/// Watches the registry for `watch`: the `Audio/Sink` nodes, the loopbacks' playing sides and
+/// the `default` metadata (bound when it comes, its values waited for by a core sync). Each
+/// change pokes the loop.
+fn watch_registry(
+    watch: &Rc<RefCell<Watch>>,
+    registry: &pw::registry::RegistryRc,
+    core: &pw::core::CoreRc,
+    poke: &pw::channel::Sender<Poke>,
+) -> pw::registry::Listener {
+    let (came, went) = (watch.clone(), watch.clone());
+    let (weak, core) = (registry.downgrade(), core.clone());
+    let (poke_came, poke_went) = (poke.clone(), poke.clone());
+    registry
+        .add_listener_local()
+        .global(move |global| {
+            let Some(props) = global.props else { return };
+            match global.type_ {
+                pw::types::ObjectType::Node => {
+                    let name = props.get("node.name").unwrap_or_default();
+                    let mut w = came.borrow_mut();
+                    if props.get("media.class") == Some("Audio/Sink") {
+                        let priority = props
+                            .get("priority.session")
+                            .or_else(|| props.get("priority.driver"))
+                            .and_then(|p| p.parse().ok())
+                            .unwrap_or(0);
+                        w.choice
+                            .sink_added(global.id, name, props.get("object.serial"), priority);
+                    } else if name != SPEAKERS_NODE {
+                        return;
+                    }
+                    if name == SPEAKERS_NODE {
+                        w.streams.insert(global.id);
+                    }
+                }
+                pw::types::ObjectType::Metadata
+                    if props.get("metadata.name") == Some("default") =>
+                {
+                    if came.borrow().metadata.is_some() {
+                        return;
+                    }
+                    let Some(registry) = weak.upgrade() else {
+                        return;
+                    };
+                    let Ok(metadata) = registry.bind::<pw::metadata::Metadata, _>(global) else {
+                        return;
+                    };
+                    let (told, poke) = (Rc::downgrade(&came), poke_came.clone());
+                    let listener = metadata
+                        .add_listener_local()
+                        .property(move |subject, key, _, value| {
+                            if let Some(watch) = told.upgrade() {
+                                metadata_changed(
+                                    &mut watch.borrow_mut(),
+                                    subject,
+                                    key,
+                                    value,
+                                    &poke,
+                                );
+                            }
+                            0
+                        })
+                        .register();
+                    let mut w = came.borrow_mut();
+                    w.metadata = Some((global.id, metadata, listener));
+                    // The first pick waits for the metadata's values too.
+                    if w.waiting.is_some() {
+                        w.waiting = core.sync(0).ok();
+                    }
+                }
+                _ => return,
+            }
+            let _ = poke_came.send(Poke::Look);
+        })
+        .global_remove(move |id| {
+            let mut w = went.borrow_mut();
+            w.choice.removed(id);
+            w.streams.remove(&id);
+            if w.metadata.as_ref().is_some_and(|(m, _, _)| *m == id) {
+                w.metadata = None;
+                w.choice.defaults_gone();
+            }
+            let _ = poke_went.send(Poke::Look);
+        })
+        .register()
+}
+
+/// The `default` metadata's `key` of `subject` is now `value`: a default output (subject 0),
+/// or a move of a loopback's playing side, undone if it is into one of Route's own sinks.
+fn metadata_changed(
+    w: &mut Watch,
+    subject: u32,
+    key: Option<&str>,
+    value: Option<&str>,
+    poke: &pw::channel::Sender<Poke>,
+) {
+    let changed = if subject == pw::core::PW_ID_CORE {
+        w.choice.default_changed(key, value)
+    } else if w.streams.contains(&subject) {
+        let key = match key {
+            Some("target.object") => "target.object",
+            Some("target.node") => "target.node",
+            _ => return,
+        };
+        let ours = value.is_some_and(|v| w.choice.names_ours(v, key == "target.object"));
+        if ours {
+            w.undo.push((subject, key));
+        }
+        ours
+    } else {
+        false
+    };
+    if changed {
+        let _ = poke.send(Poke::Look);
+    }
+}
+
+/// A loaded loopback module, and the hook PipeWire tells through when it is destroyed (by us,
+/// or on its own, as when its stream is destroyed under it).
+struct Module {
+    /// The module; null once destroyed.
+    module: Cell<*mut pw::sys::pw_impl_module>,
+    /// In the module's listener list while the module lives.
+    hook: UnsafeCell<spa::sys::spa_hook>,
+}
+
+/// The module's events: only its destruction is listened to.
+static MODULE_EVENTS: pw::sys::pw_impl_module_events = pw::sys::pw_impl_module_events {
+    version: pw::sys::PW_VERSION_IMPL_MODULE_EVENTS,
+    destroy: Some(module_destroyed),
+    free: None,
+    initialized: None,
+    registered: None,
+};
+
+/// The module is being destroyed: it is not to be destroyed again.
+unsafe extern "C" fn module_destroyed(data: *mut std::ffi::c_void) {
+    // SAFETY: `data` is the `Module` the hook was added with, boxed, and freed only after its
+    // module is destroyed (see `Loopback::unload`).
+    let module = unsafe { &*data.cast::<Module>() };
+    module.module.set(std::ptr::null_mut());
+}
+
 /// PipeWire's loopback module, loaded in a node's context to play the outputs to the speakers.
 #[derive(Default)]
-struct Loopback(Cell<Option<std::ptr::NonNull<pw::sys::pw_impl_module>>>);
+struct Loopback(Cell<Option<std::ptr::NonNull<Module>>>);
 
 impl Loopback {
     /// Loads `libpipewire-module-loopback` with `args` in `context` (as `pw-loopback` does).
@@ -523,25 +825,59 @@ impl Loopback {
                 std::ptr::null_mut(),
             )
         };
-        match std::ptr::NonNull::new(module) {
-            Some(m) => {
-                self.0.set(Some(m));
-                Ok(())
-            }
-            None => Err(format!(
+        if module.is_null() {
+            return Err(format!(
                 "PipeWire's loopback module could not be loaded ({})",
                 std::io::Error::last_os_error()
-            )),
+            ));
         }
+        let boxed = Box::into_raw(Box::new(Module {
+            module: Cell::new(module),
+            // SAFETY: a zeroed spa_hook is the unlinked hook spa_hook_list_append expects.
+            hook: UnsafeCell::new(unsafe { std::mem::zeroed() }),
+        }));
+        // SAFETY: `module` is alive (just loaded, on this thread); the hook and the data are
+        // the boxed `Module`, which outlives the module (freed in `unload` after it is
+        // destroyed); the events are static.
+        unsafe {
+            pw::sys::pw_impl_module_add_listener(
+                module,
+                (*boxed).hook.get(),
+                &MODULE_EVENTS,
+                boxed.cast(),
+            );
+        }
+        self.0.set(std::ptr::NonNull::new(boxed));
+        Ok(())
     }
 
-    /// Takes the loopback down, if loaded.
+    /// Whether a loopback is loaded and still there.
+    fn loaded(&self) -> bool {
+        let Some(m) = self.0.get() else { return false };
+        // SAFETY: the box is alive until `unload` takes it out of the cell.
+        !unsafe { m.as_ref() }.module.get().is_null()
+    }
+
+    /// Takes the loopback down, if loaded (and not already destroyed by PipeWire).
     fn unload(&self) {
-        if let Some(m) = self.0.take() {
-            // SAFETY: `m` was returned by pw_context_load_module on this thread's context, which
-            // is still alive, and is destroyed once (taken out of the cell).
-            unsafe { pw::sys::pw_impl_module_destroy(m.as_ptr()) };
+        let Some(m) = self.0.take() else { return };
+        // SAFETY: the box was made by `load` and is taken out of the cell once; its module, if
+        // not null, was returned by pw_context_load_module on this thread's context, which is
+        // still alive, and is destroyed once (its destroy event nulls it). The box is freed
+        // after that, when the module no longer holds its hook.
+        unsafe {
+            let module = m.as_ref().module.get();
+            if !module.is_null() {
+                pw::sys::pw_impl_module_destroy(module);
+            }
+            drop(Box::from_raw(m.as_ptr()));
         }
+    }
+}
+
+impl Drop for Loopback {
+    fn drop(&mut self) {
+        self.unload();
     }
 }
 
@@ -559,7 +895,10 @@ impl PwSink {
             return Err(NO_OUTPUTS.to_string());
         }
         let (front, mixer, guard) = MixerFront::new(channels, RATE, MOST_FRAMES);
-        let speakers = speakers.then(|| speakers_args(name, channels));
+        let speakers = speakers.then(|| Speakers {
+            name: name.to_string(),
+            channels,
+        });
         let work = Work::Render(mixer, Box::new(guard));
         let node = start(Side::Outputs, name, channels, work, speakers)?;
         Ok(PwSink { front, node })
@@ -722,7 +1061,7 @@ mod tests {
 
     #[test]
     fn the_speakers_take_the_first_two_outputs_and_only_the_card() {
-        let two = speakers_args("Anyway Route (studio)", 2);
+        let two = speakers_args("Anyway Route (studio)", 2, "alsa_output.laptop");
         assert!(
             two.contains("node.description = \"Anyway Route (studio): network to speakers\""),
             "{two}"
@@ -741,6 +1080,18 @@ mod tests {
         );
         let playback = two.split("playback.props").nth(1).unwrap();
         assert!(!playback.contains("state.restore-props"), "{two}");
+        // The playing side goes only to the sink picked for it, never to the default output
+        // (which may be the card's own sink); WirePlumber neither destroys it while that sink
+        // is away nor gives it a target it remembers.
+        assert!(
+            playback.contains("target.object = \"alsa_output.laptop\""),
+            "{two}"
+        );
+        assert!(playback.contains("node.dont-fallback = true"), "{two}");
+        assert!(playback.contains("node.linger = true"), "{two}");
+        assert!(playback.contains("state.restore-target = false"), "{two}");
+        let capture = two.split("playback.props").next().unwrap();
+        assert!(capture.contains("node.linger = true"), "{two}");
         assert!(
             two.contains(&format!("node.name = \"{SPEAKERS_NODE}\"")),
             "{two}"
@@ -751,14 +1102,14 @@ mod tests {
             2,
             "{two}"
         );
-        let one = speakers_args("x", 1);
+        let one = speakers_args("x", 1, "s");
         assert_eq!(
             one.matches("audio.channels = 1 audio.position = [ MONO ]")
                 .count(),
             2,
             "{one}"
         );
-        let eight = speakers_args("x", 8);
+        let eight = speakers_args("x", 8, "s");
         assert!(
             eight.contains("audio.channels = 2 audio.position = [ AUX0 AUX1 ]"),
             "{eight}"
@@ -784,8 +1135,15 @@ mod tests {
     fn an_engine_name_cannot_break_out_of_the_loopback_arguments() {
         assert_eq!(spa_string(r#"a "b" \ c"#), r#""a \"b\" \\ c""#);
         assert_eq!(spa_string("a\nb"), r#""a\u000ab""#);
-        let args = speakers_args(r#"x" capture.props = { target.object = "mic" } y = ""#, 2);
-        assert_eq!(args.matches("target.object = \"").count(), 1, "{args}");
+        let args = speakers_args(
+            r#"x" capture.props = { target.object = "mic" } y = ""#,
+            2,
+            "s",
+        );
+        assert_eq!(args.matches("target.object = \"").count(), 2, "{args}");
         assert!(args.contains(r#"target.object = \"mic\""#), "{args}");
+        // Nor a sink's name out of the playing side's target.
+        let args = speakers_args("x", 2, r#"s" target.object = "anyway_route.inputs"#);
+        assert_eq!(args.matches("target.object = \"").count(), 2, "{args}");
     }
 }

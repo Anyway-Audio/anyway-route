@@ -98,6 +98,11 @@ struct Inner<E> {
     held: Mutex<Option<(String, u32)>>,
     /// Raised by every end: a keeping, or an ask, of an older one stops.
     generation: AtomicU64,
+    /// One start, play, stop or re-start of the listening at a time, each with its look at the
+    /// generation: a stop landing between an ask and the listen it is for can no longer leave
+    /// the listener playing (the listen looks at the generation in its turn, after the stop's
+    /// or before it), and a listening that saw itself ended can no longer stop a newer one's.
+    turn: Mutex<()>,
 }
 
 impl<E: Engines> Keeper<E> {
@@ -109,12 +114,70 @@ impl<E: Engines> Keeper<E> {
                 here,
                 held: Mutex::new(None),
                 generation: AtomicU64::new(0),
+                turn: Mutex::new(()),
             }),
         }
     }
 
     fn generation(&self) -> u64 {
         self.inner.generation.load(Ordering::SeqCst)
+    }
+
+    fn turn(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.inner
+            .turn
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Before a new listen: ends the send held and its keeping, and stops the listener (in one
+    /// turn: once it has stopped, nothing starts it again from the send before). The
+    /// generation the new listen is of, for [`Keeper::play`].
+    pub fn restart(&self) -> u64 {
+        let _turn = self.turn();
+        self.end();
+        self.inner.listener.stop();
+        self.generation()
+    }
+
+    /// Stops listening: ends the send held and its keeping, and stops the listener, in one
+    /// turn (a [`Keeper::play`] under way plays either before, and is stopped, or after, and
+    /// plays nothing).
+    pub fn stop(&self) {
+        let _turn = self.turn();
+        self.end();
+        self.inner.listener.stop();
+    }
+
+    /// Plays `channels` of `stream` from `info`, the listen of `generation` ([`Keeper::restart`]);
+    /// with `asked`, from the send to the phone engine `engine` gave for `inputs`, kept while it
+    /// plays ([`Keeper::keep`]). In one turn, and only if nothing ended or cut short the
+    /// listening since `generation`: else nothing is started, the send asked for is let go of,
+    /// and it is refused. A listen that fails ends the send.
+    pub fn play(
+        &self,
+        stream: String,
+        info: &StreamInfo,
+        channels: Vec<u16>,
+        asked: Option<(String, Vec<u16>, &Asked)>,
+        generation: u64,
+    ) -> Result<(), CoreError> {
+        let _turn = self.turn();
+        if self.generation() != generation {
+            if let Some((engine, _, asked)) = &asked {
+                self.let_go(engine, asked.endpoint);
+            }
+            return Err(CoreError::refused("the listening stopped"));
+        }
+        let played = self.inner.listener.listen(&stream, info, &channels);
+        match (&played, asked) {
+            (Err(_), _) => self.end(),
+            (Ok(()), Some((engine, inputs, asked))) => {
+                let _ = self.keep(engine, stream, inputs, channels, asked.generation);
+            }
+            (Ok(()), None) => {}
+        }
+        played
     }
 
     /// Ends the send held, and the keeping of it (an engine gone ends it by itself).
@@ -177,7 +240,11 @@ impl<E: Engines> Keeper<E> {
             },
         );
         match looked {
-            Ok(Waited::Open(info)) => Ok(Some(Asked { info, generation })),
+            Ok(Waited::Open(info)) => Ok(Some(Asked {
+                info,
+                generation,
+                endpoint,
+            })),
             Ok(Waited::Stopped) => {
                 self.let_go(engine, endpoint);
                 Err(CoreError::refused("the listening stopped"))
@@ -297,11 +364,19 @@ impl<E: Engines> Keeper<E> {
                 return;
             }
             match self.ask(engine, stream, inputs) {
-                Ok(Some(Asked { info, .. })) if self.generation() == generation => {
-                    again = ASK_AGAIN_FIRST;
-                    let _ = self.inner.listener.listen(stream, &info, channels);
-                    // Stopped meanwhile: what was just started stops too.
+                Ok(Some(Asked { info, .. })) => {
+                    let _turn = self.turn();
+                    // Stopped meanwhile: nothing is started (the stop let go of the send, or
+                    // the next end does).
                     if self.generation() != generation {
+                        return;
+                    }
+                    again = ASK_AGAIN_FIRST;
+                    // Not started again: the listening is over (what it played is gone),
+                    // so the send is ended, not held with nothing playing it, and the
+                    // listener stopped.
+                    if self.inner.listener.listen(stream, &info, channels).is_err() {
+                        self.end();
                         self.inner.listener.stop();
                         return;
                     }
@@ -364,11 +439,13 @@ pub fn request(name: &str, inputs: &[u16], to: SocketAddrV4) -> OcaMediaStreamEn
     }
 }
 
-/// A send to the phone that opened: its description, and the generation it was asked in.
+/// A send to the phone that opened: its description, the generation it was asked in, and its
+/// endpoint on the engine.
 #[derive(Debug)]
 pub struct Asked {
     pub info: StreamInfo,
     pub generation: u64,
+    pub endpoint: u32,
 }
 
 /// Whether `made`, the engine's answer to a send to the phone, is not one (an engine that does
@@ -646,10 +723,15 @@ mod tests {
     }
 
     /// Stands in for the engines: one engine, "e", reached, holding no endpoint; each send
-    /// asked for is made as endpoint 7, cast as `cast`, and never opens. What is asked of it
-    /// is kept, in order.
+    /// asked for is made as endpoint 7, cast as `cast`, and never opens (with `opens`: opens
+    /// at once, to the address asked for, as a stream of two channels; of one once `narrow`).
+    /// What is asked of it is kept, in order.
     struct Fake {
         cast: OcaMediaStreamCastMode,
+        opens: bool,
+        narrow: std::sync::atomic::AtomicBool,
+        /// The address the last send was asked to.
+        to: Mutex<Option<SocketAddrV4>>,
         calls: Mutex<Vec<String>>,
     }
 
@@ -664,13 +746,34 @@ mod tests {
             mut endpoint: OcaMediaStreamEndpoint,
         ) -> Result<OcaMediaStreamEndpoint, CoreError> {
             self.calls.lock().unwrap().push(format!("ask {engine}"));
+            let text = String::from_utf8_lossy(&endpoint.adaptation_data).into_owned();
+            *self.to.lock().unwrap() = text
+                .lines()
+                .find_map(|l| l.strip_prefix("group: "))
+                .and_then(|g| g.parse().ok());
             endpoint.id_internal = 7;
             endpoint.stream_cast_mode = self.cast;
             Ok(endpoint)
         }
 
         fn adaptation_of(&self, _: &str, _: u32) -> Result<Vec<u8>, CoreError> {
-            Ok(Vec::new())
+            let to = *self.to.lock().unwrap();
+            let Some(to) = to.filter(|_| self.opens) else {
+                return Ok(Vec::new());
+            };
+            let (ip, port) = (to.ip(), to.port());
+            let wide = if self.narrow.load(Ordering::SeqCst) {
+                1
+            } else {
+                2
+            };
+            Ok(format!(
+                "anyway-route-send 1\nname: Stage\ngroup: {to}\n\n\
+                 v=0\r\no=- 1 0 IN IP4 {ip}\r\ns=Stage (phone {port})\r\nc=IN IP4 {ip}\r\n\
+                 t=0 0\r\nm=audio {port} RTP/AVP 98\r\na=rtpmap:98 L24/48000/{wide}\r\n\
+                 a=ptime:1\r\na=ts-refclk:local\r\na=mediaclk:direct=0\r\n"
+            )
+            .into_bytes())
         }
 
         fn delete_endpoint(&self, engine: &str, endpoint: u32) -> Result<(), CoreError> {
@@ -683,22 +786,146 @@ mod tests {
     }
 
     fn keeper(cast: OcaMediaStreamCastMode) -> (Keeper<Arc<Fake>>, Arc<Fake>) {
+        let (k, fake, _) = keeper_in(cast, false, &format!("{cast:?}"));
+        (k, fake)
+    }
+
+    /// A keeper of `cast` sends that open if `opens`, its listener playing into a test sound
+    /// output, its state in a folder of its own (named after `tag`), which is given too.
+    fn keeper_in(
+        cast: OcaMediaStreamCastMode,
+        opens: bool,
+        tag: &str,
+    ) -> (Keeper<Arc<Fake>>, Arc<Fake>, std::path::PathBuf) {
         let fake = Arc::new(Fake {
             cast,
+            opens,
+            narrow: std::sync::atomic::AtomicBool::new(false),
+            to: Mutex::new(None),
             calls: Mutex::new(Vec::new()),
         });
         let dir = std::env::temp_dir().join(format!(
-            "anyway-route-mobile-keeper-{}-{cast:?}",
+            "anyway-route-mobile-keeper-{}-{tag}",
             std::process::id()
         ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sink = anyway_route::sink::TestSink::new(2, 48_000);
         let listener = Arc::new(Listener::new(
-            dir,
+            dir.clone(),
             Arc::new(|| Ipv4Addr::LOCALHOST),
-            Arc::new(|| Err("no sound output in this test".to_string())),
+            Arc::new(move || Ok(Box::new(sink.clone()) as _)),
             Arc::new(|| {}),
         ));
         let here: crate::Here = Arc::new(|| Ipv4Addr::LOCALHOST);
-        (Keeper::new(fake.clone(), listener, here), fake)
+        (Keeper::new(fake.clone(), listener, here), fake, dir)
+    }
+
+    /// Waits until `good` holds, at most ten seconds; says `what` if it never does.
+    fn until(what: &str, mut good: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !good() {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "not within ten seconds: {what}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Asks for a send of "Stage" and plays its channel 2, as `MobileCore::listen` does.
+    fn listen(k: &Keeper<Arc<Fake>>) -> Result<(), CoreError> {
+        let generation = k.restart();
+        let asked = k.ask("e", "Stage", &[1])?.expect("a send to the phone");
+        k.play(
+            "Stage".into(),
+            &asked.info,
+            vec![2],
+            Some(("e".into(), vec![1], &asked)),
+            generation,
+        )
+    }
+
+    /// B-2026-12-21-d: the send asked for again while listening (the engine no longer held
+    /// it), and the listen from it failing to start: the send is ended, not held by the engine
+    /// with nothing playing it until the next end; and not asked for again.
+    #[test]
+    fn a_send_asked_for_again_that_does_not_start_playing_is_ended() {
+        let (k, fake, dir) = keeper_in(OcaMediaStreamCastMode::Unicast, true, "again-fails");
+        listen(&k).expect("plays");
+        assert!(k.inner.listener.stats().is_some());
+        // The next listen cannot start: the send asked for again has one channel, and the
+        // listening plays channel 2.
+        fake.narrow.store(true, Ordering::SeqCst);
+        // The engine's mirror lists no endpoint 7: it is asked for again, and let go of.
+        until("the send asked for again is ended", || {
+            fake.calls.lock().unwrap().iter().any(|c| c == "delete e 7")
+        });
+        assert_eq!(
+            *fake.calls.lock().unwrap(),
+            ["ask e", "ask e", "delete e 7"]
+        );
+        assert!(k.inner.listener.stats().is_none(), "nothing plays");
+        // Ended: not asked for again.
+        std::thread::sleep(LOOK_EVERY + ASK_AGAIN_FIRST + Duration::from_millis(500));
+        assert_eq!(fake.calls.lock().unwrap().len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// B-2026-12-21-d: a stop landing between the ask and the listen (a person stops while
+    /// the send to the phone opens): nothing plays, and the send is gone.
+    #[test]
+    fn a_stop_between_the_ask_and_the_listen_leaves_nothing_playing() {
+        let (k, fake, dir) = keeper_in(OcaMediaStreamCastMode::Unicast, true, "stop-between");
+        let generation = k.restart();
+        let asked = k.ask("e", "Stage", &[1]).unwrap().unwrap();
+        k.stop();
+        let played = k.play(
+            "Stage".into(),
+            &asked.info,
+            vec![1],
+            Some(("e".into(), vec![1], &asked)),
+            generation,
+        );
+        assert!(played.is_err(), "refused");
+        assert!(k.inner.listener.stats().is_none(), "nothing plays");
+        assert_eq!(*fake.calls.lock().unwrap(), ["ask e", "delete e 7"]);
+        // Nor by multicast.
+        let generation = k.restart();
+        k.stop();
+        assert!(k
+            .play("Stage".into(), &asked.info, vec![1], None, generation)
+            .is_err());
+        assert!(k.inner.listener.stats().is_none(), "nothing plays");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An interrupt there (a newer pick): nothing plays, and the send asked for is let go of.
+    #[test]
+    fn an_interrupt_between_the_ask_and_the_listen_lets_the_send_go() {
+        let (k, fake, dir) = keeper_in(OcaMediaStreamCastMode::Unicast, true, "cut-between");
+        let generation = k.restart();
+        let asked = k.ask("e", "Stage", &[1]).unwrap().unwrap();
+        k.cancel();
+        let played = k.play(
+            "Stage".into(),
+            &asked.info,
+            vec![1],
+            Some(("e".into(), vec![1], &asked)),
+            generation,
+        );
+        assert!(played.is_err(), "refused");
+        assert!(k.inner.listener.stats().is_none(), "nothing plays");
+        assert_eq!(*fake.calls.lock().unwrap(), ["ask e", "delete e 7"]);
+        // And with no stop, it plays, and a stop ends both.
+        listen(&k).expect("plays");
+        assert!(k.inner.listener.stats().is_some());
+        k.stop();
+        assert!(k.inner.listener.stats().is_none());
+        assert_eq!(
+            *fake.calls.lock().unwrap(),
+            ["ask e", "delete e 7", "ask e", "delete e 7"]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An engine that answered the ask with a multicast send (it does not make sends to a

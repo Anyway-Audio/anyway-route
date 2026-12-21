@@ -4,9 +4,10 @@
 #
 # Tests the Linux virtual sound card (feature `pipewire`) on a PipeWire and WirePlumber of
 # its own: crates/anyway-route/tests/pipewire_default.rs, which checks the card's names, that
-# WirePlumber never makes it the default output or input on its own, and that the card is at
+# WirePlumber never makes it the default output or input on its own, that the card is at
 # unity gain even where WirePlumber remembers a lower volume for it (this WirePlumber is made
-# to remember 40 % for it, as a laptop's did).
+# to remember 40 % for it, as a laptop's did), and that the speakers passthrough never plays
+# into the card's own sink, whatever the default output is.
 #
 # The private PipeWire has a runtime, state and config directory of its own (a new temporary
 # one), loads no conf.d snippets (no AirPlay discovery), and its WirePlumber watches no sound
@@ -14,14 +15,14 @@
 # it is changed, its sound devices and remembered defaults included (the system's PipeWire and
 # WirePlumber configuration is only read). Both are stopped at the end.
 #
-# Needs pipewire, wireplumber (0.5) and the PipeWire tools (pw-cli, pw-metadata). Arguments
-# go to cargo test, e.g. `scripts/test-pipewire-card.sh --locked`.
+# Needs pipewire, wireplumber (0.5) and the PipeWire tools (pw-cli, pw-metadata, pw-link,
+# pw-cat). Arguments go to cargo test, e.g. `scripts/test-pipewire-card.sh --locked`.
 #
 #   scripts/test-pipewire-card.sh [cargo test arguments]
 
 set -euo pipefail
 
-for tool in pipewire wireplumber pw-cli pw-metadata; do
+for tool in pipewire wireplumber pw-cli pw-metadata pw-link pw-cat; do
   command -v "$tool" >/dev/null || { echo "$tool is not installed" >&2; exit 1; }
 done
 system_conf=
