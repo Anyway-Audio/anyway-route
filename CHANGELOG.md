@@ -15,8 +15,13 @@ listed at its end.
   play to the card, or `--card null`), on every platform. An engine with no virtual card gets
   **no default send**: before, a new patch sent the input device's inputs 1 and 2, which on a
   laptop is its built-in microphone, put on the network at the first start without anyone
-  asking. Patches that already have a send keep it. A patch made without a card gets the
-  default send when a later start gives one.
+  asking. A patch made without a card gets the default send when a later start gives one.
+- **At the first start of this version, a patch with no virtual card has every enabled send
+  switched off, once**, said in the history and on the routing page: such a send, the default
+  send an earlier release made, carries the sound device's input (a laptop's microphone). If you
+  made a send of your sound device on purpose, switch it on again once; it then stays on. The
+  same happens if a patch loses its card outside the engine (`[card]` deleted by hand, or a
+  copy from before the card read back). The file records the check (`sends_on_card`).
 - **Going back from a virtual card to the sound device switches every enabled send off**, said
   in the history: such a send would now carry the device's input (a microphone). A person
   switches on what is to be sent.

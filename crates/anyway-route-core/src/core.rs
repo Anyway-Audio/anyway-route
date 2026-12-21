@@ -314,6 +314,7 @@ impl Core {
                 inputs: count(p.inputs.len()),
             });
             p.version = p.file_version();
+            p.sends_on_card = Some(p.card.is_some());
             p
         };
         // Inputs are known when the caller named an input device or listed inputs; an empty
@@ -400,6 +401,28 @@ impl Core {
                             p.version
                         ),
                     );
+                }
+                // Sends that would carry the sound device's input unasked (made for a card now
+                // gone, or by an earlier release's default send) are switched off, once. Unlike
+                // the rest, memory does not wait for the disk: a send of the microphone is never
+                // left on because a save failed.
+                if mode != Mode::Pinned {
+                    let mut checked = p.clone();
+                    let lines = check_sends_against_card(&mut checked);
+                    // Only a send switched off is saved at once; the check alone is written with
+                    // the next save, so an older file stays as it is until something changes.
+                    p = checked;
+                    if !lines.is_empty() {
+                        if let Err(e) = store.save(&p) {
+                            say(
+                                &mut history,
+                                format!("the patch could not be saved ({e}); the sends switched off below are on again in the file, and are switched off at the next start too"),
+                            );
+                        }
+                        for line in lines {
+                            say(&mut history, line);
+                        }
+                    }
                 }
                 // A store made without inputs known takes them when a later start knows them.
                 // Memory follows the disk: the settled patch replaces the loaded one only
@@ -1411,6 +1434,7 @@ impl Core {
         // Back to the sound device, a send would carry its input (a laptop's microphone) with
         // nobody having asked: every enabled send is switched off, and a person switches on
         // what is to be sent.
+        copy.sends_on_card = Some(copy.card.is_some());
         let mut switched_off = Vec::new();
         if self.patch.card.is_some() && copy.card.is_none() {
             for s in copy.sends.iter_mut().filter(|s| s.enabled) {
@@ -2261,6 +2285,25 @@ fn name_up_to(names: &mut Vec<String>, n: u16, prefix: &str) {
     while names.len() < usize::from(n) {
         names.push(format!("{prefix} {}", names.len() + 1));
     }
+}
+
+/// A patch read with no card whose sends were not last checked without one (`sends_on_card`
+/// not `Some(false)`: a file from an earlier release, or one whose card went outside the engine)
+/// has every enabled send switched off; the check is recorded. Returns the history lines.
+fn check_sends_against_card(p: &mut Patch) -> Vec<String> {
+    let mut lines = Vec::new();
+    let card = p.card.is_some();
+    if !card && p.sends_on_card != Some(false) {
+        for s in p.sends.iter_mut().filter(|s| s.enabled) {
+            s.enabled = false;
+            lines.push(format!(
+                "send \"{}\" switched off: with no virtual card it would send the sound device's input (a microphone, say), which nobody switched on; switch it on to send that",
+                s.name
+            ));
+        }
+    }
+    p.sends_on_card = Some(card);
+    lines
 }
 
 fn settle_default_send(

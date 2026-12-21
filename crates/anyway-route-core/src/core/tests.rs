@@ -1104,6 +1104,9 @@ fn a_version_2_file_is_said_migrated_keeps_its_sends_and_is_copied_to_v2() {
         (c.patch().sends.len(), c.patch().subscriptions.len()),
         (2, 2)
     );
+    // Its enabled send, with no card, would send the sound device's input: switched off at
+    // this first start, and so saved at once (the version 2 bytes copied to patch.toml.v2).
+    assert!(c.patch().sends.iter().all(|s| !s.enabled));
     assert_eq!(c.patch().clock_role, crate::patch::ClockPin::Auto);
     let said: Vec<String> = c
         .history()
@@ -1117,7 +1120,7 @@ fn a_version_2_file_is_said_migrated_keeps_its_sends_and_is_copied_to_v2() {
             && l.contains("patch.toml.v2")),
         "{said:?}"
     );
-    assert_eq!(fs::read_to_string(d.file()).unwrap(), v2);
+    assert!(!saved(&d).sends.iter().any(|s| s.enabled));
     c.set_clock_pin(1_000, crate::patch::ClockPin::Primary)
         .unwrap();
     assert_eq!(saved(&d).version, PATCH_VERSION);
@@ -1674,6 +1677,64 @@ fn a_device_with_no_input_leaves_the_default_send_to_a_later_card() {
     assert!(c.patch().sends.is_empty() && !c.patch().default_send_decided);
     c.set_card(1, 1_000, Some(CardKind::Virtual)).unwrap();
     assert_eq!(c.patch().sends.len(), 1);
+}
+
+/// A patch with no card whose enabled sends were never checked (a file from an earlier
+/// release, whose default send took the input device's inputs 1 and 2: a laptop's microphone)
+/// has them switched off at its first start, said; once only: a send switched on again stays on.
+#[test]
+fn an_earlier_releases_device_send_is_switched_off_once() {
+    let d = Dir::new("olddevicesend");
+    let mut c = open_new(&d, new_patch(2));
+    c.add_send(0, 1_000, new_send("Room", &[1, 2])).unwrap();
+    let mut old = c.patch().clone();
+    drop(c);
+    // As an earlier release wrote it: no marker.
+    old.sends_on_card = None;
+    Store::at(d.file()).save(&old).unwrap();
+    let mut c = open_new(&d, new_patch(2));
+    assert!(!c.patch().sends[0].enabled, "switched off");
+    assert!(!saved(&d).sends[0].enabled);
+    let lines = history_lines(&c);
+    assert!(
+        lines.iter().any(|l| l.contains("\"Room\" switched off")),
+        "{lines:?}"
+    );
+    // Switched on by a person, it stays on across starts.
+    c.set_send_enabled(1, 1_000, 1, true).unwrap();
+    drop(c);
+    let c = open_new(&d, new_patch(2));
+    assert!(c.patch().sends[0].enabled, "not switched off again");
+}
+
+/// A patch that lost its card outside the engine (`[card]` deleted by hand) would send the
+/// device's input with the sends made for the card: they are switched off at the start, said.
+#[test]
+fn a_card_removed_by_hand_switches_the_sends_off() {
+    let d = Dir::new("cardbyhand");
+    let c = open_sends(&d, 2);
+    assert!(c.patch().sends[0].enabled);
+    let mut edited = c.patch().clone();
+    drop(c);
+    edited.card = None;
+    edited.version = edited.file_version();
+    Store::at(d.file()).save(&edited).unwrap();
+    let c = open_new(&d, new_patch(2));
+    assert!(!c.patch().sends[0].enabled);
+    assert!(history_lines(&c).iter().any(|l| l.contains("switched off")));
+}
+
+/// A device send a person made and switched on, with no card, is theirs: kept on.
+#[test]
+fn a_device_send_a_person_switched_on_stays_on() {
+    let d = Dir::new("persondevicesend");
+    let mut c = open_new(&d, new_patch(2));
+    c.add_send(0, 1_000, new_send("Room", &[1])).unwrap();
+    assert!(c.patch().sends[0].enabled);
+    drop(c);
+    let c = open_new(&d, new_patch(2));
+    assert!(c.patch().sends[0].enabled);
+    assert!(!history_lines(&c).iter().any(|l| l.contains("switched off")));
 }
 
 /// A null card is a virtual card too (its inputs are silence, never a microphone): it gets the
