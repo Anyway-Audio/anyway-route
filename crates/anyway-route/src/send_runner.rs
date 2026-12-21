@@ -1126,6 +1126,11 @@ mod tests {
         };
 
         let s = spec(1, 4_000_031, 31, 1);
+        // A member of the stream's group before the send opens: Windows sends nothing out of
+        // loopback to a group no socket on the machine has joined (WSAENETUNREACH), so every
+        // packet would fail. The SAP group's member is `sap_socket`, above.
+        let _member = net::open_receiver(s.group, s.port, interface, true)
+            .expect("a member of the stream's group on loopback");
         sends.open(&s, None).unwrap();
         assert!(sends.is_listed(1));
         until_sent(&mut sends, 1);

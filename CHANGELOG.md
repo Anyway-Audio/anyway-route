@@ -16,6 +16,45 @@ listed at its end.
   and the page built into the program is now built with 1.95 (same page, other bytes).
   `windows-sys` 0.101.0 for the Windows host name (was 0.61.2). Nothing changes in behaviour.
 
+## 0.1.0-alpha.6 (2026-12-20)
+
+### Added (the sound card on macOS)
+
+- **On macOS `--card virtual` drives the Anyway Card**, Anyway Stream's Core Audio plug-in
+  (`Anyway.driver`), which every program on the Mac sees as a sound device named "Anyway Card".
+  It ran the null card before, saying nothing. What programs play to the card is what the
+  engine sends; what the engine receives, mixed, programs record from it. 32-bit float end to
+  end at unity gain (samples clamped to ±1, NaN made silence), 48 kHz on the Mac's own clock,
+  2 to 256 channels a side (a patch wider than 256 opens as wide as the card). A card that is
+  missing, taken by another program (an `anyway card`) or of another shared-memory layout is
+  said in the history in those words and tried again. The macOS package carries the driver,
+  built from the Anyway Stream release the program is built on, and restarts Core Audio when it
+  is installed or removed. See docs/virtual-card.md, "macOS: the Anyway Card", and
+  docs/packaging/macos.md. Not yet: the device named after the engine, channel names, and the
+  card's outputs played to the speakers as well.
+
+### Added (the iPhone app's core)
+
+- **`anyway-route-mobile`**, the Rust core of the iPhone app (not on crates.io): one UniFFI
+  object, `MobileCore`, with the routing model, an OCP.1 connection to each device, the streams
+  found (SAP only, and every engine's StreamsSeen), and listening to one stream on the phone's
+  sound output, packet-timed with no PTP (`PtpPolicy::Never`, below). See
+  crates/anyway-route-mobile/README.md.
+- **The routing model's presentation rules are shared** (`anyway-route-core`'s `view`), so the
+  phone, the desktop and the routing page follow one copy: a name is shown whole, or as
+  "(no name)" when blank, and a blank name is passed over wherever a name falls back (a
+  subscription's, a send's, a Dante device's merged across engines); devices and streams that
+  only SAP announces are ordered by the name shown, without regard to case; listening plays one
+  channel in both outputs until a second is chosen, then the two as left and right.
+
+### Changed (on Anyway Stream 0.1.0-beta.6 and Anyway Control 0.1.0-beta.4)
+
+- **Built on Anyway Stream 0.1.0-beta.6** (`anyway-stream`, `-audio`, `-proto`,
+  `anyway-card-bridge`), **Anyway Control 0.1.0-beta.4** and **anyway-dns 0.1.0-beta.3**; the
+  routing page is rebuilt from anyway-control-web 0.1.0-beta.4. Stream beta.6 is the first that
+  builds for iOS, so the engine and the phone's core now build for `aarch64-apple-ios` and
+  `aarch64-apple-ios-sim`, and CI checks it. What else they change is in their CHANGELOGs.
+
 ### Changed (finding streams sooner)
 
 - **Changed: each send is listed the RAVENNA way as well as announced over SAP**: a multicast
@@ -63,8 +102,8 @@ listed at its end.
 - **The feature `ptp`** of the anyway-route crate, on by default. Off (`default-features =
   false`, as the phone's build has it), the code that starts a PTP clock is not compiled in and
   `PtpPolicy::Never` is the only policy.
-- The engine builds for `aarch64-apple-ios` and `aarch64-apple-ios-sim` once the workspace is on
-  Anyway Stream 0.1.0-beta.6 (the first Stream release that builds for iOS).
+- The engine builds for `aarch64-apple-ios` and `aarch64-apple-ios-sim` (on
+  Anyway Stream 0.1.0-beta.6, the first Stream release that builds for iOS).
 
 ### Fixed (NMOS, from a test against a real registry)
 
