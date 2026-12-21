@@ -862,6 +862,7 @@ impl Pass {
         // core is told them, so that it is not opened just to learn them.
         if self.source_told.is_none() && card_inputs.is_none() {
             if let Some(n) = self.sends.known_inputs() {
+                self.fill_empty_inputs(now, n);
                 lock(&self.core).send_source(now, unix_ms(), Some(n));
                 self.source_told = Some(Some(n));
             }
@@ -908,14 +909,7 @@ impl Pass {
                 } else {
                     self.say_source(format!("input device opened{again}: {n} inputs"));
                 }
-                let mut core = lock(&self.core);
-                // A patch made with no input device takes the inputs of the first one opened.
-                if core.patch().inputs.is_empty() && n > 0 {
-                    let names = (1..=n).map(|k| format!("In {k}")).collect();
-                    if let Err(e) = core.set_inputs(now, unix_ms(), names) {
-                        core.say(unix_ms(), 0, format!("the inputs could not be saved: {e}"));
-                    }
-                }
+                self.fill_empty_inputs(now, n);
             } else if let Some(why) = &check.error {
                 self.say_source(format!("no input device: {why}"));
             }
@@ -933,6 +927,18 @@ impl Pass {
             }
         }
         self.check_send_clock(due);
+    }
+
+    /// A patch with no inputs takes those of the input device, `n`, when they are first known:
+    /// opened, or probed at start.
+    fn fill_empty_inputs(&self, now: u64, n: usize) {
+        let mut core = lock(&self.core);
+        if core.patch().inputs.is_empty() && n > 0 {
+            let names = (1..=n).map(|k| format!("In {k}")).collect();
+            if let Err(e) = core.set_inputs(now, unix_ms(), names) {
+                core.say(unix_ms(), 0, format!("the inputs could not be saved: {e}"));
+            }
+        }
     }
 
     /// The clock of the send domain: its service is started, to serve in the patch's clock
@@ -2651,6 +2657,26 @@ mod tests {
         pass.device_at_ms = 0;
         pass.check_device();
         assert_eq!(lock(&pass.core).patch().outputs, ["A", "B"]);
+    }
+
+    /// A patch with no inputs (one whose default send was already settled, so a new patch's
+    /// fill does not run) takes the inputs probed at start, as it would those of the first
+    /// device opened, without the device being opened: else no send could be made to open it.
+    #[test]
+    fn a_patch_with_no_inputs_takes_the_probed_ones_without_an_open() {
+        let opener: SinkOpener = Box::new(|| Err("none".to_string()));
+        let (mut pass, path, _dir) = headless("probed-fill", &[], opener);
+        assert!(lock(&pass.core).patch().inputs.is_empty());
+        path.world().known = Some(2);
+        path.world().let_go = true;
+        pass.source_at_ms = 0;
+        pass.check_sends();
+        assert_eq!(lock(&pass.core).patch().inputs, ["In 1", "In 2"]);
+        assert!(
+            !path.world().source_asks.contains(&true),
+            "{:?}",
+            path.world().source_asks
+        );
     }
 
     #[test]

@@ -53,7 +53,8 @@ stream list, pairing-code checks and the rest) were written by mistake under 0.1
   nothing here: the engine already wraps each in `AssertUnwindSafe` where it catches a panic.
 - **The input device is no longer opened at start to learn its inputs**: they are read with
   Anyway Stream's `Input::probe`, which builds and starts no stream, and the engine takes the
-  inputs so read and does not open the device until an enabled send takes it, so its input (on
+  inputs so read (a patch with none takes them, as it would from the first device opened) and
+  does not open the device until an enabled send takes it, so its input (on
   a Mac, the microphone indicator) stays off. Before, it was opened at start and its capture
   handed to the first send, or let go of within a moment when no send took it. The start line
   names the device as before; a device not found, with no input channels or that will not
