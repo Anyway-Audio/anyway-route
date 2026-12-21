@@ -218,8 +218,8 @@ After the release is out:
 - **macOS signing and notarization:** with the repository's signing secrets
   ([packaging/macos-signing.md](packaging/macos-signing.md)), which it has, on a tag the
   workflow signs the Mac program (Developer ID, hardened runtime), builds the installer
-  package, notarizes and staples it, and releases it (done for `0.1.0-alpha.4` and
-  `0.1.0-alpha.5`); without them the Mac program has only the linker's ad-hoc signature
+  package, notarizes and staples it, and releases it (done for `0.1.0-alpha.4`,
+  `0.1.0-alpha.5` and `0.1.0-alpha.6`); without them the Mac program has only the linker's ad-hoc signature
   (installed by `install.sh` or Homebrew it runs; a copy downloaded with a browser is
   stopped by Gatekeeper) and no package is released.
 
