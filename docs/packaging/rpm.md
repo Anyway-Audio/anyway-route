@@ -85,8 +85,11 @@ capabilities) hold here too:
      option there); else `--card virtual` where PipeWire is their sound server (its socket in
      `/run/user/<uid>`, and no PulseAudio of theirs running), else `--card null`, written to
      `service.env` (as that user; the old file kept as `service.env.bak`). Speakers on by
-     default (`--no-speakers` there turns them off), the card's names and
-     `priority.session = -1` are the program's, unchanged.
+     default (`--no-speakers` there turns them off), the card's names,
+     `priority.session = -1` and its unity gain (`state.restore-props = false`, no WirePlumber
+     rule shipped) are the program's, unchanged. An upgrade from 0.1.0-alpha.5 or older needs
+     nothing done: a volume WirePlumber remembered for the card (40 % on one laptop) is no
+     longer applied once the service has started again.
    - `loginctl enable-linger`, and `systemctl --user enable` and start of `anyway-route`.
    As root with no sudo (or unattended), it enables and writes nothing and prints the lines to
    run. On an upgrade it enables nothing, writes no card, and starts again the system service

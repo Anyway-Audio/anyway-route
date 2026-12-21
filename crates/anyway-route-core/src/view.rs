@@ -425,7 +425,7 @@ pub fn subscriptions_of(d: &Device) -> Vec<Sub> {
                 .map(|(_, s)| s);
             let ad = parse_adaptation(&e.adaptation_data);
             let name = match state {
-                Some(s) if !s.name.is_empty() => s.name.clone(),
+                Some(s) if !is_blank(&s.name) => s.name.clone(),
                 _ => ad.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
             };
             let on = match (state, status) {
@@ -469,8 +469,8 @@ pub fn sends_of(d: &Device) -> Vec<Send> {
             map.sort_by_key(|(k, _)| *k);
             let st = d.send_states.iter().find(|s| s.endpoint == e.id_internal);
             let name = match st {
-                Some(s) if !s.name.is_empty() => s.name.clone(),
-                _ if !e.user_label.is_empty() => e.user_label.clone(),
+                Some(s) if !is_blank(&s.name) => s.name.clone(),
+                _ if !is_blank(&e.user_label) => e.user_label.clone(),
                 _ => format!("Send {}", e.id_internal),
             };
             Send {
@@ -1158,7 +1158,7 @@ pub fn dante_found(devices: &[Device]) -> Vec<Dante> {
                 continue;
             }
             match out.iter_mut().find(|x| x.host == host) {
-                Some(x) if x.name.is_empty() => x.name = f.name.clone(),
+                Some(x) if is_blank(&x.name) => x.name = f.name.clone(),
                 Some(_) => {}
                 None => out.push(Dante {
                     id: dante_key(&host),

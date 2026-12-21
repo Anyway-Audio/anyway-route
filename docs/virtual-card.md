@@ -42,6 +42,24 @@ and `node.nick` the same; here for an engine named "studio"):
   with the card there first, an ordinary sink and source come and become the defaults; the
   card chosen by hand becomes the default, and the ordinary ones chosen back do too.
 
+- **Unity gain, both ways.** Both nodes are at 100 % (1.0, 0 dB) each time they are made, as
+  a sound card's digital path is: what a program plays into "to network" is sent as it is,
+  and "from network" records what came in as it came. They carry `state.restore-props =
+  false`, the node property WirePlumber 0.5 reads (`node/state-stream.lua`) to neither give a
+  node the volume it remembers for it or its default one, nor remember a new one; PipeWire's
+  own volume for a new node is 1.0. Before this, WirePlumber gave the "to network" sink the
+  volume it had remembered for it (keyed `Audio/Sink:media.name:anyway-route` in its
+  `stream-properties` state): on one laptop 40 % (-23.88 dB), and a -20 dBFS tone was sent at
+  -43.88 dBFS. A person may still turn either node down in the sound settings (or with
+  `wpctl set-volume`); it stays there while the node is there, and is at 100 % again when the
+  node is made again (the engine restarted, a count changed, PipeWire restarted). Setting the
+  volume from the engine once the node is in the graph does not do instead: WirePlumber sets
+  its remembered one after that. No WirePlumber rule is needed or shipped. The speakers'
+  capture side (below) carries the same property. Checked on a private PipeWire 1.6 with
+  WirePlumber 0.5.19 by `scripts/test-pipewire-card.sh`, whose WirePlumber is made to remember
+  40 % for both nodes and the speakers' capture side: all three are at 1.0; one turned to 0.5
+  stays at 0.5, and is at 1.0 when made again. (Checked are the nodes' `channelVolumes` and
+  `softVolumes`, not a level on the wire.) WirePlumber 0.4 (Debian 12) is not checked.
 - **Format.** 32-bit float at 48 kHz, asking for a cycle of 256 frames (asked, not forced).
   Two channels are front left and right, one is mono, more are AUX0, AUX1 and so on.
   PipeWire converts to and from the rate of the graph.
@@ -60,7 +78,10 @@ and `node.nick` the same; here for an engine named "studio"):
   source, at first or when the node goes, so it cannot play a microphone. Its playing side,
   `anyway_route.speakers` ("Anyway Route (studio): network to speakers"), is a stream WirePlumber
   links to the default sink, as it links any program's; moved to another output in the sound
-  settings, it stays there. The engine renders once and the loopback copies it, so the outputs
+  settings, it stays there. Its capture side is at unity gain as the card's nodes are
+  (`state.restore-props = false`); its playing side's volume is a person's, as any program's
+  is: WirePlumber gives it its default for streams (100 % unless changed in its settings,
+  `node.stream.default-playback-volume`) the first time and remembers what a person sets. The engine renders once and the loopback copies it, so the outputs
   are not played twice and programs recording them are not affected. It goes and comes with the
   outputs node (a count changed, PipeWire restarting), and is taken down first.
   `anyway-route run --no-speakers` (not saved: in `service.env` for the service) leaves it out;
