@@ -311,6 +311,7 @@ dependencies = [
  "anyway-route",
  "anyway-stream",
  "anyway-stream-audio",
+ "if-addrs 0.16.0",
  "tokio",
  "uniffi",
 ]

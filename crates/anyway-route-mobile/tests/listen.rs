@@ -18,7 +18,10 @@ use std::time::{Duration, Instant};
 use anyway_route::core::view::streams::key_of;
 use anyway_route::discover;
 use anyway_route::sink::TestSink;
-use anyway_route_mobile::listen::{Listener, HISTORY_FILE, STATS_FILE, STATS_HEADER};
+use anyway_route_mobile::listen::{
+    Listener, HISTORY_FILE, NOT_HEARD_AFTER, STATS_FILE, STATS_HEADER,
+};
+use anyway_route_mobile::ListenStats;
 use anyway_route_mobile::{CoreConfig, CoreError, MobileCore, Options};
 use anyway_stream::clock::ClockModel;
 use anyway_stream::net;
@@ -150,13 +153,18 @@ impl Card {
     }
 }
 
-fn heard(levels: [f64; 2]) {
+/// The tone heard on both outputs, at its level, within [`PATIENCE`]: each 200 ms rendered is
+/// looked at in turn (a slow machine may render its first blocks at once, before the stream's
+/// packets are in, which is silence and not what the test is about).
+fn heard(card: &mut Card) {
+    let near = |l: &f64| (l - LEVEL_DB).abs() < 1.0;
+    let began = Instant::now();
+    let mut levels = card.levels();
+    while !levels.iter().all(near) && began.elapsed() < PATIENCE {
+        levels = card.levels();
+    }
     for (i, l) in levels.iter().enumerate() {
-        assert!(
-            (l - LEVEL_DB).abs() < 1.0,
-            "output {} at {l:.2} dBFS",
-            i + 1
-        );
+        assert!(near(l), "output {} at {l:.2} dBFS", i + 1);
     }
 }
 
@@ -220,6 +228,7 @@ fn a_stream_announced_is_listed_played_counted_exported_and_stopped() {
                 interface: Some(interface),
                 audio: Arc::new(move || Ok(Box::new(sink.clone()) as _)),
                 sap: true,
+                pair_loopback: false,
             },
         )
     };
@@ -241,7 +250,7 @@ fn a_stream_announced_is_listed_played_counted_exported_and_stopped() {
     card.until("receiving", || {
         core.stats().is_some_and(|s| s.state == "playing")
     });
-    heard(card.levels());
+    heard(&mut card);
     let s = core.stats().unwrap();
     assert!(s.received > 0);
     assert!(s.delay_ms.is_finite(), "{s:?}");
@@ -267,7 +276,7 @@ fn a_stream_announced_is_listed_played_counted_exported_and_stopped() {
     card.until("receiving again", || {
         core.stats().is_some_and(|s| s.state == "playing")
     });
-    heard(card.levels());
+    heard(&mut card);
 
     // The audio session goes down and comes back.
     core.set_audio_active(false);
@@ -279,7 +288,7 @@ fn a_stream_announced_is_listed_played_counted_exported_and_stopped() {
     card.until("receiving after the interruption", || {
         core.stats().is_some_and(|s| s.state == "playing")
     });
-    heard(card.levels());
+    heard(&mut card);
 
     // The counts once a second, and the history.
     let began = Instant::now();
@@ -316,7 +325,7 @@ fn listening_to_a_stream_that_names_ptp_opens_no_ptp_socket() {
     let opened = sink.clone();
     let listener = Listener::new(
         dir.0.clone(),
-        interface,
+        Arc::new(move || interface),
         Arc::new(move || Ok(Box::new(opened.clone()) as _)),
         Arc::new(|| {}),
     );
@@ -333,7 +342,6 @@ fn listening_to_a_stream_that_names_ptp_opens_no_ptp_socket() {
         grandmaster: ClockIdentity([0x02, 0, 0, 0xff, 0xfe, 0, 0, 1]),
         domain: 123,
     };
-    let before = udp_ports();
     listener.listen(&key_of(&stream), &stream, &[1]).unwrap();
     let mut card = Card::new(&sink);
     let mut held = Vec::new();
@@ -341,7 +349,7 @@ fn listening_to_a_stream_that_names_ptp_opens_no_ptp_socket() {
         held.extend(udp_ports().into_iter().filter(|p| *p == 319 || *p == 320));
         listener.stats().is_some_and(|s| s.state == "playing")
     });
-    heard(card.levels());
+    heard(&mut card);
     let began = Instant::now();
     while began.elapsed() < Duration::from_secs(1) {
         held.extend(udp_ports().into_iter().filter(|p| *p == 319 || *p == 320));
@@ -352,8 +360,13 @@ fn listening_to_a_stream_that_names_ptp_opens_no_ptp_socket() {
         "PTP sockets held while listening: {held:?}"
     );
     if cfg!(target_os = "linux") {
-        // The listen did open sockets (the stream's), so the look sees them.
-        assert!(udp_ports().len() > before.len());
+        // The listen did open its socket (the stream's port), so the look sees it.
+        assert!(
+            udp_ports().contains(&stream.port),
+            "the stream's port {} is not among {:?}",
+            stream.port,
+            udp_ports()
+        );
     }
     let history = std::fs::read_to_string(dir.0.join(HISTORY_FILE)).unwrap_or_default();
     assert!(
@@ -362,4 +375,85 @@ fn listening_to_a_stream_that_names_ptp_opens_no_ptp_socket() {
     );
     listener.stop();
     drop(sender);
+}
+
+/// A stream sent to the phone's own address (as an engine's unicast relay will send it: the
+/// description's c= is the phone's address, not a group) is received on the port it names and
+/// played, with no group joined.
+#[test]
+fn a_stream_sent_to_the_phones_own_address_is_played() {
+    let interface = Ipv4Addr::LOCALHOST;
+    let dir = Folder::new("unicast");
+    let sink = TestSink::new(2, RATE);
+    let opened = sink.clone();
+    let listener = Listener::new(
+        dir.0.clone(),
+        Arc::new(move || interface),
+        Arc::new(move || Ok(Box::new(opened.clone()) as _)),
+        Arc::new(|| {}),
+    );
+    let sender = Sender::start(interface, "Phone unicast test", interface, 5147);
+    assert!(!sender.stream.destination.is_multicast());
+    listener
+        .listen(&key_of(&sender.stream), &sender.stream, &[1])
+        .unwrap();
+    let mut card = Card::new(&sink);
+    card.until("receiving", || {
+        listener.stats().is_some_and(|s| s.state == "playing")
+    });
+    heard(&mut card);
+    // A phone is on Wi-Fi, whose stalls the first 60 ms of the receiver's own allowance did
+    // not cover: it starts 250 ms behind, beyond the sound output's own delay.
+    let delay = listener.stats().unwrap().delay_ms;
+    assert!(delay >= 250.0, "started {delay} ms behind");
+    std::thread::sleep(NOT_HEARD_AFTER);
+    assert!(
+        !listener.stats().unwrap().unheard,
+        "a stream playing is heard"
+    );
+    listener.stop();
+    drop(sender);
+}
+
+/// A stream nothing arrives from, listened to on `group`: what the listener says once
+/// [`NOT_HEARD_AFTER`] has passed (and that it says nothing of the kind before).
+fn unheard_on(name: &str, group: Ipv4Addr, port: u16) -> ListenStats {
+    let interface = Ipv4Addr::LOCALHOST;
+    let dir = Folder::new(name);
+    let sink = TestSink::new(2, RATE);
+    let opened = sink.clone();
+    let listener = Listener::new(
+        dir.0.clone(),
+        Arc::new(move || interface),
+        Arc::new(move || Ok(Box::new(opened.clone()) as _)),
+        Arc::new(|| {}),
+    );
+    // Its description, with nothing sent: the sender is gone before the listening starts.
+    let stream = Sender::start(interface, name, group, port).stream.clone();
+    listener.listen(&key_of(&stream), &stream, &[1]).unwrap();
+    assert!(!listener.stats().unwrap().unheard, "not said at once");
+    std::thread::sleep(NOT_HEARD_AFTER + Duration::from_millis(1_500));
+    let s = listener.stats().unwrap();
+    listener.stop();
+    s
+}
+
+/// On a Wi-Fi that keeps multicast from the phone (or before the multicast entitlement), a
+/// multicast stream is said plainly not to be heard here, rather than playing silence.
+#[test]
+fn a_multicast_stream_nothing_arrives_from_is_said_not_to_be_heard_on_this_network() {
+    let s = unheard_on("Unheard multicast", Ipv4Addr::new(239, 69, 77, 1), 5151);
+    assert!(s.unheard);
+    assert_eq!(s.received, 0);
+    assert_eq!(
+        s.state,
+        "not heard: this Wi-Fi does not pass multicast to the phone"
+    );
+}
+
+#[test]
+fn a_unicast_stream_nothing_arrives_from_is_said_not_to_be_heard() {
+    let s = unheard_on("Unheard unicast", Ipv4Addr::LOCALHOST, 5153);
+    assert!(s.unheard);
+    assert_eq!(s.state, "not heard: nothing has arrived from the stream");
 }

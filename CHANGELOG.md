@@ -130,6 +130,46 @@ listed at its end.
   found (SAP only, and every engine's StreamsSeen), and listening to one stream on the phone's
   sound output, packet-timed with no PTP (`PtpPolicy::Never`, below). See
   crates/anyway-route-mobile/README.md.
+- **The phone hears an Anyway engine's stream on a Wi-Fi that keeps multicast off the air**:
+  it asks that engine for a send of the same inputs to the phone's own address (an AES70 send to
+  a phone, for the life of the phone's session), plays it from the description the engine
+  gives, and ends it when the listening stops. Any other stream (a Dante device's) is heard by
+  multicast; nothing heard after 4 s is said, with the likely reason. An engine that does not
+  make sends to a phone is not left holding one: what it made instead is deleted at once.
+  While the phone listens, a send the engine no longer holds (the phone's session closed and
+  opened again) is asked for again, waiting from 1 s up to 30 s while asking fails.
+- **Listening on the phone starts 250 ms behind the stream** (`START_ALLOWANCE_MS`), beyond
+  the sound output's own delay, and still rises on Wi-Fi stalls. Measured on an iPhone on Wi-Fi
+  with an engine's send to the phone, over 2.5 minutes: 1000 packets a second, 0.15 % lost, none
+  late or out of order; with the receiver's own 60 ms it started 116 ms behind, and three stalls
+  of 123 to 233 ms were heard as gaps (0.26 s in all) before the offset rose to about 350 ms.
+- **The phone's stream list shows only what can be listened to now.** A send of an engine that
+  no longer answers, and a stream the engines see from such an engine, is shown "not sent now"
+  and goes from the list after 30 s (`GONE_AFTER`); it is not kept for the next start. A send
+  switched off reads "off" and cannot be played. A send to a phone (unicast, made for one
+  listener) is not listed. A stream that is not heard is said to be "not being sent" when the
+  phone knows it is not, and the Wi-Fi is blamed only for one that is.
+- **The phone app no longer freezes on quick taps.** Listening starts and stops off the main
+  thread, one at a time: a pick shows "starting…" at once, and one made while another is still
+  starting replaces it and cuts it short (`MobileCore::interrupt`: the wait for an engine's
+  send to the phone ends within a poll, and the send it was being given is deleted). A routing
+  change waits for the engine off the main thread too, shown as "applying…".
+- **The phone's search looks only where it should.** It tries the rest of the phone's own
+  subnet (its netmask, never wider than a /24), and only from Wi-Fi or a wired adapter with a
+  private (RFC 1918) address: never on the cellular link, a carrier's or a public network.
+  Where the phone is is read again at each search, listen and send asked for, so a change of
+  network is followed without a restart. A send to the phone that does not open in time is
+  deleted and asked for again (it no longer ends the listening's keeping), and a new listen
+  ends the keeping of the last before it stops it.
+- **Pairing codes** may not point the phone at itself (loopback), nor at an IPv6 link-local
+  address with no scope id; a name is cut to 64 characters (`MOST_NAME`).
+- **The phone's files are written off the screens' paths**: the stream list's file on a thread
+  of its own, the devices reached after the lock the screens read through is let go. Its state
+  folder is kept out of iCloud and computer backups.
+- **The app's signing team is not kept in git**: `apps/ios/Signing.xcconfig` (from
+  `Signing.xcconfig.example`), included by `Base.xcconfig`; without it the app builds for the
+  Simulator only. New dependency of `anyway-route-mobile`: `if-addrs` (already built, through
+  Anyway Stream), for the netmasks.
 - **The routing model's presentation rules are shared** (`anyway-route-core`'s `view`), so the
   phone, the desktop and the routing page follow one copy: a name is shown whole, or as
   "(no name)" when blank, and a blank name is passed over wherever a name falls back (a

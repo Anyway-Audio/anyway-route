@@ -119,6 +119,12 @@ pub struct StreamRow {
     /// "L24 48 kHz" and the like ("" when not known).
     pub format: String,
     pub channels: u16,
+    /// Not to be listened to: from the list kept from the last run (not seen since the core
+    /// started: no engine read yet and nothing heard by SAP), or no longer sent (its engine no
+    /// longer answers). One no longer sent goes from the list after a while.
+    pub stale: bool,
+    /// The send of an engine that answers, switched off: shown as off, not to be listened to.
+    pub off: bool,
 }
 
 /// The channels listened to, 1-based: one, played in both outputs (dual mono), or two (left,
@@ -174,6 +180,9 @@ pub struct ListenStats {
     /// The subscription's state in the routing page's words ("playing", "the stream is not seen
     /// on the network" and the rest); "starting" before the engine has said.
     pub state: String,
+    /// Nothing has arrived since the listening began, [`crate::listen::NOT_HEARD_AFTER`] or
+    /// more ago; `state` then says why it may be (`"not heard: …"`).
+    pub unheard: bool,
     pub received: u64,
     pub lost: u64,
     pub late: u64,

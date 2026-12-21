@@ -74,6 +74,8 @@ struct Inner {
     /// One write at a time per device.
     writing: BTreeMap<String, Arc<tokio::sync::Mutex<()>>>,
     tasks: BTreeMap<String, tokio::task::JoinHandle<()>>,
+    /// The devices reached, kept for the next start; None: not kept.
+    known: Option<crate::known::Known>,
 }
 
 /// The mirrors of every device the phone knows.
@@ -105,6 +107,22 @@ impl Control {
             rt,
             changed,
         }
+    }
+
+    /// As [`Control::new`], keeping each device reached in `known`, and mirroring at once every
+    /// device it holds from before.
+    pub fn remembering(
+        rt: Handle,
+        changed: Arc<dyn Fn() + Send + Sync>,
+        known: crate::known::Known,
+    ) -> Control {
+        let ids = known.ids().to_vec();
+        let control = Control::new(rt, changed);
+        lock(&control.inner).known = Some(known);
+        for id in ids {
+            control.add(id, String::new());
+        }
+        control
     }
 
     /// Every device's mirror, as it stands.
@@ -297,6 +315,47 @@ impl Control {
     }
 }
 
+impl Control {
+    /// Asks engine `id` for `endpoint` (a send to the phone, see [`crate::phone_send`]); the
+    /// endpoint as the engine made it.
+    pub fn ask_send(
+        &self,
+        id: &str,
+        endpoint: anyway_control_client::model::OcaMediaStreamEndpoint,
+    ) -> Result<anyway_control_client::model::OcaMediaStreamEndpoint, CoreError> {
+        let (client, writing) = self.engine(id)?;
+        self.block(async move {
+            let _turn = writing.lock().await;
+            let app: OcaMediaTransportApplicationProxy<Client> = client.object(objects::STREAMS);
+            app.add_endpoint(endpoint, OcaMediaStreamEndpointState::Running)
+                .await
+                .map_err(refusal)
+        })
+    }
+
+    /// Engine `id`'s endpoint `endpoint`'s adaptation data, read now.
+    pub fn adaptation_of(&self, id: &str, endpoint: u32) -> Result<Vec<u8>, CoreError> {
+        let (client, _) = self.engine(id)?;
+        self.block(async move {
+            let app: OcaMediaTransportApplicationProxy<Client> = client.object(objects::STREAMS);
+            app.get_endpoint(endpoint)
+                .await
+                .map(|e| e.adaptation_data)
+                .map_err(refusal)
+        })
+    }
+
+    /// Deletes engine `id`'s endpoint `endpoint` (a send to the phone ending).
+    pub fn delete_endpoint(&self, id: &str, endpoint: u32) -> Result<(), CoreError> {
+        let (client, writing) = self.engine(id)?;
+        self.block(async move {
+            let _turn = writing.lock().await;
+            let app: OcaMediaTransportApplicationProxy<Client> = client.object(objects::STREAMS);
+            app.delete_endpoint(endpoint).await.map_err(refusal)
+        })
+    }
+}
+
 /// Clears a write's stale mark if the write is dropped before it does (see [`Control::write`]),
 /// and reads the engine's endpoints again in the background.
 struct Settle {
@@ -337,6 +396,18 @@ pub fn refusal(e: Error) -> CoreError {
 }
 
 // ---------------------------------------------------------------------
+/// True when `id` (`host:port`) answers over OCP.1 as an Anyway engine within `wait` (to
+/// connect, and again to answer): what pairing checks before it mirrors an address a code gave.
+pub async fn answers_as_engine(id: &str, wait: Duration) -> bool {
+    let Ok(Ok(client)) = tokio::time::timeout(wait, connect_tcp(id.to_string(), limits())).await
+    else {
+        return false;
+    };
+    let role = tokio::time::timeout(wait, client.call(generic::role_of(objects::ENGINE))).await;
+    client.close();
+    matches!(role, Ok(Ok(r)) if r == roles::ENGINE)
+}
+
 // One device's task.
 
 fn limits() -> Limits {
@@ -431,6 +502,11 @@ async fn session(control: &Control, id: &str, client: &Client) -> bool {
         d.engine = Some(engine);
         d.reachable = true;
     });
+    // Written after the lock is let go: the screens' reads wait on it.
+    let note = lock(&control.inner).known.as_mut().and_then(|k| k.note(id));
+    if let Some(note) = note {
+        note.write();
+    }
     let mut hearing = !forwarders.is_empty();
     let mut poll = tokio::time::interval(POLL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

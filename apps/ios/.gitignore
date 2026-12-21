@@ -1,0 +1,7 @@
+*.xcodeproj
+build/
+AnywayAudio/Core/*.xcframework/
+AnywayAudio/Core/Generated/
+AnywayAudio/Info.plist
+# Your own signing team (see Signing.xcconfig.example).
+Signing.xcconfig
