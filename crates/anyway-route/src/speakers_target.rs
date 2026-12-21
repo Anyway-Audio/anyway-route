@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Chase Fiore
 
 //! Which sound output the virtual card's outputs are played to on Linux (the speakers
-//! passthrough of [`crate::pipewire_card`]): never a node of Route's own.
+//! passthrough of `pipewire_card`, Linux with feature `pipewire`): never a node of Route's own.
 //!
 //! The passthrough used to follow the system's default sink. When a person made the card's own
 //! "to network" sink (`anyway_route.inputs`) the default output, WirePlumber linked the

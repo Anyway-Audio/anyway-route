@@ -22,8 +22,8 @@ listed at its end.
   is undone. See `docs/virtual-card.md`. Checked by a new test on a private PipeWire and
   WirePlumber in CI.
 - The phone core: a send to the phone asked for again while listening, whose listen then
-  failed to start, is now ended (it was held by the engine with nothing playing it until the
-  next end). A stop (or an interrupt) landing between the ask for a send and the listen it is
+  failed to start, is now ended and the listening stopped (the send was held by the engine
+  with nothing playing it until the next end). A stop (or an interrupt) landing between the ask for a send and the listen it is
   for no longer leaves the listener playing: the listen, the stop and a re-start of the
   listening now take turns, each looking at the listening's generation in its turn.
 - **The phone app no longer reads as stopped for a moment while it listens.** When a send to

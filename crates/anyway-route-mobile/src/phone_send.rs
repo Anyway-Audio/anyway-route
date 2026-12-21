@@ -372,9 +372,12 @@ impl<E: Engines> Keeper<E> {
                         return;
                     }
                     again = ASK_AGAIN_FIRST;
-                    // Not started again: nothing plays, so the send is ended, not held.
+                    // Not started again: the listening is over (what it played is gone),
+                    // so the send is ended, not held with nothing playing it, and the
+                    // listener stopped.
                     if self.inner.listener.listen(stream, &info, channels).is_err() {
                         self.end();
+                        self.inner.listener.stop();
                         return;
                     }
                 }
@@ -721,10 +724,12 @@ mod tests {
 
     /// Stands in for the engines: one engine, "e", reached, holding no endpoint; each send
     /// asked for is made as endpoint 7, cast as `cast`, and never opens (with `opens`: opens
-    /// at once, to the address asked for). What is asked of it is kept, in order.
+    /// at once, to the address asked for, as a stream of two channels; of one once `narrow`).
+    /// What is asked of it is kept, in order.
     struct Fake {
         cast: OcaMediaStreamCastMode,
         opens: bool,
+        narrow: std::sync::atomic::AtomicBool,
         /// The address the last send was asked to.
         to: Mutex<Option<SocketAddrV4>>,
         calls: Mutex<Vec<String>>,
@@ -757,10 +762,15 @@ mod tests {
                 return Ok(Vec::new());
             };
             let (ip, port) = (to.ip(), to.port());
+            let wide = if self.narrow.load(Ordering::SeqCst) {
+                1
+            } else {
+                2
+            };
             Ok(format!(
                 "anyway-route-send 1\nname: Stage\ngroup: {to}\n\n\
                  v=0\r\no=- 1 0 IN IP4 {ip}\r\ns=Stage (phone {port})\r\nc=IN IP4 {ip}\r\n\
-                 t=0 0\r\nm=audio {port} RTP/AVP 98\r\na=rtpmap:98 L24/48000/2\r\n\
+                 t=0 0\r\nm=audio {port} RTP/AVP 98\r\na=rtpmap:98 L24/48000/{wide}\r\n\
                  a=ptime:1\r\na=ts-refclk:local\r\na=mediaclk:direct=0\r\n"
             )
             .into_bytes())
@@ -790,6 +800,7 @@ mod tests {
         let fake = Arc::new(Fake {
             cast,
             opens,
+            narrow: std::sync::atomic::AtomicBool::new(false),
             to: Mutex::new(None),
             calls: Mutex::new(Vec::new()),
         });
@@ -798,7 +809,6 @@ mod tests {
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
-        let _ = std::fs::remove_file(&dir);
         let sink = anyway_route::sink::TestSink::new(2, 48_000);
         let listener = Arc::new(Listener::new(
             dir.clone(),
@@ -822,14 +832,14 @@ mod tests {
         }
     }
 
-    /// Asks for a send of "Stage" and plays it, as `MobileCore::listen` does.
+    /// Asks for a send of "Stage" and plays its channel 2, as `MobileCore::listen` does.
     fn listen(k: &Keeper<Arc<Fake>>) -> Result<(), CoreError> {
         let generation = k.restart();
         let asked = k.ask("e", "Stage", &[1])?.expect("a send to the phone");
         k.play(
             "Stage".into(),
             &asked.info,
-            vec![1],
+            vec![2],
             Some(("e".into(), vec![1], &asked)),
             generation,
         )
@@ -843,9 +853,9 @@ mod tests {
         let (k, fake, dir) = keeper_in(OcaMediaStreamCastMode::Unicast, true, "again-fails");
         listen(&k).expect("plays");
         assert!(k.inner.listener.stats().is_some());
-        // The next listen cannot start: its state folder cannot be made.
-        std::fs::remove_dir_all(&dir).unwrap();
-        std::fs::write(&dir, b"not a folder").unwrap();
+        // The next listen cannot start: the send asked for again has one channel, and the
+        // listening plays channel 2.
+        fake.narrow.store(true, Ordering::SeqCst);
         // The engine's mirror lists no endpoint 7: it is asked for again, and let go of.
         until("the send asked for again is ended", || {
             fake.calls.lock().unwrap().iter().any(|c| c == "delete e 7")
@@ -858,7 +868,7 @@ mod tests {
         // Ended: not asked for again.
         std::thread::sleep(LOOK_EVERY + ASK_AGAIN_FIRST + Duration::from_millis(500));
         assert_eq!(fake.calls.lock().unwrap().len(), 3);
-        let _ = std::fs::remove_file(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// B-2026-12-21-d: a stop landing between the ask and the listen (a person stops while
