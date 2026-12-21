@@ -78,7 +78,7 @@ fn listable(ip: IpAddr) -> bool {
 /// The addresses a listener bound to `bound` is reached at: the address itself when it is
 /// one; for the unspecified IPv4 address every IPv4 address of `system`; for the unspecified
 /// IPv6 address every address of `system` (a dual-stack socket). Each at `bound`'s port, only
-/// the [listable](listable) ones, IPv4 first then IPv6, each in ascending order, none twice.
+/// the ones [`listable`] passes, IPv4 first then IPv6, each in ascending order, none twice.
 pub fn listener_addresses(bound: SocketAddr, system: &[IpAddr]) -> Vec<SocketAddr> {
     let ip = bound.ip();
     let mut ips: Vec<IpAddr> = if !ip.is_unspecified() {
