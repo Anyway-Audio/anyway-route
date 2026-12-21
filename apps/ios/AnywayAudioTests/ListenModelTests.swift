@@ -21,6 +21,8 @@ final class RefusingCore: RouteCore, @unchecked Sendable {
     func exportFiles() throws(CoreError) -> [URL] { [] }
     func setAudioActive(_ active: Bool) {}
     func setObserver(_ observer: CoreObserver?) {}
+    func search() {}
+    func isSearching() -> Bool { false }
 }
 
 @MainActor
@@ -89,5 +91,15 @@ struct ListenModelTests {
         #expect(StatsFormat.count(1234567) == "1,234,567")
         #expect(StatsFormat.ppm(-3.25) == "\u{2212}3.3 ppm")
         #expect(StatsFormat.ppm(0) == "0.0 ppm")
+    }
+
+    /// A stream from the list kept from the last run is not tried until it is seen again.
+    @Test func aStaleStreamIsNotListenedTo() {
+        let model = ListenModel(core: core)
+        let old = StreamRow(id: "s-old", name: "Old", origin: "", format: "", channels: 2, stale: true)
+        model.listen(old, channel: 1)
+        #expect(!core.calls.contains { $0.hasPrefix("listen") })
+        #expect(model.current == nil)
+        #expect(model.lastProblem == "Old has not been seen since the app started")
     }
 }

@@ -86,6 +86,12 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         lock.withLock { calls.append("addAddress \(host) \(port)") }
     }
 
+    func search() {
+        lock.withLock { calls.append("search") }
+    }
+
+    func isSearching() -> Bool { false }
+
     func streams() -> [StreamRow] { streamRows }
 
     func listen(stream: String, channels: [UInt16]) throws(CoreError) {

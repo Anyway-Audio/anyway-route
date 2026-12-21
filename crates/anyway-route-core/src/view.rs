@@ -137,6 +137,8 @@ pub struct StreamRow {
     /// "L24 48 kHz" and the like ("" when not known).
     pub format: String,
     pub channels: u16,
+    /// From a list kept from before: not seen since the controller started.
+    pub stale: bool,
 }
 
 // ---------------------------------------------------------------------

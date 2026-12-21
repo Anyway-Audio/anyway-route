@@ -499,3 +499,73 @@ fn a_device_that_refuses_subscriptions_stays_on_one_connection() {
     }
     assert_eq!(device.connections.load(Ordering::Relaxed), 1);
 }
+
+/// An engine the phone reached is remembered in its state: the next start mirrors it again
+/// with no address given, and an address never reached is not remembered.
+#[test]
+fn an_engine_reached_once_is_mirrored_again_at_the_next_start() {
+    let dir = Folder::new("known");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let id = face.id();
+    {
+        let core = phone(&dir);
+        core.add_address("127.0.0.1".into(), face.port);
+        // A documentation address: never reached.
+        core.add_address("192.0.2.1".into(), 65000);
+        until("the engine is read", || {
+            core.devices().iter().any(|r| r.id == id && r.reachable)
+        });
+    }
+    let core = phone(&dir);
+    until("the engine is mirrored again", || {
+        core.devices().iter().any(|r| r.id == id && r.reachable)
+    });
+    assert!(
+        !core.devices().iter().any(|r| r.id == "192.0.2.1:65000"),
+        "an address never reached is not remembered"
+    );
+}
+
+/// With no Bonjour, the phone finds an engine by trying addresses one by one.
+#[test]
+fn an_engine_is_found_by_trying_addresses() {
+    let dir = Folder::new("sweep");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let id = face.id();
+    let core = phone(&dir);
+    core.sweep_hosts(
+        vec![Ipv4Addr::new(192, 0, 2, 1), Ipv4Addr::LOCALHOST],
+        face.port,
+    );
+    until("the engine is found and read", || {
+        core.devices().iter().any(|r| r.id == id && r.reachable)
+    });
+    assert!(
+        !core.devices().iter().any(|r| r.id.starts_with("192.0.2.1")),
+        "an address with nothing there is not added"
+    );
+}
+
+/// The streams last listed are kept for the next start, shown as stale until an engine is read
+/// again (the phone may start where none answers yet).
+#[test]
+fn the_last_streams_are_listed_stale_at_the_next_start() {
+    let dir = Folder::new("stale");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    {
+        let core = phone(&dir);
+        core.add_address("127.0.0.1".into(), face.port);
+        until("the engine's stream is listed", || {
+            core.streams().iter().any(|s| s.name == "Desk" && !s.stale)
+        });
+    }
+    face.gone();
+    let core = phone(&dir);
+    let rows = core.streams();
+    let desk = rows
+        .iter()
+        .find(|s| s.name == "Desk")
+        .expect("kept from before");
+    assert!(desk.stale);
+    assert_eq!(desk.channels, 2);
+}

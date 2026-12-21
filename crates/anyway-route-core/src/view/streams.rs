@@ -55,6 +55,7 @@ pub fn rows(devices: &[Device], heard: &BTreeMap<String, StreamInfo>) -> Vec<Str
                     None => format_of(&s.encoding, s.sample_rate),
                 },
                 channels: s.channels.or(sap.map(|x| x.channels)).unwrap_or_default(),
+                stale: false,
             }
         })
         .collect();
@@ -68,6 +69,7 @@ pub fn rows(devices: &[Device], heard: &BTreeMap<String, StreamInfo>) -> Vec<Str
             origin: s.origin.to_string(),
             format: format_of(s.encoding.name(), s.sample_rate),
             channels: s.channels,
+            stale: false,
         })
         .collect();
     only_sap

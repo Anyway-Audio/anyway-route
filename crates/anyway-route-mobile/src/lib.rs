@@ -17,7 +17,10 @@ uniffi::setup_scaffolding!();
 
 pub mod api;
 pub mod control;
+pub mod known;
 pub mod listen;
+pub mod search;
+pub mod stream_cache;
 pub mod streams;
 
 use std::net::Ipv4Addr;
@@ -216,6 +219,13 @@ pub struct MobileCore {
     control: control::Control,
     runtime: Option<tokio::runtime::Runtime>,
     coalescer: Coalescer,
+    /// The phone's address, whose /24 a search tries.
+    interface: Ipv4Addr,
+    /// A search is under way (one at a time).
+    searching: Arc<std::sync::atomic::AtomicBool>,
+    /// The streams listed last.
+    stream_cache: stream_cache::StreamCache,
+    changed: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl MobileCore {
@@ -233,23 +243,41 @@ impl MobileCore {
             .interface
             .or_else(|| chosen_interface(config.interface.as_deref()))
             .unwrap_or_else(phone_interface);
-        let control = control::Control::new(runtime.handle().clone(), changed.clone());
+        let state_dir = PathBuf::from(&config.state_dir);
+        // What the core keeps there is written as it goes: the directory must be there.
+        let _ = std::fs::create_dir_all(&state_dir);
+        let stream_cache = stream_cache::StreamCache::load(state_dir.join(stream_cache::FILE));
+        let control = control::Control::remembering(
+            runtime.handle().clone(),
+            changed.clone(),
+            known::Known::load(state_dir.join(known::FILE)),
+        );
         let sap = options
             .sap
             .then(|| streams::Sap::start(interface, changed.clone()));
-        let listener = listen::Listener::new(
-            PathBuf::from(config.state_dir),
-            interface,
-            options.audio,
-            changed,
-        );
+        let listener = listen::Listener::new(state_dir, interface, options.audio, changed.clone());
         Arc::new(MobileCore {
             listener,
             sap,
             control,
             runtime: Some(runtime),
             coalescer,
+            interface,
+            searching: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            changed,
+            stream_cache,
         })
+    }
+
+    /// Tries each of `hosts` on `port` and mirrors what answers (a search's sweep, for tests).
+    #[doc(hidden)]
+    pub fn sweep_hosts(&self, hosts: Vec<Ipv4Addr>, port: u16) {
+        let control = self.control.clone();
+        if let Some(rt) = &self.runtime {
+            rt.spawn(search::sweep(hosts, port, move |h| {
+                control.add_address(&h.to_string(), port);
+            }));
+        }
     }
 
     fn heard(&self) -> std::collections::BTreeMap<String, anyway_stream::proto::sdp::StreamInfo> {
@@ -303,9 +331,21 @@ impl MobileCore {
         self.control.add_address(&host, port);
     }
 
-    /// Every stream: what the engines know, then what only SAP announces.
+    /// Every stream: what the engines know, then what only SAP announces. Until an engine
+    /// is read or SAP heard, the streams listed last run, each stale.
     pub fn streams(&self) -> Vec<StreamRow> {
-        view::streams::rows(&self.control.snapshot(), &self.heard())
+        let devices = self.control.snapshot();
+        let heard = self.heard();
+        let seen = !heard.is_empty()
+            || devices
+                .iter()
+                .any(|d| d.reachable && d.engine == Some(true));
+        if !seen {
+            return self.stream_cache.stale();
+        }
+        let rows = view::streams::rows(&devices, &heard);
+        self.stream_cache.keep(&rows);
+        rows
     }
 
     /// Plays `channels` of stream `stream`: one channel in both ears, two as left and right.
@@ -334,6 +374,41 @@ impl MobileCore {
     /// Who is told of changes; None: no one.
     pub fn set_observer(&self, observer: Option<Box<dyn CoreObserver>>) {
         self.coalescer.set(observer);
+    }
+
+    /// Looks for engines with no Bonjour: `anyway.local`, then every other address of the
+    /// phone's /24 on the AES70 port (see [`search`]). What answers is mirrored. Nothing when a
+    /// search is under way; the observer is told when it ends.
+    pub fn search(&self) {
+        use std::sync::atomic::Ordering;
+        let Some(rt) = &self.runtime else {
+            return;
+        };
+        if self.searching.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (control, searching, changed) = (
+            self.control.clone(),
+            self.searching.clone(),
+            self.changed.clone(),
+        );
+        let hosts = search::targets(self.interface);
+        (self.changed)();
+        rt.spawn(async move {
+            let port = control::DEFAULT_PORT;
+            for h in search::well_known(port).await {
+                control.add_address(&h.to_string(), port);
+            }
+            let into = control.clone();
+            search::sweep(hosts, port, move |h| into.add_address(&h.to_string(), port)).await;
+            searching.store(false, Ordering::SeqCst);
+            changed();
+        });
+    }
+
+    /// A search is under way.
+    pub fn is_searching(&self) -> bool {
+        self.searching.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The app's audio session is up (true) or down (an interruption).

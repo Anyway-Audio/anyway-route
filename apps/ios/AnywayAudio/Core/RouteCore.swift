@@ -83,14 +83,19 @@ struct StreamRow: Identifiable, Sendable, Equatable {
     let origin: String
     let format: String
     let channels: UInt16
+    /// From the list kept from the last run: not seen since the app started, so not yet
+    /// listened to.
+    let stale: Bool
 
-    init(id: String, name: String, displayName: String? = nil, origin: String, format: String, channels: UInt16) {
+    init(id: String, name: String, displayName: String? = nil, origin: String, format: String, channels: UInt16,
+         stale: Bool = false) {
         self.id = id
         self.name = name
         self.displayName = displayName ?? CoreRules.displayName(name)
         self.origin = origin
         self.format = format
         self.channels = channels
+        self.stale = stale
     }
 }
 
@@ -118,6 +123,10 @@ protocol RouteCore: AnyObject, Sendable {
     func setFeed(device: String, output: UInt16, option: FeedOption?) throws(CoreError)
     func setSendInput(device: String, send: UInt32, channel: UInt16, input: UInt16?) throws(CoreError)
     func addAddress(host: String, port: UInt16)
+    /// Looks for engines with no Bonjour (anyway.local, then the phone's subnet); nothing while
+    /// a search is under way. The observer is told as engines are found and when it ends.
+    func search()
+    func isSearching() -> Bool
     func streams() -> [StreamRow]
     /// One channel plays in both outputs (dual mono); two play left and right.
     func listen(stream: String, channels: [UInt16]) throws(CoreError)

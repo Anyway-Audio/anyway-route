@@ -22,7 +22,25 @@ final class DevicesModel {
 
     func refresh() {
         rows = core.devices()
+        searching = core.isSearching()
         revision += 1
+    }
+
+    /// A search for engines with no Bonjour is under way.
+    private(set) var searching = false
+
+    /// Looks for engines with no Bonjour (anyway.local, then the phone's subnet).
+    func search() {
+        core.search()
+        searching = core.isSearching()
+    }
+
+    /// Searches when no engine is reachable (a network that does not carry Bonjour to the
+    /// phone): the app calls it a few seconds after it starts.
+    func searchIfNothingReachable() {
+        // What the core holds now, not the rows last read.
+        guard !core.devices().contains(where: { $0.kind == .engine && $0.reachable }) else { return }
+        search()
     }
 
     func detail(_ id: String) -> DeviceDetail? {

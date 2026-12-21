@@ -13,7 +13,7 @@ struct StreamsView: View {
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(s.displayName).lineLimit(1).truncationMode(.middle)
-                        Text("\(s.origin) · \(s.format) · \(s.channels) ch")
+                        Text(s.stale ? "last seen before · \(s.channels) ch" : "\(s.origin) · \(s.format) · \(s.channels) ch")
                             .font(.caption).foregroundStyle(Style.quiet).lineLimit(1)
                     }
                     Spacer()
@@ -27,6 +27,7 @@ struct StreamsView: View {
                     } primaryAction: {
                         model.listen(s, channel: 1)
                     }
+                    .disabled(s.stale)
                 }
             }
             .listStyle(.plain)

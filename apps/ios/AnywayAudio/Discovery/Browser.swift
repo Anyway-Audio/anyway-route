@@ -17,6 +17,8 @@ final class Browser: @unchecked Sendable {
     /// Only touched on `queue`: which endpoints are being resolved, so each is resolved once at
     /// a time and only so many at once, whatever the network advertises.
     private var gate = ResolveGate(most: Browser.mostResolving)
+    /// Only touched on `queue`: the endpoint of each key pending or waiting.
+    private var endpoints: [String: NWEndpoint] = [:]
     static let mostResolving = 16
     /// A resolve still not ready after this is given up (the browser hands the endpoint on
     /// again with its next results).
@@ -64,6 +66,7 @@ final class Browser: @unchecked Sendable {
             resolving.forEach { $0.cancel() }
             resolving.removeAll()
             gate = ResolveGate(most: Browser.mostResolving)
+            endpoints.removeAll()
         }
     }
 
@@ -71,7 +74,12 @@ final class Browser: @unchecked Sendable {
     /// connection is closed as soon as it is ready (or fails).
     private func resolve(_ endpoint: NWEndpoint) {
         let key = "\(endpoint)"
-        guard gate.begin(key) else { return }
+        let now = gate.begin(key)
+        if now || gate.waiting.contains(key) { endpoints[key] = endpoint }
+        if now { open(endpoint, key) }
+    }
+
+    private func open(_ endpoint: NWEndpoint, _ key: String) {
         let parameters = NWParameters.tcp
         if let ip = parameters.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options {
             ip.version = .v4
@@ -106,7 +114,10 @@ final class Browser: @unchecked Sendable {
         guard resolving.contains(where: { $0 === connection }) else { return }
         connection.cancel()
         resolving.removeAll { $0 === connection }
-        gate.end(key)
+        endpoints[key] = nil
+        if let next = gate.end(key), let endpoint = endpoints[next] {
+            open(endpoint, next)
+        }
     }
 
     /// The dotted IPv4 address of `host`, without the interface Network adds (`%en0`).
@@ -118,18 +129,35 @@ final class Browser: @unchecked Sendable {
 }
 
 /// Which endpoints are being resolved: each one once at a time, and at most `most` at once.
+/// One past the bound waits its turn (first come, first served, at most [`mostWaiting`]), so
+/// a network advertising many services cannot keep a real one from being resolved for good.
 struct ResolveGate {
     let most: Int
+    static let mostWaiting = 256
     private(set) var pending: Set<String> = []
+    private(set) var waiting: [String] = []
 
     init(most: Int) { self.most = most }
 
-    /// True, and `key` is pending, when it is not pending already and there is room.
+    /// True, and `key` is pending, when it is not pending already and there is room; else
+    /// it waits its turn (once).
     mutating func begin(_ key: String) -> Bool {
-        guard !pending.contains(key), pending.count < most else { return false }
+        guard !pending.contains(key) else { return false }
+        guard pending.count < most else {
+            if !waiting.contains(key), waiting.count < ResolveGate.mostWaiting { waiting.append(key) }
+            return false
+        }
         pending.insert(key)
         return true
     }
 
-    mutating func end(_ key: String) { pending.remove(key) }
+    /// Lets `key` go; the next waiting, now pending, to be resolved by the caller.
+    @discardableResult
+    mutating func end(_ key: String) -> String? {
+        pending.remove(key)
+        guard pending.count < most, !waiting.isEmpty else { return nil }
+        let next = waiting.removeFirst()
+        pending.insert(next)
+        return next
+    }
 }

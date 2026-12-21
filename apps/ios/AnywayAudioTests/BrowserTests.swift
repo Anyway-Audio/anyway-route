@@ -23,6 +23,8 @@ final class RecordingCore: RouteCore, @unchecked Sendable {
         try inner.setSendInput(device: device, send: send, channel: channel, input: input)
     }
     func addAddress(host: String, port: UInt16) { lock.withLock { added.append((host, port)) } }
+    func search() { inner.search() }
+    func isSearching() -> Bool { inner.isSearching() }
     func streams() -> [StreamRow] { inner.streams() }
     func listen(stream: String, channels: [UInt16]) throws(CoreError) {
         try inner.listen(stream: stream, channels: channels)

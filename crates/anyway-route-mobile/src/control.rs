@@ -74,6 +74,8 @@ struct Inner {
     /// One write at a time per device.
     writing: BTreeMap<String, Arc<tokio::sync::Mutex<()>>>,
     tasks: BTreeMap<String, tokio::task::JoinHandle<()>>,
+    /// The devices reached, kept for the next start; None: not kept.
+    known: Option<crate::known::Known>,
 }
 
 /// The mirrors of every device the phone knows.
@@ -105,6 +107,22 @@ impl Control {
             rt,
             changed,
         }
+    }
+
+    /// As [`Control::new`], keeping each device reached in `known`, and mirroring at once every
+    /// device it holds from before.
+    pub fn remembering(
+        rt: Handle,
+        changed: Arc<dyn Fn() + Send + Sync>,
+        known: crate::known::Known,
+    ) -> Control {
+        let ids = known.ids().to_vec();
+        let control = Control::new(rt, changed);
+        lock(&control.inner).known = Some(known);
+        for id in ids {
+            control.add(id, String::new());
+        }
+        control
     }
 
     /// Every device's mirror, as it stands.
@@ -431,6 +449,9 @@ async fn session(control: &Control, id: &str, client: &Client) -> bool {
         d.engine = Some(engine);
         d.reachable = true;
     });
+    if let Some(k) = lock(&control.inner).known.as_mut() {
+        k.remember(id);
+    }
     let mut hearing = !forwarders.is_empty();
     let mut poll = tokio::time::interval(POLL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

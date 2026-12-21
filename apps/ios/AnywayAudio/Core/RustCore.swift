@@ -29,6 +29,10 @@ final class RustCore: RouteCore, @unchecked Sendable {
 
     func addAddress(host: String, port: UInt16) { core.addAddress(host: host, port: port) }
 
+    func search() { core.search() }
+
+    func isSearching() -> Bool { core.isSearching() }
+
     func streams() -> [StreamRow] { core.streams().map(StreamRow.init) }
 
     func listen(stream: String, channels: [UInt16]) throws(CoreError) {
@@ -127,7 +131,7 @@ private extension DeviceDetail {
 private extension StreamRow {
     init(_ s: AnywayRouteMobile.StreamRow) {
         self.init(id: s.id, name: s.name, displayName: s.displayName, origin: s.origin, format: s.format,
-                  channels: s.channels)
+                  channels: s.channels, stale: s.stale)
     }
 }
 

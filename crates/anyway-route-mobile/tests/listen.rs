@@ -363,3 +363,32 @@ fn listening_to_a_stream_that_names_ptp_opens_no_ptp_socket() {
     listener.stop();
     drop(sender);
 }
+
+/// A stream sent to the phone's own address (as an engine's unicast relay will send it: the
+/// description's c= is the phone's address, not a group) is received on the port it names and
+/// played, with no group joined.
+#[test]
+fn a_stream_sent_to_the_phones_own_address_is_played() {
+    let interface = Ipv4Addr::LOCALHOST;
+    let dir = Folder::new("unicast");
+    let sink = TestSink::new(2, RATE);
+    let opened = sink.clone();
+    let listener = Listener::new(
+        dir.0.clone(),
+        interface,
+        Arc::new(move || Ok(Box::new(opened.clone()) as _)),
+        Arc::new(|| {}),
+    );
+    let sender = Sender::start(interface, "Phone unicast test", interface, 5147);
+    assert!(!sender.stream.destination.is_multicast());
+    listener
+        .listen(&key_of(&sender.stream), &sender.stream, &[1])
+        .unwrap();
+    let mut card = Card::new(&sink);
+    card.until("receiving", || {
+        listener.stats().is_some_and(|s| s.state == "playing")
+    });
+    heard(card.levels());
+    listener.stop();
+    drop(sender);
+}

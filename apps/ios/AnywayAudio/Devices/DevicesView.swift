@@ -20,7 +20,19 @@ struct DevicesView: View {
             .listStyle(.plain)
             .navigationTitle("Devices")
             .toolbar {
+                if model.searching {
+                    ProgressView().accessibilityLabel("Searching")
+                } else {
+                    Button("Search the network", systemImage: "magnifyingglass") { model.search() }
+                }
                 Button("Add by address", systemImage: "plus") { adding = true }
+            }
+            .refreshable { model.search() }
+            .task {
+                // Bonjour first; with nothing reachable after a few seconds (a network that
+                // does not carry it to the phone), the phone looks itself.
+                try? await Task.sleep(for: .seconds(4))
+                model.searchIfNothingReachable()
             }
             .sheet(isPresented: $adding) { AddAddressView(model: model) }
             .navigationDestination(for: String.self) { id in
@@ -28,7 +40,7 @@ struct DevicesView: View {
             }
             .overlay {
                 if model.rows.isEmpty {
-                    Text("No devices yet").foregroundStyle(Style.quiet)
+                    Text(model.searching ? "Searching the network…" : "No devices yet").foregroundStyle(Style.quiet)
                 }
             }
         }

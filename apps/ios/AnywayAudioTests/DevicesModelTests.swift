@@ -79,4 +79,24 @@ struct DevicesModelTests {
         #expect(row.displayName == "(no name)")
         #expect(row.name == " ")
     }
+
+    /// With no Bonjour on the network, the phone looks for engines itself.
+    @Test func searchesWhenNoEngineIsReachable() {
+        let model = DevicesModel(core: core)
+        for r in core.devices() { core.setReachable(id: r.id, false) }
+        model.searchIfNothingReachable()
+        #expect(core.calls.last == "search")
+    }
+
+    @Test func doesNotSearchWhenAnEngineIsReachable() {
+        let model = DevicesModel(core: core)
+        model.searchIfNothingReachable()
+        #expect(!core.calls.contains("search"))
+    }
+
+    @Test func aSearchAskedIsMade() {
+        let model = DevicesModel(core: core)
+        model.search()
+        #expect(core.calls.last == "search")
+    }
 }
