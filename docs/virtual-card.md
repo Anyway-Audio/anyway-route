@@ -60,10 +60,14 @@ and `node.nick` the same; here for an engine named "studio"):
   (Debian 12) does not read that property (its `restore-stream.lua` compares it with Lua's
   `false`, and properties are strings): for it the nodes also say `device.routes = 1`, which
   its volume store passes over (it keeps only device nodes with no routes, whose volumes
-  nothing else keeps); nothing else reads that property of these nodes. The speakers'
+  nothing else keeps); WirePlumber 0.5's store passes them over the same way, as
+  `state.restore-props = false` already has it do, and PipeWire does not read it. The speakers'
   capture side (below) carries `state.restore-props = false` too; it is a stream, which
   WirePlumber 0.4 gives its remembered volume all the same, so the engine watches that
-  stream's volume and puts it back at 1.0 whenever it is not. Checked by
+  stream's volume and puts it back at 1.0 whenever it is not, on every version: a change a
+  person makes to "Anyway Route (studio): network to speakers input" in the sound settings
+  is undone at once (it is the card's own path to the speakers; how loud the speakers play
+  is the playing side's volume, "network to speakers", which is a person's). Checked by
   `scripts/test-pipewire-card.sh` on PipeWire 1.6.12 with WirePlumber 0.5.19 and on PipeWire
   0.3.65 with WirePlumber 0.4.13, whose WirePlumber is made to remember 40 % for both nodes
   and the speakers' capture side (in each version's own store): all three are at 1.0; one

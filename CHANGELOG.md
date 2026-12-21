@@ -16,7 +16,9 @@ listed at its end.
   - The speakers stream no longer links into the card's own sink for a moment when the
     sink it played to goes (WirePlumber 0.4 has no `node.dont-fallback`): it now also says
     `node.dont-reconnect`, so WirePlumber destroys it instead and the engine loads it again
-    for its next pick. A person's move of the stream to another output is now followed by
+    for its next pick (for one pick at most 3 times in a row, each within 10 s of the one
+    before; it says once when it stops, and tries again on the next change after that
+    quiet time, so take-downs far apart never stop the speakers). A person's move of the stream to another output is now followed by
     the engine (WirePlumber does not move such a stream), until that output goes or the
     default output changes.
   - The card is never made the default output or input on its own: its priority is now -2,

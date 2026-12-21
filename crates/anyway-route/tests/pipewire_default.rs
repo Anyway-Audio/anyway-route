@@ -456,6 +456,16 @@ impl LinkWatch {
     }
 }
 
+impl Drop for LinkWatch {
+    /// Never outlives the test (a panic before `seen`): a `pw-link -m` left running holds the
+    /// job's output open after PipeWire stops, and the job hangs.
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+        let _ = std::fs::remove_file(&self.1);
+    }
+}
+
 /// Waits until the speakers play to `sinks` (none: the stream links nowhere), then checks
 /// they still do a second later and nothing loops.
 fn speakers_stay_on(sinks: &[&str]) {

@@ -77,7 +77,7 @@ use crate::mixer_front::MixerFront;
 use crate::runner::SinkOpener;
 use crate::sink::Sink;
 use crate::source::{SendFeed, SoundSource, SourceOpener};
-use crate::speakers_target::SinkChoice;
+use crate::speakers_target::{Lost, Reloads, SinkChoice};
 
 /// The card's rate: PipeWire converts to and from the graph's.
 pub const RATE: u32 = 48_000;
@@ -198,8 +198,10 @@ const NO_SUSPEND: &str = "session.suspend-timeout-seconds";
 /// For WirePlumber 0.4, which reads no `state.restore-props = false` (its `restore-stream.lua`
 /// compares the property, a string, with Lua's `false`): its volume store keeps only device
 /// nodes with no `device.routes` (or 0), whose volumes it does not otherwise keep; a node
-/// that says it has routes is left alone, neither given a volume nor remembered. The card's
-/// nodes have no device, so nothing else reads it (WirePlumber 0.5 and PipeWire do not).
+/// that says it has routes is left alone, neither given a volume nor remembered.
+/// WirePlumber 0.5's `node/state-stream.lua` passes such nodes over the same way, which
+/// [`RESTORE_PROPS`] already does there. The card's nodes have no device, so no device-route
+/// handling reads it; PipeWire does not.
 const NO_RESTORE_04: &str = "device.routes";
 
 /// The node property that tells WirePlumber 0.5 (`node/state-stream.lua`) neither to give a
@@ -262,8 +264,9 @@ struct Speakers {
 /// `name`, to the sink named `target`: its first two outputs as left and right (its one as
 /// mono). The capture side takes only the card's outputs node, and is never moved to another
 /// source (not at first, not when the node goes); WirePlumber keeps no volume for it, so it
-/// copies at unity (WirePlumber 0.4 reads no `state.restore-props = false`: there the engine
-/// puts it back at unity itself, see [`Watch`]). The playing side goes only to `target`, never
+/// copies at unity (WirePlumber 0.4 reads no `state.restore-props = false`, so the engine
+/// puts it back at unity itself whenever it is not, see [`Watch`]: on every version, so a
+/// person's change to it in the sound settings is undone too; it is an internal path). The playing side goes only to `target`, never
 /// to the default output, which may be the card's own sink: `node.dont-fallback` (WirePlumber
 /// 0.5: it waits for `target`, `node.linger`, rather than destroying it) and
 /// `node.dont-reconnect` (WirePlumber 0.4 has no `node.dont-fallback`: without it, once
@@ -573,10 +576,6 @@ fn run(
     drop(stream);
 }
 
-/// How many times in a row the loopback is loaded again for one pick after PipeWire took it
-/// down on its own.
-const LOADS_AGAIN: u32 = 3;
-
 /// The name of the loopback's stream that records the outputs.
 const CAPTURE_NODE: &str = "anyway_route.speakers.capture";
 
@@ -660,9 +659,9 @@ struct Watch {
     /// The capture side is off unity gain (WirePlumber 0.4 gave it a volume it remembers):
     /// how many channels to put back at 1.0.
     capture_off: Option<usize>,
-    /// How many times in a row the loopback was loaded again for the same pick after
-    /// PipeWire took it down ([`LOADS_AGAIN`] at most).
-    again: u32,
+    /// How often the loopback was loaded again for the same pick after PipeWire took it
+    /// down ([`Reloads`]).
+    again: Reloads,
     /// The sink the loopback was loaded for, if any.
     playing_to: Option<String>,
     /// Whether the log has said there is no real sink (said once, until there is one).
@@ -683,7 +682,7 @@ impl Watch {
             undo: Vec::new(),
             capture: None,
             capture_off: None,
-            again: 0,
+            again: Reloads::default(),
             playing_to: None,
             told_none: false,
             broken: false,
@@ -694,7 +693,7 @@ impl Watch {
     /// node is in the graph and the first burst is read, loads the loopback again if the pick
     /// changed (or takes it down if there is none). A loopback PipeWire took down on its own
     /// (WirePlumber 0.4 destroys the playing side when it cannot link it) is loaded again for
-    /// the same pick, [`LOADS_AGAIN`] times in a row at most.
+    /// the same pick, [`Reloads::MOST`] times in a row at most (said once when it gives up).
     fn settle(&mut self, loopback: &Loopback, mainloop: &pw::main_loop::MainLoopRc) {
         if let (Some(channels), Some((_, node, _))) = (self.capture_off.take(), &self.capture) {
             match unity_pod(channels) {
@@ -717,13 +716,25 @@ impl Watch {
             return;
         }
         let want = self.choice.choose().map(str::to_string);
+        let now = std::time::Instant::now();
         if want == self.playing_to {
-            if want.is_none() || loopback.loaded() || self.again >= LOADS_AGAIN {
+            if want.is_none() || loopback.loaded() {
                 return;
             }
-            self.again += 1;
+            match self.again.lost(now) {
+                Lost::Load => {}
+                Lost::GiveUp => {
+                    eprintln!(
+                        "the card's outputs are not played to the speakers for now: PipeWire took the stream down {} times in a row (tried again on the next change, {} s from now at the soonest)",
+                        Reloads::MOST + 1,
+                        Reloads::QUIET.as_secs()
+                    );
+                    return;
+                }
+                Lost::Wait => return,
+            }
         } else {
-            self.again = 0;
+            self.again.fresh(now);
         }
         loopback.unload();
         self.playing_to = None;

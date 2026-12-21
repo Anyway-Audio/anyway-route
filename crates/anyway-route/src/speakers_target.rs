@@ -24,6 +24,7 @@
 //! that it is tested everywhere with fakes.
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 /// The prefix of every node name Route makes in PipeWire (`anyway_route.inputs`,
 /// `anyway_route.outputs`, `anyway_route.speakers`, ...).
@@ -200,9 +201,102 @@ impl SinkChoice {
     }
 }
 
+/// What to do when PipeWire took the loopback down on its own while its pick stands
+/// (WirePlumber 0.4 destroys a stream that says `node.dont-reconnect` when it cannot link it).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Lost {
+    /// Load it again.
+    Load,
+    /// Loaded again [`Reloads::MOST`] times, each soon after the one before: not again for
+    /// now; say so (once).
+    GiveUp,
+    /// Given up already: nothing.
+    Wait,
+}
+
+/// How often the loopback was loaded again for one pick: at most [`Reloads::MOST`] times in a
+/// row, a row being loads each within [`Reloads::QUIET`] of the one before. A loopback that
+/// stayed up that long starts a new row, so take-downs far apart (over the engine's life)
+/// never use the limit up; after giving up, the next look a quiet time later tries again.
+#[derive(Debug, Default)]
+pub struct Reloads {
+    count: u32,
+    last: Option<Instant>,
+    gave_up: bool,
+}
+
+impl Reloads {
+    /// The most loads again in a row.
+    pub const MOST: u32 = 3;
+    /// How long a loopback stays up for its row to end.
+    pub const QUIET: Duration = Duration::from_secs(10);
+
+    /// Loaded for a new pick at `now`: a new row.
+    pub fn fresh(&mut self, now: Instant) {
+        *self = Reloads {
+            count: 0,
+            last: Some(now),
+            gave_up: false,
+        };
+    }
+
+    /// Found taken down at `now`, its pick unchanged.
+    pub fn lost(&mut self, now: Instant) -> Lost {
+        let quiet = self
+            .last
+            .is_none_or(|l| now.saturating_duration_since(l) >= Self::QUIET);
+        if quiet {
+            self.count = 0;
+            self.gave_up = false;
+        }
+        if self.count < Self::MOST {
+            self.count += 1;
+            self.last = Some(now);
+            Lost::Load
+        } else if !self.gave_up {
+            self.gave_up = true;
+            Lost::GiveUp
+        } else {
+            Lost::Wait
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loads_again_are_limited_in_a_row_and_the_limit_resets_once_quiet() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut r = Reloads::default();
+        r.fresh(at(0));
+        // Taken down at once, again and again: three loads, then given up, said once.
+        assert_eq!(r.lost(at(100)), Lost::Load);
+        assert_eq!(r.lost(at(200)), Lost::Load);
+        assert_eq!(r.lost(at(300)), Lost::Load);
+        assert_eq!(r.lost(at(400)), Lost::GiveUp);
+        assert_eq!(r.lost(at(500)), Lost::Wait);
+        // A quiet time later it is tried again.
+        assert_eq!(r.lost(at(300 + 10_000)), Lost::Load);
+
+        // Take-downs far apart (the engine's life) never use the limit up.
+        let mut r = Reloads::default();
+        r.fresh(at(0));
+        for i in 1..=10 {
+            assert_eq!(r.lost(at(i * 60_000)), Lost::Load, "take-down {i}");
+        }
+
+        // A new pick starts a new row.
+        let mut r = Reloads::default();
+        for ms in [1, 2, 3] {
+            assert_eq!(r.lost(at(ms)), Lost::Load);
+        }
+        assert_eq!(r.lost(at(4)), Lost::GiveUp);
+        r.fresh(at(5));
+        assert_eq!(r.lost(at(6)), Lost::Load);
+    }
 
     const LAPTOP: &str = "alsa_output.laptop";
     const HDMI: &str = "alsa_output.hdmi";
