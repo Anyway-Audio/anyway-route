@@ -194,5 +194,11 @@ the service off: do step 1, then `systemctl --user daemon-reload && systemctl --
   (builds 11565199 and 11565200; Fedora chroots succeeded, EPEL 9 failed in COPR's set-up), so
   Fedora's chroots serve those builds, byte-identical to the tag's (no packaged file changed);
   the same tests against them passed (packaging/rpm/COPR.md, step 4).
+- The COPR builds of 0.1.0-alpha.6 (builds 11567910, `anyway-route`, and 11567911,
+  `anyway-route-desktop`), from the tag's webhook: Fedora 43, 44, 45 and ELN, and EPEL 9, on
+  x86_64 and aarch64, all succeeded. In clean containers (x86_64), `dnf copr enable
+  anyway-audio/anyway-route` then `dnf install anyway-route` installed `0.1.0~alpha.6-1.fc45`
+  on Fedora 45 and `0.1.0~alpha.6-1.el9` on AlmaLinux 9; on AlmaLinux 9 `anyway-route
+  --version` said `0.1.0-alpha.6`, and each package replaced the other (`--allowerasing`).
 - Not tested: a real Fedora desktop (the owner's switch, above, is the first), an upgrade from
   one package to the next, SELinux enforcing on a host.

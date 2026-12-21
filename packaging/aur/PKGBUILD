@@ -2,8 +2,8 @@
 # Written by packaging/aur/bump.sh in github.com/Anyway-Audio/anyway-route: change it there.
 
 pkgname=anyway-route-bin
-_upver=0.1.0-alpha.5
-pkgver=0.1.0alpha.5
+_upver=0.1.0-alpha.6
+pkgver=0.1.0alpha.6
 pkgrel=1
 pkgdesc='AES67 audio engine with a web routing page (prebuilt)'
 arch=('x86_64' 'aarch64')
@@ -14,10 +14,10 @@ provides=('anyway-route')
 conflicts=('anyway-route')
 options=('!strip' '!debug')
 install=anyway-route.install
-source_x86_64=("https://github.com/Anyway-Audio/anyway-route/releases/download/v0.1.0-alpha.5/anyway-route-${_upver}-x86_64-unknown-linux-gnu-pipewire.tar.gz")
-source_aarch64=("https://github.com/Anyway-Audio/anyway-route/releases/download/v0.1.0-alpha.5/anyway-route-${_upver}-aarch64-unknown-linux-gnu-pipewire.tar.gz")
-sha256sums_x86_64=('b01b6d54c0546209c8d8706ea3135efb273a32fb1ec1d2e5e5a8671a68fc3989')
-sha256sums_aarch64=('d93cc91f9a100cc8df75787848e0e63b96019bc9821faa3671ed0646bc3c413e')
+source_x86_64=("https://github.com/Anyway-Audio/anyway-route/releases/download/v0.1.0-alpha.6/anyway-route-${_upver}-x86_64-unknown-linux-gnu-pipewire.tar.gz")
+source_aarch64=("https://github.com/Anyway-Audio/anyway-route/releases/download/v0.1.0-alpha.6/anyway-route-${_upver}-aarch64-unknown-linux-gnu-pipewire.tar.gz")
+sha256sums_x86_64=('74fb247967047c9134101ab52b05edabc006e2d7e6bacec9cdf0fc7b40d9a567')
+sha256sums_aarch64=('5ca9da377289650c8a92d9f3385a4a516bb2c47527b03bf3acfa261a48979c1d')
 
 package() {
   cd "anyway-route-${_upver}-${CARCH}-unknown-linux-gnu-pipewire"
