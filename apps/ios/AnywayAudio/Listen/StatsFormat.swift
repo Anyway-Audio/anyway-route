@@ -20,6 +20,13 @@ enum StatsFormat {
         return abs(value) >= 10 ? "\(Int(value.rounded())) ms" : "\(oneDecimal(value)) ms"
     }
 
+    /// What to tell the person when the stream is not heard (the core's state, as a sentence);
+    /// nil while it is, or may yet be.
+    static func notice(_ s: ListenStats) -> String? {
+        guard s.unheard, let first = s.state.first else { return nil }
+        return first.uppercased() + s.state.dropFirst() + "."
+    }
+
     static func count(_ value: UInt64) -> String {
         value.formatted(.number.grouping(.automatic).locale(Locale(identifier: "en_US")))
     }

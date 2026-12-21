@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyway_route::core::core::{lock, Core, NewPatch, Shared};
 use anyway_route::core::patch::{MapEntry, PathEntry, Subscription};
@@ -173,6 +173,10 @@ struct Running {
     longest: Mutex<(u64, Option<RunCursor>)>,
     rate: u32,
     stream: String,
+    /// When the listening began, and whether the stream is multicast: what is said when
+    /// nothing has arrived [`NOT_HEARD_AFTER`] on.
+    began: Instant,
+    multicast: bool,
     stop: Arc<AtomicBool>,
     writer: Mutex<Option<JoinHandle<()>>>,
 }
@@ -204,8 +208,14 @@ impl Running {
             }
         }
         let c = counts.unwrap_or_default();
+        let unheard = c.received == 0 && self.began.elapsed() >= NOT_HEARD_AFTER;
         ListenStats {
-            state: state_word(state.map(|s| s.fine)),
+            state: if unheard {
+                not_heard_word(self.multicast).to_string()
+            } else {
+                state_word(state.map(|s| s.fine))
+            },
+            unheard,
             received: c.received,
             lost: c.lost,
             late: c.late,
@@ -225,6 +235,20 @@ impl Running {
             margin_ms: margin,
             rate_correction_ppm: player.as_ref().map_or(nan, |p| p.read().0),
         }
+    }
+}
+
+/// How long the listening waits for the stream's first packet before saying it is not heard.
+pub const NOT_HEARD_AFTER: Duration = Duration::from_secs(4);
+
+/// What is said when nothing has arrived: a multicast stream that does not reach the phone is
+/// most often a Wi-Fi that keeps multicast off the air (or an app without the multicast
+/// entitlement), which the person can do nothing about from here but should know.
+fn not_heard_word(multicast: bool) -> &'static str {
+    if multicast {
+        "not heard: this Wi-Fi does not pass multicast to the phone"
+    } else {
+        "not heard: nothing has arrived from the stream"
     }
 }
 
@@ -400,6 +424,8 @@ impl Listener {
             longest: Mutex::new((0, None)),
             rate: stream.sample_rate,
             stream: id.to_string(),
+            began: Instant::now(),
+            multicast: stream.destination.is_multicast(),
             stop: stop.clone(),
             writer: Mutex::new(None),
         });
@@ -565,6 +591,7 @@ mod tests {
     fn the_csv_names_the_counts_as_cielo_does() {
         let s = ListenStats {
             state: "playing".into(),
+            unheard: false,
             received: 10,
             lost: 1,
             late: 0,

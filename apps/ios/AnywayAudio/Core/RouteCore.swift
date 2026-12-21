@@ -104,6 +104,8 @@ struct ListenStats: Sendable, Equatable {
     let state: String
     let received, lost, late, duplicated, reordered, dropouts, underrunFrames, resyncs: UInt64
     let jitterMs, longestDropoutMs, delayMs, marginMs, rateCorrectionPpm: Double
+    /// Nothing has arrived since the listening began, a few seconds or more ago.
+    var unheard = false
 }
 
 enum CoreError: Error, Equatable {

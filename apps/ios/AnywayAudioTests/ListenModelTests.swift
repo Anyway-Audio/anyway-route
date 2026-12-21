@@ -104,6 +104,22 @@ struct ListenModelTests {
         #expect(model.lastProblem == "Old has not been seen since the app started")
     }
 
+    /// A stream nothing arrives from is said plainly not to be heard, rather than shown as
+    /// silence; one playing is not.
+    @Test func aStreamNothingArrivesFromIsSaidNotToBeHeard() {
+        func stats(_ state: String, unheard: Bool) -> ListenStats {
+            ListenStats(state: state, received: 0, lost: 0, late: 0, duplicated: 0, reordered: 0,
+                        dropouts: 0, underrunFrames: 0, resyncs: 0, jitterMs: .nan,
+                        longestDropoutMs: .nan, delayMs: .nan, marginMs: .nan,
+                        rateCorrectionPpm: .nan, unheard: unheard)
+        }
+        let wifi = stats("not heard: this Wi-Fi does not pass multicast to the phone", unheard: true)
+        #expect(StatsFormat.notice(wifi)
+            == "Not heard: this Wi-Fi does not pass multicast to the phone.")
+        #expect(StatsFormat.notice(stats("playing", unheard: false)) == nil)
+        #expect(StatsFormat.notice(stats("starting", unheard: false)) == nil)
+    }
+
     /// A count the core does not have (jitter, which Route does not give yet, is NaN) shows as
     /// a dash; it must never stop the app.
     @Test func aValueNotKnownShowsAsADash() {

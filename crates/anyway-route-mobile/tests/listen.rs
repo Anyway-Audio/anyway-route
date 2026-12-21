@@ -18,7 +18,10 @@ use std::time::{Duration, Instant};
 use anyway_route::core::view::streams::key_of;
 use anyway_route::discover;
 use anyway_route::sink::TestSink;
-use anyway_route_mobile::listen::{Listener, HISTORY_FILE, STATS_FILE, STATS_HEADER};
+use anyway_route_mobile::listen::{
+    Listener, HISTORY_FILE, NOT_HEARD_AFTER, STATS_FILE, STATS_HEADER,
+};
+use anyway_route_mobile::ListenStats;
 use anyway_route_mobile::{CoreConfig, CoreError, MobileCore, Options};
 use anyway_stream::clock::ClockModel;
 use anyway_stream::net;
@@ -389,6 +392,54 @@ fn a_stream_sent_to_the_phones_own_address_is_played() {
         listener.stats().is_some_and(|s| s.state == "playing")
     });
     heard(card.levels());
+    std::thread::sleep(NOT_HEARD_AFTER);
+    assert!(
+        !listener.stats().unwrap().unheard,
+        "a stream playing is heard"
+    );
     listener.stop();
     drop(sender);
+}
+
+/// A stream nothing arrives from, listened to on `group`: what the listener says once
+/// [`NOT_HEARD_AFTER`] has passed (and that it says nothing of the kind before).
+fn unheard_on(name: &str, group: Ipv4Addr, port: u16) -> ListenStats {
+    let interface = Ipv4Addr::LOCALHOST;
+    let dir = Folder::new(name);
+    let sink = TestSink::new(2, RATE);
+    let opened = sink.clone();
+    let listener = Listener::new(
+        dir.0.clone(),
+        interface,
+        Arc::new(move || Ok(Box::new(opened.clone()) as _)),
+        Arc::new(|| {}),
+    );
+    // Its description, with nothing sent: the sender is gone before the listening starts.
+    let stream = Sender::start(interface, name, group, port).stream.clone();
+    listener.listen(&key_of(&stream), &stream, &[1]).unwrap();
+    assert!(!listener.stats().unwrap().unheard, "not said at once");
+    std::thread::sleep(NOT_HEARD_AFTER + Duration::from_millis(1_500));
+    let s = listener.stats().unwrap();
+    listener.stop();
+    s
+}
+
+/// On a Wi-Fi that keeps multicast from the phone (or before the multicast entitlement), a
+/// multicast stream is said plainly not to be heard here, rather than playing silence.
+#[test]
+fn a_multicast_stream_nothing_arrives_from_is_said_not_to_be_heard_on_this_network() {
+    let s = unheard_on("Unheard multicast", Ipv4Addr::new(239, 69, 77, 1), 5151);
+    assert!(s.unheard);
+    assert_eq!(s.received, 0);
+    assert_eq!(
+        s.state,
+        "not heard: this Wi-Fi does not pass multicast to the phone"
+    );
+}
+
+#[test]
+fn a_unicast_stream_nothing_arrives_from_is_said_not_to_be_heard() {
+    let s = unheard_on("Unheard unicast", Ipv4Addr::LOCALHOST, 5153);
+    assert!(s.unheard);
+    assert_eq!(s.state, "not heard: nothing has arrived from the stream");
 }

@@ -177,6 +177,9 @@ pub struct ListenStats {
     /// The subscription's state in the routing page's words ("playing", "the stream is not seen
     /// on the network" and the rest); "starting" before the engine has said.
     pub state: String,
+    /// Nothing has arrived since the listening began, [`crate::listen::NOT_HEARD_AFTER`] or
+    /// more ago; `state` then says why it may be (`"not heard: …"`).
+    pub unheard: bool,
     pub received: u64,
     pub lost: u64,
     pub late: u64,

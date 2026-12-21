@@ -146,6 +146,7 @@ private extension ListenStats {
         self.init(state: s.state, received: s.received, lost: s.lost, late: s.late, duplicated: s.duplicated,
                   reordered: s.reordered, dropouts: s.dropouts, underrunFrames: s.underrunFrames,
                   resyncs: s.resyncs, jitterMs: s.jitterMs, longestDropoutMs: s.longestDropoutMs,
-                  delayMs: s.delayMs, marginMs: s.marginMs, rateCorrectionPpm: s.rateCorrectionPpm)
+                  delayMs: s.delayMs, marginMs: s.marginMs, rateCorrectionPpm: s.rateCorrectionPpm,
+                  unheard: s.unheard)
     }
 }

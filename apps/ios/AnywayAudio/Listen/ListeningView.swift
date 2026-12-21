@@ -30,6 +30,9 @@ struct ListeningView: View {
                         }
                         Button("Stop", role: .destructive) { model.stop(reason: nil) }
                     }
+                    if let notice = model.stats.flatMap(StatsFormat.notice) {
+                        Text(notice).foregroundStyle(Style.attention)
+                    }
                     if let s = model.stats {
                         Section {
                             row("State", s.state)
