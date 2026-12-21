@@ -127,6 +127,9 @@ protocol RouteCore: AnyObject, Sendable {
     /// a search is under way. The observer is told as engines are found and when it ends.
     func search()
     func isSearching() -> Bool
+    /// Pairs by an engine's code (its QR code): the first of its addresses that answers is
+    /// mirrored and remembered. Its id. Blocks while it tries: not on the main thread.
+    func pair(code: String) throws(CoreError) -> String
     func streams() -> [StreamRow]
     /// One channel plays in both outputs (dual mono); two play left and right.
     func listen(stream: String, channels: [UInt16]) throws(CoreError)

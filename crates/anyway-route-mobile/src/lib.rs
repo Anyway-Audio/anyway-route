@@ -19,6 +19,7 @@ pub mod api;
 pub mod control;
 pub mod known;
 pub mod listen;
+pub mod pairing;
 pub mod search;
 pub mod stream_cache;
 pub mod streams;
@@ -207,6 +208,16 @@ fn phone_interface() -> Ipv4Addr {
         .find(|(name, _)| name == "en0")
         .or(all.first())
         .map_or(Ipv4Addr::LOCALHOST, |(_, a)| *a)
+}
+
+/// How long each address of a pairing code may take to answer.
+pub const PAIR_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Reads an engine's pairing code (what its QR code holds), for the app to say whose it is
+/// before it pairs.
+#[uniffi::export]
+pub fn engine_code(text: String) -> Result<pairing::EngineCode, CoreError> {
+    pairing::parse(&text)
 }
 
 /// The core.
@@ -404,6 +415,41 @@ impl MobileCore {
             searching.store(false, Ordering::SeqCst);
             changed();
         });
+    }
+
+    /// Pairs with an engine by the code its page shows (see [`pairing`]): tries the code's
+    /// addresses in order, [`PAIR_WAIT`] each, and mirrors the first that answers (which is
+    /// then remembered like any engine reached). Its id; refused for a code that is not an
+    /// engine's or when no address answers. Blocks while it tries: call it off the main thread.
+    pub fn pair(&self, code: String) -> Result<String, CoreError> {
+        let c = pairing::parse(&code)?;
+        let rt = self.runtime.as_ref().ok_or(CoreError::Unreachable)?;
+        let first = rt.block_on(async {
+            for a in &c.addresses {
+                let Ok(sa) = a.parse::<std::net::SocketAddr>() else {
+                    continue;
+                };
+                let open =
+                    tokio::time::timeout(PAIR_WAIT, tokio::net::TcpStream::connect(sa)).await;
+                if let Ok(Ok(stream)) = open {
+                    drop(stream);
+                    return Some(sa);
+                }
+            }
+            None
+        });
+        let Some(sa) = first else {
+            let who = if c.name.trim().is_empty() {
+                "The engine"
+            } else {
+                c.name.as_str()
+            };
+            return Err(CoreError::refused(format!(
+                "{who} did not answer at any address in its code"
+            )));
+        };
+        self.control.add_address(&sa.ip().to_string(), sa.port());
+        Ok(control::key(&sa.ip().to_string(), sa.port()))
     }
 
     /// A search is under way.

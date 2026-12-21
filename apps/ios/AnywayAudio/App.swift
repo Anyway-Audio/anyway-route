@@ -32,6 +32,11 @@ struct AnywayAudioApp: App {
     var body: some Scene {
         WindowGroup {
             RootView(devices: devices, listen: listen)
+                // An engine's code opened from the system camera (anyway://engine?...).
+                .onOpenURL { url in
+                    let devices = devices
+                    Task { _ = await devices.pair(code: url.absoluteString) }
+                }
         }
     }
 }

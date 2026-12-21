@@ -99,4 +99,20 @@ struct DevicesModelTests {
         model.search()
         #expect(core.calls.last == "search")
     }
+
+    /// A scanned code pairs through the core; what it says comes back in one line.
+    @Test func aCodeScannedPairs() async {
+        let model = DevicesModel(core: core)
+        let ok = await model.pair(code: "anyway://engine?v=1&name=Desk&a=192.0.2.10:65000")
+        #expect(ok)
+        #expect(core.calls.last == "pair anyway://engine?v=1&name=Desk&a=192.0.2.10:65000")
+        #expect(model.lastProblem == nil)
+    }
+
+    @Test func aCodeRefusedSaysWhy() async {
+        let model = DevicesModel(core: core)
+        let ok = await model.pair(code: "https://example.com")
+        #expect(!ok)
+        #expect(model.lastProblem == "not an Anyway engine code")
+    }
 }

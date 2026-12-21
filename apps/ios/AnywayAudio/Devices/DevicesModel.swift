@@ -35,6 +35,28 @@ final class DevicesModel {
         searching = core.isSearching()
     }
 
+    /// Pairs by an engine's code (scanned, or opened as an anyway:// link): true when an
+    /// address in it answered; else why not, in `lastProblem`.
+    func pair(code: String) async -> Bool {
+        let core = self.core
+        let result: Result<String, CoreError> = await Task.detached {
+            do throws(CoreError) { return .success(try core.pair(code: code)) } catch { return .failure(error) }
+        }.value
+        refresh()
+        switch result {
+        case .success:
+            lastProblem = nil
+            return true
+        case .failure(.refused(let why)):
+            lastProblem = why
+        case .failure(.unreachable):
+            lastProblem = "the engine is not reachable"
+        case .failure(.notFound):
+            lastProblem = "no such engine"
+        }
+        return false
+    }
+
     /// Searches when no engine is reachable (a network that does not carry Bonjour to the
     /// phone): the app calls it a few seconds after it starts.
     func searchIfNothingReachable() {

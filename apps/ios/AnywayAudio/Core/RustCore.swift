@@ -33,6 +33,12 @@ final class RustCore: RouteCore, @unchecked Sendable {
 
     func isSearching() -> Bool { core.isSearching() }
 
+    func pair(code: String) throws(CoreError) -> String {
+        var id = ""
+        try mapped { id = try core.pair(code: code) }
+        return id
+    }
+
     func streams() -> [StreamRow] { core.streams().map(StreamRow.init) }
 
     func listen(stream: String, channels: [UInt16]) throws(CoreError) {

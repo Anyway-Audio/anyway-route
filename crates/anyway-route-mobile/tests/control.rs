@@ -569,3 +569,39 @@ fn the_last_streams_are_listed_stale_at_the_next_start() {
     assert!(desk.stale);
     assert_eq!(desk.channels, 2);
 }
+
+/// Pairing by an engine's code: its addresses are tried in order, the first that answers is
+/// mirrored (and so remembered), and the code's name is no more than a hint.
+#[test]
+fn pairing_connects_to_the_first_address_in_the_code_that_answers() {
+    let dir = Folder::new("pair");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let core = phone(&dir);
+    let code = format!(
+        "anyway://engine?v=1&name=Desk&a=192.0.2.1:65000&a=127.0.0.1:{}",
+        face.port
+    );
+    assert_eq!(core.pair(code).unwrap(), face.id());
+    until("the engine is read", || {
+        core.devices()
+            .iter()
+            .any(|r| r.id == face.id() && r.reachable)
+    });
+    assert!(!core
+        .devices()
+        .iter()
+        .any(|r| r.id.starts_with("192.0.2.1:")));
+}
+
+#[test]
+fn pairing_with_a_code_nothing_answers_on_says_so() {
+    let dir = Folder::new("pair-none");
+    let core = phone(&dir);
+    assert_eq!(
+        core.pair("anyway://engine?v=1&name=Gone&a=192.0.2.1:65000".into()),
+        Err(CoreError::Refused {
+            reason: "Gone did not answer at any address in its code".into()
+        })
+    );
+    assert!(core.devices().is_empty());
+}

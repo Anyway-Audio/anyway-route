@@ -9,6 +9,7 @@ struct DevicesView: View {
     /// Opened at launch with `-open-device <id>` (screenshots and hand checks).
     @State private var path: [String] = UserDefaults.standard.string(forKey: "open-device").map { [$0] } ?? []
     @State private var adding = false
+    @State private var scanning = false
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -25,8 +26,10 @@ struct DevicesView: View {
                 } else {
                     Button("Search the network", systemImage: "magnifyingglass") { model.search() }
                 }
+                Button("Scan engine code", systemImage: "qrcode.viewfinder") { scanning = true }
                 Button("Add by address", systemImage: "plus") { adding = true }
             }
+            .sheet(isPresented: $scanning) { ScanCodeView(model: model) }
             .refreshable { model.search() }
             .task {
                 // Bonjour first; with nothing reachable after a few seconds (a network that

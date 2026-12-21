@@ -92,6 +92,13 @@ final class FakeCore: RouteCore, @unchecked Sendable {
 
     func isSearching() -> Bool { false }
 
+    /// The fake pairs any code the core's rule reads (see CoreRules.engineCode).
+    func pair(code: String) throws(CoreError) -> String {
+        lock.withLock { calls.append("pair \(code)") }
+        guard let c = CoreRules.engineCode(code) else { throw .refused("not an Anyway engine code") }
+        return addDevice(name: c.name)
+    }
+
     func streams() -> [StreamRow] { streamRows }
 
     func listen(stream: String, channels: [UInt16]) throws(CoreError) {

@@ -27,6 +27,13 @@ enum CoreRules {
         AnywayRouteMobile.listenIsDualMono(selection: .init(channels: channels))
     }
 
+    /// An engine's pairing code as the core reads it: its name and addresses; nil when it is
+    /// not one.
+    static func engineCode(_ text: String) -> (name: String, addresses: [String])? {
+        guard let c = try? AnywayRouteMobile.engineCode(text: text) else { return nil }
+        return (c.name, c.addresses)
+    }
+
     static func listenValid(_ channels: [UInt16], channelCount: UInt16) -> Bool {
         AnywayRouteMobile.listenValid(selection: .init(channels: channels), channelCount: channelCount)
     }
