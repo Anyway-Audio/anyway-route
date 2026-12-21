@@ -90,6 +90,11 @@ listed at its end.
 
 ### Changed (sends to a phone)
 
+- On **Anyway Control 0.1.0-beta.5** (was 0.1.0-beta.4): every `anyway-control-*` pin is
+  `=0.1.0-beta.5`, and the routing page built into the program is rebuilt from
+  anyway-control-web 0.1.0-beta.5 (toolchain 1.95).
+- docs/routing-page.md links Anyway Stream's network guide for operators, with its note on
+  Flatpak browsers, which do not resolve `.local` names (open the page by address there).
 - AddEndpoint for a send whose adaptation data asks for a unicast address is now read and
   answered as above (before, all adaptation data was ignored and the engine picked a multicast
   group). Other adaptation data is still ignored.
