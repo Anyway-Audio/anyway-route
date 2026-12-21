@@ -138,3 +138,9 @@ match aur@aur.archlinux.org packaging/aur/PUBLISHING.md 1 -- the AUR's public gi
 match licensing@anyway.audio COMMERCIAL.md 2 -- the commercial-licensing contact address, owner-approved
 match 169.254.0.1 tools/anyway-route-cli/src/nmos/tests.rs 1 -- a link-local address the manifest_href check must refuse (no host's)
 match Ipv6Addr::new(0xfe80 tools/anyway-route-cli/src/nmos/tests.rs 1 -- an IPv6 link-local address the manifest_href check must refuse (no host's)
+match 10.0.0.1 crates/anyway-route-mobile/src/pairing.rs 2 -- an example of a local range in the test that a pairing code may name only local addresses (no machine's)
+match 192.168.0.1 crates/anyway-route-mobile/src/pairing.rs 2 -- an example of a local range in the test that a pairing code may name only local addresses (no machine's)
+match 100.64.0.1 crates/anyway-route-mobile/src/pairing.rs 2 -- an example of a local range in the test that a pairing code may name only local addresses (no machine's)
+match 169.254.0.1 crates/anyway-route-mobile/src/pairing.rs 2 -- an example of a local range in the test that a pairing code may name only local addresses (no machine's)
+match fd00::1 crates/anyway-route-mobile/src/pairing.rs 2 -- an example of a local range in the test that a pairing code may name only local addresses (no machine's)
+match fe80::1 crates/anyway-route-mobile/src/pairing.rs 2 -- an example of a local range in the test that a pairing code may name only local addresses (no machine's)
