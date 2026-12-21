@@ -153,13 +153,18 @@ impl Card {
     }
 }
 
-fn heard(levels: [f64; 2]) {
+/// The tone heard on both outputs, at its level, within [`PATIENCE`]: each 200 ms rendered is
+/// looked at in turn (a slow machine may render its first blocks at once, before the stream's
+/// packets are in, which is silence and not what the test is about).
+fn heard(card: &mut Card) {
+    let near = |l: &f64| (l - LEVEL_DB).abs() < 1.0;
+    let began = Instant::now();
+    let mut levels = card.levels();
+    while !levels.iter().all(near) && began.elapsed() < PATIENCE {
+        levels = card.levels();
+    }
     for (i, l) in levels.iter().enumerate() {
-        assert!(
-            (l - LEVEL_DB).abs() < 1.0,
-            "output {} at {l:.2} dBFS",
-            i + 1
-        );
+        assert!(near(l), "output {} at {l:.2} dBFS", i + 1);
     }
 }
 
@@ -244,7 +249,7 @@ fn a_stream_announced_is_listed_played_counted_exported_and_stopped() {
     card.until("receiving", || {
         core.stats().is_some_and(|s| s.state == "playing")
     });
-    heard(card.levels());
+    heard(&mut card);
     let s = core.stats().unwrap();
     assert!(s.received > 0);
     assert!(s.delay_ms.is_finite(), "{s:?}");
@@ -270,7 +275,7 @@ fn a_stream_announced_is_listed_played_counted_exported_and_stopped() {
     card.until("receiving again", || {
         core.stats().is_some_and(|s| s.state == "playing")
     });
-    heard(card.levels());
+    heard(&mut card);
 
     // The audio session goes down and comes back.
     core.set_audio_active(false);
@@ -282,7 +287,7 @@ fn a_stream_announced_is_listed_played_counted_exported_and_stopped() {
     card.until("receiving after the interruption", || {
         core.stats().is_some_and(|s| s.state == "playing")
     });
-    heard(card.levels());
+    heard(&mut card);
 
     // The counts once a second, and the history.
     let began = Instant::now();
@@ -336,7 +341,6 @@ fn listening_to_a_stream_that_names_ptp_opens_no_ptp_socket() {
         grandmaster: ClockIdentity([0x02, 0, 0, 0xff, 0xfe, 0, 0, 1]),
         domain: 123,
     };
-    let before = udp_ports();
     listener.listen(&key_of(&stream), &stream, &[1]).unwrap();
     let mut card = Card::new(&sink);
     let mut held = Vec::new();
@@ -344,7 +348,7 @@ fn listening_to_a_stream_that_names_ptp_opens_no_ptp_socket() {
         held.extend(udp_ports().into_iter().filter(|p| *p == 319 || *p == 320));
         listener.stats().is_some_and(|s| s.state == "playing")
     });
-    heard(card.levels());
+    heard(&mut card);
     let began = Instant::now();
     while began.elapsed() < Duration::from_secs(1) {
         held.extend(udp_ports().into_iter().filter(|p| *p == 319 || *p == 320));
@@ -355,8 +359,13 @@ fn listening_to_a_stream_that_names_ptp_opens_no_ptp_socket() {
         "PTP sockets held while listening: {held:?}"
     );
     if cfg!(target_os = "linux") {
-        // The listen did open sockets (the stream's), so the look sees them.
-        assert!(udp_ports().len() > before.len());
+        // The listen did open its socket (the stream's port), so the look sees it.
+        assert!(
+            udp_ports().contains(&stream.port),
+            "the stream's port {} is not among {:?}",
+            stream.port,
+            udp_ports()
+        );
     }
     let history = std::fs::read_to_string(dir.0.join(HISTORY_FILE)).unwrap_or_default();
     assert!(
@@ -391,7 +400,7 @@ fn a_stream_sent_to_the_phones_own_address_is_played() {
     card.until("receiving", || {
         listener.stats().is_some_and(|s| s.state == "playing")
     });
-    heard(card.levels());
+    heard(&mut card);
     // A phone is on Wi-Fi, whose stalls the first 60 ms of the receiver's own allowance did
     // not cover: it starts 250 ms behind, beyond the sound output's own delay.
     let delay = listener.stats().unwrap().delay_ms;
