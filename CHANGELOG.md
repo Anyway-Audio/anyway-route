@@ -46,6 +46,12 @@ listed at its end.
   with an engine's send to the phone, over 2.5 minutes: 1000 packets a second, 0.15 % lost, none
   late or out of order; with the receiver's own 60 ms it started 116 ms behind, and three stalls
   of 123 to 233 ms were heard as gaps (0.26 s in all) before the offset rose to about 350 ms.
+- **The phone's stream list shows only what can be listened to now.** A send of an engine that
+  no longer answers, and a stream the engines see from such an engine, is shown "not sent now"
+  and goes from the list after 30 s (`GONE_AFTER`); it is not kept for the next start. A send
+  switched off reads "off" and cannot be played. A send to a phone (unicast, made for one
+  listener) is not listed. A stream that is not heard is said to be "not being sent" when the
+  phone knows it is not, and the Wi-Fi is blamed only for one that is.
 - **The routing model's presentation rules are shared** (`anyway-route-core`'s `view`), so the
   phone, the desktop and the routing page follow one copy: a name is shown whole, or as
   "(no name)" when blank, and a blank name is passed over wherever a name falls back (a

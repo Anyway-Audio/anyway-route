@@ -13,7 +13,7 @@ struct StreamsView: View {
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(s.displayName).lineLimit(1).truncationMode(.middle)
-                        Text(s.stale ? "last seen before · \(s.channels) ch" : "\(s.origin) · \(s.format) · \(s.channels) ch")
+                        Text(Self.detail(s))
                             .font(.caption).foregroundStyle(Style.quiet).lineLimit(1)
                     }
                     Spacer()
@@ -27,7 +27,7 @@ struct StreamsView: View {
                     } primaryAction: {
                         model.listen(s, channel: 1)
                     }
-                    .disabled(s.stale)
+                    .disabled(s.stale || s.off)
                 }
             }
             .listStyle(.plain)
@@ -38,5 +38,13 @@ struct StreamsView: View {
                 }
             }
         }
+    }
+
+    /// The line under a stream's name: where it comes from and what it is, the parts not
+    /// known left out; "off" or "not sent now" when it cannot be listened to.
+    static func detail(_ s: StreamRow) -> String {
+        let parts = [s.origin, s.format].filter { !$0.isEmpty } + ["\(s.channels) ch"]
+        let state = s.off ? ["off"] : s.stale ? ["not sent now"] : []
+        return (state + parts).joined(separator: " · ")
     }
 }

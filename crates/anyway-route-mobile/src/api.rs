@@ -119,9 +119,12 @@ pub struct StreamRow {
     /// "L24 48 kHz" and the like ("" when not known).
     pub format: String,
     pub channels: u16,
-    /// From the list kept from the last run: not seen since the core started (no engine read
-    /// yet and nothing heard by SAP). It cannot be listened to until it is seen.
+    /// Not to be listened to: from the list kept from the last run (not seen since the core
+    /// started: no engine read yet and nothing heard by SAP), or no longer sent (its engine no
+    /// longer answers). One no longer sent goes from the list after a while.
     pub stale: bool,
+    /// The send of an engine that answers, switched off: shown as off, not to be listened to.
+    pub off: bool,
 }
 
 /// The channels listened to, 1-based: one, played in both outputs (dual mono), or two (left,

@@ -83,12 +83,15 @@ struct StreamRow: Identifiable, Sendable, Equatable {
     let origin: String
     let format: String
     let channels: UInt16
-    /// From the list kept from the last run: not seen since the app started, so not yet
-    /// listened to.
+    /// Not to be listened to: from the list kept from the last run (not seen since the app
+    /// started), or no longer sent (its engine no longer answers); one no longer sent goes after
+    /// a while.
     let stale: Bool
+    /// A send switched off on an engine that answers: shown as off, not listened to.
+    let off: Bool
 
     init(id: String, name: String, displayName: String? = nil, origin: String, format: String, channels: UInt16,
-         stale: Bool = false) {
+         stale: Bool = false, off: Bool = false) {
         self.id = id
         self.name = name
         self.displayName = displayName ?? CoreRules.displayName(name)
@@ -96,6 +99,7 @@ struct StreamRow: Identifiable, Sendable, Equatable {
         self.format = format
         self.channels = channels
         self.stale = stale
+        self.off = off
     }
 }
 

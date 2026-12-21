@@ -137,7 +137,7 @@ private extension DeviceDetail {
 private extension StreamRow {
     init(_ s: AnywayRouteMobile.StreamRow) {
         self.init(id: s.id, name: s.name, displayName: s.displayName, origin: s.origin, format: s.format,
-                  channels: s.channels, stale: s.stale)
+                  channels: s.channels, stale: s.stale, off: s.off)
     }
 }
 

@@ -59,7 +59,11 @@ final class ListenModel {
     /// Listens to one channel of a stream in both outputs (dual mono), stopping any other first.
     func listen(_ stream: StreamRow, channel: UInt16) {
         guard !stream.stale else {
-            lastProblem = "\(stream.displayName) has not been seen since the app started"
+            lastProblem = "\(stream.displayName) is not being sent now"
+            return
+        }
+        guard !stream.off else {
+            lastProblem = "\(stream.displayName) is switched off on its device"
             return
         }
         if current != nil {

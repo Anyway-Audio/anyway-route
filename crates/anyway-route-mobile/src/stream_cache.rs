@@ -5,8 +5,10 @@
 //! an engine is read or SAP heard, so a phone that starts where nothing answers yet still shows
 //! what was there. One stream a line: id, name, origin, format and channels, by tabs.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use anyway_route::core::view::{self as model, StreamRow};
 
@@ -53,6 +55,7 @@ impl StreamCache {
                     format: (*format).to_string(),
                     channels: channels.parse().ok()?,
                     stale: true,
+                    off: false,
                 })
             })
             .filter(|r| !r.id.is_empty())
@@ -72,14 +75,16 @@ impl StreamCache {
             .clone()
     }
 
-    /// Keeps `rows` (seen now) for the next start; written only when they differ from what is
-    /// kept.
+    /// Keeps `rows` (seen now) for the next start, less those stale (no longer sent); written
+    /// only when they differ from what is kept.
     pub fn keep(&self, rows: &[StreamRow]) {
         let kept: Vec<StreamRow> = rows
             .iter()
+            .filter(|r| !r.stale)
             .take(MOST)
             .map(|r| StreamRow {
                 stale: true,
+                off: false,
                 ..r.clone()
             })
             .collect();
@@ -109,6 +114,33 @@ impl StreamCache {
     }
 }
 
+/// How long a stream no longer sent stays listed, stale, before it goes.
+pub const GONE_AFTER: Duration = Duration::from_secs(30);
+
+/// The streams listed stale (no longer sent), each since when: one goes once it has been stale
+/// [`GONE_AFTER`]; one sent again starts over.
+#[derive(Default)]
+pub struct Fading {
+    since: Mutex<HashMap<String, Instant>>,
+}
+
+impl Fading {
+    /// `rows` less those stale for [`GONE_AFTER`] by `now`.
+    pub fn pass(&self, rows: Vec<StreamRow>, now: Instant) -> Vec<StreamRow> {
+        let mut since = self
+            .since
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        since.retain(|id, _| rows.iter().any(|r| r.stale && &r.id == id));
+        rows.into_iter()
+            .filter(|r| {
+                !r.stale
+                    || now.duration_since(*since.entry(r.id.clone()).or_insert(now)) < GONE_AFTER
+            })
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,7 +154,42 @@ mod tests {
             format: "L24 48 kHz".into(),
             channels: 8,
             stale: false,
+            off: false,
         }
+    }
+
+    fn stale(r: StreamRow) -> StreamRow {
+        StreamRow { stale: true, ..r }
+    }
+
+    #[test]
+    fn a_stream_no_longer_sent_stays_stale_a_while_then_goes() {
+        let fading = Fading::default();
+        let t0 = Instant::now();
+        let rows = || vec![row("a", "A"), stale(row("b", "B"))];
+        let names = |v: Vec<StreamRow>| v.into_iter().map(|r| r.name).collect::<Vec<_>>();
+        assert_eq!(names(fading.pass(rows(), t0)), ["A", "B"]);
+        assert_eq!(names(fading.pass(rows(), t0 + GONE_AFTER / 2)), ["A", "B"]);
+        assert_eq!(names(fading.pass(rows(), t0 + GONE_AFTER)), ["A"]);
+    }
+
+    #[test]
+    fn a_stream_sent_again_starts_over() {
+        let fading = Fading::default();
+        let t0 = Instant::now();
+        fading.pass(vec![stale(row("b", "B"))], t0);
+        fading.pass(vec![row("b", "B")], t0 + GONE_AFTER / 2);
+        let back = fading.pass(vec![stale(row("b", "B"))], t0 + GONE_AFTER);
+        assert_eq!(back.len(), 1, "stale again only now");
+    }
+
+    #[test]
+    fn a_stream_no_longer_sent_is_not_kept_for_the_next_start() {
+        let path = temp("gone");
+        StreamCache::load(path.clone()).keep(&[row("a", "A"), stale(row("b", "B"))]);
+        let back = StreamCache::load(path).stale();
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].name, "A");
     }
 
     fn temp(tag: &str) -> PathBuf {

@@ -240,6 +240,7 @@ pub struct MobileCore {
     searching: Arc<std::sync::atomic::AtomicBool>,
     /// The streams listed last.
     stream_cache: stream_cache::StreamCache,
+    fading: stream_cache::Fading,
     changed: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -288,6 +289,7 @@ impl MobileCore {
             searching: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             changed,
             stream_cache,
+            fading: stream_cache::Fading::default(),
         })
     }
 
@@ -365,7 +367,10 @@ impl MobileCore {
         if !seen {
             return self.stream_cache.stale();
         }
-        let rows = view::streams::rows(&devices, &heard);
+        let rows = self.fading.pass(
+            view::streams::rows(&devices, &heard),
+            std::time::Instant::now(),
+        );
         self.stream_cache.keep(&rows);
         rows
     }
@@ -414,6 +419,10 @@ impl MobileCore {
 
     /// The counts while listening; None when idle.
     pub fn stats(&self) -> Option<ListenStats> {
+        if let Some(id) = self.listener.stream() {
+            let rows = view::streams::rows(&self.control.snapshot(), &self.heard());
+            self.listener.set_sent(view::streams::is_sent(&rows, &id));
+        }
         self.listener.stats()
     }
 

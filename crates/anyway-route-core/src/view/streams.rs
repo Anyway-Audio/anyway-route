@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 
+use anyway_control_device::model::OcaMediaStreamCastMode;
 use anyway_stream_proto::pcm::Encoding;
 use anyway_stream_proto::sdp::{Sdp, StreamInfo};
 
@@ -31,17 +32,47 @@ pub fn format_of(encoding: &str, rate: u32) -> String {
 }
 
 /// Every stream: those the engines know (in the routing page's order), then those only SAP
-/// announces, by name.
+/// announces, by name. A send to a phone (unicast, made for one listener) is left out. A send of
+/// an engine that no longer answers, and a stream the engines see from such an engine's host,
+/// is `stale`; a send switched off is `off`. A stream the phone hears announced is neither.
 pub fn rows(devices: &[Device], heard: &BTreeMap<String, StreamInfo>) -> Vec<StreamRow> {
     let engines = model::engines(devices);
     let routing = model::routing(&engines);
+    // The engines that no longer answer, by host: what is seen from there is theirs.
+    let gone_hosts: Vec<&str> = engines
+        .iter()
+        .filter(|e| !e.reachable)
+        .map(|e| model::address_host(&e.id))
+        .collect();
     let mut out: Vec<StreamRow> = routing
         .streams
         .iter()
         .filter(|s| !s.missing)
-        .map(|s| {
+        .filter_map(|s| {
             let sap = heard.get(&s.key);
-            StreamRow {
+            let (stale, off) = match s.send_of.map(|i| engines[i]) {
+                _ if sap.is_some() => (false, false),
+                Some(e) => {
+                    let send = model::sends_of(e)
+                        .into_iter()
+                        .find(|x| model::stream_key(&x.name, &x.destination) == s.key);
+                    let to_phone = send.as_ref().is_some_and(|x| {
+                        e.endpoints.iter().flatten().any(|ep| {
+                            ep.id_internal == x.id
+                                && ep.stream_cast_mode == OcaMediaStreamCastMode::Unicast
+                        })
+                    });
+                    if to_phone {
+                        return None;
+                    }
+                    (
+                        !e.reachable,
+                        e.reachable && send.is_some_and(|x| x.fine == Some(0)),
+                    )
+                }
+                None => (gone_hosts.contains(&s.origin.as_str()), false),
+            };
+            Some(StreamRow {
                 id: s.key.clone(),
                 name: s.name.clone(),
                 display_name: model::display_name(&s.name),
@@ -55,8 +86,9 @@ pub fn rows(devices: &[Device], heard: &BTreeMap<String, StreamInfo>) -> Vec<Str
                     None => format_of(&s.encoding, s.sample_rate),
                 },
                 channels: s.channels.or(sap.map(|x| x.channels)).unwrap_or_default(),
-                stale: false,
-            }
+                stale,
+                off,
+            })
         })
         .collect();
     let mut only_sap: Vec<StreamRow> = heard
@@ -70,12 +102,19 @@ pub fn rows(devices: &[Device], heard: &BTreeMap<String, StreamInfo>) -> Vec<Str
             format: format_of(s.encoding.name(), s.sample_rate),
             channels: s.channels,
             stale: false,
+            off: false,
         })
         .collect();
     only_sap
         .sort_by(|a, b| model::name_order(&a.display_name, &b.display_name).then(a.id.cmp(&b.id)));
     out.extend(only_sap);
     out
+}
+
+/// Whether stream `id` of `rows` is being sent, as far as the controller can tell: listed,
+/// neither stale nor off. One that is not and is not heard is not sent, not lost on the way.
+pub fn is_sent(rows: &[StreamRow], id: &str) -> bool {
+    rows.iter().any(|r| r.id == id && !r.stale && !r.off)
 }
 
 /// The description to receive stream `id` by: SAP's when it is announced, else one made from
@@ -206,5 +245,123 @@ mod tests {
         assert!(description(&[d], &BTreeMap::new(), "nothing").is_none());
         assert_eq!(format_of("L24", 44_100), "L24 44.1 kHz");
         assert_eq!(format_of("L24", 48_000), "L24 48 kHz");
+    }
+    /// An engine with send `id` named `name` to `destination`, in state `fine` (0: switched
+    /// off, 1: sending).
+    fn sending(id: &str, name: &str, destination: &str, fine: u8) -> Device {
+        use anyway_control_device::model::{OcaIODirection, OcaMultiMap};
+        let mut e = model::new_subscription(name, Vec::new(), 0);
+        e.id_internal = 1;
+        e.direction = OcaIODirection::Output;
+        e.user_label = name.into();
+        e.channel_map = OcaMultiMap(vec![model::from_input(1, 1), model::from_input(2, 2)]);
+        Device {
+            id: id.into(),
+            reachable: true,
+            engine: Some(true),
+            name: "Engine".into(),
+            endpoints: Some(vec![e]),
+            send_states: vec![anyway_control_face::wire::SendStateEntry {
+                endpoint: 1,
+                fine,
+                flags: 0,
+                name: name.into(),
+                uid: String::new(),
+                destination: destination.into(),
+                sent: 0,
+            }],
+            ..Device::default()
+        }
+    }
+
+    fn row<'a>(rows: &'a [StreamRow], name: &str) -> Option<&'a StreamRow> {
+        rows.iter().find(|r| r.name == name)
+    }
+
+    #[test]
+    fn a_send_of_an_engine_that_answers_is_listed_live() {
+        let d = sending("192.0.2.1:65000", "Desk", "239.69.0.1:5004", 1);
+        let rows = rows(&[d], &BTreeMap::new());
+        let r = row(&rows, "Desk").expect("listed");
+        assert!(!r.stale && !r.off, "{r:?}");
+    }
+
+    #[test]
+    fn a_send_of_an_engine_that_no_longer_answers_is_stale() {
+        let mut d = sending("192.0.2.1:65000", "Desk", "239.69.0.1:5004", 1);
+        d.reachable = false;
+        let rows = rows(&[d], &BTreeMap::new());
+        assert!(row(&rows, "Desk").expect("listed").stale);
+    }
+
+    #[test]
+    fn a_switched_off_send_is_listed_off_not_stale() {
+        let d = sending("192.0.2.1:65000", "Desk", "239.69.0.1:5004", 0);
+        let rows = rows(&[d], &BTreeMap::new());
+        let r = row(&rows, "Desk").expect("listed");
+        assert!(r.off && !r.stale, "{r:?}");
+    }
+
+    #[test]
+    fn a_send_to_a_phone_is_not_listed() {
+        use anyway_control_device::model::OcaMediaStreamCastMode;
+        let mut d = sending(
+            "192.0.2.1:65000",
+            "Desk (phone 50000)",
+            "192.0.2.9:50000",
+            1,
+        );
+        d.endpoints.as_mut().unwrap()[0].stream_cast_mode = OcaMediaStreamCastMode::Unicast;
+        let rows = rows(&[d], &BTreeMap::new());
+        assert!(row(&rows, "Desk (phone 50000)").is_none(), "{rows:?}");
+    }
+
+    #[test]
+    fn a_stream_seen_from_an_engine_that_no_longer_answers_is_stale() {
+        let mut gone = sending("192.0.2.20:65100", "Other", "239.69.0.9:5004", 1);
+        gone.reachable = false;
+        let mut watcher = seen("Gone engine's", "239.69.0.2:5004");
+        watcher.id = "192.0.2.1:65000".into();
+        watcher.engine = Some(true);
+        watcher.reachable = true;
+        let rows = rows(&[gone, watcher], &BTreeMap::new());
+        // seen() gives the stream the origin 192.0.2.20, the gone engine's host.
+        assert!(row(&rows, "Gone engine's").expect("listed").stale);
+    }
+
+    #[test]
+    fn a_stream_seen_from_any_other_sender_is_live() {
+        let mut watcher = seen("Dante", "239.69.0.2:5004");
+        watcher.id = "192.0.2.1:65000".into();
+        watcher.engine = Some(true);
+        watcher.reachable = true;
+        let rows = rows(&[watcher], &BTreeMap::new());
+        let r = row(&rows, "Dante").expect("listed");
+        assert!(!r.stale && !r.off, "{r:?}");
+    }
+
+    #[test]
+    fn a_stream_the_phone_hears_announced_is_live_whatever_the_engines_say() {
+        let mut d = sending("192.0.2.1:65000", "Desk", "239.69.0.1:5004", 1);
+        d.reachable = false;
+        let heard = heard(&[("Desk", "239.69.0.1:5004")]);
+        let rows = rows(&[d], &heard);
+        let r = row(&rows, "Desk").expect("listed");
+        assert!(!r.stale && !r.off, "{r:?}");
+        assert!(is_sent(&rows, &r.id));
+    }
+
+    #[test]
+    fn only_a_live_stream_is_sent() {
+        let on = sending("192.0.2.1:65000", "On", "239.69.0.1:5004", 1);
+        let off = sending("192.0.2.2:65000", "Off", "239.69.0.2:5004", 0);
+        let mut gone = sending("192.0.2.3:65000", "Gone", "239.69.0.3:5004", 1);
+        gone.reachable = false;
+        let rows = rows(&[on, off, gone], &BTreeMap::new());
+        let sent = |n: &str| is_sent(&rows, &row(&rows, n).unwrap().id);
+        assert!(sent("On"));
+        assert!(!sent("Off"));
+        assert!(!sent("Gone"));
+        assert!(!is_sent(&rows, "nothing"));
     }
 }

@@ -190,6 +190,9 @@ struct Running {
     /// nothing has arrived [`NOT_HEARD_AFTER`] on.
     began: Instant,
     multicast: bool,
+    /// Whether the stream is being sent as far as the core can tell ([`Listener::set_sent`]):
+    /// what is said of a stream not heard is that it is not sent, not that the Wi-Fi lost it.
+    sent: AtomicBool,
     stop: Arc<AtomicBool>,
     writer: Mutex<Option<JoinHandle<()>>>,
 }
@@ -224,7 +227,7 @@ impl Running {
         let unheard = c.received == 0 && self.began.elapsed() >= NOT_HEARD_AFTER;
         ListenStats {
             state: if unheard {
-                not_heard_word(self.multicast).to_string()
+                not_heard_word(self.multicast, self.sent.load(Ordering::Relaxed)).to_string()
             } else {
                 state_word(state.map(|s| s.fine))
             },
@@ -254,11 +257,15 @@ impl Running {
 /// How long the listening waits for the stream's first packet before saying it is not heard.
 pub const NOT_HEARD_AFTER: Duration = Duration::from_secs(4);
 
-/// What is said when nothing has arrived: a multicast stream that does not reach the phone is
-/// most often a Wi-Fi that keeps multicast off the air (or an app without the multicast
-/// entitlement), which the person can do nothing about from here but should know.
-fn not_heard_word(multicast: bool) -> &'static str {
-    if multicast {
+/// What is said when nothing has arrived. A stream the core knows is not being sent (its
+/// engine no longer answers, its send is off, its announcement went) is said to be so. A
+/// multicast stream that is sent and does not reach the phone is most often a Wi-Fi that keeps
+/// multicast off the air (or an app without the multicast entitlement), which the person can do
+/// nothing about from here but should know.
+fn not_heard_word(multicast: bool, sent: bool) -> &'static str {
+    if !sent {
+        "not heard: the stream is not being sent"
+    } else if multicast {
         "not heard: this Wi-Fi does not pass multicast to the phone"
     } else {
         "not heard: nothing has arrived from the stream"
@@ -439,6 +446,7 @@ impl Listener {
             stream: id.to_string(),
             began: Instant::now(),
             multicast: stream.destination.is_multicast(),
+            sent: AtomicBool::new(true),
             stop: stop.clone(),
             writer: Mutex::new(None),
         });
@@ -499,6 +507,14 @@ impl Listener {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()?;
         Some(r.stats())
+    }
+
+    /// Tells the listening whether its stream is being sent (see [`not_heard_word`]); nothing
+    /// when idle.
+    pub fn set_sent(&self, sent: bool) {
+        if let Some(r) = &*self.running.lock().unwrap_or_else(PoisonError::into_inner) {
+            r.sent.store(sent, Ordering::Relaxed);
+        }
     }
 
     /// The stream listened to.
@@ -582,6 +598,26 @@ impl Drop for Running {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stream_not_sent_is_said_so_not_blamed_on_the_wifi() {
+        assert_eq!(
+            not_heard_word(true, false),
+            "not heard: the stream is not being sent"
+        );
+        assert_eq!(
+            not_heard_word(false, false),
+            "not heard: the stream is not being sent"
+        );
+        assert_eq!(
+            not_heard_word(true, true),
+            "not heard: this Wi-Fi does not pass multicast to the phone"
+        );
+        assert_eq!(
+            not_heard_word(false, true),
+            "not heard: nothing has arrived from the stream"
+        );
+    }
 
     #[test]
     fn one_channel_is_dual_mono_two_are_left_and_right() {

@@ -101,7 +101,28 @@ struct ListenModelTests {
         model.listen(old, channel: 1)
         #expect(!core.calls.contains { $0.hasPrefix("listen") })
         #expect(model.current == nil)
-        #expect(model.lastProblem == "Old has not been seen since the app started")
+        #expect(model.lastProblem == "Old is not being sent now")
+    }
+
+    /// A send switched off on its engine is listed but not tried.
+    @Test func aSwitchedOffStreamIsNotListenedTo() {
+        let model = ListenModel(core: core)
+        let off = StreamRow(id: "s-off", name: "Desk", origin: "", format: "", channels: 1, off: true)
+        model.listen(off, channel: 1)
+        #expect(!core.calls.contains { $0.hasPrefix("listen") })
+        #expect(model.current == nil)
+        #expect(model.lastProblem == "Desk is switched off on its device")
+    }
+
+    /// The line under a stream's name leaves out what is not known and says why one cannot be
+    /// listened to.
+    @Test func aStreamsLineSaysOffOrNotSentAndNoBlanks() {
+        let on = StreamRow(id: "a", name: "A", origin: "192.0.2.1", format: "L24 48 kHz", channels: 2)
+        #expect(StreamsView.detail(on) == "192.0.2.1 · L24 48 kHz · 2 ch")
+        let off = StreamRow(id: "b", name: "B", origin: "", format: "", channels: 1, off: true)
+        #expect(StreamsView.detail(off) == "off · 1 ch")
+        let gone = StreamRow(id: "c", name: "C", origin: "192.0.2.2", format: "", channels: 2, stale: true)
+        #expect(StreamsView.detail(gone) == "not sent now · 192.0.2.2 · 2 ch")
     }
 
     /// A stream nothing arrives from is said plainly not to be heard, rather than shown as
