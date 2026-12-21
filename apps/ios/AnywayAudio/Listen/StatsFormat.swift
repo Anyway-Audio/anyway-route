@@ -6,10 +6,18 @@ import Foundation
 /// Numbers as the stats screen shows them: values, not sentences.
 enum StatsFormat {
     private static let minus = "\u{2212}"
+    /// What a value not known shows as (NaN, infinite, or past what a count can be).
+    static let notKnown = "\u{2014}"
+
+    /// A value that can be shown: finite and within what Int holds once in tenths.
+    private static func shown(_ value: Double) -> Bool {
+        value.isFinite && abs(value) < 1e15
+    }
 
     /// Whole milliseconds from 10 ms up, one decimal below.
     static func ms(_ value: Double) -> String {
-        abs(value) >= 10 ? "\(Int(value.rounded())) ms" : "\(oneDecimal(value)) ms"
+        guard shown(value) else { return notKnown }
+        return abs(value) >= 10 ? "\(Int(value.rounded())) ms" : "\(oneDecimal(value)) ms"
     }
 
     static func count(_ value: UInt64) -> String {
@@ -17,7 +25,8 @@ enum StatsFormat {
     }
 
     static func ppm(_ value: Double) -> String {
-        "\(oneDecimal(value)) ppm"
+        guard shown(value) else { return notKnown }
+        return "\(oneDecimal(value)) ppm"
     }
 
     /// One decimal, halves away from zero, a true minus sign.

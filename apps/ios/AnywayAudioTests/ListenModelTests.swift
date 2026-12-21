@@ -103,4 +103,15 @@ struct ListenModelTests {
         #expect(model.current == nil)
         #expect(model.lastProblem == "Old has not been seen since the app started")
     }
+
+    /// A count the core does not have (jitter, which Route does not give yet, is NaN) shows as
+    /// a dash; it must never stop the app.
+    @Test func aValueNotKnownShowsAsADash() {
+        #expect(StatsFormat.ms(.nan) == "\u{2014}")
+        #expect(StatsFormat.ms(.infinity) == "\u{2014}")
+        #expect(StatsFormat.ms(-.infinity) == "\u{2014}")
+        #expect(StatsFormat.ppm(.nan) == "\u{2014}")
+        #expect(StatsFormat.ms(1e300) == "\u{2014}")
+        #expect(StatsFormat.ms(2.25) == "2.3 ms")
+    }
 }
