@@ -4064,6 +4064,16 @@ function start() {
     eventsTools: $("events-tools"),
     eventsClear: $("events-clear"),
   };
+  // The pairing code is shown once the engine serves it (not on loopback, nor from a page folder
+  // given without it).
+  const pairCode = $("pair-code");
+  const showPair = () => {
+    if (pairCode.naturalWidth > 0) $("pair").hidden = false;
+  };
+  if (pairCode) {
+    pairCode.addEventListener("load", showPair);
+    if (pairCode.complete) showPair();
+  }
   const now = () => performance.now();
   const narrow = typeof window.matchMedia === "function" ? window.matchMedia(NARROW) : { matches: false };
   let network = null;
