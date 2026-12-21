@@ -13,12 +13,11 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
-use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyway_route::core::core::{lock, Core, NewPatch, Shared};
 use anyway_route::core::patch::{MapEntry, PathEntry, Subscription};
@@ -32,6 +31,7 @@ use anyway_route::send_runner::SessionSends;
 use anyway_route::sink::Sink;
 use anyway_stream::browse::{Lookup, StreamEvent};
 use anyway_stream::delivery::{RunCursor, SilenceCause};
+use anyway_stream::playout::LinkOffset;
 use anyway_stream::proto::sdp::StreamInfo;
 use anyway_stream_audio::{AddError, FeedConfig, FeedId, PlayerStats};
 
@@ -64,6 +64,14 @@ pub fn system_output() -> OpenAudio {
     Arc::new(|| anyway_route::sink::DeviceSink::open(None).map(|s| Box::new(s) as Box<dyn Sink>))
 }
 
+/// How far behind the stream's packets a listen starts, beyond the sound output's own delay:
+/// a phone is on Wi-Fi. The receiver's own allowance for a packet-timed stream (Anyway
+/// Stream's `STREAM_ALLOWANCE_MS`, 60 ms) started an iPhone 116 ms behind in all, and three
+/// Wi-Fi stalls of 123 to 233 ms in 2.5 minutes were heard as gaps before the offset rose to
+/// about 350 ms. It still rises on stalls, as before (up to Anyway Stream's
+/// `MAX_TOLD_OFFSET_MS`).
+pub const START_ALLOWANCE_MS: u32 = 250;
+
 /// Why the output is closed while the app's audio session is down.
 const AUDIO_INACTIVE: &str = "the audio session is not active";
 
@@ -85,7 +93,11 @@ impl Sink for Seam {
         self.inner.rate()
     }
 
-    fn add(&mut self, config: FeedConfig) -> Result<(FeedId, Arc<PlayerStats>), AddError> {
+    fn add(&mut self, mut config: FeedConfig) -> Result<(FeedId, Arc<PlayerStats>), AddError> {
+        // Packet-timed (the phone has no PTP), with the phone's allowance for Wi-Fi.
+        let rate = config.media.sample_rate;
+        let frames = (u64::from(START_ALLOWANCE_MS) * u64::from(rate) / 1000) as u32;
+        config.link_offset = LinkOffset::told(rate, frames);
         let (id, stats) = self.inner.add(config)?;
         *self.stats.lock().unwrap_or_else(PoisonError::into_inner) = Some(stats.clone());
         Ok((id, stats))
@@ -173,6 +185,13 @@ struct Running {
     longest: Mutex<(u64, Option<RunCursor>)>,
     rate: u32,
     stream: String,
+    /// When the listening began, and whether the stream is multicast: what is said when
+    /// nothing has arrived [`NOT_HEARD_AFTER`] on.
+    began: Instant,
+    multicast: bool,
+    /// Whether the stream is being sent as far as the core can tell ([`Listener::set_sent`]):
+    /// what is said of a stream not heard is that it is not sent, not that the Wi-Fi lost it.
+    sent: AtomicBool,
     stop: Arc<AtomicBool>,
     writer: Mutex<Option<JoinHandle<()>>>,
 }
@@ -204,8 +223,14 @@ impl Running {
             }
         }
         let c = counts.unwrap_or_default();
+        let unheard = c.received == 0 && self.began.elapsed() >= NOT_HEARD_AFTER;
         ListenStats {
-            state: state_word(state.map(|s| s.fine)),
+            state: if unheard {
+                not_heard_word(self.multicast, self.sent.load(Ordering::Relaxed)).to_string()
+            } else {
+                state_word(state.map(|s| s.fine))
+            },
+            unheard,
             received: c.received,
             lost: c.lost,
             late: c.late,
@@ -225,6 +250,24 @@ impl Running {
             margin_ms: margin,
             rate_correction_ppm: player.as_ref().map_or(nan, |p| p.read().0),
         }
+    }
+}
+
+/// How long the listening waits for the stream's first packet before saying it is not heard.
+pub const NOT_HEARD_AFTER: Duration = Duration::from_secs(4);
+
+/// What is said when nothing has arrived. A stream the core knows is not being sent (its
+/// engine no longer answers, its send is off, its announcement went) is said to be so. A
+/// multicast stream that is sent and does not reach the phone is most often a Wi-Fi that keeps
+/// multicast off the air (or an app without the multicast entitlement), which the person can do
+/// nothing about from here but should know.
+fn not_heard_word(multicast: bool, sent: bool) -> &'static str {
+    if !sent {
+        "not heard: the stream is not being sent"
+    } else if multicast {
+        "not heard: this Wi-Fi does not pass multicast to the phone"
+    } else {
+        "not heard: nothing has arrived from the stream"
     }
 }
 
@@ -283,7 +326,8 @@ fn open_csv(path: &Path) -> io::Result<File> {
 /// The phone's listening: at most one stream at a time.
 pub struct Listener {
     state_dir: PathBuf,
-    interface: Ipv4Addr,
+    /// Where the phone is: read at each listen.
+    here: crate::Here,
     audio: OpenAudio,
     active: Arc<AtomicBool>,
     running: Mutex<Option<Arc<Running>>>,
@@ -295,13 +339,13 @@ pub struct Listener {
 impl Listener {
     pub fn new(
         state_dir: PathBuf,
-        interface: Ipv4Addr,
+        here: crate::Here,
         audio: OpenAudio,
         changed: Arc<dyn Fn() + Send + Sync>,
     ) -> Listener {
         Listener {
             state_dir,
-            interface,
+            here,
             audio,
             active: Arc::new(AtomicBool::new(true)),
             running: Mutex::new(None),
@@ -334,7 +378,8 @@ impl Listener {
                 }) as Box<dyn Sink>)
             })
         };
-        let mut runner = Runner::new(self.interface, opener);
+        let interface = (self.here)();
+        let mut runner = Runner::new(interface, opener);
         let rules = ptp_never(&mut runner);
         let core = Core::open_with(
             Store::at(self.state_dir.join(STORE_FILE)).with_mode(Mode::ReadOnly),
@@ -379,11 +424,11 @@ impl Listener {
             core.clone(),
             runner,
             Box::new(SessionSends::new(
-                self.interface,
+                interface,
                 Box::new(|| Err("the phone does not send".to_string())),
             )),
             EngineOptions {
-                interface: self.interface,
+                interface,
                 lookup: Lookup::Multicast,
                 discovery: Some(no_discovery()),
                 tick_ms: 50,
@@ -401,6 +446,9 @@ impl Listener {
             longest: Mutex::new((0, None)),
             rate: stream.sample_rate,
             stream: id.to_string(),
+            began: Instant::now(),
+            multicast: stream.destination.is_multicast(),
+            sent: AtomicBool::new(true),
             stop: stop.clone(),
             writer: Mutex::new(None),
         });
@@ -461,6 +509,14 @@ impl Listener {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()?;
         Some(r.stats())
+    }
+
+    /// Tells the listening whether its stream is being sent (what is said of a stream not
+    /// heard); nothing when idle.
+    pub fn set_sent(&self, sent: bool) {
+        if let Some(r) = &*self.running.lock().unwrap_or_else(PoisonError::into_inner) {
+            r.sent.store(sent, Ordering::Relaxed);
+        }
     }
 
     /// The stream listened to.
@@ -546,6 +602,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_stream_not_sent_is_said_so_not_blamed_on_the_wifi() {
+        assert_eq!(
+            not_heard_word(true, false),
+            "not heard: the stream is not being sent"
+        );
+        assert_eq!(
+            not_heard_word(false, false),
+            "not heard: the stream is not being sent"
+        );
+        assert_eq!(
+            not_heard_word(true, true),
+            "not heard: this Wi-Fi does not pass multicast to the phone"
+        );
+        assert_eq!(
+            not_heard_word(false, true),
+            "not heard: nothing has arrived from the stream"
+        );
+    }
+
+    #[test]
     fn one_channel_is_dual_mono_two_are_left_and_right() {
         let e = |output, channel| MapEntry { output, channel };
         assert_eq!(listen_map(&[3], 4).unwrap(), vec![e(1, 3), e(2, 3)]);
@@ -566,6 +642,7 @@ mod tests {
     fn the_csv_names_the_counts_as_cielo_does() {
         let s = ListenStats {
             state: "playing".into(),
+            unheard: false,
             received: 10,
             lost: 1,
             late: 0,
