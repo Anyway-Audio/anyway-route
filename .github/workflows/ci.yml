@@ -95,7 +95,7 @@ jobs:
   # Stream's CI builds its own: Fedora with PipeWire's headers and libclang
   # (the bindings are made by bindgen). Lints, docs and the engine's tests
   # with the feature; the card's own unit tests need no PipeWire running. Then
-  # the card on a private PipeWire and WirePlumber 0.5
+  # the card on a private PipeWire 1.x and WirePlumber 0.5
   # (scripts/test-pipewire-card.sh): its names, that WirePlumber never makes
   # it the default output or input on its own, that it is at unity gain
   # even where WirePlumber remembers a lower volume for it, and that its
@@ -133,6 +133,29 @@ jobs:
           cargo build --release --locked -p anyway-route-cli --features pipewire
           ldd target/release/anyway-route | grep libpipewire-0.3.so.0
           target/release/anyway-route --version
+
+  # The same card on Debian 12's PipeWire 0.3.65 and WirePlumber 0.4.13 (the
+  # oldest the card is checked on): WirePlumber 0.4 reads its configuration
+  # from Lua, keeps volumes in a store of its own, has no node.dont-fallback
+  # and ranks nodes with no priority at -1; scripts/test-pipewire-card.sh and
+  # its tests cover both.
+  linux-pipewire-debian12:
+    name: Linux (pipewire, Debian 12)
+    runs-on: ubuntu-latest
+    container: rust:1-bookworm
+    steps:
+      - name: Packages
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            libpipewire-0.3-dev libclang-dev clang pipewire pipewire-bin wireplumber \
+            libasound2-dev pkg-config
+          pipewire --version
+          wireplumber --version
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: The card on a private PipeWire and WirePlumber
+        run: scripts/test-pipewire-card.sh --locked
 
   # The routing page built into the program (tools/anyway-route-cli/page) must
   # be the page built from this source: scripts/page.sh --check builds it with

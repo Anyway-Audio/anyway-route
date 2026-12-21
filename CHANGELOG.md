@@ -11,6 +11,33 @@ listed at its end.
 
 ### Fixed
 
+- **Linux, on Debian 12's PipeWire 0.3.65 and WirePlumber 0.4.13** (found by a run there;
+  now checked in CI there too, "Linux (pipewire, Debian 12)"):
+  - The speakers stream no longer links into the card's own sink for a moment when the
+    sink it played to goes (WirePlumber 0.4 has no `node.dont-fallback`): it now also says
+    `node.dont-reconnect`, so WirePlumber destroys it instead and the engine loads it again
+    for its next pick (for one pick at most 3 times in a row, each within 10 s of the one
+    before; it says once when it stops, and tries again on the next change after that
+    quiet time, so take-downs far apart never stop the speakers). A person's move of the stream to another output is now followed by
+    the engine (WirePlumber does not move such a stream), until that output goes or the
+    default output changes.
+  - The card is never made the default output or input on its own: its priority is now -2,
+    below WirePlumber 0.4's -1 for a node that sets none (at -1 the two tied, and the older
+    card stayed the default).
+  - The card's nodes and the speakers' capture side are at unity gain whatever WirePlumber
+    0.4 remembers (it does not read `state.restore-props = false`): the nodes say
+    `device.routes = 1`, which its volume store passes over, and the engine puts the capture
+    side back at 1.0.
+  - The card's nodes are never suspended when idle (`session.suspend-timeout-seconds = 0`):
+    WirePlumber 0.4.13 crashed suspending a node taken away within 5 s of going idle.
+  - The test script's private WirePlumber 0.4 starts (it exited: it reads Lua
+    configuration, and wanted D-Bus for the flatpak portal and logind), and its tests play
+    a WAV file (0.3.65's pw-cat has no `--raw`).
+- **Linux: the speakers' loopback no longer leaves freed memory on the engine's PipeWire
+  connection.** PipeWire's loopback module, loaded in the engine's context, used the
+  engine's connection and left two listeners on it when taken down (each time the speakers
+  moved to another output), which an error of that connection or its closing would have
+  read. It is now loaded in a context of its own, with its own connection, closed with it.
 - **Linux: the card's outputs are never played back into the card.** With `--card virtual`
   the outputs are also played to the speakers (`anyway_route.speakers`), which followed the
   default output: when a person made the card's own "Anyway Route (*name*): to network" sink

@@ -44,11 +44,13 @@ fn tool(program: &str, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-/// Makes an ordinary node of `class` named `name`, which stays when pw-cli leaves.
+/// Makes an ordinary node of `class` named `name`, which stays when pw-cli leaves. Never
+/// suspended: WirePlumber 0.4.13 crashes when it suspends a node already taken away.
 fn ordinary(name: &str, class: &str) {
     let props = format!(
         "{{ factory.name = support.null-audio-sink node.name = {name} media.class = {class} \
-           object.linger = true audio.position = [ FL FR ] }}"
+           object.linger = true audio.position = [ FL FR ] \
+           session.suspend-timeout-seconds = 0 }}"
     );
     tool("pw-cli", &["create-node", "adapter", &props]);
 }
@@ -164,25 +166,54 @@ fn volumes_stay(name: &str, gain: f32, channels: usize) {
 
 /// A program playing silence into the node named `target`, `channels` wide (a node is given its
 /// format, and so its channels' volumes, once something is linked to it). Killed when dropped.
-struct Player(std::process::Child);
+/// From a WAV file of a minute of silence: PipeWire 0.3.65's pw-cat has no `--raw`.
+struct Player(std::process::Child, std::path::PathBuf);
 
 impl Player {
     fn into(target: &str, channels: usize) -> Player {
-        let zero = std::fs::File::open("/dev/zero").expect("/dev/zero");
+        let wav = silence(channels);
         let child = Command::new("pw-cat")
-            .args(["--playback", "--raw", "--format", "f32", "--rate", "48000"])
-            .args(["--channels", &channels.to_string(), "--target", target, "-"])
-            .stdin(zero)
+            .args(["--playback", "--target", target])
+            .arg(&wav)
             .spawn()
             .expect("pw-cat did not run");
-        Player(child)
+        Player(child, wav)
     }
+}
+
+/// A WAV file of 60 s of 16-bit silence at 48 kHz, `channels` wide, in the temporary folder.
+fn silence(channels: usize) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!(
+        "anyway-route-silence-{}-{channels}.wav",
+        std::process::id()
+    ));
+    let channels = channels as u16;
+    let rate = 48_000u32;
+    let block = 2 * channels;
+    let data = rate * 60 * u32::from(block);
+    let mut wav = Vec::with_capacity(44 + data as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&channels.to_le_bytes());
+    wav.extend_from_slice(&rate.to_le_bytes());
+    wav.extend_from_slice(&(rate * u32::from(block)).to_le_bytes());
+    wav.extend_from_slice(&block.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data.to_le_bytes());
+    wav.resize(44 + data as usize, 0);
+    std::fs::write(&path, wav).expect("the silence is written");
+    path
 }
 
 impl Drop for Player {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+        let _ = std::fs::remove_file(&self.1);
     }
 }
 
@@ -370,6 +401,71 @@ fn no_loop() {
     }
 }
 
+/// Every link made while it lives (`pw-link -m -l`), for links too brief for a look to see.
+struct LinkWatch(std::process::Child, std::path::PathBuf);
+
+impl LinkWatch {
+    fn start() -> LinkWatch {
+        let path = std::env::temp_dir().join(format!("anyway-route-links-{}", std::process::id()));
+        let out = std::fs::File::create(&path).expect("the links' file");
+        let child = Command::new("pw-link")
+            .args(["-m", "-l"])
+            .stdout(out)
+            .spawn()
+            .expect("pw-link did not run");
+        LinkWatch(child, path)
+    }
+
+    /// Stops watching: every link it saw made, and what it wrote. PipeWire 0.3.65 writes
+    /// `+ out:port -> in:port` (`=` for those there when it started); 1.6 writes `*port`, then
+    /// `+  |-> in:port` or `+  |<- out:port` under it (`-` for links taken away).
+    fn seen(mut self) -> (Vec<(String, String)>, String) {
+        // Asked to quit, so that it writes out what it holds.
+        let _ = Command::new("kill")
+            .args(["-INT", &self.0.id().to_string()])
+            .status();
+        let _ = self.0.wait();
+        let out = std::fs::read_to_string(&self.1).unwrap_or_default();
+        let _ = std::fs::remove_file(&self.1);
+        let node = |port: &str| port.trim().rsplit_once(':').map(|(n, _)| n.to_string());
+        let mut made = Vec::new();
+        let mut port = None;
+        for line in out.lines() {
+            let Some(mark) = line.chars().next() else {
+                continue;
+            };
+            let rest = line[mark.len_utf8()..].trim_start();
+            let kept = mark == '+' || mark == '=';
+            if let Some(to) = rest.strip_prefix("|->") {
+                if let (true, Some(a), Some(b)) = (kept, port.clone(), node(to)) {
+                    made.push((a, b));
+                }
+            } else if let Some(from) = rest.strip_prefix("|<-") {
+                if let (true, Some(a), Some(b)) = (kept, node(from), port.clone()) {
+                    made.push((a, b));
+                }
+            } else if let Some((a, b)) = rest.split_once(" -> ") {
+                if let (true, Some(a), Some(b)) = (kept, node(a), node(b)) {
+                    made.push((a, b));
+                }
+            } else {
+                port = node(rest);
+            }
+        }
+        (made, out)
+    }
+}
+
+impl Drop for LinkWatch {
+    /// Never outlives the test (a panic before `seen`): a `pw-link -m` left running holds the
+    /// job's output open after PipeWire stops, and the job hangs.
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+        let _ = std::fs::remove_file(&self.1);
+    }
+}
+
 /// Waits until the speakers play to `sinks` (none: the stream links nowhere), then checks
 /// they still do a second later and nothing loops.
 fn speakers_stay_on(sinks: &[&str]) {
@@ -432,6 +528,7 @@ fn the_speakers_never_play_into_the_card_itself() {
     const HDMI: &str = "test.hdmi";
     ordinary(SPEAKERS, "Audio/Sink");
     sink_is(SPEAKERS);
+    let watch = LinkWatch::start();
     let outputs = PwSink::open(CARD, 2, true).expect("the card's outputs");
     let inputs = PwSource::open(CARD, 2).expect("the card's inputs");
     until("the card's nodes are in the graph", || {
@@ -467,8 +564,9 @@ fn the_speakers_never_play_into_the_card_itself() {
         &["-n", "default", &stream, "target.object", &card, "Spa:Id"],
     );
     speakers_stay_on(&[SPEAKERS]);
-    // ... and to another real output: kept.
+    // ... and to another real output: followed (the engine plays there).
     ordinary(HDMI, "Audio/Sink");
+    let (stream, _) = ids(SPEAKERS_NODE);
     let (_, hdmi) = ids(HDMI);
     tool(
         "pw-metadata",
@@ -476,14 +574,30 @@ fn the_speakers_never_play_into_the_card_itself() {
     );
     speakers_stay_on(&[HDMI]);
 
-    // The person chooses the first real output as the default again: their move is kept, as
-    // any program's.
+    // The person chooses a default output again: that newer choice wins over the move.
     choose("audio.sink", SPEAKERS);
     sink_is(SPEAKERS);
-    speakers_stay_on(&[HDMI]);
+    speakers_stay_on(&[SPEAKERS]);
 
     drop(inputs);
     drop(outputs);
+    // Not even for a moment (WirePlumber 0.4, which has no node.dont-fallback, linked the
+    // stream to the default output for under a millisecond once its sink went).
+    let (seen, out) = watch.seen();
+    assert!(
+        seen.iter()
+            .any(|(a, b)| a == SPEAKERS_NODE && b == SPEAKERS),
+        "the watch saw the links: {out}"
+    );
+    for (a, b) in seen {
+        if a.starts_with("anyway_route.") && b.starts_with("anyway_route.") {
+            assert_eq!(
+                (a.as_str(), b.as_str()),
+                ("anyway_route.outputs", "anyway_route.speakers.capture"),
+                "a link between the card's own nodes, at some moment"
+            );
+        }
+    }
     gone(SPEAKERS);
     gone(HDMI);
 }
