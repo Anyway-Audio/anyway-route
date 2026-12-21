@@ -20,7 +20,6 @@ pub mod control;
 pub mod known;
 pub mod listen;
 pub mod pairing;
-pub mod relay;
 pub mod search;
 pub mod stream_cache;
 pub mod streams;
@@ -211,12 +210,6 @@ fn phone_interface() -> Ipv4Addr {
         .map_or(Ipv4Addr::LOCALHOST, |(_, a)| *a)
 }
 
-fn lock_relay(
-    m: &Mutex<Option<relay::Running>>,
-) -> std::sync::MutexGuard<'_, Option<relay::Running>> {
-    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 /// How long each address of a pairing code may take to connect, and then to answer as an
 /// engine.
 pub const PAIR_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
@@ -244,8 +237,6 @@ pub struct MobileCore {
     searching: Arc<std::sync::atomic::AtomicBool>,
     /// The streams listed last.
     stream_cache: stream_cache::StreamCache,
-    /// The relay the stream listened to comes by, if it does.
-    relaying: Mutex<Option<relay::Running>>,
     changed: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -287,45 +278,7 @@ impl MobileCore {
             searching: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             changed,
             stream_cache,
-            relaying: Mutex::new(None),
         })
-    }
-
-    /// Listens to `stream` relayed over `link` (what `listen` does with an engine that relays;
-    /// for tests, a fake link): a UDP port opened on the phone's address, the relay asked to
-    /// it, and the description the engine answers with received.
-    #[doc(hidden)]
-    pub fn listen_through(
-        &self,
-        stream: String,
-        channels: Vec<u16>,
-        link: Arc<dyn relay::Link>,
-        mut ask: relay::Ask,
-    ) -> Result<(), CoreError> {
-        let rt = self.runtime.as_ref().ok_or(CoreError::Unreachable)?;
-        // Stop the relay before, if any: the new one may be to the same port.
-        *lock_relay(&self.relaying) = None;
-        ask.port = std::net::UdpSocket::bind((self.interface, 0))
-            .and_then(|s| s.local_addr())
-            .map(|a| a.port())
-            .map_err(|e| CoreError::refused(format!("no port for the stream: {e}")))?;
-        let (sdp, running) = rt
-            .block_on(relay::Running::start(
-                rt.handle().clone(),
-                link,
-                ask,
-                relay::RENEW_EVERY,
-            ))
-            .map_err(|e| CoreError::refused(format!("the engine would not relay it: {e}")))?;
-        let info = anyway_stream::proto::sdp::Sdp::parse(&sdp)
-            .ok()
-            .and_then(|s| s.streams().into_iter().next())
-            .ok_or_else(|| {
-                CoreError::refused("the engine's description of the relay was not read")
-            })?;
-        self.listener.listen(&stream, &info, &channels)?;
-        *lock_relay(&self.relaying) = Some(running);
-        Ok(())
     }
 
     /// Tries each of `hosts` on `port` and mirrors what answers (a search's sweep, for tests).
@@ -409,36 +362,15 @@ impl MobileCore {
 
     /// Plays `channels` of stream `stream`: one channel in both ears, two as left and right.
     /// Stops what played before.
-    ///
-    /// Heard here by SAP, it is received directly (multicast reaches the phone). Otherwise, when
-    /// an engine that relays sees it, that engine is asked to forward it by unicast to a port
-    /// the phone opens ([`relay`]), renewed while it plays; with none, it is received
-    /// directly, as a phone with no relay would.
     pub fn listen(&self, stream: String, channels: Vec<u16>) -> Result<(), CoreError> {
-        let devices = self.control.snapshot();
-        let heard = self.heard();
-        if !heard.contains_key(&stream) {
-            if let Some((engine, ask)) = relay::source(&devices, &stream) {
-                if let Some(client) = self.control.client(&engine) {
-                    return self.listen_through(
-                        stream,
-                        channels,
-                        Arc::new(relay::EngineLink(client)),
-                        ask,
-                    );
-                }
-            }
-        }
-        let info =
-            view::streams::description(&devices, &heard, &stream).ok_or(CoreError::NotFound)?;
-        *lock_relay(&self.relaying) = None;
+        let info = view::streams::description(&self.control.snapshot(), &self.heard(), &stream)
+            .ok_or(CoreError::NotFound)?;
         self.listener.listen(&stream, &info, &channels)
     }
 
-    /// Stops listening (and any relay); nothing when idle.
+    /// Stops listening; nothing when idle.
     pub fn stop(&self) {
         self.listener.stop();
-        *lock_relay(&self.relaying) = None;
     }
 
     /// The counts while listening; None when idle.
