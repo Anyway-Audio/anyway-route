@@ -7,6 +7,7 @@ outputs = [
 inputs = []
 default_send_decided = false
 last_id = 0
+sends_on_card = false
 subscription = []
 send = []
-# crc32 68bffa09: written by Anyway Route over the lines above; remove this line if you edit the file by hand
+# crc32 c29342ff: written by Anyway Route over the lines above; remove this line if you edit the file by hand

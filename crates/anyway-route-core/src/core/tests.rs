@@ -1707,6 +1707,30 @@ fn an_earlier_releases_device_send_is_switched_off_once() {
     assert!(c.patch().sends[0].enabled, "not switched off again");
 }
 
+/// A pinned patch is no exception: its device sends are off in memory (the file is left as it
+/// is), and said with how to keep one on: `sends_on_card = false` in the file.
+#[test]
+fn a_pinned_patchs_device_send_is_off_in_memory() {
+    let d = Dir::new("pinneddevicesend");
+    let mut c = open_new(&d, new_patch(2));
+    c.add_send(0, 1_000, new_send("Room", &[1, 2])).unwrap();
+    let mut old = c.patch().clone();
+    drop(c);
+    old.sends_on_card = None;
+    Store::at(d.file()).save(&old).unwrap();
+    let before = fs::read(d.file()).unwrap();
+    let c = open_in(&d, Mode::Pinned);
+    assert!(!c.patch().sends[0].enabled);
+    assert_eq!(
+        fs::read(d.file()).unwrap(),
+        before,
+        "the file is the person's"
+    );
+    assert!(history_lines(&c)
+        .iter()
+        .any(|l| l.contains("sends_on_card = false")));
+}
+
 /// A patch that lost its card outside the engine (`[card]` deleted by hand) would send the
 /// device's input with the sends made for the card: they are switched off at the start, said.
 #[test]

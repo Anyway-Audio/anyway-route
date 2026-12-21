@@ -16,6 +16,7 @@ inputs = [
 default_send_decided = true
 last_id = 5
 clock_role = "backup"
+sends_on_card = false
 
 [[subscription]]
 id = 1
@@ -95,4 +96,4 @@ sources = [
 encoding = "L16"
 sample_rate = 96000
 frames_per_packet = 96
-# crc32 3c6559dd: written by Anyway Route over the lines above; remove this line if you edit the file by hand
+# crc32 7a2b8a90: written by Anyway Route over the lines above; remove this line if you edit the file by hand

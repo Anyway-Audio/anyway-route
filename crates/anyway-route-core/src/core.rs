@@ -406,9 +406,14 @@ impl Core {
                 // gone, or by an earlier release's default send) are switched off, once. Unlike
                 // the rest, memory does not wait for the disk: a send of the microphone is never
                 // left on because a save failed.
-                if mode != Mode::Pinned {
+                // In every mode: a pinned or read-only patch is not saved (the file stays as
+                // it is), so it is switched off in memory at every start, and said so.
+                {
                     let mut checked = p.clone();
-                    let lines = check_sends_against_card(&mut checked);
+                    let mut lines = check_sends_against_card(&mut checked);
+                    if !lines.is_empty() && mode != Mode::Normal {
+                        lines.push("the patch file is not written in this mode, so this happens at every start; to keep a send of the sound device on, put sends_on_card = false in the file".to_string());
+                    }
                     // Only a send switched off is saved at once; the check alone is written with
                     // the next save, so an older file stays as it is until something changes.
                     p = checked;
