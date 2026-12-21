@@ -53,7 +53,7 @@ Tried on every release run and on each pull request that changes the packaging o
 `build.rs`, unsigned
 there: `installer -pkg` on a macOS runner, the program's version and its embedded Info.plist,
 the receipt, the agent, then `uninstall.sh` leaving nothing (release.yml, "pkg on
-macos-latest"). Signed and notarized on the release runs of `0.1.0-alpha.4` and `0.1.0-alpha.5`: the .pkg
+macos-latest"). Signed and notarized on the release runs of `0.1.0-alpha.4`, `0.1.0-alpha.5` and `0.1.0-alpha.6`: the .pkg
 was signed with the Developer ID Installer certificate, `notarytool` returned Accepted, the
 ticket was stapled, and `spctl --assess --type install` gave "accepted" and
 "source=Notarized Developer ID" (release.yml, "macOS notarization of the package"). Not
@@ -117,7 +117,8 @@ What follows for Anyway Route:
   `com.apple.security.device.audio-input` (`packaging/macos/entitlements.plist`): under the
   hardened runtime, Core Audio input is refused without it.
 - The engine runs for a long time and retries, so the short-lifespan bug above does not apply.
-- With only the ad-hoc signature (install.sh's program today), macOS identifies the program by
+- With only the ad-hoc signature (a program built from source, or a release made without the
+  signing secrets), macOS identifies the program by
   its code hash, which changes at each release: the alert may come again after each update.
   Signed with the Developer ID, it is identified by `audio.anyway.route` and the team, and the
   choice should be kept across updates (*not verified*: the owner's Mac test).

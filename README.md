@@ -21,7 +21,7 @@ Control is [AES70](https://www.aes.org/standards/) throughout, using the standar
 **The engine runs; the controller app does not exist yet, but its first form, the routing page, does.** The program `anyway-route` receives AES67 streams and plays them on one sound device, sends streams from one sound input device, is patched over AES70, remembers the patch in a file and gets each stream back by itself after a restart. What works and what does not yet, in short:
 
 - It runs on macOS and Linux (its core builds on Windows, iOS and Android too, but the program has not been run there).
-- It sends only from a sound device's input. Sending has not been run against hardware yet. A send is refused on Wi-Fi unless started with `--send-on-wifi`.
+- It sends from a sound device's input, or with `--card virtual` from what programs play to its virtual sound card (Linux through PipeWire; macOS the Anyway Card, [docs/virtual-card.md](docs/virtual-card.md)). Sending has not been run against hardware yet. A send is refused on Wi-Fi unless started with `--send-on-wifi`.
 - A subscription can have a second path (SMPTE ST 2022-7); tested on loopback only.
 - Its author has run it against one hardware sender on a small network, for an hour at the longest, not yet on a larger network or for long.
 - Some AES70 details are Anyway Route's own choices and may change.
