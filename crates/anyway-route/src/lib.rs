@@ -25,3 +25,4 @@ pub mod runner;
 pub mod send_runner;
 pub mod sink;
 pub mod source;
+pub mod speakers_target;

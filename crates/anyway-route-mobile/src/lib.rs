@@ -415,31 +415,25 @@ impl MobileCore {
         crate::listen::listen_map(&channels, info.channels)?;
         // The send held and its keeping end first: once the listener has stopped, nothing
         // starts it again from the send before.
-        self.phone_send.end();
-        self.listener.stop();
+        let generation = self.phone_send.restart();
         let source = phone_send::source_of(&devices, &stream);
-        let mut kept = None;
-        let info = match &source {
-            Some((engine, inputs)) => match self.phone_send.ask(engine, &stream, inputs)? {
-                Some(asked) => {
-                    kept = Some((engine.clone(), inputs.clone(), asked.generation));
-                    asked.info
-                }
-                None => info,
-            },
-            None => info,
+        let asked = match &source {
+            Some((engine, inputs)) => self.phone_send.ask(engine, &stream, inputs)?,
+            None => None,
         };
-        let played = self.listener.listen(&stream, &info, &channels);
-        match (&played, kept) {
-            (Err(_), _) => self.phone_send.end(),
-            (Ok(()), Some((engine, inputs, generation))) => {
-                let _ = self
-                    .phone_send
-                    .keep(engine, stream, inputs, channels, generation);
-            }
-            (Ok(()), None) => {}
+        // Played only if no stop or interrupt landed since the restart (see Keeper::play).
+        match (&source, &asked) {
+            (Some((engine, inputs)), Some(a)) => self.phone_send.play(
+                stream,
+                &a.info,
+                channels,
+                Some((engine.clone(), inputs.clone(), a)),
+                generation,
+            ),
+            _ => self
+                .phone_send
+                .play(stream, &info, channels, None, generation),
         }
-        played
     }
 
     /// Cuts short a [`MobileCore::listen`] under way on another thread (it returns refused,
@@ -451,8 +445,7 @@ impl MobileCore {
 
     /// Stops listening; nothing when idle.
     pub fn stop(&self) {
-        self.listener.stop();
-        self.phone_send.end();
+        self.phone_send.stop();
     }
 
     /// The counts while listening; None when idle.
@@ -557,8 +550,7 @@ impl Drop for MobileCore {
     fn drop(&mut self) {
         // The next start reads what was listed last.
         self.stream_cache.settle();
-        self.listener.stop();
-        self.phone_send.end();
+        self.phone_send.stop();
         self.control.shutdown();
         if let Some(rt) = self.runtime.take() {
             rt.shutdown_background();
