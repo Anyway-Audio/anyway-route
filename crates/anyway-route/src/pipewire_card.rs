@@ -37,8 +37,10 @@
 //! default output (which may be the card's sink: what the engine received would be sent back
 //! to the network). When the pick changes (the default output changes, a sink comes or goes)
 //! the loopback is loaded again for the new one; with no real sink it is not loaded, and the
-//! log says so once. A person can move the stream to another output, as any program's sound,
-//! but not into the card: such a move is undone. It goes with the outputs' node (it is taken
+//! log says so once. A person can move the stream to another output, as any program's sound
+//! (the engine sees the move and loads the loopback again for that output), but not into the
+//! card: such a move is undone. The loopback is loaded in a context of its own (see
+//! `Module`). It goes with the outputs' node (it is taken
 //! down first, so it never falls back to another source). Its capture side is at unity gain
 //! as the card's nodes are; its playing side's volume is a person's, which WirePlumber
 //! remembers, 100 % at first. The engine renders once; programs recording the outputs are
@@ -140,14 +142,15 @@ enum Work {
 }
 
 /// The session priority of both nodes: below every ordinary device's (ALSA's are in the
-/// thousands, and a sink that sets none, as AirPlay's or a null sink, has 0), so that
-/// WirePlumber never makes the card the default output or input on its own, whichever came
-/// first. WirePlumber 0.5 ranks the nodes it may pick by `priority.session` (by
-/// `priority.driver` where that is unset), and between equals takes the older one: at 0, a
-/// card made before such a sink was picked over it. A person can still choose the card by
-/// hand: a chosen node is ranked above every priority. (`node.dont-fallback` is no help here:
-/// WirePlumber reads it only when it links a stream, not when it picks a default.)
-pub const SESSION_PRIORITY: i32 = -1;
+/// thousands, and a sink that sets none, as AirPlay's or a null sink, has 0 in WirePlumber
+/// 0.5 and -1 in WirePlumber 0.4), so that WirePlumber never makes the card the default output
+/// or input on its own, whichever came first. WirePlumber ranks the nodes it may pick by
+/// `priority.session` (0.5: by `priority.driver` where that is unset), and between equals
+/// takes the older one: at 0 (on 0.5) or -1 (on 0.4), a card made before such a sink was
+/// picked over it. A person can still choose the card by hand: a chosen node is ranked above
+/// every priority. (`node.dont-fallback` is no help here: WirePlumber reads it only when it
+/// links a stream, not when it picks a default.)
+pub const SESSION_PRIORITY: i32 = -2;
 
 /// What the sound settings call the node of `side`, for a card named `name`: which way its
 /// sound goes.
@@ -180,8 +183,24 @@ fn node_props(side: Side, name: &str, channels: usize) -> pw::properties::Proper
         *pw::keys::NODE_ALWAYS_PROCESS => "true",
         *pw::keys::AUDIO_CHANNELS => channels.to_string(),
         RESTORE_PROPS => "false",
+        NO_RESTORE_04 => "1",
+        NO_SUSPEND => "0",
     }
 }
+
+/// Never suspended by WirePlumber: 0 turns its idle timer off. WirePlumber 0.4.13's
+/// `suspend-node.lua` keeps the timer of a node that goes away and suspends it when the timer
+/// fires, and crashes: seen on Debian 12 with a test sink taken away within 5 s of going
+/// idle. A card node taken away so (a count changed, the engine stopped) could do the same;
+/// the card's nodes always process, so suspending them saves nothing.
+const NO_SUSPEND: &str = "session.suspend-timeout-seconds";
+
+/// For WirePlumber 0.4, which reads no `state.restore-props = false` (its `restore-stream.lua`
+/// compares the property, a string, with Lua's `false`): its volume store keeps only device
+/// nodes with no `device.routes` (or 0), whose volumes it does not otherwise keep; a node
+/// that says it has routes is left alone, neither given a volume nor remembered. The card's
+/// nodes have no device, so nothing else reads it (WirePlumber 0.5 and PipeWire do not).
+const NO_RESTORE_04: &str = "device.routes";
 
 /// The node property that tells WirePlumber 0.5 (`node/state-stream.lua`) neither to give a
 /// node the volume it remembers for it, nor its default one, nor to remember what a person
@@ -191,6 +210,7 @@ fn node_props(side: Side, name: &str, channels: usize) -> pw::properties::Proper
 /// send was that much quieter). A person may still change it in the sound settings while the
 /// node is there; it is at unity again when the node is made again. (Setting the volume from
 /// here once the node is in the graph does not do instead: WirePlumber sets it later.)
+/// WirePlumber 0.4 reads it wrongly: see [`NO_RESTORE_04`].
 const RESTORE_PROPS: &str = "state.restore-props";
 
 /// The oldest PipeWire the outputs are played to the speakers on: 0.3.64, the first with
@@ -242,12 +262,18 @@ struct Speakers {
 /// `name`, to the sink named `target`: its first two outputs as left and right (its one as
 /// mono). The capture side takes only the card's outputs node, and is never moved to another
 /// source (not at first, not when the node goes); WirePlumber keeps no volume for it, so it
-/// copies at unity. The playing side goes only to `target` (`node.dont-fallback`: never to the
-/// default output, which may be the card's own sink), waits rather than being destroyed when
-/// `target` is not there (`node.linger`), and has no target restored by WirePlumber
-/// (`state.restore-target`); its volume is a person's, as any program's sound is: WirePlumber
-/// gives it its default (100 %) at first and remembers what a person sets. Both sides linger,
-/// so WirePlumber never destroys the module's streams under it.
+/// copies at unity (WirePlumber 0.4 reads no `state.restore-props = false`: there the engine
+/// puts it back at unity itself, see [`Watch`]). The playing side goes only to `target`, never
+/// to the default output, which may be the card's own sink: `node.dont-fallback` (WirePlumber
+/// 0.5: it waits for `target`, `node.linger`, rather than destroying it) and
+/// `node.dont-reconnect` (WirePlumber 0.4 has no `node.dont-fallback`: without it, once
+/// `target` went, it linked the stream to the default output until the engine took it down;
+/// with it, it destroys the stream instead, and the engine loads the loopback again for its
+/// next pick). WirePlumber neither moves it nor restores a target for it
+/// (`state.restore-target`): a person's move is followed by the engine (see
+/// [`crate::speakers_target`]). Its volume is a person's, as any program's sound is:
+/// WirePlumber gives it its default (100 %) at first and remembers what a person sets. Both
+/// sides linger.
 fn speakers_args(name: &str, channels: usize, target: &str) -> String {
     let (capture, playback) = match channels {
         1 => ("[ MONO ]", "[ MONO ]"),
@@ -266,7 +292,7 @@ fn speakers_args(name: &str, channels: usize, target: &str) -> String {
              stream.dont-remix = true audio.channels = {wide} audio.position = {capture} }} \
            playback.props = {{ node.name = \"{SPEAKERS_NODE}\" media.role = \"Music\" \
              target.object = {target} node.dont-fallback = true node.linger = true \
-             state.restore-target = false \
+             node.dont-reconnect = true state.restore-target = false \
              audio.channels = {wide} audio.position = {playback} }} }}"
     )
 }
@@ -523,14 +549,14 @@ fn run(
         // The first pick waits for the registry's first burst of globals.
         w.borrow_mut().waiting = core.sync(0).ok();
     }
-    let (loaded, in_context, looked) = (loopback.clone(), context.clone(), watch.clone());
+    let (loaded, on_loop, looked) = (loopback.clone(), mainloop.clone(), watch.clone());
     let _poked = poke_rx.attach(mainloop.loop_(), move |poke| {
         if let Some(watch) = &looked {
             let mut w = watch.borrow_mut();
             if matches!(poke, Poke::InGraph) {
                 w.in_graph = true;
             }
-            w.settle(&loaded, &in_context);
+            w.settle(&loaded, &on_loop);
         }
     });
     if made.send(Ok(quit_tx)).is_err() {
@@ -545,6 +571,62 @@ fn run(
     let _ = stream.disconnect();
     drop(listener);
     drop(stream);
+}
+
+/// How many times in a row the loopback is loaded again for one pick after PipeWire took it
+/// down on its own.
+const LOADS_AGAIN: u32 = 3;
+
+/// The name of the loopback's stream that records the outputs.
+const CAPTURE_NODE: &str = "anyway_route.speakers.capture";
+
+/// A `Props` param of `channels` channels at unity gain, unmuted.
+fn unity_pod(channels: usize) -> Result<Vec<u8>, String> {
+    use spa::pod::{Object, Property, Value, ValueArray};
+    let object = Object {
+        type_: spa::utils::SpaTypes::ObjectParamProps.as_raw(),
+        id: spa::param::ParamType::Props.as_raw(),
+        properties: vec![
+            Property::new(spa::sys::SPA_PROP_volume, Value::Float(1.0)),
+            Property::new(spa::sys::SPA_PROP_mute, Value::Bool(false)),
+            Property::new(
+                spa::sys::SPA_PROP_channelVolumes,
+                Value::ValueArray(ValueArray::Float(vec![1.0; channels])),
+            ),
+        ],
+    };
+    spa::pod::serialize::PodSerializer::serialize(
+        std::io::Cursor::new(Vec::new()),
+        &Value::Object(object),
+    )
+    .map(|(cursor, _)| cursor.into_inner())
+    .map_err(|e| format!("the volume could not be written: {e:?}"))
+}
+
+/// The channels of a `Props` param, if it is off unity gain (a volume or a channel's volume
+/// not 1.0, or muted).
+fn off_unity(param: &spa::pod::Pod) -> Option<usize> {
+    use spa::pod::{Value, ValueArray};
+    let (_, Value::Object(object)) =
+        spa::pod::deserialize::PodDeserializer::deserialize_any_from(param.as_bytes()).ok()?
+    else {
+        return None;
+    };
+    let near = |v: f32| (v - 1.0).abs() < 1e-6;
+    let mut channels = None;
+    let mut off = false;
+    for p in &object.properties {
+        match (p.key, &p.value) {
+            (spa::sys::SPA_PROP_volume, Value::Float(v)) => off |= !near(*v),
+            (spa::sys::SPA_PROP_mute, Value::Bool(m)) => off |= *m,
+            (spa::sys::SPA_PROP_channelVolumes, Value::ValueArray(ValueArray::Float(v))) => {
+                off |= !v.iter().all(|v| near(*v));
+                channels = Some(v.len());
+            }
+            _ => {}
+        }
+    }
+    channels.filter(|_| off)
 }
 
 /// What the callbacks of the outputs' thread tell its loop about the speakers.
@@ -573,6 +655,14 @@ struct Watch {
     metadata: Option<(u32, pw::metadata::Metadata, pw::metadata::MetadataListener)>,
     /// Moves of a playing side into the card to undo: its id and the key.
     undo: Vec<(u32, &'static str)>,
+    /// The loopback's capture side: its global id, its proxy and the listener of its volume.
+    capture: Option<(u32, pw::node::Node, pw::node::NodeListener)>,
+    /// The capture side is off unity gain (WirePlumber 0.4 gave it a volume it remembers):
+    /// how many channels to put back at 1.0.
+    capture_off: Option<usize>,
+    /// How many times in a row the loopback was loaded again for the same pick after
+    /// PipeWire took it down ([`LOADS_AGAIN`] at most).
+    again: u32,
     /// The sink the loopback was loaded for, if any.
     playing_to: Option<String>,
     /// Whether the log has said there is no real sink (said once, until there is one).
@@ -591,16 +681,30 @@ impl Watch {
             waiting: None,
             metadata: None,
             undo: Vec::new(),
+            capture: None,
+            capture_off: None,
+            again: 0,
             playing_to: None,
             told_none: false,
             broken: false,
         }
     }
 
-    /// Undoes moves into the card, then, once the node is in the graph and the first burst
-    /// is read, loads the loopback again if the pick changed (or takes it down if there is
-    /// none). A loopback PipeWire took down on its own is loaded again when the pick changes.
-    fn settle(&mut self, loopback: &Loopback, context: &pw::context::ContextRc) {
+    /// Undoes moves into the card and puts the capture side back at unity, then, once the
+    /// node is in the graph and the first burst is read, loads the loopback again if the pick
+    /// changed (or takes it down if there is none). A loopback PipeWire took down on its own
+    /// (WirePlumber 0.4 destroys the playing side when it cannot link it) is loaded again for
+    /// the same pick, [`LOADS_AGAIN`] times in a row at most.
+    fn settle(&mut self, loopback: &Loopback, mainloop: &pw::main_loop::MainLoopRc) {
+        if let (Some(channels), Some((_, node, _))) = (self.capture_off.take(), &self.capture) {
+            match unity_pod(channels) {
+                Ok(pod) => match spa::pod::Pod::from_bytes(&pod) {
+                    Some(pod) => node.set_param(spa::param::ParamType::Props, 0, pod),
+                    None => eprintln!("the speakers' capture side: the volume does not read"),
+                },
+                Err(why) => eprintln!("the speakers' capture side: {why}"),
+            }
+        }
         if let Some((_, metadata, _)) = &self.metadata {
             for (subject, key) in std::mem::take(&mut self.undo) {
                 eprintln!(
@@ -613,8 +717,13 @@ impl Watch {
             return;
         }
         let want = self.choice.choose().map(str::to_string);
-        if want == self.playing_to && (want.is_some() || !loopback.loaded()) {
-            return;
+        if want == self.playing_to {
+            if want.is_none() || loopback.loaded() || self.again >= LOADS_AGAIN {
+                return;
+            }
+            self.again += 1;
+        } else {
+            self.again = 0;
         }
         loopback.unload();
         self.playing_to = None;
@@ -628,7 +737,7 @@ impl Watch {
             return;
         };
         let args = speakers_args(&self.plan.name, self.plan.channels, &target);
-        match loopback.load(context, &args) {
+        match loopback.load(mainloop, &args) {
             Ok(()) => {
                 eprintln!("the card's outputs are played to the sound output {target}");
                 self.told_none = false;
@@ -670,11 +779,41 @@ fn watch_registry(
                             .unwrap_or(0);
                         w.choice
                             .sink_added(global.id, name, props.get("object.serial"), priority);
+                    } else if name == CAPTURE_NODE {
+                        // Kept at unity gain (WirePlumber 0.4 gives it what it remembers).
+                        let Some(registry) = weak.upgrade() else {
+                            return;
+                        };
+                        let Ok(node) = registry.bind::<pw::node::Node, _>(global) else {
+                            return;
+                        };
+                        let (told, poke) = (Rc::downgrade(&came), poke_came.clone());
+                        let listener = node
+                            .add_listener_local()
+                            .param(move |_, id, _, _, param| {
+                                let off = param.filter(|_| id == spa::param::ParamType::Props);
+                                if let (Some(n), Some(watch)) =
+                                    (off.and_then(off_unity), told.upgrade())
+                                {
+                                    watch.borrow_mut().capture_off = Some(n);
+                                    let _ = poke.send(Poke::Look);
+                                }
+                            })
+                            .register();
+                        node.subscribe_params(&[spa::param::ParamType::Props]);
+                        w.capture = Some((global.id, node, listener));
+                        return;
                     } else if name != SPEAKERS_NODE {
                         return;
                     }
                     if name == SPEAKERS_NODE {
                         w.streams.insert(global.id);
+                        // PipeWire 0.3.65 tells a client of metadata about an object only
+                        // once the client has spoken since the object came
+                        // (pw_impl_client_check_permissions answers -ESTALE before; found in
+                        // a Debian 12 run): a round trip, so that a person's move of this
+                        // stream is heard.
+                        let _ = core.sync(0);
                     }
                 }
                 pw::types::ObjectType::Metadata
@@ -720,6 +859,9 @@ fn watch_registry(
             let mut w = went.borrow_mut();
             w.choice.removed(id);
             w.streams.remove(&id);
+            if w.capture.as_ref().is_some_and(|(c, _, _)| *c == id) {
+                w.capture = None;
+            }
             if w.metadata.as_ref().is_some_and(|(m, _, _)| *m == id) {
                 w.metadata = None;
                 w.choice.defaults_gone();
@@ -730,7 +872,8 @@ fn watch_registry(
 }
 
 /// The `default` metadata's `key` of `subject` is now `value`: a default output (subject 0),
-/// or a move of a loopback's playing side, undone if it is into one of Route's own sinks.
+/// or a move of a loopback's playing side: undone if it is into one of Route's own sinks,
+/// else followed.
 fn metadata_changed(
     w: &mut Watch,
     subject: u32,
@@ -746,11 +889,16 @@ fn metadata_changed(
             Some("target.node") => "target.node",
             _ => return,
         };
-        let ours = value.is_some_and(|v| w.choice.names_ours(v, key == "target.object"));
-        if ours {
+        let Some(value) = value else { return };
+        let by_serial = key == "target.object";
+        if w.choice.names_ours(value, by_serial) {
             w.undo.push((subject, key));
+            true
+        } else {
+            // A person's move to a real sink: the loopback is loaded again for it
+            // (WirePlumber does not move a stream that says `node.dont-reconnect`).
+            w.choice.moved_to(value, by_serial)
         }
-        ours
     } else {
         false
     };
@@ -759,13 +907,24 @@ fn metadata_changed(
     }
 }
 
-/// A loaded loopback module, and the hook PipeWire tells through when it is destroyed (by us,
-/// or on its own, as when its stream is destroyed under it).
+/// A loaded loopback module, the context of its own it is loaded in, and the hook PipeWire
+/// tells through when it is destroyed (by us, or on its own, as when its stream is destroyed
+/// under it).
+///
+/// Its own context, not the node's: in a context that is already connected the module uses
+/// that connection, adds two listeners to it, and never removes them when it is destroyed
+/// (`impl_destroy` in PipeWire's module-loopback.c, 0.3.65 to 1.6, removes them only from a
+/// connection it made itself): the node's connection then held freed memory, read on the next
+/// error of the connection or when it is closed (and touched each time the loopback was
+/// loaded again). In a context of its own, with no connection, the module makes its own
+/// connection and closes it, its listeners with it, when it is destroyed.
 struct Module {
     /// The module; null once destroyed.
     module: Cell<*mut pw::sys::pw_impl_module>,
     /// In the module's listener list while the module lives.
     hook: UnsafeCell<spa::sys::spa_hook>,
+    /// The module's context: dropped after the module is destroyed.
+    _context: pw::context::ContextRc,
 }
 
 /// The module's events: only its destruction is listened to.
@@ -785,16 +944,17 @@ unsafe extern "C" fn module_destroyed(data: *mut std::ffi::c_void) {
     module.module.set(std::ptr::null_mut());
 }
 
-/// PipeWire's loopback module, loaded in a node's context to play the outputs to the speakers.
+/// PipeWire's loopback module, loaded on a node's loop to play the outputs to the speakers.
 #[derive(Default)]
 struct Loopback(Cell<Option<std::ptr::NonNull<Module>>>);
 
 impl Loopback {
-    /// Loads `libpipewire-module-loopback` with `args` in `context` (as `pw-loopback` does).
+    /// Loads `libpipewire-module-loopback` with `args` in a context of its own on `mainloop`
+    /// (as `pw-loopback` does; see [`Module`]).
     /// Not on a PipeWire older than [`SPEAKERS_SINCE`], whose session managers may not keep
     /// the capture side on the card (`target.object`, `node.dont-fallback`), and could play
     /// the default source (a microphone) instead.
-    fn load(&self, context: &pw::context::ContextRc, args: &str) -> Result<(), String> {
+    fn load(&self, mainloop: &pw::main_loop::MainLoopRc, args: &str) -> Result<(), String> {
         self.unload();
         // SAFETY: pw_get_library_version returns a static NUL-terminated string (or null,
         // checked), which is copied at once.
@@ -814,8 +974,10 @@ impl Loopback {
         }
         let name = c"libpipewire-module-loopback";
         let args = CString::new(args).map_err(|_| "its arguments hold a NUL".to_string())?;
-        // SAFETY: the context is alive (held by the caller) and on this thread, the only one
-        // that uses it; both strings are NUL-terminated and outlive the call, which copies
+        let context = pw::context::ContextRc::new(mainloop, None)
+            .map_err(|e| format!("a PipeWire context could not be made for it: {e}"))?;
+        // SAFETY: the context is alive (held here, then by the `Module`) and on this thread,
+        // the only one that uses it; both strings are NUL-terminated and outlive the call, which copies
         // them; no properties are given (null is allowed).
         let module = unsafe {
             pw::sys::pw_context_load_module(
@@ -835,6 +997,7 @@ impl Loopback {
             module: Cell::new(module),
             // SAFETY: a zeroed spa_hook is the unlinked hook spa_hook_list_append expects.
             hook: UnsafeCell::new(unsafe { std::mem::zeroed() }),
+            _context: context,
         }));
         // SAFETY: `module` is alive (just loaded, on this thread); the hook and the data are
         // the boxed `Module`, which outlives the module (freed in `unload` after it is
@@ -862,9 +1025,9 @@ impl Loopback {
     fn unload(&self) {
         let Some(m) = self.0.take() else { return };
         // SAFETY: the box was made by `load` and is taken out of the cell once; its module, if
-        // not null, was returned by pw_context_load_module on this thread's context, which is
-        // still alive, and is destroyed once (its destroy event nulls it). The box is freed
-        // after that, when the module no longer holds its hook.
+        // not null, was returned by pw_context_load_module on the box's context, which is
+        // still alive, and is destroyed once (its destroy event nulls it). The box (and the
+        // context with it) is freed after that, when the module no longer holds its hook.
         unsafe {
             let module = m.as_ref().module.get();
             if !module.is_null() {
@@ -1037,8 +1200,10 @@ mod tests {
         assert_eq!(source.get("node.nick"), source.get("node.description"));
         for props in [&sink, &source] {
             assert_eq!(props.get("state.restore-props"), Some("false"));
-            assert_eq!(props.get("priority.session"), Some("-1"));
-            assert_eq!(props.get("priority.driver"), Some("-1"));
+            assert_eq!(props.get("device.routes"), Some("1"));
+            assert_eq!(props.get("session.suspend-timeout-seconds"), Some("0"));
+            assert_eq!(props.get("priority.session"), Some("-2"));
+            assert_eq!(props.get("priority.driver"), Some("-2"));
         }
     }
 
@@ -1088,6 +1253,7 @@ mod tests {
             "{two}"
         );
         assert!(playback.contains("node.dont-fallback = true"), "{two}");
+        assert!(playback.contains("node.dont-reconnect = true"), "{two}");
         assert!(playback.contains("node.linger = true"), "{two}");
         assert!(playback.contains("state.restore-target = false"), "{two}");
         let capture = two.split("playback.props").next().unwrap();
@@ -1118,6 +1284,50 @@ mod tests {
             eight.contains("audio.channels = 2 audio.position = [ FL FR ]"),
             "{eight}"
         );
+    }
+
+    #[test]
+    fn the_capture_side_is_put_back_at_unity_gain() {
+        let unity = unity_pod(2).unwrap();
+        let pod = spa::pod::Pod::from_bytes(&unity).unwrap();
+        assert_eq!(off_unity(pod), None, "unity is not off unity");
+        use spa::pod::{Object, Property, Value, ValueArray};
+        let props = |volume: f32, mute: bool, channels: Vec<f32>| {
+            let object = Object {
+                type_: spa::utils::SpaTypes::ObjectParamProps.as_raw(),
+                id: spa::param::ParamType::Props.as_raw(),
+                properties: vec![
+                    Property::new(spa::sys::SPA_PROP_volume, Value::Float(volume)),
+                    Property::new(spa::sys::SPA_PROP_mute, Value::Bool(mute)),
+                    Property::new(
+                        spa::sys::SPA_PROP_channelVolumes,
+                        Value::ValueArray(ValueArray::Float(channels)),
+                    ),
+                ],
+            };
+            spa::pod::serialize::PodSerializer::serialize(
+                std::io::Cursor::new(Vec::new()),
+                &Value::Object(object),
+            )
+            .unwrap()
+            .0
+            .into_inner()
+        };
+        // What WirePlumber 0.4 gave it: 40 % on each channel.
+        let low = props(1.0, false, vec![0.064, 0.064]);
+        assert_eq!(off_unity(spa::pod::Pod::from_bytes(&low).unwrap()), Some(2));
+        let half = props(0.5, false, vec![1.0, 1.0]);
+        assert_eq!(
+            off_unity(spa::pod::Pod::from_bytes(&half).unwrap()),
+            Some(2)
+        );
+        let muted = props(1.0, true, vec![1.0, 1.0]);
+        assert_eq!(
+            off_unity(spa::pod::Pod::from_bytes(&muted).unwrap()),
+            Some(2)
+        );
+        let fine = props(1.0, false, vec![1.0, 1.0]);
+        assert_eq!(off_unity(spa::pod::Pod::from_bytes(&fine).unwrap()), None);
     }
 
     #[test]

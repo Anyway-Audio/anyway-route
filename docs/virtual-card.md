@@ -27,18 +27,20 @@ and `node.nick` the same; here for an engine named "studio"):
 | `anyway_route.inputs` | `Audio/Sink` | an output, "Anyway Route (studio): to network": programs play to it, the engine sends it | the card's inputs |
 
 - **Never the default by itself.** Both nodes have `priority.session` and `priority.driver`
-  -1, below every ordinary device (ALSA's are in the thousands; a sink that sets none, such
-  as an AirPlay or null sink, has 0). WirePlumber 0.5 picks a default it was not told by
-  that priority, and between equal ones takes the older node: at 0, a card made before such a
-  sink was picked over it. So the card is the default output or input only when a person
+  -2, below every ordinary device (ALSA's are in the thousands; a sink that sets none, such
+  as an AirPlay or null sink, has 0 in WirePlumber 0.5 and -1 in WirePlumber 0.4).
+  WirePlumber picks a default it was not told by that priority, and between equal ones takes
+  the older node: at 0, a card made before such a sink was picked over it (and at -1, the
+  card's priority until this release, so it was on WirePlumber 0.4). So the card is the default output or input only when a person
   chooses it (WirePlumber ranks a chosen node above every priority, and keeps choosing it
   while it is there), or when it is the only one there is. WirePlumber also remembers the
   outputs and inputs a person chose before, and when the chosen one is gone it goes back to
   the last of those that is there, whatever its priority: a card once chosen can come back
   that way, until another output is chosen in its place. (`node.dont-fallback` does not help
-  here: WirePlumber reads it only when it links a stream.) Checked on a private PipeWire 1.6
-  with WirePlumber 0.5 by `scripts/test-pipewire-card.sh` (in CI, the "Linux (pipewire)"
-  job): with an ordinary sink and source there, the card comes and the defaults stay;
+  here: WirePlumber reads it only when it links a stream.) Checked on a private PipeWire
+  1.6.12 with WirePlumber 0.5.19 and on PipeWire 0.3.65 with WirePlumber 0.4.13 (Debian 12)
+  by `scripts/test-pipewire-card.sh` (in CI, the "Linux (pipewire)" and "Linux (pipewire,
+  Debian 12)" jobs): with an ordinary sink and source there, the card comes and the defaults stay;
   with the card there first, an ordinary sink and source come and become the defaults; the
   card chosen by hand becomes the default, and the ordinary ones chosen back do too.
 
@@ -54,12 +56,22 @@ and `node.nick` the same; here for an engine named "studio"):
   `wpctl set-volume`); it stays there while the node is there, and is at 100 % again when the
   node is made again (the engine restarted, a count changed, PipeWire restarted). Setting the
   volume from the engine once the node is in the graph does not do instead: WirePlumber sets
-  its remembered one after that. No WirePlumber rule is needed or shipped. The speakers'
-  capture side (below) carries the same property. Checked on a private PipeWire 1.6 with
-  WirePlumber 0.5.19 by `scripts/test-pipewire-card.sh`, whose WirePlumber is made to remember
-  40 % for both nodes and the speakers' capture side: all three are at 1.0; one turned to 0.5
-  stays at 0.5, and is at 1.0 when made again. (Checked are the nodes' `channelVolumes` and
-  `softVolumes`, not a level on the wire.) WirePlumber 0.4 (Debian 12) is not checked.
+  its remembered one after that. No WirePlumber rule is needed or shipped. WirePlumber 0.4
+  (Debian 12) does not read that property (its `restore-stream.lua` compares it with Lua's
+  `false`, and properties are strings): for it the nodes also say `device.routes = 1`, which
+  its volume store passes over (it keeps only device nodes with no routes, whose volumes
+  nothing else keeps); nothing else reads that property of these nodes. The speakers'
+  capture side (below) carries `state.restore-props = false` too; it is a stream, which
+  WirePlumber 0.4 gives its remembered volume all the same, so the engine watches that
+  stream's volume and puts it back at 1.0 whenever it is not. Checked by
+  `scripts/test-pipewire-card.sh` on PipeWire 1.6.12 with WirePlumber 0.5.19 and on PipeWire
+  0.3.65 with WirePlumber 0.4.13, whose WirePlumber is made to remember 40 % for both nodes
+  and the speakers' capture side (in each version's own store): all three are at 1.0; one
+  turned to 0.5 stays at 0.5, and is at 1.0 when made again. (Checked are the nodes'
+  `channelVolumes` and `softVolumes`, not a level on the wire.) The nodes also say
+  `session.suspend-timeout-seconds = 0` (never suspended when idle: they always process, and
+  WirePlumber 0.4.13 crashed suspending a node taken away within 5 s of going idle, seen in
+  that test with a test sink).
 - **Format.** 32-bit float at 48 kHz, asking for a cycle of 256 frames (asked, not forced).
   Two channels are front left and right, one is mono, more are AUX0, AUX1 and so on.
   PipeWire converts to and from the rate of the graph.
@@ -90,20 +102,26 @@ and `node.nick` the same; here for an engine named "studio"):
   what the engine received was sent back to the network (a loop if a route brings it back),
   and nothing played on the speakers. The engine now watches PipeWire's registry and its
   `default` metadata from the outputs' thread, names the sink it picked in the stream's
-  `target.object` with `node.dont-fallback` (so WirePlumber never falls back to the default
-  output, which may be the card's sink), and loads the loopback again when the pick changes:
-  the default output changes, or a sink comes or goes (a short gap in what the speakers play,
-  only then). The loopback's two streams also carry `node.linger` (WirePlumber waits for a
-  target that is away instead of destroying them) and the playing side `state.restore-target
-  = false` (WirePlumber does not give it a target it remembers). A line on standard error
-  names each sink it plays to. Moved to another output in the sound settings, it stays there
-  (until the pick changes); moved into the card, the move is undone. The card's other paths
+  `target.object`, and loads the loopback again when the pick changes: the default output
+  changes, or a sink comes or goes (a short gap in what the speakers play, only then).
+  WirePlumber never links the stream anywhere else, not even for a moment: the stream says
+  `node.dont-fallback` (WirePlumber 0.5 waits for its sink instead of falling back to the
+  default output, which may be the card's sink; `node.linger` keeps it from destroying the
+  stream meanwhile) and `node.dont-reconnect` (WirePlumber 0.4 has no `node.dont-fallback`,
+  and linked the stream to the default output for under a millisecond once its sink went;
+  with it WirePlumber destroys the stream instead, and the engine loads it again for its
+  next pick). The playing side also says `state.restore-target = false` (WirePlumber does
+  not give it a target it remembers). A line on standard error names each sink it plays to.
+  Moved to another output in the sound settings, it plays there (WirePlumber does not move
+  a stream that says `node.dont-reconnect`: the engine sees the move and loads it again for
+  that output) until that output goes or the default output changes; moved into the card,
+  the move is undone. The card's other paths
   form no loop: neither of its nodes is linked by WirePlumber on its own (they are not
   connected with `AUTOCONNECT`), the capture side is held on the outputs, and nothing of the
   engine records the card's "to network" sink or its monitor.
 
   Its capture side is at unity gain as the card's nodes are
-  (`state.restore-props = false`); its playing side's volume is a person's, as any program's
+  (`state.restore-props = false`; on WirePlumber 0.4 put back by the engine); its playing side's volume is a person's, as any program's
   is: WirePlumber gives it its default for streams (100 % unless changed in its settings,
   `node.stream.default-playback-volume`) the first time and remembers what a person sets. The engine renders once and the loopback copies it, so the outputs
   are not played twice and programs recording them are not affected. It goes and comes with the
@@ -111,16 +129,22 @@ and `node.nick` the same; here for an engine named "studio"):
   `anyway-route run --no-speakers` (not saved: in `service.env` for the service) leaves it out;
   the start-up lines say which. Needs PipeWire 0.3.64 or later (the first with
   `target.object`); on an older one it is left out, and a line on standard error says so
-  (as it does if the module cannot be loaded). Checked on a private PipeWire 1.6 with
+  (as it does if the module cannot be loaded). The loopback is loaded in a PipeWire context
+  of its own, with a connection of its own: in the engine's context it used the engine's
+  connection and, when taken down, left two listeners on it in freed memory (PipeWire's
+  module-loopback removes them only from a connection it made; read in its source, 0.3.65 to
+  1.6), which the next error of that connection, or its closing, would have read. Checked on a private PipeWire 1.6 with
   WirePlumber 0.5: a tone played into the inputs, sent, received into the outputs, and
   recorded at the default sink at the same level (not doubled), left and right in place, for
   1, 2 and 4 outputs; with `--no-speakers` silence there; on stop no link to another source.
-  And by `scripts/test-pipewire-card.sh` (PipeWire 1.6.12, WirePlumber 0.5.19, links read with
-  `pw-link`): with the card's sink made the default output the stream stays on the sink
-  before it; a new sink, and the one played to going, moves it to the new one; with no real
-  sink it is not made; a move into the card is undone and one to another sink kept; and no
-  link joins two of the card's nodes but the outputs to the capture side. Without the fix the
-  same test sees the stream linked to `anyway_route.inputs`.
+  And by `scripts/test-pipewire-card.sh` (PipeWire 1.6.12 with WirePlumber 0.5.19, and
+  PipeWire 0.3.65 with WirePlumber 0.4.13; links read with `pw-link`, and watched with
+  `pw-link -m` for links too brief to see): with the card's sink made the default output the
+  stream stays on the sink before it; a new sink, and the one played to going, moves it to
+  the new one; with no real sink it is not made; a move into the card is undone, one to
+  another sink is followed, and a default output chosen after it wins; and at no moment does
+  a link join two of the card's nodes but the outputs to the capture side. Without
+  `node.dont-reconnect`, the watch sees WirePlumber 0.4 link the stream into the card's sink.
 - **PipeWire stopping or restarting** is seen by the engine, which takes the card away and
   makes it again once PipeWire is back (it tries every few seconds; the history says so).
 - **Needs** libpipewire 0.3.49 or later to run (every desktop that has PipeWire as its sound

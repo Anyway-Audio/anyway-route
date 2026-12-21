@@ -15,8 +15,9 @@
 # it is changed, its sound devices and remembered defaults included (the system's PipeWire and
 # WirePlumber configuration is only read). Both are stopped at the end.
 #
-# Needs pipewire, wireplumber (0.5) and the PipeWire tools (pw-cli, pw-metadata, pw-link,
-# pw-cat). Arguments go to cargo test, e.g. `scripts/test-pipewire-card.sh --locked`.
+# Needs pipewire, wireplumber (0.5, or 0.4 as Debian 12 has) and the PipeWire tools (pw-cli,
+# pw-metadata, pw-link, pw-cat). Arguments go to cargo test, e.g.
+# `scripts/test-pipewire-card.sh --locked`.
 #
 #   scripts/test-pipewire-card.sh [cargo test arguments]
 
@@ -42,7 +43,8 @@ finish() {
 }
 trap finish EXIT
 
-mkdir -p "$dir/run" "$dir/state" "$dir/config/wireplumber/wireplumber.conf.d"
+mkdir -p "$dir/run" "$dir/state" "$dir/config/wireplumber/wireplumber.conf.d" \
+  "$dir/config/wireplumber/main.lua.d" "$dir/config/wireplumber/bluetooth.lua.d"
 chmod 700 "$dir/run"
 # Under a name of its own, so that no pipewire.conf.d snippet is read.
 cp "$system_conf" "$dir/private.conf"
@@ -62,6 +64,18 @@ wireplumber.profiles = {
   }
 }
 EOF
+# The same for WirePlumber 0.4 (Debian 12), which reads Lua instead: after its 50-*-config
+# files and before its 90-enable-all.lua, which starts what is still enabled. Without it
+# that WirePlumber exits here (the flatpak portal and logind want D-Bus).
+cat >"$dir/config/wireplumber/main.lua.d/80-private.lua" <<'EOF'
+alsa_monitor.enabled = false
+v4l2_monitor.enabled = false
+libcamera_monitor.enabled = false
+default_access.properties["enable-flatpak-portal"] = false
+EOF
+cat >"$dir/config/wireplumber/bluetooth.lua.d/80-private.lua" <<'EOF'
+bluez_monitor.enabled = false
+EOF
 
 # Volumes WirePlumber remembers for the card's nodes and the speakers' capture side: 40 %
 # (0.064 linear, -23.88 dB), which the card must not take.
@@ -74,6 +88,18 @@ Audio/Sink:media.name:anyway-route=$low4
 Audio/Source:media.name:anyway-route=$low2
 Input/Audio:media.name:Anyway\\sRoute\\s(studio):\\snetwork\\sto\\sspeakers\\sinput=$low2
 EOF
+# The same in WirePlumber 0.4's own store, one line for each value.
+old04() { # key, channel volumes, channel map
+  printf '%s:volume=1.000000\n%s:mute=false\n%s:channelVolumes=%s\n%s:channelMap=%s\n' \
+    "$1" "$1" "$1" "$2" "$1" "$3"
+}
+{
+  echo '[restore-stream]'
+  old04 'Audio/Sink:media.name:anyway-route' '0.064000;0.064000;0.064000;0.064000;' 'AUX0;AUX1;AUX2;AUX3;'
+  old04 'Audio/Source:media.name:anyway-route' '0.064000;0.064000;' 'FL;FR;'
+  old04 'Input/Audio:media.name:Anyway\sRoute\s(studio):\snetwork\sto\sspeakers\sinput' \
+    '0.064000;0.064000;' 'FL;FR;'
+} >"$dir/state/wireplumber/restore-stream"
 
 export XDG_RUNTIME_DIR="$dir/run" PIPEWIRE_RUNTIME_DIR="$dir/run"
 export XDG_STATE_HOME="$dir/state" XDG_CONFIG_HOME="$dir/config"

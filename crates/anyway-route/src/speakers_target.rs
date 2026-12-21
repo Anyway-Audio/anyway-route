@@ -10,6 +10,8 @@
 //! played on the speakers. [`SinkChoice`] picks the sink instead, from what PipeWire's registry
 //! and its `default` metadata say:
 //!
+//! 0. the output a person moved the passthrough to (in the sound settings), while it is
+//!    there and until the default output changes;
 //! 1. the default output (`default.audio.sink`), when it is not one of Route's own nodes;
 //! 2. else the output a person chose (`default.configured.audio.sink`), when it is not Route's
 //!    own and is there;
@@ -75,6 +77,8 @@ pub struct SinkChoice {
     configured: Option<String>,
     /// The default outputs seen that were not Route's own, the latest last.
     history: Vec<String>,
+    /// The real sink a person moved the passthrough to, if any.
+    moved: Option<String>,
 }
 
 impl SinkChoice {
@@ -108,6 +112,10 @@ impl SinkChoice {
                 return true;
             }
         };
+        // A person's newer choice of default output wins over their move.
+        if *slot != name {
+            self.moved = None;
+        }
         slot.clone_from(&name);
         if let Some(name) = name.filter(|n| !is_ours(n)) {
             self.history.retain(|n| *n != name);
@@ -132,7 +140,11 @@ impl SinkChoice {
 
     /// The node name of the sink the outputs are to play to, if any (see the module's text).
     pub fn choose(&self) -> Option<&str> {
-        let defaults = [self.default.as_deref(), self.configured.as_deref()];
+        let defaults = [
+            self.moved.as_deref(),
+            self.default.as_deref(),
+            self.configured.as_deref(),
+        ];
         let remembered = self.history.iter().rev().map(|n| Some(n.as_str()));
         if let Some(name) = defaults
             .into_iter()
@@ -150,22 +162,41 @@ impl SinkChoice {
             .map(|(_, s)| s.name.as_str())
     }
 
-    /// Whether a stream's `target.object` (`by_serial`: an `object.serial` or a node name) or
-    /// `target.node` (a global id) metadata value names one of Route's own sinks: a person moved
-    /// the passthrough into the card, which is undone.
-    pub fn names_ours(&self, value: &str, by_serial: bool) -> bool {
+    /// The sink a stream's `target.object` (`by_serial`: an `object.serial` or a node name) or
+    /// `target.node` (a global id, or a node name) metadata value names, if it is in the graph.
+    pub fn resolve(&self, value: &str, by_serial: bool) -> Option<&str> {
         let value = value.trim().trim_matches('"');
-        if is_ours(value) {
-            return true;
-        }
-        self.sinks.iter().any(|(id, s)| {
-            is_ours(&s.name)
-                && if by_serial {
-                    s.serial.as_deref() == Some(value)
-                } else {
-                    value.parse() == Ok(*id)
-                }
-        })
+        self.sinks
+            .iter()
+            .find(|(id, s)| {
+                s.name == value
+                    || if by_serial {
+                        s.serial.as_deref() == Some(value)
+                    } else {
+                        value.parse() == Ok(**id)
+                    }
+            })
+            .map(|(_, s)| s.name.as_str())
+    }
+
+    /// Whether such a value names one of Route's own nodes: a person moved the passthrough
+    /// into the card, which is undone.
+    pub fn names_ours(&self, value: &str, by_serial: bool) -> bool {
+        is_ours(value.trim().trim_matches('"'))
+            || self.resolve(value, by_serial).is_some_and(is_ours)
+    }
+
+    /// A person moved the passthrough to the sink such a value names: it plays there while
+    /// that sink is there and until the default output changes. Returns whether the pick may
+    /// have changed (a move into the card, or to no sink in the graph, is not taken).
+    pub fn moved_to(&mut self, value: &str, by_serial: bool) -> bool {
+        let Some(name) = self.resolve(value, by_serial).filter(|n| !is_ours(n)) else {
+            return false;
+        };
+        let name = name.to_string();
+        let changed = self.moved.as_deref() != Some(name.as_str());
+        self.moved = Some(name);
+        changed
     }
 }
 
@@ -286,6 +317,31 @@ mod tests {
         assert!(!c.names_ours("40", false));
         assert!(!c.names_ours("-1", true));
         assert!(!c.names_ours(LAPTOP, true));
+    }
+
+    #[test]
+    fn a_move_to_a_real_sink_is_played_until_the_default_changes_or_it_goes() {
+        let mut c = graph();
+        assert!(c.moved_to("410", true));
+        assert!(!c.moved_to("410", true), "the same move again");
+        assert_eq!(c.choose(), Some(HDMI));
+        // WirePlumber writes the same default again: the move stays.
+        c.default_changed(Some(DEFAULT_SINK), Some(&json(LAPTOP)));
+        assert_eq!(c.choose(), Some(HDMI));
+        // A person chooses a default output: it wins.
+        c.default_changed(Some(CONFIGURED_SINK), Some(&json(CARD)));
+        assert_eq!(c.choose(), Some(LAPTOP));
+        // A move by id; the sink moved to goes.
+        assert!(c.moved_to("41", false));
+        assert_eq!(c.choose(), Some(HDMI));
+        c.removed(41);
+        assert_eq!(c.choose(), Some(LAPTOP));
+        // Into the card, to a sink not there, or "-1" (follow the default): not taken.
+        assert!(!c.moved_to("500", true));
+        assert!(!c.moved_to("999", true));
+        assert!(!c.moved_to("-1", false));
+        assert_eq!(c.choose(), Some(LAPTOP));
+        assert_eq!(c.resolve(LAPTOP, false), Some(LAPTOP));
     }
 
     #[test]
