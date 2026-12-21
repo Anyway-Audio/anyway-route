@@ -9,6 +9,18 @@ listed at its end.
 
 ## Unreleased
 
+### Changed: the macOS package's engine runs on the Anyway Card
+
+- **The .pkg's launchd agent runs `anyway-route run --card virtual`**: the engine plays what it
+  receives to the "Anyway Card" and sends what programs play to it, from the first start, with
+  nothing to set. Before, the package installed the card but its engine ran on the Mac's sound
+  device (and, before this release, made a send of the built-in microphone). Only the package
+  does this; Homebrew and `scripts/install.sh` still run on the sound device unless told
+  `--card virtual`. With the card's driver missing, the engine says "the Anyway Card is not
+  installed on this Mac" and keeps running. Installing the package rewrites
+  `~/Library/LaunchAgents/audio.anyway.route.plist`, so a change made there by hand is undone
+  (docs/packaging/macos.md).
+
 ### Changed: no default send of a microphone; the input device held only while a send takes it
 
 - **The default send is made only of a virtual card's inputs** (`--card virtual`, what programs

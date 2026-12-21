@@ -45,6 +45,21 @@ It replaces an agent made by `scripts/install.sh` (same label; it says so); that
 all with `sudo sh /usr/local/share/anyway-route/uninstall.sh` (each user's patch, in
 `~/Library/Application Support/Anyway Route`, is kept).
 
+**The agent runs on the Anyway Card.** A package with the card (the released one) runs
+`anyway-route run --card virtual`: `build-pkg.sh` adds `--card virtual` to the agent's template
+when it is given `DRIVER`, and refuses to build if the template's arguments are not then
+`run --card virtual`. It is the packaging's choice, as Linux's `service.env`; the engine's own
+default, and `scripts/install.sh`'s agent, stay `device`. Programs on the Mac play to the
+"Anyway Card" and the engine sends what they play; the Mac's microphone is not opened. With the
+driver missing (removed by hand), the engine says so once ("no output device: the Anyway Card
+is not installed on this Mac …") and keeps running, trying again at longer waits. The flag
+is given at every start, so it is the card even if the routing page chose the sound device; to
+run on the sound device, change `virtual` to `device` in
+`~/Library/LaunchAgents/audio.anyway.route.plist`, then load it again:
+`launchctl bootout gui/$(id -u)/audio.anyway.route` and
+`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/audio.anyway.route.plist`. An install of the package (and
+`start-agent.sh`) writes that file again from the template, so such a change is undone then.
+
 A LaunchAgent, not a LaunchDaemon: the engine plays to the signed-in user's sound devices,
 keeps that user's patch, and is what Local Network privacy (below) can be granted to by that
 user. A daemon at boot is in docs/service.md, by hand.
