@@ -829,3 +829,86 @@ fn a_send_to_the_phone_that_does_not_open_is_said_and_ended() {
             .is_some_and(|d| d.sends.iter().all(|s| !s.send_name.contains("(phone")))
     });
 }
+
+/// A send to the phone the engine no longer holds (its session closed and opened again, say)
+/// is asked for again while the phone listens, and played from the new one; once the listening
+/// stops it is not asked for again.
+#[test]
+#[ignore = "needs the engine's sends to a phone (Route #107); run with --ignored against it"]
+fn a_send_to_the_phone_the_engine_ended_is_asked_for_again_while_listening() {
+    let dir = Folder::new("phonesendagain");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let (group, port) = {
+        let mut c = lock(&face.core);
+        c.add_send(
+            0,
+            1_000,
+            NewSend {
+                name: "Stage".into(),
+                sources: vec![1, 2],
+                enabled: true,
+            },
+        )
+        .unwrap();
+        let s = c.patch().sends.iter().find(|s| s.name == "Stage").unwrap();
+        (s.group, s.port)
+    };
+    lock(&face.core).seen_announced(
+        1_000,
+        "sap stage",
+        vec![SeenStream {
+            name: "Stage".into(),
+            origin: Ipv4Addr::new(198, 51, 100, 1),
+            session_id: 1,
+            host: Ipv4Addr::new(198, 51, 100, 1).into(),
+            destination: group,
+            port,
+            channels: 2,
+            encoding: "L24",
+            sample_rate: 48_000,
+            packet_time_us: 1_000,
+        }],
+    );
+    let stop = Arc::new(AtomicBool::new(false));
+    let opened = run_sends(face.core.clone(), stop.clone());
+    let core = phone(&dir);
+    core.add_address("127.0.0.1".into(), face.port);
+    let stream = format!("{group}:{port}|Stage");
+    until("the stream and its send are mirrored", || {
+        core.streams().iter().any(|s| s.id == stream)
+            && core
+                .device(face.id())
+                .is_some_and(|d| d.sends.iter().any(|s| s.send_name == "Stage"))
+    });
+    core.listen(stream, vec![1, 2]).expect("listening");
+    let to_phone = |o: &Opened| -> Vec<u32> {
+        o.opens
+            .iter()
+            .filter(|(_, g, _, _)| *g == Ipv4Addr::LOCALHOST)
+            .map(|(id, _, _, _)| *id)
+            .collect()
+    };
+    let first = to_phone(&opened.lock().unwrap())[0];
+
+    // The engine ends it.
+    lock(&face.core).remove_send(5_000, 6_000, first).unwrap();
+    until("asked for again", || {
+        to_phone(&opened.lock().unwrap()).len() == 2
+    });
+    let second = to_phone(&opened.lock().unwrap())[1];
+    assert_ne!(second, first);
+    until("played again", || core.stats().is_some());
+
+    core.stop();
+    until("the second send is ended", || {
+        opened.lock().unwrap().closes.contains(&second)
+    });
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(
+        to_phone(&opened.lock().unwrap()).len(),
+        2,
+        "not asked for after the stop"
+    );
+    assert!(core.stats().is_none());
+    stop.store(true, Ordering::Relaxed);
+}

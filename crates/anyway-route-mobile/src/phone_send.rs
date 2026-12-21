@@ -11,6 +11,9 @@
 //! Only an engine's streams: a Dante device's stream is heard by multicast or not at all.
 
 use std::net::{Ipv4Addr, SocketAddrV4};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use anyway_control_client::model::{
     OcaIODirection, OcaMediaStreamCastMode, OcaMediaStreamEndpoint, OcaMultiMap, OcaSecurityType,
@@ -18,6 +21,200 @@ use anyway_control_client::model::{
 use anyway_control_face::transport::no_stream_mode;
 use anyway_route::core::view::{self as model, Device};
 use anyway_stream::proto::sdp::{Sdp, StreamInfo};
+
+use crate::api::CoreError;
+use crate::control::Control;
+use crate::listen::Listener;
+
+/// How long a listen waits for an engine's send to the phone to open.
+pub const SEND_WAIT: Duration = Duration::from_secs(5);
+
+/// How often a send kept is looked at, and the waits before it is asked for again once gone:
+/// from [`ASK_AGAIN_FIRST`], doubling up to [`ASK_AGAIN_MOST`].
+pub const LOOK_EVERY: Duration = Duration::from_secs(1);
+pub const ASK_AGAIN_FIRST: Duration = Duration::from_secs(1);
+pub const ASK_AGAIN_MOST: Duration = Duration::from_secs(30);
+
+/// The send to the phone the listening plays, kept while it listens: asked for again when the
+/// engine no longer holds it (the phone's session with it closed and opened again, say), with
+/// longer waits while asking fails; ended when the listening stops or moves on.
+#[derive(Clone)]
+pub struct Keeper {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    control: Control,
+    listener: Arc<Listener>,
+    interface: Ipv4Addr,
+    /// The send held: (engine, endpoint).
+    held: Mutex<Option<(String, u32)>>,
+    /// Raised by every end: a keeping, or an ask, of an older one stops.
+    generation: AtomicU64,
+}
+
+impl Keeper {
+    pub fn new(control: Control, listener: Arc<Listener>, interface: Ipv4Addr) -> Keeper {
+        Keeper {
+            inner: Arc::new(Inner {
+                control,
+                listener,
+                interface,
+                held: Mutex::new(None),
+                generation: AtomicU64::new(0),
+            }),
+        }
+    }
+
+    fn generation(&self) -> u64 {
+        self.inner.generation.load(Ordering::SeqCst)
+    }
+
+    /// Ends the send held, and the keeping of it (an engine gone ends it by itself).
+    pub fn end(&self) {
+        self.inner.generation.fetch_add(1, Ordering::SeqCst);
+        let held = self
+            .inner
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some((engine, endpoint)) = held {
+            let _ = self.inner.control.delete_endpoint(&engine, endpoint);
+        }
+    }
+
+    /// Asks engine `engine` for a send of `inputs` to the phone, for stream `stream` (its
+    /// key), and waits for its description ([`SEND_WAIT`] at most). None: the engine does
+    /// not make sends to a phone (what it made instead is deleted), so the stream is heard by
+    /// multicast.
+    pub fn ask(
+        &self,
+        engine: &str,
+        stream: &str,
+        inputs: &[u16],
+    ) -> Result<Option<StreamInfo>, CoreError> {
+        let generation = self.generation();
+        let (control, phone) = (&self.inner.control, self.inner.interface);
+        let port = free_port(phone)
+            .map_err(|e| CoreError::refused(format!("no port to receive on: {e}")))?;
+        let name = send_name(&model::stream_name(stream).unwrap_or_default(), port);
+        let made = control.ask_send(
+            engine,
+            request(&name, inputs, SocketAddrV4::new(phone, port)),
+        )?;
+        let endpoint = made.id_internal;
+        if !is_to_phone(&made) {
+            let _ = control.delete_endpoint(engine, endpoint);
+            return Ok(None);
+        }
+        {
+            let mut held = self
+                .inner
+                .held
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if self.generation() != generation {
+                // Ended while it was asked for.
+                drop(held);
+                let _ = control.delete_endpoint(engine, endpoint);
+                return Err(CoreError::refused("the listening stopped"));
+            }
+            *held = Some((engine.to_string(), endpoint));
+        }
+        let start = Instant::now();
+        loop {
+            let data = control.adaptation_of(engine, endpoint)?;
+            if let Some(info) = description(&data, phone) {
+                return Ok(Some(info));
+            }
+            if start.elapsed() >= SEND_WAIT {
+                self.end();
+                return Err(CoreError::refused(
+                    "the engine has not started its send to the phone (it may need a wired network or a PTP clock)",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Keeps the send held while the listening it plays goes on (until the next [`Keeper::end`]):
+    /// once engine `engine` is reached and no longer holds it, it is asked for again, and
+    /// `stream`'s `channels` played from it.
+    pub fn keep(&self, engine: String, stream: String, inputs: Vec<u16>, channels: Vec<u16>) {
+        let this = self.clone();
+        let generation = self.generation();
+        let _ = std::thread::Builder::new()
+            .name("phone-send".into())
+            .spawn(move || this.keeping(generation, &engine, &stream, &inputs, &channels));
+    }
+
+    /// Sleeps `d`, a little at a time; false once the keeping is over.
+    fn wait(&self, generation: u64, d: Duration) -> bool {
+        let end = Instant::now() + d;
+        while Instant::now() < end {
+            if self.generation() != generation {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        self.generation() == generation
+    }
+
+    fn keeping(
+        &self,
+        generation: u64,
+        engine: &str,
+        stream: &str,
+        inputs: &[u16],
+        channels: &[u16],
+    ) {
+        let mut again = ASK_AGAIN_FIRST;
+        while self.wait(generation, LOOK_EVERY) {
+            let held = self
+                .inner
+                .held
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            let devices = self.inner.control.snapshot();
+            let Some(d) = devices.iter().find(|d| d.id == engine) else {
+                return;
+            };
+            let gone = match (&held, &d.endpoints) {
+                _ if !d.reachable || d.endpoints_stale => false,
+                (None, _) => true,
+                (Some((_, ep)), Some(eps)) => !eps.iter().any(|e| e.id_internal == *ep),
+                (Some(_), None) => false,
+            };
+            if !gone {
+                continue;
+            }
+            *self
+                .inner
+                .held
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = None;
+            if !self.wait(generation, again) {
+                return;
+            }
+            match self.ask(engine, stream, inputs) {
+                Ok(Some(info)) if self.generation() == generation => {
+                    again = ASK_AGAIN_FIRST;
+                    let _ = self.inner.listener.listen(stream, &info, channels);
+                    // Stopped meanwhile: what was just started stops too.
+                    if self.generation() != generation {
+                        self.inner.listener.stop();
+                        return;
+                    }
+                }
+                // The engine no longer makes sends to a phone, or the listening moved on.
+                Ok(_) => return,
+                Err(_) => again = (again * 2).min(ASK_AGAIN_MOST),
+            }
+        }
+    }
+}
 
 /// The engine whose send stream `stream` (its key) is, and the inputs its channels carry,
 /// channel 1 first. None when no engine reached sends it (a Dante device's stream, or one only
