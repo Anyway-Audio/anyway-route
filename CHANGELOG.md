@@ -16,6 +16,24 @@ listed at its end.
   and the page built into the program is now built with 1.95 (same page, other bytes).
   `windows-sys` 0.101.0 for the Windows host name (was 0.61.2). Nothing changes in behaviour.
 
+### Added: a send to a phone's own address
+
+- **A controller may ask for a send to its own unicast address** (a phone whose Wi-Fi passes no
+  multicast to it, or whose app may not join a group): AddEndpoint for an output, as for any
+  send, with adaptation data `anyway-route-send 1`, `name: ...` and `group: <its address>:<port>`.
+  It is an ordinary send of the engine's inputs, its destination the phone: nothing is relayed.
+  A session names only its own peer address (any other is PermissionDenied), unless it may
+  administer the engine. The send lasts while that AES70 session is open and ends within a
+  second of it closing or timing out (said in the history); it is never written to the patch
+  file and not announced over SAP, listed the RAVENNA way or over NMOS. Its description, with
+  `c=` the phone's address and no time to live, is in the endpoint's adaptation data once it is
+  open, and at `GET /sdp/<endpoint>`. At most 4 at once. See docs/aes70.md, "A send to a phone".
+  Needs Anyway Control 0.1.0-beta.5 (the face reads a unicast address, `Device::grants`).
+- **Changed:** the engine now reads the adaptation data given with a new send (it ignored it):
+  text that is not `anyway-route-send 1` is ParameterError, as the face answers for every host
+  that reads it; a group, port or session id asked of a multicast send is still the engine's to
+  pick.
+
 ## 0.1.0-alpha.6 (2026-12-20)
 
 ### Added (the sound card on macOS)

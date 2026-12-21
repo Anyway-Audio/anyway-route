@@ -28,6 +28,9 @@ pub const DEFAULT_CARD_PORTS: u16 = 2;
 pub const MAX_SUBSCRIPTIONS: usize = 32;
 /// The most sends a patch may hold.
 pub const MAX_SENDS: usize = 16;
+/// The most of them that may go to a unicast address: each a controller session's (a phone's,
+/// say), for that session's life, and never written to the patch file.
+pub const MAX_UNICAST_SENDS: usize = 4;
 /// The most sources one send may pick (Paradiso's sender takes 8 channels).
 pub const MAX_SEND_CHANNELS: usize = 8;
 /// The port a send's stream goes to.
@@ -235,7 +238,8 @@ pub struct SendStream {
     /// The stream's session name (SDP s=); only a rename changes it.
     pub name: String,
     pub enabled: bool,
-    /// The multicast group, picked once.
+    /// The multicast group, picked once; or, for a send a controller session asked for, the
+    /// unicast address it goes to (see [`SendStream::is_unicast`]).
     pub group: Ipv4Addr,
     pub port: u16,
     /// Inputs of the device, 1-based, in the order of the stream's channels; 1 to
@@ -360,7 +364,10 @@ impl std::fmt::Display for PatchError {
                 write!(f, "the {field} is longer than {MAX_TEXT} characters")
             }
             PatchError::BadText(field) => write!(f, "the {field} holds a control character"),
-            PatchError::TooManySends => write!(f, "too many sends (at most {MAX_SENDS})"),
+            PatchError::TooManySends => write!(
+                f,
+                "too many sends (at most {MAX_SENDS}, {MAX_UNICAST_SENDS} of them to unicast addresses)"
+            ),
             PatchError::UnknownSource(s) => write!(f, "no input {s}"),
             PatchError::BadSources => write!(f, "a send takes 1 to {MAX_SEND_CHANNELS} sources"),
             PatchError::DuplicateSendName => write!(f, "another send has this name"),
@@ -370,7 +377,7 @@ impl std::fmt::Display for PatchError {
                 "the outputs and inputs are the hardware device's, fixed (only a virtual card's are set)"
             ),
             PatchError::OutputsFixed => write!(f, "the outputs are already set"),
-            PatchError::BadGroup(g) => write!(f, "{g} is not a multicast group"),
+            PatchError::BadGroup(g) => write!(f, "{g} is not a group or address a send may use"),
             PatchError::BadPort => write!(f, "the port is 0"),
             PatchError::EmptyText(field) => write!(f, "the {field}'s name is empty"),
         }
@@ -396,15 +403,23 @@ impl Subscription {
 }
 
 impl SendStream {
+    /// Whether it goes to a unicast address: a send a controller session asked for, which ends
+    /// with the session and is never written to the patch file.
+    pub fn is_unicast(&self) -> bool {
+        !self.group.is_multicast()
+    }
+
     /// Checks its name against the limits (not empty, MAX_TEXT characters at most, no control
-    /// characters), its group (multicast) and its port (not 0).
+    /// characters), its group (multicast, or a unicast address a stream may go to) and its port
+    /// (not 0).
     pub fn check(&self) -> Result<(), PatchError> {
         if self.name.is_empty() {
             return Err(PatchError::EmptyName);
         }
         check_text("name", &self.name)?;
         check_text("encoding", &self.format.encoding)?;
-        if !self.group.is_multicast() {
+        let unicast_ok = anyway_control_face::adaptation::unicast_destination(self.group);
+        if !self.group.is_multicast() && !unicast_ok {
             return Err(PatchError::BadGroup(self.group));
         }
         if self.port == 0 {
@@ -750,10 +765,17 @@ impl Patch {
         if self.sends.len() >= MAX_SENDS || self.last_id == u32::MAX {
             return Err(PatchError::TooManySends);
         }
+        let unicast = self.sends.iter().filter(|o| o.is_unicast()).count();
+        if s.is_unicast() && unicast >= MAX_UNICAST_SENDS {
+            return Err(PatchError::TooManySends);
+        }
+        // A group is one send's; a unicast address may take several sends, each to its own port.
+        let same_place =
+            |o: &SendStream| o.group == s.group && (!s.is_unicast() || o.port == s.port);
         let clash = self
             .sends
             .iter()
-            .any(|o| o.uid == s.uid || o.session_id == s.session_id || o.group == s.group);
+            .any(|o| o.uid == s.uid || o.session_id == s.session_id || same_place(o));
         if s.id <= self.last_id || !is_uid(&s.uid) || s.session_id == 0 || clash {
             return Err(PatchError::BadId(s.id));
         }
@@ -1414,21 +1436,29 @@ mod tests {
     }
 
     #[test]
-    fn a_send_needs_a_multicast_group_and_a_port() {
+    fn a_send_needs_a_group_or_a_unicast_address_and_a_port() {
         let mut p = with_inputs(2);
         let mut s = send(1, "a", UID_A, 7, 1);
-        s.group = Ipv4Addr::new(192, 0, 2, 1);
-        assert_eq!(
-            p.add_send(s.clone()),
-            Err(PatchError::BadGroup(Ipv4Addr::new(192, 0, 2, 1)))
-        );
+        for none in [
+            Ipv4Addr::UNSPECIFIED,
+            Ipv4Addr::new(240, 0, 0, 1),
+            Ipv4Addr::BROADCAST,
+        ] {
+            s.group = none;
+            assert_eq!(p.add_send(s.clone()), Err(PatchError::BadGroup(none)));
+        }
+        // A unicast address: a controller session's send.
+        let mut one = s.clone();
+        one.group = Ipv4Addr::new(192, 0, 2, 1);
+        assert!(one.is_unicast());
+        assert_eq!(one.check(), Ok(()));
         s.group = Ipv4Addr::new(239, 69, 0, 1);
         s.port = 0;
         assert_eq!(p.add_send(s.clone()), Err(PatchError::BadPort));
         s.port = SEND_PORT;
         p.add_send(s).unwrap();
         let mut q = p.clone();
-        q.sends[0].group = Ipv4Addr::new(192, 0, 2, 1);
+        q.sends[0].group = Ipv4Addr::UNSPECIFIED;
         assert!(q.validate().unwrap_err().contains("group"));
         let mut q = p.clone();
         q.sends[0].port = 0;

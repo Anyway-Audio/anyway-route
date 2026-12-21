@@ -274,7 +274,8 @@ pub fn describe(core: &Core, settings: &NodeSettings) -> NodeResources {
         PTP_CLOCK
     };
     let (mut sources, mut flows, mut senders) = (Vec::new(), Vec::new(), Vec::new());
-    for send in &patch.sends {
+    // A send to a unicast address is a controller session's, not advertised.
+    for send in patch.sends.iter().filter(|s| !s.is_unicast()) {
         let Some(bit_depth) = bit_depth(&send.format.encoding) else {
             continue;
         };

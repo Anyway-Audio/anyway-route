@@ -336,8 +336,9 @@ never reused).
 - **Its address is the engine's.** The engine picks a group from 239.69.0.1 to 239.69.255.254
   that no send has and no stream it has seen announced uses, port 5004, once; it never changes by
   itself. When another origin announces a stream at that address the send stops and reads
-  conflict; a person then gives it another with AnywayDevice's RepickSendGroup (below). The
-  external ID, the adaptation data and the stream mode given to AddEndpoint are not used (nor is a
+  conflict; a person then gives it another with AnywayDevice's RepickSendGroup (below). The one
+  exception is a send to a controller's own address (see "A send to a phone"). The
+  external ID, the adaptation data (but for a unicast address in it) and the stream mode given to AddEndpoint are not used (nor is a
   subscription's stream mode: it comes from its description), and SetEndpointAdaptationData on a
   send is ParameterError. A non-zero redundant set ID is ParameterOutOfRange: a send has no second
   path.
@@ -347,7 +348,7 @@ never reused).
 As read, a send's endpoint has: ID; external ID = its uid (32 hexadecimal digits) as UTF-8 text;
 direction Output; user label = its name; the channel map (dynamic) of input ports; stream mode
 RTP, its encoding, rate and packet time as stored (L24, 48000, 0.001 s), and its channel count;
-cast mode Multicast; adaptation data (below); redundant set ID 0. Other fields are empty or zero.
+cast mode Multicast (Unicast for a send to a unicast address); adaptation data (below); redundant set ID 0. Other fields are empty or zero.
 
 The state of a send:
 
@@ -504,20 +505,54 @@ identity: 0123456789abcdef0123456789abcdef
 group: 239.69.12.34:5004
 ```
 
-Anyway Route's engine does not read the adaptation data given with a new output endpoint: it picks the
-address itself. A host that lets a controller name the address (the sound card's service, see
-"Hosts of this face") reads it in the same format, each line after the name optional and given
-once, in any order: `group: ` an IPv4 multicast address, alone or as `a.b.c.d:port`; `port: ` a
+Anyway Route's engine reads the adaptation data given with a new output endpoint in this format,
+but takes only a unicast address from it (see "A send to a phone"): a group, port and session id
+asked of a multicast send are its own to pick, as ever. A host that lets a controller name the
+address (the sound card's service, see "Hosts of this face") reads it in the same format, each line after the name optional and given
+once, in any order: `group: ` an IPv4 multicast address, or a unicast one, alone or as `a.b.c.d:port`; `port: ` a
 UDP port (equal to the group's, if both give one); `session: ` an SDP session id, 1 to
 4294967295; `identity: ` (not used); a blank line ends it, and what follows is not used. So what
 GetEndpoint answers can be given back as it is. Numbers are plain decimal digits, with no sign
 and no leading zero. The `name: ` line is not used: the label names the send (a host that did
 use it would check it against its own limits). Text not in this form is ParameterError.
-ParameterOutOfRange: a group that is not multicast, or one Paradiso 0.1.0-beta.2 will not send
-to or its card bridge keeps: the control blocks 224.0.0.0/24 and 224.0.1.0/24 (PTP's groups are
+ParameterOutOfRange: an address that is neither multicast nor unicast (0.0.0.0/8, 240.0.0.0/4 with
+255.255.255.255), or a group Paradiso 0.1.0-beta.2 will not send to or its card bridge keeps: the control blocks 224.0.0.0/24 and 224.0.1.0/24 (PTP's groups are
 in the second), and SAP's 239.255.255.255 and 224.2.127.254; a port 0, 319 or 320 (PTP) or 9875
 (SAP); session 0. Paradiso's checks are not public, so Anyway Route mirrors them. Nothing is stored
 when it is refused.
+
+### A send to a phone
+
+A controller that cannot receive multicast (a phone on Wi-Fi, whose network does not pass
+multicast to it or whose app may not join a group) asks the engine for an ordinary send to its
+own unicast address. Nothing is relayed or re-forwarded: it is a send of the engine's inputs, as
+any other, whose destination is the phone.
+
+- **Asking.** AddEndpoint with direction Output, as for any send (the label names it, the map picks
+  the inputs), and adaptation data `anyway-route-send 1`, `name: ` and `group: ` the controller's
+  own IPv4 address with the UDP port it listens on (`group: 192.0.2.7:50004`; with no port, 5004).
+  The endpoint answered has cast mode Unicast; its adaptation data carries the description once
+  the send is open (GetEndpoint again, or the endpoint list raised): `c=IN IP4 192.0.2.7`, with
+  no time to live, and the port on its `m=` line. The same text is at `GET /sdp/<endpoint>` on the
+  device core's WebSocket listener.
+- **Whose address.** A session names only its own peer address (IPv4, or IPv4-mapped IPv6); any
+  other is PermissionDenied, as for a Lightweight notification's destination. A session that may
+  administer the engine names any. A session with no peer address (inside the program) is
+  answered NotImplemented. A viewer may not add a send at all (AddEndpoint is Operate).
+- **Its life is the session's.** The send is held while the session that asked for it is open,
+  and ended within a second of it closing, or of the engine closing it after three keep-alive
+  intervals of silence (so a phone that may vanish from Wi-Fi sets a keep-alive, 1 to 10 s, with
+  KeepAlive). Nothing is renewed. Removed with DeleteEndpoint, it ends at once. Its end is said in
+  the history: `send "iPhone" to 192.0.2.7:50004 ended: the session from 192.0.2.7:50123 is no
+  longer open`. An engine that stops or restarts ends it too: it is never written to the patch
+  file. One written there by hand is read, and ended at the first check, no session having asked
+  for it.
+- **Not announced.** It is not announced over SAP (Anyway Stream announces no unicast stream), nor
+  listed the RAVENNA way, nor over NMOS: it is the phone's, which has its description over AES70.
+- **Limits.** At most 4 at once (`MAX_UNICAST_SENDS`), within the 16 sends; past them
+  BufferOverflow. Two sends to the same address and port are ParameterOutOfRange. RepickSendGroup
+  on one is ParameterOutOfRange: it goes where its session asked, or ends. An engine started
+  `--pinned` answers Locked, as for any send.
 
 ### Hosts of this face
 
@@ -1305,6 +1340,7 @@ built on, nor the device core's face settles them. They may change:
 - the engine lists at most 1024 devices found (its browse holds 2048) and holds at most 1024 announcements of streams seen, with up to 1024 more waiting for room; past either, alert 13 (devices found full) or 12 (streams seen full) stands and says the count; alert 12 also stands while the SAP directory is full or dropped a session in the last 300 s
 - the engine's MetricsURL is said only when `--metrics` listens on one address (its own interface's, or a given one), not on every address; acknowledged alerts and the events' cutoff are kept in memory, per run, as the alerts and the log are
 - an edit refused because the engine is pinned (`anyway-route run --pinned`) answers Locked
+- a send asked for over AES70 with a unicast address in its adaptation data (the face lets a session name only its own address unless it may administer) is that session's: sent to that address and port (5004 when none is given), never written to the patch file, not announced over SAP, listed the RAVENNA way or over NMOS, and ended, said in the history, within 1 s of no open session having its peer's address and port; at most 4 at once (BufferOverflow past them), not two to one address and port, not re-picked (both ParameterOutOfRange), NotImplemented from a session with no peer address; a group, port or session id asked of a multicast send is not taken (the engine picks them)
 - an event's source (who made it) is the session's for a change over AES70, the engine itself (kind 0) for its own doing, and the engine itself named patch-file for what the patch file said at start
 - the generation of the streams seen rises when the streams seen or the sends change; that of the devices found when the list changes; that of the events is the newest event's sequence number
 - the controller port is 65000 by default, as Primo Mobile's virtual amp

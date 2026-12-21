@@ -6,7 +6,7 @@
 //! consequence (a state shown, a line of history, a session to start or stop) is recorded.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -175,6 +175,9 @@ pub struct Core {
     /// Who the edit under way is made by: a session's, while the face applies its change
     /// (`Core::made_by`); the engine itself otherwise.
     who: FaceSource,
+    /// The AES70 session (by its peer's address and port) each send to a unicast address is
+    /// for: it ends when no open session has that peer ([`Core::end_unicast_sends`]).
+    unicast_for: BTreeMap<u32, SocketAddr>,
     /// The device states as the face reads them (code and text), kept beside the send
     /// machine's.
     face_states: Vec<FaceDeviceState>,
@@ -541,6 +544,7 @@ impl Core {
             health: Health::new(),
             events: EventLog::new(),
             who: FaceSource::device(),
+            unicast_for: BTreeMap::new(),
             face_states: Vec::new(),
             identity: Identity {
                 aid: [0; 16],
@@ -890,12 +894,97 @@ impl Core {
         Ok(id)
     }
 
+    /// Adds a send to the unicast address and port `to`, for the AES70 session whose peer is
+    /// `session` (its address and port): made as [`Core::add_send`] makes one, with `to` for
+    /// its group and port. It is never written to the patch file, never announced over SAP
+    /// (Anyway Stream announces no unicast stream) nor listed, and ends when that session does
+    /// ([`Core::end_unicast_sends`]). At most `MAX_UNICAST_SENDS` at once.
+    pub fn add_unicast_send(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        s: NewSend,
+        to: SocketAddrV4,
+        session: SocketAddr,
+    ) -> Result<u32, Refused> {
+        let mut copy = self.patch.clone();
+        let mut send = make_send(&copy, s, &BTreeSet::new(), &mut || (self.random)());
+        (send.group, send.port) = (*to.ip(), to.port());
+        // Not a group, nor where another send already goes.
+        let taken = |o: &SendStream| (o.group, o.port) == (send.group, send.port);
+        if !send.is_unicast() || copy.sends.iter().any(taken) {
+            return Err(PatchError::BadGroup(send.group).into());
+        }
+        let id = send.id;
+        copy.add_send(send)?;
+        self.commit(unix_ms, copy)?;
+        self.unicast_for.insert(id, session);
+        self.route_send(unix_ms, id, RouteChange::Added);
+        let what = send_words(self.patch.send(id).map_or("", |s| s.name.as_str()));
+        let line = format!("{what} goes to {to}, for the session from {session}, while it is open");
+        self.say(unix_ms, id, line);
+        self.upsert_send(now_ms, unix_ms, id);
+        self.sends_changed();
+        Ok(id)
+    }
+
+    /// Ends every send to a unicast address whose session is not among `open` (the peers of
+    /// the AES70 sessions open now): it closed, or timed out. Each is said in the history, by
+    /// the engine. Returns how many ended.
+    pub fn end_unicast_sends(&mut self, now_ms: u64, unix_ms: u64, open: &[SocketAddr]) -> usize {
+        let ended: Vec<u32> = self
+            .patch
+            .sends
+            .iter()
+            .filter(|s| s.is_unicast())
+            .filter(|s| {
+                !self
+                    .unicast_for
+                    .get(&s.id)
+                    .is_some_and(|p| open.contains(p))
+            })
+            .map(|s| s.id)
+            .collect();
+        let mut count = 0;
+        for id in ended {
+            let Some(s) = self.patch.send(id) else {
+                continue;
+            };
+            let (what, to) = (send_words(&s.name), format!("{}:{}", s.group, s.port));
+            let line = match self.unicast_for.get(&id) {
+                Some(p) => format!("{what} to {to} ended: the session from {p} is no longer open"),
+                None => format!("{what} to {to} ended: no session asked for it"),
+            };
+            if self
+                .drop_send(now_ms, unix_ms, id, Source::Engine, what)
+                .is_ok()
+            {
+                self.say(unix_ms, id, line);
+                count += 1;
+            }
+        }
+        count
+    }
+
     pub fn remove_send(&mut self, now_ms: u64, unix_ms: u64, id: u32) -> Result<(), Refused> {
+        let what = send_words(self.patch.send(id).map_or("", |s| s.name.as_str()));
+        self.drop_send(now_ms, unix_ms, id, Source::Aes70, what)
+    }
+
+    /// Removes send `id`, saved, its history line from `source` saying `what`.
+    fn drop_send(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        id: u32,
+        source: Source,
+        what: String,
+    ) -> Result<(), Refused> {
         let mut copy = self.patch.clone();
         copy.remove_send(id)?;
-        let what = send_words(self.patch.send(id).map_or("", |s| s.name.as_str()));
         self.commit(unix_ms, copy)?;
-        self.route(unix_ms, id, Source::Aes70, RouteChange::Removed, what);
+        self.unicast_for.remove(&id);
+        self.route(unix_ms, id, source, RouteChange::Removed, what);
         let acts = self.sends.remove(now_ms, id);
         self.apply_sends(unix_ms, acts);
         self.sends_changed();
@@ -964,8 +1053,11 @@ impl Core {
         unix_ms: u64,
         id: u32,
     ) -> Result<Ipv4Addr, Refused> {
-        if self.patch.send(id).is_none() {
-            return Err(PatchError::UnknownId(id).into());
+        match self.patch.send(id) {
+            None => return Err(PatchError::UnknownId(id).into()),
+            // A send to a unicast address goes where its session asked, or ends.
+            Some(s) if s.is_unicast() => return Err(PatchError::BadGroup(s.group).into()),
+            Some(_) => {}
         }
         let announced = self.sends.announced_groups();
         let group = self.patch.pick_group(&announced, &mut || (self.random)());
@@ -993,6 +1085,10 @@ impl Core {
             .send(id)
             .ok_or(PatchError::UnknownId(id))?
             .clone();
+        // A controller session's send to a unicast address is not NMOS's (not listed there).
+        if current.is_unicast() {
+            return Err(PatchError::UnknownId(id).into());
+        }
         if (current.group, current.port, current.enabled) == (group, port, enabled) {
             return Ok(());
         }

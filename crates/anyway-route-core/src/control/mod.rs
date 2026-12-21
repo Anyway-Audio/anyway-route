@@ -25,6 +25,10 @@ use crate::core::{lock, Shared};
 pub use anyway_control_face as face;
 pub use host::{cell, Clock, CoreCell, ENGINE_CAPS};
 
+/// How often the sends to unicast addresses are checked against the sessions open: a send whose
+/// session has closed or timed out ends within this.
+pub const SESSION_SWEEP: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// The port controllers connect to when none is given.
 pub const DEFAULT_PORT: u16 = 65000;
 
@@ -47,6 +51,7 @@ pub const PROVISIONAL: &[&str] = &[
     "the engine's TXT fw= is major.minor.build: the program's major and minor version and ANYWAY_BUILD at build time (CI and publish set it to GITHUB_RUN_NUMBER), 0 without it (a local build); the full version is the device manager's",
     "the engine lists at most 1024 devices found (its browse holds 2048) and holds at most 1024 announcements of streams seen, with up to 1024 more waiting for room; past either, alert 13 (devices found full) or 12 (streams seen full) stands and says the count; alert 12 also stands while the SAP directory is full or dropped a session in the last 300 s",
     "an edit refused because the engine is pinned (`anyway-route run --pinned`) answers Locked",
+    "a send asked for over AES70 with a unicast address in its adaptation data (the face lets a session name only its own address unless it may administer) is that session's: sent to that address and port (5004 when none is given), never written to the patch file, not announced over SAP, listed the RAVENNA way or over NMOS, and ended, said in the history, within 1 s of no open session having its peer's address and port; at most 4 at once (BufferOverflow past them), not two to one address and port, not re-picked (both ParameterOutOfRange), NotImplemented from a session with no peer address; a group, port or session id asked of a multicast send is not taken (the engine picks them)",
     "an event's source (who made it) is the session's for a change over AES70, the engine itself (kind 0) for its own doing, and the engine itself named patch-file for what the patch file said at start",
     "the generation of the streams seen rises when the streams seen or the sends change; that of the devices found when the list changes; that of the events is the newest event's sequence number",
     "the controller port is 65000 by default, as Primo Mobile's virtual amp",
@@ -171,6 +176,32 @@ pub async fn serve_on(face: Face, listen: Listen) -> io::Result<Served> {
         builder = builder.web(addr, options);
     }
     let (server, handle) = builder.start().await?;
+    // A send to a unicast address is its session's: once no open session has that peer, it
+    // ends (the device closes a session at its end, or after three keep-alive intervals of
+    // silence).
+    let sweeper = handle.clone();
+    let (swept, told) = (cell.clone(), wake.clone());
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(SESSION_SWEEP);
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            every.tick().await;
+            let cell = swept.clone();
+            let ended = sweeper
+                .with(move |d| {
+                    let open: Vec<SocketAddr> = d.grants().filter_map(|(_, g)| g.peer).collect();
+                    let (now_ms, unix_ms) = (cell.clock)();
+                    lock(&cell.core).end_unicast_sends(now_ms, unix_ms, &open)
+                })
+                .await;
+            match ended {
+                // The server has stopped.
+                None => break,
+                Some(0) => {}
+                Some(_) => told.notify_one(),
+            }
+        }
+    });
     let woken = wake.clone();
     let announcer = handle.clone();
     tokio::spawn(async move {

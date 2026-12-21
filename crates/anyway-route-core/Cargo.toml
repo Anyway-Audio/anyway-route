@@ -22,7 +22,7 @@ toml = "1"
 anyway-control-device = "=0.1.0-beta.4"
 anyway-control-face = { version = "=0.1.0-beta.4", features = ["std", "engine"] }
 anyway-control-net = { version = "=0.1.0-beta.4", features = ["device", "web"] }
-tokio = { version = "1", features = ["rt", "sync"] }
+tokio = { version = "1", features = ["rt", "sync", "time"] }
 # The AMWA NMOS model with no I/O (IS-04 v1.3 resources, IS-05 staging and activation, the
 # registration state machine): Anyway Control's anyway-control-nmos.
 anyway-control-nmos = "=0.1.0-beta.4"

@@ -8,7 +8,7 @@
 //! sees a change; the core keeps its own rules (the patch's limits, a pinned patch) and answers
 //! a refusal as the face's `Refused`.
 
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::{Arc, Mutex};
 
 use anyway_control_face::numbers::{caps, clock_role};
@@ -34,7 +34,7 @@ use crate::labels::LabelOf;
 use crate::network::{ClockRole, ClockState, Timestamping};
 use crate::patch::{
     ClockPin, MapEntry, PatchError, PathEntry, SendStream, Subscription, BACKUP_PRIORITY1,
-    MAX_CHANNELS, MAX_SENDS, MAX_SEND_CHANNELS, MAX_SUBSCRIPTIONS, PRIMARY_PRIORITY1,
+    MAX_CHANNELS, MAX_SENDS, MAX_SEND_CHANNELS, MAX_SUBSCRIPTIONS, PRIMARY_PRIORITY1, SEND_PORT,
 };
 use crate::resolve::{Fine, Flags, State};
 use crate::send_state::{SendFine, SendFlags, SendState};
@@ -388,8 +388,14 @@ fn is_send(core: &Core, id: u32) -> bool {
     core.patch().send(id).is_some()
 }
 
-/// Applies one change to the core, at `now`.
-fn edit(core: &mut Core, now: &FaceTime, change: Change) -> Result<Applied, FaceRefused> {
+/// Applies one change to the core, at `now`, for the session whose peer is `peer` (None: the
+/// engine's own code, or a session inside this process).
+fn edit(
+    core: &mut Core,
+    now: &FaceTime,
+    change: Change,
+    peer: Option<SocketAddr>,
+) -> Result<Applied, FaceRefused> {
     let (now_ms, unix_ms) = (now.mono_ms, now.epoch_ms());
     let r: Result<Applied, Refused> = {
         let done = |r: Result<(), Refused>| r.map(|()| Applied::Done);
@@ -450,7 +456,11 @@ fn edit(core: &mut Core, now: &FaceTime, change: Change) -> Result<Applied, Face
             Change::SetSource { id, stream } => {
                 done(core.set_source(now_ms, unix_ms, id.0, stream.name, stream.sdp))
             }
-            Change::AddSender { sender, .. } => {
+            // Of the address asked for, only a unicast one is taken (the face has checked it is
+            // the session's own, or the session may administer): the send is that session's,
+            // and goes to its port, 5004 when none is asked. A group, port or session id asked
+            // of a multicast send is the engine's to pick, as before.
+            Change::AddSender { sender, at } => {
                 let NewSender {
                     name,
                     enabled,
@@ -461,8 +471,18 @@ fn edit(core: &mut Core, now: &FaceTime, change: Change) -> Result<Applied, Face
                     sources,
                     enabled,
                 };
-                core.add_send(now_ms, unix_ms, s)
-                    .map(|id| Applied::Endpoint(EndpointId(id)))
+                match at.group.filter(|g| !g.is_multicast()) {
+                    Some(to) => {
+                        // A session with no address has no session to tie the send to.
+                        let Some(session) = peer else {
+                            return Err(FaceRefused::NotImplemented);
+                        };
+                        let to = SocketAddrV4::new(to, at.port.unwrap_or(SEND_PORT));
+                        core.add_unicast_send(now_ms, unix_ms, s, to, session)
+                    }
+                    None => core.add_send(now_ms, unix_ms, s),
+                }
+                .map(|id| Applied::Endpoint(EndpointId(id)))
             }
             Change::SetSenderSources { id, sources } => {
                 done(core.set_send_sources(now_ms, unix_ms, id.0, sources))
@@ -530,6 +550,12 @@ fn label_of(object: FaceObject) -> Option<LabelOf> {
 }
 
 impl anyway_control_face::Host for EngineHost<'_> {
+    /// The engine takes a unicast address (and its port) from a send's adaptation data: a send
+    /// for the session that asks, to its own address (see [`edit`]).
+    fn takes_send_address(&self) -> bool {
+        true
+    }
+
     /// The Label set on the object, kept by the core beside the patch file.
     fn object_label(&self, object: FaceObject) -> Option<String> {
         label_of(object)
@@ -616,8 +642,9 @@ impl anyway_control_face::Host for EngineHost<'_> {
     ) -> Result<Applied, FaceRefused> {
         self.now = now.clone();
         // Its history lines and events carry who made it.
-        self.core
-            .made_by(src.source(), |core| edit(core, &now, change))
+        self.core.made_by(src.source(), |core| {
+            edit(core, &now, change, src.grant.peer)
+        })
     }
 
     fn take_notices(&mut self, out: &mut Vec<FaceNotice>) {

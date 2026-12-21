@@ -317,6 +317,18 @@ impl SessionSends {
     }
 }
 
+/// The description Anyway Route reports of a send (an endpoint's adaptation data, `GET
+/// /sdp/<endpoint>`): `StreamInfo::to_sdp`, with no time to live on the `c=` lines of a stream
+/// to a unicast address, as the session's own description has none (a TTL is for a group).
+fn described(stream: &StreamInfo) -> String {
+    let sdp = stream.to_sdp();
+    if stream.destination.is_multicast() {
+        return sdp;
+    }
+    let with_ttl = format!("c=IN IP4 {}/{}\r\n", stream.destination, stream.ttl);
+    sdp.replace(&with_ttl, &format!("c=IN IP4 {}\r\n", stream.destination))
+}
+
 impl SendPath for SessionSends {
     fn open(&mut self, spec: &SendSpec, ptp: Option<Arc<PtpService>>) -> Result<(), String> {
         if let Some(running) = self.running.remove(&spec.id) {
@@ -347,7 +359,7 @@ impl SendPath for SessionSends {
         let session = SendSession::open(self.interface, config, ptp.clone(), model)
             .map_err(|e| e.to_string())?;
         let stream = session.stream().clone();
-        let sdp = stream.to_sdp();
+        let sdp = described(&stream);
         // The text SAP announces, which the listing serves: the session's own rendering (with
         // `ts-refclk`, `ptp=...:traceable` when it is, and the version it announces).
         let announced = session.description().to_string();
@@ -359,7 +371,10 @@ impl SendPath for SessionSends {
                 .spawn(move || run(session, feed, shared))
                 .map_err(|e| format!("the send thread could not start: {e}"))?
         };
-        if let Some(listing) = self.listing.as_mut() {
+        // A send to a unicast address is a controller session's, which has its description
+        // over AES70: not listed (nor announced over SAP, which Anyway Stream does only for a
+        // group).
+        if let Some(listing) = self.listing.as_mut().filter(|_| spec.group.is_multicast()) {
             listing.list(spec.id, stream.session_id, &stream.name, &announced);
         }
         // The parked one is held until the new session has announced itself (see settle).
@@ -434,7 +449,7 @@ impl SendPath for SessionSends {
                 r.grandmaster_changes = changes;
                 let grandmaster = r.ptp.as_ref().and_then(|p| p.status().grandmaster());
                 if grandmaster.is_some_and(|g| r.stream.follow_grandmaster(g)) {
-                    r.sdp = r.stream.to_sdp();
+                    r.sdp = described(&r.stream);
                 }
             }
             // The listing serves what SAP announces, re-served at each new version.
@@ -636,6 +651,40 @@ mod tests {
         sends.close(1, Close::Withdraw);
         assert!(sends.reports().is_empty());
         assert!(!sends.is_parked(1));
+    }
+
+    #[test]
+    fn a_send_to_a_unicast_address_reaches_it_described_with_no_ttl() {
+        let Some(interface) = interface() else { return };
+        let phone = std::net::UdpSocket::bind((interface, 0)).unwrap();
+        phone
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let port = phone.local_addr().unwrap().port();
+        let mut sends = SessionSends::new(interface, tone(2));
+        sends.check_source(true);
+        let s = SendSpec {
+            group: interface,
+            port,
+            ..spec(1, 4_000_009, 1, 1)
+        };
+        sends.open(&s, None).unwrap();
+        let r = until_sent(&mut sends, 1);
+        let sdp = r.sdp.expect("a description");
+        let c = format!("c=IN IP4 {interface}\r\n");
+        assert_eq!(sdp.matches(&c).count(), 2, "{sdp}");
+        assert!(sdp.contains(&format!("m=audio {port} ")), "{sdp}");
+        // The RTP itself, at the address and port: version 2.
+        let mut packet = [0u8; 1500];
+        let (n, _) = phone
+            .recv_from(&mut packet)
+            .expect("a packet to the address");
+        assert!(
+            n > 12 && packet[0] >> 6 == 2,
+            "{n} bytes: {:?}",
+            &packet[..n.min(16)]
+        );
+        sends.close(1, Close::Withdraw);
     }
 
     #[test]
