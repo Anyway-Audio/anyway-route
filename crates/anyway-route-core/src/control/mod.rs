@@ -51,7 +51,7 @@ pub const PROVISIONAL: &[&str] = &[
     "the engine's TXT fw= is major.minor.build: the program's major and minor version and ANYWAY_BUILD at build time (CI and publish set it to GITHUB_RUN_NUMBER), 0 without it (a local build); the full version is the device manager's",
     "the engine lists at most 1024 devices found (its browse holds 2048) and holds at most 1024 announcements of streams seen, with up to 1024 more waiting for room; past either, alert 13 (devices found full) or 12 (streams seen full) stands and says the count; alert 12 also stands while the SAP directory is full or dropped a session in the last 300 s",
     "an edit refused because the engine is pinned (`anyway-route run --pinned`) answers Locked",
-    "a send asked for over AES70 with a unicast address in its adaptation data is that session's: only the session's own peer address, whatever its role (else PermissionDenied, also from a session with no peer address), only from a session with a keep-alive of at most 10 s (else ParameterError); sent to that address and port (5004 when none is given), packet-timed on the engine's own clock, on Wi-Fi without --send-on-wifi and with no PTP lock; kept in memory only (never written to the patch file, nothing saved when it is added or ended, one found in the file dropped as the engine opens, said), not announced over SAP, listed the RAVENNA way or over NMOS (an IS-05 PATCH naming it is answered as for an unknown Sender), and ended, said in the history, within 1 s of no open session having its peer's address and port; at most 4 at once (BufferOverflow past them), not two to one address and port, not re-picked (both ParameterOutOfRange); Locked on a pinned engine; other adaptation data is not read, as before (the engine picks a multicast send's address)",
+    "a send asked for over AES70 with a unicast address in its adaptation data is that session's: only the session's own peer address, whatever its role (else PermissionDenied, also from a session with no peer address), only from a session with a keep-alive of at most 10 s (else ParameterError); sent to that address and port (5004 when none is given), packet-timed on the engine's own clock, on Wi-Fi without --send-on-wifi and with no PTP lock; kept in memory only (never written to the patch file, nothing saved when it is added or ended, one found in the file dropped as the engine opens, said), not announced over SAP, listed the RAVENNA way or over NMOS (an IS-05 PATCH naming it is answered as for an unknown Sender), and ended, said in the history, within 1 s of no open session having its peer's address and port, or of that session's keep-alive being off or past 10 s; at most 4 at once (BufferOverflow past them), not two to one address and port, not re-picked (both ParameterOutOfRange); Locked on a pinned engine; other adaptation data is not read, as before (the engine picks a multicast send's address)",
     "an event's source (who made it) is the session's for a change over AES70, the engine itself (kind 0) for its own doing, and the engine itself named patch-file for what the patch file said at start",
     "the generation of the streams seen rises when the streams seen or the sends change; that of the devices found when the list changes; that of the events is the newest event's sequence number",
     "the controller port is 65000 by default, as Primo Mobile's virtual amp",
@@ -178,7 +178,8 @@ pub async fn serve_on(face: Face, listen: Listen) -> io::Result<Served> {
     let (server, handle) = builder.start().await?;
     // A send to a unicast address is its session's: once no open session has that peer, it
     // ends (the device closes a session at its end, or after three keep-alive intervals of
-    // silence).
+    // silence); and once that session's keep-alive is off or past 10 s, as it then might not
+    // time out.
     let sweeper = handle.clone();
     let (swept, told) = (cell.clone(), wake.clone());
     tokio::spawn(async move {
@@ -189,7 +190,10 @@ pub async fn serve_on(face: Face, listen: Listen) -> io::Result<Served> {
             let cell = swept.clone();
             let ended = sweeper
                 .with(move |d| {
-                    let open: Vec<SocketAddr> = d.grants().filter_map(|(_, g)| g.peer).collect();
+                    let open: Vec<(SocketAddr, Option<u64>)> = d
+                        .grants()
+                        .filter_map(|(s, g)| Some((g.peer?, d.keep_alive_ms(s))))
+                        .collect();
                     let (now_ms, unix_ms) = (cell.clock)();
                     lock(&cell.core).end_unicast_sends(now_ms, unix_ms, &open)
                 })

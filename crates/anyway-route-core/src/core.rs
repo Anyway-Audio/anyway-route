@@ -29,6 +29,7 @@ use crate::send_state::{
     SendRules, SendState,
 };
 use crate::store::{Loaded, Mode, Store};
+use anyway_control_face::transport::UNICAST_SEND_KEEP_ALIVE_MS;
 use anyway_control_face::{DeviceState as FaceDeviceState, Source as FaceSource};
 
 /// Why an edit was not made.
@@ -180,7 +181,8 @@ pub struct Core {
     /// (`Core::made_by`); the engine itself otherwise.
     who: FaceSource,
     /// The AES70 session (by its peer's address and port) each send to a unicast address is
-    /// for: it ends when no open session has that peer ([`Core::end_unicast_sends`]).
+    /// for: it ends when no open session has that peer, or that session's keep-alive is no
+    /// longer short ([`Core::end_unicast_sends`]).
     unicast_for: BTreeMap<u32, SocketAddr>,
     /// The device states as the face reads them (code and text), kept beside the send
     /// machine's.
@@ -993,32 +995,47 @@ impl Core {
     }
 
     /// Ends every send to a unicast address whose session is not among `open` (the peers of
-    /// the AES70 sessions open now): it closed, or timed out. Each is said in the history, by
-    /// the engine. Returns how many ended.
-    pub fn end_unicast_sends(&mut self, now_ms: u64, unix_ms: u64, open: &[SocketAddr]) -> usize {
-        let ended: Vec<u32> = self
+    /// the AES70 sessions open now, each with its keep-alive interval as it stands now, in ms):
+    /// it closed, or timed out; or whose session's keep-alive is now off or longer than
+    /// [`UNICAST_SEND_KEEP_ALIVE_MS`] (changed since it asked), so that a phone gone quiet
+    /// would no longer be found gone soon. Each is said in the history, by the engine. Returns
+    /// how many ended.
+    pub fn end_unicast_sends(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        open: &[(SocketAddr, Option<u64>)],
+    ) -> usize {
+        let ended: Vec<(u32, String)> = self
             .patch
             .sends
             .iter()
             .filter(|s| s.is_unicast())
-            .filter(|s| {
-                !self
-                    .unicast_for
-                    .get(&s.id)
-                    .is_some_and(|p| open.contains(p))
+            .filter_map(|s| {
+                let why = match self.unicast_for.get(&s.id) {
+                    None => "no session asked for it".to_string(),
+                    Some(p) => match open.iter().find(|(o, _)| o == p) {
+                        None => format!("the session from {p} is no longer open"),
+                        Some((_, Some(ms))) if *ms <= UNICAST_SEND_KEEP_ALIVE_MS => return None,
+                        Some((_, Some(ms))) => format!(
+                            "the session from {p} set its keep-alive to {ms} ms, past the {} s a send to a phone needs",
+                            UNICAST_SEND_KEEP_ALIVE_MS / 1000
+                        ),
+                        Some((_, None)) => format!(
+                            "the session from {p} turned its keep-alive off, which a send to a phone needs"
+                        ),
+                    },
+                };
+                Some((s.id, why))
             })
-            .map(|s| s.id)
             .collect();
         let mut count = 0;
-        for id in ended {
+        for (id, why) in ended {
             let Some(s) = self.patch.send(id) else {
                 continue;
             };
             let (what, to) = (send_words(&s.name), format!("{}:{}", s.group, s.port));
-            let line = match self.unicast_for.get(&id) {
-                Some(p) => format!("{what} to {to} ended: the session from {p} is no longer open"),
-                None => format!("{what} to {to} ended: no session asked for it"),
-            };
+            let line = format!("{what} to {to} ended: {why}");
             if self
                 .drop_send(now_ms, unix_ms, id, Source::Engine, what)
                 .is_ok()

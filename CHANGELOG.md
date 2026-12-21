@@ -63,7 +63,8 @@ listed at its end.
   send, with adaptation data `anyway-route-send 1`, `name: ...` and `group: <its address>:<port>`.
   It is an ordinary send of the engine's inputs, its destination the phone: nothing is relayed.
   A session names only its own peer address, whatever its role (any other is PermissionDenied),
-  and must have set a keep-alive of at most 10 s (else ParameterError). The send lasts while
+  and must have set a keep-alive of at most 10 s (else ParameterError), and keep it: a session
+  that later turns it off or past 10 s loses the send within a second, said. The send lasts while
   that AES70 session is open and ends within a second of it closing or timing out (said in the
   history). It is kept in memory only: never written to the patch file, and adding or ending it
   saves nothing, so it ends even when the file cannot be written. It is not announced over SAP,
@@ -73,7 +74,7 @@ listed at its end.
   adaptation data once it is open, and at `GET /sdp/<endpoint>`. At most 4 at once. A pinned
   engine answers Locked, as for any send. See docs/aes70.md, "A send to a phone". Needs Anyway
   Control 0.1.0-beta.5 (`Host::takes_unicast_send_address`, `Context::keep_alive_ms`,
-  `Device::grants`).
+  `Device::keep_alive_ms`, `Device::grants`).
 
 ### Changed (sends to a phone)
 

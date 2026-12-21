@@ -4252,11 +4252,17 @@ fn a_session_gets_a_send_to_its_own_address_for_its_life_only() {
 
     // Held while its session is open; ended, and said, once it is not.
     let session: std::net::SocketAddr = "192.0.2.7:50124".parse().unwrap();
-    assert_eq!(lock(&core).end_unicast_sends(20, 20_000, &[session]), 0);
+    assert_eq!(
+        lock(&core).end_unicast_sends(20, 20_000, &[(session, Some(2_000))]),
+        0
+    );
     // Ended though the patch file cannot be written.
     d.break_it();
     let other: std::net::SocketAddr = "192.0.2.7:50125".parse().unwrap();
-    assert_eq!(lock(&core).end_unicast_sends(30, 30_000, &[other]), 1);
+    assert_eq!(
+        lock(&core).end_unicast_sends(30, 30_000, &[(other, Some(2_000))]),
+        1
+    );
     let c = lock(&core);
     let names: Vec<&str> = c.patch().sends.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, ["Desk"]);
@@ -4331,4 +4337,71 @@ fn a_pinned_engine_refuses_a_send_to_a_phone_as_locked() {
         Err(OcaStatus::Locked)
     );
     assert!(lock(&core).patch().sends.is_empty());
+}
+
+/// A session that asked with a short keep-alive and then turns it off, or sets a long one, loses
+/// its send at the next sweep (the device's interval as it stands, as the sweep reads it).
+#[test]
+fn a_send_to_a_phone_ends_when_its_session_turns_its_keep_alive_off_or_long() {
+    use anyway_control_device::ocp1::{encode_pdu, KeepAlive};
+    let d = Dir::new("unicast-keep-alive");
+    let core = open_sending(&d);
+    let (mut dev, t, _, _, _) = rig(&core);
+    let sweep = |dev: &Device, core: &Shared, now: u64| {
+        let open: Vec<_> = dev
+            .grants()
+            .filter_map(|(s, g)| Some((g.peer?, dev.keep_alive_ms(s))))
+            .collect();
+        lock(core).end_unicast_sends(now, now, &open)
+    };
+    let names = |core: &Shared| -> Vec<String> {
+        lock(core)
+            .patch()
+            .sends
+            .iter()
+            .map(|s| s.name.clone())
+            .collect()
+    };
+    // Off (an interval of 0, which encode_pdu will not write: the raw PDU).
+    let mut p = session_from(&mut dev, Role::Operator, "192.0.2.7:50123", Some(10));
+    add(
+        &mut p,
+        &mut dev,
+        t,
+        &send_to("Phone", "192.0.2.7"),
+        EpState::Running,
+    )
+    .unwrap();
+    assert_eq!(sweep(&dev, &core, 100), 0);
+    p.send_raw(&mut dev, &[0x3b, 0, 1, 0, 0, 0, 11, 4, 0, 1, 0, 0]);
+    assert_eq!(dev.keep_alive_ms(p.session()), None);
+    assert_eq!(sweep(&dev, &core, 200), 1);
+    assert!(names(&core).is_empty());
+    let line = "send \"Phone\" to 192.0.2.7:5004 ended: the session from 192.0.2.7:50123 turned its keep-alive off, which a send to a phone needs";
+    assert!(lock(&core)
+        .history()
+        .newest(5)
+        .iter()
+        .any(|l| l.line == line));
+    // Raised to 60 s.
+    let mut q = session_from(&mut dev, Role::Operator, "192.0.2.8:50124", Some(10));
+    add(
+        &mut q,
+        &mut dev,
+        t,
+        &send_to("Tablet", "192.0.2.8"),
+        EpState::Running,
+    )
+    .unwrap();
+    let mut pdu = Vec::new();
+    encode_pdu(&Pdu::KeepAlive(KeepAlive::Seconds(60)), &mut pdu).unwrap();
+    q.send_raw(&mut dev, &pdu);
+    assert_eq!(sweep(&dev, &core, 300), 1);
+    assert!(names(&core).is_empty());
+    let line = "send \"Tablet\" to 192.0.2.8:5004 ended: the session from 192.0.2.8:50124 set its keep-alive to 60000 ms, past the 10 s a send to a phone needs";
+    assert!(lock(&core)
+        .history()
+        .newest(5)
+        .iter()
+        .any(|l| l.line == line));
 }

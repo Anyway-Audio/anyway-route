@@ -874,3 +874,70 @@ pub fn cell(core: Shared, clock: Clock) -> CoreCell {
 
 /// For a host that is only the core (a test, say): the core behind a plain mutex.
 pub type SharedCore = Arc<Mutex<Core>>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::NewPatch;
+    use crate::send_state::SendRules;
+    use crate::store::Store;
+    use anyway_control_face::SendAt;
+
+    /// `edit` itself (the hook not asked) makes a send to a unicast address only to the
+    /// asking session's own: the check where the send is made, not only in `may_send_to`.
+    #[test]
+    fn edit_makes_a_send_to_a_unicast_address_only_to_the_sessions_own() {
+        let d = std::env::temp_dir().join(format!("anyway-route-host-edit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let mut core = Core::open_with(
+            Store::at(d.join("patch.toml")),
+            None,
+            NewPatch {
+                name: "Anyway Route test".into(),
+                device: None,
+                outputs: vec!["Out 1".into()],
+                input_device: Some("Example Input".into()),
+                inputs: vec!["In 1".into(), "In 2".into()],
+                send_name: String::new(),
+                card: None,
+            },
+            SendRules::default(),
+            true,
+            0,
+            1_000,
+        );
+        let ask = |group: [u8; 4]| Change::AddSender {
+            sender: NewSender {
+                name: "Phone".into(),
+                enabled: true,
+                sources: vec![1],
+            },
+            at: SendAt {
+                group: Some(Ipv4Addr::from(group)),
+                port: Some(50_004),
+                session: None,
+            },
+        };
+        let now = FaceTime::mono(10);
+        let phone: SocketAddr = "192.0.2.7:50123".parse().unwrap();
+        let mapped: SocketAddr = "[::ffff:192.0.2.7]:50123".parse().unwrap();
+        // Another host's address, no peer, refused; nothing made.
+        assert_eq!(
+            edit(&mut core, &now, ask([192, 0, 2, 8]), Some(phone)),
+            Err(FaceRefused::NotImplemented)
+        );
+        assert_eq!(
+            edit(&mut core, &now, ask([192, 0, 2, 7]), None),
+            Err(FaceRefused::NotImplemented)
+        );
+        assert!(core.patch().sends.is_empty());
+        // Its own, as IPv4 or IPv4-mapped IPv6: made.
+        assert!(matches!(
+            edit(&mut core, &now, ask([192, 0, 2, 7]), Some(mapped)),
+            Ok(Applied::Endpoint(_))
+        ));
+        assert_eq!(core.patch().sends.len(), 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
