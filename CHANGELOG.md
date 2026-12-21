@@ -21,7 +21,11 @@ listed at its end.
   send an earlier release made, carries the sound device's input (a laptop's microphone). If you
   made a send of your sound device on purpose, switch it on again once; it then stays on. The
   same happens if a patch loses its card outside the engine (`[card]` deleted by hand, or a
-  copy from before the card read back). The file records the check (`sends_on_card`). A pinned patch is switched off in memory at every start; to keep a send of the sound device in one, put `sends_on_card = false` in it.
+  copy from before the card read back). The file records the check
+  (`sends_on_card`). An earlier Anyway Route saving the file drops it, and so does running
+  on a `patch.toml.previous` from before the upgrade: such a send is then switched off once
+  more. A pinned patch is switched off in memory at every start; to keep a send of the sound
+  device in one, put `sends_on_card = false` in it.
 - **Going back from a virtual card to the sound device switches every enabled send off**, said
   in the history: such a send would now carry the device's input (a microphone). A person
   switches on what is to be sent.

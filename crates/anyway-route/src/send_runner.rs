@@ -229,6 +229,8 @@ pub struct SessionSends {
     open_source: SourceOpener,
     source: Option<Box<dyn SoundSource>>,
     source_error: Option<String>,
+    /// The source was let go of (release_source) and not opened since: an open opens it.
+    released: bool,
     running: BTreeMap<u32, Running>,
     /// Closed with LeaveAnnounced: their announcement is up, nothing is sent.
     parked: BTreeMap<u32, SendSession>,
@@ -246,6 +248,7 @@ impl SessionSends {
             open_source,
             source: None,
             source_error: None,
+            released: false,
             running: BTreeMap::new(),
             parked: BTreeMap::new(),
             domain: 0,
@@ -329,7 +332,8 @@ impl SendPath for SessionSends {
         }
         // Released (no send took it) and a send enabled since the engine last looked: opened
         // here, rather than the send failing until the next pass.
-        if self.source.is_none() {
+        // Only one let go of: a missing device is asked for by the engine, after its waits.
+        if self.source.is_none() && self.released {
             let _ = self.check_source(true);
         }
         let source = self.source.as_mut().ok_or("no input device")?;
@@ -484,6 +488,7 @@ impl SendPath for SessionSends {
         // Dropping the input stops its IO; a send still closing reads its last captured audio.
         self.source = None;
         self.source_error = None;
+        self.released = true;
     }
 
     fn take_lines(&mut self) -> Vec<String> {
@@ -933,6 +938,33 @@ mod tests {
         assert_eq!(sends.open(&s, None), Ok(()));
         assert_eq!(opens.load(Ordering::Relaxed), 2);
         assert_eq!(sends.check_source(false).channels, Some(2), "held again");
+        sends.stop_all();
+    }
+
+    /// A missing input device (not one let go of) is not asked for by an open: the engine asks
+    /// for it after its own waits, so a failing open does not try the device on every pass.
+    #[test]
+    fn an_open_does_not_ask_for_a_missing_device() {
+        let Some(interface) = interface() else { return };
+        let opens = Arc::new(AtomicU64::new(0));
+        let opener: SourceOpener = {
+            let opens = opens.clone();
+            Box::new(move || {
+                opens.fetch_add(1, Ordering::Relaxed);
+                Err("no such device".to_string())
+            })
+        };
+        let mut sends = SessionSends::new(interface, opener);
+        assert_eq!(sends.check_source(true).channels, None);
+        let mut s = spec(1, 4_000_012, 5, 1);
+        s.sources = vec![1];
+        assert!(sends.open(&s, None).is_err());
+        assert!(sends.open(&s, None).is_err());
+        assert_eq!(
+            opens.load(Ordering::Relaxed),
+            1,
+            "asked once, by the engine"
+        );
         sends.stop_all();
     }
 

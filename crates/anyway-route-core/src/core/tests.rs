@@ -1707,6 +1707,20 @@ fn an_earlier_releases_device_send_is_switched_off_once() {
     assert!(c.patch().sends[0].enabled, "not switched off again");
 }
 
+/// A send switched on again after the card went (set_card) is the person's: kept at a restart.
+#[test]
+fn a_send_switched_on_after_the_card_went_stays_on_at_a_restart() {
+    let d = Dir::new("cardgoneon");
+    let mut c = open_sends(&d, 2);
+    c.set_card(1, 1_000, None).unwrap();
+    assert!(!c.patch().sends[0].enabled);
+    let id = c.patch().sends[0].id;
+    c.set_send_enabled(1, 1_000, id, true).unwrap();
+    drop(c);
+    let c = open_new(&d, new_patch(2));
+    assert!(c.patch().sends[0].enabled, "kept on");
+}
+
 /// A pinned patch is no exception: its device sends are off in memory (the file is left as it
 /// is), and said with how to keep one on: `sends_on_card = false` in the file.
 #[test]

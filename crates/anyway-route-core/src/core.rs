@@ -421,7 +421,7 @@ impl Core {
                         if let Err(e) = store.save(&p) {
                             say(
                                 &mut history,
-                                format!("the patch could not be saved ({e}); the sends switched off below are on again in the file, and are switched off at the next start too"),
+                                format!("the patch could not be saved ({e}); the sends switched off below are still on in the file, and are switched off at the next start too"),
                             );
                         }
                         for line in lines {

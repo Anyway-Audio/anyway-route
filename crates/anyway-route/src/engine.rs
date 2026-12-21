@@ -867,10 +867,10 @@ impl Pass {
         let wanted =
             card_inputs.is_some() || lock(&self.core).patch().sends.iter().any(|s| s.enabled);
         if !wanted && matches!(self.source_told, Some(Some(_))) {
-            if !self.source_released {
-                self.sends.release_source();
-                self.source_released = true;
-            }
+            // At every such pass (nothing, once let go of): a send's open may have taken it
+            // again since, switched off before this pass.
+            self.sends.release_source();
+            self.source_released = true;
         } else {
             let back = std::mem::take(&mut self.source_released);
             // A missing input device is asked for after longer waits, as the sound device is.
@@ -1991,6 +1991,8 @@ mod tests {
             let mut w = self.world();
             let call = format!("open {} g{}", spec.id, spec.generation);
             w.calls.push(call.clone());
+            // As SessionSends does: a source let go of is opened again by an open.
+            w.let_go = false;
             if let Some(i) = w.panic_once.iter().position(|c| *c == call) {
                 w.panic_once.remove(i);
                 drop(w);
@@ -2061,7 +2063,9 @@ mod tests {
         }
         fn release_source(&mut self) {
             let mut w = self.world();
-            w.releases += 1;
+            if !w.let_go {
+                w.releases += 1;
+            }
             w.let_go = true;
         }
         fn stop_all(&mut self) {
@@ -2716,6 +2720,24 @@ mod tests {
         fake.pass.once();
         assert_eq!(fake.path.world().source_asks.last(), Some(&true));
         assert_eq!(fake.calls(), ["open 1 g2"]);
+    }
+
+    /// A send opened while the device was let go of opens it again; switched off before the
+    /// engine looks again, the device is let go of once more at the next pass, not held.
+    #[test]
+    fn a_device_opened_again_by_a_send_switched_off_at_once_is_let_go_of_again() {
+        let mut fake = Fake::new("reopened-off", own_clock(), Some(2));
+        fake.pass();
+        lock(&fake.pass.core)
+            .set_send_enabled(0, 1_000, 1, false)
+            .unwrap();
+        fake.pass();
+        assert_eq!(fake.path.world().releases, 1);
+        // An open between passes took the device again (the send on, then off).
+        fake.path.world().let_go = false;
+        fake.pass();
+        assert_eq!(fake.path.world().releases, 2, "let go of again");
+        assert!(fake.path.world().let_go);
     }
 
     /// A virtual card is never let go of, sends or not: it is the device programs play to.
