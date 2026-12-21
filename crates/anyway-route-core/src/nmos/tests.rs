@@ -141,6 +141,8 @@ fn open(d: &Dir, outputs: usize) -> Core {
         Store::at(d.file()),
         None,
         NewPatch {
+            // The default send, on the virtual card's inputs.
+            card: Some(crate::patch::CardKind::Virtual),
             name: "Studio A".into(),
             device: Some("Example Output".into()),
             outputs: (1..=outputs).map(|n| format!("Out {n}")).collect(),

@@ -90,6 +90,14 @@ pub struct Patch {
         deserialize_with = "lenient_card"
     )]
     pub card: Option<Card>,
+    /// Whether the patch had a virtual card when its sends were last checked against it (at
+    /// each start and each change of card): `true` with one, `false` without. Absent in a file
+    /// from an earlier release, never checked. A patch read with no card and this not `false`
+    /// has every enabled send switched off at its start, said: such a send was made for a card
+    /// (which is gone), or by an earlier release's default send, and would now carry the sound
+    /// device's input, a laptop's microphone, with nobody having asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sends_on_card: Option<bool>,
     #[serde(default, rename = "subscription")]
     pub subscriptions: Vec<Subscription>,
     #[serde(default, rename = "send")]
@@ -511,6 +519,8 @@ impl Patch {
             last_id: 0,
             clock_role: ClockPin::Auto,
             card: None,
+            // New, with no send: nothing to check.
+            sends_on_card: Some(false),
             subscriptions: Vec::new(),
             sends: Vec::new(),
         }

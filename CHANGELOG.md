@@ -9,6 +9,32 @@ listed at its end.
 
 ## Unreleased
 
+### Changed: no default send of a microphone; the input device held only while a send takes it
+
+- **The default send is made only of a virtual card's inputs** (`--card virtual`, what programs
+  play to the card, or `--card null`), on every platform. An engine with no virtual card gets
+  **no default send**: before, a new patch sent the input device's inputs 1 and 2, which on a
+  laptop is its built-in microphone, put on the network at the first start without anyone
+  asking. A patch made without a card gets the default send when a later start gives one.
+- **At the first start of this version, a patch with no virtual card has every enabled send
+  switched off, once**, said in the history and on the routing page: such a send, the default
+  send an earlier release made, carries the sound device's input (a laptop's microphone). If you
+  made a send of your sound device on purpose, switch it on again once; it then stays on. The
+  same happens if a patch loses its card outside the engine (`[card]` deleted by hand, or a
+  copy from before the card read back). The file records the check
+  (`sends_on_card`). An earlier Anyway Route saving the file drops it, and so does running
+  on a `patch.toml.previous` from before the upgrade: such a send is then switched off once
+  more. A pinned patch is switched off in memory at every start; to keep a send of the sound
+  device in one, put `sends_on_card = false` in it.
+- **Going back from a virtual card to the sound device switches every enabled send off**, said
+  in the history: such a send would now carry the device's input (a microphone). A person
+  switches on what is to be sent.
+- **The input device is let go of while no enabled send takes it**, so its input stops (on a
+  Mac, the orange microphone indicator goes off), and opened again when a send is enabled. Its
+  inputs stay known meanwhile, so sends can still be made and edited. It is still opened once
+  at start to learn how many inputs it has; a virtual card is held as before.
+- `NewPatch` (`anyway-route-core`) has a `card` field: the virtual card a new patch starts with.
+
 ### Changed: building needs Rust 1.95
 
 - **Building needs Rust 1.95 or later** (the workspace's `rust-version`; it was 1.88), the

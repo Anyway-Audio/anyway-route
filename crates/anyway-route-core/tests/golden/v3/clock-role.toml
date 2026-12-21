@@ -8,6 +8,7 @@ inputs = []
 default_send_decided = false
 last_id = 0
 clock_role = "primary"
+sends_on_card = false
 subscription = []
 send = []
-# crc32 54f1c790: written by Anyway Route over the lines above; remove this line if you edit the file by hand
+# crc32 071004de: written by Anyway Route over the lines above; remove this line if you edit the file by hand

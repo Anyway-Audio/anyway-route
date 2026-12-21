@@ -1003,6 +1003,7 @@ fn open_core(
     };
     let (now_ms, unix_ms) = clock.now();
     let new = NewPatch {
+        card: None,
         // Two engines installed with no options are told apart by their computers' names.
         name: run.name.clone().unwrap_or_else(send_name),
         device: device.map(str::to_string),

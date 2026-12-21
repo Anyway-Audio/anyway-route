@@ -264,6 +264,8 @@ fn v4_card() -> Patch {
         outputs: 2,
         inputs: 2,
     });
+    // Its sends checked with the card, as the engine records it.
+    p.sends_on_card = Some(true);
     p
 }
 
@@ -488,6 +490,11 @@ const PINS: &[(&str, usize, &str)] = &[
         "v3/minimal.toml",
         266,
         "2c1b8401bccee15bae21693e9bdc81210a648a025f6bdec0071d13c8458a1524",
+    ),
+    (
+        "v3/sends-on-card.toml",
+        288,
+        "7d3ae359da36be97b6e7421e1344014a51d0e11128f394d634ce6c3df31d7c45",
     ),
     (
         "v4/card.toml",

@@ -240,6 +240,7 @@ which CI runs for 60 s on a seed corpus made from the fixtures.
 | `input_device` | Part of the sound input device's name. Left out means the default input. |
 | `inputs` | One name per input of the input device, fixed when the device was first chosen. A send's `sources` count these from 1. Empty when the file came from version 1 and no input device has been chosen since. |
 | `default_send_decided` | Whether the default send has been settled (see The default send). A file without it reads as `true`. |
+| `sends_on_card` | (Optional; a compatible addition to versions 3 and 4: an earlier Anyway Route reads past it and may drop it at its save, after which the next start checks the sends again, failing safe. Fixture `v3/sends-on-card.toml`.) Whether the patch had a virtual card when its sends were last checked against it (at each start and each change of card). Absent in a file from an earlier release. A patch read with no card and this not `false` has every enabled send switched off at its start, said in the history: such a send would carry the sound device's input (a microphone). Written with the next save, or at once when a send was switched off. A pinned or read-only patch is not written, so its sends are switched off in memory at every start, said; put `sends_on_card = false` in the file to keep a send of the sound device on. |
 | `last_id` | The highest ID ever used, by a subscription's endpoint or by a send. New IDs start above it, so an ID is never reused, and a send's `id` is never a subscription's. If it is missing or too low, Anyway Route raises it to the highest ID in the file. |
 | `clock_role` | New in version 3. The engine's clock role: `auto` (by its true quality, priority1 250; the default, and not written), `primary` (pinned, priority1 1: leads whenever it runs) or `backup` (pinned, priority1 2: leads when the primary is gone). Set from the routing page or over AES70 (SetClockSettings). A version 3 file without it is `auto`; any other value refuses the file. A version 1 or 2 file is `auto`, whatever it holds (see Versions). An Anyway Route that knows only version 2 refuses a version 3 file rather than drop the role. |
 
@@ -293,17 +294,21 @@ One stream the engine sends from the input device.
 | `sources` | The inputs the stream carries, 1-based, in the order of its channels: 1 to 8 of them, each an input in `inputs`. An input may be picked by more than one send, and the same input may appear more than once in one send. |
 | `[send.format]` | `encoding` (`"L24"`), `sample_rate` (48000) and `frames_per_packet` (48, which is 1 ms at 48 kHz). Any field left out takes that value. A format this Anyway Route cannot send is kept as it is, not refused. |
 
-**The default send's address** is picked when the store is made (or when its inputs are
-first known), before discovery has run, so the rule that a group be one no announced stream uses
+**The default send's address** is picked when the store is made (or when its card is first
+given), before discovery has run, so the rule that a group be one no announced stream uses
 cannot apply to it: only the groups of the store's own sends are avoided. If another stream is
 announced at its address, it reads `conflict` (see [aes70.md](aes70.md)) and is given another
 with the re-pick, as any send is.
 
-**The default send.** One send is made for a store that has never had one, at the first moment
-both are known: the sound input device's inputs and the computer's name (the send's `name`).
-That is when the store is made, if the program gives both then; otherwise when a later start
-gives them, or when the inputs are set later by the program. It takes `sources = [1, 2]`
-(`[1]` if the device has one input) and `enabled = true`. If the store already holds a send
+**The default send.** It is made only of a virtual card's inputs (`--card virtual`: what
+programs on the machine play to the card; a `--card null` card's silence), never of a sound
+device's input such as a laptop's microphone, which would put the room on the network unasked.
+An engine with no virtual card gets no default send; nothing is sent until a person makes one.
+One send is made for a store that has never had one, at the first moment all three are known:
+the virtual card, its inputs and the computer's name (the send's `name`). That is when the store
+is made, if the program gives them then; otherwise when a later start gives the card (or its
+inputs). A store made without a card stays undecided, so a card given at a later start makes it
+then. It takes `sources = [1, 2]` (`[1]` if the card has one input) and `enabled = true`. If the store already holds a send
 when that moment comes (one a person added first), none is made and nothing is said: the
 endpoint is on air already. If the inputs are known and there are none, no send is made and
 that is said once in the history. A start that cannot save the change makes none and says so;
