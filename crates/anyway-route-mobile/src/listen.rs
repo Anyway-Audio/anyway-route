@@ -510,8 +510,8 @@ impl Listener {
         Some(r.stats())
     }
 
-    /// Tells the listening whether its stream is being sent (see [`not_heard_word`]); nothing
-    /// when idle.
+    /// Tells the listening whether its stream is being sent (what is said of a stream not
+    /// heard); nothing when idle.
     pub fn set_sent(&self, sent: bool) {
         if let Some(r) = &*self.running.lock().unwrap_or_else(PoisonError::into_inner) {
             r.sent.store(sent, Ordering::Relaxed);
