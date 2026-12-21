@@ -119,7 +119,8 @@ listed at its end.
   The NMOS registration test no longer depends on which child the registrar deletes first, nor
   checks the registrations before all are made. The browser end-to-end test makes the sends it
   needs (an engine on a sound device makes no default send since the change above) and waits
-  for a bare engine's row to be read before reading it.
+  for a bare engine's row to be read before reading it. The known-loss test allows the line to
+  say less than the counters only when the test's own sender stalled after the gap.
 
 ## 0.1.0-alpha.6 (2026-12-20)
 

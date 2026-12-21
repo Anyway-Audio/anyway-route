@@ -2349,11 +2349,13 @@ fn a_known_loss_is_said_exactly_in_the_history_and_by_the_counter_set() {
     // Exactly the 300 packets dropped, unless the sender itself stalled (a resync, which skips
     // every packet due meanwhile) or was refused a send during the run: a loaded macOS runner
     // once lost 123 more next to the gap. Those are lost on the loopback too, and the engine
-    // rightly counts them. The history line, the counters and AES70 must then still say one
-    // and the same loss, of at least 300.
+    // rightly counts them. The counters and AES70 must then still say the same loss, of at
+    // least 300; the line says the gap's own, of 300 to that: a stall next to the gap is in
+    // it, one after it a later gap, not said (at most one line every 10 s, none under 25 ms).
     let lost = out.counted.since_start.lost;
-    if out.sender_troubled == 0 {
+    let in_line = if out.sender_troubled == 0 {
         assert_eq!(lost, 300, "{:?}", out.said);
+        lost
     } else {
         assert!(
             lost >= 300,
@@ -2361,11 +2363,25 @@ fn a_known_loss_is_said_exactly_in_the_history_and_by_the_counter_set() {
             out.sender_troubled,
             out.said
         );
-    }
+        let n = out.said.first().and_then(|l| {
+            l.strip_suffix(" packets lost")?
+                .rsplit(' ')
+                .next()?
+                .parse::<u64>()
+                .ok()
+        });
+        let n = n.unwrap_or_else(|| panic!("no loss in the line: {:?}", out.said));
+        assert!(
+            (300..=lost).contains(&n),
+            "{n} of {lost} lost in the line: {:?}",
+            out.said
+        );
+        n
+    };
     let line = assert_one_line(
         &out,
-        lost..=lost,
-        &format!("dropout: {{len}} without audio from {{at}}, {lost} packets lost"),
+        in_line..=in_line,
+        &format!("dropout: {{len}} without audio from {{at}}, {in_line} packets lost"),
     );
     if lost == 300 {
         assert_eq!(
@@ -2377,7 +2393,13 @@ fn a_known_loss_is_said_exactly_in_the_history_and_by_the_counter_set() {
         );
     }
     assert_eq!(out.counted.since_receiving.lost, lost, "{:?}", out.counted);
-    assert_eq!(out.counted.since_start.dropouts, 1, "{:?}", out.counted);
+    // One dropout; a stall of the sender after the gap may be one more.
+    let dropouts = out.counted.since_start.dropouts;
+    if in_line == lost {
+        assert_eq!(dropouts, 1, "{:?}", out.counted);
+    } else {
+        assert!((1..=2).contains(&dropouts), "{:?}", out.counted);
+    }
     // Over AES70, the endpoint's counter set says the same loss, and no resync.
     assert_eq!(
         out.over_aes70[0], lost,
