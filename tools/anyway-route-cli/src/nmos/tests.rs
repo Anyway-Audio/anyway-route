@@ -482,29 +482,60 @@ async fn the_node_registers_in_order_heartbeats_and_registers_changes() {
         .filter(|(m, _, _)| m == "DELETE")
         .map(|(_, p, _)| p.split('/').nth(5).unwrap().to_string())
         .collect();
-    // Children first, the Node last. The order among the children is the registrar's: a
-    // registration still out when shutdown began (the Sender's, when the registry has logged
-    // it but the answer is not in yet) is deleted first, so the first DELETE may be the
-    // Sender's rather than a Receiver's.
+    // Every resource deleted, each child before its parent (IS-04: a Sender and a Receiver before
+    // their Device, a Sender before its Flow, a Flow before its Source, a Source before its
+    // Device, the Device before the Node), the Node last. Which child goes first is the
+    // registrar's: a registration still out when shutdown began (the Sender's, when the registry
+    // has logged it but its answer is not in yet) is deleted first, and then twice (once as
+    // registered, once as answered while stopping).
+    let mut sorted: Vec<&str> = deletes.iter().map(String::as_str).collect();
+    sorted.sort_unstable();
+    let once = [
+        "devices",
+        "flows",
+        "nodes",
+        "receivers",
+        "receivers",
+        "senders",
+        "sources",
+    ];
+    let sender_twice = [
+        "devices",
+        "flows",
+        "nodes",
+        "receivers",
+        "receivers",
+        "senders",
+        "senders",
+        "sources",
+    ];
+    assert!(sorted == once || sorted == sender_twice, "{deletes:?}");
+    let at = |kind: &str| -> Vec<usize> {
+        deletes
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| *p == kind)
+            .map(|(i, _)| i)
+            .collect()
+    };
+    for (child, parent) in [
+        ("senders", "flows"),
+        ("flows", "sources"),
+        ("sources", "devices"),
+        ("senders", "devices"),
+        ("receivers", "devices"),
+        ("devices", "nodes"),
+    ] {
+        let last_child = *at(child).iter().max().unwrap();
+        let first_parent = *at(parent).iter().min().unwrap();
+        assert!(
+            last_child < first_parent,
+            "{child} not all before {parent}: {deletes:?}"
+        );
+    }
     assert_eq!(
         deletes.last().map(String::as_str),
         Some("nodes"),
-        "{deletes:?}"
-    );
-    assert_eq!(
-        deletes.iter().filter(|p| *p == "nodes").count(),
-        1,
-        "{deletes:?}"
-    );
-    let mut children: Vec<&str> = deletes[..deletes.len() - 1]
-        .iter()
-        .map(String::as_str)
-        .collect();
-    children.sort_unstable();
-    children.dedup();
-    assert_eq!(
-        children,
-        ["devices", "flows", "receivers", "senders", "sources"],
         "{deletes:?}"
     );
     reg_task.abort();

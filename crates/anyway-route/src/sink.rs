@@ -96,8 +96,11 @@ struct Inner {
     next_ns: i64,
     /// Frames rendered so far, from which `next_ns` is worked out without drift.
     frames: u64,
-    /// The local time the first block was rendered at (set by that render).
+    /// The local time its clock started at: when the first block was rendered
+    /// ([`TestSink::new`]), or the time given ([`TestSink::starting_at`]).
     began_ns: i64,
+    /// The clock starts at the first render (a test's sink), not at `began_ns` as given.
+    start_at_first_render: bool,
     failed: Option<String>,
     /// With [`TestSink::guarded`]: the virtual card's click guard, as it renders.
     guard: Option<(Guard, GuardHandle)>,
@@ -124,30 +127,37 @@ impl Inner {
 }
 
 /// A mixer with no sound device: the test renders it. Cloneable handle; render() is called from
-/// the test thread. Its local clock starts at Paradiso's local time when the first block is
-/// rendered and moves on by the frames rendered, so a test that renders a block each block's
-/// worth of real time keeps it with the streams' clocks. (Started when it is made, the time a
-/// test spends before it renders, starting an engine or joining, would put it that far behind
-/// the streams for good: its feeds would then play that much silence first, while reported
-/// playing.)
+/// the test thread. Made by [`TestSink::new`], its local clock starts at Paradiso's local time
+/// when the first block is rendered and moves on by the frames rendered, so a test that renders
+/// a block each block's worth of real time keeps it with the streams' clocks. (Started when it
+/// is made, the time a test spends before it renders, starting an engine or joining, would put
+/// it that far behind the streams for good: its feeds would then play that much silence first,
+/// while reported playing.) The null card's thread, which keeps to its own start time, makes it
+/// with [`TestSink::starting_at`] that time.
 #[derive(Clone)]
 pub struct TestSink(Arc<Mutex<Inner>>);
 
 impl TestSink {
     pub fn new(channels: usize, rate: u32) -> TestSink {
-        TestSink::make(channels, rate, false)
+        TestSink::make(channels, rate, false, None)
+    }
+
+    /// A sink whose clock starts at `began_ns` (Paradiso's local clock), for a thread that
+    /// renders the frames due since that time (the null card).
+    pub fn starting_at(channels: usize, rate: u32, began_ns: i64) -> TestSink {
+        TestSink::make(channels, rate, false, Some(began_ns))
     }
 
     /// [`TestSink::new`] that renders as the virtual card does: through a [`Guard`], its output
     /// held back by [`crate::declick::HOLD_MS`] and faded around a feed's breaks.
     pub fn guarded(channels: usize, rate: u32) -> TestSink {
-        TestSink::make(channels, rate, true)
+        TestSink::make(channels, rate, true, None)
     }
 
-    fn make(channels: usize, rate: u32, guarded: bool) -> TestSink {
+    fn make(channels: usize, rate: u32, guarded: bool, began_ns: Option<i64>) -> TestSink {
         let (commands, command_rx) = sync_channel(CHANNEL_CAPACITY);
         let (retired_tx, retired) = sync_channel(CHANNEL_CAPACITY);
-        let now = local_now_ns();
+        let now = began_ns.unwrap_or_else(local_now_ns);
         TestSink(Arc::new(Mutex::new(Inner {
             mixer: Mixer::new(channels, rate, command_rx, retired_tx),
             commands,
@@ -160,6 +170,7 @@ impl TestSink {
             next_ns: now,
             frames: 0,
             began_ns: now,
+            start_at_first_render: began_ns.is_none(),
             failed: None,
             guard: guarded.then(|| Guard::new(channels, rate, 8192)),
         })))
@@ -172,7 +183,7 @@ impl TestSink {
     /// Renders `frames` frames, interleaved; advances its clock by frames.
     pub fn render(&self, frames: usize) -> Vec<f32> {
         let mut inner = self.inner();
-        if inner.frames == 0 {
+        if inner.frames == 0 && inner.start_at_first_render {
             let now = local_now_ns();
             inner.began_ns = now;
             inner.next_ns = now;
@@ -260,6 +271,24 @@ impl Sink for TestSink {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sink_started_at_a_time_keeps_to_it_and_a_test_sink_starts_at_its_first_render() {
+        // The null card's: the clock is the time given plus the frames rendered, however late
+        // the first render comes.
+        let began = local_now_ns();
+        let given = TestSink::starting_at(2, 48_000, began);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        given.render(480);
+        assert_eq!(given.inner().next_ns, began + 10_000_000);
+        // A test's: from its first render.
+        let test = TestSink::new(2, 48_000);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let first = local_now_ns();
+        test.render(480);
+        let next = test.inner().next_ns;
+        assert!(next >= first + 10_000_000, "{next} {first}");
+    }
 
     #[test]
     fn a_test_sink_renders_silence_with_no_feeds() {
