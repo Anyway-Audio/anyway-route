@@ -4,12 +4,11 @@
 import SwiftUI
 import VisionKit
 
-/// Scans an engine's pairing code (the QR code its page shows) with the camera and pairs with
-/// it. Where the camera cannot scan (the Simulator, no permission), says so.
+/// Scans an engine's pairing code (the QR code its page shows) with the camera and offers it:
+/// the Devices screen asks before it connects. Where the camera cannot scan (the Simulator, no permission), says so.
 struct ScanCodeView: View {
     let model: DevicesModel
     @Environment(\.dismiss) private var dismiss
-    @State private var pairing = false
     @State private var problem: String?
 
     var body: some View {
@@ -17,16 +16,10 @@ struct ScanCodeView: View {
             Group {
                 if DataScannerViewController.isSupported && DataScannerViewController.isAvailable {
                     CodeScanner { text in
-                        guard !pairing, text.lowercased().hasPrefix("anyway://") else { return }
-                        pairing = true
-                        Task {
-                            if await model.pair(code: text) {
-                                dismiss()
-                            } else {
-                                problem = model.lastProblem
-                                pairing = false
-                            }
-                        }
+                        guard text.lowercased().hasPrefix("anyway://") else { return }
+                        // Offered, not connected: the Devices screen asks first.
+                        model.offer(code: text)
+                        if model.offered != nil { dismiss() } else { problem = model.lastProblem }
                     }
                     .ignoresSafeArea()
                 } else {
@@ -35,9 +28,7 @@ struct ScanCodeView: View {
                 }
             }
             .overlay(alignment: .bottom) {
-                if pairing {
-                    ProgressView("Connecting…").padding().background(.regularMaterial)
-                } else if let problem {
+                if let problem {
                     Text(problem).padding().background(.regularMaterial)
                 }
             }

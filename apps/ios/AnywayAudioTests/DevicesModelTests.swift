@@ -100,19 +100,38 @@ struct DevicesModelTests {
         #expect(core.calls.last == "search")
     }
 
-    /// A scanned code pairs through the core; what it says comes back in one line.
-    @Test func aCodeScannedPairs() async {
+    /// A code (scanned, or a link any page could open) is only offered: nothing is connected
+    /// until the person says so, having seen whose code it is and where it points.
+    @Test func aCodeIsOfferedBeforeAnythingIsConnected() {
         let model = DevicesModel(core: core)
-        let ok = await model.pair(code: "anyway://engine?v=1&name=Desk&a=192.0.2.10:65000")
+        model.offer(code: "anyway://engine?v=1&name=Desk&a=192.0.2.10:65000")
+        #expect(model.offered?.name == "Desk")
+        #expect(model.offered?.addresses == ["192.0.2.10:65000"])
+        #expect(!core.calls.contains { $0.hasPrefix("pair") })
+    }
+
+    @Test func connectingWhatIsOfferedPairs() async {
+        let model = DevicesModel(core: core)
+        model.offer(code: "anyway://engine?v=1&name=Desk&a=192.0.2.10:65000")
+        let ok = await model.connectOffered()
         #expect(ok)
         #expect(core.calls.last == "pair anyway://engine?v=1&name=Desk&a=192.0.2.10:65000")
+        #expect(model.offered == nil)
         #expect(model.lastProblem == nil)
     }
 
-    @Test func aCodeRefusedSaysWhy() async {
+    @Test func declinedNothingIsConnected() {
         let model = DevicesModel(core: core)
-        let ok = await model.pair(code: "https://example.com")
-        #expect(!ok)
+        model.offer(code: "anyway://engine?v=1&name=Desk&a=192.0.2.10:65000")
+        model.declineOffered()
+        #expect(model.offered == nil)
+        #expect(!core.calls.contains { $0.hasPrefix("pair") })
+    }
+
+    @Test func aCodeThatIsNotAnEnginesSaysSo() {
+        let model = DevicesModel(core: core)
+        model.offer(code: "https://example.com")
+        #expect(model.offered == nil)
         #expect(model.lastProblem == "not an Anyway engine code")
     }
 }

@@ -35,9 +35,41 @@ final class DevicesModel {
         searching = core.isSearching()
     }
 
-    /// Pairs by an engine's code (scanned, or opened as an anyway:// link): true when an
-    /// address in it answered; else why not, in `lastProblem`.
-    func pair(code: String) async -> Bool {
+    /// An engine's code waiting for the person to say Connect.
+    struct OfferedCode: Equatable {
+        let text: String
+        let name: String
+        let addresses: [String]
+    }
+
+    /// The code scanned or opened, shown with whose it is and where it points; nothing is
+    /// connected until `connectOffered` (a link any web page could open must not connect the
+    /// phone by itself).
+    private(set) var offered: OfferedCode?
+
+    /// Reads a code and offers it; not an engine's code: why, in `lastProblem`.
+    func offer(code: String) {
+        guard let c = CoreRules.engineCode(code) else {
+            offered = nil
+            lastProblem = "not an Anyway engine code"
+            return
+        }
+        lastProblem = nil
+        offered = OfferedCode(text: code, name: c.name, addresses: c.addresses)
+    }
+
+    func declineOffered() { offered = nil }
+
+    /// Pairs with the code offered: true when one of its addresses answered as an engine.
+    func connectOffered() async -> Bool {
+        guard let o = offered else { return false }
+        offered = nil
+        return await pair(code: o.text)
+    }
+
+    /// Pairs by an engine's code: true when an address in it answered as an engine; else why
+    /// not, in `lastProblem`.
+    private func pair(code: String) async -> Bool {
         let core = self.core
         let result: Result<String, CoreError> = await Task.detached {
             do throws(CoreError) { return .success(try core.pair(code: code)) } catch { return .failure(error) }

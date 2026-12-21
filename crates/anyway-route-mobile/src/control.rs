@@ -355,6 +355,18 @@ pub fn refusal(e: Error) -> CoreError {
 }
 
 // ---------------------------------------------------------------------
+/// True when `id` (`host:port`) answers over OCP.1 as an Anyway engine within `wait` (to
+/// connect, and again to answer): what pairing checks before it mirrors an address a code gave.
+pub async fn answers_as_engine(id: &str, wait: Duration) -> bool {
+    let Ok(Ok(client)) = tokio::time::timeout(wait, connect_tcp(id.to_string(), limits())).await
+    else {
+        return false;
+    };
+    let role = tokio::time::timeout(wait, client.call(generic::role_of(objects::ENGINE))).await;
+    client.close();
+    matches!(role, Ok(Ok(r)) if r == roles::ENGINE)
+}
+
 // One device's task.
 
 fn limits() -> Limits {

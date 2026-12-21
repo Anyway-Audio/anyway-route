@@ -68,7 +68,31 @@ fn address(s: &str) -> Option<String> {
                 .ok()
                 .map(|ip| SocketAddr::new(ip, DEFAULT_PORT))
         })?;
-    (a.port() != 0 && !a.ip().is_unspecified() && !a.ip().is_multicast()).then(|| a.to_string())
+    (a.port() != 0 && local(a.ip())).then(|| a.to_string())
+}
+
+/// An address on the phone's own networks, the only kind a code may send it to (a link any
+/// web page can open must not point the phone at the internet): private (RFC 1918), shared
+/// (RFC 6598, as VPNs use), link-local, loopback (the phone itself), IPv6 unique-local, and
+/// the documentation ranges (nothing answers there; tests use them).
+fn local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v) => {
+            let [a, b, c, _] = v.octets();
+            v.is_private()
+                || v.is_link_local()
+                || v.is_loopback()
+                || (a == 100 && (64..128).contains(&b))
+                || matches!((a, b, c), (192, 0, 2) | (198, 51, 100) | (203, 0, 113))
+        }
+        IpAddr::V6(v) => {
+            let s = v.segments();
+            v.is_loopback()
+                || (s[0] & 0xfe00) == 0xfc00
+                || (s[0] & 0xffc0) == 0xfe80
+                || (s[0] == 0x2001 && s[1] == 0x0db8)
+        }
+    }
 }
 
 /// Reads a pairing code.
@@ -176,6 +200,28 @@ mod tests {
                 "{t}"
             );
         }
+    }
+
+    #[test]
+    fn only_addresses_on_the_phones_own_networks_are_taken() {
+        let c = parse("anyway://engine?v=1&a=8.8.8.8:65000&a=[2606:4700::1111]:65000&a=10.1.2.3&a=172.16.0.9&a=192.168.3.38&a=100.64.0.1&a=169.254.9.9&a=[fd00::1]&a=[fe80::1]&a=127.0.0.1:1").unwrap();
+        assert_eq!(
+            c.addresses,
+            [
+                "10.1.2.3:65000",
+                "172.16.0.9:65000",
+                "192.168.3.38:65000",
+                "100.64.0.1:65000",
+                "169.254.9.9:65000",
+                "[fd00::1]:65000",
+                "[fe80::1]:65000",
+                "127.0.0.1:1"
+            ]
+        );
+        assert_eq!(
+            refused(parse("anyway://engine?v=1&a=8.8.8.8:65000")),
+            "the code gives no address to connect to"
+        );
     }
 
     #[test]

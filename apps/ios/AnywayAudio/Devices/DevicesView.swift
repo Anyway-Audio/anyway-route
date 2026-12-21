@@ -10,6 +10,7 @@ struct DevicesView: View {
     @State private var path: [String] = UserDefaults.standard.string(forKey: "open-device").map { [$0] } ?? []
     @State private var adding = false
     @State private var scanning = false
+    @State private var connecting = false
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -21,8 +22,8 @@ struct DevicesView: View {
             .listStyle(.plain)
             .navigationTitle("Devices")
             .toolbar {
-                if model.searching {
-                    ProgressView().accessibilityLabel("Searching")
+                if model.searching || connecting {
+                    ProgressView().accessibilityLabel(connecting ? "Connecting" : "Searching")
                 } else {
                     Button("Search the network", systemImage: "magnifyingglass") { model.search() }
                 }
@@ -30,6 +31,19 @@ struct DevicesView: View {
                 Button("Add by address", systemImage: "plus") { adding = true }
             }
             .sheet(isPresented: $scanning) { ScanCodeView(model: model) }
+            .alert(
+                "Connect to \(model.offered.map { $0.name.isEmpty ? "this engine" : CoreRules.displayName($0.name) } ?? "")?",
+                isPresented: Binding(get: { model.offered != nil }, set: { if !$0 { model.declineOffered() } }),
+                presenting: model.offered
+            ) { _ in
+                Button("Connect") {
+                    connecting = true
+                    Task { _ = await model.connectOffered(); connecting = false }
+                }
+                Button("Cancel", role: .cancel) { model.declineOffered() }
+            } message: { o in
+                Text("The code points to \(o.addresses.joined(separator: ", ")).")
+            }
             .refreshable { model.search() }
             .task {
                 // Bonjour first; with nothing reachable after a few seconds (a network that

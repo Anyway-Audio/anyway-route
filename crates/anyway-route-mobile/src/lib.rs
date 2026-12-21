@@ -210,8 +210,9 @@ fn phone_interface() -> Ipv4Addr {
         .map_or(Ipv4Addr::LOCALHOST, |(_, a)| *a)
 }
 
-/// How long each address of a pairing code may take to answer.
-pub const PAIR_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+/// How long each address of a pairing code may take to connect, and then to answer as an
+/// engine.
+pub const PAIR_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Reads an engine's pairing code (what its QR code holds), for the app to say whose it is
 /// before it pairs.
@@ -418,7 +419,7 @@ impl MobileCore {
     }
 
     /// Pairs with an engine by the code its page shows (see [`pairing`]): tries the code's
-    /// addresses in order, [`PAIR_WAIT`] each, and mirrors the first that answers (which is
+    /// addresses in order and mirrors the first that answers as an Anyway engine (which is
     /// then remembered like any engine reached). Its id; refused for a code that is not an
     /// engine's or when no address answers. Blocks while it tries: call it off the main thread.
     pub fn pair(&self, code: String) -> Result<String, CoreError> {
@@ -429,10 +430,8 @@ impl MobileCore {
                 let Ok(sa) = a.parse::<std::net::SocketAddr>() else {
                     continue;
                 };
-                let open =
-                    tokio::time::timeout(PAIR_WAIT, tokio::net::TcpStream::connect(sa)).await;
-                if let Ok(Ok(stream)) = open {
-                    drop(stream);
+                // An engine, not merely something listening there.
+                if control::answers_as_engine(a, PAIR_WAIT).await {
                     return Some(sa);
                 }
             }

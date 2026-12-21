@@ -605,3 +605,23 @@ fn pairing_with_a_code_nothing_answers_on_says_so() {
     );
     assert!(core.devices().is_empty());
 }
+
+/// What answers at a code's address but is not an engine (any TCP service the code points
+/// at) is not mirrored.
+#[test]
+fn pairing_with_something_that_is_not_an_engine_is_refused() {
+    let dir = Folder::new("pair-other");
+    let other = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = other.local_addr().unwrap().port();
+    let core = phone(&dir);
+    assert_eq!(
+        core.pair(format!(
+            "anyway://engine?v=1&name=Printer&a=127.0.0.1:{port}"
+        )),
+        Err(CoreError::Refused {
+            reason: "Printer did not answer at any address in its code".into()
+        })
+    );
+    assert!(core.devices().is_empty());
+    drop(other);
+}
