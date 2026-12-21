@@ -4064,8 +4064,9 @@ function start() {
     eventsTools: $("events-tools"),
     eventsClear: $("events-clear"),
   };
-  // The pairing code is shown once the engine serves it (not on loopback, nor from a page folder
-  // given without it).
+  // The pairing code is shown once /pair.svg loads. The engine serves it beside the page (its own
+  // or a --page folder's) unless its AES70 listener is on loopback or the link is too long for a
+  // code; then the image fails and the section stays hidden.
   const pairCode = $("pair-code");
   const showPair = () => {
     if (pairCode.naturalWidth > 0) $("pair").hidden = false;

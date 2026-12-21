@@ -96,8 +96,8 @@ struct Pair {
     /// program would choose)
     #[arg(long, value_parser = interface::parse, default_value = "auto")]
     interface: InterfaceArg,
-    /// The AES70 port, as `run --port`
-    #[arg(long, default_value_t = 65000)]
+    /// The AES70 port, as `run --port` (49152 to 65535)
+    #[arg(long, default_value_t = 65000, value_parser = clap::value_parser!(u16).range(49152..))]
     port: u16,
     /// The engine's name [default: the patch file's, else the program's model name]
     #[arg(long)]
@@ -4387,6 +4387,13 @@ mod tests {
             (p.port, p.name.as_deref(), p.invert),
             (65010, Some("Desk"), false)
         );
+    }
+
+    #[test]
+    fn pair_takes_only_a_dynamic_port() {
+        let at = |port: &str| Cli::try_parse_from(["anyway-route", "pair", "--port", port]);
+        assert!(at("49152").is_ok() && at("65535").is_ok());
+        assert!(at("49151").is_err() && at("8080").is_err() && at("0").is_err());
     }
 
     #[test]

@@ -17,8 +17,11 @@ listed at its end.
   app to connect by unicast TCP with no multicast DNS and no router change. `anyway-route pair`
   prints the same code in the terminal, and the link; the start lines say the link. See
   docs/running.md, "Pairing a phone". New dependencies: `qrcodegen` (MIT, no dependencies) and
-  `if-addrs` (already built, through Anyway Stream); for the tests only, `rqrr` (MIT or
-  Apache-2.0), which reads the code back; cargo-deny now allows Zlib, for its `foldhash`.
+  `if-addrs` (already built, through Anyway Stream); for the tests only, `rqrr`
+  (`(MIT OR Apache-2.0) AND ISC`), which reads the code back; cargo-deny now allows Zlib, for
+  its dependency `foldhash`. The licence notices now carry the MIT texts of `qrcodegen` and
+  `dasp_sample`, whose packages have no licence file (`scripts/third-party-notices.py`).
+  `anyway-route pair --port` takes 49152 to 65535.
 
 ## 0.1.0-alpha.6 (2026-12-20)
 
