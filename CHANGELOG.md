@@ -39,6 +39,13 @@ listed at its end.
   gives, and ends it when the listening stops. Any other stream (a Dante device's) is heard by
   multicast; nothing heard after 4 s is said, with the likely reason. An engine that does not
   make sends to a phone is not left holding one: what it made instead is deleted at once.
+  While the phone listens, a send the engine no longer holds (the phone's session closed and
+  opened again) is asked for again, waiting from 1 s up to 30 s while asking fails.
+- **Listening on the phone starts 250 ms behind the stream** (`START_ALLOWANCE_MS`), beyond
+  the sound output's own delay, and still rises on Wi-Fi stalls. Measured on an iPhone on Wi-Fi
+  with an engine's send to the phone, over 2.5 minutes: 1000 packets a second, 0.15 % lost, none
+  late or out of order; with the receiver's own 60 ms it started 116 ms behind, and three stalls
+  of 123 to 233 ms were heard as gaps (0.26 s in all) before the offset rose to about 350 ms.
 - **The routing model's presentation rules are shared** (`anyway-route-core`'s `view`), so the
   phone, the desktop and the routing page follow one copy: a name is shown whole, or as
   "(no name)" when blank, and a blank name is passed over wherever a name falls back (a

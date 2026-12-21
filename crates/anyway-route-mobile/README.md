@@ -14,7 +14,8 @@ UDL). The surface is the agreed one in aes-coordination
   reconnects back off from 1 s to 30 s. Every engine's DevicesFound is added. A write waits 3 s
   at most.
 - `src/listen.rs`: Route's engine plays one stream into the sound output, packet-timed, with no
-  PTP.
+  PTP, starting 250 ms behind the stream beyond the output's own delay (`START_ALLOWANCE_MS`),
+  since a phone is on Wi-Fi; stalls raise it further, as on any receiver.
 - `src/phone_send.rs`: a stream an Anyway engine sends is asked of that engine as a send to the
   phone's own address (Route docs/aes70.md, "A send to a phone"), so a Wi-Fi that keeps
   multicast off the air does not stop it. It lasts as long as the phone's session with the

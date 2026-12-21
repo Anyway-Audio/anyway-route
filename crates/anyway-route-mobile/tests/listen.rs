@@ -392,6 +392,10 @@ fn a_stream_sent_to_the_phones_own_address_is_played() {
         listener.stats().is_some_and(|s| s.state == "playing")
     });
     heard(card.levels());
+    // A phone is on Wi-Fi, whose stalls the first 60 ms of the receiver's own allowance did
+    // not cover: it starts 250 ms behind, beyond the sound output's own delay.
+    let delay = listener.stats().unwrap().delay_ms;
+    assert!(delay >= 250.0, "started {delay} ms behind");
     std::thread::sleep(NOT_HEARD_AFTER);
     assert!(
         !listener.stats().unwrap().unheard,

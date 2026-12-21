@@ -32,6 +32,7 @@ use anyway_route::send_runner::SessionSends;
 use anyway_route::sink::Sink;
 use anyway_stream::browse::{Lookup, StreamEvent};
 use anyway_stream::delivery::{RunCursor, SilenceCause};
+use anyway_stream::playout::LinkOffset;
 use anyway_stream::proto::sdp::StreamInfo;
 use anyway_stream_audio::{AddError, FeedConfig, FeedId, PlayerStats};
 
@@ -64,6 +65,14 @@ pub fn system_output() -> OpenAudio {
     Arc::new(|| anyway_route::sink::DeviceSink::open(None).map(|s| Box::new(s) as Box<dyn Sink>))
 }
 
+/// How far behind the stream's packets a listen starts, beyond the sound output's own delay:
+/// a phone is on Wi-Fi. The receiver's own allowance for a packet-timed stream (Anyway
+/// Stream's `STREAM_ALLOWANCE_MS`, 60 ms) started an iPhone 116 ms behind in all, and three
+/// Wi-Fi stalls of 123 to 233 ms in 2.5 minutes were heard as gaps before the offset rose to
+/// about 350 ms. It still rises on stalls, as before (up to Anyway Stream's
+/// `MAX_TOLD_OFFSET_MS`).
+pub const START_ALLOWANCE_MS: u32 = 250;
+
 /// Why the output is closed while the app's audio session is down.
 const AUDIO_INACTIVE: &str = "the audio session is not active";
 
@@ -85,7 +94,11 @@ impl Sink for Seam {
         self.inner.rate()
     }
 
-    fn add(&mut self, config: FeedConfig) -> Result<(FeedId, Arc<PlayerStats>), AddError> {
+    fn add(&mut self, mut config: FeedConfig) -> Result<(FeedId, Arc<PlayerStats>), AddError> {
+        // Packet-timed (the phone has no PTP), with the phone's allowance for Wi-Fi.
+        let rate = config.media.sample_rate;
+        let frames = (u64::from(START_ALLOWANCE_MS) * u64::from(rate) / 1000) as u32;
+        config.link_offset = LinkOffset::told(rate, frames);
         let (id, stats) = self.inner.add(config)?;
         *self.stats.lock().unwrap_or_else(PoisonError::into_inner) = Some(stats.clone());
         Ok((id, stats))
