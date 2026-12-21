@@ -15,7 +15,9 @@
 //! A write waits for the device's writes before it (one plan at a time per device, as the page
 //! queues them), plans from the mirror, makes the calls, and reads the engine's endpoints again
 //! before it ends, so the next plan starts from what the engine now holds. All of it within
-//! [`WRITE_WAIT`]; past it the device is unreachable.
+//! [`WRITE_WAIT`]; past it the device is unreachable. A read of the device's task that began
+//! before a write's last read does not replace the endpoints that write read (its own are older);
+//! the write's own change notice reads them again after.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -73,6 +75,9 @@ struct Inner {
     clients: BTreeMap<String, Client>,
     /// One write at a time per device.
     writing: BTreeMap<String, Arc<tokio::sync::Mutex<()>>>,
+    /// By device: how many times a write has begun or read the endpoints back. A read begun at
+    /// one count and finished at another may hold endpoints older than the mirror's.
+    written: BTreeMap<String, u64>,
     tasks: BTreeMap<String, tokio::task::JoinHandle<()>>,
 }
 
@@ -139,12 +144,42 @@ impl Control {
 
     /// Changes what device `id`'s mirror holds, and says so.
     fn update(&self, id: &str, f: impl FnOnce(&mut Device)) {
+        self.update_counted(id, |d, _| f(d));
+    }
+
+    /// Device `id`'s write count (see `Inner::written`), to give [`Control::apply_read`].
+    fn written(&self, id: &str) -> u64 {
+        lock(&self.inner).written.get(id).copied().unwrap_or(0)
+    }
+
+    /// A write's change to device `id`'s mirror, counted as a write (see `Inner::written`).
+    fn update_written(&self, id: &str, f: impl FnOnce(&mut Device)) {
+        self.update_counted(id, |d, written| {
+            *written += 1;
+            f(d);
+        });
+    }
+
+    /// What a read begun at write count `since` found: its endpoints are left out if a write
+    /// has begun or read them back since (the mirror's are then newer, or about to be).
+    fn apply_read(&self, id: &str, since: u64, mut read: Read) {
+        self.update_counted(id, |d, written| {
+            if *written != since {
+                read.transport = None;
+            }
+            read.apply(d);
+        });
+    }
+
+    /// [`Control::update`], given the device's write count too, in the same lock.
+    fn update_counted(&self, id: &str, f: impl FnOnce(&mut Device, &mut u64)) {
         let found = {
-            let mut inner = lock(&self.inner);
+            let mut guard = lock(&self.inner);
+            let inner = &mut *guard;
             let Some(d) = inner.devices.iter_mut().find(|d| d.id == id) else {
                 return;
             };
-            f(d);
+            f(d, inner.written.entry(id.to_string()).or_insert(0));
             model::aes70_found(&inner.devices)
         };
         for (address, name) in found {
@@ -220,7 +255,7 @@ impl Control {
             if calls.is_empty() {
                 return Ok(());
             }
-            this.update(&id, |d| d.endpoints_stale = true);
+            this.update_written(&id, |d| d.endpoints_stale = true);
             // Whatever ends the write, the mirror is not left stale: past WRITE_WAIT this future
             // is dropped where it stands, and the guard reads the endpoints again then.
             let mut settle = Settle {
@@ -253,7 +288,7 @@ impl Control {
             }
             // What the engine holds now, whatever happened.
             let read = read_transport(&client).await;
-            this.update(&id, |d| {
+            this.update_written(&id, |d| {
                 if let Ok((ports, endpoints, statuses)) = read {
                     d.ports = Some(ports);
                     d.endpoints = Some(endpoints);
@@ -313,13 +348,14 @@ impl Drop for Settle {
         }
         let (control, id, client) = (self.control.clone(), self.id.clone(), self.client.clone());
         control.update(&id, |d| d.endpoints_stale = false);
+        let since = control.written(&id);
         self.control.rt.spawn(async move {
-            if let Ok((ports, endpoints, statuses)) = read_transport(&client).await {
-                control.update(&id, |d| {
-                    d.ports = Some(ports);
-                    d.endpoints = Some(endpoints);
-                    d.statuses = statuses;
-                });
+            if let Ok(transport) = read_transport(&client).await {
+                let read = Read {
+                    transport: Some(transport),
+                    ..Read::default()
+                };
+                control.apply_read(&id, since, read);
             }
         });
     }
@@ -419,6 +455,7 @@ async fn session(control: &Control, id: &str, client: &Client) -> bool {
     if engine {
         parts.extend([Part::Transport, Part::Device, Part::Engine]);
     }
+    let since = control.written(id);
     let read = read_parts(client, &parts).await;
     let Ok(read) = read else {
         for f in forwarders {
@@ -426,6 +463,8 @@ async fn session(control: &Control, id: &str, client: &Client) -> bool {
         }
         return false;
     };
+    // No write meanwhile (a write needs the device reachable), so this read is the newest.
+    debug_assert_eq!(control.written(id), since);
     control.update(id, |d| {
         read.apply(d);
         d.engine = Some(engine);
@@ -439,8 +478,9 @@ async fn session(control: &Control, id: &str, client: &Client) -> bool {
         tokio::select! {
             _ = client.closed() => break,
             _ = poll.tick(), if !unheard.is_empty() => {
+                let since = control.written(id);
                 match read_parts(client, &unheard).await {
-                    Ok(read) => control.update(id, |d| read.apply(d)),
+                    Ok(read) => control.apply_read(id, since, read),
                     Err(_) => break,
                 }
             }
@@ -459,8 +499,9 @@ async fn session(control: &Control, id: &str, client: &Client) -> bool {
                         parts.push(p);
                     }
                 }
+                let since = control.written(id);
                 match read_parts(client, &parts).await {
-                    Ok(read) => control.update(id, |d| read.apply(d)),
+                    Ok(read) => control.apply_read(id, since, read),
                     Err(_) => break,
                 }
             }

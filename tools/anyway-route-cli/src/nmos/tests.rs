@@ -425,7 +425,10 @@ async fn the_node_registers_in_order_heartbeats_and_registers_changes() {
             .map(|(_, _, j)| j["type"].as_str().unwrap().to_string())
             .collect()
     };
+    // The registrar is up once the Node is in, before its children are: wait for all seven
+    // (the registry logs a call before it answers).
     until("registered", || lock_node(&node).registrar.is_registered()).await;
+    until("all registered", || kinds(&seen.lock().unwrap()).len() >= 7).await;
     let k = kinds(&seen.lock().unwrap());
     assert_eq!(
         k,
@@ -479,8 +482,31 @@ async fn the_node_registers_in_order_heartbeats_and_registers_changes() {
         .filter(|(m, _, _)| m == "DELETE")
         .map(|(_, p, _)| p.split('/').nth(5).unwrap().to_string())
         .collect();
-    assert_eq!(deletes.last().map(String::as_str), Some("nodes"));
-    assert_eq!(deletes.first().map(String::as_str), Some("receivers"));
+    // Children first, the Node last. The order among the children is the registrar's: a
+    // registration still out when shutdown began (the Sender's, when the registry has logged
+    // it but the answer is not in yet) is deleted first, so the first DELETE may be the
+    // Sender's rather than a Receiver's.
+    assert_eq!(
+        deletes.last().map(String::as_str),
+        Some("nodes"),
+        "{deletes:?}"
+    );
+    assert_eq!(
+        deletes.iter().filter(|p| *p == "nodes").count(),
+        1,
+        "{deletes:?}"
+    );
+    let mut children: Vec<&str> = deletes[..deletes.len() - 1]
+        .iter()
+        .map(String::as_str)
+        .collect();
+    children.sort_unstable();
+    children.dedup();
+    assert_eq!(
+        children,
+        ["devices", "flows", "receivers", "senders", "sources"],
+        "{deletes:?}"
+    );
     reg_task.abort();
 }
 

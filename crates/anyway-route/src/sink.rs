@@ -96,6 +96,7 @@ struct Inner {
     next_ns: i64,
     /// Frames rendered so far, from which `next_ns` is worked out without drift.
     frames: u64,
+    /// The local time the first block was rendered at (set by that render).
     began_ns: i64,
     failed: Option<String>,
     /// With [`TestSink::guarded`]: the virtual card's click guard, as it renders.
@@ -123,9 +124,12 @@ impl Inner {
 }
 
 /// A mixer with no sound device: the test renders it. Cloneable handle; render() is called from
-/// the test thread. Its local clock starts at Paradiso's local time when it is made and moves on
-/// by the frames rendered, so a test that renders a block each block's worth of real time keeps
-/// it with the streams' clocks.
+/// the test thread. Its local clock starts at Paradiso's local time when the first block is
+/// rendered and moves on by the frames rendered, so a test that renders a block each block's
+/// worth of real time keeps it with the streams' clocks. (Started when it is made, the time a
+/// test spends before it renders, starting an engine or joining, would put it that far behind
+/// the streams for good: its feeds would then play that much silence first, while reported
+/// playing.)
 #[derive(Clone)]
 pub struct TestSink(Arc<Mutex<Inner>>);
 
@@ -168,6 +172,11 @@ impl TestSink {
     /// Renders `frames` frames, interleaved; advances its clock by frames.
     pub fn render(&self, frames: usize) -> Vec<f32> {
         let mut inner = self.inner();
+        if inner.frames == 0 {
+            let now = local_now_ns();
+            inner.began_ns = now;
+            inner.next_ns = now;
+        }
         let mut data = vec![0.0f32; frames * inner.channels];
         let play = inner.next_ns + AHEAD_NS;
         let Inner { mixer, guard, .. } = &mut *inner;

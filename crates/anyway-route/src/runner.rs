@@ -3273,13 +3273,6 @@ pub(crate) mod tests {
         assert!(!udp_ports_of_this_process().contains(&port));
     }
 
-    /// Whether a stream sent out of loopback plays from it on this system's test machines. Not
-    /// on Windows: on GitHub's Windows runners the test below saw both streams report playing
-    /// and its output stay silent (the other tests that play from loopback are left out of CI's
-    /// Windows job by name). There it checks the joins and that nothing of PTP comes of them,
-    /// not the sound.
-    const PLAYS_FROM_LOOPBACK: bool = !cfg!(windows);
-
     /// The phone's case: under PtpPolicy::Never a stream whose description names a PTP clock
     /// (domain 0, the Dante network's) and one that names traceable time are joined at once,
     /// with no wait for a lock and no line about PTP, timed by their own packets, and play.
@@ -3357,32 +3350,19 @@ pub(crate) mod tests {
         }
         let mut card = Card::new(&sink, 2);
         let began = Instant::now();
-        if PLAYS_FROM_LOOPBACK {
-            loop {
-                assert_eq!(ptp_ports_held(), Vec::<u16>::new(), "a PTP socket is open");
-                let reports = both(&mut runner);
-                if reports.iter().all(|r| r.playing) {
-                    break;
-                }
-                assert!(began.elapsed() < DEADLINE, "never played: {reports:?}");
-                card.run();
+        loop {
+            assert_eq!(ptp_ports_held(), Vec::<u16>::new(), "a PTP socket is open");
+            let reports = both(&mut runner);
+            if reports.iter().all(|r| r.playing) {
+                break;
             }
-            let out = card.run_blocks(20).to_vec();
-            for channel in 0..2 {
-                let level = peak(&Card::channel(&out[10 * BLOCK * 2..], channel, 2));
-                assert!(level > 0.05, "output {} silent: {level}", channel + 1);
-            }
-        } else {
-            // Not played here (see PLAYS_FROM_LOOPBACK): the joins run on for a second of
-            // passes, and nothing of PTP may come of them meanwhile.
-            while began.elapsed() < Duration::from_secs(1) {
-                assert_eq!(ptp_ports_held(), Vec::<u16>::new(), "a PTP socket is open");
-                for report in both(&mut runner) {
-                    assert!(report.joined && !report.ptp_locked, "{report:?}");
-                    assert_eq!(report.ptp, Some(false));
-                }
-                card.run();
-            }
+            assert!(began.elapsed() < DEADLINE, "never played: {reports:?}");
+            card.run();
+        }
+        let out = card.run_blocks(20).to_vec();
+        for channel in 0..2 {
+            let level = peak(&Card::channel(&out[10 * BLOCK * 2..], channel, 2));
+            assert!(level > 0.05, "output {} silent: {level}", channel + 1);
         }
         assert!(runner.take_notes().iter().all(|(_, n)| !n.contains("PTP")));
         assert_eq!(ptp_ports_held(), Vec::<u16>::new(), "a PTP socket is open");

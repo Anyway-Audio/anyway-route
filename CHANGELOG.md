@@ -106,6 +106,21 @@ listed at its end.
 - IS-05: a PATCH naming a send to a unicast address is answered as for an unknown Sender (the
   send is not listed over NMOS).
 
+### Fixed
+
+- **The phone app no longer shows a route undone just after it was made.** A read of an engine
+  that began before a change could finish after the change's own read and put the old
+  endpoints back in the phone's view, until the engine's next change notice. Such a read now
+  leaves the endpoints alone.
+- Tests (no change in behaviour): the test sound device's clock starts at its first block, not
+  when it is made, so a test no longer hears silence after "playing" when the engine took a
+  while to start (the cause of the flaky `whole_engine.rs:271` and of the runner's
+  "output 1 silent" on macOS and Windows; the runner test checks the sound on Windows again).
+  The NMOS registration test no longer depends on which child the registrar deletes first, nor
+  checks the registrations before all are made. The browser end-to-end test makes the sends it
+  needs (an engine on a sound device makes no default send since the change above) and waits
+  for a bare engine's row to be read before reading it.
+
 ## 0.1.0-alpha.6 (2026-12-20)
 
 ### Added (the sound card on macOS)
