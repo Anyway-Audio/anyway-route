@@ -47,6 +47,8 @@ final class RustCore: RouteCore, @unchecked Sendable {
 
     func stop() { core.stop() }
 
+    func interrupt() { core.interrupt() }
+
     func stats() -> ListenStats? { core.stats().map(ListenStats.init) }
 
     func exportFiles() throws(CoreError) -> [URL] { core.exportFiles().map { URL(fileURLWithPath: $0) } }

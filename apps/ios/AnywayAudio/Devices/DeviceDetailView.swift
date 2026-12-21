@@ -17,6 +17,9 @@ struct DeviceDetailView: View {
                     if !d.row.reachable {
                         Text("Not reachable: showing what it last said").foregroundStyle(Style.attention)
                     }
+                    if model.applying > 0 {
+                        Text("applying… (asking the engine)").foregroundStyle(Style.quiet)
+                    }
                     if let problem = model.lastProblem {
                         Text(problem).foregroundStyle(Style.attention)
                     }

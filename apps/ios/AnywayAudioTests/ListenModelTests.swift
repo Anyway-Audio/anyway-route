@@ -30,63 +30,117 @@ final class RefusingCore: RouteCore, @unchecked Sendable {
 struct ListenModelTests {
     let core = FakeCore()
 
-    @Test func listenStartsDualMono() throws {
+    @Test func listenStartsDualMono() async throws {
         let model = ListenModel(core: core)
         let stream = try #require(core.streams().first)
         model.listen(stream, channel: 1)
+        await model.untilIdle()
         #expect(core.calls.last == "listen \(stream.id) [1]")
         #expect(model.current?.selection.isDualMono == true)
     }
 
-    @Test func addChannelGoesStereo() throws {
+    @Test func addChannelGoesStereo() async throws {
         let model = ListenModel(core: core)
         let stream = try #require(core.streams().first)
         model.listen(stream, channel: 1)
+        await model.untilIdle()
         model.addChannel(2)
+        await model.untilIdle()
         #expect(core.calls.last == "listen \(stream.id) [1, 2]")
         #expect(model.current?.selection.channels == [1, 2])
     }
 
-    @Test func removeSecondGoesBackToDualMono() throws {
+    @Test func removeSecondGoesBackToDualMono() async throws {
         let model = ListenModel(core: core)
         let stream = try #require(core.streams().first)
         model.listen(stream, channel: 1)
+        await model.untilIdle()
         model.addChannel(2)
+        await model.untilIdle()
         model.removeSecond()
+        await model.untilIdle()
         #expect(core.calls.last == "listen \(stream.id) [1]")
     }
 
-    @Test func listenReplacesCurrent() throws {
+    @Test func listenReplacesCurrent() async throws {
         let model = ListenModel(core: core)
         let streams = core.streams()
         model.listen(streams[0], channel: 1)
+        await model.untilIdle()
         model.listen(streams[1], channel: 3)
+        await model.untilIdle()
+        // The core's listen stops what played before itself.
         let tail = Array(core.calls.suffix(2))
-        #expect(tail == ["stop", "listen \(streams[1].id) [3]"])
+        #expect(tail == ["listen \(streams[0].id) [1]", "listen \(streams[1].id) [3]"])
         #expect(model.current?.stream == streams[1])
     }
 
-    @Test func stopClears() throws {
+    @Test func stopClears() async throws {
         let model = ListenModel(core: core)
         let stream = try #require(core.streams().first)
         model.listen(stream, channel: 1)
+        await model.untilIdle()
         model.refreshStats()
         #expect(model.stats != nil)
         model.stop(reason: nil)
+        await model.untilIdle()
         #expect(model.current == nil)
         #expect(model.stats == nil)
         #expect(core.calls.last == "stop")
     }
 
-    @Test func listenFailureShowsReason() throws {
+    @Test func listenFailureShowsReason() async throws {
         let refusing = RefusingCore(.refused("format mismatch: 44.1 kHz"))
         let model = ListenModel(core: refusing)
         model.listen(refusing.streams()[0], channel: 1)
+        await model.untilIdle()
         #expect(model.lastProblem == "format mismatch: 44.1 kHz")
         #expect(model.current == nil)
     }
 
-    @Test func statsFormat() {
+    /// A pick returns at once and shows as starting; quick picks while one is still starting
+    /// cut it short and only the last is started, so taps never pile up behind a slow engine.
+    @Test(.timeLimit(.minutes(1))) func quickPicksStartOnlyTheLast() async throws {
+        let model = ListenModel(core: core)
+        let streams = core.streams()
+        core.holdListens = true
+        let began = ContinuousClock.now
+        model.listen(streams[0], channel: 1)
+        // The first under way in the core (held), then two quick picks.
+        try await Task.sleep(for: .milliseconds(30))
+        model.listen(streams[1], channel: 1)
+        model.listen(streams[2], channel: 2)
+        #expect(ContinuousClock.now - began < .milliseconds(200), "a pick waited on the core")
+        #expect(model.current?.stream == streams[2])
+        #expect(model.current?.starting == true)
+        #expect(model.stats == nil)
+        try await Task.sleep(for: .milliseconds(50))
+        core.holdListens = false
+        await model.untilIdle()
+        let listens = core.calls.filter { $0.hasPrefix("listen") }
+        #expect(listens == ["listen \(streams[0].id) [1]", "listen \(streams[2].id) [2]"])
+        #expect(core.calls.contains("interrupt"))
+        #expect(model.current?.stream == streams[2])
+        #expect(model.current?.starting == false)
+        #expect(model.lastProblem == nil)
+    }
+
+    /// Stop while a listen is still starting cuts it short and nothing plays after.
+    @Test(.timeLimit(.minutes(1))) func stopWhileStartingEndsIt() async throws {
+        let model = ListenModel(core: core)
+        let stream = try #require(core.streams().first)
+        core.holdListens = true
+        model.listen(stream, channel: 1)
+        try await Task.sleep(for: .milliseconds(20))
+        model.stop(reason: nil)
+        #expect(model.current == nil)
+        await model.untilIdle()
+        #expect(model.current == nil)
+        #expect(model.lastProblem == nil)
+        #expect(core.stats() == nil)
+    }
+
+    @Test func statsFormat() async {
         #expect(StatsFormat.ms(92) == "92 ms")
         #expect(StatsFormat.ms(0.42) == "0.4 ms")
         #expect(StatsFormat.count(1234567) == "1,234,567")
@@ -95,20 +149,22 @@ struct ListenModelTests {
     }
 
     /// A stream from the list kept from the last run is not tried until it is seen again.
-    @Test func aStaleStreamIsNotListenedTo() {
+    @Test func aStaleStreamIsNotListenedTo() async {
         let model = ListenModel(core: core)
         let old = StreamRow(id: "s-old", name: "Old", origin: "", format: "", channels: 2, stale: true)
         model.listen(old, channel: 1)
+        await model.untilIdle()
         #expect(!core.calls.contains { $0.hasPrefix("listen") })
         #expect(model.current == nil)
         #expect(model.lastProblem == "Old is not being sent now")
     }
 
     /// A send switched off on its engine is listed but not tried.
-    @Test func aSwitchedOffStreamIsNotListenedTo() {
+    @Test func aSwitchedOffStreamIsNotListenedTo() async {
         let model = ListenModel(core: core)
         let off = StreamRow(id: "s-off", name: "Desk", origin: "", format: "", channels: 1, off: true)
         model.listen(off, channel: 1)
+        await model.untilIdle()
         #expect(!core.calls.contains { $0.hasPrefix("listen") })
         #expect(model.current == nil)
         #expect(model.lastProblem == "Desk is switched off on its device")
@@ -116,7 +172,7 @@ struct ListenModelTests {
 
     /// The line under a stream's name leaves out what is not known and says why one cannot be
     /// listened to.
-    @Test func aStreamsLineSaysOffOrNotSentAndNoBlanks() {
+    @Test func aStreamsLineSaysOffOrNotSentAndNoBlanks() async {
         let on = StreamRow(id: "a", name: "A", origin: "192.0.2.1", format: "L24 48 kHz", channels: 2)
         #expect(StreamsView.detail(on) == "192.0.2.1 · L24 48 kHz · 2 ch")
         let off = StreamRow(id: "b", name: "B", origin: "", format: "", channels: 1, off: true)
@@ -127,7 +183,7 @@ struct ListenModelTests {
 
     /// A stream nothing arrives from is said plainly not to be heard, rather than shown as
     /// silence; one playing is not.
-    @Test func aStreamNothingArrivesFromIsSaidNotToBeHeard() {
+    @Test func aStreamNothingArrivesFromIsSaidNotToBeHeard() async {
         func stats(_ state: String, unheard: Bool) -> ListenStats {
             ListenStats(state: state, received: 0, lost: 0, late: 0, duplicated: 0, reordered: 0,
                         dropouts: 0, underrunFrames: 0, resyncs: 0, jitterMs: .nan,
@@ -143,7 +199,7 @@ struct ListenModelTests {
 
     /// A count the core does not have (jitter, which Route does not give yet, is NaN) shows as
     /// a dash; it must never stop the app.
-    @Test func aValueNotKnownShowsAsADash() {
+    @Test func aValueNotKnownShowsAsADash() async {
         #expect(StatsFormat.ms(.nan) == "\u{2014}")
         #expect(StatsFormat.ms(.infinity) == "\u{2014}")
         #expect(StatsFormat.ms(-.infinity) == "\u{2014}")

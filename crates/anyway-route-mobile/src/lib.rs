@@ -411,6 +411,13 @@ impl MobileCore {
         played
     }
 
+    /// Cuts short a [`MobileCore::listen`] under way on another thread (it returns refused,
+    /// with the send it was being given deleted). Returns at once, with no call to an engine:
+    /// the app calls it from the main thread when a newer pick replaces one still starting.
+    pub fn interrupt(&self) {
+        self.phone_send.cancel();
+    }
+
     /// Stops listening; nothing when idle.
     pub fn stop(&self) {
         self.listener.stop();

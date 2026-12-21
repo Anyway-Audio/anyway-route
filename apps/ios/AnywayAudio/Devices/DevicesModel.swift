@@ -134,25 +134,47 @@ final class DevicesModel {
     }
 
     func pickFeed(device: String, output: UInt16, option: FeedOption?) {
+        let core = self.core
         attempt(device) { () throws(CoreError) in try core.setFeed(device: device, output: output, option: option) }
     }
 
     func pickInput(device: String, send: UInt32, channel: UInt16, input: UInt16?) {
+        let core = self.core
         attempt(device) { () throws(CoreError) in try core.setSendInput(device: device, send: send, channel: channel, input: input) }
     }
 
-    private func attempt(_ device: String, _ change: () throws(CoreError) -> Void) {
-        do {
-            try change()
-            lastProblem = nil
-        } catch {
-            let name = rows.first { $0.id == device }?.displayName ?? displayName(device)
-            switch error {
-            case .refused(let why): lastProblem = "\(name) refused: \(why)"
-            case .unreachable: lastProblem = "\(name) is not reachable"
-            case .notFound: lastProblem = "\(name) no longer has that channel"
-            }
+    /// Changes being carried out (each waits for the engine, seconds at most): shown as
+    /// "applying…".
+    private(set) var applying = 0
+
+    /// Returns once every change asked for so far has been carried out (for tests).
+    func untilIdle() async {
+        while applying > 0 {
+            try? await Task.sleep(for: .milliseconds(5))
         }
-        refresh()
+    }
+
+    /// Carries out `change` off the main thread (the core waits for the engine's answer), then
+    /// shows how it went.
+    private func attempt(_ device: String, _ change: @escaping @Sendable () throws(CoreError) -> Void) {
+        applying += 1
+        Task {
+            let result: Result<Void, CoreError> = await Task.detached {
+                do throws(CoreError) { try change(); return .success(()) } catch { return .failure(error) }
+            }.value
+            applying -= 1
+            switch result {
+            case .success:
+                lastProblem = nil
+            case .failure(let error):
+                let name = rows.first { $0.id == device }?.displayName ?? displayName(device)
+                switch error {
+                case .refused(let why): lastProblem = "\(name) refused: \(why)"
+                case .unreachable: lastProblem = "\(name) is not reachable"
+                case .notFound: lastProblem = "\(name) no longer has that channel"
+                }
+            }
+            refresh()
+        }
     }
 }

@@ -19,6 +19,15 @@ final class FakeCore: RouteCore, @unchecked Sendable {
     private(set) var calls: [String] = []
     /// What the core was told of the phone's audio session, in order, for tests.
     private(set) var audio: [Bool] = []
+    /// While true, each listen waits (as the real core waits for an engine) until it is
+    /// interrupted or this is set false again: for tests of quick picks.
+    var holdListens: Bool {
+        get { lock.withLock { holding } }
+        set { lock.withLock { holding = newValue } }
+    }
+    private var holding = false
+    private var listensUnderWay = 0
+    private var interrupted = false
 
     init() {
         streamRows = [
@@ -104,11 +113,35 @@ final class FakeCore: RouteCore, @unchecked Sendable {
     func listen(stream: String, channels: [UInt16]) throws(CoreError) {
         guard streamRows.contains(where: { $0.id == stream }) else { throw .notFound }
         lock.withLock {
+            calls.append("listen \(stream) \(channels)")
+            listensUnderWay += 1
+        }
+        defer {
+            lock.withLock {
+                listensUnderWay -= 1
+                if listensUnderWay == 0 { interrupted = false }
+            }
+        }
+        while lock.withLock({ holding && !interrupted }) {
+            Thread.sleep(forTimeInterval: 0.005)
+        }
+        let cut = lock.withLock {
+            defer { interrupted = false }
+            return interrupted
+        }
+        if cut { throw .refused("the listening stopped") }
+        lock.withLock {
             listening = (stream, channels)
             ticks = 0
-            calls.append("listen \(stream) \(channels)")
         }
         notify()
+    }
+
+    func interrupt() {
+        lock.withLock {
+            calls.append("interrupt")
+            if listensUnderWay > 0 { interrupted = true }
+        }
     }
 
     func stop() {

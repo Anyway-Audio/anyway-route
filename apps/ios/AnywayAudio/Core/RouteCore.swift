@@ -140,9 +140,17 @@ protocol RouteCore: AnyObject, Sendable {
     /// One channel plays in both outputs (dual mono); two play left and right.
     func listen(stream: String, channels: [UInt16]) throws(CoreError)
     func stop()
+    /// Cuts short a listen under way on another thread (it throws refused). Returns at once:
+    /// for the main thread, when a newer pick replaces one still starting.
+    func interrupt()
     func stats() -> ListenStats?
     func exportFiles() throws(CoreError) -> [URL]
     /// The phone's audio session is had (true) or was taken or let go (false).
     func setAudioActive(_ active: Bool)
     func setObserver(_ observer: CoreObserver?)
+}
+
+extension RouteCore {
+    /// A core whose listen never waits has nothing to cut short.
+    func interrupt() {}
 }

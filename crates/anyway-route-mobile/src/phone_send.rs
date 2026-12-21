@@ -122,19 +122,62 @@ impl Keeper {
             }
             *held = Some((engine.to_string(), endpoint));
         }
-        let start = Instant::now();
-        loop {
-            let data = control.adaptation_of(engine, endpoint)?;
-            if let Some(info) = description(&data, phone) {
-                return Ok(Some(info));
+        let looked = wait_open(
+            &self.inner.generation,
+            generation,
+            SEND_WAIT,
+            POLL_EVERY,
+            || {
+                Ok(description(
+                    &control.adaptation_of(engine, endpoint)?,
+                    phone,
+                ))
+            },
+        );
+        match looked {
+            Ok(Waited::Open(info)) => Ok(Some(info)),
+            Ok(Waited::Stopped) => {
+                self.let_go(engine, endpoint);
+                Err(CoreError::refused("the listening stopped"))
             }
-            if start.elapsed() >= SEND_WAIT {
+            Ok(Waited::TimedOut) => {
                 self.end();
-                return Err(CoreError::refused(
+                Err(CoreError::refused(
                     "the engine has not started its send to the phone (it may need a wired network or a PTP clock)",
-                ));
+                ))
             }
-            std::thread::sleep(Duration::from_millis(100));
+            Err(e) => {
+                self.let_go(engine, endpoint);
+                Err(e)
+            }
+        }
+    }
+
+    /// Cuts short an [`Keeper::ask`] under way and the keeping of a send, with no call to an
+    /// engine (it returns at once: for the main thread): the ask deletes what it was given
+    /// itself. The send held is let go of at the next [`Keeper::end`].
+    pub fn cancel(&self) {
+        self.inner.generation.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Deletes send `endpoint` of `engine` if it is the one held.
+    fn let_go(&self, engine: &str, endpoint: u32) {
+        let mine = {
+            let mut held = self
+                .inner
+                .held
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let mine = held
+                .as_ref()
+                .is_some_and(|(e, ep)| e == engine && *ep == endpoint);
+            if mine {
+                *held = None;
+            }
+            mine
+        };
+        if mine {
+            let _ = self.inner.control.delete_endpoint(engine, endpoint);
         }
     }
 
@@ -266,6 +309,43 @@ pub fn request(name: &str, inputs: &[u16], to: SocketAddrV4) -> OcaMediaStreamEn
     }
 }
 
+/// How often an engine is asked whether the send to the phone has opened.
+pub const POLL_EVERY: Duration = Duration::from_millis(100);
+
+/// What waiting for a send to open came to.
+#[derive(Debug, PartialEq)]
+pub enum Waited<T> {
+    Open(T),
+    /// The listening moved on (`generation` is no longer `at`).
+    Stopped,
+    TimedOut,
+}
+
+/// Looks with `look` every `every` until it gives something, `wait` has passed, or
+/// `generation` is no longer `at` (seen before each look, so a stop ends the wait within one
+/// `every` and the look under way).
+pub fn wait_open<T>(
+    generation: &AtomicU64,
+    at: u64,
+    wait: Duration,
+    every: Duration,
+    mut look: impl FnMut() -> Result<Option<T>, CoreError>,
+) -> Result<Waited<T>, CoreError> {
+    let start = Instant::now();
+    loop {
+        if generation.load(Ordering::SeqCst) != at {
+            return Ok(Waited::Stopped);
+        }
+        if let Some(open) = look()? {
+            return Ok(Waited::Open(open));
+        }
+        if start.elapsed() >= wait {
+            return Ok(Waited::TimedOut);
+        }
+        std::thread::sleep(every);
+    }
+}
+
 /// Whether the engine made the send asked for: one to a unicast address. An engine that does
 /// not know such sends makes an ordinary multicast send of it, which the core deletes at once.
 pub fn is_to_phone(answered: &OcaMediaStreamEndpoint) -> bool {
@@ -293,6 +373,71 @@ pub fn free_port(interface: Ipv4Addr) -> std::io::Result<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wait_for_a_send_ends_within_a_poll_of_a_stop() {
+        let generation = Arc::new(AtomicU64::new(0));
+        let bump = generation.clone();
+        let began = Instant::now();
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            bump.fetch_add(1, Ordering::SeqCst);
+        });
+        let waited = wait_open(&generation, 0, Duration::from_secs(5), POLL_EVERY, || {
+            Ok::<Option<u8>, CoreError>(None)
+        });
+        stopper.join().unwrap();
+        assert_eq!(waited, Ok(Waited::Stopped));
+        assert!(
+            began.elapsed() < Duration::from_millis(150) + POLL_EVERY * 2,
+            "{:?}",
+            began.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_wait_for_a_send_gives_what_opened() {
+        let generation = AtomicU64::new(3);
+        let mut looks = 0;
+        let waited = wait_open(
+            &generation,
+            3,
+            Duration::from_secs(5),
+            Duration::from_millis(1),
+            || {
+                looks += 1;
+                Ok::<_, CoreError>((looks == 3).then_some("open"))
+            },
+        );
+        assert_eq!(waited, Ok(Waited::Open("open")));
+        assert_eq!(looks, 3);
+    }
+
+    #[test]
+    fn a_wait_for_a_send_that_never_opens_times_out() {
+        let generation = AtomicU64::new(0);
+        let waited = wait_open(
+            &generation,
+            0,
+            Duration::from_millis(50),
+            Duration::from_millis(5),
+            || Ok::<Option<u8>, CoreError>(None),
+        );
+        assert_eq!(waited, Ok(Waited::TimedOut));
+    }
+
+    #[test]
+    fn a_wait_already_stopped_does_not_look() {
+        let generation = AtomicU64::new(1);
+        let waited = wait_open(
+            &generation,
+            0,
+            Duration::from_secs(5),
+            POLL_EVERY,
+            || -> Result<Option<u8>, CoreError> { panic!("looked") },
+        );
+        assert_eq!(waited, Ok(Waited::Stopped));
+    }
     use anyway_control_face::wire::SendStateEntry;
 
     const PHONE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 7);

@@ -17,6 +17,9 @@ struct ListeningView: View {
                     Section {
                         LabeledContent("Stream", value: c.stream.displayName)
                         LabeledContent("Channels", value: channelsText(c.selection))
+                        if c.starting {
+                            Text("starting… (asking the engine)").foregroundStyle(Style.quiet)
+                        }
                         Picker("Right", selection: Binding(
                             get: { c.selection.isDualMono ? UInt16?.none : c.selection.channels[1] },
                             set: { v in if let v { model.addChannel(v) } else { model.removeSecond() } }

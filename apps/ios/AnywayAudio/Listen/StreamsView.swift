@@ -22,7 +22,8 @@ struct StreamsView: View {
                             Button("Listen to ch \(ch)") { model.listen(s, channel: UInt16(ch)) }
                         }
                     } label: {
-                        Image(systemName: model.current?.stream.id == s.id ? "speaker.wave.2.fill" : "play.fill")
+                        Image(systemName: model.current?.stream.id != s.id ? "play.fill"
+                              : model.current?.starting == true ? "hourglass" : "speaker.wave.2.fill")
                             .accessibilityLabel("Listen to \(s.displayName)")
                     } primaryAction: {
                         model.listen(s, channel: 1)

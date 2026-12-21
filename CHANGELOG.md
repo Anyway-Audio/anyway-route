@@ -52,6 +52,11 @@ listed at its end.
   switched off reads "off" and cannot be played. A send to a phone (unicast, made for one
   listener) is not listed. A stream that is not heard is said to be "not being sent" when the
   phone knows it is not, and the Wi-Fi is blamed only for one that is.
+- **The phone app no longer freezes on quick taps.** Listening starts and stops off the main
+  thread, one at a time: a pick shows "starting…" at once, and one made while another is still
+  starting replaces it and cuts it short (`MobileCore::interrupt`: the wait for an engine's
+  send to the phone ends within a poll, and the send it was being given is deleted). A routing
+  change waits for the engine off the main thread too, shown as "applying…".
 - **The routing model's presentation rules are shared** (`anyway-route-core`'s `view`), so the
   phone, the desktop and the routing page follow one copy: a name is shown whole, or as
   "(no name)" when blank, and a blank name is passed over wherever a name falls back (a

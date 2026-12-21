@@ -5,7 +5,7 @@ import AVFoundation
 
 /// The phone's audio, as listening needs it: taken for playback while a stream plays, let go
 /// after. A protocol so that tests use a fake.
-protocol AudioSessionControl: AnyObject {
+protocol AudioSessionControl: AnyObject, Sendable {
     /// Takes the audio for playback; throws when the system refuses (a call, another app).
     func activate() throws
     /// Lets the audio go, so that other apps' sound comes back.
@@ -14,7 +14,7 @@ protocol AudioSessionControl: AnyObject {
 
 /// The system's audio session: playback, so it plays with the ringer off, through whatever
 /// output the person chose (headphones, AirPods, the speaker).
-final class AudioSession: AudioSessionControl {
+final class AudioSession: AudioSessionControl, Sendable {
     func activate() throws {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playback, mode: .default)

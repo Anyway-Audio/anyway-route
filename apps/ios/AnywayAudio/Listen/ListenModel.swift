@@ -8,9 +8,12 @@ import Observation
 /// Listening to one stream at a time on the phone, and the stats the core reports for it.
 @Observable @MainActor
 final class ListenModel {
-    struct Current: Equatable {
+    struct Current: Equatable, Sendable {
         let stream: StreamRow
         var selection: ListenSelection
+        /// Asked for and not playing yet: the core is still starting it (an engine may take
+        /// seconds to start its send to the phone).
+        var starting = false
     }
 
     private let core: RouteCore
@@ -57,6 +60,7 @@ final class ListenModel {
     }
 
     /// Listens to one channel of a stream in both outputs (dual mono), stopping any other first.
+    /// Returns at once: the stream shows as starting until the core has started it.
     func listen(_ stream: StreamRow, channel: UInt16) {
         guard !stream.stale else {
             lastProblem = "\(stream.displayName) is not being sent now"
@@ -66,42 +70,30 @@ final class ListenModel {
             lastProblem = "\(stream.displayName) is switched off on its device"
             return
         }
-        if current != nil {
-            core.stop()
-            current = nil
-            stats = nil
-        }
-        start(Current(stream: stream, selection: ListenSelection(first: channel)))
+        want(.listen(Current(stream: stream, selection: ListenSelection(first: channel), starting: true)))
     }
 
     /// A second channel: stereo, the first left and this one right.
     func addChannel(_ channel: UInt16) {
         guard var c = current else { return }
         c.selection.add(channel)
-        start(c)
+        c.starting = true
+        want(.listen(c))
     }
 
     func removeSecond() {
         guard var c = current else { return }
         c.selection.removeSecond()
-        start(c)
+        c.starting = true
+        want(.listen(c))
     }
 
     func stop(reason: String?) {
-        ticker?.cancel()
-        ticker = nil
-        if current != nil {
-            core.stop()
-            session.deactivate()
-            core.setAudioActive(false)
-        }
-        current = nil
-        stats = nil
-        lastProblem = reason
+        want(.stop(reason))
     }
 
     func refreshStats() {
-        stats = current == nil ? nil : core.stats()
+        stats = current == nil || current?.starting == true ? nil : core.stats()
     }
 
     func exportFiles() -> [URL] {
@@ -113,37 +105,125 @@ final class ListenModel {
         }
     }
 
-    private func start(_ c: Current) {
-        do {
-            try session.activate()
-        } catch {
+    /// Returns once every pick made so far has been carried out (for tests).
+    func untilIdle() async {
+        while worker != nil {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    // One listen or stop at a time, off the main thread (the core's listen can wait seconds for
+    // an engine): what the person asks for shows at once, and a pick made while another is
+    // still starting replaces whatever waits and cuts the one under way short, so quick taps
+    // never pile up and only the last is carried out.
+
+    private enum Want {
+        case listen(Current)
+        case stop(String?)
+    }
+
+    /// Asked for, not yet begun.
+    private var wanted: Want?
+    private var worker: Task<Void, Never>?
+    /// The audio session is held and the core may be playing (known to the worker's results).
+    private var holding = false
+
+    private func want(_ w: Want) {
+        switch w {
+        case .listen(let c):
+            current = c
+            stats = nil
+            lastProblem = nil
+        case .stop(let reason):
             ticker?.cancel()
             ticker = nil
-            if current != nil { core.stop() }
             current = nil
             stats = nil
-            lastProblem = "could not start the audio: \(error)"
-            return
+            lastProblem = reason
         }
-        core.setAudioActive(true)
-        do {
-            try core.listen(stream: c.stream.id, channels: c.selection.channels)
+        wanted = w
+        if worker != nil {
+            // Returns at once: the core's listen under way gives up within a poll.
+            core.interrupt()
+        } else {
+            worker = Task { [weak self] in await self?.work() }
+        }
+    }
+
+    private func work() async {
+        while let w = wanted {
+            wanted = nil
+            let (core, session, holding) = (self.core, self.session, self.holding)
+            let done = await Task.detached { Self.carryOut(w, core: core, session: session, holding: holding) }.value
+            self.holding = done.holding
+            // A newer pick waits: this one's result is not shown.
+            if wanted == nil { show(w, done.result) }
+        }
+        worker = nil
+    }
+
+    private struct Done: Sendable {
+        let holding: Bool
+        let result: Result<Void, Problem>
+    }
+
+    private struct Problem: Error {
+        let text: String
+    }
+
+    /// Carries out `w`, off the main thread.
+    private nonisolated static func carryOut(
+        _ w: Want, core: RouteCore, session: AudioSessionControl, holding: Bool
+    ) -> Done {
+        switch w {
+        case .stop:
+            if holding {
+                core.stop()
+                session.deactivate()
+                core.setAudioActive(false)
+            }
+            return Done(holding: false, result: .success(()))
+        case .listen(let c):
+            if !holding {
+                do {
+                    try session.activate()
+                } catch {
+                    return Done(holding: false, result: .failure(Problem(text: "could not start the audio: \(error)")))
+                }
+                core.setAudioActive(true)
+            }
+            do throws(CoreError) {
+                try core.listen(stream: c.stream.id, channels: c.selection.channels)
+                return Done(holding: true, result: .success(()))
+            } catch {
+                // The session was taken for this start, or held for one before: let it go.
+                core.stop()
+                session.deactivate()
+                core.setAudioActive(false)
+                let text = switch error {
+                case .refused(let why): why
+                case .unreachable: "the stream is not reachable"
+                case .notFound: "the stream is gone"
+                }
+                return Done(holding: false, result: .failure(Problem(text: text)))
+            }
+        }
+    }
+
+    private func show(_ w: Want, _ result: Result<Void, Problem>) {
+        guard case .listen(var c) = w else { return }
+        switch result {
+        case .success:
+            c.starting = false
             current = c
             lastProblem = nil
             startTicker()
-        } catch {
+        case .failure(let p):
             ticker?.cancel()
             ticker = nil
-            // The session was taken for this start: let it go.
-            session.deactivate()
-            core.setAudioActive(false)
             current = nil
             stats = nil
-            switch error {
-            case .refused(let why): lastProblem = why
-            case .unreachable: lastProblem = "the stream is not reachable"
-            case .notFound: lastProblem = "the stream is gone"
-            }
+            lastProblem = p.text
         }
     }
 
