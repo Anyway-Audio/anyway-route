@@ -143,13 +143,25 @@ Reported delay: about 311 ms on both subscriptions.
 
 - At start, the history lines "joining the last known description" were printed before the lines that name the device, the patch file and the AES70 address. Fixed since: `anyway-route run` now prints the device, patch file and AES70 lines first, then the history made so far (a test in `tools/anyway-route-cli` holds the order; not seen again on hardware).
 
-## Sending: not yet run on hardware
+## Sending: not yet run to a hardware receiver
 
-The engine's sends are tested only on one machine's own network interface, with a
-test tone for a source and a second engine receiving on the same machine. Not yet run:
+Since 2026-12-20 an engine on a Raspberry Pi 5 has sent across a wired network, with an
+AVIO adapter on the same network as PTP grandmaster: a two-channel test signal (a 2 kHz sine at
+-20 dBFS on channel 1, pink noise at -20 dBFS RMS on channel 2, L24, 48 kHz, 1 ms packets),
+played into an ALSA loopback device (`snd-aloop`) that the engine takes as its input device
+(`--card device --input-device`, so through `anyway_stream_audio::Input`). Seen: a second
+Raspberry Pi counted 1000 packets of it with none lost and read 2000 Hz; an engine on a Linux
+laptop received it (after a restart of the sender it stayed "missing" until it was restarted
+itself: the laptop's firewall dropped IGMP, the cause fixed in 0.1.0-alpha.4, and that case was
+not run again); and the iPhone app played it. The iPhone app has also played an engine's
+send to the phone's own address (unicast, on Wi-Fi), the longest run 174 s, none lost. These
+runs were not timed or recorded as tests are here; the CI tests still send on one machine's own
+interface, with a test tone and a second engine on the same machine. Not yet run:
 
-- a send from a real sound device's input (`anyway_stream_audio::Input` and the capture delay of 25 ms);
-- a send timed by a real PTP master, a grandmaster changing, or the clock stepping;
+- a send from a sound card's input (only the loopback device above has fed one; the capture
+  delay of 25 ms has not been measured on hardware);
+- a send whose PTP timing was recorded against a real master, a grandmaster changing, or the
+  clock stepping;
 - a hardware receiver (a Dante device in AES67 mode, Dante Controller listing the stream);
 - the Wi-Fi refusal on a real Wi-Fi interface, and the recovery when a cable is plugged in;
 - an input device unplugged and plugged in while sending;

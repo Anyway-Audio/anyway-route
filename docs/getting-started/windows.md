@@ -11,7 +11,7 @@ For Windows 10 or 11 on a 64-bit Intel or AMD processor.
 
 ## 1. Install it
 
-1. Open the [newest release](https://github.com/Anyway-Audio/anyway-route/releases) (the top one, a *Pre-release* while Anyway Route is in alpha) and, under **Assets**, download `anyway-route-<version>-x86_64-pc-windows-msvc.msi`.
+1. Open the [newest release](https://github.com/Anyway-Audio/anyway-route/releases) (the top one, a *Pre-release* until Anyway Route 0.1.0) and, under **Assets**, download `anyway-route-<version>-x86_64-pc-windows-msvc.msi`.
 2. Open it. It is not signed yet, so Windows warns: **Windows protected your PC**: click **More info**, then **Run anyway**.
 3. Windows asks **Do you want to allow this app to make changes to your device?**: click **Yes**.
 

@@ -23,7 +23,8 @@ Each release after 0.1.0-alpha.4 has `anyway-route-desktop-<version>-<target>.de
 desktop one, from the `-pipewire` program built in Debian 12: glibc 2.35, libpipewire 0.3.49,
 as the archive), for Debian 12 and later and Raspberry Pi OS 64-bit, and Ubuntu 22.04 and later
 (`anyway-route`) or 22.10 and later (`anyway-route-desktop`: 22.04 has libpipewire 0.3.48).
-The Debian version of 0.1.0-alpha.3 is `0.1.0~alpha.3`, so that it sorts before 0.1.0.
+The Debian version of 0.1.0-alpha.3 is `0.1.0~alpha.3`, so that it sorts before 0.1.0; that of
+0.1.0-beta.1 is `0.1.0~beta.1`, after every alpha.
 
 | What | Where |
 |---|---|

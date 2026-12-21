@@ -31,6 +31,7 @@ use anyway_route::send_runner::SessionSends;
 use anyway_route::sink::{DeviceSink, Sink};
 use anyway_route::source::{DeviceSource, SoundSource, SourceOpener};
 use anyway_stream::browse::Lookup;
+use anyway_stream_audio::InputProbe;
 use clap::{Args, Parser, Subcommand};
 
 mod claim;
@@ -747,18 +748,16 @@ fn opener(first: Option<DeviceSink>, device: Option<String>) -> SinkOpener {
     })
 }
 
-/// Opens the input device, to learn its inputs. Handed on to the sends' first open, as the
-/// sound device is to the runner's.
-fn probe_input(device: Option<&str>) -> Result<DeviceSource, String> {
-    DeviceSource::open(device)
+/// Reads the input device's inputs without opening it (`Input::probe`): its input stays off
+/// until a send takes it, when the sends' opener opens it.
+fn probe_input(device: Option<&str>) -> Result<InputProbe, String> {
+    DeviceSource::probe(device)
 }
 
-/// The sends' way of opening the input device: the probed one first, then fresh opens.
-fn source_opener(first: Option<DeviceSource>, device: Option<String>) -> SourceOpener {
-    let mut first = first;
-    Box::new(move || match first.take() {
-        Some(source) => Ok(Box::new(source) as Box<dyn SoundSource>),
-        None => DeviceSource::open(device.as_deref()).map(|s| Box::new(s) as Box<dyn SoundSource>),
+/// The sends' way of opening the input device: a fresh open each time a send needs it.
+fn source_opener(device: Option<String>) -> SourceOpener {
+    Box::new(move || {
+        DeviceSource::open(device.as_deref()).map(|s| Box::new(s) as Box<dyn SoundSource>)
     })
 }
 
@@ -991,7 +990,7 @@ fn open_core(
     run: &Run,
     (device, input_device): (Option<&str>, Option<&str>),
     (store, log): (Store, Option<&Path>),
-    (sound, input): (&Result<DeviceSink, String>, &Result<DeviceSource, String>),
+    (sound, input): (&Result<DeviceSink, String>, &Result<InputProbe, String>),
     clock: Clock,
 ) -> Result<Shared, String> {
     // With no sound device a new patch has no outputs, and the engine runs headless (the page and
@@ -1011,7 +1010,7 @@ fn open_core(
         input_device: input_device.map(str::to_string),
         inputs: input
             .as_ref()
-            .map_or(Vec::new(), |i| input_names(i.channels())),
+            .map_or(Vec::new(), |i| input_names(i.channels)),
         send_name: send_name(),
     };
     Ok(Arc::new(Mutex::new(Core::open_with(
@@ -1308,9 +1307,9 @@ trait DescribedSource {
     fn described(&self) -> String;
 }
 
-impl DescribedSource for DeviceSource {
+impl DescribedSource for InputProbe {
     fn described(&self) -> String {
-        self.description().to_string()
+        self.description.clone()
     }
 }
 
@@ -2496,7 +2495,7 @@ fn session(
         let (sink_open, source_open) = match card {
             None => (
                 opener(first, device.clone()),
-                source_opener(input.ok(), input_device),
+                source_opener(input_device),
             ),
             Some(kind) => card_openers(&core, kind, !run.no_speakers),
         };
@@ -2750,7 +2749,7 @@ mod tests {
             panic!("not run")
         };
         let gone: Result<DeviceSink, String> = Err("no sound card".into());
-        let no_input: Result<DeviceSource, String> = Err("no capture card".into());
+        let no_input: Result<InputProbe, String> = Err("no capture card".into());
         let path = d.0.join("patch.toml");
         let core = open_core(
             &run,
@@ -2779,6 +2778,51 @@ mod tests {
         )
         .expect("starts again");
         assert!(lock(&again).patch().outputs.is_empty());
+    }
+
+    #[test]
+    fn a_probed_input_device_names_the_inputs_and_gets_no_default_send() {
+        let d = dir("probed-input");
+        let Some(Command::Run(run)) = parse(&["run", "--interface", "192.0.2.10"])
+            .unwrap()
+            .command
+        else {
+            panic!("not run")
+        };
+        let gone: Result<DeviceSink, String> = Err("no sound card".into());
+        let probed: Result<InputProbe, String> = Ok(InputProbe {
+            channels: 2,
+            description: "\"Example Mic\" at 48000 Hz, 2 channels, f32 samples".into(),
+        });
+        let core = open_core(
+            &run,
+            (None, Some("Example Mic")),
+            (Store::at(d.0.join("patch.toml")), None),
+            (&gone, &probed),
+            Clock::new(),
+        )
+        .expect("starts");
+        let c = lock(&core);
+        assert_eq!(c.patch().inputs, input_names(2));
+        assert!(
+            c.patch().sends.is_empty(),
+            "a device's inputs get no default send"
+        );
+        drop(c);
+        assert_eq!(
+            sound_lines(None, (&gone, None), &probed, true)[1],
+            "input device: \"Example Mic\" at 48000 Hz, 2 channels, f32 samples"
+        );
+    }
+
+    #[test]
+    fn the_input_probe_fails_as_the_open_does_for_a_device_not_there() {
+        let name = "no input device is named this 7f3c";
+        let probed = probe_input(Some(name)).expect_err("no such device");
+        let opened = DeviceSource::open(Some(name))
+            .err()
+            .expect("no such device");
+        assert_eq!(probed, opened);
     }
 
     #[test]

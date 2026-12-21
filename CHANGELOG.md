@@ -1,13 +1,60 @@
 # Changelog
 
 What a user of Anyway Route (called Cielo until this release; entries below
-that name it Cielo) will notice, release by release. Anyway Route is in alpha:
-any release may change how it behaves on the network and over AES70, and
+that name it Cielo) will notice, release by release. Anyway Route is in beta
+(alpha until 0.1.0-beta.1): any release may change how it behaves on the network and over AES70, and
 each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
 ## Unreleased
+
+## 0.1.0-beta.1 (2026-12-21)
+
+The first beta. Since 0.1.0-alpha.6: pairing a phone by QR code, sends to a phone's own
+address, no default send of a microphone (the input device held only while a send takes it,
+and no longer opened at start), the macOS package's engine on the Anyway Card
+(`--card virtual`), the iPhone app, flaky CI tests fixed at their causes, and Anyway Stream
+0.1.0-beta.7 with Anyway Control 0.1.0-beta.6. From this release the patch file's versions 2,
+3 and 4 are frozen (docs/patch-file.md, "Frozen").
+
+**Not yet run on hardware:** a hardware receiver (a Dante AVIO adapter) playing an
+engine's send (sends have been received only by other engines and the iPhone app;
+docs/hardware-test-results.md, "Sending: not yet run to a hardware receiver"); two engines
+recovering after a power loss; recovery from sleep; a one-hour run of two engines (the only
+hour-long run is still the one of 2026-12-13, one engine receiving a hardware sender, with
+one unexplained gap of 1.3 s); and an install on a fresh user account. docs/help-wanted.md
+lists the rest.
+
+The iPhone app's entries from #92 (listening by a send to the phone, the 250 ms start, the
+stream list, pairing-code checks and the rest) were written by mistake under 0.1.0-alpha.6's
+"Added (the iPhone app's core)"; they are in this release, not in 0.1.0-alpha.6.
+
+### Changed: on Anyway Stream 0.1.0-beta.7 and Anyway Control 0.1.0-beta.6
+
+- Every Anyway Stream pin is `=0.1.0-beta.7` (`anyway-stream`, `anyway-stream-audio`,
+  `anyway-stream-proto`, `anyway-card-bridge`; `anyway-ptp-servo` 0.1.0-beta.7 comes in
+  through `anyway-stream`), `anyway-dns` is `=0.1.0-beta.4` (no source change from beta.3)
+  and every `anyway-control-*` pin is `=0.1.0-beta.6`. Control had to move first: cargo takes
+  one `0.1.0` pre-release of `anyway-dns` per build, and Control 0.1.0-beta.5 pinned
+  `=0.1.0-beta.3`. The macOS package's Anyway Card driver is built from Anyway Stream's
+  `v0.1.0-beta.7` (`packaging/macos/anyway-stream.pin`).
+- The routing page built into the program is rebuilt from anyway-control-web 0.1.0-beta.6
+  (`scripts/page.sh --embed`).
+- docs/hardware-test-results.md, docs/status.md and docs/help-wanted.md say what has run since:
+  an engine on a Raspberry Pi 5 sending across a wired network to another Raspberry Pi, an
+  engine on a Linux laptop and the iPhone app; and list as untried Windows on hardware, sends
+  to a phone beyond one 174 s run, sends from the virtual card, and ST 2022-7 on two real
+  networks.
+- Stream's one breaking change (`PtpService` and `SendSession` no longer `UnwindSafe`) needs
+  nothing here: the engine already wraps each in `AssertUnwindSafe` where it catches a panic.
+- **The input device is no longer opened at start to learn its inputs**: they are read with
+  Anyway Stream's `Input::probe`, which builds and starts no stream, so the device's input
+  (on a Mac, the microphone indicator) stays off until a send takes it. Before, it was opened
+  at start and its capture handed to the first send, or let go of within a moment when no send
+  took it. The start line names the device as before; a device not found, with no input
+  channels or that will not give its configuration still reads "input device: not available
+  (...); trying again".
 
 ### Changed: the macOS package's engine runs on the Anyway Card
 
@@ -43,8 +90,8 @@ listed at its end.
   switches on what is to be sent.
 - **The input device is let go of while no enabled send takes it**, so its input stops (on a
   Mac, the orange microphone indicator goes off), and opened again when a send is enabled. Its
-  inputs stay known meanwhile, so sends can still be made and edited. It is still opened once
-  at start to learn how many inputs it has; a virtual card is held as before.
+  inputs stay known meanwhile, so sends can still be made and edited. A virtual card is held
+  as before. (Its inputs are now read at start without opening it: see above.)
 - `NewPatch` (`anyway-route-core`) has a `card` field: the virtual card a new patch starts with.
 
 ### Changed: building needs Rust 1.95

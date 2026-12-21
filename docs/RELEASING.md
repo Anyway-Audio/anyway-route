@@ -1,6 +1,7 @@
 # Releasing
 
-How an Anyway Route release is made and what is checked first. Anyway Route is in alpha.
+How an Anyway Route release is made and what is checked first. Anyway Route is in beta
+from `0.1.0-beta.1` (alpha before it).
 `0.1.0-alpha.1` (2026-12-18) was published to crates.io only, with no programs;
 `0.1.0-alpha.2` is the first release with programs (the GitHub release below) and is not
 on crates.io, since `anyway-route-core` then took `anyway-control-nmos` from git.

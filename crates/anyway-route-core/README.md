@@ -2,7 +2,7 @@
 
 The patch model, patch file and event history of Anyway Route, and its AES70 face. It builds on every system, with no sound device needed.
 
-anyway-route-core is part of [Anyway Route](https://github.com/Anyway-Audio/anyway-route), an open way to patch audio between AES67 devices and have the patch stay put, from [Anyway Audio](https://anyway.audio). It is an alpha release: any release may change how it behaves on the network and over AES70.
+anyway-route-core is part of [Anyway Route](https://github.com/Anyway-Audio/anyway-route), an open way to patch audio between AES67 devices and have the patch stay put, from [Anyway Audio](https://anyway.audio). It is a beta release: any release may change how it behaves on the network and over AES70.
 
 Most users want the `anyway-route` program (crate `anyway-route-cli`); this crate is for building on the patch model.
 
