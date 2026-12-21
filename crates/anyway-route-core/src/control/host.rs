@@ -473,8 +473,11 @@ fn edit(
                 };
                 match at.group.filter(|g| !g.is_multicast()) {
                     Some(to) => {
-                        // A session with no address has no session to tie the send to.
-                        let Some(session) = peer else {
+                        // Only to the session's own address (asked first, in may_send_to;
+                        // checked again here, as this is where the send is made).
+                        let Some(session) =
+                            peer.filter(|p| p.ip().to_canonical() == std::net::IpAddr::V4(to))
+                        else {
                             return Err(FaceRefused::NotImplemented);
                         };
                         let to = SocketAddrV4::new(to, at.port.unwrap_or(SEND_PORT));
@@ -549,11 +552,44 @@ fn label_of(object: FaceObject) -> Option<LabelOf> {
     }
 }
 
+/// Whether the session `src` may have the send `change` asks for: a send to a unicast address
+/// only to the session's own peer address (IPv4, or IPv4-mapped IPv6), whatever its role (no
+/// administrator names another host's: the engine is no reflector), else `PermissionDenied`.
+/// Every other change is allowed, as the face's default hook allows it.
+fn may_send_to(src: &ChangeSource, change: &Change) -> Result<(), anyway_control_device::Refusal> {
+    let Change::AddSender { at, .. } = change else {
+        return Ok(());
+    };
+    let Some(to) = at.group.filter(|g| !g.is_multicast()) else {
+        return Ok(());
+    };
+    let own = src
+        .grant
+        .peer
+        .is_some_and(|p| p.ip().to_canonical() == std::net::IpAddr::V4(to));
+    if own {
+        Ok(())
+    } else {
+        Err(anyway_control_device::Refusal::PermissionDenied)
+    }
+}
+
 impl anyway_control_face::Host for EngineHost<'_> {
-    /// The engine takes a unicast address (and its port) from a send's adaptation data: a send
-    /// for the session that asks, to its own address (see [`edit`]).
-    fn takes_send_address(&self) -> bool {
+    /// The engine takes only a unicast address (and its port) from a send's adaptation data:
+    /// a send for the session that asks, to its own address (see [`edit`] and
+    /// [`may_send_to`]). Any other text is not read, as before.
+    fn takes_unicast_send_address(&self) -> bool {
         true
+    }
+
+    /// A send to a unicast address goes only to the asking session's own address
+    /// ([`may_send_to`]).
+    fn authorize(
+        &self,
+        src: &ChangeSource,
+        change: &Change,
+    ) -> Result<(), anyway_control_device::Refusal> {
+        may_send_to(src, change)
     }
 
     /// The Label set on the object, kept by the core beside the patch file.

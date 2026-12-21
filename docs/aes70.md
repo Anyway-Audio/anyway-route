@@ -535,24 +535,39 @@ any other, whose destination is the phone.
   the send is open (GetEndpoint again, or the endpoint list raised): `c=IN IP4 192.0.2.7`, with
   no time to live, and the port on its `m=` line. The same text is at `GET /sdp/<endpoint>` on the
   device core's WebSocket listener.
-- **Whose address.** A session names only its own peer address (IPv4, or IPv4-mapped IPv6); any
-  other is PermissionDenied, as for a Lightweight notification's destination. A session that may
-  administer the engine names any. A session with no peer address (inside the program) is
-  answered NotImplemented. A viewer may not add a send at all (AddEndpoint is Operate).
+- **Whose address.** A session names only its own peer address (IPv4, or IPv4-mapped IPv6),
+  whatever its role; any other is PermissionDenied, as for a Lightweight notification's
+  destination (no administrator names another host's: the engine is no reflector). A session
+  with no peer address has none to name: PermissionDenied. A viewer may not add a send at all
+  (AddEndpoint is Operate).
+- **A keep-alive first.** The session must have set a keep-alive of at most 10 s (KeepAlive,
+  1 to 10 s) before it asks, else ParameterError: without one, a phone gone from Wi-Fi would be
+  sent to until its connection broke.
 - **Its life is the session's.** The send is held while the session that asked for it is open,
   and ended within a second of it closing, or of the engine closing it after three keep-alive
-  intervals of silence (so a phone that may vanish from Wi-Fi sets a keep-alive, 1 to 10 s, with
-  KeepAlive). Nothing is renewed. Removed with DeleteEndpoint, it ends at once. Its end is said in
+  intervals of silence (so within about 31 s of a phone vanishing). Nothing is renewed. Removed with DeleteEndpoint, it ends at once. Its end is said in
   the history: `send "iPhone" to 192.0.2.7:50004 ended: the session from 192.0.2.7:50123 is no
-  longer open`. An engine that stops or restarts ends it too: it is never written to the patch
-  file. One written there by hand is read, and ended at the first check, no session having asked
-  for it.
+  longer open`. It is kept in memory only: adding or ending it writes nothing (no save, no
+  `patch.toml.previous` turned over), so it ends even when the patch file cannot be written. An
+  engine that stops or restarts ends it too. One found in the patch file (written by hand, or by
+  another program) is dropped as the engine opens, said in the history.
+- **Wi-Fi and no PTP.** It is packet-timed, on the engine's own clock, wherever the engine is:
+  it opens on Wi-Fi without `--send-on-wifi`, and with no PTP lock, flagged high latency and own
+  clock. The phone is on Wi-Fi and packet-timed anyway. A multicast send keeps today's rules
+  (wired and PTP, unless the start options allow Wi-Fi), and a phone's send alone on Wi-Fi does
+  not make the engine say it needs a wired network.
 - **Not announced.** It is not announced over SAP (Anyway Stream announces no unicast stream), nor
   listed the RAVENNA way, nor over NMOS: it is the phone's, which has its description over AES70.
 - **Limits.** At most 4 at once (`MAX_UNICAST_SENDS`), within the 16 sends; past them
   BufferOverflow. Two sends to the same address and port are ParameterOutOfRange. RepickSendGroup
-  on one is ParameterOutOfRange: it goes where its session asked, or ends. An engine started
-  `--pinned` answers Locked, as for any send.
+  on one is ParameterOutOfRange: it goes where its session asked, or ends. IS-05 does not see it:
+  a PATCH naming it is answered as for an unknown Sender. An engine started `--pinned` answers
+  Locked, as for any send (for now).
+- **Nothing else is read.** Of a send's adaptation data the engine reads only a unicast address
+  and its port. Text that asks for none (another format, or a multicast group, port or session
+  id) is not read and not refused, as before: the engine picks a multicast send's address. Text
+  that does ask for a unicast address is read as `anyway-route-send 1` and refused as it says
+  (a bad port, or a line that is not the format's).
 
 ### Hosts of this face
 
@@ -1340,7 +1355,7 @@ built on, nor the device core's face settles them. They may change:
 - the engine lists at most 1024 devices found (its browse holds 2048) and holds at most 1024 announcements of streams seen, with up to 1024 more waiting for room; past either, alert 13 (devices found full) or 12 (streams seen full) stands and says the count; alert 12 also stands while the SAP directory is full or dropped a session in the last 300 s
 - the engine's MetricsURL is said only when `--metrics` listens on one address (its own interface's, or a given one), not on every address; acknowledged alerts and the events' cutoff are kept in memory, per run, as the alerts and the log are
 - an edit refused because the engine is pinned (`anyway-route run --pinned`) answers Locked
-- a send asked for over AES70 with a unicast address in its adaptation data (the face lets a session name only its own address unless it may administer) is that session's: sent to that address and port (5004 when none is given), never written to the patch file, not announced over SAP, listed the RAVENNA way or over NMOS, and ended, said in the history, within 1 s of no open session having its peer's address and port; at most 4 at once (BufferOverflow past them), not two to one address and port, not re-picked (both ParameterOutOfRange), NotImplemented from a session with no peer address; a group, port or session id asked of a multicast send is not taken (the engine picks them)
+- a send asked for over AES70 with a unicast address in its adaptation data is that session's: only the session's own peer address, whatever its role (else PermissionDenied, also from a session with no peer address), only from a session with a keep-alive of at most 10 s (else ParameterError); sent to that address and port (5004 when none is given), packet-timed on the engine's own clock, on Wi-Fi without --send-on-wifi and with no PTP lock; kept in memory only (never written to the patch file, nothing saved when it is added or ended, one found in the file dropped as the engine opens, said), not announced over SAP, listed the RAVENNA way or over NMOS (an IS-05 PATCH naming it is answered as for an unknown Sender), and ended, said in the history, within 1 s of no open session having its peer's address and port; at most 4 at once (BufferOverflow past them), not two to one address and port, not re-picked (both ParameterOutOfRange); Locked on a pinned engine; other adaptation data is not read, as before (the engine picks a multicast send's address)
 - an event's source (who made it) is the session's for a change over AES70, the engine itself (kind 0) for its own doing, and the engine itself named patch-file for what the patch file said at start
 - the generation of the streams seen rises when the streams seen or the sends change; that of the devices found when the list changes; that of the events is the newest event's sequence number
 - the controller port is 65000 by default, as Primo Mobile's virtual amp

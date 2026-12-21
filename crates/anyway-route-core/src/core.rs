@@ -352,7 +352,7 @@ impl Core {
             }
             other => other,
         };
-        let patch = match loaded {
+        let mut patch = match loaded {
             Loaded::Recovered(p, _) => p,
             Loaded::Patch(mut p) => {
                 if let Some(why) = store.edited() {
@@ -509,6 +509,22 @@ impl Core {
                 p
             }
         };
+        // A send to a unicast address is a session's, never the file's: one found there (written
+        // by hand, or by another program) is dropped, not sent.
+        patch.sends.retain(|s| {
+            if s.is_unicast() {
+                say(
+                    &mut history,
+                    format!(
+                        "{} in the patch file goes to the unicast address {}:{}; such a send is only an AES70 session's, so it is dropped (the next save leaves it out)",
+                        send_words(&s.name),
+                        s.group,
+                        s.port
+                    ),
+                );
+            }
+            !s.is_unicast()
+        });
         let (resolver, acts) = Resolver::new(&patch.subscriptions, device_present, now_ms);
         let (sends, send_acts) = SendMachine::new(&patch.sends, rules, now_ms);
         let labels_path = labels::path_beside(store.path());
@@ -917,7 +933,11 @@ impl Core {
         }
         let id = send.id;
         copy.add_send(send)?;
-        self.commit(unix_ms, copy)?;
+        // Pinned, it is refused as every edit is (for now); else kept in memory only.
+        if self.store.store_mode() == Mode::Pinned {
+            return Err(Refused::Pinned);
+        }
+        self.patch = copy;
         self.unicast_for.insert(id, session);
         self.route_send(unix_ms, id, RouteChange::Added);
         let what = send_words(self.patch.send(id).map_or("", |s| s.name.as_str()));
@@ -981,8 +1001,14 @@ impl Core {
         what: String,
     ) -> Result<(), Refused> {
         let mut copy = self.patch.clone();
-        copy.remove_send(id)?;
-        self.commit(unix_ms, copy)?;
+        let gone = copy.remove_send(id)?;
+        // A send to a unicast address was never in the file: its removal is not saved, so
+        // that it never fails (pinned, or the file not writable).
+        if gone.is_unicast() {
+            self.patch = copy;
+        } else {
+            self.commit(unix_ms, copy)?;
+        }
         self.unicast_for.remove(&id);
         self.route(unix_ms, id, source, RouteChange::Removed, what);
         let acts = self.sends.remove(now_ms, id);
@@ -1009,7 +1035,16 @@ impl Core {
         if copy.sends.iter().any(|o| o.id != id && o.name == send.name) {
             return Err(PatchError::DuplicateSendName.into());
         }
-        self.commit(unix_ms, copy)?;
+        // A send to a unicast address is kept in memory only (refused when pinned, as for now
+        // every edit is); any other is saved.
+        if send.is_unicast() {
+            if self.store.store_mode() == Mode::Pinned {
+                return Err(Refused::Pinned);
+            }
+            self.patch = copy;
+        } else {
+            self.commit(unix_ms, copy)?;
+        }
         self.route_send(unix_ms, id, what);
         self.upsert_send(now_ms, unix_ms, id);
         self.sends_changed();

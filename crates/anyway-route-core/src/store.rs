@@ -1265,8 +1265,8 @@ endpoint = 3
         assert!(reason.contains("group"), "{reason}");
         let reason = unreadable_reason(load_text(&d, &good.replace("port = 5004", "port = 0")));
         assert!(reason.contains("port"), "{reason}");
-        // A unicast address reads (one written by hand: no session asked for it, so the engine
-        // ends it at its first check), and is never written back.
+        // A unicast address reads here (one written by hand, or by another program: the core
+        // drops it as it opens, with a history line), and is never written back.
         let Loaded::Patch(read) = load_text(&d, &good.replace("239.69.0.1", "192.0.2.1")) else {
             panic!("a unicast send reads");
         };

@@ -1220,6 +1220,23 @@ mod tests {
             RavennaEvent::Removed { name, .. } => assert_eq!(name, renamed.name),
             other => panic!("not unlisted: {other:?}"),
         }
+
+        // A send to a unicast address (a phone's): opened and sending, never listed.
+        let phone = std::net::UdpSocket::bind((interface, 0)).unwrap();
+        let to_phone = SendSpec {
+            group: interface,
+            port: phone.local_addr().unwrap().port(),
+            ..spec(2, 4_000_032, 32, 1)
+        };
+        sends.open(&to_phone, None).unwrap();
+        until_sent(&mut sends, 2);
+        assert!(sends.is_open(2) && !sends.is_listed(2));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            browser.next_event().is_none(),
+            "the phone's send is not listed"
+        );
+        sends.close(2, Close::Withdraw);
     }
 
     /// The send thread's copy of the announced text: taken when the engine thread does not hold

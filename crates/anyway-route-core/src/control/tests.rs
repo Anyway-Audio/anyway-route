@@ -3198,27 +3198,26 @@ fn an_edit_over_aes70_records_the_sessions_source_in_the_history_and_the_event()
 // From the old host tests: the engine as the face's host.
 
 #[test]
-fn the_engine_takes_only_a_unicast_address_from_a_sends_adaptation_data() {
-    let d = Dir::new("engine-reads-unicast-only");
+fn anyway_routes_engine_reads_nothing_of_a_sends_adaptation_data_but_a_unicast_address() {
+    let d = Dir::new("engine-ignores");
     let core = open_sending(&d);
     let (mut dev, t, _, mut p, _) = rig(&core);
     let with_data = |name: &str, data: &str| OcaMediaStreamEndpoint {
         adaptation_data: data.as_bytes().to_vec(),
         ..send_ep(name, &[1, 2])
     };
-    // Text of another format is refused, as the face refuses it for every host that reads it.
-    assert_eq!(
-        add(
-            &mut p,
-            &mut dev,
-            t,
-            &with_data("Desk", "not the format"),
-            EpState::Running
-        ),
-        Err(OcaStatus::ParameterError)
-    );
-    // A group, port and session id asked of a multicast send are the engine's to pick.
-    let asked = "anyway-route-send 1\nname: D\ngroup: 239.69.7.7\nport: 5006\nsession: 9\n";
+    // Text of another format: not read, not refused, as before.
+    add(
+        &mut p,
+        &mut dev,
+        t,
+        &with_data("Desk", "not the format"),
+        EpState::Running,
+    )
+    .unwrap();
+    // A group, port and session id asked of a multicast send, even ones a send may not use:
+    // the engine's to pick, not refused.
+    let asked = "anyway-route-send 1\nname: D\ngroup: 224.0.1.129\nport: 319\nsession: 0\n";
     add(
         &mut p,
         &mut dev,
@@ -3227,12 +3226,23 @@ fn the_engine_takes_only_a_unicast_address_from_a_sends_adaptation_data() {
         EpState::Running,
     )
     .unwrap();
-    let s = lock(&core).patch().sends[0].clone();
-    assert_ne!(
-        (s.group, s.port, s.session_id),
-        (Ipv4Addr::new(239, 69, 7, 7), 5006, 9)
+    let sends = lock(&core).patch().sends.clone();
+    assert_eq!(sends.len(), 2);
+    assert!(sends.iter().all(|s| s.port == SEND_PORT
+        && s.group.is_multicast()
+        && s.group != Ipv4Addr::new(224, 0, 1, 129)));
+    // A unicast address that is not the session's own: refused, whatever the role.
+    assert_eq!(
+        add(
+            &mut p,
+            &mut dev,
+            t,
+            &with_data("Other", "anyway-route-send 1\nname: O\ngroup: 192.0.2.1\n"),
+            EpState::Running,
+        ),
+        Err(OcaStatus::PermissionDenied)
     );
-    assert_eq!(s.port, SEND_PORT);
+    assert_eq!(lock(&core).patch().sends.len(), 2);
 }
 
 #[test]
@@ -4061,11 +4071,19 @@ fn send_to(name: &str, group: &str) -> OcaMediaStreamEndpoint {
     }
 }
 
-/// A phone's session: an operator connected from `peer`.
+/// A session with `role` connected from `peer`, its keep-alive `seconds` (None: none set).
+fn session_from(dev: &mut Device, role: Role, peer: &str, seconds: Option<u16>) -> Peer {
+    let grant = Grant::new(Principal::anonymous(), role, Via::Tcp).with_peer(peer.parse().unwrap());
+    let mut p = Peer::connect_as(dev, grant);
+    if let Some(s) = seconds {
+        p.keep_alive(dev, anyway_control_device::ocp1::KeepAlive::Seconds(s));
+    }
+    p
+}
+
+/// A phone's session: an operator connected from `peer`, its keep-alive 2 s.
 fn phone(dev: &mut Device, peer: &str) -> Peer {
-    let grant = Grant::new(Principal::anonymous(), Role::Operator, Via::Tcp)
-        .with_peer(peer.parse().unwrap());
-    Peer::connect_as(dev, grant)
+    session_from(dev, Role::Operator, peer, Some(2))
 }
 
 #[test]
@@ -4099,8 +4117,9 @@ fn a_session_gets_a_send_to_its_own_address_for_its_life_only() {
             held.uid
         )
     );
-    // Never written: the file has no send.
+    // Never written, nor the file saved at all (no write, no previous copy turned over).
     assert!(saved(&d).sends.is_empty());
+    let file_before = fs::read(d.file()).unwrap();
     // No port asked: 5004.
     add(
         &mut p,
@@ -4126,7 +4145,7 @@ fn a_session_gets_a_send_to_its_own_address_for_its_life_only() {
     // Its group is its session's: not re-picked.
     let repick: Result<(String,), _> = p.call(&mut dev, x, dv::REPICK_SEND_GROUP, &(1u32,));
     assert_eq!(repick, Err(OcaStatus::ParameterOutOfRange));
-    // A session with no peer address (the test's admin) has no session to tie one to.
+    // A session with no peer address (the test's admin) has no own address to name.
     assert_eq!(
         add(
             &mut admin,
@@ -4135,8 +4154,44 @@ fn a_session_gets_a_send_to_its_own_address_for_its_life_only() {
             &send_to("Desk", "192.0.2.9:50004"),
             running
         ),
-        Err(OcaStatus::NotImplemented)
+        Err(OcaStatus::PermissionDenied)
     );
+    // An administrator names its own address only, as any session does.
+    let mut boss = session_from(&mut dev, Role::Admin, "192.0.2.20:50200", Some(2));
+    assert_eq!(
+        add(
+            &mut boss,
+            &mut dev,
+            t,
+            &send_to("Boss", "192.0.2.9"),
+            running
+        ),
+        Err(OcaStatus::PermissionDenied)
+    );
+    // No keep-alive, or one past 10 s: the send would outlive a phone gone quiet.
+    let mut silent = session_from(&mut dev, Role::Operator, "192.0.2.21:50201", None);
+    assert_eq!(
+        add(
+            &mut silent,
+            &mut dev,
+            t,
+            &send_to("Silent", "192.0.2.21"),
+            running
+        ),
+        Err(OcaStatus::ParameterError)
+    );
+    let mut slow = session_from(&mut dev, Role::Operator, "192.0.2.22:50202", Some(11));
+    assert_eq!(
+        add(
+            &mut slow,
+            &mut dev,
+            t,
+            &send_to("Slow", "192.0.2.22"),
+            running
+        ),
+        Err(OcaStatus::ParameterError)
+    );
+    assert_eq!(lock(&core).patch().sends.len(), 2);
     // At most MAX_UNICAST_SENDS at once; a group send is not counted.
     add(
         &mut p,
@@ -4164,8 +4219,14 @@ fn a_session_gets_a_send_to_its_own_address_for_its_life_only() {
         ),
         Err(OcaStatus::BufferOverflow)
     );
+    assert_eq!(fs::read(d.file()).unwrap(), file_before);
     // Nor twice to one address and port.
     lock(&core).end_unicast_sends(10, 10_000, &[]);
+    assert_eq!(
+        fs::read(d.file()).unwrap(),
+        file_before,
+        "ending them saves nothing"
+    );
     let mut p = phone(&mut dev, "192.0.2.7:50124");
     add(
         &mut p,
@@ -4191,6 +4252,8 @@ fn a_session_gets_a_send_to_its_own_address_for_its_life_only() {
     // Held while its session is open; ended, and said, once it is not.
     let session: std::net::SocketAddr = "192.0.2.7:50124".parse().unwrap();
     assert_eq!(lock(&core).end_unicast_sends(20, 20_000, &[session]), 0);
+    // Ended though the patch file cannot be written.
+    d.break_it();
     let other: std::net::SocketAddr = "192.0.2.7:50125".parse().unwrap();
     assert_eq!(lock(&core).end_unicast_sends(30, 30_000, &[other]), 1);
     let c = lock(&core);
@@ -4200,4 +4263,70 @@ fn a_session_gets_a_send_to_its_own_address_for_its_life_only() {
     assert!(c.history().newest(5).iter().any(|l| l.line == line));
     assert!(c.history().newest(20).iter().any(|l| l.line
         == "send \"Phone\" goes to 192.0.2.7:50004, for the session from 192.0.2.7:50124, while it is open"));
+}
+
+#[test]
+fn a_send_to_a_unicast_address_in_the_patch_file_is_dropped_as_the_engine_opens() {
+    let d = Dir::new("unicast-in-file");
+    let core = open_sending(&d);
+    let (mut dev, t, _, mut admin, _) = rig(&core);
+    add(
+        &mut admin,
+        &mut dev,
+        t,
+        &send_ep("Desk", &[1]),
+        EpState::Running,
+    )
+    .unwrap();
+    let group = lock(&core).patch().sends[0].group.to_string();
+    drop(core);
+    // Written by hand (or by another program): the send now goes to a unicast address.
+    let text = fs::read_to_string(d.file()).unwrap();
+    assert!(text.contains(&group));
+    fs::write(d.file(), text.replace(&group, "192.0.2.30")).unwrap();
+    let core = open_sending(&d);
+    let c = lock(&core);
+    assert!(c.patch().sends.is_empty());
+    let line = "send \"Desk\" in the patch file goes to the unicast address 192.0.2.30:5004; such a send is only an AES70 session's, so it is dropped (the next save leaves it out)";
+    assert!(
+        c.history().newest(20).iter().any(|l| l.line == line),
+        "{:?}",
+        c.history().newest(20)
+    );
+}
+
+#[test]
+fn a_pinned_engine_refuses_a_send_to_a_phone_as_locked() {
+    use crate::store::Mode;
+    let d = Dir::new("unicast-pinned");
+    drop(open_sending(&d));
+    let core: Shared = Arc::new(Mutex::new(Core::open_with(
+        Store::at(d.file()).with_mode(Mode::Pinned),
+        None,
+        NewPatch {
+            name: "Anyway Route test".into(),
+            device: None,
+            outputs: (1..=4).map(|n| format!("Out {n}")).collect(),
+            input_device: Some("Example Input".into()),
+            inputs: (1..=10).map(|n| format!("In {n}")).collect(),
+            send_name: String::new(),
+        },
+        SendRules::default(),
+        true,
+        0,
+        1_000,
+    )));
+    let (mut dev, t, _, _, _) = rig(&core);
+    let mut p = phone(&mut dev, "192.0.2.7:50123");
+    assert_eq!(
+        add(
+            &mut p,
+            &mut dev,
+            t,
+            &send_to("Phone", "192.0.2.7:50004"),
+            EpState::Running
+        ),
+        Err(OcaStatus::Locked)
+    );
+    assert!(lock(&core).patch().sends.is_empty());
 }

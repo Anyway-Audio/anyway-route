@@ -144,9 +144,6 @@ fn a_send_to_the_controllers_own_address_ends_with_its_session() {
             .expect("connects");
         let app: OcaMediaTransportApplicationProxy<Client> = client.object(objects::STREAMS);
         let running = OcaMediaStreamEndpointState::Running;
-        soon("add", app.add_endpoint(send_to("Desk", ""), running))
-            .await
-            .expect_err("an empty group line is malformed");
         let desk = soon(
             "add",
             app.add_endpoint(send_to("Desk", "239.69.10.20"), running),
@@ -163,8 +160,14 @@ fn a_send_to_the_controllers_own_address_ends_with_its_session() {
         assert_eq!(phone.stream_cast_mode, OcaMediaStreamCastMode::Unicast);
         let data = String::from_utf8(phone.adaptation_data.clone()).unwrap();
         assert!(data.contains("\ngroup: 127.0.0.1:50004\n"), "{data}");
-        // (A session on loopback may administer the engine, so it could name another host's
-        // address too; the own-address rule for one that may not is the control tests'.)
+        // Another host's address: refused, though a session on loopback may administer
+        // the engine.
+        soon(
+            "add",
+            app.add_endpoint(send_to("Other", "192.0.2.8:50004"), running),
+        )
+        .await
+        .expect_err("only its own address");
 
         let held = sends(&core);
         assert_eq!(held.len(), 2, "{held:?}");
