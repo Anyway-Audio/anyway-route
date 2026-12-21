@@ -28,7 +28,7 @@ import net from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
-import { Peer, normalUrl, outputColKey, portsOf, sendsOf, subscriptionsOf } from "../page.mjs";
+import { Peer, newSendPlan, normalUrl, outputColKey, portsOf, sendsOf, subscriptionsOf } from "../page.mjs";
 
 // On Linux the whole test runs in a network namespace of its own (unshare: a user and a network
 // namespace, loopback only), so that nothing on this computer's networks, an engine running here
@@ -187,6 +187,18 @@ async function checker(engine) {
   peer.start();
   await until(`checker on ${engine.label}`, () => peer.reachable && peer.endpoints && peer.states !== null);
   return peer;
+}
+
+/**
+ * A send named `name` of inputs 1 and 2, made as the page's device view makes one, on an engine
+ * with no endpoint yet: its ID is 1. An engine on a sound device makes no default send of the
+ * device's inputs (on a laptop, its microphone), so a test that wants one makes it.
+ */
+async function firstSend(peer, name) {
+  const plan = newSendPlan(peer, name, [1, 2]);
+  if (plan.error) throw new Error(`${name}: ${plan.error}`);
+  for (const op of plan.ops) await peer.call(op.method, op.args);
+  await until(`the send ${name}`, () => sendsOf(peer.snapshot()).find((x) => x.id === 1)?.name === name);
 }
 
 const MARKUP = 'Not on <b>air</b> <img src=x onerror="alert(1)">';
@@ -543,10 +555,10 @@ async function main() {
   const ca = await checker(A);
   const cb = await checker(B);
   const cc = await checker(C);
-  // Each engine's default send is named after the computer: give each its own name.
-  await ca.call("SetEndpointUserLabel", [1, "Studio desk"]);
-  await cb.call("SetEndpointUserLabel", [1, "Kitchen line"]);
-  await cc.call("SetEndpointUserLabel", [1, "Lounge record"]);
+  // Each engine sends its inputs 1 and 2 under a name of its own.
+  await firstSend(ca, "Studio desk");
+  await firstSend(cb, "Kitchen line");
+  await firstSend(cc, "Lounge record");
   // C already plays a stream nobody sends, on its output 1: connected, no sound arriving.
   await cc.call("AddEndpoint", [subscription(MARKUP, [[1, { Direction: 2, Index: 1 }]]), "Running"]);
   await until("C's subscription", () => routesOf(cc).length === 1);
@@ -997,7 +1009,7 @@ async function bareEngines(browser) {
   const E = await startEngine("E", allow, null, { sound: false });
   const F = await startEngine("F", allow);
   const cf = await checker(F);
-  await cf.call("SetEndpointUserLabel", [1, "Garage feed"]);
+  await firstSend(cf, "Garage feed");
   const keyD = normalUrl(`ws://127.0.0.1:${D.web}/`);
   const keyE = normalUrl(E.ws);
   const keyF = normalUrl(F.ws);
@@ -1011,7 +1023,9 @@ async function bareEngines(browser) {
       const cols = [...document.querySelectorAll('#matrix th.device a.dev')].map((a) => [a.textContent, a.getAttribute('href')]);
       const rows = [...document.querySelectorAll('#matrix tr.device th.rh')].map((th) => [th.querySelector('.fold-name').textContent, th.querySelector('a.dev')?.getAttribute('href') ?? '', th.querySelector(':scope > .detail')?.textContent ?? '']);
       const groups = [...document.querySelectorAll('#matrix tr.group .fold-name')].map((e) => e.textContent);
-      return cols.length === 3 && rows.length >= 3 && groups.includes('Garage feed') ? { cols, rows, groups } : null;
+      // A bare engine's Send row says a dash until the page has read its ports: wait past it.
+      const bareRead = ['Engine D', 'Engine E'].every((n) => rows.some(([name, , detail]) => name === n && detail !== '—'));
+      return cols.length === 3 && rows.length >= 3 && groups.includes('Garage feed') && bareRead ? { cols, rows, groups } : null;
     })()`),
   );
   const colNames = desk.cols.map(([n]) => n).sort();
@@ -1144,7 +1158,7 @@ async function virtualCard(browser) {
   const H = await startEngine("H", allow);
   const cg = await checker(G);
   const ch = await checker(H);
-  await ch.call("SetEndpointUserLabel", [1, "AVIO test"]);
+  await firstSend(ch, "AVIO test");
   const keyG = normalUrl(`ws://127.0.0.1:${G.web}/`);
   const keyH = normalUrl(H.ws);
   const outG = (i) => outputColKey(keyG, i);

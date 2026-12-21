@@ -181,6 +181,20 @@ impl TestSink {
         data
     }
 
+    /// Starts its clock at `began_ns` (Paradiso's local clock) in place of when it was made, if
+    /// nothing is rendered yet. A test's card that renders the blocks due since it began gives
+    /// its start here: the time a test spends between making the sink and rendering it (starting
+    /// an engine, joining) would otherwise put the clock that far behind the streams for good,
+    /// and its feeds would play that much silence first while reported playing. Started at the
+    /// card's start, not at its first render, it is not put ahead either.
+    pub fn start_clock_at(&self, began_ns: i64) {
+        let mut inner = self.inner();
+        if inner.frames == 0 {
+            inner.began_ns = began_ns;
+            inner.next_ns = began_ns;
+        }
+    }
+
     /// failed() returns it from then on.
     pub fn fail(&self, error: &str) {
         self.inner().failed = Some(error.to_string());
@@ -251,6 +265,27 @@ impl Sink for TestSink {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sinks_clock_starts_when_made_or_at_the_time_given_before_it_renders() {
+        let made = local_now_ns();
+        let sink = TestSink::new(2, 48_000);
+        sink.render(480);
+        let next = sink.inner().next_ns;
+        assert!(
+            (made..made + 10_000_000 + 5_000_000).contains(&next),
+            "{next} {made}"
+        );
+        let sink = TestSink::new(2, 48_000);
+        let card = local_now_ns() + 50_000_000;
+        sink.start_clock_at(card);
+        sink.render(480);
+        assert_eq!(sink.inner().next_ns, card + 10_000_000);
+        // Once rendered, it keeps its clock.
+        sink.start_clock_at(card + 1_000_000_000);
+        sink.render(480);
+        assert_eq!(sink.inner().next_ns, card + 20_000_000);
+    }
 
     #[test]
     fn a_test_sink_renders_silence_with_no_feeds() {

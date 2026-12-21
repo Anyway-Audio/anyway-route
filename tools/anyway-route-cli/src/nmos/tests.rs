@@ -425,7 +425,10 @@ async fn the_node_registers_in_order_heartbeats_and_registers_changes() {
             .map(|(_, _, j)| j["type"].as_str().unwrap().to_string())
             .collect()
     };
+    // The registrar is up once the Node is in, before its children are: wait for all seven
+    // (the registry logs a call before it answers).
     until("registered", || lock_node(&node).registrar.is_registered()).await;
+    until("all registered", || kinds(&seen.lock().unwrap()).len() >= 7).await;
     let k = kinds(&seen.lock().unwrap());
     assert_eq!(
         k,
@@ -479,8 +482,62 @@ async fn the_node_registers_in_order_heartbeats_and_registers_changes() {
         .filter(|(m, _, _)| m == "DELETE")
         .map(|(_, p, _)| p.split('/').nth(5).unwrap().to_string())
         .collect();
-    assert_eq!(deletes.last().map(String::as_str), Some("nodes"));
-    assert_eq!(deletes.first().map(String::as_str), Some("receivers"));
+    // Every resource deleted, each child before its parent (IS-04: a Sender and a Receiver before
+    // their Device, a Sender before its Flow, a Flow before its Source, a Source before its
+    // Device, the Device before the Node), the Node last. Which child goes first is the
+    // registrar's: a registration still out when shutdown began (the Sender's, when the registry
+    // has logged it but its answer is not in yet) is deleted first, and then twice (once as
+    // registered, once as answered while stopping).
+    let mut sorted: Vec<&str> = deletes.iter().map(String::as_str).collect();
+    sorted.sort_unstable();
+    let once = [
+        "devices",
+        "flows",
+        "nodes",
+        "receivers",
+        "receivers",
+        "senders",
+        "sources",
+    ];
+    let sender_twice = [
+        "devices",
+        "flows",
+        "nodes",
+        "receivers",
+        "receivers",
+        "senders",
+        "senders",
+        "sources",
+    ];
+    assert!(sorted == once || sorted == sender_twice, "{deletes:?}");
+    let at = |kind: &str| -> Vec<usize> {
+        deletes
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| *p == kind)
+            .map(|(i, _)| i)
+            .collect()
+    };
+    for (child, parent) in [
+        ("senders", "flows"),
+        ("flows", "sources"),
+        ("sources", "devices"),
+        ("senders", "devices"),
+        ("receivers", "devices"),
+        ("devices", "nodes"),
+    ] {
+        let last_child = *at(child).iter().max().unwrap();
+        let first_parent = *at(parent).iter().min().unwrap();
+        assert!(
+            last_child < first_parent,
+            "{child} not all before {parent}: {deletes:?}"
+        );
+    }
+    assert_eq!(
+        deletes.last().map(String::as_str),
+        Some("nodes"),
+        "{deletes:?}"
+    );
     reg_task.abort();
 }
 

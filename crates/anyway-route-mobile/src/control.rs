@@ -15,7 +15,10 @@
 //! A write waits for the device's writes before it (one plan at a time per device, as the page
 //! queues them), plans from the mirror, makes the calls, and reads the engine's endpoints again
 //! before it ends, so the next plan starts from what the engine now holds. All of it within
-//! [`WRITE_WAIT`]; past it the device is unreachable.
+//! [`WRITE_WAIT`]; past it the device is unreachable. Every read of a device's endpoints (the
+//! task's, a write's read back, a dropped write's) takes a ticket when it is asked for, and its
+//! endpoints are kept only if no read asked for later has been kept already and no write began
+//! after it was asked for: a slow read never puts older endpoints over newer ones.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -73,6 +76,8 @@ struct Inner {
     clients: BTreeMap<String, Client>,
     /// One write at a time per device.
     writing: BTreeMap<String, Arc<tokio::sync::Mutex<()>>>,
+    /// By device: the tickets of its endpoint reads (see the module).
+    reads: BTreeMap<String, Reads>,
     tasks: BTreeMap<String, tokio::task::JoinHandle<()>>,
     /// The devices reached, kept for the next start; None: not kept.
     known: Option<crate::known::Known>,
@@ -157,12 +162,47 @@ impl Control {
 
     /// Changes what device `id`'s mirror holds, and says so.
     fn update(&self, id: &str, f: impl FnOnce(&mut Device)) {
+        self.update_with_reads(id, |d, _| f(d));
+    }
+
+    /// A ticket for a read of device `id`'s endpoints about to be asked for.
+    fn ticket(&self, id: &str) -> u64 {
+        lock(&self.inner)
+            .reads
+            .entry(id.to_string())
+            .or_default()
+            .ticket()
+    }
+
+    /// A write to device `id` begins: reads asked for before now are older than it.
+    fn write_begins(&self, id: &str, f: impl FnOnce(&mut Device)) {
+        self.update_with_reads(id, |d, reads| {
+            reads.write_begins();
+            f(d);
+        });
+    }
+
+    /// What a read with `ticket` found: its endpoints are kept only if newer than the mirror's
+    /// (see the module); the rest of it, and `then`, always.
+    fn apply_read(&self, id: &str, ticket: u64, mut read: Read, then: impl FnOnce(&mut Device)) {
+        self.update_with_reads(id, |d, reads| {
+            if !reads.keep(ticket) {
+                read.transport = None;
+            }
+            read.apply(d);
+            then(d);
+        });
+    }
+
+    /// [`Control::update`], given the device's read tickets too, in the same lock.
+    fn update_with_reads(&self, id: &str, f: impl FnOnce(&mut Device, &mut Reads)) {
         let found = {
-            let mut inner = lock(&self.inner);
+            let mut guard = lock(&self.inner);
+            let inner = &mut *guard;
             let Some(d) = inner.devices.iter_mut().find(|d| d.id == id) else {
                 return;
             };
-            f(d);
+            f(d, inner.reads.entry(id.to_string()).or_default());
             model::aes70_found(&inner.devices)
         };
         for (address, name) in found {
@@ -238,7 +278,7 @@ impl Control {
             if calls.is_empty() {
                 return Ok(());
             }
-            this.update(&id, |d| d.endpoints_stale = true);
+            this.write_begins(&id, |d| d.endpoints_stale = true);
             // Whatever ends the write, the mirror is not left stale: past WRITE_WAIT this future
             // is dropped where it stands, and the guard reads the endpoints again then.
             let mut settle = Settle {
@@ -270,15 +310,12 @@ impl Control {
                 }
             }
             // What the engine holds now, whatever happened.
-            let read = read_transport(&client).await;
-            this.update(&id, |d| {
-                if let Ok((ports, endpoints, statuses)) = read {
-                    d.ports = Some(ports);
-                    d.endpoints = Some(endpoints);
-                    d.statuses = statuses;
-                }
-                d.endpoints_stale = false;
-            });
+            let ticket = this.ticket(&id);
+            let read = Read {
+                transport: read_transport(&client).await.ok(),
+                ..Read::default()
+            };
+            this.apply_read(&id, ticket, read, |d| d.endpoints_stale = false);
             settle.armed = false;
             outcome
         })
@@ -372,13 +409,14 @@ impl Drop for Settle {
         }
         let (control, id, client) = (self.control.clone(), self.id.clone(), self.client.clone());
         control.update(&id, |d| d.endpoints_stale = false);
+        let ticket = control.ticket(&id);
         self.control.rt.spawn(async move {
-            if let Ok((ports, endpoints, statuses)) = read_transport(&client).await {
-                control.update(&id, |d| {
-                    d.ports = Some(ports);
-                    d.endpoints = Some(endpoints);
-                    d.statuses = statuses;
-                });
+            if let Ok(transport) = read_transport(&client).await {
+                let read = Read {
+                    transport: Some(transport),
+                    ..Read::default()
+                };
+                control.apply_read(&id, ticket, read, |_| {});
             }
         });
     }
@@ -490,6 +528,7 @@ async fn session(control: &Control, id: &str, client: &Client) -> bool {
     if engine {
         parts.extend([Part::Transport, Part::Device, Part::Engine]);
     }
+    let ticket = control.ticket(id);
     let read = read_parts(client, &parts).await;
     let Ok(read) = read else {
         for f in forwarders {
@@ -497,8 +536,7 @@ async fn session(control: &Control, id: &str, client: &Client) -> bool {
         }
         return false;
     };
-    control.update(id, |d| {
-        read.apply(d);
+    control.apply_read(id, ticket, read, |d| {
         d.engine = Some(engine);
         d.reachable = true;
     });
@@ -515,8 +553,9 @@ async fn session(control: &Control, id: &str, client: &Client) -> bool {
         tokio::select! {
             _ = client.closed() => break,
             _ = poll.tick(), if !unheard.is_empty() => {
+                let ticket = control.ticket(id);
                 match read_parts(client, &unheard).await {
-                    Ok(read) => control.update(id, |d| read.apply(d)),
+                    Ok(read) => control.apply_read(id, ticket, read, |_| {}),
                     Err(_) => break,
                 }
             }
@@ -535,8 +574,9 @@ async fn session(control: &Control, id: &str, client: &Client) -> bool {
                         parts.push(p);
                     }
                 }
+                let ticket = control.ticket(id);
                 match read_parts(client, &parts).await {
-                    Ok(read) => control.update(id, |d| read.apply(d)),
+                    Ok(read) => control.apply_read(id, ticket, read, |_| {}),
                     Err(_) => break,
                 }
             }
@@ -546,6 +586,38 @@ async fn session(control: &Control, id: &str, client: &Client) -> bool {
         f.abort();
     }
     true
+}
+
+/// The tickets of one device's endpoint reads (see the module).
+#[derive(Default, Debug)]
+struct Reads {
+    /// The last ticket given.
+    given: u64,
+    /// The newest ticket whose endpoints were kept.
+    kept: u64,
+    /// The last ticket given when the latest write began: reads up to it are older than it.
+    before_write: u64,
+}
+
+impl Reads {
+    /// A ticket for a read about to be asked for.
+    fn ticket(&mut self) -> u64 {
+        self.given += 1;
+        self.given
+    }
+
+    fn write_begins(&mut self) {
+        self.before_write = self.given;
+    }
+
+    /// Whether the endpoints a read with `ticket` found are kept (and so the newest kept).
+    fn keep(&mut self, ticket: u64) -> bool {
+        if ticket <= self.kept || ticket <= self.before_write {
+            return false;
+        }
+        self.kept = ticket;
+        true
+    }
 }
 
 /// What a read of some objects found.
@@ -717,4 +789,42 @@ async fn paged<T: Decode + Encode + Send + 'static>(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Reads;
+
+    #[test]
+    fn a_read_asked_for_later_wins_whichever_answers_first() {
+        // A write's read back asked for first, a change notice's read after: the notice's
+        // answers first and is kept; the read back's, older, is then not.
+        let mut r = Reads::default();
+        r.write_begins();
+        let back = r.ticket();
+        let notice = r.ticket();
+        assert!(r.keep(notice));
+        assert!(!r.keep(back));
+        // In the order asked: both kept.
+        let (a, b) = (r.ticket(), r.ticket());
+        assert!(r.keep(a));
+        assert!(r.keep(b));
+    }
+
+    #[test]
+    fn a_read_asked_for_before_a_write_began_is_not_kept() {
+        let mut r = Reads::default();
+        let before = r.ticket();
+        r.write_begins();
+        let back = r.ticket();
+        // The old read answers after the write's read back, or before it: never kept.
+        assert!(!r.keep(before));
+        assert!(r.keep(back));
+        let mut r = Reads::default();
+        let before = r.ticket();
+        r.write_begins();
+        assert!(!r.keep(before));
+        let back = r.ticket();
+        assert!(r.keep(back));
+    }
 }
