@@ -2,6 +2,34 @@
 
 What has been run against real hardware, and what has not. Each entry says what was done and what was seen; nothing here is a guarantee for other networks.
 
+## 2026-12-21: two engines, wired, about an hour; the sender restarted
+
+**Setup.** An engine on a Raspberry Pi 5 (0.1.0-alpha.4) sending its two-channel test signal
+(see "Sending: not yet run to a hardware receiver" below: a 10 s file played in a loop into an
+ALSA loopback device, the engine's input device), timed by PTP from a Dante AVIO adapter as
+grandmaster; an engine on a Linux laptop (0.1.0-alpha.5, `--card virtual`) subscribed to it,
+both wired. Read with `scripts/bench.py` (states and counters every 60 s) and the
+engines' histories. Pre-beta builds: not yet run again on 0.1.0-beta.1.
+
+**About an hour.** The laptop's engine received the stream for 58.6 min; the run ended when a
+controller on the network (the iPhone app) removed the subscription, not at the hour.
+
+| | Seen |
+|---|---|
+| Packets | 3,517,230 received, 511 lost, none late or reordered; one receiver resync, with no loss |
+| Dropouts | 3, said in the history: 125 ms (125 packets), 261 ms (261), 125 ms (125), at 22, 40 and 58 min |
+| The sender | each dropout in the same minute as a resync of the sender's send, with a jump in its source gaps |
+
+The likely cause is the sender's own feed (the looped file on the system clock, into a send
+timed by PTP: the Pi's send has about one resync every 21 min over its uptime), not the
+network or the receiver, but that is **not confirmed**. A run from a send with no such feed
+would settle it. So an hour of two engines with no dropout has not been seen yet.
+
+**Sender restart.** With the laptop receiving, the Pi's engine (its service) was restarted
+once. The laptop's engine said the stream missing, then "receiving again after 3 s", and played
+again 3.4 s after the restart command, with no command sent to it. One run; the Pi itself was
+not rebooted, and the laptop's engine was not restarted.
+
 ## 2026-12-20: NMOS against a real registry (software only, no hardware)
 
 **Setup.** One Linux machine. A rootless network namespace holding loopback and one dummy

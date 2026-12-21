@@ -21,10 +21,13 @@ and no longer opened at start), the macOS package's engine on the Anyway Card
 **Not yet run on hardware:** a hardware receiver (a Dante AVIO adapter) playing an
 engine's send (sends have been received only by other engines and the iPhone app;
 docs/hardware-test-results.md, "Sending: not yet run to a hardware receiver"); two engines
-recovering after a power loss; recovery from sleep; a one-hour run of two engines (the only
-hour-long run is still the one of 2026-12-13, one engine receiving a hardware sender, with
-one unexplained gap of 1.3 s); and an install on a fresh user account. docs/help-wanted.md
-lists the rest.
+recovering after a power loss; recovery from sleep; an hour of two engines with no dropout
+(a run on 2026-12-21, a Raspberry Pi 5's engine sending to a Linux laptop's engine, wired,
+pre-beta builds, lasted 58.6 min and had 3 dropouts of 125, 261 and 125 ms, each in the
+minute of a resync of the sender's own test feed, the cause not confirmed); and an install on
+a fresh user account. A restart of the sending engine was run once: the receiving engine
+played again 3.4 s after it, with no command (docs/hardware-test-results.md, 2026-12-21).
+docs/help-wanted.md lists the rest.
 
 The iPhone app's entries from #92 (listening by a send to the phone, the 250 ms start, the
 stream list, pairing-code checks and the rest) were written by mistake under 0.1.0-alpha.6's
