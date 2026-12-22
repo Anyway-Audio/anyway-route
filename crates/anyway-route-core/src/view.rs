@@ -1126,7 +1126,14 @@ pub fn routing(engines: &[&Device]) -> Routing {
         streams.last_mut().expect("just pushed")
     }
     for p in engines {
-        for st in &p.streams_seen {
+        // An engine reports what was announced, and anyone on the network may announce any
+        // channel count: a stream of more than can be received is left out, as a heard one is
+        // (see `matrix`).
+        for st in p
+            .streams_seen
+            .iter()
+            .filter(|st| st.channels <= MAX_STREAM_CHANNEL)
+        {
             let s = stream(&mut streams, &st.name, &st.destination);
             if s.channels.is_none() {
                 s.channels = Some(st.channels);

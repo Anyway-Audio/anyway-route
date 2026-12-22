@@ -906,6 +906,26 @@ fn a_heard_stream_of_too_many_channels_is_no_row() {
     assert!(groups_named(&m, "Wide").is_empty());
 }
 
+/// An engine reports what a LAN announcement said, and anyone may announce any channel count:
+/// a stream seen of more than can be received is left out, as a heard one is.
+#[test]
+fn an_engines_stream_of_too_many_channels_is_no_row() {
+    let of = |channels| {
+        let mut a = engine("ws://a/", "A");
+        a.streams_seen = vec![seen("Wide", "239.69.0.60:5004", channels, "192.0.2.60")];
+        flat(&[a])
+    };
+    let none = row_count(&flat(&[engine("ws://a/", "A")]));
+    assert_eq!(
+        row_count(&of(MAX_STREAM_CHANNEL)),
+        none + usize::from(MAX_STREAM_CHANNEL)
+    );
+    let wide = of(MAX_STREAM_CHANNEL + 1);
+    assert_eq!(row_count(&wide), none);
+    assert!(groups_named(&wide, "Wide").is_empty());
+    assert_eq!(row_count(&of(u16::MAX)), none);
+}
+
 #[test]
 fn without_listen_the_matrix_is_as_before() {
     let (ds, _) = mockup_devices();
