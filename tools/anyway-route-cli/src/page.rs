@@ -726,7 +726,15 @@ mod tests {
                 one = gz;
             }
         }
-        assert_eq!(seen, EMBEDDED.len() / 2, "a gzip copy of every file");
+        // The program has the gzipped copies (and index.html plain as well); none without the
+        // feature `page`, where the files are still checked in.
+        #[cfg(feature = "page")]
+        assert_eq!(
+            seen,
+            EMBEDDED.iter().filter(|f| f.gzip).count(),
+            "a gzip copy of every file"
+        );
+        assert_eq!(seen, 7, "a gzip copy of every file page.sh builds");
         // The walk itself: two members, an empty member first, and bytes after the end are
         // each told from one member.
         let empty = [
