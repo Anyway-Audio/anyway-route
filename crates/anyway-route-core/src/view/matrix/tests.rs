@@ -11,6 +11,7 @@ use crate::view::sample::mockup_devices;
 use crate::view::status::StatusKind;
 use crate::view::{
     listen_columns, stream_key, to_output, Ear, ListenPatch, ListenSource, StreamRow,
+    MAX_STREAM_CHANNEL,
 };
 use anyway_control_face::wire::StreamSeenEntry;
 
@@ -813,31 +814,96 @@ fn a_heard_stream_already_on_an_ear_is_one_group() {
     assert!(m.route(&row, &col_key(LISTEN_DEVICE, 1)).is_some());
 }
 
-/// A subscription names it and the phone hears it: one group, with all its channels.
-#[test]
-fn a_heard_stream_a_subscription_alone_names_has_its_channels() {
-    let (_, mut listen) = mockup_devices();
-    listen.columns = listen_columns(&ListenPatch::default(), &[]);
-    let ds = [with(
-        engine("ws://a/", "A"),
-        vec![sub(2, "Far", vec![to_output(1, 1)])],
-    )];
-    let m = listening(&ds, listen.clone());
-    let named = &devices_of(&m)
-        .into_iter()
-        .find(|d| d.key == NOT_SEEN_DEVICE)
-        .expect("Not seen")
-        .groups[0];
-    listen.heard = vec![heard("Far", &named.destination)];
-    let m = listening(&ds, listen);
-    let groups: Vec<_> = devices_of(&m)
+fn groups_named<'a>(m: &'a Matrix, name: &str) -> Vec<&'a SendGroup> {
+    devices_of(m)
         .into_iter()
         .flat_map(|d| &d.groups)
-        .filter(|g| g.name == "Far")
-        .collect();
+        .filter(|g| g.name == name)
+        .collect()
+}
+
+/// An engine subscribed to "Far", which no engine reports.
+fn subscribed_to_far() -> [Device; 1] {
+    [with(
+        engine("ws://a/", "A"),
+        vec![sub(2, "Far", vec![to_output(2, 1)])],
+    )]
+}
+
+/// The engine names the stream alone, the phone with its address: one group, under the
+/// phone's key, with the route on its row.
+#[test]
+fn a_heard_stream_a_subscription_names_is_one_group_with_its_route() {
+    let (_, mut listen) = mockup_devices();
+    listen.columns = listen_columns(&ListenPatch::default(), &[]);
+    listen.heard = vec![heard("Far", "239.1.2.3:5004")];
+    let m = listening(&subscribed_to_far(), listen);
+    let groups = groups_named(&m, "Far");
     assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].key, group_key("Far", "239.1.2.3:5004"));
     assert_eq!(groups[0].channels.len(), 2);
     assert!(!groups[0].missing);
+    let row = row_key("Far", "239.1.2.3:5004", 2);
+    assert!(m.route(&row, &col_key("ws://a/", 1)).is_some());
+    assert_eq!(m.routes.len(), 1);
+}
+
+#[test]
+fn a_subscription_to_a_name_two_heard_streams_have_is_drawn_on_the_first() {
+    let (_, mut listen) = mockup_devices();
+    listen.columns = listen_columns(&ListenPatch::default(), &[]);
+    listen.heard = vec![
+        heard("Far", "239.1.2.4:5004"),
+        heard("Far", "239.1.2.3:5004"),
+    ];
+    let m = listening(&subscribed_to_far(), listen);
+    let groups = groups_named(&m, "Far");
+    assert_eq!(groups.len(), 2);
+    assert!(groups.iter().all(|g| g.shared && !g.missing));
+    let row = row_key("Far", "239.1.2.3:5004", 2);
+    let st = m.route(&row, &col_key("ws://a/", 1)).expect("routed");
+    assert!(
+        st.reason.contains("one of 2 streams named Far"),
+        "{}",
+        st.reason
+    );
+    assert_eq!(m.routes.len(), 1);
+}
+
+#[test]
+fn a_heard_stream_with_an_engine_streams_name_marks_both_shared() {
+    let (ds, mut listen) = mockup_devices();
+    assert!(!groups_named(&listening(&ds, listen.clone()), "Stage 1-8")[0].shared);
+    listen.heard = vec![heard("Stage 1-8", "239.1.2.3:5004")];
+    let m = listening(&ds, listen);
+    let groups = groups_named(&m, "Stage 1-8");
+    assert_eq!(groups.len(), 2);
+    for g in groups {
+        assert!(g.shared, "{}", g.destination);
+        assert!(
+            g.title.contains("another stream has this name"),
+            "{}",
+            g.title
+        );
+    }
+}
+
+/// Anyone on the network may announce any channel count: above what can be received, no rows.
+#[test]
+fn a_heard_stream_of_too_many_channels_is_no_row() {
+    let (ds, mut listen) = mockup_devices();
+    let before = row_count(&listening(&ds, listen.clone()));
+    let of = |channels| StreamRow {
+        channels,
+        ..heard("Wide", "239.1.2.3:5004")
+    };
+    listen.heard = vec![of(MAX_STREAM_CHANNEL)];
+    let m = listening(&ds, listen.clone());
+    assert_eq!(row_count(&m), before + usize::from(MAX_STREAM_CHANNEL));
+    listen.heard = vec![of(MAX_STREAM_CHANNEL + 1)];
+    let m = listening(&ds, listen);
+    assert_eq!(row_count(&m), before);
+    assert!(groups_named(&m, "Wide").is_empty());
 }
 
 #[test]

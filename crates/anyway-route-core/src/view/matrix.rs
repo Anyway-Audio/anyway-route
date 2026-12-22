@@ -20,8 +20,9 @@ use super::location::{location_order, Location, NO_LOCATION};
 use super::status::{send_text, sub_status, Status, StatusKind};
 use super::Inserted;
 use super::{
-    address_host, display_name, engines, is_blank, name_order, orphan_ids, ports_of, routing,
-    sends_of, stream_name, subscriptions_of, Device, KnownStream, Port, StreamRow,
+    address_host, display_name, engines, is_blank, name_order, orphan_ids, pick_named, ports_of,
+    routing, sends_of, stream_key, stream_name, subscriptions_of, Device, KnownStream, Port,
+    Routing, StreamRow, MAX_STREAM_CHANNEL,
 };
 
 /// What drives an engine's outputs: a sound device's jacks, or a virtual card's channels that
@@ -459,10 +460,17 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
     // engine knows it.
     let mut heard_keys: BTreeSet<&str> = BTreeSet::new();
     if let Some(listen) = &o.listen {
-        for s in &listen.heard {
+        // Anyone on the network may announce any channel count: a stream of more than can be
+        // received is left out.
+        for s in listen
+            .heard
+            .iter()
+            .filter(|s| s.channels <= MAX_STREAM_CHANNEL)
+        {
             hear(&mut r.streams, s);
             heard_keys.insert(s.id.as_str());
         }
+        fold_named(&mut r, &list, &heard_keys);
         for ear in [Ear::Left, Ear::Right] {
             if let Some((key, channel)) = listen.current(ear) {
                 play(&mut r.streams, key, channel);
@@ -570,7 +578,11 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         device_at(&mut built, &mut at_key, || host_device(host));
     }
     let mut named: BTreeMap<&str, usize> = BTreeMap::new();
-    for s in r.streams.iter().filter(|s| !s.missing) {
+    for s in r
+        .streams
+        .iter()
+        .filter(|s| !s.missing || heard_keys.contains(s.key.as_str()))
+    {
         *named.entry(s.name.as_str()).or_default() += 1;
     }
     for s in &r.streams {
@@ -609,7 +621,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             .unwrap_or_default();
         // On no network at all: no engine sees it and the phone does not hear it.
         let missing = s.missing && !heard_keys.contains(s.key.as_str());
-        let shared = !s.missing && named.get(s.name.as_str()).copied().unwrap_or(0) > 1;
+        let shared = !missing && named.get(s.name.as_str()).copied().unwrap_or(0) > 1;
         let mut facts = Vec::new();
         if let Some(c) = s.channels {
             facts.push(format!("{c} ch"));
@@ -825,21 +837,52 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
     }
 }
 
-/// Lists a stream the phone hears. A stream an engine reports stays as the engine says it; one
-/// only a subscription names takes the channels and format heard.
+/// Lists a stream the phone hears. A stream an engine reports stays as the engine says it.
 fn hear(streams: &mut Vec<KnownStream>, s: &StreamRow) {
-    let at = match streams.iter().position(|k| k.key == s.id) {
-        Some(i) if !streams[i].missing => return,
-        Some(i) => i,
-        None => {
-            play(streams, &s.id, 0);
-            streams.len() - 1
-        }
-    };
+    if streams.iter().any(|k| k.key == s.id) {
+        return;
+    }
+    play(streams, &s.id, 0);
+    let at = streams.len() - 1;
     streams[at].channels = (s.channels != 0).then_some(s.channels);
     // The format whole ("L24 48 kHz"): the rate is left unsaid, so the row's detail reads as
     // an engine's stream does.
     streams[at].encoding = s.format.clone();
+}
+
+/// A subscription to a name no engine reports is listed by the name alone, with no address.
+/// Where the phone hears streams of that name, it is drawn on one of them instead, picked as
+/// [`routing`] picks, and the listing by name goes. (`Routing::routes`, not drawn from here,
+/// is left as it is.)
+fn fold_named(r: &mut Routing, list: &[&Device], heard: &BTreeSet<&str>) {
+    let mut folded: BTreeSet<String> = BTreeSet::new();
+    for (i, p) in list.iter().enumerate() {
+        for sub in subscriptions_of(p) {
+            let alone = stream_key(&sub.name, "");
+            if r.matched.get(&(i, sub.id)).is_none_or(|(k, _)| *k != alone) {
+                continue;
+            }
+            let named: Vec<usize> = (0..r.streams.len())
+                .filter(|&at| {
+                    let s = &r.streams[at];
+                    s.name == sub.name && s.key != alone && heard.contains(s.key.as_str())
+                })
+                .collect();
+            if named.is_empty() {
+                continue;
+            }
+            let (at, count) = pick_named(&r.streams, named, &sub.destination);
+            for (ch, port) in &sub.map {
+                if super::is_output(port) {
+                    r.streams[at].used = r.streams[at].used.max(*ch);
+                }
+            }
+            r.matched
+                .insert((i, sub.id), (r.streams[at].key.clone(), count));
+            folded.insert(alone);
+        }
+    }
+    r.streams.retain(|s| !folded.contains(&s.key));
 }
 
 /// Gives the stream `key` a channel `channel` to play, adding it as not seen if no engine
