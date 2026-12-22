@@ -601,6 +601,11 @@ table {
   overflow: hidden;
 }
 
+/* The clip would cut a focus ring drawn outside: it is drawn inside. */
+.matrix .h-loc th :focus-visible {
+  outline-offset: -2px;
+}
+
 .matrix .h-loc th > .fold {
   display: flex;
   width: 0;

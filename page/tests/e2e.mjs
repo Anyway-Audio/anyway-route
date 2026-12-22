@@ -733,18 +733,48 @@ async function main() {
   ok(place.rowFolded.rows === 1 && place.rowFolded.loc === 1 && place.rowFolded.squares.ok && place.back, `a location folded in the rows is one row of summaries, and unfolds (${JSON.stringify(place.rowFolded)})`);
 
   // 7c. A long location name (120 two-byte characters and a place) is cut, whole in its title,
-  // and widens nothing: the cells stay square. (Set in the DOM: no engine here serves SetDeviceRole.)
-  const longName = await browser.evaluate(`(() => {
-    const m = document.getElementById('matrix');
-    const long = '\u00e9'.repeat(120) + ' / Rack B';
-    for (const e of m.querySelectorAll('tr.h-loc th > .fold .fold-name, tr.loc th.rh .fold-name')) e.textContent = long;
-    const widths = [...m.querySelectorAll('th.ch')].map((t) => Math.round(t.getBoundingClientRect().width));
-    const cut = [...m.querySelectorAll('tr.h-loc th > .fold .fold-name, tr.loc th.rh .fold-name')].map((e) => e.scrollWidth > e.clientWidth && getComputedStyle(e).textOverflow === 'ellipsis');
-    const squares = ${SQUARES};
-    const titles = [...m.querySelectorAll('tr.h-loc th:not(.corner), tr.loc th.rh')].map((t) => t.title);
-    return { cut, squares, titles, same: new Set(widths).size === 1 };
+  // and widens nothing: the cells stay square. Engine A's, set over AES70 (SetDeviceRole).
+  const LONG_7C = "\u00e9".repeat(120) + " / Rack B";
+  const LONG_7C_TOP = "\u00e9".repeat(120);
+  await ca.setRole(LONG_7C);
+  const longName = await until("Engine A's long location in the matrix", () =>
+    browser.evaluate(`(() => {
+      const m = document.getElementById('matrix');
+      const heads = [...m.querySelectorAll('tr.h-loc th:not(.corner), tr.loc th.rh')].filter((t) => t.title.startsWith(${JSON.stringify(LONG_7C_TOP)}));
+      if (heads.length < 2) return null;
+      const widths = [...m.querySelectorAll('th.ch')].map((t) => Math.round(t.getBoundingClientRect().width));
+      const cut = heads.map((t) => t.querySelector('.fold-name')).map((e) => Boolean(e) && e.scrollWidth > e.clientWidth && getComputedStyle(e).textOverflow === 'ellipsis');
+      const squares = ${SQUARES};
+      const titles = heads.map((t) => t.title);
+      return { cut, squares, titles, same: new Set(widths).size === 1 };
+    })()`),
+  );
+  ok(longName && longName.cut.length === 2 && longName.cut.every(Boolean) && longName.squares.ok && longName.same && longName.titles.every((t) => t !== ''), `a long location name is cut with an ellipsis, has its title, and widens nothing (${JSON.stringify(longName)})`);
+  // A location's fold button, focused from the keyboard (Tab from a stand-in button put just
+  // before it, so that the focus is drawn: :focus-visible): its ring is drawn inside the
+  // clipped heading (-2px).
+  await browser.evaluate(`(() => {
+    const b = [...document.querySelectorAll('#matrix tr.h-loc th > .fold')].find((x) => x.closest('th').title.startsWith(${JSON.stringify(LONG_7C_TOP)}));
+    if (!b) return;
+    const before = document.createElement('button');
+    before.id = 'e2e-before';
+    b.before(before);
+    before.focus();
   })()`);
-  ok(longName.cut.length === 2 && longName.cut.every(Boolean) && longName.squares.ok && longName.same && longName.titles.every((t) => t !== ''), `a long location name is cut with an ellipsis, has its title, and widens nothing (${JSON.stringify(longName)})`);
+  await key(browser, "Tab", "Tab", 9);
+  const locRing = await browser.evaluate(`(() => {
+    document.getElementById('e2e-before')?.remove();
+    const b = document.activeElement;
+    if (!b || !b.matches('#matrix tr.h-loc th > .fold')) return null;
+    return { visible: b.matches(':focus-visible'), offset: getComputedStyle(b).outlineOffset };
+  })()`);
+  if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-location-focus.png`));
+  ok(locRing && locRing.visible && locRing.offset === "-2px", `a focused location fold button's ring is drawn inside its heading (${JSON.stringify(locRing)})`);
+  await browser.evaluate(`document.activeElement && document.activeElement.blur()`);
+  await ca.setRole("");
+  await until("Engine A's location cleared", () =>
+    browser.evaluate(`![...document.querySelectorAll('#matrix tr.h-loc th, #matrix tr.loc th.rh')].some((x) => x.title.startsWith(${JSON.stringify(LONG_7C_TOP)}))`),
+  );
   await browser.evaluate(`document.querySelector('#matrix tr.loc button.fold').click(); document.querySelector('#matrix tr.loc button.fold').click();`);
 
   // 7d. Locked, a crosspoint opens its trace and changes nothing; Unlocked it patches (steps 1 to 4).
@@ -1420,10 +1450,11 @@ async function signalTree(browser) {
   // An alert about a receive opens its trace: TB's alert (Tree desk gone silent), its text
   // clicked in the Alerts tab, shows the Matrix tab with the trace on TB's receive.
   await browser.evaluate(`location.hash = '#alerts'`);
-  // A focused alert link keeps the focus across the redraws (every 5 s).
+  // A focused alert link keeps the focus across the redraws (every 5 s): TB's no-sound alert,
+  // which stands while TA's send is off (a resync alert may end and come again meanwhile).
   await until("TB's alert link, focused", () =>
     browser.evaluate(`(() => {
-      const li = [...document.querySelectorAll('#alerts li')].find((l) => (l.querySelector('.who')?.textContent ?? '').startsWith('Engine TB · '));
+      const li = [...document.querySelectorAll('#alerts li')].find((l) => (l.querySelector('.who')?.textContent ?? '').startsWith('Engine TB · ') && !/resync/.test(l.querySelector('a.ctx')?.textContent ?? ''));
       const a = li && li.querySelector('a.ctx');
       if (!a) return null;
       a.focus();
@@ -1433,8 +1464,8 @@ async function signalTree(browser) {
     30000,
   );
   await new Promise((r) => setTimeout(r, 6000));
-  const alertKept = await browser.evaluate(`(() => { const a = document.activeElement; return a && a.matches('#alerts a.ctx') && a.isConnected && a.textContent === window.__focused.textContent; })()`);
-  ok(alertKept, `a focused alert link keeps the focus across redraws (${alertKept})`);
+  const alertKept = await browser.evaluate(`(() => { const a = document.activeElement; const f = window.__focused; return { kept: Boolean(a && a.matches('#alerts a.ctx') && a.dataset.alert === f.dataset.alert), same: a === f, active: a ? a.tagName + '.' + a.className + ' ' + (a.textContent || '').slice(0, 60) : null, was: f.textContent.slice(0, 60) }; })()`);
+  ok(alertKept.kept, `a focused alert link keeps the focus across redraws (${JSON.stringify(alertKept)})`);
   // The same for a clock's name link in the Clocks tab.
   await browser.evaluate(`location.hash = '#clocks'`);
   const clockName = await until("a clock's name link, focused", () =>

@@ -1283,6 +1283,10 @@ test("a device's missing members are said, not taken for an empty list", () => {
   const old = { key: "o", reachable: true, isAnyway: true, identity: { name: "Old" }, unsupported: ["alerts", "health", "events"] };
   const now = { key: "n", reachable: true, isAnyway: true, identity: { name: "New" }, alerts: [], events: [], unsupported: [] };
   assert.deepEqual(notReported([old, now], "alerts"), ["Old"]);
+  // A live Peer keeps them as a Set.
+  const live = { ...old, unsupported: new Set(["alerts", "events"]) };
+  assert.deepEqual(notReported([live, now], "alerts"), ["Old"]);
+  assert.deepEqual(notReported([live, now], "health"), []);
   assert.equal(listNote(0, [], "No alerts.", "Alerts"), "No alerts.");
   assert.equal(listNote(2, [], "No alerts.", "Alerts"), "");
   assert.equal(listNote(0, ["Old"], "No alerts.", "Alerts"), "Alerts not reported by Old.");

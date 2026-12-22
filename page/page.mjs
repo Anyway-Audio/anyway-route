@@ -701,7 +701,7 @@ export function memberMissing(error) {
 /** The reachable devices that answered they do not have member `key`, by name. */
 export function notReported(peers, key) {
   return peers
-    .filter((p) => p.reachable && Array.isArray(p.unsupported) && p.unsupported.includes(key))
+    .filter((p) => p.reachable && unsupportedOf(p, key))
     .map(engineName)
     .sort(nameOrder);
 }
@@ -3075,7 +3075,8 @@ function start() {
   const media = (q) => (typeof window.matchMedia === "function" ? window.matchMedia(q) : { matches: false });
   const phoneQ = media(PHONE);
   const narrowQ = media(NARROW);
-  const screenNow = () => (phoneQ.matches ? "phone" : narrowQ.matches ? "narrow" : "desktop");
+  // The width rule is screenOf's; the queries only say when to ask it again.
+  const screenNow = () => screenOf(window.innerWidth);
   let screen = screenNow();
   let standing = 0;
   let tabsShape = "";
@@ -4218,11 +4219,17 @@ function start() {
       alertsSig = sig;
       const active = document.activeElement;
       const at = active && active.dataset && active.dataset.alert ? { alert: active.dataset.alert, list: active.dataset.list } : null;
+      const lists = { standing: ui.alerts, resolved: ui.alertsResolved, acknowledged: ui.alertsAckedList };
+      const place = at ? [...lists[at.list].querySelectorAll("a[data-alert]")].indexOf(active) : -1;
       ui.alerts.replaceChildren(...s.standing.map((a) => alertItem(a, false, "standing")));
       ui.alertsResolved.replaceChildren(...s.resolved.map((a) => alertItem(a, true, "resolved")));
       ui.alertsAckedList.replaceChildren(...s.acknowledged.map((a) => alertItem(a, false, "acknowledged")));
-      const back = at && byData(ui.views.alerts, "a[data-alert]", at);
-      if (back) back.focus();
+      if (at) {
+        // The same alert where it is listed now; one gone, the link in its place in its list.
+        const links = [...lists[at.list].querySelectorAll("a[data-alert]")];
+        const back = byData(ui.views.alerts, "a[data-alert]", at) ?? byData(ui.views.alerts, "a[data-alert]", { alert: at.alert }) ?? links[Math.min(place, links.length - 1)];
+        if (back) back.focus();
+      }
     }
     const any = s.standing.length + s.resolved.length + s.acknowledged.length > 0;
     // A note (an engine that does not report alerts) is said whatever is listed.
