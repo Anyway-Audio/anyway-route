@@ -915,6 +915,12 @@ mod is05 {
             ]
         );
         Validator::new("is-05-v1.1.2").check("constraints-schema.json", &c);
+        // A sender's destination_ip is a multicast group a send may use, not any value.
+        assert!(
+            c[0]["destination_ip"]["pattern"].is_string(),
+            "{}",
+            c[0]["destination_ip"]
+        );
     }
 
     #[test]
@@ -1344,7 +1350,8 @@ mod is05 {
         );
         assert_eq!(s, 200, "{body}");
         assert!(
-            t0.elapsed() < std::time::Duration::from_millis(100),
+            // Waiting for the send to open would take the whole open timeout.
+            t0.elapsed() < connection::REOPEN_WAIT,
             "{:?}",
             t0.elapsed()
         );
