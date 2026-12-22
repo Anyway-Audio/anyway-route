@@ -370,6 +370,22 @@ export class RouteView {
         wasm.__wbg_routeview_free(ptr, 0);
     }
     /**
+     * Every engine's alerts, fail first, then newest (`[AlertItem]`).
+     * @returns {string}
+     */
+    alerts() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.routeview_alerts(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
      * @param {string} folds
      * @returns {string}
      */
@@ -418,6 +434,25 @@ export class RouteView {
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
             wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+        }
+    }
+    /**
+     * Engine `id` opened (`DevicePage`), or `null` for a device that is no engine.
+     * @param {string} id
+     * @returns {string}
+     */
+    devicePage(id) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ptr0 = passStringToWasm0(id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.routeview_devicePage(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
         }
     }
     /**

@@ -414,9 +414,9 @@ fn members_read_as_serdes_derive_read_them() {
     );
     assert_eq!(
         err(peer::device(
-            "[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21]"
+            "[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27]"
         )),
-        "invalid length 21, expected fewer elements in array"
+        "invalid length 27, expected fewer elements in array"
     );
     assert_eq!(
         peer::map("[[1]]").unwrap_err(),
@@ -536,4 +536,253 @@ fn locations_and_the_lock_answer_from_peers_and_screens() {
     let v = route::RouteView::build("[]", "{}").unwrap();
     assert_eq!(v.crossing_json("locked", "a", "b"), "null");
     assert!(v.crossing_json("bad", "a", "b").contains("error"));
+}
+
+#[test]
+fn alerts_and_a_device_page_from_json() {
+    let peers = r#"[{"id":"ws://192.0.2.10:65001/","reachable":true,"engine":true,"name":"Amp rack",
+        "identity":{"model":"Anyway Route engine","version":"0.1.0"},
+        "ports":[{"Owner":4096,"ID":{"Direction":2,"Index":1},"Role":"Main L"}],"endpoints":[],
+        "deviceInfo":{"aid":"0123456789abcdef0123456789abcdef","caps":0,"state":0,"uptime":250},
+        "states":[{"id":2,"fine":1,"name":"Console mix"}],
+        "alerts":[{"seq":5,"kind":3,"level":1,"id":2,"since":1766349666000,"text":"no sound"},
+                  {"seq":6,"kind":1,"level":2,"id":0,"since":1766349667000,"text":"clock"}],
+        "acknowledgedAlerts":[{"seq":5,"text":"no sound"}],
+        "access":{"role":2,"locked":false},"operational":"NormalOperation"},
+        {"id":"192.0.2.30:65000","reachable":true,"engine":false,"name":"Other"}]"#;
+    let v = route::RouteView::build(peers, "{}").unwrap();
+    let a = parse(&v.alerts_json());
+    assert_eq!(a[0]["about"], "clock", "fail first");
+    assert_eq!(a[0]["acked"], false);
+    assert_eq!(a[1]["acked"], true);
+    assert_eq!(a[1]["engineKeeps"], true);
+    assert_eq!(a[1]["key"], "ws://192.0.2.10:65001/#5");
+    assert_eq!(
+        a[1]["id"],
+        "0123456789abcdef0123456789abcdef#5#1766349666000"
+    );
+    assert_eq!(a[1]["sinceMs"], 1766349666000u64);
+    assert_eq!(a[1]["about"], "Console mix");
+    assert_eq!(a[1]["opens"]["of"]["type"], "alert");
+    assert_eq!(a[1]["opens"]["of"]["subscription"], 2);
+    let p = parse(&v.device_page_json("ws://192.0.2.10:65001/"));
+    assert_eq!(p["name"], "Amp rack");
+    assert_eq!(p["canOperate"], true);
+    assert_eq!(p["canAdminister"], false);
+    assert_eq!(p["adminWhy"], "needs admin");
+    let facts: Vec<(String, String)> = p["facts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["label"].as_str().unwrap().into(),
+                f["value"].as_str().unwrap().into(),
+            )
+        })
+        .collect();
+    let fact = |l: &str| facts.iter().find(|(k, _)| k == l).map(|(_, v)| v.as_str());
+    assert_eq!(fact("Model"), Some("Anyway Route engine"));
+    assert_eq!(fact("Uptime"), Some("4 min 10 s"));
+    assert_eq!(fact("State"), Some("Normal"));
+    assert_eq!(fact("Access"), Some("Operator"));
+    assert_eq!(p["card"], "Sound device, 0 in, 1 out");
+    assert_eq!(p["outputGroups"][0]["kind"], "Jack");
+    assert_eq!(v.device_page_json("192.0.2.30:65000"), "null");
+    assert_eq!(v.device_page_json("ws://nowhere/"), "null");
+    // An engine that does not keep its alerts (no acknowledgedAlerts): never acked here.
+    let old = route::RouteView::build(
+        r#"[{"id":"a","reachable":true,"engine":true,"alerts":[{"seq":1,"kind":1,"level":1,"id":0,"since":0,"text":"x"}],"acknowledgedAlerts":null}]"#,
+        "{}",
+    )
+    .unwrap();
+    let a = parse(&old.alerts_json());
+    assert_eq!(
+        (a[0]["engineKeeps"].clone(), a[0]["acked"].clone()),
+        (json!(false), json!(false))
+    );
+    assert!(route::RouteView::build("x", "{}").is_err());
+}
+
+#[test]
+fn a_full_snapshot_comes_through_member_by_member() {
+    // Every member set to a value other than its default: pins each hand-typed key.
+    let d = peer::device(
+        r#"{"id":"ws://192.0.2.10:65001/","reachable":true,"engine":true,"name":"Console",
+        "foundName":"Console found","role":"FOH Booth",
+        "ports":[{"Owner":4096,"ID":{"Direction":2,"Index":3},"Role":"Main L"}],
+        "endpoints":[{"IDInternal":2,"Direction":1,"UserLabel":"L","ChannelMap":[[1,{"Direction":2,"Index":3}]],
+          "AdaptationData":[97],"RedundantSetID":3}],
+        "endpointsStale":true,
+        "statuses":[[2,{"State":4,"ErrorCode":7}]],
+        "deviceInfo":{"aid":"000102030405060708090a0b0c0d0e0f","caps":131072,"state":2,"uptime":93784},
+        "states":[{"id":2,"fine":1,"flags":64,"name":"X","identity":"ident","lastHeard":1797856496000,"delay":3.5}],
+        "sendStates":[{"id":1,"fine":2,"flags":8,"name":"S","uid":"u1","destination":"239.0.0.1:5004","sent":9}],
+        "streamsSeen":[{"name":"N","origin":"o","sessionId":"11","host":"192.0.2.20","destination":"239.0.0.2:5004",
+          "channels":2,"encoding":"L24","sampleRate":48000,"packetTime":1000,"own":true}],
+        "devicesFound":[{"name":"F","wsUrl":"ws://192.0.2.30/","address":"192.0.2.30:65000",
+          "aid":"0f0e0d0c0b0a09080706050403020100","caps":65536}],
+        "alerts":[{"seq":4,"kind":3,"level":2,"id":2,"since":1500,"text":"t"}],
+        "health":{"links":[{"id":2,"grade":2}]},
+        "clock":{"domain":5,"role":2,"locked":true,"settings":{"priority1":1,"priority2":128,"neverLead":true}},
+        "deviceStates":[{"code":3,"text":"x"}],
+        "counterReads":[{"at":2000,"entries":[{"id":2,"lost":1,"late":2,"gaps":3,"resyncs":4}]}],
+        "identity":{"name":"ignored","model":"Anyway Route engine","version":"0.1.0"},
+        "access":{"role":2,"locked":true},
+        "webUrl":"http://192.0.2.10:8080/","metricsUrl":"http://192.0.2.10:9100/metrics",
+        "operational":3,
+        "acknowledgedAlerts":[{"seq":4,"text":"t"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            d.id.as_str(),
+            d.reachable,
+            d.engine,
+            d.name.as_str(),
+            d.found_name.as_str(),
+            d.role.as_deref()
+        ),
+        (
+            "ws://192.0.2.10:65001/",
+            true,
+            Some(true),
+            "Console",
+            "Console found",
+            Some("FOH Booth")
+        )
+    );
+    let port = &d.ports.as_ref().unwrap()[0];
+    assert_eq!(
+        (port.owner, port.id.index, port.role.as_str()),
+        (4096, 3, "Main L")
+    );
+    let e = &d.endpoints.as_ref().unwrap()[0];
+    assert_eq!(
+        (
+            e.id_internal,
+            e.user_label.as_str(),
+            e.redundant_set_id,
+            e.adaptation_data.as_slice(),
+            e.channel_map.0[0].1.index
+        ),
+        (2, "L", 3, &[97u8][..], 3)
+    );
+    assert!(d.endpoints_stale);
+    assert_eq!((d.statuses[0].0, d.statuses[0].1.error_code), (2, 7));
+    let i = d.info.as_ref().unwrap();
+    assert_eq!(
+        (i.aid[15], i.caps, i.state, i.uptime_s),
+        (15, 131072, 2, 93784)
+    );
+    let s = &d.states[0];
+    assert_eq!(
+        (
+            s.endpoint,
+            s.fine,
+            s.flags,
+            s.name.as_str(),
+            s.identity.as_str(),
+            s.last_heard_unix_ms,
+            s.delay_ms
+        ),
+        (2, 1, 64, "X", "ident", 1797856496000, 3.5)
+    );
+    let s = &d.send_states[0];
+    assert_eq!(
+        (
+            s.endpoint,
+            s.fine,
+            s.flags,
+            s.name.as_str(),
+            s.uid.as_str(),
+            s.destination.as_str(),
+            s.sent
+        ),
+        (1, 2, 8, "S", "u1", "239.0.0.1:5004", 9)
+    );
+    let s = &d.streams_seen[0];
+    assert_eq!(
+        (
+            s.name.as_str(),
+            s.origin.as_str(),
+            s.session_id,
+            s.host.as_str(),
+            s.destination.as_str()
+        ),
+        ("N", "o", 11, "192.0.2.20", "239.0.0.2:5004")
+    );
+    assert_eq!(
+        (
+            s.channels,
+            s.encoding.as_str(),
+            s.sample_rate,
+            s.packet_time_us,
+            s.own
+        ),
+        (2, "L24", 48000, 1000, true)
+    );
+    let f = &d.devices_found[0];
+    assert_eq!(
+        (
+            f.name.as_str(),
+            f.ws_url.as_str(),
+            f.address.as_str(),
+            f.aid[0],
+            f.caps
+        ),
+        ("F", "ws://192.0.2.30/", "192.0.2.30:65000", 15, 65536)
+    );
+    let a = &d.alerts[0];
+    assert_eq!(
+        (a.seq, a.kind, a.level, a.endpoint, a.text.as_str()),
+        (4, 3, 2, 2, "t")
+    );
+    assert_eq!((a.since.seconds, a.since.nanoseconds), (1, 500_000_000));
+    assert_eq!(d.health.as_ref().unwrap().links[0].endpoint, 2);
+    assert_eq!(d.health.as_ref().unwrap().links[0].grade, 2);
+    let c = d.clock.as_ref().unwrap();
+    assert_eq!(
+        (
+            c.clock.domain,
+            c.clock.role,
+            c.clock.locked,
+            c.priority1,
+            c.priority2,
+            c.never_lead
+        ),
+        (5, 2, true, 1, 128, true)
+    );
+    assert_eq!(
+        (d.device_states[0].code, d.device_states[0].text.as_str()),
+        (3, "x")
+    );
+    let r = &d.counter_reads[0];
+    let ce = &r.entries[0];
+    assert_eq!(
+        (r.at_ms, ce.id, ce.lost, ce.late, ce.gaps, ce.resyncs),
+        (2000, 2, 1, 2, 3, 4)
+    );
+    assert_eq!(
+        (d.model.as_str(), d.version.as_str()),
+        ("Anyway Route engine", "0.1.0")
+    );
+    let x = d.access.as_ref().unwrap();
+    assert_eq!((x.role, x.locked), (2, true));
+    assert_eq!(
+        (d.web_url.as_str(), d.metrics_url.as_str()),
+        ("http://192.0.2.10:8080/", "http://192.0.2.10:9100/metrics")
+    );
+    assert_eq!(d.operational, Some(3));
+    assert_eq!(d.acknowledged, Some(vec![(4, "t".to_string())]));
+    // The operational state by its name, as anyway-control-web may give it.
+    let n = peer::device(r#"{"id":"a","operational":"NormalOperation"}"#).unwrap();
+    assert_eq!(n.operational, Some(0));
+    let n = peer::device(r#"{"id":"a","operational":"Shutdown"}"#).unwrap();
+    assert_eq!(n.operational, Some(4));
+    let n = peer::device(r#"{"id":"a"}"#).unwrap();
+    assert_eq!(
+        (n.operational, n.access.is_none(), n.acknowledged.is_none()),
+        (None, true, true)
+    );
 }

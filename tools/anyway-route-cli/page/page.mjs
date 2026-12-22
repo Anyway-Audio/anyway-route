@@ -2449,6 +2449,14 @@ export function peerSnapshot(p) {
     clock: p.clock,
     deviceStates: p.deviceStates,
     counterReads: p.counterReads,
+    // The device page's and the alert list's (view::device_page, view::alerts).
+    identity: id ? { model: id.model ?? "", version: id.version ?? "" } : undefined,
+    access: p.access,
+    webUrl: p.webUrl,
+    metricsUrl: p.metricsUrl,
+    operational: p.operational,
+    // Only from an engine that keeps them (engineKeepsAlerts); null: this browser's book.
+    acknowledgedAlerts: engineKeepsAlerts(p) ? p.acknowledgedAlerts : null,
   };
   for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
   return out;

@@ -8,17 +8,23 @@
 //! page.mjs's readers give them (`readState`, `readSendState`, ...). A member left out, or
 //! `null`, is not read yet; a member the core does not read is left at its default. A u64 may
 //! come as a number or, past 2^53, as text.
+//!
+//! The rule here: inputs are read by hand with [`members!`] and [`record`], never with
+//! `derive(Deserialize)`, for the page module's size (the derive's code for each struct cost
+//! the module tens of kilobytes). A `members!` list names the struct's members in the struct's
+//! field order: an array is read by place in that order (the positional form).
 
 use anyway_control_device::model::{
     OcaIODirection, OcaMediaStreamEndpoint, OcaMediaStreamEndpointState,
     OcaMediaStreamEndpointStatus, OcaPort, OcaPortID,
 };
+use anyway_control_face::numbers::time_source;
 use anyway_control_face::wire::{
     AlertEntry, ClockEntry, DeviceClockEntry, DeviceInfoEntry, DeviceStateEntry, FoundDeviceEntry,
-    HealthEntry, LinkHealthEntry, SendStateEntry, StateEntry, StreamSeenEntry,
+    HealthEntry, LinkHealthEntry, SendStateEntry, StateEntry, StreamSeenEntry, WireTime,
 };
 use anyway_route_core::view::status::{CounterEntry, CounterRead};
-use anyway_route_core::view::{new_subscription, Device};
+use anyway_route_core::view::{new_subscription, Access, Device};
 use serde::de::{Error as _, Unexpected};
 use serde_json::{Error, Value};
 
@@ -312,6 +318,7 @@ struct Info {
     aid: [u8; 16],
     caps: u32,
     state: u32,
+    uptime: u64,
 }
 
 #[derive(Default)]
@@ -365,6 +372,28 @@ struct Alert {
     kind: u8,
     level: u8,
     id: u32,
+    /// When it was raised, ms since 1970 (page.mjs `readTime`); 0 when not known.
+    since: u64,
+    text: String,
+}
+
+/// The device manager's model and version (the page's `identity`; its name comes as `name`).
+#[derive(Default)]
+struct Identity {
+    model: String,
+    version: String,
+}
+
+#[derive(Default)]
+struct AccessIn {
+    role: u8,
+    locked: bool,
+}
+
+/// An alert acknowledged on the engine (`readAcknowledged`).
+#[derive(Default)]
+struct Acked {
+    seq: u64,
     text: String,
 }
 
@@ -450,6 +479,43 @@ struct Snapshot {
     clock: Option<Clock>,
     device_states: Vec<DeviceState>,
     counter_reads: Vec<CounterReadIn>,
+    identity: Identity,
+    access: Option<AccessIn>,
+    web_url: String,
+    metrics_url: String,
+    operational: Option<u8>,
+    acknowledged_alerts: Option<Vec<Acked>>,
+}
+
+/// The operational state as a number (OcaDeviceGenericState), or by its name as
+/// anyway-control-web may give it; else not read.
+fn operational(v: &Value) -> Option<u8> {
+    match v {
+        Value::String(s) => Some(match s.as_str() {
+            "NormalOperation" => 0,
+            "Initializing" => 1,
+            "Updating" => 2,
+            "Fault" => 3,
+            "Shutdown" => 4,
+            _ => return None,
+        }),
+        Value::Number(_) => opt(v, u8_),
+        _ => None,
+    }
+}
+
+/// A time in ms since 1970 as the engine's own clock says it (0: not set).
+fn wire_time(ms: u64) -> WireTime {
+    WireTime {
+        negative: false,
+        seconds: ms / 1000,
+        nanoseconds: (ms % 1000) as u32 * 1_000_000,
+        source: if ms == 0 {
+            time_source::NOT_SET
+        } else {
+            time_source::SYSTEM
+        },
+    }
 }
 
 members!(lenient PortId { "Direction" => direction: num, "Index" => index: num });
@@ -467,7 +533,12 @@ members!(lenient Endpoint {
     "RedundantSetID" => redundant_set_id: num,
 });
 members!(lenient EndpointStatus { "State" => state: num, "ErrorCode" => error_code: num });
-members!(lenient Info { "aid" => aid: aid, "caps" => caps: num, "state" => state: num });
+members!(lenient Info {
+    "aid" => aid: aid,
+    "caps" => caps: num,
+    "state" => state: num,
+    "uptime" => uptime: num,
+});
 members!(lenient State {
     "id" => id: num,
     "fine" => fine: num,
@@ -510,8 +581,12 @@ members!(lenient Alert {
     "kind" => kind: num,
     "level" => level: num,
     "id" => id: num,
+    "since" => since: num,
     "text" => text: text,
 });
+members!(lenient Identity { "model" => model: text, "version" => version: text });
+members!(lenient AccessIn { "role" => role: num, "locked" => locked: flag });
+members!(lenient Acked { "seq" => seq: num, "text" => text: text });
 members!(lenient Link { "id" => id: num, "grade" => grade: num });
 members!(lenient Health { "links" => links: |v| list(v, record::<Link>) });
 members!(lenient ClockSettings {
@@ -558,6 +633,12 @@ members!(lenient Snapshot {
     "clock" => clock: |v| opt(v, record::<Clock>),
     "deviceStates" => device_states: |v| list(v, record::<DeviceState>),
     "counterReads" => counter_reads: |v| list(v, record::<CounterReadIn>),
+    "identity" => identity: |v| any(v, record::<Identity>),
+    "access" => access: |v| opt(v, record::<AccessIn>),
+    "webUrl" => web_url: text,
+    "metricsUrl" => metrics_url: text,
+    "operational" => operational: operational,
+    "acknowledgedAlerts" => acknowledged_alerts: |v| entries(v, record::<Acked>),
 });
 
 impl Snapshot {
@@ -573,6 +654,7 @@ impl Snapshot {
                 aid: i.aid,
                 caps: i.caps,
                 state: i.state,
+                uptime_s: i.uptime,
                 ..DeviceInfoEntry::default()
             }),
             ports: self.ports.map(|v| {
@@ -666,8 +748,8 @@ impl Snapshot {
                     kind: a.kind,
                     level: a.level,
                     endpoint: a.id,
+                    since: wire_time(a.since),
                     text: a.text,
-                    ..AlertEntry::default()
                 })
                 .collect(),
             health: self.health.map(|h| HealthEntry {
@@ -709,6 +791,18 @@ impl Snapshot {
                     entries: r.entries.into_iter().map(CounterIn::model).collect(),
                 })
                 .collect(),
+            model: self.identity.model,
+            version: self.identity.version,
+            access: self.access.map(|a| Access {
+                role: a.role,
+                locked: a.locked,
+            }),
+            web_url: self.web_url,
+            metrics_url: self.metrics_url,
+            operational: self.operational,
+            acknowledged: self
+                .acknowledged_alerts
+                .map(|v| v.into_iter().map(|a| (a.seq, a.text)).collect()),
         }
     }
 }

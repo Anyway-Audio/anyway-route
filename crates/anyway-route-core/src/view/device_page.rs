@@ -1,0 +1,565 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! An engine opened: what it is, what it sends and receives, and what of it the engine lets a
+//! person change (page.mjs's `engineDetail`, its words unchanged), and the same in the app's
+//! one-line form.
+//!
+//! Its history and its clock rows are not here yet: the core's [`Device`] does not hold the
+//! history, and the clock rows (`clockRows`, `clockRankRows`, `clockHealthRows`,
+//! `clockHistoryRows`) are still the page's.
+
+use serde::Serialize;
+
+use super::alerts::{alert_list, AlertItem};
+use super::location::Location;
+use super::lock::{Target, ValueOf};
+use super::matrix::{channel_kind, normal_url, ChannelKind, Matrix};
+use super::status::{send_text, sub_status, StatusKind};
+use super::tree::channel_ranges;
+use super::{
+    display_name, is_output, name_order, pinned, ports_of, sends_of, sort_with, subscriptions_of,
+    Device, Port,
+};
+
+/// page.mjs `NONE`: a value not known.
+const NONE: &str = "—";
+
+/// One fact of the device: its label, its value as said, a link when it is one (http or https
+/// only), and whether it is red.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Fact {
+    pub label: String,
+    pub value: String,
+    pub href: Option<String>,
+    pub problem: bool,
+}
+
+/// The device's ports of one kind: "Jack" (a sound device's) or "App" (a virtual card's).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortGroup {
+    pub kind: String,
+    pub ports: Vec<Port>,
+}
+
+/// A send or a receive in one line (the app's form): its name, its words, its mark, and what a
+/// tap on it opens.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageLine {
+    pub name: String,
+    pub words: String,
+    pub mark: Option<StatusKind>,
+    pub opens: Option<Target>,
+}
+
+/// One channel of a send's pick: the input it carries, missing when the card no longer has it
+/// (kept).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InputPick {
+    pub index: u16,
+    pub missing: bool,
+}
+
+/// A send, as `engineDetail` gives it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageSend {
+    pub id: u32,
+    pub name: String,
+    pub channels: u16,
+    pub inputs: Vec<InputPick>,
+    pub destination: String,
+    pub on: bool,
+    pub words: String,
+    pub problem: bool,
+}
+
+/// A receive's second path (ST 2022-7): its endpoint, its address, and what the state's flags
+/// say of the two paths.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Path2 {
+    pub id: u32,
+    pub destination: String,
+    pub words: String,
+    pub problem: bool,
+}
+
+/// A receive (a subscription), as `engineDetail` gives it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageReceive {
+    pub id: u32,
+    pub name: String,
+    pub label: String,
+    /// "1 → Speakers L, 2 → Out 3 (missing)", or a dash.
+    pub outputs: String,
+    pub path2: Option<Path2>,
+    pub in_set: bool,
+    pub delay: String,
+    pub on: bool,
+    pub words: String,
+    pub problem: bool,
+}
+
+/// An engine opened.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevicePage {
+    pub id: String,
+    pub name: String,
+    /// Its location as read ("" for none), and as shown ("No location").
+    pub location: String,
+    pub located: String,
+    pub reachable: bool,
+    /// Reachable, and its endpoints read and not being read again.
+    pub ready: bool,
+    /// Pinned: its patch file decides.
+    pub locked: bool,
+    pub can_operate: bool,
+    pub can_administer: bool,
+    pub editable: bool,
+    /// What holds the controls back: "not reachable", "being read", "pinned", "locked",
+    /// "viewer", else "". `admin_why` also "needs admin".
+    pub why: String,
+    pub admin_why: String,
+    /// The same in a sentence (page.mjs's `WHY`), "" when nothing holds them back.
+    pub why_reason: String,
+    pub admin_why_reason: String,
+    /// It says a device-wide fault.
+    pub fault: bool,
+    pub facts: Vec<Fact>,
+    pub inputs: Vec<Port>,
+    pub outputs: Vec<Port>,
+    pub input_groups: Vec<PortGroup>,
+    pub output_groups: Vec<PortGroup>,
+    /// Its outputs and inputs are set by a person (a virtual card), not its hardware's.
+    pub settable: bool,
+    /// "Virtual card, 2 in, 4 out", "Sound device, …", or a dash while its kind is not read.
+    pub card: String,
+    pub sends: Vec<PageSend>,
+    pub receives: Vec<PageReceive>,
+    pub send_lines: Vec<PageLine>,
+    pub receive_lines: Vec<PageLine>,
+    pub alerts: Vec<AlertItem>,
+}
+
+/// Seconds as the two largest units ("1 d 2 h", "4 min 10 s"); a dash when not known
+/// (page.mjs `formatUptime`; past 2^53 the page reads a u64 as text, no number).
+pub fn format_uptime(seconds: Option<u64>) -> String {
+    let Some(mut s) = seconds.filter(|s| *s < 1 << 53) else {
+        return NONE.to_string();
+    };
+    let mut parts: Vec<String> = Vec::new();
+    for (n, word) in [(86400, "d"), (3600, "h"), (60, "min"), (1, "s")] {
+        if parts.is_empty() && s < n && n > 1 {
+            continue;
+        }
+        parts.push(format!("{} {word}", s / n));
+        s %= n;
+        if parts.len() == 2 {
+            break;
+        }
+    }
+    parts.join(" ")
+}
+
+/// A page's address as a link only when it is http: or https: (an engine says it; never
+/// script), as written the normal way (page.mjs `webHref`); `None` otherwise.
+pub fn web_href(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    (matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") && !host.is_empty())
+        .then(|| normal_url(url))
+}
+
+/// The host and port of a URL, or the text itself (page.mjs `hostOf`).
+fn host_of(url: &str) -> String {
+    let Some((_, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    authority.rsplit('@').next().unwrap_or("").to_string()
+}
+
+/// GetMyAccess's role in one word (page.mjs `ACCESS_WORDS`).
+fn access_word(role: u8) -> String {
+    match role {
+        1 => "Viewer".into(),
+        2 => "Operator".into(),
+        3 => "Admin".into(),
+        n => format!("role {n}"),
+    }
+}
+
+/// OcaDeviceGenericState in one word (page.mjs `OPERATIONAL`, `operationalWord`).
+fn operational_word(v: u8) -> String {
+    match v {
+        0 => "Normal".into(),
+        1 => "Initializing".into(),
+        2 => "Updating".into(),
+        3 => "Fault".into(),
+        4 => "Shutdown".into(),
+        n => format!("state {n}"),
+    }
+}
+
+/// Why a control is held back, in a sentence (page.mjs `engineView`'s `WHY`).
+fn why_reason(why: &str) -> String {
+    match why {
+        "not reachable" => "the page cannot reach this engine now",
+        "being read" => "this engine is being read",
+        "pinned" => "pinned: its patch file decides, and changes are refused",
+        "locked" => "locked by another controller",
+        "viewer" => "your access is viewer: changes need an operator",
+        "needs admin" => "your access is operator: this needs an admin",
+        other => other,
+    }
+    .to_string()
+}
+
+/// page.mjs `capital`: the first letter upper case (the words it is given are the core's own,
+/// ASCII: no Unicode case tables in the page module).
+fn capital(s: &str) -> String {
+    let mut out = s.to_string();
+    if let Some(f) = out.get_mut(..1) {
+        f.make_ascii_uppercase();
+    }
+    out
+}
+
+/// A number with one decimal, as JavaScript's `toFixed(1)` rounds it (half away from zero).
+fn fixed1(x: f64) -> String {
+    format!("{:.1}", (x * 10.0).round() / 10.0)
+}
+
+/// A subscription's flags about its two paths (page.mjs `PATH_FLAGS`).
+const NOT_PLAYED: u16 = 32;
+const FIRST_DOWN: u16 = 128;
+const SECOND_DOWN: u16 = 256;
+
+/// The kind's word in the app's lines and groups.
+fn kind_word(k: ChannelKind) -> &'static str {
+    match k {
+        ChannelKind::Jack => "Jack",
+        ChannelKind::App => "App",
+    }
+}
+
+fn fact(label: &str, value: impl Into<String>) -> Fact {
+    Fact {
+        label: label.into(),
+        value: value.into(),
+        href: None,
+        problem: false,
+    }
+}
+
+fn groups(kind: Option<ChannelKind>, ports: &[Port]) -> Vec<PortGroup> {
+    if ports.is_empty() {
+        return Vec::new();
+    }
+    vec![PortGroup {
+        kind: kind.map(kind_word).unwrap_or("").to_string(),
+        ports: ports.to_vec(),
+    }]
+}
+
+/// Engine `id` opened (page.mjs `engineDetail`), or `None` for a device that is no engine.
+/// What it can be asked to change follows its access (a viewer changes nothing, an operator
+/// routes, an admin also renames and sets the clock) and its patch (pinned: nothing).
+pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePage> {
+    let d = devices.iter().find(|d| d.id == id && d.is_engine())?;
+    let locked = pinned(d);
+    let ready = d.reachable && d.endpoints.is_some() && !d.endpoints_stale;
+    let role = d.access.map_or(3, |a| a.role);
+    let why = if !d.reachable {
+        "not reachable"
+    } else if !ready {
+        "being read"
+    } else if locked {
+        "pinned"
+    } else if d.access.is_some_and(|a| a.locked) {
+        "locked"
+    } else if role < 2 {
+        "viewer"
+    } else {
+        ""
+    };
+    let can_operate = why.is_empty();
+    let can_administer = can_operate && role >= 3;
+    let admin_why = if !why.is_empty() {
+        why
+    } else if role < 3 {
+        "needs admin"
+    } else {
+        ""
+    };
+    let fault = !d.device_states.is_empty();
+    // page.mjs reads "Normal" also from device states read empty; the core's device does not
+    // tell those from not read, so the operational state alone says it here.
+    let state = if fault {
+        let each: Vec<String> = d
+            .device_states
+            .iter()
+            .map(|s| {
+                if s.text.is_empty() {
+                    format!("state {}", s.code)
+                } else {
+                    s.text.clone()
+                }
+            })
+            .collect();
+        format!("Fault: {}", each.join(", "))
+    } else {
+        d.operational.map_or(NONE.to_string(), operational_word)
+    };
+    let or_none = |s: &str| {
+        if s.is_empty() {
+            NONE.to_string()
+        } else {
+            s.to_string()
+        }
+    };
+    let info = d.info.as_ref();
+    let page = match web_href(&d.web_url) {
+        _ if d.web_url.is_empty() => fact("Page", NONE),
+        href => Fact {
+            href,
+            ..fact("Page", d.web_url.clone())
+        },
+    };
+    let metrics = match web_href(&d.metrics_url) {
+        Some(href) if !d.metrics_url.is_empty() => Fact {
+            href: Some(href),
+            ..fact("Metrics", d.metrics_url.clone())
+        },
+        _ => fact("Metrics", NONE),
+    };
+    let mut facts = vec![
+        fact("Model", or_none(&d.model)),
+        fact("Version", or_none(&d.version)),
+        fact(
+            "Device ID",
+            info.filter(|i| i.aid != [0; 16])
+                .map_or(NONE.to_string(), |i| crate::ident::hex(&i.aid)),
+        ),
+        fact("Address", or_none(&host_of(&d.id))),
+        page,
+        metrics,
+        fact(
+            "Uptime",
+            info.map_or(NONE.to_string(), |i| format_uptime(Some(i.uptime_s))),
+        ),
+        Fact {
+            problem: fault,
+            ..fact("State", if d.reachable { state } else { NONE.into() })
+        },
+        fact(
+            "Access",
+            d.access.map_or(NONE.to_string(), |a| access_word(a.role)),
+        ),
+    ];
+    if locked {
+        facts.push(fact("Patch", "Pinned"));
+    }
+
+    let (outputs, inputs) = ports_of(d);
+    let has_in = |i: u16| inputs.iter().any(|p| p.index == i);
+    let out_name = |i: u16| outputs.iter().find(|p| p.index == i).map(|p| &p.name);
+    let kind = channel_kind(d);
+    let send_list = sends_of(d);
+    let sends: Vec<PageSend> = send_list
+        .iter()
+        .map(|s| PageSend {
+            id: s.id,
+            name: s.name.clone(),
+            channels: s.inputs.len() as u16,
+            inputs: s
+                .inputs
+                .iter()
+                .map(|&index| InputPick {
+                    index,
+                    missing: !has_in(index),
+                })
+                .collect(),
+            destination: or_none(&s.destination),
+            on: s.fine.is_none_or(|f| f != 0),
+            words: s.fine.map_or(NONE.to_string(), |f| capital(&send_text(f))),
+            problem: s.fine.is_some_and(|f| f > 2),
+        })
+        .collect();
+
+    let subs = subscriptions_of(d);
+    let mut receives: Vec<PageReceive> = Vec::new();
+    let mut receive_lines: Vec<PageLine> = Vec::new();
+    for s in &subs {
+        let status = sub_status(d, s);
+        let mut map: Vec<(u16, u16)> = s
+            .map
+            .iter()
+            .filter(|(_, p)| is_output(p))
+            .map(|(ch, p)| (*ch, p.index))
+            .collect();
+        sort_with(&mut map, |a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
+        let said: Vec<String> = map
+            .iter()
+            .map(|&(ch, i)| match out_name(i) {
+                Some(n) => format!("{ch} → {n}"),
+                None => format!("{ch} → Out {i} (missing)"),
+            })
+            .collect();
+        let st = d.states.iter().find(|x| x.endpoint == s.id);
+        let delay = match st {
+            Some(x) if x.delay_ms > 0.0 => format!("{} ms", fixed1(f64::from(x.delay_ms))),
+            _ => NONE.to_string(),
+        };
+        let flags = st.map_or(0, |x| x.flags);
+        let path2 = s.second.as_ref().map(|two| {
+            let words: Vec<&str> = [
+                (NOT_PLAYED, "not played"),
+                (FIRST_DOWN, "path 1 down"),
+                (SECOND_DOWN, "path 2 down"),
+            ]
+            .into_iter()
+            .filter(|(bit, _)| flags & bit != 0)
+            .map(|(_, w)| w)
+            .collect();
+            Path2 {
+                id: two.id,
+                destination: or_none(&two.destination),
+                problem: !words.is_empty(),
+                words: words.join(", "),
+            }
+        });
+        let name = display_name(&s.name);
+        let indices: Vec<u16> = map.iter().map(|&(_, i)| i).collect();
+        let line_words = if indices.is_empty() {
+            status.words.clone()
+        } else {
+            let k = kind.map_or("Out", kind_word);
+            format!("{} → {k} {}", status.words, channel_ranges(&indices))
+        };
+        receive_lines.push(PageLine {
+            name: name.clone(),
+            words: line_words,
+            mark: Some(status.kind),
+            opens: indices.iter().min().map(|&output| Target::Value {
+                of: ValueOf::Receive {
+                    device: d.id.clone(),
+                    output,
+                },
+            }),
+        });
+        receives.push(PageReceive {
+            id: s.id,
+            name,
+            label: s.label.clone(),
+            outputs: if said.is_empty() {
+                NONE.to_string()
+            } else {
+                said.join(", ")
+            },
+            path2,
+            in_set: s.set_id != 0,
+            delay,
+            on: s.on,
+            words: status.words,
+            problem: status.kind.is_problem(),
+        });
+    }
+    sort_with(&mut receive_lines, |a, b| name_order(&a.name, &b.name));
+
+    let mut send_lines: Vec<PageLine> = send_list
+        .iter()
+        .zip(&sends)
+        .map(|(s, p)| {
+            let k = kind.map_or("In", kind_word);
+            PageLine {
+                name: s.name.clone(),
+                words: format!(
+                    "{} ch · {k} {} · {}",
+                    s.inputs.len(),
+                    channel_ranges(&s.inputs),
+                    p.words
+                ),
+                mark: s.fine.map(|f| match f {
+                    0 => StatusKind::Off,
+                    1 => StatusKind::Playing,
+                    2 => StatusKind::Unknown,
+                    _ => StatusKind::NoSound,
+                }),
+                opens: (!s.inputs.is_empty()).then(|| Target::Value {
+                    of: ValueOf::Send {
+                        name: s.name.clone(),
+                        destination: s.destination.clone(),
+                        channel: 1,
+                    },
+                }),
+            }
+        })
+        .collect();
+    sort_with(&mut send_lines, |a, b| name_order(&a.name, &b.name));
+
+    // Every engine is a Receive device of the matrix, which holds its location as shown.
+    let located = m
+        .receives
+        .iter()
+        .flat_map(|l| &l.devices)
+        .find(|x| x.key == d.id)
+        .map(|x| x.located.clone())
+        .unwrap_or_else(|| Location::of(d).shown());
+    let card = match kind {
+        Some(ChannelKind::App) => {
+            format!("Virtual card, {} in, {} out", inputs.len(), outputs.len())
+        }
+        Some(ChannelKind::Jack) => {
+            format!("Sound device, {} in, {} out", inputs.len(), outputs.len())
+        }
+        None => NONE.to_string(),
+    };
+    Some(DevicePage {
+        id: d.id.clone(),
+        name: d.shown_name(),
+        location: d.role.clone().unwrap_or_default(),
+        located,
+        reachable: d.reachable,
+        ready,
+        locked,
+        can_operate,
+        can_administer,
+        editable: can_operate,
+        why: why.to_string(),
+        admin_why: admin_why.to_string(),
+        why_reason: if why.is_empty() {
+            String::new()
+        } else {
+            why_reason(why)
+        },
+        admin_why_reason: if admin_why.is_empty() {
+            String::new()
+        } else {
+            why_reason(admin_why)
+        },
+        fault,
+        facts,
+        input_groups: groups(kind, &inputs),
+        output_groups: groups(kind, &outputs),
+        settable: kind == Some(ChannelKind::App),
+        card,
+        inputs,
+        outputs,
+        sends,
+        receives,
+        send_lines,
+        receive_lines,
+        alerts: alert_list(std::slice::from_ref(d)),
+    })
+}
+
+#[cfg(test)]
+mod tests;

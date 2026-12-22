@@ -32,11 +32,47 @@ test("a peer's snapshot is what the core reads of it, a member not there left ou
     name: "Amp",
     ports: null,
     counterReads: [{ at: 2000, entries: [] }],
+    identity: { model: "Amp", version: "" },
+    acknowledgedAlerts: null,
   });
   assert.equal(peerSnapshot({ key: "k", isAnyway: true, identity: { name: "", model: "Amp" } }).name, "");
   // The core reads the snapshot as the page wrote it.
   const d = JSON.parse(glue.portsOf(JSON.stringify(peerSnapshot({ key: "k", reachable: true, isAnyway: true, ports: [] }))));
   assert.deepEqual(d, { outputs: [], inputs: [] });
+});
+
+test("the core lists the alerts and opens a device page from the page's snapshots", () => {
+  const p = {
+    key: "ws://192.0.2.10:65001/",
+    reachable: true,
+    isAnyway: true,
+    identity: { name: "Amp rack", model: "Anyway Route engine", version: "0.1.0" },
+    deviceInfo: { aid: "0123456789abcdef0123456789abcdef", caps: 0, state: 0, uptime: 250 },
+    ports: [],
+    endpoints: [],
+    alerts: [{ seq: 5, kind: 3, level: 1, id: 0, since: 1000, text: "clock" }],
+    acknowledgedAlerts: [{ seq: 5, text: "clock" }],
+    unsupported: [],
+    access: { role: 1, kind: 2, name: "", locked: false },
+    webUrl: "http://192.0.2.10:8080/",
+    operational: "NormalOperation",
+  };
+  const v = new glue.RouteView(JSON.stringify([peerSnapshot(p)]), "{}");
+  const [a] = JSON.parse(v.alerts());
+  assert.equal(a.acked, true);
+  assert.equal(a.id, "0123456789abcdef0123456789abcdef#5#1000");
+  const d = JSON.parse(v.devicePage(p.key));
+  assert.equal(d.why, "viewer");
+  assert.deepEqual(
+    d.facts.filter((f) => ["Version", "Uptime", "State", "Access", "Page"].includes(f.label)).map((f) => f.value),
+    ["0.1.0", "http://192.0.2.10:8080/", "4 min 10 s", "Normal", "Viewer"],
+  );
+  assert.equal(v.devicePage("ws://elsewhere/"), "null");
+  // An engine that does not keep its alerts: the book's, never acked by the engine.
+  const old = new glue.RouteView(JSON.stringify([peerSnapshot({ ...p, unsupported: ["acknowledgedAlerts"] })]), "{}");
+  assert.equal(JSON.parse(old.alerts())[0].engineKeeps, false);
+  v.free();
+  old.free();
 });
 
 test("the core answers the lock's default, and the location the user typed", () => {

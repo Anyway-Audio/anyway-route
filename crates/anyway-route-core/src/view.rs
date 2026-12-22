@@ -29,6 +29,8 @@ use anyway_control_face::wire::{
     SendStateEntry, StateEntry, StreamSeenEntry,
 };
 
+pub mod alerts;
+pub mod device_page;
 pub mod fold;
 pub mod listen;
 pub mod location;
@@ -247,6 +249,32 @@ pub struct Device {
     /// The receivers' counts as read, oldest first: the newest read at or before the dropout
     /// window's start and every later one ([`status::take_read`] keeps it so).
     pub counter_reads: Vec<status::CounterRead>,
+    /// Its model and version as its device manager says them (the page's `identity.model`,
+    /// `identity.version`); "" when not read.
+    pub model: String,
+    pub version: String,
+    /// What this controller may do on it (AnywayDevice GetMyAccess). `None`: not read, or not
+    /// served; the page then gives full access.
+    pub access: Option<Access>,
+    /// Its own page and its metrics (AnywayEngine's WebURL and MetricsURL); "" when it says
+    /// none, or has not been read.
+    pub web_url: String,
+    pub metrics_url: String,
+    /// Its device manager's operational state (OcaDeviceGenericState, GetOperationalState:
+    /// 0 Normal, 1 Initializing, 2 Updating, 3 Fault, 4 Shutdown). `None`: not read.
+    pub operational: Option<u8>,
+    /// The alerts acknowledged on the engine, `(seq, text)` (AnywayEngine class version 2,
+    /// GetAcknowledgedAlerts). `None`: the engine does not keep them (version 1, or not read),
+    /// and the controller keeps its own book.
+    pub acknowledged: Option<Vec<(u64, String)>>,
+}
+
+/// What this controller may do on a device (AnywayDevice GetMyAccess): its role (1 viewer, 2
+/// operator, 3 admin) and whether another controller has locked the device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Access {
+    pub role: u8,
+    pub locked: bool,
 }
 
 impl Device {

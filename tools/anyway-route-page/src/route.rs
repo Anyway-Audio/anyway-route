@@ -742,11 +742,7 @@ peer::members!(strict MatrixOptions {
 peer::members!(strict TreeOptions {
     "problemsOnly" => problems_only: peer::boolean,
     "fromHere" => from_here: |v| peer::option(v, peer::string),
-    "folds" => folds: |v| {
-        let mut folds = BTreeSet::new();
-        folds.extend(peer::seq(v, peer::string)?);
-        Ok(folds)
-    },
+    "folds" => folds: |v| Ok(set(peer::seq(v, peer::string)?)),
 });
 
 peer::members!(strict TraceViewOptions {
@@ -762,6 +758,13 @@ pub(crate) fn mode_of(mode: &str) -> Result<lock::Mode, String> {
             "unknown variant `{mode}`, expected `locked` or `unlocked`"
         )),
     }
+}
+
+/// Keys as a set (`BTreeSet` built by `extend`, not `collect`: the page module is smaller).
+fn set(keys: Vec<String>) -> BTreeSet<String> {
+    let mut f = BTreeSet::new();
+    f.extend(keys);
+    f
 }
 
 fn keys(json: &str) -> Result<Vec<String>, String> {
@@ -793,17 +796,14 @@ impl RouteView {
 
     pub(crate) fn rows_json(&self, folds: &str) -> String {
         self.on(|m| {
-            let mut f = BTreeSet::new();
-            f.extend(keys(folds)?);
-            serde_json::to_value(fold::drawn_rows(m, &f)).map_err(|e| e.to_string())
+            serde_json::to_value(fold::drawn_rows(m, &set(keys(folds)?))).map_err(|e| e.to_string())
         })
     }
 
     pub(crate) fn columns_json(&self, folds: &str) -> String {
         self.on(|m| {
-            let mut f = BTreeSet::new();
-            f.extend(keys(folds)?);
-            serde_json::to_value(fold::drawn_columns(m, &f)).map_err(|e| e.to_string())
+            serde_json::to_value(fold::drawn_columns(m, &set(keys(folds)?)))
+                .map_err(|e| e.to_string())
         })
     }
 
@@ -841,6 +841,19 @@ impl RouteView {
         self.on(|m| {
             let mode = mode_of(mode)?;
             serde_json::to_value(lock::crossing(m, &self.devices, mode, row, col))
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    pub(crate) fn alerts_json(&self) -> String {
+        self.on(|_| {
+            serde_json::to_value(view::alerts::alert_list(&self.devices)).map_err(|e| e.to_string())
+        })
+    }
+
+    pub(crate) fn device_page_json(&self, id: &str) -> String {
+        self.on(|m| {
+            serde_json::to_value(view::device_page::device_page(m, &self.devices, id))
                 .map_err(|e| e.to_string())
         })
     }
@@ -922,5 +935,16 @@ impl RouteView {
     /// `mode`: "locked" or "unlocked".
     pub fn tap(&self, mode: &str, target: &str) -> String {
         self.tap_json(mode, target)
+    }
+
+    /// Every engine's alerts, fail first, then newest (`[AlertItem]`).
+    pub fn alerts(&self) -> String {
+        self.alerts_json()
+    }
+
+    /// Engine `id` opened (`DevicePage`), or `null` for a device that is no engine.
+    #[wasm_bindgen(js_name = devicePage)]
+    pub fn device_page(&self, id: &str) -> String {
+        self.device_page_json(id)
     }
 }
