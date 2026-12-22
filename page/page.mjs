@@ -558,14 +558,20 @@ export function acknowledgeParams(seq, text) {
   return out;
 }
 
-/** Whether engine snapshot `p` keeps its alerts' acknowledgements itself (AnywayEngine version 2). */
-export function engineKeepsAlerts(p) {
-  return Boolean(p) && Array.isArray(p.acknowledgedAlerts) && !(p.unsupported ?? []).includes("acknowledgedAlerts");
+/** Whether `p` (a Peer, whose `unsupported` is a Set, or its snapshot, an array) answered member `key` as missing. */
+function unsupportedOf(p, key) {
+  const u = p.unsupported;
+  return u instanceof Set ? u.has(key) : Array.isArray(u) && u.includes(key);
 }
 
-/** Whether engine snapshot `p` keeps its events' cutoff itself (AnywayEngine version 2). */
+/** Whether engine `p` (a Peer or its snapshot) keeps its alerts' acknowledgements itself (AnywayEngine version 2). */
+export function engineKeepsAlerts(p) {
+  return Boolean(p) && Array.isArray(p.acknowledgedAlerts) && !unsupportedOf(p, "acknowledgedAlerts");
+}
+
+/** Whether engine `p` (a Peer or its snapshot) keeps its events' cutoff itself (AnywayEngine version 2). */
 export function engineKeepsEvents(p) {
-  return Boolean(p) && Boolean(p.eventsCleared) && !(p.unsupported ?? []).includes("eventsCleared");
+  return Boolean(p) && Boolean(p.eventsCleared) && !unsupportedOf(p, "eventsCleared");
 }
 
 /** An answer's bytes read by `read`. */

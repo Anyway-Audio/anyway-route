@@ -75,6 +75,16 @@ test("the core lists the alerts and opens a device page from the page's snapshot
   old.free();
 });
 
+test("a live Peer's snapshot reads its unsupported members from a Set, as a snapshot's from an array", () => {
+  // A Peer keeps `unsupported` as a Set (Peer.snapshot() gives an array): both forms decide alike.
+  const live = (unsupported) => ({ key: "k", reachable: true, isAnyway: true, acknowledgedAlerts: [{ seq: 1, text: "x" }], unsupported });
+  assert.deepEqual(peerSnapshot(live(new Set(["clock"]))).acknowledgedAlerts, [{ seq: 1, text: "x" }]);
+  assert.equal(peerSnapshot(live(new Set(["acknowledgedAlerts"]))).acknowledgedAlerts, null);
+  assert.deepEqual(peerSnapshot(live(["clock"])).acknowledgedAlerts, [{ seq: 1, text: "x" }]);
+  assert.equal(peerSnapshot(live(["acknowledgedAlerts"])).acknowledgedAlerts, null);
+  assert.equal(peerSnapshot(live(undefined)).acknowledgedAlerts.length, 1);
+});
+
 test("the core answers the lock's default, and the location the user typed", () => {
   assert.equal(glue.lockDefault("phone"), "locked");
   assert.equal(glue.lockDefault("desktop"), "unlocked");
