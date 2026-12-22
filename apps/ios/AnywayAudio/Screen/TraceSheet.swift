@@ -95,17 +95,31 @@ struct TraceSheet: View {
         .frame(minHeight: Style.cell)
     }
 
-    /// What the core says can be done about the trace, as links.
+    /// What the core says can be done about the trace: quiet small-capitals text buttons, as
+    /// the desktop's trace draws its tools, each 44 pt to hit.
     private func toolRow(_ tools: [Said]) -> some View {
         let buttons = ForEach(Array(tools.enumerated()), id: \.offset) { _, tool in
-            pieceView(Piece(words: tool.words, said: tool), problem: false)
-                .frame(minHeight: Style.cell)
+            toolButton(tool)
         }
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: Style.unit * 2) { buttons }
-            VStack(alignment: .leading, spacing: Style.unit) { buttons }
+            VStack(alignment: .leading, spacing: 0) { buttons }
         }
-        .padding(.top, Style.unit)
+        .padding(.top, Style.unit / 2)
+    }
+
+    @ViewBuilder
+    private func toolButton(_ tool: Said) -> some View {
+        let label = Text(Self.drawn(tool)).smallCaps().foregroundStyle(Style.mute)
+            .lineLimit(1)
+            .fixedSize()
+            .frame(minWidth: Style.target, minHeight: Style.target, alignment: .leading)
+            .contentShape(Rectangle())
+        if tool.opens != nil {
+            Button { model.open(tool) } label: { label }
+        } else {
+            label
+        }
     }
 
     static func toolWords(_ trace: TraceView) -> [String] {

@@ -154,9 +154,10 @@ struct DevicePageView: View {
         .padding(.vertical, Style.unit / 2)
     }
 
-    /// A text to type over a 1 pt line while it can be edited, else plain text.
+    /// A text to type over a 1 pt line while it can be edited, else plain text. `dark`: the line
+    /// is dark whether or not the field has the focus (what is offered under it hangs from it).
     @ViewBuilder
-    private func field(_ field: PageField, _ label: String) -> some View {
+    private func field(_ field: PageField, _ label: String, dark: Bool = false) -> some View {
         // Locked, the row is read as one: its label (or number), then the text.
         if state.editable {
             TextField("", text: Binding(get: { state.text(field) }, set: { state.type(field, $0) }))
@@ -173,7 +174,7 @@ struct DevicePageView: View {
                 .contentShape(Rectangle())
                 .onTapGesture { focus = field }
                 .overlay(alignment: .bottom) {
-                    Rectangle().fill(focus == field ? Color.primary : Style.lineColor)
+                    Rectangle().fill(dark || focus == field ? Color.primary : Style.lineColor)
                         .frame(height: Style.line)
                         .padding(.bottom, Style.unit / 2)
                 }
@@ -187,10 +188,11 @@ struct DevicePageView: View {
     /// The Location field, what is offered for what is typed, and the near-duplicate question.
     private var location: some View {
         VStack(alignment: .leading, spacing: 0) {
-            field(.location, "Location")
             let offers = state.suggestions
+            // What is offered, or the question, hangs from the field's own line, drawn dark: one
+            // line, as the mockup draws it.
+            field(.location, "Location", dark: !offers.isEmpty || state.question != nil)
             if !offers.isEmpty {
-                Rectangle().fill(Color.primary).frame(height: Style.line)
                 ForEach(Array(offers.enumerated()), id: \.offset) { _, offer in
                     Button {
                         state.take(offer)
@@ -218,7 +220,6 @@ struct DevicePageView: View {
 
     private func ask(_ question: Question) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Rectangle().fill(Color.primary).frame(height: Style.line)
             Text(question.ask).pageText(weight: .bold).padding(.top, Style.unit)
             Text(question.why).font(.system(size: noteSize)).foregroundStyle(Style.mute)
             answer(question.take, Color.primary) { state.take() }
