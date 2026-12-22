@@ -2489,7 +2489,7 @@ const MEMBERS = Object.freeze({
  * called after anything this peer knows changes.
  */
 export class Peer {
-  constructor({ url, glue, WebSocketImpl, now, onChange, served = false, foundName = "" }) {
+  constructor({ url, glue, WebSocketImpl, now, onChange, served = false, foundName = "", roleMs = ROLE_MS }) {
     this.key = normalUrl(url);
     this.url = url;
     this.served = served;
@@ -2510,6 +2510,10 @@ export class Peer {
     // when it has none to give), "" when it says none. `roleRead`: it has answered (or refused).
     this.role = null;
     this.roleRead = false;
+    // How long the role may take to come; past it, it is not read (no location).
+    this.roleMs = roleMs;
+    this.roleTimer = null;
+    this.roleAsk = null;
     // The objects found by role: the transport object, AnywayDevice, AnywayEngine (null: none).
     this.streams = null;
     this.device = null;
@@ -2575,6 +2579,7 @@ export class Peer {
     this.closedForGood = true;
     clearTimeout(this.timer);
     clearInterval(this.clockTimer);
+    clearTimeout(this.roleTimer);
     try {
       this.engine.close(this.now());
     } catch {
@@ -2845,22 +2850,42 @@ export class Peer {
 
   /** The device manager's DeviceRole (GetDeviceRole), into `role`. */
   readRole() {
+    // Asked again on each connection (a reconnect may be to another device).
+    clearTimeout(this.roleTimer);
+    this.roleTimer = null;
+    this.roleRead = false;
     if (!this.reachable || this.unsupported.has("role")) {
       this.roleRead = true;
       return;
     }
+    // This asking: an answer to an earlier one (before a reconnect) is not this one's.
+    const ask = {};
+    this.roleAsk = ask;
+    const asked = () => this.roleAsk === ask;
+    const done = () => {
+      this.roleAsk = null;
+      clearTimeout(this.roleTimer);
+      this.roleTimer = null;
+      this.roleRead = true;
+      if (!this.closedForGood) this.onChange(this);
+    };
+    // A device that takes the socket but never answers: past the deadline, no location (and a
+    // device that is no Anyway device is closed, Network.changed).
+    this.roleTimer = setTimeout(() => {
+      if (asked()) done();
+    }, this.roleMs);
     this.callOn(DEVICE_MANAGER, "GetDeviceRole", []).then(
       (c) => {
+        if (!asked()) return;
         const v = (c.outputs ?? [])[0];
         this.role = typeof v === "string" ? v : null;
-        this.roleRead = true;
-        if (!this.closedForGood) this.onChange(this);
+        done();
       },
       (err) => {
+        if (!asked()) return;
         if (memberMissing(err && err.message)) this.unsupported.add("role");
         // Refused or not answered: no location.
-        this.roleRead = true;
-        if (!this.closedForGood) this.onChange(this);
+        done();
       },
     );
   }
@@ -3257,6 +3282,8 @@ export class Peer {
 
 /** How long a plan waits, after its calls, for the endpoints they changed to be raised. */
 const SETTLE_MS = 1500;
+// How long a device has to say its role (GetDeviceRole) before it is taken to have none.
+const ROLE_MS = 5000;
 const STILL_WAITING = "still waiting for the engine to say what it did; tap again";
 
 /**
@@ -3267,8 +3294,9 @@ const STILL_WAITING = "still waiting for the engine to say what it did; tap agai
  * hosts (localEngineUrl) are opened, besides the engine that served the page.
  */
 export class Network {
-  constructor({ homeUrl, extraUrls = [], ignoredUrls = [], glue, WebSocketImpl, now, onChange, settleMs = SETTLE_MS }) {
+  constructor({ homeUrl, extraUrls = [], ignoredUrls = [], glue, WebSocketImpl, now, onChange, settleMs = SETTLE_MS, roleMs = ROLE_MS }) {
     this.settleMs = settleMs;
+    this.roleMs = roleMs;
     this.glue = glue;
     this.WebSocketImpl = WebSocketImpl;
     this.now = now;
@@ -3304,6 +3332,7 @@ export class Network {
       now: this.now,
       served,
       foundName,
+      roleMs: this.roleMs,
       onChange: (p) => this.changed(p),
     });
     this.peers.set(key, peer);

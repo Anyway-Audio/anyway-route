@@ -951,3 +951,40 @@ test("a device that is no Anyway device is placed by the role it reports, then c
   assert.equal(refusing.closedForGood, true);
   for (const p of net.peers.values()) p.close();
 });
+
+test("a device that is no Anyway device and never says its role is closed after the role's deadline, with no location", async () => {
+  const saved = FakeEngine.roles;
+  FakeEngine.roles = { [STREAMS_ROLE]: STREAMS };
+  let net, other, fake;
+  try {
+    ({ net } = liveNetwork({ roleMs: 20 }));
+    net.add("ws://127.0.0.11:65001/", false, "");
+    other = net.peer("ws://127.0.0.11:65001/");
+    fake = FakeEngine.last;
+    fake.push({ type: "state", state: "live" });
+    other.drive();
+  } finally {
+    FakeEngine.roles = saved;
+  }
+  assert.ok(fake.calls.find((c) => c.method === "GetDeviceRole"));
+  assert.equal(other.closedForGood, false);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(other.roleRead, true);
+  assert.equal(other.role, null);
+  assert.equal(other.closedForGood, true, "closed at the deadline");
+  for (const p of net.peers.values()) p.close();
+});
+
+test("a reconnect asks for the role again: it is not read until the new answer", () => {
+  const { peer, fake } = livePeer();
+  const ask = fake.calls.filter((c) => c.method === "GetDeviceRole").at(-1);
+  fake.push({ type: "answer", request: ask.id, ok: true, outputs: ["Stage"] });
+  peer.drive();
+  return new Promise((r) => setTimeout(r, 0)).then(() => {
+    assert.equal(peer.roleRead, true);
+    fake.push({ type: "state", state: "connecting" }, { type: "state", state: "live" });
+    peer.drive();
+    assert.equal(peer.roleRead, false);
+    peer.close();
+  });
+});
