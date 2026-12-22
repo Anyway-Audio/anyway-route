@@ -234,6 +234,63 @@ struct ScreenModelTests {
         #expect(f.model.traced == nil && f.model.trace == nil)
     }
 
+    @Test func listenTraceHasTheMeasuredLabelsInOrder() async throws {
+        let f = Fixture()
+        f.listen.setEar(.left, ListenSource(stream: "239.0.0.1:5004|Stage 1-8", channel: 8))
+        await f.idle()
+        f.model.tap(row: f.row(8), col: f.left)
+        await f.idle()
+        f.listen.refreshReport()
+        let trace = try #require(f.model.trace)
+        #expect(TraceSheet.ear(of: trace, from: f.model.traced) == .left)
+        let report = try #require(f.listen.report?.left)
+        #expect(TraceSheet.measuredLabels(report: report) == [
+            "State", "Delay", "Margin", "Received", "Lost", "Late", "Duplicated", "Reordered", "Jitter",
+            "Dropouts", "Longest", "Rate", "Underruns", "Resyncs",
+        ])
+        let values = TraceSheet.measured(report.stats).map(\.value)
+        #expect(values[0] == "receiving" && values[1] == "92 ms" && values[2] == "31 ms")
+        #expect(values[8] == "0.4 ms" && values[11] == "\u{2212}3.2 ppm")
+    }
+
+    @Test func onlyATraceEndingAtListenHasAnEar() async throws {
+        let f = Fixture()
+        let data = f.model.whole
+        let left = try #require(data.trace(.listen(ear: .left)))
+        let right = try #require(data.trace(.listen(ear: .right)))
+        #expect(TraceSheet.ear(of: left, from: .listen(ear: .left)) == .left)
+        // Not opened from an ear: the core's last step still names it.
+        #expect(TraceSheet.ear(of: right, from: nil) == .right)
+        let receive = try #require(data.trace(.receive(device: "amp", output: 1)))
+        #expect(TraceSheet.ear(of: receive, from: .receive(device: "amp", output: 1)) == nil)
+    }
+
+    @Test func aTraceLinesWordsBreakOnlyAtSpaces() {
+        let link = Target.deviceName(device: "amp")
+        let words = TraceSheet.words([
+            Said(words: "clock ", opens: nil, atMs: nil), Said(words: "Rack B", opens: link, atMs: nil),
+            Said(words: ", then", opens: nil, atMs: nil),
+        ])
+        // A link is one word, so that its underline is one line.
+        #expect(words.map { $0.map(\.words) } == [["clock"], ["Rack B", ","], ["then"]])
+        #expect(words[1][0].said.opens == link && words[1][1].said.opens == nil)
+    }
+
+    @Test func aTimeIsDrawnOnTheDayClock() throws {
+        let utc = try #require(TimeZone(identifier: "UTC"))
+        #expect(TraceSheet.clockTime(ms: 14 * 3_600_000 + 5 * 60_000 + 9_000, timeZone: utc) == "14:05:09")
+    }
+
+    @Test func aDeviceOpenedFromTheTraceClosesTheSheet() async {
+        let f = Fixture()
+        f.model.tap(row: f.row(8), col: f.left)
+        await f.idle()
+        f.model.open(Said(words: "Amp", opens: .deviceName(device: "amp"), atMs: nil))
+        await f.idle()
+        #expect(f.model.devicePath == ["amp"])
+        #expect(f.model.traced == nil && f.model.trace == nil)
+    }
+
     @Test func theTracedCellIsTheOneThatOpenedTheTraceShown() async {
         let f = Fixture()
         let (row, left) = (f.row(8), f.left)

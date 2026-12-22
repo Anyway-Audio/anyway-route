@@ -29,6 +29,10 @@ struct AnywayAudioApp: App {
         let screen = ScreenModel(core: core, listen: listen, changes: changes)
         // Screenshots and hand checks: `-open-device <id>`.
         if let id = UserDefaults.standard.string(forKey: "open-device") { screen.openDevice(id) }
+        // And `-open-trace left` or `right`: that ear's trace.
+        if let ear = UserDefaults.standard.string(forKey: "open-trace").flatMap(Ear.init(rawValue:)) {
+            screen.showTrace(.listen(ear: ear))
+        }
         _screen = State(initialValue: screen)
         browser = Browser(core: core)
         browser.start()
@@ -36,7 +40,7 @@ struct AnywayAudioApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView(screen: screen, devices: devices)
+            RootView(screen: screen, devices: devices, listen: listen)
                 // An engine's code opened from the system camera (anyway://engine?...).
                 // Offered only: the screen asks before it connects.
                 .onOpenURL { url in devices.offer(code: url.absoluteString) }

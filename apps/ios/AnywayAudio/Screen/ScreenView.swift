@@ -8,6 +8,9 @@ import SwiftUI
 struct ScreenView: View {
     @Bindable var model: ScreenModel
     let devices: DevicesModel
+    let listen: ListenModel
+    /// The screen's height within its safe area: the trace's sheet starts 208 pt down.
+    @State private var height: CGFloat = 0
     @State private var adding = false
     @State private var scanning = false
     @State private var connecting = false
@@ -27,6 +30,14 @@ struct ScreenView: View {
             .navigationDestination(for: String.self) { id in
                 DeviceDetailView(model: devices, id: id)
             }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        .sheet(item: traced) { _ in
+            TraceSheet(model: model, listen: listen)
+                .presentationDetents([.height(max(height - 208, 208)), .large])
+                .presentationDragIndicator(.hidden)
+                .presentationCornerRadius(0)
+                .presentationBackground(Style.background)
         }
         .sheet(isPresented: $model.alertsShown) { AlertsSheet(model: model) }
         .sheet(isPresented: $scanning) { ScanCodeView(model: devices) }
@@ -50,6 +61,10 @@ struct ScreenView: View {
             try? await Task.sleep(for: .seconds(4))
             devices.searchIfNothingReachable()
         }
+    }
+
+    private var traced: Binding<TraceShown?> {
+        Binding(get: { model.traced.map { TraceShown(from: $0) } }, set: { if $0 == nil { model.closeTrace() } })
     }
 
     /// One row; at large text two, and at the largest a word a line, so that none leaves the

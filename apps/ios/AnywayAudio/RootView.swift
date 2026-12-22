@@ -6,9 +6,10 @@ import SwiftUI
 struct RootView: View {
     let screen: ScreenModel
     let devices: DevicesModel
+    let listen: ListenModel
 
     var body: some View {
-        ScreenView(model: screen, devices: devices)
+        ScreenView(model: screen, devices: devices, listen: listen)
             .tint(.primary)
     }
 }

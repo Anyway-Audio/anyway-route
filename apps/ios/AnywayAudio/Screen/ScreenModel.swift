@@ -149,6 +149,13 @@ final class ScreenModel {
         callout = nil
     }
 
+    /// A trace put up directly (screenshots and hand checks); no cell is its own.
+    func showTrace(_ from: TraceFrom) {
+        traced = from
+        tracedCell = nil
+        trace = whole.trace(from)
+    }
+
     /// A link in a trace or the tree.
     func open(_ said: Said) {
         if let target = said.opens { act(target) }
@@ -218,6 +225,8 @@ final class ScreenModel {
             traced = from
             tracedCell = if case .cell(let row, let col) = target { (row, col) } else { nil }
         case .device(let device, _), .clock(let device), .alert(let device, _):
+            // The page is pushed under the trace's sheet: the sheet goes.
+            closeTrace()
             openDevice(device)
         case .unknown:
             break
