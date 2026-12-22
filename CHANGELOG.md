@@ -9,6 +9,37 @@ listed at its end.
 
 ## Unreleased
 
+### Added
+
+- **PTP counters and alerts a user can see** (SMPTE ER 1009 5.4 to 5.9, 5.12): /metrics gains
+  the follower's Delay_Reqs sent and Delay_Resps missing, the Syncs and Announces from the
+  master followed with the intervals it states, the measured Sync rate against the stated one
+  (`anyway_route_ptp_master_sync_rate_ratio`), the PTP management messages received and how
+  each was taken, and a held step (see `docs/metrics.md`). New alert 20, **PTP excess
+  traffic** (warn): Syncs from the master at more than 1.5 times its stated rate over 10 s, or
+  management messages refused for their rate. Only a stated interval of -7 to 4 is judged
+  (127 is none stated; other values are suspect), and a change of master or of its interval
+  starts the window again.
+- **`--ptp-max-step <MS>`**, an opt-in step guard, off by default: a step of the leader's
+  time beyond it, while the leader stays the same, is held, not followed; the engine keeps
+  its old time and raises alert 21, **step held** (fail), until the step is accepted. The
+  guard is on every clock the engine runs, and each domain holding a step has its own alert
+  (`anyway_route_ptp_step_held_seconds{domain}`). With `--ptp never` it says it has no
+  effect. The
+  AES70 way to accept it comes with the next Anyway Control release; until then a restart of
+  the engine follows it.
+
+### Fixed
+
+- A master contested for a long time no longer fills the 256-event log: Anyway Stream says it
+  again each minute, and a repeat its standing alert already says only holds the alert again.
+- A path delay that wanders (some Wi-Fi) no longer fills the event log: while the "path delay
+  jumped" alert stands, a change is held in it (newest, count, lowest and highest) and logged
+  only when it moves more than 1 ms beyond every delay already logged.
+- The "leader stepped" alert said only the newest step, so a 200 ms step followed within its
+  10 minutes by a 1.5 ms relock read "by 1.5 ms": it now says the largest step, how many and
+  the last.
+
 ## 0.1.0-beta.2 (2026-12-21)
 
 Fixes since 0.1.0-beta.1, the first of them for anyone who runs `--card virtual` on a Linux
