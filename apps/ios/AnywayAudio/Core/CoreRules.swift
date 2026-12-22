@@ -40,6 +40,7 @@ enum CoreRules {
         case .mediaReset: .mediaReset
         case .background: .background
         case .foreground: .foreground
+        case .picked: .picked
         }
         let s = AnywayRouteMobile.listenStep(life: rustLife, event: rustEvent)
         let action: ListenStep.Action = switch s.action {

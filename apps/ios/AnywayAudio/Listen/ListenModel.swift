@@ -28,6 +28,9 @@ final class ListenModel {
     /// What played when an interruption paused it, to play again if the system says to resume.
     private(set) var paused: ListenPatch?
     private var ticker: Task<Void, Never>?
+    /// Events posted off the main thread, carried out by one main-actor task in the order posted.
+    private let offMain: AsyncStream<ListenEvent>.Continuation
+    private var offMainReader: Task<Void, Never>?
 
     init(
         core: RouteCore, changes: CoreChanges? = nil,
@@ -36,20 +39,32 @@ final class ListenModel {
     ) {
         self.core = core
         self.session = session
+        let (events, offMain) = AsyncStream.makeStream(of: ListenEvent.self)
+        self.offMain = offMain
         changes?.add { [weak self] in self?.refreshStreams() }
         refreshStreams()
+        offMainReader = Task { [weak self] in
+            for await event in events {
+                self?.heard(event)
+            }
+        }
         for name in ListenEvent.names {
-            // No queue: the block runs where the notification is posted (the system may post
-            // from another thread), and hops to the main actor from there.
-            observers.append(notifications.addObserver(forName: name, object: nil, queue: nil) { [weak self] note in
+            // No queue: the block runs where the notification is posted. On the main thread it
+            // is carried out at once; from another thread (the system may post there) it goes
+            // through one stream that the main actor reads, so events keep their order.
+            observers.append(notifications.addObserver(forName: name, object: nil, queue: nil) { [weak self, offMain] note in
                 guard let event = ListenEvent(note) else { return }
                 if Thread.isMainThread {
                     MainActor.assumeIsolated { self?.heard(event) }
                 } else {
-                    Task { @MainActor in self?.heard(event) }
+                    offMain.yield(event)
                 }
             })
         }
+    }
+
+    deinit {
+        offMain.finish()
     }
 
     /// Where the listening is, for the core's rule.
@@ -187,8 +202,8 @@ final class ListenModel {
     private var holding = false
 
     private func want(_ w: Want) {
-        // A pick or a stop replaces a pause.
-        paused = nil
+        // A pick or a stop replaces a pause (the core's rule).
+        if CoreRules.listenStep(life, .picked).action == .forget { paused = nil }
         switch w {
         case .listen(let c):
             current = c

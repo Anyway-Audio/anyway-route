@@ -140,7 +140,7 @@ struct AudioSessionTests {
         ended(resume: true)
         await m.untilIdle()
         #expect(m.current == nil)
-        #expect(m.lastProblem == "paused: output changed")
+        #expect(m.lastProblem == "stopped: output changed")
     }
 
     /// A tap while paused plays what is tapped, and a resume after it changes nothing.
@@ -197,6 +197,29 @@ struct AudioSessionTests {
         #expect(!core.calls.contains("stop"))
     }
 
+    /// Notifications posted off the main thread are carried out in the order posted.
+    @Test(.timeLimit(.minutes(1))) func eventsFromAnotherThreadKeepTheirOrder() async throws {
+        let m = model()
+        m.listen(stage(m), channel: 1)
+        await m.untilIdle()
+        let center = self.center
+        await Task.detached {
+            center.post(
+                name: AVAudioSession.interruptionNotification, object: nil,
+                userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue])
+            center.post(
+                name: AVAudioSession.interruptionNotification, object: nil,
+                userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
+                           AVAudioSessionInterruptionOptionKey: AVAudioSession.InterruptionOptions.shouldResume.rawValue])
+        }.value
+        while core.calls.filter({ $0.hasPrefix("setListen") }).count < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await m.untilIdle()
+        #expect(m.life == .playing)
+        #expect(m.lastProblem == nil)
+    }
+
     /// The app's Info.plist asks for the audio background mode.
     @Test func theAppMayPlayInTheBackground() {
         let modes = Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String]
@@ -223,7 +246,7 @@ struct AudioSessionTests {
             userInfo: [AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue])
         await m.untilIdle()
         #expect(m.current == nil)
-        #expect(m.lastProblem == "paused: output changed")
+        #expect(m.lastProblem == "stopped: output changed")
     }
 
     @Test func otherRouteChangesKeepListening() async {

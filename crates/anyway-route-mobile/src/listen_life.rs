@@ -37,6 +37,8 @@ pub enum ListenEvent {
     Background,
     /// The app came back to the foreground.
     Foreground,
+    /// The person picked what plays (a tap) or stopped it.
+    Picked,
 }
 
 /// What the app does.
@@ -66,7 +68,7 @@ pub struct ListenStep {
 /// The status line's words.
 pub const PAUSED_INTERRUPTED: &str = "paused: interrupted";
 pub const PAUSED_NOT_RESUMED: &str = "paused: interrupted; tap to listen again";
-pub const PAUSED_OUTPUT_GONE: &str = "paused: output changed";
+pub const STOPPED_OUTPUT_GONE: &str = "stopped: output changed";
 pub const STOPPED_AUDIO_RESTARTED: &str = "stopped: the phone's audio restarted";
 
 /// What `event` does to listening that is `life`.
@@ -90,10 +92,12 @@ pub fn listen_step(life: ListenLife, event: ListenEvent) -> ListenStep {
             },
         ) => (Forget, Some(PAUSED_NOT_RESUMED)),
         // Never played on to the speaker, nor resumed there.
-        (Playing, OutputGone) => (Stop, Some(PAUSED_OUTPUT_GONE)),
-        (Paused, OutputGone) => (Forget, Some(PAUSED_OUTPUT_GONE)),
+        (Playing, OutputGone) => (Stop, Some(STOPPED_OUTPUT_GONE)),
+        (Paused, OutputGone) => (Forget, Some(STOPPED_OUTPUT_GONE)),
         (Playing, MediaReset) => (Stop, Some(STOPPED_AUDIO_RESTARTED)),
         (Paused, MediaReset) => (Forget, Some(STOPPED_AUDIO_RESTARTED)),
+        // What the person picks replaces the pause: it is never resumed after.
+        (Paused, Picked) => (Forget, None),
         _ => (Nothing, None),
     };
     ListenStep {
@@ -167,14 +171,22 @@ mod tests {
     fn the_output_gone_stops_and_is_not_resumed() {
         assert_eq!(
             listen_step(Playing, OutputGone),
-            step(Stop, Some("paused: output changed"), false)
+            step(Stop, Some("stopped: output changed"), false)
         );
         // Paused by a call meanwhile: the pause is forgotten, so a resume never plays to the
         // speaker.
         assert_eq!(
             listen_step(Paused, OutputGone),
-            step(Forget, Some("paused: output changed"), false)
+            step(Forget, Some("stopped: output changed"), false)
         );
+    }
+
+    /// A pick (a tap, a stop) while paused replaces the pause: it is never resumed after.
+    #[test]
+    fn a_pick_forgets_a_pause() {
+        assert_eq!(listen_step(Paused, Picked), step(Forget, None, false));
+        assert_eq!(listen_step(Playing, Picked), step(Nothing, None, false));
+        assert_eq!(listen_step(Idle, Picked), step(Nothing, None, false));
     }
 
     #[test]

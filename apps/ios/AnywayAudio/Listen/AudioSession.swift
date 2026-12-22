@@ -44,6 +44,8 @@ enum ListenEvent: Equatable, Sendable {
     case mediaReset
     case background
     case foreground
+    /// The person picked what plays (a tap) or stopped it (not a notification).
+    case picked
 
     /// The notifications listening watches.
     static let names: [Notification.Name] = [
