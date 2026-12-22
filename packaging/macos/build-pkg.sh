@@ -60,6 +60,9 @@ done
 
 driver=${DRIVER:-}
 cp "$here/scripts/"* "$scripts/"
+# Run as root by the postinstall from the package's own scripts (Installer's root-owned copy),
+# never from /usr/local, which a user may be able to write.
+install -m 0755 "$here/restart-core-audio.sh" "$scripts/"
 set -- --root "$root" --scripts "$scripts" --identifier audio.anyway.route.pkg \
   --version "$version" --install-location / --ownership recommended
 if [ -n "$driver" ]; then
@@ -81,7 +84,7 @@ if [ -n "$driver" ]; then
   mv -f "$template.new" "$template"
   chmod 0644 "$template"
   args=$(plutil -extract ProgramArguments json -o - "$template")
-  [ "$args" = '["PROGRAM_PATH","run","--card","virtual"]' ] ||
+  [ "$args" = '["PROGRAM_PATH","run","--card","virtual","--wait-for-ports"]' ] ||
     { echo "the agent's template runs $args, not run --card virtual" >&2; exit 1; }
   # Installed where it is, never "relocated" to a copy of the bundle found elsewhere.
   # And always: a driver of the same version number already there (one built by hand, of

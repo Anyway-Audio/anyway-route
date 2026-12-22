@@ -1,4 +1,11 @@
 # The Anyway Stream commit the Anyway Card driver in the macOS package is built from: the
 # release whose anyway-card-bridge Cargo.lock pins (release.yml checks the two agree, and that
 # the tag still names this commit). Change both together when the bridge moves.
-v0.1.0-beta.7 1833e6d469a90b601290dd51bd5ae53531c787fb
+#
+# DRAFT ONLY, replaced by a release before merge: "git" and a commit of Anyway Stream's branch
+# fix/card-access (the card's memory for the console user's engine only, layout 3), the commit
+# Cargo.toml's [patch.crates-io] takes anyway-card and anyway-card-layout from. release.yml
+# checks Cargo.lock names the same commit, builds the driver from it on a pull request or a run
+# by hand, and refuses it for a tag. Before merge: back to "v<release> <commit>" of the Stream
+# release that carries this change, with [patch.crates-io] removed.
+git 28a2d4c23672804dc54cf1ad3304100b39bfb628

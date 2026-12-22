@@ -42,6 +42,8 @@ mod dnssd;
 mod firewall;
 mod heads;
 mod interface;
+#[cfg(target_os = "macos")]
+mod log_cap;
 mod metrics;
 mod nmos;
 mod page;
@@ -87,6 +89,12 @@ enum Command {
     Run(Box<Run>),
     /// Lists the output and input devices
     Devices,
+    /// Says which Anyway Card driver Core Audio runs now (its version, as the driver gives it)
+    /// and whether it is the one this program is built for. Exit status 0: it is; 1: it is
+    /// another; 2: it could not be read (not installed, or Core Audio did not answer within
+    /// 3 s). The package's installer runs it after it restarts Core Audio.
+    #[cfg(target_os = "macos")]
+    CardVersion,
     /// Prints the link a phone pairs with, and its QR code, for the Anyway app to scan: the
     /// engine's name and the addresses its AES70 listener is reached at (the routing page shows
     /// the same code)
@@ -332,6 +340,12 @@ struct Run {
     /// --discovery)
     #[arg(long)]
     no_announce: bool,
+    /// When a port the engine cannot go without (its AES70 port, or the web or WebSocket port
+    /// asked for) is in use by another program, wait for it, saying so once, rather than end.
+    /// For a supervisor that starts the program again whenever it ends (launchd's agent has it):
+    /// another user's Anyway Route on the same Mac then does not make it start again in a loop
+    #[arg(long)]
+    wait_for_ports: bool,
     /// How streams are looked for. `all`: SAP announcements, and RAVENNA sessions over multicast
     /// DNS. `sap`: SAP announcements only, and nothing on multicast DNS at all (UDP 5353 is
     /// never opened): no RAVENNA sessions found, no sends listed the RAVENNA way, no DNS-SD
@@ -1089,6 +1103,39 @@ fn with_pairing(
         svg.as_bytes(),
     ));
     Some((Box::leak(all.into_boxed_slice()), link))
+}
+
+/// `anyway-route card-version`: the driver's version, read on a thread of its own so that a
+/// Core Audio that does not answer (restarting) cannot hold the installer up.
+#[cfg(target_os = "macos")]
+fn card_version() -> ExitCode {
+    use anyway_route::mac_card::{driver, Driver, LAYOUT};
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("anyway-card-version".into())
+        .spawn(move || {
+            let _ = tx.send(driver());
+        });
+    match rx.recv_timeout(Duration::from_secs(3)) {
+        Ok(Driver::Serves(words)) => {
+            println!(
+                "Anyway Card driver: {words}: the one this program is built for (layout {LAYOUT})"
+            );
+            ExitCode::SUCCESS
+        }
+        Ok(Driver::Other(words)) => {
+            println!("Anyway Card driver: {words}: not the one this program is built for (layout {LAYOUT}): {}", anyway_route::mac_card::driver_advice(&words));
+            ExitCode::from(1)
+        }
+        Ok(Driver::Unread(why)) => {
+            println!("Anyway Card driver: not read: {why}");
+            ExitCode::from(2)
+        }
+        Err(_) => {
+            println!("Anyway Card driver: not read: Core Audio did not answer within 3 s");
+            ExitCode::from(2)
+        }
+    }
 }
 
 fn devices() -> ExitCode {
@@ -2062,6 +2109,10 @@ enum Ended {
     /// The named interface's address changed to this: the engine is started again on it. In
     /// read-only mode, with the patch it held, which no file keeps.
     Readdressed(Ipv4Addr, Option<Box<Patch>>),
+    /// This user left the Mac's screen (macOS, on the Anyway Card, --wait-for-ports): the engine
+    /// stopped, and the next waits for this user to be back before it binds anything. In
+    /// read-only mode, with the patch it held.
+    Away(Option<Box<Patch>>),
 }
 
 /// What carries from one engine's run to the next, within one program.
@@ -2184,16 +2235,34 @@ fn run(mut run: Run) -> Result<(), String> {
     }
     let mut address = None;
     let mut carried = None;
+    let agent = as_the_agent(&run, std::env::var("XPC_SERVICE_NAME").ok().as_deref());
     loop {
-        let at = match address.take() {
-            Some(a) => a,
-            None => match wait_for_address(&run.interface, run.wait_interface, &program)? {
-                Some(a) => a,
-                None => return Ok(()),
+        // On the Anyway Card under launchd: the network and the card are the screen's user's,
+        // so an engine whose user is not at the screen waits before it binds anything; the
+        // address is read after that wait, so a change meanwhile is seen.
+        let at = match start_address(
+            address.take(),
+            &mut || {
+                !follows_console(&run, &program.storage.patch, agent)
+                    || wait_for_console(
+                        &at_screen,
+                        &nobody_at_screen,
+                        &program.stop,
+                        &mut std::io::stderr(),
+                        &|| program.watchdog.rest(),
+                    )
             },
+            &mut || wait_for_address(&run.interface, run.wait_interface, &program),
+        )? {
+            Some(a) => a,
+            None => return Ok(()),
         };
         match session(&run, &mut program, at, carried.take())? {
             Ended::Stopped => return Ok(()),
+            Ended::Away(patch) => {
+                address = resume_address(&run.interface, at);
+                carried = patch.map(|p| *p);
+            }
             Ended::Readdressed(to, patch) => {
                 if let Some(name) = program.rechosen.take() {
                     run.interface = InterfaceArg::Name(name);
@@ -2480,6 +2549,224 @@ fn lock_node_id(r: &nmos::Running) -> String {
         .to_string()
 }
 
+/// How long this user is away from the Mac's screen before the engine leaves the network.
+const LEAVE_AFTER_MS: u64 = 2_000;
+
+/// Whether the engine should leave the network for the user at the Mac's screen.
+#[derive(Default)]
+struct ConsoleWatch {
+    away_since: Option<u64>,
+}
+
+impl ConsoleWatch {
+    /// A look at `now_ms`: true once this user has been away for LEAVE_AFTER_MS.
+    fn look(&mut self, now_ms: u64, at_screen: Option<bool>) -> bool {
+        if at_screen != Some(false) {
+            self.away_since = None;
+            return false;
+        }
+        let since = *self.away_since.get_or_insert(now_ms);
+        now_ms.saturating_sub(since) >= LEAVE_AFTER_MS
+    }
+}
+
+/// The launchd label of the package's agent (dist/launchd/audio.anyway.route.plist).
+const AGENT_LABEL: &str = "audio.anyway.route";
+
+/// Whether this run is the package's agent: asked to wait for ports, or run by launchd as
+/// the agent's job (launchd sets XPC_SERVICE_NAME to the job's label), so that an agent an
+/// older package wrote, without --wait-for-ports, behaves the same.
+fn as_the_agent(run: &Run, job: Option<&str>) -> bool {
+    run.wait_for_ports || job == Some(AGENT_LABEL)
+}
+
+/// The address the next engine starts on: first the wait for the screen (`wait_screen`, false
+/// when a stop was asked), then the address carried over, else one read (`read`) after the
+/// wait. None: stopped.
+fn start_address(
+    address: Option<Ipv4Addr>,
+    wait_screen: &mut dyn FnMut() -> bool,
+    read: &mut dyn FnMut() -> Result<Option<Ipv4Addr>, String>,
+) -> Result<Option<Ipv4Addr>, String> {
+    if !wait_screen() {
+        return Ok(None);
+    }
+    match address {
+        Some(a) => Ok(Some(a)),
+        None => read(),
+    }
+}
+
+/// Where the engine starts again after a wait for this user to be back at the screen: a named
+/// interface is read again (the address may have changed meanwhile); an address given stays.
+fn resume_address(interface: &InterfaceArg, at: Ipv4Addr) -> Option<Ipv4Addr> {
+    match interface {
+        InterfaceArg::Address(_) => Some(at),
+        InterfaceArg::Name(_) | InterfaceArg::Auto => None,
+    }
+}
+
+/// Who is at the Mac's screen, when it is not this user: nobody (the login window), or
+/// another user.
+fn away_from_screen(nobody: bool) -> &'static str {
+    if nobody {
+        "nobody is at the Mac's screen"
+    } else {
+        "another user is at the Mac's screen"
+    }
+}
+
+/// Whether nobody is at the Mac's screen (the login window: the console is root's).
+fn nobody_at_screen() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        anyway_route::mac_card::nobody_at_screen()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+/// Waits while another user (or nobody) is at the Mac's screen. False when a stop is asked
+/// meanwhile.
+fn wait_for_console(
+    at_screen: &dyn Fn() -> Option<bool>,
+    nobody: &dyn Fn() -> bool,
+    stop: &AtomicBool,
+    err: &mut dyn std::io::Write,
+    resting: &dyn Fn(),
+) -> bool {
+    let mut said = false;
+    while at_screen() == Some(false) {
+        if !said {
+            resting();
+            let _ = writeln!(
+                err,
+                "{}: this Anyway Route waits, without the network and without the Anyway Card, until this user is at the screen again",
+                away_from_screen(nobody())
+            );
+            said = true;
+        }
+        if stop.load(Ordering::SeqCst) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    if said {
+        let _ = writeln!(err, "this user is at the Mac's screen again: starting");
+    }
+    true
+}
+
+/// Whether this run follows the Mac's screen: on macOS, as the package's agent
+/// ([`as_the_agent`]), on the Anyway Card (asked for, or the patch's).
+fn follows_console(run: &Run, patch: &Path, agent: bool) -> bool {
+    cfg!(target_os = "macos")
+        && agent
+        && run.card.map_or(stored_card(patch), CardArg::kind) == Some(CardKind::Virtual)
+}
+
+/// Whether this program's user is at the Mac's screen (macOS; None elsewhere).
+fn at_screen() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        anyway_route::mac_card::at_screen()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// The first and the longest wait between two looks at a port the engine needs that another
+/// program holds.
+const PORT_WAIT: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(30));
+
+/// The ports on `address` the engine cannot go without: its AES70 port, and the web and
+/// WebSocket ports when they were asked for (one not asked for that is taken is done without,
+/// as `bind_and_report` does).
+fn needed_ports(run: &Run, address: Ipv4Addr) -> Vec<SocketAddr> {
+    let mut ports = vec![SocketAddr::from((address, run.port))];
+    ports.extend(
+        run.web_port()
+            .filter(|_| !run.web_is_default())
+            .map(|p| SocketAddr::from((address, p))),
+    );
+    ports.extend(run.ws_port.map(|p| SocketAddr::from((address, p))));
+    ports
+}
+
+/// The first of `ports` that another program holds now (a bind says it is in use). Port 0
+/// is never held.
+fn taken_port(ports: &[SocketAddr]) -> Option<SocketAddr> {
+    ports.iter().copied().filter(|a| a.port() != 0).find(|a| {
+        matches!(std::net::TcpListener::bind(a), Err(e) if e.kind() == std::io::ErrorKind::AddrInUse)
+    })
+}
+
+/// The wait after `wait`: twice it, to the longest.
+fn next_port_wait(wait: Duration) -> Duration {
+    (wait * 2).min(PORT_WAIT.1)
+}
+
+/// Waits while another program holds a port the engine needs (another Anyway Route, of another
+/// user of this Mac, say), rather than ending: under launchd an engine that ended would be
+/// started again every 2 s, its start written to the log each time. Said once when the port is
+/// taken and once when it is free; looked at again after 1 s, then after waits doubling to
+/// 30 s. False when a stop is asked meanwhile.
+///
+/// `at_screen` (macOS: whether this user is at the Mac's screen) makes the next look come at
+/// once, and the waits start over, when this user comes back to the screen: the engine that
+/// held the port (another user's, now in the background) lets it go then. `resting` is told
+/// when the wait starts (the watchdog judges nothing meanwhile).
+fn wait_for_ports(
+    ports: &[SocketAddr],
+    stop: &AtomicBool,
+    err: &mut dyn std::io::Write,
+    at_screen: &dyn Fn() -> Option<bool>,
+    resting: &dyn Fn(),
+) -> bool {
+    let mut wait = PORT_WAIT.0;
+    let mut said = None;
+    let mut seen = at_screen();
+    while let Some(at) = taken_port(ports) {
+        if said.is_none() {
+            resting();
+        }
+        if said != Some(at) {
+            let _ = writeln!(
+                err,
+                "port {} of {} is in use by another program (another Anyway Route, perhaps of another user of this Mac): waiting for it, and looking again every {} s at most",
+                at.port(),
+                at.ip(),
+                PORT_WAIT.1.as_secs()
+            );
+            said = Some(at);
+        }
+        let until = std::time::Instant::now() + wait;
+        let mut back = false;
+        while std::time::Instant::now() < until && !back {
+            if stop.load(Ordering::SeqCst) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            let now = at_screen();
+            back = now == Some(true) && seen != Some(true);
+            seen = now;
+        }
+        wait = if back {
+            PORT_WAIT.0
+        } else {
+            next_port_wait(wait)
+        };
+    }
+    if let Some(at) = said {
+        let _ = writeln!(err, "port {} of {} is free: starting", at.port(), at.ip());
+    }
+    true
+}
+
 /// One engine's run on `address`, until a stop is asked or the named interface's address
 /// changes.
 fn session(
@@ -2488,6 +2775,21 @@ fn session(
     address: Ipv4Addr,
     carried: Option<Patch>,
 ) -> Result<Ended, String> {
+    let agent = as_the_agent(run, std::env::var("XPC_SERVICE_NAME").ok().as_deref());
+    let console = follows_console(run, &program.storage.patch, agent);
+    // Only for the agent (--wait-for-ports, or launchd's job): else a taken port ends the
+    // program, as it always has.
+    if agent
+        && !wait_for_ports(
+            &needed_ports(run, address),
+            &program.stop,
+            &mut std::io::stderr(),
+            &at_screen,
+            &|| program.watchdog.rest(),
+        )
+    {
+        return Ok(Ended::Stopped);
+    }
     let listed = program.interfaces();
     let local: Vec<Ipv4Addr> = listed.iter().map(|(_, a)| *a).collect();
     // The engine's interface's name, for the firewall's zone.
@@ -2649,6 +2951,7 @@ fn session(
     let interfaces = move || interfaces_listed(from.as_deref());
     let auto = program.auto;
     let mut rechosen: Option<String> = None;
+    let mut left_for_console = false;
     let ended = rt.block_on(async {
         let addr = SocketAddr::from((address, run.port));
         let mut listening = Listening {
@@ -2882,10 +3185,24 @@ fn session(
         let wired = |a: Ipv4Addr| {
             anyway_stream::net::link_kind(a) == anyway_stream::net::LinkKind::Wired
         };
+        let mut watch_console = console.then(ConsoleWatch::default);
         let mut control_at = clock.now_ms() + CONTROL_INTERFACE_MS;
         while !stop.load(Ordering::SeqCst) {
             seen = print_new(&core, seen);
             watchdog.beat();
+            // This user left the Mac's screen: the engine gives the network and the card up
+            // for the user who is there, and waits for this one to be back.
+            if let Some(w) = watch_console.as_mut() {
+                if w.look(clock.now_ms(), at_screen()) {
+                    lock(&core).say(
+                        clock.now().1,
+                        0,
+                        format!("{}: this Anyway Route stops, giving up its ports and the Anyway Card, and starts again when this user is back", away_from_screen(nobody_at_screen())),
+                    );
+                    left_for_console = true;
+                    break;
+                }
+            }
             // The control network object's interface, as it is now (its link, its speed).
             if clock.now_ms() >= control_at {
                 control_at = clock.now_ms() + CONTROL_INTERFACE_MS;
@@ -2929,7 +3246,7 @@ fn session(
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         watchdog.disarm();
-        if moved.is_none() {
+        if moved.is_none() && !left_for_console {
             println!("stopping");
             sd.send("STOPPING=1");
         }
@@ -2963,7 +3280,10 @@ fn session(
     // DNS-SD started), the same happens as `run`'s locals are dropped: the runtime, declared
     // after it, first, with every task's handle.
     drop(dnssd);
+    let carry =
+        |core: &Shared| (mode == Mode::ReadOnly).then(|| Box::new(lock(core).patch().clone()));
     Ok(match ended {
+        None if left_for_console => Ended::Away(carry(&core)),
         None => Ended::Stopped,
         // Only a read-only engine's patch is carried: any other is in its file, or (a file
         // that could not be read) must be read again, never saved over.
@@ -2972,6 +3292,13 @@ fn session(
             (mode == Mode::ReadOnly).then(|| Box::new(lock(&core).patch().clone())),
         ),
     })
+}
+
+/// `run`, with the output file capped on macOS (log_cap).
+fn run_capped(r: Run) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    log_cap::watch();
+    run(r)
 }
 
 /// The program started with no command: `run` with every option at its default.
@@ -2988,7 +3315,9 @@ fn main() -> ExitCode {
     match command {
         Command::Devices => devices(),
         Command::Pair(p) => pair_command(&p),
-        Command::Run(r) => match run(*r) {
+        #[cfg(target_os = "macos")]
+        Command::CardVersion => card_version(),
+        Command::Run(r) => match run_capped(*r) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("anyway-route: {e}");
@@ -3001,6 +3330,225 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_engine_leaves_the_network_after_two_seconds_away_from_the_screen() {
+        let mut watch = ConsoleWatch::default();
+        assert!(!watch.look(0, Some(false)));
+        assert!(!watch.look(1_999, Some(false)));
+        assert!(watch.look(2_000, Some(false)));
+        // A flicker (a fast switch there and back) is not enough.
+        let mut watch = ConsoleWatch::default();
+        assert!(!watch.look(0, Some(false)));
+        assert!(!watch.look(1_000, Some(true)));
+        assert!(!watch.look(2_500, Some(false)));
+        assert!(!watch.look(4_000, Some(false)));
+        assert!(watch.look(4_500, Some(false)));
+        // Unknown (no console to look at): never left for.
+        let mut watch = ConsoleWatch::default();
+        assert!(!watch.look(0, None));
+        assert!(!watch.look(10_000, None));
+    }
+
+    #[test]
+    fn the_package_agent_is_known_by_its_launchd_label_whatever_its_arguments() {
+        // An agent written by an older package (no --wait-for-ports) running this program.
+        let Some(Command::Run(run)) = parse(&["run", "--card", "virtual"]).unwrap().command else {
+            panic!("run")
+        };
+        assert!(as_the_agent(&run, Some("audio.anyway.route")));
+        assert!(!as_the_agent(&run, None));
+        assert!(!as_the_agent(&run, Some("0")));
+        assert!(!as_the_agent(&run, Some("com.example.other")));
+        let Some(Command::Run(run)) = parse(&["run", "--wait-for-ports"]).unwrap().command else {
+            panic!("run")
+        };
+        assert!(as_the_agent(&run, None));
+    }
+
+    #[test]
+    fn the_address_is_read_after_the_wait_for_the_screen_not_before() {
+        let order = std::cell::RefCell::new(Vec::new());
+        let at = Ipv4Addr::new(192, 0, 2, 9);
+        let got = start_address(
+            None,
+            &mut || {
+                order.borrow_mut().push("screen");
+                true
+            },
+            &mut || {
+                order.borrow_mut().push("read");
+                Ok(Some(at))
+            },
+        );
+        assert_eq!(got, Ok(Some(at)));
+        assert_eq!(*order.borrow(), ["screen", "read"]);
+        // A stop during the wait: nothing read.
+        order.borrow_mut().clear();
+        let got = start_address(None, &mut || false, &mut || {
+            order.borrow_mut().push("read");
+            Ok(Some(at))
+        });
+        assert_eq!(got, Ok(None));
+        assert!(order.borrow().is_empty());
+    }
+
+    #[test]
+    fn after_a_wait_for_the_screen_a_named_interface_is_read_again() {
+        let at = Ipv4Addr::new(192, 0, 2, 7);
+        assert_eq!(resume_address(&InterfaceArg::Name("en0".into()), at), None);
+        assert_eq!(resume_address(&InterfaceArg::Address(at), at), Some(at));
+    }
+
+    #[test]
+    fn at_the_login_window_the_wait_says_nobody_is_at_the_screen() {
+        let looks = std::sync::atomic::AtomicUsize::new(0);
+        let at = || Some(looks.fetch_add(1, Ordering::SeqCst) >= 2);
+        let mut said = Vec::new();
+        assert!(wait_for_console(
+            &at,
+            &|| true,
+            &AtomicBool::new(false),
+            &mut said,
+            &|| {}
+        ));
+        let said = String::from_utf8(said).unwrap();
+        assert!(said.contains("nobody is at the Mac's screen"), "{said}");
+        assert!(!said.contains("another user"), "{said}");
+        assert_eq!(away_from_screen(true), "nobody is at the Mac's screen");
+        assert_eq!(
+            away_from_screen(false),
+            "another user is at the Mac's screen"
+        );
+    }
+
+    #[test]
+    fn the_engine_waits_for_the_screen_before_it_takes_the_network() {
+        let looks = std::sync::atomic::AtomicUsize::new(0);
+        let at = || {
+            let n = looks.fetch_add(1, Ordering::SeqCst);
+            Some(n >= 3)
+        };
+        let stop = AtomicBool::new(false);
+        let mut said = Vec::new();
+        assert!(wait_for_console(&at, &|| false, &stop, &mut said, &|| {}));
+        let said = String::from_utf8(said).unwrap();
+        let lines: Vec<&str> = said.lines().collect();
+        assert_eq!(lines.len(), 2, "{said}");
+        assert!(
+            lines[0].contains("another user is at the Mac's screen"),
+            "{said}"
+        );
+        assert!(lines[1].contains("at the Mac's screen again"), "{said}");
+        // At the screen, or not known: no wait, nothing said.
+        let mut said = Vec::new();
+        assert!(wait_for_console(
+            &|| Some(true),
+            &|| false,
+            &stop,
+            &mut said,
+            &|| {}
+        ));
+        assert!(wait_for_console(
+            &|| None,
+            &|| false,
+            &stop,
+            &mut said,
+            &|| {}
+        ));
+        assert!(said.is_empty());
+        // A stop ends the wait.
+        let stop = AtomicBool::new(true);
+        assert!(!wait_for_console(
+            &|| Some(false),
+            &|| false,
+            &stop,
+            &mut Vec::new(),
+            &|| {}
+        ));
+    }
+
+    #[test]
+    fn a_port_in_use_is_seen_and_a_free_one_is_not() {
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = held.local_addr().unwrap();
+        assert_eq!(taken_port(&[at]), Some(at));
+        drop(held);
+        assert_eq!(taken_port(&[at]), None);
+        assert_eq!(
+            taken_port(&[SocketAddr::from((Ipv4Addr::LOCALHOST, 0))]),
+            None
+        );
+    }
+
+    #[test]
+    fn the_wait_for_a_port_doubles_from_one_second_to_thirty() {
+        let mut wait = PORT_WAIT.0;
+        let mut waits = vec![wait.as_secs()];
+        for _ in 0..6 {
+            wait = next_port_wait(wait);
+            waits.push(wait.as_secs());
+        }
+        assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30]);
+    }
+
+    #[test]
+    fn a_held_port_is_waited_for_said_once_and_the_engine_starts_when_it_is_free() {
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = held.local_addr().unwrap();
+        let freer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(2_500));
+            drop(held);
+        });
+        let stop = AtomicBool::new(false);
+        let mut said = Vec::new();
+        let started = std::time::Instant::now();
+        assert!(wait_for_ports(&[at], &stop, &mut said, &|| None, &|| {}));
+        assert!(started.elapsed() >= Duration::from_millis(2_500));
+        freer.join().unwrap();
+        let said = String::from_utf8(said).unwrap();
+        let lines: Vec<&str> = said.lines().collect();
+        assert_eq!(lines.len(), 2, "said once taken, once free: {said}");
+        assert!(lines[0].contains("in use by another program"), "{said}");
+        assert!(lines[1].contains("is free"), "{said}");
+    }
+
+    #[test]
+    fn a_port_is_looked_at_again_at_once_when_this_user_comes_back_to_the_screen() {
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = held.local_addr().unwrap();
+        let started = std::time::Instant::now();
+        let freer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(3_200));
+            drop(held);
+        });
+        // Away until 3.5 s, then back: waits of 1 and 2 s, then the next (4 s) is cut short.
+        let at_screen = move || Some(started.elapsed() >= Duration::from_millis(3_500));
+        let stop = AtomicBool::new(false);
+        assert!(wait_for_ports(
+            &[at],
+            &stop,
+            &mut Vec::new(),
+            &at_screen,
+            &|| {}
+        ));
+        freer.join().unwrap();
+        assert!(
+            started.elapsed() < Duration::from_millis(5_000),
+            "{:?}: not looked at again on coming back",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_stop_ends_the_wait_for_a_port() {
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = held.local_addr().unwrap();
+        let stop = AtomicBool::new(true);
+        let mut said = Vec::new();
+        assert!(!wait_for_ports(&[at], &stop, &mut said, &|| None, &|| {}));
+        drop(held);
+    }
 
     #[test]
     fn sends_are_listed_only_when_announcing_and_on_one_address() {

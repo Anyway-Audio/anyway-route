@@ -230,6 +230,10 @@ jobs:
         run: cargo fmt --all --check
       - name: Lints
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # The package's Core Audio restart, with stand-ins for launchctl and the rest: nothing
+      # on the runner is restarted.
+      - name: Package scripts
+        run: sh packaging/macos/test-restart-core-audio.sh
       # A hosted macOS runner has no route for multicast out of loopback, so every send to
       # a group fails there and the tests that send or hear a stream on loopback cannot
       # run. Give it one, then ask the tests' own probe whether a datagram sent to a group

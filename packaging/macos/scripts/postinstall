@@ -9,25 +9,97 @@
 # audio.anyway.route.plist, output in ~/Library/Logs/anyway-route. With nobody
 # signed in (a remote install) it says so, and the user runs
 # /usr/local/share/anyway-route/start-agent.sh once. With the Anyway Card in the package, it
-# first restarts Core Audio, which loads it (the sound stops for a moment).
+# first restarts Core Audio, which loads it (the sound stops for a moment), and checks that the
+# driver Core Audio runs is the new one (restart-core-audio.sh; a line asks for a restart of
+# the Mac when it is not). Errors here never fail the install: the files are in place.
 # docs/packaging/macos.md.
 
 set -u
+# Only the system's own commands.
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
 here=$(cd "$(dirname "$0")" && pwd)
-# The Anyway Card: Core Audio loads a driver only when it starts.
+share=/usr/local/share/anyway-route
+# The Anyway Card: Core Audio loads a driver only when it starts. The script is the package's
+# own, beside this one (never one under /usr/local, which a user may be able to write).
+# The driver preinstall kept aside: put back when the new one is not in place (an install that
+# went wrong), else dropped.
+put_back() {
+  hal=/Library/Audio/Plug-Ins/HAL
+  aside=/Library/Audio/Plug-Ins/Anyway.driver.before-install
+  [ -e "$aside" ] || return 0
+  if [ -d "$hal/Anyway.driver/Contents" ]; then
+    /bin/rm -rf "$aside"
+  else
+    /bin/rm -rf "$hal/Anyway.driver"
+    /bin/mv "$aside" "$hal/Anyway.driver" &&
+      echo "anyway-route: the new driver is not in place; the one from before is put back"
+  fi
+}
 if [ -f "$here/with-driver" ]; then
-  /usr/bin/killall coreaudiod 2>/dev/null ||
-    echo "anyway-route: Core Audio was not restarted; the Anyway Card appears after: sudo killall coreaudiod (or a restart)"
+  put_back
+  /bin/sh "$here/restart-core-audio.sh" loaded ||
+    echo "anyway-route: Core Audio was not restarted: restart the Mac to finish the install."
 fi
-user=$(stat -f %Su /dev/console 2>/dev/null || true)
+# Every other user logged in (a session of fast user switching) whose package agent runs:
+# started again, so that it runs the new program now (it follows the screen and waits for
+# ports; an older one could hold them from the background). Nothing is written in that user's
+# home. $1: the console user's uid, whose agent start-agent.sh sets up below.
+restart_agents() {
+  for u in $(/bin/ps -axo uid=,comm= | /usr/bin/awk '$2 ~ /\/loginwindow$/ { print $1 }' | /usr/bin/sort -u); do
+    case "$u" in "" | *[!0-9]* | 0) continue ;; esac
+    [ "$u" != "$1" ] || continue
+    job=$(/bin/launchctl print "gui/$u/audio.anyway.route" 2>/dev/null || true)
+    if ! printf '%s\n' "$job" | /usr/bin/grep -q -E '^[[:space:]]*program = /usr/local/bin/anyway-route$'; then
+      echo "anyway-route: user $u is logged in but runs no agent of this package; skipped"
+      continue
+    fi
+    if /bin/launchctl kickstart -k "gui/$u/audio.anyway.route" >/dev/null 2>&1; then
+      echo "anyway-route: started the agent of user $u again, on the new program"
+    else
+      echo "anyway-route: the agent of user $u could not be started again; that user's engine takes the new program at their next login"
+    fi
+    # An agent file an older package wrote (no --wait-for-ports): the program waits for its
+    # ports anyway when launchd runs it as this job, and the file is that user's, so it is
+    # not changed here; that user brings it up to date with start-agent.sh.
+    if ! printf '%s\n' "$job" | /usr/bin/grep -q -E '^[[:space:]]*--wait-for-ports$'; then
+      echo "anyway-route: the agent file of user $u is an older package's; that user runs /usr/local/share/anyway-route/start-agent.sh once to bring it up to date"
+    fi
+  done
+}
+restart_agents "$(/usr/bin/stat -f %u /dev/console 2>/dev/null || echo 0)"
+user=$(/usr/bin/stat -f %Su /dev/console 2>/dev/null || true)
 case "$user" in
   "" | root | loginwindow | _mbsetupuser)
-    echo "anyway-route: nobody is signed in at the screen; run /usr/local/share/anyway-route/start-agent.sh as the user who runs it"
+    echo "anyway-route: nobody is signed in at the screen; run $share/start-agent.sh as the user who runs it"
     exit 0
     ;;
 esac
-uid=$(id -u "$user") || exit 0
+uid=$(/usr/bin/id -u "$user") || exit 0
+# Whether $1 and every folder above it are root's alone (no group or other write, no ACL):
+# else another user could change what is run as $user here.
+roots_up() {
+  p=$1
+  while :; do
+    # An ACL is told by ls's entry lines (" 0: ..."), not by the mode's last character (@
+    # when there is an extended attribute too). ls failing is a refusal.
+    acl=$(/bin/ls -lde "${p:-/}" 2>/dev/null) || return 1
+    [ -n "$acl" ] || return 1
+    [ "$(printf '%s\n' "$acl" | /usr/bin/wc -l)" -eq 1 ] || return 1
+    if printf '%s\n' "$acl" | /usr/bin/grep -q -E ' [0-9]+: '; then return 1; fi
+    set -- $(/usr/bin/stat -f '%u %Lp' "${p:-/}" 2>/dev/null || echo "x x")
+    [ "$1" = 0 ] || return 1
+    case "$2" in *[!0-7]* | "") return 1 ;; esac
+    [ $((0$2 & 022)) -eq 0 ] || return 1
+    [ -n "$p" ] || return 0
+    p=${p%/*}
+  done
+}
+if ! roots_up "$share/start-agent.sh"; then
+  echo "anyway-route: $share/start-agent.sh or a folder above it can be written by a user other than root, so it is not run; reinstall Anyway Route"
+  exit 0
+fi
 # As that user, in that user's launchd domain.
-launchctl asuser "$uid" sudo -H -u "$user" /bin/sh /usr/local/share/anyway-route/start-agent.sh || \
-  echo "anyway-route: the agent was not started; run /usr/local/share/anyway-route/start-agent.sh as $user"
+/bin/launchctl asuser "$uid" /usr/bin/sudo -H -u "$user" /bin/sh "$share/start-agent.sh" ||
+  echo "anyway-route: the agent was not started; run $share/start-agent.sh as $user"
 exit 0

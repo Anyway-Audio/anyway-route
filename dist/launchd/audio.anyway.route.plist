@@ -25,10 +25,16 @@
   <array>
     <string>PROGRAM_PATH</string>
     <string>run</string>
+    <!-- A port another program holds (another user's Anyway Route) is waited for: KeepAlive
+         would otherwise start the program again every 2 s. On the Anyway Card, it also binds
+         nothing while another user is at the Mac's screen, and stops after 2 s away. -->
+    <string>--wait-for-ports</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
-  <!-- Started again whenever it ends: a crash, the watchdog (status 70), or no address. -->
+  <!-- Started again whenever it ends: a crash, the watchdog (status 70), or no address. It
+       does not end for a sound card or a port another user's Anyway Route holds (the Anyway
+       Card goes to the user at the Mac's screen): it waits, and says so once. -->
   <key>KeepAlive</key>
   <true/>
   <!-- launchd waits this long between starts (its default is 10 s). -->
@@ -36,8 +42,9 @@
   <integer>2</integer>
   <key>ProcessType</key>
   <string>Interactive</string>
-  <!-- Standard output and error, which launchd does not rotate; the history log itself is
-       beside the patch, and rotated at 1 MiB. -->
+  <!-- Standard output and error, which launchd does not rotate: on macOS the program
+       rotates this file itself at 5 MiB (one older copy, output.log.1, is kept). The history
+       log itself is beside the patch, and rotated at 1 MiB. -->
   <key>StandardOutPath</key>
   <string>HOME_FOLDER/Library/Logs/anyway-route/output.log</string>
   <key>StandardErrorPath</key>

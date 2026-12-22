@@ -26,6 +26,16 @@
 //! One process owns the card: `anyway card` (Anyway Stream's command) and this engine cannot
 //! both run it. The plug-in has 2 to 256 channels a side, so a side the patch gives fewer is
 //! sized 2, the rest silent.
+//!
+//! **Several users.** The card's memory goes only to programs of the user at the Mac's screen
+//! (the console user). An engine of another user (a background session of fast user
+//! switching, say) is refused it: the engine goes on without the card (its sinks and sources
+//! stay open and silent, nothing fails, so the engine neither stops nor is started again),
+//! says so once, and asks again after [`AWAY_FIRST`], then after waits doubling to
+//! [`AWAY_MOST`], and at once when this user is back at the screen. When this user leaves the
+//! screen while the engine has the card, the plug-in withdraws its memory: the engine lets go
+//! of the card at once and waits the same way. The memory's name never passes through here:
+//! the card crate reads and maps it.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
@@ -33,6 +43,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use anyway_card::AttachError;
 use anyway_card_bridge::line::{CardIo, Reattach, Reattached, Stale};
 use anyway_card_bridge::{CardHost, MacCard, OwnError};
 use anyway_stream::capture::{self, CaptureReader, CaptureWriter};
@@ -46,6 +57,14 @@ use crate::mixer_front::MixerFront;
 use crate::runner::SinkOpener;
 use crate::sink::Sink;
 use crate::source::{SendFeed, SoundSource, SourceOpener};
+
+// Built for the card's private access (layout 3 on): a build against an older card crate (a
+// publish or install that took crates.io's layout 2 under the same version number) fails here.
+const _: () = assert!(anyway_card_layout::LAYOUT_VERSION >= 3);
+
+/// How long a stale card is unreachable, with /dev/console not saying this user left, before
+/// the card is asked for once to learn why.
+const UNREACHABLE_ASK: Duration = Duration::from_secs(2);
 
 /// The card's rate: the plug-in's only one.
 pub const RATE: u32 = 48_000;
@@ -75,8 +94,136 @@ pub const FEWEST: usize = 2;
 const MOST_CHANNELS: usize = 256;
 /// Room in the channels between the threads.
 const CHANNEL_ROOM: usize = 64;
+/// A sink or source not opened because the card's thread left its commands unread.
+const BUSY: &str = "the Anyway Card's thread is not taking commands (its channel stayed full); the engine opens it again on its next check";
+/// While another user is at the Mac's screen: the first wait before the card is asked for
+/// again.
+pub const AWAY_FIRST: Duration = Duration::from_secs(1);
+/// The longest wait between two asks (each wait doubles to it).
+pub const AWAY_MOST: Duration = Duration::from_secs(30);
+/// Said once when the card goes to another user's Anyway.
+pub const AWAY: &str = "the Anyway Card: another user is at the Mac's screen, and the card goes to that user's Anyway; this Anyway goes on without it, and takes it back when this user is at the screen again";
+/// Said once when it is this user's again.
+pub const BACK: &str =
+    "the Anyway Card: this user is at the Mac's screen again, and the card is this Anyway's again";
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+/// Whether this program's user is at the Mac's screen: `None` when it cannot be told (then
+/// only the card's own answer counts).
+pub type AtScreen = Arc<dyn Fn() -> Option<bool> + Send + Sync>;
+
+/// Whether this program's user owns the console (`/dev/console`), the user at the Mac's
+/// screen; root (the login window) is nobody's. A cheap look (one stat), made each
+/// [`CONTROL`] while the card waits: only a hint for when to ask again, never a reason to
+/// take or keep the card, which the plug-in alone decides.
+pub fn at_screen() -> Option<bool> {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let me = unsafe { libc::getuid() };
+    let console = std::fs::metadata("/dev/console").ok()?.uid();
+    Some(console != 0 && console == me)
+}
+
+/// Whether nobody is at the Mac's screen: the console is root's (the login window).
+pub fn nobody_at_screen() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata("/dev/console").is_ok_and(|m| m.uid() == 0)
+}
+
+/// Said once when the card is refused, or withdrawn, with nobody at the Mac's screen.
+pub const NOBODY: &str = "the Anyway Card: nobody is at the Mac's screen, so no Anyway has the card; this Anyway goes on without it, and takes it when this user is at the screen";
+
+/// The words for a refusal (from [`away_words`]), as the console says who is at the screen:
+/// at the login window, nobody rather than another user.
+fn screen_notice(words: &'static str, nobody: bool) -> &'static str {
+    if nobody && words == AWAY {
+        NOBODY
+    } else {
+        words
+    }
+}
+
+/// The card refused this program because its user is not the one at the Mac's screen (or the
+/// memory it had was withdrawn for that reason): a wait, not a failure. The bridge gives these
+/// as the card crate's own words, matched here against that crate's text.
+fn away_refusal(error: &OwnError) -> bool {
+    away_words(error).is_some()
+}
+
+/// Said once when Core Audio answers the request for the card's memory with a value meant for
+/// another request, each time it is asked (Anyway Stream's AnswerNotForUs): nothing was opened.
+pub const NOT_FOR_US: &str = "the Anyway Card: Core Audio answered this Anyway's request for the card with an answer meant for another program, so the card was not taken; this Anyway goes on without it and asks again";
+
+/// The words said while the card waits for this refusal, or `None` when it is not one to wait
+/// for.
+fn away_words(error: &OwnError) -> Option<&'static str> {
+    match error {
+        OwnError::Other(words)
+            if *words == AttachError::NotConsoleUser.to_string()
+                || *words == AttachError::Revoked.to_string() =>
+        {
+            Some(AWAY)
+        }
+        OwnError::Other(words) if *words == AttachError::AnswerNotForUs.to_string() => {
+            Some(NOT_FOR_US)
+        }
+        _ => None,
+    }
+}
+
+/// When to ask for the card again while another user is at the Mac's screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Away {
+    wait: Duration,
+    next: Instant,
+    seen: Option<bool>,
+}
+
+impl Away {
+    /// Refused at `now`: asked again after [`AWAY_FIRST`].
+    pub fn new(now: Instant) -> Away {
+        Away {
+            wait: AWAY_FIRST,
+            next: now + AWAY_FIRST,
+            seen: None,
+        }
+    }
+
+    /// To ask at once (a card let go to learn why it cannot be attached again); refused then,
+    /// asked again after [`AWAY_FIRST`].
+    pub fn asking_now(now: Instant) -> Away {
+        Away {
+            wait: AWAY_FIRST / 2,
+            next: now,
+            seen: None,
+        }
+    }
+
+    /// Whether to ask now: the wait is over, or this user just came back to the screen.
+    pub fn due(&mut self, now: Instant, at_screen: Option<bool>) -> bool {
+        let back = at_screen == Some(true) && self.seen != Some(true);
+        self.seen = at_screen;
+        if back {
+            // Asked at once, and the back-off starts over: the plug-in may move the card over
+            // a little after the console changes (up to about 2 s), so a refusal now is asked
+            // again after AWAY_FIRST, not after the long wait reached while away.
+            self.wait = AWAY_FIRST / 2;
+        }
+        back || now >= self.next
+    }
+
+    /// Refused again at `now`: the wait doubles, to [`AWAY_MOST`].
+    pub fn refused(&mut self, now: Instant) {
+        self.wait = (self.wait * 2).min(AWAY_MOST);
+        self.next = now + self.wait;
+    }
+
+    /// The wait before the next ask.
+    pub fn wait(&self) -> Duration {
+        self.wait
+    }
+}
+
+fn lock<T: ?Sized>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -159,15 +306,45 @@ struct Shared {
     stopped: Mutex<Option<String>>,
     stop: AtomicBool,
     next_id: AtomicU64,
+    /// Commands dropped because the card's thread left its channel full (said once).
+    dropped: AtomicU64,
 }
 
+/// How many times a command is offered to a full channel, and the pause between: the card's
+/// thread drains it every period, so a full channel for this long is a card thread that is not
+/// running, and the caller (the engine's pass, a sink's drop) is not held longer.
+const SEND_TRIES: u32 = 20;
+const SEND_PAUSE: Duration = Duration::from_millis(1);
+
 impl Shared {
-    /// Sends to the card's thread, waiting (not holding the lock) when its channel is full.
-    fn send(&self, command: Command) {
-        let tx = lock(&self.commands).clone();
-        if let Some(tx) = tx {
-            let _ = tx.send(command);
+    /// Offers a command to the card's thread, never blocking: a full channel is tried again
+    /// [`SEND_TRIES`] times, [`SEND_PAUSE`] apart (not holding the lock), and then the command
+    /// is dropped here (off the card's thread), counted, and said once. False only when it was
+    /// dropped so; with no card thread running it is true (nothing to send to: the sink's or
+    /// source's `failed` says why the card stopped).
+    fn send(&self, command: Command) -> bool {
+        let Some(tx) = lock(&self.commands).clone() else {
+            return true;
+        };
+        let mut command = command;
+        for _ in 0..SEND_TRIES {
+            match tx.try_send(command) {
+                Ok(()) => return true,
+                Err(TrySendError::Disconnected(_)) => return true,
+                Err(TrySendError::Full(c)) => {
+                    command = c;
+                    std::thread::sleep(SEND_PAUSE);
+                }
+            }
         }
+        drop(command);
+        if self.dropped.fetch_add(1, Ordering::Relaxed) == 0 {
+            eprintln!(
+                "the Anyway Card: its thread left {CHANNEL_ROOM} commands unread for {} ms; one was dropped (later ones are counted, not said)",
+                SEND_TRIES as u128 * SEND_PAUSE.as_millis()
+            );
+        }
+        false
     }
 
     fn say(&self, trouble: Option<String>) {
@@ -196,6 +373,10 @@ impl Drop for Ending<'_> {
 type Own =
     Box<dyn FnMut((usize, usize), Arc<Shared>) -> Result<Vec<JoinHandle<()>>, String> + Send>;
 
+/// How a card is taken: shared by the first open and the control thread, which takes it again
+/// after a wait for this user to be at the Mac's screen.
+type Owner<H> = Arc<Mutex<dyn FnMut() -> Result<H, OwnError> + Send>>;
+
 /// The card, owned by two threads of its own from the first open on, while any of the
 /// engine's openers, sinks or sources holds it.
 pub struct Card {
@@ -209,23 +390,46 @@ pub struct Card {
 impl Card {
     /// The Anyway Card, with the patch's `outputs` and `inputs` counted at each open.
     pub fn mac(outputs: Count, inputs: Count) -> Arc<Card> {
-        Card::with_host(outputs, inputs, MacCard::own)
+        Card::with_host_at_screen(outputs, inputs, Arc::new(at_screen), MacCard::own)
     }
 
-    /// A card taken with `own` (a test's fake), with the patch's counts.
-    pub fn with_host<H: CardHost>(
+    /// A card taken with `own`, told whether this user is at the Mac's screen by
+    /// `at_screen`.
+    pub fn with_host_at_screen<H: CardHost>(
         outputs: Count,
         inputs: Count,
-        mut own: impl FnMut() -> Result<H, OwnError> + Send + 'static,
+        at_screen: AtScreen,
+        own: impl FnMut() -> Result<H, OwnError> + Send + 'static,
     ) -> Arc<Card> {
+        let owner: Owner<H> = Arc::new(Mutex::new(own));
         let own: Own = Box::new(move |want, shared| {
-            let mut host = own().map_err(|e| own_words(&e))?;
-            if host.channels() != want {
-                host.set_channels(want.0, want.1)
-                    .map_err(|e| format!("the Anyway Card could not be sized: {e}"))?;
-            }
-            let io = host.io().map_err(|e| e.to_string())?;
-            let asked = io.channels();
+            let first = (lock(&owner))();
+            // Refused for another user at the screen: the threads run without the card and
+            // the control thread asks again (Away).
+            let (host, io, asked) = match first {
+                Err(e) if away_refusal(&e) => {
+                    let words = screen_notice(away_words(&e).unwrap_or(AWAY), nobody_at_screen());
+                    *lock(&shared.notice) = Some(words.to_string());
+                    (None, None, want)
+                }
+                Err(e) => return Err(own_words(&e)),
+                Ok(mut host) => {
+                    if host.channels() != want {
+                        host.set_channels(want.0, want.1)
+                            .map_err(|e| format!("the Anyway Card could not be sized: {e}"))?;
+                    }
+                    let io = host.io().map_err(|e| e.to_string())?;
+                    let asked = io.channels();
+                    (Some(host), Some(io), asked)
+                }
+            };
+            let control = Control {
+                host,
+                asked,
+                away: io.is_none().then(|| Away::new(Instant::now())),
+                owner: owner.clone(),
+                at_screen: at_screen.clone(),
+            };
             let (commands_tx, commands) = sync_channel(CHANNEL_ROOM);
             let (handed_tx, handed) = sync_channel(CHANNEL_ROOM);
             let (back_tx, back) = sync_channel(1);
@@ -237,7 +441,7 @@ impl Card {
                 .map_err(|e| e.to_string())?;
             let control = std::thread::Builder::new()
                 .name("anyway-mac-card-control".into())
-                .spawn(move || control_thread(host, asked, handed, back_tx, &shared))
+                .spawn(move || control_thread(control, handed, back_tx, &shared))
                 .map_err(|e| e.to_string())?;
             Ok(vec![card, control])
         });
@@ -248,6 +452,16 @@ impl Card {
             own: Mutex::new(own),
             threads: Mutex::new(Vec::new()),
         })
+    }
+
+    /// A card taken with `own` (a test's fake), with the patch's counts; whether this user is
+    /// at the screen is not known, so only the card's answers count.
+    pub fn with_host<H: CardHost>(
+        outputs: Count,
+        inputs: Count,
+        own: impl FnMut() -> Result<H, OwnError> + Send + 'static,
+    ) -> Arc<Card> {
+        Card::with_host_at_screen(outputs, inputs, Arc::new(|| None), own)
     }
 
     /// The card's (inputs, outputs) for the patch's counts now: its inputs are the engine's
@@ -273,13 +487,14 @@ impl Card {
         }
         *lock(&self.shared.commands) = None;
         self.shared.stop.store(false, Ordering::Relaxed);
+        // Cleared before the take, which may say the card waits for another user.
+        *lock(&self.shared.notice) = None;
         match (lock(&self.own))(want, self.shared.clone()) {
             Ok(started) => {
                 let why = lock(&self.shared.trouble).take();
                 if why.is_some() {
                     *lock(&self.shared.stopped) = why;
                 }
-                *lock(&self.shared.notice) = None;
                 self.shared.generation.fetch_add(1, Ordering::Relaxed);
                 *threads = started;
                 Ok(())
@@ -327,12 +542,14 @@ impl Card {
         let generation = self.generation();
         let (front, mixer, guard) = MixerFront::new(channels, RATE, MOST_FRAMES);
         let id = self.id();
-        self.shared.send(Command::Render(Box::new(Render {
+        if !self.shared.send(Command::Render(Box::new(Render {
             mixer,
             guard,
             channels,
             id,
-        })));
+        }))) {
+            return Err(BUSY.to_string());
+        }
         Ok(MacSink {
             front,
             card: self.clone(),
@@ -347,15 +564,19 @@ impl Card {
         self.ensure()?;
         let generation = self.generation();
         let id = self.id();
-        let reader = (channels > 0).then(|| {
+        let reader = if channels > 0 {
             let (writer, reader) = capture::buffer(channels, RATE, CAPTURE_FRAMES);
-            self.shared.send(Command::Capture(Box::new(Capture {
+            if !self.shared.send(Command::Capture(Box::new(Capture {
                 writer,
                 channels,
                 id,
-            })));
-            reader
-        });
+            }))) {
+                return Err(BUSY.to_string());
+            }
+            Some(reader)
+        } else {
+            None
+        };
         Ok(MacSource {
             reader,
             channels,
@@ -380,17 +601,113 @@ impl Drop for Card {
 fn own_words(error: &OwnError) -> String {
     match error {
         OwnError::Missing => "the Anyway Card is not installed on this Mac (its driver, \
-            Anyway.driver, comes with the Anyway Route package)"
+            Anyway.driver, comes with the Anyway Route package): reinstall Anyway Route"
             .to_string(),
         OwnError::Owned { pid: Some(pid), .. } => format!(
             "the Anyway Card is in use by another program (process {pid}; an \
              `anyway card`, say): only one program can run it"
         ),
-        OwnError::Other(words) if words.contains("layout version") => format!(
-            "the Anyway Card's driver is not the one this program is built for ({words}): \
-             reinstall the Anyway Route package"
+        OwnError::Other(words) if words.contains("layout version") => {
+            format!(
+                "the Anyway Card's driver is not the one this program is built for ({}): {}",
+                card_words(words),
+                layout_advice(words)
+            )
+        }
+        error => format!(
+            "the Anyway Card could not be taken: {}",
+            card_words(&error.to_string())
         ),
-        error => format!("the Anyway Card could not be taken: {error}"),
+    }
+}
+
+/// What to do about a driver of another layout, from the card crate's words ("layout version
+/// F, this program needs version E"): a newer driver than this program (installed with a newer
+/// Anyway Route, or by hand) wants this program updated; an older one, the package reinstalled.
+fn layout_advice(words: &str) -> &'static str {
+    let number = |after: &str| -> Option<u32> {
+        let rest = &words[words.find(after)? + after.len()..];
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().ok()
+    };
+    match (number("layout version "), number("needs version ")) {
+        (Some(found), Some(expected)) if found > expected => {
+            "update Anyway Route (the card's driver is newer than this program)"
+        }
+        _ => "restart the Mac, and if it says so again, reinstall Anyway Route",
+    }
+}
+
+/// The card crate's words without its advice for a card installed by hand
+/// (`macos-driver/install.sh`): this card comes with the package, whose words are given in
+/// its place.
+fn card_words(words: &str) -> &str {
+    let words = words.trim_end_matches('.');
+    [
+        "; reinstall the card",
+        ": reinstall the card",
+        " (run macos-driver/install.sh)",
+    ]
+    .iter()
+    .filter_map(|cut| words.find(cut))
+    .min()
+    .map_or(words, |at| &words[..at])
+}
+
+/// What the Anyway Card's driver that Core Audio runs now says of its version (`pdVr`), against
+/// the layout of the card's memory this program is built for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Driver {
+    /// It serves this program's layout: its words ("0.1.0 layout 3-3").
+    Serves(String),
+    /// It does not: its words, or what it is.
+    Other(String),
+    /// Not read: why.
+    Unread(String),
+}
+
+/// The layout of the card's memory this program is built for.
+pub const LAYOUT: u32 = anyway_card_layout::LAYOUT_VERSION;
+
+/// Reads the version of the driver Core Audio runs (its `pdVr`, through Core Audio; the card's
+/// memory is not touched).
+pub fn driver() -> Driver {
+    judge_driver(anyway_card::control::plugin_version().map_err(|e| match e {
+        anyway_card::control::ControlError::NotInstalled => {
+            "Core Audio lists no Anyway Card".to_string()
+        }
+        e => e.to_string(),
+    }))
+}
+
+/// What to do about a driver of another layout, from [`Driver::Other`]'s words ("0.1.0
+/// layout L-H"): one that serves only newer layouts than this program's wants this program
+/// updated; an older one (or one that does not say), the package reinstalled.
+pub fn driver_advice(words: &str) -> &'static str {
+    let lowest = words
+        .split_once(" layout ")
+        .and_then(|(_, l)| l.split_once('-'))
+        .and_then(|(low, _)| low.parse::<u32>().ok());
+    match lowest {
+        Some(low) if low > LAYOUT => {
+            "update Anyway Route (the card's driver is newer than this program)"
+        }
+        _ => "restart the Mac, and if it says so again, reinstall Anyway Route",
+    }
+}
+
+fn judge_driver(read: Result<Option<anyway_card::control::PluginVersion>, String>) -> Driver {
+    match read {
+        Ok(Some(v)) => {
+            let words = format!("{} layout {}-{}", v.version, v.layouts.0, v.layouts.1);
+            if (v.layouts.0..=v.layouts.1).contains(&LAYOUT) {
+                Driver::Serves(words)
+            } else {
+                Driver::Other(words)
+            }
+        }
+        Ok(None) => Driver::Other("a driver from before it said its version".to_string()),
+        Err(why) => Driver::Unread(why),
     }
 }
 
@@ -398,7 +715,7 @@ fn own_words(error: &OwnError) -> String {
 /// allocates nothing (its buffers are made at start, as wide as a side can be) and never
 /// blocks; a stale card goes to the control thread and comes back attached again.
 fn card_thread<H: CardHost>(
-    io: H::Io,
+    io: Option<H::Io>,
     commands: Receiver<Command>,
     handed: SyncSender<Handed<H::Io>>,
     back: Receiver<H::Io>,
@@ -412,7 +729,7 @@ fn card_thread<H: CardHost>(
     let mut pass = Pass::new();
     let pass_ns = PASS.as_nanos() as u64;
     anyway_stream::realtime::promote_current_thread(pass_ns, pass_ns / 4);
-    let mut io = Some(io);
+    let mut io = io;
     let mut render: Option<Box<Render>> = None;
     let mut capture: Option<Box<Capture>> = None;
     let mut beat_at: Option<i64> = None;
@@ -485,16 +802,33 @@ fn card_thread<H: CardHost>(
                 }
             }
         }
-        std::thread::sleep(PASS);
+        // Without the card (another user's, or attached again): no pass to make, so the
+        // thread wakes at the control thread's pace, not 500 times a second.
+        std::thread::sleep(if io.is_some() { PASS } else { CONTROL });
     }
+}
+
+/// What the control thread holds: the card while this user has it, and the wait for it while
+/// another user is at the Mac's screen.
+struct Control<H: CardHost> {
+    /// `None` while another user is at the screen.
+    host: Option<H>,
+    /// The size last asked of the card.
+    asked: (usize, usize),
+    /// `Some` while waiting for the card.
+    away: Option<Away>,
+    owner: Owner<H>,
+    at_screen: AtScreen,
 }
 
 /// The control thread: every [`CONTROL`], drops what the card's thread is done with,
 /// attaches a stale card again and hands it back, and asks for the size the engine wants
-/// (again after [`RESIZE_RETRY`] when refused, the refusal said meanwhile).
+/// (again after [`RESIZE_RETRY`] when refused, the refusal said meanwhile). A card withdrawn
+/// because another user came to the Mac's screen is let go of at once; while it is that
+/// user's, the card is asked for again as [`Away`] says, and handed to the card's thread
+/// when it is this user's again.
 fn control_thread<H: CardHost>(
-    mut host: H,
-    mut asked: (usize, usize),
+    mut control: Control<H>,
     handed: Receiver<Handed<H::Io>>,
     back: SyncSender<H::Io>,
     shared: &Shared,
@@ -505,6 +839,9 @@ fn control_thread<H: CardHost>(
     };
     let mut stale: Option<H::Io> = None;
     let mut retry_at: Option<Instant> = None;
+    // Since when the stale card has been unreachable while /dev/console did not say this user
+    // had left (the plug-in judges by the session's own record, which can differ for a time).
+    let mut unreachable_since: Option<Instant> = None;
     while !shared.stop.load(Ordering::Relaxed) {
         while let Ok(what) = handed.try_recv() {
             match what {
@@ -515,6 +852,7 @@ fn control_thread<H: CardHost>(
         if let Some(mut card) = stale.take() {
             match card.reattach() {
                 Reattached::Counts(..) => {
+                    unreachable_since = None;
                     if back.send(card).is_err() {
                         break;
                     }
@@ -525,25 +863,105 @@ fn control_thread<H: CardHost>(
                     }
                     break;
                 }
-                // Not reachable for now (Core Audio restarting): tried again next time.
-                _ => stale = Some(card),
+                // Not reachable, and this user is not at the screen: the plug-in withdrew the
+                // memory for another user. Let go of the card now (its real-time side, then
+                // its owner) and wait.
+                Reattached::Unavailable if (control.at_screen)() == Some(false) => {
+                    drop(card);
+                    control.host = None;
+                    control.away = Some(Away::new(Instant::now()));
+                    *lock(&shared.notice) =
+                        Some(screen_notice(AWAY, nobody_at_screen()).to_string());
+                }
+                // Not reachable for now (Core Audio restarting): tried again next time; after
+                // UNREACHABLE_ASK, the card is asked for once, and a refusal for another user
+                // is the plug-in's word that this user is not at the screen.
+                _ => {
+                    let now = Instant::now();
+                    let since = *unreachable_since.get_or_insert(now);
+                    if now.duration_since(since) >= UNREACHABLE_ASK {
+                        // Let go of the card first (its real-time side, then its owner): the
+                        // card crate answers Busy to a program that still holds it, before it
+                        // asks the plug-in. Then it is asked for at once, as when away: taken
+                        // again, a wait for another user, or the reason said.
+                        drop(card);
+                        control.host = None;
+                        control.away = Some(Away::asking_now(now));
+                        unreachable_since = None;
+                        continue;
+                    }
+                    stale = Some(card);
+                }
             }
         }
         let want = *lock(&shared.want);
-        if want != asked && retry_at.is_none_or(|at| Instant::now() >= at) {
-            match host.set_channels(want.0, want.1) {
-                Ok(()) => {
-                    asked = want;
-                    retry_at = None;
-                    *lock(&shared.notice) = None;
+        if let Some(away) = control.away.as_mut() {
+            let now = Instant::now();
+            if away.due(now, (control.at_screen)()) {
+                let taken = (lock(&control.owner))();
+                match taken {
+                    Ok(mut host) => {
+                        let sized = if host.channels() == want {
+                            Ok(())
+                        } else {
+                            host.set_channels(want.0, want.1)
+                        };
+                        let io = sized.and_then(|()| host.io());
+                        match io {
+                            Ok(io) => {
+                                if back.send(io).is_err() {
+                                    break;
+                                }
+                                control.host = Some(host);
+                                control.asked = want;
+                                control.away = None;
+                                retry_at = None;
+                                // "Back" only after something was said about it going.
+                                let mut notice = lock(&shared.notice);
+                                if notice.is_some() {
+                                    *notice = Some(BACK.to_string());
+                                }
+                            }
+                            Err(e) => {
+                                shared
+                                    .say(Some(format!("the Anyway Card could not be taken: {e}")));
+                                break;
+                            }
+                        }
+                    }
+                    Err(e) if away_refusal(&e) => {
+                        away.refused(now);
+                        // Said again only when the reason changes.
+                        let words =
+                            screen_notice(away_words(&e).unwrap_or(AWAY), nobody_at_screen());
+                        let mut notice = lock(&shared.notice);
+                        if notice.as_deref() != Some(words) {
+                            *notice = Some(words.to_string());
+                        }
+                    }
+                    Err(e) => {
+                        shared.say(Some(own_words(&e)));
+                        break;
+                    }
                 }
-                Err(e) => {
-                    retry_at = Some(Instant::now() + RESIZE_RETRY);
-                    *lock(&shared.notice) = Some(format!(
-                        "the Anyway Card was not resized to {} inputs and {} outputs: {e}; \
-                         asked again each second",
-                        want.0, want.1
-                    ));
+            }
+        }
+        if let Some(host) = control.host.as_mut() {
+            if want != control.asked && retry_at.is_none_or(|at| Instant::now() >= at) {
+                match host.set_channels(want.0, want.1) {
+                    Ok(()) => {
+                        control.asked = want;
+                        retry_at = None;
+                        *lock(&shared.notice) = None;
+                    }
+                    Err(e) => {
+                        retry_at = Some(Instant::now() + RESIZE_RETRY);
+                        *lock(&shared.notice) = Some(format!(
+                            "the Anyway Card was not resized to {} inputs and {} outputs: {e}; \
+                             asked again each second",
+                            want.0, want.1
+                        ));
+                    }
                 }
             }
         }
@@ -685,7 +1103,9 @@ impl Sink for MacSink {
 
 impl Drop for MacSink {
     fn drop(&mut self) {
-        self.card.shared.send(Command::LetGoRender(self.id));
+        // Not sent (a card thread that is not draining): the render stays in place, playing
+        // the silence of a mixer nobody feeds, until the next sink takes its place.
+        let _ = self.card.shared.send(Command::LetGoRender(self.id));
     }
 }
 
@@ -715,7 +1135,7 @@ impl SoundSource for MacSource {
 
 impl Drop for MacSource {
     fn drop(&mut self) {
-        self.card.shared.send(Command::LetGoCapture(self.id));
+        let _ = self.card.shared.send(Command::LetGoCapture(self.id));
     }
 }
 
@@ -820,6 +1240,58 @@ mod tests {
         std::thread::sleep(Duration::from_secs(1));
         assert_eq!(sink.failed(), None, "the card's thread");
         assert_eq!(source.failed(), None);
+    }
+
+    /// A channel the card's thread does not drain: the command is offered a bounded number of
+    /// times and dropped, the caller is not held, and the drop is counted.
+    #[test]
+    fn a_full_channel_drops_the_command_after_a_bounded_wait_and_counts_it() {
+        let shared = Shared::default();
+        let (tx, rx) = sync_channel(1);
+        *lock(&shared.commands) = Some(tx);
+        assert!(shared.send(Command::LetGoRender(1)), "room for one");
+        let started = Instant::now();
+        assert!(!shared.send(Command::LetGoRender(2)), "full: dropped");
+        assert!(
+            !shared.send(Command::LetGoCapture(3)),
+            "still full: dropped"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(shared.dropped.load(Ordering::Relaxed), 2);
+        // The one sent is the one there; once drained, a send goes through again.
+        assert!(matches!(rx.try_recv(), Ok(Command::LetGoRender(1))));
+        assert!(shared.send(Command::LetGoRender(4)));
+        assert!(matches!(rx.try_recv(), Ok(Command::LetGoRender(4))));
+        // No card thread (none yet, or it ended): nothing to send to, and nothing dropped.
+        drop(rx);
+        assert!(shared.send(Command::LetGoRender(5)));
+        *lock(&shared.commands) = None;
+        assert!(shared.send(Command::LetGoRender(6)));
+        assert_eq!(shared.dropped.load(Ordering::Relaxed), 2);
+    }
+
+    /// A drain that catches up within the retries: the command goes through, nothing dropped.
+    #[test]
+    fn a_channel_drained_within_the_retries_takes_the_command() {
+        let shared = Shared::default();
+        let (tx, rx) = sync_channel(1);
+        *lock(&shared.commands) = Some(tx);
+        assert!(shared.send(Command::LetGoRender(1)));
+        let drain = std::thread::spawn(move || {
+            std::thread::sleep(SEND_PAUSE * 3);
+            let first = rx.recv().ok();
+            let second = rx.recv_timeout(Duration::from_secs(2)).ok();
+            (first, second)
+        });
+        assert!(shared.send(Command::LetGoRender(2)));
+        let (first, second) = drain.join().unwrap();
+        assert!(matches!(first, Some(Command::LetGoRender(1))));
+        assert!(matches!(second, Some(Command::LetGoRender(2))));
+        assert_eq!(shared.dropped.load(Ordering::Relaxed), 0);
     }
 
     #[test]
@@ -1007,11 +1479,10 @@ mod tests {
              card (run macos-driver/install.sh)."
                 .into(),
         ));
-        assert!(
-            words.contains("reinstall the Anyway Route package"),
-            "{words}"
-        );
+        // Newer than this program (layout 2): update it.
+        assert!(words.contains("update Anyway Route"), "{words}");
         assert!(words.contains("layout version 3"), "{words}");
+        assert!(!words.contains("install.sh"), "{words}");
     }
 
     #[test]
@@ -1145,5 +1616,403 @@ mod tests {
         // No card the next time: the open fails, and why it stopped is still said.
         assert!(open().is_err());
         assert!(sink.failed().is_some_and(|t| t.contains("stopped")));
+    }
+
+    // --- Several users: the card goes to the user at the Mac's screen. ---
+
+    #[test]
+    fn away_waits_one_second_then_doubles_to_thirty() {
+        let t0 = Instant::now();
+        let mut away = Away::new(t0);
+        assert!(!away.due(t0, Some(false)));
+        assert!(!away.due(t0 + Duration::from_millis(999), Some(false)));
+        let mut at = t0 + AWAY_FIRST;
+        let mut waits = Vec::new();
+        for _ in 0..7 {
+            assert!(away.due(at, Some(false)), "due after {:?}", away.wait());
+            away.refused(at);
+            waits.push(away.wait().as_secs());
+            assert!(!away.due(at + away.wait() - Duration::from_millis(1), Some(false)));
+            at += away.wait();
+        }
+        assert_eq!(waits, [2, 4, 8, 16, 30, 30, 30]);
+    }
+
+    #[test]
+    fn away_starts_its_back_off_over_when_this_user_comes_back() {
+        // Back at the screen before the plug-in has moved the card over: the ask at once is
+        // refused, and the next is 1 s later, not the 30 s reached while away.
+        let t0 = Instant::now();
+        let mut away = Away::new(t0);
+        for _ in 0..5 {
+            away.refused(t0);
+        }
+        assert_eq!(away.wait(), AWAY_MOST);
+        assert!(away.due(t0, Some(true)));
+        away.refused(t0);
+        assert_eq!(away.wait(), AWAY_FIRST);
+        assert!(!away.due(t0 + Duration::from_millis(999), Some(true)));
+        assert!(away.due(t0 + AWAY_FIRST, Some(true)));
+        away.refused(t0 + AWAY_FIRST);
+        assert_eq!(away.wait(), AWAY_FIRST * 2, "then doubling again");
+    }
+
+    #[test]
+    fn away_asks_at_once_when_this_user_is_back_at_the_screen() {
+        let t0 = Instant::now();
+        let mut away = Away::new(t0);
+        for _ in 0..5 {
+            away.refused(t0);
+        }
+        assert!(!away.due(t0, Some(false)));
+        assert!(
+            away.due(t0, Some(true)),
+            "back at the screen: asked at once"
+        );
+        // Only on the change: still at the screen, the wait holds.
+        away.refused(t0);
+        assert!(!away.due(t0, Some(true)));
+        // Unknown (the console cannot be looked at): only the wait counts.
+        assert!(!away.due(t0, None));
+    }
+
+    #[test]
+    fn the_card_crates_refusals_for_another_user_are_waits_and_nothing_else_is() {
+        assert!(away_refusal(&OwnError::Other(
+            AttachError::NotConsoleUser.to_string()
+        )));
+        assert!(away_refusal(&OwnError::Other(
+            AttachError::Revoked.to_string()
+        )));
+        assert!(!away_refusal(&OwnError::Missing));
+        assert!(!away_refusal(&OwnError::owned(Some(7))));
+        // Core Audio's answer meant for another request: a wait too, with plain words of its
+        // own (not "another user").
+        let not_for_us = OwnError::Other(AttachError::AnswerNotForUs.to_string());
+        assert_eq!(away_words(&not_for_us), Some(NOT_FOR_US));
+        assert!(!NOT_FOR_US.contains("another user"));
+        assert_eq!(
+            away_words(&OwnError::Other(AttachError::NotConsoleUser.to_string())),
+            Some(AWAY)
+        );
+        assert!(!away_refusal(&OwnError::Other("the system refused".into())));
+    }
+
+    /// Whether the test's user is at the screen, as the card's control thread sees it.
+    fn screen(at: bool) -> (Arc<AtomicBool>, AtScreen) {
+        let flag = Arc::new(AtomicBool::new(at));
+        let seen = flag.clone();
+        (flag, Arc::new(move || Some(seen.load(Ordering::Relaxed))))
+    }
+
+    /// A card whose own() is refused for another user while `refused` is set, and else gives a
+    /// new fake each time (its handle sent to `handles`); counts the asks.
+    fn shared_mac(
+        at_screen: AtScreen,
+        refused: Arc<AtomicBool>,
+    ) -> (
+        Arc<Card>,
+        Arc<AtomicU64>,
+        std::sync::mpsc::Receiver<FakeCardHandle>,
+    ) {
+        let asks = Arc::new(AtomicU64::new(0));
+        let counted = asks.clone();
+        let (handles_tx, handles) = std::sync::mpsc::channel();
+        // As the card crate does: while this program still holds the card, it answers Busy
+        // with this program's own pid, before the plug-in is asked anything.
+        let held: Arc<Mutex<Option<FakeCardHandle>>> = Arc::new(Mutex::new(None));
+        let card = Card::with_host_at_screen(count(2), count(2), at_screen, move || {
+            counted.fetch_add(1, Ordering::Relaxed);
+            let mut held = lock(&held);
+            if held.as_ref().is_some_and(|h| h.dropped() != (true, true)) {
+                return Err(OwnError::owned(Some(std::process::id())));
+            }
+            if refused.load(Ordering::Relaxed) {
+                return Err(OwnError::Other(AttachError::NotConsoleUser.to_string()));
+            }
+            let (host, handle) = FakeHost::new();
+            *held = Some(handle.clone());
+            let _ = handles_tx.send(handle);
+            Ok(host)
+        });
+        (card, asks, handles)
+    }
+
+    #[test]
+    fn a_second_account_is_refused_and_the_engine_waits_without_the_card() {
+        let (_flag, at_screen) = screen(false);
+        let refused = Arc::new(AtomicBool::new(true));
+        let (card, asks, _handles) = shared_mac(at_screen, refused);
+        // Not an error: the engine opens its sides and goes on, without the card.
+        let sink = card.open_sink(2).expect("a wait, not a failure");
+        let source = card.open_source(2).expect("a wait, not a failure");
+        assert_eq!(sink.notice().as_deref(), Some(AWAY));
+        std::thread::sleep(Duration::from_millis(1_600));
+        assert!(sink.failed().is_none(), "{:?}", sink.failed());
+        assert!(source.failed().is_none(), "{:?}", source.failed());
+        // Asked at the start, after 1 s, and not again before 3 s: no retry every pass.
+        let n = asks.load(Ordering::Relaxed);
+        assert!((1..=2).contains(&n), "{n} asks in 1.6 s");
+        assert_eq!(sink.notice().as_deref(), Some(AWAY), "said once, kept");
+    }
+
+    #[test]
+    fn an_answer_meant_for_another_request_is_waited_out_and_said_plainly() {
+        // Whether this user is at the screen is not known: only the wait counts (no early ask
+        // that could race the notice read below).
+        let asks = Arc::new(AtomicU64::new(0));
+        let counted = asks.clone();
+        let card = Card::with_host(count(2), count(2), move || {
+            if counted.fetch_add(1, Ordering::Relaxed) == 0 {
+                return Err(OwnError::Other(AttachError::AnswerNotForUs.to_string()));
+            }
+            Ok(FakeHost::new().0)
+        });
+        let sink = card.open_sink(2).expect("a wait, not a failure");
+        assert_eq!(sink.notice().as_deref(), Some(NOT_FOR_US));
+        // Asked again after the first wait (1 s), and taken.
+        wait_for(|| sink.notice().as_deref() == Some(BACK));
+        assert!(sink.failed().is_none());
+        assert_eq!(asks.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn the_card_is_taken_at_once_when_this_user_comes_back_to_the_screen() {
+        let (flag, at_screen) = screen(false);
+        let refused = Arc::new(AtomicBool::new(true));
+        let (card, _asks, handles) = shared_mac(at_screen, refused.clone());
+        let sink = card.open_sink(2).unwrap();
+        assert!(handles.try_recv().is_err(), "no card yet");
+        refused.store(false, Ordering::Relaxed);
+        flag.store(true, Ordering::Relaxed);
+        let handle = handles
+            .recv_timeout(Duration::from_millis(500))
+            .expect("asked again within a control pass of coming back");
+        wait_for(|| handle.channels() == (2, 2));
+        handle.record_inputs(true);
+        let _ = handle.written_inputs();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!handle.written_inputs().is_empty(), "written to again");
+        assert_eq!(sink.notice().as_deref(), Some(BACK));
+        assert!(sink.failed().is_none());
+    }
+
+    #[test]
+    fn a_withdrawn_card_is_let_go_at_once_and_waited_for() {
+        let (flag, at_screen) = screen(true);
+        let refused = Arc::new(AtomicBool::new(false));
+        let (card, asks, handles) = shared_mac(at_screen, refused.clone());
+        let sink = card.open_sink(2).unwrap();
+        let first = handles.try_recv().expect("taken");
+        assert!(sink.notice().is_none());
+
+        // Another user comes to the screen: the plug-in withdraws the memory (the card goes
+        // stale and cannot be attached again for this user).
+        refused.store(true, Ordering::Relaxed);
+        flag.store(false, Ordering::Relaxed);
+        first.reattach_answers(vec![Reattached::Unavailable]);
+        first.make_stale();
+        wait_for(|| first.dropped() == (true, true));
+        assert_eq!(sink.notice().as_deref(), Some(AWAY));
+        assert!(sink.failed().is_none(), "the engine goes on");
+        let before = asks.load(Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(
+            asks.load(Ordering::Relaxed),
+            before,
+            "no ask within the first second"
+        );
+
+        // Back at the screen: taken again.
+        refused.store(false, Ordering::Relaxed);
+        flag.store(true, Ordering::Relaxed);
+        let second = handles
+            .recv_timeout(Duration::from_millis(500))
+            .expect("taken again");
+        wait_for(|| sink.notice().as_deref() == Some(BACK));
+        assert_eq!(second.dropped(), (false, false));
+    }
+
+    #[test]
+    fn a_withdrawn_card_is_let_go_even_when_the_console_still_names_this_user() {
+        // The plug-in judges by the session's own record, /dev/console a moment later (a fast
+        // user switch's login window, say): after a while unreachable, the card is asked for
+        // once, and its refusal is the plug-in's word.
+        let (_flag, at_screen) = screen(true);
+        let refused = Arc::new(AtomicBool::new(false));
+        let (card, _asks, handles) = shared_mac(at_screen, refused.clone());
+        let sink = card.open_sink(2).unwrap();
+        let first = handles.try_recv().expect("taken");
+        refused.store(true, Ordering::Relaxed);
+        first.reattach_answers(vec![Reattached::Unavailable]);
+        first.make_stale();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(first.dropped(), (false, false), "not at once");
+        let until = Instant::now() + Duration::from_secs(4);
+        while first.dropped() != (true, true) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(first.dropped(), (true, true), "let go after the refusal");
+        assert_eq!(sink.notice().as_deref(), Some(AWAY));
+        assert!(sink.failed().is_none());
+    }
+
+    #[test]
+    fn at_the_login_window_the_card_says_nobody_is_at_the_screen() {
+        assert_eq!(screen_notice(AWAY, true), NOBODY);
+        assert_eq!(screen_notice(AWAY, false), AWAY);
+        assert_eq!(screen_notice(NOT_FOR_US, true), NOT_FOR_US);
+    }
+
+    #[test]
+    fn a_driver_changed_under_a_running_engine_is_said_not_retried_for_ever() {
+        // A stale card that cannot be attached again, the driver now of another layout: the
+        // card is let go before it is asked for, so the card crate reaches the plug-in (not
+        // its own Busy for this program), and the words are said.
+        let (_flag, at_screen) = screen(true);
+        let asks = Arc::new(AtomicU64::new(0));
+        let counted = asks.clone();
+        let held: Arc<Mutex<Option<FakeCardHandle>>> = Arc::new(Mutex::new(None));
+        let kept = held.clone();
+        let card = Card::with_host_at_screen(count(2), count(2), at_screen, move || {
+            let n = counted.fetch_add(1, Ordering::Relaxed);
+            let mut held = lock(&kept);
+            if held.as_ref().is_some_and(|h| h.dropped() != (true, true)) {
+                return Err(OwnError::owned(Some(std::process::id())));
+            }
+            if n > 0 {
+                return Err(OwnError::Other(
+                    AttachError::Version {
+                        found: 4,
+                        expected: 3,
+                    }
+                    .to_string(),
+                ));
+            }
+            let (host, handle) = FakeHost::new();
+            *held = Some(handle);
+            Ok(host)
+        });
+        let sink = card.open_sink(2).unwrap();
+        let first = lock(&held).clone().expect("taken");
+        first.reattach_answers(vec![Reattached::Unavailable]);
+        first.make_stale();
+        let said = |s: &MacSink| {
+            let words = format!("{:?} {:?}", s.notice(), s.failed());
+            words.contains("update Anyway Route").then_some(words)
+        };
+        let until = Instant::now() + Duration::from_secs(5);
+        while said(&sink).is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            said(&sink).is_some(),
+            "{:?} {:?}",
+            sink.notice(),
+            sink.failed()
+        );
+        assert_eq!(first.dropped(), (true, true));
+        let n = asks.load(Ordering::Relaxed);
+        assert!(n <= 3, "asked {n} times: retried in a loop");
+    }
+
+    #[test]
+    fn a_stale_card_while_this_user_is_at_the_screen_is_kept_and_attached_again() {
+        // Core Audio restarting, not another user: the card is kept, as before.
+        let (_flag, at_screen) = screen(true);
+        let (card, _asks, handles) = shared_mac(at_screen, Arc::new(AtomicBool::new(false)));
+        let sink = card.open_sink(2).unwrap();
+        let handle = handles.try_recv().unwrap();
+        handle.reattach_answers(vec![Reattached::Unavailable]);
+        handle.make_stale();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(handle.dropped(), (false, false));
+        assert!(sink.notice().is_none());
+        handle.reattach_answers(vec![Reattached::Counts(2, 2)]);
+        handle.record_inputs(true);
+        let _ = handle.written_inputs();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!handle.written_inputs().is_empty());
+    }
+
+    #[test]
+    fn a_runner_on_a_refused_card_has_its_device_and_does_not_drop_it() {
+        // The engine's side: the open succeeds, and no failure is reported pass after pass,
+        // so the engine neither ends nor reopens the card in a loop.
+        let (_flag, at_screen) = screen(false);
+        let (card, _asks, _handles) = shared_mac(at_screen, Arc::new(AtomicBool::new(true)));
+        let mut runner =
+            crate::runner::Runner::new(std::net::Ipv4Addr::LOCALHOST, sink_opener(card));
+        assert!(runner.device_present(), "{:?}", runner.device_error());
+        for _ in 0..5 {
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(runner.drop_failed(), None);
+        }
+        assert!(runner.device_present());
+        assert_eq!(runner.notice().as_deref(), Some(AWAY));
+    }
+
+    #[test]
+    fn the_words_for_a_driver_name_the_package_never_the_hand_install() {
+        // An older driver than this program: reinstall the package.
+        let words = own_words(&OwnError::Other(
+            AttachError::Version {
+                found: 2,
+                expected: 3,
+            }
+            .to_string(),
+        ));
+        // In the order card-version says it: a restart first (an old helper still running is
+        // the usual cause after an upgrade), then the package again.
+        assert!(
+            words.contains("restart the Mac, and if it says so again, reinstall Anyway Route"),
+            "{words}"
+        );
+        assert!(!words.contains("update Anyway Route"), "{words}");
+        assert!(!words.contains("install.sh"), "{words}");
+        // A newer one: update this program.
+        let words = own_words(&OwnError::Other(
+            AttachError::Version {
+                found: 4,
+                expected: 3,
+            }
+            .to_string(),
+        ));
+        assert!(words.contains("update Anyway Route"), "{words}");
+        assert!(!words.contains("reinstall"), "{words}");
+        assert!(!words.contains("install.sh"), "{words}");
+        let words = own_words(&OwnError::Other(AttachError::NotInstalled.to_string()));
+        assert!(!words.contains("install.sh"), "{words}");
+        assert!(own_words(&OwnError::Missing).contains("reinstall Anyway Route"));
+    }
+    #[test]
+    fn the_driver_is_judged_by_the_layouts_it_serves() {
+        use anyway_card::control::PluginVersion;
+        let v = |low, high| {
+            Ok(Some(PluginVersion {
+                version: "0.1.0".into(),
+                layouts: (low, high),
+            }))
+        };
+        assert_eq!(
+            judge_driver(v(LAYOUT, LAYOUT)),
+            Driver::Serves(format!("0.1.0 layout {LAYOUT}-{LAYOUT}"))
+        );
+        assert_eq!(
+            judge_driver(v(LAYOUT - 1, LAYOUT - 1)),
+            Driver::Other(format!("0.1.0 layout {0}-{0}", LAYOUT - 1))
+        );
+        assert!(matches!(judge_driver(Ok(None)), Driver::Other(_)));
+        assert_eq!(judge_driver(Err("no".into())), Driver::Unread("no".into()));
+        assert_eq!(LAYOUT, 3, "the layout of private access");
+        assert!(driver_advice(&format!("0.2.0 layout {0}-{0}", LAYOUT + 1))
+            .contains("update Anyway Route"));
+        let older = driver_advice(&format!("0.1.0 layout {0}-{0}", LAYOUT - 1));
+        assert!(
+            older.contains("reinstall Anyway Route") && !older.contains("update"),
+            "{older}"
+        );
+        assert!(driver_advice("a driver from before it said its version")
+            .contains("reinstall Anyway Route"));
     }
 }

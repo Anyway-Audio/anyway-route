@@ -32,6 +32,14 @@ pipewire = { version = "0.10", features = ["v0_3_49"], optional = true }
 # owned through the card bridge (see src/mac_card.rs). The bridge release built on the same
 # anyway-stream as above.
 anyway-card-bridge = "=0.1.0-beta.7"
+# The card's own crates, the versions that bridge is built on: the card's refusal words
+# (AttachError: another user is at the Mac's screen), read to tell that wait from a failure,
+# and the driver's version (pdVr) and the layout this program needs, for `anyway-route
+# card-version`.
+anyway-card = "=0.1.0-alpha.6"
+anyway-card-layout = "=0.1.0-alpha.5"
+# Already in the lock file: getuid, to tell whether this program's user is at the Mac's screen.
+libc = "=0.2.191"
 
 [features]
 default = ["ptp"]

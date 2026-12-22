@@ -189,7 +189,11 @@ capability here.
 run as, add `--state-dir` and the folder to its `ProgramArguments` (a daemon has no home's
 Application Support), and load it with `sudo launchctl bootstrap system
 /Library/LaunchDaemons/audio.anyway.route.plist`. Whether every sound device is usable from a
-daemon before a login depends on the device's driver (not verified).
+daemon before a login depends on the device's driver (not verified). A daemon with this label
+(`audio.anyway.route`) counts as the package's agent: on the Anyway Card (`--card virtual`, or a
+patch on it) it binds no port and serves no page until its user is at the Mac's screen, and
+waits with nothing to reach meanwhile (the card's memory goes only to the user at the screen).
+For a headless Mac, give the daemon another label, or another card.
 
 launchd has no notify protocol: the program's own watchdog (status 70) and `KeepAlive` do the
 work.
