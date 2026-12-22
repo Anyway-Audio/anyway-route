@@ -1420,6 +1420,30 @@ async function signalTree(browser) {
   // An alert about a receive opens its trace: TB's alert (Tree desk gone silent), its text
   // clicked in the Alerts tab, shows the Matrix tab with the trace on TB's receive.
   await browser.evaluate(`location.hash = '#alerts'`);
+  // A focused alert link keeps the focus across the redraws (every 5 s).
+  await until("TB's alert link, focused", () =>
+    browser.evaluate(`(() => {
+      const li = [...document.querySelectorAll('#alerts li')].find((l) => (l.querySelector('.who')?.textContent ?? '').startsWith('Engine TB · '));
+      const a = li && li.querySelector('a.ctx');
+      if (!a) return null;
+      a.focus();
+      window.__focused = a;
+      return document.activeElement === a;
+    })()`),
+    30000,
+  );
+  await new Promise((r) => setTimeout(r, 6000));
+  const alertKept = await browser.evaluate(`(() => { const a = document.activeElement; return a && a.matches('#alerts a.ctx') && a.isConnected && a.textContent === window.__focused.textContent; })()`);
+  ok(alertKept, `a focused alert link keeps the focus across redraws (${alertKept})`);
+  // The same for a clock's name link in the Clocks tab.
+  await browser.evaluate(`location.hash = '#clocks'`);
+  const clockName = await until("a clock's name link, focused", () =>
+    browser.evaluate(`(() => { const a = document.querySelector('#view-clocks a[data-clock]'); if (!a) return null; a.focus(); return document.activeElement === a ? a.dataset.clock : null; })()`),
+  );
+  await new Promise((r) => setTimeout(r, 6000));
+  const clockKept = await browser.evaluate(`(() => { const a = document.activeElement; return Boolean(a && a.isConnected && a.dataset.clock === ${JSON.stringify(clockName)}); })()`);
+  ok(clockKept, `a focused clock name link keeps the focus across redraws (${clockKept})`);
+  await browser.evaluate(`location.hash = '#alerts'`);
   const alertText = await until(
     "TB's alert, its text a link",
     () =>

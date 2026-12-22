@@ -3089,6 +3089,8 @@ function start() {
   let screen = screenNow();
   let standing = 0;
   let tabsShape = "";
+  let alertsSig = "";
+  let clocksSig = "";
   let network = null;
   let view = null;
   let drawQueued = false;
@@ -4111,6 +4113,7 @@ function start() {
       name.scope = "row";
       const link = el("a", "dev", c.name);
       link.href = clockHash(c.key);
+      link.dataset.clock = c.key;
       name.append(link);
       const role = el("td", "role");
       if (c.settable) {
@@ -4145,10 +4148,17 @@ function start() {
     ui.clocksForget.hidden = trusted.size === 0;
     text(ui.clocksForget, `Forget ${trusted.size} trusted`);
     ui.clocksTools.hidden = ui.clocksTrust.hidden && ui.clocksForget.hidden;
-    // A select being used is not replaced under the person.
+    // A select being used is not replaced under the person; nor is anything when no row
+    // changed, and a focused name link keeps the focus when one did.
     const active = document.activeElement;
     if (active && active.tagName === "SELECT" && body.contains(active)) return;
+    const sig = JSON.stringify(v.clocks);
+    if (sig === clocksSig) return;
+    clocksSig = sig;
+    const at = active && active.dataset && active.dataset.clock && body.contains(active) ? active.dataset.clock : null;
     body.replaceChildren(...parts);
+    const back = at && byData(body, "a[data-clock]", { clock: at });
+    if (back) back.focus();
   }
 
   // Trust leaders (F61): the leaders seen now join the clocks this browser trusts; a leader it
@@ -4181,6 +4191,8 @@ function start() {
       .catch((err) => say(`${name} clock role · not done: ${refusalText(err && err.message)}`))
       .finally(() => {
         sel.blur();
+        // The select shows what was picked: drawn again from what the engine says now.
+        clocksSig = "";
         draw();
       });
   });
@@ -4188,7 +4200,7 @@ function start() {
   // --- alerts and events
 
   /** An alert as listed: its text opens what the core says it opens (its trace, its clock, or itself). */
-  function alertItem(a, ended) {
+  function alertItem(a, ended, list) {
     const li = el("li", "alert");
     li.dataset.level = a.level;
     const when = ended ? `${formatHeard(a.since)}–${formatHeard(a.ended)}` : formatHeard(a.since);
@@ -4196,6 +4208,8 @@ function start() {
     if (a.opens) {
       const link = el("a", "ctx", a.text);
       link.href = "#";
+      link.dataset.alert = a.id;
+      link.dataset.list = list;
       link.addEventListener("click", (ev) => {
         ev.preventDefault();
         tapSaid(a.opens, link);
@@ -4220,9 +4234,19 @@ function start() {
     observeAlerts(book, v.alerts, alertsRead(), Date.now());
     keep("anyway-route-alerts", saveAlertBook(book));
     const s = alertSections(book, v.alerts);
-    ui.alerts.replaceChildren(...s.standing.map((a) => alertItem(a, false)));
-    ui.alertsResolved.replaceChildren(...s.resolved.map((a) => alertItem(a, true)));
-    ui.alertsAckedList.replaceChildren(...s.acknowledged.map((a) => alertItem(a, false)));
+    // Redrawn only when what is listed changed, and a focused link keeps the focus (by its
+    // alert's id and list) when it is.
+    const sig = JSON.stringify(s);
+    if (sig !== alertsSig) {
+      alertsSig = sig;
+      const active = document.activeElement;
+      const at = active && active.dataset && active.dataset.alert ? { alert: active.dataset.alert, list: active.dataset.list } : null;
+      ui.alerts.replaceChildren(...s.standing.map((a) => alertItem(a, false, "standing")));
+      ui.alertsResolved.replaceChildren(...s.resolved.map((a) => alertItem(a, true, "resolved")));
+      ui.alertsAckedList.replaceChildren(...s.acknowledged.map((a) => alertItem(a, false, "acknowledged")));
+      const back = at && byData(ui.views.alerts, "a[data-alert]", at);
+      if (back) back.focus();
+    }
     const any = s.standing.length + s.resolved.length + s.acknowledged.length > 0;
     // A note (an engine that does not report alerts) is said whatever is listed.
     const note = v.alertsNote && v.alertsNote !== NONE ? v.alertsNote : any ? "" : NONE;
