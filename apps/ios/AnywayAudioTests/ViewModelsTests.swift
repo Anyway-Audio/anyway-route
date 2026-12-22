@@ -50,6 +50,28 @@ struct ViewModelsTests {
         #expect(t.sections.last?.steps.last?.kind == "Listen")
     }
 
+    @Test func aCrossingDecodesOwnAndIsNotOwnWithoutIt() throws {
+        let words = #""from":"Laptop · Laptop play · 1","to":"→ Laptop Out 1","state":"Off","then":"let go to connect","label":"Laptop play 1 → Laptop Out 1: off","short":"Laptop play 1 → Laptop Out 1""#
+        let own = try JSONDecoder().decode(Crossing.self, from: Data("{\(words),\"own\":true}".utf8))
+        #expect(own.own && own.then == "let go to connect")
+        let not = try JSONDecoder().decode(Crossing.self, from: Data("{\(words),\"own\":false}".utf8))
+        #expect(!not.own)
+        // From a core before the field: not own.
+        #expect(try !JSONDecoder().decode(Crossing.self, from: Data("{\(words)}".utf8)).own)
+    }
+
+    @Test func theSamplesLaptopOnItsOwnReceiveIsOwn() throws {
+        let s = Sample()
+        let laptop = s.data.columns(folds: []).compactMap {
+            if case .channel(let key, "l", _) = $0 { key } else { nil }
+        }
+        let own = s.rows.flatMap { row in laptop.compactMap { s.data.crossing(.unlocked, row: row, col: $0) } }
+            .filter(\.own)
+        #expect(!own.isEmpty)
+        #expect(own.allSatisfy { $0.from.hasPrefix("Laptop · ") })
+        #expect(s.data.crossing(.locked, row: s.vox, col: s.left)?.own == false)
+    }
+
     @Test func anUnknownCaseDecodesAsUnknown() throws {
         let json = Data(#"{"type":"fromTheFuture"}"#.utf8)
         #expect(try JSONDecoder().decode(DrawnRow.self, from: json) == .unknown)

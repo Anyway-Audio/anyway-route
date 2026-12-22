@@ -79,6 +79,9 @@ final class GridContent {
     private let routes: [String: [String: Status]]
     private let summary: ([String], [String]) -> Summary
     private var summaries: [Int: Summary] = [:]
+    /// Whether a crossing is a device's own send on its own receive (the core's `Crossing.own`).
+    private let ownCrossing: (String, String) -> Bool
+    private var owns: [Int: Bool] = [:]
 
     private var sendDevices: [String: SendDevice] = [:]
     private var groupNames: [String: [String: String]] = [:]
@@ -86,14 +89,17 @@ final class GridContent {
     private var colLabels: [String: String] = [:]
 
     convenience init(rows: [DrawnRow], columns: [DrawnColumn], data: ScreenData) {
-        self.init(rows: rows, columns: columns, matrix: data.matrix(), summary: data.summary)
+        self.init(rows: rows, columns: columns, matrix: data.matrix(), summary: data.summary,
+                  own: Self.own(data))
     }
 
     init(rows: [DrawnRow], columns: [DrawnColumn], matrix: Matrix?,
-         summary: @escaping ([String], [String]) -> Summary) {
+         summary: @escaping ([String], [String]) -> Summary,
+         own: @escaping (String, String) -> Bool = { _, _ in false }) {
         self.rows = rows
         self.columns = columns
         self.summary = summary
+        ownCrossing = own
         geometry = GridGeometry(rows: rows, columns: columns)
         routes = matrix?.routes ?? [:]
         for device in matrix?.sends.flatMap(\.devices) ?? [] {
@@ -235,6 +241,25 @@ final class GridContent {
     /// A column that routes nothing.
     func routesNothing(col: Int) -> Bool {
         if case .empty = columns[col] { true } else { false }
+    }
+
+    /// The core's `Crossing.own` of `data`'s crossing of a row and a column (its mode is no
+    /// matter: own is of the devices, not of the lock).
+    static func own(_ data: ScreenData) -> (String, String) -> Bool {
+        { data.crossing(.locked, row: $0, col: $1)?.own ?? false }
+    }
+
+    /// A channel crossing of a device's own send on its own receive: drawn dimmed, still
+    /// tappable. Asked of the core once a crossing.
+    func isOwn(row: Int, col: Int) -> Bool {
+        guard case .channel(let r, _, _) = rows[row], case .channel(let c, _, _) = columns[col] else {
+            return false
+        }
+        let at = row * columns.count + col
+        if let known = owns[at] { return known }
+        let own = ownCrossing(r, c)
+        owns[at] = own
+        return own
     }
 
     func mark(row: Int, col: Int) -> CellMark? {

@@ -53,7 +53,8 @@ private struct TestData: ScreenData {
     func crossing(_ mode: Mode, row: String, col: String) -> Crossing? {
         guard !gone.contains(row), let c = base.crossing(mode, row: row, col: col) else { return nil }
         guard let then else { return c }
-        return Crossing(from: c.from, to: c.to, state: c.state, then: then, label: c.label, short: c.short)
+        return Crossing(from: c.from, to: c.to, state: c.state, then: then, label: c.label, short: c.short,
+                        own: c.own)
     }
     func alerts() -> [AlertItem] {
         alertReads.add()

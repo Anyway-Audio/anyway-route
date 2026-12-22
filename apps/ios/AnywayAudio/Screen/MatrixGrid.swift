@@ -12,7 +12,8 @@ struct MatrixGrid: View {
         // The names are looked up here, once a change of the core's or a fold; a scroll reads
         // only the view below.
         GridScroller(model: model, content: GridContent(rows: model.rows, columns: model.columns,
-                                                        matrix: model.matrix, summary: model.data.summary))
+                                                        matrix: model.matrix, summary: model.data.summary,
+                                                        own: GridContent.own(model.data)))
     }
 
     /// One channel crossing for the accessibility tree.
@@ -35,7 +36,9 @@ struct MatrixGrid: View {
             return range.cols.clamped(to: columns.indices).compactMap { c in
                 guard case .channel(let col, _, _) = columns[c],
                       let words = model.data.crossing(model.mode, row: row, col: col) else { return nil }
-                return AccessibilityCell(row: row, col: col, label: words.label, rect: geometry.cellRect(row: r, col: c))
+                // A device's own send on its own receive says so: it is drawn dimmed.
+                let label = words.own ? "\(words.label), own device" : words.label
+                return AccessibilityCell(row: row, col: col, label: label, rect: geometry.cellRect(row: r, col: c))
             }
         }
     }
@@ -74,7 +77,11 @@ struct MatrixGrid: View {
             for col in visible.cols {
                 let cell = geometry.cellRect(row: row, col: col)
                 let nothing = content.routesNothing(col: col)
-                if nothing || lit.rows.contains(row) || lit.cols.contains(col) { shade.addRect(cell) }
+                // A device's own send on its own receive is dimmed as page.css's td.own is (the
+                // shade of a column that routes nothing), and keeps its mark and its tap.
+                if nothing || content.isOwn(row: row, col: col) || lit.rows.contains(row) || lit.cols.contains(col) {
+                    shade.addRect(cell)
+                }
                 let boundary = content.boundaries[col]
                 if boundary == .none {
                     lines.addRect(CGRect(x: cell.minX, y: cell.minY, width: 1, height: cell.height))

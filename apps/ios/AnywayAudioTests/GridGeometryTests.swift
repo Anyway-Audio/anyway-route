@@ -118,7 +118,9 @@ private func sampleModel() -> ScreenModel {
         guard case .channel(let row, _, _) = model.rows[r] else { continue }
         for c in visible.cols {
             guard case .channel(let col, _, _) = model.columns[c] else { continue }
-            want.append(model.data.crossing(model.mode, row: row, col: col)!.label)
+            let words = model.data.crossing(model.mode, row: row, col: col)!
+            // A device's own send on its own receive says so.
+            want.append(words.own ? "\(words.label), own device" : words.label)
         }
     }
     #expect(!want.isEmpty)
@@ -138,6 +140,34 @@ private func sampleModel() -> ScreenModel {
     #expect(content.deviceRuns.first?.fold == nil)
     #expect(content.deviceRuns.contains { $0.name == "Console" && $0.place == "Rack B" && $0.fold == "c:c" })
     #expect(content.blockRuns.contains { $0.name == "APP" })
+}
+
+/// A device's own send on its own receive is dimmed (shaded as page.css's td.own), keeps its
+/// mark, is still a crossing a finger finds and a tap routes, and VoiceOver says "own device".
+@Test @MainActor func anOwnCrossingIsDimmedAndStillTapped() throws {
+    let model = sampleModel()
+    let content = GridContent(rows: model.rows, columns: model.columns, data: model.data)
+    let cells = model.rows.indices.flatMap { r in model.columns.indices.map { (r, $0) } }
+    let own = cells.filter { content.isOwn(row: $0.0, col: $0.1) }
+    try #require(!own.isEmpty)
+    // The Listen columns are no device's own.
+    #expect(!own.contains { $0.1 == 0 || $0.1 == 1 })
+    let geometry = content.geometry
+    for (r, c) in own {
+        let cell = geometry.cellRect(row: r, col: c)
+        #expect(geometry.nearest(CGPoint(x: cell.midX, y: cell.midY))! == (r, c))
+        guard case .channel(let row, _, _) = model.rows[r], case .channel(let col, _, _) = model.columns[c] else {
+            Issue.record("not a channel crossing"); continue
+        }
+        let tap = model.data.tap(.unlocked, .cell(row: row, col: col))
+        if case .nothing = tap { Issue.record("\(tap)") }
+    }
+    let labels = MatrixGrid.accessibilityCells(model, content: content)
+    let (r, c) = own[0]
+    guard case .channel(let row, _, _) = model.rows[r], case .channel(let col, _, _) = model.columns[c] else { return }
+    let label = try #require(labels.first { $0.row == row && $0.col == col }).label
+    #expect(label.hasSuffix(", own device"))
+    #expect(labels.filter { $0.label.hasSuffix(", own device") }.count == own.count)
 }
 
 @Test @MainActor func aFoldedRowSumsWhatIsUnderIt() {

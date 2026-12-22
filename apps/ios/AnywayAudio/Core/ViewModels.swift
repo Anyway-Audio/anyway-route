@@ -113,6 +113,28 @@ struct Crossing: Decodable, Equatable, Sendable {
     let then: String
     let label: String
     let short: String
+    /// A device's own send on its own receive: drawn dimmed, still tappable (a loopback).
+    /// False when the core does not say (one from before the field).
+    let own: Bool
+
+    init(from: String, to: String, state: String, then: String, label: String, short: String,
+         own: Bool = false) {
+        (self.from, self.to, self.state, self.then, self.label, self.short, self.own) =
+            (from, to, state, then, label, short, own)
+    }
+
+    private enum CodingKeys: String, CodingKey { case from, to, state, then, label, short, own }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(from: try c.decode(String.self, forKey: .from),
+                  to: try c.decode(String.self, forKey: .to),
+                  state: try c.decode(String.self, forKey: .state),
+                  then: try c.decode(String.self, forKey: .then),
+                  label: try c.decode(String.self, forKey: .label),
+                  short: try c.decode(String.self, forKey: .short),
+                  own: try c.decodeIfPresent(Bool.self, forKey: .own) ?? false)
+    }
 }
 
 // MARK: The matrix
