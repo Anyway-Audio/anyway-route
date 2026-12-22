@@ -1878,6 +1878,8 @@ fn a_location_over_255_bytes_is_refused_before_asking() {
     });
     assert_eq!(e.control.rename(&e.id, &long), name_refused);
     assert_eq!(e.control.name_port(&e.id, true, 1, &long), name_refused);
+    // 200 characters, 400 bytes: bytes are what count.
+    assert_eq!(e.control.rename(&e.id, &"é".repeat(200)), name_refused);
     let patch = lock(&face.core).patch().clone();
     assert_eq!(patch.name, "Desk");
     assert_eq!(patch.outputs[0], "Speakers L");
