@@ -222,7 +222,7 @@ private struct GridScroller: View {
                 .contentShape(Rectangle())
                 .gesture(tap)
                 .gesture(HoldGesture { state, start, now in hold(state, start: start, now: now) })
-                .gesture(TouchDown(down: { touchDown(at: $0) }, up: { model.touchUp() }))
+                .gesture(TouchDown(down: { touchDown(at: $0) }, up: { model.touchReset() }))
                 .accessibilityHidden(true)
             Canvas { context, _ in
                 context.translateBy(x: -port.offset.x, y: -port.offset.y)
@@ -263,7 +263,7 @@ private struct GridScroller: View {
 
     /// VoiceOver's or a keyboard's activate: on the state it read out.
     private func activate(_ cell: MatrixGrid.AccessibilityCell) {
-        model.activate(row: cell.row, col: cell.col, announcedOn: cell.on)
+        model.activate(row: cell.row, col: cell.col)
     }
 
     /// The finger came down at `p` in the window: the crossing under it as drawn now.
@@ -358,6 +358,8 @@ private struct AccessibilityCells: View {
     let content: GridContent
     let port: ScrollPort
     let tap: (MatrixGrid.AccessibilityCell) -> Void
+    /// The crossing VoiceOver's focus is on: its state is noted as it gets there (what is read out).
+    @AccessibilityFocusState private var focus: [String]?
 
     var body: some View {
         // One on another: in a stack that shares out the height, each would sit in its own share.
@@ -370,8 +372,12 @@ private struct AccessibilityCells: View {
                     .accessibilityLabel(cell.label)
                     .accessibilityAddTraits(.isButton)
                     .accessibilityAction { tap(cell) }
+                    .accessibilityFocused($focus, equals: cell.id)
                     .position(x: cell.rect.midX - port.offset.x, y: cell.rect.midY - port.offset.y)
             }
+        }
+        .onChange(of: focus) { _, now in
+            if let now, now.count == 2 { model.focused(row: now[0], col: now[1]) }
         }
     }
 }
@@ -440,13 +446,18 @@ struct TouchDown: UIGestureRecognizerRepresentable {
         }
 
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-            up?()
             state = .failed
         }
 
         override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
-            up?()
             state = .failed
+        }
+
+        /// Every way a touch ends comes here, a scroll that took it too (which fails the other
+        /// recognisers with no end or cancel of their own).
+        override func reset() {
+            super.reset()
+            up?()
         }
     }
 

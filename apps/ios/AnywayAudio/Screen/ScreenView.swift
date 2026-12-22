@@ -8,6 +8,7 @@ import SwiftUI
 struct ScreenView: View {
     @Bindable var model: ScreenModel
     let devices: DevicesModel
+    @Environment(\.scenePhase) private var scenePhase
     let listen: ListenModel
     /// The screen's height within its safe area: the trace's sheet starts 208 pt down.
     @State private var height: CGFloat = 0
@@ -27,6 +28,8 @@ struct ScreenView: View {
             // With the header's 44 pt row, the logo sits 16 pt down, as on the page.
             .padding(.top, Style.unit)
             .toolbar(.hidden, for: .navigationBar)
+            // A call or the notification centre came over the screen: no finger press goes on.
+            .onChange(of: scenePhase) { _, phase in if phase != .active { model.touchesLost() } }
             .navigationDestination(for: String.self) { id in
                 DevicePageView(model: model, id: id)
             }
@@ -153,15 +156,17 @@ struct ScreenView: View {
     }
 
     /// The page's status line: what the last act said, and why one failed (a Connect too). Its
-    /// height never changes with what it says (one line each, cut short), so a line said never
+    /// height never changes with what it says (two lines and one, cut short past them), so a line said never
     /// slides the grid under a finger aiming at it; the whole of it is read by VoiceOver.
     private var status: some View {
         let problems = [model.problem, devices.lastProblem].compactMap { $0 }
         return VStack(alignment: .leading, spacing: 0) {
-            Text(model.lastSaid.isEmpty ? " " : model.lastSaid).foregroundStyle(Style.mute)
-                .lineLimit(1)
-            Text(problems.isEmpty ? " " : problems.joined(separator: " · ")).foregroundStyle(Style.attention)
-                .lineLimit(1)
+            // Two lines kept for what was said (a refusal wraps), one for a problem: the room is
+            // the same whatever they say.
+            Text(model.lastSaid).foregroundStyle(Style.mute)
+                .lineLimit(2, reservesSpace: true)
+            Text(problems.joined(separator: " · ")).foregroundStyle(Style.attention)
+                .lineLimit(1, reservesSpace: true)
         }
         .pageText()
         .frame(maxWidth: .infinity, alignment: .leading)

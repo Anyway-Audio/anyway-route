@@ -25,9 +25,11 @@ struct TreeView: View {
         return "\(id(root))\u{1}\(root.folded)\u{1}\(under)"
     }
 
-    /// A press on a line of block `block`: held back if the block slid under the finger.
-    private func press(_ block: String, _ action: @escaping () -> Void) -> () -> Void {
-        { model.press(tree: block, action) }
+    /// A press on a line of block `block`: a finger's held back if the block slid under it;
+    /// an accessibility activation (VoiceOver, Switch Control, Voice Control, a keyboard) acts on
+    /// what has the focus.
+    private func press(_ block: String, _ action: @escaping () -> Void) -> Guarded {
+        Guarded(finger: { model.press(tree: block, action) }, direct: action)
     }
 
     var body: some View {
@@ -50,7 +52,7 @@ struct TreeView: View {
                 .onScrollPhaseChange { _, phase in scrolling = phase.isScrolling }
                 // A finger's touch-down and lift, read by UIKit: a button's isPressed can come
                 // late for a quick tap, or never.
-                .gesture(TouchDown(down: { _ in model.touchDown(still: !scrolling) }, up: { model.touchUp() }))
+                .gesture(TouchDown(down: { _ in model.touchDown(still: !scrolling) }, up: { model.touchReset() }))
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { old, new in
                     if old != new { model.screenMoved() }
                 }
@@ -138,7 +140,7 @@ struct TreeView: View {
     private func locationRow(_ location: TreeLocation) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             rule
-            Button(action: press(Self.id(location)) { model.toggleFold("t:\(location.key)") }) {
+            GuardedButton(press(Self.id(location)) { model.toggleFold("t:\(location.key)") }) {
                 HStack(spacing: Style.unit / 2) {
                     Text(location.folded ? "▸" : "▾")
                     Text(location.name)
@@ -161,7 +163,7 @@ struct TreeView: View {
         let hidden = TreeText.hidesProblem(root)
         HStack(alignment: .firstTextBaseline, spacing: 0) {
             if root.folded {
-                Button(action: press(Self.id(root)) { model.toggleFold("t:\(root.key)") }) {
+                GuardedButton(press(Self.id(root)) { model.toggleFold("t:\(root.key)") }) {
                     chevron(problem: hidden)
                         .frame(minWidth: Style.target, minHeight: Style.target, alignment: .leading)
                         .contentShape(Rectangle())
@@ -291,9 +293,9 @@ struct TreeView: View {
 
     /// A row that opens a trace: one button that reads its whole line.
     private func row(
-        spoken: [String], open: @escaping () -> Void, @ViewBuilder content: () -> some View
+        spoken: [String], open: Guarded, @ViewBuilder content: () -> some View
     ) -> some View {
-        Button(action: open) {
+        Button(action: open.finger) {
             VStack(alignment: .leading, spacing: 0) { content() }
                 .multilineTextAlignment(.leading)
                 .padding(.vertical, Style.unit * 0.75)
@@ -301,6 +303,7 @@ struct TreeView: View {
                 .contentShape(Rectangle())
         }
         .accessibilityLabel(spoken.joined(separator: ", "))
+        .accessibilityAction { open.direct() }
     }
 
     /// The core's square (none where it gives none) and the state's words.
@@ -324,5 +327,29 @@ struct TreeView: View {
 struct PressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.opacity(configuration.isPressed ? 0.6 : 1)
+    }
+}
+
+/// A tree button's two ways in: a finger's (`finger`, held back if what it aimed at slid) and
+/// an accessibility activation's (`direct`).
+struct Guarded {
+    let finger: () -> Void
+    let direct: () -> Void
+}
+
+/// A button pressed by a finger through `Guarded.finger`, activated by VoiceOver and the rest
+/// through `Guarded.direct`.
+private struct GuardedButton<Label: View>: View {
+    let press: Guarded
+    let label: Label
+
+    init(_ press: Guarded, @ViewBuilder label: () -> Label) {
+        self.press = press
+        self.label = label()
+    }
+
+    var body: some View {
+        Button(action: press.finger) { label }
+            .accessibilityAction { press.direct() }
     }
 }
