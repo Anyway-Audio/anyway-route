@@ -337,6 +337,26 @@ the other; the second path's endpoint reads NotReady while it is not played. The
 the subscription are those of the stream played: a packet one path lost and the other brought
 is not lost.
 
+### A departure: DisableNotifications is refused
+
+OcaSubscriptionManager's DisableNotifications (object 4, method 3.3; AES70-2-2024 Annex A)
+is answered **PermissionDenied (15)** to every session, a session from the machine itself
+included, and changes nothing. The method turns the device's notifications off for every
+controller at once, and until secure control gives sessions roles, every session of the
+subnet is an administrator: one program on the network could make every routing page and
+phone show old values as current, for as long as it stayed connected. ReEnableNotifications
+(3.4) is answered OK as ever (notifications are always on), and the caller's session and
+its subscriptions go on.
+
+This is a declared departure: the method is not among those required of the subscription
+manager (AES70-2-2024 B.3.3), and what B.3.0 prescribes for a method a device does not
+have is NotImplemented (8). Anyway Control's device answers a refused command with
+PermissionDenied or Locked only (0.1.0-beta.7); the answer changes to NotImplemented when
+it offers that, and no departure is left. A controller that calls it carries on: both
+answers are an ordinary status of a command's response (anyway-control's client returns it
+as the call's error and keeps the session; a test of the engine holds that the session
+goes on and that a change is still told). With AES70py it has not been run yet.
+
 ### Limits
 
 A stream name, a label and an identity hold at most 255 characters and no control characters;

@@ -73,6 +73,11 @@ listed at its end.
   driver and opens the card with the engine's own code. The tests left out by name on macOS
   and Windows are one list with a reason each (`.github/test-skips.txt`).
 
+- **DisableNotifications is refused** (OcaSubscriptionManager 3.3: PermissionDenied, to every
+  session). Any program on the network could silence an engine for every page and phone
+  with that one command. A declared departure (docs/aes70.md, "A departure:
+  DisableNotifications is refused").
+
 ### Removed
 
 - The routing page's phone picker list (each engine's receive channels as a list of
