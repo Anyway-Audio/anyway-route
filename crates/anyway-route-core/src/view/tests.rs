@@ -947,3 +947,30 @@ fn dual_mono_until_a_second_channel_then_stereo() {
     assert_eq!(two.remove_second(), one);
     assert_eq!(one.remove_second(), one);
 }
+
+/// "adaptation data is read in either line ending and either name, the SDP left alone": a
+/// send's kind and the identity line too.
+#[test]
+fn adaptation_says_its_kind_and_identity() {
+    let text = "cielo-stream 1\r\nname: Stage\r\nidentity: unit-1\r\n\r\nv=0\r\ns=Other\r\n";
+    assert_eq!(
+        read_adaptation(text.as_bytes()),
+        Some(Adapted {
+            kind: AdaptationKind::Stream,
+            name: "Stage".into(),
+            identity: "unit-1".into(),
+            destination: String::new(),
+        })
+    );
+    let send = read_adaptation(b"anyway-route-send 1\nname: S\n").unwrap();
+    assert_eq!((send.kind, send.name.as_str()), (AdaptationKind::Send, "S"));
+    assert_eq!(parse_adaptation(b"anyway-route-send 1\nname: S\n"), None);
+    assert_eq!(read_adaptation(b"something else\n"), None);
+    assert_eq!(read_adaptation(&[0xff, 0xfe]), None);
+}
+
+/// D4: a name of nothing but JavaScript's white space (U+FEFF included) has no name.
+#[test]
+fn a_name_of_only_a_byte_order_mark_has_no_name() {
+    assert_eq!(name_problem("\u{feff}"), Some("the stream has no name"));
+}

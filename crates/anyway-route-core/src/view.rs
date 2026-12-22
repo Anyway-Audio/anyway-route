@@ -337,21 +337,44 @@ pub struct Named {
     pub destination: String,
 }
 
-/// A receiver's adaptation data: its stream's name and, from the description kept with it, its
-/// destination `a.b.c.d:port`. None when it is not a receiver's.
-pub fn parse_adaptation(bytes: &[u8]) -> Option<Named> {
+/// Whose an endpoint's adaptation data is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AdaptationKind {
+    /// A receiver's: the stream it follows.
+    Stream,
+    /// A send's.
+    Send,
+}
+
+/// All an endpoint's adaptation data says (the page's `parseAdaptation`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Adapted {
+    pub kind: AdaptationKind,
+    pub name: String,
+    pub identity: String,
+    pub destination: String,
+}
+
+/// An endpoint's adaptation data: whose it is, its stream's name and identity and, from the
+/// description kept with it, its destination `a.b.c.d:port`. None when it is neither a
+/// receiver's nor a send's.
+pub fn read_adaptation(bytes: &[u8]) -> Option<Adapted> {
     let text = std::str::from_utf8(bytes).ok()?;
     let lines: Vec<&str> = text
         .split('\n')
         .map(|l| l.strip_suffix('\r').unwrap_or(l))
         .collect();
-    if !matches!(
-        lines.first().copied(),
-        Some("anyway-route-stream 1" | "cielo-stream 1")
-    ) {
-        return None;
-    }
-    let mut out = Named::default();
+    let kind = match lines.first().copied() {
+        Some("anyway-route-stream 1" | "cielo-stream 1") => AdaptationKind::Stream,
+        Some("anyway-route-send 1" | "cielo-send 1") => AdaptationKind::Send,
+        _ => return None,
+    };
+    let mut out = Adapted {
+        kind,
+        name: String::new(),
+        identity: String::new(),
+        destination: String::new(),
+    };
     let mut at = 1;
     while at < lines.len() {
         let line = lines[at];
@@ -360,11 +383,24 @@ pub fn parse_adaptation(bytes: &[u8]) -> Option<Named> {
         }
         if let Some(n) = line.strip_prefix("name: ") {
             out.name = n.to_string();
+        } else if let Some(n) = line.strip_prefix("identity: ") {
+            out.identity = n.to_string();
         }
         at += 1;
     }
     out.destination = sdp_destination(lines.get(at + 1..).unwrap_or(&[]));
     Some(out)
+}
+
+/// A receiver's adaptation data: its stream's name and, from the description kept with it, its
+/// destination `a.b.c.d:port`. None when it is not a receiver's.
+pub fn parse_adaptation(bytes: &[u8]) -> Option<Named> {
+    read_adaptation(bytes)
+        .filter(|a| a.kind == AdaptationKind::Stream)
+        .map(|a| Named {
+            name: a.name,
+            destination: a.destination,
+        })
 }
 
 /// Where a description's first audio stream goes, `a.b.c.d:port`, from its c= line (the
@@ -561,7 +597,7 @@ pub fn sends_of(d: &Device) -> Vec<Send> {
 
 /// Why a stream name cannot be given to an engine (the page's `nameProblem`).
 pub fn name_problem(name: &str) -> Option<&'static str> {
-    if name.trim().is_empty() {
+    if is_blank(name) {
         return Some("the stream has no name");
     }
     if name.chars().any(|c| (c as u32) < 0x20 || c == '\u{7f}') {

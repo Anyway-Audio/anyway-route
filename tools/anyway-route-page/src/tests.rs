@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! The bridge's native tests: JSON written as page.mjs's readers and anyway-control-web write it.
+
+use crate::{peer, route};
+use serde_json::{json, Value};
+
+fn parse(s: &str) -> Value {
+    serde_json::from_str(s).unwrap()
+}
+
+#[test]
+fn a_page_peer_becomes_the_cores_device() {
+    let d = peer::device(
+        r#"{"id":"ws://192.0.2.10:8080/","reachable":true,"engine":true,
+        "name":"Console","role":"FOH Booth","ports":[{"Owner":4096,"ID":{"Direction":2,"Index":1},"Role":"Out 1"}],
+        "endpoints":[],"statuses":[],"states":[{"id":4,"fine":3,"name":"Stagebox A"}],
+        "counterReads":[{"at":2000,"entries":[{"id":4,"lost":1,"late":0,"gaps":0,"resyncs":0}]}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        (d.name.as_str(), d.role.as_deref(), d.engine),
+        ("Console", Some("FOH Booth"), Some(true))
+    );
+    assert_eq!(d.ports.as_ref().unwrap()[0].role, "Out 1");
+    assert_eq!(d.states[0].fine, 3);
+    assert_eq!(d.counter_reads[0].at_ms, 2000);
+}
+
+#[test]
+fn a_field_left_out_is_not_read_yet() {
+    let d = peer::device(r#"{"id":"ws://192.0.2.10:8080/"}"#).unwrap();
+    assert!(d.ports.is_none() && d.endpoints.is_none() && d.role.is_none() && d.engine.is_none());
+    assert!(peer::device("[").is_err());
+}
+
+#[test]
+fn every_member_the_core_reads_comes_through() {
+    let d = peer::device(
+        r#"{"id":"a","engine":true,"reachable":true,
+        "endpoints":[{"IDInternal":2,"Direction":1,"UserLabel":"L","ChannelMap":[[1,{"Direction":2,"Index":1}]],
+          "AdaptationData":[97],"RedundantSetID":3}],
+        "statuses":[[2,{"State":4,"ErrorCode":0}]],
+        "deviceInfo":{"aid":"000102030405060708090a0b0c0d0e0f","caps":131072,"state":2},
+        "sendStates":[{"id":1,"fine":1,"name":"S","destination":"239.0.0.1:5004","sent":"9007199254740993"}],
+        "streamsSeen":[{"name":"X","origin":"o","host":"192.0.2.20","destination":"239.0.0.2:5004","channels":2,"encoding":"L24","sampleRate":48000,"packetTime":1000,"own":false,"sessionId":"1"}],
+        "devicesFound":[{"name":"F","wsUrl":"ws://192.0.2.30/","address":"192.0.2.30:65000","aid":"00000000000000000000000000000000","caps":65536}],
+        "alerts":[{"seq":1,"kind":3,"level":2,"id":2,"since":0,"text":"t"}],
+        "health":{"links":[{"id":2,"grade":2}]},
+        "clock":{"domain":0,"role":2,"locked":true,"settings":{"priority1":1,"priority2":128,"neverLead":false}},
+        "deviceStates":[{"code":3,"text":"x"}],
+        "states":[{"id":2,"fine":1,"flags":64,"name":"X","lastHeard":1797856496000}]}"#,
+    )
+    .unwrap();
+    let e = &d.endpoints.as_ref().unwrap()[0];
+    assert_eq!(
+        (
+            e.id_internal,
+            e.user_label.as_str(),
+            e.redundant_set_id,
+            e.adaptation_data.as_slice()
+        ),
+        (2, "L", 3, &[97u8][..])
+    );
+    assert_eq!(e.channel_map.0[0].1.index, 1);
+    assert_eq!(d.statuses[0].0, 2);
+    let info = d.info.as_ref().unwrap();
+    assert_eq!((info.aid[15], info.caps, info.state), (15, 131072, 2));
+    assert_eq!(d.send_states[0].sent, 9_007_199_254_740_993);
+    assert_eq!(d.streams_seen[0].sample_rate, 48000);
+    assert_eq!(
+        (d.devices_found[0].ws_url.as_str(), d.devices_found[0].caps),
+        ("ws://192.0.2.30/", 65536)
+    );
+    assert_eq!((d.alerts[0].level, d.alerts[0].endpoint), (2, 2));
+    assert_eq!(d.health.as_ref().unwrap().links[0].grade, 2);
+    let c = d.clock.as_ref().unwrap();
+    assert_eq!((c.clock.role, c.clock.locked, c.priority1), (2, true, 1));
+    assert_eq!(d.device_states[0].code, 3);
+    assert_eq!(
+        (d.states[0].flags, d.states[0].last_heard_unix_ms),
+        (64, 1797856496000)
+    );
+}
+
+#[test]
+fn a_route_plan_is_the_pages_ops() {
+    let peer = r#"{"id":"a","reachable":true,"engine":true,"ports":[{"Owner":4096,"ID":{"Direction":2,"Index":1},"Role":""}],"endpoints":[]}"#;
+    let v = parse(&route::route_plan_json(peer, "Stagebox A", 1, 1, true));
+    assert_eq!(v["ops"][0]["method"], "AddEndpoint");
+    assert_eq!(v["ops"][0]["args"][1], "Running");
+    assert_eq!(
+        v["ops"][0]["args"][0]["ChannelMap"],
+        json!([[1, {"Direction": 2, "Index": 1}]])
+    );
+    assert_eq!(v["ops"][0]["args"][0]["RedundantSetID"], 1);
+    let off = parse(&route::route_plan_json(peer, "Stagebox A", 1, 1, false));
+    assert_eq!(off["error"], "that route is not there");
+}
+
+#[test]
+fn a_kept_route_and_a_start_are_said_as_the_page_says_them() {
+    let peer = r#"{"id":"a","reachable":true,"engine":true,
+      "ports":[{"Owner":4096,"ID":{"Direction":2,"Index":1},"Role":""},{"Owner":4096,"ID":{"Direction":2,"Index":2},"Role":""}],
+      "endpoints":[{"IDInternal":2,"Direction":1,"ChannelMap":[[1,{"Direction":2,"Index":1}],[2,{"Direction":2,"Index":3}]],
+        "AdaptationData":[97,110,121,119,97,121,45,114,111,117,116,101,45,115,116,114,101,97,109,32,49,10,110,97,109,101,58,32,83,10],"RedundantSetID":0}],
+      "states":[{"id":2,"fine":0,"name":"S"}]}"#;
+    let v = parse(&route::route_plan_json(peer, "S", 2, 2, true));
+    assert_eq!(
+        v["ops"],
+        json!([
+            {"method": "SetEndpointChannelMap", "args": [2, [[1, {"Direction": 2, "Index": 1}], [2, {"Direction": 2, "Index": 2}]]],
+             "kept": [[2, {"Direction": 2, "Index": 3}]]},
+            {"method": "ApplyEndpointCommand", "args": [2, "Start"]}
+        ])
+    );
+}
+
+#[test]
+fn a_bad_input_is_an_error_not_a_panic() {
+    assert!(parse(&route::route_plan_json("{", "S", 1, 1, true))["error"].is_string());
+    assert!(parse(&route::ports_of_json("null"))["error"].is_string());
+}
+
+#[test]
+fn the_pure_helpers_are_the_cores() {
+    assert_eq!(
+        route::name_problem_json("\u{feff}"),
+        "the stream has no name"
+    );
+    assert_eq!(route::name_problem_json("Studio"), "");
+    assert_eq!(
+        route::refusal_text_json("the call answered Locked"),
+        "the engine's patch is pinned, or another controller has locked it"
+    );
+    assert_eq!(route::refusal_text_json(""), "it failed");
+    assert_eq!(route::refusal_text_json("lost"), "lost");
+    let a = parse(&route::parse_adaptation_json(
+        b"anyway-route-send 1\nname: S\n",
+    ));
+    assert_eq!(
+        (a["kind"].as_str(), a["name"].as_str()),
+        (Some("send"), Some("S"))
+    );
+    assert_eq!(route::parse_adaptation_json(b"x"), "null");
+    assert_eq!(
+        route::map_key_json(
+            "[[2,{\"Direction\":2,\"Index\":1}],[1,{\"Direction\":2,\"Index\":2}]]"
+        ),
+        "1:2:2,2:2:1"
+    );
+}
+
+#[test]
+fn the_route_view_draws_the_matrix() {
+    let peers = r#"[{"id":"ws://s/","reachable":true,"engine":true,"name":"Stagebox A",
+        "ports":[{"Owner":4096,"ID":{"Direction":1,"Index":1},"Role":""},{"Owner":4096,"ID":{"Direction":1,"Index":2},"Role":""}],
+        "endpoints":[{"IDInternal":1,"Direction":2,"UserLabel":"Stagebox A","ChannelMap":[[1,{"Direction":1,"Index":1}],[2,{"Direction":1,"Index":2}]],"AdaptationData":[],"RedundantSetID":0}],
+        "sendStates":[{"id":1,"fine":1,"name":"Stagebox A","destination":"239.0.0.1:5004"}]}]"#;
+    let v = route::RouteView::build(peers, "{}").unwrap();
+    let m = parse(&v.matrix_json());
+    assert_eq!(
+        m["sends"][0]["devices"][0]["groups"][0]["channels"][1]["label"],
+        "2"
+    );
+    let rows = parse(&v.rows_json("[]"));
+    assert_eq!(
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["type"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["device", "group", "channel", "channel"]
+    );
+    let t = parse(&v.trace_json(
+        r#"{"type":"send","name":"Stagebox A","destination":"239.0.0.1:5004","channel":1}"#,
+    ));
+    assert_eq!(t["note"], "not received anywhere");
+    let tap = parse(&v.tap_json("locked", r#"{"type":"deviceName","device":"ws://s/"}"#));
+    assert_eq!(
+        tap,
+        json!({"type": "open", "open": {"type": "device", "device": "ws://s/", "editable": false}})
+    );
+}

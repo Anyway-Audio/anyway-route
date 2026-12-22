@@ -2949,6 +2949,52 @@ export function refusalText(error) {
 }
 
 // ---------------------------------------------------------------------
+// The routing core (anyway-route-core, in the page's WebAssembly module: tools/anyway-route-page).
+
+/** The WebAssembly module's exports, once loaded (useCore). */
+let core = null;
+
+/** Takes the loaded module (its glue) as the routing core the page's functions call. */
+export function useCore(glue) {
+  core = glue;
+}
+
+/**
+ * What the core is given of one peer (a `Peer`, or a test's object of the same members): its
+ * key, reachability, the members read (null: not read yet), and its counter reads. A member
+ * missing or undefined is left out. A device that is no engine is named by its model when it
+ * has no name, as foundDevices names it.
+ */
+export function peerSnapshot(p) {
+  const id = p.identity ?? null;
+  const name = (id && (id.name || (p.isAnyway === false ? id.model : ""))) || "";
+  const out = {
+    id: p.key,
+    reachable: p.reachable,
+    engine: p.isAnyway,
+    name,
+    foundName: p.foundName,
+    role: p.role,
+    ports: p.ports,
+    endpoints: p.endpoints,
+    endpointsStale: p.endpointsStale,
+    statuses: p.statuses,
+    deviceInfo: p.deviceInfo,
+    states: p.states,
+    sendStates: p.sendStates,
+    streamsSeen: p.streamsSeen,
+    devicesFound: p.devicesFound,
+    alerts: p.alerts,
+    health: p.health,
+    clock: p.clock,
+    deviceStates: p.deviceStates,
+    counterReads: p.counterReads,
+  };
+  for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
+  return out;
+}
+
+// ---------------------------------------------------------------------
 // One engine: an anyway-control-web engine over a WebSocket.
 
 // setTimeout fires at once for a delay past 2^31 - 1 ms.
@@ -5559,6 +5605,7 @@ function start() {
   import("./anyway_control_web.js")
     .then(async (glue) => {
       await glue.default();
+      useCore(glue);
       const named = extraEngines(location.search);
       network = new Network({
         homeUrl: `ws://${location.host}/`,
