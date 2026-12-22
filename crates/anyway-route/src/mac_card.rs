@@ -549,6 +549,12 @@ fn control_thread<H: CardHost>(
         }
         std::thread::sleep(CONTROL);
     }
+    // The card's real-time side goes first, then the host (the bridge's rule for a card). This
+    // thread may end before the audio thread's last pass has: it tells it to end, then waits
+    // for its channel to close, which that thread does after it has let the card go.
+    drop(_ending);
+    drop(stale);
+    while handed.recv().is_ok() {}
 }
 
 /// Where the card's thread is in the card's frames, and its buffers.
@@ -886,6 +892,9 @@ mod tests {
     struct Watch {
         reattaches: Mutex<Vec<(String, Instant)>>,
         panic: AtomicBool,
+        /// The real-time side's next pass takes 300 ms, and says when it has begun.
+        slow: AtomicBool,
+        in_slow_pass: AtomicBool,
     }
 
     /// A fake card that is watched ([`Watch`]).
@@ -950,6 +959,10 @@ mod tests {
                 !self.watch.panic.load(Ordering::Relaxed),
                 "the card's side panicked"
             );
+            if self.watch.slow.swap(false, Ordering::Relaxed) {
+                self.watch.in_slow_pass.store(true, Ordering::Relaxed);
+                std::thread::sleep(3 * CONTROL);
+            }
             self.inner.tick(now_local_ns);
         }
         fn frame_at(&self, local_ns: i64) -> f64 {
@@ -988,6 +1001,23 @@ mod tests {
                 .map(|(inner, watch)| Watched { inner, watch })
                 .ok_or(OwnError::Missing)
         })
+    }
+
+    /// The bridge's rule for a card (`CardHost`, "Stop"): the real-time side goes first, then
+    /// the host, however long the audio thread's last pass takes.
+    #[test]
+    fn the_host_is_let_go_after_an_audio_thread_that_is_slow_to_end() {
+        let (host, handle) = FakeHost::new();
+        let watch = Arc::new(Watch::default());
+        let card = watched(
+            Arc::new(std::sync::atomic::AtomicUsize::new(2)),
+            vec![(host, watch.clone())],
+        );
+        let sink = sink_opener(card.clone())().unwrap();
+        watch.slow.store(true, Ordering::Relaxed);
+        wait_for(|| watch.in_slow_pass.load(Ordering::Relaxed));
+        drop((sink, card));
+        assert_eq!(handle.release_order(), ["io", "host"]);
     }
 
     #[test]
