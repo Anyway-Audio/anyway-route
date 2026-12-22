@@ -738,6 +738,62 @@ impl MobileCore {
     }
 }
 
+impl MobileCore {
+    /// [`MobileCore::act`], toggling (`on` None) or to the state wanted.
+    fn act_with(
+        &self,
+        mode: String,
+        target_json: String,
+        on: Option<bool>,
+    ) -> Result<String, CoreError> {
+        let mode = route_view::mode_of(&mode).map_err(CoreError::refused)?;
+        let target = route_view::target_of(&target_json).map_err(CoreError::refused)?;
+        let listen = self.listen_options();
+        let v = RouteView::of(self.control.snapshot(), listen.clone());
+        let done = || match &target {
+            lock::Target::Cell { row, col } => {
+                lock::crossing(&v.matrix, &v.devices, mode, row, col)
+                    .map(|c| format!("{} · done", c.short))
+                    .unwrap_or_default()
+            }
+            _ => String::new(),
+        };
+        let tap = |m: &view::matrix::Matrix, devices: &[view::Device]| match on {
+            Some(on) => lock::tap_to(m, devices, mode, &target, on),
+            None => lock::tap(m, devices, mode, &target),
+        };
+        let (said, open) = match tap(&v.matrix, &v.devices) {
+            lock::Tap::Plan { device, .. } => {
+                // Planned again from the mirror the write holds: a write that waited its turn
+                // behind another on this engine plans from what that one left.
+                self.control.write(&device, |devices, _| {
+                    let m = route_view::drawn(devices, Some(listen.clone()));
+                    match tap(&m, devices) {
+                        lock::Tap::Plan { plan, .. } => Ok(plan),
+                        _ => Err(CoreError::refused("no such crossing")),
+                    }
+                })?;
+                (done(), None)
+            }
+            lock::Tap::Listen { ear, source } => {
+                // Read, changed and applied in one turn: a tap on the other ear still
+                // starting is waited for, not written over.
+                let turn = self.listen_turn();
+                let now = self.listen_patch();
+                let patch = match on {
+                    Some(on) => now.want(ear, source, on),
+                    None => now.toggle(ear, source),
+                };
+                self.set_listen_locked(&turn, patch)?;
+                (done(), None)
+            }
+            lock::Tap::Open { open } => (String::new(), Some(open)),
+            lock::Tap::Nothing { why } => return Err(CoreError::refused(why)),
+        };
+        Ok(serde_json::json!({ "said": said, "open": open }).to_string())
+    }
+}
+
 /// The screens (see [`route_view`]).
 #[uniffi::export]
 impl MobileCore {
@@ -751,43 +807,16 @@ impl MobileCore {
     /// `{"said": "… · done" | "", "open": Open | null}`. Waits for an engine: call it off the
     /// main thread.
     pub fn act(&self, mode: String, target_json: String) -> Result<String, CoreError> {
-        let mode = route_view::mode_of(&mode).map_err(CoreError::refused)?;
-        let target = route_view::target_of(&target_json).map_err(CoreError::refused)?;
-        let listen = self.listen_options();
-        let v = RouteView::of(self.control.snapshot(), listen.clone());
-        let done = || match &target {
-            lock::Target::Cell { row, col } => {
-                lock::crossing(&v.matrix, &v.devices, mode, row, col)
-                    .map(|c| format!("{} · done", c.short))
-                    .unwrap_or_default()
-            }
-            _ => String::new(),
-        };
-        let (said, open) = match lock::tap(&v.matrix, &v.devices, mode, &target) {
-            lock::Tap::Plan { device, .. } => {
-                // Planned again from the mirror the write holds: a write that waited its turn
-                // behind another on this engine plans from what that one left.
-                self.control.write(&device, |devices, _| {
-                    let m = route_view::drawn(devices, Some(listen.clone()));
-                    match lock::tap(&m, devices, mode, &target) {
-                        lock::Tap::Plan { plan, .. } => Ok(plan),
-                        _ => Err(CoreError::refused("no such crossing")),
-                    }
-                })?;
-                (done(), None)
-            }
-            lock::Tap::Listen { ear, source } => {
-                // Read, toggled and applied in one turn: a tap on the other ear still
-                // starting is waited for, not written over.
-                let turn = self.listen_turn();
-                let patch = self.listen_patch().toggle(ear, source);
-                self.set_listen_locked(&turn, patch)?;
-                (done(), None)
-            }
-            lock::Tap::Open { open } => (String::new(), Some(open)),
-            lock::Tap::Nothing { why } => return Err(CoreError::refused(why)),
-        };
-        Ok(serde_json::json!({ "said": said, "open": open }).to_string())
+        self.act_with(mode, target_json, None)
+    }
+
+    /// As [`MobileCore::act`], with the state the person wants a crossing in (`on`), as they
+    /// saw it when they tapped: an engine's crossing is planned to stand so, and an ear is set
+    /// so, not toggled; nothing is done when it already stands so. A second tap made before
+    /// the first is done, or a change from another controller, never turns it the other way.
+    /// Any other target is as `act`.
+    pub fn act_to(&self, mode: String, target_json: String, on: bool) -> Result<String, CoreError> {
+        self.act_with(mode, target_json, Some(on))
     }
 
     /// The phone's link: "Live" while any device is reachable, "Searching" while a search is

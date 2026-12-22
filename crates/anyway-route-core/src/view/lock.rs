@@ -17,6 +17,8 @@ use super::{
 };
 #[cfg(feature = "phone")]
 use super::{matrix::LISTEN_DEVICE, stream_key};
+#[cfg(feature = "phone")]
+use std::collections::BTreeMap;
 
 /// Locked (a tap only looks) or Unlocked (a tap may change).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -261,8 +263,42 @@ pub fn crossing(
         then,
         label,
         short,
-        own: r.kind == RowKind::Engine && r.device == device,
+        own: owner_of(&r) == Some(device.as_str()),
     })
+}
+
+/// The engine a row is the own send of: the row's device when it is an engine, else none. A
+/// crossing is a device's own send on its own receive ([`Crossing::own`]) when this is its
+/// column's engine.
+fn owner_of(r: &super::trace::RowAt) -> Option<&str> {
+    (r.kind == RowKind::Engine).then_some(r.device.as_str())
+}
+
+/// Whose each row and each column is (feature `phone`): an engine's own send rows name it, and
+/// every column names its engine (or the phone's ears). A crossing is [`Crossing::own`] when
+/// its row's and its column's are the same: a screen compares two values a cell, with no call.
+#[cfg(feature = "phone")]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Owners {
+    /// Row key → engine: only the rows of an engine's own sends.
+    pub rows: BTreeMap<String, String>,
+    /// Column key → its engine.
+    pub cols: BTreeMap<String, String>,
+}
+
+/// The owners of the matrix's rows and columns (feature `phone`).
+#[cfg(feature = "phone")]
+pub fn owners(m: &Matrix, devices: &[Device]) -> Owners {
+    Owners {
+        rows: rows_of(m)
+            .iter()
+            .filter_map(|r| Some((r.key.clone(), owner_of(r)?.to_string())))
+            .collect(),
+        cols: cols_of(m, devices)
+            .into_iter()
+            .map(|(key, device, _)| (key, device))
+            .collect(),
+    }
 }
 
 /// A crossing's locked tap: its receive's trace when on, else its send channel's.
@@ -289,6 +325,32 @@ fn crossing_trace(c: Cross) -> Tap {
             }
         },
     })
+}
+
+/// What a tap on `t` does when the person wants its crossing `on` (feature `phone`): as
+/// [`tap`], but an engine's crossing is planned to stand `on`, not toggled, and nothing is
+/// planned when it already does. What the person saw decides: a second tap made before the
+/// first is done, or a change from another controller, never turns it the other way.
+#[cfg(feature = "phone")]
+pub fn tap_to(m: &Matrix, devices: &[Device], mode: Mode, t: &Target, on: bool) -> Tap {
+    let (Target::Cell { row, col }, Tap::Plan { device, .. }) = (t, tap(m, devices, mode, t))
+    else {
+        return tap(m, devices, mode, t);
+    };
+    let (Some(c), Some(d)) = (
+        cross(m, devices, row, col),
+        devices.iter().find(|d| d.id == device),
+    ) else {
+        return nothing();
+    };
+    Tap::Plan {
+        plan: if c.on == on {
+            Ok(Vec::new())
+        } else {
+            route_plan(d, &c.name, c.channel, c.output, on)
+        },
+        device,
+    }
 }
 
 /// What a tap on `t` means in `mode`.

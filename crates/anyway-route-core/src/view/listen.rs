@@ -117,6 +117,19 @@ impl ListenPatch {
         }
     }
 
+    /// A tap that wants `source` on `ear` (`on`) or not, as the person saw it: on, the ear
+    /// plays it; off, the ear goes silent only while it plays exactly `source`. Unlike
+    /// [`ListenPatch::toggle`], a second tap made before the first is done asks the same again.
+    pub fn want(&self, ear: Ear, source: ListenSource, on: bool) -> ListenPatch {
+        if on {
+            self.set(ear, Some(source))
+        } else if self.get(ear) == Some(&source) {
+            self.set(ear, None)
+        } else {
+            self.clone()
+        }
+    }
+
     /// Both ears silent.
     pub fn is_empty(&self) -> bool {
         self.left.is_none() && self.right.is_none()

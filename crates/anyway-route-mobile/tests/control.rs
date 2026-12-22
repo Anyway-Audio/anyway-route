@@ -336,6 +336,13 @@ fn the_devices_an_engine_found_are_listed_and_mirrored() {
     let dante = rows.iter().find(|r| r.name == "Stage box").unwrap();
     assert_eq!(dante.kind, DeviceKind::Dante);
     assert!(dante.reachable);
+    // A Dante device is set up in Dante Controller: refused before any engine is asked.
+    assert_eq!(
+        core.set_name(dante.id.clone(), "Stage".into()),
+        Err(CoreError::Refused {
+            reason: "a Dante device is set up in Dante Controller".into()
+        })
+    );
     // In name order.
     let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(names, ["Alpha", "Bravo", "Stage box"]);
@@ -1529,6 +1536,57 @@ fn act_on_an_engine_crossing_patches_it_and_again_undoes_it() {
 
     core.act("unlocked".into(), cell).unwrap();
     assert!(lock(&face.core).patch().subscriptions.is_empty());
+}
+
+/// A tap that wants a state gives that state: asked twice to connect, the route stays on; asked
+/// twice to disconnect, it stays off.
+#[test]
+fn act_to_a_state_twice_leaves_it_in_that_state() {
+    let dir = Folder::new("act-to");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let core = phone(&dir);
+    core.add_address("127.0.0.1".into(), face.port);
+    let id = face.id();
+    until("the engine is read", || {
+        core.device(id.clone())
+            .is_some_and(|d| !d.outputs.is_empty() && !d.sends.is_empty())
+    });
+    let cell = first_crossing(&core, &id, 1);
+    for _ in 0..2 {
+        core.act_to("unlocked".into(), cell.clone(), true).unwrap();
+        assert_eq!(lock(&face.core).patch().subscriptions.len(), 1);
+    }
+    for _ in 0..2 {
+        core.act_to("unlocked".into(), cell.clone(), false).unwrap();
+        assert!(lock(&face.core).patch().subscriptions.is_empty());
+    }
+}
+
+/// A name the core's rule refuses never reaches the engine: the page's words.
+#[test]
+fn a_name_is_refused_by_the_cores_rule() {
+    let dir = Folder::new("names");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let core = phone(&dir);
+    core.add_address("127.0.0.1".into(), face.port);
+    let id = face.id();
+    until("the engine is read", || {
+        core.devices().iter().any(|r| r.id == id && r.reachable)
+    });
+    let refused = |why: &str| Err(CoreError::Refused { reason: why.into() });
+    assert_eq!(
+        core.set_name(id.clone(), "  ".into()),
+        refused("a name cannot be empty")
+    );
+    assert_eq!(
+        core.set_port_name(id.clone(), true, 1, "Main\tL".into()),
+        refused("a name cannot hold a control character")
+    );
+    assert_eq!(
+        core.set_name(id.clone(), "a".repeat(256)),
+        refused("a name holds at most 255 bytes")
+    );
+    assert_eq!(lock(&face.core).patch().name, "Desk");
 }
 
 /// A stream on loopback announced by SAP that no engine knows of: its matrix row is there only

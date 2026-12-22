@@ -433,3 +433,153 @@ fn a_devices_own_send_on_its_own_receive_is_own_and_still_patches() {
             .own
     );
 }
+
+/// Whose a row and a column are says what [`Crossing::own`] says, for every crossing.
+#[cfg(feature = "phone")]
+#[test]
+fn the_owners_of_a_row_and_a_column_say_whether_a_crossing_is_own() {
+    let mut owns = 0;
+    for (m, ds) in [
+        loopback_console(),
+        stagebox_to_console_and_amp(),
+        mockup_system(),
+    ] {
+        let o = owners(&m, &ds);
+        for r in crate::view::trace::rows_of(&m) {
+            for (c, _, _) in crate::view::trace::cols_of(&m, &ds) {
+                let x = crossing(&m, &ds, Mode::Locked, &r.key, &c).unwrap();
+                let compared = o
+                    .rows
+                    .get(&r.key)
+                    .is_some_and(|e| o.cols.get(&c) == Some(e));
+                assert_eq!(compared, x.own, "{} × {c}", r.key);
+                owns += usize::from(x.own);
+            }
+        }
+    }
+    assert!(owns > 0, "no own crossing to compare");
+}
+
+/// `own` for 200 cells: the core's whole crossing a cell, against the owners once and a
+/// compare a cell (cargo test --release -p anyway-route-core --features phone -- --ignored
+/// --nocapture own_for_200_cells).
+#[cfg(feature = "phone")]
+#[test]
+#[ignore]
+fn own_for_200_cells() {
+    for n in [25usize, 100, 300] {
+        let ds: Vec<Device> = (0..n)
+            .map(|i| {
+                sender(
+                    &format!("e{i}"),
+                    &format!("Engine {i}"),
+                    &format!("239.0.{}.{}:5004", i / 250, i % 250),
+                )
+            })
+            .collect();
+        let m = crate::view::matrix::matrix(&ds, &MatrixOptions::default());
+        let rows: Vec<String> = crate::view::trace::rows_of(&m)
+            .into_iter()
+            .take(10)
+            .map(|r| r.key)
+            .collect();
+        let cols: Vec<String> = crate::view::trace::cols_of(&m, &ds)
+            .into_iter()
+            .take(20)
+            .map(|c| c.0)
+            .collect();
+        let began = std::time::Instant::now();
+        let mut a = 0;
+        for r in &rows {
+            for c in &cols {
+                a += usize::from(crossing(&m, &ds, Mode::Locked, r, c).unwrap().own);
+            }
+        }
+        let each = began.elapsed();
+        let began = std::time::Instant::now();
+        let o = owners(&m, &ds);
+        let mut b = 0;
+        for r in &rows {
+            for c in &cols {
+                b += usize::from(o.rows.get(r).is_some_and(|e| o.cols.get(c) == Some(e)));
+            }
+        }
+        let once = began.elapsed();
+        assert_eq!(a, b);
+        println!(
+            "{n} engines, {} cells: crossing a cell {:.1} ms, owners once {:.3} ms",
+            rows.len() * cols.len(),
+            each.as_secs_f64() * 1e3,
+            once.as_secs_f64() * 1e3
+        );
+    }
+}
+
+/// The wanted state, not a toggle: a crossing already as wanted plans nothing.
+#[cfg(feature = "phone")]
+#[test]
+fn a_tap_to_a_state_plans_that_state_and_nothing_when_it_holds() {
+    let (m, ds) = stagebox_to_console_and_amp();
+    let on = Target::Cell {
+        row: row_of(&m, "Stagebox A", 1),
+        col: col_key("c", 3),
+    };
+    assert!(matches!(
+        tap_to(&m, &ds, Mode::Unlocked, &on, true),
+        Tap::Plan { device, plan: Ok(calls) } if device == "c" && calls.is_empty()
+    ));
+    assert!(matches!(
+        tap_to(&m, &ds, Mode::Unlocked, &on, false),
+        Tap::Plan { plan: Ok(calls), .. } if matches!(calls[..], [crate::view::Call::Delete { id: 5 }])
+    ));
+    let (m, ds) = stagebox_unrouted();
+    let off = Target::Cell {
+        row: row_of(&m, "Stagebox A", 1),
+        col: col_key("c", 1),
+    };
+    assert!(matches!(
+        tap_to(&m, &ds, Mode::Unlocked, &off, false),
+        Tap::Plan { plan: Ok(calls), .. } if calls.is_empty()
+    ));
+    assert!(matches!(
+        tap_to(&m, &ds, Mode::Unlocked, &off, true),
+        Tap::Plan { plan: Ok(calls), .. } if !calls.is_empty()
+    ));
+    // Locked, a look, whatever is wanted.
+    assert_eq!(
+        tap_to(&m, &ds, Mode::Locked, &off, true),
+        tap(&m, &ds, Mode::Locked, &off)
+    );
+}
+
+/// An ear wanted on plays the source; wanted off, it goes silent only if it plays that source.
+#[cfg(feature = "phone")]
+#[test]
+fn an_ear_wanted_on_or_off_is_set_not_toggled() {
+    use crate::view::listen::{ListenPatch, ListenSource};
+    let a = ListenSource {
+        stream: "a".into(),
+        channel: 1,
+    };
+    let b = ListenSource {
+        stream: "b".into(),
+        channel: 2,
+    };
+    let playing = ListenPatch::default().set(Ear::Left, Some(a.clone()));
+    // Asked twice to connect: still on, not turned off.
+    assert_eq!(playing.want(Ear::Left, a.clone(), true), playing);
+    assert_eq!(
+        ListenPatch::default().want(Ear::Left, a.clone(), true),
+        playing
+    );
+    assert_eq!(
+        playing.want(Ear::Left, a.clone(), false),
+        ListenPatch::default()
+    );
+    // Off for a source the ear no longer plays: the ear is left as it is.
+    assert_eq!(playing.want(Ear::Left, b.clone(), false), playing);
+    assert_eq!(
+        playing.want(Ear::Right, b.clone(), true),
+        playing.set(Ear::Right, Some(b))
+    );
+}

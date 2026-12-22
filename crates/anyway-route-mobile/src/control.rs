@@ -261,14 +261,7 @@ impl Control {
         id: &str,
         plan: impl FnOnce(&[Device], &Device) -> Result<model::Plan, CoreError>,
     ) -> Result<(), CoreError> {
-        if model::dante_found(&self.snapshot())
-            .iter()
-            .any(|x| x.id == id)
-        {
-            return Err(CoreError::refused(
-                "a Dante device is patched in Dante Controller",
-            ));
-        }
+        self.not_dante(id, "a Dante device is patched in Dante Controller")?;
         let (client, writing) = self.engine(id)?;
         let this = self.clone();
         let id = id.to_string();
@@ -332,6 +325,9 @@ impl Control {
 impl Control {
     /// The engine's name (the device manager's SetDeviceName).
     pub fn rename(&self, id: &str, name: &str) -> Result<(), CoreError> {
+        if let Some(why) = model::label_problem(name) {
+            return Err(CoreError::refused(why));
+        }
         let name_set = name.to_string();
         self.edit(id, name, Part::Manager, |client| async move {
             client
@@ -366,12 +362,27 @@ impl Control {
         } else {
             OcaIODirection::Input
         };
+        if let Some(why) = model::label_problem(name) {
+            return Err(CoreError::refused(why));
+        }
         let port = OcaPortID { direction, index };
         let role = name.to_string();
         self.edit(id, name, Part::Transport, |client| async move {
             let app: OcaMediaTransportApplicationProxy<Client> = client.object(objects::STREAMS);
             app.set_port_name(port, role).await
         })
+    }
+
+    /// Refused with `why` when `id` is a Dante device an engine found: it is set up in Dante
+    /// Controller, never here.
+    fn not_dante(&self, id: &str, why: &str) -> Result<(), CoreError> {
+        if model::dante_found(&self.snapshot())
+            .iter()
+            .any(|x| x.id == id)
+        {
+            return Err(CoreError::refused(why));
+        }
+        Ok(())
     }
 
     /// Makes `call`, which sets `text` on engine `id`, and reads `part` again.
@@ -382,6 +393,7 @@ impl Control {
         part: Part,
         call: impl FnOnce(Client) -> F,
     ) -> Result<(), CoreError> {
+        self.not_dante(id, "a Dante device is set up in Dante Controller")?;
         if text.len() > TEXT_MOST {
             return Err(CoreError::refused("at most 255 bytes"));
         }

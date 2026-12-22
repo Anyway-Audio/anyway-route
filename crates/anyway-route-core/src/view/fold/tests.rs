@@ -220,3 +220,43 @@ fn the_matrix_lists_each_device_once_in_the_order_it_draws_them() {
         rows.iter().map(String::as_str).collect::<Vec<_>>()
     );
 }
+
+/// "From here" and Focus list the matrix's devices: not "Not seen", nor the phone's own ears.
+#[cfg(feature = "phone")]
+#[test]
+fn the_devices_listed_are_neither_not_seen_nor_this_phone() {
+    use crate::view::StreamRow;
+    let (ds, mut listen) = mockup_devices();
+    listen.heard = vec![StreamRow {
+        id: "239.1.2.3:5004|Lobby feed".into(),
+        name: "Lobby feed".into(),
+        display_name: "Lobby feed".into(),
+        origin: String::new(),
+        format: String::new(),
+        channels: 2,
+        stale: false,
+        off: false,
+    }];
+    let m = matrix(
+        &ds,
+        &MatrixOptions {
+            by_location: true,
+            split_kind: true,
+            listen: Some(listen),
+        },
+    );
+    // The matrix has both.
+    assert!(m
+        .sends
+        .iter()
+        .flat_map(|l| &l.devices)
+        .any(|d| d.key == NOT_SEEN_DEVICE));
+    assert!(m
+        .receives
+        .iter()
+        .flat_map(|l| &l.devices)
+        .any(|d| d.key == LISTEN_DEVICE));
+    let mut keys: Vec<String> = devices(&m).into_iter().map(|d| d.key).collect();
+    keys.sort();
+    assert_eq!(keys, ["amp", "c", "l", "lobby", "s"]);
+}

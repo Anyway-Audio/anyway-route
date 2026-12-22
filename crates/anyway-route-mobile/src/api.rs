@@ -174,6 +174,13 @@ pub fn listen_toggle(patch: ListenPatch, ear: Ear, source: ListenSource) -> List
     patch.toggle(ear, source)
 }
 
+/// A tap that wants `source` on `ear` (`on`) or not, as the person saw it: on, the ear plays
+/// it; off, the ear goes silent only while it plays exactly `source`.
+#[uniffi::export]
+pub fn listen_want(patch: ListenPatch, ear: Ear, source: ListenSource, on: bool) -> ListenPatch {
+    patch.want(ear, source, on)
+}
+
 /// One ear while it plays: what it plays and the counts of the receive that plays it (when
 /// both ears play one stream, both carry that one receive's counts).
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]

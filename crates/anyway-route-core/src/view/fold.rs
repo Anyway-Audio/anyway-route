@@ -240,7 +240,8 @@ pub struct Listed {
 
 /// The matrix's devices, each once, in the order the matrix draws them: the Send rows' devices
 /// from the top (locations in order, within each as drawn; not "Not seen"), then the devices
-/// that only receive, in the Receive columns' order. The focus picker lists them.
+/// that only receive, in the Receive columns' order (not the phone's own ears, "This phone").
+/// The focus picker and "From here" list them.
 pub fn devices(m: &Matrix) -> Vec<Listed> {
     let mut seen = SortedSet::new();
     let mut out = Vec::new();
@@ -255,7 +256,7 @@ pub fn devices(m: &Matrix) -> Vec<Listed> {
         .flat_map(|l| &l.devices)
         .map(|d| (&d.key, &d.name));
     for (key, name) in sends.chain(receives) {
-        if key != NOT_SEEN_DEVICE && seen.insert(key.clone()) {
+        if key != NOT_SEEN_DEVICE && key != LISTEN_DEVICE && seen.insert(key.clone()) {
             out.push(Listed {
                 key: key.clone(),
                 name: name.clone(),

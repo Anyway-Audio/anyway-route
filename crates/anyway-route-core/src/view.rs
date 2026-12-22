@@ -663,6 +663,25 @@ pub fn sends_of(d: &Device) -> Vec<Send> {
     out
 }
 
+/// Why `text` cannot be a device's or a port's name (the page's `labelProblem` with `bytes`):
+/// blank, a control character, more than 255 bytes of UTF-8 (SetDeviceName's limit) or more
+/// than 255 characters. None when it can.
+pub fn label_problem(text: &str) -> Option<&'static str> {
+    if is_blank(text) {
+        return Some("a name cannot be empty");
+    }
+    if text.chars().any(|c| (c as u32) < 0x20 || c == '\u{7f}') {
+        return Some("a name cannot hold a control character");
+    }
+    if text.len() > 255 {
+        return Some("a name holds at most 255 bytes");
+    }
+    if text.chars().count() > 255 {
+        return Some("a name holds at most 255 characters");
+    }
+    None
+}
+
 /// Why a stream name cannot be given to an engine (the page's `nameProblem`).
 pub fn name_problem(name: &str) -> Option<&'static str> {
     if is_blank(name) {

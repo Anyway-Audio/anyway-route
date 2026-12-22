@@ -1165,3 +1165,29 @@ fn the_view_s_sort_is_stable() {
     sort_with(&mut e, Ord::cmp);
     assert!(e.is_empty());
 }
+
+/// A name is refused as the page refuses one: blank, a control character, past 255 bytes or
+/// 255 characters.
+#[test]
+fn a_name_is_refused_as_the_page_refuses_one() {
+    assert_eq!(label_problem("Console"), None);
+    assert_eq!(label_problem(""), Some("a name cannot be empty"));
+    assert_eq!(label_problem(" \u{feff}"), Some("a name cannot be empty"));
+    assert_eq!(
+        label_problem("Con\tsole"),
+        Some("a name cannot hold a control character")
+    );
+    assert_eq!(
+        label_problem("a\u{7f}"),
+        Some("a name cannot hold a control character")
+    );
+    assert_eq!(label_problem(&"a".repeat(255)), None);
+    assert_eq!(
+        label_problem(&"é".repeat(128)),
+        Some("a name holds at most 255 bytes")
+    );
+    assert_eq!(
+        label_problem(&"a".repeat(256)),
+        Some("a name holds at most 255 bytes")
+    );
+}

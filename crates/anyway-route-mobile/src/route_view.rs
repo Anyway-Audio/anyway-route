@@ -185,6 +185,22 @@ impl RouteView {
     pub fn location_question(&self, except: String, typed: String) -> Option<String> {
         location::question(&self.devices, &except, &typed).map(|q| to_json(&q))
     }
+
+    /// Whose each row and column is (`lock::Owners`): a crossing is a device's own send on
+    /// its own receive when its row's and its column's are the same.
+    pub fn owners(&self) -> String {
+        to_json(&lock::owners(&self.matrix, &self.devices))
+    }
+
+    /// The matrix's devices, each once, as "From here" and the focus offer them.
+    pub fn devices(&self) -> String {
+        to_json(&fold::devices(&self.matrix))
+    }
+
+    /// Why device `id` has no page (`device_page::NoPage`); None when it has one.
+    pub fn no_page(&self, id: String) -> Option<String> {
+        device_page::no_page(&self.devices, &id).map(|p| to_json(&p))
+    }
 }
 
 /// How a screen opens: "locked" or "unlocked"; `screen`: "phone" or "desktop" (any other is
@@ -423,6 +439,34 @@ mod tests {
             .collect();
         assert_eq!(receivers.len(), 1);
         assert_eq!(receivers[0]["key"], "lobby");
+    }
+
+    #[test]
+    fn the_owners_the_devices_and_a_missing_page_are_the_cores() {
+        let v = RouteView::sample();
+        let o = value(&v.owners());
+        // Laptop's own send row is its own; every column names its engine.
+        let laptop_rows = o["rows"]
+            .as_object()
+            .unwrap()
+            .values()
+            .filter(|d| *d == "l")
+            .count();
+        assert!(laptop_rows > 0);
+        assert_eq!(o["cols"][LEFT], "\u{2}listen");
+        let keys: Vec<String> = value(&v.devices())
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["key"].as_str().unwrap().to_string())
+            .collect();
+        assert!(keys.contains(&"lobby".to_string()));
+        assert!(!keys.iter().any(|k| k.starts_with('\u{2}')));
+        assert_eq!(v.no_page("amp".into()), None);
+        assert_eq!(
+            value(&v.no_page("gone".into()).unwrap()),
+            serde_json::json!({ "kind": "gone", "words": "This device is gone" })
+        );
     }
 
     #[test]
