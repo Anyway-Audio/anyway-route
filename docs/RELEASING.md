@@ -244,7 +244,7 @@ only test (the containers the packages are installed in, the Mac of the install 
 |---|---|---|---|
 | Rust toolchain | version | `RUST_TOOLCHAIN` in `release.yml` (all archives, `.deb`, MSI, the Mac program and driver, musl) | set the new version; the pull request's dry run builds everything with it |
 | GitHub Actions | commit | each `uses:` | Dependabot, monthly |
-| macOS runner | image version (`macos-26-intel`), one of GitHub's own | `MAC_BUILD_RUNNER` in `release.yml`, for `mac-driver`, the macOS build, `mac-sign` and `mac-unsigned` | name the new image in that one line |
+| macOS runner | image version (`macos-26`), one of GitHub's own | `MAC_BUILD_RUNNER` in `release.yml`, for `mac-driver`, the macOS build, `mac-sign` and `mac-unsigned` | name the new image in that one line |
 | Linux runners | image version (`ubuntu-22.04`, for glibc 2.35) | `release.yml` | not moved without a decision on the oldest glibc |
 | Build containers: `debian:12` (the `-pipewire` programs), `almalinux:9` (RPMs), `alpine:3.23` (musl), `archlinux` (pacman packages) | digest of the multi-architecture image (`@sha256:...`) | `release.yml` | `skopeo inspect --raw docker://docker.io/library/<image>:<tag> \| sha256sum`, in a pull request |
 | nfpm, alsa-lib's source, rustup's installer | version and SHA-256 | `release.yml`, `packaging/musl/build-musl.sh` | new version and its published SHA-256 |
@@ -252,15 +252,19 @@ only test (the containers the packages are installed in, the Mac of the install 
 | The Anyway Card driver | Anyway Stream's tag and commit; the built archive's SHA-256 is compared between the jobs | `packaging/macos/anyway-stream.pin` | with the bridge's version |
 | Crates | `Cargo.lock` checksums, `--locked`, crates.io only | `Cargo.lock`, `deny.toml` | Dependabot, weekly |
 
-The Mac files are for Apple silicon and are built on an Intel Mac, across (`--target
-aarch64-apple-darwin`): GitHub started no Apple silicon Mac for this repository when this
-was written (2026-12-22), and a release is built and signed only on GitHub's own machines.
-An Intel Mac cannot run what it built, so the program is run, and the package installed,
-by the jobs "install.sh on ..." and "pkg on macOS" on an Apple silicon Mac that only tests
-(`MAC_TEST_RUNNER`; it reads no secret and nothing it makes is released), and a release
-waits for both. The Anyway Card is loaded into Core Audio there too (the job "The Anyway
-Card in Core Audio", on every run but a tag's). To go back to an Apple silicon build
-machine, write `macos-26` in `MAC_BUILD_RUNNER`: each step asks the machine what it is.
+The Mac files are for Apple silicon. If GitHub starts no Apple silicon Mac for this
+repository (it did not on 2026-12-22: the jobs waited and were cancelled), write
+`macos-26-intel` in `MAC_BUILD_RUNNER`. That one line is the switch, and each step asks the
+machine what it is. An Intel Mac of GitHub's then builds the driver and the program across
+(`--target aarch64-apple-darwin`) and packs and signs them; a release is still built and
+signed only on GitHub's own machines. An Intel Mac cannot run what it built, so the program
+is then run, the package installed and the Anyway Card loaded into Core Audio on an Apple
+silicon Mac that only tests (`MAC_TEST_RUNNER_FOR_INTEL_BUILD`; it reads no secret and
+nothing it makes is released), by the jobs "install.sh on ...", "pkg on macOS" and "The
+Anyway Card in Core Audio". A release waits for the first two. Tried on pull request 143:
+the plug-in built on the Intel Mac has the same size, minimum macOS (11.0) and SDK as the
+one built on Apple silicon, and differs in its install name (the build folder's path), its
+UUID and some 3,000 bytes of code; Core Audio loaded it and the engine opened the card.
 
 Not pinned: the packages `apt`, `dnf` and `pacman` install inside the build containers (signed
 by their distributions, taken as of the day; the RPMs are built with AlmaLinux's own Rust, as
