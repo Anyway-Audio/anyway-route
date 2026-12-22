@@ -156,8 +156,9 @@ struct DevicePageView: View {
 
     /// A text to type over a 1 pt line while it can be edited, else plain text. `dark`: the line
     /// is dark whether or not the field has the focus (what is offered under it hangs from it).
+    /// `doubled`: it is 2 pt, as the field's line and the top of the list under it read together.
     @ViewBuilder
-    private func field(_ field: PageField, _ label: String, dark: Bool = false) -> some View {
+    private func field(_ field: PageField, _ label: String, dark: Bool = false, doubled: Bool = false) -> some View {
         // Locked, the row is read as one: its label (or number), then the text.
         if state.editable {
             TextField("", text: Binding(get: { state.text(field) }, set: { state.type(field, $0) }))
@@ -175,7 +176,7 @@ struct DevicePageView: View {
                 .onTapGesture { focus = field }
                 .overlay(alignment: .bottom) {
                     Rectangle().fill(dark || focus == field ? Color.primary : Style.lineColor)
-                        .frame(height: Style.line)
+                        .frame(height: doubled ? Style.line * 2 : Style.line)
                         .padding(.bottom, Style.unit / 2)
                 }
         } else {
@@ -189,9 +190,9 @@ struct DevicePageView: View {
     private var location: some View {
         VStack(alignment: .leading, spacing: 0) {
             let offers = state.suggestions
-            // What is offered, or the question, hangs from the field's own line, drawn dark: one
-            // line, as the mockup draws it.
-            field(.location, "Location", dark: !offers.isEmpty || state.question != nil)
+            // What is offered, or the question, hangs from the field's own line, drawn dark. The
+            // list's top line touches it; the question has a line of its own, 8 pt below.
+            field(.location, "Location", dark: !offers.isEmpty || state.question != nil, doubled: !offers.isEmpty)
             if !offers.isEmpty {
                 ForEach(Array(offers.enumerated()), id: \.offset) { _, offer in
                     Button {
@@ -220,6 +221,9 @@ struct DevicePageView: View {
 
     private func ask(_ question: Question) -> some View {
         VStack(alignment: .leading, spacing: 0) {
+            // 8 pt clear of the field's line, which ends half a unit above the field's frame.
+            Rectangle().fill(Color.primary).frame(height: Style.line)
+                .padding(.top, Style.unit / 2)
             Text(question.ask).pageText(weight: .bold).padding(.top, Style.unit)
             Text(question.why).font(.system(size: noteSize)).foregroundStyle(Style.mute)
             answer(question.take, Color.primary) { state.take() }
