@@ -110,6 +110,10 @@ struct Follow {
     /// not stopped), and since when it plays now.
     seen: bool,
     since: Option<Instant>,
+    /// The follower's own stream has been seen playing, and plays now: one that stops leaves
+    /// its ear silent, and the ears are not in step.
+    own_seen: bool,
+    own_playing: bool,
 }
 
 /// What the sound output and the listener share: the receives' descriptions by the ears they
@@ -154,7 +158,13 @@ impl Pairing {
 
     /// The follower whose leader still plays, and that leader.
     fn pair(&self) -> Option<(&Feed, &Follow, &Feed)> {
-        self.live.iter().find_map(|f| {
+        self.pairs().next()
+    }
+
+    /// Every follower whose leader still plays, and that leader: two while a map change hands
+    /// the follower's feed over to its successor.
+    fn pairs(&self) -> impl Iterator<Item = (&Feed, &Follow, &Feed)> {
+        self.live.iter().filter_map(|f| {
             let follow = f.follows.as_ref()?;
             let leader = self.live.iter().find(|l| Some(l.id) == follow.leader)?;
             Some((f, follow, leader))
@@ -219,10 +229,24 @@ impl Sink for Seam {
         let media_offset = config.media.offset;
         let (mut follows, mut cannot_tell) = (None, false);
         let leader = stream.as_ref().and_then(|(key, info)| {
+            // A feed of another stream that follows this one's (its feed a map change is
+            // replacing now) is not a leader: this feed leads, and is handed the follower when
+            // the feed it replaces goes.
+            let of_this = |id: FeedId| {
+                p.live
+                    .iter()
+                    .any(|x| x.id == id && x.stream.as_ref().is_some_and(|(k, _)| k == key))
+            };
             // The newest: a feed a map change replaced plays on only until its successor sounds.
             p.live
                 .iter()
                 .rev()
+                .filter(|l| {
+                    !l.follows
+                        .as_ref()
+                        .and_then(|w| w.leader)
+                        .is_some_and(of_this)
+                })
                 .filter_map(|l| Some((l, l.stream.as_ref()?)))
                 .find(|(_, (k, _))| k != key)
                 .and_then(|(l, (_, li))| Some((l, shared_timeline(li, info)?)))
@@ -242,6 +266,8 @@ impl Sink for Seam {
                     paired,
                     seen: false,
                     since: None,
+                    own_seen: false,
+                    own_playing: false,
                 });
             } else {
                 cannot_tell = true;
@@ -444,12 +470,18 @@ impl Running {
             }
             _ => {
                 let p = pairing(&self.pairing);
-                let why = if let Some((_, follow, leader)) = p.pair() {
-                    if follow.paired.load(Ordering::Relaxed) {
+                let why = if let Some((follower, follow, leader)) = p.pair() {
+                    let name_of = |f: &Feed| {
+                        let name = f.stream.as_ref().map_or("", |(_, i)| i.name.as_str());
+                        anyway_route::core::view::display_name(name)
+                    };
+                    if follow.own_seen && !follow.own_playing {
+                        listen_timing::stopped(&name_of(follower))
+                    } else if follow.paired.load(Ordering::Relaxed) {
                         return ListenTiming::SharedClock;
+                    } else {
+                        listen_timing::stopped(&name_of(leader))
                     }
-                    let name = leader.stream.as_ref().map_or("", |(_, i)| i.name.as_str());
-                    listen_timing::stopped(&anyway_route::core::view::display_name(name))
                 } else if p.live.iter().any(|f| f.cannot_tell) {
                     listen_timing::CANNOT_TELL.to_string()
                 } else {
@@ -479,21 +511,27 @@ impl Running {
             for (f, told) in p.live.iter().zip(told_lateness(&own)) {
                 f.told_late.store(told, Ordering::Relaxed);
             }
-            p.pair()
-                .map(|(f, _, l)| (f.id, l.stream.as_ref().map(|(k, _)| k.clone())))
+            let key = |f: &Feed| f.stream.as_ref().map(|(k, _)| k.clone());
+            p.pairs()
+                .map(|(f, _, l)| (f.id, key(f), key(l)))
+                .collect::<Vec<_>>()
         };
-        if let Some((follower, key)) = lead {
+        let receiving = |key: Option<String>| {
             let sub = key.and_then(|k| {
                 self.receives()
                     .iter()
                     .find(|x| x.stream == k)
                     .map(|x| x.sub)
             });
-            let playing = sub.is_some_and(|s| {
+            sub.is_some_and(|s| {
                 lock(&self.core)
                     .state(s)
                     .is_some_and(|st| st.fine == Fine::Receiving)
-            });
+            })
+        };
+        for (follower, own, key) in lead {
+            let own_playing = receiving(own);
+            let playing = receiving(key);
             let now = Instant::now();
             let mut p = pairing(&self.pairing);
             if let Some(w) = p
@@ -502,6 +540,8 @@ impl Running {
                 .find(|f| f.id == follower)
                 .and_then(|f| f.follows.as_mut())
             {
+                w.own_seen |= own_playing;
+                w.own_playing = own_playing;
                 if playing {
                     w.seen = true;
                     let since = *w.since.get_or_insert(now);
@@ -1043,6 +1083,20 @@ impl Listener {
                 x.sent = sent;
             }
         }
+    }
+
+    /// Which stream's feed follows which's clock now, (follower, leader), by stream: for
+    /// tests and the history.
+    #[doc(hidden)]
+    pub fn followers(&self) -> Vec<(String, String)> {
+        let Some(r) = self.running() else {
+            return Vec::new();
+        };
+        let p = pairing(&r.pairing);
+        let key = |f: &Feed| f.stream.as_ref().map(|(k, _)| k.clone());
+        p.pairs()
+            .filter_map(|(f, _, l)| Some((key(f)?, key(l)?)))
+            .collect()
     }
 
     /// How the ears are timed now.

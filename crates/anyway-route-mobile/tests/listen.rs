@@ -1255,6 +1255,95 @@ fn the_leader_stopping_leaves_the_follower_playing() {
     drop(b);
 }
 
+/// Re-review: the leader's map changed (a new feed of A replaces the one B follows), then B's
+/// sender stops. The new feed of A leads (it does not follow B), so with B gone the ears go by
+/// arrival and A plays on its own clock.
+#[test]
+fn a_leader_remapped_still_leads_and_the_follower_stopping_unpairs() {
+    let Some(interface) = discover::loopback() else {
+        return;
+    };
+    let dir = Folder::new("leader-remapped");
+    let sink = TestSink::new(2, RATE);
+    let listener = listener_on(&dir, interface, &sink);
+    let Pair { a, b, ka, kb } = pair_on(
+        &listener,
+        interface,
+        [82, 83],
+        [5223, 5225],
+        [tone(LEVEL_DB), tone(LEVEL_DB - 10.0)],
+        named_ptp,
+    );
+    let mut card = Card::new(&sink);
+    card.until("both playing", || all_playing(&listener, 2));
+    assert_eq!(listener.timing(), ListenTiming::SharedClock);
+    listener
+        .set(&ka, &named_ptp(&a.stream), vec![on(Ear::Left, 2)])
+        .unwrap();
+    // The hand-over from A's old feed to its new one done.
+    render_for(&mut card, Duration::from_secs(1));
+    card.until("one feed each", || sink.feeds() == 2);
+    assert_eq!(listener.timing(), ListenTiming::SharedClock);
+    assert_eq!(listener.followers(), [(kb.clone(), ka.clone())]);
+    drop(b);
+    card.until("timed by arrival", || {
+        listener.timing()
+            == ListenTiming::ByArrival {
+                why: "Booth mix stopped".into(),
+            }
+    });
+    heard_at(&mut card, [LEVEL_DB, f64::NAN]);
+    assert_eq!(of(&listener, &ka).unwrap().state, "playing");
+    assert_eq!(listener.streams(), [ka, kb]);
+    listener.stop();
+    drop(a);
+}
+
+/// Re-review: the follower stays paired across its leader's hand-over (a map change on A),
+/// and follows the new feed of A: A stopping then unpairs it.
+#[test]
+fn a_follower_stays_paired_across_its_leaders_hand_over() {
+    let Some(interface) = discover::loopback() else {
+        return;
+    };
+    let dir = Folder::new("follower-hand-over");
+    let sink = TestSink::new(2, RATE);
+    let listener = listener_on(&dir, interface, &sink);
+    let Pair { a, b, ka, kb } = pair_on(
+        &listener,
+        interface,
+        [84, 85],
+        [5227, 5229],
+        [tone(LEVEL_DB), tone(LEVEL_DB - 10.0)],
+        named_ptp,
+    );
+    let mut card = Card::new(&sink);
+    card.until("both playing", || all_playing(&listener, 2));
+    listener
+        .set(&ka, &named_ptp(&a.stream), vec![on(Ear::Left, 2)])
+        .unwrap();
+    // Paired all through the hand-over.
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_secs(1) {
+        card.run();
+        assert_eq!(listener.timing(), ListenTiming::SharedClock);
+    }
+    card.until("one feed each", || sink.feeds() == 2);
+    assert_eq!(listener.timing(), ListenTiming::SharedClock);
+    assert_eq!(listener.followers(), [(kb.clone(), ka.clone())]);
+    drop(a);
+    card.until("timed by arrival", || {
+        listener.timing()
+            == ListenTiming::ByArrival {
+                why: "Stage out stopped".into(),
+            }
+    });
+    assert_eq!(of(&listener, &kb).unwrap().state, "playing");
+    assert_eq!(listener.streams(), [ka, kb]);
+    listener.stop();
+    drop(b);
+}
+
 /// Review finding 4: the leader stopping leaves the follower by arrival; the leader back, the
 /// follower is on the shared clock again once the leader has played for 2 s.
 #[test]
