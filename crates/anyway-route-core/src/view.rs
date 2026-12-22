@@ -152,7 +152,7 @@ pub struct DeviceDetail {
 }
 
 /// A stream on the network.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StreamRow {
     /// The core's key for the stream: its destination and name. Not to be parsed.
     pub id: String,

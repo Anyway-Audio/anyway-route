@@ -21,7 +21,7 @@ use super::status::{send_text, sub_status, Status, StatusKind};
 use super::Inserted;
 use super::{
     address_host, display_name, engines, is_blank, name_order, orphan_ids, ports_of, routing,
-    sends_of, stream_name, subscriptions_of, Device, KnownStream, Port,
+    sends_of, stream_name, subscriptions_of, Device, KnownStream, Port, StreamRow,
 };
 
 /// What drives an engine's outputs: a sound device's jacks, or a virtual card's channels that
@@ -76,6 +76,9 @@ pub struct ListenOptions {
     /// Each ear's state; None when not known.
     pub left: Option<Status>,
     pub right: Option<Status>,
+    /// The streams the phone itself hears, less any stale or off: each that no engine shows
+    /// is a row, so that a first listen can start on it.
+    pub heard: Vec<StreamRow>,
 }
 
 impl ListenOptions {
@@ -166,7 +169,7 @@ pub struct SendGroup {
     pub detail: String,
     /// What is known of it, in words.
     pub title: String,
-    /// No engine sees it: a subscription names it.
+    /// No engine sees it and the phone does not hear it: a subscription or an ear names it.
     pub missing: bool,
     /// Another stream carries its name.
     pub shared: bool,
@@ -452,9 +455,14 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
     let list = engines(devices);
     let mut r = routing(&list);
     let n = list.len();
-    // A stream an ear plays has a row for that channel, under "Not seen" when no engine
-    // knows it.
+    // A stream the phone hears, or an ear plays, has its rows, under "Not seen" when no
+    // engine knows it.
+    let mut heard_keys: BTreeSet<&str> = BTreeSet::new();
     if let Some(listen) = &o.listen {
+        for s in &listen.heard {
+            hear(&mut r.streams, s);
+            heard_keys.insert(s.id.as_str());
+        }
         for ear in [Ear::Left, Ear::Right] {
             if let Some((key, channel)) = listen.current(ear) {
                 play(&mut r.streams, key, channel);
@@ -599,6 +607,8 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             .and_then(|x| x.fine)
             .map(send_text)
             .unwrap_or_default();
+        // On no network at all: no engine sees it and the phone does not hear it.
+        let missing = s.missing && !heard_keys.contains(s.key.as_str());
         let shared = !s.missing && named.get(s.name.as_str()).copied().unwrap_or(0) > 1;
         let mut facts = Vec::new();
         if let Some(c) = s.channels {
@@ -612,7 +622,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         }
         let shown = display_name(&s.name);
         let mut title = vec![shown.clone()];
-        if s.missing {
+        if missing {
             title.push("not seen on the network".to_string());
         }
         if !s.destination.is_empty() {
@@ -636,7 +646,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             destination: s.destination.clone(),
             detail: facts.join(" "),
             title: title.join(" · "),
-            missing: s.missing,
+            missing,
             shared,
             sending: s.send_of.map(|_| send_words == "sending"),
             channels: (1..=s.count())
@@ -813,6 +823,23 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         receives,
         routes,
     }
+}
+
+/// Lists a stream the phone hears. A stream an engine reports stays as the engine says it; one
+/// only a subscription names takes the channels and format heard.
+fn hear(streams: &mut Vec<KnownStream>, s: &StreamRow) {
+    let at = match streams.iter().position(|k| k.key == s.id) {
+        Some(i) if !streams[i].missing => return,
+        Some(i) => i,
+        None => {
+            play(streams, &s.id, 0);
+            streams.len() - 1
+        }
+    };
+    streams[at].channels = (s.channels != 0).then_some(s.channels);
+    // The format whole ("L24 48 kHz"): the rate is left unsaid, so the row's detail reads as
+    // an engine's stream does.
+    streams[at].encoding = s.format.clone();
 }
 
 /// Gives the stream `key` a channel `channel` to play, adding it as not seen if no engine

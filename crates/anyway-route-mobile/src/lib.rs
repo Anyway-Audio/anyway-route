@@ -466,7 +466,8 @@ impl MobileCore {
         first.map_or(Ok(()), Err)
     }
 
-    /// The phone's two ears as the matrix draws them: what each plays and its state.
+    /// The phone's two ears as the matrix draws them: what each plays and its state, and the
+    /// streams the phone hears that may be listened to.
     fn listen_options(&self) -> ListenOptions {
         let report = self.listen_report();
         let status = |e: Option<&ListenEarReport>| e.map(route_view::listen_status);
@@ -474,6 +475,11 @@ impl MobileCore {
             columns: self.listen_columns(),
             left: status(report.as_ref().and_then(|r| r.left.as_ref())),
             right: status(report.as_ref().and_then(|r| r.right.as_ref())),
+            heard: self
+                .streams()
+                .into_iter()
+                .filter(|s| !s.stale && !s.off)
+                .collect(),
         }
     }
 

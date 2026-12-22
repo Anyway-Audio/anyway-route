@@ -5,7 +5,7 @@ use super::*;
 use crate::view::fixtures::*;
 use crate::view::matrix::{col_key, matrix, row_key, MatrixOptions, LISTEN_DEVICE};
 use crate::view::sample::mockup_devices;
-use crate::view::{stream_key, Ear};
+use crate::view::{stream_key, Ear, StreamRow};
 
 #[test]
 fn unlocked_a_crossing_patches_locked_it_opens_its_trace() {
@@ -344,6 +344,37 @@ fn a_listen_crossing_toggles_the_phones_patch_in_either_mode_only_unlocked() {
         tap(&m, &ds, Mode::Unlocked, &on),
         Tap::Listen { ear: Ear::Left, source }
             if source.stream == stream_key("Stage 1-8", &dest_of(&ds, "s")) && source.channel == 8
+    ));
+}
+
+#[test]
+fn a_first_listen_from_a_heard_row() {
+    let (ds, mut listen) = mockup_devices();
+    let id = stream_key("Lobby feed", "239.1.2.3:5004");
+    listen.heard = vec![StreamRow {
+        id: id.clone(),
+        name: "Lobby feed".to_string(),
+        display_name: "Lobby feed".to_string(),
+        origin: String::new(),
+        format: String::new(),
+        channels: 2,
+        stale: false,
+        off: false,
+    }];
+    let m = matrix(
+        &ds,
+        &MatrixOptions {
+            listen: Some(listen),
+            ..Default::default()
+        },
+    );
+    let cell = Target::Cell {
+        row: row_key("Lobby feed", "239.1.2.3:5004", 2),
+        col: col_key(LISTEN_DEVICE, 1),
+    };
+    assert!(matches!(
+        tap(&m, &ds, Mode::Unlocked, &cell),
+        Tap::Listen { ear: Ear::Left, source } if source.stream == id && source.channel == 2
     ));
 }
 

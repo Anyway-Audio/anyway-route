@@ -9,7 +9,9 @@ use super::*;
 use crate::view::fixtures::*;
 use crate::view::sample::mockup_devices;
 use crate::view::status::StatusKind;
-use crate::view::{listen_columns, stream_key, to_output, Ear, ListenPatch, ListenSource};
+use crate::view::{
+    listen_columns, stream_key, to_output, Ear, ListenPatch, ListenSource, StreamRow,
+};
 use anyway_control_face::wire::StreamSeenEntry;
 
 fn devices_of(m: &Matrix) -> Vec<&SendDevice> {
@@ -716,6 +718,126 @@ fn a_listen_stream_no_row_shows_is_under_not_seen_and_an_unread_ear_is_unknown()
     let row = row_key("Gone away", "239.0.0.9:5004", 2);
     let st = m.route(&row, &col_key(LISTEN_DEVICE, 1)).expect("routed");
     assert_eq!((st.kind, st.words.as_str()), (StatusKind::Unknown, "—"));
+}
+
+/// A stream as the phone's own list gives it.
+fn heard(name: &str, destination: &str) -> StreamRow {
+    StreamRow {
+        id: stream_key(name, destination),
+        name: name.to_string(),
+        display_name: name.to_string(),
+        origin: "192.0.2.40".to_string(),
+        format: "L24 48 kHz".to_string(),
+        channels: 2,
+        stale: false,
+        off: false,
+    }
+}
+
+fn listening(ds: &[Device], listen: ListenOptions) -> Matrix {
+    matrix(
+        ds,
+        &MatrixOptions {
+            listen: Some(listen),
+            ..Default::default()
+        },
+    )
+}
+
+fn row_count(m: &Matrix) -> usize {
+    devices_of(m)
+        .iter()
+        .flat_map(|d| &d.groups)
+        .map(|g| g.channels.len())
+        .sum()
+}
+
+#[test]
+fn a_stream_only_the_phone_hears_is_a_row_under_not_seen() {
+    let (ds, mut listen) = mockup_devices();
+    listen.heard = vec![heard("Lobby feed", "239.1.2.3:5004")];
+    let m = listening(&ds, listen);
+    let not_seen = devices_of(&m)
+        .into_iter()
+        .find(|d| d.key == NOT_SEEN_DEVICE)
+        .expect("Not seen");
+    assert_eq!(not_seen.name, "Not seen");
+    let [g] = not_seen.groups.as_slice() else {
+        panic!("one group: {:?}", not_seen.groups);
+    };
+    assert_eq!(g.name, "Lobby feed");
+    assert_eq!(g.key, group_key("Lobby feed", "239.1.2.3:5004"));
+    assert_eq!(g.detail, "2 ch L24 48 kHz");
+    let rows: Vec<_> = g.channels.iter().map(|c| c.key.clone()).collect();
+    assert_eq!(
+        rows,
+        [1, 2].map(|n| row_key("Lobby feed", "239.1.2.3:5004", n))
+    );
+    // It is on the network: neither its title nor a trace from it says otherwise.
+    assert!(!g.missing);
+    assert!(!g.title.contains("not seen"), "{}", g.title);
+}
+
+#[test]
+fn a_heard_stream_an_engine_reports_shows_once_as_the_engines_row() {
+    let (ds, mut listen) = mockup_devices();
+    let before = listening(&ds, listen.clone());
+    listen.heard = vec![heard("Stage 1-8", "239.0.0.1:5004")];
+    let m = listening(&ds, listen);
+    assert_eq!(row_count(&m), row_count(&before));
+    assert_eq!(m.sends, before.sends);
+    assert!(devices_of(&m).iter().all(|d| d.key != NOT_SEEN_DEVICE));
+}
+
+#[test]
+fn a_heard_stream_already_on_an_ear_is_one_group() {
+    let (ds, mut listen) = mockup_devices();
+    let patch = ListenPatch::default().set(
+        Ear::Left,
+        Some(ListenSource {
+            stream: stream_key("Lobby feed", "239.1.2.3:5004"),
+            channel: 2,
+        }),
+    );
+    listen.columns = listen_columns(&patch, &[]);
+    listen.heard = vec![heard("Lobby feed", "239.1.2.3:5004")];
+    let m = listening(&ds, listen);
+    let groups: Vec<_> = devices_of(&m)
+        .into_iter()
+        .flat_map(|d| &d.groups)
+        .filter(|g| g.name == "Lobby feed")
+        .collect();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].channels.len(), 2);
+    let row = row_key("Lobby feed", "239.1.2.3:5004", 2);
+    assert!(m.route(&row, &col_key(LISTEN_DEVICE, 1)).is_some());
+}
+
+/// A subscription names it and the phone hears it: one group, with all its channels.
+#[test]
+fn a_heard_stream_a_subscription_alone_names_has_its_channels() {
+    let (_, mut listen) = mockup_devices();
+    listen.columns = listen_columns(&ListenPatch::default(), &[]);
+    let ds = [with(
+        engine("ws://a/", "A"),
+        vec![sub(2, "Far", vec![to_output(1, 1)])],
+    )];
+    let m = listening(&ds, listen.clone());
+    let named = &devices_of(&m)
+        .into_iter()
+        .find(|d| d.key == NOT_SEEN_DEVICE)
+        .expect("Not seen")
+        .groups[0];
+    listen.heard = vec![heard("Far", &named.destination)];
+    let m = listening(&ds, listen);
+    let groups: Vec<_> = devices_of(&m)
+        .into_iter()
+        .flat_map(|d| &d.groups)
+        .filter(|g| g.name == "Far")
+        .collect();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].channels.len(), 2);
+    assert!(!groups[0].missing);
 }
 
 #[test]

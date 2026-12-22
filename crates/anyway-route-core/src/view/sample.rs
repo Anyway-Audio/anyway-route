@@ -144,6 +144,7 @@ pub fn mockup_devices() -> (Vec<Device>, ListenOptions) {
         columns: listen_columns(&patch, &[]),
         left: Some(playing.clone()),
         right: Some(playing),
+        heard: Vec::new(),
     };
     (ds, listen)
 }

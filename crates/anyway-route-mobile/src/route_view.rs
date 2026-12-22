@@ -337,6 +337,32 @@ mod tests {
     }
 
     #[test]
+    fn a_view_of_heard_streams_lists_their_rows() {
+        let (devices, mut listen) = sample::mockup_devices();
+        listen.heard = vec![crate::StreamRow {
+            id: "239.1.2.3:5004|Lobby feed".into(),
+            name: "Lobby feed".into(),
+            display_name: "Lobby feed".into(),
+            origin: String::new(),
+            format: String::new(),
+            channels: 2,
+            stale: false,
+            off: false,
+        }];
+        let m = value(&RouteView::of(devices, listen).matrix());
+        let group = m["sends"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|l| l["devices"].as_array().unwrap())
+            .filter(|d| d["name"] == "Not seen")
+            .flat_map(|d| d["groups"].as_array().unwrap())
+            .find(|g| g["name"] == "Lobby feed")
+            .expect("the heard stream's group");
+        assert_eq!(group["channels"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
     fn a_tap_says_what_it_would_do() {
         let v = RouteView::sample();
         let cell = serde_json::json!({ "type": "cell", "row": vox_row(&v), "col": LEFT });

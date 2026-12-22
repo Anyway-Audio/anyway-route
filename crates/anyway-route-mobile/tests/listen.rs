@@ -1619,9 +1619,46 @@ fn a_map_change_leaves_no_gap_in_the_ear_it_keeps() {
     listener.stop();
 }
 
+/// A stream only the phone hears (SAP, no engine) is a row before any ear plays it: a tap on
+/// it starts the first listen.
+#[test]
+fn act_on_a_heard_stream_starts_a_first_listen() {
+    let Some(interface) = discover::loopback() else {
+        return;
+    };
+    let dir = Folder::new("first");
+    let sink = TestSink::new(2, RATE);
+    let core = phone(&dir, interface, &sink);
+    let sender = Sender::start(
+        interface,
+        "Lobby feed",
+        Ipv4Addr::new(239, 69, 252, 92),
+        5245,
+    );
+    let id = key_of(&sender.stream);
+    let mut card = Card::new(&sink);
+    card.until("the stream is listed from SAP", || {
+        core.streams().iter().any(|s| s.id == id)
+    });
+    let destination = format!("{}:{}", sender.stream.destination, sender.stream.port);
+    let cell = serde_json::json!({
+        "type": "cell",
+        "row": row_key("Lobby feed", &destination, 2),
+        "col": col_key(LISTEN_DEVICE, Ear::Left.output()),
+    })
+    .to_string();
+    core.act("unlocked".into(), cell).unwrap();
+    assert_eq!(core.listen_patch(), patch(source(&id, 2), None));
+    card.until("receiving", || {
+        core.listen_report()
+            .and_then(|r| r.left)
+            .is_some_and(|e| e.stats.state == "playing")
+    });
+    core.stop();
+}
+
 /// A tap let go on a Listen crossing toggles the ear: on, then off. The other ear plays the
-/// same channel first, so that the matrix has its row (no engine here: a stream is listed
-/// there once an ear plays it).
+/// same channel first.
 #[test]
 fn act_on_a_listen_cell_toggles_the_ear() {
     let Some(interface) = discover::loopback() else {
