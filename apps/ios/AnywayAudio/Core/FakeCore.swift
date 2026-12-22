@@ -117,13 +117,15 @@ final class FakeCore: RouteCore, @unchecked Sendable {
 
     func streams() -> [StreamRow] { streamRows }
 
-    /// The core's rules, made up: a stream not known is not found, a channel it does not have
-    /// is refused, and in both cases nothing changes.
+    /// The core's rules (anyway-route-core's ListenPatch::check): a stream not on the network
+    /// or a channel it does not have is refused, naming the ear, and nothing changes.
     func setListen(_ wanted: ListenPatch) throws(CoreError) {
         for (name, source) in [("L", wanted.left), ("R", wanted.right)] {
             guard let source else { continue }
-            guard let s = streamRows.first(where: { $0.id == source.stream }) else { throw .notFound }
-            guard source.channel <= s.channels else {
+            guard let s = streamRows.first(where: { $0.id == source.stream }) else {
+                throw .refused("Listen \(name): the stream is not on the network")
+            }
+            guard source.channel != 0, source.channel <= s.channels else {
                 throw .refused("Listen \(name): no such channel: the stream has \(s.channels)")
             }
         }
