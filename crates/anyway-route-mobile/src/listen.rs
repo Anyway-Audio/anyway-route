@@ -43,7 +43,7 @@ pub use anyway_route::core::view::Ear;
 
 use crate::api::{CoreError, ListenStats};
 use crate::listen_timing::{
-    self, shared_timeline, FollowClock, ListenTiming, LATE_EVERY, REPAIR_AFTER,
+    self, shared_timeline, told_lateness, FollowClock, ListenTiming, LATE_EVERY, REPAIR_AFTER,
 };
 
 /// The file names in `state_dir`.
@@ -91,6 +91,9 @@ struct Feed {
     /// Its own clock and lateness, as the receive gave them.
     own_clock: Arc<dyn ClockSource>,
     own_late: Arc<AtomicU32>,
+    /// The lateness it is told (in its own frames), and its rate: see [`told_lateness`].
+    told_late: Arc<AtomicU32>,
+    rate: u32,
     stats: Arc<PlayerStats>,
     /// Played by another feed's clock: this feed is the follower.
     follows: Option<Follow>,
@@ -110,12 +113,11 @@ struct Follow {
 }
 
 /// What the sound output and the listener share: the receives' descriptions by the ears they
-/// play (written by the listener before the engine changes the receive), the feeds of the sink
-/// open now, and the lateness every feed is told.
+/// play (written by the listener before the engine changes the receive), and the feeds of the
+/// sink open now.
 struct Pairing {
     wanted: Vec<(String, Vec<Ear>, StreamInfo)>,
     live: Vec<Feed>,
-    shared_late: Arc<AtomicU32>,
 }
 
 type Paired = Arc<Mutex<Pairing>>;
@@ -129,7 +131,6 @@ impl Pairing {
         Pairing {
             wanted: Vec::new(),
             live: Vec::new(),
-            shared_late: Arc::new(AtomicU32::new(0)),
         }
     }
 
@@ -211,8 +212,9 @@ impl Sink for Seam {
             .iter()
             .find(|(_, e, _)| *e == ears)
             .map(|(s, _, i)| (s.clone(), i.clone()));
-        // Every feed is told one lateness: the larger of the receives' own.
-        let own_late = std::mem::replace(&mut config.running_late, p.shared_late.clone());
+        // Every feed is told one lateness: the latest of the receives' own, in time.
+        let told_late = Arc::new(AtomicU32::new(config.running_late.load(Ordering::Relaxed)));
+        let own_late = std::mem::replace(&mut config.running_late, told_late.clone());
         let own_clock = config.clock.clone();
         let media_offset = config.media.offset;
         let (mut follows, mut cannot_tell) = (None, false);
@@ -253,6 +255,8 @@ impl Sink for Seam {
             media_offset,
             own_clock,
             own_late,
+            told_late,
+            rate,
             stats: stats.clone(),
             follows,
             cannot_tell,
@@ -456,19 +460,21 @@ impl Running {
         }
     }
 
-    /// One look, every [`LATE_EVERY`]: every feed told the larger lateness; the follower off
-    /// its leader's clock while the leader does not play (once it has), and on it again after
-    /// [`REPAIR_AFTER`] of playing; a change of timing said in the history.
+    /// One look, every [`LATE_EVERY`]: every feed told the latest lateness in time
+    /// ([`told_lateness`]); the follower off its leader's clock while the leader does not play
+    /// (once it has), and on it again after [`REPAIR_AFTER`] of playing; a change of timing
+    /// said in the history.
     fn tick(&self, last: &mut Option<ListenTiming>) {
         let lead = {
             let p = pairing(&self.pairing);
-            let late = p
+            let own: Vec<(u32, u32)> = p
                 .live
                 .iter()
-                .map(|f| f.own_late.load(Ordering::Relaxed))
-                .max()
-                .unwrap_or(0);
-            p.shared_late.store(late, Ordering::Relaxed);
+                .map(|f| (f.own_late.load(Ordering::Relaxed), f.rate))
+                .collect();
+            for (f, told) in p.live.iter().zip(told_lateness(&own)) {
+                f.told_late.store(told, Ordering::Relaxed);
+            }
             p.pair()
                 .map(|(f, _, l)| (f.id, l.stream.as_ref().map(|(k, _)| k.clone())))
         };

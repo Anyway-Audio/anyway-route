@@ -153,10 +153,35 @@ pub fn stopped(display_name: &str) -> String {
     format!("{display_name} stopped")
 }
 
+/// The lateness each feed is told, in its own frames, from each feed's own (`(frames,
+/// sample rate)`): the latest of them in time, so that feeds of different rates are told one
+/// lateness.
+pub fn told_lateness(own: &[(u32, u32)]) -> Vec<u32> {
+    let ns =
+        |(frames, rate): (u32, u32)| u64::from(frames) * 1_000_000_000 / u64::from(rate.max(1));
+    let latest = own.iter().copied().map(ns).max().unwrap_or(0);
+    own.iter()
+        .map(|&(_, rate)| {
+            u32::try_from((latest * u64::from(rate)).div_ceil(1_000_000_000)).unwrap_or(u32::MAX)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use anyway_stream::proto::ptp::ClockIdentity;
+
+    /// Review finding 8: the lateness every feed is told is the latest in time, in each
+    /// feed's own frames. 480 frames at 48 kHz is 10 ms, 480 at 96 kHz 5 ms: both are told
+    /// 10 ms.
+    #[test]
+    fn lateness_is_shared_in_time_not_frames() {
+        assert_eq!(told_lateness(&[(480, 48_000), (480, 96_000)]), [480, 960]);
+        assert_eq!(told_lateness(&[(96, 96_000), (480, 48_000)]), [960, 480]);
+        assert_eq!(told_lateness(&[(0, 48_000), (0, 44_100)]), [0, 0]);
+        assert_eq!(told_lateness(&[]), Vec::<u32>::new());
+    }
 
     fn info(ref_clock: RefClock, rate: u32, offset: Option<u32>) -> StreamInfo {
         StreamInfo {
