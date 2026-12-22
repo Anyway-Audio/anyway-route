@@ -320,13 +320,13 @@ impl MobileCore {
         // What the core keeps there is written as it goes: the directory must be there.
         let _ = std::fs::create_dir_all(&state_dir);
         let stream_cache = stream_cache::StreamCache::load(state_dir.join(stream_cache::FILE));
+        let pair_loopback = options.pair_loopback;
         let control = control::Control::remembering(
             runtime.handle().clone(),
             changed.clone(),
             known::Known::load(state_dir.join(known::FILE)),
+            Arc::new(move || reach_now(pair_loopback)),
         );
-        let pair_loopback = options.pair_loopback;
-        control.set_reach(Arc::new(move || reach_now(pair_loopback)));
         let sap = options
             .sap
             .then(|| streams::Sap::start(interface, changed.clone()));
@@ -561,10 +561,22 @@ impl MobileCore {
         self.control.name_port(&device, output, index, &name)
     }
 
-    /// Mirrors the AES70 device at `host`:`port` (from the app's Bonjour browse); nothing when
-    /// it is mirrored already.
+    /// Mirrors the AES70 device at `host`:`port`, which **the person chose** (typed it, say).
+    /// It is theirs from then on: saved once reached, and connected to on any network. Never
+    /// for a device the app only heard of: that is `found_nearby`.
     pub fn add_address(&self, host: String, port: u16) {
         self.control.add_address(&host, port);
+    }
+
+    /// The app's own browser (Bonjour) heard an AES70 device called `name` at `host`:`port`, an
+    /// address written out. Nobody chose it, so it is held to the rule for what an engine
+    /// lists: mirrored only on one of the phone's own subnets, at most 64 with those the
+    /// engines list, never saved, and never the person's own. It is dropped a minute after it
+    /// was last heard unless it answers, or an engine lists it: the app calls this again for
+    /// what it still hears, at least every 30 s. The app resolves the service to its address
+    /// by DNS-SD, not by connecting to it: a connection of its own would go round the rule.
+    pub fn found_nearby(&self, host: String, port: u16, name: String) {
+        self.control.found_nearby(&host, port, name);
     }
 
     /// Every stream: what the engines know, then what only SAP announces. Until an engine
