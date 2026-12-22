@@ -30,6 +30,32 @@ once. The laptop's engine said the stream missing, then "receiving again after 3
 again 3.4 s after the restart command, with no command sent to it. One run; the Pi itself was
 not rebooted, and the laptop's engine was not restarted.
 
+## 2026-12-22: AMWA nmos-testing, IS-08 and IS-09 (software only, no hardware)
+
+**Setup.** One Linux machine, a network namespace holding only loopback; multicast DNS on it. The
+engine headless: `--card null --interface 127.0.0.1 --send-own-clock --no-serve --nmos 3299
+--nmos-allow-origin '*'`, with its default send and one 8-channel stream connected to the first
+Receiver over IS-05 beforehand (so that there is a stream to route). `nmos-testing` at commit
+`017b7d8`.
+
+| Suite | Tests | Pass | Fail | Warning | Other |
+|---|---|---|---|---|---|
+| IS-08-01 Channel Mapping API v1.0 | 48 | 32 | 0 | 0 | Could Not Test 4, Manual 2, Test Disabled 7, Not Applicable 3 |
+| IS-08-02 Interaction with IS-04 (v1.3) | 60 | 41 | 0 | 0 | Could Not Test 2, Test Disabled 14, Not Applicable 3 |
+| IS-09-02 System API Discovery | 10 | 4 | 0 | 0 | Manual 1, Test Disabled 2, Not Applicable 3 |
+
+- Could Not Test: one waiting activation by its ID (GET and OPTIONS), as none waits when the tool
+  asks (both suites; our own tests read one); an Input that cannot reorder and one routed in
+  blocks (IS-08-01 test_14, test_15), as every Input here is free.
+- Manual: that the names and descriptions of Inputs and Outputs can be read by a person
+  (test_09, test_10), and that the System API's parameters take effect in the node (IS-09-02
+  test_05): the history said "a heartbeat every 8 s", the mock's figure; the heartbeats
+  themselves were not timed.
+- Test Disabled: the authorization tests (no IS-10).
+
+**Not done here.** Another maker's controller; a sending or playing sound device; a sample-exact
+look at when a scheduled map is made.
+
 ## 2026-12-20: NMOS against a real registry (software only, no hardware)
 
 **Setup.** One Linux machine. A rootless network namespace holding loopback and one dummy
