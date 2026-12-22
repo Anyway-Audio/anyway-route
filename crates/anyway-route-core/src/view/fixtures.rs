@@ -282,3 +282,142 @@ pub(crate) fn chain() -> Vec<Device> {
         playing_on(engine("h", "House amp"), 2, "Console", stereo(), 3),
     ]
 }
+
+/// Stagebox A (`s`), sending 2 channels (send 1, inputs 1 and 2) to 239.0.0.1:5004.
+pub(crate) fn stagebox() -> Device {
+    sender("s", "Stagebox A", "239.0.0.1:5004")
+}
+
+/// The destination of the first send of `ds` that has a state.
+pub(crate) fn dest(ds: &[Device]) -> String {
+    ds.iter()
+        .flat_map(|d| &d.send_states)
+        .map(|s| s.destination.clone())
+        .next()
+        .expect("a send")
+}
+
+/// `devices` and their matrix, as the page draws it.
+pub(crate) fn drawn(devices: Vec<Device>) -> (crate::view::matrix::Matrix, Vec<Device>) {
+    let m = crate::view::matrix::matrix(&devices, &Default::default());
+    (m, devices)
+}
+
+/// ports(), with three outputs.
+pub(crate) fn three_outputs() -> Vec<OcaPort> {
+    vec![out(1), out(2), out(3), inp(1), inp(2)]
+}
+
+/// Stagebox A's channel 1 → Console (`c`) out 3 and House amp (`h`) out 1, both playing.
+pub(crate) fn stagebox_to_console_and_amp() -> (crate::view::matrix::Matrix, Vec<Device>) {
+    drawn(vec![
+        stagebox(),
+        playing_on(
+            with_ports(engine("c", "Console"), three_outputs()),
+            5,
+            "Stagebox A",
+            vec![to_output(1, 3)],
+            3,
+        ),
+        playing_on(
+            engine("h", "House amp"),
+            2,
+            "Stagebox A",
+            vec![to_output(1, 1)],
+            3,
+        ),
+    ])
+}
+
+/// Stagebox A's send turned off; Console plays its channel 1 on out 1, no sound arriving.
+pub(crate) fn send_turned_off_receive_without_sound() -> (crate::view::matrix::Matrix, Vec<Device>)
+{
+    let mut s = stagebox();
+    s.send_states[0].fine = 0;
+    drawn(vec![
+        s,
+        playing_on(
+            engine("c", "Console"),
+            2,
+            "Stagebox A",
+            vec![to_output(1, 1)],
+            1,
+        ),
+    ])
+}
+
+/// Stagebox A → Console out 1, Console out of reach.
+pub(crate) fn route_into_unreachable_console() -> (crate::view::matrix::Matrix, Vec<Device>) {
+    let mut c = playing_on(
+        engine("c", "Console"),
+        2,
+        "Stagebox A",
+        vec![to_output(1, 1)],
+        3,
+    );
+    c.reachable = false;
+    drawn(vec![stagebox(), c])
+}
+
+/// Two engines named Stagebox A, sending to 239.0.0.1:5004 and 239.0.0.2:5004; Console plays
+/// one on out 1 with no description to say which.
+pub(crate) fn two_streams_named_stagebox_a() -> (crate::view::matrix::Matrix, Vec<Device>) {
+    drawn(vec![
+        sender("s2", "Stagebox A", "239.0.0.2:5004"),
+        sender("s1", "Stagebox A", "239.0.0.1:5004"),
+        playing_on(
+            engine("c", "Console"),
+            2,
+            "Stagebox A",
+            vec![to_output(1, 1)],
+            3,
+        ),
+    ])
+}
+
+/// Console plays Stagebox A on out 1, a stream it sees from 192.0.2.20 (no engine).
+pub(crate) fn seen_stagebox_to_console() -> (crate::view::matrix::Matrix, Vec<Device>) {
+    let mut c = playing_on(
+        engine("c", "Console"),
+        2,
+        "Stagebox A",
+        vec![to_output(1, 1)],
+        3,
+    );
+    c.streams_seen = vec![seen("Stagebox A", "239.0.0.1:5004", 2, "192.0.2.20")];
+    drawn(vec![c])
+}
+
+/// Console's send 1 channel 1 → Console out 1.
+pub(crate) fn loopback_console() -> (crate::view::matrix::Matrix, Vec<Device>) {
+    drawn(vec![playing_on(
+        sender("c", "Console", "239.0.0.2:5004"),
+        2,
+        "Console",
+        vec![to_output(1, 1)],
+        3,
+    )])
+}
+
+/// Laptop (`l`, a virtual card) kept a route of Stagebox A's channel 1 on out 3; it has 2
+/// outputs now.
+pub(crate) fn route_on_missing_output() -> (crate::view::matrix::Matrix, Vec<Device>) {
+    drawn(vec![
+        stagebox(),
+        card(
+            playing_on(
+                engine("l", "Laptop"),
+                2,
+                "Stagebox A",
+                vec![to_output(1, 3)],
+                3,
+            ),
+            true,
+        ),
+    ])
+}
+
+/// Stagebox A sending, Console playing nothing.
+pub(crate) fn stagebox_unrouted() -> (crate::view::matrix::Matrix, Vec<Device>) {
+    drawn(vec![stagebox(), engine("c", "Console")])
+}

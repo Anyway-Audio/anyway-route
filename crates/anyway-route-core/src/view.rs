@@ -34,6 +34,7 @@ pub mod location;
 pub mod matrix;
 pub mod status;
 pub mod streams;
+pub mod trace;
 
 pub use listen::ListenSelection;
 
