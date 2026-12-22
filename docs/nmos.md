@@ -167,8 +167,18 @@ Times are TAI read from the system clock.
 
 - **Peers**: loopback and the local subnets (the rule of the AES70 and metrics listeners), and
   the prefixes given to `--nmos-allow`. Any other peer's connection is closed unanswered.
-- **Host**: an IP literal, `localhost`, a `.local` name or the computer's name; any other is 403
-  (against DNS rebinding).
+- **Host**: an IP literal, `localhost`, the computer's name, or one of the computer's own
+  `.local` names; any other is 403 (against DNS rebinding). The own `.local` names are the
+  system's name for the computer (`<name>.local`), the name the engine's own mDNS answers for
+  it (`<name>-mdns` under `.local`), and either as a responder renames it after a name
+  conflict (with `-2`, `-3` and so on after it). Another computer's `.local` name is refused: any host of the network
+  can answer for a `.local` name of its choosing. A `.local` name is served only on a
+  connection that came in on a network address, never on loopback, and the computer's name
+  is asked of the system again at most every 5 s, so a name changed while the engine runs
+  is followed. A request with no `Host`, or with two, is 400. The NMOS APIs' own check
+  (anyway-control-nmos, against a page of another site changing the node) is given the same
+  Host and the request's `Content-Type`: a `PATCH` of `/staged` or a bulk `POST` that is not
+  `application/json` is 415.
 - **Origin and CORS**: a request with no `Origin` (a controller that is not a browser) is
   answered. A request from a browser page is answered only if its origin is listed with
   `--nmos-allow-origin` (then with `Access-Control-Allow-Origin`); from any other page it is 403,

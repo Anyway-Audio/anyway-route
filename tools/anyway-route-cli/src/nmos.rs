@@ -130,8 +130,13 @@ pub struct Options {
     pub allow: Vec<IpPrefix>,
     /// The browser pages that may use the API.
     pub cors: Cors,
-    /// Host names the node answers to besides IP literals, `localhost` and `.local` names.
+    /// Host names the node answers to besides IP literals, `localhost` and this computer's
+    /// own `.local` names.
     pub names: Vec<String>,
+    /// What the system calls this computer now (asked again while running: the name can be
+    /// changed), from which its own `.local` names are made. None: no `.local` name is
+    /// served.
+    pub host_name: Option<fn() -> Option<String>>,
 }
 
 impl Options {
@@ -139,6 +144,7 @@ impl Options {
         match &self.cors {
             Cors::Any => true,
             Cors::Listed(l) => l.iter().any(|o| o.eq_ignore_ascii_case(origin)),
+            _ => false,
         }
     }
 }
@@ -461,10 +467,28 @@ pub use crate::heads::Head;
 
 /// Reads a request head (without its final blank line) under the Host and Origin rules: the
 /// request, or the status to refuse it with.
+#[cfg(test)]
 pub fn read_head(head: &str, options: &Options) -> Result<Head, u16> {
-    crate::heads::read_nmos_head(head, &options.names, MAX_BODY_BYTES, &|o| {
-        options.origin_allowed(o)
-    })
+    read_head_on(head, options, &Reached::default())
+}
+
+/// How a connection reached the listener: what decides the `.local` names it is served by.
+#[derive(Clone, Debug, Default)]
+pub struct Reached {
+    /// This computer's own `.local` names when the connection came (without `.local`).
+    pub own_local: Vec<String>,
+    /// Whether it came in on an address open to the network (not loopback).
+    pub network: bool,
+}
+
+/// As `read_head`, for a connection that reached the listener as `reached` says.
+pub fn read_head_on(head: &str, options: &Options, reached: &Reached) -> Result<Head, u16> {
+    let hosts = crate::heads::Hosts {
+        names: &options.names,
+        own_local: &reached.own_local,
+        network: reached.network,
+    };
+    crate::heads::read_nmos_head(head, hosts, MAX_BODY_BYTES, &|o| options.origin_allowed(o))
 }
 
 fn reason(status: u16) -> &'static str {
@@ -513,7 +537,11 @@ fn refusal(status: u16) -> HttpResponse {
     }
 }
 
-async fn read_request(stream: &mut TcpStream, options: &Options) -> Result<(Head, Vec<u8>), u16> {
+async fn read_request(
+    stream: &mut TcpStream,
+    options: &Options,
+    reached: &Reached,
+) -> Result<(Head, Vec<u8>), u16> {
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 2048];
     let end = loop {
@@ -530,7 +558,7 @@ async fn read_request(stream: &mut TcpStream, options: &Options) -> Result<(Head
         buf.extend_from_slice(&chunk[..n]);
     };
     let text = std::str::from_utf8(&buf[..end]).map_err(|_| 400u16)?;
-    let head = read_head(text, options)?;
+    let head = read_head_on(text, options, reached)?;
     let mut body = buf.split_off(end + 4);
     if body.len() > head.content_length {
         return Err(400);
@@ -557,53 +585,92 @@ async fn serve_one(
     options: Arc<Options>,
     face: FaceFn,
     peer: SocketAddr,
+    reached: Reached,
 ) {
-    let answer = match tokio::time::timeout(READ_TIMEOUT, read_request(&mut stream, &options)).await
-    {
-        Ok(Ok((head, body))) => {
-            // Off the runtime's threads: the face may save the patch (a file write).
-            let node = node.clone();
-            let work = tokio::task::spawn_blocking(move || {
-                let req = Request {
-                    method: &head.method,
-                    target: &head.target,
-                    origin: head.origin.as_deref(),
-                    request_headers: head.request_headers.as_deref(),
-                    body: &body,
-                };
-                let mut face = DynFace(face(Some(peer)));
-                let mut n = lock_node(&node);
-                let answer = n.api.handle(&req, tai_now(), &mut face);
-                n.take_activated();
-                // A scheduled activation (202) may be due before the refresh's next pass.
-                if answer.status == 202 {
-                    n.wake.notify_one();
+    let answer =
+        match tokio::time::timeout(READ_TIMEOUT, read_request(&mut stream, &options, &reached))
+            .await
+        {
+            Ok(Ok((head, body))) => {
+                // Off the runtime's threads: the face may save the patch (a file write).
+                let node = node.clone();
+                let work = tokio::task::spawn_blocking(move || {
+                    let mut req = Request::new(&head.method, &head.target)
+                        .with_body(&body)
+                        .with_host(&head.host);
+                    if let Some(o) = head.origin.as_deref() {
+                        req = req.with_origin(o);
+                    }
+                    if let Some(t) = head.content_type.as_deref() {
+                        req = req.with_content_type(t);
+                    }
+                    req.request_headers = head.request_headers.as_deref();
+                    let mut face = DynFace(face(Some(peer)));
+                    let mut n = lock_node(&node);
+                    // The listener's Host rule has decided, for this connection; the API's own
+                    // check is given the name it let in, and no other.
+                    n.api.set_host_names(crate::heads::host_name_of(&head.host));
+                    let answer = n.api.handle(&req, tai_now(), &mut face);
+                    n.take_activated();
+                    // A scheduled activation (202) may be due before the refresh's next pass.
+                    if answer.status == 202 {
+                        n.wake.notify_one();
+                    }
+                    answer
+                });
+                match work.await {
+                    Ok(a) => a,
+                    Err(_) => refusal(500),
                 }
-                answer
-            });
-            match work.await {
-                Ok(a) => a,
-                Err(_) => refusal(500),
             }
-        }
-        // The connection closed or failed: nothing to answer, nothing refused.
-        Ok(Err(0)) => return,
-        // Too slow: a bound.
-        Err(_) => {
-            REFUSED.fetch_add(1, Ordering::Relaxed);
-            return;
-        }
-        Ok(Err(status)) => {
-            REFUSED.fetch_add(1, Ordering::Relaxed);
-            refusal(status)
-        }
-    };
+            // The connection closed or failed: nothing to answer, nothing refused.
+            Ok(Err(0)) => return,
+            // Too slow: a bound.
+            Err(_) => {
+                REFUSED.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+            Ok(Err(status)) => {
+                REFUSED.fetch_add(1, Ordering::Relaxed);
+                refusal(status)
+            }
+        };
     let bytes = write_answer(&answer);
     let _ = tokio::time::timeout(WRITE_TIMEOUT, async {
         stream.write_all(&bytes).await?;
         stream.shutdown().await
     })
     .await;
+}
+
+/// This computer's own `.local` names, asked of the system again when older than
+/// [`OWN_NAMES_FOR`]: the name can be changed while the engine runs, and on macOS asking
+/// starts a program.
+#[derive(Default)]
+struct OwnNames {
+    read: Option<(tokio::time::Instant, Vec<String>)>,
+}
+
+/// How long the computer's name is taken as read.
+const OWN_NAMES_FOR: Duration = Duration::from_secs(5);
+
+impl OwnNames {
+    fn now(&mut self, ask: Option<fn() -> Option<String>>) -> Vec<String> {
+        let Some(ask) = ask else {
+            return Vec::new();
+        };
+        let at = tokio::time::Instant::now();
+        match &self.read {
+            Some((read, names)) if at.duration_since(*read) < OWN_NAMES_FOR => names.clone(),
+            _ => {
+                let names = ask()
+                    .map(|raw| crate::heads::own_local_names(&raw))
+                    .unwrap_or_default();
+                self.read = Some((at, names.clone()));
+                names
+            }
+        }
+    }
 }
 
 type PerPeer = Arc<Mutex<std::collections::HashMap<IpAddr, usize>>>;
@@ -625,6 +692,7 @@ pub async fn serve(listener: TcpListener, node: Shared_, options: Options, face:
     let per_peer: PerPeer = Arc::new(Mutex::new(std::collections::HashMap::new()));
     let subnets = Arc::new(Mutex::new(Subnets::new()));
     let options = Arc::new(options);
+    let mut own = OwnNames::default();
     loop {
         let Ok((stream, peer)) = listener.accept().await else {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -667,8 +735,14 @@ pub async fn serve(listener: TcpListener, node: Shared_, options: Options, face:
             face.clone(),
             per_peer.clone(),
         );
+        // Decided for this connection: the address it came in on, and what the computer is
+        // called now.
+        let reached = Reached {
+            own_local: own.now(options.host_name),
+            network: !local.ip().is_loopback(),
+        };
         tokio::spawn(async move {
-            serve_one(stream, node, options, face, peer).await;
+            serve_one(stream, node, options, face, peer, reached).await;
             drop(place);
             leave(&per_peer, peer.ip());
         });

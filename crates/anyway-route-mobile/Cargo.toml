@@ -37,9 +37,9 @@ anyway-stream = "=0.1.0-beta.7"
 anyway-stream-audio = "=0.1.0-beta.7"
 # AES70: the controller over OCP.1 on TCP, and the device core's wire layouts and numbers (the
 # same versions anyway-route-core serves the face with).
-anyway-control-client = "=0.1.0-beta.7"
-anyway-control-net = { version = "=0.1.0-beta.7", features = ["controller"] }
-anyway-control-face = { version = "=0.1.0-beta.7", features = ["std", "engine"] }
+anyway-control-client = "=0.1.0-beta.8"
+anyway-control-net = { version = "=0.1.0-beta.8", features = ["controller"] }
+anyway-control-face = { version = "=0.1.0-beta.8", features = ["std", "engine"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
 # The phone's interfaces with their netmasks (the search's subnet), as Anyway Stream reads them.
 if-addrs = "0.16"

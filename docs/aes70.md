@@ -38,6 +38,12 @@ one more session of the same device, on two web listeners of that address
 
 Who may connect:
 
+- **Control is open to everyone on the network.** Any controller that reaches the engine
+  under the rules below can read and change it: nobody is asked who they are, and the engine
+  says so in its start line ("AES70: ... control is open to everyone on this network").
+  Anyway Control 0.1.0-beta.8 has secure control (approved controllers only); the engine does
+  not turn it on yet. Until it does, keep the engine on a network whose every host you would
+  let route audio;
 - peers on loopback and on the subnet of the `--interface` address only (anyway-control-net's
   `PeerFilter::LocalSubnets`), on all three ports;
 - every request's `Host` must be a private, link-local or loopback address, a `.local` name or
