@@ -35,8 +35,9 @@ listed at its end.
   made from the release's own programs, the same two as the `.deb` and `.rpm`:
   `sudo pacman -S anyway-route-desktop` installs the engine with its sound card and the
   routing page, gives it its capabilities, and starts it for the user who ran it. Anyway
-  Audio's pacman repository, `anyway`, serves them signed once the owner has made it; the AUR
+  Audio's pacman repository, `anyway`, serves them signed once it is open; the AUR
   package is kept for when the AUR is back.
+
 ### Fixed
 
 - A master contested for a long time no longer fills the 256-event log: Anyway Stream says it

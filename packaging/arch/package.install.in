@@ -5,6 +5,13 @@
 #      for the person who ran pacman through sudo (unless the system service is enabled), the
 #      sound card (anyway-route-desktop), lingering, and the user service enabled and started;
 #      on an upgrade, the running services started again; on removal, stopped and disabled.
+#   3. A swap (pacman -S of the other package): pacman removes the old package before it
+#      installs this one, so pre_remove records the services' state first (package-setup
+#      remember) and post_install restores exactly it (package-setup restore), in place of a
+#      first install's setup. A state older than two minutes (a removal with no install after
+#      it) is ignored and deleted.
+
+_state=/var/lib/anyway-route-package/swap-state
 
 _caps() {
   if ! setcap cap_net_bind_service,cap_sys_nice+ep usr/bin/anyway-route 2>/dev/null; then
@@ -15,6 +22,7 @@ _caps() {
 
 post_install() {
   _caps
+  sh /usr/lib/anyway-route/package-setup restore "$_state" && return 0
   sh /usr/lib/anyway-route/package-setup configure first @NAME@ /usr/share/doc/@NAME@/README.Arch || true
 }
 
@@ -24,5 +32,6 @@ post_upgrade() {
 }
 
 pre_remove() {
+  sh /usr/lib/anyway-route/package-setup remember "$_state" || true
   sh /usr/lib/anyway-route/package-setup remove @NAME@ || true
 }

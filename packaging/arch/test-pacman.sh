@@ -9,7 +9,9 @@
 # anyway-route-desktop with `pacman -Syu` for a user who ran it through sudo (here with no
 # PipeWire running: --card null written for them), checks the program, its capabilities,
 # libpipewire, the units and the files, runs it on loopback and fetches its page; swaps it for
-# anyway-route and back; removes it. Then a changed database and a changed package are refused.
+# anyway-route and back; removes it. Then, with a stub systemctl, that a swap keeps the system
+# service and a user's service as they were, and that a removal's state is not taken for a
+# swap later. Then a changed database and a wrongly signed package are refused.
 # Usage: sh test-pacman.sh REPO VERSION
 
 set -eu
@@ -84,6 +86,88 @@ out=$(pacman -R --noconfirm anyway-route-desktop 2>&1)
 echo "$out"
 if echo "$out" | grep -q "place"; then fail "a removal on its own took itself for a swap"; fi
 if [ -e /usr/bin/anyway-route ] || [ -e /usr/lib/anyway-route ]; then fail "files are still there after pacman -R"; fi
+
+# --- A swap keeps the services as they were (pacman removes the old package before it
+# installs the new one, so the old one's pre_remove cannot tell a swap from a removal: it
+# records the services' state in /var/lib/anyway-route-package/swap-state, which the new
+# one's post_install restores). With no systemd in the container, a stub systemctl and
+# loginctl on PATH keep each unit's state in files, and tester's manager is a socket.
+rm -f /var/lib/anyway-route-package/swap-state
+pacman -S --noconfirm --needed python >/dev/null
+stub=/tmp/stub
+# Not sticky: the user removes files root made in it.
+rm -rf "$stub" && mkdir -p "$stub" && chmod 777 "$stub" && : >"$stub/log" && chmod 666 "$stub/log"
+cat >/usr/local/bin/systemctl <<'STUB'
+#!/bin/sh
+echo "$(id -un) $*" >>/tmp/stub/log
+scope=system verb="" now=0
+for a; do
+  case "$a" in
+    --user) scope=user-$(id -un) ;;
+    --now) now=1 ;;
+    --*) ;;
+    *) [ -z "$verb" ] && verb=$a ;;
+  esac
+done
+f=/tmp/stub/$scope
+case "$verb" in
+  is-enabled) [ -e "$f.enabled" ] ;;
+  is-active) [ -e "$f.active" ] ;;
+  enable) touch "$f.enabled"; [ "$now" = 0 ] || touch "$f.active" ;;
+  disable) rm -f "$f.enabled"; [ "$now" = 0 ] || rm -f "$f.active" ;;
+  start | restart) touch "$f.active" ;;
+  stop) rm -f "$f.active" ;;
+  *) : ;;
+esac
+STUB
+printf '#!/bin/sh\necho "$(id -un) loginctl $*" >>/tmp/stub/log\n' >/usr/local/bin/loginctl
+chmod 755 /usr/local/bin/systemctl /usr/local/bin/loginctl
+mkdir -p /run/systemd/system
+uid=$(id -u tester)
+mkdir -p "/run/user/$uid/systemd" && chown -R tester "/run/user/$uid"
+python3 -I -c 'import socket, sys; s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "/run/user/$uid/systemd/private"
+st() { # system|user-tester enabled|active: yes or no
+  if [ -e "$stub/$1.$2" ]; then echo yes; else echo no; fi
+}
+expect() { # scope what want why
+  [ "$(st "$1" "$2")" = "$3" ] || { cat "$stub/log"; fail "$4: $1 $2 is $(st "$1" "$2"), not $3"; }
+}
+# A: a server whose system service runs swaps to -desktop through sudo: the system service
+# stays enabled and running, and no user service is enabled for the person who ran it.
+pacman -S --noconfirm anyway-route >/dev/null
+touch "$stub/system.enabled" "$stub/system.active"
+rm -f "$stub/user-tester.enabled" "$stub/user-tester.active"
+out=$(SUDO_USER=tester pacman -S --noconfirm --ask=4 anyway-route-desktop 2>&1) || { echo "$out"; fail "the swap to anyway-route-desktop failed"; }
+echo "$out"
+expect system enabled yes "A"
+expect system active yes "A"
+expect user-tester enabled no "A"
+[ ! -e /var/lib/anyway-route-package/swap-state ] || fail "A: the swap state was left"
+# B: from a root shell (no SUDO_USER), with tester's user service running: it stays enabled
+# and running after the swap back.
+rm -f "$stub/system.enabled" "$stub/system.active"
+touch "$stub/user-tester.enabled" "$stub/user-tester.active"
+out=$(pacman -S --noconfirm --ask=4 anyway-route 2>&1) || { echo "$out"; fail "the swap to anyway-route failed"; }
+echo "$out"
+expect user-tester enabled yes "B"
+expect user-tester active yes "B"
+expect system enabled no "B"
+# C: a removal stops and disables them, and leaves a state that a later install ignores once
+# it is older than two minutes (and deletes): that install is a first one.
+pacman -R --noconfirm anyway-route >/dev/null
+expect user-tester enabled no "C, removed"
+expect user-tester active no "C, removed"
+[ -e /var/lib/anyway-route-package/swap-state ] || fail "C: the removal recorded no state"
+[ "$(stat -c %a /var/lib/anyway-route-package)" = 700 ] || fail "C: the state's folder is not root's alone"
+touch -d '-1 hour' /var/lib/anyway-route-package/swap-state
+out=$(SUDO_USER=tester pacman -S --noconfirm anyway-route 2>&1) || { echo "$out"; fail "the install after a removal failed"; }
+echo "$out"
+expect user-tester enabled yes "C, installed again (a first install)"
+[ ! -e /var/lib/anyway-route-package/swap-state ] || fail "C: the old state was left"
+pacman -R --noconfirm anyway-route >/dev/null
+rm -f /usr/local/bin/systemctl /usr/local/bin/loginctl /var/lib/anyway-route-package/swap-state
+rm -rf /run/systemd/system "/run/user/$uid"
+echo "test-pacman.sh: a swap keeps the services as they were"
 
 # --- A changed database is refused (its signature no longer matches).
 db="$repo/$(uname -m)/anyway.db"

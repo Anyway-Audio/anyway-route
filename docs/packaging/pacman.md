@@ -6,7 +6,7 @@ engine, the Anyway Route sound card and the routing page, and starts it for the 
 it. The AUR package (`anyway-route-bin`, [packaging/aur/PUBLISHING.md](../../packaging/aur/PUBLISHING.md))
 is kept for when the AUR is back; the two are one or the other (each conflicts with the other).
 
-Why a repository of our own and not Flatpak (owner decision, 2026-12-21): one install must give
+Why not Flatpak: one install must give
 the engine, the virtual card and the page together, with the program's file capabilities
 (PTP's ports, real-time priority) and a systemd user service from boot. A Flatpak runs in a
 sandbox with no file capabilities and no systemd unit of its own.
@@ -54,9 +54,20 @@ the Debian postinst and prerm do:
    nothing and prints the lines to run. A warning for an install of the install line still in
    a home folder. `post_upgrade`: the running services started again, nothing new enabled.
 3. `pre_remove`: the user service of every user whose systemd manager runs, and the system
-   service, stopped and disabled. In a swap pacman removes the old package first, so its
-   services are stopped, and the new one's `post_install` enables and starts the installer's
-   again.
+   service, stopped and disabled.
+4. A swap (`pacman -S` of the other package): pacman removes the old package before it
+   installs the new one, so the old one's `pre_remove` cannot tell a swap from a removal (the
+   `.deb` and `.rpm` see the other package's marker; pacman has not unpacked it yet). So
+   `pre_remove` first records whether the system service and each running user's service were
+   enabled and running (`package-setup remember`, in
+   `/var/lib/anyway-route-package/swap-state`, a folder root's alone; not `/var/lib/anyway-route`,
+   the system service's own state folder), and the new package's `post_install` restores exactly
+   that (`package-setup restore`) in place of a first install's setup, then deletes it. A server
+   whose system service runs keeps it running; another user's service, or a swap from a root
+   shell, is not left off. The state is honoured only for two minutes after it was written (a
+   swap's removal and install are seconds apart): after a plain `pacman -R` it stays, and the
+   next install, later, deletes it and does a first install. A removal and a new install within
+   those two minutes count as a swap.
 
 This is more than Arch packages usually do (they enable no service); it is what the `.deb` and
 `.rpm` do, so that one `pacman -S anyway-route-desktop` gives a running engine on the card.
@@ -85,9 +96,12 @@ committed there as `.github/workflows/publish.yml`), every hour and on a push: i
 container, downloads the `.pkg.tar.zst` files of the newest release that has them, checks each
 against that release's `SHA256SUMS`, makes the repository with
 [`packaging/arch/make-repo.sh`](../../packaging/arch/make-repo.sh) (from anyway-route's `main`)
-**unsigned**, then signs it in a separate step that runs only gpg, so no code from another
-repository runs while the key is loaded; that step checks the secret's key is the committed
-`anyway-pacman-key.asc` and copies that file, byte for byte, into the site. It deploys only
+**unsigned** in the job `build`, which never has the key, and hands it on as an artifact. The
+job `sign`, on a runner of its own, runs no code from anyway-route (only gpg and the
+repository's own files), so a changed `main` there cannot reach the key or the gpg it signs
+with: it checks the artifact holds only the repository's files (no links), that the secret's
+key is the committed `anyway-pacman-key.asc`, signs, and copies that file, byte for byte, into
+the site; `deploy` publishes it. It deploys only
 when the set of packages changed (or on a push or a run by hand). Until the secret and the
 public key are there it stops with a notice and publishes nothing.
 
@@ -95,16 +109,17 @@ public key are there it stops with a notice and publishes nothing.
 
 The key's fingerprint: **not made yet** (the owner's step below). Then:
 
-    curl -fsSL -o /tmp/anyway-pacman-key.asc https://anyway-audio.github.io/pacman/anyway-pacman-key.asc
-    gpg --show-keys /tmp/anyway-pacman-key.asc     # the fingerprint must be the one above
-    sudo pacman-key --add /tmp/anyway-pacman-key.asc
+    key=$(mktemp)
+    curl -fsSL -o "$key" https://anyway-audio.github.io/pacman/anyway-pacman-key.asc
+    gpg --show-keys "$key"     # the fingerprint must be the one above
+    sudo pacman-key --add "$key"
     sudo pacman-key --lsign-key <FINGERPRINT>
     printf '\n[anyway]\nSigLevel = Required DatabaseRequired\nServer = https://anyway-audio.github.io/pacman/$arch\n' | sudo tee -a /etc/pacman.conf
     sudo pacman -Syu anyway-route-desktop          # a desktop; a server: anyway-route
 
-`pacman-key --lsign-key` makes pacman trust packages signed by that key, from any repository:
-it is a key that signs only this repository, and its private half is only in the repository's
-secret.
+`pacman-key --lsign-key` makes pacman trust packages signed with that key from **any**
+repository, not only `[anyway]` (pacman has no per-repository keys): the key signs only this
+repository, and its private half is only in the repository's secret.
 
 ## The signing key (the owner, once)
 
@@ -147,7 +162,7 @@ a temporary keyring that is deleted afterwards:
 6. The fingerprint, in a pull request here: in this page ("The user's lines") and in
    [getting-started/arch.md](../getting-started/arch.md), where it now says "not made yet".
 
-Nothing of this has been done by the project's agents: no repository, secret or key made.
+None of this is done yet: the repository, its secret and its key do not exist.
 
 ## Each release
 
@@ -169,7 +184,11 @@ that release by hand; prefer the next release.
   (`systemd-analyze verify`), `--card null` written for the user, the program run on loopback
   serving its page; swapped for `anyway-route` (the plain program, not linked to libpipewire)
   and back; removed, nothing left; a changed database refused, and a package whose signature is
-  not its own refused ([`test-pacman.sh`](../../packaging/arch/test-pacman.sh)).
+  not its own refused; with a stub `systemctl` (the container has no systemd), a server's
+  running system service swapped to `-desktop` through sudo stays enabled and running with no
+  user service added, a user's running service swapped from a root shell stays so, a removal
+  stops and disables them, and its state, once older than two minutes, is ignored and deleted
+  by the next install, which is a first one ([`test-pacman.sh`](../../packaging/arch/test-pacman.sh)).
 - Locally (Podman, `archlinux:latest`, 2026-12-21), the same, with the 0.1.0-beta.2 release's
   archives: passed.
 - Not tested: aarch64 installed (Arch Linux has no arm64 image; the aarch64 packages are

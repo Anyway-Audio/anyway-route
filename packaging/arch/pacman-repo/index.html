@@ -9,9 +9,10 @@
 <body style="font-family: system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5">
 <h1>Anyway Audio pacman repository</h1>
 <p>Anyway Route for Arch Linux (x86_64, aarch64).</p>
-<pre>curl -fsSL -o /tmp/anyway-pacman-key.asc https://anyway-audio.github.io/pacman/anyway-pacman-key.asc
-gpg --show-keys /tmp/anyway-pacman-key.asc     # check the fingerprint (Getting started)
-sudo pacman-key --add /tmp/anyway-pacman-key.asc
+<pre>key=$(mktemp)
+curl -fsSL -o "$key" https://anyway-audio.github.io/pacman/anyway-pacman-key.asc
+gpg --show-keys "$key"     # check the fingerprint (Getting started)
+sudo pacman-key --add "$key"
 sudo pacman-key --lsign-key &lt;FINGERPRINT&gt;
 printf '\n[anyway]\nSigLevel = Required DatabaseRequired\nServer = https://anyway-audio.github.io/pacman/$arch\n' | sudo tee -a /etc/pacman.conf
 sudo pacman -Syu anyway-route-desktop</pre>

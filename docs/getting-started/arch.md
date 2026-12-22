@@ -14,8 +14,9 @@ then the key's fingerprint below says "not made yet", and this page's lines do n
 The repository's key, checked before pacman trusts it:
 
 ```
-curl -fsSL -o /tmp/anyway-pacman-key.asc https://anyway-audio.github.io/pacman/anyway-pacman-key.asc
-gpg --show-keys /tmp/anyway-pacman-key.asc
+key=$(mktemp)
+curl -fsSL -o "$key" https://anyway-audio.github.io/pacman/anyway-pacman-key.asc
+gpg --show-keys "$key"
 ```
 
 `gpg` prints the fingerprint (without spaces); it must be exactly:
@@ -25,9 +26,13 @@ gpg --show-keys /tmp/anyway-pacman-key.asc
 Only then, with that fingerprint in place of `<FINGERPRINT>`:
 
 ```
-sudo pacman-key --add /tmp/anyway-pacman-key.asc
+sudo pacman-key --add "$key"
 sudo pacman-key --lsign-key <FINGERPRINT>
 ```
+
+`--lsign-key` makes pacman trust packages signed with that key from **any** repository, not
+only this one (pacman has no per-repository keys). The key signs only Anyway Audio's
+repository.
 
 And the repository, at the end of `/etc/pacman.conf`:
 

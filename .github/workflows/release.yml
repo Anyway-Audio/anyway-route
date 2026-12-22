@@ -1139,8 +1139,9 @@ jobs:
   # throwaway key made here; the key imported and locally signed, the [anyway] entry with
   # signatures required, `pacman -Syu anyway-route-desktop` for a SUDO_USER, the program's
   # version, its capabilities (getcap), libpipewire, the units, --card null written, the page
-  # served on loopback; each package swapped for the other; removed; a changed database and a
-  # wrongly signed package refused (packaging/arch/test-pacman.sh). x86-64 only, as the AUR job.
+  # served on loopback; each package swapped for the other; removed; a swap keeping the
+  # services as they were (a stub systemctl); a changed database and a wrongly signed package
+  # refused (packaging/arch/test-pacman.sh). x86-64 only, as the AUR job.
   pacman-test:
     name: pacman on Arch Linux
     needs: [version, checksums]
