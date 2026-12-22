@@ -203,5 +203,5 @@ built 2a47b2f4bd77b7d0 index.html
 built 818142fb36f2e8fd index.html.gz
 built 0f4594be9a0754c8 page.css
 built bb6c39ef6f60b775 page.css.gz
-built a1a0bc7dff5c0083 page.mjs
-built d76a954d71bfd6ea page.mjs.gz
+built 0f036cce1dbbf38c page.mjs
+built ae5251cecf8d2fcd page.mjs.gz

@@ -4311,6 +4311,23 @@ function start() {
   let tracedCell = null;
   let tracedIn = null;
   let tracedSig = "";
+  let tracerSel = null;
+  /** A selector that finds an opener again after the matrix is drawn anew. */
+  function selectorOf(n) {
+    const d = n && n.dataset;
+    if (!d) return null;
+    const q = (k, v) => `[data-${k}="${CSS.escape(v)}"]`;
+    if (d.row && d.col) return `button.x${q("row", d.row)}${q("col", d.col)}`;
+    if (d.send) return `button.name${q("send", d.send)}`;
+    if (d.receive) return `button.name${q("receive", d.receive)}`;
+    return null;
+  }
+  /** Where focus goes back to: the opener, found again if it was redrawn, else the matrix's first control. */
+  function focusBack(back, sel) {
+    let n = back && back.isConnected ? back : sel ? ui.matrix.querySelector(sel) : null;
+    if (!n) n = ui.matrix.querySelector("button, a[href]") ?? (traceEl.hidden ? null : $("trace-close"));
+    if (n) n.focus();
+  }
   const traceEl = $("trace");
   const sheetEl = $("sheet");
   const scrimEl = $("scrim");
@@ -4320,9 +4337,9 @@ function start() {
     traced = from;
     if (!within) {
       tracer = opener ?? null;
+      tracerSel = selectorOf(opener);
       tracedCell = opener && opener.dataset && opener.dataset.row && opener.dataset.col ? { row: opener.dataset.row, col: opener.dataset.col } : null;
     }
-    tracedSig = "";
     if (view) drawTrace();
     else drawTraceBlock();
   }
@@ -4331,8 +4348,10 @@ function start() {
     tracedCell = null;
     drawTrace();
     const back = tracer;
+    const sel = tracerSel;
     tracer = null;
-    if (back && back.isConnected) back.focus();
+    tracerSel = null;
+    focusBack(back, sel);
   }
   function drawTraceBlock() {
     ui.block.classList.toggle("with-trace", traced !== null && screen === "desktop");
@@ -4349,10 +4368,12 @@ function start() {
     // The sheet is modal: what it opens (a device, an alert) is seen with the sheet closed.
     if (t.open.type !== "trace" && tracedIn === "sheet") {
       const back = tracer;
+      const sel = tracerSel;
       traced = null;
       tracer = null;
+      tracerSel = null;
       drawTrace();
-      if (back && back.isConnected) back.focus();
+      focusBack(back, sel);
     }
     opens(t.open, opener);
   }
@@ -4417,9 +4438,10 @@ function start() {
       }
     }
     if (traced === null) return;
+    const rowOf = new Map();
+    for (const rh of ui.matrix.querySelectorAll("tbody th.rh[data-row]")) rowOf.set(rh.parentElement, rh.dataset.row);
     for (const td of ui.matrix.querySelectorAll("tbody td")) {
-      const rh = td.parentElement.querySelector("th.rh[data-row]");
-      if (litOf.cols.has(td.dataset.col) || (rh && litOf.rows.has(rh.dataset.row))) td.classList.add("lit");
+      if (litOf.cols.has(td.dataset.col) || litOf.rows.has(rowOf.get(td.parentElement))) td.classList.add("lit");
     }
     for (const th of ui.matrix.querySelectorAll("th.rh[data-row], th.ch[data-col]")) {
       if (litOf.rows.has(th.dataset.row) || litOf.cols.has(th.dataset.col)) {
@@ -4450,12 +4472,21 @@ function start() {
     const on = traced !== null && tv !== null;
     const where = !on ? null : screen === "desktop" ? "panel" : "sheet";
     const sig = `${where}|${JSON.stringify(tv)}`;
+    const wasIn = tracedIn;
     if (sig !== tracedSig) {
       tracedSig = sig;
       const body = where === "sheet" ? $("sheet-body") : $("trace-body");
+      // Focus inside the body goes to the same control (by index) in the new one.
+      const at = document.activeElement;
+      let idx = -1;
+      for (const b of [$("trace-body"), $("sheet-body")]) if (at && b.contains(at)) idx = [...b.querySelectorAll("a, button")].indexOf(at);
       $("trace-body").replaceChildren();
       $("sheet-body").replaceChildren();
       if (tv) body.replaceChildren(...traceNodes(tv));
+      if (idx >= 0 && where !== null && wasIn === where) {
+        const all = [...body.querySelectorAll("a, button")];
+        (all[Math.min(idx, all.length - 1)] ?? $(where === "sheet" ? "sheet-close" : "trace-close")).focus();
+      }
     }
     litOf = { rows: new Set(tv ? tv.rows : []), cols: new Set(tv ? tv.cols : []) };
     traceEl.hidden = where !== "panel";
@@ -4463,6 +4494,10 @@ function start() {
     else if (tracedIn !== "sheet") {
       setSheet(true);
       $("sheet-close").focus();
+    }
+    if (wasIn === "sheet" && where === "panel") {
+      const at = document.activeElement;
+      if (!at || at === document.body || sheetEl.contains(at)) $("trace-close").focus();
     }
     tracedIn = where;
     drawTraceBlock();
@@ -5550,12 +5585,17 @@ function start() {
     );
   });
   window.addEventListener("hashchange", () => {
+    if (tracedIn === "sheet" && deviceRoute(location.hash)) {
+      traced = null;
+      tracer = null;
+      tracerSel = null;
+    }
     draw();
     window.scrollTo(0, 0);
   });
   document.addEventListener("keydown", (ev) => {
     const typing = ev.target instanceof HTMLInputElement && ev.target.type === "text";
-    if (ev.key === "Escape" && traced !== null && !(ui.dialog && ui.dialog.open)) closeTrace();
+    if (ev.key === "Escape" && traced !== null && !typing && !(ui.dialog && ui.dialog.open)) closeTrace();
     if (ev.key === "Escape" && deviceRoute(location.hash) && !(ui.dialog && ui.dialog.open) && !typing) {
       location.hash = "";
     }

@@ -812,15 +812,19 @@ async function main() {
     return t && (await browser.evaluate(`document.getElementById('trace').hidden && document.activeElement === document.getElementById('sheet-close') && document.getElementById('sheet').getAttribute('aria-modal') === 'true' && document.getElementById('sheet').getAttribute('role') === 'dialog'`)) ? t : null;
   });
   ok(sheet && sheet.what === panelWhat, `crossing 1200 px moves the trace from the panel to the sheet, the same trace, focus on Close (${JSON.stringify([panelWhat, sheet])})`);
+  const inertNow = () => browser.evaluate(`['header.top', 'nav.tabs', 'main', 'footer.foot'].map((q) => document.querySelector(q).inert)`);
+  ok(same(await inertNow(), [true, true, true, true]), "the page behind the open sheet is inert");
   await key(browser, 'Escape');
+  ok(await browser.evaluate(`document.activeElement === ${nameOfRow(deskRow)}`) && same(await inertNow(), [false, false, false, false]), "Escape on the sheet gives focus back to the opener and the page is not inert");
   ok(await until("the sheet closed", () => browser.evaluate(`document.getElementById('sheet').hidden && document.getElementById('scrim').hidden`)), "Escape closes the sheet");
   await browser.evaluate(`${nameOfRow(deskRow)}.click()`);
   await until("the sheet again", () => browser.evaluate(`!document.getElementById('sheet').hidden`));
   await browser.evaluate(`document.getElementById('scrim').click()`);
-  ok(await until("the scrim closed it", () => browser.evaluate(`document.getElementById('sheet').hidden`)), "a click on the scrim closes the sheet");
+  ok(await until("the scrim closed it", () => browser.evaluate(`document.getElementById('sheet').hidden`)) && same(await inertNow(), [false, false, false, false]), "a click on the scrim closes the sheet and the page is not inert");
   await browser.evaluate(`${nameOfRow(deskRow)}.click()`);
+  await until("the sheet before the resize", () => browser.evaluate(`document.activeElement === document.getElementById('sheet-close')`));
   await viewport(browser, false, 1280);
-  ok(await until("back to the panel", async () => (await traceText('#trace'))?.what === panelWhat && (await browser.evaluate(`document.getElementById('sheet').hidden`))), "back above 1200 px the same trace is the panel");
+  ok(await until("back to the panel", async () => (await traceText('#trace'))?.what === panelWhat && (await browser.evaluate(`document.getElementById('sheet').hidden`))) && same(await inertNow(), [false, false, false, false]) && (await browser.evaluate(`document.activeElement === document.getElementById('trace-close')`)), "back above 1200 px the same trace is the panel, focus on its Close, the page not inert");
   await browser.evaluate(`document.getElementById('trace-close').click()`);
 
   // Locked, a value opens what it comes from.
