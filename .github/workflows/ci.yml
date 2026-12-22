@@ -283,6 +283,9 @@ jobs:
       # moved on by hand (fuzz-nightly.yml names the same one).
       NIGHTLY: nightly-2026-12-16
     steps:
+      # The phone's core, which two targets build, links ALSA on Linux.
+      - name: Packages
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libasound2-dev pkg-config
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Nightly toolchain and cargo-fuzz
         run: |
