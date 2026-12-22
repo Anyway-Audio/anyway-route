@@ -733,6 +733,49 @@ async function main() {
   ok(longName.cut.length === 2 && longName.cut.every(Boolean) && longName.squares.ok && longName.same && longName.titles.every((t) => t !== ''), `a long location name is cut with an ellipsis, has its title, and widens nothing (${JSON.stringify(longName)})`);
   await browser.evaluate(`document.querySelector('#matrix tr.loc button.fold').click(); document.querySelector('#matrix tr.loc button.fold').click();`);
 
+  // 7d. Locked, a crosspoint opens its trace and changes nothing; Unlocked it patches (steps 1 to 4).
+  const routesBefore = [routesOf(ca), routesOf(cb)];
+  await browser.evaluate(`(() => { const b = document.getElementById('lock'); if (b.getAttribute('aria-pressed') !== 'true') b.click(); })()`);
+  await until("Locked", () => browser.evaluate(`document.body.classList.contains('locked')`));
+  ok(await browser.evaluate(`document.getElementById('focus').disabled`), "Locked, the focus select is disabled");
+  ok(await browser.evaluate(`document.getElementById('trace').hidden`), "no trace is open before a crosspoint is tapped");
+  await click(browser, await cellAt(browser, "Studio desk 2", outA(1)));
+  const traced = await until("the trace shown", () => browser.evaluate(`!document.getElementById('trace').hidden && document.getElementById('matrix-block').classList.contains('with-trace')`));
+  await new Promise((r) => setTimeout(r, 400));
+  ok(traced && same(routesOf(ca), routesBefore[0]) && same(routesOf(cb), routesBefore[1]), `locked, a crosspoint opens its trace and changes nothing (${JSON.stringify([routesOf(ca), routesOf(cb)])})`);
+  const names = await browser.evaluate(`(() => ({ row: document.querySelectorAll('#matrix th.rh button.name').length, col: document.querySelectorAll('#matrix th.ch button.name').length, label: document.querySelector('#matrix button.x').getAttribute('aria-label') === document.querySelector('#matrix button.x').title }))()`);
+  ok(names.row > 0 && names.col > 0 && names.label, `channel names are buttons; a cell's title is its aria-label (${JSON.stringify(names)})`);
+  await browser.evaluate(`document.getElementById('trace-close').click()`);
+  ok(await browser.evaluate(`document.getElementById('trace').hidden && !document.getElementById('matrix-block').classList.contains('with-trace')`), "Close shuts the trace");
+  await browser.evaluate(`document.querySelector('#matrix th.rh button.name').click()`);
+  ok(await browser.evaluate(`!document.getElementById('trace').hidden`), "a row's channel name opens its trace while Locked");
+  await browser.evaluate(`document.getElementById('trace-close').click()`);
+  await browser.evaluate(`document.getElementById('lock').click()`);
+  await until("Unlocked", () => browser.evaluate(`!document.body.classList.contains('locked')`));
+  await click(browser, await cellAt(browser, "Kitchen line 2", outA(2)));
+  ok(await until("Unlocked, a crosspoint patches as before", () => same(routesOf(ca), ["Kitchen line: 2>2", "Studio desk: 2>1"])), "unlocked, a crosspoint patches as before");
+  await until("the page shows it", async () => (await cellState(browser, "Kitchen line 2", outA(2)))?.pressed === "true");
+  await click(browser, await cellAt(browser, "Kitchen line 2", outA(2)));
+  await until("back", () => same(routesOf(ca), routesBefore[0]));
+
+  // 7e. The focus narrows to a device and what it is connected to.
+  const allRows = await browser.evaluate(`[...document.querySelectorAll('#matrix tr.device th.rh .fold-name')].map((e) => e.textContent)`);
+  await browser.evaluate(`(() => { const f = document.getElementById('focus'); f.value = [...f.options].find((o) => o.textContent === 'Engine B').value; f.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  const focused = await until("the matrix focused on Engine B", async () => {
+    const rowsNow = await browser.evaluate(`[...document.querySelectorAll('#matrix tr.device th.rh .fold-name')].map((e) => e.textContent)`);
+    return rowsNow.length < allRows.length ? rowsNow : null;
+  });
+  const kept = await browser.evaluate(`localStorage.getItem('anyway-route-focus')`);
+  ok(
+    focused && focused.includes("Engine B") && focused.every((n) => allRows.includes(n)) && kept && kept !== "",
+    `focus on Engine B narrows the rows to its own and its feeds (${JSON.stringify([allRows, focused])}), and is kept`,
+  );
+  await browser.evaluate(`(() => { const f = document.getElementById('focus'); f.value = ''; f.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  ok(await until("all devices again", async () => same(await browser.evaluate(`[...document.querySelectorAll('#matrix tr.device th.rh .fold-name')].map((e) => e.textContent)`), allRows)), "All devices draws the whole matrix again");
+
+  // 7f. A long location is cut, whole in its title: needs SetDeviceRole from the test's controller.
+  console.log("skip a long location is cut, whole in its title: parked until Route serves SetDeviceRole (#119)");
+
   // 8. Clocks: one row each.
   const clocks = await browser.evaluate(`document.querySelectorAll('#clocks tbody tr.clock').length`);
   ok(clocks >= 3, `one clock row per engine (${clocks})`);

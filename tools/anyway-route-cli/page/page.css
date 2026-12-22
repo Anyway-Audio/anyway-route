@@ -242,6 +242,7 @@ body.phone nav.tabs a {
 }
 
 .block > h2,
+.block > .title > h2,
 .block > summary h2 {
   margin: 0;
   font-size: 15px;
@@ -251,6 +252,63 @@ body.phone nav.tabs a {
 
 .block .body {
   min-width: 0;
+}
+
+/* a section with the trace panel at its right (desktop) */
+
+.block.with-trace {
+  grid-template-columns: var(--label) minmax(0, 1fr) calc(38 * var(--u));
+}
+
+aside.trace {
+  border-left: 1px solid var(--line);
+  padding-left: calc(2 * var(--u));
+  align-self: start;
+  position: sticky;
+  top: 0;
+}
+
+aside.trace[hidden] {
+  display: none;
+}
+
+aside.trace .head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+aside.trace h2 {
+  margin: 0;
+  font-size: 15px;
+  line-height: 24px;
+  font-weight: 700;
+}
+
+/* a channel's name: text as the mockups draw it, a button that opens its trace */
+
+button.name {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.name:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--line);
+}
+
+.side[hidden] {
+  display: none;
+}
+
+.side select:disabled {
+  color: var(--mute);
 }
 
 details.block > summary {

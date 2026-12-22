@@ -29,14 +29,19 @@
 <main>
 <div id="overview">
 <div id="view-matrix">
-  <section class="block" aria-labelledby="routing-heading">
-    <h2 id="routing-heading">Routing</h2>
+  <section class="block" id="matrix-block" aria-labelledby="routing-heading">
+    <div class="title"><h2 id="routing-heading">Routing</h2>
+      <div class="side" id="side"><label for="focus">Focus</label><select id="focus"><option value="">All devices</option></select></div>
+    </div>
     <div class="body">
       <div class="matrix-wrap"><table class="matrix" id="matrix" aria-labelledby="routing-heading"></table></div>
       <div class="lists" id="lists" hidden></div>
       <p class="empty" id="empty-routing" hidden>—</p>
       <ul class="orphans" id="orphans" hidden></ul>
     </div>
+    <aside class="trace" id="trace" aria-label="Trace" hidden>
+      <div class="head"><h2>Trace</h2><button type="button" class="text" id="trace-close">Close</button></div>
+    </aside>
   </section>
   <details class="block" id="pair" hidden>
     <summary><h2>Pair a phone</h2></summary>

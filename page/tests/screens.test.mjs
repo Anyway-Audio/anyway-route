@@ -6,7 +6,7 @@ import "./core.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { lockAfterResize, lockKey, readLock, screenOf, tabOf } from "../page.mjs";
+import { lockAfterResize, lockKey, readFocus, readLock, screenOf, tabOf } from "../page.mjs";
 
 test("the screen is told by width at 700 and 1200 px", () => {
   assert.deepEqual([390, 699, 700, 1199, 1200].map(screenOf), ["phone", "phone", "narrow", "narrow", "desktop"]);
@@ -30,4 +30,10 @@ test("lockAfterResize keeps the mode in force", () => {
 
 test("tabOf reads the address, a device route is no tab", () => {
   assert.deepEqual(["", "#tree", "#clocks", "#alerts", "#nope", "#device=engine%3Aws"].map(tabOf), ["matrix", "tree", "clocks", "alerts", "matrix", "matrix"]);
+});
+
+test("readFocus keeps a device still seen, else all devices", () => {
+  assert.equal(readFocus("ws://192.0.2.12:8080/", ["ws://192.0.2.11:8080/", "ws://192.0.2.12:8080/"]), "ws://192.0.2.12:8080/");
+  assert.equal(readFocus("ws://192.0.2.99:8080/", ["ws://192.0.2.11:8080/"]), "");
+  assert.equal(readFocus(null, []), "");
 });

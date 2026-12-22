@@ -1389,12 +1389,13 @@ export function buildView(
         key: g.key,
         kind: "stream",
         name: g.name,
+        destination: g.destination,
         detail: g.detail,
         title: g.title,
         missing: g.missing,
         shared: g.shared,
         sending: g.sending,
-        channels: g.channels.map((c) => ({ key: c.key, n: c.n, label: c.label, row: { kind: "stream", name: c.name, channel: c.n } })),
+        channels: g.channels.map((c) => ({ key: c.key, n: c.n, label: c.label, row: { kind: "stream", name: c.name, channel: c.n, destination: g.destination } })),
       })),
     }));
   const receives = m.receives
@@ -1824,6 +1825,11 @@ export function lockKey(screen) {
 export function readLock(stored, screen) {
   if (stored === "locked" || stored === "unlocked") return stored;
   return core.lockDefault(screen === "phone" ? "phone" : "desktop");
+}
+
+/** The device the matrix is focused on: the stored key when it is still in the matrix, else "" (All devices). */
+export function readFocus(stored, devices) {
+  return typeof stored === "string" && stored !== "" && Array.isArray(devices) && devices.includes(stored) ? stored : "";
 }
 
 /** The lock after the window changed screen: the one in force stays. */
@@ -3711,6 +3717,9 @@ function start() {
     eventsTools: $("events-tools"),
     eventsClear: $("events-clear"),
     lock: $("lock"),
+    block: $("matrix-block"),
+    side: $("side"),
+    focus: $("focus"),
     tabs: $("tabs"),
     views: Object.fromEntries(TABS.map((t) => [t, $(`view-${t}`)])),
   };
@@ -3782,6 +3791,7 @@ function start() {
     document.body.classList.toggle("locked", mode === "locked");
     text(ui.lock, mode === "locked" ? "Locked" : "Unlocked");
     attr(ui.lock, "aria-pressed", mode === "locked" ? "true" : "false");
+    ui.focus.disabled = mode === "locked";
     ui.lock.title = LOCK_TITLES[mode];
     ui.lock.hidden = false;
   }
@@ -3792,6 +3802,7 @@ function start() {
     applyMode();
     queueDraw();
   }
+  $("trace-close").addEventListener("click", () => closeTrace());
   ui.lock.addEventListener("click", () => setMode(mode === "locked" ? "unlocked" : "locked"));
   const screenChanged = () => {
     const to = screenNow();
@@ -3883,7 +3894,7 @@ function start() {
     const ix = indexOf(v);
     const where = new Map();
     for (const l of v.receiveLocations) for (const k of l.devices) where.set(k, { key: l.key, name: l.name });
-    const list = JSON.parse(v.core.columns(JSON.stringify([...folded]))).map((c) => {
+    const list = JSON.parse((v.focused ?? v.core).columns(JSON.stringify([...folded]))).map((c) => {
       if (c.type === "location") {
         return { key: c.key, location: true, loc: { key: c.key.slice(2), name: c.name }, name: c.name, device: null, fold: c.fold.map((k) => ix.colChannels.get(k)), block: null };
       }
@@ -3908,7 +3919,7 @@ function start() {
   function rowsOf(v) {
     const ix = indexOf(v);
     const channels = (keys) => (keys ? keys.map((k) => ix.rowChannels.get(k)) : null);
-    return JSON.parse(v.core.rows(JSON.stringify([...folded]))).map((r) => {
+    return JSON.parse((v.focused ?? v.core).rows(JSON.stringify([...folded]))).map((r) => {
       if (r.type === "location") return { type: "location", key: r.key, name: r.name, fold: channels(r.fold) };
       if (r.type === "device") {
         const d = ix.sends.get(r.device);
@@ -4116,7 +4127,10 @@ function start() {
             th3.scope = "col";
             th3.dataset.col = c.ch.key;
             th3.title = `${d.name} · ${c.ch.label}`;
-            th3.append(el("span", "v", c.ch.label));
+            const nm = el("button", "name v", c.ch.label);
+            nm.type = "button";
+            nm.dataset.receive = c.key;
+            th3.append(nm);
             h3.append(th3);
           }
         }
@@ -4160,7 +4174,10 @@ function start() {
         th.append(b);
         tr.dataset.kind = g.kind;
       } else {
-        th.append(el("span", "label", r.ch.label));
+        const nm = el("button", "name label", r.ch.label);
+        nm.type = "button";
+        nm.dataset.send = r.key;
+        th.append(nm);
         th.title = `${r.group.name} · channel ${r.ch.n}`;
         th.dataset.row = r.key;
         rows.set(r.key, r);
@@ -4206,10 +4223,17 @@ function start() {
       attr(b, "aria-pressed", route ? "true" : "false");
       const usable = d.ready && !d.pending;
       attr(b, "aria-disabled", usable ? null : "true");
-      const what = cellWords(r, c);
-      const state = route ? `on, ${route.words.toLowerCase()}${route.reason && route.kind !== "playing" ? ` (${route.reason})` : ""}` : "off";
-      attr(b, "aria-label", `${what}: ${state}`);
-      b.title = `${what}\n${route ? `${route.words}${route.reason ? ` · ${route.reason}` : ""}` : "—"}`;
+      // The words are the core's (view::lock::crossing): v2's aria-label, and the cell's title.
+      const x = mode === null ? null : JSON.parse(view.core.crossing(mode, rk, ck) ?? "null");
+      if (x) {
+        attr(b, "aria-label", x.label);
+        b.title = x.label;
+      } else {
+        const what = cellWords(r, c);
+        const state = route ? `on, ${route.words.toLowerCase()}${route.reason && route.kind !== "playing" ? ` (${route.reason})` : ""}` : "off";
+        attr(b, "aria-label", `${what}: ${state}`);
+        b.title = `${what}\n${route ? `${route.words}${route.reason ? ` · ${route.reason}` : ""}` : "—"}`;
+      }
     }
     // Folded blocks: a dot where any route inside is on.
     for (const td of ui.matrix.querySelectorAll("td.sum")) {
@@ -4249,21 +4273,61 @@ function start() {
     return `${from} → ${to}`;
   }
 
+  const tapOf = (target) => JSON.parse(view.core.tap(mode ?? "unlocked", JSON.stringify(target)));
+
+  /** What a tap's result opens: the trace of a send or receive, or a device. */
+  function opens(open, opener) {
+    if (open.type === "trace") openTrace(open.from, opener);
+    else if (open.type === "device") openDevice(open.device, open.editable);
+  }
+
   function clickCell(b) {
     const r = rows.get(b.dataset.row);
     const c = cols.get(b.dataset.col);
-    if (!r || !c) return;
+    if (!r || !c || mode === null) return;
     const d = deviceOf(c);
     const what = cellWords(r, c);
+    // What the core says the tap does (view::lock::tap): Unlocked, a plan on one engine, made
+    // again when that engine's queue reaches it, from its endpoints as they are then, so that
+    // two quick taps never plan from the same endpoints; Locked, the crossing's trace.
+    const t = tapOf({ type: "cell", row: r.key, col: c.key });
+    if (t.type === "open") return opens(t.open, b);
+    if (t.type !== "plan") return say(`${what}: ${t.why || "nothing to do"}`);
     if (!d.reachable) return say(`${what}: ${d.name} is not reachable`);
     if (!d.ready) return say(`${what}: ${d.name} is being read; try again in a moment`);
-    // What the core says the tap does (view::lock::tap, unlocked): a plan on one engine. The
-    // plan is made again when that engine's queue reaches it, from its endpoints as they are
-    // then, so that two quick taps never plan from the same endpoints.
-    const t = JSON.parse(view.core.tap("unlocked", JSON.stringify({ type: "cell", row: r.key, col: c.key })));
-    if (t.type !== "plan") return say(`${what}: ${t.why || "nothing to do"}`);
     const on = routeAt(r.key, c.key) !== null;
-    act(what, network.route(t.device, { name: r.ch.row.name, channel: r.ch.row.channel, output: c.ch.col.index }, !on));
+    const x = JSON.parse(view.core.crossing(mode, r.key, c.key) ?? "null");
+    act(x ? x.short : what, network.route(t.device, { name: r.ch.row.name, channel: r.ch.row.channel, output: c.ch.col.index }, !on));
+  }
+
+  // The trace open now (a TraceFrom), and what opened it, which takes the focus back on Close.
+  // Task 8 draws it; here it is shown, empty.
+  let traced = null;
+  let tracer = null;
+  const traceEl = $("trace");
+  function openTrace(from, opener) {
+    traced = from;
+    tracer = opener ?? null;
+    traceEl.hidden = false;
+    drawTraceBlock();
+  }
+  function closeTrace() {
+    traced = null;
+    traceEl.hidden = true;
+    drawTraceBlock();
+    if (tracer && tracer.isConnected) tracer.focus();
+    tracer = null;
+  }
+  function drawTraceBlock() {
+    ui.block.classList.toggle("with-trace", traced !== null && screen === "desktop");
+  }
+
+  /** A device's page opens (read-only while Locked, as the core says). */
+  let deviceEditable = false;
+  function openDevice(key, editable) {
+    deviceEditable = Boolean(editable);
+    const kind = view && view.receives.some((x) => x.key === key) ? "engine" : "host";
+    location.hash = deviceHash(kind, key);
   }
 
   function act(what, promise, after) {
@@ -4285,7 +4349,31 @@ function start() {
       return;
     }
     const b = ev.target.closest("button.x");
-    if (b) clickCell(b);
+    if (b) return clickCell(b);
+    // A channel's name opens its trace, in either mode: a send's down to what plays it, a
+    // receive's up to what feeds it.
+    const nm = ev.target.closest("button.name");
+    if (nm && view && mode !== null) {
+      const r = rows.get(nm.dataset.send);
+      const c = cols.get(nm.dataset.receive);
+      const of = r
+        ? { type: "send", name: r.ch.row.name, destination: r.ch.row.destination ?? "", channel: r.ch.row.channel }
+        : c && c.ch ? { type: "receive", device: c.device.key, output: c.ch.col.index } : null;
+      if (!of) return;
+      const t = tapOf({ type: "value", of });
+      if (t.type === "open") opens(t.open, nm);
+      else say(t.why || "nothing to do");
+      return;
+    }
+    // A device's name opens its page: the core says whether it can be changed.
+    const dev = ev.target.closest("a.dev");
+    if (dev && view && mode !== null && !ev.metaKey && !ev.ctrlKey && !ev.shiftKey && ev.button === 0) {
+      const route = deviceRoute(dev.getAttribute("href"));
+      if (!route) return;
+      ev.preventDefault();
+      const t = tapOf({ type: "deviceName", device: route.id });
+      if (t.type === "open") opens(t.open, dev);
+    }
   });
 
   // The row and column under the pointer, marked in their headers.
@@ -5303,6 +5391,7 @@ function start() {
   });
   document.addEventListener("keydown", (ev) => {
     const typing = ev.target instanceof HTMLInputElement && ev.target.type === "text";
+    if (ev.key === "Escape" && traced !== null && !(ui.dialog && ui.dialog.open)) closeTrace();
     if (ev.key === "Escape" && deviceRoute(location.hash) && !(ui.dialog && ui.dialog.open) && !typing) {
       location.hash = "";
     }
@@ -5310,12 +5399,53 @@ function start() {
 
   // --- drawing
 
+  // The matrix of the device in focus (RouteView.focus), freed with the draw after.
+  let lastFocused = null;
+  let focus = kept("anyway-route-focus") ?? "";
+  let focusSig = "";
+
+  /** The Focus select: All devices, then every device of the matrix in its order; the matrix drawn is the focused one. */
+  function drawFocus(v) {
+    const devices = [];
+    const seen = new Set();
+    for (const d of [...v.sends, ...v.receives]) {
+      if (!seen.has(d.key)) {
+        seen.add(d.key);
+        devices.push([d.key, d.name]);
+      }
+    }
+    const at = readFocus(focus, devices.map((d) => d[0]));
+    const sig = JSON.stringify([devices, at]);
+    if (sig !== focusSig) {
+      focusSig = sig;
+      ui.focus.replaceChildren(...[["", "All devices"], ...devices].map(([k, n]) => {
+        const o = el("option", "", n);
+        o.value = k;
+        return o;
+      }));
+      ui.focus.value = at;
+    }
+    ui.focus.disabled = mode === "locked";
+    ui.side.hidden = phoneQ.matches;
+    v.focused = at && !phoneQ.matches ? v.core.focus(at) : null;
+    lastFocused = v.focused;
+    v.focus = at;
+  }
+  ui.focus.addEventListener("change", () => {
+    focus = ui.focus.value;
+    keep("anyway-route-focus", focus);
+    queueDraw();
+  });
+
   function draw() {
     if (!network) return;
     // The last draw's core view is freed: nothing holds it past its draw.
     const last = view;
     view = buildView(network.snapshots(), { eventCutoffs: cutoffs, knownLeaders: trusted, now: Date.now(), alarmsSeen, settleMs: 10_000 });
     if (last && last.core) last.core.free();
+    if (lastFocused) lastFocused.free();
+    lastFocused = null;
+    drawFocus(view);
     drawDevice(view);
     const small = phoneQ.matches;
     const columns = columnsOf(view);
@@ -5346,6 +5476,7 @@ function start() {
           ),
       small ? null : rowList.map((r) => [r.key, r.type === "group" ? [r.group.name, r.group.detail, r.group.title, r.group.missing, r.group.shared] : r.type === "channel" ? r.ch.label : [r.name, r.note ?? "", r.place ?? "", r.located ?? ""]]),
       small ? null : view.byLocation,
+      view.focus,
     ]);
     if (sig !== shape) {
       const active = document.activeElement;

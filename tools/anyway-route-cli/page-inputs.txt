@@ -199,9 +199,9 @@ built 4b783dcac44129b6 anyway_control_web_bg.wasm
 built 9229a3c2f8bdc27e anyway_control_web_bg.wasm.gz
 built 8f7b32c4fdf261da favicon.svg
 built ec0902f9f8614c36 favicon.svg.gz
-built 467524a90dfb88d4 index.html
-built be1617eda5c78fc8 index.html.gz
-built 2eb21a61de59a4c2 page.css
-built c45846245c6a7605 page.css.gz
-built a605cc53e3b293a6 page.mjs
-built 5b6386d9f1d45906 page.mjs.gz
+built 46baf2f17c416290 index.html
+built 88a8e31d80edfaba index.html.gz
+built 01f427eb0ee6e561 page.css
+built 8fbdf9086eccf945 page.css.gz
+built b4a272493f0278df page.mjs
+built f816ff9465c9008b page.mjs.gz
