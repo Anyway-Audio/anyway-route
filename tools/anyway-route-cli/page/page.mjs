@@ -1782,7 +1782,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "16003c07b17742a0";
+export const PAGE_ID = "0ffb08356fb550d1";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -3225,14 +3225,25 @@ export function gridPlaces(table) {
 /**
  * The rows and columns of `after` that are not where `before` had them: moved, or new. None
  * when there was no `before` (the matrix first shown is where it is, and slid under nothing).
+ * `by` (`{ dx, dy }`): how far the user scrolled in between; a row or column that is where
+ * that scroll alone puts it (to a px, for the rounding) has not moved.
  */
-export function gridMoved(before, after) {
+export function gridMoved(before, after, by = null) {
   const out = { rows: new Set(), cols: new Set() };
   if (!before || !after) return out;
-  for (const [k, top] of after.rows) if (before.rows.get(k) !== top) out.rows.add(k);
-  for (const [k, left] of after.cols) if (before.cols.get(k) !== left) out.cols.add(k);
+  const same = (was, now, d) => was !== undefined && (by ? Math.abs(was - d - now) <= 1 : was === now);
+  for (const [k, top] of after.rows) if (!same(before.rows.get(k), top, by ? by.dy : 0)) out.rows.add(k);
+  for (const [k, left] of after.cols) if (!same(before.cols.get(k), left, by ? by.dx : 0)) out.cols.add(k);
   return out;
 }
+
+/** How often the page looks where its matrix and controls stand, in ms (and at every press). */
+export const PLACE_SAMPLE_MS = 100;
+/**
+ * How long after a wheel, a finger's drag, a key or a mouse button a scroll is the user's own,
+ * in ms; each scroll that is theirs extends it (a scroll that glides on).
+ */
+export const USER_SCROLL_MS = 250;
 
 /** `moves` (each `{ at, ... }`, oldest first) without those older than PRESS_SETTLE_MS at `now`. */
 export function recentMoves(moves, now) {
@@ -3265,15 +3276,23 @@ export const CONTROLS = "button, a, select, input, textarea, summary";
  * The e2e lists what this leaves out and fails if any of it sends a change to an engine.
  */
 export const UNMEASURED = "table.matrix";
-const PLACED = CONTROLS.split(", ")
-  .map((c) => `${c}:not(${UNMEASURED} *)`)
-  .join(", ");
+// A walk that never enters the matrix (thousands of crosspoints on a large page), where the
+// document can make one; else a query, with what stands in the matrix left out one by one.
+const PLACED = CONTROLS.replace("button", "button:not(.x)");
+function placed(root) {
+  const doc = root.ownerDocument;
+  if (!doc || !doc.createTreeWalker) return [...root.querySelectorAll(PLACED)].filter((n) => !n.classList.contains("x") && !n.closest(UNMEASURED));
+  const out = [];
+  // 1: elements. 1, 2, 3: accept, reject (with all below it), skip.
+  const walk = doc.createTreeWalker(root, 1, (n) => (n.matches(UNMEASURED) ? 2 : n.matches(PLACED) ? 1 : 3));
+  while (walk.nextNode()) out.push(walk.currentNode);
+  return out;
+}
 
 /** The controls drawn under `root` and where (client coordinates): `[{ key, left, top, right, bottom }]`. */
 export function controlPlaces(root) {
   const out = [];
-  for (const n of root.querySelectorAll(PLACED)) {
-    if (n.classList.contains("x")) continue;
+  for (const n of placed(root)) {
     const r = n.getBoundingClientRect();
     if (r.width === 0 && r.height === 0) continue;
     out.push({ key: controlKey(n), left: Math.round(r.left), top: Math.round(r.top), right: Math.round(r.right), bottom: Math.round(r.bottom) });
@@ -4029,30 +4048,57 @@ function start() {
   /** When each crosspoint last took the state this page's own press asked for. */
   const ownSeen = new Map();
   const crossKey = (row, col) => `${row}\u0001${col}`;
-  /** Where the matrix's box is on the page, whatever is scrolled: what a draw left, to compare at a press. */
-  let wrapWas = null;
-  const wrapPlace = () => {
-    const w = ui.matrix.parentElement;
-    if (w.getClientRects().length === 0) return null;
-    const r = w.getBoundingClientRect();
-    return `${Math.round(r.left + window.scrollX)},${Math.round(r.top + window.scrollY)}`;
-  };
   /**
-   * At a press: the matrix's box is not where the last draw left it, so something outside a
-   * draw moved it (a line above it grew, the window changed), nobody knows when: it has
-   * moved now.
+   * The one question of the guard: did what is pressed stand at this place in the window for
+   * the last PRESS_SETTLE_MS, apart from the user's own scrolling? The page looks where its
+   * matrix's rows and columns and its other controls stand (client coordinates) every
+   * PLACE_SAMPLE_MS, before and after each draw, at a scroll, a resize and at every press, and
+   * keeps what was not where the look before had it, whatever moved it: a draw, a line that
+   * grew, a font, the window, the browser's own scroll when the page got shorter. A move is
+   * dated when it is seen, never earlier than it was.
    */
-  function movedOutsideADraw() {
-    const now = wrapPlace();
-    if (now === wrapWas) return;
-    wrapWas = now;
-    gridMoves.push({ at: performance.now(), all: true, rows: new Set(), cols: new Set() });
-    settling();
+  let stood = null;
+  /** When the user last did what scrolls: a wheel, a finger's drag, a key, a mouse button. */
+  let userAt = -Infinity;
+  let held = false;
+  /** How far the matrix is scrolled, by the window and by every box around it. */
+  const scrolledBy = () => {
+    let x = window.scrollX;
+    let y = window.scrollY;
+    for (let n = ui.matrix.parentElement; n && n !== document.documentElement; n = n.parentElement) {
+      x += n.scrollLeft;
+      y += n.scrollTop;
+    }
+    return { x, y };
+  };
+  /** `strict`: around a draw, where no scroll is the user's. */
+  function look(strict = false) {
+    const now = performance.now();
+    const was = stood;
+    stood = { grid: gridPlaces(ui.matrix), controls: controlPlaces(mainEl), at: scrolledBy() };
+    gridMoves = recentMoves(gridMoves, now);
+    pageMoves = recentMoves(pageMoves, now);
+    if (!was) return;
+    const dx = stood.at.x - was.at.x;
+    const dy = stood.at.y - was.at.y;
+    // Scrolled, and the user did something that scrolls a moment ago: theirs.
+    const users = !strict && (dx !== 0 || dy !== 0) && (held || now - userAt < USER_SCROLL_MS);
+    let moved = false;
+    const m = gridMoved(was.grid, stood.grid, users ? { dx, dy } : null);
+    if (m.rows.size || m.cols.size) {
+      gridMoves.push({ at: now, all: false, ...m });
+      moved = true;
+    }
+    if (!users && !samePlaces(was.controls, stood.controls)) {
+      pageMoves.push({ at: now, was: was.controls });
+      if (down) down.moved = true;
+      moved = true;
+    }
+    if (moved) settling();
   }
   /** Whether a press on this crosspoint must wait: it moved, or went on or off, a moment ago. Says so. */
   function unsettled(b) {
     const now = performance.now();
-    movedOutsideADraw();
     if (cellUnsettled(gridMoves, b.dataset.row, b.dataset.col, now)) {
       say(MOVED);
       return true;
@@ -4099,6 +4145,9 @@ function start() {
     "pointerdown",
     (ev) => {
       if (!ev.isPrimary) return;
+      // Where everything stands now, before this press counts as the user's doing.
+      look();
+      if (ev.pointerType === "mouse") held = true;
       pointerAt = { x: ev.clientX, y: ev.clientY };
       const c = controlOf(ev.target);
       down = { key: c ? controlKey(c) : null, at: ev.target, refused: false, moved: false };
@@ -4118,6 +4167,8 @@ function start() {
     "pointermove",
     (ev) => {
       if (ev.isPrimary) pointerAt = { x: ev.clientX, y: ev.clientY };
+      // A button let go where the page did not hear it.
+      if (held && ev.pointerType === "mouse" && ev.buttons === 0) held = false;
     },
     true,
   );
@@ -4125,6 +4176,11 @@ function start() {
     "pointerup",
     (ev) => {
       if (ev.pointerType === "touch") pointerAt = null;
+      if (held) {
+        look();
+        held = false;
+        userAt = performance.now();
+      }
       // Drawn anew under the press: the control pressed is gone, or another is there now.
       if (down && down.moved && !down.refused && down.key !== null) {
         const now = controlOf(document.elementFromPoint(ev.clientX, ev.clientY));
@@ -4157,44 +4213,47 @@ function start() {
     pageMoves = [];
   });
 
-  /** The controls outside the matrix, where they are drawn, for the draw that may move them. */
-  const placesNow = () => controlPlaces(mainEl);
-  // Measured once a draw, not twice: where the last draw left them is where this one finds
-  // them, unless something was scrolled since (then they are measured anew). A move no draw
-  // made is then counted to the next draw, later than it was, which holds a press back longer.
-  let placesKept = null;
+  // What scrolls by the user's own hand. A wheel and a finger's drag scroll in the browser
+  // before the page hears of them (Chrome: the scroll is already there when the wheel event
+  // comes), so the scroll found at that moment is theirs; a key is heard first, and what moved
+  // before it is not taken for theirs.
+  for (const type of ["wheel", "touchmove"]) {
+    document.addEventListener(
+      type,
+      () => {
+        userAt = performance.now();
+        look();
+      },
+      { capture: true, passive: true },
+    );
+  }
   document.addEventListener(
-    "scroll",
+    "keydown",
     () => {
-      placesKept = null;
+      look();
+      userAt = performance.now();
     },
     true,
   );
-  const placesBefore = () => placesKept ?? placesNow();
-
-  /** After a draw: what it moved is kept for PRESS_SETTLE_MS, and a press under way is told. */
-  function noteMoves(controlsWas, tableWas, gridWas) {
-    const now = performance.now();
-    gridMoves = recentMoves(gridMoves, now);
-    pageMoves = recentMoves(pageMoves, now);
-    let moved = false;
-    placesKept = placesNow();
-    if (!samePlaces(controlsWas, placesKept)) {
-      pageMoves.push({ at: now, was: controlsWas });
-      if (down) down.moved = true;
-      moved = true;
-    }
-    const t = ui.matrix.getClientRects().length ? ui.matrix.getBoundingClientRect() : null;
-    // Drawn anew, its rows and columns say what moved (it may have been scrolled to keep them).
-    const all = Boolean(!gridWas && tableWas && t && (Math.round(t.left) !== tableWas.left || Math.round(t.top) !== tableWas.top));
-    const m = gridWas ? gridMoved(gridWas, gridPlaces(ui.matrix)) : { rows: new Set(), cols: new Set() };
-    if (all || m.rows.size || m.cols.size) {
-      gridMoves.push({ at: now, all, ...m });
-      moved = true;
-    }
-    if (moved) settling();
-    wrapWas = wrapPlace();
-  }
+  document.addEventListener("pointercancel", () => {
+    held = false;
+  });
+  document.addEventListener(
+    "scroll",
+    () => {
+      // A scroll that follows the user's own goes on being theirs while it glides.
+      const now = performance.now();
+      const theirs = held || now - userAt < USER_SCROLL_MS;
+      look();
+      if (theirs) userAt = now;
+    },
+    true,
+  );
+  window.addEventListener("resize", () => look());
+  document.addEventListener("visibilitychange", () => look());
+  setInterval(() => {
+    if (!document.hidden) look();
+  }, PLACE_SAMPLE_MS);
 
   /**
    * Before the matrix is drawn anew: the crosspoint to keep where it is (the one under the
@@ -4641,7 +4700,6 @@ function start() {
     const b = phone ? nearestCell(ui.matrix, ev.clientX, ev.clientY) : ev.target.closest("button.x");
     if (!b) {
       // Where no crossing is now, in a matrix that has just moved: one may have been there.
-      movedOutsideADraw();
       const bare = ev.target.closest("tbody") && !ev.target.closest(CONTROLS);
       if (bare && recentMoves(gridMoves, performance.now()).length) say(MOVED);
       return;
@@ -6157,19 +6215,12 @@ function start() {
     });
   }
 
-  /** What the draw under way found before it drew the matrix anew (gridPlaces), if it did. */
-  let gridWas = null;
-
   function draw() {
     if (!network) return;
-    // What a press may be on, where it is before this draw.
-    // A move no draw made, since the last one: known from now (not later than this draw).
-    movedOutsideADraw();
-    const controlsWas = placesBefore();
-    const t = ui.matrix.getClientRects().length ? ui.matrix.getBoundingClientRect() : null;
-    gridWas = null;
+    // Where everything stands before this draw, and after it: what it moved is the draw's.
+    look();
     drawAll();
-    noteMoves(controlsWas, t && { left: Math.round(t.left), top: Math.round(t.top) }, gridWas);
+    look(true);
   }
 
   function drawAll() {
@@ -6209,8 +6260,7 @@ function start() {
         active && active.dataset
           ? { row: active.dataset.row, col: active.dataset.col, fold: active.dataset.fold }
           : null;
-      gridWas = gridPlaces(ui.matrix);
-      const anchor = anchorNow(gridWas);
+      const anchor = anchorNow(gridPlaces(ui.matrix));
       buildMatrix(view, columns, rowList);
       keepAnchor(anchor);
       shape = sig;
