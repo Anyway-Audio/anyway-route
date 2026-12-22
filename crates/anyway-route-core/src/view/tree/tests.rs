@@ -487,3 +487,40 @@ fn from_here_comes_split_into_what_feeds_it_and_what_it_feeds() {
     assert!(h.below.iter().all(|b| !b.root.is_empty()));
     assert!(h.receives.iter().all(|l| l.square.is_some()));
 }
+
+/// A line of the head is tapped like a root or a branch: it names its own trace (the phone's;
+/// the page draws the lines as text).
+#[cfg(feature = "phone")]
+#[test]
+fn from_here_head_lines_name_their_traces() {
+    let (m, ds) = mockup_system();
+    let h = tree(
+        &m,
+        &ds,
+        &TreeOptions {
+            from_here: Some("c".into()),
+            ..Default::default()
+        },
+    )
+    .here
+    .expect("here");
+    let r = &h.receives[0];
+    assert_eq!(
+        r.from,
+        TraceFrom::Receive {
+            device: "c".into(),
+            output: r.step.index
+        }
+    );
+    let s = &h.sends[0];
+    assert_eq!(
+        s.from,
+        TraceFrom::Send {
+            name: "Console mix".into(),
+            destination: "239.0.0.2:5004".into(),
+            channel: 1
+        }
+    );
+    let json = serde_json::to_value(s).expect("json");
+    assert_eq!(json["from"]["type"], "send");
+}

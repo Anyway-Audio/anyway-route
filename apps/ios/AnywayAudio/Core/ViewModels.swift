@@ -527,6 +527,8 @@ struct HereLine: Decodable, Equatable, Sendable {
     let words: String
     let step: Step
     let square: StatusKind?
+    /// What a tap on it traces.
+    let from: TraceFrom?
 }
 
 /// A send that feeds the "from here" device, with its location's name.

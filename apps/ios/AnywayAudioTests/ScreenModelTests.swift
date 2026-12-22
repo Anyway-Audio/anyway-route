@@ -396,13 +396,12 @@ struct ScreenModelTests {
         #expect(f.model.traced == .send(name: "Stage 1-8", destination: "239.0.0.1:5004", channel: 1))
     }
 
-    /// The core's "Sends" line names no trace: its matrix row does.
-    @Test func aSendsLineFromHereOpensItsSendsTrace() async throws {
+    /// The core's "Sends" line names its own trace.
+    @Test func aSendsLineFromHereOpensItsSendsTrace() throws {
         let f = Fixture()
         f.model.treeOptions.fromHere = "c"
         let line = try #require(f.model.tree?.here?.sends.first)
-        f.model.openSend(row: line.step.row)
-        await f.idle()
+        f.model.showTrace(try #require(line.from))
         #expect(f.model.traced == .send(name: "Console mix", destination: "239.0.0.2:5004", channel: 1))
     }
 

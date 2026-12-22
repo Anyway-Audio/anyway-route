@@ -258,16 +258,6 @@ final class ScreenModel {
         }
     }
 
-    /// The trace of the send channel on matrix row `row`: for a "Sends" line "from here", the
-    /// one line of the tree the core gives no trace target.
-    func openSend(row: String) {
-        let channel = wholeMatrix?.sends.lazy.flatMap(\.devices).flatMap(\.groups).flatMap(\.channels)
-            .first { $0.key == row }
-        if let channel {
-            act(.value(of: .send(name: channel.name, destination: channel.destination, channel: channel.n)))
-        }
-    }
-
     func openAlert(_ alert: AlertItem) {
         alertsShown = false
         act(alert.opens)

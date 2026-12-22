@@ -173,6 +173,11 @@ pub struct HereLine {
     pub words: String,
     pub step: Step,
     pub square: Option<StatusKind>,
+    /// What a tap on it traces: a receive's first output up to what feeds it, a send's first
+    /// channel down to every receive of it. Only the phone's lines are tapped (feature
+    /// `phone`); the page draws them as text.
+    #[cfg(feature = "phone")]
+    pub from: TraceFrom,
 }
 
 /// A send that feeds the "from here" device, with where it is.
@@ -552,6 +557,11 @@ fn here_of(m: &Matrix, devices: &[Device], rows: &[RowAt], id: &str) -> Option<H
             words: format!("{} → {}", super::display_name(&r.name), names_run(&names)),
             square: square(step.mark),
             step,
+            #[cfg(feature = "phone")]
+            from: TraceFrom::Receive {
+                device: id.to_string(),
+                output: o,
+            },
         });
     }
     let mut sends = Vec::new();
@@ -572,6 +582,12 @@ fn here_of(m: &Matrix, devices: &[Device], rows: &[RowAt], id: &str) -> Option<H
             words: format!("{} · {n} ch", super::display_name(&r.name)),
             square: square(step.mark),
             step,
+            #[cfg(feature = "phone")]
+            from: TraceFrom::Send {
+                name: r.name.clone(),
+                destination: r.destination.clone(),
+                channel: r.channel,
+            },
         });
     }
     Some(Here {

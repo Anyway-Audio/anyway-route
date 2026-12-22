@@ -228,23 +228,20 @@ struct TreeView: View {
         // Each list in a stack of its own: both count from 0.
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(here.receives.enumerated()), id: \.offset) { _, line in
-                hereRow("Receives", line) {
-                    model.showTrace(.receive(device: line.step.device, output: line.step.index))
-                }
+                hereRow("Receives", line)
             }
         }
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(here.sends.enumerated()), id: \.offset) { _, line in
-                // The line's step is its send's first channel.
-                hereRow("Sends", line) { model.openSend(row: line.step.row) }
+                hereRow("Sends", line)
             }
         }
     }
 
     @ViewBuilder
-    private func hereRow(_ word: String, _ line: HereLine, open: @escaping () -> Void) -> some View {
+    private func hereRow(_ word: String, _ line: HereLine) -> some View {
         let name = TreeText.hereLine(word, line)
-        row(spoken: [name.text, TreeText.state(line.step).text], open: open) {
+        row(spoken: [name.text, TreeText.state(line.step).text], open: { if let from = line.from { model.showTrace(from) } }) {
             name.drawn().pageText()
             stateLine(line.step, line.square)
         }
