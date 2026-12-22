@@ -124,9 +124,6 @@ const writeSeen = (w, s) =>
 // --- reading
 
 
-// The core's dropout rule (view::status), as the page judges by it.
-const DROPOUT_RULE = JSON.parse(glue.dropoutRule());
-
 test("a string counts characters, not bytes", () => {
   const w = new Writer().string("Küche \u{1F50A}").u8(7);
   const r = new Reader(w.bytes());
@@ -990,16 +987,12 @@ test("the window's rises add up read by read, a reset losing only its own interv
   assert.deepEqual(w.get(2), { resyncs: 3, lost: 0, gaps: 4, ms: 4000 });
 });
 
-test("with dropouts: any resync, or gaps, or lost and late packets past the threshold", () => {
+test("with dropouts: the core's rule (view::status, its Rust tests) judges the rises", () => {
   const entry = (more) => ({ id: 7, lost: 0, late: 0, gaps: 0, resyncs: 0, ...more });
   const rise = (more) => counterRises([entry({})], [entry(more)], 2000).get(7);
   assert.equal(rise({}).dropping, false);
-  assert.equal(rise({ resyncs: DROPOUT_RULE.resyncs }).dropping, true);
-  assert.equal(rise({ gaps: DROPOUT_RULE.gaps - 1 }).dropping, false);
-  assert.equal(rise({ gaps: DROPOUT_RULE.gaps }).dropping, true);
-  assert.equal(rise({ lost: DROPOUT_RULE.lostOrLate - 1 }).dropping, false);
-  assert.equal(rise({ lost: DROPOUT_RULE.lostOrLate - 2, late: 2 }).dropping, true);
-  assert.equal(rise({ lost: DROPOUT_RULE.lostOrLate - 2, late: 2 }).lost, DROPOUT_RULE.lostOrLate);
+  assert.equal(rise({ resyncs: 1000, gaps: 1000, lost: 1000 }).dropping, true);
+  assert.equal(rise({ lost: 3, late: 2 }).lost, 5);
 });
 
 // Its counts read twice, 2 s apart, as a Peer holds them: the reads (which the core judges the

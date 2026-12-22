@@ -778,23 +778,6 @@ export function displayName(name) {
 }
 
 /**
- * The rule "with dropouts" is judged by: `{resyncs, gaps, lostOrLate, windowMs, pollMs}`.
- * @returns {string}
- */
-export function dropoutRule() {
-    let deferred1_0;
-    let deferred1_1;
-    try {
-        const ret = wasm.dropoutRule();
-        deferred1_0 = ret[0];
-        deferred1_1 = ret[1];
-        return getStringFromWasm0(ret[0], ret[1]);
-    } finally {
-        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
-    }
-}
-
-/**
  * The devices found that are no engine the page has (`list` and `engines`: peer snapshots), as
  * the page's `foundDevices` gave them: `[{host, name}]`, a Dante device `{host, name, dante,
  * clock}`.

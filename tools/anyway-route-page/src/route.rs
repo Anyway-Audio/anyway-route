@@ -415,19 +415,6 @@ pub fn take_read(reads: &str, read: &str) -> String {
     take_read_json(reads, read)
 }
 
-/// The rule "with dropouts" is judged by: `{resyncs, gaps, lostOrLate, windowMs, pollMs}`.
-#[wasm_bindgen(js_name = dropoutRule)]
-pub fn dropout_rule() -> String {
-    json!({
-        "resyncs": status::DROPOUT_RESYNCS,
-        "gaps": status::DROPOUT_GAPS,
-        "lostOrLate": status::DROPOUT_LOST_OR_LATE,
-        "windowMs": status::DROPOUT_WINDOW_MS,
-        "pollMs": status::CLOCK_POLL_MS,
-    })
-    .to_string()
-}
-
 // ---------------------------------------------------------------------
 // Devices found and addresses.
 
