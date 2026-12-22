@@ -12,18 +12,24 @@ listed at its end.
 ### Breaking (macOS): the Anyway Card's memory goes to the engine of the user at the screen
 
 - Built on the Anyway Card's layout 3 (Anyway Stream, released together with it): the card's
-  memory goes only to programs of the user at the Mac's screen. An engine of another user (a
-  background session of fast user switching, say) runs on without the card, says so once, and
-  takes the card when its user is back at the screen; an engine whose user leaves the screen
-  lets go of it at once. A driver of another layout is said with what to do: update Anyway
+  memory goes only to programs of the user at the Mac's screen. The package's agent of another
+  user (a background session of fast user switching, say) holds neither the card nor the
+  network ports: it says so once, waits, and starts when its user is back at the screen; an
+  engine whose user has left the screen for 2 s stops and lets both go. A driver of another layout is said with what to do: update Anyway
   Route (a newer driver) or reinstall it (an older one).
 - The package's agent runs `run --wait-for-ports`: a port another program holds (another
   user's Anyway Route) is waited for, not a reason to end and be started again every 2 s.
 - On macOS the program rotates its output file (`~/Library/Logs/anyway-route/output.log`) at
   5 MiB, keeping one older copy.
-- The package restarts Core Audio with `launchctl kickstart -k` and checks, for about 10 s,
+- The package restarts Core Audio with `launchctl kickstart -k` and checks, for up to 10 s,
   that the driver Core Audio runs is the new one (`anyway-route card-version`, new); when it
   is not, the install finishes and asks for a restart of the Mac. The uninstall does the same.
+- The package's scripts and `uninstall.sh` run only the system's own commands (their own
+  PATH), and run nothing as a user from a folder another user can write. Uninstall with
+  `sudo /bin/sh /usr/local/share/anyway-route/uninstall.sh`.
+- Going back to an earlier release: its program does not take `--wait-for-ports`, so stop and
+  remove each other user's agent first (`sudo launchctl bootout gui/<uid>/audio.anyway.route`,
+  or `uninstall.sh`), else launchd starts it again and again.
 
 ### Changed: the routing page draws the approved screens, from the shared core
 
