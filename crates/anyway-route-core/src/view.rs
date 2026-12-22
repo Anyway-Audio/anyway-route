@@ -31,6 +31,7 @@ use anyway_control_face::wire::{
 pub mod fold;
 pub mod listen;
 pub mod location;
+pub mod lock;
 pub mod matrix;
 pub mod status;
 pub mod streams;

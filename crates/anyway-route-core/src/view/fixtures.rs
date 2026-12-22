@@ -487,3 +487,22 @@ pub(crate) fn one_good_one_bad_receive() -> (crate::view::matrix::Matrix, Vec<De
 pub(crate) fn chain_with_routes() -> (crate::view::matrix::Matrix, Vec<Device>) {
     drawn(chain())
 }
+
+/// The key of the row of the stream named `name` (as shown), channel `ch`.
+pub(crate) fn row_of(m: &crate::view::matrix::Matrix, name: &str, ch: u16) -> String {
+    m.sends
+        .iter()
+        .flat_map(|l| &l.devices)
+        .flat_map(|d| &d.groups)
+        .filter(|g| g.name == name)
+        .flat_map(|g| &g.channels)
+        .find(|c| c.n == ch)
+        .map(|c| c.key.clone())
+        .expect("a row")
+}
+
+/// Console's (`c`) first subscription.
+pub(crate) fn sub_id(ds: &[Device]) -> u32 {
+    let c = ds.iter().find(|d| d.id == "c").expect("Console");
+    subscriptions_of(c)[0].id
+}
