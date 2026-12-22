@@ -97,6 +97,14 @@ final class ListenModel {
         apply(patch)
     }
 
+    /// A tap on a Listen crossing: `source` on that ear, or silent if the ear already has
+    /// exactly it; the other ear is kept.
+    func toggle(_ ear: Ear, _ source: ListenSource) {
+        var patch = current?.patch ?? ListenPatch()
+        patch.toggle(ear, source)
+        apply(patch)
+    }
+
     /// An empty patch is the stop path.
     private func apply(_ patch: ListenPatch) {
         if patch.isEmpty {
