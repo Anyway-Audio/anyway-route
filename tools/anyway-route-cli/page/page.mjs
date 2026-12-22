@@ -1782,7 +1782,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "e6ec7540dc5bee46";
+export const PAGE_ID = "16003c07b17742a0";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -3862,6 +3862,7 @@ function start() {
     const at = performance.now();
     for (const [k, m] of mine) if (m.until < at) mine.delete(k);
     for (const [k, when] of flipped) if (at - when >= PRESS_SETTLE_MS) flipped.delete(k);
+    for (const [k, when] of ownSeen) if (at - when >= 60_000) ownSeen.delete(k);
     for (const [b, { rk, ck }] of cells) {
       const c = cols.get(ck);
       const route = routeAt(rk, ck);
@@ -3871,9 +3872,11 @@ function start() {
       const was = cellOn.get(key);
       nowOn.set(key, route !== null);
       if (was !== undefined && was !== (route !== null)) {
-        // This page's own press, come true: seen once.
-        if (mine.get(key)?.on === (route !== null)) mine.delete(key);
-        else {
+        // This page's own press, come true: seen once, and when.
+        if (mine.get(key)?.on === (route !== null)) {
+          mine.delete(key);
+          ownSeen.set(key, at);
+        } else {
           flipped.set(key, at);
           settling();
         }
@@ -4023,6 +4026,8 @@ function start() {
    * else in the column is another's doing.
    */
   const mine = new Map();
+  /** When each crosspoint last took the state this page's own press asked for. */
+  const ownSeen = new Map();
   const crossKey = (row, col) => `${row}\u0001${col}`;
   /** Where the matrix's box is on the page, whatever is scrolled: what a draw left, to compare at a press. */
   let wrapWas = null;
@@ -4644,7 +4649,7 @@ function start() {
     if (unsettled(b)) return;
     // Whether the route is on now: the press is to change that, and acts only if it still is so at the release.
     const on = routeAt(b.dataset.row, b.dataset.col) !== null;
-    press = { id: ev.pointerId, b, phone, on, fired: false, redrawn: false, callout: null, timer: 0 };
+    press = { id: ev.pointerId, b, phone, on, at: performance.now(), fired: false, redrawn: false, callout: null, timer: 0 };
     if (!phone) return;
     press.timer = setTimeout(() => {
       if (!press) return;
@@ -4668,11 +4673,16 @@ function start() {
   // The release is heard wherever it lands: the pressed element may be gone, drawn anew.
   document.addEventListener("pointerup", (ev) => {
     if (!press || ev.pointerId !== press.id) return;
-    const { phone, redrawn, on: wasOn } = press;
+    const { phone, redrawn, on: wasOn, at: downAt } = press;
     const again = pressedCell();
     clearPress();
-    // Another made or took away this very route while the pointer was down: the press would undo it.
-    if (again && (routeAt(again.dataset.row, again.dataset.col) !== null) !== wasOn) return say(FLIPPED);
+    // Another made or took away this very route while the pointer was down: the press would
+    // undo it. Not so this page's own press before, drawn only now: a second press on it
+    // (a quick double tap) acts on what the first one made.
+    if (again && (routeAt(again.dataset.row, again.dataset.col) !== null) !== wasOn) {
+      const own = ownSeen.get(crossKey(again.dataset.row, again.dataset.col));
+      if (own === undefined || own < downAt) return say(FLIPPED);
+    }
     let on = false;
     if (again && phone) {
       // A finger: within its 44 px of the crossing, as when it went down.
