@@ -136,6 +136,17 @@ export class Reader {
 }
 
 /** One receiver's state (AnywayDevice GetStates, property 3.2). */
+/**
+ * The first element under `root` matching `sel` whose data attributes are `data`'s. A row's key
+ * holds U+0000 (between a stream's name and its address), which no CSS selector can match: a
+ * selector's escapes read it as U+FFFD.
+ */
+export function byData(root, sel, data) {
+  const want = Object.entries(data);
+  for (const n of root.querySelectorAll(sel)) if (want.every(([k, v]) => n.dataset[k] === v)) return n;
+  return null;
+}
+
 export function readState(r) {
   return {
     id: r.u32(),
@@ -3666,20 +3677,19 @@ function start() {
   let tracedIn = null;
   let tracedSig = "";
   let tracerSel = null;
-  /** A selector that finds an opener again after the matrix is drawn anew. */
+  /** What finds an opener again after the matrix is drawn anew: `[selector, data]` for byData. */
   function selectorOf(n) {
     const d = n && n.dataset;
     if (!d) return null;
-    const q = (k, v) => `[data-${k}="${CSS.escape(v)}"]`;
-    if (d.row && d.col) return `button.x${q("row", d.row)}${q("col", d.col)}`;
-    if (d.send) return `button.name${q("send", d.send)}`;
-    if (d.receive) return `button.name${q("receive", d.receive)}`;
-    if (d.tree) return `button.open${q("tree", d.tree)}`;
+    if (d.row && d.col) return ["button.x", { row: d.row, col: d.col }];
+    if (d.send) return ["button.name", { send: d.send }];
+    if (d.receive) return ["button.name", { receive: d.receive }];
+    if (d.tree) return ["button.open", { tree: d.tree }];
     return null;
   }
   /** Where focus goes back to: the opener, found again if it was redrawn, else the matrix's first control. */
   function focusBack(back, sel) {
-    let n = back && back.isConnected ? back : sel ? document.querySelector(sel) : null;
+    let n = back && back.isConnected ? back : sel ? byData(document, ...sel) : null;
     if (!n) n = ui.matrix.querySelector("button, a[href]") ?? (traceEl.hidden ? null : $("trace-close"));
     if (n) n.focus();
   }
@@ -3756,13 +3766,20 @@ function start() {
         w.append(...st.what.map(saidNode));
         li.append(w);
         for (const ln of st.lines) {
-          const s = el("span", ln.problem ? "s problem" : "s");
+          // A problem line: its square and first words (the state) red, what follows muted.
+          const s = el("span", "s");
+          const head = ln.problem ? el("span", "problem") : s;
           if (ln.mark) {
             const m = el("span", "mk");
             m.dataset.kind = ln.mark;
-            s.append(m);
+            head.append(m);
           }
-          s.append(...ln.parts.map(saidNode));
+          const parts = ln.parts.map(saidNode);
+          if (ln.problem) {
+            head.append(...parts.slice(0, 1));
+            s.append(head);
+          }
+          s.append(...(ln.problem ? parts.slice(1) : parts));
           li.append(s);
         }
         ol.append(li);
@@ -3805,7 +3822,7 @@ function start() {
       }
     }
     if (tracedCell) {
-      const b = ui.matrix.querySelector(`button.x[data-row="${CSS.escape(tracedCell.row)}"][data-col="${CSS.escape(tracedCell.col)}"]`);
+      const b = byData(ui.matrix, "button.x", tracedCell);
       if (b && b.parentElement) b.parentElement.classList.add("tapped");
     }
     outlinePress();
@@ -3813,7 +3830,7 @@ function start() {
   /** The cell a long press holds stays outlined through a redraw. */
   function outlinePress() {
     if (!press || !press.fired) return;
-    const b = ui.matrix.querySelector(`button.x[data-row="${CSS.escape(press.b.dataset.row)}"][data-col="${CSS.escape(press.b.dataset.col)}"]`);
+    const b = byData(ui.matrix, "button.x", { row: press.b.dataset.row, col: press.b.dataset.col });
     if (b && b.parentElement) b.parentElement.classList.add("tapped");
   }
   function setSheet(on) {
@@ -3950,7 +3967,7 @@ function start() {
     const rh = tr && tr.querySelector("th.rh[data-row]");
     if (rh && td.tagName === "TD") marked.push(rh);
     if (col) {
-      const h = ui.matrix.querySelector(`th.ch[data-col="${CSS.escape(col)}"]`);
+      const h = byData(ui.matrix, "th.ch", { col });
       if (h) marked.push(h);
     }
     for (const m of marked) m.classList.add("hl");
@@ -3965,7 +3982,7 @@ function start() {
     else folded.add(key);
     save();
     draw();
-    const again = document.querySelector(`button.fold[data-fold="${CSS.escape(key)}"]`);
+    const again = byData(document, "button.fold", { fold: key });
     if (again) again.focus();
   }
 
@@ -4010,7 +4027,7 @@ function start() {
   /** The pressed cell as the grid has it now (it is drawn anew when its shape changes). */
   const pressedCell = () => {
     const b = press.b;
-    return b.isConnected ? b : ui.matrix.querySelector(`button.x[data-row="${CSS.escape(b.dataset.row)}"][data-col="${CSS.escape(b.dataset.col)}"]`);
+    return b.isConnected ? b : byData(ui.matrix, "button.x", { row: b.dataset.row, col: b.dataset.col });
   };
   ui.matrix.addEventListener("pointerdown", (ev) => {
     // A click after this press is its own, not the last press's.
@@ -4796,7 +4813,7 @@ function start() {
       name = `Clock ${route.id}`;
     }
     const crumb = el("p", "crumb");
-    const back = el("a", "", "Routing");
+    const back = el("a", "", "Matrix");
     back.href = "#";
     back.dataset.focus = "crumb";
     crumb.append(back, document.createTextNode(` / ${name}`));
@@ -5248,7 +5265,7 @@ function start() {
         rows.push(
           treeRow("branch", [
             td("", openButton(`a:${r.key}`, r.from, ...(where ? [pre(`${where} / `)] : []), document.createTextNode(r.deviceName), pre(` · ${r.name}${b ? ` · ch ${b.channels}` : ""}`))),
-            td("", stateOf(r.step, r.square)),
+            td(r.step.mark === "problem" ? "problem" : "", stateOf(r.step, r.square)),
             blank(),
             blank(),
             td("", r.step.clock),
@@ -5266,14 +5283,16 @@ function start() {
       );
       for (const [word, lines] of [["Receives", h.receives], ["Sends", h.sends]]) {
         for (const ln of lines) {
-          rows.push(treeRow("root", [td("", document.createTextNode(`${word} `), pre(`· ${ln.words}`)), td("", stateOf(ln.step, ln.square)), td("num", countOf(ln.step.lost)), td("num", countOf(ln.step.late)), blank()]));
+          // Only a receive counts lost and late (as on the phone); a send's cells are blank, as on its root.
+          const counts = ln.step.kind === "receive" ? [td("num", countOf(ln.step.lost)), td("num", countOf(ln.step.late))] : [blank(), blank()];
+          rows.push(treeRow("root", [td("", document.createTextNode(`${word} `), pre(`· ${ln.words}`)), td(ln.step.mark === "problem" ? "problem" : "", stateOf(ln.step, ln.square)), ...counts, blank()]));
         }
       }
       rows.push(loc("It feeds"));
       for (const { root, branch: b } of h.below) {
         rows.push(
           treeRow("branch", [
-            td("", openButton(`b:${root}\u0001${b.device}`, b.from, ...(prefix(b.location, b.place) ? [pre(`${prefix(b.location, b.place)} / `)] : []), document.createTextNode(b.deviceName), pre(` · ch ${b.channels}`))),
+            td("", openButton(`b:${root}\u0001${b.device}`, b.from, ...(b.place ? [pre(`${b.place} / `)] : []), document.createTextNode(b.deviceName), pre(` · ch ${b.channels}`))),
             td(b.step.mark === "problem" ? "problem" : "", stateOf(b.step, b.square)),
             td("num", countOf(b.step.lost)),
             td("num", countOf(b.step.late)),
@@ -5330,8 +5349,11 @@ function start() {
     };
     const line = (name, tail, step, square) => {
       const counts = step.kind === "receive" ? ` · ${countOf(step.lost)} lost · ${countOf(step.late)} late` : "";
-      const second = el("span", step.mark === "problem" ? "problem" : "v");
-      second.append(stateOf(step, square), document.createTextNode(`${counts}${step.clock ? ` · clock ${step.clock}` : ""}`));
+      // Red only on the state of the first bad step; its counts and clock stay muted.
+      const second = el("span", "v");
+      const state = stateOf(step, square);
+      if (step.mark === "problem") state.className = "problem";
+      second.append(state, document.createTextNode(`${counts}${step.clock ? ` · clock ${step.clock}` : ""}`));
       const first = el("span", "");
       first.append(...name, v(document.createTextNode(tail)));
       return [first, second];
@@ -5351,7 +5373,7 @@ function start() {
         for (const ln of lines) items.push(li("branch", ...line([document.createTextNode(word)], ` · ${ln.words}`, ln.step, ln.square)));
       items.push(hd("It feeds"));
       for (const { root, branch: b } of h.below) {
-        const w = prefix(b.location, b.place);
+        const w = b.place;
         items.push(li("branch", openButton(`b:${root}\u0001${b.device}`, b.from, ...line([...(w ? [pre(`${w} / `)] : []), document.createTextNode(b.deviceName)], ` · ch ${b.channels}`, b.step, b.square))));
       }
       return items;
@@ -5367,7 +5389,7 @@ function start() {
         for (const b of r.branches) {
           items.push(li("branch", openButton(`b:${r.key}\u0001${b.device}`, b.from, ...line([...(b.place ? [pre(`${b.place} / `)] : []), document.createTextNode(b.deviceName)], ` · ch ${b.channels}`, b.step, b.square))));
           for (const run of b.runs) {
-            items.push(li("leaf", el("span", run.mark === "problem" ? "problem" : "", `${run.kind} ${run.labels.join(" · ")}${run.words ? ` · ${run.words}` : ""}`)));
+            items.push(li("leaf", el("span", "kind", run.kind), el("span", run.mark === "problem" ? "problem" : "", `${run.labels.join(" · ")}${run.words ? ` · ${run.words}` : ""}`)));
           }
         }
       }
@@ -5429,8 +5451,7 @@ function start() {
       ui.tree.replaceChildren(thead, tbody);
     }
     if (at) {
-      const sel = at.fold ? `button.fold[data-fold="${CSS.escape(at.fold)}"]` : `button.open[data-tree="${CSS.escape(at.tree)}"]`;
-      const again = document.querySelector(sel);
+      const again = at.fold ? byData(document, "button.fold", { fold: at.fold }) : byData(document, "button.open", { tree: at.tree });
       if (again) again.focus();
     }
   }
@@ -5507,10 +5528,7 @@ function start() {
       buildMatrix(view, columns, rowList);
       shape = sig;
       if (at && (at.row || at.fold)) {
-        const sel = at.fold
-          ? `button.fold[data-fold="${CSS.escape(at.fold)}"]`
-          : `button.x[data-row="${CSS.escape(at.row)}"][data-col="${CSS.escape(at.col)}"]`;
-        const again = document.querySelector(sel);
+        const again = at.fold ? byData(document, "button.fold", { fold: at.fold }) : byData(document, "button.x", { row: at.row, col: at.col });
         if (again) again.focus();
       }
     }

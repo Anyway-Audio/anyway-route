@@ -209,6 +209,19 @@ body.phone {
   padding: calc(2 * var(--u)) calc(2 * var(--u)) calc(4 * var(--u));
 }
 
+/* The phone draws the grid and the tree right under the tabs, as the mockups do: no section
+   title (it still names the table for a screen reader) and no rule above. */
+body.phone #matrix-block > .title,
+body.phone #view-tree .block > .title {
+  display: none;
+}
+
+body.phone #matrix-block,
+body.phone #view-tree .block {
+  border-top: 0;
+  padding-top: 0;
+}
+
 body.phone header.top .right {
   gap: var(--u);
 }
@@ -346,6 +359,7 @@ ol.steps .s.problem {
 
 ol.steps .s .problem {
   color: var(--red);
+  font-weight: 700;
 }
 
 /* A value that opens what it comes from: a hairline under it while Locked. */
@@ -472,8 +486,10 @@ button.name:hover {
   display: none;
 }
 
+/* Shown, not editable (Locked, or From here off): drawn as the mockups draw it. */
 .side select:disabled {
-  color: var(--mute);
+  color: var(--fg);
+  opacity: 1;
 }
 
 details.block > summary {
@@ -590,6 +606,15 @@ table {
   color: var(--mute);
   font-weight: 400;
   margin-right: 4px;
+}
+
+/* The location's chevron stands right before its name, as the mockups draw it. */
+.matrix .h-loc .fold {
+  gap: 0;
+}
+
+.matrix .h-loc .fold .chev {
+  width: auto;
 }
 
 /* Under the location row, as tall as its longest name: the page sets --h0, --h1 (the device row's
@@ -807,7 +832,8 @@ table {
   border-top: 2px solid var(--rule);
 }
 
-.matrix tr.loc .fold {
+.matrix tr.loc .fold,
+.matrix .h-loc .fold {
   text-transform: inherit;
   letter-spacing: inherit;
   font-size: inherit;
@@ -1646,6 +1672,10 @@ table.tree tr.here td {
 }
 
 .ptree li.leaf {
+  /* Its kind and its outputs on one line, as the mockup draws them. */
+  flex-direction: row;
+  justify-content: flex-start;
+  align-items: baseline;
   min-height: calc(3 * var(--u));
   padding: 2px 0 6px calc(4 * var(--u));
   font-size: 11px;

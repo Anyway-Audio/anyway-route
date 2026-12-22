@@ -6,7 +6,7 @@ import "./core.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { lockAfterResize, lockKey, nearestCell, readFocus, readLock, screenOf, tabOf } from "../page.mjs";
+import { byData, lockAfterResize, lockKey, nearestCell, readFocus, readLock, screenOf, tabOf } from "../page.mjs";
 
 test("the screen is told by width at 700 and 1200 px", () => {
   assert.deepEqual([390, 699, 700, 1199, 1200].map(screenOf), ["phone", "phone", "narrow", "narrow", "desktop"]);
@@ -80,4 +80,18 @@ test("nearestCell after a scroll: the sticky header still covers the cells under
   assert.equal(nearestCell(t, 120, 40), null, "under the sticky header");
   assert.equal(nearestCell(t, 120, 55).name, "a1", "below it, the cell that shows");
   assert.equal(nearestCell(t, 50, 70), null, "the sticky names");
+});
+
+test("byData finds a cell whose row key holds U+0000, which no CSS selector matches", () => {
+  const row = "s\u0001Laptop play\u0000239.69.82.197:5004\u00011";
+  const cells = [
+    { dataset: { row: "s\u0001Other\u0000239.69.0.1:5004\u00011", col: "o\u0001ws://x/\u00017" } },
+    { dataset: { row, col: "o\u0001ws://x/\u00016" } },
+    { dataset: { row, col: "o\u0001ws://x/\u00017" } },
+  ];
+  const seen = [];
+  const root = { querySelectorAll: (sel) => (seen.push(sel), cells) };
+  assert.equal(byData(root, "button.x", { row, col: "o\u0001ws://x/\u00017" }), cells[2]);
+  assert.equal(byData(root, "button.x", { row, col: "o\u0001ws://x/\u00018" }), null);
+  assert.deepEqual(seen, ["button.x", "button.x"]);
 });
