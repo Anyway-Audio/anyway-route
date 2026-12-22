@@ -355,3 +355,130 @@ fn a_tree_takes_folds_from_json() {
     let open = parse(&v.tree_json("{}"));
     assert_eq!(open["locations"][0]["roots"][0]["count"], 1);
 }
+
+/// The peer's and the page's structs are read by hand (peer::Members) as serde's derive read
+/// them, error for error: an object by name, an array by place, a member of the wrong shape left
+/// out (peer) or an error (statusOf), a rise's counts flattened into it.
+#[test]
+fn members_read_as_serdes_derive_read_them() {
+    // By place: `[Owner, ID, Role]`; an entry longer than its struct is left out.
+    let d = peer::device(
+        r#"{"id":"a","ports":[[4097,{"Direction":1,"Index":3},"In"],[1,{"Direction":1,"Index":3},"x","extra"]],
+        "statuses":[[2,{"State":4,"ErrorCode":0}],[3,{"State":4},5],[70000,{}]]}"#,
+    )
+    .unwrap();
+    let ports = d.ports.unwrap();
+    assert_eq!(
+        (ports.len(), ports[0].owner, ports[0].role.as_str()),
+        (1, 4097, "In")
+    );
+    assert_eq!(d.statuses.len(), 2);
+    // Errors in serde's words.
+    let err = |r: Result<Device, String>| r.unwrap_err();
+    use anyway_route_core::view::Device;
+    assert_eq!(
+        err(peer::device("null")),
+        "invalid type: null, expected struct Snapshot"
+    );
+    assert_eq!(
+        err(peer::device(
+            "[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21]"
+        )),
+        "invalid length 21, expected fewer elements in array"
+    );
+    assert_eq!(
+        peer::map("[[1]]").unwrap_err(),
+        "invalid length 1, expected a tuple of size 2"
+    );
+    assert_eq!(
+        peer::map(r#"[[1,{"Direction":2,"Index":1},3]]"#).unwrap_err(),
+        "invalid length 3, expected fewer elements in array"
+    );
+    assert_eq!(
+        peer::map("[[70000,{}]]").unwrap_err(),
+        "invalid value: integer `70000`, expected u16"
+    );
+    assert_eq!(
+        peer::counters("{}").unwrap_err(),
+        "invalid type: map, expected a sequence"
+    );
+    let st = |s: &str| parse(&route::status_of_json(s))["error"].clone();
+    // An object's members in its (sorted) order: the first wrong one is the error.
+    assert_eq!(
+        st(r#"{"state":{"lastHeard":"a","fine":"b"}}"#),
+        "invalid type: string \"b\", expected u8"
+    );
+    assert_eq!(
+        st(r#"{"name":1,"reachable":"x"}"#),
+        "invalid type: integer `1`, expected a string"
+    );
+    // A rise's own members before its counts; a rise is no array.
+    assert_eq!(
+        st(r#"{"rise":{"dropping":1,"lost":"a"}}"#),
+        "invalid type: integer `1`, expected a boolean"
+    );
+    assert_eq!(
+        st(r#"{"rise":{"lost":"a","gaps":"b"}}"#),
+        "invalid type: string \"b\", expected u64"
+    );
+    assert_eq!(
+        st(r#"{"rise":{"lost":-1}}"#),
+        "invalid value: integer `-1`, expected u64"
+    );
+    assert_eq!(
+        st(r#"["S",false,true,null,null,[1]]"#),
+        "invalid type: sequence, expected struct RiseIn"
+    );
+    assert_eq!(
+        st(r#"["S",false,true,null,null,null,7]"#),
+        "invalid length 7, expected fewer elements in array"
+    );
+    // By place, a struct's members in order.
+    assert_eq!(
+        parse(&route::status_of_json(
+            r#"["S",false,true,[1,2,3],[4,5],{"lost":1}]"#
+        ))["kind"],
+        "nosound"
+    );
+}
+
+/// The options and the lock's mode are read by hand as the core's serde form reads them.
+#[test]
+fn options_read_as_the_core_reads_them() {
+    use anyway_route_core::view::{lock, matrix::MatrixOptions, tree::TreeOptions};
+    let inputs = [
+        "{}",
+        "null",
+        "[]",
+        "[true]",
+        "[true,false]",
+        "[true,false,null]",
+        "[true,null,[\"a\"],1]",
+        "7",
+        r#"{"byLocation":true,"splitKind":true,"x":1}"#,
+        r#"{"byLocation":1}"#,
+        r#"{"splitKind":null}"#,
+        r#"{"problemsOnly":true,"fromHere":"ws://a/","folds":["t:b","t:a","t:b"]}"#,
+        r#"{"fromHere":null,"folds":[]}"#,
+        r#"{"fromHere":3}"#,
+        r#"{"folds":"x"}"#,
+        r#"{"folds":[1]}"#,
+        r#"{"problemsOnly":"x","folds":[1]}"#,
+    ];
+    // As the page read them before: by way of a Value.
+    fn by_serde<T: serde::de::DeserializeOwned>(s: &str) -> Result<T, String> {
+        T::deserialize(parse(s)).map_err(|e| e.to_string())
+    }
+    for s in inputs {
+        let serde_m = by_serde::<MatrixOptions>(s);
+        let serde_t = by_serde::<TreeOptions>(s);
+        let hand_m = crate::peer::read_with(s, crate::peer::record::<MatrixOptions>);
+        let hand_t = crate::peer::read_with(s, crate::peer::record::<TreeOptions>);
+        assert_eq!(hand_m, serde_m, "{s}");
+        assert_eq!(hand_t, serde_t, "{s}");
+    }
+    for m in ["locked", "unlocked", "Locked", ""] {
+        let serde_mode = serde_json::from_value::<lock::Mode>(json!(m)).map_err(|e| e.to_string());
+        assert_eq!(route::mode_of(m), serde_mode, "{m}");
+    }
+}

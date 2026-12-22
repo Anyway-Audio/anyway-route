@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use super::location::{location_order, Location, NO_LOCATION};
 use super::status::{send_text, sub_status, Status};
+use super::Inserted;
 use super::{
     address_host, display_name, engines, is_blank, name_order, orphan_ids, ports_of, routing,
     sends_of, subscriptions_of, Device, Port,
@@ -313,7 +314,7 @@ pub fn normal_url(url: &str) -> String {
 /// as a Dante device is listed by its address whatever else is there.
 pub fn found_devices(devices: &[Device], engines: &[&Device]) -> Vec<Found> {
     let mut aids = BTreeSet::new();
-    let keys: BTreeSet<String> = devices.iter().map(|d| normal_url(&d.id)).collect();
+    let keys: BTreeSet<String> = devices.iter().map(|d| normal_url(&d.id)).inserted();
     let mut hosts: BTreeMap<&str, bool> = BTreeMap::new();
     for p in engines {
         let aid = p.info.as_ref().map(|i| i.aid).filter(|a| *a != [0; 16]);
@@ -457,7 +458,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             dante_hosts.insert(f.host);
         }
     }
-    let engine_hosts: BTreeSet<&str> = list.iter().map(|p| address_host(&p.id)).collect();
+    let engine_hosts: BTreeSet<&str> = list.iter().map(|p| address_host(&p.id)).inserted();
     let host_device = |host: &str| {
         let found = host_names
             .iter()
@@ -618,7 +619,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
     let mut receives: Vec<(Location, ReceiveDevice)> = Vec::new();
     let mut routes: BTreeMap<String, BTreeMap<String, Status>> = BTreeMap::new();
     let stream_of: BTreeMap<&str, &super::KnownStream> =
-        r.streams.iter().map(|s| (s.key.as_str(), s)).collect();
+        r.streams.iter().map(|s| (s.key.as_str(), s)).inserted();
     for (i, p) in list.iter().enumerate() {
         let (outputs, inputs) = ports_of(p);
         let ready = p.reachable && p.endpoints.is_some() && !p.endpoints_stale;

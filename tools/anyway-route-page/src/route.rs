@@ -8,12 +8,14 @@
 //! Each export wraps a plain `…_json` function, which the native tests call.
 
 use anyway_control_device::model::{OcaMediaStreamEndpoint, OcaPortID, OcaStatus};
+use anyway_route_core::view::matrix::MatrixOptions;
+use anyway_route_core::view::tree::TreeOptions;
 use anyway_route_core::view::{
     self, fold, location, lock, matrix, status, trace, tree, AdaptationKind, Call, Device, Plan,
 };
-use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 
 use crate::peer;
@@ -249,7 +251,9 @@ pub(crate) fn new_subscription_json(
     };
     let mut e = view::new_subscription(name, map, set_id);
     e.user_label = label.to_string();
-    if let Ok(Some(bytes)) = peer::read_json::<Option<Vec<u8>>>(adaptation) {
+    if let Ok(Some(bytes)) =
+        peer::read_with(adaptation, |v| peer::option(v, |x| peer::seq(x, peer::u8_)))
+    {
         e.adaptation_data = bytes;
     }
     endpoint_json(&e).to_string()
@@ -398,28 +402,9 @@ pub(crate) fn take_read_json(reads: &str, read: &str) -> String {
     Value::Array(v.iter().map(read_value).collect()).to_string()
 }
 
-fn sub_of(d: &Device, id: Option<u32>) -> Option<view::Sub> {
-    let id = id?;
-    view::subscriptions_of(d).into_iter().find(|s| s.id == id)
-}
-
-pub(crate) fn player_status_json(peer: &str, sub: Option<u32>) -> String {
-    with_peer(peer, |d| {
-        json!(status::player_status(d, sub_of(d, sub).as_ref()))
-    })
-}
-
-pub(crate) fn sub_status_json(peer: &str, sub: u32) -> String {
-    with_peer(peer, |d| match sub_of(d, Some(sub)) {
-        Some(s) => json!(status::sub_status(d, &s)),
-        None => json!({ "error": "no such subscription" }),
-    })
-}
-
 /// What the page's `playerStatus(sub, reachable)` is given: a subscription's name, its state,
 /// its status and its rise as the page keeps them.
-#[derive(Deserialize, Default)]
-#[serde(default)]
+#[derive(Default)]
 struct StatusIn {
     name: String,
     /// No subscription: nothing connected.
@@ -430,25 +415,20 @@ struct StatusIn {
     rise: Option<RiseIn>,
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default, rename_all = "camelCase")]
+#[derive(Default)]
 struct StateIn {
     fine: u8,
     flags: u16,
     last_heard: f64,
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
+#[derive(Default)]
 struct EndpointStatusIn {
-    #[serde(rename = "State")]
     state: u8,
-    #[serde(rename = "ErrorCode")]
     error_code: u16,
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
+#[derive(Default)]
 struct CountsIn {
     resyncs: u64,
     lost: u64,
@@ -468,17 +448,64 @@ impl CountsIn {
     }
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
+/// The last counts, flattened into the rise's own object.
+#[derive(Default)]
 struct RiseIn {
-    #[serde(flatten)]
     last: CountsIn,
     dropping: bool,
     minute: Option<CountsIn>,
 }
 
+// Read strictly, as serde's derive (`#[serde(default)]`) read them: a member of the wrong
+// shape is an error.
+peer::members!(strict StatusIn {
+    "name" => name: peer::string,
+    "none" => none: peer::boolean,
+    "reachable" => reachable: peer::boolean,
+    "state" => state: |v| peer::option(v, peer::record::<StateIn>),
+    "status" => status: |v| peer::option(v, peer::record::<EndpointStatusIn>),
+    "rise" => rise: |v| peer::option(v, rise_in),
+});
+peer::members!(strict StateIn {
+    "fine" => fine: peer::u8_,
+    "flags" => flags: peer::u16_,
+    "lastHeard" => last_heard: peer::f64_,
+});
+peer::members!(strict EndpointStatusIn {
+    "State" => state: peer::u8_,
+    "ErrorCode" => error_code: peer::u16_,
+});
+peer::members!(strict CountsIn {
+    "resyncs" => resyncs: peer::u64_,
+    "lost" => lost: peer::u64_,
+    "gaps" => gaps: peer::u64_,
+    "ms" => ms: peer::u64_,
+});
+
+/// A rise: an object only (serde's `flatten` reads no array); its own members first, then the
+/// last counts from the others.
+fn rise_in(v: &Value) -> Result<RiseIn, serde_json::Error> {
+    let Value::Object(o) = v else {
+        return Err(peer::wrong(v, "struct RiseIn"));
+    };
+    let mut r = RiseIn::default();
+    for (k, x) in o {
+        match k.as_str() {
+            "dropping" => r.dropping = peer::boolean(x)?,
+            "minute" => r.minute = peer::option(x, peer::record::<CountsIn>)?,
+            _ => {}
+        }
+    }
+    for (k, x) in o {
+        if k != "dropping" && k != "minute" {
+            peer::Members::set(&mut r.last, k, x)?;
+        }
+    }
+    Ok(r)
+}
+
 pub(crate) fn status_of_json(json: &str) -> String {
-    let s: StatusIn = match peer::read_json(json) {
+    let s: StatusIn = match peer::read_with(json, peer::record::<StatusIn>) {
         Ok(s) => s,
         Err(e) => return error(e),
     };
@@ -534,16 +561,6 @@ pub fn window_rises(reads: &str) -> String {
 #[wasm_bindgen(js_name = takeRead)]
 pub fn take_read(reads: &str, read: &str) -> String {
     take_read_json(reads, read)
-}
-
-#[wasm_bindgen(js_name = playerStatus)]
-pub fn player_status(peer: &str, sub: Option<u32>) -> String {
-    player_status_json(peer, sub)
-}
-
-#[wasm_bindgen(js_name = subStatus)]
-pub fn sub_status(peer: &str, sub: u32) -> String {
-    sub_status_json(peer, sub)
 }
 
 /// The page's `playerStatus(sub, reachable)`: `{name, reachable, state, status, rise}`.
@@ -634,7 +651,7 @@ fn location_value(l: &location::Location) -> Value {
 }
 
 fn in_use(json: &str) -> Result<Vec<location::Location>, String> {
-    let v: Vec<String> = peer::read_json(json)?;
+    let v = peer::read_with(json, |v| peer::seq(v, peer::string))?;
     Ok(v.iter().map(|t| location::Location::parse(t)).collect())
 }
 
@@ -668,22 +685,50 @@ pub fn location_near_duplicate(in_use_json: &str, text: &str) -> String {
 /// The routing view of a list of peers: their devices and their matrix, built once.
 #[wasm_bindgen]
 pub struct RouteView {
-    devices: Vec<Device>,
+    /// Shared by a view and the views focused from it.
+    devices: Rc<Vec<Device>>,
     matrix: Result<matrix::Matrix, String>,
 }
 
+// The options the page gives, read by hand as their serde form reads them (pinned by
+// `options_read_as_the_core_reads_them`).
+peer::members!(strict MatrixOptions {
+    "byLocation" => by_location: peer::boolean,
+    "splitKind" => split_kind: peer::boolean,
+});
+peer::members!(strict TreeOptions {
+    "problemsOnly" => problems_only: peer::boolean,
+    "fromHere" => from_here: |v| peer::option(v, peer::string),
+    "folds" => folds: |v| {
+        let mut folds = BTreeSet::new();
+        folds.extend(peer::seq(v, peer::string)?);
+        Ok(folds)
+    },
+});
+
+/// "locked" or "unlocked".
+pub(crate) fn mode_of(mode: &str) -> Result<lock::Mode, String> {
+    match mode {
+        "locked" => Ok(lock::Mode::Locked),
+        "unlocked" => Ok(lock::Mode::Unlocked),
+        _ => Err(format!(
+            "unknown variant `{mode}`, expected `locked` or `unlocked`"
+        )),
+    }
+}
+
 fn keys(json: &str) -> Result<Vec<String>, String> {
-    peer::read_json(json)
+    peer::read_with(json, |v| peer::seq(v, peer::string))
 }
 
 impl RouteView {
     /// The view of `peers` (snapshots) with `options` (MatrixOptions).
     pub(crate) fn build(peers: &str, options: &str) -> Result<RouteView, String> {
         let devices = peer::devices(peers)?;
-        let o: matrix::MatrixOptions = peer::read_json(options)?;
+        let o = peer::read_with(options, peer::record::<MatrixOptions>)?;
         let m = matrix::matrix(&devices, &o);
         Ok(RouteView {
-            devices,
+            devices: Rc::new(devices),
             matrix: Ok(m),
         })
     }
@@ -701,14 +746,16 @@ impl RouteView {
 
     pub(crate) fn rows_json(&self, folds: &str) -> String {
         self.on(|m| {
-            let f: BTreeSet<String> = keys(folds)?.into_iter().collect();
+            let mut f = BTreeSet::new();
+            f.extend(keys(folds)?);
             serde_json::to_value(fold::drawn_rows(m, &f)).map_err(|e| e.to_string())
         })
     }
 
     pub(crate) fn columns_json(&self, folds: &str) -> String {
         self.on(|m| {
-            let f: BTreeSet<String> = keys(folds)?.into_iter().collect();
+            let mut f = BTreeSet::new();
+            f.extend(keys(folds)?);
             serde_json::to_value(fold::drawn_columns(m, &f)).map_err(|e| e.to_string())
         })
     }
@@ -729,15 +776,14 @@ impl RouteView {
 
     pub(crate) fn tree_json(&self, options: &str) -> String {
         self.on(|m| {
-            let o: tree::TreeOptions = peer::read_json(options)?;
+            let o = peer::read_with(options, peer::record::<TreeOptions>)?;
             serde_json::to_value(tree::tree(m, &self.devices, &o)).map_err(|e| e.to_string())
         })
     }
 
     pub(crate) fn tap_json(&self, mode: &str, target: &str) -> String {
         self.on(|m| {
-            let mode: lock::Mode =
-                serde_json::from_value(json!(mode)).map_err(|e| e.to_string())?;
+            let mode = mode_of(mode)?;
             let t = crate::input::target(target)?;
             Ok(match lock::tap(m, &self.devices, mode, &t) {
                 lock::Tap::Plan { device, plan } => {
@@ -757,7 +803,7 @@ impl RouteView {
     #[wasm_bindgen(constructor)]
     pub fn new(peers: &str, options: &str) -> RouteView {
         RouteView::build(peers, options).unwrap_or_else(|e| RouteView {
-            devices: Vec::new(),
+            devices: Rc::default(),
             matrix: Err(e),
         })
     }
@@ -781,7 +827,7 @@ impl RouteView {
     /// The view focused on one device (a new view).
     pub fn focus(&self, device: &str) -> RouteView {
         RouteView {
-            devices: self.devices.clone(),
+            devices: Rc::clone(&self.devices),
             matrix: self
                 .matrix
                 .as_ref()

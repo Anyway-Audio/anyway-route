@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 
 use super::matrix::{Matrix, ReceiveDevice, SendDevice};
+use super::Inserted;
 
 /// One row as drawn. `fold`: the channel keys a folded header stands for (`None` when open).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -240,7 +241,7 @@ pub fn focus(m: &Matrix, device: &str) -> Matrix {
         .filter(|d| d.key == device)
         .flat_map(|d| d.groups.iter().flat_map(|g| &g.channels))
         .map(|c| c.key.as_str())
-        .collect();
+        .inserted();
     let own_cols: BTreeSet<&str> = m
         .receives
         .iter()
@@ -248,19 +249,19 @@ pub fn focus(m: &Matrix, device: &str) -> Matrix {
         .filter(|d| d.key == device)
         .flat_map(|d| d.blocks.iter().flat_map(|b| &b.channels))
         .map(|c| c.key.as_str())
-        .collect();
+        .inserted();
     // The columns its rows play on, and the rows its columns play.
     let fed: BTreeSet<&str> = own_rows
         .iter()
         .filter_map(|r| m.routes.get(*r))
         .flat_map(|cs| cs.keys().map(String::as_str))
-        .collect();
+        .inserted();
     let feeding: BTreeSet<&str> = m
         .routes
         .iter()
         .filter(|(_, cs)| cs.keys().any(|c| own_cols.contains(c.as_str())))
         .map(|(r, _)| r.as_str())
-        .collect();
+        .inserted();
 
     let mut sends = m.sends.clone();
     for l in &mut sends {
@@ -294,13 +295,13 @@ pub fn focus(m: &Matrix, device: &str) -> Matrix {
         .flat_map(|l| &l.devices)
         .flat_map(|d| d.groups.iter().flat_map(|g| &g.channels))
         .map(|c| c.key.as_str())
-        .collect();
+        .inserted();
     let cols: BTreeSet<&str> = receives
         .iter()
         .flat_map(|l| &l.devices)
         .flat_map(|d| d.blocks.iter().flat_map(|b| &b.channels))
         .map(|c| c.key.as_str())
-        .collect();
+        .inserted();
     let routes: BTreeMap<_, _> = m
         .routes
         .iter()
@@ -310,11 +311,11 @@ pub fn focus(m: &Matrix, device: &str) -> Matrix {
                 .iter()
                 .filter(|(c, _)| cols.contains(c.as_str()))
                 .map(|(c, s)| (c.clone(), s.clone()))
-                .collect();
+                .inserted();
             (r.clone(), kept)
         })
         .filter(|(_, cs)| !cs.is_empty())
-        .collect();
+        .inserted();
     Matrix {
         by_location: m.by_location,
         sends,

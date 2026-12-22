@@ -1033,27 +1033,6 @@ export function pickPlan(peer, send, k, input) {
 
 /**
  * @param {string} peer
- * @param {number | null} [sub]
- * @returns {string}
- */
-export function playerStatus(peer, sub) {
-    let deferred3_0;
-    let deferred3_1;
-    try {
-        const val2 = +(isLikeNone(sub) ? Number.MAX_SAFE_INTEGER : (sub) >>> 0);
-        const ptr0 = passStringToWasm0(peer, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.playerStatus(ptr0, len0, val2);
-        deferred3_0 = ret[0];
-        deferred3_1 = ret[1];
-        return getStringFromWasm0(ret[0], ret[1]);
-    } finally {
-        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
-    }
-}
-
-/**
- * @param {string} peer
  * @returns {string}
  */
 export function portsOf(peer) {
@@ -1178,27 +1157,6 @@ export function statusOf(json) {
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
         wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
-    }
-}
-
-/**
- * @param {string} peer
- * @param {number} sub
- * @returns {string}
- */
-export function subStatus(peer, sub) {
-    let deferred3_0;
-    let deferred3_1;
-    try {
-        const val2 = +sub;
-        const ptr0 = passStringToWasm0(peer, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.subStatus(ptr0, len0, val2);
-        deferred3_0 = ret[0];
-        deferred3_1 = ret[1];
-        return getStringFromWasm0(ret[0], ret[1]);
-    } finally {
-        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
     }
 }
 

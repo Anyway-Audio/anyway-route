@@ -39,6 +39,19 @@ pub mod streams;
 pub mod trace;
 pub mod tree;
 
+/// `collect` into a `BTreeMap` or `BTreeSet` by inserting each item in turn (`Extend`): the same
+/// map or set (a later value over an earlier one), without the sort `collect` runs first, which
+/// the page's WebAssembly module would carry once for each type collected.
+pub(crate) trait Inserted: Iterator + Sized {
+    fn inserted<C: Default + Extend<Self::Item>>(self) -> C {
+        let mut c = C::default();
+        c.extend(self);
+        c
+    }
+}
+
+impl<I: Iterator> Inserted for I {}
+
 pub use listen::{
     columns as listen_columns, Ear, ListenColumn, ListenPatch, ListenReceive, ListenSource,
 };
@@ -653,7 +666,7 @@ pub fn free_set_id(d: &Device) -> u16 {
         .unwrap_or(&[])
         .iter()
         .map(|e| e.redundant_set_id)
-        .collect();
+        .inserted();
     (1..=u16::MAX).find(|n| !taken.contains(n)).unwrap_or(0)
 }
 
@@ -686,7 +699,7 @@ pub fn route_plan(d: &Device, name: &str, channel: u16, output: u16, on: bool) -
     if !outputs.iter().any(|o| o.index == output) {
         return Err("this engine has no such output".into());
     }
-    let have: BTreeSet<u16> = outputs.iter().map(|o| o.index).collect();
+    let have: BTreeSet<u16> = outputs.iter().map(|o| o.index).inserted();
     let subs = subscriptions_of(d);
     let at = |e: &(u16, OcaPortID)| is_output(&e.1) && e.1.index == output;
     let missing = |e: &(u16, OcaPortID)| is_output(&e.1) && !have.contains(&e.1.index);
@@ -792,7 +805,7 @@ fn missing_inputs(have: &BTreeSet<u16>, map: &[(u16, OcaPortID)], k: u16) -> Opt
 /// Why send map `map` cannot be given again on `d`: its channels other than `k` that take an
 /// input `d` no longer has (the page's `missingInputs`, its sendChannelsPlan check).
 pub fn missing_inputs_of(d: &Device, map: &[(u16, OcaPortID)], k: u16) -> Option<String> {
-    let have: BTreeSet<u16> = ports_of(d).1.iter().map(|p| p.index).collect();
+    let have: BTreeSet<u16> = ports_of(d).1.iter().map(|p| p.index).inserted();
     missing_inputs(&have, map, k)
 }
 
@@ -830,7 +843,7 @@ pub fn pick_plan(d: &Device, send: u32, k: u16, input: u16) -> Plan {
             "a send carries at most {SEND_MAX_CHANNELS} channels"
         ));
     }
-    let have: BTreeSet<u16> = inputs.iter().map(|x| x.index).collect();
+    let have: BTreeSet<u16> = inputs.iter().map(|x| x.index).inserted();
     if let Some(why) = missing_inputs(&have, &map, k) {
         return Err(why);
     }
@@ -1393,7 +1406,7 @@ pub fn rows(devices: &[Device]) -> Vec<DeviceRow> {
         }
         out.push(device_row(d));
     }
-    let mirrored: BTreeSet<&str> = devices.iter().map(|d| address_host(&d.id)).collect();
+    let mirrored: BTreeSet<&str> = devices.iter().map(|d| address_host(&d.id)).inserted();
     for x in dante_found(devices) {
         if !mirrored.contains(x.host.as_str()) {
             out.push(dante_row(&x));
