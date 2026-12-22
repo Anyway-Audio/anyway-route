@@ -181,10 +181,23 @@ controllers are told of the change. It is refused, and nothing changes, when it 
 spaces or holds a control character (**ParameterError**), when it is longer than 255 bytes
 (**ParameterOutOfRange**), when the engine is pinned (**Locked**), or when the patch file cannot
 be written (**DeviceError**). The other
-Sets on object 1 (role, user inventory code, message and the rest) answer **NotImplemented**.
+Sets on object 1 (user inventory code, message and the rest) answer **NotImplemented**.
 A patch name longer than 255 bytes (255 characters outside ASCII can be) reads cut, at a
 character boundary, over AES70; the patch file keeps it whole. A send's name does not follow the
 device name: renaming the engine leaves every send as it was.
+
+**The engine's location is DeviceRole (3.6), the patch's `location`.** GetDeviceRole (3.7) answers
+it, SetDeviceRole (3.8, Administer) sets it. It holds the location only, as levels split by "/"
+(`FOH Booth / Rack B`), never the engine's name; the text is kept exactly as given. It is saved
+before the answer is given, with a line in the history, and subscribed controllers are told
+(PropertyChanged for 3.6). It is refused as the name is, and nothing changes: a control character
+or only spaces (**ParameterError**), more than 255 bytes (**ParameterOutOfRange**), a pinned
+engine (**Locked**), a patch file that cannot be written (**DeviceError**). Unlike the name,
+empty is allowed and clears the location. The same location again changes, writes and says
+nothing. The location is served again at the next start, before anyone sets it, and the start
+writes nothing and says nothing of it. A patch with a location is patch file version 5
+(patch-file.md). AES70-1-2024 8.2 (Table 3) gives the device manager the Device's role;
+AES70-2-2024 B.3.2 does not list it among the methods a device must implement, so it is optional.
 
 **The operational state (property 3.17, GetOperationalState) follows the device states** (see
 "AnywayDevice"): with none, NormalOperation and no details; with any, Fault, its details

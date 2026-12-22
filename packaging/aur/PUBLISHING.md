@@ -1,5 +1,12 @@
 # Publishing anyway-route-bin on the AUR
 
+**On hold (2026-12-21):** the AUR has been down, and Arch users are served by Anyway Audio's
+own signed pacman repository instead ([docs/packaging/pacman.md](../../docs/packaging/pacman.md),
+`packaging/arch/`). These files are kept, and still built and installed by the release
+workflow's job "AUR on Arch Linux", for when the AUR is back: then the steps below publish it
+beside the repository. `anyway-route-bin` and the repository's packages are one or the other
+(it conflicts with `anyway-route`, which `anyway-route-desktop` provides).
+
 The [AUR](https://aur.archlinux.org/) (Arch User Repository) holds build scripts that Arch
 Linux users build and install with an AUR helper (`yay -S anyway-route-bin`) or by hand
 (`git clone`, `makepkg -si`). `anyway-route-bin` repackages a release's prebuilt Linux

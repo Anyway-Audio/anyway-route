@@ -21,6 +21,15 @@
 #     The user service of every user whose systemd manager runs, and the system service,
 #     stopped and disabled, unless another package of Anyway Route takes this one's place in
 #     the same transaction (its marker, /usr/lib/anyway-route/package.*, is there).
+#   package-setup remember FILE                          (as root; the pacman packages)
+#     Records in FILE (its folder made root's alone) whether the system service and each
+#     running user's service are enabled and running. pacman removes the old package before
+#     it installs the one that takes its place, so the old one's pre_remove cannot see a swap:
+#     it records the state here, then removes as above.
+#   package-setup restore FILE                           (as root; the pacman packages)
+#     If FILE was written in the last two minutes (the same transaction), enables and starts
+#     again exactly what it records, deletes it, and succeeds: the caller then does no first
+#     install. An older FILE (a removal with no install after it) is deleted, and it fails.
 #   package-setup user-card                              (as the user; used by configure)
 #
 # The sound card (-desktop only), as scripts/install.sh chooses it: a --card already in
@@ -247,6 +256,68 @@ configure() {
   fi
 }
 
+# --- remember, restore (a swap of the pacman packages)
+
+remember() {
+  file=$1 dir=$(dirname "$1")
+  mkdir -p "$dir" && chmod 700 "$dir" || return 1
+  (
+    umask 077
+    {
+      echo "anyway-route swap-state 1"
+      if have_systemd; then
+        en=no ac=no
+        systemctl is-enabled --quiet anyway-route.service 2>/dev/null && en=yes
+        systemctl is-active --quiet anyway-route.service 2>/dev/null && ac=yes
+        echo "system - $en $ac"
+        for u in $(running_users); do
+          en=no ac=no
+          user_cmd "$u" is-enabled --quiet anyway-route.service && en=yes
+          user_cmd "$u" is-active --quiet anyway-route.service && ac=yes
+          echo "user $u $en $ac"
+        done
+      fi
+    } >"$file.new" && mv -f "$file.new" "$file"
+  )
+}
+
+restore() {
+  file=$1
+  [ -f "$file" ] || return 1
+  age=$(( $(date +%s) - $(stat -c %Y "$file") ))
+  if [ "$age" -gt 120 ] || [ "$age" -lt -5 ] || [ "$(head -n 1 "$file")" != "anyway-route swap-state 1" ]; then
+    rm -f "$file"
+    return 1
+  fi
+  have_systemd && systemctl daemon-reload 2>/dev/null
+  said=""
+  while read -r kind u en ac; do
+    case "$kind" in
+      system)
+        have_systemd || continue
+        [ "$en" = yes ] && systemctl enable anyway-route.service >/dev/null 2>&1
+        [ "$ac" = yes ] && systemctl restart anyway-route.service >/dev/null 2>&1
+        [ "$en$ac" = nono ] || said="$said the system service," ;;
+      user)
+        id "$u" >/dev/null 2>&1 || continue
+        user_cmd "$u" daemon-reload
+        [ "$en" = yes ] && user_cmd "$u" enable anyway-route.service >/dev/null
+        [ "$ac" = yes ] && user_cmd "$u" restart --no-block anyway-route.service
+        [ "$en$ac" = nono ] || said="$said $u's service," ;;
+    esac
+  done <<EOF_STATE
+$(tail -n +2 "$file")
+EOF_STATE
+  rm -f "$file"
+  echo ""
+  if [ -n "$said" ]; then
+    echo "Anyway Route took the other package's place; as they were before:${said%,}."
+  else
+    echo "Anyway Route took the other package's place; no service of it was enabled, and none is."
+  fi
+  return 0
+}
+
 # --- remove
 
 remove() {
@@ -272,6 +343,10 @@ case "${1:-}" in
   remove) [ "$#" -eq 2 ] || { echo "usage: package-setup remove PACKAGE" >&2; exit 2; }
     remove "$2" ;;
   user-card) user_card "$2" ;;
+  remember) [ "$#" -eq 2 ] || { echo "usage: package-setup remember FILE" >&2; exit 2; }
+    remember "$2" ;;
+  restore) [ "$#" -eq 2 ] || { echo "usage: package-setup restore FILE" >&2; exit 2; }
+    restore "$2" || exit 1 ;;
   *) echo "usage: package-setup configure|remove ..." >&2; exit 2 ;;
 esac
 exit 0

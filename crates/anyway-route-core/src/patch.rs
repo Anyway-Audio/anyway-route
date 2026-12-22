@@ -17,8 +17,12 @@ pub const CLOCK_ROLE_VERSION: u32 = 3;
 /// it: written only by a patch that has one, so a patch on a hardware device stays version 3,
 /// which earlier Anyway Routes read.
 pub const CARD_VERSION: u32 = 4;
+/// The first version that holds `location`, where the engine is: something a person chose and
+/// would lose, so it raised the version (docs/patch-file.md, Frozen). Written only by a patch
+/// that has one, so a patch with none stays version 3 or 4.
+pub const LOCATION_VERSION: u32 = 5;
 /// The newest version this Anyway Route reads; a larger one is refused.
-pub const NEWEST_VERSION: u32 = CARD_VERSION;
+pub const NEWEST_VERSION: u32 = LOCATION_VERSION;
 /// The most outputs, and the most inputs, a virtual sound card has (the device core's
 /// `MAX_SETTABLE_PORTS`).
 pub const MAX_CARD_PORTS: u16 = 64;
@@ -50,6 +54,12 @@ pub struct Patch {
     pub version: u32,
     /// The engine's name, shown by the AES70 device manager.
     pub name: String,
+    /// Where the engine is, as levels split by "/" (`FOH Booth / Rack B`); the engine's name is
+    /// not part of it. Kept as given, set over AES70 as the device manager's DeviceRole. Empty:
+    /// no location, and not written. New in version 5, where one that breaks the rules of
+    /// [`check_location`] refuses the file; in an older file the key is read past.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub location: String,
     /// Part of the sound device's name; None = the default output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
@@ -368,6 +378,13 @@ impl std::fmt::Display for PatchError {
             PatchError::TooLong("sdp") => {
                 write!(f, "the description is longer than {MAX_SDP} bytes")
             }
+            PatchError::TooLong("location") => {
+                write!(f, "the location is longer than {MAX_TEXT} bytes")
+            }
+            PatchError::BadText("location") => {
+                write!(f, "the location holds a control character (a newline, a tab, ...)")
+            }
+            PatchError::EmptyText("location") => write!(f, "the location is only spaces"),
             PatchError::TooLong(field) => {
                 write!(f, "the {field} is longer than {MAX_TEXT} characters")
             }
@@ -448,6 +465,24 @@ pub fn check_text(field: &'static str, text: &str) -> Result<(), PatchError> {
     Ok(())
 }
 
+/// A location (the engine's DeviceRole): empty is allowed (no location); else at most MAX_TEXT
+/// **bytes**, no control character, and not only spaces. Kept as given: no trimming.
+pub fn check_location(text: &str) -> Result<(), PatchError> {
+    if text.is_empty() {
+        return Ok(());
+    }
+    if text.len() > MAX_TEXT {
+        return Err(PatchError::TooLong("location"));
+    }
+    if text.chars().any(char::is_control) {
+        return Err(PatchError::BadText("location"));
+    }
+    if text.trim().is_empty() {
+        return Err(PatchError::EmptyText("location"));
+    }
+    Ok(())
+}
+
 /// MAX_SDP bytes at most.
 pub fn check_sdp(sdp: Option<&str>) -> Result<(), PatchError> {
     match sdp {
@@ -478,6 +513,10 @@ impl Patch {
         let mut p: Patch = toml::from_str(text).map_err(|e| ReadError::Syntax(e.to_string()))?;
         if p.version > NEWEST_VERSION {
             return Err(ReadError::Newer(p.version));
+        }
+        if p.version < LOCATION_VERSION {
+            // Not a field of that version: read past.
+            p.location.clear();
         }
         if p.version < CARD_VERSION {
             // Not a field of that version: read past.
@@ -522,6 +561,7 @@ impl Patch {
         Patch {
             version: PATCH_VERSION,
             name: name.to_string(),
+            location: String::new(),
             device: device.map(str::to_string),
             // A device's output names are cut to the limit, so the file can always be read.
             outputs: outputs
@@ -541,10 +581,12 @@ impl Patch {
         }
     }
 
-    /// The version a save writes this patch as: [`CARD_VERSION`] with a virtual card, else
-    /// [`PATCH_VERSION`].
+    /// The version a save writes this patch as: [`LOCATION_VERSION`] with a location,
+    /// [`CARD_VERSION`] with a virtual card, else [`PATCH_VERSION`].
     pub fn file_version(&self) -> u32 {
-        if self.card.is_some() {
+        if !self.location.is_empty() {
+            LOCATION_VERSION
+        } else if self.card.is_some() {
             CARD_VERSION
         } else {
             PATCH_VERSION
@@ -639,6 +681,7 @@ impl Patch {
                 ));
             }
         }
+        check_location(&self.location).map_err(|e| e.to_string())?;
         let mut highest = self.last_id;
         let mut endpoints: Vec<u32> = Vec::new();
         let mut outputs: Vec<u16> = Vec::new();
@@ -1546,8 +1589,8 @@ mod tests {
             Err(ReadError::Syntax(_))
         ));
         assert!(matches!(
-            Patch::parse_file("version = 5\nname = \"n\"\noutputs = []\n"),
-            Err(ReadError::Newer(5))
+            Patch::parse_file("version = 6\nname = \"n\"\noutputs = []\n"),
+            Err(ReadError::Newer(6))
         ));
         assert!(matches!(
             Patch::parse_file("version = 2\nname = \"n\"\noutputs = []\nlast_id = 0\n[[subscription]]\nid = 1\nlabel = \"l\"\nname = \"s\"\nenabled = true\nlast_ptp = false\nredundant_set = 0\n[[subscription.map]]\noutput = 1\nchannel = 1\n"),
@@ -1674,10 +1717,79 @@ mod tests {
                 assert_eq!(p.card, None, "{text}");
             }
         }
-        // A version above 4 is refused as newer.
+        // A version above 5 is refused as newer.
         assert!(matches!(
-            Patch::parse_file("version = 5\nname = \"n\"\noutputs = []\n"),
-            Err(ReadError::Newer(5))
+            Patch::parse_file("version = 6\nname = \"n\"\noutputs = []\n"),
+            Err(ReadError::Newer(6))
+        ));
+    }
+
+    #[test]
+    fn a_location_makes_the_file_version_5_and_clearing_it_goes_back() {
+        let mut p = patch();
+        assert_eq!(p.file_version(), PATCH_VERSION);
+        p.location = "FOH Booth / Rack B".into();
+        assert_eq!(p.file_version(), LOCATION_VERSION);
+        p.card = Some(Card {
+            kind: CardKind::Null,
+            outputs: 1,
+            inputs: 0,
+        });
+        assert_eq!(p.file_version(), LOCATION_VERSION);
+        p.location.clear();
+        assert_eq!(p.file_version(), CARD_VERSION);
+        p.card = None;
+        assert_eq!(p.file_version(), PATCH_VERSION);
+        assert!(!toml::to_string_pretty(&p).unwrap().contains("location"));
+        p.location = "Stage".into();
+        assert!(toml::to_string_pretty(&p)
+            .unwrap()
+            .contains("location = \"Stage\""));
+    }
+
+    #[test]
+    fn a_version_5_file_reads_its_location_and_an_older_one_reads_past_it() {
+        let head = "name = \"n\"\noutputs = [\"a\"]\nlocation = \"Stage\"\n";
+        let (p, was) = Patch::parse_file(&format!("version = 5\n{head}")).unwrap();
+        assert_eq!((p.location.as_str(), was), ("Stage", None));
+        for v in [3, 4] {
+            let (p, _) = Patch::parse_file(&format!("version = {v}\n{head}")).unwrap();
+            assert_eq!(p.location, "", "version {v}");
+        }
+    }
+
+    #[test]
+    fn a_version_5_location_the_rules_refuse_refuses_the_file() {
+        let text = |l: &str| {
+            format!(
+                "version = 5\nname = \"n\"\noutputs = []\nlocation = {}\n",
+                toml::Value::String(l.to_string())
+            )
+        };
+        for bad in [
+            "a\u{7}b".to_string(),
+            "   ".to_string(),
+            "\u{e9}".repeat(128),
+        ] {
+            match Patch::parse_file(&text(&bad)) {
+                Err(ReadError::Contradicts(why)) => assert!(why.contains("location"), "{why}"),
+                other => panic!("{bad:?}: {other:?}"),
+            }
+        }
+        let (p, _) = Patch::parse_file(&text(&"\u{e9}".repeat(127))).unwrap();
+        assert_eq!(p.location.len(), 254);
+        assert_eq!(check_location(""), Ok(()));
+        assert_eq!(
+            check_location("a\u{7}b").unwrap_err().to_string(),
+            "the location holds a control character (a newline, a tab, ...)"
+        );
+    }
+
+    #[test]
+    fn a_version_6_file_is_refused() {
+        assert!(matches!(
+            Patch::parse_file("version = 6\nname = \"n\"\noutputs = []\n"),
+            Err(ReadError::Newer(6))
         ));
     }
 }

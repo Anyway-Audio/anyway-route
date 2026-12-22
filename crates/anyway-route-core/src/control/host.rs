@@ -394,6 +394,7 @@ fn edit(
         let done = |r: Result<(), Refused>| r.map(|()| Applied::Done);
         match change {
             Change::Rename(name) => done(core.set_name(unix_ms, name)),
+            Change::SetDeviceRole(l) => done(core.set_location(unix_ms, l)),
             Change::AddReceiver(r) => {
                 let id = core.patch().next_id();
                 let sub = Subscription {
@@ -619,6 +620,10 @@ impl anyway_control_face::Host for EngineHost<'_> {
 
     fn name(&self) -> &str {
         &self.core.patch().name
+    }
+
+    fn device_role(&self) -> &str {
+        &self.core.patch().location
     }
 
     fn receivers(&self, f: &mut dyn FnMut(EndpointId, &ReceiverConfig, Option<&ReceiverStatus>)) {
