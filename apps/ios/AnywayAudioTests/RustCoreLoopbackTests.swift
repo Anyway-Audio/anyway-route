@@ -65,11 +65,14 @@ struct RustCoreLoopbackTests {
         _ = await until(35) { pick() != nil }
         print("LOOPBACK streams seen: \(core.streams().map(\.name))")
         let stream = try #require(pick(), "no stream seen")
-        try core.listen(stream: stream.id, channels: [1])
+        let source = ListenSource(stream: stream.id, channel: 1)
+        try core.setListen(ListenPatch(left: source, right: source))
         defer { core.stop() }
-        #expect(await until(3) { (core.stats()?.received ?? 0) > 100 })
-        #expect(await until(5) { core.stats()?.state == "playing" })
-        let stats = core.stats()
+        let measured = { core.listenReport()?.left?.stats }
+        #expect(await until(3) { (measured()?.received ?? 0) > 100 })
+        #expect(await until(5) { measured()?.state == "playing" })
+        #expect(core.listenReport()?.timing == .oneStream)
+        let stats = measured()
         print("LOOPBACK stream \(stream.name) state \(stats?.state ?? "-") received \(stats?.received ?? 0) lost \(stats?.lost ?? 0)")
     }
 }

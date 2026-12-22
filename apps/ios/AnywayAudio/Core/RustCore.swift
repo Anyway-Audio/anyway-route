@@ -41,15 +41,17 @@ final class RustCore: RouteCore, @unchecked Sendable {
 
     func streams() -> [StreamRow] { core.streams().map(StreamRow.init) }
 
-    func listen(stream: String, channels: [UInt16]) throws(CoreError) {
-        try mapped { try core.listen(stream: stream, channels: channels) }
+    func setListen(_ patch: ListenPatch) throws(CoreError) {
+        try mapped { try core.setListen(patch: patch.rust) }
     }
+
+    func listenPatch() -> ListenPatch { ListenPatch(core.listenPatch()) }
+
+    func listenReport() -> ListenReport? { core.listenReport().map(ListenReport.init) }
 
     func stop() { core.stop() }
 
     func interrupt() { core.interrupt() }
-
-    func stats() -> ListenStats? { core.stats().map(ListenStats.init) }
 
     func exportFiles() throws(CoreError) -> [URL] { core.exportFiles().map { URL(fileURLWithPath: $0) } }
 
@@ -140,6 +142,66 @@ private extension StreamRow {
     init(_ s: AnywayRouteMobile.StreamRow) {
         self.init(id: s.id, name: s.name, displayName: s.displayName, origin: s.origin, format: s.format,
                   channels: s.channels, stale: s.stale, off: s.off)
+    }
+}
+
+// Internal, not private: CoreRules maps the listen rules' types through these too.
+
+extension Ear {
+    init(_ e: AnywayRouteMobile.Ear) {
+        switch e {
+        case .left: self = .left
+        case .right: self = .right
+        }
+    }
+    var rust: AnywayRouteMobile.Ear {
+        switch self {
+        case .left: .left
+        case .right: .right
+        }
+    }
+}
+
+extension ListenSource {
+    init(_ s: AnywayRouteMobile.ListenSource) {
+        self.init(stream: s.stream, channel: s.channel)
+    }
+    var rust: AnywayRouteMobile.ListenSource {
+        AnywayRouteMobile.ListenSource(stream: stream, channel: channel)
+    }
+}
+
+extension ListenPatch {
+    init(_ p: AnywayRouteMobile.ListenPatch) {
+        self.init(left: p.left.map(ListenSource.init), right: p.right.map(ListenSource.init))
+    }
+    var rust: AnywayRouteMobile.ListenPatch {
+        AnywayRouteMobile.ListenPatch(left: left?.rust, right: right?.rust)
+    }
+}
+
+private extension ListenTiming {
+    init(_ t: AnywayRouteMobile.ListenTiming) {
+        switch t {
+        case .silent: self = .silent
+        case .oneEar: self = .oneEar
+        case .oneStream: self = .oneStream
+        case .sharedClock: self = .sharedClock
+        case .byArrival(let why): self = .byArrival(why)
+        }
+    }
+}
+
+private extension ListenEarReport {
+    init(_ r: AnywayRouteMobile.ListenEarReport) {
+        self.init(ear: Ear(r.ear), source: ListenSource(r.source), stats: ListenStats(r.stats))
+    }
+}
+
+private extension ListenReport {
+    init(_ r: AnywayRouteMobile.ListenReport) {
+        self.init(left: r.left.map(ListenEarReport.init), right: r.right.map(ListenEarReport.init),
+                  timing: ListenTiming(r.timing))
     }
 }
 
