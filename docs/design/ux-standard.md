@@ -326,6 +326,9 @@ through its existing bindings.
 
 ## 14. Before code: mockups
 
+**Approved by the maintainer 2026-12-21** ([mockups/](mockups/), screenshots in mockups/png/). The proposals they show are settled as drawn: JACK │ APP, the phone header (Matrix · Tree, Alerts count, Devices), the long-press callout, Listen Left/Right first under "This phone", the trace panel and sheet, the tree drawn by indentation, the location suggestions and the near-duplicate question.
+
+
 Mockups of the desktop page (matrix with trace, tree) and the iPhone (the grid with Listen
 first, the tree, a trace sheet), locked and unlocked, go to the maintainer for approval before
 any screen is built. They are static pages drawn with the real page.css, so what is approved
