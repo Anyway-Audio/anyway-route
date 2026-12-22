@@ -17,9 +17,10 @@
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 share=/usr/local/share/anyway-route
-# The Anyway Card: Core Audio loads a driver only when it starts.
+# The Anyway Card: Core Audio loads a driver only when it starts. The script is the package's
+# own, beside this one (never one under /usr/local, which a user may be able to write).
 if [ -f "$here/with-driver" ]; then
-  /bin/sh "$share/restart-core-audio.sh" loaded ||
+  /bin/sh "$here/restart-core-audio.sh" loaded ||
     echo "anyway-route: Core Audio was not restarted: restart the Mac to finish the install."
 fi
 user=$(stat -f %Su /dev/console 2>/dev/null || true)

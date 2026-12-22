@@ -31,13 +31,33 @@ driver=/Library/Audio/Plug-Ins/HAL/Anyway.driver
 if [ -d "$driver" ] && [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$driver/Contents/Info.plist" 2>/dev/null)" = audio.anyway.card ]; then
   rm -rf "$driver"
   echo "removed the Anyway Card ($driver)"
-  # Core Audio restarted and checked (before the script is removed with the rest).
-  restart=/usr/local/share/anyway-route/restart-core-audio.sh
-  if [ -f "$restart" ]; then
-    /bin/sh "$restart" gone || echo "Core Audio was not restarted: restart the Mac to finish the uninstall."
+  # Core Audio restarted, and checked for about 10 s that no helper of the card is left;
+  # else its old helpers and Core Audio are ended once with SIGKILL (as packaging/macos/
+  # restart-core-audio.sh does after an install). Written out here, not run from a file under
+  # /usr/local, which a user may be able to write.
+  helper='^Core Audio Driver \(Anyway\.driver\)$'
+  before=$(/usr/bin/pgrep -f "$helper" || true)
+  gone=no
+  if /bin/launchctl kickstart -k system/com.apple.audio.coreaudiod >/dev/null 2>&1; then
+    for try in 1 2; do
+      i=0
+      while [ "$i" -lt 20 ]; do
+        if [ -z "$(/usr/bin/pgrep -f "$helper" || true)" ]; then gone=yes; break; fi
+        /bin/sleep 0.5
+        i=$((i + 1))
+      done
+      [ "$gone" = no ] && [ "$try" = 1 ] || break
+      for p in $before; do
+        case "$p" in "" | *[!0-9]*) continue ;; esac
+        /bin/kill -9 "$p" 2>/dev/null || true
+      done
+      /usr/bin/killall -9 coreaudiod 2>/dev/null || true
+    done
+  fi
+  if [ "$gone" = yes ]; then
+    echo "Core Audio restarted; the Anyway Card is no longer listed."
   else
-    /bin/launchctl kickstart -k system/com.apple.audio.coreaudiod >/dev/null 2>&1 ||
-      echo "Core Audio was not restarted: restart the Mac to finish the uninstall."
+    echo "Core Audio still runs the Anyway Card's driver: restart the Mac to finish the uninstall."
   fi
 fi
 rm -f /usr/local/bin/anyway-route

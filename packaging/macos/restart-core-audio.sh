@@ -4,15 +4,18 @@
 
 # Restarts Core Audio so that it loads the Anyway Card's driver as it is now in
 # /Library/Audio/Plug-Ins/HAL, and checks that it did. Run as root by the package's
-# postinstall (`loaded`: after the new driver is in place) and by uninstall.sh (`gone`: after
-# the driver is removed); installed in /usr/local/share/anyway-route. docs/packaging/macos.md.
+# postinstall (`loaded`: after the new driver is in place), from the package's own scripts;
+# uninstall.sh does the same as `gone` itself. docs/packaging/macos.md.
 #
 # A restart of Core Audio does not always restart the card's driver helper (the process
 # "Core Audio Driver (Anyway.driver)"): when the old one survives, it keeps the old driver's
 # code in memory. So the restart is checked, for at most about 10 s:
 #   loaded  every helper that ran before the restart is gone, and the driver Core Audio runs
 #           now is the one this package's program is built for (`anyway-route card-version`,
-#           which reads the driver's version, pdVr);
+#           which reads the driver's version, pdVr). That program is never run as root: as
+#           the user at the screen (launchctl asuser, sudo -u), else as nobody (pdVr is not
+#           gated), and only when it and its folder are root's and no one else can write
+#           them; else only the helper's restart is checked, and that is said;
 #   gone    no helper of the card runs any more.
 # When that fails, the old helpers are ended with SIGKILL and Core Audio once more (as Anyway
 # Stream's macos-driver/docs/sound-card.md says to do by hand), and checked again. When it still
@@ -45,13 +48,41 @@ running() {
   return 1
 }
 
+# Whether $1 is root's and neither its group nor others can write it.
+roots() {
+  set -- $(/usr/bin/stat -f '%u %Lp' "$1" 2>/dev/null || echo "x x")
+  [ "$1" = 0 ] || return 1
+  case "$2" in
+    *[!0-7]* | "") return 1 ;;
+  esac
+  [ $((0$2 & 022)) -eq 0 ]
+}
+
+# The program may be run (as someone other than root): it and its folder are root's alone.
+if roots "$program" && roots "${program%/*}"; then trusted=yes; else trusted=no; fi
+
+# `anyway-route card-version`, as the user at the screen, else as nobody; never as root.
+version() {
+  console=$(/usr/bin/stat -f %u /dev/console 2>/dev/null || echo 0)
+  case "$console" in
+    "" | *[!0-9]* | 0) /usr/bin/sudo -u nobody "$program" card-version ;;
+    *) /bin/launchctl asuser "$console" /usr/bin/sudo -u "#$console" "$program" card-version ;;
+  esac
+}
+
 # Whether the restart did what is wanted; $1: the helpers from before it.
 done_now() {
   for p in $1; do
     running "$p" && return 1
   done
   case "$want" in
-    loaded) "$program" card-version >/dev/null 2>&1 ;;
+    loaded)
+      if [ "$trusted" = yes ]; then
+        version >/dev/null 2>&1
+      else
+        [ -n "$(helpers)" ]
+      fi
+      ;;
     gone) [ -z "$(helpers)" ] ;;
   esac
 }
@@ -69,7 +100,13 @@ wait_done() {
 
 say_done() {
   case "$want" in
-    loaded) echo "anyway-route: Core Audio restarted. $("$program" card-version 2>&1 || true)" ;;
+    loaded)
+      if [ "$trusted" = yes ]; then
+        echo "anyway-route: Core Audio restarted. $(version 2>&1 || true)"
+      else
+        echo "anyway-route: Core Audio restarted, and the card's driver with it; its version was not read ($program or its folder can be written by a user other than root, so it is not run here)."
+      fi
+      ;;
     gone) echo "anyway-route: Core Audio restarted; the Anyway Card is no longer listed." ;;
   esac
 }

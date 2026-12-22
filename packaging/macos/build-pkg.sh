@@ -6,7 +6,7 @@
 #   /usr/local/bin/anyway-route
 #   /usr/local/share/anyway-route/launchd/audio.anyway.route.plist  (dist/launchd; with
 #                                       DRIVER it runs `anyway-route run --card virtual`)
-#   /usr/local/share/anyway-route/start-agent.sh, uninstall.sh, restart-core-audio.sh
+#   /usr/local/share/anyway-route/start-agent.sh, uninstall.sh
 #   /usr/local/share/doc/anyway-route/  LICENSE, README.md, CHANGELOG.md, COMMERCIAL.md,
 #                                       TRADEMARKS.md, THIRD-PARTY-NOTICES.txt
 #   /Library/Audio/Plug-Ins/HAL/Anyway.driver  (with DRIVER: the Anyway Card, the system's
@@ -33,7 +33,7 @@ root=$(mktemp -d)
 install -d "$root/usr/local/bin" "$root/usr/local/share/anyway-route/launchd" "$root/usr/local/share/doc/anyway-route"
 install -m 0755 "$bin" "$root/usr/local/bin/anyway-route"
 install -m 0644 "$repo/dist/launchd/audio.anyway.route.plist" "$root/usr/local/share/anyway-route/launchd/"
-install -m 0755 "$here/start-agent.sh" "$here/uninstall.sh" "$here/restart-core-audio.sh" "$root/usr/local/share/anyway-route/"
+install -m 0755 "$here/start-agent.sh" "$here/uninstall.sh" "$root/usr/local/share/anyway-route/"
 for f in LICENSE README.md CHANGELOG.md COMMERCIAL.md TRADEMARKS.md THIRD-PARTY-NOTICES.txt; do
   install -m 0644 "$docdir/$f" "$root/usr/local/share/doc/anyway-route/"
 done
@@ -42,6 +42,9 @@ driver=${DRIVER:-}
 scripts=$(mktemp -d)
 trap 'rm -rf "$root" "$root.components.plist" "$scripts"' EXIT
 cp "$here/scripts/"* "$scripts/"
+# Run as root by the postinstall from the package's own scripts (Installer's root-owned copy),
+# never from /usr/local, which a user may be able to write.
+install -m 0755 "$here/restart-core-audio.sh" "$scripts/"
 set -- --root "$root" --scripts "$scripts" --identifier audio.anyway.route.pkg \
   --version "$version" --install-location / --ownership recommended
 if [ -n "$driver" ]; then

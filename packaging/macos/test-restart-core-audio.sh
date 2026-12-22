@@ -29,6 +29,10 @@ world() {
   cat >"$w/bin/launchctl" <<EOF
 #!/bin/sh
 echo "launchctl \$*" >>"$w/state/calls"
+if [ "\$1" = asuser ]; then
+  shift 2
+  exec "\$@"
+fi
 [ ! -f "$w/state/kickstart-fails" ] || exit 1
 [ ! -f "$w/state/after-kickstart" ] || cp "$w/state/after-kickstart" "$w/state/helpers"
 EOF
@@ -45,6 +49,23 @@ EOF
   cat >"$w/bin/killall" <<EOF
 #!/bin/sh
 echo "killall \$*" >>"$w/state/calls"
+EOF
+  cat >"$w/bin/sudo" <<EOF
+#!/bin/sh
+echo "sudo \$*" >>"$w/state/calls"
+[ "\$1" = -u ] || exit 1
+echo "as \$2" >>"$w/state/calls"
+shift 2
+exec "\$@"
+EOF
+  cat >"$w/bin/stat" <<EOF
+#!/bin/sh
+# stat -f FORMAT PATH: the console's owner, or a path's "owner mode".
+for a; do f=\$a; done
+case "\$f" in
+  /dev/console) cat "$w/state/console" 2>/dev/null || echo 501 ;;
+  *) cat "$w/state/owner-mode" 2>/dev/null || echo "0 755" ;;
+esac
 EOF
   cat >"$w/bin/sleep" <<EOF
 #!/bin/sh
@@ -64,7 +85,7 @@ EOF
   # be one of them, or the case stops before it runs.
   sed -e "s|/bin/launchctl|$w/bin/launchctl|g" -e "s|/usr/bin/pgrep|$w/bin/pgrep|g" \
     -e "s|/bin/kill |$w/bin/kill |g" -e "s|/usr/bin/killall|$w/bin/killall|g" \
-    -e "s|/bin/sleep|$w/bin/sleep|g" -e "s|^program=/usr/local/bin/anyway-route$|program=$w/bin/anyway-route|" \
+    -e "s|/bin/sleep|$w/bin/sleep|g" -e "s|/usr/bin/sudo|$w/bin/sudo|g" -e "s|/usr/bin/stat|$w/bin/stat|g" -e "s|^program=/usr/local/bin/anyway-route$|program=$w/bin/anyway-route|" \
     "$here/restart-core-audio.sh" >"$w/script.sh"
   left=$(sed -e "s|$w/bin/||g" "$w/script.sh" | grep -n -E '(^|[^A-Za-z0-9_./-])/(usr/)?s?bin/' | grep -v -E '/bin/sh|^[0-9]+:#' || true)
   if [ -n "$left" ]; then
@@ -166,7 +187,40 @@ echo 501 >"$w/state/helpers"
 run gone
 check gone-stuck "asks for a restart of the Mac" has "restart the Mac to finish the uninstall"
 
-# 9. A word it does not know.
+# 9. The version is read as the user at the screen, never as root.
+world as-user
+echo 501 >"$w/state/helpers"
+echo 777 >"$w/state/after-kickstart"
+: >"$w/state/loads"
+run loaded
+check as-user "read through launchctl asuser" called "launchctl asuser 501"
+check as-user "as uid 501, not root" called "as #501"
+check as-user "loaded" has "Core Audio restarted."
+
+# 10. Nobody at the screen: read as nobody.
+world nobody
+echo 0 >"$w/state/console"
+echo 777 >"$w/state/after-kickstart"
+: >"$w/state/loads"
+run loaded
+check nobody "as nobody" called "as nobody"
+check nobody "never through asuser" not_called "launchctl asuser"
+check nobody "loaded" has "Core Audio restarted."
+
+# 11. The program or its folder writable by another user: never run; the helper's restart
+#     alone is checked, and said so.
+world unsafe
+echo 501 >"$w/state/helpers"
+echo 777 >"$w/state/after-kickstart"
+: >"$w/state/loads"
+echo "501 775" >"$w/state/owner-mode"
+run loaded
+check unsafe "the program is not run" not_called "anyway-route"
+check unsafe "exits 0" is "$status" 0
+check unsafe "says the version was not read" has "not read"
+check unsafe "the new helper is enough" has "Core Audio restarted"
+
+# 12. A word it does not know.
 world usage
 run sideways
 check usage "refused with status 2" is "$status" 2

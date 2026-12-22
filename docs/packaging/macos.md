@@ -32,12 +32,15 @@ removes the driver in place (whatever build it was: one installed by hand with S
 `install.sh`, say) and a legacy `Paradiso.driver`; its postinstall restarts Core Audio
 (`launchctl kickstart -k system/com.apple.audio.coreaudiod`: every program's sound stops for
 a moment) so that the new driver is loaded, and checks it was, for about 10 s
-(`restart-core-audio.sh`): the driver helpers from before are gone, and
-`anyway-route card-version` says the driver Core Audio runs is the one this program is built
-for. When an old helper survives, it is ended with SIGKILL, and Core Audio too, once; when that
+(`restart-core-audio.sh`, run from the package's own scripts, never from `/usr/local`): the
+driver helpers from before are gone, and `anyway-route card-version` says the driver Core
+Audio runs is the one this program is built for. That program is never run as root: it runs as
+the user at the screen (else as `nobody`), and only when it and `/usr/local/bin` are root's
+and no one else can write them; otherwise only the helper's restart is checked, and that is
+said. When an old helper survives, it is ended with SIGKILL, and Core Audio too, once; when that
 fails as well, the install finishes and asks for a restart of the Mac. `uninstall.sh` removes
-the driver when its bundle id is `audio.anyway.card` and restarts Core Audio the same way,
-until no helper of the card is left. `sh packaging/macos/test-restart-core-audio.sh` tests
+the driver when its bundle id is `audio.anyway.card` and restarts Core Audio the same way
+(written out in it, not run from a file), until no helper of the card is left. `sh packaging/macos/test-restart-core-audio.sh` tests
 that script with stand-ins, touching nothing. That id is also the one of a driver installed by hand from Anyway Stream
 (its `install.sh`): uninstalling Anyway Route removes that driver too, as installing it
 replaced it. `build-pkg.sh` without `DRIVER` makes a package
