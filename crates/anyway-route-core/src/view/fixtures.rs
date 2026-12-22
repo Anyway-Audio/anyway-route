@@ -421,3 +421,69 @@ pub(crate) fn route_on_missing_output() -> (crate::view::matrix::Matrix, Vec<Dev
 pub(crate) fn stagebox_unrouted() -> (crate::view::matrix::Matrix, Vec<Device>) {
     drawn(vec![stagebox(), engine("c", "Console")])
 }
+
+/// Stagebox A at "Stage" sends channels 1-8 → Console at "FOH Booth" outs 1-8, by location.
+pub(crate) fn located_stage_to_foh() -> (crate::view::matrix::Matrix, Vec<Device>) {
+    let eight: Vec<u16> = (1..=8).collect();
+    let mut s = with(
+        with_ports(
+            engine("s", "Stagebox A"),
+            eight.iter().map(|&i| inp(i)).collect(),
+        ),
+        vec![send(1, "Stagebox A", &eight)],
+    );
+    s.send_states = vec![send_state(1, 1, "Stagebox A", "239.0.0.1:5004")];
+    let c = playing_on(
+        with_ports(
+            engine("c", "Console"),
+            eight.iter().map(|&i| out(i)).collect(),
+        ),
+        2,
+        "Stagebox A",
+        eight.iter().map(|&i| to_output(i, i)).collect(),
+        3,
+    );
+    let ds = vec![located(s, "Stage"), located(c, "FOH Booth")];
+    let m = crate::view::matrix::matrix(
+        &ds,
+        &crate::view::matrix::MatrixOptions {
+            by_location: true,
+            ..Default::default()
+        },
+    );
+    (m, ds)
+}
+
+/// Stagebox A → Console (playing) and → House amp (no sound); Laptop → Console (playing).
+pub(crate) fn one_good_one_bad_receive() -> (crate::view::matrix::Matrix, Vec<Device>) {
+    let c = playing_on(
+        playing_on(
+            engine("c", "Console"),
+            2,
+            "Stagebox A",
+            vec![to_output(1, 1)],
+            3,
+        ),
+        3,
+        "Laptop",
+        vec![to_output(1, 2)],
+        3,
+    );
+    drawn(vec![
+        stagebox(),
+        sender("l", "Laptop", "239.0.0.3:5004"),
+        c,
+        playing_on(
+            engine("h", "House amp"),
+            2,
+            "Stagebox A",
+            vec![to_output(1, 1)],
+            1,
+        ),
+    ])
+}
+
+/// Stagebox A → Console; Console → House amp (and Laptop, connected to nothing).
+pub(crate) fn chain_with_routes() -> (crate::view::matrix::Matrix, Vec<Device>) {
+    drawn(chain())
+}
