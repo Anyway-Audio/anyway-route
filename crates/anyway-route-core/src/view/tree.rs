@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::matrix::Matrix;
 use super::trace::{
-    cols_of, mark_line, output_step, receive_step, rows_of, send_step, Mark, RowAt, Step,
+    cols_of, mark_line, output_step, receive_step, rows_of, send_step, Mark, RowAt, Step, TraceFrom,
 };
 use super::Device;
 
@@ -66,6 +66,8 @@ pub struct Branch {
     pub step: Step,
     pub problem: bool,
     pub leaves: Vec<Leaf>,
+    /// What a tap on it traces: its first output, up to what feeds it.
+    pub from: TraceFrom,
 }
 
 /// A send.
@@ -90,6 +92,8 @@ pub struct Root {
     pub side: RootSide,
     pub problem: bool,
     pub branches: Vec<Branch>,
+    /// What a tap on it traces: its first channel, down to every receive of it.
+    pub from: TraceFrom,
 }
 
 /// The roots at one location.
@@ -250,7 +254,12 @@ fn root_of(
             .collect();
         let chs: Vec<u16> = routes.iter().map(|(r, _)| r.channel).collect();
         let (location, place) = receive_location(&device);
+        let from = TraceFrom::Receive {
+            device: device.clone(),
+            output: routes[0].1,
+        };
         branches.push(Branch {
+            from,
             device_name: step.device_name.clone(),
             location,
             place,
@@ -287,6 +296,11 @@ fn root_of(
         side: RootSide::All,
         problem: root_bad || branches.iter().any(|b| b.problem),
         branches,
+        from: TraceFrom::Send {
+            name: first.name.clone(),
+            destination: first.destination.clone(),
+            channel: first.channel,
+        },
     }
 }
 

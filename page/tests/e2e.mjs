@@ -1226,6 +1226,82 @@ async function main() {
   return browser;
 }
 
+// --- the signal tree
+
+/**
+ * The tree: every send a root under its location, the engines that play it branches, the outputs
+ * leaves. Two engines of their own: TA sends "Tree desk", TB plays it.
+ */
+async function signalTree(browser) {
+  const aWeb = await freePort();
+  const allow = ["--allow-page", `http://127.0.0.1:${aWeb}`];
+  const A = await startEngine("TA", ["--page", PAGE], aWeb);
+  const B = await startEngine("TB", allow);
+  const ca = await checker(A);
+  const cb = await checker(B);
+  await firstSend(ca, "Tree desk");
+  const keyA = normalUrl(`ws://127.0.0.1:${A.web}/`);
+  const keyB = normalUrl(B.ws);
+  await viewport(browser, false);
+  await browser.evaluate(`localStorage.clear()`).catch(() => {});
+  await browser.navigate(`http://127.0.0.1:${A.web}/?engine=${encodeURIComponent(B.ws)}`);
+  await until("the matrix with Tree desk", () => browser.evaluate(`[...document.querySelectorAll('#matrix tr.group .fold-name')].some((e) => e.textContent === 'Tree desk')`));
+  await click(browser, await cellAt(browser, "Tree desk 1", outputColKey(keyB, 1)));
+  ok(await until("B plays Tree desk 1", () => same(routesOf(cb), ["Tree desk: 1>1"])), "tree: Engine TB plays Tree desk channel 1");
+  const tree = (js) => browser.evaluate(`(() => { const t = document.getElementById('tree'); if (!t || document.getElementById('view-tree').hidden) return null; return ${js}; })()`);
+  await browser.evaluate(`location.hash = '#tree'`);
+  const roots = await until("the tree's roots", () =>
+    tree(`(() => { const rows = [...t.querySelectorAll('tbody tr')]; const root = rows.find((r) => r.classList.contains('root')); if (!root || !rows.some((r) => r.classList.contains('branch'))) return null; return { first: rows[0].className, loc: rows[0].textContent, roots: rows.filter((r) => r.classList.contains('root')).map((r) => r.querySelector('td').textContent), head: t.querySelector('thead').textContent }; })()`),
+  );
+  ok(
+    roots.first === "loc" && roots.roots.some((r) => r.includes("Engine TA") && r.includes("Tree desk")) && roots.head.includes("Send → receive → where it goes") && roots.head.includes("Late"),
+    `tree: the roots are sends, under a location (${JSON.stringify(roots)})`,
+  );
+  // A branch opens its trace on the receive.
+  await browser.evaluate(`document.querySelector('#tree tr.branch button').click()`);
+  const traced = await until("the trace", () => browser.evaluate(`(() => { const t = [document.getElementById('trace'), document.getElementById('sheet')].find((x) => !x.hidden); return t && t.innerText.includes('Engine TB') ? t.innerText : null; })()`));
+  ok(traced, "tree: a branch opens its trace, on its receive");
+  await browser.evaluate(`[document.getElementById('trace-close'), document.getElementById('sheet-close')].find((b) => b.offsetParent !== null).click()`);
+  // Engine TA's send off, once asked; TB still plays it.
+  await browser.evaluate(`location.hash = ${JSON.stringify(`#device=${encodeURIComponent(`engine:${keyA}`)}`)}`);
+  await until("the switch drawn", () => browser.evaluate(`document.querySelector('#device input[data-edit="send-on"][data-id="1"]')?.checked === true`));
+  await browser.evaluate(`document.querySelector('#device input[data-edit="send-on"][data-id="1"]').click()`);
+  await until("the question", () => browser.evaluate(`document.getElementById('confirm').open ? (document.getElementById('confirm-yes').click(), true) : false`));
+  await until("TA's send off", () => sendsOf(ca.snapshot()).find((x) => x.id === 1)?.fine === 0);
+  await browser.evaluate(`location.hash = '#tree'`);
+  await browser.evaluate(`document.querySelector('#view-tree input[type=checkbox]').click()`);
+  const bad = await until("problems only", () =>
+    tree(`(() => { const rows = [...t.querySelectorAll('tbody tr')]; const b = rows.find((r) => r.classList.contains('branch')); const leaf = rows.find((r) => r.classList.contains('leaf')); const root = rows.find((r) => r.classList.contains('root')); if (!b || !root || !root.querySelector('td.problem') || !leaf) return null; return { branch: b.textContent, roots: rows.filter((r) => r.classList.contains('root')).length, branches: rows.filter((r) => r.classList.contains('branch')).length, leaf: leaf.textContent }; })()`),
+    20000,
+  );
+  // The send turned off is the first bad step (red, on the root); the receive after it is "after a problem", not red again.
+  ok(bad.roots === 1 && bad.branches === 1 && bad.branch.includes("after a problem") && bad.leaf.includes("after a problem"), `tree: problems only keeps the bad path (${JSON.stringify(bad)})`);
+  await browser.evaluate(`document.querySelector('#view-tree input[type=checkbox]').click()`);
+  // From here: Engine TB, what feeds it and what it feeds.
+  await browser.evaluate(`(() => { const c = [...document.querySelectorAll('#view-tree input[type=checkbox]')][1]; c.click(); })()`);
+  await browser.evaluate(`(() => { const s = document.querySelector('#view-tree select'); s.value = [...s.options].find((o) => o.textContent === 'Engine TB').value; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  const here = await until("from here", () =>
+    tree(`(() => { const rows = [...t.querySelectorAll('tbody tr')]; const h = rows.find((r) => r.classList.contains('here')); if (!h) return null; const at = rows.indexOf(h); const locs = rows.filter((r) => r.classList.contains('loc')).map((r) => [rows.indexOf(r), r.textContent.trim()]); return { here: h.textContent, head: t.querySelector('thead').textContent, locs, at }; })()`),
+  );
+  const feeds = here.locs.find(([, w]) => w === "Feeds it");
+  const feeding = here.locs.find(([, w]) => w === "It feeds");
+  ok(
+    here.here.includes("Engine TB") && here.head.includes("From here · Engine TB") && feeds && feeds[0] < here.at && feeding && feeding[0] > here.at,
+    `tree: from here roots the tree at Engine TB (${JSON.stringify(here)})`,
+  );
+  // The phone: the tools, the select of devices, and a list a finger can press.
+  await viewport(browser, true);
+  const small = await until("the phone's tree", () =>
+    browser.evaluate(`(() => { const u = document.getElementById('ptree'); if (u.hidden || !u.querySelector('li.branch button')) return null; return { tools: [...document.querySelectorAll('#tree-tools button')].map((b) => b.textContent), pick: !document.getElementById('tree-pick').hidden, table: document.getElementById('tree').hidden, h: Math.round(u.querySelector('li.branch button').getBoundingClientRect().height), first: u.querySelector('li.branch').textContent }; })()`),
+  );
+  ok(same(small.tools, ["Problems only", "From here"]) && small.pick && small.table && small.h >= 44, `tree: the phone lists it with its tools and a select (${JSON.stringify(small)})`);
+  await viewport(browser, false);
+  await browser.evaluate(`location.hash = ''`);
+  ok(browser.errors.length === 0, `no script errors in the tree${browser.errors.length ? `: ${browser.errors.join("; ")}` : ""}`);
+  ca.close();
+  cb.close();
+}
+
 // --- engines with no sound device
 
 /**
@@ -1534,6 +1610,7 @@ async function virtualCard(browser) {
 try {
   const browser = await main();
   await bareEngines(browser);
+  await signalTree(browser);
   await virtualCard(browser);
   browser.close();
 } catch (e) {

@@ -3754,6 +3754,11 @@ function start() {
     focus: $("focus"),
     tabs: $("tabs"),
     views: Object.fromEntries(TABS.map((t) => [t, $(`view-${t}`)])),
+    tree: $("tree"),
+    ptree: $("ptree"),
+    treeSide: $("tree-side"),
+    treeTools: $("tree-tools"),
+    treePick: $("tree-pick"),
   };
   // The pairing code is shown once /pair.svg loads. The engine serves it beside the page (its own
   // or a --page folder's) unless its AES70 listener is on loopback or the link is too long for a
@@ -4353,11 +4358,12 @@ function start() {
     if (d.row && d.col) return `button.x${q("row", d.row)}${q("col", d.col)}`;
     if (d.send) return `button.name${q("send", d.send)}`;
     if (d.receive) return `button.name${q("receive", d.receive)}`;
+    if (d.tree) return `button.open${q("tree", d.tree)}`;
     return null;
   }
   /** Where focus goes back to: the opener, found again if it was redrawn, else the matrix's first control. */
   function focusBack(back, sel) {
-    let n = back && back.isConnected ? back : sel ? ui.matrix.querySelector(sel) : null;
+    let n = back && back.isConnected ? back : sel ? document.querySelector(sel) : null;
     if (!n) n = ui.matrix.querySelector("button, a[href]") ?? (traceEl.hidden ? null : $("trace-close"));
     if (n) n.focus();
   }
@@ -4510,7 +4516,8 @@ function start() {
       }
     }
     const on = traced !== null && tv !== null;
-    const where = !on ? null : screen === "desktop" ? "panel" : "sheet";
+    // The panel sits beside the matrix: on any other view the trace is the sheet.
+    const where = !on ? null : screen === "desktop" && !deviceRoute(location.hash) && tabOf(location.hash) === "matrix" ? "panel" : "sheet";
     const sig = `${where}|${JSON.stringify(tv)}`;
     const wasIn = tracedIn;
     if (sig !== tracedSig) {
@@ -5643,6 +5650,334 @@ function start() {
     queueDraw();
   });
 
+  // --- the signal tree (RouteView.tree): drawn as the core returns it
+
+  /** What the tree keeps, in this browser: Problems only, and the device "From here" ("" when off). */
+  let treeOptions = (() => {
+    try {
+      const v = JSON.parse(kept("anyway-route-tree") || "{}");
+      return { problemsOnly: v.problemsOnly === true, fromHere: typeof v.fromHere === "string" ? v.fromHere : "" };
+    } catch {
+      return { problemsOnly: false, fromHere: "" };
+    }
+  })();
+  // The device the select shows while "From here" is off.
+  let treeDevice = treeOptions.fromHere;
+  let treeSig = "";
+  const keepTree = () => keep("anyway-route-tree", JSON.stringify(treeOptions));
+
+  const MARKS = { ok: "playing", problem: "nosound", unknown: "unknown", off: "none", notMeasured: "none" };
+  /** A step's state: its square and the core's words ("after a problem" has no square). */
+  function stateOf(step) {
+    const s = el("span", "");
+    if (step.mark === "afterProblem") {
+      s.textContent = "after a problem";
+      return s;
+    }
+    const m = el("span", "mk");
+    m.dataset.kind = step.mark === "ok" && step.kind === "send" ? "sending" : (MARKS[step.mark] ?? "none");
+    s.append(m, document.createTextNode(step.words));
+    return s;
+  }
+  const countOf = (n) => (n === null || n === undefined ? "—" : String(n));
+  const pre = (t) => el("span", "pre", t);
+  function openButton(tree, from, ...kids) {
+    const b = el("button", "open");
+    b.type = "button";
+    b.dataset.tree = tree;
+    b.append(...kids);
+    b.addEventListener("click", () => openTrace(from, b));
+    return b;
+  }
+  function chevron(key, label, folded_) {
+    const b = foldButton(key, "");
+    b.querySelector(".fold-name").remove();
+    b.setAttribute("aria-label", `${folded_ ? "Unfold" : "Fold"} ${label}`);
+    return b;
+  }
+  /** The leaves of a branch, a row for each kind of output (Jack, App), the core's order kept. */
+  function leafRuns(leaves) {
+    const runs = [];
+    for (const l of leaves) {
+      const kind = l.step.channelKind === "app" ? "App" : "Jack";
+      let r = runs.find((x) => x.kind === kind);
+      if (!r) runs.push((r = { kind, leaves: [] }));
+      r.leaves.push(l);
+    }
+    return runs;
+  }
+  /** What a leaf row says in its state cell: "after a problem", or a bad output's words. */
+  function leafState(run) {
+    const bad = run.leaves.find((l) => l.step.mark === "problem");
+    if (bad) return { words: bad.step.words, problem: true };
+    if (run.leaves.some((l) => l.step.mark === "afterProblem")) return { words: "after a problem", problem: false };
+    return { words: "", problem: false };
+  }
+
+  function treeRow(cls, cells) {
+    const tr = el("tr", cls);
+    tr.append(...cells);
+    return tr;
+  }
+  const td = (cls, ...kids) => {
+    const c = el("td", cls);
+    c.append(...kids);
+    return c;
+  };
+  const blank = () => td("");
+
+  /** The desktop tree's rows. */
+  function treeRows(t) {
+    const rows = [];
+    const prefix = (loc, place) => [loc, place].filter(Boolean).join(" / ");
+    if (t.here) {
+      const h = t.here;
+      const above = [];
+      const below = [];
+      for (const l of t.locations) {
+        for (const r of l.roots) (r.side === "above" ? above : below).push([l, r]);
+      }
+      const loc = (words) => {
+        const c = td("");
+        c.colSpan = 5;
+        c.textContent = words;
+        return treeRow("loc", [c]);
+      };
+      rows.push(loc("Feeds it"));
+      for (const [l, r] of above) {
+        const b = r.branches[0];
+        const where = prefix(l.name, r.place);
+        rows.push(
+          treeRow("branch", [
+            td("", openButton(`a:${r.key}`, r.from, ...(where ? [pre(`${where} / `)] : []), document.createTextNode(r.deviceName), pre(` · ${r.name}${b ? ` · ch ${b.channels}` : ""}`))),
+            td("", stateOf(r.step)),
+            blank(),
+            blank(),
+            td("", r.step.clock),
+          ]),
+        );
+      }
+      rows.push(
+        treeRow("here", [
+          td("", ...(h.located ? [pre(`${h.located} / `)] : []), document.createTextNode(h.deviceName)),
+          blank(),
+          blank(),
+          blank(),
+          td("", h.clock),
+        ]),
+      );
+      for (const [word, lines] of [["Receives", h.receives], ["Sends", h.sends]]) {
+        for (const ln of lines) {
+          rows.push(treeRow("root", [td("", document.createTextNode(`${word} `), pre(`· ${ln.words}`)), td("", stateOf(ln.step)), td("num", countOf(ln.step.lost)), td("num", countOf(ln.step.late)), blank()]));
+        }
+      }
+      rows.push(loc("It feeds"));
+      for (const [l, r] of below) {
+        for (const b of r.branches) {
+          rows.push(
+            treeRow("branch", [
+              td("", openButton(`b:${r.key}\u0001${b.device}`, b.from, ...(prefix(b.location, b.place) ? [pre(`${prefix(b.location, b.place)} / `)] : []), document.createTextNode(b.deviceName), pre(` · ch ${b.channels}`))),
+              td(b.step.mark === "problem" ? "problem" : "", stateOf(b.step)),
+              td("num", countOf(b.step.lost)),
+              td("num", countOf(b.step.late)),
+              td("", b.step.clock),
+            ]),
+          );
+        }
+      }
+      return rows;
+    }
+    for (const l of t.locations) {
+      const c = td("");
+      c.colSpan = 5;
+      c.append(foldButton(`t:${l.key}`, l.name, l.name));
+      rows.push(treeRow("loc", [c]));
+      for (const r of l.roots) {
+        const g = el("span", "g");
+        if (r.branches.length || r.folded) g.append(chevron(`t:${r.key}`, r.deviceName, r.folded));
+        else g.textContent = "▸";
+        const name = openButton(`r:${r.key}`, r.from, ...(r.place ? [pre(`${r.place} / `)] : []), document.createTextNode(r.deviceName), pre(` · ${r.name} · ${r.count} ch`));
+        const state = td(r.step.mark === "problem" ? "problem" : "", stateOf(r.step));
+        if (!r.branches.length && !r.folded) state.append(document.createTextNode(" "), pre("· no receives"));
+        rows.push(treeRow("root", [td("", g, name), state, blank(), blank(), td("", r.step.clock)]));
+        for (const b of r.branches) {
+          rows.push(
+            treeRow("branch", [
+              td("", openButton(`b:${r.key}\u0001${b.device}`, b.from, ...(b.place ? [pre(`${b.place} / `)] : []), document.createTextNode(b.deviceName), document.createTextNode(` · ch ${b.channels}`))),
+              td(b.step.mark === "problem" ? "problem" : "", stateOf(b.step)),
+              td("num", countOf(b.step.lost)),
+              td("num", countOf(b.step.late)),
+              td("", b.step.clock),
+            ]),
+          );
+          for (const run of leafRuns(b.leaves)) {
+            const st = leafState(run);
+            rows.push(treeRow("leaf", [td("", el("span", "kind", run.kind), document.createTextNode(run.leaves.map((x) => x.step.label).join(" · "))), td(st.problem ? "problem" : "", document.createTextNode(st.words)), blank(), blank(), blank()]));
+          }
+        }
+      }
+    }
+    return rows;
+  }
+
+  /** The phone's list. */
+  function treeItems(t) {
+    const items = [];
+    const li = (cls, ...kids) => {
+      const n = el("li", cls);
+      n.append(...kids);
+      return n;
+    };
+    const v = (...kids) => {
+      const s = el("span", "v");
+      s.append(...kids);
+      return s;
+    };
+    const line = (name, tail, step) => {
+      const counts = step.kind === "receive" ? ` · ${countOf(step.lost)} lost · ${countOf(step.late)} late` : "";
+      const second = el("span", step.mark === "problem" ? "problem" : "v");
+      second.append(stateOf(step), document.createTextNode(`${counts}${step.clock ? ` · clock ${step.clock}` : ""}`));
+      const first = el("span", "");
+      first.append(...name, v(document.createTextNode(tail)));
+      return [first, second];
+    };
+    const prefix = (loc, place) => [loc, place].filter(Boolean).join(" / ");
+    if (t.here) {
+      const h = t.here;
+      const hd = (words) => li("loc", document.createTextNode(words));
+      items.push(hd("Feeds it"));
+      for (const l of t.locations)
+        for (const r of l.roots) {
+          if (r.side !== "above") continue;
+          const w = prefix(l.name, r.place);
+          const b = r.branches[0];
+          items.push(li("branch", openButton(`a:${r.key}`, r.from, ...line([...(w ? [pre(`${w} / `)] : []), document.createTextNode(r.deviceName)], ` · ${r.name}${b ? ` · ch ${b.channels}` : ""}`, r.step))));
+        }
+      items.push(li("root", el("span", "", `${h.located ? `${h.located} / ` : ""}${h.deviceName}${h.clock ? ` · clock ${h.clock}` : ""}`)));
+      for (const [word, lines] of [["Receives", h.receives], ["Sends", h.sends]])
+        for (const ln of lines) items.push(li("branch", ...line([document.createTextNode(word)], ` · ${ln.words}`, ln.step)));
+      items.push(hd("It feeds"));
+      for (const l of t.locations)
+        for (const r of l.roots) {
+          if (r.side === "above") continue;
+          for (const b of r.branches) {
+            const w = prefix(b.location, b.place);
+            items.push(li("branch", openButton(`b:${r.key}\u0001${b.device}`, b.from, ...line([...(w ? [pre(`${w} / `)] : []), document.createTextNode(b.deviceName)], ` · ch ${b.channels}`, b.step))));
+          }
+        }
+      return items;
+    }
+    for (const l of t.locations) {
+      items.push(li("loc", foldButton(`t:${l.key}`, l.name, l.name)));
+      for (const r of l.roots) {
+        const row = el("span", "row");
+        if (r.branches.length || r.folded) row.append(chevron(`t:${r.key}`, r.deviceName, r.folded));
+        else row.append(el("span", "g", "▸"));
+        row.append(openButton(`r:${r.key}`, r.from, ...line([...(r.place ? [pre(`${r.place} / `)] : []), document.createTextNode(r.deviceName)], ` · ${r.name} · ${r.count} ch`, r.step)));
+        items.push(li("root", row));
+        for (const b of r.branches) {
+          items.push(li("branch", openButton(`b:${r.key}\u0001${b.device}`, b.from, ...line([...(b.place ? [pre(`${b.place} / `)] : []), document.createTextNode(b.deviceName)], ` · ch ${b.channels}`, b.step))));
+          for (const run of leafRuns(b.leaves)) {
+            const st = leafState(run);
+            items.push(li("leaf", el("span", st.problem ? "problem" : "", `${run.kind} ${run.leaves.map((x) => x.step.label).join(" · ")}${st.words ? ` · ${st.words}` : ""}`)));
+          }
+        }
+      }
+    }
+    return items;
+  }
+
+  function drawTree(v) {
+    const on = !deviceRoute(location.hash) && tabOf(location.hash) === "tree";
+    if (!on) return;
+    const devices = JSON.parse(v.core.devices());
+    const keys = devices.map((d) => d.key);
+    // A device that is gone: "From here" is off until it returns.
+    const here = treeOptions.fromHere && keys.includes(treeOptions.fromHere) ? treeOptions.fromHere : "";
+    if (!treeDevice || !keys.includes(treeDevice)) treeDevice = keys[0] ?? "";
+    const small = phoneQ.matches;
+    const t = JSON.parse(v.core.tree(JSON.stringify({ problemsOnly: treeOptions.problemsOnly, fromHere: here || null, folds: [...folded] })));
+    const sig = JSON.stringify([t, small, devices, here, treeDevice, treeOptions.problemsOnly]);
+    if (sig === treeSig) return;
+    treeSig = sig;
+    const active = document.activeElement;
+    const at = active && active.dataset && (active.dataset.fold || active.dataset.tree) ? active.dataset : null;
+    ui.treeSide.hidden = small;
+    ui.treeTools.hidden = !small;
+    ui.treePick.hidden = !small || !here;
+    ui.tree.hidden = small;
+    ui.ptree.hidden = !small;
+    $("tree-problems").checked = treeOptions.problemsOnly;
+    $("tree-here").checked = here !== "";
+    attr($("tree-problems-b"), "aria-pressed", treeOptions.problemsOnly ? "true" : "false");
+    attr($("tree-here-b"), "aria-pressed", here ? "true" : "false");
+    for (const sel of [$("tree-device"), $("tree-device-b")]) {
+      sel.replaceChildren(
+        ...devices.map((d) => {
+          const o = el("option", "", d.name);
+          o.value = d.key;
+          return o;
+        }),
+      );
+      sel.value = here || treeDevice;
+      sel.disabled = !here && sel === $("tree-device-b");
+    }
+    $("tree-device").disabled = here === "";
+    if (small) {
+      ui.ptree.replaceChildren(...treeItems(t));
+    } else {
+      const head = el("tr", "");
+      const heads = t.here ? [`From here · ${t.here.deviceName}, one step each way`, "State", "Lost", "Late", "Clock"] : ["Send → receive → where it goes", "State", "Lost", "Late", "Clock"];
+      heads.forEach((w, i) => {
+        const th = el("th", i === 2 || i === 3 ? "num" : "", w);
+        th.scope = "col";
+        if (i === 2 || i === 3) th.title = "In the last 2 s";
+        head.append(th);
+      });
+      const thead = el("thead");
+      thead.append(head);
+      const tbody = el("tbody");
+      tbody.append(...treeRows(t));
+      ui.tree.replaceChildren(thead, tbody);
+    }
+    if (at) {
+      const sel = at.fold ? `button.fold[data-fold="${CSS.escape(at.fold)}"]` : `button.open[data-tree="${CSS.escape(at.tree)}"]`;
+      const again = document.querySelector(sel);
+      if (again) again.focus();
+    }
+  }
+  $("tree-problems").addEventListener("change", (ev) => {
+    treeOptions.problemsOnly = ev.target.checked;
+    keepTree();
+    queueDraw();
+  });
+  $("tree-problems-b").addEventListener("click", () => {
+    treeOptions.problemsOnly = !treeOptions.problemsOnly;
+    keepTree();
+    queueDraw();
+  });
+  const hereOn = (on) => {
+    treeOptions.fromHere = on ? treeDevice : "";
+    keepTree();
+    queueDraw();
+  };
+  $("tree-here").addEventListener("change", (ev) => hereOn(ev.target.checked));
+  $("tree-here-b").addEventListener("click", () => hereOn(!treeOptions.fromHere));
+  for (const id of ["tree-device", "tree-device-b"]) {
+    $(id).addEventListener("change", (ev) => {
+      treeDevice = ev.target.value;
+      if (treeOptions.fromHere) treeOptions.fromHere = treeDevice;
+      keepTree();
+      queueDraw();
+    });
+  }
+  for (const root of [ui.tree, ui.ptree]) {
+    root.addEventListener("click", (ev) => {
+      const fold = ev.target.closest("button.fold");
+      if (fold) toggleFold(fold.dataset.fold);
+    });
+  }
+
   function draw() {
     if (!network) return;
     // The last draw's core view is freed: nothing holds it past its draw.
@@ -5697,6 +6032,7 @@ function start() {
     drawClocks(view);
     drawAlerts(view);
     drawEvents(view);
+    drawTree(view);
     drawTabs();
     ui.others.hidden = view.others.length === 0;
     text(ui.others, view.others.length ? `Not Anyway devices: ${view.others.map((o) => o.name).join(", ")}` : "");

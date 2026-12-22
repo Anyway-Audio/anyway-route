@@ -1519,3 +1519,234 @@ body.phone .matrix th.ch .v {
     overflow-x: auto;
   }
 }
+
+/* --- the signal tree */
+
+table.tree {
+  width: 100%;
+  max-width: calc(130 * var(--u));
+}
+
+table.tree th,
+table.tree td {
+  text-align: left;
+  font-weight: 400;
+  height: calc(4 * var(--u));
+  padding: 0 calc(2 * var(--u)) 0 0;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+table.tree thead th {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--mute);
+  border-bottom: 2px solid var(--rule);
+  height: calc(3 * var(--u));
+}
+
+table.tree .num {
+  text-align: right;
+}
+
+table.tree tr.loc td {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  border-top: 2px solid var(--rule);
+  padding-top: var(--u);
+}
+
+table.tree tr.root td:first-child {
+  padding-left: calc(2 * var(--u));
+  font-weight: 700;
+}
+
+table.tree .g {
+  color: var(--mute);
+  font-weight: 400;
+  display: inline-block;
+  width: calc(2 * var(--u));
+}
+
+table.tree tr.branch td:first-child {
+  padding-left: calc(4 * var(--u));
+}
+
+table.tree tr.leaf td {
+  height: calc(3 * var(--u));
+  font-size: 11px;
+  color: var(--mute);
+}
+
+table.tree tr.leaf td:first-child {
+  padding-left: calc(4 * var(--u));
+}
+
+table.tree tr.leaf .kind {
+  display: inline-block;
+  width: calc(5 * var(--u));
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+table.tree .pre,
+.ptree .pre {
+  color: var(--mute);
+  font-weight: 400;
+}
+
+table.tree td.problem,
+.ptree .problem {
+  color: var(--red);
+  font-weight: 700;
+}
+
+table.tree tr.here td {
+  border-top: 2px solid var(--rule);
+  border-bottom: 2px solid var(--rule);
+  font-weight: 700;
+}
+
+/* The tree on the phone: two lines a branch, 44 px a target. */
+.ptree {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ptree li {
+  border-bottom: 1px solid var(--line);
+  min-height: calc(5.5 * var(--u));
+  padding: 6px 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.ptree li.loc {
+  min-height: calc(4 * var(--u));
+  padding: var(--u) 0 4px;
+  border-top: 2px solid var(--rule);
+  border-bottom: 0;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.ptree li.root {
+  font-weight: 700;
+}
+
+.ptree li.branch {
+  padding-left: calc(2 * var(--u));
+}
+
+.ptree li.leaf {
+  min-height: calc(3 * var(--u));
+  padding: 2px 0 6px calc(4 * var(--u));
+  font-size: 11px;
+  color: var(--mute);
+}
+
+.ptree .v {
+  color: var(--mute);
+  font-weight: 400;
+}
+
+.ptree .g {
+  color: var(--mute);
+  font-weight: 400;
+}
+
+.ptree .kind {
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  margin-right: var(--u);
+}
+
+
+table.tree tr.root td:first-child .g {
+  margin-left: calc(-2 * var(--u));
+}
+
+table.tree tr.leaf td:first-child {
+  padding-left: calc(6 * var(--u));
+}
+
+table.tree tr.branch:has(+ tr.leaf) td,
+.ptree li.branch:has(+ li.leaf) {
+  border-bottom: 0;
+}
+
+/* The tree's controls: a branch is a button across its first cell (on the phone, the whole line). */
+table.tree button.open,
+.ptree button.open {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+}
+
+.ptree button.open {
+  width: 100%;
+  min-height: calc(5.5 * var(--u));
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.ptree li.root > .row {
+  display: flex;
+  align-items: center;
+  gap: var(--u);
+}
+
+.ptree li.root .fold,
+.ptree li.loc .fold {
+  min-height: calc(5.5 * var(--u));
+  align-items: center;
+  text-transform: inherit;
+  letter-spacing: inherit;
+  font-size: inherit;
+}
+
+table.tree tr.loc .fold {
+  text-transform: inherit;
+  letter-spacing: inherit;
+  font-size: inherit;
+}
+
+table.tree tr.root td:first-child .g .fold {
+  margin: 0;
+}
+
+body.phone #tree-side {
+  display: none;
+}
+
+#tree-pick select {
+  font: inherit;
+  font-size: 13px;
+  color: var(--fg);
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: none;
+  padding: 2px 0;
+  min-height: calc(5.5 * var(--u));
+  width: 100%;
+}
+
+body.phone #tree-tools button.text {
+  min-height: calc(5.5 * var(--u));
+}
+
+.tools[hidden] {
+  display: none;
+}

@@ -386,3 +386,14 @@ fn a_speaker_output_is_a_jack_block() {
         .expect("amp");
     assert_eq!(amp.blocks[0].kind, crate::view::matrix::BlockKind::Jack);
 }
+
+#[test]
+fn a_tap_traces_a_root_from_its_first_channel_and_a_branch_from_its_first_output() {
+    let (m, ds) = located_stage_to_foh();
+    let r = &tree(&m, &ds, &TreeOptions::default()).locations[0].roots[0];
+    assert!(matches!(&r.from, TraceFrom::Send { channel: 1, .. }));
+    assert!(matches!(
+        &r.branches[0].from,
+        TraceFrom::Receive { device, output: 1 } if *device == r.branches[0].device
+    ));
+}

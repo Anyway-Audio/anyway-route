@@ -53,7 +53,24 @@
   <p class="quiet" id="others" hidden></p>
   <p class="quiet" id="skipped" role="status" hidden></p>
 </div>
-<div id="view-tree" hidden></div>
+<div id="view-tree" hidden>
+  <section class="block" aria-labelledby="tree-heading">
+    <div class="title"><h2 id="tree-heading">Signal tree</h2>
+      <div class="side" id="tree-side">
+        <label><input type="checkbox" id="tree-problems"> Problems only</label>
+        <label><input type="checkbox" id="tree-here"> From here</label>
+        <select id="tree-device" aria-label="From here: device"></select>
+      </div>
+    </div>
+    <div class="body">
+      <p class="tools" id="tree-tools" hidden><button type="button" class="text" id="tree-problems-b" aria-pressed="false">Problems only</button><button type="button" class="text" id="tree-here-b" aria-pressed="false">From here</button></p>
+      <p class="tools" id="tree-pick" hidden><select id="tree-device-b" aria-label="From here: device"></select></p>
+      <table class="tree" id="tree" aria-labelledby="tree-heading"></table>
+      <ul class="ptree" id="ptree" aria-labelledby="tree-heading" hidden></ul>
+      <p class="quiet">Lost and late: the last 2 s.</p>
+    </div>
+  </section>
+</div>
 <div id="view-clocks" hidden>
   <section class="block" aria-labelledby="clocks-heading">
     <h2 id="clocks-heading">Clocks</h2>
