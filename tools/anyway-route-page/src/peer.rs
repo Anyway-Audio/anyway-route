@@ -9,7 +9,7 @@
 //! `null`, is not read yet; a member the core does not read is left at its default. A u64 may
 //! come as a number or, past 2^53, as text.
 //!
-//! The rule here: inputs are read by hand with [`members!`] and [`record`], never with
+//! The rule here: inputs are read by hand with `members!` and `record`, never with
 //! `derive(Deserialize)`, for the page module's size (the derive's code for each struct cost
 //! the module tens of kilobytes). A `members!` list names the struct's members in the struct's
 //! field order: an array is read by place in that order (the positional form).
