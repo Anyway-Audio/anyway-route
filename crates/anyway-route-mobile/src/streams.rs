@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use anyway_route::core::view::streams::key_of;
 use anyway_route::discover::{Discover, SapOnly};
 use anyway_stream::browse::{SessionKey, StreamEvent};
-use anyway_stream::discovery::EXPIRY_NS;
+use anyway_stream::discovery::{EXPIRY_NS, MAX_SESSIONS};
 use anyway_stream::proto::sdp::StreamInfo;
 
 /// What SAP announces now, by announcement.
@@ -25,14 +25,37 @@ struct Heard {
     /// unless announced again first (the new browse never heard them, so it cannot say they
     /// went).
     carried: BTreeMap<String, Instant>,
+    /// The interface the browse that heard them joined SAP on.
+    interface: Option<Ipv4Addr>,
 }
 
 impl Heard {
+    /// Announced now. Within [`MAX_SESSIONS`] with what is carried: a carried one goes to
+    /// make room; with none carried, a new one past it is left out, as SAP's directory does.
     fn found(&mut self, key: SessionKey, stream: StreamInfo) {
         self.lost(&key);
         let k = key_of(&stream);
         self.carried.remove(&k);
+        let new = !self.streams.contains_key(&k);
+        if new && self.streams.len() >= MAX_SESSIONS && !self.evict_carried() {
+            return;
+        }
         self.streams.insert(k, (key, stream));
+    }
+
+    /// Drops the carried stream due soonest; false when none is carried.
+    fn evict_carried(&mut self) -> bool {
+        let Some(k) = self
+            .carried
+            .iter()
+            .min_by_key(|(_, until)| **until)
+            .map(|(k, _)| k.clone())
+        else {
+            return false;
+        };
+        self.carried.remove(&k);
+        self.streams.remove(&k);
+        true
     }
 
     fn lost(&mut self, key: &SessionKey) {
@@ -48,11 +71,20 @@ impl Heard {
         }
     }
 
-    /// Everything heard now is carried until `until`.
-    fn carry(&mut self, until: Instant) {
-        for k in self.streams.keys() {
-            self.carried.insert(k.clone(), until);
+    /// Everything heard now is carried into a browse on `interface`, until `until`: one
+    /// carried already keeps its first deadline (coming back to the app again and again keeps
+    /// nothing for ever). Nothing is carried onto another interface: what was heard was of
+    /// that network. Kept within [`MAX_SESSIONS`].
+    fn carry(&mut self, until: Instant, interface: Ipv4Addr) {
+        if self.interface.is_some_and(|i| i != interface) {
+            self.streams.clear();
+            self.carried.clear();
         }
+        self.interface = Some(interface);
+        for k in self.streams.keys() {
+            self.carried.entry(k.clone()).or_insert(until);
+        }
+        while self.streams.len() > MAX_SESSIONS && self.evict_carried() {}
     }
 
     /// Drops what was carried past its time; true when anything went.
@@ -90,14 +122,19 @@ impl Sap {
     /// interface where SAP cannot be joined gives no streams from SAP (the engines' still
     /// come).
     pub fn start(interface: Ipv4Addr, changed: Arc<dyn Fn() + Send + Sync>) -> Sap {
-        Sap::start_with(interface, changed, Arc::new(Mutex::new(Heard::default())))
+        let heard = Heard {
+            interface: Some(interface),
+            ..Heard::default()
+        };
+        Sap::start_with(interface, changed, Arc::new(Mutex::new(heard)))
     }
 
-    /// SAP joined again on `interface`, keeping what `kept` heard: each stream stays listed
-    /// until it is announced again, or until SAP would have held it unheard ([`EXPIRY_NS`]).
+    /// SAP joined again on `interface`, keeping what `kept` heard there: each stream stays
+    /// listed until it is announced again, or until SAP would have held it unheard
+    /// ([`EXPIRY_NS`]) from the first rejoin. On another interface nothing is kept.
     pub fn rejoin(kept: Kept, interface: Ipv4Addr, changed: Arc<dyn Fn() + Send + Sync>) -> Sap {
         let hold = Duration::from_nanos(u64::try_from(EXPIRY_NS).unwrap_or(0));
-        lock(&kept.0).carry(Instant::now() + hold);
+        lock(&kept.0).carry(Instant::now() + hold, interface);
         Sap::start_with(interface, changed, kept.0)
     }
 
@@ -186,15 +223,24 @@ mod tests {
             .remove(0)
     }
 
+    const HERE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 7);
+
+    fn key(id: u64) -> SessionKey {
+        SessionKey::Sap {
+            origin: "192.0.2.10".parse().unwrap(),
+            session_id: id,
+        }
+    }
+
+    /// One stream heard on [`HERE`].
     fn heard_one(name: &str) -> (Heard, String) {
         let stream = info(name);
-        let key = SessionKey::Sap {
-            origin: "192.0.2.10".parse().unwrap(),
-            session_id: 1,
+        let mut h = Heard {
+            interface: Some(HERE),
+            ..Heard::default()
         };
-        let mut h = Heard::default();
         let k = key_of(&stream);
-        h.streams.insert(k.clone(), (key, stream));
+        h.streams.insert(k.clone(), (key(1), stream));
         (h, k)
     }
 
@@ -204,7 +250,7 @@ mod tests {
     fn what_was_heard_is_carried_until_announced_again_or_held_too_long() {
         let (mut h, k) = heard_one("Carried");
         let now = Instant::now();
-        h.carry(now + Duration::from_secs(300));
+        h.carry(now + Duration::from_secs(300), HERE);
         assert!(!h.prune(now + Duration::from_secs(299)));
         assert!(h.streams.contains_key(&k));
         assert!(h.prune(now + Duration::from_secs(301)));
@@ -216,10 +262,67 @@ mod tests {
     fn one_announced_again_is_no_longer_carried() {
         let (mut h, k) = heard_one("Again");
         let now = Instant::now();
-        h.carry(now + Duration::from_secs(300));
+        h.carry(now + Duration::from_secs(300), HERE);
         let (key, stream) = h.streams[&k].clone();
         h.found(key, stream);
         assert!(!h.prune(now + Duration::from_secs(301)));
         assert!(h.streams.contains_key(&k));
+    }
+
+    /// A rejoin after a rejoin (each foreground) keeps the first deadline: a stream not
+    /// announced again is not kept for ever by coming back to the app.
+    #[test]
+    fn carrying_again_does_not_extend_the_deadline() {
+        let (mut h, k) = heard_one("Carried twice");
+        let now = Instant::now();
+        h.carry(now + Duration::from_secs(300), HERE);
+        h.carry(now + Duration::from_secs(600), HERE);
+        h.carry(now + Duration::from_secs(900), HERE);
+        assert!(h.prune(now + Duration::from_secs(301)));
+        assert!(!h.streams.contains_key(&k));
+    }
+
+    /// What is carried is from the network it was heard on: SAP joined on another interface
+    /// keeps none of it.
+    #[test]
+    fn another_interface_keeps_nothing_carried() {
+        let (mut h, _) = heard_one("Elsewhere");
+        h.carry(
+            Instant::now() + Duration::from_secs(300),
+            Ipv4Addr::new(192, 0, 2, 99),
+        );
+        assert!(h.streams.is_empty());
+        assert!(h.carried.is_empty());
+    }
+
+    /// Carried and new together stay within what SAP's directory holds ([`MAX_SESSIONS`]):
+    /// a carried one goes first to make room for one announced now.
+    #[test]
+    fn the_carried_and_the_new_are_bounded_carried_going_first() {
+        let mut h = Heard {
+            interface: Some(HERE),
+            ..Heard::default()
+        };
+        for n in 0..MAX_SESSIONS as u64 {
+            h.found(key(n), info(&format!("Old {n}")));
+        }
+        h.carry(Instant::now() + Duration::from_secs(300), HERE);
+        assert_eq!(h.streams.len(), MAX_SESSIONS);
+        let fresh = info("Fresh");
+        let fresh_key = key_of(&fresh);
+        h.found(key(1_000_000), fresh);
+        assert_eq!(h.streams.len(), MAX_SESSIONS);
+        assert!(h.streams.contains_key(&fresh_key));
+        assert_eq!(h.carried.len(), MAX_SESSIONS - 1);
+        // Full with none carried: one more new is left out, as the directory does.
+        let mut full = Heard::default();
+        for n in 0..MAX_SESSIONS as u64 {
+            full.found(key(n), info(&format!("Now {n}")));
+        }
+        let extra = info("Extra");
+        let extra_key = key_of(&extra);
+        full.found(key(2_000_000), extra);
+        assert_eq!(full.streams.len(), MAX_SESSIONS);
+        assert!(!full.streams.contains_key(&extra_key));
     }
 }
