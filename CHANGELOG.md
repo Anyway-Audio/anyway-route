@@ -60,6 +60,9 @@ listed at its end.
 - For the releases up to 0.1.0-beta.3, `scripts/install.sh` now installs only the archives
   that were in them on 2026-12-22 (it holds their SHA-256): a mirror
   (`ANYWAY_ROUTE_RELEASES_URL`) with other files for those versions needs `--no-attestation`.
+- A release whose macOS signing secrets are missing now fails instead of going out with
+  unsigned Mac files. A fork with no Developer ID sets the repository variable
+  `MACOS_UNSIGNED_RELEASE` to `true`.
 - The apt and pacman repositories sign a package only when its attestation passes (the packages
   already released are pinned by SHA-256), and a person approves each signing.
 

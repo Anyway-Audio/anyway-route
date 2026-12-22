@@ -4,8 +4,11 @@ The release workflow (`.github/workflows/release.yml`, its job `mac-sign`) signs
 program with a Developer ID and the hardened runtime, builds the installer package
 `anyway-route-<version>-aarch64-apple-darwin.pkg`, signs it, notarizes it with Apple and
 staples the ticket to it, **when the environment `signing` has the five secrets below**.
-Without them those steps are skipped, the program keeps its ad-hoc signature, and no package
-is released (an unsigned one is built and tried on a runner only). It signs only on a `v*` tag
+With any of them missing the job fails, naming them, and nothing is released: a release does
+not go out unsigned because a secret was lost. A fork with no Developer ID sets the repository
+variable `MACOS_UNSIGNED_RELEASE` to `true` (Settings, Secrets and variables, Actions,
+Variables): then those steps are skipped, the program keeps its ad-hoc signature, and no
+package is released (an unsigned one is built and tried on a runner only). It signs only on a `v*` tag
 push or a run by hand on `main`: on pull requests and on other branches nothing is signed and
 no secret is read.
 

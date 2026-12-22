@@ -280,9 +280,10 @@ After the release is out:
   ([packaging/macos-signing.md](packaging/macos-signing.md)), on a tag the
   workflow signs the Mac program (Developer ID, hardened runtime), builds the installer
   package, notarizes and staples it, and releases it (done for `0.1.0-alpha.4`,
-  `0.1.0-alpha.5` and `0.1.0-alpha.6`); without them the Mac program has only the linker's ad-hoc signature
-  (installed by `install.sh` or Homebrew it runs; a copy downloaded with a browser is
-  stopped by Gatekeeper) and no package is released.
+  `0.1.0-alpha.5` and `0.1.0-alpha.6`); with any of them missing the signing job fails and nothing is released. (A fork with no
+  Developer ID sets the repository variable `MACOS_UNSIGNED_RELEASE` to `true`: then the Mac
+  program has only the linker's ad-hoc signature (installed by `install.sh` or Homebrew it
+  runs; a copy downloaded with a browser is stopped by Gatekeeper) and no package is released.)
 
 Not yet:
 - **Windows** is labelled not supported in the release note and the guides.

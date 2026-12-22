@@ -46,7 +46,8 @@
 # job "mac-sign" alone, under the environment `signing`, on a tag push or a run by hand on
 # main; it does not run on a pull request or another branch (the job "mac-unsigned" does). That job checks out nothing and runs
 # nothing from the repository or from a build: it is handed files (the "kit") and runs Apple's
-# tools on them. With no secrets the Mac files are unsigned and the package is not released.
+# tools on them. With a secret missing it fails, and nothing is released (but in a fork that
+# sets the variable MACOS_UNSIGNED_RELEASE: then the Mac files are unsigned, with no package).
 #
 # What a release is built with is pinned (docs/RELEASING.md, "Pinned build inputs"): the Rust
 # toolchain (RUST_TOOLCHAIN below), the macOS runner, the build containers by digest, and each
@@ -409,8 +410,9 @@ jobs:
   # `signing`, named here outright: the secrets belong there (limited there to main and v*
   # tags, with a required reviewer: a person approves each signing). On a pull request, or by
   # hand on another branch, it does not run at all, and the job "mac-unsigned" below packs the
-  # same files unsigned, with no environment and no secret. With the secrets missing this job
-  # says which, and packs unsigned too.
+  # same files unsigned, with no environment and no secret. With a secret missing this job
+  # fails, saying which, so nothing is released (a fork with no Developer ID sets the
+  # repository variable MACOS_UNSIGNED_RELEASE to `true`, and it then packs unsigned).
   #
   # One of the two is always skipped, so every job after them says for itself when it runs
   # (`!cancelled() && !failure()`: none before it failed), since a job is otherwise skipped
@@ -452,8 +454,11 @@ jobs:
       - name: macOS signing keychain
         id: mac-sign
         # Whether the secrets are there is decided here, in the shell, by their lengths (never
-        # their values): with any missing, it ends with a notice naming them and the signing
-        # steps after it skip (they need its outputs).
+        # their values). With any missing the job fails, naming them: a release never goes out
+        # with unsigned Mac files because a secret was lost or misplaced. A fork that has no
+        # Developer ID sets the repository variable MACOS_UNSIGNED_RELEASE to `true` (Settings,
+        # Secrets and variables, Actions, Variables): then it ends with a notice, the signing
+        # steps after it skip (they need its outputs), and the Mac files are packed unsigned.
         env:
           P12: ${{ secrets.MACOS_CERTIFICATES_P12 }}
           P12_PASSWORD: ${{ secrets.MACOS_CERTIFICATES_PASSWORD }}
@@ -464,6 +469,7 @@ jobs:
           # 2031-09-17), by the SHA-256 of the file, which is the certificate's fingerprint on
           # https://www.apple.com/certificateauthority/.
           DEVELOPER_ID_G2_SHA256: f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a
+          UNSIGNED_ALLOWED: ${{ vars.MACOS_UNSIGNED_RELEASE }}
         run: |
           set -euo pipefail
           missing=""
@@ -473,8 +479,12 @@ jobs:
           [ -n "$API_KEY_ID" ] || missing="$missing APPLE_API_KEY_ID"
           [ -n "$API_ISSUER_ID" ] || missing="$missing APPLE_API_ISSUER_ID"
           if [ -n "$missing" ]; then
-            echo "::notice::macOS signing skipped: empty or not set:$missing (docs/packaging/macos-signing.md)"
-            exit 0
+            if [ "$UNSIGNED_ALLOWED" = true ]; then
+              echo "::notice::macOS signing skipped (the variable MACOS_UNSIGNED_RELEASE is true): empty or not set:$missing"
+              exit 0
+            fi
+            echo "::error::macOS signing: empty or not set in the environment 'signing':$missing. Nothing is signed or released (docs/packaging/macos-signing.md). A fork with no Developer ID: set the repository variable MACOS_UNSIGNED_RELEASE to true."
+            exit 1
           fi
           # The intermediate first, before any key is on the runner: in case the .p12 does not
           # carry it (without it the identities are not valid and find-identity -v lists none).
