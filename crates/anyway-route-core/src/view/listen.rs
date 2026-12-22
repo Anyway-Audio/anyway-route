@@ -1,70 +1,170 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! Which channels of a stream a controller listens to: one channel plays in both outputs (dual
-//! mono, as Dante Controller and the routing page listen) until a second is chosen, which makes
-//! it stereo, the first left and the second right.
+//! What the phone listens to: Listen L and R are two independent mono receives. Each may take
+//! any send channel, from different streams or devices; a channel patched only to L plays only
+//! in the left ear, and an empty column is silent. The phone's listen engine receives up to two
+//! streams at once (one per distinct stream the patch names) and keeps them in step. The old
+//! rule (one stream, one channel in both ears) is retired.
 //!
-//! Every function takes any selection (one made elsewhere, or by hand) and gives a sound one:
-//! at most two channels, distinct, none 0. Whether they are channels of the stream is
-//! [`ListenSelection::valid`]'s to say; the listen map is the last check.
+//! The Listen columns are the phone's own: no other screen sees or patches them.
 
-/// The channels listened to, 1-based: none, one (dual mono) or two distinct ones (left, right).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ListenSelection {
-    pub channels: Vec<u16>,
+use super::{option_label, stream_name, FeedOption, StreamRow};
+use crate::patch::MapEntry;
+
+/// One of the phone's two ears: a Listen column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Ear {
+    Left,
+    Right,
 }
 
-impl ListenSelection {
-    /// Listening starts on one channel, in both outputs; on none for channel 0.
-    pub fn first(channel: u16) -> ListenSelection {
-        ListenSelection {
-            channels: if channel == 0 { vec![] } else { vec![channel] },
+impl Ear {
+    /// The listen engine's output it plays in: Left 1, Right 2.
+    pub fn output(self) -> u16 {
+        match self {
+            Ear::Left => 1,
+            Ear::Right => 2,
         }
     }
 
-    /// The selection made sound: channel 0 dropped, a repeat dropped, at most two.
-    fn sound(&self) -> Vec<u16> {
-        let mut out: Vec<u16> = Vec::with_capacity(2);
-        for &c in &self.channels {
-            if c != 0 && !out.contains(&c) && out.len() < 2 {
-                out.push(c);
+    /// The column's name: "L" or "R".
+    pub fn name(self) -> &'static str {
+        match self {
+            Ear::Left => "L",
+            Ear::Right => "R",
+        }
+    }
+}
+
+/// A send channel an ear plays: a stream (a [`StreamRow::id`]) and its channel, 1-based.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListenSource {
+    pub stream: String,
+    pub channel: u16,
+}
+
+/// What each ear plays; None is silent.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ListenPatch {
+    pub left: Option<ListenSource>,
+    pub right: Option<ListenSource>,
+}
+
+/// One receive the patch needs: a distinct stream and the ears it feeds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListenReceive {
+    pub stream: String,
+    pub map: Vec<MapEntry>,
+}
+
+/// A Listen column as the matrix draws it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListenColumn {
+    pub ear: Ear,
+    /// "L" or "R".
+    pub name: String,
+    /// What it plays; None is silent.
+    pub current: Option<FeedOption>,
+}
+
+impl ListenPatch {
+    pub fn get(&self, ear: Ear) -> Option<&ListenSource> {
+        match ear {
+            Ear::Left => self.left.as_ref(),
+            Ear::Right => self.right.as_ref(),
+        }
+    }
+
+    /// The patch with `ear` playing `source`; channel 0 is no source. The other ear is kept.
+    pub fn set(&self, ear: Ear, source: Option<ListenSource>) -> ListenPatch {
+        let source = source.filter(|s| s.channel != 0);
+        let mut out = self.clone();
+        match ear {
+            Ear::Left => out.left = source,
+            Ear::Right => out.right = source,
+        }
+        out
+    }
+
+    /// A tap on a crossing: `source` on `ear`, or, when the ear already plays it, silence.
+    pub fn toggle(&self, ear: Ear, source: ListenSource) -> ListenPatch {
+        if self.get(ear) == Some(&source) {
+            self.set(ear, None)
+        } else {
+            self.set(ear, Some(source))
+        }
+    }
+
+    /// Both ears silent.
+    pub fn is_empty(&self) -> bool {
+        self.left.is_none() && self.right.is_none()
+    }
+
+    /// The receives the patch needs, one per distinct stream, the left ear's stream first. A
+    /// stream on both ears is one receive mapped to both outputs.
+    pub fn receives(&self) -> Vec<ListenReceive> {
+        let mut out: Vec<ListenReceive> = Vec::with_capacity(2);
+        for ear in [Ear::Left, Ear::Right] {
+            let Some(s) = self.get(ear).filter(|s| s.channel != 0) else {
+                continue;
+            };
+            let entry = MapEntry {
+                output: ear.output(),
+                channel: s.channel,
+            };
+            match out.iter_mut().find(|r| r.stream == s.stream) {
+                Some(r) => r.map.push(entry),
+                None => out.push(ListenReceive {
+                    stream: s.stream.clone(),
+                    map: vec![entry],
+                }),
             }
         }
         out
     }
 
-    /// One channel (or none), played in both outputs.
-    pub fn is_dual_mono(&self) -> bool {
-        self.sound().len() < 2
-    }
-
-    /// `channel` on the right: stereo. With none yet it is the first; the left channel again,
-    /// or channel 0, changes nothing; a new one replaces the right.
-    pub fn add(&self, channel: u16) -> ListenSelection {
-        let now = self.sound();
-        let channels = match now.first() {
-            _ if channel == 0 => now,
-            None => vec![channel],
-            Some(&left) if left == channel => now,
-            Some(&left) => vec![left, channel],
-        };
-        ListenSelection { channels }
-    }
-
-    /// Back to the left channel alone, in both outputs.
-    pub fn remove_second(&self) -> ListenSelection {
-        match self.sound().first() {
-            Some(&left) => ListenSelection::first(left),
-            None => ListenSelection { channels: vec![] },
+    /// Whether each ear can be played, left first: its stream is known (`channels_of` gives
+    /// its channel count) and its channel is one of the stream's. The first bad ear and why.
+    pub fn check(&self, channels_of: impl Fn(&str) -> Option<u16>) -> Result<(), (Ear, String)> {
+        for ear in [Ear::Left, Ear::Right] {
+            let Some(s) = self.get(ear) else {
+                continue;
+            };
+            match channels_of(&s.stream) {
+                None => return Err((ear, "the stream is not on the network".into())),
+                Some(n) if s.channel == 0 || s.channel > n => {
+                    return Err((ear, format!("no such channel: the stream has {n}")))
+                }
+                Some(_) => {}
+            }
         }
+        Ok(())
     }
+}
 
-    /// One or two distinct channels, each a channel of a stream of `channel_count`.
-    pub fn valid(&self, channel_count: u16) -> bool {
-        let c = &self.channels;
-        (1..=2).contains(&c.len())
-            && c.iter().all(|&ch| (1..=channel_count).contains(&ch))
-            && (c.len() < 2 || c[0] != c[1])
-    }
+/// The two Listen columns, L then R, each with what it plays labelled as the routing page
+/// labels a feed. A stream no longer in `streams` is labelled by the name in its key, else by
+/// the key itself.
+pub fn columns(patch: &ListenPatch, streams: &[StreamRow]) -> Vec<ListenColumn> {
+    [Ear::Left, Ear::Right]
+        .into_iter()
+        .map(|ear| ListenColumn {
+            ear,
+            name: ear.name().to_string(),
+            current: patch.get(ear).map(|s| {
+                let name = streams
+                    .iter()
+                    .find(|r| r.id == s.stream)
+                    .map(|r| r.name.clone())
+                    .or_else(|| stream_name(&s.stream))
+                    .unwrap_or_else(|| s.stream.clone());
+                FeedOption {
+                    stream: s.stream.clone(),
+                    channel: s.channel,
+                    label: option_label(&name, s.channel),
+                }
+            }),
+        })
+        .collect()
 }
