@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! Which addresses a phone connects to, one rule for both sides: the engine lists in its
+//! pairing code only what [`listed`] passes, and the phone takes from a code, and from the
+//! devices an engine says it found, only what [`Reach::takes`] passes.
+//!
+//! A pairing code is a link any web page can open, and an engine's list of devices found is
+//! whatever was announced on its network: neither may point the phone at the internet. So:
+//!
+//! - an address of a local range ([`local`]) is always taken: private (RFC 1918), shared
+//!   (RFC 6598, as VPNs use), link-local, IPv6 unique-local;
+//! - any other address (public IPv4, global IPv6) is taken only when the phone itself has an
+//!   address on the same subnet ([`Reach::own`]): a site whose network is numbered with
+//!   public addresses, or with global IPv6 alone, still pairs, and nothing beyond the phone's
+//!   own link is ever connected to;
+//! - loopback only where it is allowed (tests);
+//! - never an unspecified or multicast address, and never a host name: a name would be
+//!   resolved through DNS, which may answer anything ([`literal`]).
+//!
+//! The engine, which cannot know the phone's subnets, lists its local-range addresses, and
+//! its other addresses only when it has no local-range one: on an ordinary network the code
+//! is not made larger by global IPv6 addresses the phone would reach the engine without.
+
+use std::net::{IpAddr, SocketAddr};
+
+/// An address of a range that is local wherever it is met: private (RFC 1918), shared
+/// (RFC 6598), link-local (IPv4 and IPv6), IPv6 unique-local, and the documentation ranges
+/// (nothing answers there; tests use them). Not loopback.
+pub fn local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v) => {
+            let [a, b, c, _] = v.octets();
+            v.is_private()
+                || v.is_link_local()
+                || (a == 100 && (64..128).contains(&b))
+                || matches!((a, b, c), (192, 0, 2) | (198, 51, 100) | (203, 0, 113))
+        }
+        IpAddr::V6(v) => {
+            let s = v.segments();
+            (s[0] & 0xfe00) == 0xfc00
+                || (s[0] & 0xffc0) == 0xfe80
+                || (s[0] == 0x2001 && s[1] == 0x0db8)
+        }
+    }
+}
+
+/// An address something could be reached at: not unspecified, multicast or loopback.
+fn unicast(ip: IpAddr) -> bool {
+    !(ip.is_unspecified() || ip.is_multicast() || ip.is_loopback())
+}
+
+/// Whether `a` and `b` are of one family and share their first `prefix` bits.
+fn same_subnet(a: IpAddr, b: IpAddr, prefix: u8) -> bool {
+    let bits = |x: &[u8], y: &[u8]| {
+        let prefix = usize::from(prefix).min(x.len() * 8);
+        let (whole, rest) = (prefix / 8, prefix % 8);
+        x[..whole] == y[..whole]
+            && (rest == 0 || (x[whole] ^ y[whole]) >> (8 - rest) == 0)
+    };
+    match (a, b) {
+        (IpAddr::V4(a), IpAddr::V4(b)) => bits(&a.octets(), &b.octets()),
+        (IpAddr::V6(a), IpAddr::V6(b)) => bits(&a.octets(), &b.octets()),
+        _ => false,
+    }
+}
+
+/// What a phone may connect to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reach {
+    /// Loopback: the phone itself (tests, whose engines listen there). Never on a phone.
+    pub loopback: bool,
+    /// The phone's own addresses, each with its prefix length: an address outside the local
+    /// ranges is taken only on one of these subnets. A prefix of 0 is passed over (it would
+    /// take every address), as is a loopback address.
+    pub own: Vec<(IpAddr, u8)>,
+}
+
+impl Reach {
+    /// Whether the phone may connect to `ip` (see the module).
+    pub fn takes(&self, ip: IpAddr) -> bool {
+        let ip = ip.to_canonical();
+        if ip.is_loopback() {
+            return self.loopback;
+        }
+        unicast(ip)
+            && (local(ip)
+                || self.own.iter().any(|(mine, prefix)| {
+                    *prefix > 0 && !mine.is_loopback() && same_subnet(ip, mine.to_canonical(), *prefix)
+                }))
+    }
+
+    /// [`literal`], when the phone may connect to it.
+    pub fn takes_literal(&self, address: &str) -> Option<SocketAddr> {
+        literal(address).filter(|a| self.takes(a.ip()))
+    }
+}
+
+/// `address` as an IP address and port written out (`a.b.c.d:port`, `[v6]:port`), with a port
+/// that is not 0. A host name is None: it is never resolved.
+pub fn literal(address: &str) -> Option<SocketAddr> {
+    address.parse::<SocketAddr>().ok().filter(|a| a.port() != 0)
+}
+
+/// Of an engine's addresses, the ones its pairing code lists, in the order given: those of a
+/// local range, but no link-local one (IPv4's is not routed and IPv6's needs the phone's own
+/// interface, which the engine cannot name); or, when it has none, its other unicast
+/// addresses, which a phone on the same subnet takes ([`Reach::takes`]).
+pub fn listed(addresses: &[IpAddr]) -> Vec<IpAddr> {
+    let link_local = |ip: &IpAddr| match ip {
+        IpAddr::V4(v) => v.is_link_local(),
+        IpAddr::V6(v) => (v.segments()[0] & 0xffc0) == 0xfe80,
+    };
+    let usable: Vec<IpAddr> = addresses
+        .iter()
+        .map(IpAddr::to_canonical)
+        .filter(|ip| unicast(*ip) && !link_local(ip))
+        .collect();
+    let of_local: Vec<IpAddr> = usable.iter().copied().filter(|ip| local(*ip)).collect();
+    if of_local.is_empty() {
+        usable
+    } else {
+        of_local
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn local_ranges_are_taken_and_the_internet_is_not() {
+        let reach = Reach::default();
+        for yes in [
+            "10.0.0.1",
+            "172.16.0.1",
+            "192.168.0.1",
+            "100.64.0.1",
+            "169.254.0.1",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:10.0.0.1",
+        ] {
+            assert!(reach.takes(ip(yes)), "{yes}");
+        }
+        for no in [
+            "8.8.8.8",
+            "100.128.0.1",
+            "172.32.0.1",
+            "2606:4700::1111",
+            "0.0.0.0",
+            "::",
+            "239.69.1.1",
+            "ff02::1",
+            "127.0.0.1",
+            "::1",
+            "::ffff:8.8.8.8",
+        ] {
+            assert!(!reach.takes(ip(no)), "{no}");
+        }
+    }
+
+    #[test]
+    fn a_public_address_is_taken_only_on_a_subnet_the_phone_is_on() {
+        // A site numbered with public IPv4, and one with global IPv6 alone.
+        let reach = Reach {
+            loopback: false,
+            own: vec![(ip("198.18.4.20"), 23), (ip("2001:500:2::20"), 64)],
+        };
+        assert!(reach.takes(ip("198.18.5.9")));
+        assert!(!reach.takes(ip("198.18.6.9")), "the next subnet");
+        assert!(reach.takes(ip("2001:500:2::9")));
+        assert!(!reach.takes(ip("2001:500:3::9")));
+        assert!(!reach.takes(ip("8.8.8.8")));
+        // A prefix of 0 (a default route read as an address) takes nothing more.
+        let all = Reach {
+            loopback: false,
+            own: vec![(ip("198.18.4.20"), 0), (ip("::"), 0)],
+        };
+        assert!(!all.takes(ip("8.8.8.8")) && !all.takes(ip("2606:4700::1111")));
+        // Nor does the phone's own loopback address make loopback taken.
+        let own_loop = Reach {
+            loopback: false,
+            own: vec![(ip("127.0.0.1"), 8)],
+        };
+        assert!(!own_loop.takes(ip("127.0.0.5")));
+        // A prefix that is not whole bytes.
+        let odd = Reach {
+            loopback: false,
+            own: vec![(ip("198.18.4.129"), 25)],
+        };
+        assert!(odd.takes(ip("198.18.4.200")) && !odd.takes(ip("198.18.4.100")));
+    }
+
+    #[test]
+    fn loopback_is_taken_only_when_allowed() {
+        let reach = Reach {
+            loopback: true,
+            own: Vec::new(),
+        };
+        assert!(reach.takes(ip("127.0.0.1")) && reach.takes(ip("::1")));
+    }
+
+    #[test]
+    fn only_an_address_written_out_is_an_address() {
+        assert_eq!(literal("192.0.2.1:65000"), "192.0.2.1:65000".parse().ok());
+        assert_eq!(literal("[fd00::1]:65000"), "[fd00::1]:65000".parse().ok());
+        for no in ["localhost:65000", "amp.local:65000", "192.0.2.1", "192.0.2.1:0", ""] {
+            assert_eq!(literal(no), None, "{no}");
+        }
+        let reach = Reach::default();
+        assert!(reach.takes_literal("192.0.2.1:65000").is_some());
+        assert!(reach.takes_literal("8.8.8.8:65000").is_none());
+        assert!(reach.takes_literal("example.com:65000").is_none());
+    }
+
+    #[test]
+    fn an_engine_lists_its_local_addresses_and_public_ones_only_when_it_has_no_other() {
+        let all = [
+            ip("2606:4700::1111"),
+            ip("192.168.1.5"),
+            ip("8.8.8.8"),
+            ip("fd00::5"),
+            ip("fe80::5"),
+            ip("169.254.3.4"),
+            ip("127.0.0.1"),
+        ];
+        assert_eq!(listed(&all), [ip("192.168.1.5"), ip("fd00::5")]);
+        // Public addressing alone: listed, for a phone on the same subnet.
+        assert_eq!(
+            listed(&[ip("198.18.4.9"), ip("2001:500:2::9"), ip("fe80::5"), ip("::1")]),
+            [ip("198.18.4.9"), ip("2001:500:2::9")]
+        );
+        assert!(listed(&[ip("127.0.0.1"), ip("fe80::5"), ip("0.0.0.0")]).is_empty());
+        // Everything an engine lists from local ranges, a phone takes with no subnet of its own.
+        for a in listed(&all) {
+            assert!(Reach::default().takes(a), "{a}");
+        }
+    }
+}

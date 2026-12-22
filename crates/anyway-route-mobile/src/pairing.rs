@@ -18,12 +18,9 @@ pub const MOST_ADDRESSES: usize = 16;
 /// The most characters of a name taken from one code: the rest is cut.
 pub const MOST_NAME: usize = 64;
 
-/// What a code may give beyond the phone's own networks.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Allow {
-    /// Loopback: the phone itself (tests, whose engines listen there). Never on a phone.
-    pub loopback: bool,
-}
+/// What the phone may connect to: the rule the engine's code is made by too
+/// (`anyway_route::core::reach`).
+pub use anyway_route::core::reach::Reach as Allow;
 
 /// What a code says.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -62,7 +59,7 @@ fn decode(s: &str) -> Option<String> {
 }
 
 /// One address as a device key: `ip:port`, `[v6]:port`, or an address alone (port 65000).
-fn address(s: &str, allow: Allow) -> Option<String> {
+fn address(s: &str, allow: &Allow) -> Option<String> {
     let a = s
         .parse::<SocketAddr>()
         .ok()
@@ -82,8 +79,7 @@ fn address(s: &str, allow: Allow) -> Option<String> {
         SocketAddr::V6(v6) => !is_link_local_v6(v6.ip()) || v6.scope_id() != 0,
         SocketAddr::V4(_) => true,
     };
-    let looped = a.ip().is_loopback() && !allow.loopback;
-    (a.port() != 0 && local(a.ip()) && scoped && !looped).then(|| a.to_string())
+    (a.port() != 0 && allow.takes(a.ip()) && scoped).then(|| a.to_string())
 }
 
 /// fe80::/10: reached only through the interface the scope id names.
@@ -91,38 +87,16 @@ fn is_link_local_v6(ip: &std::net::Ipv6Addr) -> bool {
     (ip.segments()[0] & 0xffc0) == 0xfe80
 }
 
-/// An address on the phone's own networks, the only kind a code may send it to (a link any
-/// web page can open must not point the phone at the internet): private (RFC 1918), shared
-/// (RFC 6598, as VPNs use), link-local (IPv6 only with its interface's scope id), IPv6
-/// unique-local, and the documentation ranges (nothing answers there; tests use them).
-/// Loopback only as [`Allow`] says.
-fn local(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v) => {
-            let [a, b, c, _] = v.octets();
-            v.is_private()
-                || v.is_link_local()
-                || v.is_loopback()
-                || (a == 100 && (64..128).contains(&b))
-                || matches!((a, b, c), (192, 0, 2) | (198, 51, 100) | (203, 0, 113))
-        }
-        IpAddr::V6(v) => {
-            let s = v.segments();
-            v.is_loopback()
-                || (s[0] & 0xfe00) == 0xfc00
-                || (s[0] & 0xffc0) == 0xfe80
-                || (s[0] == 0x2001 && s[1] == 0x0db8)
-        }
-    }
-}
-
-/// Reads a pairing code.
+/// Reads a pairing code, for a phone with no subnet of its own: only addresses of the local
+/// ranges are taken.
 pub fn parse(text: &str) -> Result<EngineCode, CoreError> {
-    parse_with(text, Allow::default())
+    parse_with(text, &Allow::default())
 }
 
-/// [`parse`], taking what `allow` allows too.
-pub fn parse_with(text: &str, allow: Allow) -> Result<EngineCode, CoreError> {
+/// Reads a pairing code, taking the addresses `allow` takes: those of the local ranges
+/// (private, shared, link-local, IPv6 unique-local), and a public one only on a subnet the
+/// phone itself is on. A link any web page can open must not point the phone at the internet.
+pub fn parse_with(text: &str, allow: &Allow) -> Result<EngineCode, CoreError> {
     let text = text.trim();
     let not_ours = || CoreError::refused("not an Anyway engine code");
     let (scheme, rest) = text.split_once("://").ok_or_else(not_ours)?;
@@ -250,13 +224,39 @@ mod tests {
         );
     }
 
+    // System review 2026-12-22, finding 4: on a network numbered with public addresses the
+    // engine showed a code and the phone answered "the code gives no address to connect to".
+    #[test]
+    fn a_public_address_is_taken_on_a_subnet_the_phone_is_on() {
+        let code = "anyway://engine?v=1&a=198.18.4.9:65000&a=[2001:500:2::9]:65000&a=8.8.8.8:65000";
+        let there = Allow {
+            loopback: false,
+            own: vec![
+                ("198.18.4.77".parse().unwrap(), 24),
+                ("2001:500:2::77".parse().unwrap(), 64),
+            ],
+        };
+        assert_eq!(
+            parse_with(code, &there).unwrap().addresses,
+            ["198.18.4.9:65000", "[2001:500:2::9]:65000"]
+        );
+        // A phone that is not on those subnets takes none of them.
+        assert!(parse_with(code, &Allow::default()).is_err());
+    }
+
     #[test]
     fn loopback_is_taken_only_when_allowed() {
         let code = "anyway://engine?v=1&a=127.0.0.1:65001";
         assert!(parse(code).is_err());
         assert_eq!(
-            parse_with(code, Allow { loopback: true })
-                .unwrap()
+            parse_with(
+                code,
+                &Allow {
+                    loopback: true,
+                    own: Vec::new()
+                }
+            )
+            .unwrap()
                 .addresses,
             ["127.0.0.1:65001"]
         );
