@@ -48,6 +48,3 @@ tokio = { version = "1", features = ["rt", "net", "time"] }
 # A JSON Schema validator (draft-04 to 2020-12), MIT OR Apache-2.0: every NMOS resource the
 # engine writes is checked against the AMWA schemas in tests/amwa-schemas.
 boon = "0.6.1"
-# The conformance statements in docs/conformance are made from conformance/ and the departure
-# registry (tests/conformance_statement.rs). A caret, as in Anyway Stream.
-anyway-conformance = { version = "0.1.0-beta.9", features = ["statement"] }

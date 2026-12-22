@@ -3,7 +3,7 @@
 
 # Anyway Route's facts for AMWA NMOS. docs/conformance/nmos.md is made from
 # this file and the departure registry: change this, then run
-#   UPDATE_STATEMENTS=1 cargo test -p anyway-route-core --test conformance_statement
+#   UPDATE_STATEMENTS=1 cargo test -p anyway-route-cli --test conformance_statement
 #
 # NMOS has no form for this and numbers no requirement, so the numbers are
 # ours: the document, the page and a letter. "shall" stands for its MUST.

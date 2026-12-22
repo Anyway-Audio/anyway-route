@@ -8,7 +8,7 @@
 //! as evidence is gone. To make them again:
 //!
 //! ```sh
-//! UPDATE_STATEMENTS=1 cargo test -p anyway-route-core --test conformance_statement
+//! UPDATE_STATEMENTS=1 cargo test -p anyway-route-cli --test conformance_statement
 //! ```
 
 use std::path::Path;
@@ -29,7 +29,7 @@ fn the_committed_statements_are_current() {
     if let Err(why) = job.check() {
         panic!(
             "{why}\n\nIf the change is meant, make them again: UPDATE_STATEMENTS=1 \
-             cargo test -p anyway-route-core --test conformance_statement"
+             cargo test -p anyway-route-cli --test conformance_statement"
         );
     }
 }

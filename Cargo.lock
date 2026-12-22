@@ -282,6 +282,7 @@ dependencies = [
 name = "anyway-route-cli"
 version = "0.1.0-beta.3"
 dependencies = [
+ "anyway-conformance",
  "anyway-control-discovery",
  "anyway-control-net",
  "anyway-dns",
@@ -303,7 +304,6 @@ dependencies = [
 name = "anyway-route-core"
 version = "0.1.0-beta.3"
 dependencies = [
- "anyway-conformance",
  "anyway-control-client",
  "anyway-control-device",
  "anyway-control-face",
