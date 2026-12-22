@@ -131,7 +131,7 @@ repository, and its private half is only in the repository's secret.
 
 ## The signing key (the owner, once)
 
-A key of its own, not the apt one: the apt key's private half is only in the apt repository's
+A key of its own, not the apt one: the apt key's private half is in the apt repository's
 secret, which another repository cannot read, and a key per repository keeps a loss of one
 from touching the other. OpenPGP, Ed25519, no passphrase (CI uses it unattended), **no expiry**
 (users import it once into pacman's keyring; a renewed expiry would never reach them, and every
@@ -149,6 +149,14 @@ a temporary keyring that is deleted afterwards:
     # A revocation certificate, kept offline (a password manager), for if the key is lost:
     cp "$GNUPGHOME"/openpgp-revocs.d/*.rev ~/anyway-pacman-key-revocation.rev
     rm -rf "$GNUPGHOME"; unset GNUPGHOME
+
+An offline copy of the private key exists, with the owner (stated 2026-12-22); nobody else
+holds one. The secret is an **environment secret** of the environment `signing` in
+Anyway-Audio/pacman, not a repository secret. Before the key is stored anywhere, check that
+it is this one, with a line that prints only the fingerprint and imports nothing:
+
+    gpg --show-keys --with-colons <the private key file> | awk -F: '/^fpr/ { print $10; exit }'   # 0A395FE1B1EBF7369B29B554270D388DF6327D59
+    gh secret set PACMAN_SIGNING_KEY --env signing -R Anyway-Audio/pacman < <the private key file>
 
 ## Making the repository (the owner, once)
 

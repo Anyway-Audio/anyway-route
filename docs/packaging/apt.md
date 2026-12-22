@@ -122,8 +122,8 @@ working after that, so sources files already written do not break.
 
 ## The signing key (the owner, once)
 
-An OpenPGP key that signs only this repository: Ed25519, no passphrase (it lives only in the
-repository's encrypted secret, where CI must use it unattended), and **no expiry**: users
+An OpenPGP key that signs only this repository: Ed25519, no passphrase (CI must use it
+unattended, from the encrypted secret), and **no expiry**: users
 fetch the public key once into `/etc/apt/keyrings`, so a renewed expiry would never reach
 them, and every `apt update` would fail on the day it ran out. If the key is ever lost or
 exposed: revoke it (the revocation certificate), make a new one, and tell users to fetch the
@@ -153,6 +153,14 @@ job, and nothing it signs was made by another job.
 Not done by this project's agents: no private key of the repository has been made or kept
 on any machine. The tests below made throwaway keys inside containers and CI jobs, deleted
 with them.
+
+An offline copy of the private key exists, with the owner (stated 2026-12-22); nobody else
+holds one. The secret is an **environment secret** of the environment `signing` in
+Anyway-Audio/apt, not a repository secret. Before the key is stored anywhere, check that
+it is this one, with a line that prints only the fingerprint and imports nothing:
+
+    gpg --show-keys --with-colons <the private key file> | awk -F: '/^fpr/ { print $10; exit }'   # E013795F7B526971474AF4A693A2C6F3F159C694
+    gh secret set APT_SIGNING_KEY --env signing -R Anyway-Audio/apt < <the private key file>
 
 ## Tested
 
