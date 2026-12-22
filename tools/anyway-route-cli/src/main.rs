@@ -40,6 +40,7 @@ mod dante;
 mod dnssd;
 #[cfg(target_os = "linux")]
 mod firewall;
+mod heads;
 mod interface;
 mod metrics;
 mod nmos;

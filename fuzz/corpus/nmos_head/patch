@@ -1,0 +1,5 @@
+PATCH /x-nmos/connection/v1.1/single/receivers/00000000-0000-4000-8000-000000000001/staged HTTP/1.1
+Host: engine.local:8090
+Content-Type: application/json
+Content-Length: 42
+Origin: http://registry.example.com
