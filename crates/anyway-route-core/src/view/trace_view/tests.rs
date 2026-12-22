@@ -385,3 +385,64 @@ fn from_an_input_each_send_channel_it_feeds_is_a_numbered_section() {
         ]
     );
 }
+
+#[test]
+fn one_device_sending_two_streams_of_a_name_is_traced_on_the_one_played() {
+    let mut s = with(
+        engine("s", "Stagebox A"),
+        vec![
+            send(1, "Stagebox A", &[1, 2]),
+            send(2, "Stagebox A", &[1, 2]),
+        ],
+    );
+    s.send_states = vec![
+        send_state(1, 1, "Stagebox A", "239.0.0.1:5004"),
+        send_state(2, 1, "Stagebox A", "239.0.0.2:5004"),
+    ];
+    let mut c = playing_on(
+        engine("c", "Console"),
+        2,
+        "Stagebox A",
+        vec![crate::view::to_output(1, 1)],
+        3,
+    );
+    // Its description names the second stream.
+    c.endpoints.as_mut().unwrap()[0].adaptation_data = b"anyway-route-stream 1\nname: Stagebox A\n\nv=0\r\nc=IN IP4 239.0.0.2/32\r\nm=audio 5004 RTP/AVP 97\r\n".to_vec();
+    let (m, ds) = drawn(vec![s, c]);
+    let played: Vec<&String> = m
+        .routes
+        .iter()
+        .filter(|(_, c)| !c.is_empty())
+        .map(|(r, _)| r)
+        .collect();
+    assert_eq!(played.len(), 1);
+    assert!(
+        played[0].contains("239.0.0.2:5004"),
+        "the second stream is the one played"
+    );
+    let v = trace_view(
+        &m,
+        &ds,
+        &TraceFrom::Receive {
+            device: "c".into(),
+            output: 1,
+        },
+        &TraceViewOptions::default(),
+    );
+    assert_eq!(v.rows, [played[0].clone()]);
+    let send = v.sections[0]
+        .steps
+        .iter()
+        .find(|s| s.kind == "Send")
+        .unwrap();
+    assert_eq!(
+        send.what[0].opens,
+        Some(Target::Value {
+            of: ValueOf::Send {
+                name: "Stagebox A".into(),
+                destination: "239.0.0.2:5004".into(),
+                channel: 1
+            }
+        })
+    );
+}
