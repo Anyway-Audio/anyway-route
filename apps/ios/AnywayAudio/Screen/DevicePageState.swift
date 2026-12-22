@@ -31,7 +31,16 @@ final class DevicePageState {
         self.id = id
     }
 
-    var page: DevicePage? { model.whole.devicePage(id) }
+    /// The page as the core drew it at the model's last refresh: decoded once a refresh, however
+    /// often the view reads it.
+    var page: DevicePage? {
+        let generation = model.generation
+        if let kept, kept.generation == generation { return kept.page }
+        let page = model.whole.devicePage(id)
+        kept = (generation, page)
+        return page
+    }
+    @ObservationIgnored private var kept: (generation: Int, page: DevicePage?)?
 
     /// Unlocked, and the engine lets this person rename and place it.
     var editable: Bool { model.mode == .unlocked && page?.canAdminister == true }

@@ -20,8 +20,17 @@ private struct TestData: ScreenData {
     var gone: Set<String> = []
     var traces = Count()
     var noTraces = false
+    /// What letting go of any crossing would do, in place of the sample's.
+    var then: String?
+    /// How many times the matrix, the alerts (once a refresh) and a device page were read.
+    var matrices = Count()
+    var alertReads = Count()
+    var pages = Count()
 
-    func matrix() -> Matrix? { base.matrix() }
+    func matrix() -> Matrix? {
+        matrices.add()
+        return base.matrix()
+    }
     func rows(folds: Set<String>) -> [DrawnRow] {
         base.rows(folds: folds).filter {
             if case .channel(let key, _, _) = $0 { !gone.contains(key) } else { true }
@@ -29,7 +38,9 @@ private struct TestData: ScreenData {
     }
     func columns(folds: Set<String>) -> [DrawnColumn] { base.columns(folds: folds) }
     func summary(rows: [String], cols: [String]) -> Summary { base.summary(rows: rows, cols: cols) }
-    func focus(_ device: String) -> ScreenData { TestData(base: base.focus(device), gone: gone, traces: traces) }
+    func focus(_ device: String) -> ScreenData {
+        TestData(base: base.focus(device), gone: gone, traces: traces, then: then)
+    }
     func trace(_ from: TraceFrom) -> TraceView? {
         traces.add()
         return noTraces ? nil : base.trace(from)
@@ -40,10 +51,18 @@ private struct TestData: ScreenData {
         return base.tap(mode, target)
     }
     func crossing(_ mode: Mode, row: String, col: String) -> Crossing? {
-        gone.contains(row) ? nil : base.crossing(mode, row: row, col: col)
+        guard !gone.contains(row), let c = base.crossing(mode, row: row, col: col) else { return nil }
+        guard let then else { return c }
+        return Crossing(from: c.from, to: c.to, state: c.state, then: then, label: c.label, short: c.short)
     }
-    func alerts() -> [AlertItem] { base.alerts() }
-    func devicePage(_ id: String) -> DevicePage? { base.devicePage(id) }
+    func alerts() -> [AlertItem] {
+        alertReads.add()
+        return base.alerts()
+    }
+    func devicePage(_ id: String) -> DevicePage? {
+        pages.add()
+        return base.devicePage(id)
+    }
     func suggest(except: String, typed: String) -> [Suggestion] { base.suggest(except: except, typed: typed) }
     func question(except: String, typed: String) -> Question? { base.question(except: except, typed: typed) }
 }
@@ -556,6 +575,48 @@ struct ScreenModelTests {
         #expect(f.acts.isEmpty && f.model.lastProblem == nil)
     }
 
+    @Test func aHeldCalloutIsReadAgainOnEveryChange() async {
+        let f = Fixture()
+        f.model.toggleLock()
+        let (row, col) = (f.row(8), f.lobby)
+        f.model.press(row: row, col: col)
+        #expect(f.model.callout != nil && f.model.callout?.crossing.then != "Something else")
+        // What letting go will do changed while the finger is held: the callout says so.
+        f.core.screenData = TestData(then: "Something else")
+        await until { f.model.callout?.crossing.then == "Something else" }
+        #expect(f.model.callout?.crossing.then == "Something else")
+        #expect(f.model.callout?.row == row && f.model.callout?.col == col)
+        // The crossing went: the callout closes, and letting go does nothing.
+        f.core.screenData = TestData(gone: [row])
+        await until { f.model.callout == nil }
+        #expect(f.model.callout == nil)
+        f.model.letGo()
+        await f.idle()
+        #expect(f.acts.isEmpty)
+    }
+
+    /// Every engine read is a change: those that come together are one refresh.
+    @Test func manyChangesInARowAreOneRefresh() async {
+        let f = Fixture()
+        let data = TestData()
+        f.core.screenData = data
+        for _ in 0..<49 { f.changes.coreChanged() }
+        await until { data.alertReads.value > 0 }
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(data.alertReads.value == 1)
+    }
+
+    /// The whole matrix is decoded once a refresh, focused or not.
+    @Test func theMatrixIsReadOnceARefresh() async {
+        let f = Fixture()
+        f.model.setFocus("lobby")
+        #expect(f.model.focus == "lobby")
+        let data = TestData()
+        f.core.screenData = data
+        await until { data.alertReads.value > 0 }
+        #expect(data.matrices.value == 1)
+    }
+
     @Test func aTraceIsDrawnAgainOnEveryChange() async {
         let f = Fixture()
         f.model.tap(row: f.row(8), col: f.left)
@@ -594,6 +655,28 @@ struct ScreenModelTests {
     private func laptop(_ f: Fixture) -> DevicePageState {
         if f.model.mode == .locked { f.model.toggleLock() }
         return DevicePageState(model: f.model, id: "l")
+    }
+
+    /// The page is read from the core once a change, however often the view asks.
+    @Test func theDevicePageIsReadOnceAChange() async {
+        let f = Fixture()
+        let data = TestData()
+        f.core.screenData = data
+        await until { data.alertReads.value > 0 }
+        let page = laptop(f)
+        for _ in 0..<5 {
+            _ = page.page
+            _ = page.editable
+            _ = page.text(.name)
+        }
+        #expect(page.page?.name == "Laptop")
+        #expect(data.pages.value == 1)
+        let next = TestData()
+        f.core.screenData = next
+        await until { next.alertReads.value > 0 }
+        _ = page.page
+        _ = page.text(.location)
+        #expect(next.pages.value == 1)
     }
 
     @Test func aNearDuplicateIsAskedBeforeSaving() async {
@@ -756,4 +839,19 @@ struct ScreenModelTests {
         #expect(content.deviceRuns.compactMap(\.page).sorted() == ["amp", "c", "l", "lobby", "s"])
         for page in rows { #expect(f.model.whole.devicePage(page) != nil) }
     }
+}
+
+/// Notices that come before the main actor has handled the first are one; one after it is
+/// handled again.
+@Test @MainActor func coreChangesThatComeTogetherAreOne() async {
+    let changes = CoreChanges()
+    let told = Count()
+    changes.add { told.add() }
+    for _ in 0..<50 { changes.coreChanged() }
+    await until { told.value > 0 }
+    try? await Task.sleep(for: .milliseconds(100))
+    #expect(told.value == 1)
+    changes.coreChanged()
+    await until { told.value > 1 }
+    #expect(told.value == 2)
 }

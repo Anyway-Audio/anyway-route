@@ -11,7 +11,8 @@ struct MatrixGrid: View {
     var body: some View {
         // The names are looked up here, once a change of the core's or a fold; a scroll reads
         // only the view below.
-        GridScroller(model: model, content: GridContent(rows: model.rows, columns: model.columns, data: model.data))
+        GridScroller(model: model, content: GridContent(rows: model.rows, columns: model.columns,
+                                                        matrix: model.matrix, summary: model.data.summary))
     }
 
     /// One channel crossing for the accessibility tree.

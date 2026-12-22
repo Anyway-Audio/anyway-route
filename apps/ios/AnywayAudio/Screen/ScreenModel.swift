@@ -53,6 +53,11 @@ final class ScreenModel {
     private(set) var whole: ScreenData
     /// What the matrix draws: `whole`, narrowed to `focus`.
     private(set) var data: ScreenData
+    /// `whole`'s matrix and `data`'s, each decoded once a refresh.
+    private var wholeMatrix: Matrix?
+    private(set) var matrix: Matrix?
+    /// Counts the refreshes: what is read from `whole` is kept until the next.
+    private(set) var generation = 0
     private(set) var rows: [DrawnRow] = []
     private(set) var columns: [DrawnColumn] = []
     private(set) var trace: TraceView?
@@ -85,12 +90,18 @@ final class ScreenModel {
     /// Reads the core again.
     private func refresh() {
         whole = core.screen()
+        wholeMatrix = whole.matrix()
+        generation += 1
         narrow()
+        // A callout held says what letting go does now; gone with its crossing.
+        if let held = callout {
+            callout = data.crossing(mode, row: held.row, col: held.col).map { (held.row, held.col, $0) }
+        }
         trace = traced.flatMap { whole.trace($0) }
         // What was traced is gone: no empty sheet.
         if traced != nil, trace == nil { closeTrace() }
         drawTree()
-        hereDevices = Self.devices(whole)
+        hereDevices = Self.devices(wholeMatrix)
         alerts = whole.alerts()
         link = core.linkWord()
         listenNote = core.listenNote()
@@ -98,8 +109,14 @@ final class ScreenModel {
 
     /// The matrix from `whole`, the focus and the folds.
     private func narrow() {
-        focus = wantedFocus.flatMap { Self.has(whole, $0) ? $0 : nil }
-        data = focus.map { whole.focus($0) } ?? whole
+        focus = wantedFocus.flatMap { Self.has(wholeMatrix, $0) ? $0 : nil }
+        if let focus {
+            data = whole.focus(focus)
+            matrix = data.matrix()
+        } else {
+            data = whole
+            matrix = wholeMatrix
+        }
         draw()
     }
 
@@ -114,13 +131,13 @@ final class ScreenModel {
     /// that is not there is not asked for.
     private func drawTree() {
         var options = treeOptions
-        options.fromHere = options.fromHere.flatMap { Self.has(whole, $0) ? $0 : nil }
+        options.fromHere = options.fromHere.flatMap { Self.has(wholeMatrix, $0) ? $0 : nil }
         options.folds = options.fromHere == nil ? folds : []
         tree = whole.tree(options)
     }
 
-    private static func devices(_ data: ScreenData) -> [(key: String, name: String)] {
-        guard let m = data.matrix() else { return [] }
+    private static func devices(_ matrix: Matrix?) -> [(key: String, name: String)] {
+        guard let m = matrix else { return [] }
         let sends = m.sends.flatMap(\.devices).map { (key: $0.key, name: $0.name) }
         let receives = m.receives.flatMap(\.devices)
             .filter { !$0.blocks.contains { $0.kind == .listen } }
@@ -129,8 +146,8 @@ final class ScreenModel {
         return (sends + receives).filter { seen.insert($0.key).inserted }
     }
 
-    private static func has(_ data: ScreenData, _ device: String) -> Bool {
-        guard let m = data.matrix() else { return false }
+    private static func has(_ matrix: Matrix?, _ device: String) -> Bool {
+        guard let m = matrix else { return false }
         return m.sends.contains { $0.devices.contains { $0.key == device } }
             || m.receives.contains { $0.devices.contains { $0.key == device } }
     }
@@ -244,7 +261,7 @@ final class ScreenModel {
     /// The trace of the send channel on matrix row `row`: for a "Sends" line "from here", the
     /// one line of the tree the core gives no trace target.
     func openSend(row: String) {
-        let channel = whole.matrix()?.sends.lazy.flatMap(\.devices).flatMap(\.groups).flatMap(\.channels)
+        let channel = wholeMatrix?.sends.lazy.flatMap(\.devices).flatMap(\.groups).flatMap(\.channels)
             .first { $0.key == row }
         if let channel {
             act(.value(of: .send(name: channel.name, destination: channel.destination, channel: channel.n)))
