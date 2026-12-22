@@ -144,6 +144,10 @@ pub struct Snapshot {
     pub leader_changes: u64,
     /// What the PTP clock received; None while no clock runs.
     pub ptp: Option<crate::network::PtpCounts>,
+    /// The Sync rate from the master followed against the rate it states.
+    pub sync_ratio: Option<f64>,
+    /// The steps the step guard holds, by PTP domain.
+    pub steps_held: Vec<(u8, i64)>,
     pub subscriptions: Vec<SubscriptionSnapshot>,
     pub sends: Vec<SendSnapshot>,
     /// Alerts raised now and since the start, in the order of [`AlertKind::ALL`].
@@ -226,6 +230,8 @@ pub fn snapshot(core: &Core, options: Options) -> Snapshot {
         leader: clock.leader.clone().filter(|_| names),
         leader_changes: health.clock_summary().leader_changes,
         ptp: core.ptp_counts().copied(),
+        sync_ratio: health.sync_ratio(),
+        steps_held: core.steps_held().to_vec(),
         subscriptions,
         sends,
         healthy: !health.alerts().iter().any(|a| a.level() == Level::Fail),
@@ -357,6 +363,109 @@ pub fn format(snap: &Snapshot) -> String {
                 "anyway_route_ptp_refused_total",
                 &format!("why=\"{why}\""),
                 n,
+            );
+        }
+        o.family(
+            "anyway_route_ptp_delay_reqs_sent_total",
+            "counter",
+            "Delay_Reqs the clock sent to the masters it followed, since it started.",
+        );
+        o.sample(
+            "anyway_route_ptp_delay_reqs_sent_total",
+            "",
+            p.delay_reqs_sent,
+        );
+        o.family(
+            "anyway_route_ptp_delay_resps_missing_total",
+            "counter",
+            "Of those, the ones that got no Delay_Resp within 1 s, since the clock started (ER 1009 5.6).",
+        );
+        o.sample(
+            "anyway_route_ptp_delay_resps_missing_total",
+            "",
+            p.delay_resps_missing,
+        );
+        o.family(
+            "anyway_route_ptp_master_messages_total",
+            "counter",
+            "Syncs and Announces from the port of the master followed, before any check, since the clock started (ER 1009 5.4, 5.5).",
+        );
+        for (t, n) in [("sync", p.master_syncs), ("announce", p.master_announces)] {
+            o.sample(
+                "anyway_route_ptp_master_messages_total",
+                &format!("type=\"{t}\""),
+                n,
+            );
+        }
+        // Only an interval of -7..=4: 127 is none stated, anything else is suspect.
+        let in_range = |log: Option<i8>| log.filter(|l| (-7..=4).contains(l));
+        let intervals = [
+            ("sync", in_range(p.master_sync_log_interval)),
+            ("announce", in_range(p.master_announce_log_interval)),
+        ];
+        if intervals.iter().any(|(_, log)| log.is_some()) {
+            o.family(
+                "anyway_route_ptp_master_interval_seconds",
+                "gauge",
+                "The interval the master followed states for its Syncs and its Announces.",
+            );
+            for (t, log) in intervals {
+                if let Some(log) = log {
+                    o.sample(
+                        "anyway_route_ptp_master_interval_seconds",
+                        &format!("type=\"{t}\""),
+                        2f64.powi(i32::from(log)),
+                    );
+                }
+            }
+        }
+        if let Some(ratio) = snap.sync_ratio {
+            o.family(
+                "anyway_route_ptp_master_sync_rate_ratio",
+                "gauge",
+                "Syncs from the master followed over the last 10 s against the rate it states (1 as stated; over 1.5 raises ptp_excess_traffic).",
+            );
+            o.sample("anyway_route_ptp_master_sync_rate_ratio", "", ratio);
+        }
+        o.family(
+            "anyway_route_ptp_management_received_total",
+            "counter",
+            "PTP management messages heard (not the clock's own), since it started (ER 1009 5.8, 5.9).",
+        );
+        o.sample(
+            "anyway_route_ptp_management_received_total",
+            "",
+            p.management_received,
+        );
+        o.family(
+            "anyway_route_ptp_management_total",
+            "counter",
+            "PTP management messages by how they were taken, since the clock started.",
+        );
+        for (outcome, n) in [
+            ("answered", p.management_answered),
+            ("not_supported", p.management_not_supported),
+            ("ignored", p.management_ignored),
+            ("rate_limited", p.management_rate_limited),
+        ] {
+            o.sample(
+                "anyway_route_ptp_management_total",
+                &format!("outcome=\"{outcome}\""),
+                n,
+            );
+        }
+    }
+    if !snap.steps_held.is_empty() {
+        o.family(
+            "anyway_route_ptp_step_held_seconds",
+            "gauge",
+            "The step of the leader's time the step guard (--ptp-max-step) holds, new minus old, by PTP domain; only while one is held.",
+        );
+        for (domain, by_ns) in &snap.steps_held {
+            o.sample(
+                "anyway_route_ptp_step_held_seconds",
+                &format!("domain=\"{domain}\""),
+                *by_ns as f64 / 1e9,
             );
         }
     }

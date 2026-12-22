@@ -247,7 +247,10 @@ required reviewers and deployment branches limited to `main`: those rules
 are what stop a branch from publishing.
 
 `.github/workflows/publish.yml` is started by hand
-(`workflow_dispatch`) with a list `name@version`, in publish order, a
+(`workflow_dispatch`, on `main`) with `tag=v<version>` (the signed release
+tag; both jobs check out that tag's code, not main's head, and refuse a tag
+that is not annotated or not on main's history, or a version in the list that
+differs from the tag's), a list `name@version`, in publish order, a
 `dry_run` flag (default true) and the confirmation that the trusted
 publishers are in place. Its `check` job needs no token. From the second
 release on, publish through it. The owner added the three trusted publishers on
