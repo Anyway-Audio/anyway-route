@@ -112,8 +112,9 @@ final class DevicePageState {
     /// near-duplicate question is open is not saved (the person has not answered): it is kept,
     /// and asked again when the page opens.
     func leave() {
-        if question != nil, let typed = draft(.location) { model.unsavedLocation[id] = typed }
+        // Submitted first, as the focus leaving does: what is typed may only now be asked about.
         for field in Array(drafts.keys) { submit(field) }
+        if asked != nil, let typed = draft(.location) { model.unsavedLocation[id] = typed }
     }
 
     /// The locations offered for what is being typed; none while the question is open.
