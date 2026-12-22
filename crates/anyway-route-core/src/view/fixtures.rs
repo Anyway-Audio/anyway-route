@@ -641,7 +641,13 @@ pub(crate) fn mockup_system() -> (crate::view::matrix::Matrix, Vec<Device>) {
         3,
     );
     amp.alerts = vec![AlertEntry {
+        seq: 5,
         level: 1,
+        endpoint: 2,
+        since: anyway_control_face::wire::WireTime {
+            seconds: 1_766_349_666,
+            ..Default::default()
+        },
         text: "Console mix: no sound arriving".into(),
         ..Default::default()
     }];

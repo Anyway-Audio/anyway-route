@@ -9,9 +9,11 @@
 
 use anyway_control_device::model::{OcaMediaStreamEndpoint, OcaPortID, OcaStatus};
 use anyway_route_core::view::matrix::MatrixOptions;
+use anyway_route_core::view::trace_view::TraceViewOptions;
 use anyway_route_core::view::tree::TreeOptions;
 use anyway_route_core::view::{
-    self, fold, location, lock, matrix, status, trace, tree, AdaptationKind, Call, Device, Plan,
+    self, fold, location, lock, matrix, status, trace, trace_view, tree, AdaptationKind, Call,
+    Device, Plan,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -706,6 +708,10 @@ peer::members!(strict TreeOptions {
     },
 });
 
+peer::members!(strict TraceViewOptions {
+    "phone" => phone: peer::boolean,
+});
+
 /// "locked" or "unlocked".
 pub(crate) fn mode_of(mode: &str) -> Result<lock::Mode, String> {
     match mode {
@@ -774,6 +780,15 @@ impl RouteView {
         })
     }
 
+    pub(crate) fn trace_view_json(&self, from: &str, options: &str) -> String {
+        self.on(|m| {
+            let from = crate::input::trace_from(from)?;
+            let o = peer::read_with(options, peer::record::<TraceViewOptions>)?;
+            serde_json::to_value(trace_view::trace_view(m, &self.devices, &from, &o))
+                .map_err(|e| e.to_string())
+        })
+    }
+
     pub(crate) fn tree_json(&self, options: &str) -> String {
         self.on(|m| {
             let o = peer::read_with(options, peer::record::<TreeOptions>)?;
@@ -838,6 +853,12 @@ impl RouteView {
 
     pub fn trace(&self, from: &str) -> String {
         self.trace_json(from)
+    }
+
+    /// The trace in the words the screens draw; `options`: `{"phone": bool}`.
+    #[wasm_bindgen(js_name = traceView)]
+    pub fn trace_view(&self, from: &str, options: &str) -> String {
+        self.trace_view_json(from, options)
     }
 
     pub fn tree(&self, options: &str) -> String {

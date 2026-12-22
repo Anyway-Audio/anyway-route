@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+use super::*;
+use crate::view::fixtures::*;
+use crate::view::lock::{Target, ValueOf};
+use crate::view::status::StatusKind;
+
+fn words(s: &[Said]) -> String {
+    s.iter().map(|x| x.words.as_str()).collect()
+}
+
+fn from_amp() -> TraceView {
+    let (m, ds) = mockup_system();
+    trace_view(
+        &m,
+        &ds,
+        &TraceFrom::Receive {
+            device: "amp".into(),
+            output: 1,
+        },
+        &TraceViewOptions::default(),
+    )
+}
+
+#[test]
+fn from_a_receive_it_starts_ends_and_says_what_else_the_send_feeds() {
+    let v = from_amp();
+    assert_eq!(v.what, "Console mix 1 → Amp rack Main L");
+    assert_eq!(
+        v.sub,
+        "House / Amp rack, upstream to where the sound starts"
+    );
+    assert_eq!(
+        v.sections
+            .iter()
+            .map(|s| s.heading.as_str())
+            .collect::<Vec<_>>(),
+        ["Starts", "Ends", "Also from Console mix 1"]
+    );
+    let rx = &v.sections[1].steps[0];
+    assert_eq!(
+        (rx.kind.as_str(), words(&rx.what).as_str()),
+        ("Receive", "Amp rack · Console mix 1-2")
+    );
+    assert!(rx.lines[0].problem && rx.lines[0].mark == Some(StatusKind::NoSound));
+    assert_eq!(
+        words(&v.sections[1].steps[1].lines[0].parts),
+        "after a problem"
+    );
+    assert_eq!(words(&v.tools), "Open Amp rackAlert");
+}
+
+#[test]
+fn the_receive_says_since_when_and_what_else_its_device_receives() {
+    let v = from_amp();
+    let rx = &v.sections[1].steps[0];
+    let lines: Vec<String> = rx.lines.iter().map(|l| words(&l.parts)).collect();
+    assert_eq!(
+        lines[1].split(" · since ").next(),
+        Some("0 received in 2 s")
+    );
+    assert_eq!(lines[2], "clock Follower");
+    assert_eq!(lines[3], "its other receive, Laptop play: Playing");
+    let since = rx.lines[1].parts.last().expect("a time");
+    assert!(since.at_ms.is_some());
+    assert!(matches!(
+        since.opens,
+        Some(Target::Value {
+            of: ValueOf::Alert { .. }
+        })
+    ));
+    assert_eq!(
+        v.tools[1].opens, since.opens,
+        "the Alert tool and the time open the same alert"
+    );
+    let also = &v.sections[2].steps;
+    assert_eq!(also.len(), 2);
+    assert_eq!(words(&also[0].what), "Laptop");
+    assert_eq!(also[0].kind, "Receive");
+    assert_eq!(words(&also[0].lines[0].parts), "Playing");
+}
+
+#[test]
+fn from_a_send_each_receive_is_a_numbered_section() {
+    let (m, ds) = mockup_system();
+    let v = trace_view(
+        &m,
+        &ds,
+        &TraceFrom::Send {
+            name: "Console mix".into(),
+            destination: dest_of(&ds, "c"),
+            channel: 1,
+        },
+        &TraceViewOptions::default(),
+    );
+    assert_eq!(v.what, "Console mix · 1 Main L");
+    assert_eq!(
+        v.sub,
+        "FOH Booth / Rack B / Console, downstream: 3 receives"
+    );
+    // The sections follow the trace's own line order (the matrix's columns: FOH Booth, House).
+    assert_eq!(v.sections[0].heading, "Starts");
+    assert_eq!(v.sections[1].heading, "1 · FOH Booth / Laptop");
+    assert_eq!(v.sections[2].heading, "2 · House / Amp rack");
+    assert_eq!(v.sections[3].heading, "3 · House / Lobby speaker");
+    // The trace is from this send: its name is not a link.
+    assert_eq!(v.sections[0].steps[1].what[0].opens, None);
+}
+
+#[test]
+fn a_value_opens_what_it_comes_from() {
+    let v = from_amp();
+    let send = &v.sections[0].steps[1];
+    let clock = send.lines[0]
+        .parts
+        .iter()
+        .find(|p| p.words == "Follower")
+        .expect("clock");
+    assert_eq!(
+        clock.opens,
+        Some(Target::Value {
+            of: ValueOf::Clock { device: "c".into() }
+        })
+    );
+    assert_eq!(words(&send.lines[0].parts), "sending · clock Follower");
+    assert_eq!(
+        send.what[0].opens,
+        Some(Target::Value {
+            of: ValueOf::Send {
+                name: "Console mix".into(),
+                destination: "239.0.0.2:5004".into(),
+                channel: 1
+            }
+        })
+    );
+    let input = &v.sections[0].steps[0];
+    assert_eq!(
+        (input.kind.as_str(), words(&input.what).as_str()),
+        ("Jack", "Console in 1 · Main L")
+    );
+    assert_eq!(words(&input.lines[0].parts), "level —");
+    assert_eq!(
+        input.what[0].opens,
+        Some(Target::DeviceName { device: "c".into() })
+    );
+    let rx = &v.sections[1].steps[0];
+    assert_eq!(
+        rx.lines[0].parts[0].opens,
+        Some(Target::Value {
+            of: ValueOf::Receive {
+                device: "amp".into(),
+                output: 1
+            }
+        })
+    );
+    assert!(v.sections[1].steps[1].dest);
+}
+
+#[test]
+fn on_the_phone_the_first_step_says_where_and_there_is_no_title() {
+    let (m, ds) = mockup_system();
+    let v = trace_view(
+        &m,
+        &ds,
+        &TraceFrom::Send {
+            name: "Stage 1-8".into(),
+            destination: dest_of(&ds, "s"),
+            channel: 8,
+        },
+        &TraceViewOptions { phone: true },
+    );
+    assert_eq!((v.what.as_str(), v.sub.as_str()), ("", ""));
+    assert_eq!(v.sections.len(), 1);
+    assert_eq!(v.sections[0].heading, "");
+    assert_eq!(
+        words(&v.sections[0].steps[0].lines[0].parts),
+        "Stage · level —"
+    );
+}
+
+#[test]
+fn a_send_nothing_receives_is_a_start_and_a_note() {
+    let (m, ds) = mockup_system();
+    let v = trace_view(
+        &m,
+        &ds,
+        &TraceFrom::Send {
+            name: "Gone".into(),
+            destination: "239.0.0.9:5004".into(),
+            channel: 2,
+        },
+        &TraceViewOptions::default(),
+    );
+    assert_eq!(v.sections.len(), 1);
+    assert_eq!(v.sections[0].heading, "Starts");
+    assert_eq!(v.note, "not received anywhere");
+    assert_eq!(
+        (v.what.as_str(), v.sub.as_str()),
+        ("Gone · 2", "downstream: 0 receives")
+    );
+}
+
+#[test]
+fn a_listen_step_is_a_phone_destination() {
+    let playing = crate::view::status::Status {
+        kind: StatusKind::Playing,
+        words: "Playing".into(),
+        reason: String::new(),
+        heard_ms: None,
+    };
+    let s = listen_step(crate::view::listen::Ear::Left, &playing);
+    assert_eq!(
+        (s.kind.as_str(), words(&s.what).as_str()),
+        ("Listen", "Left · this phone")
+    );
+    assert!(s.dest);
+    assert_eq!(words(&s.lines[0].parts), "playing · packet-timed");
+}

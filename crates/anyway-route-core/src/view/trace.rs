@@ -84,6 +84,8 @@ pub struct Step {
     pub device: String,
     pub device_name: String,
     pub label: String,
+    /// An input step's input and an output step's (or a receive's) output, 1-based; else 0.
+    pub index: u16,
     /// The kind of the device's channels (an engine's, when read).
     pub channel_kind: Option<ChannelKind>,
     pub words: String,
@@ -240,6 +242,7 @@ pub(super) fn input_step(devices: &[Device], row: &RowAt) -> Option<Step> {
         device: d.id.clone(),
         device_name: row.device_name.clone(),
         label,
+        index,
         channel_kind: channel_kind(d),
         words: words.to_string(),
         mark,
@@ -259,6 +262,7 @@ pub(super) fn send_step(devices: &[Device], row: &RowAt) -> Step {
     let (words, reason, mark) = match send_of(devices, row) {
         Some((d, s)) => {
             step.channel_kind = channel_kind(d);
+            step.clock = device_row(d).clock_state;
             match (d.reachable, s.fine) {
                 (false, _) => (
                     "State unknown".to_string(),
@@ -301,6 +305,7 @@ pub(super) fn receive_step(
             .map(|d| super::display_name(&d.shown_name()))
             .unwrap_or_else(|| device.to_string()),
         label: format!("receive {output}"),
+        index: output,
         channel_kind: d.and_then(channel_kind),
         ..Step::default()
     };
@@ -352,6 +357,7 @@ pub(super) fn output_step(devices: &[Device], device: &str, output: u16) -> Step
             .map(|d| super::display_name(&d.shown_name()))
             .unwrap_or_else(|| device.to_string()),
         label,
+        index: output,
         channel_kind: d.and_then(channel_kind),
         words: words.to_string(),
         mark,

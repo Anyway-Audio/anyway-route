@@ -356,6 +356,38 @@ fn a_tree_takes_folds_from_json() {
     assert_eq!(open["locations"][0]["roots"][0]["count"], 1);
 }
 
+#[test]
+fn a_trace_view_from_json() {
+    let peers = r#"[
+        {"id":"ws://c/","reachable":true,"engine":true,"name":"Console","role":"FOH Booth",
+         "ports":[{"Owner":4096,"ID":{"Direction":1,"Index":1},"Role":"Main L"}],
+         "endpoints":[{"IDInternal":1,"Direction":2,"UserLabel":"Console mix","ChannelMap":[[1,{"Direction":1,"Index":1}]],"AdaptationData":[],"RedundantSetID":0}],
+         "sendStates":[{"id":1,"fine":1,"name":"Console mix","destination":"239.0.0.2:5004"}]},
+        {"id":"ws://amp/","reachable":true,"engine":true,"name":"Amp rack","role":"House",
+         "ports":[{"Owner":4096,"ID":{"Direction":2,"Index":1},"Role":"Main L"}],
+         "endpoints":[{"IDInternal":2,"Direction":1,"UserLabel":"Console mix","ChannelMap":[[1,{"Direction":2,"Index":1}]],"AdaptationData":[],"RedundantSetID":0}],
+         "states":[{"id":2,"fine":3,"name":"Console mix"}]}]"#;
+    let v = route::RouteView::build(peers, r#"{"byLocation":true}"#).unwrap();
+    let t = parse(&v.trace_view_json(
+        r#"{"type":"receive","device":"ws://amp/","output":1}"#,
+        "{}",
+    ));
+    assert_eq!(t["what"], "Console mix 1 → Amp rack Main L");
+    assert_eq!(t["sections"][0]["heading"], "Starts");
+    let phone = parse(&v.trace_view_json(
+        r#"{"type":"receive","device":"ws://amp/","output":1}"#,
+        r#"{"phone":true}"#,
+    ));
+    assert_eq!(phone["what"], "");
+    assert!(v.trace_view_json("{}", "{}").contains("error"));
+    assert!(v
+        .trace_view_json(
+            r#"{"type":"receive","device":"x","output":1}"#,
+            r#"{"phone":3}"#
+        )
+        .contains("error"));
+}
+
 /// The peer's and the page's structs are read by hand (peer::Members) as serde's derive read
 /// them, error for error: an object by name, an array by place, a member of the wrong shape left
 /// out (peer) or an error (statusOf), a rise's counts flattened into it.

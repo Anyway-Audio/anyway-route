@@ -37,6 +37,7 @@ pub mod matrix;
 pub mod status;
 pub mod streams;
 pub mod trace;
+pub mod trace_view;
 pub mod tree;
 
 /// `collect` into a `BTreeMap` or `BTreeSet` by inserting each item in turn (`Extend`): the same
