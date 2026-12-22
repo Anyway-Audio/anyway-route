@@ -12,7 +12,7 @@ keywords = ["aes67", "aes70", "audio", "routing", "patch"]
 categories = ["multimedia::audio", "network-programming"]
 
 [dependencies]
-anyway-route-core = { path = "../anyway-route-core", version = "=0.1.0-beta.1" }
+anyway-route-core = { path = "../anyway-route-core", version = "=0.1.0-beta.2" }
 anyway-stream = "=0.1.0-beta.7"
 anyway-stream-audio = "=0.1.0-beta.7"
 # The multicast DNS driver the sends are listed with (src/listing.rs): the version anyway-stream's
