@@ -341,3 +341,17 @@ fn a_tagged_input_reads_as_the_core_writes_it() {
     assert!(crate::input::trace_from(r#"{"type":"send","name":"S"}"#).is_err());
     assert!(crate::input::target(r#"{"type":"cell","row":"r","col":3}"#).is_err());
 }
+
+#[test]
+fn a_tree_takes_folds_from_json() {
+    let peers = r#"[{"id":"ws://s/","reachable":true,"engine":true,"name":"Stagebox A","role":"Stage",
+        "ports":[{"Owner":4096,"ID":{"Direction":1,"Index":1},"Role":""}],
+        "endpoints":[{"IDInternal":1,"Direction":2,"UserLabel":"Stagebox A","ChannelMap":[[1,{"Direction":1,"Index":1}]],"AdaptationData":[],"RedundantSetID":0}],
+        "sendStates":[{"id":1,"fine":1,"name":"Stagebox A","destination":"239.0.0.1:5004"}]}]"#;
+    let v = route::RouteView::build(peers, r#"{"byLocation":true}"#).unwrap();
+    let t = parse(&v.tree_json(r#"{"folds":["t:l:Stage"]}"#));
+    assert_eq!(t["locations"][0]["folded"], true);
+    assert_eq!(t["locations"][0]["roots"], json!([]));
+    let open = parse(&v.tree_json("{}"));
+    assert_eq!(open["locations"][0]["roots"][0]["count"], 1);
+}

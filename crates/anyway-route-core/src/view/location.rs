@@ -45,6 +45,22 @@ impl Location {
         self.0.join(" / ")
     }
 
+    /// Only the first level: the location a device is listed under ("FOH Booth" for
+    /// "FOH Booth / Rack B"); none for none.
+    pub fn first(&self) -> Location {
+        Location(self.0.iter().take(1).cloned().collect())
+    }
+
+    /// The levels after the first, joined by " / "; "" when there are none.
+    pub fn place(&self) -> String {
+        self.0
+            .iter()
+            .skip(1)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" / ")
+    }
+
     /// As shown: the text, or "No location".
     pub fn shown(&self) -> String {
         if self.is_none() {

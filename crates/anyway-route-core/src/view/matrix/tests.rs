@@ -599,3 +599,35 @@ fn other_devices_are_listed_by_name() {
     let names: Vec<&str> = m.sends[0].devices.iter().map(|d| d.name.as_str()).collect();
     assert_eq!(names, ["Console", "Alpha", "Zed"]);
 }
+
+#[test]
+fn a_location_groups_by_its_first_level_the_rest_is_the_place() {
+    let ds = [
+        located(engine("c", "Console"), "FOH Booth / Rack B"),
+        located(engine("l", "Laptop"), "FOH Booth"),
+    ];
+    let m = matrix(
+        &ds,
+        &MatrixOptions {
+            by_location: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(m.receives.len(), 1);
+    assert_eq!(
+        (m.receives[0].key.as_str(), m.receives[0].name.as_str()),
+        ("l:FOH Booth", "FOH Booth")
+    );
+    let places: Vec<_> = m.receives[0]
+        .devices
+        .iter()
+        .map(|d| (d.name.as_str(), d.place.as_str(), d.located.as_str()))
+        .collect();
+    assert_eq!(
+        places,
+        [
+            ("Console", "Rack B", "FOH Booth / Rack B"),
+            ("Laptop", "", "FOH Booth")
+        ]
+    );
+}

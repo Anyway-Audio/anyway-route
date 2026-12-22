@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyway_control_face::numbers::caps;
 use serde::{Deserialize, Serialize};
 
-use super::location::{location_order, Location};
+use super::location::{location_order, Location, NO_LOCATION};
 use super::status::{send_text, sub_status, Status};
 use super::{
     address_host, display_name, engines, is_blank, name_order, orphan_ids, ports_of, routing,
@@ -146,6 +146,10 @@ pub struct SendDevice {
     /// What it says in place of rows when it sends nothing ("" when it sends).
     pub note: String,
     pub note_title: String,
+    /// The levels of its location after the first, joined by " / " ("" when none).
+    pub place: String,
+    /// Its location as shown: "FOH Booth / Rack B", or "No location".
+    pub located: String,
     pub groups: Vec<SendGroup>,
 }
 
@@ -205,6 +209,10 @@ pub struct ColBlock {
 pub struct ReceiveDevice {
     pub key: String,
     pub name: String,
+    /// The levels of its location after the first, joined by " / " ("" when none).
+    pub place: String,
+    /// Its location as shown: "FOH Booth / Rack B", or "No location".
+    pub located: String,
     pub reachable: bool,
     /// Reachable, and its endpoints read and not being read again.
     pub ready: bool,
@@ -416,6 +424,8 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             ready: Some(p.ports.is_some()),
             note: String::new(),
             note_title: String::new(),
+            place: Location::of(p).place(),
+            located: Location::of(p).shown(),
             groups: Vec::new(),
         },
         order: i,
@@ -477,6 +487,8 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
                 ready: None,
                 note: String::new(),
                 note_title: String::new(),
+                place: location.place(),
+                located: location.shown(),
                 groups: Vec::new(),
             },
             order: n,
@@ -501,6 +513,8 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
                     ready: None,
                     note: String::new(),
                     note_title: String::new(),
+                    place: String::new(),
+                    located: NO_LOCATION.to_string(),
                     groups: Vec::new(),
                 },
                 order: n + 2,
@@ -682,6 +696,8 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             ReceiveDevice {
                 key: p.id.clone(),
                 name: display_name(&p.shown_name()),
+                place: Location::of(p).place(),
+                located: Location::of(p).shown(),
                 reachable: p.reachable,
                 ready,
                 orphans,
@@ -721,7 +737,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
     }
 }
 
-/// Devices (in their order) under their locations, in [`location_order`]; one unnamed group
+/// Devices (in their order) under the first level of their locations, in [`location_order`]; one unnamed group
 /// when not grouped. Each group: its key, its location, its name, its devices.
 fn by_location<T>(
     items: Vec<(Location, T)>,
@@ -737,6 +753,7 @@ fn by_location<T>(
     }
     let mut groups: Vec<(Location, Vec<T>)> = Vec::new();
     for (l, d) in items {
+        let l = l.first();
         match groups.iter_mut().find(|(g, _)| *g == l) {
             Some((_, v)) => v.push(d),
             None => groups.push((l, vec![d])),
