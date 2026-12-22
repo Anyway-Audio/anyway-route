@@ -6,99 +6,10 @@
 //! the same fixtures and the same expected calls, so that the phone and the page make the same
 //! change for the same pick. Each test names the page test it ports.
 
+use super::fixtures::*;
 use super::*;
+use anyway_control_device::model::OcaMediaStreamEndpointState as EpState;
 use anyway_control_device::model::OcaStatus as Status;
-use anyway_control_device::model::{OcaMediaStreamEndpointState as EpState, OcaPort};
-
-fn port(dir: OcaIODirection, i: u16, role: &str) -> OcaPort {
-    OcaPort {
-        owner: 4096,
-        id: OcaPortID {
-            direction: dir,
-            index: i,
-        },
-        role: role.to_string(),
-    }
-}
-
-fn out(i: u16) -> OcaPort {
-    port(OcaIODirection::Output, i, &format!("Out {i}"))
-}
-
-fn out_named(i: u16, role: &str) -> OcaPort {
-    port(OcaIODirection::Output, i, role)
-}
-
-fn inp(i: u16) -> OcaPort {
-    port(OcaIODirection::Input, i, &format!("In {i}"))
-}
-
-/// view.test.mjs's PORTS: two outputs (Speakers L and R), two inputs.
-fn ports() -> Vec<OcaPort> {
-    vec![
-        out_named(1, "Speakers L"),
-        out_named(2, "Speakers R"),
-        inp(1),
-        inp(2),
-    ]
-}
-
-fn stereo() -> Vec<(u16, OcaPortID)> {
-    vec![to_output(1, 1), to_output(2, 2)]
-}
-
-/// view.test.mjs's `sub(id, name, map)`.
-fn sub(id: u32, name: &str, map: Vec<(u16, OcaPortID)>) -> OcaMediaStreamEndpoint {
-    let mut e = new_subscription(name, map, 0);
-    e.id_internal = id;
-    e
-}
-
-fn sub_in_set(id: u32, name: &str, map: Vec<(u16, OcaPortID)>, set: u16) -> OcaMediaStreamEndpoint {
-    let mut e = sub(id, name, map);
-    e.redundant_set_id = set;
-    e
-}
-
-/// view.test.mjs's `send(id, name, inputs)`.
-fn send(id: u32, name: &str, inputs: &[u16]) -> OcaMediaStreamEndpoint {
-    let mut e = new_subscription(name, Vec::new(), 0);
-    e.id_internal = id;
-    e.direction = OcaIODirection::Output;
-    e.user_label = name.to_string();
-    e.adaptation_data = Vec::new();
-    e.channel_map = OcaMultiMap(
-        inputs
-            .iter()
-            .enumerate()
-            .map(|(k, &i)| from_input(k as u16 + 1, i))
-            .collect(),
-    );
-    e
-}
-
-/// view.test.mjs's `engine(key, name, more)`: reachable, read, PORTS, no endpoints.
-fn engine(id: &str, name: &str) -> Device {
-    Device {
-        id: id.to_string(),
-        reachable: true,
-        engine: Some(true),
-        name: name.to_string(),
-        ports: Some(ports()),
-        endpoints: Some(Vec::new()),
-        ..Device::default()
-    }
-}
-
-fn with(mut d: Device, endpoints: Vec<OcaMediaStreamEndpoint>) -> Device {
-    d.endpoints = Some(endpoints);
-    d
-}
-
-fn with_ports(mut d: Device, ports: Vec<OcaPort>) -> Device {
-    d.ports = Some(ports);
-    d
-}
 
 /// The page's `ops(plan)`: each call's method and its first argument ("new" for an endpoint
 /// added).
@@ -113,15 +24,6 @@ fn ops(plan: &Plan) -> Vec<(&'static str, String)> {
             Call::Start { id } => ("ApplyEndpointCommand", id.to_string()),
         })
         .collect()
-}
-
-fn state(id: u32, fine: u8, name: &str) -> StateEntry {
-    StateEntry {
-        endpoint: id,
-        fine,
-        name: name.to_string(),
-        ..StateEntry::default()
-    }
 }
 
 fn err(plan: Plan) -> String {
@@ -170,7 +72,8 @@ fn a_route_from_a_stream_already_had_joins_its_map() {
         route_plan(&p, "Desk", 2, 3, true).unwrap(),
         vec![Call::SetMap {
             id: 2,
-            map: vec![to_output(1, 1), to_output(2, 3)]
+            map: vec![to_output(1, 1), to_output(2, 3)],
+            kept: vec![],
         }]
     );
     // A turned-off one is turned on too.
@@ -212,7 +115,8 @@ fn a_route_takes_an_output_from_another_stream() {
         plan.unwrap()[1],
         Call::SetMap {
             id: 2,
-            map: vec![to_output(2, 2)]
+            map: vec![to_output(2, 2)],
+            kept: vec![],
         }
     );
     assert_eq!(
@@ -227,7 +131,8 @@ fn a_route_takes_an_output_from_another_stream() {
         route_plan(&p, "Old", 2, 1, true).unwrap(),
         vec![Call::SetMap {
             id: 2,
-            map: vec![to_output(2, 2), to_output(2, 1)]
+            map: vec![to_output(2, 2), to_output(2, 1)],
+            kept: vec![],
         }]
     );
     // Already so: nothing to do.
@@ -251,7 +156,8 @@ fn a_route_turned_off_takes_its_entry_out() {
         route_plan(&p, "Desk", 1, 1, false).unwrap(),
         vec![Call::SetMap {
             id: 2,
-            map: vec![to_output(2, 2)]
+            map: vec![to_output(2, 2)],
+            kept: vec![],
         }]
     );
     assert_eq!(
@@ -275,7 +181,8 @@ fn of_two_paths_the_first_is_planned_for() {
         route_plan(&p, "Two", 1, 2, true).unwrap(),
         vec![Call::SetMap {
             id: 2,
-            map: vec![to_output(1, 1), to_output(1, 2)]
+            map: vec![to_output(1, 1), to_output(1, 2)],
+            kept: vec![],
         }]
     );
 }
@@ -359,14 +266,16 @@ fn an_input_picked_replaces_the_one_carried() {
         pick_plan(&p, 1, 2, 1).unwrap(),
         vec![Call::SetMap {
             id: 1,
-            map: vec![from_input(1, 1), from_input(2, 1)]
+            map: vec![from_input(1, 1), from_input(2, 1)],
+            kept: vec![],
         }]
     );
     assert_eq!(
         pick_plan(&p, 1, 3, 2).unwrap(),
         vec![Call::SetMap {
             id: 1,
-            map: vec![from_input(1, 1), from_input(2, 2), from_input(3, 2)]
+            map: vec![from_input(1, 1), from_input(2, 2), from_input(3, 2)],
+            kept: vec![],
         }]
     );
     assert_eq!(pick_plan(&p, 1, 1, 1).unwrap(), vec![]);
@@ -453,13 +362,18 @@ fn a_route_on_an_output_taken_away_is_kept() {
         route_plan(&p, "Stage", 2, 2, true).unwrap(),
         vec![Call::SetMap {
             id: 2,
-            map: vec![to_output(1, 1), to_output(2, 2)]
+            map: vec![to_output(1, 1), to_output(2, 2)],
+            kept: vec![to_output(2, 3)],
         }]
     );
     // The last route it plays turned off: the subscription stays, for the route kept.
     assert_eq!(
         route_plan(&p, "Stage", 1, 1, false).unwrap(),
-        vec![Call::SetMap { id: 2, map: vec![] }]
+        vec![Call::SetMap {
+            id: 2,
+            map: vec![],
+            kept: vec![to_output(2, 3)],
+        }]
     );
 }
 
@@ -481,7 +395,8 @@ fn a_send_with_an_input_taken_away_is_said() {
         pick_plan(&p, 1, 2, 3).unwrap(),
         vec![Call::SetMap {
             id: 1,
-            map: vec![from_input(1, 1), from_input(2, 3)]
+            map: vec![from_input(1, 1), from_input(2, 3)],
+            kept: vec![],
         }]
     );
     // Two gone: neither can be picked alone.
@@ -498,20 +413,6 @@ fn a_send_with_an_input_taken_away_is_said() {
 }
 
 // --- the phone list (page.mjs buildLists, optionsFor, currentRow)
-
-fn seen(name: &str, destination: &str, channels: u16, host: &str) -> StreamSeenEntry {
-    StreamSeenEntry {
-        name: name.into(),
-        origin: host.into(),
-        host: host.into(),
-        destination: destination.into(),
-        channels,
-        encoding: "L24".into(),
-        sample_rate: 48_000,
-        packet_time_us: 1000,
-        ..StreamSeenEntry::default()
-    }
-}
 
 #[test]
 fn the_phone_list_offers_every_stream_and_shows_what_feeds_each_output() {
@@ -649,14 +550,16 @@ fn a_pick_on_the_phone_list_is_the_page_s_route_plan() {
         route_plan(&a, "Desk", 2, 1, true).unwrap(),
         vec![Call::SetMap {
             id: 2,
-            map: vec![to_output(2, 2), to_output(2, 1)]
+            map: vec![to_output(2, 2), to_output(2, 1)],
+            kept: vec![],
         }]
     );
     assert_eq!(
         route_plan(&a, "Desk", 2, 2, false).unwrap(),
         vec![Call::SetMap {
             id: 2,
-            map: vec![to_output(1, 1)]
+            map: vec![to_output(1, 1)],
+            kept: vec![],
         }]
     );
 }
@@ -831,7 +734,8 @@ fn a_feed_pick_is_route_plan_on_and_nothing_is_route_plan_off_of_what_fed_it() {
         feed_plan(&devices, &a, 1, None).unwrap().unwrap(),
         vec![Call::SetMap {
             id: 2,
-            map: vec![to_output(2, 2)]
+            map: vec![to_output(2, 2)],
+            kept: vec![],
         }]
     );
     // What feeds it already: nothing to do.

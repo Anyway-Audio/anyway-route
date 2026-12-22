@@ -291,7 +291,7 @@ impl Control {
             let mut outcome = Ok(());
             for call in calls {
                 let r = match call {
-                    model::Call::SetMap { id, map } => {
+                    model::Call::SetMap { id, map, .. } => {
                         app.set_endpoint_channel_map(id, OcaMultiMap(map)).await
                     }
                     model::Call::Add { endpoint } => app

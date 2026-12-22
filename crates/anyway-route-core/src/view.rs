@@ -29,6 +29,7 @@ use anyway_control_face::wire::{
 };
 
 pub mod listen;
+pub mod status;
 pub mod streams;
 
 pub use listen::ListenSelection;
@@ -217,6 +218,9 @@ pub struct Device {
     pub health: Option<HealthEntry>,
     pub clock: Option<DeviceClockEntry>,
     pub device_states: Vec<DeviceStateEntry>,
+    /// The receivers' counts as read, oldest first: the newest read at or before the dropout
+    /// window's start and every later one ([`status::take_read`] keeps it so).
+    pub counter_reads: Vec<status::CounterRead>,
 }
 
 impl Device {
@@ -240,8 +244,14 @@ impl Device {
 /// page makes it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Call {
-    /// SetEndpointChannelMap(id, map).
-    SetMap { id: u32, map: Vec<(u16, OcaPortID)> },
+    /// SetEndpointChannelMap(id, map). `kept`: the entries on outputs the card no longer has,
+    /// left out of `map` (the engine refuses them) and kept by the engine all the same, so that
+    /// the map it shows after is `map` and `kept` together.
+    SetMap {
+        id: u32,
+        map: Vec<(u16, OcaPortID)>,
+        kept: Vec<(u16, OcaPortID)>,
+    },
     /// AddEndpoint(endpoint, Running).
     Add { endpoint: OcaMediaStreamEndpoint },
     /// DeleteEndpoint(id).
@@ -401,6 +411,21 @@ pub struct Sub {
     pub on: bool,
     /// Its AnywayDevice fine state, when read.
     pub fine: Option<u8>,
+    /// Its redundant set (0: none). A subscription with one is redundant.
+    pub set_id: u16,
+    /// Its user label.
+    pub label: String,
+    /// Its adaptation data, as it is.
+    pub adaptation: Vec<u8>,
+    /// Its set's later path (ST 2022-7), when it has one.
+    pub second: Option<Second>,
+}
+
+/// A subscription's second path: its endpoint and the destination its description names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Second {
+    pub id: u32,
+    pub destination: String,
 }
 
 /// An engine's subscriptions, by id.
@@ -415,6 +440,17 @@ pub fn subscriptions_of(d: &Device) -> Vec<Sub> {
             .entry(e.redundant_set_id)
             .or_insert(e.id_internal);
         *at = (*at).min(e.id_internal);
+    }
+    // Each set's later path: the first such endpoint in the list, by the set.
+    let mut second_of_set: BTreeMap<u16, &OcaMediaStreamEndpoint> = BTreeMap::new();
+    for e in eps {
+        if e.direction != OcaIODirection::Input
+            || e.redundant_set_id == 0
+            || first_of_set.get(&e.redundant_set_id) == Some(&e.id_internal)
+        {
+            continue;
+        }
+        second_of_set.entry(e.redundant_set_id).or_insert(e);
     }
     let mut out: Vec<Sub> = eps
         .iter()
@@ -446,11 +482,33 @@ pub fn subscriptions_of(d: &Device) -> Vec<Sub> {
                 map: e.channel_map.0.clone(),
                 on,
                 fine: state.map(|s| s.fine),
+                set_id: e.redundant_set_id,
+                label: e.user_label.clone(),
+                adaptation: e.adaptation_data.clone(),
+                second: (e.redundant_set_id != 0)
+                    .then(|| second_of_set.get(&e.redundant_set_id))
+                    .flatten()
+                    .map(|two| Second {
+                        id: two.id_internal,
+                        destination: parse_adaptation(&two.adaptation_data)
+                            .map(|a| a.destination)
+                            .unwrap_or_default(),
+                    }),
             }
         })
         .collect();
     out.sort_by_key(|s| s.id);
     out
+}
+
+/// An engine's subscriptions that play on no output at all (an empty map), by id (the page's
+/// `orphanIds`): shown, and removed only when the person asks.
+pub fn orphan_ids(d: &Device) -> Vec<u32> {
+    subscriptions_of(d)
+        .into_iter()
+        .filter(|s| s.map.is_empty())
+        .map(|s| s.id)
+        .collect()
 }
 
 /// One send of an engine (the page's `sendsOf`).
@@ -593,6 +651,7 @@ pub fn route_plan(d: &Device, name: &str, channel: u16, output: u16, on: bool) -
     let set_map = |s: &Sub, rest: Vec<(u16, OcaPortID)>| Call::SetMap {
         id: s.id,
         map: rest,
+        kept: s.map.iter().filter(|e| missing(e)).cloned().collect(),
     };
     let shrink = |s: &Sub, rest: Vec<(u16, OcaPortID)>| {
         if !rest.is_empty() || any_missing(&s.map) {
@@ -681,7 +740,7 @@ fn missing_inputs(have: &BTreeSet<u16>, map: &[(u16, OcaPortID)], k: u16) -> Opt
 }
 
 /// A map as text that does not depend on the entries' order (the page's `mapKey`).
-fn map_key(map: &[(u16, OcaPortID)]) -> Vec<(u16, u8, u16)> {
+pub fn map_key(map: &[(u16, OcaPortID)]) -> Vec<(u16, u8, u16)> {
     let mut v: Vec<(u16, u8, u16)> = map
         .iter()
         .map(|(ch, p)| (*ch, p.direction as u8, p.index))
@@ -727,6 +786,7 @@ pub fn pick_plan(d: &Device, send: u32, k: u16, input: u16) -> Plan {
     Ok(vec![Call::SetMap {
         id: send,
         map: next,
+        kept: Vec::new(),
     }])
 }
 
@@ -786,7 +846,7 @@ pub struct Routing {
 /// Whether `c` is white space as JavaScript's `trim` takes it away (WhiteSpace and
 /// LineTerminator: U+FEFF is, U+0085 is not), so that the page and the core agree on a blank
 /// name.
-fn js_space(c: char) -> bool {
+pub(crate) fn js_space(c: char) -> bool {
     matches!(
         c,
         '\u{9}' | '\u{a}' | '\u{b}' | '\u{c}' | '\u{d}' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
@@ -1296,5 +1356,7 @@ pub fn pinned(d: &Device) -> bool {
         .is_some_and(|i| (i.state >> st::LOCKED) & 1 == 1)
 }
 
+#[cfg(test)]
+mod fixtures;
 #[cfg(test)]
 mod tests;
