@@ -28,6 +28,11 @@ use crate::patch::Subscription;
 use crate::resolve::{Fine, Flags};
 use crate::send_state::{SendFine, SendFlags, SendState};
 
+/// How long a subscription said to be receiving may go with no packet before its connection is
+/// said to have none: the engine itself waits 2 s before it says missing.
+pub const NO_PACKETS_MS: u64 = 500;
+/// How long a connection is said to be bad after a dropout ended.
+pub const DROPOUT_SAID_MS: u64 = 1_000;
 /// How long a send that failed to put a packet out, or ran short of audio, is said to have,
 /// after the last time.
 pub const SEND_TROUBLE_MS: u64 = 1_000;
@@ -76,9 +81,26 @@ pub fn link_reading(links: &[Link], heard: &[bool]) -> Reading {
     }
 }
 
+/// What the counts of a subscription being received show.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Trouble {
+    #[default]
+    None,
+    /// No packet for [`NO_PACKETS_MS`].
+    NoPackets,
+    /// Sound was missing (dropouts.rs), up to [`DROPOUT_SAID_MS`] ago.
+    Dropout,
+}
+
 /// The `connectionStatus` of an enabled subscription: do its packets come, whole and in time.
-/// `last` is the newest second of its history.
-pub fn connection_reading(fine: Fine, flags: Flags, last: Option<LinkPoint>) -> Reading {
+/// `last` is the newest second of its history; `trouble` is what the packets themselves show
+/// before, or without, a change of its state.
+pub fn connection_reading(
+    fine: Fine,
+    flags: Flags,
+    last: Option<LinkPoint>,
+    trouble: Trouble,
+) -> Reading {
     let bad = |why: &str| Reading::Unhealthy(why.into());
     match fine {
         Fine::Receiving => {}
@@ -89,6 +111,11 @@ pub fn connection_reading(fine: Fine, flags: Flags, last: Option<LinkPoint>) -> 
         Fine::NoOutputDevice => return bad("not received: there is no output device"),
         Fine::NoOutputs => return bad("not received: it is on no output"),
         Fine::Disabled => return Reading::NotMeasured("the subscription is off".into()),
+    }
+    match trouble {
+        Trouble::NoPackets => return bad("no packets"),
+        Trouble::Dropout => return bad("the sound dropped out"),
+        Trouble::None => {}
     }
     let Some(last) = last else {
         return Reading::NotMeasured("packets come; their loss is not counted yet".into());
@@ -289,10 +316,43 @@ struct Seen {
     short_ms: Option<u64>,
 }
 
+/// A subscription's counts when last read, and when they moved.
+#[derive(Clone, Copy, Debug)]
+struct Heard {
+    received: u64,
+    moved_ms: u64,
+    dropouts: u64,
+    dropped_ms: Option<u64>,
+}
+
+impl Heard {
+    /// Takes the counts at `now_ms`: what they show.
+    fn read(&mut self, counts: &Counts, now_ms: u64) -> Trouble {
+        if counts.received != self.received {
+            (self.received, self.moved_ms) = (counts.received, now_ms);
+        }
+        if counts.dropouts > self.dropouts {
+            self.dropped_ms = Some(now_ms);
+        }
+        self.dropouts = counts.dropouts;
+        if now_ms >= self.moved_ms + NO_PACKETS_MS {
+            Trouble::NoPackets
+        } else if self
+            .dropped_ms
+            .is_some_and(|t| now_ms < t + DROPOUT_SAID_MS)
+        {
+            Trouble::Dropout
+        } else {
+            Trouble::None
+        }
+    }
+}
+
 /// Reads the engine for the monitors, keeping only what tells news from history.
 #[derive(Debug, Default)]
 pub struct Reader {
     sends: BTreeMap<u32, Seen>,
+    heard: BTreeMap<u32, Heard>,
 }
 
 fn count(name: &str, description: &str, value: u64, run: u64) -> Vec<Count> {
@@ -318,14 +378,21 @@ impl Reader {
     ) -> Vec<(Direction, Uuid, Observation)> {
         let ids = ids(core);
         let patch = core.patch();
+        let now_ms = u64::try_from(now.as_millis()).unwrap_or(u64::MAX);
         let mut out = Vec::new();
+        self.heard.retain(|id, _| patch.get(*id).is_some());
         for first in receiver_firsts(patch.outputs.len()) {
             let id = receiver_id(&ids, first);
             let held = holder(patch, first);
-            let o = self.receiver(core, held, links, activation(Direction::Receiver, id));
+            let o = self.receiver(
+                core,
+                held,
+                links,
+                now_ms,
+                activation(Direction::Receiver, id),
+            );
             out.push((Direction::Receiver, id, o));
         }
-        let now_ms = u64::try_from(now.as_millis()).unwrap_or(u64::MAX);
         self.sends.retain(|id, _| patch.send(*id).is_some());
         for send in &patch.sends {
             let id = ids.sender(&send.uid);
@@ -343,14 +410,32 @@ impl Reader {
     }
 
     fn receiver(
-        &self,
+        &mut self,
         core: &Core,
         held: Option<&Subscription>,
         links: &[Link],
+        now_ms: u64,
         activation: u64,
     ) -> Observation {
         let state = held.and_then(|s| core.state(s.id).map(|st| (s, st.fine, st.flags)));
         let receiving = state.is_some_and(|(_, f, _)| f == Fine::Receiving);
+        // An idle Receiver counts too (zero): the engine can tell loss.
+        let counts: Counts = held
+            .and_then(|s| core.counters(s.id))
+            .unwrap_or_default()
+            .since_start;
+        let trouble = held.map_or(Trouble::None, |s| {
+            self.heard
+                .entry(s.id)
+                .or_insert(Heard {
+                    received: counts.received,
+                    moved_ms: now_ms,
+                    dropouts: counts.dropouts,
+                    dropped_ms: None,
+                })
+                .read(&counts, now_ms)
+        });
+        let receiving = receiving && trouble != Trouble::NoPackets;
         let two = held.is_some_and(|s| s.paths.len() > 1);
         let heard = state.map_or([false; 2], |(_, _, f)| {
             [
@@ -361,20 +446,19 @@ impl Reader {
         let (synchronization, source) = receiver_clock_reading(state, core.clock());
         let last = held.and_then(|s| core.health().link_newest(s.id));
         let unknown = || Reading::NotMeasured("the engine has not looked at it yet".into());
-        // An idle Receiver counts too (zero): the engine can tell loss.
-        let counts: Counts = held
-            .and_then(|s| core.counters(s.id))
-            .unwrap_or_default()
-            .since_start;
         let run = held.map_or(0, |s| u64::from(s.id));
         Observation {
             active: held.is_some_and(|s| s.enabled),
             activation,
             link: link_reading(links, &heard),
-            connection: state.map_or_else(unknown, |(_, f, g)| connection_reading(f, g, last)),
+            connection: state
+                .map_or_else(unknown, |(_, f, g)| connection_reading(f, g, last, trouble)),
             synchronization,
             source,
-            stream: state.map_or_else(unknown, |(_, f, g)| stream_reading(f, g)),
+            stream: state.map_or_else(unknown, |(_, f, g)| match trouble {
+                Trouble::NoPackets if f == Fine::Receiving => stream_reading(Fine::Missing, g),
+                _ => stream_reading(f, g),
+            }),
             lost: count("Lost packets", "Packets that never came", counts.lost, run),
             late: count(
                 "Late packets",

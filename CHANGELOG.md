@@ -9,6 +9,17 @@ listed at its end.
 
 ## Unreleased
 
+### Added: status monitoring for NMOS controllers
+
+- **Any NMOS controller can see whether each Receiver and Sender works** (with `--nmos`):
+  IS-12, with the monitors of BCP-008-01 and BCP-008-02: the link, the packets, the
+  synchronisation, the stream or the input, and one overall status, told as it changes, with
+  the cause in words and counts of lost and late packets. What the engine cannot measure is
+  never shown as healthy: it reads partially healthy, "Not measured: ...". See `docs/nmos.md`,
+  "Status monitoring".
+- **Changed**: the NMOS APIs refuse a `PATCH` or `POST` whose `Content-Type` is not
+  `application/json` (415).
+
 ### Fixed: a press could make another route than the one aimed at
 
 - **A press on the matrix acts only on the crossing aimed at.** When another controller

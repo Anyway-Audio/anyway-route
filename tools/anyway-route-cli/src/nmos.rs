@@ -234,7 +234,12 @@ pub fn read_links(settings: &NodeSettings) -> Vec<monitor::Link> {
             let there = anyway_stream::link::interface_present(address);
             monitor::Link {
                 name: i.name.clone(),
-                up: if there { carrier(&i.name) } else { Some(false) },
+                up: match there {
+                    false => Some(false),
+                    // This computer itself: no cable, no radio.
+                    true if address.is_loopback() => Some(true),
+                    true => carrier(&i.name),
+                },
             }
         })
         .collect()

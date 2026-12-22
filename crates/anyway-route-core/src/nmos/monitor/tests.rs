@@ -62,13 +62,29 @@ fn a_connection_is_healthy_only_while_packets_come_whole_and_in_time() {
     let none = Flags::default();
     let ok = point(0, 0);
     assert_eq!(
-        connection_reading(Fine::Receiving, none, ok),
+        connection_reading(Fine::Receiving, none, ok, Trouble::None),
         Reading::Healthy
     );
     // Not counted yet: not healthy.
-    assert_eq!(level(&connection_reading(Fine::Receiving, none, None)), 9);
+    assert_eq!(
+        level(&connection_reading(
+            Fine::Receiving,
+            none,
+            None,
+            Trouble::None
+        )),
+        9
+    );
     for last in [point(1, 0), point(0, 1), point(2, 3)] {
-        assert_eq!(level(&connection_reading(Fine::Receiving, none, last)), 3);
+        assert_eq!(
+            level(&connection_reading(
+                Fine::Receiving,
+                none,
+                last,
+                Trouble::None
+            )),
+            3
+        );
     }
     for fine in [
         Fine::Missing,
@@ -78,7 +94,11 @@ fn a_connection_is_healthy_only_while_packets_come_whole_and_in_time() {
         Fine::NoOutputDevice,
         Fine::NoOutputs,
     ] {
-        assert_eq!(level(&connection_reading(fine, none, ok)), 3, "{fine:?}");
+        assert_eq!(
+            level(&connection_reading(fine, none, ok, Trouble::None)),
+            3,
+            "{fine:?}"
+        );
         assert_ne!(level(&stream_reading(fine, none)), 1, "{fine:?}");
     }
     // One of two paths: what BCP-008-01 calls a loss recovered.
@@ -96,7 +116,15 @@ fn a_connection_is_healthy_only_while_packets_come_whole_and_in_time() {
             ..none
         },
     ] {
-        assert_eq!(level(&connection_reading(Fine::Receiving, flags, ok)), 2);
+        assert_eq!(
+            level(&connection_reading(
+                Fine::Receiving,
+                flags,
+                ok,
+                Trouble::None
+            )),
+            2
+        );
     }
     assert_eq!(stream_reading(Fine::Receiving, none), Reading::Healthy);
     let resyncing = Flags {
@@ -106,6 +134,32 @@ fn a_connection_is_healthy_only_while_packets_come_whole_and_in_time() {
     assert_eq!(level(&stream_reading(Fine::Receiving, resyncing)), 2);
     assert_eq!(level(&stream_reading(Fine::FormatMismatch, none)), 3);
     assert_eq!(level(&stream_reading(Fine::Missing, none)), 9);
+}
+
+#[test]
+fn a_stream_that_stops_or_drops_out_is_seen_before_the_engine_calls_it_missing() {
+    let ok = point(0, 0);
+    for trouble in [Trouble::NoPackets, Trouble::Dropout] {
+        let r = connection_reading(Fine::Receiving, Flags::default(), ok, trouble);
+        assert_eq!(level(&r), 3);
+    }
+    let mut h = Heard {
+        received: 0,
+        moved_ms: 0,
+        dropouts: 0,
+        dropped_ms: None,
+    };
+    let counts = |received, dropouts| Counts {
+        received,
+        dropouts,
+        ..Counts::default()
+    };
+    assert_eq!(h.read(&counts(100, 0), 1_000), Trouble::None);
+    assert_eq!(h.read(&counts(100, 0), 1_499), Trouble::None);
+    assert_eq!(h.read(&counts(100, 0), 1_500), Trouble::NoPackets);
+    assert_eq!(h.read(&counts(120, 1), 1_600), Trouble::Dropout);
+    assert_eq!(h.read(&counts(900, 1), 2_599), Trouble::Dropout);
+    assert_eq!(h.read(&counts(901, 1), 2_600), Trouble::None);
 }
 
 const LEADER: &str = "00-1D-C1-FF-FE-12-34-56";
