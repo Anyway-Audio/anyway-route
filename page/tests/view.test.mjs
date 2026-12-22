@@ -39,7 +39,6 @@ import {
   windowRises,
   nameProblem,
   parseAdaptation,
-  playerStatus,
   formatHeard,
   refusalText,
   portsOf,
@@ -124,9 +123,6 @@ const writeSeen = (w, s) =>
 
 // --- reading
 
-
-// The core's dropout rule (view::status), as the page judges by it.
-const DROPOUT_RULE = JSON.parse(glue.dropoutRule());
 
 test("a string counts characters, not bytes", () => {
   const w = new Writer().string("Küche \u{1F50A}").u8(7);
@@ -432,40 +428,6 @@ test("every subscription is the engine's, whatever its outputs, a second path co
   assert.deepEqual(sendsOf(p), [{ id: 1, name: "A inputs", destination: "", inputs: [1, 2], fine: null }]);
 });
 
-test("a subscription's state says playing only while the engine says it receives", () => {
-  const s = (fine, more = {}) => ({ name: "Stage", state: { fine, flags: 0, lastHeard: 0, ...more }, status: null });
-  assert.equal(playerStatus(s(3), true).kind, "playing");
-  for (const fine of [1, 2, 4, 5, 6, 7]) {
-    const st = playerStatus(s(fine), true);
-    assert.equal(st.kind, "nosound", `fine ${fine}`);
-    assert.equal(st.words, "No sound arriving");
-    assert.ok(st.reason.length > 0);
-  }
-  assert.match(playerStatus(s(1), true).reason, /not seen on the network/);
-  assert.match(playerStatus(s(1, { lastHeard: 1797625169000 }), true).reason, /last heard/);
-  assert.match(playerStatus(s(6), true).reason, /no sound device/);
-  assert.equal(playerStatus(s(0), true).kind, "silent");
-  assert.equal(playerStatus(null, true).kind, "silent");
-});
-
-test("a subscription the page cannot reach is unknown, never playing", () => {
-  const s = { name: "Stage", state: { fine: 3, flags: 0, lastHeard: 0 }, status: null };
-  const st = playerStatus(s, false);
-  assert.equal(st.kind, "unknown");
-  assert.equal(st.words, "State unknown");
-});
-
-test("without the extension, the standard state decides, and only Running plays", () => {
-  const s = (State, ErrorCode = 0) => ({ name: "Stage", state: null, status: { State, ErrorCode } });
-  assert.equal(playerStatus(s(4), true).kind, "playing");
-  assert.equal(playerStatus(s(3), true).kind, "nosound");
-  assert.equal(playerStatus(s(2), true).kind, "nosound");
-  assert.equal(playerStatus(s(1), true).kind, "silent");
-  assert.match(playerStatus(s(5, 1), true).reason, /two sources/);
-  assert.match(playerStatus(s(5, 2), true).reason, /format/);
-  assert.equal(playerStatus({ name: "x", state: null, status: null }, true).kind, "unknown");
-});
-
 // --- the view
 
 function network() {
@@ -548,7 +510,8 @@ test("the Send rows: each engine's streams under it (its inputs are no rows), th
     ["", "no sends", "", "", "no streams", ""], // D3
   );
   const studio = v.sends[2].groups[0]; // D3
-  assert.equal(studio.detail, "2 ch L24 48 kHz");
+  assert.equal(studio.detail, "2 ch"); // the format is in the title
+  assert.match(studio.title, /L24 · 48 kHz/);
   assert.match(studio.title, /sending/);
   assert.equal(v.sends[5].groups[0].missing, true);
   assert.match(v.sends[5].groups[0].title, /not seen on the network/);
@@ -1024,16 +987,12 @@ test("the window's rises add up read by read, a reset losing only its own interv
   assert.deepEqual(w.get(2), { resyncs: 3, lost: 0, gaps: 4, ms: 4000 });
 });
 
-test("with dropouts: any resync, or gaps, or lost and late packets past the threshold", () => {
+test("with dropouts: the core's rule (view::status, its Rust tests) judges the rises", () => {
   const entry = (more) => ({ id: 7, lost: 0, late: 0, gaps: 0, resyncs: 0, ...more });
   const rise = (more) => counterRises([entry({})], [entry(more)], 2000).get(7);
   assert.equal(rise({}).dropping, false);
-  assert.equal(rise({ resyncs: DROPOUT_RULE.resyncs }).dropping, true);
-  assert.equal(rise({ gaps: DROPOUT_RULE.gaps - 1 }).dropping, false);
-  assert.equal(rise({ gaps: DROPOUT_RULE.gaps }).dropping, true);
-  assert.equal(rise({ lost: DROPOUT_RULE.lostOrLate - 1 }).dropping, false);
-  assert.equal(rise({ lost: DROPOUT_RULE.lostOrLate - 2, late: 2 }).dropping, true);
-  assert.equal(rise({ lost: DROPOUT_RULE.lostOrLate - 2, late: 2 }).lost, DROPOUT_RULE.lostOrLate);
+  assert.equal(rise({ resyncs: 1000, gaps: 1000, lost: 1000 }).dropping, true);
+  assert.equal(rise({ lost: 3, late: 2 }).lost, 5);
 });
 
 // Its counts read twice, 2 s apart, as a Peer holds them: the reads (which the core judges the
@@ -1076,43 +1035,6 @@ test("a route whose stream has dropouts says so with the count, and is not drawn
   // The same stream with steady counts plays.
   const calm = buildView([kitchen(COUNTS_2, COUNTS_2)]);
   assert.equal([...[...calm.routes.values()][0].values()][0].kind, "playing");
-});
-
-test("the count beside it is the last minute's, each counter in words", () => {
-  const last = { resyncs: 1, lost: 0, gaps: 0, ms: 2000, dropping: true };
-  const minute = { resyncs: 4, lost: 8, gaps: 1, ms: 60000 };
-  const st = playerStatus({ name: "Desk", state: { fine: 3 }, status: null, rise: { ...last, minute } }, true);
-  assert.equal(st.kind, "dropouts");
-  assert.equal(st.words, "Playing with dropouts · 13 in the last minute");
-  assert.equal(st.reason, "Desk: 4 resyncs, 8 packets lost, 1 gap played");
-  const one = playerStatus(
-    { name: "Desk", state: { fine: 3 }, status: null, rise: { ...last, minute: { resyncs: 1, lost: 1, gaps: 0, ms: 60000 } } },
-    true,
-  );
-  assert.equal(one.reason, "Desk: 1 resync, 1 packet lost");
-  // Counts that rose earlier in the minute but not in the last read: still with dropouts, so
-  // that a resync every few seconds does not make it flicker.
-  const held = playerStatus({ name: "Desk", state: { fine: 3 }, status: null, rise: { ...last, dropping: false, minute } }, true);
-  assert.equal(held.kind, "dropouts");
-  assert.equal(held.words, "Playing with dropouts · 13 in the last minute");
-  // A minute that no longer meets the rule (a few lost packets only): playing again.
-  const few = { resyncs: 0, lost: DROPOUT_RULE.lostOrLate - 1, gaps: 0, ms: 60000 };
-  const calm = playerStatus({ name: "Desk", state: { fine: 3 }, status: null, rise: { ...last, dropping: false, minute: few } }, true);
-  assert.equal(calm.kind, "playing");
-  // Gaps, and lost or late packets, are judged per read (ten in 2 s), not over the minute: fifty
-  // scattered over a minute are seldom heard.
-  const scattered = { resyncs: 0, lost: 50, gaps: 50, ms: 60000 };
-  assert.equal(
-    playerStatus({ name: "Desk", state: { fine: 3 }, status: null, rise: { ...last, dropping: false, minute: scattered } }, true).kind,
-    "playing",
-  );
-  const clean = { resyncs: 0, lost: 0, gaps: 0, ms: 60000 };
-  assert.equal(
-    playerStatus({ name: "Desk", state: { fine: 3 }, status: null, rise: { ...last, dropping: false, minute: clean } }, true).kind,
-    "playing",
-  );
-  // Only a receiving subscription is judged by its counts.
-  assert.equal(playerStatus({ name: "x", state: { fine: 1, lastHeard: 0 }, status: null, rise: last }, true).kind, "nosound");
 });
 
 test("a name holding markup is kept as text, and the page writes no markup from data", async () => {
@@ -1354,6 +1276,10 @@ test("a device's missing members are said, not taken for an empty list", () => {
   const old = { key: "o", reachable: true, isAnyway: true, identity: { name: "Old" }, unsupported: ["alerts", "health", "events"] };
   const now = { key: "n", reachable: true, isAnyway: true, identity: { name: "New" }, alerts: [], events: [], unsupported: [] };
   assert.deepEqual(notReported([old, now], "alerts"), ["Old"]);
+  // A live Peer keeps them as a Set.
+  const live = { ...old, unsupported: new Set(["alerts", "events"]) };
+  assert.deepEqual(notReported([live, now], "alerts"), ["Old"]);
+  assert.deepEqual(notReported([live, now], "health"), []);
   assert.equal(listNote(0, [], "No alerts.", "Alerts"), "No alerts.");
   assert.equal(listNote(2, [], "No alerts.", "Alerts"), "");
   assert.equal(listNote(0, ["Old"], "No alerts.", "Alerts"), "Alerts not reported by Old.");
@@ -1526,8 +1452,6 @@ test("a stream last heard is said in this computer's time, on the matrix and in 
       assert.equal(r.reason, `the stream is not seen on the network; last heard ${local}`);
       assert.deepEqual(Object.keys(r).sort(), ["kind", "reason", "words"]);
     }
-    const st = playerStatus({ name: "Stagebox A", state: { fine: 1, flags: 0, lastHeard: at }, status: null, rise: null }, true);
-    assert.equal(st.reason, `the stream is not seen on the network; last heard ${local}`);
   } finally {
     if (was === undefined) delete process.env.TZ;
     else process.env.TZ = was;

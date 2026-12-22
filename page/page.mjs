@@ -135,6 +135,17 @@ export class Reader {
   }
 }
 
+/**
+ * The first element under `root` matching `sel` whose data attributes are `data`'s. A row's key
+ * holds U+0000 (between a stream's name and its address), which no CSS selector can match: a
+ * selector's escapes read it as U+FFFD.
+ */
+export function byData(root, sel, data) {
+  const want = Object.entries(data);
+  for (const n of root.querySelectorAll(sel)) if (want.every(([k, v]) => n.dataset[k] === v)) return n;
+  return null;
+}
+
 /** One receiver's state (AnywayDevice GetStates, property 3.2). */
 export function readState(r) {
   return {
@@ -690,7 +701,7 @@ export function memberMissing(error) {
 /** The reachable devices that answered they do not have member `key`, by name. */
 export function notReported(peers, key) {
   return peers
-    .filter((p) => p.reachable && Array.isArray(p.unsupported) && p.unsupported.includes(key))
+    .filter((p) => p.reachable && unsupportedOf(p, key))
     .map(engineName)
     .sort(nameOrder);
 }
@@ -849,16 +860,6 @@ function heardSaid({ kind, words, reason, heardMs }) {
   return { kind, words, reason: heardMs ? `${reason}; last heard ${formatHeard(heardMs)}` : reason };
 }
 
-/** What a player says, from one of its subscriptions (or none): `{kind, words, reason}`, the core's (view::status). */
-export function playerStatus(sub, reachable) {
-  const out = JSON.parse(
-    core.statusOf(
-      JSON.stringify({ name: sub ? sub.name : "", none: !sub, reachable: Boolean(reachable), state: sub ? sub.state : null, status: sub ? sub.status : null, rise: sub ? sub.rise : null }),
-    ),
-  );
-  return heardSaid(out);
-}
-
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 /** The key of a stream: its name and destination. */
@@ -937,7 +938,7 @@ export function buildView(
         missing: g.missing,
         shared: g.shared,
         sending: g.sending,
-        channels: g.channels.map((c) => ({ key: c.key, n: c.n, label: c.label, row: { kind: "stream", name: c.name, channel: c.n, destination: g.destination } })),
+        channels: g.channels.map((c) => ({ key: c.key, n: c.n, label: c.label, input: c.input, row: { kind: "stream", name: c.name, channel: c.n, destination: g.destination } })),
       })),
     }));
   const receives = m.receives
@@ -3074,10 +3075,13 @@ function start() {
   const media = (q) => (typeof window.matchMedia === "function" ? window.matchMedia(q) : { matches: false });
   const phoneQ = media(PHONE);
   const narrowQ = media(NARROW);
-  const screenNow = () => (phoneQ.matches ? "phone" : narrowQ.matches ? "narrow" : "desktop");
+  // The width rule is screenOf's; the queries only say when to ask it again.
+  const screenNow = () => screenOf(window.innerWidth);
   let screen = screenNow();
   let standing = 0;
   let tabsShape = "";
+  let alertsSig = "";
+  let clocksSig = "";
   let network = null;
   let view = null;
   let drawQueued = false;
@@ -3520,11 +3524,12 @@ function start() {
         th.append(b);
         tr.dataset.kind = g.kind;
       } else {
-        const nm = el("button", "name label", r.ch.label);
+        const nm = el("button", "name label");
+        nm.append(el("span", "n", r.ch.label), r.ch.input);
         nm.type = "button";
         nm.dataset.send = r.key;
         th.append(nm);
-        th.title = `${r.group.name} · channel ${r.ch.n}`;
+        th.title = `${r.group.name} · channel ${r.ch.n}${r.ch.input ? ` · ${r.ch.input}` : ""}`;
         th.dataset.row = r.key;
         rows.set(r.key, r);
       }
@@ -3561,7 +3566,6 @@ function start() {
 
   function updateMatrix(columns, rowList) {
     for (const [b, { rk, ck }] of cells) {
-      const r = rows.get(rk);
       const c = cols.get(ck);
       const route = routeAt(rk, ck);
       const d = deviceOf(c);
@@ -3570,15 +3574,12 @@ function start() {
       const usable = d.ready && !d.pending;
       attr(b, "aria-disabled", usable ? null : "true");
       // The words are the core's (view::lock::crossing): v2's aria-label, and the cell's title.
-      const x = mode === null ? null : JSON.parse(view.core.crossing(mode, rk, ck) ?? "null");
+      const x = JSON.parse(view.core.crossing(mode, rk, ck) ?? "null");
       if (x) {
         attr(b, "aria-label", x.label);
         b.title = x.label;
-      } else {
-        const what = cellWords(r, c);
-        const state = route ? `on, ${route.words.toLowerCase()}${route.reason && route.kind !== "playing" ? ` (${route.reason})` : ""}` : "off";
-        attr(b, "aria-label", `${what}: ${state}`);
-        b.title = `${what}\n${route ? `${route.words}${route.reason ? ` · ${route.reason}` : ""}` : "—"}`;
+        // A device's own send on its own receive: dimmed, still a button (the core's rule).
+        b.parentElement?.classList.toggle("own", x.own);
       }
     }
     // Folded blocks: a dot where any route inside is on.
@@ -3612,13 +3613,6 @@ function start() {
     return view.receives.find((x) => x.key === c.device.key) ?? { ...c.device, reachable: false, ready: false };
   }
 
-  /** A cell in words: "Desk PC 1 → Studio Mac Speakers L". */
-  function cellWords(r, c) {
-    const from = `${r.group.name} ${r.ch.n}`;
-    const to = `${c.device.name} ${c.ch.label}`;
-    return `${from} → ${to}`;
-  }
-
   const tapOf = (target) => JSON.parse(view.core.tap(mode ?? "unlocked", JSON.stringify(target)));
 
   /**
@@ -3640,9 +3634,10 @@ function start() {
   function clickCell(b) {
     const r = rows.get(b.dataset.row);
     const c = cols.get(b.dataset.col);
-    if (!r || !c || mode === null) return;
+    const x = r && c ? JSON.parse(view.core.crossing(mode, r.key, c.key) ?? "null") : null;
+    if (!x) return;
     const d = deviceOf(c);
-    const what = cellWords(r, c);
+    const what = x.short;
     // What the core says the tap does (view::lock::tap): Unlocked, a plan on one engine, made
     // again when that engine's queue reaches it, from its endpoints as they are then, so that
     // two quick taps never plan from the same endpoints; Locked, the crossing's trace.
@@ -3652,8 +3647,7 @@ function start() {
     if (!d.reachable) return say(`${what}: ${d.name} is not reachable`);
     if (!d.ready) return say(`${what}: ${d.name} is being read; try again in a moment`);
     const on = routeAt(r.key, c.key) !== null;
-    const x = JSON.parse(view.core.crossing(mode, r.key, c.key) ?? "null");
-    act(x ? x.short : what, network.route(t.device, { name: r.ch.row.name, channel: r.ch.row.channel, output: c.ch.col.index }, !on));
+    act(what, network.route(t.device, { name: r.ch.row.name, channel: r.ch.row.channel, output: c.ch.col.index }, !on));
   }
 
   // The trace open now (a TraceFrom), and what opened it, which takes the focus back on Close.
@@ -3666,20 +3660,19 @@ function start() {
   let tracedIn = null;
   let tracedSig = "";
   let tracerSel = null;
-  /** A selector that finds an opener again after the matrix is drawn anew. */
+  /** What finds an opener again after the matrix is drawn anew: `[selector, data]` for byData. */
   function selectorOf(n) {
     const d = n && n.dataset;
     if (!d) return null;
-    const q = (k, v) => `[data-${k}="${CSS.escape(v)}"]`;
-    if (d.row && d.col) return `button.x${q("row", d.row)}${q("col", d.col)}`;
-    if (d.send) return `button.name${q("send", d.send)}`;
-    if (d.receive) return `button.name${q("receive", d.receive)}`;
-    if (d.tree) return `button.open${q("tree", d.tree)}`;
+    if (d.row && d.col) return ["button.x", { row: d.row, col: d.col }];
+    if (d.send) return ["button.name", { send: d.send }];
+    if (d.receive) return ["button.name", { receive: d.receive }];
+    if (d.tree) return ["button.open", { tree: d.tree }];
     return null;
   }
   /** Where focus goes back to: the opener, found again if it was redrawn, else the matrix's first control. */
   function focusBack(back, sel) {
-    let n = back && back.isConnected ? back : sel ? document.querySelector(sel) : null;
+    let n = back && back.isConnected ? back : sel ? byData(document, ...sel) : null;
     if (!n) n = ui.matrix.querySelector("button, a[href]") ?? (traceEl.hidden ? null : $("trace-close"));
     if (n) n.focus();
   }
@@ -3756,13 +3749,20 @@ function start() {
         w.append(...st.what.map(saidNode));
         li.append(w);
         for (const ln of st.lines) {
-          const s = el("span", ln.problem ? "s problem" : "s");
+          // A problem line: its square and first words (the state) red, what follows muted.
+          const s = el("span", "s");
+          const head = ln.problem ? el("span", "problem") : s;
           if (ln.mark) {
             const m = el("span", "mk");
             m.dataset.kind = ln.mark;
-            s.append(m);
+            head.append(m);
           }
-          s.append(...ln.parts.map(saidNode));
+          const parts = ln.parts.map(saidNode);
+          if (ln.problem) {
+            head.append(...parts.slice(0, 1));
+            s.append(head);
+          }
+          s.append(...(ln.problem ? parts.slice(1) : parts));
           li.append(s);
         }
         ol.append(li);
@@ -3805,16 +3805,24 @@ function start() {
       }
     }
     if (tracedCell) {
-      const b = ui.matrix.querySelector(`button.x[data-row="${CSS.escape(tracedCell.row)}"][data-col="${CSS.escape(tracedCell.col)}"]`);
+      const b = byData(ui.matrix, "button.x", tracedCell);
       if (b && b.parentElement) b.parentElement.classList.add("tapped");
     }
     outlinePress();
   }
-  /** The cell a long press holds stays outlined through a redraw. */
+  /** The cell a long press holds stays outlined through a redraw, its row and column lit. */
   function outlinePress() {
     if (!press || !press.fired) return;
-    const b = ui.matrix.querySelector(`button.x[data-row="${CSS.escape(press.b.dataset.row)}"][data-col="${CSS.escape(press.b.dataset.col)}"]`);
+    const { row, col } = press.b.dataset;
+    const b = byData(ui.matrix, "button.x", { row, col });
     if (b && b.parentElement) b.parentElement.classList.add("tapped");
+    const tr = b && b.closest("tr");
+    const mark = (n, cls) => {
+      n.classList.add(cls);
+      n.dataset.press = cls;
+    };
+    for (const td of ui.matrix.querySelectorAll("tbody td")) if (td.dataset.col === col || td.parentElement === tr) mark(td, "lit");
+    for (const th of ui.matrix.querySelectorAll("th.rh[data-row], th.ch[data-col]")) if (th.dataset.row === row || th.dataset.col === col) mark(th, "hl");
   }
   function setSheet(on) {
     scrimEl.hidden = !on;
@@ -3950,7 +3958,7 @@ function start() {
     const rh = tr && tr.querySelector("th.rh[data-row]");
     if (rh && td.tagName === "TD") marked.push(rh);
     if (col) {
-      const h = ui.matrix.querySelector(`th.ch[data-col="${CSS.escape(col)}"]`);
+      const h = byData(ui.matrix, "th.ch", { col });
       if (h) marked.push(h);
     }
     for (const m of marked) m.classList.add("hl");
@@ -3965,7 +3973,7 @@ function start() {
     else folded.add(key);
     save();
     draw();
-    const again = document.querySelector(`button.fold[data-fold="${CSS.escape(key)}"]`);
+    const again = byData(document, "button.fold", { fold: key });
     if (again) again.focus();
   }
 
@@ -3980,14 +3988,21 @@ function start() {
     clearTimeout(press.timer);
     if (press.callout) press.callout.remove();
     const was = press.b;
+    const lit = press.fired;
     press = null;
     // The cell outlined only for the press, not the one a trace is of.
     if (was.parentElement && !(tracedCell && was.dataset.row === tracedCell.row && was.dataset.col === tracedCell.col)) was.parentElement.classList.remove("tapped");
+    if (!lit) return;
+    for (const n of ui.matrix.querySelectorAll("[data-press]")) {
+      n.classList.remove(n.dataset.press);
+      delete n.dataset.press;
+    }
+    applyLit();
   };
 
   /** The long press's callout, over its cell: the crossing's names, from the core. */
   function showCallout(b) {
-    const x = mode === null ? null : JSON.parse(view.core.crossing(mode, b.dataset.row, b.dataset.col) ?? "null");
+    const x = JSON.parse(view.core.crossing(mode, b.dataset.row, b.dataset.col) ?? "null");
     if (!x) return null;
     const wrap = ui.matrix.parentElement;
     const callout = el("div", "callout");
@@ -4010,7 +4025,7 @@ function start() {
   /** The pressed cell as the grid has it now (it is drawn anew when its shape changes). */
   const pressedCell = () => {
     const b = press.b;
-    return b.isConnected ? b : ui.matrix.querySelector(`button.x[data-row="${CSS.escape(b.dataset.row)}"][data-col="${CSS.escape(b.dataset.col)}"]`);
+    return b.isConnected ? b : byData(ui.matrix, "button.x", { row: b.dataset.row, col: b.dataset.col });
   };
   ui.matrix.addEventListener("pointerdown", (ev) => {
     // A click after this press is its own, not the last press's.
@@ -4027,6 +4042,7 @@ function start() {
       if (!press) return;
       press.fired = true;
       press.callout = showCallout(b);
+      outlinePress();
     }, HOLD_MS);
   });
   ui.matrix.addEventListener("pointermove", (ev) => {
@@ -4077,6 +4093,7 @@ function start() {
       name.scope = "row";
       const link = el("a", "dev", c.name);
       link.href = clockHash(c.key);
+      link.dataset.clock = c.key;
       name.append(link);
       const role = el("td", "role");
       if (c.settable) {
@@ -4111,10 +4128,17 @@ function start() {
     ui.clocksForget.hidden = trusted.size === 0;
     text(ui.clocksForget, `Forget ${trusted.size} trusted`);
     ui.clocksTools.hidden = ui.clocksTrust.hidden && ui.clocksForget.hidden;
-    // A select being used is not replaced under the person.
+    // A select being used is not replaced under the person; nor is anything when no row
+    // changed, and a focused name link keeps the focus when one did.
     const active = document.activeElement;
     if (active && active.tagName === "SELECT" && body.contains(active)) return;
+    const sig = JSON.stringify(v.clocks);
+    if (sig === clocksSig) return;
+    clocksSig = sig;
+    const at = active && active.dataset && active.dataset.clock && body.contains(active) ? active.dataset.clock : null;
     body.replaceChildren(...parts);
+    const back = at && byData(body, "a[data-clock]", { clock: at });
+    if (back) back.focus();
   }
 
   // Trust leaders (F61): the leaders seen now join the clocks this browser trusts; a leader it
@@ -4147,6 +4171,8 @@ function start() {
       .catch((err) => say(`${name} clock role · not done: ${refusalText(err && err.message)}`))
       .finally(() => {
         sel.blur();
+        // The select shows what was picked: drawn again from what the engine says now.
+        clocksSig = "";
         draw();
       });
   });
@@ -4154,7 +4180,7 @@ function start() {
   // --- alerts and events
 
   /** An alert as listed: its text opens what the core says it opens (its trace, its clock, or itself). */
-  function alertItem(a, ended) {
+  function alertItem(a, ended, list) {
     const li = el("li", "alert");
     li.dataset.level = a.level;
     const when = ended ? `${formatHeard(a.since)}–${formatHeard(a.ended)}` : formatHeard(a.since);
@@ -4162,6 +4188,8 @@ function start() {
     if (a.opens) {
       const link = el("a", "ctx", a.text);
       link.href = "#";
+      link.dataset.alert = a.id;
+      link.dataset.list = list;
       link.addEventListener("click", (ev) => {
         ev.preventDefault();
         tapSaid(a.opens, link);
@@ -4186,9 +4214,25 @@ function start() {
     observeAlerts(book, v.alerts, alertsRead(), Date.now());
     keep("anyway-route-alerts", saveAlertBook(book));
     const s = alertSections(book, v.alerts);
-    ui.alerts.replaceChildren(...s.standing.map((a) => alertItem(a, false)));
-    ui.alertsResolved.replaceChildren(...s.resolved.map((a) => alertItem(a, true)));
-    ui.alertsAckedList.replaceChildren(...s.acknowledged.map((a) => alertItem(a, false)));
+    // Redrawn only when what is listed changed, and a focused link keeps the focus (by its
+    // alert's id and list) when it is.
+    const sig = JSON.stringify(s);
+    if (sig !== alertsSig) {
+      alertsSig = sig;
+      const active = document.activeElement;
+      const at = active && active.dataset && active.dataset.alert ? { alert: active.dataset.alert, list: active.dataset.list } : null;
+      const lists = { standing: ui.alerts, resolved: ui.alertsResolved, acknowledged: ui.alertsAckedList };
+      const place = at ? [...lists[at.list].querySelectorAll("a[data-alert]")].indexOf(active) : -1;
+      ui.alerts.replaceChildren(...s.standing.map((a) => alertItem(a, false, "standing")));
+      ui.alertsResolved.replaceChildren(...s.resolved.map((a) => alertItem(a, true, "resolved")));
+      ui.alertsAckedList.replaceChildren(...s.acknowledged.map((a) => alertItem(a, false, "acknowledged")));
+      if (at) {
+        // The same alert where it is listed now; one gone, the link in its place in its list.
+        const links = [...lists[at.list].querySelectorAll("a[data-alert]")];
+        const back = byData(ui.views.alerts, "a[data-alert]", at) ?? byData(ui.views.alerts, "a[data-alert]", { alert: at.alert }) ?? links[Math.min(place, links.length - 1)];
+        if (back) back.focus();
+      }
+    }
     const any = s.standing.length + s.resolved.length + s.acknowledged.length > 0;
     // A note (an engine that does not report alerts) is said whatever is listed.
     const note = v.alertsNote && v.alertsNote !== NONE ? v.alertsNote : any ? "" : NONE;
@@ -4206,6 +4250,7 @@ function start() {
   /** The tabs (the phone's Alerts and Clocks at the end) and the one view shown. */
   function drawTabs() {
     const onDevice = Boolean(deviceRoute(location.hash));
+    document.body.classList.toggle("on-device", onDevice);
     const tab = onDevice ? "" : tabOf(location.hash);
     for (const t of TABS) ui.views[t].hidden = t !== (tab || "matrix");
     const shape = `${screen === "phone"}|${tab}|${standing}`;
@@ -4717,8 +4762,8 @@ function start() {
       }
       return [facts([count]), ...(split.children.length ? [split] : [])];
     };
-    parts.push(block("Inputs", ...ports(d.inputs, "in")));
-    parts.push(block("Outputs", ...ports(d.outputs, "out")));
+    // The mockups' order: the device, its inputs and outputs, then its sends and receives.
+    parts.splice(1, 0, block("Inputs", ...ports(d.inputs, "in")), block("Outputs", ...ports(d.outputs, "out")));
 
     const role = el("select");
     role.dataset.edit = "clock-role";
@@ -4796,7 +4841,7 @@ function start() {
       name = `Clock ${route.id}`;
     }
     const crumb = el("p", "crumb");
-    const back = el("a", "", "Routing");
+    const back = el("a", "", "Matrix");
     back.href = "#";
     back.dataset.focus = "crumb";
     crumb.append(back, document.createTextNode(` / ${name}`));
@@ -5248,7 +5293,7 @@ function start() {
         rows.push(
           treeRow("branch", [
             td("", openButton(`a:${r.key}`, r.from, ...(where ? [pre(`${where} / `)] : []), document.createTextNode(r.deviceName), pre(` · ${r.name}${b ? ` · ch ${b.channels}` : ""}`))),
-            td("", stateOf(r.step, r.square)),
+            td(r.step.mark === "problem" ? "problem" : "", stateOf(r.step, r.square)),
             blank(),
             blank(),
             td("", r.step.clock),
@@ -5266,14 +5311,16 @@ function start() {
       );
       for (const [word, lines] of [["Receives", h.receives], ["Sends", h.sends]]) {
         for (const ln of lines) {
-          rows.push(treeRow("root", [td("", document.createTextNode(`${word} `), pre(`· ${ln.words}`)), td("", stateOf(ln.step, ln.square)), td("num", countOf(ln.step.lost)), td("num", countOf(ln.step.late)), blank()]));
+          // Only a receive counts lost and late (as on the phone); a send's cells are blank, as on its root.
+          const counts = ln.step.kind === "receive" ? [td("num", countOf(ln.step.lost)), td("num", countOf(ln.step.late))] : [blank(), blank()];
+          rows.push(treeRow("root", [td("", document.createTextNode(`${word} `), pre(`· ${ln.words}`)), td(ln.step.mark === "problem" ? "problem" : "", stateOf(ln.step, ln.square)), ...counts, blank()]));
         }
       }
       rows.push(loc("It feeds"));
       for (const { root, branch: b } of h.below) {
         rows.push(
           treeRow("branch", [
-            td("", openButton(`b:${root}\u0001${b.device}`, b.from, ...(prefix(b.location, b.place) ? [pre(`${prefix(b.location, b.place)} / `)] : []), document.createTextNode(b.deviceName), pre(` · ch ${b.channels}`))),
+            td("", openButton(`b:${root}\u0001${b.device}`, b.from, ...(b.place ? [pre(`${b.place} / `)] : []), document.createTextNode(b.deviceName), pre(` · ch ${b.channels}`))),
             td(b.step.mark === "problem" ? "problem" : "", stateOf(b.step, b.square)),
             td("num", countOf(b.step.lost)),
             td("num", countOf(b.step.late)),
@@ -5290,7 +5337,7 @@ function start() {
       rows.push(treeRow("loc", [c]));
       for (const r of l.roots) {
         const g = el("span", "g");
-        if (r.branches.length || r.folded) g.append(chevron(`t:${r.key}`, r.deviceName, r.folded));
+        if (r.branches.length || r.folded) g.append(chevron(`t:${r.key}`, `${r.deviceName} · ${r.name}`, r.folded));
         else g.textContent = "▸";
         const name = openButton(`r:${r.key}`, r.from, ...(r.place ? [pre(`${r.place} / `)] : []), document.createTextNode(r.deviceName), pre(` · ${r.name} · ${r.count} ch`));
         const state = td(r.step.mark === "problem" ? "problem" : "", stateOf(r.step, r.square));
@@ -5328,10 +5375,13 @@ function start() {
       s.append(...kids);
       return s;
     };
-    const line = (name, tail, step, square) => {
+    const line = (name, tail, step, square, clock = true) => {
       const counts = step.kind === "receive" ? ` · ${countOf(step.lost)} lost · ${countOf(step.late)} late` : "";
-      const second = el("span", step.mark === "problem" ? "problem" : "v");
-      second.append(stateOf(step, square), document.createTextNode(`${counts}${step.clock ? ` · clock ${step.clock}` : ""}`));
+      // Red only on the state of the first bad step; its counts and clock stay muted.
+      const second = el("span", "v");
+      const state = stateOf(step, square);
+      if (step.mark === "problem") state.className = "problem";
+      second.append(state, document.createTextNode(`${counts}${clock && step.clock ? ` · clock ${step.clock}` : ""}`));
       const first = el("span", "");
       first.append(...name, v(document.createTextNode(tail)));
       return [first, second];
@@ -5351,7 +5401,7 @@ function start() {
         for (const ln of lines) items.push(li("branch", ...line([document.createTextNode(word)], ` · ${ln.words}`, ln.step, ln.square)));
       items.push(hd("It feeds"));
       for (const { root, branch: b } of h.below) {
-        const w = prefix(b.location, b.place);
+        const w = b.place;
         items.push(li("branch", openButton(`b:${root}\u0001${b.device}`, b.from, ...line([...(w ? [pre(`${w} / `)] : []), document.createTextNode(b.deviceName)], ` · ch ${b.channels}`, b.step, b.square))));
       }
       return items;
@@ -5359,15 +5409,30 @@ function start() {
     for (const l of t.locations) {
       items.push(li("loc", foldButton(`t:${l.key}`, l.name, l.name)));
       for (const r of l.roots) {
+        // As the mockup: an open root sits flush; a folded one (or one nothing receives) has "▸".
+        // A root says its state alone; its clock is on each receive's line. A root that folds is
+        // its own fold button, the whole line: a tap folds it, and a tap on it folded opens it.
         const row = el("span", "row");
-        if (r.branches.length || r.folded) row.append(chevron(`t:${r.key}`, r.deviceName, r.folded));
-        else row.append(el("span", "g", "▸"));
-        row.append(openButton(`r:${r.key}`, r.from, ...line([...(r.place ? [pre(`${r.place} / `)] : []), document.createTextNode(r.deviceName)], ` · ${r.name} · ${r.count} ch`, r.step, r.square)));
+        const parts = line([...(r.place ? [pre(`${r.place} / `)] : []), document.createTextNode(r.deviceName)], ` · ${r.name} · ${r.count} ch`, r.step, r.square, false);
+        if (r.branches.length || r.folded) {
+          const b = el("button", "fold root-line");
+          b.type = "button";
+          b.dataset.fold = `t:${r.key}`;
+          b.setAttribute("aria-expanded", r.folded ? "false" : "true");
+          // Named by its device and its send, as two roots of one device differ.
+          b.setAttribute("aria-label", `${r.folded ? "Unfold" : "Fold"} ${r.deviceName} · ${r.name}`);
+          if (r.folded) parts[0].prepend(el("span", "g", "▸ "));
+          b.append(...parts);
+          row.append(b);
+        } else {
+          row.append(el("span", "g", "▸"));
+          row.append(openButton(`r:${r.key}`, r.from, ...parts));
+        }
         items.push(li("root", row));
         for (const b of r.branches) {
           items.push(li("branch", openButton(`b:${r.key}\u0001${b.device}`, b.from, ...line([...(b.place ? [pre(`${b.place} / `)] : []), document.createTextNode(b.deviceName)], ` · ch ${b.channels}`, b.step, b.square))));
           for (const run of b.runs) {
-            items.push(li("leaf", el("span", run.mark === "problem" ? "problem" : "", `${run.kind} ${run.labels.join(" · ")}${run.words ? ` · ${run.words}` : ""}`)));
+            items.push(li("leaf", el("span", "kind", run.kind), el("span", run.mark === "problem" ? "problem" : "", `${run.labels.join(" · ")}${run.words ? ` · ${run.words}` : ""}`)));
           }
         }
       }
@@ -5429,8 +5494,7 @@ function start() {
       ui.tree.replaceChildren(thead, tbody);
     }
     if (at) {
-      const sel = at.fold ? `button.fold[data-fold="${CSS.escape(at.fold)}"]` : `button.open[data-tree="${CSS.escape(at.tree)}"]`;
-      const again = document.querySelector(sel);
+      const again = at.fold ? byData(document, "button.fold", { fold: at.fold }) : byData(document, "button.open", { tree: at.tree });
       if (again) again.focus();
     }
   }
@@ -5494,7 +5558,7 @@ function start() {
           c.loc.name +
           (c.block ? c.block.name + (c.block.words ?? "") : ""),
       ),
-      rowList.map((r) => [r.key, r.type === "group" ? [r.group.name, r.group.detail, r.group.title, r.group.missing, r.group.shared] : r.type === "channel" ? r.ch.label : [r.name, r.note ?? "", r.place ?? "", r.located ?? ""]]),
+      rowList.map((r) => [r.key, r.type === "group" ? [r.group.name, r.group.detail, r.group.title, r.group.missing, r.group.shared] : r.type === "channel" ? r.ch.label + "\0" + r.ch.input : [r.name, r.note ?? "", r.place ?? "", r.located ?? ""]]),
       view.byLocation,
       view.focus,
     ]);
@@ -5507,10 +5571,7 @@ function start() {
       buildMatrix(view, columns, rowList);
       shape = sig;
       if (at && (at.row || at.fold)) {
-        const sel = at.fold
-          ? `button.fold[data-fold="${CSS.escape(at.fold)}"]`
-          : `button.x[data-row="${CSS.escape(at.row)}"][data-col="${CSS.escape(at.col)}"]`;
-        const again = document.querySelector(sel);
+        const again = at.fold ? byData(document, "button.fold", { fold: at.fold }) : byData(document, "button.x", { row: at.row, col: at.col });
         if (again) again.focus();
       }
     }

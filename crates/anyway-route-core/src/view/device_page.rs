@@ -256,7 +256,7 @@ fn why_reason(why: &str) -> String {
 
 /// page.mjs `capital`: the first letter upper case (the words it is given are the core's own,
 /// ASCII: no Unicode case tables in the page module).
-fn capital(s: &str) -> String {
+pub(super) fn capital(s: &str) -> String {
     let mut out = s.to_string();
     if let Some(f) = out.get_mut(..1) {
         f.make_ascii_uppercase();

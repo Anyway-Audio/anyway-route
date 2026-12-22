@@ -160,7 +160,7 @@ pub fn clock_rows(clock: Option<&ClockEntry>, reachable: bool, reported: bool) -
 }
 
 /// The role an engine's clock settings keep: "primary", "backup" or "auto" (page.mjs
-/// `clockRole`; the rule is the core's [`clock_role_word`]).
+/// `clockRole`; the rule is the core's `clock_role_word`).
 pub fn clock_role(clock: Option<&DeviceClockEntry>) -> &'static str {
     match clock.map(clock_role_word) {
         Some("Primary") => "primary",

@@ -249,7 +249,8 @@ fn a_crossing_says_its_names_and_what_letting_go_does() {
     let c = crossing(&m, &ds, Mode::Locked, &row, &col_key("l", 4)).expect("crossing");
     assert_eq!(c.from, "Stagebox A · Stage 1-8 · 8 Vox");
     assert_eq!(c.to, "→ Laptop Rec 4");
-    assert_eq!(c.then, "let go to trace");
+    // Locked on a route: its state first, as the mockup's callout.
+    assert_eq!(c.then, "playing · let go to trace");
     assert_eq!(
         crossing(&m, &ds, Mode::Unlocked, &row, &col_key("l", 4))
             .unwrap()
@@ -411,4 +412,24 @@ fn a_crossing_to_a_listen_column_is_said_as_listen() {
     );
     let x = crossing(&m, &ds, Mode::Locked, &row, &col).expect("a crossing");
     assert_eq!(x.then, "let go to trace");
+}
+
+#[test]
+fn a_devices_own_send_on_its_own_receive_is_own_and_still_patches() {
+    let (m, ds) = mockup_system();
+    let row = row_key("Laptop play", &dest_of(&ds, "l"), 1);
+    let own = crossing(&m, &ds, Mode::Unlocked, &row, &col_key("l", 1)).unwrap();
+    assert!(own.own);
+    assert_eq!(own.then, "let go to connect");
+    assert!(
+        !crossing(&m, &ds, Mode::Unlocked, &row, &col_key("amp", 1))
+            .unwrap()
+            .own
+    );
+    let other = row_key("Stage 1-8", &dest_of(&ds, "s"), 1);
+    assert!(
+        !crossing(&m, &ds, Mode::Unlocked, &other, &col_key("l", 1))
+            .unwrap()
+            .own
+    );
 }

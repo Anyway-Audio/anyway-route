@@ -209,6 +209,19 @@ body.phone {
   padding: calc(2 * var(--u)) calc(2 * var(--u)) calc(4 * var(--u));
 }
 
+/* The phone draws the grid and the tree right under the tabs, as the mockups do: no section
+   title (it still names the table for a screen reader) and no rule above. */
+body.phone #matrix-block > .title,
+body.phone #view-tree .block > .title {
+  display: none;
+}
+
+body.phone #matrix-block,
+body.phone #view-tree .block {
+  border-top: 0;
+  padding-top: 0;
+}
+
 body.phone header.top .right {
   gap: var(--u);
 }
@@ -248,6 +261,14 @@ body.phone nav.tabs a {
   font-size: 15px;
   line-height: 24px;
   font-weight: 700;
+}
+
+/* A view's own heading (Matrix, Signal tree), placed as the mockups have it: 1.5em, the line its
+   font's, the Focus label 25 px under it (measured on the mockups' PNGs). */
+.block > .title > h2 {
+  font-size: 1.5em;
+  line-height: normal;
+  margin: 13px 0 12px;
 }
 
 .block .body {
@@ -346,6 +367,7 @@ ol.steps .s.problem {
 
 ol.steps .s .problem {
   color: var(--red);
+  font-weight: 700;
 }
 
 /* A value that opens what it comes from: a hairline under it while Locked. */
@@ -472,8 +494,15 @@ button.name:hover {
   display: none;
 }
 
+/* Shown, not editable. Locked, Focus is dimmed (opacity set, so every browser draws it alike);
+   From here's device, while From here is off, is drawn as the mockups draw it. */
 .side select:disabled {
-  color: var(--mute);
+  color: var(--fg);
+  opacity: 1;
+}
+
+#focus:disabled {
+  opacity: 0.7;
 }
 
 details.block > summary {
@@ -572,6 +601,11 @@ table {
   overflow: hidden;
 }
 
+/* The clip would cut a focus ring drawn outside: it is drawn inside. */
+.matrix .h-loc th :focus-visible {
+  outline-offset: -2px;
+}
+
 .matrix .h-loc th > .fold {
   display: flex;
   width: 0;
@@ -590,6 +624,15 @@ table {
   color: var(--mute);
   font-weight: 400;
   margin-right: 4px;
+}
+
+/* The location's chevron stands right before its name, as the mockups draw it. */
+.matrix .h-loc .fold {
+  gap: 0;
+}
+
+.matrix .h-loc .fold .chev {
+  width: auto;
 }
 
 /* Under the location row, as tall as its longest name: the page sets --h0, --h1 (the device row's
@@ -807,7 +850,8 @@ table {
   border-top: 2px solid var(--rule);
 }
 
-.matrix tr.loc .fold {
+.matrix tr.loc .fold,
+.matrix .h-loc .fold {
   text-transform: inherit;
   letter-spacing: inherit;
   font-size: inherit;
@@ -844,6 +888,12 @@ table {
 
 .matrix tr.channel th.rh .label {
   color: var(--fg);
+}
+
+.matrix tr.channel .n {
+  display: inline-block;
+  width: calc(3 * var(--u));
+  color: var(--mute);
 }
 
 .matrix tr.group[data-kind="inputs"] .fold-name {
@@ -917,7 +967,8 @@ table {
   border-top: 1px solid var(--rule);
 }
 
-.matrix td.na {
+.matrix td.na,
+.matrix td.own {
   background: var(--hl);
   border-color: transparent;
 }
@@ -1233,6 +1284,30 @@ a.hint:hover {
   color: inherit;
 }
 
+/* A phone's device page: the crumb right under the header, as the mockup has it (no tabs, no
+   status line while it says nothing). */
+body.phone.on-device #tabs {
+  display: none;
+}
+
+/* Out of sight while it says nothing, still a live region. */
+body.phone.on-device #status:empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  min-height: 0;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+body.phone.on-device .crumb {
+  margin: var(--u) 0;
+}
+
 dl.facts {
   margin: 0;
   display: grid;
@@ -1527,6 +1602,20 @@ table.tree {
   max-width: calc(130 * var(--u));
 }
 
+/* State, Lost, Late and Clock where the mockup has them, whatever words the rows hold. */
+table.tree thead th:nth-child(2) {
+  width: 27.7%;
+}
+
+table.tree thead th:nth-child(3),
+table.tree thead th:nth-child(4) {
+  width: 8%;
+}
+
+table.tree thead th:nth-child(5) {
+  width: 10%;
+}
+
 table.tree th,
 table.tree td {
   text-align: left;
@@ -1646,6 +1735,10 @@ table.tree tr.here td {
 }
 
 .ptree li.leaf {
+  /* Its kind and its outputs on one line, as the mockup draws them. */
+  flex-direction: row;
+  justify-content: flex-start;
+  align-items: baseline;
   min-height: calc(3 * var(--u));
   padding: 2px 0 6px calc(4 * var(--u));
   font-size: 11px;
@@ -1721,6 +1814,47 @@ table.tree tr.loc .fold {
   text-transform: inherit;
   letter-spacing: inherit;
   font-size: inherit;
+}
+
+/* A location's chevron right before its name, as .h-loc's ("▾ Stage"). */
+table.tree tr.loc .fold,
+.ptree li.loc .fold {
+  gap: 0;
+}
+
+table.tree tr.loc .fold .chev,
+.ptree li.loc .fold .chev {
+  width: auto;
+  margin-right: 4px;
+  color: inherit;
+}
+
+/* The phone tree as tight as the mockup's: a location's fold no taller than its row, and a
+   line's button the row itself (44 px, its padding the row's). */
+.ptree li.loc .fold {
+  min-height: 0;
+}
+
+.ptree li:has(> button.open),
+.ptree li.root:has(> .row) {
+  padding-block: 0;
+}
+
+.ptree button.open {
+  padding: 6px 0;
+}
+
+/* A root that folds: its whole line is the fold button, drawn as a line. */
+.ptree li.root .fold.root-line {
+  width: 100%;
+  min-height: calc(5.5 * var(--u));
+  padding: 6px 0;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 0;
+  font-weight: inherit;
+  color: inherit;
 }
 
 table.tree tr.root td:first-child .g .fold {

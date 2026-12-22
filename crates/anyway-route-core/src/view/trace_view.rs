@@ -24,6 +24,11 @@ use super::{
     alert_key, display_name, location::Location, subscriptions_of, Device, OcaIODirection, Sub,
 };
 
+/// A count as said: one not read yet is a dash, as the tree says it.
+fn count(n: Option<u64>) -> String {
+    n.map_or_else(|| "—".to_string(), |n| n.to_string())
+}
+
 /// A piece of a line: its words and what a tap on it opens. With `at_ms` the screen draws that
 /// time (ms since 1970) in its own clock format in place of `words`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -125,6 +130,16 @@ pub(super) fn kind_word(k: Option<ChannelKind>) -> &'static str {
         Some(ChannelKind::App) => "App",
         _ => "Jack",
     }
+}
+
+/// A channel of a step in words, as its block is named: an app's "app 1", a jack's "in 1" or
+/// "out 1" (the mockups' "Laptop app 1 · Rec 1", "Amp rack out 1 · Main L").
+fn channel_of(s: &Step, jack: &str) -> String {
+    let word = match s.channel_kind {
+        Some(ChannelKind::App) => "app",
+        _ => jack,
+    };
+    format!("{word} {} · {}", s.index, s.label)
 }
 
 fn device_link(device: &str, name: &str) -> Said {
@@ -254,7 +269,7 @@ impl View<'_> {
             kind: kind_word(s.channel_kind).into(),
             what: vec![
                 device_link(&s.device, &s.device_name),
-                plain(format!(" in {} · {}", s.index, s.label)),
+                plain(format!(" {}", channel_of(s, "in"))),
             ],
             lines: vec![line],
             dest: false,
@@ -275,28 +290,34 @@ impl View<'_> {
             Some(o) if !row.as_ref().is_some_and(|r| self.is_from(r)) => link(name, o.clone()),
             _ => plain(name),
         };
+        let problem = s.mark == Mark::Problem;
         let mut parts = vec![Said {
             words: s.words.to_lowercase(),
             opens,
             at_ms: None,
         }];
+        let mut clock = Vec::new();
         if !s.clock.is_empty() {
-            parts.push(plain(" · clock "));
-            parts.push(link(
+            // A problem's clock is a line of its own, as a receive's is.
+            clock.push(plain(if problem { "clock " } else { " · clock " }));
+            clock.push(link(
                 s.clock.clone(),
                 value(ValueOf::Clock {
                     device: s.device.clone(),
                 }),
             ));
         }
+        let mut lines = vec![];
+        if problem && !clock.is_empty() {
+            lines.push(line(clock, None, false));
+        } else {
+            parts.append(&mut clock);
+        }
+        lines.insert(0, line(parts, Some(send_kind(s.mark)), problem));
         StepView {
             kind: "Send".into(),
             what: vec![name_said, plain(format!(" · channel {channel}"))],
-            lines: vec![line(
-                parts,
-                Some(send_kind(s.mark)),
-                s.mark == Mark::Problem,
-            )],
+            lines,
             dest: false,
             #[cfg(feature = "phone")]
             ear: None,
@@ -347,8 +368,8 @@ impl View<'_> {
             lines.push(line(
                 vec![plain(format!(
                     "playing · {} lost · {} late",
-                    s.lost.unwrap_or(0),
-                    s.late.unwrap_or(0)
+                    count(s.lost),
+                    count(s.late)
                 ))],
                 Some(kind),
                 false,
@@ -396,7 +417,7 @@ impl View<'_> {
                             if i > 0 { ", " } else { "" },
                             display_name(&x.name)
                         )));
-                        let words = sub_status(d, x).words;
+                        let words = sub_status(d, x).words.to_lowercase();
                         parts.push(match first_output(x) {
                             Some(output) => link(
                                 words,
@@ -430,10 +451,7 @@ impl View<'_> {
         };
         StepView {
             kind: kind_word(s.channel_kind).into(),
-            what: vec![plain(format!(
-                "{} out {} · {}",
-                s.device_name, s.index, s.label
-            ))],
+            what: vec![plain(format!("{} {}", s.device_name, channel_of(s, "out")))],
             lines: vec![line],
             dest: true,
             #[cfg(feature = "phone")]
@@ -696,7 +714,7 @@ pub fn trace_view(
                 let at = of_kind(line0, StepKind::Input);
                 let name = at.map_or(device.clone(), |s| s.device_name.clone());
                 out.what = match at {
-                    Some(s) => format!("{name} in {} · {}", s.index, s.label),
+                    Some(s) => format!("{name} {}", channel_of(s, "in")),
                     None => name.clone(),
                 };
                 out.sub = format!(

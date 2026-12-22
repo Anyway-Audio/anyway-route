@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::listen::{Ear, ListenSource};
-use super::matrix::Matrix;
+use super::matrix::{Matrix, RowKind};
 use super::status::StatusKind;
 use super::trace::{cols_of, input_step, rows_of, TraceFrom};
 use super::{
@@ -174,6 +174,9 @@ pub struct Crossing {
     pub label: String,
     /// "{send} {n} → {receiver} {output}".
     pub short: String,
+    /// The row's engine is the column's: a device's own send on its own receive (drawn dimmed,
+    /// still routable: a loopback).
+    pub own: bool,
 }
 
 /// The words of the crossing of `row` and `col` in `mode`; none when either is no longer there.
@@ -224,7 +227,11 @@ pub fn crossing(
         col: col.to_string(),
     };
     let then = match tap(m, devices, mode, &target) {
-        Tap::Open { .. } => "let go to trace".to_string(),
+        // The route's state first, when there is one: "playing · let go to trace".
+        Tap::Open { .. } => match route {
+            Some(s) => format!("{} · let go to trace", s.words.to_lowercase()),
+            None => "let go to trace".to_string(),
+        },
         Tap::Plan { plan: Ok(_), .. } | Tap::Listen { .. } if route.is_some() => {
             "let go to disconnect".to_string()
         }
@@ -254,6 +261,7 @@ pub fn crossing(
         then,
         label,
         short,
+        own: r.kind == RowKind::Engine && r.device == device,
     })
 }
 

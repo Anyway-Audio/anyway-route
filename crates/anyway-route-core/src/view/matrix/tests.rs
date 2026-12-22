@@ -105,7 +105,9 @@ fn the_send_rows_are_engines_then_other_devices_then_those_not_seen() {
     use RowKind::*;
     assert_eq!(kinds, [Engine, Engine, Engine, Host, Host, None]);
     let studio = &devices_of(&m)[2].groups[0];
-    assert_eq!(studio.detail, "2 ch L24 48 kHz");
+    // The detail is the count; the format is in the title.
+    assert_eq!(studio.detail, "2 ch");
+    assert!(studio.title.contains("L24 · 48 kHz"), "{}", studio.title);
     assert!(studio.title.contains("sending"), "{}", studio.title);
     assert_eq!(studio.sending, Some(true));
     let gone = &devices_of(&m)[5].groups[0];

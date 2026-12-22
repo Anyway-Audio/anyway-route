@@ -64,7 +64,8 @@ fn the_receive_says_since_when_and_what_else_its_device_receives() {
         Some("0 received in 2 s")
     );
     assert_eq!(lines[2], "clock Follower");
-    assert_eq!(lines[3], "its other receive, Laptop play: Playing");
+    // Lower case, as the mockup: "its other receive, Laptop play: playing".
+    assert_eq!(lines[3], "its other receive, Laptop play: playing");
     let since = rx.lines[1].parts.last().expect("a time");
     assert_eq!(
         since.at_ms,
@@ -115,13 +116,20 @@ fn from_a_send_each_receive_is_a_numbered_section() {
     assert_eq!(words(&laptop[0].what), "Laptop · Console mix 1-2");
     assert_eq!(
         words(&laptop[0].lines[0].parts),
-        "playing · 0 lost · 0 late"
+        "playing · — lost · — late"
     );
     assert_eq!(laptop[0].lines[0].mark, Some(StatusKind::Playing));
     assert!(!laptop[0].lines[0].problem);
     assert_eq!(words(&laptop[0].lines[1].parts), "clock Follower");
     assert_eq!(words(&laptop[1].lines[0].parts), "level —");
     assert_eq!(laptop[1].kind, "App");
+    // An app's channel is said by its block's word, a jack's in or out (as the mockups).
+    assert_eq!(words(&laptop[1].what), "Laptop app 1 · Rec 1");
+    assert_eq!(words(&v.sections[0].steps[0].what), "Console in 1 · Main L");
+    assert_eq!(
+        words(&v.sections[2].steps[1].what),
+        "Amp rack out 1 · Main L"
+    );
     // The trace is from this send: its name is not a link.
     assert_eq!(v.sections[0].steps[1].what[0].opens, None);
 }
@@ -272,7 +280,7 @@ fn several_other_receives_are_listed_in_one_line() {
     let rx = &v.sections[1].steps[0];
     assert_eq!(
         words(&rx.lines[3].parts),
-        "its other receives, Laptop play: Playing, Stage 1-8: Playing"
+        "its other receives, Laptop play: playing, Stage 1-8: playing"
     );
 }
 
@@ -529,4 +537,85 @@ fn a_send_that_the_phone_listens_to_shows_it_among_its_ends() {
     assert!(v.sub.ends_with("downstream: 2 receives"), "{}", v.sub);
     assert_eq!(v.sections[1].heading, "1 · This phone");
     assert_eq!(v.sections[1].steps[0].kind, "Listen");
+}
+
+#[test]
+fn a_send_that_is_the_problem_has_its_clock_on_a_line_of_its_own() {
+    // The mockups' Console mix turned off: Amp rack's receive of it is after the problem.
+    let (_, mut ds) = mockup_system();
+    for st in &mut ds
+        .iter_mut()
+        .find(|d| d.id == "c")
+        .expect("Console")
+        .send_states
+    {
+        st.fine = 0;
+    }
+    let v = view_of(&ds, amp_out1());
+    let send = v
+        .sections
+        .iter()
+        .flat_map(|s| &s.steps)
+        .find(|s| s.kind == "Send")
+        .expect("the send");
+    let lines: Vec<String> = send.lines.iter().map(|l| words(&l.parts)).collect();
+    assert_eq!(lines[0], "turned off");
+    assert!(send.lines[0].problem);
+    assert!(lines[1].starts_with("clock "), "{lines:?}");
+    assert!(!send.lines[1].problem);
+    // A send that is well keeps its clock on its state's line.
+    let (m, ds) = mockup_system();
+    let ok = trace_view(&m, &ds, &amp_out1(), &TraceViewOptions::default());
+    let send = &ok.sections[0].steps[1];
+    assert_eq!(send.lines.len(), 1);
+    assert_eq!(words(&send.lines[0].parts), "sending · clock Follower");
+}
+
+/// A playing receive's lost and late are the last read's; not read yet, a dash each (as the
+/// tree says them), never "0".
+#[test]
+fn a_playing_receive_says_its_counts_or_a_dash_before_they_are_read() {
+    use crate::view::status::{CounterEntry, CounterRead};
+    let laptop = |ds: &[Device], m: &crate::view::matrix::Matrix| {
+        let v = trace_view(
+            m,
+            ds,
+            &TraceFrom::Receive {
+                device: "l".into(),
+                output: 1,
+            },
+            &TraceViewOptions::default(),
+        );
+        let step = v
+            .sections
+            .iter()
+            .flat_map(|s| &s.steps)
+            .find(|s| words(&s.what).starts_with("Laptop · Console mix"))
+            .cloned()
+            .expect("the Laptop's receive");
+        words(&step.lines[0].parts)
+    };
+    let (m, mut ds) = mockup_system();
+    assert_eq!(laptop(&ds, &m), "playing · — lost · — late");
+    let e = |lost, late| CounterEntry {
+        id: 3,
+        lost,
+        late,
+        gaps: 0,
+        resyncs: 0,
+    };
+    let l = ds.iter().position(|d| d.id == "l").unwrap();
+    ds[l].counter_reads = vec![
+        CounterRead {
+            at_ms: 0,
+            entries: vec![e(0, 0)],
+        },
+        CounterRead {
+            at_ms: 2_000,
+            entries: vec![e(3, 2)],
+        },
+    ];
+    assert_eq!(laptop(&ds, &m), "playing · 3 lost · 2 late");
+    ds[l].counter_reads[1].entries = vec![e(0, 0)];
+    assert_eq!(laptop(&ds, &m), "playing · 0 lost · 0 late");
 }

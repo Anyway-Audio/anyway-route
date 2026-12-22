@@ -310,7 +310,8 @@ pub(super) fn send_step(devices: &[Device], row: &RowAt) -> Step {
         None if row.missing => ("not seen on the network".to_string(), "", Mark::Problem),
         None => ("seen on the network".to_string(), "", Mark::Ok),
     };
-    step.words = words;
+    // "Sending", as a receive's "Playing" (the tree draws it so; the trace's line lowers it).
+    step.words = super::device_page::capital(&words);
     step.reason = reason.to_string();
     step.mark = mark;
     step

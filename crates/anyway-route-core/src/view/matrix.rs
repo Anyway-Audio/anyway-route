@@ -624,18 +624,19 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         // On no network at all: no engine sees it and the phone does not hear it.
         let missing = s.missing && !heard_keys.contains(s.key.as_str());
         let shared = !missing && named.get(s.name.as_str()).copied().unwrap_or(0) > 1;
+        // The detail is the channel count; the format is in the title.
         let mut facts = Vec::new();
         if let Some(c) = s.channels {
             facts.push(format!("{c} ch"));
         }
-        if !s.encoding.is_empty() {
-            facts.push(s.encoding.clone());
-        }
-        if s.sample_rate != 0 {
-            facts.push(format!("{} kHz", khz(s.sample_rate)));
-        }
         let shown = display_name(&s.name);
         let mut title = vec![shown.clone()];
+        if !s.encoding.is_empty() {
+            title.push(s.encoding.clone());
+        }
+        if s.sample_rate != 0 {
+            title.push(format!("{} kHz", khz(s.sample_rate)));
+        }
         if missing {
             title.push("not seen on the network".to_string());
         }

@@ -114,7 +114,7 @@ test("engines with no outputs, no inputs and no sends are still on both sides", 
     [
       ["Pi 1 route engine", "engine", "no sends", []],
       ["Pi 2 route engine", "engine", "no sends", []],
-      ["192.0.2.26", "host", "", ["AVIOUSBC-1a2b3c : 2 2 ch L24 48 kHz"]],
+      ["192.0.2.26", "host", "", ["AVIOUSBC-1a2b3c : 2 2 ch"]],
       ["Bench Stream", "host", "no streams", []],
     ],
   );

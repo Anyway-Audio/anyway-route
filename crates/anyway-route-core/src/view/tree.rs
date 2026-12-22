@@ -227,7 +227,7 @@ pub struct Tree {
     pub here: Option<Here>,
 }
 
-/// Names as a run: names "<p> <n>" with one prefix and consecutive numbers give "<p> a-b" (one
+/// Names as a run: names "`<p> <n>`" with one prefix and consecutive numbers give "`<p> a-b`" (one
 /// name: itself); any others are joined by " · ".
 pub fn names_run(names: &[String]) -> String {
     let split = |n: &String| -> Option<(String, u64)> {
