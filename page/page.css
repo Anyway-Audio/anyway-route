@@ -1825,6 +1825,19 @@ table.tree tr.loc .fold .chev,
   padding: 6px 0;
 }
 
+/* A root that folds: its whole line is the fold button, drawn as a line. */
+.ptree li.root .fold.root-line {
+  width: 100%;
+  min-height: calc(5.5 * var(--u));
+  padding: 6px 0;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 0;
+  font-weight: inherit;
+  color: inherit;
+}
+
 table.tree tr.root td:first-child .g .fold {
   margin: 0;
 }

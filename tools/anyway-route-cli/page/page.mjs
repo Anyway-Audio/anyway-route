@@ -5400,11 +5400,23 @@ function start() {
       items.push(li("loc", foldButton(`t:${l.key}`, l.name, l.name)));
       for (const r of l.roots) {
         // As the mockup: an open root sits flush; a folded one (or one nothing receives) has "▸".
-        // A root says its state alone; its clock is on each receive's line.
+        // A root says its state alone; its clock is on each receive's line. A root that folds is
+        // its own fold button, the whole line: a tap folds it, and a tap on it folded opens it.
         const row = el("span", "row");
-        if (r.folded) row.append(chevron(`t:${r.key}`, r.deviceName, r.folded));
-        else if (!r.branches.length) row.append(el("span", "g", "▸"));
-        row.append(openButton(`r:${r.key}`, r.from, ...line([...(r.place ? [pre(`${r.place} / `)] : []), document.createTextNode(r.deviceName)], ` · ${r.name} · ${r.count} ch`, r.step, r.square, false)));
+        const parts = line([...(r.place ? [pre(`${r.place} / `)] : []), document.createTextNode(r.deviceName)], ` · ${r.name} · ${r.count} ch`, r.step, r.square, false);
+        if (r.branches.length || r.folded) {
+          const b = el("button", "fold root-line");
+          b.type = "button";
+          b.dataset.fold = `t:${r.key}`;
+          b.setAttribute("aria-expanded", r.folded ? "false" : "true");
+          b.setAttribute("aria-label", `${r.folded ? "Unfold" : "Fold"} ${r.deviceName}`);
+          if (r.folded) parts[0].prepend(el("span", "g", "▸ "));
+          b.append(...parts);
+          row.append(b);
+        } else {
+          row.append(el("span", "g", "▸"));
+          row.append(openButton(`r:${r.key}`, r.from, ...parts));
+        }
         items.push(li("root", row));
         for (const b of r.branches) {
           items.push(li("branch", openButton(`b:${r.key}\u0001${b.device}`, b.from, ...line([...(b.place ? [pre(`${b.place} / `)] : []), document.createTextNode(b.deviceName)], ` · ch ${b.channels}`, b.step, b.square))));
