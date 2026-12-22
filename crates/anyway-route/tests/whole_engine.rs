@@ -218,6 +218,8 @@ struct Card {
     began: Instant,
     blocks: u64,
     out: Vec<f32>,
+    /// The latest it rendered a block, in ms: a machine that holds the test off makes it late.
+    latest_ms: u64,
 }
 
 impl Card {
@@ -229,6 +231,7 @@ impl Card {
             began: Instant::now(),
             blocks: 0,
             out: Vec::new(),
+            latest_ms: 0,
         }
     }
 
@@ -238,6 +241,7 @@ impl Card {
         if due <= self.blocks {
             std::thread::sleep(Duration::from_millis(2));
         }
+        self.latest_ms = self.latest_ms.max(due.saturating_sub(self.blocks + 1) * 10);
         while self.blocks < due {
             let block = self.sink.render(BLOCK);
             self.out.extend(block);
@@ -2254,6 +2258,8 @@ struct Outcome {
     trouble_unix_ms: u64,
     /// Resyncs and refused sends of the sender (see Sender::troubled) over the whole run.
     sender_troubled: u64,
+    /// The latest the card rendered a block from the trouble on, in ms.
+    card_late_ms: u64,
 }
 
 /// How long after `done` holds the engine is watched for a line more: a dropout's line is said
@@ -2276,6 +2282,7 @@ fn after(
     let mut engine = Receiving::start(interface, tag, &sender);
     assert!(engine.dropouts().is_empty(), "{:?}", lines(&engine.core));
     let trouble_unix_ms = unix_ms();
+    engine.card.latest_ms = 0;
     trouble(&sender);
     let began = Instant::now();
     while !(done(&engine) && fine(&engine.core) == Some(Fine::Receiving)) {
@@ -2299,6 +2306,7 @@ fn after(
         over_aes70: engine.over_aes70.clone(),
         trouble_unix_ms,
         sender_troubled: sender.troubled.load(Ordering::Relaxed),
+        card_late_ms: engine.card.latest_ms,
     })
 }
 
@@ -2540,22 +2548,28 @@ fn a_gap_of_3_s_is_one_line_until_it_stopped_receiving() {
 
 #[test]
 fn a_sender_restart_is_one_line_saying_so() {
+    // Long enough that a card a busy machine makes late still plays most of it as silence, and
+    // well within the 2 s after which the stream is missing.
+    const STOPPED_MS: u64 = 1_000;
     let Some(out) = after(
         "sender restart",
         Ipv4Addr::new(239, 69, 252, 35),
         5155,
-        |sender| sender.restart_after(200),
+        |sender| sender.restart_after(STOPPED_MS),
         |engine| !engine.dropouts().is_empty(),
     ) else {
         return;
     };
-    // 200 ms stopped, the new session's opening, and the 50 packets Paradiso takes from a new
-    // sender before it follows it, less what the measure misses: with nothing lost, only the
-    // silence played past the newest frame is measured, which reads short by up to the link
-    // offset (docs/aes70.md, "A pause with nothing lost reads short"). 171 ms was seen.
+    // The stop, the new session's opening, and the 50 packets Paradiso takes from a new sender
+    // before it follows it, less what the measure misses: with nothing lost, only the silence
+    // played past the newest frame is measured, which reads short by up to the link offset
+    // (docs/aes70.md, "A pause with nothing lost reads short"; 171 ms was seen of 200), and by
+    // as much as the card is late: a card that plays each frame L ms late reaches the end of
+    // the audio L ms later, and plays that much less silence (49 ms of 200 on a busy machine).
+    let least = (STOPPED_MS - 100).saturating_sub(out.card_late_ms);
     assert_one_line(
         &out,
-        100..=1_000,
+        least..=STOPPED_MS + 800,
         "dropout: {len} without audio from {at}, the sender restarted",
     );
     // A restart is not loss.
