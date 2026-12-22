@@ -22,6 +22,7 @@ use anyway_route::sink::{Sink, TestSink};
 use anyway_route_mobile::listen::{
     Ear, Listener, HISTORY_FILE, NOT_HEARD_AFTER, STATS_FILE, STATS_HEADER,
 };
+use anyway_route_mobile::listen_timing::ListenTiming;
 use anyway_route_mobile::ListenStats;
 use anyway_route_mobile::{CoreConfig, CoreError, MobileCore, Options};
 use anyway_stream::clock::{ClockModel, MediaClock};
@@ -131,7 +132,6 @@ impl Sender {
     }
 
     /// Holds the next packet for `d`.
-    #[allow(dead_code)]
     fn pause(&self, d: Duration) {
         self.stall.store(d.as_millis() as u64, Ordering::Relaxed);
     }
@@ -139,6 +139,120 @@ impl Sender {
 
 fn tone(level_db: f64) -> Box<dyn PacketSource + Send> {
     Box::new(Tone::new(1000.0, level_db, RATE, 2))
+}
+
+/// A ramp on every channel, from the media frame alone: equal samples mean equal sender
+/// instants (it repeats every 100 ms).
+struct Ramp;
+
+const RAMP_FRAMES: i64 = 4800;
+
+impl PacketSource for Ramp {
+    fn fill(&mut self, frame: i64, _: &ClockModel, _: &MediaClock, samples: &mut [f32]) -> i64 {
+        for (i, f) in samples.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let v = ((frame + i as i64).rem_euclid(RAMP_FRAMES)) as f32 / RAMP_FRAMES as f32 - 0.5;
+            f.fill(v);
+        }
+        frame
+    }
+}
+
+/// How many frames the right ear plays behind the left over the last 100 ms rendered (the k,
+/// in -480..=480, with the least sum of |L[n] - R[n + k]|).
+fn lag(card: &Card) -> i64 {
+    let frames = card.out.len() / 2;
+    let n = RAMP_FRAMES as usize;
+    let from = frames - n;
+    let l = |i: usize| card.out[2 * i];
+    let r = |i: usize| card.out[2 * i + 1];
+    (-480i64..=480)
+        .map(|k| {
+            let sum: f64 = (from..frames)
+                .filter_map(|i| {
+                    let j = i as i64 + k;
+                    (j >= 0 && (j as usize) < frames)
+                        .then(|| f64::from((l(i) - r(j as usize)).abs()))
+                })
+                .sum();
+            (k, sum)
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(k, _)| k)
+        .unwrap()
+}
+
+/// As an AES67 stream describes itself: timed by PTP (in a domain no clock on a test network
+/// serves, should the listen engine ever start one), with its media clock offset.
+fn named_ptp(stream: &StreamInfo) -> StreamInfo {
+    let mut s = stream.clone();
+    s.ref_clock = RefClock::Ptp {
+        grandmaster: ClockIdentity([0x02, 0, 0, 0xff, 0xfe, 0, 0, 1]),
+        domain: 123,
+    };
+    assert!(s.media_clock_offset.is_some());
+    s
+}
+
+/// Two senders on one clock, A on Listen L and B on Listen R, both playing.
+struct Pair {
+    a: Sender,
+    b: Sender,
+    ka: String,
+    kb: String,
+}
+
+fn pair_on(
+    listener: &Listener,
+    interface: Ipv4Addr,
+    groups: [u8; 2],
+    ports: [u16; 2],
+    sources: [Box<dyn PacketSource + Send>; 2],
+    describe: impl Fn(&StreamInfo) -> StreamInfo,
+) -> Pair {
+    pair_ahead(listener, interface, groups, ports, sources, describe, 0)
+}
+
+/// [`pair_on`], with B's sender clock `b_ahead_ns` ahead of A's: B stamps an instant as A
+/// stamps one that much later, and sends it that much sooner.
+fn pair_ahead(
+    listener: &Listener,
+    interface: Ipv4Addr,
+    groups: [u8; 2],
+    ports: [u16; 2],
+    sources: [Box<dyn PacketSource + Send>; 2],
+    describe: impl Fn(&StreamInfo) -> StreamInfo,
+    b_ahead_ns: i64,
+) -> Pair {
+    let model = ClockModel::fixed(net::local_now_ns(), net::system_tai_ns());
+    let model_b = ClockModel {
+        ptp_ref: model.ptp_ref + b_ahead_ns,
+        ..model
+    };
+    let [sa, sb] = sources;
+    let a = Sender::start_with(
+        interface,
+        "Stage out",
+        Ipv4Addr::new(239, 69, 252, groups[0]),
+        ports[0],
+        model,
+        sa,
+    );
+    let b = Sender::start_with(
+        interface,
+        "Booth mix",
+        Ipv4Addr::new(239, 69, 252, groups[1]),
+        ports[1],
+        model_b,
+        sb,
+    );
+    let (ka, kb) = (key_of(&a.stream), key_of(&b.stream));
+    listener
+        .set(&ka, &describe(&a.stream), vec![on(Ear::Left, 1)])
+        .unwrap();
+    listener
+        .set(&kb, &describe(&b.stream), vec![on(Ear::Right, 1)])
+        .unwrap();
+    Pair { a, b, ka, kb }
 }
 
 impl Drop for Sender {
@@ -705,7 +819,12 @@ fn repatching_right_leaves_left_playing() {
     heard_at(&mut card, [LEVEL_DB, LEVEL_DB - 20.0]);
     render_for(&mut card, Duration::from_millis(500));
     // Every 10 ms block on the left, through the change and after it, at the tone's level.
-    for (i, block) in card.out[from..].chunks_exact(BLOCK * 2).enumerate() {
+    for (i, block) in card.out[from..]
+        .as_chunks::<{ BLOCK * 2 }>()
+        .0
+        .iter()
+        .enumerate()
+    {
         let l = peak_db(block, 0);
         assert!(
             (l - LEVEL_DB).abs() < 1.0,
@@ -746,7 +865,7 @@ fn one_stream_on_both_ears_is_one_receive() {
     listener
         .set(&ka, &a.stream, vec![on(Ear::Left, 1), on(Ear::Right, 1)])
         .unwrap();
-    assert_eq!(listener.streams(), [ka.clone()]);
+    assert_eq!(listener.streams(), std::slice::from_ref(&ka));
     assert_eq!(
         listener.map_of(&ka),
         Some(vec![on(Ear::Left, 1), on(Ear::Right, 1)])
@@ -784,4 +903,203 @@ fn an_empty_patch_is_silence_and_no_engine() {
             a.stream.port
         );
     }
+}
+
+#[test]
+fn streams_of_one_media_clock_play_in_step_by_timestamp() {
+    let Some(interface) = discover::loopback() else {
+        return;
+    };
+    let dir = Folder::new("in-step");
+    let sink = TestSink::new(2, RATE);
+    let listener = listener_on(&dir, interface, &sink);
+    let p = pair_on(
+        &listener,
+        interface,
+        [60, 61],
+        [5181, 5183],
+        [Box::new(Ramp), Box::new(Ramp)],
+        named_ptp,
+    );
+    let mut card = Card::new(&sink);
+    card.until("both playing", || all_playing(&listener, 2));
+    render_for(&mut card, Duration::from_millis(1500));
+    let lag = lag(&card);
+    eprintln!("shared-clock lag on loopback: {lag} frames");
+    assert!(lag.abs() <= 1, "the ears are {lag} frames apart");
+    assert_eq!(listener.timing(), ListenTiming::SharedClock);
+    listener.stop();
+    drop(p);
+}
+
+#[test]
+fn streams_of_two_clocks_play_by_arrival_and_say_so() {
+    let Some(interface) = discover::loopback() else {
+        return;
+    };
+    let dir = Folder::new("by-arrival");
+    let sink = TestSink::new(2, RATE);
+    let listener = listener_on(&dir, interface, &sink);
+    let p = pair_on(
+        &listener,
+        interface,
+        [62, 63],
+        [5185, 5187],
+        [Box::new(Ramp), Box::new(Ramp)],
+        |s| {
+            let mut s = s.clone();
+            s.ref_clock = RefClock::Local;
+            s
+        },
+    );
+    let mut card = Card::new(&sink);
+    card.until("both playing", || all_playing(&listener, 2));
+    render_for(&mut card, Duration::from_millis(1500));
+    assert_eq!(
+        listener.timing(),
+        ListenTiming::ByArrival {
+            why: "the streams are not timed by one clock".into()
+        }
+    );
+    // Recorded, not asserted: nothing on the phone can know it.
+    eprintln!("by-arrival lag on loopback: {} frames", lag(&card));
+    listener.stop();
+    drop(p);
+}
+
+#[test]
+fn a_stall_on_one_stream_raises_both_ears() {
+    let Some(interface) = discover::loopback() else {
+        return;
+    };
+    let dir = Folder::new("stall");
+    let sink = TestSink::new(2, RATE);
+    let listener = listener_on(&dir, interface, &sink);
+    let p = pair_on(
+        &listener,
+        interface,
+        [64, 65],
+        [5189, 5191],
+        [tone(LEVEL_DB), tone(LEVEL_DB - 10.0)],
+        |s| s.clone(),
+    );
+    let mut card = Card::new(&sink);
+    card.until("both playing", || all_playing(&listener, 2));
+    heard_at(&mut card, [LEVEL_DB, LEVEL_DB - 10.0]);
+    let start = |k: &str| of(&listener, k).unwrap().delay_ms;
+    let (sa, sb) = (start(&p.ka), start(&p.kb));
+    p.b.pause(Duration::from_millis(300));
+    render_for(&mut card, Duration::from_millis(500));
+    card.until("both playing again", || all_playing(&listener, 2));
+    render_for(&mut card, Duration::from_secs(2));
+    let (da, db) = (
+        of(&listener, &p.ka).unwrap().delay_ms,
+        of(&listener, &p.kb).unwrap().delay_ms,
+    );
+    eprintln!("a 300 ms stall on R: delay L {sa:.3} -> {da:.3} ms, R {sb:.3} -> {db:.3} ms");
+    // One packet held 300 ms (the sender then skips to the present): the receive's lateness
+    // rises by less than the hold. Both ears rise, from the phone's allowance, and end equal.
+    assert!(sa >= 250.0 && sb >= 250.0, "delays at the start {sa} {sb}");
+    assert!(da > sa + 30.0 && db > sb + 30.0, "delays {da} {db}");
+    assert!((da - db).abs() < 1.0, "delays {da} {db}");
+    listener.stop();
+}
+
+#[test]
+fn the_leader_stopping_leaves_the_follower_playing() {
+    let Some(interface) = discover::loopback() else {
+        return;
+    };
+    let dir = Folder::new("leader-stops");
+    let sink = TestSink::new(2, RATE);
+    let listener = listener_on(&dir, interface, &sink);
+    let Pair { a, b, ka, kb } = pair_on(
+        &listener,
+        interface,
+        [66, 67],
+        [5193, 5195],
+        [tone(LEVEL_DB), tone(LEVEL_DB - 10.0)],
+        named_ptp,
+    );
+    let mut card = Card::new(&sink);
+    card.until("both playing", || all_playing(&listener, 2));
+    heard_at(&mut card, [LEVEL_DB, LEVEL_DB - 10.0]);
+    assert_eq!(listener.timing(), ListenTiming::SharedClock);
+    let before = of(&listener, &kb).unwrap();
+    drop(a);
+    card.until("timed by arrival", || {
+        listener.timing()
+            == ListenTiming::ByArrival {
+                why: "Stage out stopped".into(),
+            }
+    });
+    heard_at(&mut card, [f64::NAN, LEVEL_DB - 10.0]);
+    let after = of(&listener, &kb).unwrap();
+    assert!(after.resyncs <= before.resyncs + 1, "{before:?} {after:?}");
+    assert_eq!(after.state, "playing");
+    assert_ne!(of(&listener, &ka).unwrap().state, "playing");
+    assert_eq!(listener.streams(), [ka, kb]);
+    listener.stop();
+    drop(b);
+}
+
+/// What the shared clock is for: two senders whose clocks differ (B 5 ms ahead) but whose
+/// descriptions name one media clock play by timestamp, the same stamped instant in both ears;
+/// by arrival they would sit 240 frames apart.
+#[test]
+fn streams_of_one_media_clock_are_aligned_by_timestamp_not_arrival() {
+    let Some(interface) = discover::loopback() else {
+        return;
+    };
+    let dir = Folder::new("by-timestamp");
+    let sink = TestSink::new(2, RATE);
+    let listener = listener_on(&dir, interface, &sink);
+    let p = pair_ahead(
+        &listener,
+        interface,
+        [68, 69],
+        [5197, 5199],
+        [Box::new(Ramp), Box::new(Ramp)],
+        named_ptp,
+        5_000_000,
+    );
+    let mut card = Card::new(&sink);
+    card.until("both playing", || all_playing(&listener, 2));
+    render_for(&mut card, Duration::from_millis(1500));
+    let lag = lag(&card);
+    eprintln!("shared-clock lag, B's sender 5 ms ahead: {lag} frames");
+    assert_eq!(listener.timing(), ListenTiming::SharedClock);
+    assert!(lag.abs() <= 1, "the ears are {lag} frames apart");
+    listener.stop();
+    drop(p);
+}
+
+#[test]
+fn streams_of_two_clocks_differing_play_apart_by_arrival() {
+    let Some(interface) = discover::loopback() else {
+        return;
+    };
+    let dir = Folder::new("apart");
+    let sink = TestSink::new(2, RATE);
+    let listener = listener_on(&dir, interface, &sink);
+    let p = pair_ahead(
+        &listener,
+        interface,
+        [70, 71],
+        [5201, 5203],
+        [Box::new(Ramp), Box::new(Ramp)],
+        |s| s.clone(),
+        5_000_000,
+    );
+    let mut card = Card::new(&sink);
+    card.until("both playing", || all_playing(&listener, 2));
+    render_for(&mut card, Duration::from_millis(1500));
+    // Recorded: the senders' 5 ms shows whole when each is timed by its own arrivals.
+    eprintln!(
+        "by-arrival lag, B's sender 5 ms ahead: {} frames",
+        lag(&card)
+    );
+    assert!(matches!(listener.timing(), ListenTiming::ByArrival { .. }));
+    listener.stop();
+    drop(p);
 }

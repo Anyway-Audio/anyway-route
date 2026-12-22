@@ -14,7 +14,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -30,6 +30,7 @@ use anyway_route::runner::{PtpPolicy, Runner};
 use anyway_route::send_runner::SessionSends;
 use anyway_route::sink::Sink;
 use anyway_stream::browse::{Lookup, StreamEvent};
+use anyway_stream::clock::ClockSource;
 use anyway_stream::delivery::{RunCursor, SilenceCause};
 use anyway_stream::playout::LinkOffset;
 use anyway_stream::proto::sdp::StreamInfo;
@@ -38,6 +39,9 @@ use anyway_stream_audio::{AddError, FeedConfig, FeedId, PlayerStats};
 pub use anyway_route::core::view::Ear;
 
 use crate::api::{CoreError, ListenStats};
+use crate::listen_timing::{
+    self, shared_timeline, FollowClock, ListenTiming, LATE_EVERY, REPAIR_AFTER,
+};
 
 /// The file names in `state_dir`.
 pub const HISTORY_FILE: &str = "listen-history.log";
@@ -74,16 +78,85 @@ pub const START_ALLOWANCE_MS: u32 = 250;
 /// Why the output is closed while the app's audio session is down.
 const AUDIO_INACTIVE: &str = "the audio session is not active";
 
-/// A feed the sink plays: which ears its map plays and its counts.
+/// A feed the sink plays: which ears its map plays, what it is timed by, and its counts.
 struct Feed {
     id: FeedId,
     ears: Vec<Ear>,
+    /// The receive it is of, as the listener wrote it for these ears (None if not known).
+    stream: Option<(String, StreamInfo)>,
+    media_offset: u32,
+    /// Its own clock and lateness, as the receive gave them.
+    own_clock: Arc<dyn ClockSource>,
+    own_late: Arc<AtomicU32>,
     stats: Arc<PlayerStats>,
+    /// Played by another feed's clock: this feed is the follower.
+    follows: Option<Follow>,
+    /// Its streams and the other's name one media clock, but it arrived not stream-timed.
+    cannot_tell: bool,
 }
 
-/// The feeds of the sink open now, shared with the listener (a receive reads its counts by the
-/// ears its map plays).
-type Feeds = Arc<Mutex<Vec<Feed>>>;
+/// A follower's pairing with its leader.
+struct Follow {
+    /// None once the leader's feed has gone: alone for good.
+    leader: Option<FeedId>,
+    paired: Arc<AtomicBool>,
+    /// The leader has been seen playing since the pairing began (a leader not playing yet has
+    /// not stopped), and since when it plays now.
+    seen: bool,
+    since: Option<Instant>,
+}
+
+/// What the sound output and the listener share: the receives' descriptions by the ears they
+/// play (written by the listener before the engine changes the receive), the feeds of the sink
+/// open now, and the lateness every feed is told.
+struct Pairing {
+    wanted: Vec<(String, Vec<Ear>, StreamInfo)>,
+    live: Vec<Feed>,
+    shared_late: Arc<AtomicU32>,
+}
+
+type Paired = Arc<Mutex<Pairing>>;
+
+fn pairing(p: &Paired) -> std::sync::MutexGuard<'_, Pairing> {
+    p.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Pairing {
+    fn new() -> Pairing {
+        Pairing {
+            wanted: Vec::new(),
+            live: Vec::new(),
+            shared_late: Arc::new(AtomicU32::new(0)),
+        }
+    }
+
+    /// `stream` is to play `ears` from `info`.
+    fn want(&mut self, stream: &str, ears: Vec<Ear>, info: &StreamInfo) {
+        self.wanted.retain(|(s, _, _)| s != stream);
+        self.wanted.push((stream.to_string(), ears, info.clone()));
+    }
+
+    fn unwant(&mut self, stream: &str) {
+        self.wanted.retain(|(s, _, _)| s != stream);
+    }
+
+    /// The feed playing `ears`, the newest.
+    fn feed(&self, ears: &[Ear]) -> Option<&Feed> {
+        self.live
+            .iter()
+            .rev()
+            .find(|f| !ears.is_empty() && f.ears == ears)
+    }
+
+    /// The follower whose leader still plays, and that leader.
+    fn pair(&self) -> Option<(&Feed, &Follow, &Feed)> {
+        self.live.iter().find_map(|f| {
+            let follow = f.follows.as_ref()?;
+            let leader = self.live.iter().find(|l| Some(l.id) == follow.leader)?;
+            Some((f, follow, leader))
+        })
+    }
+}
 
 /// The ears a feed plays, read from its map (output 1 is Listen L, output 2 Listen R).
 pub fn ears_of(map: &[Option<u16>]) -> Vec<Ear> {
@@ -105,12 +178,13 @@ fn ears_of_map(map: &[MapEntry]) -> Vec<Ear> {
 }
 
 /// The sink the engine is given: the one `OpenAudio` opened, failing while the app says its
-/// audio session is down (so the engine lets it go and opens it again when it is up), and
-/// keeping each feed's PlayerStats for the counts.
+/// audio session is down (so the engine lets it go and opens it again when it is up), keeping
+/// each feed's PlayerStats for the counts, and keeping two feeds in step
+/// ([`crate::listen_timing`]).
 struct Seam {
     inner: Box<dyn Sink>,
     active: Arc<AtomicBool>,
-    feeds: Feeds,
+    pairing: Paired,
 }
 
 impl Sink for Seam {
@@ -128,23 +202,71 @@ impl Sink for Seam {
         let frames = (u64::from(START_ALLOWANCE_MS) * u64::from(rate) / 1000) as u32;
         config.link_offset = LinkOffset::told(rate, frames);
         let ears = ears_of(&config.map);
+        let mut p = pairing(&self.pairing);
+        let stream = p
+            .wanted
+            .iter()
+            .find(|(_, e, _)| *e == ears)
+            .map(|(s, _, i)| (s.clone(), i.clone()));
+        // Every feed is told one lateness: the larger of the receives' own.
+        let own_late = std::mem::replace(&mut config.running_late, p.shared_late.clone());
+        let own_clock = config.clock.clone();
+        let media_offset = config.media.offset;
+        let (mut follows, mut cannot_tell) = (None, false);
+        let leader = stream.as_ref().and_then(|(key, info)| {
+            p.live
+                .iter()
+                .filter_map(|l| Some((l, l.stream.as_ref()?)))
+                .find(|(_, (k, _))| k != key)
+                .and_then(|(l, (_, li))| Some((l, shared_timeline(li, info)?)))
+        });
+        if let (Some((l, shift)), Some((_, info))) = (leader, &stream) {
+            if media_offset == 0 && l.media_offset == 0 {
+                let paired = Arc::new(AtomicBool::new(true));
+                config.clock = Arc::new(FollowClock::new(
+                    l.own_clock.clone(),
+                    own_clock.clone(),
+                    shift,
+                    info.sample_rate,
+                    paired.clone(),
+                ));
+                follows = Some(Follow {
+                    leader: Some(l.id),
+                    paired,
+                    seen: false,
+                    since: None,
+                });
+            } else {
+                cannot_tell = true;
+            }
+        }
         let (id, stats) = self.inner.add(config)?;
-        self.feeds
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(Feed {
-                id,
-                ears,
-                stats: stats.clone(),
-            });
+        p.live.push(Feed {
+            id,
+            ears,
+            stream,
+            media_offset,
+            own_clock,
+            own_late,
+            stats: stats.clone(),
+            follows,
+            cannot_tell,
+        });
         Ok((id, stats))
     }
 
     fn remove(&mut self, id: FeedId) {
-        self.feeds
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain(|f| f.id != id);
+        {
+            let mut p = pairing(&self.pairing);
+            p.live.retain(|f| f.id != id);
+            // A follower of this one is alone now, for good.
+            for f in p.live.iter_mut() {
+                if let Some(follow) = f.follows.as_mut().filter(|w| w.leader == Some(id)) {
+                    follow.leader = None;
+                    follow.paired.store(false, Ordering::Relaxed);
+                }
+            }
+        }
         self.inner.remove(id)
     }
 
@@ -261,14 +383,118 @@ struct Running {
     engine: Mutex<Option<Engine>>,
     core: Shared,
     clock: Clock,
-    feeds: Feeds,
+    pairing: Paired,
     /// In the order added.
     receives: Mutex<Vec<Receive>>,
     stop: Arc<AtomicBool>,
     writer: Mutex<Option<JoinHandle<()>>>,
+    /// Keeps the shared lateness and the pairing up to date, every [`LATE_EVERY`].
+    pairer: Mutex<Option<JoinHandle<()>>>,
+}
+
+/// How the ears are timed, as the history says it.
+fn timing_words(t: &ListenTiming) -> String {
+    match t {
+        ListenTiming::Silent => "listening: silent".into(),
+        ListenTiming::OneEar => "listening: one ear".into(),
+        ListenTiming::OneStream => "listening: one stream in both ears".into(),
+        ListenTiming::SharedClock => "listening: the ears in step by timestamp".into(),
+        ListenTiming::ByArrival { why } => format!("listening: the ears by arrival: {why}"),
+    }
 }
 
 impl Running {
+    /// How the ears are timed now.
+    fn timing(&self) -> ListenTiming {
+        let subs: Vec<u32> = self.receives().iter().map(|x| x.sub).collect();
+        match subs.as_slice() {
+            [] => ListenTiming::Silent,
+            [one] => {
+                let ears = self.map_of(*one).map(|m| ears_of_map(&m));
+                if ears.is_some_and(|e| e.len() == 2) {
+                    ListenTiming::OneStream
+                } else {
+                    ListenTiming::OneEar
+                }
+            }
+            _ => {
+                let p = pairing(&self.pairing);
+                let why = if let Some((_, follow, leader)) = p.pair() {
+                    if follow.paired.load(Ordering::Relaxed) {
+                        return ListenTiming::SharedClock;
+                    }
+                    let name = leader.stream.as_ref().map_or("", |(_, i)| i.name.as_str());
+                    listen_timing::stopped(&anyway_route::core::view::display_name(name))
+                } else if p.live.iter().any(|f| f.cannot_tell) {
+                    listen_timing::CANNOT_TELL.to_string()
+                } else {
+                    listen_timing::NOT_ONE_CLOCK.to_string()
+                };
+                ListenTiming::ByArrival { why }
+            }
+        }
+    }
+
+    /// One look, every [`LATE_EVERY`]: every feed told the larger lateness; the follower off
+    /// its leader's clock while the leader does not play (once it has), and on it again after
+    /// [`REPAIR_AFTER`] of playing; a change of timing said in the history.
+    fn tick(&self, last: &mut Option<ListenTiming>) {
+        let lead = {
+            let p = pairing(&self.pairing);
+            let late = p
+                .live
+                .iter()
+                .map(|f| f.own_late.load(Ordering::Relaxed))
+                .max()
+                .unwrap_or(0);
+            p.shared_late.store(late, Ordering::Relaxed);
+            p.pair()
+                .map(|(f, _, l)| (f.id, l.stream.as_ref().map(|(k, _)| k.clone())))
+        };
+        if let Some((follower, key)) = lead {
+            let sub = key.and_then(|k| {
+                self.receives()
+                    .iter()
+                    .find(|x| x.stream == k)
+                    .map(|x| x.sub)
+            });
+            let playing = sub.is_some_and(|s| {
+                lock(&self.core)
+                    .state(s)
+                    .is_some_and(|st| st.fine == Fine::Receiving)
+            });
+            let now = Instant::now();
+            let mut p = pairing(&self.pairing);
+            if let Some(w) = p
+                .live
+                .iter_mut()
+                .find(|f| f.id == follower)
+                .and_then(|f| f.follows.as_mut())
+            {
+                if playing {
+                    w.seen = true;
+                    let since = *w.since.get_or_insert(now);
+                    if !w.paired.load(Ordering::Relaxed) && now - since >= REPAIR_AFTER {
+                        w.paired.store(true, Ordering::Relaxed);
+                    }
+                } else {
+                    w.since = None;
+                    if w.seen {
+                        w.paired.store(false, Ordering::Relaxed);
+                    }
+                }
+            }
+        }
+        let t = self.timing();
+        if last.as_ref() != Some(&t) {
+            if last.is_some() {
+                let (_, unix) = self.clock.now();
+                lock(&self.core).say(unix, 0, timing_words(&t));
+            }
+            *last = Some(t);
+        }
+    }
+
     fn receives(&self) -> std::sync::MutexGuard<'_, Vec<Receive>> {
         self.receives.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -310,14 +536,7 @@ impl Running {
             )
         };
         let ears = map.as_deref().map(ears_of_map).unwrap_or_default();
-        let player = self
-            .feeds
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .rev()
-            .find(|f| !ears.is_empty() && f.ears == ears)
-            .map(|f| f.stats.clone());
+        let player = pairing(&self.pairing).feed(&ears).map(|f| f.stats.clone());
         if let Some(p) = &player {
             if !r.cursor.as_ref().is_some_and(|(q, _)| Arc::ptr_eq(p, q)) {
                 r.cursor = Some((p.clone(), p.silence_runs()));
@@ -503,7 +722,45 @@ impl Listener {
             .receives()
             .iter()
             .find(|x| x.stream == stream)
-            .map(|x| (x.sub, x.info.clone()));
+            .map(|x| x.sub);
+        if held.is_none() && r.receives().len() >= MAX_RECEIVES {
+            return Err(CoreError::refused(
+                "the phone listens to two streams at most",
+            ));
+        }
+        // What the sound output is to know of the feeds the change makes, before it makes them.
+        let before = pairing(&r.pairing).wanted.clone();
+        {
+            let ears = ears_of_map(&map);
+            let mut p = pairing(&r.pairing);
+            // The outputs `map` names are taken from any other receive (as the core does).
+            for (_, e, _) in p.wanted.iter_mut().filter(|(s, _, _)| s != stream) {
+                e.retain(|x| !ears.contains(x));
+            }
+            p.want(stream, ears, info);
+        }
+        let said = self.change(&r, held, stream, info, map);
+        if said.is_err() {
+            pairing(&r.pairing).wanted = before;
+        }
+        said
+    }
+
+    /// The change `set` makes on a running engine.
+    fn change(
+        &self,
+        r: &Running,
+        held: Option<u32>,
+        stream: &str,
+        info: &StreamInfo,
+        map: Vec<MapEntry>,
+    ) -> Result<(), CoreError> {
+        let held = held.and_then(|sub| {
+            r.receives()
+                .iter()
+                .find(|x| x.sub == sub)
+                .map(|x| (x.sub, x.info.clone()))
+        });
         match held {
             Some((sub, old)) if old == *info => {
                 r.edit(|core, now, unix| core.set_map(now, unix, sub, map))
@@ -518,11 +775,6 @@ impl Listener {
                 Ok(())
             }
             None => {
-                if r.receives().len() >= MAX_RECEIVES {
-                    return Err(CoreError::refused(
-                        "the phone listens to two streams at most",
-                    ));
-                }
                 let sub = r.edit(|core, now, unix| {
                     let id = core.patch().next_id();
                     core.add(now, unix, subscription(id, info, map))
@@ -553,6 +805,7 @@ impl Listener {
             let sub = receives.remove(i).sub;
             (sub, receives.is_empty())
         };
+        pairing(&r.pairing).unwant(stream);
         if last {
             self.stop_now();
         } else {
@@ -572,20 +825,21 @@ impl Listener {
             .map_err(|e| CoreError::refused(format!("cannot write the state folder: {e}")))?;
         let clock = Clock::new();
         let (now, unix) = clock.now();
-        let feeds: Feeds = Arc::new(Mutex::new(Vec::new()));
+        let paired: Paired = Arc::new(Mutex::new(Pairing::new()));
+        pairing(&paired).want(stream, ears_of_map(&map), info);
         let opener = {
-            let (audio, active, feeds) = (self.audio.clone(), self.active.clone(), feeds.clone());
+            let (audio, active, paired) = (self.audio.clone(), self.active.clone(), paired.clone());
             Box::new(move || {
                 if !active.load(Ordering::Relaxed) {
                     return Err(AUDIO_INACTIVE.to_string());
                 }
                 let inner = audio()?;
                 // A sink opened again starts with no feeds.
-                feeds.lock().unwrap_or_else(PoisonError::into_inner).clear();
+                pairing(&paired).live.clear();
                 Ok(Box::new(Seam {
                     inner,
                     active: active.clone(),
-                    feeds: feeds.clone(),
+                    pairing: paired.clone(),
                 }) as Box<dyn Sink>)
             })
         };
@@ -640,11 +894,31 @@ impl Listener {
             engine: Mutex::new(Some(engine)),
             core,
             clock,
-            feeds,
+            pairing: paired,
             receives: Mutex::new(vec![Receive::new(sub, stream, info)]),
             stop: stop.clone(),
             writer: Mutex::new(None),
+            pairer: Mutex::new(None),
         });
+        // The pairing, every LATE_EVERY, while it listens.
+        let pairer = {
+            let (running, stop) = (Arc::downgrade(&running), stop.clone());
+            std::thread::Builder::new()
+                .name("mobile-pair".into())
+                .spawn(move || {
+                    let mut last = None;
+                    while !stop.load(Ordering::Relaxed) {
+                        std::thread::sleep(LATE_EVERY);
+                        let Some(r) = running.upgrade() else { break };
+                        r.tick(&mut last);
+                    }
+                })
+                .ok()
+        };
+        *running
+            .pairer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = pairer;
         // The counts of each receive, once a second, while it listens.
         let writer = {
             let (running, path) = (Arc::downgrade(&running), self.state_dir.join(STATS_FILE));
@@ -721,6 +995,11 @@ impl Listener {
                 x.sent = sent;
             }
         }
+    }
+
+    /// How the ears are timed now.
+    pub fn timing(&self) -> ListenTiming {
+        self.running().map_or(ListenTiming::Silent, |r| r.timing())
     }
 
     /// The app's audio session is up or down: while down the output is closed, and the engine
@@ -811,6 +1090,14 @@ impl Running {
             .take();
         if let Some(w) = writer {
             let _ = w.join();
+        }
+        let pairer = self
+            .pairer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(p) = pairer {
+            let _ = p.join();
         }
         let engine = self
             .engine

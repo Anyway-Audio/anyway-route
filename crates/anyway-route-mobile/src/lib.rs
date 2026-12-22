@@ -20,6 +20,7 @@ pub mod control;
 pub mod files;
 pub mod known;
 pub mod listen;
+pub mod listen_timing;
 pub mod pairing;
 pub mod phone_send;
 pub mod search;
