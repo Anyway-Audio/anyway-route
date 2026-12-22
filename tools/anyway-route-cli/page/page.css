@@ -1219,13 +1219,6 @@ a.hint:hover {
   text-decoration: underline;
 }
 
-/* On a phone the hint is a touch target like every name: 44 px tall. */
-.lists .empty a.hint {
-  display: flex;
-  align-items: center;
-  min-height: calc(5.5 * var(--u));
-}
-
 /* --- a device opened: the page's grid and type, nothing new */
 
 .crumb {
@@ -1395,108 +1388,90 @@ dialog::backdrop {
   color: var(--mute);
 }
 
-/* --- the phone: a list per engine, a select per channel; sections stack */
+/* --- the phone: the matrix in a grid that scrolls both ways, its headers sticky; the name column is 18 units */
 
-.lists h3 {
-  margin: calc(2 * var(--u)) 0 0;
-  font-size: 15px;
-  line-height: 24px;
+body.phone .phone-grid {
+  margin-right: calc(-2 * var(--u));
+  position: relative;
+  max-height: 75vh;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+body.phone .matrix th.corner,
+body.phone .matrix tbody th.rh {
+  min-width: calc(18 * var(--u));
+  max-width: calc(18 * var(--u));
+}
+
+body.phone .matrix tr.device th.rh {
+  padding-left: var(--u);
+}
+
+body.phone .matrix tr.group th.rh {
+  padding-left: calc(2 * var(--u));
+}
+
+body.phone .matrix tr.channel th.rh {
+  padding-left: calc(3 * var(--u));
+}
+
+body.phone .matrix tr.channel .n {
+  width: calc(2 * var(--u));
+}
+
+body.phone .matrix tr.group .fold .detail {
+  display: none;
+}
+
+body.phone .matrix .h-device th {
+  height: calc(17 * var(--u));
+}
+
+body.phone .matrix th.device .dh .fold-name {
+  max-height: calc(14 * var(--u));
+}
+
+body.phone .matrix .h-block th {
+  top: calc(var(--h0, calc(3 * var(--u))) + var(--h1, calc(17 * var(--u))));
+}
+
+body.phone .matrix .h-channel th {
+  top: calc(var(--h0, calc(3 * var(--u))) + var(--h1, calc(17 * var(--u))) + var(--h2, calc(6 * var(--u))));
+  height: calc(9 * var(--u));
+}
+
+body.phone .matrix th.ch .v {
+  max-height: calc(8 * var(--u));
+}
+
+/* The long press: the crossing's names, before acting. */
+.callout {
+  position: absolute;
+  z-index: 5;
+  width: calc(28 * var(--u));
+  padding: var(--u) calc(1.5 * var(--u));
+  border: 2px solid var(--fg);
+  background: var(--bg);
+  white-space: normal;
+  pointer-events: none;
+}
+
+.callout p {
+  margin: 0;
+}
+
+.callout .from {
   font-weight: 700;
-  border-bottom: 2px solid var(--rule);
 }
 
-.lists .block-name {
-  margin: var(--u) 0 0;
+.callout .then {
+  margin-top: 4px;
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.08em;
   color: var(--mute);
-}
-
-.lists .axis {
-  margin: calc(2 * var(--u)) 0 0;
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--mute);
-}
-
-.lists .axis:first-child {
-  margin-top: 0;
-}
-
-/* A device's name opens it: a target a finger finds (44 px). */
-.lists h3 a.dev {
-  display: flex;
-  align-items: center;
-  min-height: calc(5.5 * var(--u));
-}
-
-.lists .empty {
-  border-bottom: 1px solid var(--line);
-  min-height: calc(5 * var(--u));
-  display: flex;
-  align-items: center;
-}
-
-.send-line {
-  margin: 0;
-  min-height: calc(5 * var(--u));
-  display: flex;
-  align-items: center;
-  gap: var(--u);
-  border-bottom: 1px solid var(--line);
-  overflow: hidden;
-  white-space: nowrap;
-}
-
-.send-line .name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.send-line .name.mute,
-.send-line .detail {
-  color: var(--mute);
-}
-
-.send-line .detail,
-.send-line .flag {
-  font-size: 11px;
-  flex: none;
-}
-
-.send-line .flag {
-  color: var(--red);
-}
-
-.picks {
-  margin: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-}
-
-.picks dt,
-.picks dd {
-  margin: 0;
-  min-height: calc(5 * var(--u));
-  display: flex;
-  align-items: center;
-  border-bottom: 1px solid var(--line);
-  overflow: hidden;
-}
-
-.picks select {
-  width: 100%;
-  min-height: calc(5 * var(--u));
-  border: 0;
-  background: none;
-  font-size: 15px;
-}
-
-.picks select[data-kind="nosound"],
-.picks select[data-kind="dropouts"] {
-  color: var(--red);
 }
 
 @media (max-width: 699px) {

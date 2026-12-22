@@ -6,7 +6,7 @@ import "./core.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { lockAfterResize, lockKey, readFocus, readLock, screenOf, tabOf } from "../page.mjs";
+import { lockAfterResize, lockKey, nearestCell, readFocus, readLock, screenOf, tabOf } from "../page.mjs";
 
 test("the screen is told by width at 700 and 1200 px", () => {
   assert.deepEqual([390, 699, 700, 1199, 1200].map(screenOf), ["phone", "phone", "narrow", "narrow", "desktop"]);
@@ -36,4 +36,38 @@ test("readFocus keeps a device still seen, else all devices", () => {
   assert.equal(readFocus("ws://192.0.2.12:8080/", ["ws://192.0.2.11:8080/", "ws://192.0.2.12:8080/"]), "ws://192.0.2.12:8080/");
   assert.equal(readFocus("ws://192.0.2.99:8080/", ["ws://192.0.2.11:8080/"]), "");
   assert.equal(readFocus(null, []), "");
+});
+
+// A fake grid: the rectangles are all nearestCell reads. Names column 0-100, header 0-50 tall,
+// then crosspoints 40 px square at x 100.. and y 50.., two of the three rows having one in column 2.
+const rect = (left, top, w, h) => ({ left, top, right: left + w, bottom: top + h, width: w, height: h });
+function fakeTable() {
+  const cell = (name, l, t) => ({ name, getBoundingClientRect: () => rect(l, t, 40, 40) });
+  const buttons = [cell("a1", 100, 50), cell("a2", 140, 50), cell("b1", 100, 90), cell("c2", 140, 130)];
+  const parts = {
+    tbody: { getBoundingClientRect: () => rect(0, 50, 180, 120) },
+    thead: { getBoundingClientRect: () => rect(0, 0, 180, 50) },
+    "tbody th.rh": { getBoundingClientRect: () => rect(0, 50, 100, 40) },
+  };
+  return {
+    querySelector: (q) => parts[q] ?? null,
+    querySelectorAll: (q) => (q === "tbody button.x" ? buttons : []),
+  };
+}
+
+test("nearestCell picks the crosspoint under the point, and the nearest one near it", () => {
+  const t = fakeTable();
+  assert.equal(nearestCell(t, 120, 70).name, "a1");
+  assert.equal(nearestCell(t, 165, 72).name, "a2");
+  assert.equal(nearestCell(t, 135, 105).name, "b1");
+  assert.equal(nearestCell(t, 160, 150).name, "c2");
+});
+
+test("nearestCell is null over the headers, the names, past the grid and where no crosspoint is near", () => {
+  const t = fakeTable();
+  assert.equal(nearestCell(t, 120, 20), null, "the sticky header");
+  assert.equal(nearestCell(t, 50, 70), null, "the row names");
+  assert.equal(nearestCell(t, 300, 70), null, "past the right edge");
+  assert.equal(nearestCell(t, 120, 400), null, "below the grid");
+  assert.equal(nearestCell(t, 110, 150), null, "no crosspoint in that cell: b2 is not routable");
 });

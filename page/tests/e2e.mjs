@@ -316,6 +316,16 @@ async function startChrome() {
       await page("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
       await page("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     },
+    // A finger held down and let go again (the long press); Firefox's BiDi touch source is the follow-up.
+    async touchDown({ x, y }) {
+      await page("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    },
+    async touchMove({ x, y }) {
+      await page("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y }] });
+    },
+    async touchUp() {
+      await page("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    },
     async key(k, code, keyCode) {
       const base = { key: k, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode };
       await page("Input.dispatchKeyEvent", { type: "rawKeyDown", ...base });
@@ -1097,10 +1107,15 @@ async function main() {
   await browser.evaluate(`location.hash = ''`);
   await until("the page again", () => browser.evaluate(`!document.getElementById('overview').hidden`));
 
-  // 9. The phone: a select per receive channel.
+  // 9. The phone: the matrix, drawn in place of the picker list; a tap acts, a long press says first.
   await viewport(browser, true);
-  await until("the lists", () => browser.evaluate(`!document.getElementById('lists').hidden && document.getElementById('matrix').hidden`));
-  ok(true, "on a phone the matrix gives way to a list per engine");
+  const phoneGrid = await until("the matrix on a phone", () =>
+    browser.evaluate(`(() => {
+      const m = document.querySelector('.phone-grid table.matrix');
+      return m && !m.hidden && m.getBoundingClientRect().height > 0 ? { lists: Boolean(document.getElementById('lists')), squares: ${SQUARES} } : null;
+    })()`),
+  );
+  ok(!phoneGrid.lists && phoneGrid.squares.ok, `on a phone the matrix is drawn, no list, every crosspoint square (${JSON.stringify(phoneGrid.squares)})`);
   if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-phone.png`));
   if (SHOTS) await screenshot(browser, join(SHOTS, `square-phone.png`));
   // A phone on its side, or a small tablet: the matrix again, its cells square.
@@ -1110,23 +1125,48 @@ async function main() {
   ok(narrowSquares.ok, `at 760 px every crosspoint is square and the same size (${JSON.stringify(narrowSquares)})`);
   if (SHOTS) await screenshot(browser, join(SHOTS, `square-narrow.png`));
   await viewport(browser, true);
-  await until("the lists again", () => browser.evaluate(`!document.getElementById('lists').hidden && document.getElementById('matrix').hidden`));
+  await until("the phone grid again", () => browser.evaluate(`Boolean(document.querySelector('.phone-grid table.matrix'))`));
   await browser.evaluate(`location.hash = ${JSON.stringify(`#device=${encodeURIComponent(`engine:${keyB}`)}`)}`);
   await until("B's device view on a phone", () => browser.evaluate(`!document.getElementById('device').hidden`));
   await sleep(800);
   if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-device-phone.png`));
   await browser.evaluate(`location.hash = ''`);
-  await until("the lists again", () => browser.evaluate(`!document.getElementById('lists').hidden`));
-  const picked = await browser.evaluate(`(() => {
-    const sel = [...document.querySelectorAll('#lists select')].find((x) => x.dataset.col === ${JSON.stringify(outputColKey(keyC, 2))});
-    const opt = [...sel.options].find((o) => o.textContent === 'Kitchen line 1');
-    sel.value = opt.value;
-    sel.dispatchEvent(new Event('change', { bubbles: true }));
-    return true;
-  })()`);
+  await until("the phone grid again", () => browser.evaluate(`!document.getElementById('overview').hidden`));
+  await browser.evaluate(`(() => { const b = document.getElementById('lock'); if (b.getAttribute('aria-pressed') === 'true') b.click(); })()`);
+  await until("Unlocked", () => browser.evaluate(`!document.body.classList.contains('locked')`));
+  const kitchenC2 = outputColKey(keyC, 2);
+  if (browser.touchDown) {
+    const at = await cellAt(browser, "Kitchen line 1", kitchenC2);
+    await browser.touchDown(at);
+    await sleep(600);
+    const said = await until("the callout", () => browser.evaluate(`(() => { const c = document.querySelector('.callout[role=tooltip]'); return c ? { from: c.querySelector('.from')?.textContent ?? '', lines: c.querySelectorAll('p').length, tapped: document.querySelectorAll('td.tapped').length } : null; })()`));
+    ok(said.from !== "" && said.lines === 3 && said.tapped === 1, `a long press says the crossing before acting (${JSON.stringify(said)})`);
+    await sleep(500);
+    ok(!routesOf(cc).includes("Kitchen line: 1>2"), "a long press routes nothing while the finger is down");
+    await browser.touchUp();
+    ok(
+      await until("C plays Kitchen line 1 on output 2", () => routesOf(cc).includes("Kitchen line: 1>2")),
+      "phone: letting go after a long press makes the route (AES70)",
+    );
+    ok(await until("the callout gone", () => browser.evaluate(`!document.querySelector('.callout') && !document.querySelector('td.tapped')`)), "the callout goes when the finger does");
+    // Off again, then a long press moved away from its cell does nothing.
+    await browser.tap(await cellAt(browser, "Kitchen line 1", kitchenC2));
+    await until("off", () => !routesOf(cc).includes("Kitchen line: 1>2"));
+    const from = await cellAt(browser, "Kitchen line 1", kitchenC2);
+    await browser.touchDown(from);
+    await sleep(600);
+    await browser.touchMove({ x: from.x, y: from.y + 120 });
+    await browser.touchUp();
+    await sleep(500);
+    ok(!routesOf(cc).includes("Kitchen line: 1>2") && (await browser.evaluate(`!document.querySelector('.callout')`)), "a press moved past its cell is cancelled, nothing done");
+  } else {
+    console.log("skip: the long press needs Chrome's Input.dispatchTouchEvent (Firefox: WebDriver BiDi touch actions are the follow-up)");
+  }
+  // A tap on a cell acts, on the nearest of them.
+  await browser.tap(await cellAt(browser, "Kitchen line 1", kitchenC2));
   ok(
-    picked && (await until("C plays Kitchen line 1 on output 2", () => routesOf(cc).includes("Kitchen line: 1>2"))),
-    "phone: picking Kitchen line 1 for Engine C output 2 routes it (AES70)",
+    await until("C plays Kitchen line 1 on output 2", () => routesOf(cc).includes("Kitchen line: 1>2")),
+    "phone: a tap on Kitchen line 1 for Engine C output 2 routes it (AES70)",
   );
   await viewport(browser, false);
 
@@ -1259,31 +1299,18 @@ async function bareEngines(browser) {
   await browser.evaluate(`location.hash = ''`);
   await until("the matrix again", () => browser.evaluate(`!document.getElementById('overview').hidden`));
 
-  // The phone: the Receive lists and the Send side, every name a link a finger can hit.
+  // The phone: the matrix draws every engine, its name a link.
   await viewport(browser, true);
-  const phone = await until("the phone's lists with the bare engines", () =>
+  const phone = await until("the phone's matrix with the bare engines", () =>
     browser.evaluate(`(() => {
-      if (document.getElementById('lists').hidden) return null;
-      const rec = [...document.querySelectorAll('#lists section.engine-list')].map((s) => [s.querySelector('h3 a.dev')?.textContent ?? '', s.querySelector('h3 a.dev')?.getAttribute('href') ?? '', s.querySelector('.empty')?.textContent ?? '', Math.round(s.querySelector('h3 a.dev')?.getBoundingClientRect().height ?? 0)]);
-      const snd = [...document.querySelectorAll('#lists section.send-list')].map((s) => [s.querySelector('h3 a.dev')?.textContent ?? '', s.querySelector('h3 a.dev')?.getAttribute('href') ?? '', [...s.querySelectorAll('.send-line .name')].map((n) => n.textContent)]);
-      return rec.length === 3 && snd.some(([, , g]) => g.includes('Garage feed')) ? { rec, snd } : null;
+      const names = [...document.querySelectorAll('.phone-grid #matrix a.dev')].map((a) => [a.textContent, a.getAttribute('href') ?? '']);
+      return ['Engine D', 'Engine E', 'Engine F'].every((n) => names.some(([t]) => t === n)) ? names : null;
     })()`),
   );
-  const recBare = phone.rec.filter(([n]) => n === "Engine D" || n === "Engine E");
-  ok(
-    same(phone.rec.map(([n]) => n).sort(), ["Engine D", "Engine E", "Engine F"]) && recBare.every(([, h, e]) => h.startsWith("#device=engine") && e === "no outputs"),
-    `phone: every engine is listed to receive, linked; those with no outputs say so (${JSON.stringify(phone.rec)})`,
-  );
-  ok(phone.rec.every(([, , , hgt]) => hgt >= 44), `phone: each engine's name is at least 44 px tall (${phone.rec.map((r) => r[3]).join(", ")})`);
-  const sndNames = phone.snd.map(([n]) => n);
-  ok(
-    ["Engine D", "Engine E", "Engine F"].every((n) => sndNames.includes(n)) && phone.snd.every(([, h]) => h.startsWith("#device=")),
-    `phone: the Send side lists every engine, linked (${sndNames.join(", ")})`,
-  );
-  ok(phone.snd.some(([n, , g]) => n === "Engine F" && g.includes("Garage feed")), "phone: the sender's stream is listed under it");
+  ok(phone.every(([, h]) => h.startsWith("#device=")), `phone: every engine's name in the matrix is a link to its device view (${phone.map(([n]) => n).join(", ")})`);
   if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-bare-phone.png`));
   const dLink = await browser.evaluate(
-    `(() => { ${HELPERS}; const a = [...document.querySelectorAll('#lists section.engine-list h3 a.dev')].find((x) => x.textContent === 'Engine D'); return a ? __center(a) : null; })()`,
+    `(() => { ${HELPERS}; const a = [...document.querySelectorAll('.phone-grid #matrix a.dev')].find((x) => x.textContent === 'Engine D'); return a ? __center(a) : null; })()`,
   );
   await browser.tap(dLink);
   ok(
@@ -1446,6 +1473,14 @@ async function virtualCard(browser) {
     "Locked stays Locked after a resize to 760 px and back, and stays kept",
   );
   await browser.evaluate(`document.getElementById('lock').click()`);
+  // The phone opens Locked on a fresh profile.
+  await viewport(browser, true);
+  await browser.evaluate(`localStorage.removeItem(${JSON.stringify(keyOf)}); localStorage.removeItem('anyway-route-lock-phone')`);
+  await reload();
+  const phoneLock = await lock();
+  ok(phoneLock === "Locked|true|Locked: a tap looks; unlock to patch|true", `the phone opens Locked on a fresh profile (${phoneLock})`);
+  await viewport(browser, false);
+  await browser.evaluate(`localStorage.removeItem(${JSON.stringify(keyOf)}); localStorage.removeItem('anyway-route-lock-phone')`);
   ok(browser.errors.length === 0, `no script errors in the page${browser.errors.length ? `: ${browser.errors.join("; ")}` : ""}`);
   cg.close();
   ch.close();

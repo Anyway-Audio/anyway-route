@@ -3675,10 +3675,40 @@ export function routable(row, col) {
   return Boolean(row && col) && row.kind === "stream" && col.kind === "output";
 }
 
+/**
+ * The crosspoint under a finger: the `button.x` of `table` whose centre is nearest to the point
+ * (client coordinates), among the cell rows and columns the point falls between; `null` outside
+ * the body of the grid (over the sticky headers, the row names, or past its edge), and where no
+ * crosspoint is within a finger's 44 px. Geometry only: what the cell means is the core's.
+ */
+export function nearestCell(table, x, y) {
+  const inside = (r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+  const body = table.querySelector("tbody");
+  if (!body || !inside(body.getBoundingClientRect())) return null;
+  const head = table.querySelector("thead");
+  if (head && inside(head.getBoundingClientRect())) return null;
+  const names = table.querySelector("tbody th.rh");
+  if (names && x < names.getBoundingClientRect().right) return null;
+  let best = null;
+  let bestD = Infinity;
+  for (const b of table.querySelectorAll("tbody button.x")) {
+    const r = b.getBoundingClientRect();
+    const dx = Math.abs(x - (r.left + r.width / 2));
+    const dy = Math.abs(y - (r.top + r.height / 2));
+    if (dx > Math.max(r.width, 44) / 2 || dy > Math.max(r.height, 44) / 2) continue;
+    const d = dx * dx + dy * dy;
+    if (d < bestD) {
+      best = b;
+      bestD = d;
+    }
+  }
+  return best;
+}
+
 /** The link's state in one word. */
 const LINK_WORDS = { live: "Live", waiting: "Lost", closed: "Closed", connecting: "Connecting" };
 
-/** Below this width the matrix gives way to one list per engine (a select per channel). */
+/** Below this width the matrix is the phone's: a grid that scrolls both ways, a long press says first. */
 const PHONE = "(max-width: 699px)";
 /** Below this width the trace is the sheet, not a panel. */
 const NARROW = "(max-width: 1199px)";
@@ -3690,7 +3720,6 @@ function start() {
     linkText: $("link-text"),
     status: $("status"),
     matrix: $("matrix"),
-    lists: $("lists"),
     emptyRouting: $("empty-routing"),
     orphans: $("orphans"),
     clocks: $("clocks"),
@@ -4138,7 +4167,7 @@ function start() {
     }
     thead.append(h0, h1, h2, h3);
     // The rows under the device row stick below it, however tall its names make it (measured
-    // whenever the rows change size: laid out, shown again after a phone's lists, a font loaded).
+    // whenever the rows change size: laid out, a font loaded).
     headSizes?.disconnect();
     if (typeof ResizeObserver === "function") {
       headSizes = new ResizeObserver(() => {
@@ -4307,6 +4336,7 @@ function start() {
   // It is drawn again from the core on every draw (the panel on the desktop, the sheet below
   // 1200 px); it stays open when its route goes, the core's note says so.
   let traced = null;
+  let press = null;
   let tracer = null;
   let tracedCell = null;
   let tracedIn = null;
@@ -4437,7 +4467,7 @@ function start() {
         delete n.dataset.trace;
       }
     }
-    if (traced === null) return;
+    if (traced === null) return outlinePress();
     const rowOf = new Map();
     for (const rh of ui.matrix.querySelectorAll("tbody th.rh[data-row]")) rowOf.set(rh.parentElement, rh.dataset.row);
     for (const td of ui.matrix.querySelectorAll("tbody td")) {
@@ -4453,6 +4483,13 @@ function start() {
       const b = ui.matrix.querySelector(`button.x[data-row="${CSS.escape(tracedCell.row)}"][data-col="${CSS.escape(tracedCell.col)}"]`);
       if (b && b.parentElement) b.parentElement.classList.add("tapped");
     }
+    outlinePress();
+  }
+  /** The cell a long press holds stays outlined through a redraw. */
+  function outlinePress() {
+    if (!press || !press.fired) return;
+    const b = ui.matrix.querySelector(`button.x[data-row="${CSS.escape(press.b.dataset.row)}"][data-col="${CSS.escape(press.b.dataset.col)}"]`);
+    if (b && b.parentElement) b.parentElement.classList.add("tapped");
   }
   function setSheet(on) {
     scrimEl.hidden = !on;
@@ -4606,133 +4643,91 @@ function start() {
     if (again) again.focus();
   }
 
-  // --- the phone: one select per receive channel
+  // --- the phone: the matrix in a grid that scrolls both ways; a tap acts, a long press says first
 
-  function optionsFor(v, c) {
-    // `[[group label, [[value, label]]]]`
-    const out = [];
-    for (const dev of v.sends) {
-      for (const g of dev.groups) {
-        if (g.kind !== "stream") continue;
-        out.push([`${dev.name} · ${g.name}`, g.channels.map((ch) => [ch.key, core.optionLabel(ch.row.name, ch.n)])]);
-      }
-    }
-    return out;
+  const HOLD_MS = 500;
+  /** The least a finger's cell is: 44 px each way, whatever the cell's own size. */
+  const FINGER = 44;
+  let swallow = 0;
+  const clearPress = () => {
+    if (!press) return;
+    clearTimeout(press.timer);
+    if (press.callout) press.callout.remove();
+    const was = press.b;
+    press = null;
+    // The cell outlined only for the press, not the one a trace is of.
+    if (was.parentElement && !(tracedCell && was.dataset.row === tracedCell.row && was.dataset.col === tracedCell.col)) was.parentElement.classList.remove("tapped");
+  };
+
+  /** The long press's callout, over its cell: the crossing's names, from the core. */
+  function showCallout(b) {
+    const x = mode === null ? null : JSON.parse(view.core.crossing(mode, b.dataset.row, b.dataset.col) ?? "null");
+    if (!x) return null;
+    const wrap = ui.matrix.parentElement;
+    const callout = el("div", "callout");
+    callout.setAttribute("role", "tooltip");
+    callout.append(el("p", "from", x.from), el("p", "", x.to), el("p", "then", x.then));
+    wrap.append(callout);
+    b.parentElement.classList.add("tapped");
+    // Over the cell, kept inside the grid's width; below it where there is no room above.
+    const w = wrap.getBoundingClientRect();
+    const c = b.getBoundingClientRect();
+    const k = callout.getBoundingClientRect();
+    const left = Math.max(wrap.scrollLeft, Math.min(c.left - w.left + wrap.scrollLeft + c.width / 2 - k.width / 2, wrap.scrollLeft + w.width - k.width));
+    let top = c.top - w.top + wrap.scrollTop - k.height - 4;
+    if (top < wrap.scrollTop) top = c.bottom - w.top + wrap.scrollTop + 4;
+    callout.style.left = `${left}px`;
+    callout.style.top = `${top}px`;
+    return callout;
   }
 
-  function buildLists(v) {
-    rows = new Map();
-    const byRow = new Map();
-    for (const dev of v.sends) for (const g of dev.groups) for (const ch of g.channels) byRow.set(ch.key, { group: g, ch });
-    rows = byRow;
-    // The name of each device opens it: a link the size of a finger.
-    const head = (name, href) => {
-      const h = el("h3");
-      if (href) {
-        const a = el("a", "dev", name);
-        a.href = href;
-        h.append(a);
-      } else h.append(el("span", "", name));
-      return h;
-    };
-    const parts = [el("p", "axis", "Receive")];
-    for (const d of v.receives) {
-      const sec = el("section", "engine-list");
-      sec.dataset.engine = d.key;
-      sec.append(head(d.name, deviceHash("engine", d.key)));
-      if (!d.blocks.length) sec.append(el("p", "empty", d.ready ? "no outputs" : NONE));
-      for (const b of d.blocks) {
-        sec.append(el("p", "block-name", b.name));
-        const dl = el("dl", "picks");
-        for (const c of b.channels) {
-          const dt = el("dt", "", c.label);
-          const dd = el("dd");
-          const sel = el("select");
-          sel.dataset.col = c.key;
-          sel.dataset.engine = d.key;
-          sel.setAttribute("aria-label", `${d.name} ${c.label}`);
-          sel.append(new Option(NONE, ""));
-          for (const [label, opts] of optionsFor(v, c)) {
-            const og = document.createElement("optgroup");
-            og.label = label;
-            for (const [value, t] of opts) og.append(new Option(t, value));
-            sel.append(og);
-          }
-          sel._col = c.col;
-          dd.append(sel);
-          dl.append(dt, dd);
-        }
-        sec.append(dl);
-      }
-      parts.push(sec);
-    }
-    // The Send side: every device, what it sends, or that it sends nothing. Its channels are
-    // picked in the Receive side's lists.
-    parts.push(el("p", "axis", "Send"));
-    for (const dev of v.sends) {
-      const sec = el("section", "send-list");
-      sec.dataset.device = dev.key;
-      sec.append(head(dev.name, rowDeviceHref(v, dev.key)));
-      if (dev.note) {
-        const p = el("p", "empty");
-        p.append(noteOf(dev.note, dev.noteTitle, rowDeviceHref(v, dev.key), ""));
-        sec.append(p);
-      }
-      for (const g of dev.groups) {
-        const line = el("p", "send-line");
-        line.title = g.title;
-        line.append(el("span", "name", g.name));
-        const detail = g.detail || `${g.channels.length} ch`;
-        line.append(el("span", "detail", detail));
-        if (g.missing) line.append(el("span", "flag", "not seen"));
-        if (g.shared) line.append(el("span", "flag", "≡"));
-        sec.append(line);
-      }
-      parts.push(sec);
-    }
-    ui.lists.replaceChildren(...parts);
-  }
-
-  function currentRow(colKey) {
-    for (const [rk, m] of view.routes) if (m.has(colKey)) return rk;
-    return "";
-  }
-
-  function updateLists() {
-    for (const sel of ui.lists.querySelectorAll("select")) {
-      const d = view.receives.find((x) => x.key === sel.dataset.engine);
-      const rk = currentRow(sel.dataset.col);
-      if (document.activeElement !== sel) sel.value = rk;
-      const r = rk ? routeAt(rk, sel.dataset.col) : null;
-      attr(sel, "data-kind", r ? r.kind : null);
-      sel.disabled = !d || !d.ready || Boolean(d.pending);
-    }
-  }
-
-  ui.lists.addEventListener("change", (ev) => {
-    const sel = ev.target.closest("select");
-    if (!sel) return;
-    const col = sel._col;
-    const d = view.receives.find((x) => x.key === col.engine);
-    // Whatever happens, the picker then shows what the engine keeps, not what was picked.
-    const done = () => sel.blur();
-    if (!d || !d.ready) {
-      say(`${sel.getAttribute("aria-label")}: the engine cannot be changed now`);
-      done();
-      return;
-    }
-    const was = currentRow(sel.dataset.col);
-    const label = sel.getAttribute("aria-label");
-    if (sel.value === "") {
-      const r = rows.get(was);
-      if (!r) return done();
-      act(`${label} off`, network.route(d.key, { name: r.ch.row.name, channel: r.ch.row.channel, output: col.index }, false), done);
-      return;
-    }
-    const r = rows.get(sel.value);
-    if (!r) return done();
-    act(`${r.group.name} ${r.ch.n} → ${label}`, network.route(d.key, { name: r.ch.row.name, channel: r.ch.row.channel, output: col.index }, true), done);
+  ui.matrix.addEventListener("pointerdown", (ev) => {
+    if (ev.pointerType !== "touch" || !phoneQ.matches) return;
+    // A second finger cancels.
+    if (press) return clearPress();
+    const b = nearestCell(ui.matrix, ev.clientX, ev.clientY);
+    if (!b || !ev.isPrimary) return;
+    press = { id: ev.pointerId, b, fired: false, callout: null, timer: 0 };
+    press.timer = setTimeout(() => {
+      if (!press) return;
+      press.fired = true;
+      press.callout = showCallout(b);
+    }, HOLD_MS);
   });
+  ui.matrix.addEventListener("pointermove", (ev) => {
+    if (!press || ev.pointerId !== press.id) return;
+    const r = press.b.getBoundingClientRect();
+    const halfW = Math.max(r.width, FINGER) / 2;
+    const halfH = Math.max(r.height, FINGER) / 2;
+    if (Math.abs(ev.clientX - (r.left + r.width / 2)) > halfW || Math.abs(ev.clientY - (r.top + r.height / 2)) > halfH) {
+      press.moved = true;
+      clearPress();
+    }
+  });
+  ui.matrix.addEventListener("pointerup", (ev) => {
+    if (!press || ev.pointerId !== press.id) return;
+    const { b } = press;
+    clearPress();
+    // The click that follows is this press's, acted on here.
+    swallow = Date.now() + 500;
+    const again = b.isConnected ? b : ui.matrix.querySelector(`button.x[data-row="${CSS.escape(b.dataset.row)}"][data-col="${CSS.escape(b.dataset.col)}"]`);
+    if (again) clickCell(again);
+  });
+  ui.matrix.addEventListener("pointercancel", () => clearPress());
+  ui.matrix.addEventListener("contextmenu", (ev) => {
+    if (phoneQ.matches) ev.preventDefault();
+  });
+  ui.matrix.addEventListener(
+    "click",
+    (ev) => {
+      if (swallow > Date.now() && ev.target.closest("button.x")) {
+        swallow = 0;
+        ev.stopImmediatePropagation();
+        ev.preventDefault();
+      }
+    },
+    true,
+  );
 
 
   // --- clocks: one row each; its name opens its view, which has every detail
@@ -5650,45 +5645,32 @@ function start() {
     const rowList = rowsOf(view);
     const empty = view.receives.length === 0;
     ui.emptyRouting.hidden = !empty;
-    ui.matrix.hidden = small || empty;
-    ui.lists.hidden = !small || empty;
+    ui.matrix.hidden = empty;
+    ui.matrix.parentElement.classList.toggle("phone-grid", small);
     const sig = JSON.stringify([
-      small,
-      small
-        ? view.receives.map((d) => [d.key, d.name, d.ready, d.inputs.map((i) => i.name), d.blocks.map((b) => [b.name, b.channels.map((c) => c.key + c.label)])])
-        : null,
-      small
-        ? view.sends.map((d) => [d.key, d.name, d.note, d.groups.map((g) => [g.key, g.name, g.detail, g.title, g.missing, g.shared, g.channels.length])])
-        : null,
-      small
-        ? null
-        : columns.map(
-            (c) =>
-              c.key +
-              c.edge +
-              (c.ch ? c.ch.label : "") +
-              (c.empty ? String(c.device.ready) : "") +
-              (c.device ? c.device.name + c.device.place + c.device.located : c.name) +
-              c.loc.name +
-              (c.block ? c.block.name + (c.block.words ?? "") : ""),
-          ),
-      small ? null : rowList.map((r) => [r.key, r.type === "group" ? [r.group.name, r.group.detail, r.group.title, r.group.missing, r.group.shared] : r.type === "channel" ? r.ch.label : [r.name, r.note ?? "", r.place ?? "", r.located ?? ""]]),
-      small ? null : view.byLocation,
+      columns.map(
+        (c) =>
+          c.key +
+          c.edge +
+          (c.ch ? c.ch.label : "") +
+          (c.empty ? String(c.device.ready) : "") +
+          (c.device ? c.device.name + c.device.place + c.device.located : c.name) +
+          c.loc.name +
+          (c.block ? c.block.name + (c.block.words ?? "") : ""),
+      ),
+      rowList.map((r) => [r.key, r.type === "group" ? [r.group.name, r.group.detail, r.group.title, r.group.missing, r.group.shared] : r.type === "channel" ? r.ch.label : [r.name, r.note ?? "", r.place ?? "", r.located ?? ""]]),
+      view.byLocation,
       view.focus,
     ]);
     if (sig !== shape) {
       const active = document.activeElement;
       const at =
         active && active.dataset
-          ? { row: active.dataset.row, col: active.dataset.col, fold: active.dataset.fold, select: active.tagName === "SELECT" }
+          ? { row: active.dataset.row, col: active.dataset.col, fold: active.dataset.fold }
           : null;
-      if (small) buildLists(view);
-      else buildMatrix(view, columns, rowList);
+      buildMatrix(view, columns, rowList);
       shape = sig;
-      if (at && at.select && at.col) {
-        const again = [...ui.lists.querySelectorAll("select")].find((x) => x.dataset.col === at.col);
-        if (again) again.focus();
-      } else if (at && (at.row || at.fold)) {
+      if (at && (at.row || at.fold)) {
         const sel = at.fold
           ? `button.fold[data-fold="${CSS.escape(at.fold)}"]`
           : `button.x[data-row="${CSS.escape(at.row)}"][data-col="${CSS.escape(at.col)}"]`;
@@ -5696,8 +5678,7 @@ function start() {
         if (again) again.focus();
       }
     }
-    if (small) updateLists();
-    else updateMatrix(columns, rowList);
+    updateMatrix(columns, rowList);
     drawTrace();
     drawOrphans(view);
     drawClocks(view);
