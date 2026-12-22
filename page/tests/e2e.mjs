@@ -2321,6 +2321,7 @@ async function movedUnderThePointer(browser) {
   const keyA = normalUrl(`ws://127.0.0.1:${A.web}/`);
   const MOVED = "The matrix moved as you pressed. Nothing changed; press again.";
   const MOVED_PAGE = "The page moved as you pressed. Nothing changed; press again.";
+  const FLIPPED = "This route changed as you pressed. Nothing changed; press again.";
   const status = () => browser.evaluate(`document.getElementById('status').textContent`);
   const groups = () => browser.evaluate(`[...document.querySelectorAll('#matrix tr.group .fold-name')].map((t) => t.textContent)`);
   const aim = () => cellAt(browser, "Tree desk 1", outputColKey(keyA, 1));
@@ -2423,6 +2424,70 @@ async function movedUnderThePointer(browser) {
         `moved: ${kind}, a route that is on ${slid ? "slid under the pointer" : `moved (from ${above.y} to ${now.y}, the press at ${p.y})`}: it plays on (${JSON.stringify(r)}; "${await status()}")`,
       );
     }
+
+    // Another controller makes the very route aimed at, just before the press: the press
+    // would switch it off. It does nothing, and the page says so.
+    const other = () => ca.call("AddEndpoint", [subscription("Tree desk", [[1, { Direction: 2, Index: 1 }]]), "Running"]);
+    const drawnOn = () => until("the route drawn", async () => (await cellState(browser, "Tree desk 1", outputColKey(keyA, 1)))?.pressed === "true");
+    await fresh(phone);
+    p = await aim();
+    if (!phone) await browser.move(p);
+    await other();
+    await drawnOn();
+    await down(p);
+    await up(p);
+    await sleep(1500);
+    ok(same(routes(), ["Tree desk: 1>1"]) && (await status()) === FLIPPED, `moved: ${kind}, another made the route aimed at just before the press: it plays on (${JSON.stringify(routes())}; "${await status()}")`);
+    // The same while the pointer is down.
+    await fresh(phone);
+    p = await aim();
+    if (!phone) await browser.move(p);
+    await down(p);
+    await other();
+    await drawnOn();
+    await up(p);
+    await sleep(1500);
+    ok(same(routes(), ["Tree desk: 1>1"]) && (await status()) === FLIPPED, `moved: ${kind}, another made the route aimed at while the pointer was down: it plays on (${JSON.stringify(routes())}; "${await status()}")`);
+    // And once it has been on for a while, the press takes it away, as a press does.
+    await settled(browser);
+    await sleep(900);
+    p = await aim();
+    await down(p);
+    await up(p);
+    await until("the route off", () => routes().length === 0);
+    const off = await until("off said", async () => ((await status()).endsWith(" · off") ? await status() : null));
+    ok(off.endsWith(" · off"), `moved: ${kind}: a press on a route that has been on a while takes it away and says off ("${off}")`);
+  }
+
+  // The status line never moves the matrix: on a phone, words that would take three lines
+  // (long names, "on, replaced") once pushed every row down by one, outside any draw, and
+  // the next tap made another route.
+  if (browser.touchDown) {
+    const L1 = "Wireless handheld microphone stage left four";
+    const L2 = "Wireless headset microphone stage right six";
+    await fresh(true);
+    await make(L1);
+    await make(L2);
+    await until("the long names drawn", async () => (await groups()).includes(L2));
+    await ca.call("AddEndpoint", [subscription(L2, [[1, { Direction: 2, Index: 1 }]]), "Running"]);
+    await until("the long route drawn", async () => (await cellState(browser, `${L2} 1`, outputColKey(keyA, 1)))?.pressed === "true");
+    await settled(browser);
+    await sleep(900);
+    const spot = (row, n) => browser.evaluate(`(() => { ${HELPERS}; const r = __cell(${JSON.stringify(row)}, ${JSON.stringify(outputColKey(keyA, n))}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    const high = () => browser.evaluate(`document.getElementById('status').getBoundingClientRect().height`);
+    const [h0, first, next] = [await high(), await spot(`${L1} 1`, 1), await spot("Tree desk 2", 2)];
+    await browser.touchDown(first);
+    await browser.touchUp();
+    await until("the long route replaced", () => same(routes(), [`${L1}: 1>1`]));
+    await until("said", async () => (await status()).includes("on, replaced"));
+    const [h1, after] = [await high(), await spot("Tree desk 2", 2)];
+    ok(h1 === h0 && Math.abs(after.y - next.y) < 1, `moved: the status line keeps its height (${h0} then ${h1} px) and the rows their place (${next.y} then ${after.y}) whatever it says`);
+    await browser.touchDown(next);
+    await browser.touchUp();
+    await sleep(1500);
+    const r = routes();
+    ok(same(r, [`${L1}: 1>1`, "Tree desk: 2>2"].sort()) || same(r, [`${L1}: 1>1`]), `moved: a tap after long words on the status line makes the route aimed at or none (${JSON.stringify(r)}; "${await status()}")`);
+    for (const x of sendsOf(ca.snapshot())) if (x.name === L1 || x.name === L2) await ca.call("DeleteEndpoint", [x.id]);
   }
 
   // The device page: a send's switch slides under the pointer.
