@@ -52,8 +52,8 @@ fnv64 10608f90c4110a28 crates/anyway-route-core/src/view/streams.rs
 fnv64 b5ce5d6773b1e48d crates/anyway-route-core/src/view/tests.rs
 fnv64 02dd1245881a9314 crates/anyway-route-core/src/view/trace.rs
 fnv64 9ce538141854a774 crates/anyway-route-core/src/view/trace/tests.rs
-fnv64 5c01ed6e4020d85d crates/anyway-route-core/src/view/trace_view.rs
-fnv64 36e63a17d9a182d3 crates/anyway-route-core/src/view/trace_view/tests.rs
+fnv64 8ba7a08f6fc19e2f crates/anyway-route-core/src/view/trace_view.rs
+fnv64 db1eee1a186afb26 crates/anyway-route-core/src/view/trace_view/tests.rs
 fnv64 920f4bc6acc36e8f crates/anyway-route-core/src/view/tree.rs
 fnv64 37038f07e0c8d92a crates/anyway-route-core/src/view/tree/tests.rs
 fnv64 234e091e94247941 tools/anyway-route-page/src/input.rs
@@ -197,8 +197,8 @@ lock zerovec-derive 0.11.7
 lock zmij 1.0.23
 built 3ccd4835a4a20062 anyway_control_web.js
 built b904349c34e701a3 anyway_control_web.js.gz
-built 1095663ce8859738 anyway_control_web_bg.wasm
-built 5d19317046cd810b anyway_control_web_bg.wasm.gz
+built a08931a474a71cd2 anyway_control_web_bg.wasm
+built e745b1584a02ec23 anyway_control_web_bg.wasm.gz
 built 8f7b32c4fdf261da favicon.svg
 built ec0902f9f8614c36 favicon.svg.gz
 built ad538d3a7d6a059f index.html

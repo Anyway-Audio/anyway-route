@@ -50,6 +50,9 @@ pub struct StepView {
     pub what: Vec<Said>,
     pub lines: Vec<Line>,
     pub dest: bool,
+    /// Which of the phone's ears a "Listen" step is; absent on any other.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ear: Option<Ear>,
 }
 
 /// A heading and its steps.
@@ -250,6 +253,7 @@ impl View<'_> {
             ],
             lines: vec![line],
             dest: false,
+            ear: None,
         }
     }
 
@@ -288,6 +292,7 @@ impl View<'_> {
                 s.mark == Mark::Problem,
             )],
             dest: false,
+            ear: None,
         }
     }
 
@@ -405,6 +410,7 @@ impl View<'_> {
             what,
             lines,
             dest: false,
+            ear: None,
         }
     }
 
@@ -422,6 +428,7 @@ impl View<'_> {
             ))],
             lines: vec![line],
             dest: true,
+            ear: None,
         }
     }
 
@@ -436,6 +443,7 @@ impl View<'_> {
             what: vec![device_link(&s.device, &s.device_name)],
             lines: vec![line(vec![plain(words)], Some(kind), false)],
             dest: false,
+            ear: None,
         }
     }
 
@@ -516,6 +524,7 @@ pub fn listen_step(ear: Ear, status: &Status) -> StepView {
             false,
         )],
         dest: true,
+        ear: Some(ear),
     }
 }
 

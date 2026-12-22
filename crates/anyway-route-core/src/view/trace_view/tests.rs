@@ -492,6 +492,24 @@ fn a_listen_column_traces_to_this_phone() {
 }
 
 #[test]
+fn only_a_listen_step_says_its_ear() {
+    for ear in [Ear::Left, Ear::Right] {
+        let v = listening(TraceFrom::Listen { ear }, true);
+        let steps = &v.sections.last().expect("a section").steps;
+        assert_eq!(steps.last().expect("steps").ear, Some(ear));
+        assert!(steps
+            .iter()
+            .all(|s| s.ear.is_some() == (s.kind == "Listen")));
+        let json = serde_json::to_value(steps).expect("json");
+        assert_eq!(
+            json.as_array().and_then(|a| a.last()).expect("a step")["ear"],
+            serde_json::to_value(ear).expect("json")
+        );
+        assert!(json[0].get("ear").is_none(), "absent where there is none");
+    }
+}
+
+#[test]
 fn a_send_that_the_phone_listens_to_shows_it_among_its_ends() {
     let (ds, _) = mockup_devices();
     let v = listening(
