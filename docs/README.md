@@ -14,6 +14,7 @@ The reference documents for this repository. The [README](../README.md) is the s
 - [metrics.md](metrics.md): the Prometheus endpoint (`--metrics`), every metric, who may read it, and [example alert rules](prometheus-alerts.yml).
 - [aes70-numbers.md](aes70-numbers.md): the numbers of the AES70 objects and where each member went.
 - [nmos.md](nmos.md): the engine as an AMWA NMOS node (`--nmos`): what is served, registration, the listener's rules, what is not done.
+- [conformance/](conformance/README.md): what is claimed for each standard, with every departure known; the AMWA NMOS statement is [conformance/nmos.md](conformance/nmos.md).
 - [hardware-test-results.md](hardware-test-results.md): what has been run against hardware.
 - [help-wanted.md](help-wanted.md): what could not be tried.
 - [design/](design): the designs the project is built from.

@@ -1,0 +1,519 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
+
+# Anyway Route's facts for AMWA NMOS. docs/conformance/nmos.md is made from
+# this file and the departure registry: change this, then run
+#   UPDATE_STATEMENTS=1 cargo test -p anyway-route-core --test conformance_statement
+#
+# NMOS has no form for this and numbers no requirement, so the numbers are
+# ours: the document, the page and a letter. "shall" stands for its MUST.
+# Evidence is `kind:text`: test (runs with cargo test), hardware (a heading
+# of a record; for NMOS a run of software alone, as each says), doc and
+# code. A requirement that only the code shows is answered "unverified".
+standard = "nmos"
+form = "the pages of IS-04 v1.3, IS-05 v1.1 and v1.2 and BCP-002 that bind a node, as NMOS has no form of its own: the numbers are ours, and \"shall\" stands for its MUST"
+scope = [
+  "**Covers:** `anyway-route run --nmos`, the engine as an NMOS node. NMOS is off without that flag.",
+  "**Not built:** TLS (BCP-003-01) and authorization (IS-10). The registry groups them with the rest, so the line above names them; nothing of either is here.",
+  "**Tool:** we have run AMWA's `nmos-testing` on one machine with no network, on 2026-12-22. No test failed in IS-04-01, IS-04-03 and IS-05-01; 4 did in IS-05-02: a Receiver given an address and no file (5-RTP-d), and a Sender sent to a unicast address (5-RTP-e). That is not JT-NM testing, and not a certificate.",
+  "**Tried against:** the open-source `nmos-cpp` registry and a script acting as the controller. No commercial controller or registry has been tried, no second machine, and no send timed by PTP while NMOS ran.",
+]
+
+[[identification]]
+item = "Supplier"
+answer = "Anyway Audio"
+
+[[identification]]
+item = "Contact"
+answer = "https://github.com/Anyway-Audio/anyway-route/issues"
+
+[[identification]]
+item = "Implementation and version"
+answer = "Anyway Route 0.1.0-beta.3 and the changes on main since: `anyway-route`, with Anyway Control's `anyway-control-nmos` 0.1.0-beta.7"
+
+[[identification]]
+item = "Systems"
+answer = "Linux, macOS, Windows. The tool was run on Linux only"
+
+[[identification]]
+item = "Protocol"
+answer = "AMWA IS-04 v1.3; IS-05 v1.1 and v1.2; BCP-002-01 and BCP-002-02"
+
+[[section]]
+clause = "IS-04 APIs"
+title = "The Node API, v1.3"
+
+[[section.statement]]
+id = "4-API-a"
+level = "shall"
+feature = "The Node API is served, at one version"
+answer = "yes"
+value = "v1.3 only"
+evidence = [
+  "test:the_node_api_is_served_on_loopback_under_the_listeners_rules",
+  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-04-01",
+]
+
+[[section.statement]]
+id = "4-API-b"
+level = "shall"
+feature = "What is served fits that version's schemas"
+answer = "yes"
+evidence = [
+  "test:every_resource_meets_the_is04_v1_3_schemas_in_every_shape",
+  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-04-01",
+]
+
+[[section.statement]]
+id = "4-API-c"
+level = "shall"
+feature = "Paths with and without a trailing slash; errors as JSON"
+answer = "yes"
+evidence = [
+  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-04-01",
+  "test:the_node_api_is_served_on_loopback_under_the_listeners_rules",
+]
+
+[[section.statement]]
+id = "4-API-d"
+level = "shall"
+feature = "CORS headers on every answer"
+answer = "no"
+evidence = ["test:a_head_is_read_under_the_host_origin_and_size_rules"]
+note = "Only for the pages listed with `--nmos-allow-origin`: any other page's request is refused (403), so that no web page can change the engine. With `'*'` every answer has them"
+
+[[section.statement]]
+id = "4-API-e"
+level = "may"
+feature = "The old way to connect, `/target`"
+answer = "no"
+note = "Answers 501, as v1.3 allows"
+
+[[section]]
+clause = "IS-04 Data Model"
+title = "Resources"
+
+[[section.statement]]
+id = "4-DM-a"
+level = "shall"
+feature = "A Node ID that never changes"
+answer = "yes"
+evidence = ["test:ids_are_the_device_cores_and_survive_restarts_renames_and_format_changes"]
+note = "Kept in the `device-id` file beside the patch file: a copy of that file on another computer copies the ID"
+
+[[section.statement]]
+id = "4-DM-b"
+level = "shall"
+feature = "A Source, a Flow and a Sender for each stream sent, with their parents"
+answer = "partial"
+evidence = [
+  "test:an_engine_is_one_node_one_device_a_sender_per_send_and_a_receiver_per_output_pair",
+  "test:a_send_to_a_unicast_address_is_neither_described_nor_routed_over_is05",
+]
+note = "Not for a send to a unicast address, nor for one that is neither L16 nor L24: NMOS shows nothing of those"
+
+[[section.statement]]
+id = "4-DM-c"
+level = "shall"
+feature = "A Receiver's and a Sender's subscription follows what is really set, however it was changed"
+answer = "yes"
+evidence = [
+  "test:master_enable_false_disables_and_a_change_from_elsewhere_clears_the_sender_id",
+  "test:a_sender_is_enabled_disabled_and_sent_to_another_group_that_can_be_sent_to",
+]
+
+[[section.statement]]
+id = "4-DM-d"
+level = "shall"
+feature = "A resource's version goes up when it changes, and not otherwise"
+answer = "yes"
+evidence = [
+  "test:versions_stay_while_unchanged_and_rise_when_a_resource_changes",
+  "hardware:docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware no hardware: two engines and the nmos-cpp registry in one network namespace",
+]
+note = "Within 250 ms of a change made on the page or over AES70"
+
+[[section.statement]]
+id = "4-DM-e"
+level = "should"
+feature = "`manifest_href` gives the Sender's description"
+answer = "yes"
+evidence = [
+  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-04-01",
+  "hardware:docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware no hardware: two engines and the nmos-cpp registry in one network namespace",
+]
+note = "404 while it is not sending"
+
+[[section.statement]]
+id = "4-DM-f"
+level = "should"
+feature = "The network interface each stream uses"
+answer = "yes"
+evidence = ["test:a_receiver_is_bound_to_each_interface_and_a_sender_to_the_first"]
+
+[[section.statement]]
+id = "4-DM-g"
+level = "information"
+feature = "Clocks"
+value = "`clk0`, PTP while a grandmaster is known; `clk1`, the engine's own"
+
+[[section]]
+clause = "IS-04 Registered operation"
+title = "Finding a registry and registering"
+
+[[section.statement]]
+id = "4-RO-a"
+level = "shall"
+feature = "It looks for a registry, and uses only one of its own version and protocol"
+answer = "yes"
+evidence = [
+  "test:with_no_registry_the_node_advertises_itself_and_withdraws_once_registered",
+  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-04-01",
+  "hardware:docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware no hardware: two engines and the nmos-cpp registry in one network namespace",
+]
+note = "By multicast DNS, or as given with `--nmos-registry`"
+
+[[section.statement]]
+id = "4-RO-b"
+level = "should"
+feature = "It looks by unicast DNS too, the standard's preferred way"
+answer = "no"
+note = "Not built. On a network where only the DNS server names the registry, give it with `--nmos-registry`"
+
+[[section.statement]]
+id = "4-RO-c"
+level = "shall"
+feature = "Parents are registered before children"
+answer = "yes"
+evidence = [
+  "test:the_node_registers_in_order_heartbeats_and_registers_changes",
+  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-04-01",
+  "hardware:docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware no hardware: two engines and the nmos-cpp registry in one network namespace",
+]
+
+[[section.statement]]
+id = "4-RO-d"
+level = "should"
+feature = "A heartbeat every 5 s"
+answer = "yes"
+evidence = [
+  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-04-01",
+  "hardware:docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware no hardware: two engines and the nmos-cpp registry in one network namespace",
+]
+note = "The interval cannot be set, which the standard recommends"
+
+[[section.statement]]
+id = "4-RO-e"
+level = "shall"
+feature = "After a 404 to a heartbeat, everything is registered again"
+answer = "yes"
+evidence = ["hardware:docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware no hardware: two engines and the nmos-cpp registry in one network namespace"]
+
+[[section.statement]]
+id = "4-RO-f"
+level = "should"
+feature = "On a failure the next registry is tried, with a heartbeat first, then a growing wait"
+answer = "yes"
+evidence = [
+  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-04-01",
+  "hardware:docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware no hardware: two engines and the nmos-cpp registry in one network namespace",
+]
+
+[[section.statement]]
+id = "4-RO-g"
+level = "should"
+feature = "It unregisters when it stops, children first"
+answer = "yes"
+evidence = [
+  "hardware:docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware no hardware: two engines and the nmos-cpp registry in one network namespace",
+  "test:a_stop_ends_within_its_budget_when_the_registry_does_not_answer_deletes",
+]
+note = "Within 2 s"
+
+[[section.statement]]
+id = "4-RO-h"
+level = "shall"
+feature = "After a 409 it unregisters and registers again; after a 400 it does not repeat itself"
+answer = "unverified"
+note = "Neither is exercised by a test here"
+
+[[section]]
+clause = "IS-04 Peer to peer"
+title = "With no registry"
+
+[[section.statement]]
+id = "4-PP-a"
+level = "shall"
+feature = "It advertises itself by multicast DNS, with its protocol, version and authorization"
+answer = "yes"
+evidence = [
+  "test:with_no_registry_the_node_advertises_itself_and_withdraws_once_registered",
+  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-04-03",
+]
+
+[[section.statement]]
+id = "4-PP-b"
+level = "shall"
+feature = "A counter for each kind of resource goes up when one changes"
+answer = "yes"
+evidence = ["test:a_refresh_registers_only_what_changed_and_moves_the_peer_to_peer_counters"]
+
+[[section.statement]]
+id = "4-PP-c"
+level = "shall"
+feature = "The counters are withdrawn once it is registered"
+answer = "yes"
+evidence = [
+  "test:with_no_registry_the_node_advertises_itself_and_withdraws_once_registered",
+  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-04-01",
+]
+
+[[section]]
+clause = "IS-05 APIs"
+title = "The Connection API, v1.1 and v1.2"
+
+[[section.statement]]
+id = "5-API-a"
+level = "shall"
+feature = "The Connection API is served, and fits the schemas of its version"
+answer = "yes"
+value = "v1.1 and v1.2"
+evidence = [
+  "test:every_connection_answer_meets_the_is05_schemas_in_both_versions",
+  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-05-01",
+]
+
+[[section.statement]]
+id = "5-API-b"
+level = "shall"
+feature = "Its Senders and Receivers have the IDs of IS-04, and the Device names it as a control"
+answer = "yes"
+evidence = [
+  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-05-02",
+  "test:an_engine_is_one_node_one_device_a_sender_per_send_and_a_receiver_per_output_pair",
+]
+
+[[section.statement]]
+id = "5-API-c"
+level = "should"
+feature = "A request outside the schemas or the constraints is answered 400"
+answer = "yes"
+evidence = [
+  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-05-01",
+  "test:a_receiver_is_refused_a_group_or_port_the_engine_does_not_join_when_staged",
+]
+
+[[section.statement]]
+id = "5-API-d"
+level = "shall"
+feature = "CORS headers on every answer"
+answer = "no"
+evidence = ["test:a_head_is_read_under_the_host_origin_and_size_rules"]
+note = "As 4-API-d"
+
+[[section.statement]]
+id = "5-API-e"
+level = "may"
+feature = "Many connections in one request"
+answer = "yes"
+evidence = ["hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-05-01"]
+
+[[section]]
+clause = "IS-05 Behaviour"
+title = "Activations"
+
+[[section.statement]]
+id = "5-BE-a"
+level = "shall"
+feature = "Staged, then active: at once, after a wait, or at a time"
+answer = "yes"
+evidence = [
+  "test:a_scheduled_activation_is_applied_when_it_comes_due",
+  "test:an_activation_is_one_edit_and_one_history_line",
+  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-05-01",
+]
+note = "Times are the system clock's, in TAI, and not the engine's PTP time"
+
+[[section.statement]]
+id = "5-BE-b"
+level = "shall"
+feature = "An activation is applied again even when nothing in it is new"
+answer = "no"
+evidence = ["test:an_activation_is_one_edit_and_one_history_line"]
+note = "It is answered 200 and the version goes up, but a stream already set so is left as it is: no new join, no restart"
+
+[[section.statement]]
+id = "5-BE-c"
+level = "shall"
+feature = "An activation raises the version in IS-04"
+answer = "yes"
+evidence = ["hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-05-02"]
+
+[[section.statement]]
+id = "5-BE-d"
+level = "shall"
+feature = "`/active` shows what is really set, also when it was changed another way"
+answer = "yes"
+evidence = [
+  "test:a_change_from_elsewhere_leaves_what_a_controller_staged",
+  "test:master_enable_false_disables_and_a_change_from_elsewhere_clears_the_sender_id",
+]
+
+[[section.statement]]
+id = "5-BE-e"
+level = "shall"
+feature = "`/active` does not show whether packets arrive"
+answer = "yes"
+evidence = ["test:a_receiver_activated_with_an_sdp_is_a_subscription_to_that_stream_on_its_outputs"]
+note = "It is made from the patch, never from what is received"
+
+[[section.statement]]
+id = "5-BE-f"
+level = "information"
+feature = "An immediate activation of a Sender"
+value = "answered once the send has opened again, 0.5 s at most"
+
+[[section]]
+clause = "IS-05 RTP"
+title = "RTP parameters"
+
+[[section.statement]]
+id = "5-RTP-a"
+level = "shall"
+feature = "Every one of the core parameters is supported"
+answer = "partial"
+evidence = [
+  "test:a_receivers_transport_params_are_written_into_its_sdp_and_read_back",
+  "test:a_sender_is_enabled_disabled_and_sent_to_another_group_that_can_be_sent_to",
+  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-05-01",
+]
+note = "A Sender's `source_port` is taken and shown, and not used: the system picks the port. Its `rtp_enabled` can only be true"
+
+[[section.statement]]
+id = "5-RTP-b"
+level = "shall"
+feature = "Where a file and parameters differ, the parameters win"
+answer = "yes"
+evidence = [
+  "test:a_receivers_transport_params_are_written_into_its_sdp_and_read_back",
+  "test:an_sdp_rewritten_keeps_all_but_its_addresses",
+]
+note = "Not with a file of two streams, which is refused (400)"
+
+[[section.statement]]
+id = "5-RTP-c"
+level = "should"
+feature = "The media format comes from the file"
+answer = "yes"
+evidence = [
+  "test:a_receiver_activated_with_an_sdp_is_a_subscription_to_that_stream_on_its_outputs",
+  "hardware:docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware no hardware: two engines and the nmos-cpp registry in one network namespace",
+]
+
+[[section.statement]]
+id = "5-RTP-d"
+level = "may"
+feature = "Parameters without a file"
+answer = "partial"
+evidence = [
+  "test:a_receiver_given_a_sender_id_and_no_sdp_takes_the_senders_file_from_the_registry",
+  "test:a_receiver_with_no_file_given_and_none_found_is_500_and_says_where_it_looked",
+]
+note = "Only where the file can be found in the registry or by SAP or RAVENNA. Otherwise 500: no format is guessed"
+
+[[section.statement]]
+id = "5-RTP-e"
+level = "may"
+feature = "A Sender sent to a unicast address"
+answer = "no"
+evidence = ["test:a_sender_is_enabled_disabled_and_sent_to_another_group_that_can_be_sent_to"]
+note = "Refused (400), as its transport is `rtp.mcast` and its constraints say so"
+
+[[section.statement]]
+id = "5-RTP-f"
+level = "shall"
+feature = "A Receiver with two legs (ST 2022-7) uses both"
+answer = "partial"
+evidence = ["test:a_two_leg_receiver_takes_a_one_stream_transport_file"]
+note = "With `--second-interface` two legs are shown. The second is taken in a request, answered 200, and not applied: nothing is received on it"
+
+[[section.statement]]
+id = "5-RTP-g"
+level = "should"
+feature = "The description is sent as `application/sdp`"
+answer = "yes"
+evidence = ["hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-05-01"]
+
+[[section.statement]]
+id = "5-RTP-h"
+level = "may"
+feature = "FEC and RTCP parameters"
+answer = "no"
+note = "Not built"
+
+[[section]]
+clause = "BCP-002"
+title = "Grouping and asset information"
+
+[[section.statement]]
+id = "2-01-a"
+level = "shall"
+feature = "Natural groups by the `grouphint` tag"
+answer = "yes"
+evidence = [
+  "test:bcp_002_tags_name_the_product_and_group_each_resource",
+  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-04-01",
+]
+
+[[section.statement]]
+id = "2-02-a"
+level = "shall"
+feature = "One manufacturer, product and instance on the Node and on the Device, and a function on the Device"
+answer = "yes"
+evidence = [
+  "test:bcp_002_tags_name_the_product_and_group_each_resource",
+  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-04-01",
+]
+
+[[section.statement]]
+id = "2-02-b"
+level = "shall"
+feature = "The three together are unique among Nodes"
+answer = "yes"
+evidence = ["test:ids_are_the_device_cores_and_survive_restarts_renames_and_format_changes"]
+note = "The instance is the Node ID"
+
+[[section]]
+clause = "BCP-003-01, IS-10"
+title = "Security"
+note = "NMOS is off unless `--nmos` is given. With it, anyone on an allowed network can read the node and change its connections."
+
+[[section.statement]]
+id = "3-01-a"
+level = "shall"
+feature = "TLS (BCP-003-01)"
+answer = "no"
+departures = ["nmos.bcp-003-01"]
+
+[[section.statement]]
+id = "10-a"
+level = "shall"
+feature = "Authorization (IS-10)"
+answer = "no"
+departures = ["nmos.is-10"]
+
+[[section]]
+clause = "Others"
+title = "NMOS documents outside this statement"
+
+[[section.statement]]
+id = "O-a"
+level = "information"
+feature = "Not built"
+value = "BCP-004-01 receiver capabilities, IS-08 channel mapping, IS-09 system parameters, IS-12 control, BCP-008 status"
+
+[[section.statement]]
+id = "O-b"
+level = "information"
+feature = "A controller or a registry"
+value = "neither: Anyway Route is a node"

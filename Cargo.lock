@@ -141,6 +141,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "610361c75683d112634894df0dd9b1f9aaadf9908f6eead8dd1d64fd656060c9"
 
 [[package]]
+name = "anyway-conformance"
+version = "0.1.0-beta.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0a0e8e90d627c03befaddd490644acbc6ed403c19a1e2886b986ed159b903d35"
+dependencies = [
+ "toml",
+]
+
+[[package]]
 name = "anyway-control-client"
 version = "0.1.0-beta.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -294,6 +303,7 @@ dependencies = [
 name = "anyway-route-core"
 version = "0.1.0-beta.3"
 dependencies = [
+ "anyway-conformance",
  "anyway-control-client",
  "anyway-control-device",
  "anyway-control-face",
