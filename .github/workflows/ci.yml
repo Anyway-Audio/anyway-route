@@ -72,6 +72,11 @@ jobs:
         env:
           ANYWAY_ROUTE_REQUIRE_MULTICAST: "1"
         run: cargo test -p anyway-route --no-default-features --no-fail-fast
+      # The program with no page built in (a small device's; it runs as with --no-page).
+      - name: Lints and tests, the page compiled out
+        run: |
+          cargo clippy -p anyway-route-cli --all-targets --no-default-features -- -D warnings
+          cargo test -p anyway-route-cli --no-default-features --bin anyway-route
       # The routing page's pure part (how it reads the engines' answers, what
       # it shows and the calls it makes), with Node's own test runner.
       # Node 22 by name (Fedora ships several; nodejs22 installs node-22), so the version does
@@ -174,15 +179,17 @@ jobs:
   # version in Cargo.lock, in Fedora as on the laptop it was built on, and
   # compares every byte of each file, and each gzip copy by what it unpacks to
   # (macOS's gzip and GNU gzip write different bytes); it also fails if the
-  # module built in is heavier, gzip -9, than scripts/page.sh allows
-  # (wasm_gzip_max).
+  # module's first load built in is heavier, gzip -9, than scripts/page.sh
+  # allows (wasm_gzip_max), or both its parts together (wasm_total_gzip_max).
+  # The module is split with Binaryen, of the release page.sh names, fetched by
+  # scripts/binaryen.sh (SHA-256 checked).
   page:
     name: The page built into the program
     runs-on: warp-ubuntu-2604-x64-4x
     container: fedora:latest
     steps:
       - name: Packages
-        run: dnf install -y --setopt=install_weak_deps=False git curl gcc gzip diffutils gawk
+        run: dnf install -y --setopt=install_weak_deps=False git curl gcc gzip diffutils gawk tar
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
         with:
@@ -195,6 +202,8 @@ jobs:
           # The CLI is a tool, not part of the page: built with stable.
           rustup toolchain install stable --profile minimal
           cargo +stable install --locked wasm-bindgen-cli --version "$want"
+      - name: Binaryen
+        run: scripts/binaryen.sh
       # The core builds for the browser without its AES70 face (feature engine).
       - name: The core for wasm32
         run: cargo check -p anyway-route-core --no-default-features --target wasm32-unknown-unknown --locked

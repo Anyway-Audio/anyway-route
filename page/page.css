@@ -237,6 +237,12 @@ body.phone nav.tabs a {
   border-bottom: 0;
 }
 
+/* The engine now serves another page than this one (page.mjs, staleNote). */
+.stale {
+  margin: 0;
+  padding: var(--u) 0;
+}
+
 .status {
   margin: 0;
   min-height: calc(5 * var(--u));
