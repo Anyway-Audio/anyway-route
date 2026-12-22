@@ -22,6 +22,16 @@ if [ -f "$plist" ] && ! grep -q "<string>$bin</string>" "$plist"; then
   echo "Replacing the Anyway Route agent of an earlier install (scripts/install.sh) with this one."
   echo "  Its program is left where it was; remove it by hand if it is not used."
 fi
+# Homebrew's service (brew services start anyway-route) has a label of its own, so this
+# agent does not replace it: both would run, the second engine would stop at once (one
+# engine to a patch file), and launchd would start it again every few seconds for good.
+brew_label=homebrew.mxcl.anyway-route
+if [ -f "$HOME/Library/LaunchAgents/$brew_label.plist" ] ||
+  launchctl print "gui/$uid/$brew_label" >/dev/null 2>&1; then
+  echo "Homebrew's Anyway Route service is also set to run for this user. Two engines cannot" >&2
+  echo "  share one patch file: keep one. To keep this one: brew services stop anyway-route" >&2
+  echo "  To keep Homebrew's: launchctl bootout gui/$uid/$label; rm \"$plist\"" >&2
+fi
 mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs/anyway-route"
 home_escaped=$(printf '%s' "$HOME" | sed 's/[&|\\]/\\&/g')
 sed -e "s|HOME_FOLDER|$home_escaped|g" -e "s|PROGRAM_PATH|$bin|g" "$src" >"$plist.new"

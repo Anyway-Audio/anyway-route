@@ -1787,6 +1787,26 @@ fn bring_legacy_patch_forward(
     }
 }
 
+/// On a Mac with both the package's (or install.sh's) launchd agent and Homebrew's service
+/// set to run for the user whose home is `home`: the line that says so. Each has a label of
+/// its own, so neither replaces the other; the second engine stops at once (one engine to a
+/// patch file) and launchd starts it again every few seconds, for good.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn two_services_line(home: &Path) -> Option<String> {
+    let agents = home.join("Library/LaunchAgents");
+    let (ours, brews) = (
+        agents.join("audio.anyway.route.plist"),
+        agents.join("homebrew.mxcl.anyway-route.plist"),
+    );
+    (ours.exists() && brews.exists()).then(|| {
+        format!(
+            "service: both the Anyway Route agent ({}) and Homebrew's service ({}) are set to run at login; two engines cannot share one patch file, so the second stops and is started again every few seconds. Keep one: brew services stop anyway-route, or launchctl bootout gui/$(id -u)/audio.anyway.route and remove its file",
+            ours.display(),
+            brews.display()
+        )
+    })
+}
+
 /// The start line for `--second-interface`, or why it is refused: 0.0.0.0 and the
 /// `--interface` address are refused; an address this machine does not have now is taken (the
 /// second network's interface may get its address later; second paths are tried again until
@@ -1938,6 +1958,9 @@ fn run(mut run: Run) -> Result<(), String> {
         }
     }
     let mut first_lines: Vec<String> = legacy_note.into_iter().collect();
+    #[cfg(target_os = "macos")]
+    first_lines
+        .extend(std::env::var_os("HOME").and_then(|home| two_services_line(Path::new(&home))));
     if let Some(dir) = &run.log_dir {
         if let Err(e) = std::fs::create_dir_all(dir) {
             first_lines.push(format!(
@@ -2852,6 +2875,21 @@ mod tests {
         );
         assert_eq!(bring_legacy_patch_forward(&new, None), None);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn two_services_set_to_run_on_a_mac_are_said() {
+        let home = std::env::temp_dir().join(format!("anyway-route-two-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let agents = home.join("Library/LaunchAgents");
+        std::fs::create_dir_all(&agents).unwrap();
+        assert_eq!(two_services_line(&home), None);
+        std::fs::write(agents.join("audio.anyway.route.plist"), "").unwrap();
+        assert_eq!(two_services_line(&home), None, "one is as it should be");
+        std::fs::write(agents.join("homebrew.mxcl.anyway-route.plist"), "").unwrap();
+        let line = two_services_line(&home).expect("said");
+        assert!(line.contains("brew services stop anyway-route"), "{line}");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
