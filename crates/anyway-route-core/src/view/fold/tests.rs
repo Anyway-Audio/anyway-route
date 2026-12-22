@@ -3,8 +3,9 @@
 
 use super::*;
 use crate::view::fixtures::*;
-use crate::view::matrix::{matrix, MatrixOptions, LISTEN_DEVICE};
-use crate::view::sample::mockup_devices;
+use crate::view::matrix::{matrix, MatrixOptions};
+#[cfg(feature = "phone")]
+use crate::view::{matrix::LISTEN_DEVICE, sample::mockup_devices};
 
 fn kinds(rows: &[DrawnRow]) -> Vec<&'static str> {
     rows.iter()
@@ -176,6 +177,7 @@ fn focus_keeps_a_device_and_what_it_is_connected_to_one_step_away() {
     assert!(focus(&m, "nobody").sends.is_empty());
 }
 
+#[cfg(feature = "phone")]
 #[test]
 fn the_listen_columns_take_no_fold() {
     let (ds, listen) = mockup_devices();

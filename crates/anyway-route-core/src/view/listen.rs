@@ -32,6 +32,7 @@ impl Ear {
     }
 
     /// The ear of the listen engine's output `output`: 1 is Left, any other Right.
+    #[cfg(feature = "phone")]
     pub(super) fn of_output(output: u16) -> Ear {
         if output == Ear::Left.output() {
             Ear::Left

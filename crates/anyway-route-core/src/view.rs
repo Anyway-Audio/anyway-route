@@ -37,7 +37,7 @@ pub mod listen;
 pub mod location;
 pub mod lock;
 pub mod matrix;
-#[cfg(any(test, feature = "sample"))]
+#[cfg(any(test, feature = "phone"))]
 pub mod sample;
 mod sorted;
 pub mod status;

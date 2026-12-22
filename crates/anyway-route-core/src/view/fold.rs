@@ -164,7 +164,8 @@ pub fn drawn_rows(m: &Matrix, folds: &BTreeSet<String>) -> Vec<DrawnRow> {
 pub fn drawn_columns(m: &Matrix, folds: &BTreeSet<String>) -> Vec<DrawnColumn> {
     let mut out = Vec::new();
     for l in &m.receives {
-        let listen = l.devices.iter().any(|d| d.key == LISTEN_DEVICE);
+        // Only the phone's build has them (feature `phone`).
+        let listen = cfg!(feature = "phone") && l.devices.iter().any(|d| d.key == LISTEN_DEVICE);
         if m.by_location && !listen {
             let key = format!("c:{}", l.key);
             if folds.contains(&key) {

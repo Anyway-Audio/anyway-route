@@ -5,11 +5,14 @@ use std::collections::BTreeSet;
 
 use super::*;
 use crate::view::fixtures::*;
-use crate::view::matrix::{matrix, MatrixOptions};
-use crate::view::sample::mockup_devices;
 use crate::view::status::StatusKind;
 use crate::view::to_output;
 use crate::view::trace::StepKind;
+#[cfg(feature = "phone")]
+use crate::view::{
+    matrix::{matrix, MatrixOptions},
+    sample::mockup_devices,
+};
 
 #[test]
 fn roots_are_sends_by_location_branches_are_receives_leaves_their_channels() {
@@ -390,6 +393,7 @@ fn a_speaker_output_is_a_jack_block() {
     assert_eq!(amp.blocks[0].kind, crate::view::matrix::BlockKind::Jack);
 }
 
+#[cfg(feature = "phone")]
 #[test]
 fn the_tree_is_of_the_engines_the_listen_columns_are_not_branches() {
     let (ds, listen) = mockup_devices();

@@ -15,16 +15,22 @@ use std::collections::BTreeMap;
 use anyway_control_face::numbers::caps;
 use serde::{Deserialize, Serialize};
 
-use super::listen::{Ear, ListenColumn};
 use super::location::{location_order, Location, NO_LOCATION};
 use super::sorted::{SortedMap, SortedSet};
-use super::status::{send_text, sub_status, Status, StatusKind};
+use super::status::{send_text, sub_status, Status};
 use super::trace::send_input;
 use super::Inserted;
 use super::{
-    address_host, display_name, engines, is_blank, name_order, orphan_ids, pick_named, ports_of,
-    routing, sends_of, stream_key, stream_name, subscriptions_of, Device, KnownStream, Port,
-    Routing, StreamRow, MAX_STREAM_CHANNEL,
+    address_host, display_name, engines, is_blank, name_order, orphan_ids, ports_of, routing,
+    sends_of, subscriptions_of, Device, Port,
+};
+// The phone's own (feature `phone`): its Listen columns and the streams it hears.
+#[cfg(feature = "phone")]
+use super::{
+    listen::{Ear, ListenColumn},
+    pick_named,
+    status::StatusKind,
+    stream_key, stream_name, KnownStream, Routing, StreamRow, MAX_STREAM_CHANNEL,
 };
 
 /// What drives an engine's outputs: a sound device's jacks, or a virtual card's channels that
@@ -66,12 +72,14 @@ pub struct MatrixOptions {
     /// An engine's outputs named by their kind, JACK or APP, in place of "Out".
     pub split_kind: bool,
     /// The phone's own Listen Left and Right columns, first, under "This phone". Only the
-    /// phone gives them; the page never does.
+    /// phone gives them (feature `phone`); the page is built without it.
+    #[cfg(feature = "phone")]
     #[serde(skip)]
     pub listen: Option<ListenOptions>,
 }
 
 /// What the phone's Listen columns play, and how each ear is doing.
+#[cfg(feature = "phone")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListenOptions {
     /// From `ListenPatch::columns`.
@@ -84,6 +92,7 @@ pub struct ListenOptions {
     pub heard: Vec<StreamRow>,
 }
 
+#[cfg(feature = "phone")]
 impl ListenOptions {
     /// What `ear` plays: its stream's key and channel.
     fn current(&self, ear: Ear) -> Option<(&str, u16)> {
@@ -226,7 +235,8 @@ pub enum BlockKind {
     Jack,
     /// A virtual card's ("APP").
     App,
-    /// The phone's two ears (no name).
+    /// The phone's two ears (no name; feature `phone`).
+    #[cfg(feature = "phone")]
     Listen,
 }
 
@@ -238,7 +248,8 @@ pub enum ColTarget {
         device: String,
         index: u16,
     },
-    /// One of the phone's ears.
+    /// One of the phone's ears (feature `phone`).
+    #[cfg(feature = "phone")]
     Listen {
         ear: Ear,
     },
@@ -459,29 +470,14 @@ struct Building {
 /// The matrix of `devices`, grouped as `o` asks.
 pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
     let list = engines(devices);
-    let mut r = routing(&list);
+    let r = routing(&list);
     let n = list.len();
     // A stream the phone hears, or an ear plays, has its rows, under "Not seen" when no
-    // engine knows it.
-    let mut heard_keys: SortedSet<&str> = SortedSet::new();
-    if let Some(listen) = &o.listen {
-        // Anyone on the network may announce any channel count: a stream of more than can be
-        // received is left out.
-        for s in listen
-            .heard
-            .iter()
-            .filter(|s| s.channels <= MAX_STREAM_CHANNEL)
-        {
-            hear(&mut r.streams, s);
-            heard_keys.insert(s.id.as_str());
-        }
-        fold_named(&mut r, &list, &heard_keys);
-        for ear in [Ear::Left, Ear::Right] {
-            if let Some((key, channel)) = listen.current(ear) {
-                play(&mut r.streams, key, channel);
-            }
-        }
-    }
+    // engine knows it. Without the feature `phone` (the page) no stream is heard.
+    #[cfg(feature = "phone")]
+    let (r, heard_keys) = listen_rows(r, &list, o);
+    #[cfg(not(feature = "phone"))]
+    let heard_keys: SortedSet<&str> = SortedSet::new();
 
     // The Send side, by device.
     let mut built: Vec<Building> = Vec::new();
@@ -818,7 +814,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         devices,
     })
     .collect();
-    let mut receives: Vec<ReceiveLocation> = by_location(receives, o.by_location)
+    let receives: Vec<ReceiveLocation> = by_location(receives, o.by_location)
         .into_iter()
         .map(|(key, location, name, devices)| ReceiveLocation {
             key,
@@ -827,6 +823,9 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             devices,
         })
         .collect();
+    #[cfg(feature = "phone")]
+    let mut receives = receives;
+    #[cfg(feature = "phone")]
     if let Some(listen) = &o.listen {
         for ear in [Ear::Left, Ear::Right] {
             let Some((key, channel)) = listen.current(ear) else {
@@ -849,7 +848,38 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
     }
 }
 
+/// The streams the phone hears (`o.listen`), and those its ears play, added to `r` as rows
+/// under "Not seen" when no engine knows them; with the keys of those heard.
+#[cfg(feature = "phone")]
+fn listen_rows<'a>(
+    mut r: Routing,
+    list: &[&Device],
+    o: &'a MatrixOptions,
+) -> (Routing, SortedSet<&'a str>) {
+    let mut heard_keys: SortedSet<&str> = SortedSet::new();
+    if let Some(listen) = &o.listen {
+        // Anyone on the network may announce any channel count: a stream of more than can be
+        // received is left out.
+        for s in listen
+            .heard
+            .iter()
+            .filter(|s| s.channels <= MAX_STREAM_CHANNEL)
+        {
+            hear(&mut r.streams, s);
+            heard_keys.insert(s.id.as_str());
+        }
+        fold_named(&mut r, list, &heard_keys);
+        for ear in [Ear::Left, Ear::Right] {
+            if let Some((key, channel)) = listen.current(ear) {
+                play(&mut r.streams, key, channel);
+            }
+        }
+    }
+    (r, heard_keys)
+}
+
 /// Lists a stream the phone hears. A stream an engine reports stays as the engine says it.
+#[cfg(feature = "phone")]
 fn hear(streams: &mut Vec<KnownStream>, s: &StreamRow) {
     if streams.iter().any(|k| k.key == s.id) {
         return;
@@ -866,6 +896,7 @@ fn hear(streams: &mut Vec<KnownStream>, s: &StreamRow) {
 /// Where the phone hears streams of that name, it is drawn on one of them instead, picked as
 /// [`routing`] picks, and the listing by name goes. (`Routing::routes`, not drawn from here,
 /// is left as it is.)
+#[cfg(feature = "phone")]
 fn fold_named(r: &mut Routing, list: &[&Device], heard: &SortedSet<&str>) {
     let mut folded: SortedSet<String> = SortedSet::new();
     for (i, p) in list.iter().enumerate() {
@@ -899,6 +930,7 @@ fn fold_named(r: &mut Routing, list: &[&Device], heard: &SortedSet<&str>) {
 
 /// Gives the stream `key` a channel `channel` to play, adding it as not seen if no engine
 /// knows it.
+#[cfg(feature = "phone")]
 fn play(streams: &mut Vec<KnownStream>, key: &str, channel: u16) {
     if let Some(s) = streams.iter_mut().find(|s| s.key == key) {
         s.used = s.used.max(channel);
@@ -920,6 +952,7 @@ fn play(streams: &mut Vec<KnownStream>, key: &str, channel: u16) {
 }
 
 /// The phone's own Receive location: "This phone", with its two ears.
+#[cfg(feature = "phone")]
 fn listen_location() -> ReceiveLocation {
     let channels = [Ear::Left, Ear::Right]
         .into_iter()

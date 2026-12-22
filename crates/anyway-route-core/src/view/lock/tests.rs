@@ -3,9 +3,13 @@
 
 use super::*;
 use crate::view::fixtures::*;
-use crate::view::matrix::{col_key, matrix, row_key, MatrixOptions, LISTEN_DEVICE};
-use crate::view::sample::mockup_devices;
-use crate::view::{stream_key, Ear, StreamRow};
+use crate::view::matrix::{col_key, row_key};
+#[cfg(feature = "phone")]
+use crate::view::{
+    matrix::{matrix, MatrixOptions, LISTEN_DEVICE},
+    sample::mockup_devices,
+    stream_key, Ear, StreamRow,
+};
 
 #[test]
 fn unlocked_a_crossing_patches_locked_it_opens_its_trace() {
@@ -299,6 +303,7 @@ fn a_route_not_playing_adds_its_reason_to_the_label() {
     );
 }
 
+#[cfg(feature = "phone")]
 #[test]
 fn a_listen_crossing_toggles_the_phones_patch_in_either_mode_only_unlocked() {
     let (ds, listen) = mockup_devices();
@@ -347,6 +352,7 @@ fn a_listen_crossing_toggles_the_phones_patch_in_either_mode_only_unlocked() {
     ));
 }
 
+#[cfg(feature = "phone")]
 #[test]
 fn a_first_listen_from_a_heard_row() {
     let (ds, mut listen) = mockup_devices();
@@ -378,6 +384,7 @@ fn a_first_listen_from_a_heard_row() {
     ));
 }
 
+#[cfg(feature = "phone")]
 #[test]
 fn a_crossing_to_a_listen_column_is_said_as_listen() {
     let (ds, listen) = mockup_devices();

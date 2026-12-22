@@ -7,12 +7,13 @@
 
 use super::*;
 use crate::view::fixtures::*;
-use crate::view::sample::{mockup_devices, named_ports, sending};
+use crate::view::sample::{named_ports, sending};
 use crate::view::status::StatusKind;
+#[cfg(feature = "phone")]
 use crate::view::{
-    listen_columns, stream_key, to_output, Ear, ListenPatch, ListenSource, StreamRow,
-    MAX_STREAM_CHANNEL,
+    listen_columns, sample::mockup_devices, stream_key, Ear, ListenPatch, ListenSource, StreamRow,
 };
+use crate::view::{to_output, MAX_STREAM_CHANNEL};
 use anyway_control_face::wire::StreamSeenEntry;
 
 fn devices_of(m: &Matrix) -> Vec<&SendDevice> {
@@ -636,6 +637,7 @@ fn a_location_groups_by_its_first_level_the_rest_is_the_place() {
     );
 }
 
+#[cfg(feature = "phone")]
 #[test]
 fn the_listen_columns_are_first_and_play_what_the_patch_says() {
     let (ds, listen) = mockup_devices();
@@ -683,7 +685,7 @@ fn the_listen_columns_are_first_and_play_what_the_patch_says() {
 
 #[test]
 fn an_output_column_is_titled_by_its_device_and_label() {
-    let (ds, _) = mockup_devices();
+    let ds = mockup_engines();
     let m = matrix(&ds, &MatrixOptions::default());
     let amp = receives_of(&m)
         .into_iter()
@@ -692,6 +694,7 @@ fn an_output_column_is_titled_by_its_device_and_label() {
     assert_eq!(amp.blocks[0].channels[0].title, "Amp rack · Main L");
 }
 
+#[cfg(feature = "phone")]
 #[test]
 fn a_listen_stream_no_row_shows_is_under_not_seen_and_an_unread_ear_is_unknown() {
     let (ds, mut listen) = mockup_devices();
@@ -722,6 +725,7 @@ fn a_listen_stream_no_row_shows_is_under_not_seen_and_an_unread_ear_is_unknown()
 }
 
 /// A stream as the phone's own list gives it.
+#[cfg(feature = "phone")]
 fn heard(name: &str, destination: &str) -> StreamRow {
     StreamRow {
         id: stream_key(name, destination),
@@ -735,6 +739,7 @@ fn heard(name: &str, destination: &str) -> StreamRow {
     }
 }
 
+#[cfg(feature = "phone")]
 fn listening(ds: &[Device], listen: ListenOptions) -> Matrix {
     matrix(
         ds,
@@ -753,6 +758,7 @@ fn row_count(m: &Matrix) -> usize {
         .sum()
 }
 
+#[cfg(feature = "phone")]
 #[test]
 fn a_stream_only_the_phone_hears_is_a_row_under_not_seen() {
     let (ds, mut listen) = mockup_devices();
@@ -779,6 +785,7 @@ fn a_stream_only_the_phone_hears_is_a_row_under_not_seen() {
     assert!(!g.title.contains("not seen"), "{}", g.title);
 }
 
+#[cfg(feature = "phone")]
 #[test]
 fn a_heard_stream_an_engine_reports_shows_once_as_the_engines_row() {
     let (ds, mut listen) = mockup_devices();
@@ -790,6 +797,7 @@ fn a_heard_stream_an_engine_reports_shows_once_as_the_engines_row() {
     assert!(devices_of(&m).iter().all(|d| d.key != NOT_SEEN_DEVICE));
 }
 
+#[cfg(feature = "phone")]
 #[test]
 fn a_heard_stream_already_on_an_ear_is_one_group() {
     let (ds, mut listen) = mockup_devices();
@@ -823,6 +831,7 @@ fn groups_named<'a>(m: &'a Matrix, name: &str) -> Vec<&'a SendGroup> {
 }
 
 /// An engine subscribed to "Far", which no engine reports.
+#[cfg(feature = "phone")]
 fn subscribed_to_far() -> [Device; 1] {
     [with(
         engine("ws://a/", "A"),
@@ -830,6 +839,7 @@ fn subscribed_to_far() -> [Device; 1] {
     )]
 }
 
+#[cfg(feature = "phone")]
 /// The engine names the stream alone, the phone with its address: one group, under the
 /// phone's key, with the route on its row.
 #[test]
@@ -848,6 +858,7 @@ fn a_heard_stream_a_subscription_names_is_one_group_with_its_route() {
     assert_eq!(m.routes.len(), 1);
 }
 
+#[cfg(feature = "phone")]
 #[test]
 fn a_subscription_to_a_name_two_heard_streams_have_is_drawn_on_the_first() {
     let (_, mut listen) = mockup_devices();
@@ -870,6 +881,7 @@ fn a_subscription_to_a_name_two_heard_streams_have_is_drawn_on_the_first() {
     assert_eq!(m.routes.len(), 1);
 }
 
+#[cfg(feature = "phone")]
 #[test]
 fn a_heard_stream_with_an_engine_streams_name_marks_both_shared() {
     let (ds, mut listen) = mockup_devices();
@@ -888,6 +900,7 @@ fn a_heard_stream_with_an_engine_streams_name_marks_both_shared() {
     }
 }
 
+#[cfg(feature = "phone")]
 /// Anyone on the network may announce any channel count: above what can be received, no rows.
 #[test]
 fn a_heard_stream_of_too_many_channels_is_no_row() {
@@ -928,7 +941,7 @@ fn an_engines_stream_of_too_many_channels_is_no_row() {
 
 #[test]
 fn without_listen_the_matrix_is_as_before() {
-    let (ds, _) = mockup_devices();
+    let ds = mockup_engines();
     let m = matrix(
         &ds,
         &MatrixOptions {
@@ -942,7 +955,7 @@ fn without_listen_the_matrix_is_as_before() {
 /// Each engine's channel row carries the name of the input it sends.
 #[test]
 fn a_channel_row_names_the_input_it_carries() {
-    let (ds, _) = mockup_devices();
+    let ds = mockup_engines();
     let m = flat(&ds);
     let stage = devices_of(&m)
         .into_iter()

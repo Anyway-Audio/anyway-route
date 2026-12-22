@@ -5,9 +5,9 @@ use super::*;
 use crate::view::fixtures::*;
 use crate::view::lock::{tap, Mode, Open, Tap, Target, ValueOf};
 use crate::view::matrix::{matrix, MatrixOptions};
-use crate::view::sample::mockup_devices;
 use crate::view::status::StatusKind;
-use crate::view::Ear;
+#[cfg(feature = "phone")]
+use crate::view::{sample::mockup_devices, Ear};
 
 fn words(s: &[Said]) -> String {
     s.iter().map(|x| x.words.as_str()).collect()
@@ -219,6 +219,7 @@ fn a_send_nothing_receives_is_a_start_and_a_note() {
     );
 }
 
+#[cfg(feature = "phone")]
 #[test]
 fn a_listen_step_is_a_phone_destination() {
     let playing = crate::view::status::Status {
@@ -242,6 +243,7 @@ fn view_of(ds: &[Device], from: TraceFrom) -> TraceView {
         &MatrixOptions {
             by_location: true,
             split_kind: true,
+            #[cfg(feature = "phone")]
             listen: None,
         },
     );
@@ -454,6 +456,7 @@ fn one_device_sending_two_streams_of_a_name_is_traced_on_the_one_played() {
     );
 }
 
+#[cfg(feature = "phone")]
 fn listening(from: TraceFrom, phone: bool) -> TraceView {
     let (ds, listen) = mockup_devices();
     let m = matrix(
@@ -466,6 +469,7 @@ fn listening(from: TraceFrom, phone: bool) -> TraceView {
     trace_view(&m, &ds, &from, &TraceViewOptions { phone })
 }
 
+#[cfg(feature = "phone")]
 #[test]
 fn a_listen_column_traces_to_this_phone() {
     let v = listening(TraceFrom::Listen { ear: Ear::Left }, true);
@@ -491,6 +495,7 @@ fn a_listen_column_traces_to_this_phone() {
     assert_eq!(also.heading, "Also from Stage 1-8 8");
 }
 
+#[cfg(feature = "phone")]
 #[test]
 fn only_a_listen_step_says_its_ear() {
     for ear in [Ear::Left, Ear::Right] {
@@ -509,9 +514,10 @@ fn only_a_listen_step_says_its_ear() {
     }
 }
 
+#[cfg(feature = "phone")]
 #[test]
 fn a_send_that_the_phone_listens_to_shows_it_among_its_ends() {
-    let (ds, _) = mockup_devices();
+    let ds = mockup_engines();
     let v = listening(
         TraceFrom::Send {
             name: "Stage 1-8".into(),

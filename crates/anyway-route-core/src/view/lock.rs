@@ -9,13 +9,14 @@
 use serde::{Deserialize, Serialize};
 
 use super::listen::{Ear, ListenSource};
-use super::matrix::{Matrix, LISTEN_DEVICE};
+use super::matrix::Matrix;
 use super::status::StatusKind;
 use super::trace::{cols_of, input_step, rows_of, TraceFrom};
 use super::{
-    display_name, ports_of, route_plan, sends_of, stream_key, subscriptions_of, Device,
-    OcaIODirection, Plan,
+    display_name, ports_of, route_plan, sends_of, subscriptions_of, Device, OcaIODirection, Plan,
 };
+#[cfg(feature = "phone")]
+use super::{matrix::LISTEN_DEVICE, stream_key};
 
 /// Locked (a tap only looks) or Unlocked (a tap may change).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -186,12 +187,7 @@ pub fn crossing(
     let r = rows_of(m).into_iter().find(|r| r.key == row)?;
     let (_, device, output) = cols_of(m, devices).into_iter().find(|(k, _, _)| k == col)?;
     let receiver = devices.iter().find(|d| d.id == device);
-    let (receiver_name, out_name) = if device == LISTEN_DEVICE {
-        (
-            "Listen".to_string(),
-            Ear::of_output(output).side().to_string(),
-        )
-    } else {
+    let engine_names = || {
         let out_name = receiver.and_then(|d| {
             ports_of(d)
                 .0
@@ -204,6 +200,18 @@ pub fn crossing(
             out_name.unwrap_or_else(|| format!("Out {output}")),
         )
     };
+    // One of the phone's ears is said by its side (feature `phone`).
+    #[cfg(feature = "phone")]
+    let (receiver_name, out_name) = if device == LISTEN_DEVICE {
+        (
+            "Listen".to_string(),
+            Ear::of_output(output).side().to_string(),
+        )
+    } else {
+        engine_names()
+    };
+    #[cfg(not(feature = "phone"))]
+    let (receiver_name, out_name) = engine_names();
     let route = m.route(row, col);
     let send = display_name(&r.name);
     let n = r.channel;
@@ -251,12 +259,16 @@ pub fn crossing(
 
 /// A crossing's locked tap: its receive's trace when on, else its send channel's.
 fn crossing_trace(c: Cross) -> Tap {
-    open(Open::Trace {
-        from: if c.on && c.device == LISTEN_DEVICE {
-            TraceFrom::Listen {
+    #[cfg(feature = "phone")]
+    if c.on && c.device == LISTEN_DEVICE {
+        return open(Open::Trace {
+            from: TraceFrom::Listen {
                 ear: Ear::of_output(c.output),
-            }
-        } else if c.on {
+            },
+        });
+    }
+    open(Open::Trace {
+        from: if c.on {
             TraceFrom::Receive {
                 device: c.device,
                 output: c.output,
@@ -281,6 +293,10 @@ pub fn tap(m: &Matrix, devices: &[Device], mode: Mode, t: &Target) -> Tap {
             if mode == Mode::Locked {
                 return crossing_trace(c);
             }
+            // The phone's own ears (feature `phone`): no engine is called. `Tap::Listen` stays
+            // in the page's build for its exhaustive match (tools/anyway-route-page), but
+            // nothing there makes one.
+            #[cfg(feature = "phone")]
             if c.device == LISTEN_DEVICE {
                 return Tap::Listen {
                     ear: Ear::of_output(c.output),

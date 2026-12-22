@@ -13,13 +13,12 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::listen::Ear;
-use super::matrix::{
-    channel_kind, col_key, row_key, ChannelKind, ColTarget, Matrix, RowKind, LISTEN_DEVICE,
-};
+use super::matrix::{channel_kind, col_key, row_key, ChannelKind, ColTarget, Matrix, RowKind};
 use super::sorted::SortedMap;
 use super::status::{rises, send_text, StatusKind};
 use super::{device_row, ports_of, sends_of, subscriptions_of, Device, OcaIODirection};
+#[cfg(feature = "phone")]
+use super::{listen::Ear, matrix::LISTEN_DEVICE};
 
 /// Where a trace starts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,7 +34,8 @@ pub enum TraceFrom {
     Receive { device: String, output: u16 },
     /// An engine's input: down through every send channel that carries it.
     Input { device: String, input: u16 },
-    /// One of the phone's ears: up to what it plays.
+    /// One of the phone's ears: up to what it plays (feature `phone`).
+    #[cfg(feature = "phone")]
     Listen { ear: Ear },
 }
 
@@ -78,7 +78,8 @@ pub enum StepKind {
     Send,
     Receive,
     Output,
-    /// One of the phone's ears.
+    /// One of the phone's ears (feature `phone`).
+    #[cfg(feature = "phone")]
     Listen,
 }
 
@@ -186,6 +187,7 @@ pub(super) fn cols_of(m: &Matrix, devices: &[Device]) -> Vec<(String, String, u1
                 for c in &b.channels {
                     let (device, output) = match &c.target {
                         ColTarget::Output { device, index } => (device.clone(), *index),
+                        #[cfg(feature = "phone")]
                         ColTarget::Listen { ear } => (LISTEN_DEVICE.to_string(), ear.output()),
                     };
                     out.push((c.key.clone(), device, output));
@@ -393,6 +395,7 @@ pub(super) fn output_step(devices: &[Device], device: &str, output: u16) -> Step
 }
 
 /// The step of the phone's ear `ear`, playing `row` if it plays anything.
+#[cfg(feature = "phone")]
 fn listen_end(m: &Matrix, row: Option<&RowAt>, ear: Ear) -> Step {
     let status = row.and_then(|r| m.route(&r.key, &col_key(LISTEN_DEVICE, ear.output())));
     let mut step = Step {
@@ -430,6 +433,7 @@ pub(super) fn line(
     let mut steps: Vec<Step> = input_step(devices, row).into_iter().collect();
     steps.push(send_step(devices, row));
     match to {
+        #[cfg(feature = "phone")]
         Some((LISTEN_DEVICE, output)) => {
             steps.push(listen_end(m, Some(row), Ear::of_output(output)));
         }
@@ -525,6 +529,7 @@ pub fn trace(m: &Matrix, devices: &[Device], from: &TraceFrom) -> Trace {
                 }
             }
         }
+        #[cfg(feature = "phone")]
         TraceFrom::Listen { ear } => {
             let col = col_key(LISTEN_DEVICE, ear.output());
             t.cols.push(col.clone());

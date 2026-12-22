@@ -401,8 +401,10 @@ pub fn tree(m: &Matrix, devices: &[Device], o: &TreeOptions) -> Tree {
     let all_rows = rows_of(m);
     let mut cols = cols_of(m, devices);
     // The tree is of the engines: the phone's ears are no branches of it (the phone's tree
-    // mockup draws none).
-    cols.retain(|(_, device, _)| device != LISTEN_DEVICE);
+    // mockup draws none). Only the phone's build has them (feature `phone`).
+    if cfg!(feature = "phone") {
+        cols.retain(|(_, device, _)| device != LISTEN_DEVICE);
+    }
     let receive_location = |device: &str| -> (String, String) {
         m.receives
             .iter()

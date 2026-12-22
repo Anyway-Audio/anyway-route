@@ -3,10 +3,13 @@
 
 use super::*;
 use crate::view::fixtures::*;
-use crate::view::matrix::{col_key, matrix, MatrixOptions, LISTEN_DEVICE};
-use crate::view::sample::mockup_devices;
 use crate::view::status::{CounterEntry, CounterRead};
-use crate::view::Ear;
+#[cfg(feature = "phone")]
+use crate::view::{
+    matrix::{col_key, matrix, MatrixOptions, LISTEN_DEVICE},
+    sample::mockup_devices,
+    Ear,
+};
 
 fn marks(t: &Trace) -> Vec<Vec<Mark>> {
     t.lines
@@ -376,6 +379,7 @@ fn a_receive_last_heard_carries_the_time_not_words_of_it() {
     assert_eq!(receive.heard_ms, Some(1_797_625_169_000));
 }
 
+#[cfg(feature = "phone")]
 /// The sample system with its Listen columns.
 fn listening() -> (Matrix, Vec<Device>) {
     let (ds, listen) = mockup_devices();
@@ -389,6 +393,7 @@ fn listening() -> (Matrix, Vec<Device>) {
     (m, ds)
 }
 
+#[cfg(feature = "phone")]
 #[test]
 fn up_from_a_listen_column_ends_on_a_listen_step() {
     let (m, ds) = listening();
@@ -405,6 +410,7 @@ fn up_from_a_listen_column_ends_on_a_listen_step() {
     assert_eq!(t.cols, [col_key(LISTEN_DEVICE, 1)]);
 }
 
+#[cfg(feature = "phone")]
 #[test]
 fn down_from_a_send_channel_a_listen_column_is_a_line_without_an_output() {
     let (m, ds) = listening();
@@ -425,6 +431,7 @@ fn down_from_a_send_channel_a_listen_column_is_a_line_without_an_output() {
     assert!(t.lines.len() > 1, "and the engines that play it");
 }
 
+#[cfg(feature = "phone")]
 #[test]
 fn a_silent_listen_column_traces_to_itself() {
     let (ds, mut listen) = mockup_devices();

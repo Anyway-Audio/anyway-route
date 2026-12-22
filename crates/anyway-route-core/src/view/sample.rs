@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! The mockups' sample system, for tests and for the app's sample view (feature `sample`):
-//! generic names, addresses from 239.0.0.0/8.
+//! The mockups' sample system, for tests and for the app's sample view (feature `phone`):
+//! generic names, addresses from 239.0.0.0/8. The page's build has none of it.
 
 use anyway_control_device::model::OcaPort;
 
+#[cfg(feature = "phone")]
 use super::matrix::ListenOptions;
+#[cfg(feature = "phone")]
 use super::status::{Status, StatusKind};
 use super::*;
 
@@ -15,7 +17,13 @@ use super::*;
 /// (`lobby`), both at House. Console mix to Amp rack has no sound arriving, and Amp rack
 /// holds a warn alert about it; every other receive plays. And the phone's ears: Listen Left
 /// plays Stage 1-8 channel 8, Listen Right Console mix channel 2, both playing.
+#[cfg(feature = "phone")]
 pub fn mockup_devices() -> (Vec<Device>, ListenOptions) {
+    (mockup_engines(), mockup_listen())
+}
+
+/// The mockups' sample system's devices (see [`mockup_devices`]), without the phone's ears.
+pub fn mockup_engines() -> Vec<Device> {
     let eight: Vec<u16> = (1..=8).collect();
     let mut s = sending(
         named_ports(
@@ -126,6 +134,13 @@ pub fn mockup_devices() -> (Vec<Device>, ListenOptions) {
     for d in &mut ds {
         d.clock = Some(locked_clock());
     }
+    ds
+}
+
+/// The phone's ears in the mockups: Listen Left plays Stage 1-8 channel 8, Listen Right
+/// Console mix channel 2, both playing.
+#[cfg(feature = "phone")]
+fn mockup_listen() -> ListenOptions {
     let source = |name: &str, destination: &str, channel| ListenSource {
         stream: stream_key(name, destination),
         channel,
@@ -140,13 +155,12 @@ pub fn mockup_devices() -> (Vec<Device>, ListenOptions) {
         reason: String::new(),
         heard_ms: None,
     };
-    let listen = ListenOptions {
+    ListenOptions {
         columns: listen_columns(&patch, &[]),
         left: Some(playing.clone()),
         right: Some(playing),
         heard: Vec::new(),
-    };
-    (ds, listen)
+    }
 }
 
 pub(crate) fn port(dir: OcaIODirection, i: u16, role: &str) -> OcaPort {

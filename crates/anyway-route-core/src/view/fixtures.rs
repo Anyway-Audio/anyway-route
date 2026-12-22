@@ -4,7 +4,7 @@
 //! The fixtures every view test shares: view.test.mjs's ports, endpoints and engines.
 
 pub(crate) use super::sample::{
-    card, engine, inp, located, mockup_devices, out_named, playing_on, port, ports, send,
+    card, engine, inp, located, mockup_engines, out_named, playing_on, port, ports, send,
     send_state, state, sub, with_ports,
 };
 use super::*;
@@ -397,12 +397,13 @@ pub(crate) fn dest_of(ds: &[Device], id: &str) -> String {
 /// The mockups' sample system (see [`mockup_devices`]) and its matrix, grouped by location
 /// and by channel kind, without the phone's Listen columns.
 pub(crate) fn mockup_system() -> (crate::view::matrix::Matrix, Vec<Device>) {
-    let (ds, _) = mockup_devices();
+    let ds = mockup_engines();
     let m = crate::view::matrix::matrix(
         &ds,
         &crate::view::matrix::MatrixOptions {
             by_location: true,
             split_kind: true,
+            #[cfg(feature = "phone")]
             listen: None,
         },
     );
