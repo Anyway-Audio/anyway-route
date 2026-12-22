@@ -44,9 +44,14 @@ targets:
           - CFBundleURLName: audio.anyway.app.engine
             CFBundleURLSchemes: [anyway]
         ITSAppUsesNonExemptEncryption: false
+        # Whether this build claims the multicast entitlement (YES or NO, Base.xcconfig): the
+        # core is told whether the app can receive multicast.
+        AnywayMulticast: $(MULTICAST_ENTITLEMENT)
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: audio.anyway.app
+        # The multicast entitlement, only when MULTICAST_ENTITLEMENT is YES (Base.xcconfig).
+        CODE_SIGN_ENTITLEMENTS: $(MULTICAST_ENTITLEMENTS_FILE_$(MULTICAST_ENTITLEMENT))
         TARGETED_DEVICE_FAMILY: "1"
         # The Corner mark, white on black (assets/brand/corner-white.svg on the avatar's grid).
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

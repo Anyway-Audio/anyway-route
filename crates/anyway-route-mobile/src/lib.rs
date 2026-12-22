@@ -55,6 +55,12 @@ pub struct CoreConfig {
     /// said once. 127.0.0.1 is taken though no interface lists it, for tests.
     #[uniffi(default = None)]
     pub interface: Option<String>,
+    /// Whether the app can receive multicast: on an iPhone, whether its build claims Apple's
+    /// multicast entitlement (granted on request). False: a multicast stream not heard is said
+    /// to be the app's lack of multicast access, not the Wi-Fi's. Streams an engine sends to
+    /// the phone (unicast) are heard either way.
+    #[uniffi(default = true)]
+    pub multicast: bool,
 }
 
 /// Told when anything the core shows may have changed: re-read. Called from a core thread, at
@@ -314,6 +320,7 @@ impl MobileCore {
             options.audio,
             changed.clone(),
         ));
+        listener.set_can_multicast(config.multicast);
         let phone_send = phone_send::Keeper::new(control.clone(), listener.clone(), here.clone());
         Arc::new(MobileCore {
             listener,
@@ -906,6 +913,34 @@ mod tests {
         assert!(began.elapsed() < Duration::from_millis(50));
     }
 
+    /// The app says whether it can receive multicast (its multicast entitlement): the
+    /// listener, which words what is not heard, is told.
+    #[test]
+    fn the_apps_multicast_access_reaches_the_listener() {
+        for multicast in [true, false] {
+            let dir = std::env::temp_dir().join(format!(
+                "anyway-route-mobile-multicast-{}-{multicast}",
+                std::process::id()
+            ));
+            let core = MobileCore::with_options(
+                CoreConfig {
+                    state_dir: dir.to_string_lossy().into_owned(),
+                    interface: None,
+                    multicast,
+                },
+                Options {
+                    interface: Some(Ipv4Addr::LOCALHOST),
+                    audio: Arc::new(|| Err("no output in this test".into())),
+                    sap: false,
+                    pair_loopback: false,
+                },
+            );
+            assert_eq!(core.listener.can_multicast(), multicast);
+            drop(core);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     /// Holds the core, and lets it go inside the callback: the last hold released on the
     /// observer's own thread, as Swift may.
     struct LastHold(Mutex<Option<Arc<MobileCore>>>, Arc<AtomicUsize>);
@@ -928,6 +963,7 @@ mod tests {
             CoreConfig {
                 state_dir: dir.to_string_lossy().into_owned(),
                 interface: None,
+                multicast: true,
             },
             Options {
                 interface: Some(Ipv4Addr::LOCALHOST),

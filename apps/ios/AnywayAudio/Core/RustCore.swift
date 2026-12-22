@@ -13,7 +13,14 @@ final class RustCore: RouteCore, @unchecked Sendable {
     private var observer: Relay?
 
     init(stateDir: String) {
-        core = MobileCore(config: CoreConfig(stateDir: stateDir))
+        core = MobileCore(config: Self.config(stateDir: stateDir, info: Bundle.main.infoDictionary))
+    }
+
+    /// The core's start, with whether this build can receive multicast: its Info.plist's
+    /// `AnywayMulticast`, which the build setting MULTICAST_ENTITLEMENT writes (YES only once
+    /// Apple grants the entitlement and the build claims it; see the README).
+    static func config(stateDir: String, info: [String: Any]?) -> CoreConfig {
+        CoreConfig(stateDir: stateDir, interface: nil, multicast: info?["AnywayMulticast"] as? String == "YES")
     }
 
     func screen() -> ScreenData { RustScreenData(core.routeView()) }

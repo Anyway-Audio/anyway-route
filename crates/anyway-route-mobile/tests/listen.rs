@@ -579,6 +579,7 @@ fn phone(dir: &Folder, interface: Ipv4Addr, sink: &TestSink) -> Arc<MobileCore> 
         CoreConfig {
             state_dir: dir.0.to_string_lossy().into_owned(),
             interface: None,
+            multicast: true,
         },
         Options {
             interface: Some(interface),
@@ -995,6 +996,11 @@ fn sap_is_heard_again_once_the_network_changed() {
 /// A stream nothing arrives from, listened to on `group`: what the listener says once
 /// [`NOT_HEARD_AFTER`] has passed (and that it says nothing of the kind before).
 fn unheard_on(name: &str, group: Ipv4Addr, port: u16) -> ListenStats {
+    unheard_with(name, group, port, true)
+}
+
+/// [`unheard_on`] by a listener told whether the app can receive multicast.
+fn unheard_with(name: &str, group: Ipv4Addr, port: u16, multicast: bool) -> ListenStats {
     let interface = Ipv4Addr::LOCALHOST;
     let dir = Folder::new(name);
     let sink = TestSink::new(2, RATE);
@@ -1005,6 +1011,7 @@ fn unheard_on(name: &str, group: Ipv4Addr, port: u16) -> ListenStats {
         Arc::new(move || Ok(Box::new(opened.clone()) as _)),
         Arc::new(|| {}),
     );
+    listener.set_can_multicast(multicast);
     // Its description, with nothing sent: the sender is gone before the listening starts.
     let stream = Sender::start(interface, name, group, port).stream.clone();
     listener.set(&key_of(&stream), &stream, both(1)).unwrap();
@@ -1025,6 +1032,23 @@ fn a_multicast_stream_nothing_arrives_from_is_said_not_to_be_heard_on_this_netwo
     assert_eq!(
         s.state,
         "not heard: this Wi-Fi does not pass multicast to the phone"
+    );
+}
+
+/// An app without multicast access yet (the entitlement switched off in its build): the stream
+/// is said not to be heard for that, and the Wi-Fi is not blamed.
+#[test]
+fn a_multicast_stream_not_heard_by_an_app_without_multicast_access_says_so() {
+    let s = unheard_with(
+        "Unheard without access",
+        Ipv4Addr::new(239, 69, 77, 2),
+        5155,
+        false,
+    );
+    assert!(s.unheard);
+    assert_eq!(
+        s.state,
+        "not heard: this app does not have multicast access yet"
     );
 }
 
