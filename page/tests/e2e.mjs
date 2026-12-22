@@ -1257,11 +1257,34 @@ async function signalTree(browser) {
     roots.first === "loc" && roots.roots.some((r) => r.includes("Engine TA") && r.includes("Tree desk")) && roots.head.includes("Send → receive → where it goes") && roots.head.includes("Late"),
     `tree: the roots are sends, under a location (${JSON.stringify(roots)})`,
   );
+  // The trace as drawn: its heading line and the kinds of its steps.
+  const traceText = () =>
+    browser.evaluate(`(() => { const t = [document.getElementById('trace'), document.getElementById('sheet')].find((x) => !x.hidden); if (!t) return null; return { what: t.querySelector('.what')?.textContent ?? '', kinds: [...t.querySelectorAll('ol.steps > li > .k')].map((k) => k.textContent) }; })()`);
+  const closeTrace = () => browser.evaluate(`[document.getElementById('trace-close'), document.getElementById('sheet-close')].find((b) => b.offsetParent !== null).click()`);
   // A branch opens its trace on the receive.
   await browser.evaluate(`document.querySelector('#tree tr.branch button').click()`);
-  const traced = await until("the trace", () => browser.evaluate(`(() => { const t = [document.getElementById('trace'), document.getElementById('sheet')].find((x) => !x.hidden); return t && t.innerText.includes('Engine TB') ? t.innerText : null; })()`));
-  ok(traced, "tree: a branch opens its trace, on its receive");
-  await browser.evaluate(`[document.getElementById('trace-close'), document.getElementById('sheet-close')].find((b) => b.offsetParent !== null).click()`);
+  const rx = await until("the receive trace", async () => {
+    const t = await traceText();
+    return t && t.what.includes('Engine TB') ? t : null;
+  });
+  ok(rx.what === "Tree desk 1 → Engine TB Out 1", `tree: a branch opens a Receive trace (${JSON.stringify(rx)})`);
+  await closeTrace();
+  // A root opens a Send trace, on its first channel.
+  await browser.evaluate(`document.querySelector('#tree tr.root button.open').click()`);
+  const tx = await until("the send trace", async () => {
+    const t = await traceText();
+    return t && t.what.startsWith('Tree desk ·') ? t : null;
+  });
+  ok(tx.what === "Tree desk · 1 In 1" && tx.kinds.includes("Send"), `tree: a root opens a Send trace on its first channel (${JSON.stringify(tx)})`);
+  ok(tx.what !== rx.what, "tree: the root's trace is not the branch's");
+  await closeTrace();
+  // A fold hides a root's branches and shows them again.
+  const branches = () => browser.evaluate(`document.querySelectorAll('#tree tr.branch').length`);
+  ok((await branches()) >= 1, "tree: the root has its branch");
+  await browser.evaluate(`document.querySelector('#tree tr.root button.fold').click()`);
+  ok(await until("the root folded", async () => (await branches()) === 0), "tree: folding a root hides its branches");
+  await browser.evaluate(`document.querySelector('#tree tr.root button.fold').click()`);
+  ok(await until("the root unfolded", async () => (await branches()) >= 1), "tree: unfolding shows them again");
   // Engine TA's send off, once asked; TB still plays it.
   await browser.evaluate(`location.hash = ${JSON.stringify(`#device=${encodeURIComponent(`engine:${keyA}`)}`)}`);
   await until("the switch drawn", () => browser.evaluate(`document.querySelector('#device input[data-edit="send-on"][data-id="1"]')?.checked === true`));

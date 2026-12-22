@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use super::*;
 use crate::view::fixtures::*;
+use crate::view::status::StatusKind;
 use crate::view::to_output;
 use crate::view::trace::StepKind;
 
@@ -391,9 +392,73 @@ fn a_speaker_output_is_a_jack_block() {
 fn a_tap_traces_a_root_from_its_first_channel_and_a_branch_from_its_first_output() {
     let (m, ds) = located_stage_to_foh();
     let r = &tree(&m, &ds, &TreeOptions::default()).locations[0].roots[0];
-    assert!(matches!(&r.from, TraceFrom::Send { channel: 1, .. }));
-    assert!(matches!(
-        &r.branches[0].from,
-        TraceFrom::Receive { device, output: 1 } if *device == r.branches[0].device
-    ));
+    assert_eq!(
+        r.from,
+        TraceFrom::Send {
+            name: "Stagebox A".into(),
+            destination: "239.0.0.1:5004".into(),
+            channel: 1
+        }
+    );
+    assert_eq!(
+        r.branches[0].from,
+        TraceFrom::Receive {
+            device: "c".into(),
+            output: 1
+        }
+    );
+}
+
+#[test]
+fn a_branch_says_its_leaves_by_kind_and_a_step_its_square() {
+    let (m, ds) = send_turned_off_receive_without_sound();
+    let r = &tree(&m, &ds, &TreeOptions::default()).locations[0].roots[0];
+    // The send is the first bad step: its square is the problem's; after it, none.
+    assert_eq!(r.square, Some(StatusKind::NoSound));
+    let b = &r.branches[0];
+    assert_eq!(b.square, None);
+    assert!(!b.runs.is_empty());
+    assert!(b
+        .runs
+        .iter()
+        .all(|x| x.mark == Mark::AfterProblem && x.words == "after a problem"));
+    assert_eq!(
+        b.runs.iter().map(|x| x.labels.len()).sum::<usize>(),
+        b.leaves.len()
+    );
+    let (m, ds) = located_stage_to_foh();
+    let b = &tree(&m, &ds, &TreeOptions::default()).locations[0].roots[0].branches[0];
+    assert_eq!(b.square, Some(StatusKind::Playing));
+    assert!(b
+        .runs
+        .iter()
+        .all(|x| x.mark == Mark::Ok && x.words.is_empty()));
+}
+
+#[test]
+fn from_here_comes_split_into_what_feeds_it_and_what_it_feeds() {
+    let (m, ds) = chain_with_routes();
+    let t = tree(
+        &m,
+        &ds,
+        &TreeOptions {
+            from_here: Some("c".into()),
+            ..Default::default()
+        },
+    );
+    let h = t.here.expect("here");
+    assert_eq!(
+        h.above
+            .iter()
+            .map(|a| a.root.device_name.as_str())
+            .collect::<Vec<_>>(),
+        ["Stagebox A"]
+    );
+    assert!(h
+        .above
+        .iter()
+        .all(|a| a.root.side == RootSide::Above && a.root.branches.len() == 1));
+    assert!(!h.below.is_empty());
+    assert!(h.below.iter().all(|b| !b.root.is_empty()));
+    assert!(h.receives.iter().all(|l| l.square.is_some()));
 }

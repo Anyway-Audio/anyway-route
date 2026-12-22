@@ -5666,17 +5666,15 @@ function start() {
   let treeSig = "";
   const keepTree = () => keep("anyway-route-tree", JSON.stringify(treeOptions));
 
-  const MARKS = { ok: "playing", problem: "nosound", unknown: "unknown", off: "none", notMeasured: "none" };
-  /** A step's state: its square and the core's words ("after a problem" has no square). */
-  function stateOf(step) {
+  /** A step's state: the core's square and words ("after a problem" has no square). */
+  function stateOf(step, square) {
     const s = el("span", "");
-    if (step.mark === "afterProblem") {
-      s.textContent = "after a problem";
-      return s;
+    if (square) {
+      const m = el("span", "mk");
+      m.dataset.kind = square;
+      s.append(m);
     }
-    const m = el("span", "mk");
-    m.dataset.kind = step.mark === "ok" && step.kind === "send" ? "sending" : (MARKS[step.mark] ?? "none");
-    s.append(m, document.createTextNode(step.words));
+    s.append(document.createTextNode(step.mark === "afterProblem" ? "after a problem" : step.words));
     return s;
   }
   const countOf = (n) => (n === null || n === undefined ? "—" : String(n));
@@ -5695,25 +5693,6 @@ function start() {
     b.setAttribute("aria-label", `${folded_ ? "Unfold" : "Fold"} ${label}`);
     return b;
   }
-  /** The leaves of a branch, a row for each kind of output (Jack, App), the core's order kept. */
-  function leafRuns(leaves) {
-    const runs = [];
-    for (const l of leaves) {
-      const kind = l.step.channelKind === "app" ? "App" : "Jack";
-      let r = runs.find((x) => x.kind === kind);
-      if (!r) runs.push((r = { kind, leaves: [] }));
-      r.leaves.push(l);
-    }
-    return runs;
-  }
-  /** What a leaf row says in its state cell: "after a problem", or a bad output's words. */
-  function leafState(run) {
-    const bad = run.leaves.find((l) => l.step.mark === "problem");
-    if (bad) return { words: bad.step.words, problem: true };
-    if (run.leaves.some((l) => l.step.mark === "afterProblem")) return { words: "after a problem", problem: false };
-    return { words: "", problem: false };
-  }
-
   function treeRow(cls, cells) {
     const tr = el("tr", cls);
     tr.append(...cells);
@@ -5732,11 +5711,6 @@ function start() {
     const prefix = (loc, place) => [loc, place].filter(Boolean).join(" / ");
     if (t.here) {
       const h = t.here;
-      const above = [];
-      const below = [];
-      for (const l of t.locations) {
-        for (const r of l.roots) (r.side === "above" ? above : below).push([l, r]);
-      }
       const loc = (words) => {
         const c = td("");
         c.colSpan = 5;
@@ -5744,13 +5718,13 @@ function start() {
         return treeRow("loc", [c]);
       };
       rows.push(loc("Feeds it"));
-      for (const [l, r] of above) {
+      for (const { location, root: r } of h.above) {
         const b = r.branches[0];
-        const where = prefix(l.name, r.place);
+        const where = prefix(location, r.place);
         rows.push(
           treeRow("branch", [
             td("", openButton(`a:${r.key}`, r.from, ...(where ? [pre(`${where} / `)] : []), document.createTextNode(r.deviceName), pre(` · ${r.name}${b ? ` · ch ${b.channels}` : ""}`))),
-            td("", stateOf(r.step)),
+            td("", stateOf(r.step, r.square)),
             blank(),
             blank(),
             td("", r.step.clock),
@@ -5768,22 +5742,20 @@ function start() {
       );
       for (const [word, lines] of [["Receives", h.receives], ["Sends", h.sends]]) {
         for (const ln of lines) {
-          rows.push(treeRow("root", [td("", document.createTextNode(`${word} `), pre(`· ${ln.words}`)), td("", stateOf(ln.step)), td("num", countOf(ln.step.lost)), td("num", countOf(ln.step.late)), blank()]));
+          rows.push(treeRow("root", [td("", document.createTextNode(`${word} `), pre(`· ${ln.words}`)), td("", stateOf(ln.step, ln.square)), td("num", countOf(ln.step.lost)), td("num", countOf(ln.step.late)), blank()]));
         }
       }
       rows.push(loc("It feeds"));
-      for (const [l, r] of below) {
-        for (const b of r.branches) {
-          rows.push(
-            treeRow("branch", [
-              td("", openButton(`b:${r.key}\u0001${b.device}`, b.from, ...(prefix(b.location, b.place) ? [pre(`${prefix(b.location, b.place)} / `)] : []), document.createTextNode(b.deviceName), pre(` · ch ${b.channels}`))),
-              td(b.step.mark === "problem" ? "problem" : "", stateOf(b.step)),
-              td("num", countOf(b.step.lost)),
-              td("num", countOf(b.step.late)),
-              td("", b.step.clock),
-            ]),
-          );
-        }
+      for (const { root, branch: b } of h.below) {
+        rows.push(
+          treeRow("branch", [
+            td("", openButton(`b:${root}\u0001${b.device}`, b.from, ...(prefix(b.location, b.place) ? [pre(`${prefix(b.location, b.place)} / `)] : []), document.createTextNode(b.deviceName), pre(` · ch ${b.channels}`))),
+            td(b.step.mark === "problem" ? "problem" : "", stateOf(b.step, b.square)),
+            td("num", countOf(b.step.lost)),
+            td("num", countOf(b.step.late)),
+            td("", b.step.clock),
+          ]),
+        );
       }
       return rows;
     }
@@ -5797,22 +5769,21 @@ function start() {
         if (r.branches.length || r.folded) g.append(chevron(`t:${r.key}`, r.deviceName, r.folded));
         else g.textContent = "▸";
         const name = openButton(`r:${r.key}`, r.from, ...(r.place ? [pre(`${r.place} / `)] : []), document.createTextNode(r.deviceName), pre(` · ${r.name} · ${r.count} ch`));
-        const state = td(r.step.mark === "problem" ? "problem" : "", stateOf(r.step));
+        const state = td(r.step.mark === "problem" ? "problem" : "", stateOf(r.step, r.square));
         if (!r.branches.length && !r.folded) state.append(document.createTextNode(" "), pre("· no receives"));
         rows.push(treeRow("root", [td("", g, name), state, blank(), blank(), td("", r.step.clock)]));
         for (const b of r.branches) {
           rows.push(
             treeRow("branch", [
               td("", openButton(`b:${r.key}\u0001${b.device}`, b.from, ...(b.place ? [pre(`${b.place} / `)] : []), document.createTextNode(b.deviceName), document.createTextNode(` · ch ${b.channels}`))),
-              td(b.step.mark === "problem" ? "problem" : "", stateOf(b.step)),
+              td(b.step.mark === "problem" ? "problem" : "", stateOf(b.step, b.square)),
               td("num", countOf(b.step.lost)),
               td("num", countOf(b.step.late)),
               td("", b.step.clock),
             ]),
           );
-          for (const run of leafRuns(b.leaves)) {
-            const st = leafState(run);
-            rows.push(treeRow("leaf", [td("", el("span", "kind", run.kind), document.createTextNode(run.leaves.map((x) => x.step.label).join(" · "))), td(st.problem ? "problem" : "", document.createTextNode(st.words)), blank(), blank(), blank()]));
+          for (const run of b.runs) {
+            rows.push(treeRow("leaf", [td("", el("span", "kind", run.kind), document.createTextNode(run.labels.join(" · "))), td(run.mark === "problem" ? "problem" : "", document.createTextNode(run.words)), blank(), blank(), blank()]));
           }
         }
       }
@@ -5833,10 +5804,10 @@ function start() {
       s.append(...kids);
       return s;
     };
-    const line = (name, tail, step) => {
+    const line = (name, tail, step, square) => {
       const counts = step.kind === "receive" ? ` · ${countOf(step.lost)} lost · ${countOf(step.late)} late` : "";
       const second = el("span", step.mark === "problem" ? "problem" : "v");
-      second.append(stateOf(step), document.createTextNode(`${counts}${step.clock ? ` · clock ${step.clock}` : ""}`));
+      second.append(stateOf(step, square), document.createTextNode(`${counts}${step.clock ? ` · clock ${step.clock}` : ""}`));
       const first = el("span", "");
       first.append(...name, v(document.createTextNode(tail)));
       return [first, second];
@@ -5846,25 +5817,19 @@ function start() {
       const h = t.here;
       const hd = (words) => li("loc", document.createTextNode(words));
       items.push(hd("Feeds it"));
-      for (const l of t.locations)
-        for (const r of l.roots) {
-          if (r.side !== "above") continue;
-          const w = prefix(l.name, r.place);
-          const b = r.branches[0];
-          items.push(li("branch", openButton(`a:${r.key}`, r.from, ...line([...(w ? [pre(`${w} / `)] : []), document.createTextNode(r.deviceName)], ` · ${r.name}${b ? ` · ch ${b.channels}` : ""}`, r.step))));
-        }
+      for (const { location, root: r } of h.above) {
+        const w = prefix(location, r.place);
+        const b = r.branches[0];
+        items.push(li("branch", openButton(`a:${r.key}`, r.from, ...line([...(w ? [pre(`${w} / `)] : []), document.createTextNode(r.deviceName)], ` · ${r.name}${b ? ` · ch ${b.channels}` : ""}`, r.step, r.square))));
+      }
       items.push(li("root", el("span", "", `${h.located ? `${h.located} / ` : ""}${h.deviceName}${h.clock ? ` · clock ${h.clock}` : ""}`)));
       for (const [word, lines] of [["Receives", h.receives], ["Sends", h.sends]])
-        for (const ln of lines) items.push(li("branch", ...line([document.createTextNode(word)], ` · ${ln.words}`, ln.step)));
+        for (const ln of lines) items.push(li("branch", ...line([document.createTextNode(word)], ` · ${ln.words}`, ln.step, ln.square)));
       items.push(hd("It feeds"));
-      for (const l of t.locations)
-        for (const r of l.roots) {
-          if (r.side === "above") continue;
-          for (const b of r.branches) {
-            const w = prefix(b.location, b.place);
-            items.push(li("branch", openButton(`b:${r.key}\u0001${b.device}`, b.from, ...line([...(w ? [pre(`${w} / `)] : []), document.createTextNode(b.deviceName)], ` · ch ${b.channels}`, b.step))));
-          }
-        }
+      for (const { root, branch: b } of h.below) {
+        const w = prefix(b.location, b.place);
+        items.push(li("branch", openButton(`b:${root}\u0001${b.device}`, b.from, ...line([...(w ? [pre(`${w} / `)] : []), document.createTextNode(b.deviceName)], ` · ch ${b.channels}`, b.step, b.square))));
+      }
       return items;
     }
     for (const l of t.locations) {
@@ -5873,13 +5838,12 @@ function start() {
         const row = el("span", "row");
         if (r.branches.length || r.folded) row.append(chevron(`t:${r.key}`, r.deviceName, r.folded));
         else row.append(el("span", "g", "▸"));
-        row.append(openButton(`r:${r.key}`, r.from, ...line([...(r.place ? [pre(`${r.place} / `)] : []), document.createTextNode(r.deviceName)], ` · ${r.name} · ${r.count} ch`, r.step)));
+        row.append(openButton(`r:${r.key}`, r.from, ...line([...(r.place ? [pre(`${r.place} / `)] : []), document.createTextNode(r.deviceName)], ` · ${r.name} · ${r.count} ch`, r.step, r.square)));
         items.push(li("root", row));
         for (const b of r.branches) {
-          items.push(li("branch", openButton(`b:${r.key}\u0001${b.device}`, b.from, ...line([...(b.place ? [pre(`${b.place} / `)] : []), document.createTextNode(b.deviceName)], ` · ch ${b.channels}`, b.step))));
-          for (const run of leafRuns(b.leaves)) {
-            const st = leafState(run);
-            items.push(li("leaf", el("span", st.problem ? "problem" : "", `${run.kind} ${run.leaves.map((x) => x.step.label).join(" · ")}${st.words ? ` · ${st.words}` : ""}`)));
+          items.push(li("branch", openButton(`b:${r.key}\u0001${b.device}`, b.from, ...line([...(b.place ? [pre(`${b.place} / `)] : []), document.createTextNode(b.deviceName)], ` · ch ${b.channels}`, b.step, b.square))));
+          for (const run of b.runs) {
+            items.push(li("leaf", el("span", run.mark === "problem" ? "problem" : "", `${run.kind} ${run.labels.join(" · ")}${run.words ? ` · ${run.words}` : ""}`)));
           }
         }
       }
