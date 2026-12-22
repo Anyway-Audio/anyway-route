@@ -56,7 +56,7 @@ pub const CONTROL: Duration = Duration::from_millis(100);
 /// How long a refused resize waits before it is asked again.
 pub const RESIZE_RETRY: Duration = Duration::from_secs(1);
 /// How far beyond the card's input lead the engine's outputs are written: room for a late
-/// pass (10 ms; the card's ring holds 170 ms).
+/// pass (10 ms and the lead's 3 ms; the card's ring holds 170 ms).
 pub const AHEAD_FRAMES: u64 = 480;
 /// The most frames read or written at once.
 const MOST_FRAMES: usize = 2048;
@@ -608,8 +608,11 @@ impl Pass {
 
         let first = present + u64::from(io.input_lead());
         let last = first + AHEAD_FRAMES;
+        // Written on from where it was, also when this pass came late and that is less than the
+        // lead ahead: the card has not read it yet. Once the card is there, what is past cannot
+        // be delivered, and it begins again at the lead (as Anyway Stream's own engine does).
         let mut from = match self.written {
-            Some(w) if (first..=last).contains(&w) => w,
+            Some(w) if w > present && w <= last => w,
             _ => first,
         };
         while from < last && card_inputs > 0 {
@@ -842,20 +845,85 @@ mod tests {
         assert_eq!(handle.channels(), (4, 2));
     }
 
+    /// The card's passes at the times given (local time in ms, the card at frame 1 000 000 at 0):
+    /// each stretch of the card's inputs written, as (first frame, frames).
+    fn written_at(passes_ms: impl IntoIterator<Item = f64>) -> Vec<(u64, u64)> {
+        let (mut host, handle) = FakeHost::new();
+        let io = host.io().unwrap();
+        io.publish_line(0, 1_000_000.0, 1.0);
+        let mut pass = Pass::new();
+        for ms in passes_ms {
+            assert!(pass.run(&io, None, None, (ms * 1e6) as i64).is_ok());
+        }
+        let wide = io.channels().0;
+        let writes = handle.written_inputs().into_iter();
+        writes
+            .map(|(frame, samples)| (frame, (samples.len() / wide) as u64))
+            .collect()
+    }
+
+    /// The holes between stretches written, as (first frame missed, frames missed); what is
+    /// written goes forward only, each frame once.
+    fn holes(writes: &[(u64, u64)]) -> Vec<(u64, u64)> {
+        let ends = writes.iter().map(|(frame, n)| frame + n);
+        ends.zip(&writes[1..])
+            .filter(|(end, (next, _))| {
+                assert!(next >= end, "written twice from {next}");
+                next > end
+            })
+            .map(|(end, (next, _))| (end, next - end))
+            .collect()
+    }
+
     #[test]
     fn outputs_are_written_without_a_gap_ahead_of_the_lead() {
+        // A pass each 2 ms: the first writes from the lead (3 ms) on, 10 ms of it.
+        let writes = written_at((0..500).map(|n| f64::from(n) * 2.0));
+        assert_eq!(writes[0], (1_000_000 + 144, AHEAD_FRAMES));
+        assert_eq!(holes(&writes), []);
+        // The last one held off, to when the card has all but come to where it stopped (13 ms
+        // after the last pass): written on from there, late but before the card reads it.
+        for held in [3.0, 9.0, 10.5, 12.9] {
+            let times = (0..=50).map(|n| f64::from(n) * 2.0);
+            let after = (0..50).map(|n| 100.0 + held + f64::from(n) * 2.0);
+            let writes = written_at(times.chain(after));
+            assert_eq!(holes(&writes), [], "a pass {held} ms after the last");
+        }
+    }
+
+    #[test]
+    fn a_pass_held_past_what_was_written_begins_again_at_the_lead() {
+        // At 100 ms the card is at frame 1 004 800, and written to 1 005 424. The next pass
+        // comes 20 ms on, at 1 005 760: what lies before it is past.
+        let times = (0..=50).map(|n| f64::from(n) * 2.0);
+        let after = (0..50).map(|n| 120.0 + f64::from(n) * 2.0);
+        let again = 1_005_760 + 144;
+        assert_eq!(
+            holes(&written_at(times.chain(after))),
+            [(1_005_424, again - 1_005_424)],
+            "one hole, and none after it"
+        );
+    }
+
+    /// The card's own thread, in real time: how often it comes is the machine's, so holes are
+    /// not judged here (see the two tests above).
+    #[test]
+    fn the_cards_thread_writes_silence_forward_while_nothing_plays() {
         let (card, handle) = fake(2, 2);
         let _sink = card.open_sink(2).unwrap();
-        // (Taking the writes clears the fake's record of them.)
-        std::thread::sleep(Duration::from_millis(100));
-        let writes = handle.written_inputs();
-        assert!(writes.len() >= 10, "{} writes", writes.len());
-        for pair in writes.windows(2) {
-            let (frame, samples) = &pair[0];
-            assert_eq!(pair[1].0, frame + (samples.len() / 2) as u64);
-        }
-        // Nothing playing: silence.
+        let writes = Mutex::new(Vec::new());
+        wait_for(|| {
+            // (Taking the writes clears the fake's record of them.)
+            lock(&writes).extend(handle.written_inputs());
+            lock(&writes).len() >= 10
+        });
+        let writes = writes.into_inner().unwrap();
         assert!(writes.iter().all(|(_, s)| s.iter().all(|x| *x == 0.0)));
+        let stretches: Vec<_> = writes
+            .iter()
+            .map(|(frame, s)| (*frame, (s.len() / 2) as u64))
+            .collect();
+        holes(&stretches);
     }
 
     #[test]
