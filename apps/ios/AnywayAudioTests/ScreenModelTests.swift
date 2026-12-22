@@ -19,6 +19,7 @@ private struct TestData: ScreenData {
     var base: ScreenData = RustScreenData(RouteView.sample())
     var gone: Set<String> = []
     var traces = Count()
+    var noTraces = false
 
     func matrix() -> Matrix? { base.matrix() }
     func rows(folds: Set<String>) -> [DrawnRow] {
@@ -31,7 +32,7 @@ private struct TestData: ScreenData {
     func focus(_ device: String) -> ScreenData { TestData(base: base.focus(device), gone: gone, traces: traces) }
     func trace(_ from: TraceFrom) -> TraceView? {
         traces.add()
-        return base.trace(from)
+        return noTraces ? nil : base.trace(from)
     }
     func tree(_ o: TreeOptions) -> Tree? { base.tree(o) }
     func tap(_ mode: Mode, _ target: Target) -> Tap {
@@ -242,7 +243,7 @@ struct ScreenModelTests {
         await f.idle()
         f.listen.refreshReport()
         let trace = try #require(f.model.trace)
-        #expect(TraceSheet.ear(of: trace, from: f.model.traced) == .left)
+        #expect(TraceSheet.ear(of: trace) == .left)
         let report = try #require(f.listen.report?.left)
         #expect(TraceSheet.measuredLabels(report: report) == [
             "State", "Delay", "Margin", "Received", "Lost", "Late", "Duplicated", "Reordered", "Jitter",
@@ -258,11 +259,42 @@ struct ScreenModelTests {
         let data = f.model.whole
         let left = try #require(data.trace(.listen(ear: .left)))
         let right = try #require(data.trace(.listen(ear: .right)))
-        #expect(TraceSheet.ear(of: left, from: .listen(ear: .left)) == .left)
-        // Not opened from an ear: the core's last step still names it.
-        #expect(TraceSheet.ear(of: right, from: nil) == .right)
+        #expect(TraceSheet.ear(of: left) == .left)
+        #expect(TraceSheet.ear(of: right) == .right)
         let receive = try #require(data.trace(.receive(device: "amp", output: 1)))
-        #expect(TraceSheet.ear(of: receive, from: .receive(device: "amp", output: 1)) == nil)
+        #expect(TraceSheet.ear(of: receive) == nil)
+    }
+
+    @Test func theSheetDrawsTheCoresToolsInOrder() throws {
+        let f = Fixture()
+        let data = f.model.whole
+        let receive = try #require(data.trace(.receive(device: "amp", output: 1)))
+        #expect(TraceSheet.toolWords(receive) == ["Open Amp rack", "Alert"])
+        #expect(receive.tools.allSatisfy { $0.opens != nil })
+        let ear = try #require(data.trace(.listen(ear: .left)))
+        #expect(TraceSheet.toolWords(ear).isEmpty)
+    }
+
+    @Test func aLineIsSpokenAsPhrasesAndItsLinks() {
+        let link = Target.deviceName(device: "amp")
+        let parts = [
+            Said(words: "0 received · since ", opens: nil, atMs: nil), Said(words: "—", opens: link, atMs: 0),
+            Said(words: " in ", opens: nil, atMs: nil), Said(words: "2 s", opens: nil, atMs: nil),
+        ]
+        let spoken = TraceSheet.spoken(parts)
+        #expect(spoken.map(\.words) == ["0 received · since", TraceSheet.clockTime(ms: 0), "in 2 s"])
+        #expect(spoken.map { $0.link?.opens } == [nil, link, nil])
+        #expect(TraceSheet.spoken([Said(words: "level —", opens: nil, atMs: nil)]).map(\.words) == ["level —"])
+    }
+
+    @Test func aTraceThatIsGoneClosesTheSheet() async {
+        let f = Fixture()
+        f.model.tap(row: f.row(8), col: f.left)
+        await f.idle()
+        #expect(f.model.trace != nil)
+        f.core.screenData = TestData(noTraces: true)
+        await until { f.model.traced == nil }
+        #expect(f.model.traced == nil && f.model.trace == nil && f.model.tracedCell == nil)
     }
 
     @Test func aTraceLinesWordsBreakOnlyAtSpaces() {

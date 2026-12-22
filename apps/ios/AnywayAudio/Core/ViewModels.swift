@@ -407,6 +407,8 @@ struct StepView: Decodable, Equatable, Sendable {
     let what: [Said]
     let lines: [Line]
     let dest: Bool
+    /// Which of the phone's ears a "Listen" step is; nil on any other.
+    let ear: Ear?
 }
 
 struct TraceSection: Decodable, Equatable, Sendable {

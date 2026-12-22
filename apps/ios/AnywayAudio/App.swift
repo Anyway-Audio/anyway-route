@@ -29,8 +29,9 @@ struct AnywayAudioApp: App {
         let screen = ScreenModel(core: core, listen: listen, changes: changes)
         // Screenshots and hand checks: `-open-device <id>`.
         if let id = UserDefaults.standard.string(forKey: "open-device") { screen.openDevice(id) }
-        // And `-open-trace left` or `right`: that ear's trace.
-        if let ear = UserDefaults.standard.string(forKey: "open-trace").flatMap(Ear.init(rawValue:)) {
+        // With -fake-core only, `-open-trace left` or `right`: that ear's trace.
+        if UserDefaults.standard.bool(forKey: "fake-core"),
+           let ear = UserDefaults.standard.string(forKey: "open-trace").flatMap(Ear.init(rawValue:)) {
             screen.showTrace(.listen(ear: ear))
         }
         _screen = State(initialValue: screen)

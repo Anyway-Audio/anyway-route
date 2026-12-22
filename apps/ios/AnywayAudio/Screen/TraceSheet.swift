@@ -12,6 +12,8 @@ struct TraceSheet: View {
     @ScaledMetric(relativeTo: .caption2) private var noteSize: CGFloat = 11
     /// The column of the steps' kinds: as wide as its small capitals need.
     @ScaledMetric(relativeTo: .caption2) private var kindWidth: CGFloat = 56
+    /// The log's files, while the share sheet is up for them.
+    @State private var exported: Exported?
 
     var body: some View {
         ScrollView {
@@ -21,7 +23,9 @@ struct TraceSheet: View {
                     ForEach(Array(trace.sections.enumerated()), id: \.offset) { _, section in
                         sectionView(section)
                     }
-                    if let ear = Self.ear(of: trace, from: model.traced),
+                    if !trace.note.isEmpty { quiet(trace.note) }
+                    if !trace.tools.isEmpty { toolRow(trace.tools) }
+                    if let ear = Self.ear(of: trace),
                        let report = ear == .left ? listen.report?.left : listen.report?.right {
                         measuredView(report)
                     }
@@ -32,6 +36,7 @@ struct TraceSheet: View {
             .padding(.bottom, Style.unit * 4)
         }
         .buttonStyle(.plain)
+        .sheet(item: $exported) { ShareSheet(items: $0.files).presentationDetents([.medium, .large]) }
         .overlay(alignment: .top) { Rectangle().fill(Color.primary).frame(height: Style.rule) }
     }
 
@@ -90,7 +95,31 @@ struct TraceSheet: View {
         .frame(minHeight: Style.cell)
     }
 
+    /// What the core says can be done about the trace, as links.
+    private func toolRow(_ tools: [Said]) -> some View {
+        let buttons = ForEach(Array(tools.enumerated()), id: \.offset) { _, tool in
+            pieceView(Piece(words: tool.words, said: tool), problem: false)
+                .frame(minHeight: Style.cell)
+        }
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: Style.unit * 2) { buttons }
+            VStack(alignment: .leading, spacing: Style.unit) { buttons }
+        }
+        .padding(.top, Style.unit)
+    }
+
+    static func toolWords(_ trace: TraceView) -> [String] {
+        trace.tools.map(\.words)
+    }
+
+    private func quiet(_ words: String) -> some View {
+        Text(words).font(.system(size: noteSize))
+            .foregroundStyle(Style.mute)
+            .padding(.top, Style.unit)
+    }
+
     /// One run of the core's words, wrapping as one; a part that opens something is a button.
+    /// Drawn word by word, but VoiceOver hears the run's phrases and its links.
     private func said(_ parts: [Said], problem: Bool) -> some View {
         let words = Self.words(parts)
         return WordFlow {
@@ -102,6 +131,44 @@ struct TraceSheet: View {
                 }
             }
         }
+        .accessibilityRepresentation {
+            VStack {
+                ForEach(Array(Self.spoken(parts).enumerated()), id: \.offset) { _, phrase in
+                    if let link = phrase.link {
+                        Button(phrase.words) { model.open(link) }
+                    } else {
+                        Text(phrase.words)
+                    }
+                }
+            }
+        }
+    }
+
+    /// The run as VoiceOver hears it: each link alone, the plain words between as one phrase.
+    static func spoken(_ parts: [Said]) -> [(words: String, link: Said?)] {
+        var spoken: [(words: String, link: Said?)] = []
+        var plain = ""
+        func flush() {
+            let words = plain.trimmingCharacters(in: .whitespaces)
+            if !words.isEmpty { spoken.append((words, nil)) }
+            plain = ""
+        }
+        for part in parts {
+            let words = drawn(part)
+            if part.opens == nil {
+                plain += words
+            } else {
+                flush()
+                spoken.append((words, part))
+            }
+        }
+        flush()
+        return spoken
+    }
+
+    /// A part's words; the time of day when it is one.
+    private static func drawn(_ part: Said) -> String {
+        part.atMs.map { clockTime(ms: $0) } ?? part.words
     }
 
     @ViewBuilder
@@ -136,7 +203,7 @@ struct TraceSheet: View {
         var words: [[Piece]] = []
         var word: [Piece] = []
         for part in parts {
-            let text = part.atMs.map { clockTime(ms: $0) } ?? part.words
+            let text = drawn(part)
             // A link stays whole: one underline, one thing to hit.
             let runs = part.opens == nil ? text.split(separator: " ", omittingEmptySubsequences: false) : [text[...]]
             for (i, run) in runs.enumerated() {
@@ -163,11 +230,8 @@ struct TraceSheet: View {
     // MARK: Measured
 
     /// The ear the trace ends at: none when its last step is not Listen.
-    static func ear(of trace: TraceView, from: TraceFrom?) -> Ear? {
-        guard let last = trace.sections.last?.steps.last, last.kind == "Listen" else { return nil }
-        if case .listen(let ear) = from { return ear }
-        // Opened from elsewhere: the core's step says which ("Right · this phone").
-        return last.what.first?.words.hasPrefix("Right") == true ? .right : .left
+    static func ear(of trace: TraceView) -> Ear? {
+        trace.sections.last?.steps.last?.ear
     }
 
     static func measured(_ s: ListenStats) -> [(label: String, value: String)] {
@@ -208,13 +272,13 @@ struct TraceSheet: View {
             .accessibilityElement(children: .combine)
             Rectangle().fill(Style.lineColor).frame(height: Style.line)
         }
-        if !model.listenNote.isEmpty {
-            Text(model.listenNote).font(.system(size: noteSize))
-                .foregroundStyle(Style.mute)
-                .padding(.top, Style.unit)
-        }
-        // The one row the mockup does not show.
-        ShareLink(items: listen.exportFiles()) {
+        if !model.listenNote.isEmpty { quiet(model.listenNote) }
+        // The one row the mockup does not show. The files are written at the tap, not at each
+        // redraw: an export adds the counts to the log.
+        Button {
+            let files = listen.exportFiles()
+            if !files.isEmpty { exported = Exported(files: files) }
+        } label: {
             Text("Export log").smallCaps().foregroundStyle(Style.mute)
                 .frame(minWidth: Style.target, minHeight: Style.target, alignment: .leading)
                 .contentShape(Rectangle())
@@ -227,6 +291,22 @@ struct TraceSheet: View {
 struct TraceShown: Identifiable {
     let id = 0
     let from: TraceFrom
+}
+
+private struct Exported: Identifiable {
+    let id = UUID()
+    let files: [URL]
+}
+
+/// The system's share sheet.
+private struct ShareSheet: UIViewControllerRepresentable {
+    let items: [URL]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
 /// A state's square, in the company of its words.

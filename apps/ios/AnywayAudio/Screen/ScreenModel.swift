@@ -75,6 +75,8 @@ final class ScreenModel {
         whole = core.screen()
         narrow()
         trace = traced.flatMap { whole.trace($0) }
+        // What was traced is gone: no empty sheet.
+        if traced != nil, trace == nil { closeTrace() }
         tree = whole.tree(treeOptions)
         alerts = whole.alerts()
         link = core.linkWord()
@@ -154,6 +156,7 @@ final class ScreenModel {
         traced = from
         tracedCell = nil
         trace = whole.trace(from)
+        if trace == nil { closeTrace() }
     }
 
     /// A link in a trace or the tree.
