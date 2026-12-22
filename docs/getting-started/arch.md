@@ -5,9 +5,9 @@ Anyway Route sound card and the routing page, starts Anyway Route as your servic
 running from boot, and `pacman -Syu` brings each new version. x86-64 and arm64 (arm64 not yet
 tried on a real machine).
 
-**Not open yet**: the repository is made by the owner first
-([the maintainer's steps](../packaging/pacman.md#making-the-repository-the-owner-once)); until
-then the key's fingerprint below says "not made yet", and this page's lines do not work.
+**Not open yet**: the repository and its key exist, but it serves packages only from the first
+release that has them (after 0.1.0-beta.2); until then `pacman -Sy` finds no `[anyway]`
+database.
 
 ## Add the repository
 
@@ -19,15 +19,15 @@ curl -fsSL -o "$key" https://anyway-audio.github.io/pacman/anyway-pacman-key.asc
 gpg --show-keys "$key"
 ```
 
-`gpg` prints the fingerprint (without spaces); it must be exactly:
+`gpg` prints the fingerprint without spaces; it must be exactly:
 
-    not made yet
+    0A39 5FE1 B1EB F736 9B29  B554 270D 388D F632 7D59
 
-Only then, with that fingerprint in place of `<FINGERPRINT>`:
+(an Ed25519 signing key named "Anyway Audio pacman repository", with no expiry). Only then:
 
 ```
 sudo pacman-key --add "$key"
-sudo pacman-key --lsign-key <FINGERPRINT>
+sudo pacman-key --lsign-key 0A395FE1B1EBF7369B29B554270D388DF6327D59
 ```
 
 `--lsign-key` makes pacman trust packages signed with that key from **any** repository, not

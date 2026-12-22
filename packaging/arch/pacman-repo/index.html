@@ -11,11 +11,11 @@
 <p>Anyway Route for Arch Linux (x86_64, aarch64).</p>
 <pre>key=$(mktemp)
 curl -fsSL -o "$key" https://anyway-audio.github.io/pacman/anyway-pacman-key.asc
-gpg --show-keys "$key"     # check the fingerprint (Getting started)
+gpg --show-keys "$key"     # the fingerprint must be 0A395FE1B1EBF7369B29B554270D388DF6327D59
 sudo pacman-key --add "$key"
-sudo pacman-key --lsign-key &lt;FINGERPRINT&gt;
+sudo pacman-key --lsign-key 0A395FE1B1EBF7369B29B554270D388DF6327D59
 printf '\n[anyway]\nSigLevel = Required DatabaseRequired\nServer = https://anyway-audio.github.io/pacman/$arch\n' | sudo tee -a /etc/pacman.conf
 sudo pacman -Syu anyway-route-desktop</pre>
-<p>Then <a href="https://github.com/Anyway-Audio/anyway-route/blob/main/docs/getting-started/arch.md">Getting started on Arch Linux</a>, which has the key's fingerprint. The key: <a href="anyway-pacman-key.asc">anyway-pacman-key.asc</a>. Made by <a href="https://github.com/Anyway-Audio/pacman">Anyway-Audio/pacman</a>.</p>
+<p>Then <a href="https://github.com/Anyway-Audio/anyway-route/blob/main/docs/getting-started/arch.md">Getting started on Arch Linux</a>. The key's fingerprint: <code>0A39 5FE1 B1EB F736 9B29  B554 270D 388D F632 7D59</code>. The key: <a href="anyway-pacman-key.asc">anyway-pacman-key.asc</a>. Made by <a href="https://github.com/Anyway-Audio/pacman">Anyway-Audio/pacman</a>.</p>
 </body>
 </html>

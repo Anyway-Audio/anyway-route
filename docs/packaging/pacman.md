@@ -74,7 +74,7 @@ This is more than Arch packages usually do (they enable no service); it is what 
 
 ## The repository
 
-**Anyway-Audio/pacman** (to be made by the owner: below), served by GitHub Pages at
+**Anyway-Audio/pacman** (made by the owner: below), served by GitHub Pages at
 `https://anyway-audio.github.io/pacman/`, as the [apt repository](apt.md#the-apt-repository)
 is from Anyway-Audio/apt:
 
@@ -107,13 +107,14 @@ public key are there it stops with a notice and publishes nothing.
 
 ### The user's lines
 
-The key's fingerprint: **not made yet** (the owner's step below). Then:
+The key's fingerprint: `0A39 5FE1 B1EB F736 9B29  B554 270D 388D F632 7D59` (Ed25519, sign only, no expiry, "Anyway Audio pacman
+repository"; made by the owner on 2026-12-21). Then:
 
     key=$(mktemp)
     curl -fsSL -o "$key" https://anyway-audio.github.io/pacman/anyway-pacman-key.asc
     gpg --show-keys "$key"     # the fingerprint must be the one above
     sudo pacman-key --add "$key"
-    sudo pacman-key --lsign-key <FINGERPRINT>
+    sudo pacman-key --lsign-key 0A395FE1B1EBF7369B29B554270D388DF6327D59
     printf '\n[anyway]\nSigLevel = Required DatabaseRequired\nServer = https://anyway-audio.github.io/pacman/$arch\n' | sudo tee -a /etc/pacman.conf
     sudo pacman -Syu anyway-route-desktop          # a desktop; a server: anyway-route
 
@@ -160,9 +161,11 @@ a temporary keyring that is deleted afterwards:
    workflow, which publishes the newest release's packages (once a release has them: the
    first release after this change).
 6. The fingerprint, in a pull request here: in this page ("The user's lines") and in
-   [getting-started/arch.md](../getting-started/arch.md), where it now says "not made yet".
+   [getting-started/arch.md](../getting-started/arch.md).
 
-None of this is done yet: the repository, its secret and its key do not exist.
+Done (2026-12-21): steps 1, 3 and 4 (the repository, Pages from Actions, the key, its secret,
+`anyway-pacman-key.asc`) and 6. Left: step 2 and 5, the workflow, page and README committed,
+once this packaging is on `main`.
 
 ## Each release
 
@@ -194,4 +197,4 @@ that release by hand; prefer the next release.
 - Not tested: aarch64 installed (Arch Linux has no arm64 image; the aarch64 packages are
   checked for their contents only); the user service enabled and started under a booted
   systemd on Arch (a rootless Podman container's D-Bus did not start; the same `package-setup`
-  is tested so on Debian 12); the Pages repository itself (not made yet).
+  is tested so on Debian 12); the Pages repository itself (its workflow not committed yet).

@@ -154,7 +154,7 @@ More: [the RPM packages](../packaging/rpm.md).
 
 **Arch Linux** (x86-64, arm64): Anyway Audio's signed pacman repository,
 `sudo pacman -Syu anyway-route-desktop` once it is added: [arch.md](arch.md) (**not open yet**:
-the owner makes it first, [packaging/pacman.md](../packaging/pacman.md)). The AUR package
+from the first release with the packages, [packaging/pacman.md](../packaging/pacman.md)). The AUR package
 `anyway-route-bin` is kept for when the AUR is back
 ([PUBLISHING.md](../../packaging/aur/PUBLISHING.md); not published).
 
