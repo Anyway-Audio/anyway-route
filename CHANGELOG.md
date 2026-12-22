@@ -9,6 +9,15 @@ listed at its end.
 
 ## Unreleased
 
+### Added: NMOS channel mapping (IS-08) and system parameters (IS-09)
+
+- **An NMOS controller can route single channels** of an engine started with `--nmos`: the
+  Channel Mapping API v1.0, a view of the same patch the page shows. A change is one edit of the
+  patch, all of it or none, with its lines in the history; scheduled changes wait for their time.
+- The engine reads an NMOS System API once at start, if one is found. It takes the heartbeat
+  interval from it; a PTP domain that differs, and another system than last time, are only said.
+  Nothing a person has set is changed by it. See docs/nmos.md.
+
 ### Fixed: a press could make another route than the one aimed at
 
 - **A press on the matrix acts only on the crossing aimed at.** When another controller

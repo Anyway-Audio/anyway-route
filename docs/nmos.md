@@ -1,7 +1,7 @@
 # NMOS
 
-An engine started with `--nmos` is an AMWA NMOS node: it serves the IS-04 v1.3 Node API and
-the IS-05 Connection API (v1.1 and v1.2), registers with an NMOS registry, and advertises
+An engine started with `--nmos` is an AMWA NMOS node: it serves the IS-04 v1.3 Node API,
+the IS-05 Connection API (v1.1 and v1.2) and the IS-08 Channel Mapping API (v1.0), registers with an NMOS registry, and advertises
 itself peer-to-peer while no registry is found. NMOS is **off unless `--nmos` is given**.
 
 What this version does and does not do, and the rules it follows. The design is the
@@ -34,6 +34,7 @@ advertisement made and withdrawn.
 |---|---|
 | `/x-nmos/node/v1.3/` | The IS-04 v1.3 Node API: `self`, `devices`, `sources`, `flows`, `senders`, `receivers`, each by ID. `PUT /receivers/{id}/target` (deprecated) answers 501. |
 | `/x-nmos/connection/v1.1/`, `/x-nmos/connection/v1.2/` | The IS-05 Connection API: each Sender and Receiver's `constraints`, `staged`, `active`, `transporttype`, a Sender's `transportfile`; `bulk`. Immediate and scheduled (relative, absolute) activations. See "Connection management" below. |
+| `/x-nmos/channelmapping/v1.0/` | The IS-08 Channel Mapping API: `inputs`, `outputs`, `io`, `map/active`, `map/activations` (immediate, relative and absolute). See "Channel mapping" below. |
 
 Every path answers with or without a trailing slash. The answers are those of Anyway Control's
 `anyway-control-nmos`, the NMOS model with no I/O.
@@ -163,6 +164,50 @@ Times are TAI read from the system clock.
   send opens. A description made up before then would be wrong: its clock reference (the
   grandmaster's identity) and its media clock offset are only known once the send opens.
 
+## Channel mapping (IS-08)
+
+The patch, channel by channel, for a controller that routes single channels where IS-05 connects
+a pair. It is the same patch: nothing is kept beside it.
+
+| IS-08 | The engine |
+|---|---|
+| Output `out-1`, `out-3`, ... | A pair of the sound device's outputs, the one of a Receiver. Takes any stream's channels, or nothing. |
+| Output `send-<uid>` | A send: each of its channels carries one of the sound device's inputs, never nothing. Its `sourceid` is the send's IS-04 Source. |
+| Input `stream-<uuid>` | A stream the engine receives, by its session name. Its `parent` is the first Receiver that plays it. |
+| Input `card` | The sound device's inputs. They go to sends only. |
+
+- **An activation is one edit of the patch**, all of it or none: saved once, made by the rules of
+  a click on the page, with a line in the history for the change and one for each output, as made
+  over NMOS by its peer. What it asks for that is there already is left alone.
+- To play a stream, connect a Receiver to it over IS-05; its channels are then an Input, and any
+  output can take any of them.
+- A stream no output plays any more leaves the patch, as on the page. It stays listed as an Input,
+  so that a controller can route it again: the last 32, until the engine stops.
+- A subscription turned off plays nothing and is shown so; routing a channel of its stream turns
+  it on.
+- A scheduled activation locks its Outputs (423) until it is made or deleted; at most 64 wait. It
+  is checked again when it is due: if it no longer fits (a stream gone, an output removed),
+  nothing of it is made, and the history says so. Waiting activations are lost when the engine
+  stops. The time is the system clock's, and the change is made at that time, not at that sample.
+- A changed map, whoever changed it, gives the Device a new `version`, and the Source of each send
+  whose inputs changed.
+
+## System parameters (IS-09)
+
+At start the engine looks for a System API by multicast DNS (`_nmos-system._tcp`) and reads its
+`global` resource once; if none answers it tries the next, then all again after 1 s, doubling to
+64 s. Nothing proves who runs a System API found this way, so **nothing it says changes what a
+person has set**:
+
+| It says | The engine |
+|---|---|
+| `is04.heartbeat_interval` | uses it for its heartbeats to the registry |
+| `ptp.domain_number` | says so in the history when it is not the engine's (`--ptp-domain`), and stays where it is |
+| another system `id` than last time (kept in `nmos-system` beside the patch file) | says so; routes and sends stay as they are |
+| `ptp.announce_receipt_timeout`, `syslog`, `syslogv2` | nothing |
+
+With `--no-announce` or `--discovery sap` none is looked for.
+
 ## The listener's rules
 
 - **Peers**: loopback and the local subnets (the rule of the AES70 and metrics listeners), and
@@ -204,7 +249,7 @@ Times are TAI read from the system clock.
   addresses, IPv4-mapped ones included), and a `_nmos-query._tcp` on the registry's host is believed. While it fetches,
   the NMOS node's lock is held, so other NMOS requests and the registration's next heartbeat
   wait up to 2 s (well inside the registry's 12 s expiry).
-- Not yet: unicast DNS-SD, IS-09, BCP-004-01 receiver capabilities, IS-08, BCP-008, IS-12; the
+- Not yet: unicast DNS-SD, BCP-004-01 receiver capabilities, BCP-008, IS-12; the
   routing page as an NMOS controller; a Receiver's second leg applied; the `sender_id` kept in
   the patch file (it is kept while the engine runs); a transport file for a send that is not
   sending.
