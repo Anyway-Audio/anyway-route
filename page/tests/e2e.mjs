@@ -718,6 +718,21 @@ async function main() {
   );
   ok(place.rowFolded.rows === 1 && place.rowFolded.loc === 1 && place.rowFolded.squares.ok && place.back, `a location folded in the rows is one row of summaries, and unfolds (${JSON.stringify(place.rowFolded)})`);
 
+  // 7c. A long location name (120 two-byte characters and a place) is cut, whole in its title,
+  // and widens nothing: the cells stay square. (Set in the DOM: no engine here serves SetDeviceRole.)
+  const longName = await browser.evaluate(`(() => {
+    const m = document.getElementById('matrix');
+    const long = '\u00e9'.repeat(120) + ' / Rack B';
+    for (const e of m.querySelectorAll('tr.h-loc th > .fold .fold-name, tr.loc th.rh .fold-name')) e.textContent = long;
+    const widths = [...m.querySelectorAll('th.ch')].map((t) => Math.round(t.getBoundingClientRect().width));
+    const cut = [...m.querySelectorAll('tr.h-loc th > .fold .fold-name, tr.loc th.rh .fold-name')].map((e) => e.scrollWidth > e.clientWidth && getComputedStyle(e).textOverflow === 'ellipsis');
+    const squares = ${SQUARES};
+    const titles = [...m.querySelectorAll('tr.h-loc th:not(.corner), tr.loc th.rh')].map((t) => t.title);
+    return { cut, squares, titles, same: new Set(widths).size === 1 };
+  })()`);
+  ok(longName.cut.length === 2 && longName.cut.every(Boolean) && longName.squares.ok && longName.same && longName.titles.every((t) => t !== ''), `a long location name is cut with an ellipsis, has its title, and widens nothing (${JSON.stringify(longName)})`);
+  await browser.evaluate(`document.querySelector('#matrix tr.loc button.fold').click(); document.querySelector('#matrix tr.loc button.fold').click();`);
+
   // 8. Clocks: one row each.
   const clocks = await browser.evaluate(`document.querySelectorAll('#clocks tbody tr.clock').length`);
   ok(clocks >= 3, `one clock row per engine (${clocks})`);

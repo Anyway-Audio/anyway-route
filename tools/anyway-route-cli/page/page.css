@@ -343,6 +343,26 @@ table {
   border-left: 0;
 }
 
+/* A location's name is cut with an ellipsis within the columns it spans (its title says it
+   whole): the columns keep their width, so every crosspoint stays square. */
+.matrix .h-loc th {
+  overflow: hidden;
+}
+
+.matrix .h-loc th > .fold {
+  display: flex;
+  width: 0;
+  min-width: 100%;
+}
+
+.matrix .h-loc th > .fold .fold-name,
+.matrix tr.loc th.rh .fold-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .matrix .h-loc .chev {
   color: var(--mute);
   font-weight: 400;
@@ -502,6 +522,10 @@ table {
 
 .matrix th.locname .vb {
   display: block;
+  max-height: calc(15 * var(--u));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   width: calc(3 * var(--u));
   writing-mode: vertical-rl;
   transform: rotate(180deg);

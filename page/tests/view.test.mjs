@@ -370,13 +370,13 @@ function engine(key, name, more = {}) {
   };
 }
 
-/** A view's rows and columns by key, in words. */
 /** `peer` as an engine whose AES70 DeviceRole (its location) is `role`. */
 function located(peer, role) {
   peer.role = role;
   return peer;
 }
 
+/** A view's rows and columns by key, in words. */
 function names(v) {
   const row = new Map();
   for (const d of v.sends) {

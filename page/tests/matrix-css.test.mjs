@@ -70,3 +70,19 @@ test("the location, device and kind rules are 2, 1 and 1 px", () => {
 test("a problem inside a folded group is a red dot, nothing else", () => {
   assert.equal(rule(".matrix td.sum.prob::after").background, "var(--red)");
 });
+
+test("a location's name is cut within its cell, never widening the columns it spans", () => {
+  assert.equal(rule(".matrix .h-loc th").overflow, "hidden");
+  const btn = rule(".matrix .h-loc th > .fold");
+  assert.equal(btn.width, "0");
+  assert.equal(btn["min-width"], "100%");
+  for (const sel of [".matrix .h-loc th > .fold .fold-name,\n.matrix tr.loc th.rh .fold-name"]) {
+    const name = rule(sel);
+    assert.equal(name.overflow, "hidden");
+    assert.equal(name["text-overflow"], "ellipsis");
+    assert.equal(name["min-width"], "0");
+  }
+  const end = rule(".matrix th.locname .vb");
+  assert.equal(end["max-height"], "calc(15 * var(--u))");
+  assert.equal(end["text-overflow"], "ellipsis");
+});

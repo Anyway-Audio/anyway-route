@@ -4040,7 +4040,7 @@ function start() {
       }
       return out;
     };
-    const place = (th, c) => {
+    const withEdge = (th, c) => {
       if (c.edge) th.classList.add(c.edge);
       return th;
     };
@@ -4048,7 +4048,7 @@ function start() {
       const first = inLoc[0];
       if (first.location) {
         // A folded location: its chevron, its name on end in the device row, one summary column.
-        const th = place(el("th"), first);
+        const th = withEdge(el("th"), first);
         th.title = `${first.name}: folded`;
         const b = foldButton(first.key, "");
         b.querySelector(".fold-name").remove();
@@ -4059,8 +4059,8 @@ function start() {
         nm.title = first.name;
         nm.append(el("span", "vb", first.name));
         h1.append(nm);
-        h2.append(place(el("th", "blk"), first));
-        const ch = place(el("th", "ch folded"), first);
+        h2.append(withEdge(el("th", "blk"), first));
+        const ch = withEdge(el("th", "ch folded"), first);
         ch.dataset.col = first.key;
         h3.append(ch);
         continue;
@@ -4068,12 +4068,15 @@ function start() {
       const lh = el("th");
       lh.colSpan = inLoc.length;
       lh.scope = "colgroup";
-      if (v.byLocation) lh.append(foldButton(`c:${first.loc.key}`, first.loc.name));
+      if (v.byLocation) {
+        lh.title = first.loc.name;
+        lh.append(foldButton(`c:${first.loc.key}`, first.loc.name, first.loc.name));
+      }
       h0.append(lh);
       for (const inDev of runs(inLoc, (a, b) => a.device === b.device)) {
         const c0 = inDev[0];
         const d = c0.device;
-        const th = place(el("th", "device"), c0);
+        const th = withEdge(el("th", "device"), c0);
         th.colSpan = inDev.length;
         th.scope = "colgroup";
         th.dataset.engine = d.key;
@@ -4081,10 +4084,10 @@ function start() {
           // No outputs, no sends: its name, which opens it, over one column that routes nothing.
           th.append(headName(deviceName(d.name, deviceHash("engine", d.key), d.place, d.located)));
           h1.append(th);
-          const a = place(el("th", "blk"), c0);
+          const a = withEdge(el("th", "blk"), c0);
           a.append(el("span", "b", NONE));
           a.title = d.ready ? `${d.name}: no outputs, no sends` : `${d.name}: being read`;
-          const b = place(el("th", "ch"), c0);
+          const b = withEdge(el("th", "ch"), c0);
           b.dataset.col = `e:${d.key}`;
           h2.append(a);
           h3.append(b);
@@ -4093,8 +4096,8 @@ function start() {
         th.append(headName(...deviceHead(`c:${d.key}`, d.name, deviceHash("engine", d.key), d.place, d.located)));
         h1.append(th);
         if (c0.fold) {
-          const a = place(el("th", "blk"), c0);
-          const b = place(el("th", "ch folded"), c0);
+          const a = withEdge(el("th", "blk"), c0);
+          const b = withEdge(el("th", "ch folded"), c0);
           b.dataset.col = c0.key;
           h2.append(a);
           h3.append(b);
@@ -4102,14 +4105,14 @@ function start() {
         }
         for (const inBlock of runs(inDev, (a, b) => a.block === b.block)) {
           const blk = inBlock[0].block;
-          const th2 = place(el("th", `blk ${blk.kind}`), inBlock[0]);
+          const th2 = withEdge(el("th", `blk ${blk.kind}`), inBlock[0]);
           th2.append(el("span", "vb", blk.name));
           th2.colSpan = inBlock.length;
           th2.scope = "colgroup";
           if (blk.words) th2.title = `${blk.name}: ${blk.words}`;
           h2.append(th2);
           for (const c of inBlock) {
-            const th3 = place(el("th", "ch"), c);
+            const th3 = withEdge(el("th", "ch"), c);
             th3.scope = "col";
             th3.dataset.col = c.ch.key;
             th3.title = `${d.name} · ${c.ch.label}`;
@@ -4141,7 +4144,8 @@ function start() {
       const th = el("th", "rh");
       th.scope = r.type === "location" ? "rowgroup" : "row";
       if (r.type === "location") {
-        th.append(foldButton(r.key, r.name));
+        th.title = r.name;
+        th.append(foldButton(r.key, r.name, r.name));
       } else if (r.type === "device") {
         if (r.note) {
           // Nothing to send (an engine with no inputs, a device with no stream): its name, and why.
