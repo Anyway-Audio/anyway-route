@@ -54,6 +54,7 @@ final class RustCore: RouteCore, @unchecked Sendable {
     }
 
     func devices() -> [DeviceRow] { core.devices().map(DeviceRow.init) }
+    func devicesNote() -> String? { core.devicesNote() }
 
     func addAddress(host: String, port: UInt16) { core.addAddress(host: host, port: port) }
 

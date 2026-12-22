@@ -179,6 +179,9 @@ protocol RouteCore: AnyObject, Sendable {
     func setPortName(device: String, output: Bool, index: UInt16, name: String) throws(CoreError)
     /// Every device, in the core's order (by the name shown).
     func devices() -> [DeviceRow]
+    /// The line for the foot of the device list when the engines found more devices than the
+    /// app follows; nil when every one that may be followed is.
+    func devicesNote() -> String?
     func addAddress(host: String, port: UInt16)
     /// Looks for engines with no Bonjour (anyway.local, then the phone's subnet); nothing while
     /// a search is under way. The observer is told as engines are found and when it ends.
@@ -209,6 +212,9 @@ protocol RouteCore: AnyObject, Sendable {
 extension RouteCore {
     /// A core whose listen never waits has nothing to cut short.
     func interrupt() {}
+
+    /// A core that follows every device found (the tests' stand-ins) has no note.
+    func devicesNote() -> String? { nil }
 
     /// A core with no wanted state (the tests' stand-ins) acts as a tap does.
     func act(_ mode: Mode, _ target: Target, on: Bool) throws(CoreError) -> Acted {

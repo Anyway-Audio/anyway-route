@@ -142,6 +142,10 @@ struct ScreenView: View {
                         if !row.reachable { Text("unreachable") }
                     }
                 }
+                // Below the last device: how many the engines found are not followed.
+                if let note = devices.note {
+                    Text(note).foregroundStyle(.secondary)
+                }
             }
         } label: {
             Text("Devices").foregroundStyle(Style.mute).switchWord()

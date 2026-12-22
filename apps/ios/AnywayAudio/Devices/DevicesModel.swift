@@ -9,6 +9,9 @@ import SwiftUI
 final class DevicesModel {
     private let core: RouteCore
     private(set) var rows: [DeviceRow] = []
+    /// The core's line for the foot of the list (more devices found than are followed); nil:
+    /// none.
+    private(set) var note: String?
     /// Why the last code did not connect, in one line; nil after one that did.
     var lastProblem: String?
 
@@ -20,6 +23,7 @@ final class DevicesModel {
 
     func refresh() {
         rows = core.devices()
+        note = core.devicesNote()
         searching = core.isSearching()
     }
 

@@ -15,6 +15,19 @@ struct DevicesModelTests {
         #expect(model.rows.map(\.displayName) == ["Amp", "Booth engine", "Dante 8x8", "Lobby engine", "Stage engine"])
     }
 
+    /// The core's foot line for the list, when the engines found more than are followed; none
+    /// when it gives none.
+    @Test func theListsFootLineIsTheCores() async {
+        let model = DevicesModel(core: core)
+        #expect(model.note == nil)
+        core.note = "64 devices the engines found are shown; 3 more are not (this app follows at most 64 found devices at once)"
+        model.refresh()
+        #expect(model.note == core.note)
+        core.note = nil
+        model.refresh()
+        #expect(model.note == nil)
+    }
+
     @Test func attentionMarked() async throws {
         let model = DevicesModel(core: core)
         let lobby = try #require(model.rows.first { $0.name == "Lobby engine" })

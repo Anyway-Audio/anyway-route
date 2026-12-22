@@ -164,6 +164,14 @@ final class FakeCore: RouteCore, @unchecked Sendable {
 
     func devices() -> [DeviceRow] { lock.withLock { rows } }
 
+    /// The device list's foot line, as the core's `devices_note` gives it (nil: none).
+    var note: String? {
+        get { lock.withLock { noteText } }
+        set { lock.withLock { noteText = newValue } }
+    }
+    private var noteText: String?
+    func devicesNote() -> String? { note }
+
     func setAudioActive(_ active: Bool) {
         lock.withLock { audio.append(active) }
     }
