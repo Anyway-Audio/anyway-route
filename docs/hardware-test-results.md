@@ -38,20 +38,22 @@ engine headless: `--card null --interface 127.0.0.1 --send-own-clock --no-serve 
 Receiver over IS-05 beforehand (so that there is a stream to route). `nmos-testing` at commit
 `017b7d8`.
 
-| Suite | Tests | Pass | Fail | Warning | Other |
-|---|---|---|---|---|---|
-| IS-08-01 Channel Mapping API v1.0 | 48 | 32 | 0 | 0 | Could Not Test 4, Manual 2, Test Disabled 7, Not Applicable 3 |
-| IS-08-02 Interaction with IS-04 (v1.3) | 60 | 41 | 0 | 0 | Could Not Test 2, Test Disabled 14, Not Applicable 3 |
-| IS-09-02 System API Discovery | 10 | 4 | 0 | 0 | Manual 1, Test Disabled 2, Not Applicable 3 |
+Every test the tool ran passed. The last column is what it did not run: none of it is a failure.
 
-- Could Not Test: one waiting activation by its ID (GET and OPTIONS), as none waits when the tool
-  asks (both suites; our own tests read one); an Input that cannot reorder and one routed in
-  blocks (IS-08-01 test_14, test_15), as every Input here is free.
-- Manual: that the names and descriptions of Inputs and Outputs can be read by a person
-  (test_09, test_10), and that the System API's parameters take effect in the node (IS-09-02
-  test_05): the history said "a heartbeat every 8 s", the mock's figure; the heartbeats
-  themselves were not timed.
-- Test Disabled: the authorization tests (no IS-10).
+| Suite | Ran | Pass | Fail | Warning | Not run |
+|---|---|---|---|---|---|
+| IS-08-01 Channel Mapping API v1.0 | 32 | 32 | 0 | 0 | 13, and the tool's own 3 steps |
+| IS-08-02 Interaction with IS-04 (v1.3) | 41 | 41 | 0 | 0 | 16, and the tool's own 3 steps |
+| IS-09-02 System API Discovery | 4 | 4 | 0 | 0 | 3, and the tool's own 3 steps |
+
+| Not run | State | What it would need |
+|---|---|---|
+| The authorization tests: 7 in IS-08-01, 14 in IS-08-02 (auto_channelmapping_24 to 30, auto_node_17 to 23) | Test Disabled | IS-10 tokens in the engine, and `ENABLE_AUTH` in the tool |
+| test_02, test_02_01 (IS-09-02) | Test Disabled | A System API found by unicast DNS, which the engine does not do yet, and `DNS_SD_MODE` `'unicast'` in the tool |
+| auto_channelmapping_14, 15 (both IS-08 suites): one waiting activation by its ID, GET and OPTIONS | Could Not Test | An activation that waits while the tool asks: one scheduled by hand just before. Our own tests read one |
+| test_14, test_15 (IS-08-01): a map refused because an Input cannot reorder, or moves in blocks | Could Not Test | An Input with such a limit. The engine has none: any channel goes anywhere |
+| test_09, test_10 (IS-08-01): names and descriptions a person can read | Manual | A person to look. They read "Stage" and "A stream the engine receives", "Out 1-2" and "Outputs of the engine's sound device" |
+| test_05 (IS-09-02): the System API's parameters take effect | Manual | A person to look. The history said "a heartbeat every 8 s", the mock's figure; the heartbeats themselves were not timed |
 
 **Not done here.** Another maker's controller; a sending or playing sound device; a sample-exact
 look at when a scheduled map is made.
