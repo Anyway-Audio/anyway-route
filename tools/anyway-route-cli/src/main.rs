@@ -1972,13 +1972,27 @@ fn run(mut run: Run) -> Result<(), String> {
     }
     let mut address = None;
     let mut carried = None;
+    let agent = as_the_agent(&run, std::env::var("XPC_SERVICE_NAME").ok().as_deref());
     loop {
-        let at = match address.take() {
-            Some(a) => a,
-            None => match wait_for_address(&run.interface, run.wait_interface, &program)? {
-                Some(a) => a,
-                None => return Ok(()),
+        // On the Anyway Card under launchd: the network and the card are the screen's user's,
+        // so an engine whose user is not at the screen waits before it binds anything; the
+        // address is read after that wait, so a change meanwhile is seen.
+        let at = match start_address(
+            address.take(),
+            &mut || {
+                !follows_console(&run, &program.storage.patch, agent)
+                    || wait_for_console(
+                        &at_screen,
+                        &nobody_at_screen,
+                        &program.stop,
+                        &mut std::io::stderr(),
+                        &|| program.watchdog.rest(),
+                    )
             },
+            &mut || wait_for_address(&run.interface, run.wait_interface, &program),
+        )? {
+            Some(a) => a,
+            None => return Ok(()),
         };
         match session(&run, &mut program, at, carried.take())? {
             Ended::Stopped => return Ok(()),
@@ -2303,6 +2317,23 @@ fn as_the_agent(run: &Run, job: Option<&str>) -> bool {
     run.wait_for_ports || job == Some(AGENT_LABEL)
 }
 
+/// The address the next engine starts on: first the wait for the screen (`wait_screen`, false
+/// when a stop was asked), then the address carried over, else one read (`read`) after the
+/// wait. None: stopped.
+fn start_address(
+    address: Option<Ipv4Addr>,
+    wait_screen: &mut dyn FnMut() -> bool,
+    read: &mut dyn FnMut() -> Result<Option<Ipv4Addr>, String>,
+) -> Result<Option<Ipv4Addr>, String> {
+    if !wait_screen() {
+        return Ok(None);
+    }
+    match address {
+        Some(a) => Ok(Some(a)),
+        None => read(),
+    }
+}
+
 /// Where the engine starts again after a wait for this user to be back at the screen: a named
 /// interface is read again (the address may have changed meanwhile); an address given stays.
 fn resume_address(interface: &InterfaceArg, at: Ipv4Addr) -> Option<Ipv4Addr> {
@@ -2481,21 +2512,8 @@ fn session(
     address: Ipv4Addr,
     carried: Option<Patch>,
 ) -> Result<Ended, String> {
-    // On the Anyway Card under launchd: the network and the card are the screen's user's, so an
-    // engine whose user is not at the screen waits before it binds anything.
     let agent = as_the_agent(run, std::env::var("XPC_SERVICE_NAME").ok().as_deref());
     let console = follows_console(run, &program.storage.patch, agent);
-    if console
-        && !wait_for_console(
-            &at_screen,
-            &nobody_at_screen,
-            &program.stop,
-            &mut std::io::stderr(),
-            &|| program.watchdog.rest(),
-        )
-    {
-        return Ok(Ended::Stopped);
-    }
     // Only for the agent (--wait-for-ports, or launchd's job): else a taken port ends the
     // program, as it always has.
     if agent
@@ -3047,6 +3065,33 @@ mod tests {
             panic!("run")
         };
         assert!(as_the_agent(&run, None));
+    }
+
+    #[test]
+    fn the_address_is_read_after_the_wait_for_the_screen_not_before() {
+        let order = std::cell::RefCell::new(Vec::new());
+        let at = Ipv4Addr::new(192, 0, 2, 9);
+        let got = start_address(
+            None,
+            &mut || {
+                order.borrow_mut().push("screen");
+                true
+            },
+            &mut || {
+                order.borrow_mut().push("read");
+                Ok(Some(at))
+            },
+        );
+        assert_eq!(got, Ok(Some(at)));
+        assert_eq!(*order.borrow(), ["screen", "read"]);
+        // A stop during the wait: nothing read.
+        order.borrow_mut().clear();
+        let got = start_address(None, &mut || false, &mut || {
+            order.borrow_mut().push("read");
+            Ok(Some(at))
+        });
+        assert_eq!(got, Ok(None));
+        assert!(order.borrow().is_empty());
     }
 
     #[test]

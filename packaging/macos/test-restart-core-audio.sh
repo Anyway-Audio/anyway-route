@@ -33,6 +33,24 @@ if [ "\$1" = asuser ]; then
   shift 2
   exec "\$@"
 fi
+# print gui/UID/LABEL: the job as job-UID says (absent: no such job). kickstart -k
+# gui/UID/LABEL: refused when kick-refused-UID is there.
+case "\$1" in
+  print | kickstart)
+    for a; do t=\$a; done
+    u=\$(echo "\$t" | sed -n 's|^gui/\([0-9]*\)/.*|\1|p')
+    if [ "\$1" = print ]; then
+      [ -n "\$u" ] && [ -f "$w/state/job-\$u" ] || exit 113
+      cat "$w/state/job-\$u"
+    else
+      [ -z "\$u" ] || [ ! -f "$w/state/kick-refused-\$u" ] || { echo "Operation not permitted" >&2; exit 1; }
+    fi
+    ;;
+esac
+EOF
+  cat >"$w/bin/ps" <<EOF
+#!/bin/sh
+cat "$w/state/ps" 2>/dev/null
 EOF
   cat >"$w/bin/pgrep" <<EOF
 #!/bin/sh
@@ -101,6 +119,7 @@ EOF
   # absolute command stood in for).
   printf '#!/bin/sh\nexec /usr/bin/wc "$@"\n' >"$w/bin/wc"
   printf '#!/bin/sh\nexec /usr/bin/grep "$@"\n' >"$w/bin/grep"
+  printf '#!/bin/sh\nexec /usr/bin/head "$@"\n' >"$w/bin/head"
   echo 0 >"$w/state/clock"
   cat >"$w/bin/date" <<EOF
 #!/bin/sh
@@ -127,7 +146,7 @@ EOF
   # be one of them, or the case stops before it runs.
   sed -e "s|/bin/launchctl|$w/bin/launchctl|g" -e "s|/usr/bin/pgrep|$w/bin/pgrep|g" \
     -e "s|/bin/kill |$w/bin/kill |g" -e "s|/usr/bin/killall|$w/bin/killall|g" \
-    -e "s|/bin/sleep|$w/bin/sleep|g" -e "s|/usr/bin/sudo|$w/bin/sudo|g" -e "s|/usr/bin/stat|$w/bin/stat|g" -e "s|/bin/date|$w/bin/date|g" -e "s|/bin/ls|$w/bin/ls|g" -e "s|/usr/bin/wc|$w/bin/wc|g" -e "s|/usr/bin/grep|$w/bin/grep|g" -e "s|^program=/usr/local/bin/anyway-route$|program=$w/bin/anyway-route|" \
+    -e "s|/bin/sleep|$w/bin/sleep|g" -e "s|/usr/bin/sudo|$w/bin/sudo|g" -e "s|/usr/bin/stat|$w/bin/stat|g" -e "s|/bin/date|$w/bin/date|g" -e "s|/bin/ls|$w/bin/ls|g" -e "s|/usr/bin/wc|$w/bin/wc|g" -e "s|/usr/bin/head|$w/bin/head|g" -e "s|/usr/bin/grep|$w/bin/grep|g" -e "s|^program=/usr/local/bin/anyway-route$|program=$w/bin/anyway-route|" \
     "$here/restart-core-audio.sh" >"$w/script.sh"
   left=$(sed -e "s|$w/bin/||g" "$w/script.sh" | grep -n -E '(^|[^A-Za-z0-9_./-])/(usr/)?s?bin/' | grep -v -E '/bin/sh|^[0-9]+:#' || true)
   if [ -n "$left" ]; then
@@ -192,6 +211,7 @@ run loaded
 check stuck "exits 0" is "$status" 0
 check stuck "asks for a restart of the Mac" has "restart the Mac to finish the install"
 check stuck "killed once only" is "$(grep -c '^kill -9' "$w/state/calls")" 1
+check stuck "says the old driver still runs" has "still runs the old one"
 check stuck "the version is not read while the old helper runs" is "$(grep -c '^anyway-route card-version' "$w/state/calls")" 0
 
 # 4. A new helper, but a driver of another layout (the old one still on disk, say).
@@ -200,8 +220,20 @@ echo 501 >"$w/state/helpers"
 echo 777 >"$w/state/after-kickstart"
 run loaded
 check other-layout "asks for a restart of the Mac" has "restart the Mac to finish the install"
+check other-layout "says what was seen: a driver of another layout" has "not the one this program is built for"
+check other-layout "not that the old one still runs" is "$(printf '%s' "$out" | grep -c 'still runs the old one')" 0
 looks=$(grep -c '^anyway-route card-version' "$w/state/calls")
 check other-layout "bounded by a 10 s deadline a try, not by a count of looks" is "$([ "$looks" -ge 2 ] && [ "$looks" -le 22 ] && echo yes)" yes
+
+# 4b. No helper at all after the restart: the driver is not loaded.
+world not-loaded
+echo 501 >"$w/state/helpers"
+: >"$w/state/after-kickstart"
+: >"$w/state/after-kill"
+run loaded
+check not-loaded "asks for a restart of the Mac" has "restart the Mac to finish the install"
+check not-loaded "says Core Audio has not loaded it" has "has not loaded the Anyway Card's driver"
+check not-loaded "not that the old one still runs" is "$(printf '%s' "$out" | grep -c 'still runs the old one')" 0
 
 # 5. A first install: no helper before.
 world first
@@ -361,6 +393,27 @@ if [ -s "$w/put_back.sh" ]; then
   sh -c '. "$1"; put_back' sh "$w/put_back.sh" >/dev/null 2>&1 || true
   check pre-aside "the new driver kept" is "$(cat "$w/Plug-Ins/HAL/Anyway.driver/Contents/v")" new
   check pre-aside "the old copy dropped" is "$([ -e "$w/Plug-Ins/Anyway.driver.before-install" ] && echo there || echo gone)" gone
+fi
+
+# 18. postinstall starts again the package agent of each other user logged in (two here,
+# one refused), and writes into nobody's home.
+world agents
+printf '501 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow\n502 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow\n503 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow\n504 /usr/bin/other\n' >"$w/state/ps"
+for u in 502 503; do printf 'gui/%s/audio.anyway.route = {\n\tprogram = /usr/local/bin/anyway-route\n}\n' "$u" >"$w/state/job-$u"; done
+: >"$w/state/kick-refused-503"
+sed -n '/^restart_agents() {$/,/^}$/p' "$here/scripts/postinstall" |
+  sed -e "s|/bin/launchctl|$w/bin/launchctl|g" -e "s|/bin/ps |$w/bin/ps |g" -e "s|/usr/bin/grep|/usr/bin/grep|g" >"$w/agents.sh"
+check agents "postinstall has restart_agents" is "$([ -s "$w/agents.sh" ] && echo yes)" yes
+if [ -s "$w/agents.sh" ]; then
+  out=$(sh -c '. "$1"; restart_agents 501' sh "$w/agents.sh" 2>&1)
+  check agents "502's agent started again" called "launchctl kickstart -k gui/502/audio.anyway.route"
+  check agents "503's agent asked too" called "launchctl kickstart -k gui/503/audio.anyway.route"
+  check agents "the console user's is left to start-agent.sh" not_called "kickstart -k gui/501/"
+  check agents "a user with no session is not asked" not_called "gui/504/"
+  check agents "the refusal is said with the uid" has "user 503"
+  check agents "and when it takes the new program" has "next login"
+  check agents "no refusal said for 502" is "$(printf '%s' "$out" | grep -c 'user 502 could not')" 0
+check agents "502 said started again" has "started the agent of user 502 again"
 fi
 
 # 16. uninstall.sh restarts Core Audio the same way: killall, never kickstart -k.

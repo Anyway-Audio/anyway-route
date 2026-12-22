@@ -30,7 +30,9 @@ listed at its end.
   Core Audio are ended with SIGKILL once, and then the install finishes and asks for a restart
   of the Mac, in the installer's log (`/var/log/install.log`), not its window. The uninstall
   does the same. The driver in place is kept aside during the install and put back if the new
-  one is not in place.
+  one is not in place. The package agent of every other user logged in is started again on the
+  new program (`launchctl kickstart -k gui/<uid>/…`; when refused, the log says it takes the
+  new program at that user's next login).
 - The package's scripts and `uninstall.sh` run only the system's own commands (their own
   PATH), and run nothing as a user from a folder another user can write. Uninstall with
   `sudo /bin/sh /usr/local/share/anyway-route/uninstall.sh`.

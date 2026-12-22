@@ -32,7 +32,10 @@ moves the driver in place (whatever build it was: one installed by hand with Str
 `install.sh`, say) aside, to `/Library/Audio/Plug-Ins/Anyway.driver.before-install`
 (outside `HAL`, so it is never loaded), and removes a legacy `Paradiso.driver`; its postinstall
 drops that copy when the new driver is in place, and puts it back when it is not (an install
-that went wrong). It then restarts Core Audio (`killall coreaudiod`, which launchd starts again
+that went wrong). If the install stops before its postinstall runs, that copy stays aside and
+the Mac has no Anyway Card; put it back with
+`sudo /bin/mv /Library/Audio/Plug-Ins/Anyway.driver.before-install /Library/Audio/Plug-Ins/HAL/Anyway.driver && sudo /usr/bin/killall coreaudiod`
+(or run the package again). It then restarts Core Audio (`killall coreaudiod`, which launchd starts again
 at once; not `launchctl kickstart -k`, which macOS refuses for coreaudiod with System
 Integrity Protection on, since 14.4; every program's sound stops for a moment) so that the new driver is loaded, and checks it was, for up to 10 s
 (`restart-core-audio.sh`, run from the package's own scripts, never from `/usr/local`): the
@@ -52,7 +55,11 @@ that script with stand-ins, touching nothing. That id is also the one of a drive
 replaced it. `build-pkg.sh` without `DRIVER` makes a package
 that carries no driver and touches none.
 
-Its postinstall sets up and starts the launchd agent for the user signed in at the screen,
+The postinstall also starts again (`launchctl kickstart -k gui/<uid>/audio.anyway.route`) the
+package agent of every other user who is logged in (a session of fast user switching), so that
+it runs the new program now, without writing anything in that user's home; when macOS refuses
+that, the installer log names the user's uid and says that their engine takes the new program
+at their next login. Its postinstall sets up and starts the launchd agent for the user signed in at the screen,
 the same agent `scripts/install.sh` makes (`~/Library/LaunchAgents/audio.anyway.route.plist`,
 output in `~/Library/Logs/anyway-route/output.log`), but running `/usr/local/bin/anyway-route`.
 It replaces an agent made by `scripts/install.sh` (same label; it says so); that program, in
@@ -71,7 +78,9 @@ its user is back at the screen. An engine whose AES70 port (or a web or WebSocke
 for) is held by another program waits for it, looking again every 1 s to 30 s and at once when
 its user comes back to the screen, rather than ending and being started again by launchd. On macOS the program rotates its output file (`output.log`) itself at 5 MiB, keeping
 one older copy (`output.log.1`). Remove it
-all with `sudo /bin/sh /usr/local/share/anyway-route/uninstall.sh` (each user's patch, in
+all with `sudo /bin/sh /usr/local/share/anyway-route/uninstall.sh` (it also removes a driver left
+aside by an install that stopped early, `/Library/Audio/Plug-Ins/Anyway.driver.before-install`;
+to keep that driver instead, put it back first with the `mv` command above) (each user's patch, in
 `~/Library/Application Support/Anyway Route`, is kept).
 
 **The agent runs on the Anyway Card.** A package with the card (the released one) runs

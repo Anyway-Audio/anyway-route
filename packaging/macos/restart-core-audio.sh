@@ -130,9 +130,26 @@ say_done() {
   esac
 }
 
+# What was seen, for the restart request; $1: the helpers from before the restart.
+seen() {
+  for p in $1; do
+    if running "$p"; then
+      echo "Core Audio still runs the old one"
+      return
+    fi
+  done
+  if [ -z "$(helpers)" ]; then
+    echo "Core Audio has not loaded the Anyway Card's driver"
+  elif [ "$trusted" = yes ]; then
+    echo "Core Audio runs a driver that is not the one this program is built for ($(version 2>&1 | /usr/bin/head -n 1 || true))"
+  else
+    echo "its version could not be checked"
+  fi
+}
+
 say_restart() {
   case "$want" in
-    loaded) echo "anyway-route: the Anyway Card's new driver is installed, but Core Audio still runs the old one: restart the Mac to finish the install." ;;
+    loaded) echo "anyway-route: the Anyway Card's new driver is installed, but $(seen "$before"): restart the Mac to finish the install." ;;
     gone) echo "anyway-route: the Anyway Card's driver is removed, but Core Audio still runs it: restart the Mac to finish the uninstall." ;;
   esac
 }
