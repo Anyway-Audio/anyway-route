@@ -16,6 +16,7 @@ test("readLock keeps a stored word and otherwise opens the phone locked, the res
   assert.equal(readLock("unlocked", "phone"), "unlocked");
   assert.equal(readLock(null, "phone"), "locked");
   assert.equal(readLock("yes", "desktop"), "unlocked");
+  assert.equal(readLock("x", "phone"), "locked");
   assert.equal(readLock(null, "narrow"), "unlocked");
   assert.equal(lockKey("narrow"), "anyway-route-lock-desktop");
   assert.equal(lockKey("desktop"), "anyway-route-lock-desktop");

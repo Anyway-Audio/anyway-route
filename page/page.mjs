@@ -3761,16 +3761,20 @@ function start() {
     }
   }
   // Locked: a tap looks. Unlocked: a click patches. Kept per screen kind, by the word.
-  // (set once the core is loaded: its default is the core's)
-  let mode = "unlocked";
+  // Null until the core is loaded (its default is the core's): nothing is kept while null.
+  let mode = null;
+  const applyScreen = () => document.body.classList.toggle("phone", screen === "phone");
+  applyScreen();
   function applyMode() {
+    if (mode === null) return;
     document.body.classList.toggle("locked", mode === "locked");
-    document.body.classList.toggle("phone", screen === "phone");
     text(ui.lock, mode === "locked" ? "Locked" : "Unlocked");
     attr(ui.lock, "aria-pressed", mode === "locked" ? "true" : "false");
     ui.lock.title = LOCK_TITLES[mode];
+    ui.lock.hidden = false;
   }
   function setMode(m) {
+    if (mode === null) return;
     mode = m;
     keep(lockKey(screen), mode);
     applyMode();
@@ -3780,10 +3784,14 @@ function start() {
   const screenChanged = () => {
     const to = screenNow();
     if (to === screen) return;
-    mode = lockAfterResize(mode, screen, to);
+    const from = screen;
     screen = to;
-    keep(lockKey(screen), mode);
-    applyMode();
+    applyScreen();
+    if (mode !== null) {
+      mode = lockAfterResize(mode, from, to);
+      keep(lockKey(screen), mode);
+      applyMode();
+    }
     queueDraw();
   };
   const book = loadAlertBook(kept("anyway-route-alerts"));
@@ -4475,7 +4483,10 @@ function start() {
       const a = el("a", "", TAB_WORDS[t]);
       a.href = t === "matrix" ? "#" : `#${t}`;
       if (t === tab) a.setAttribute("aria-current", "page");
-      if (t === "alerts" && standing > 0) a.append(el("span", "count red", String(standing)));
+      if (t === "alerts" && standing > 0) {
+        a.append(el("span", "count red", String(standing)));
+        a.setAttribute("aria-label", `Alerts, ${standing} standing`);
+      }
       return a;
     };
     if (screen === "phone") {

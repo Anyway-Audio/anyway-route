@@ -205,6 +205,10 @@ nav.tabs .count {
   width: 100%;
 }
 
+body.phone {
+  padding: calc(2 * var(--u)) calc(2 * var(--u)) calc(4 * var(--u));
+}
+
 body.phone header.top .right {
   gap: var(--u);
 }

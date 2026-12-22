@@ -1267,14 +1267,29 @@ async function virtualCard(browser) {
     "the Clocks tab shows the clocks and not the matrix",
   );
   await browser.evaluate(`location.hash = ''`);
-  const lock = () => browser.evaluate(`(() => { const b = document.getElementById('lock'); return [b.textContent, b.getAttribute('aria-pressed'), b.title, document.body.classList.contains('locked')].join('|'); })()`);
+  const lock = () => browser.evaluate(`(() => { const b = document.getElementById('lock'); return [b.hidden ? 'hidden' : b.textContent, b.getAttribute('aria-pressed'), b.title, document.body.classList.contains('locked')].join('|'); })()`);
+  const keyOf = `anyway-route-lock-desktop`;
+  const reload = async () => {
+    await browser.navigate(`http://127.0.0.1:${G.web}/?engine=${encodeURIComponent(H.ws)}`);
+    await until("the lock drawn", () => browser.evaluate(`!document.getElementById('lock').hidden`));
+  };
+  await browser.evaluate(`localStorage.removeItem(${JSON.stringify(keyOf)}); localStorage.removeItem('anyway-route-lock-phone')`);
+  await reload();
   const before = await lock();
+  ok(before === "Unlocked|false|Unlocked: a click patches; lock to look|false", `a fresh profile opens Unlocked at 1280 px (${before})`);
   await browser.evaluate(`document.getElementById('lock').click()`);
   const after = await lock();
   ok(
-    (before === "Unlocked|false|Unlocked: a click patches; lock to look|false" && after === "Locked|true|Locked: a tap looks; unlock to patch|true") ||
-      (before.startsWith("Locked|true") && after.startsWith("Unlocked|false")),
-    `the lock says its word and toggles (${before} -> ${after})`,
+    after === "Locked|true|Locked: a tap looks; unlock to patch|true" && (await browser.evaluate(`localStorage.getItem(${JSON.stringify(keyOf)})`)) === "locked",
+    `the lock toggles to its word and is kept (${after})`,
+  );
+  await reload();
+  ok((await lock()).startsWith("Locked|true"), "a stored Locked is read again on load");
+  await viewport(browser, false, 760);
+  await viewport(browser, false, 1280);
+  ok(
+    (await lock()).startsWith("Locked|true") && (await browser.evaluate(`localStorage.getItem(${JSON.stringify(keyOf)})`)) === "locked",
+    "Locked stays Locked after a resize to 760 px and back, and stays kept",
   );
   await browser.evaluate(`document.getElementById('lock').click()`);
   ok(browser.errors.length === 0, `no script errors in the page${browser.errors.length ? `: ${browser.errors.join("; ")}` : ""}`);
