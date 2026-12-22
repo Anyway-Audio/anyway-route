@@ -131,7 +131,7 @@ jobs:
   mac-driver:
     name: Anyway Card driver
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -168,6 +168,32 @@ jobs:
           name: anyway-card-driver
           path: out/Anyway.driver.tar.gz
           if-no-files-found: error
+      # The card itself, as far as a hosted runner has one: the driver just built is put where
+      # Core Audio loads plug-ins from, Core Audio is started again, and the engine's own
+      # code takes the card, sizes it and opens both its sides (the test
+      # the_installed_anyway_card_is_taken_sized_and_opened_on_both_sides, which is left
+      # out everywhere else: it needs the driver). A runner whose Core Audio does not list
+      # the card within a minute says so in a warning and the test is not run: whether
+      # that is the runner or the driver cannot be told from here, and the package's own
+      # job (pkg on macos-latest) and a Mac at a desk still check the install.
+      - name: The Anyway Card, loaded by Core Audio and taken by the engine
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /Library/Audio/Plug-Ins/HAL
+          sudo cp -R "$RUNNER_TEMP/anyway-stream/macos-driver/build/Anyway.driver" /Library/Audio/Plug-Ins/HAL/
+          sudo chown -R root:wheel /Library/Audio/Plug-Ins/HAL/Anyway.driver
+          sudo killall coreaudiod || sudo launchctl kickstart -k system/com.apple.audio.coreaudiod
+          listed=no
+          for _ in $(seq 1 60); do
+            if system_profiler SPAudioDataType 2>/dev/null | grep -q 'Anyway'; then listed=yes; break; fi
+            sleep 1
+          done
+          system_profiler SPAudioDataType || true
+          if [ "$listed" = no ]; then
+            echo "::warning::Core Audio on this runner does not list the Anyway Card a minute after its driver was installed: the card was not opened here"
+            exit 0
+          fi
+          cargo test --locked -p anyway-route --lib the_installed_anyway_card -- --ignored --nocapture
 
   build:
     name: Build ${{ matrix.target }}
