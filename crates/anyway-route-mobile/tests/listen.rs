@@ -1176,6 +1176,71 @@ fn streams_of_one_media_clock_are_aligned_by_timestamp_not_arrival() {
     drop(p);
 }
 
+/// A source whose timestamps carry a media clock offset of `offset` frames: the audio of an
+/// instant is stamped `offset` past the media frame it was taken at, and sent when it would be
+/// with none.
+struct Offset {
+    inner: Box<dyn PacketSource + Send>,
+    offset: i64,
+}
+
+impl PacketSource for Offset {
+    fn fill(
+        &mut self,
+        frame: i64,
+        model: &ClockModel,
+        media: &MediaClock,
+        samples: &mut [f32],
+    ) -> i64 {
+        self.inner.fill(frame, model, media, samples) + self.offset
+    }
+}
+
+/// Review finding 3: the shift between two streams' timestamps is the difference of their
+/// described media clock offsets, in the right direction. A is described with offset 100 and
+/// B with 40, each stamping to match: one instant is stamped 60 frames apart, and the ears
+/// still play it together (with the shift reversed they would be 120 frames apart).
+#[test]
+fn streams_whose_media_clock_offsets_differ_play_one_instant_together() {
+    let Some(interface) = discover::loopback() else {
+        return;
+    };
+    let dir = Folder::new("offsets");
+    let sink = TestSink::new(2, RATE);
+    let listener = listener_on(&dir, interface, &sink);
+    let offset_of = |s: &StreamInfo| if s.name == "Stage out" { 100 } else { 40 };
+    let p = pair_on(
+        &listener,
+        interface,
+        [76, 77],
+        [5211, 5213],
+        [
+            Box::new(Offset {
+                inner: Box::new(Ramp),
+                offset: 100,
+            }),
+            Box::new(Offset {
+                inner: Box::new(Ramp),
+                offset: 40,
+            }),
+        ],
+        |s| {
+            let mut n = named_ptp(s);
+            n.media_clock_offset = Some(offset_of(s));
+            n
+        },
+    );
+    let mut card = Card::new(&sink);
+    card.until("both playing", || all_playing(&listener, 2));
+    render_for(&mut card, Duration::from_millis(1500));
+    let lag = lag(&card);
+    eprintln!("shared-clock lag, offsets 100 and 40: {lag} frames");
+    assert_eq!(listener.timing(), ListenTiming::SharedClock);
+    assert!(lag.abs() <= 1, "the ears are {lag} frames apart");
+    listener.stop();
+    drop(p);
+}
+
 #[test]
 fn streams_of_two_clocks_differing_play_apart_by_arrival() {
     let Some(interface) = discover::loopback() else {
