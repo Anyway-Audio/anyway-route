@@ -225,3 +225,60 @@ pub(crate) fn network() -> [Device; 4] {
     amp.reachable = false;
     [a, b, c, amp]
 }
+
+/// An engine `id` named `name` that sends 2 channels (send 1, inputs 1 and 2), named as it,
+/// to `destination`.
+pub(crate) fn sender(id: &str, name: &str, destination: &str) -> Device {
+    let mut d = with(engine(id, name), vec![send(1, name, &[1, 2])]);
+    d.send_states = vec![send_state(1, 1, name, destination)];
+    d
+}
+
+/// Console (`c`) and Stagebox A (`s`) each send 2 channels; Console plays Stagebox A.
+pub(crate) fn two_engines_one_route() -> Vec<Device> {
+    vec![
+        playing_on(
+            sender("c", "Console", "239.0.0.2:5004"),
+            2,
+            "Stagebox A",
+            stereo(),
+            3,
+        ),
+        sender("s", "Stagebox A", "239.0.0.1:5004"),
+    ]
+}
+
+/// Console plays Stagebox A, with no sound arriving.
+pub(crate) fn one_route_without_sound() -> Vec<Device> {
+    vec![
+        playing_on(engine("c", "Console"), 2, "Stagebox A", stereo(), 1),
+        sender("s", "Stagebox A", "239.0.0.1:5004"),
+    ]
+}
+
+/// Console at "FOH Booth" plays Stagebox A, at "Stage".
+pub(crate) fn located_console_and_stagebox() -> Vec<Device> {
+    vec![
+        located(
+            playing_on(engine("c", "Console"), 2, "Stagebox A", stereo(), 3),
+            "FOH Booth",
+        ),
+        located(sender("s", "Stagebox A", "239.0.0.1:5004"), "Stage"),
+    ]
+}
+
+/// Stagebox A → Console; Laptop → nothing; Console → House amp.
+pub(crate) fn chain() -> Vec<Device> {
+    vec![
+        sender("s", "Stagebox A", "239.0.0.1:5004"),
+        sender("l", "Laptop", "239.0.0.3:5004"),
+        playing_on(
+            sender("c", "Console", "239.0.0.2:5004"),
+            2,
+            "Stagebox A",
+            stereo(),
+            3,
+        ),
+        playing_on(engine("h", "House amp"), 2, "Console", stereo(), 3),
+    ]
+}

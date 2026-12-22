@@ -28,6 +28,7 @@ use anyway_control_face::wire::{
     SendStateEntry, StateEntry, StreamSeenEntry,
 };
 
+pub mod fold;
 pub mod listen;
 pub mod location;
 pub mod matrix;
