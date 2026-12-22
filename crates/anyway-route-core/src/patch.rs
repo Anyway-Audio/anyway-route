@@ -381,6 +381,9 @@ impl std::fmt::Display for PatchError {
             PatchError::TooLong("location") => {
                 write!(f, "the location is longer than {MAX_TEXT} bytes")
             }
+            PatchError::BadText("location") => {
+                write!(f, "the location holds a control character (a newline, a tab, ...)")
+            }
             PatchError::EmptyText("location") => write!(f, "the location is only spaces"),
             PatchError::TooLong(field) => {
                 write!(f, "the {field} is longer than {MAX_TEXT} characters")
@@ -1776,6 +1779,10 @@ mod tests {
         let (p, _) = Patch::parse_file(&text(&"\u{e9}".repeat(127))).unwrap();
         assert_eq!(p.location.len(), 254);
         assert_eq!(check_location(""), Ok(()));
+        assert_eq!(
+            check_location("a\u{7}b").unwrap_err().to_string(),
+            "the location holds a control character (a newline, a tab, ...)"
+        );
     }
 
     #[test]
