@@ -97,3 +97,46 @@ fn run_with_web_on_a_taken_port_says_every_address_it_cannot_listen_on() {
     let want = format!("cannot listen on 127.0.0.1:{port}, 127.0.0.1:{web} and 127.0.0.1:{ws}");
     assert!(err.contains(&want), "{err}");
 }
+
+/// `--page-at` naming the engine's own web listener is refused before anything listens: the
+/// page there would be the one that sends the browser there.
+#[test]
+fn run_refuses_a_page_at_its_own_address() {
+    for (n, host) in ["127.0.0.1", "localhost"].into_iter().enumerate() {
+        let dir = std::env::temp_dir().join(format!(
+            "anyway-route-run-page-at-{}-{n}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let patch = dir.join("patch.toml");
+        std::fs::write(&patch, b"not a patch \xff\xfe").unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_anyway-route"))
+            .args([
+                "run",
+                "--interface",
+                "127.0.0.1",
+                "--no-announce",
+                "--discovery",
+                "sap",
+                "--web",
+                "18099",
+                "--page-at",
+            ])
+            .arg(format!("http://{host}:18099/?engine=a"))
+            .arg("--patch")
+            .arg(&patch)
+            .output()
+            .expect("the program runs");
+        let _ = std::fs::remove_dir_all(&dir);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{err}");
+        assert!(
+            err.contains(&format!(
+                "--page-at http://{host}:18099/?engine=a is this engine's own address"
+            )),
+            "{err}"
+        );
+        assert!(!err.contains("cannot listen on"), "nothing listened: {err}");
+    }
+}

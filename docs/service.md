@@ -63,7 +63,10 @@ program does for that, and how to put it under each system's supervisor. The uni
   `--read-only` and `--pinned` write nothing beside the patch file (see below).
 - **Lets in the pages it is told of.** The hosts of the `--allow-page` origins are accepted on
   the device core's WebSocket listener (65001, `--ws-port`) on any port, beside the local
-  network; on the page's listener (8080) each origin is accepted exactly as given.
+  network; on the page's listener (8080) each origin is accepted exactly as given. The origin
+  of `--page-at <url>` (an engine whose routing page another machine serves; see
+  [routing-page.md](routing-page.md)) is let in the same way, with no `--allow-page` for it.
+  Both are for one run, so the service's command line names them.
 
 ## systemd, as a system service (Linux)
 

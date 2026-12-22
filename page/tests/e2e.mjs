@@ -11,7 +11,7 @@
 //   CHROME=<chrome or chrome-headless-shell> | FIREFOX=<firefox> \
 //   ANYWAY_ROUTE=target/debug/anyway-route \
 //   PAGE=target/page \
-//   [DEVICE=alsa:null] [SCREENSHOTS=<dir>] \
+//   [DEVICE=alsa:null] [SCREENSHOTS=<dir>] [E2E_PATIENCE=<n>] \
 //   node page/tests/e2e.mjs
 //
 // DEVICE is the output and input device the engines open (`anyway-route
@@ -67,7 +67,7 @@ if (!CHROME === !FIREFOX) {
   console.error("name one browser to drive: CHROME (Chrome or chrome-headless-shell) or FIREFOX");
   process.exit(2);
 }
-for (const f of [BIN, join(PAGE, "index.html"), join(PAGE, "anyway_control_web_bg.wasm")]) {
+for (const f of [BIN, join(PAGE, "index.html"), join(PAGE, "anyway_control_web_bg.wasm"), join(PAGE, "anyway_control_web_rest.wasm")]) {
   if (!existsSync(f)) {
     console.error(`missing: ${f}`);
     process.exit(2);
@@ -110,8 +110,11 @@ async function freeDynamicPort() {
   throw new Error("no free port in 49152 to 65535");
 }
 
+// E2E_PATIENCE=<n> waits n times as long for each step: for a machine busy with other work,
+// where the engines take longer to play than the waits below allow. What is checked is the same.
+const PATIENCE = Math.max(1, Number(process.env.E2E_PATIENCE) || 1);
 async function until(what, fn, ms = 15000) {
-  const end = Date.now() + ms;
+  const end = Date.now() + ms * PATIENCE;
   let last;
   while (Date.now() < end) {
     try {
@@ -131,6 +134,8 @@ async function until(what, fn, ms = 15000) {
 const BARE_PATCH = (label) =>
   `version = 3\nname = "Engine ${label}"\noutputs = []\ninputs = []\ndefault_send_decided = true\nlast_id = 0\nsubscription = []\nsend = []\n`;
 
+/** The engines that ended without the test ending them, for the failure's report. */
+const gone = [];
 async function startEngine(label, extra = [], web = null, { sound = true } = {}) {
   const port = await freeDynamicPort();
   mkdirSync(join(temp, label), { recursive: true });
@@ -167,14 +172,24 @@ async function startEngine(label, extra = [], web = null, { sound = true } = {})
   child.stdout.on("data", (d) => (log += d));
   child.stderr.on("data", (d) => (log += d));
   const e = { label, port, web, child, ws: `ws://127.0.0.1:${web}/`, log: () => log };
-  await until(`engine ${label} serving`, () => log.includes(`web: http://127.0.0.1:${web}/`), 20000);
+  // An engine that goes by itself (not stopped by the test) is said when a step fails.
+  child.on("exit", (code, signal) => {
+    if (!child.stoppedByTest) gone.push(`engine ${label} went by itself (${signal ?? `exit ${code}`}): ${log.trim().split("\n").slice(-4).join(" | ").slice(-600)}`);
+  });
+  // With the page, or (--no-page) with its WebSocket alone.
+  await until(`engine ${label} serving`, () => log.includes(`web: http://127.0.0.1:${web}/`) || log.includes(`ws://127.0.0.1:${web}/ (no routing page here)`), 20000);
   return e;
 }
 
 // --- a checker: the page's own Peer over its own WebSocket
 
 const glue = await import(pathToFileURL(join(PAGE, "anyway_control_web.js")).href);
-await glue.default({ module_or_path: readFileSync(join(PAGE, "anyway_control_web_bg.wasm")) });
+// Both parts of the module at once (the page under test loads the second on demand).
+const firstPart = await glue.default({ module_or_path: readFileSync(join(PAGE, "anyway_control_web_bg.wasm")) });
+{
+  const part = new WebAssembly.Module(readFileSync(join(PAGE, "anyway_control_web_rest.wasm")));
+  new WebAssembly.Instance(part, { [WebAssembly.Module.imports(part)[0].module]: firstPart });
+}
 useCore(glue);
 
 async function checker(engine) {
@@ -278,7 +293,7 @@ async function startChrome() {
   const page = (method, params) => send(method, params, sessionId);
   const errors = [];
   listeners.push((m) => {
-    if (m.method === "Runtime.exceptionThrown") errors.push(m.params.exceptionDetails.text);
+    if (m.method === "Runtime.exceptionThrown") errors.push(`${m.params.exceptionDetails.text} ${m.params.exceptionDetails.exception?.description ?? ""}`.trim());
     if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error") {
       errors.push(m.params.args.map((a) => a.value ?? a.description).join(" "));
     }
@@ -566,7 +581,10 @@ async function main() {
   const metrics = await freePort();
   const A = await startEngine("A", ["--page", PAGE, "--metrics", String(metrics)], aWeb);
   const B = await startEngine("B", allow);
-  const C = await startEngine("C", allow);
+  // C serves no page (--no-page): its WebSocket alone, opened by A's page as any engine's is.
+  const C = await startEngine("C", [...allow, "--no-page"]);
+  const bare = await fetch(`http://127.0.0.1:${C.web}/`).then((r) => r.status);
+  ok(bare === 404 && C.log().includes("page: none (--no-page)"), `an engine started with --no-page serves no file (GET / is ${bare}) and says so`);
   const ca = await checker(A);
   const cb = await checker(B);
   const cc = await checker(C);
@@ -597,6 +615,28 @@ async function main() {
     })()`),
   );
   ok(true, "the matrix shows three engines' columns and every stream's rows");
+  // The first view is drawn from the module's first load alone: its second part (the device
+  // page, the trace) is fetched after it, when one of those is opened or a few seconds on.
+  const fetched = () => browser.evaluate(`performance.getEntriesByType('resource').map((e) => e.name.split('/').pop().split('?')[0])`);
+  const atFirst = await fetched();
+  const parts = await until("the module's second part", () =>
+    browser.evaluate(`(() => {
+      const of = (n) => performance.getEntriesByType('resource').find((e) => e.name.endsWith('/' + n));
+      const [first, rest] = [of('anyway_control_web_bg.wasm'), of('anyway_control_web_rest.wasm')];
+      return first && rest && rest.responseEnd > 0 ? { firstEnd: Math.round(first.responseEnd), restStart: Math.round(rest.startTime) } : null;
+    })()`),
+  );
+  ok(parts.restStart >= parts.firstEnd, `the module's second part is fetched after the first load (${JSON.stringify(parts)})`);
+  const says = await browser.evaluate(`fetch('version.json', { cache: 'no-store' }).then((r) => r.json())`);
+  ok(
+    atFirst.includes("version.json") &&
+      typeof says.engine === "string" &&
+      /^[0-9a-f]{16}$/.test(says.page) &&
+      says.page === (await browser.evaluate(`document.querySelector('meta[name="anyway-page"]').content`)) &&
+      (await browser.evaluate(`import('./page.mjs').then((m) => m.PAGE_ID)`)) === says.page &&
+      (await browser.evaluate(`document.getElementById('stale').hidden`)),
+    `the page read what the engine serves (${JSON.stringify(says)}), and says nothing of it while it is the same`,
+  );
   // The header: the logo "anyway. route" drawn, its name said in words; the Corner mark as icon.
   const head = await browser.evaluate(`(() => {
     const h1 = document.querySelector('header.top h1');
@@ -991,6 +1031,8 @@ async function main() {
     browser.evaluate(`!document.getElementById('device').hidden && document.getElementById('overview').hidden && document.querySelector('#device input[data-edit="name"]')?.value === 'Engine A'`),
   );
   ok(true, "clicking an engine's name opens its device view");
+  const rests = (await fetched()).filter((n) => n === "anyway_control_web_rest.wasm").length;
+  ok(rests === 1, `the module's second part was fetched once (${rests})`);
   const facts = await browser.evaluate(`[...document.querySelectorAll('#device dl.facts dt')].map((x) => x.textContent)`);
   ok(["Version", "Address", "Uptime", "Access"].every((f) => facts.includes(f)), `the device view says its facts (${facts.join(", ")})`);
   ok(same(facts.slice(0, 4), ["Name", "Location", "Model", "Card"]), `Location is the fact after Name, Card after Model (${facts.slice(0, 4).join(", ")})`);
@@ -1383,6 +1425,7 @@ async function main() {
 
   // 10. An engine that goes away: its routes are drawn unknown, its crosspoints not usable.
   cc.close();
+  C.child.stoppedByTest = true;
   C.child.kill("SIGINT");
   const gone = await until(
     "C's column lost",
@@ -1752,7 +1795,17 @@ async function virtualCard(browser) {
     browser.evaluate(`Boolean(document.querySelector('#device select[data-edit="port-count"][data-dir="out"]')) && Boolean(document.querySelector('#device select[data-edit="port-count"][data-dir="in"]'))`),
   );
   await setField('#device select[data-edit="port-count"][data-dir="out"]', "4");
-  ok(await until("G has 4 outputs", () => portsOf(cg.snapshot()).outputs.length === 4), "4 outputs set in the device view (AddPort)");
+  ok(
+    await until("G has 4 outputs", async () => {
+      if (portsOf(cg.snapshot()).outputs.length === 4) return true;
+      // The select is drawn from the card's facts, which the page may have before it has read
+      // the engine's ports; an edit made in between is refused and said, and is made again.
+      const said = await browser.evaluate(`document.getElementById('status').textContent`);
+      if (said.includes("has not been read yet")) await setField('#device select[data-edit="port-count"][data-dir="out"]', "4");
+      return false;
+    }),
+    "4 outputs set in the device view (AddPort)",
+  );
   await until("the outputs drawn", () => browser.evaluate(`document.querySelector('#device select[data-edit="port-count"][data-dir="out"]')?.value === '4'`));
   await setField('#device select[data-edit="port-count"][data-dir="in"]', "4");
   ok(await until("G has 4 in, 4 out", () => counts(cg) === "4 in, 4 out"), `4 inputs too (${counts(cg)})`);
@@ -1948,7 +2001,10 @@ async function mockupScene(browser) {
   // The steps before stop their engines: the scene's are the only ones on loopback, and their
   // streams' SAP goes with them.
   const before = started.filter((c) => c !== browser.child && c.exitCode === null);
-  for (const c of before) c.kill("SIGINT");
+  for (const c of before) {
+    c.stoppedByTest = true;
+    c.kill("SIGINT");
+  }
   await until("the earlier engines stopped", () => before.every((c) => c.exitCode !== null || c.signalCode !== null), 20000);
   const web = await freePort();
   const allow = ["--allow-page", `http://127.0.0.1:${web}`];
@@ -2229,7 +2285,9 @@ try {
       // the page is gone too
     }
   }
+  for (const g of gone) console.log(`--- ${g}`);
 } finally {
+  for (const c of started) c.stoppedByTest = true;
   for (const c of started) if (c.exitCode === null) c.kill("SIGINT");
   await sleep(1500);
   for (const c of started) if (c.exitCode === null) c.kill("SIGKILL");
