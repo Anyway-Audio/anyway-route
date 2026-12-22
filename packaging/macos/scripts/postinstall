@@ -9,25 +9,28 @@
 # audio.anyway.route.plist, output in ~/Library/Logs/anyway-route. With nobody
 # signed in (a remote install) it says so, and the user runs
 # /usr/local/share/anyway-route/start-agent.sh once. With the Anyway Card in the package, it
-# first restarts Core Audio, which loads it (the sound stops for a moment).
+# first restarts Core Audio, which loads it (the sound stops for a moment), and checks that the
+# driver Core Audio runs is the new one (restart-core-audio.sh; a line asks for a restart of
+# the Mac when it is not). Errors here never fail the install: the files are in place.
 # docs/packaging/macos.md.
 
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
+share=/usr/local/share/anyway-route
 # The Anyway Card: Core Audio loads a driver only when it starts.
 if [ -f "$here/with-driver" ]; then
-  /usr/bin/killall coreaudiod 2>/dev/null ||
-    echo "anyway-route: Core Audio was not restarted; the Anyway Card appears after: sudo killall coreaudiod (or a restart)"
+  /bin/sh "$share/restart-core-audio.sh" loaded ||
+    echo "anyway-route: Core Audio was not restarted: restart the Mac to finish the install."
 fi
 user=$(stat -f %Su /dev/console 2>/dev/null || true)
 case "$user" in
   "" | root | loginwindow | _mbsetupuser)
-    echo "anyway-route: nobody is signed in at the screen; run /usr/local/share/anyway-route/start-agent.sh as the user who runs it"
+    echo "anyway-route: nobody is signed in at the screen; run $share/start-agent.sh as the user who runs it"
     exit 0
     ;;
 esac
 uid=$(id -u "$user") || exit 0
 # As that user, in that user's launchd domain.
-launchctl asuser "$uid" sudo -H -u "$user" /bin/sh /usr/local/share/anyway-route/start-agent.sh || \
-  echo "anyway-route: the agent was not started; run /usr/local/share/anyway-route/start-agent.sh as $user"
+launchctl asuser "$uid" sudo -H -u "$user" /bin/sh "$share/start-agent.sh" ||
+  echo "anyway-route: the agent was not started; run $share/start-agent.sh as $user"
 exit 0

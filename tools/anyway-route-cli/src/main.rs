@@ -40,6 +40,8 @@ mod dnssd;
 #[cfg(target_os = "linux")]
 mod firewall;
 mod interface;
+#[cfg(target_os = "macos")]
+mod log_cap;
 mod metrics;
 mod nmos;
 mod page;
@@ -85,6 +87,12 @@ enum Command {
     Run(Box<Run>),
     /// Lists the output and input devices
     Devices,
+    /// Says which Anyway Card driver Core Audio runs now (its version, as the driver gives it)
+    /// and whether it is the one this program is built for. Exit status 0: it is; 1: it is
+    /// another; 2: it could not be read (not installed, or Core Audio did not answer within
+    /// 3 s). The package's installer runs it after it restarts Core Audio.
+    #[cfg(target_os = "macos")]
+    CardVersion,
     /// Prints the link a phone pairs with, and its QR code, for the Anyway app to scan: the
     /// engine's name and the addresses its AES70 listener is reached at (the routing page shows
     /// the same code)
@@ -320,6 +328,12 @@ struct Run {
     /// --discovery)
     #[arg(long)]
     no_announce: bool,
+    /// When a port the engine cannot go without (its AES70 port, or the web or WebSocket port
+    /// asked for) is in use by another program, wait for it, saying so once, rather than end.
+    /// For a supervisor that starts the program again whenever it ends (launchd's agent has it):
+    /// another user's Anyway Route on the same Mac then does not make it start again in a loop
+    #[arg(long)]
+    wait_for_ports: bool,
     /// How streams are looked for. `all`: SAP announcements, and RAVENNA sessions over multicast
     /// DNS. `sap`: SAP announcements only, and nothing on multicast DNS at all (UDP 5353 is
     /// never opened): no RAVENNA sessions found, no sends listed the RAVENNA way, no DNS-SD
@@ -991,6 +1005,39 @@ fn with_pairing(
         svg.as_bytes(),
     ));
     Some((Box::leak(all.into_boxed_slice()), link))
+}
+
+/// `anyway-route card-version`: the driver's version, read on a thread of its own so that a
+/// Core Audio that does not answer (restarting) cannot hold the installer up.
+#[cfg(target_os = "macos")]
+fn card_version() -> ExitCode {
+    use anyway_route::mac_card::{driver, Driver, LAYOUT};
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("anyway-card-version".into())
+        .spawn(move || {
+            let _ = tx.send(driver());
+        });
+    match rx.recv_timeout(Duration::from_secs(3)) {
+        Ok(Driver::Serves(words)) => {
+            println!(
+                "Anyway Card driver: {words}: the one this program is built for (layout {LAYOUT})"
+            );
+            ExitCode::SUCCESS
+        }
+        Ok(Driver::Other(words)) => {
+            println!("Anyway Card driver: {words}: not the one this program is built for (layout {LAYOUT}): {}", anyway_route::mac_card::driver_advice(&words));
+            ExitCode::from(1)
+        }
+        Ok(Driver::Unread(why)) => {
+            println!("Anyway Card driver: not read: {why}");
+            ExitCode::from(2)
+        }
+        Err(_) => {
+            println!("Anyway Card driver: not read: Core Audio did not answer within 3 s");
+            ExitCode::from(2)
+        }
+    }
 }
 
 fn devices() -> ExitCode {
@@ -2217,6 +2264,71 @@ fn lock_node_id(r: &nmos::Running) -> String {
         .to_string()
 }
 
+/// The first and the longest wait between two looks at a port the engine needs that another
+/// program holds.
+const PORT_WAIT: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(30));
+
+/// The ports on `address` the engine cannot go without: its AES70 port, and the web and
+/// WebSocket ports when they were asked for (one not asked for that is taken is done without,
+/// as `bind_and_report` does).
+fn needed_ports(run: &Run, address: Ipv4Addr) -> Vec<SocketAddr> {
+    let mut ports = vec![SocketAddr::from((address, run.port))];
+    ports.extend(
+        run.web_port()
+            .filter(|_| !run.web_is_default())
+            .map(|p| SocketAddr::from((address, p))),
+    );
+    ports.extend(run.ws_port.map(|p| SocketAddr::from((address, p))));
+    ports
+}
+
+/// The first of `ports` that another program holds now (a bind says it is in use). Port 0
+/// is never held.
+fn taken_port(ports: &[SocketAddr]) -> Option<SocketAddr> {
+    ports.iter().copied().filter(|a| a.port() != 0).find(|a| {
+        matches!(std::net::TcpListener::bind(a), Err(e) if e.kind() == std::io::ErrorKind::AddrInUse)
+    })
+}
+
+/// The wait after `wait`: twice it, to the longest.
+fn next_port_wait(wait: Duration) -> Duration {
+    (wait * 2).min(PORT_WAIT.1)
+}
+
+/// Waits while another program holds a port the engine needs (another Anyway Route, of another
+/// user of this Mac, say), rather than ending: under launchd an engine that ended would be
+/// started again every 2 s, its start written to the log each time. Said once when the port is
+/// taken and once when it is free; looked at again after 1 s, then after waits doubling to
+/// 30 s. False when a stop is asked meanwhile.
+fn wait_for_ports(ports: &[SocketAddr], stop: &AtomicBool, err: &mut dyn std::io::Write) -> bool {
+    let mut wait = PORT_WAIT.0;
+    let mut said = None;
+    while let Some(at) = taken_port(ports) {
+        if said != Some(at) {
+            let _ = writeln!(
+                err,
+                "port {} of {} is in use by another program (another Anyway Route, perhaps of another user of this Mac): waiting for it, and looking again every {} s at most",
+                at.port(),
+                at.ip(),
+                PORT_WAIT.1.as_secs()
+            );
+            said = Some(at);
+        }
+        let until = std::time::Instant::now() + wait;
+        while std::time::Instant::now() < until {
+            if stop.load(Ordering::SeqCst) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        wait = next_port_wait(wait);
+    }
+    if let Some(at) = said {
+        let _ = writeln!(err, "port {} of {} is free: starting", at.port(), at.ip());
+    }
+    true
+}
+
 /// One engine's run on `address`, until a stop is asked or the named interface's address
 /// changes.
 fn session(
@@ -2225,6 +2337,17 @@ fn session(
     address: Ipv4Addr,
     carried: Option<Patch>,
 ) -> Result<Ended, String> {
+    // Only when asked (--wait-for-ports, as launchd's agent is): else a taken port ends the
+    // program, as it always has.
+    if run.wait_for_ports
+        && !wait_for_ports(
+            &needed_ports(run, address),
+            &program.stop,
+            &mut std::io::stderr(),
+        )
+    {
+        return Ok(Ended::Stopped);
+    }
     let listed = program.interfaces();
     let local: Vec<Ipv4Addr> = listed.iter().map(|(_, a)| *a).collect();
     // The engine's interface's name, for the firewall's zone.
@@ -2675,6 +2798,13 @@ fn session(
     })
 }
 
+/// `run`, with the output file capped on macOS (log_cap).
+fn run_capped(r: Run) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    log_cap::watch();
+    run(r)
+}
+
 /// The program started with no command: `run` with every option at its default.
 fn default_command() -> Command {
     Cli::try_parse_from(["anyway-route", "run"])
@@ -2689,7 +2819,9 @@ fn main() -> ExitCode {
     match command {
         Command::Devices => devices(),
         Command::Pair(p) => pair_command(&p),
-        Command::Run(r) => match run(*r) {
+        #[cfg(target_os = "macos")]
+        Command::CardVersion => card_version(),
+        Command::Run(r) => match run_capped(*r) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("anyway-route: {e}");
@@ -2702,6 +2834,61 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_port_in_use_is_seen_and_a_free_one_is_not() {
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = held.local_addr().unwrap();
+        assert_eq!(taken_port(&[at]), Some(at));
+        drop(held);
+        assert_eq!(taken_port(&[at]), None);
+        assert_eq!(
+            taken_port(&[SocketAddr::from((Ipv4Addr::LOCALHOST, 0))]),
+            None
+        );
+    }
+
+    #[test]
+    fn the_wait_for_a_port_doubles_from_one_second_to_thirty() {
+        let mut wait = PORT_WAIT.0;
+        let mut waits = vec![wait.as_secs()];
+        for _ in 0..6 {
+            wait = next_port_wait(wait);
+            waits.push(wait.as_secs());
+        }
+        assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30]);
+    }
+
+    #[test]
+    fn a_held_port_is_waited_for_said_once_and_the_engine_starts_when_it_is_free() {
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = held.local_addr().unwrap();
+        let freer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(2_500));
+            drop(held);
+        });
+        let stop = AtomicBool::new(false);
+        let mut said = Vec::new();
+        let started = std::time::Instant::now();
+        assert!(wait_for_ports(&[at], &stop, &mut said));
+        assert!(started.elapsed() >= Duration::from_millis(2_500));
+        freer.join().unwrap();
+        let said = String::from_utf8(said).unwrap();
+        let lines: Vec<&str> = said.lines().collect();
+        assert_eq!(lines.len(), 2, "said once taken, once free: {said}");
+        assert!(lines[0].contains("in use by another program"), "{said}");
+        assert!(lines[1].contains("is free"), "{said}");
+    }
+
+    #[test]
+    fn a_stop_ends_the_wait_for_a_port() {
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = held.local_addr().unwrap();
+        let stop = AtomicBool::new(true);
+        let mut said = Vec::new();
+        assert!(!wait_for_ports(&[at], &stop, &mut said));
+        drop(held);
+    }
 
     #[test]
     fn sends_are_listed_only_when_announcing_and_on_one_address() {

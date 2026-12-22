@@ -1,0 +1,178 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
+
+# Tests restart-core-audio.sh without touching the system: a copy of it whose commands
+# (launchctl, pgrep, kill, killall, sleep, anyway-route) are stand-ins in a folder of the test's
+# own, which play a Core Audio whose driver helper is restarted, survives, or survives until it
+# is killed. Never run as root, and nothing outside that folder is written.
+#   sh packaging/macos/test-restart-core-audio.sh
+
+set -eu
+[ "$(id -u)" != 0 ] || { echo "not as root: this test needs no privilege" >&2; exit 1; }
+here=$(cd "$(dirname "$0")" && pwd)
+base=$(mktemp -d)
+trap 'rm -rf "$base"' EXIT
+failures=0
+
+# A world for one case: $1 the case's name. The stand-ins read and write files in $w/state:
+#   helpers           the helper process IDs pgrep finds now
+#   after-kickstart   what helpers becomes after a kickstart (absent: unchanged)
+#   after-kill        what helpers becomes after kill -9 of a helper (absent: unchanged)
+#   kickstart-fails   launchctl kickstart fails
+#   loads             the driver Core Audio runs is this program's once the helpers are new
+#   calls             every call, one a line
+world() {
+  w="$base/$1"
+  mkdir -p "$w/bin" "$w/state"
+  : >"$w/state/calls"
+  cat >"$w/bin/launchctl" <<EOF
+#!/bin/sh
+echo "launchctl \$*" >>"$w/state/calls"
+[ ! -f "$w/state/kickstart-fails" ] || exit 1
+[ ! -f "$w/state/after-kickstart" ] || cp "$w/state/after-kickstart" "$w/state/helpers"
+EOF
+  cat >"$w/bin/pgrep" <<EOF
+#!/bin/sh
+[ -s "$w/state/helpers" ] || exit 1
+cat "$w/state/helpers"
+EOF
+  cat >"$w/bin/kill" <<EOF
+#!/bin/sh
+echo "kill \$*" >>"$w/state/calls"
+[ ! -f "$w/state/after-kill" ] || cp "$w/state/after-kill" "$w/state/helpers"
+EOF
+  cat >"$w/bin/killall" <<EOF
+#!/bin/sh
+echo "killall \$*" >>"$w/state/calls"
+EOF
+  cat >"$w/bin/sleep" <<EOF
+#!/bin/sh
+EOF
+  cat >"$w/bin/anyway-route" <<EOF
+#!/bin/sh
+echo "anyway-route \$*" >>"$w/state/calls"
+if [ -f "$w/state/loads" ]; then
+  echo "Anyway Card driver: 0.1.0 layout 3-3: the one this program is built for (layout 3)"
+  exit 0
+fi
+echo "Anyway Card driver: 0.1.0 layout 2-2: not the one this program is built for (layout 3)"
+exit 1
+EOF
+  chmod 0755 "$w/bin/"*
+  # The script, its commands pointed at the stand-ins; every absolute command it runs must
+  # be one of them, or the case stops before it runs.
+  sed -e "s|/bin/launchctl|$w/bin/launchctl|g" -e "s|/usr/bin/pgrep|$w/bin/pgrep|g" \
+    -e "s|/bin/kill |$w/bin/kill |g" -e "s|/usr/bin/killall|$w/bin/killall|g" \
+    -e "s|/bin/sleep|$w/bin/sleep|g" -e "s|^program=/usr/local/bin/anyway-route$|program=$w/bin/anyway-route|" \
+    "$here/restart-core-audio.sh" >"$w/script.sh"
+  left=$(sed -e "s|$w/bin/||g" "$w/script.sh" | grep -n -E '(^|[^A-Za-z0-9_./-])/(usr/)?s?bin/' | grep -v -E '/bin/sh|^[0-9]+:#' || true)
+  if [ -n "$left" ]; then
+    echo "FAIL $1: commands not stood in for: $left"
+    exit 1
+  fi
+}
+
+run() {
+  out=$(sh "$w/script.sh" "$1" 2>&1) && status=0 || status=$?
+}
+
+check() {
+  # $1 case, $2 what, then the test
+  name=$1 what=$2
+  shift 2
+  if "$@"; then
+    echo "ok   $name: $what"
+  else
+    echo "FAIL $name: $what"
+    echo "     output: $out"
+    echo "     calls: $(tr '\n' ';' <"$w/state/calls")"
+    failures=$((failures + 1))
+  fi
+}
+
+has() { printf '%s\n' "$out" | grep -q -- "$1"; }
+called() { grep -q -- "$1" "$w/state/calls"; }
+not_called() { ! grep -q -- "$1" "$w/state/calls"; }
+is() { [ "$1" = "$2" ]; }
+
+# 1. An upgrade: the helper is started again with the new driver.
+world restarted
+echo 501 >"$w/state/helpers"
+echo 777 >"$w/state/after-kickstart"
+: >"$w/state/loads"
+run loaded
+check restarted "exits 0" is "$status" 0
+check restarted "Core Audio restarted with kickstart -k" called "launchctl kickstart -k system/com.apple.audio.coreaudiod"
+check restarted "the driver's version read" called "anyway-route card-version"
+check restarted "says it is loaded" has "Core Audio restarted. Anyway Card driver: 0.1.0 layout 3-3"
+check restarted "nothing killed" not_called "kill"
+
+# 2. The old helper survives the restart, and goes with SIGKILL.
+world survives
+echo 501 >"$w/state/helpers"
+: >"$w/state/after-kill"
+: >"$w/state/loads"
+run loaded
+check survives "exits 0" is "$status" 0
+check survives "the old helper killed once" is "$(grep -c '^kill -9 501$' "$w/state/calls")" 1
+check survives "and Core Audio" called "killall -9 coreaudiod"
+check survives "then loaded" has "Core Audio restarted."
+check survives "no restart asked" is "$(printf '%s' "$out" | grep -c 'restart the Mac')" 0
+
+# 3. Nothing helps: the install finishes and asks for a restart.
+world stuck
+echo 501 >"$w/state/helpers"
+run loaded
+check stuck "exits 0" is "$status" 0
+check stuck "asks for a restart of the Mac" has "restart the Mac to finish the install"
+check stuck "killed once only" is "$(grep -c '^kill -9' "$w/state/calls")" 1
+check stuck "the version is not read while the old helper runs" is "$(grep -c '^anyway-route card-version' "$w/state/calls")" 0
+
+# 4. A new helper, but a driver of another layout (the old one still on disk, say).
+world other-layout
+echo 501 >"$w/state/helpers"
+echo 777 >"$w/state/after-kickstart"
+run loaded
+check other-layout "asks for a restart of the Mac" has "restart the Mac to finish the install"
+check other-layout "bounded: 20 looks a try, two tries" is "$(grep -c '^anyway-route card-version' "$w/state/calls")" 40
+
+# 5. A first install: no helper before.
+world first
+echo 777 >"$w/state/after-kickstart"
+: >"$w/state/loads"
+run loaded
+check first "loaded" has "Core Audio restarted."
+check first "nothing killed" not_called "kill"
+
+# 6. Core Audio cannot be restarted.
+world refused
+: >"$w/state/kickstart-fails"
+run loaded
+check refused "exits 0" is "$status" 0
+check refused "asks for a restart of the Mac" has "restart the Mac to finish the install"
+
+# 7. An uninstall: the helper goes.
+world gone
+echo 501 >"$w/state/helpers"
+: >"$w/state/after-kickstart"
+run gone
+check gone "says the card is no longer listed" has "no longer listed"
+check gone "the version is not asked" not_called "anyway-route"
+
+# 8. An uninstall whose helper survives everything.
+world gone-stuck
+echo 501 >"$w/state/helpers"
+run gone
+check gone-stuck "asks for a restart of the Mac" has "restart the Mac to finish the uninstall"
+
+# 9. A word it does not know.
+world usage
+run sideways
+check usage "refused with status 2" is "$status" 2
+
+if [ "$failures" -ne 0 ]; then
+  echo "$failures failed"
+  exit 1
+fi
+echo "all passed"

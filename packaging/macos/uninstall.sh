@@ -27,13 +27,20 @@ for home in /Users/*; do
   rm -f "$plist"
   echo "removed the agent of $user"
 done
-rm -f /usr/local/bin/anyway-route
-rm -rf /usr/local/share/anyway-route /usr/local/share/doc/anyway-route
 driver=/Library/Audio/Plug-Ins/HAL/Anyway.driver
 if [ -d "$driver" ] && [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$driver/Contents/Info.plist" 2>/dev/null)" = audio.anyway.card ]; then
   rm -rf "$driver"
-  /usr/bin/killall coreaudiod 2>/dev/null || echo "Core Audio was not restarted: the Anyway Card stays listed until: sudo killall coreaudiod"
   echo "removed the Anyway Card ($driver)"
+  # Core Audio restarted and checked (before the script is removed with the rest).
+  restart=/usr/local/share/anyway-route/restart-core-audio.sh
+  if [ -f "$restart" ]; then
+    /bin/sh "$restart" gone || echo "Core Audio was not restarted: restart the Mac to finish the uninstall."
+  else
+    /bin/launchctl kickstart -k system/com.apple.audio.coreaudiod >/dev/null 2>&1 ||
+      echo "Core Audio was not restarted: restart the Mac to finish the uninstall."
+  fi
 fi
+rm -f /usr/local/bin/anyway-route
+rm -rf /usr/local/share/anyway-route /usr/local/share/doc/anyway-route
 pkgutil --forget audio.anyway.route.pkg >/dev/null 2>&1 || true
 echo "Removed Anyway Route. Kept: each user's patch, in ~/Library/Application Support/Anyway Route."

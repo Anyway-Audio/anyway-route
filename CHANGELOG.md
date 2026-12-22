@@ -9,6 +9,22 @@ listed at its end.
 
 ## Unreleased
 
+### Breaking (macOS): the Anyway Card's memory goes to the engine of the user at the screen
+
+- Built on the Anyway Card's layout 3 (Anyway Stream, released together with it): the card's
+  memory goes only to programs of the user at the Mac's screen. An engine of another user (a
+  background session of fast user switching, say) runs on without the card, says so once, and
+  takes the card when its user is back at the screen; an engine whose user leaves the screen
+  lets go of it at once. A driver of another layout is said with what to do: update Anyway
+  Route (a newer driver) or reinstall it (an older one).
+- The package's agent runs `run --wait-for-ports`: a port another program holds (another
+  user's Anyway Route) is waited for, not a reason to end and be started again every 2 s.
+- On macOS the program rotates its output file (`~/Library/Logs/anyway-route/output.log`) at
+  5 MiB, keeping one older copy.
+- The package restarts Core Audio with `launchctl kickstart -k` and checks, for about 10 s,
+  that the driver Core Audio runs is the new one (`anyway-route card-version`, new); when it
+  is not, the install finishes and asks for a restart of the Mac. The uninstall does the same.
+
 ### Changed: the routing page draws the approved screens, from the shared core
 
 - The routing page's matrix, clicks, channel states, grouping, folds, trace, tree, location

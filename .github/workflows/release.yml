@@ -126,7 +126,9 @@ jobs:
   # from the Stream release whose card bridge this program is built on, so the driver and the
   # program share one shared-memory layout. The commit is pinned in
   # packaging/macos/anyway-stream.pin: its tag must be the bridge's version in Cargo.lock and
-  # must still name that commit. Built on a runner of its own, which reads no secret, so nothing
+  # must still name that commit. A draft may pin a commit of Anyway Stream instead ("git
+  # <commit>"), the one Cargo.toml's [patch.crates-io] takes the card's crates from (Cargo.lock
+  # must say so); a tag is never built on one. Built on a runner of its own, which reads no secret, so nothing
   # the build runs is near the signing identity; the build job signs it (ad-hoc here).
   mac-driver:
     name: Anyway Card driver
@@ -140,17 +142,41 @@ jobs:
         with:
           toolchain: stable
       - name: Build Anyway.driver at the pinned commit
+        env:
+          EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
           bridge=$(awk '/^name = "anyway-card-bridge"$/ { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)
+          # The source lines of the card's own crates (what the bridge builds on).
+          card_source() { awk -v n="$1" '$0 == "name = \"" n "\"" { getline; getline; print; exit }' Cargo.lock; }
+          card=$(card_source anyway-card) layout=$(card_source anyway-card-layout)
           set -- $(grep -v '^#' packaging/macos/anyway-stream.pin)
           tag=$1 commit=$2
           [ -n "$bridge" ] || { echo "::error::anyway-card-bridge is not in Cargo.lock"; exit 1; }
-          [ "$tag" = "v$bridge" ] || { echo "::error::packaging/macos/anyway-stream.pin names $tag, Cargo.lock's anyway-card-bridge is $bridge"; exit 1; }
           src="$RUNNER_TEMP/anyway-stream"
           git init --quiet "$src"
-          git -C "$src" fetch --quiet --depth 1 https://github.com/Anyway-Audio/anyway-stream "refs/tags/${tag}:refs/tags/${tag}"
-          [ "$(git -C "$src" rev-parse "${tag}^{commit}")" = "$commit" ] || { echo "::error::Anyway Stream's $tag no longer names $commit"; exit 1; }
+          if [ "$tag" = git ]; then
+            # A draft's pin (Cargo.toml's [patch.crates-io]): the card's crates come from this
+            # commit of Anyway Stream, not a release. Never for a release: a tag is built on an
+            # Anyway Stream release only.
+            [ "$EVENT" != push ] || { echo "::error::packaging/macos/anyway-stream.pin names a commit of Anyway Stream, not a release: a release is built on a release"; exit 1; }
+            want="source = \"git+https://github.com/Anyway-Audio/anyway-stream?rev=$commit#$commit\""
+            [ "$card" = "$want" ] || { echo "::error::packaging/macos/anyway-stream.pin names commit $commit, Cargo.lock's anyway-card is $card"; exit 1; }
+            [ "$layout" = "$want" ] || { echo "::error::packaging/macos/anyway-stream.pin names commit $commit, Cargo.lock's anyway-card-layout is $layout"; exit 1; }
+            git -C "$src" fetch --quiet --depth 1 https://github.com/Anyway-Audio/anyway-stream "$commit"
+            [ "$(git -C "$src" rev-parse FETCH_HEAD)" = "$commit" ] || { echo "::error::Anyway Stream has no commit $commit"; exit 1; }
+          else
+            [ "$tag" = "v$bridge" ] || { echo "::error::packaging/macos/anyway-stream.pin names $tag, Cargo.lock's anyway-card-bridge is $bridge"; exit 1; }
+            # With a release pinned, the card's crates are the releases the bridge names too.
+            for s in "$card" "$layout"; do
+              case "$s" in
+                'source = "registry+https://github.com/rust-lang/crates.io-index"') ;;
+                *) echo "::error::packaging/macos/anyway-stream.pin names the release $tag, but Cargo.lock takes the card's crates from elsewhere: $s"; exit 1 ;;
+              esac
+            done
+            git -C "$src" fetch --quiet --depth 1 https://github.com/Anyway-Audio/anyway-stream "refs/tags/${tag}:refs/tags/${tag}"
+            [ "$(git -C "$src" rev-parse "${tag}^{commit}")" = "$commit" ] || { echo "::error::Anyway Stream's $tag no longer names $commit"; exit 1; }
+          fi
           git -C "$src" checkout --quiet "$commit"
           # Stream's build.sh runs a plain cargo build in macos-driver (a workspace of its own,
           # with its own Cargo.lock): check first that its lock is complete, and after that the
@@ -961,11 +987,11 @@ jobs:
           codesign --verify --strict "$driver"
           # A package with the card runs the engine on it (build-pkg.sh with DRIVER).
           args=$(plutil -extract ProgramArguments json -o - /usr/local/share/anyway-route/launchd/audio.anyway.route.plist)
-          [ "$args" = '["PROGRAM_PATH","run","--card","virtual"]' ] || { echo "::error::the agent's template runs $args"; exit 1; }
+          [ "$args" = '["PROGRAM_PATH","run","--card","virtual","--wait-for-ports"]' ] || { echo "::error::the agent's template runs $args"; exit 1; }
           plist="$HOME/Library/LaunchAgents/audio.anyway.route.plist"
           if [ -f "$plist" ]; then
             grep -q '<string>/usr/local/bin/anyway-route</string>' "$plist"
-            [ "$(plutil -extract ProgramArguments json -o - "$plist")" = '["\/usr\/local\/bin\/anyway-route","run","--card","virtual"]' ] ||
+            [ "$(plutil -extract ProgramArguments json -o - "$plist")" = '["\/usr\/local\/bin\/anyway-route","run","--card","virtual","--wait-for-ports"]' ] ||
               { echo "::error::the agent does not run --card virtual"; exit 1; }
             launchctl print "gui/$(id -u)/audio.anyway.route" | head -n 20 || true
           else

@@ -16,3 +16,14 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 panic = "abort"
+
+# DRAFT ONLY: replaced by an Anyway Stream release before this is merged (and then removed, with
+# packaging/macos/anyway-stream.pin set back to that release's tag). The Anyway Card's crates
+# from Anyway Stream's branch fix/card-access, whose card memory goes to the console user's
+# engine only (layout 3). The card bridge stays the crates.io release 0.1.0-beta.7: its code at
+# this commit is the same as that release's, so only the crates it builds on move, and
+# anyway-stream stays the release. The pin's commit is this one (release.yml checks the two
+# agree); cargo-deny refuses a git source until then.
+[patch.crates-io]
+anyway-card = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "a693c2f4263c3393a7a8d28fb7efae18bed87964" }
+anyway-card-layout = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "a693c2f4263c3393a7a8d28fb7efae18bed87964" }

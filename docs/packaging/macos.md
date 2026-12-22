@@ -30,9 +30,15 @@ builds on a runner of its own, which reads no secret; the build job then signs t
 the Developer ID Application certificate. The package's preinstall
 removes the driver in place (whatever build it was: one installed by hand with Stream's
 `install.sh`, say) and a legacy `Paradiso.driver`; its postinstall restarts Core Audio
-(`killall coreaudiod`: every program's sound stops for a moment) so that the new driver is
-loaded. `uninstall.sh` removes the driver when its bundle id is `audio.anyway.card` and
-restarts Core Audio. That id is also the one of a driver installed by hand from Anyway Stream
+(`launchctl kickstart -k system/com.apple.audio.coreaudiod`: every program's sound stops for
+a moment) so that the new driver is loaded, and checks it was, for about 10 s
+(`restart-core-audio.sh`): the driver helpers from before are gone, and
+`anyway-route card-version` says the driver Core Audio runs is the one this program is built
+for. When an old helper survives, it is ended with SIGKILL, and Core Audio too, once; when that
+fails as well, the install finishes and asks for a restart of the Mac. `uninstall.sh` removes
+the driver when its bundle id is `audio.anyway.card` and restarts Core Audio the same way,
+until no helper of the card is left. `sh packaging/macos/test-restart-core-audio.sh` tests
+that script with stand-ins, touching nothing. That id is also the one of a driver installed by hand from Anyway Stream
 (its `install.sh`): uninstalling Anyway Route removes that driver too, as installing it
 replaced it. `build-pkg.sh` without `DRIVER` makes a package
 that carries no driver and touches none.
@@ -41,7 +47,17 @@ Its postinstall sets up and starts the launchd agent for the user signed in at t
 the same agent `scripts/install.sh` makes (`~/Library/LaunchAgents/audio.anyway.route.plist`,
 output in `~/Library/Logs/anyway-route/output.log`), but running `/usr/local/bin/anyway-route`.
 It replaces an agent made by `scripts/install.sh` (same label; it says so); that program, in
-`~/.local/bin`, is left where it was. Another user of the Mac runs `/usr/local/share/anyway-route/start-agent.sh` once. Remove it
+`~/.local/bin`, is left where it was. Another user of the Mac runs `/usr/local/share/anyway-route/start-agent.sh` once.
+
+**Several users.** The Anyway Card's memory goes only to the engine of the user at the Mac's
+screen (from the card's layout 3). Another user's engine (a background session of fast user
+switching, say) runs on without the card: it says once that another user is at the Mac's
+screen, asks again after 1 s, then after waits doubling to 30 s, and at once when its user is
+back at the screen. An engine whose user leaves the screen lets go of the card at once and waits
+the same way. An engine whose AES70 port (or a web or WebSocket port asked for) is held by
+another engine waits for it the same way, rather than ending and being started again by
+launchd. On macOS the program rotates its output file (`output.log`) itself at 5 MiB, keeping
+one older copy (`output.log.1`). Remove it
 all with `sudo sh /usr/local/share/anyway-route/uninstall.sh` (each user's patch, in
 `~/Library/Application Support/Anyway Route`, is kept).
 

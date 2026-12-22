@@ -6,7 +6,7 @@
 #   /usr/local/bin/anyway-route
 #   /usr/local/share/anyway-route/launchd/audio.anyway.route.plist  (dist/launchd; with
 #                                       DRIVER it runs `anyway-route run --card virtual`)
-#   /usr/local/share/anyway-route/start-agent.sh, uninstall.sh
+#   /usr/local/share/anyway-route/start-agent.sh, uninstall.sh, restart-core-audio.sh
 #   /usr/local/share/doc/anyway-route/  LICENSE, README.md, CHANGELOG.md, COMMERCIAL.md,
 #                                       TRADEMARKS.md, THIRD-PARTY-NOTICES.txt
 #   /Library/Audio/Plug-Ins/HAL/Anyway.driver  (with DRIVER: the Anyway Card, the system's
@@ -33,7 +33,7 @@ root=$(mktemp -d)
 install -d "$root/usr/local/bin" "$root/usr/local/share/anyway-route/launchd" "$root/usr/local/share/doc/anyway-route"
 install -m 0755 "$bin" "$root/usr/local/bin/anyway-route"
 install -m 0644 "$repo/dist/launchd/audio.anyway.route.plist" "$root/usr/local/share/anyway-route/launchd/"
-install -m 0755 "$here/start-agent.sh" "$here/uninstall.sh" "$root/usr/local/share/anyway-route/"
+install -m 0755 "$here/start-agent.sh" "$here/uninstall.sh" "$here/restart-core-audio.sh" "$root/usr/local/share/anyway-route/"
 for f in LICENSE README.md CHANGELOG.md COMMERCIAL.md TRADEMARKS.md THIRD-PARTY-NOTICES.txt; do
   install -m 0644 "$docdir/$f" "$root/usr/local/share/doc/anyway-route/"
 done
@@ -63,7 +63,7 @@ if [ -n "$driver" ]; then
   mv -f "$template.new" "$template"
   chmod 0644 "$template"
   args=$(plutil -extract ProgramArguments json -o - "$template")
-  [ "$args" = '["PROGRAM_PATH","run","--card","virtual"]' ] ||
+  [ "$args" = '["PROGRAM_PATH","run","--card","virtual","--wait-for-ports"]' ] ||
     { echo "the agent's template runs $args, not run --card virtual" >&2; exit 1; }
   # Installed where it is, never "relocated" to a copy of the bundle found elsewhere.
   # And always: a driver of the same version number already there (one built by hand, of

@@ -97,3 +97,45 @@ fn run_with_web_on_a_taken_port_says_every_address_it_cannot_listen_on() {
     let want = format!("cannot listen on 127.0.0.1:{port}, 127.0.0.1:{web} and 127.0.0.1:{ws}");
     assert!(err.contains(&want), "{err}");
 }
+
+#[test]
+fn run_waiting_for_ports_does_not_end_on_a_taken_port_and_says_so_once() {
+    let dir = std::env::temp_dir().join(format!("anyway-route-run-wait-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let patch = dir.join("patch.toml");
+    let taken = bind_dynamic();
+    let port = taken.local_addr().unwrap().port();
+
+    let child = Command::new(env!("CARGO_BIN_EXE_anyway-route"))
+        .args([
+            "run",
+            "--interface",
+            "127.0.0.1",
+            "--no-announce",
+            "--discovery",
+            "sap",
+            "--wait-for-ports",
+            "--port",
+        ])
+        .arg(port.to_string())
+        .arg("--patch")
+        .arg(&patch)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("the program runs");
+    let mut child = child;
+    // Three looks at least (1 s, then 2 s): still running, said once.
+    std::thread::sleep(std::time::Duration::from_millis(3_500));
+    let running = child.try_wait().unwrap().is_none();
+    let _ = child.kill();
+    let out = child.wait_with_output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    drop(taken);
+
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(running, "the program ended: {err}");
+    assert_eq!(err.matches("in use by another program").count(), 1, "{err}");
+    assert!(!err.contains("cannot listen on"), "{err}");
+}
