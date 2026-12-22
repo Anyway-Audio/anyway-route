@@ -88,6 +88,9 @@ pub struct Step {
     pub channel_kind: Option<ChannelKind>,
     pub words: String,
     pub reason: String,
+    /// A receive's stream, not arriving: when it was last heard (ms since 1970; see
+    /// [`super::status::Status`]).
+    pub heard_ms: Option<u64>,
     pub mark: Mark,
     /// A receive's lost and late packets over the last read, while there is one.
     pub lost: Option<u64>,
@@ -305,6 +308,7 @@ pub(super) fn receive_step(
         Some(s) => {
             step.words = s.words.clone();
             step.reason = s.reason.clone();
+            step.heard_ms = s.heard_ms;
             step.mark = Mark::of(s.kind);
         }
         None => {

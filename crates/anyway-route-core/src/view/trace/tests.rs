@@ -349,3 +349,26 @@ fn a_receive_step_carries_its_last_counts_and_the_clock() {
     assert_eq!((t.lines[0][2].lost, t.lines[0][2].late), (Some(3), Some(2)));
     assert_eq!(t.lines[0][3].lost, None);
 }
+
+/// A receive with no sound arriving says when it was last heard as its own field (ms since
+/// 1970), for the screen to say in local time.
+#[test]
+fn a_receive_last_heard_carries_the_time_not_words_of_it() {
+    let (_, mut ds) = send_turned_off_receive_without_sound();
+    ds[1].states[0].last_heard_unix_ms = 1_797_625_169_000;
+    let m = crate::view::matrix::matrix(&ds, &crate::view::matrix::MatrixOptions::default());
+    let t = trace(
+        &m,
+        &ds,
+        &TraceFrom::Receive {
+            device: "c".into(),
+            output: 1,
+        },
+    );
+    let receive = t.lines[0]
+        .iter()
+        .find(|s| s.kind == StepKind::Receive)
+        .unwrap();
+    assert!(!receive.reason.contains("last heard"), "{}", receive.reason);
+    assert_eq!(receive.heard_ms, Some(1_797_625_169_000));
+}

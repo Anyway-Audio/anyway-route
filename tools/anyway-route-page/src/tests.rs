@@ -228,3 +228,12 @@ fn a_value_of_the_wrong_shape_is_left_out_never_the_whole_peer() {
     // One snapshot of a list that is no object is left out; the others are read.
     assert_eq!(peer::devices(r#"[1,{"id":"b"}]"#).unwrap().len(), 1);
 }
+
+#[test]
+fn a_time_last_heard_comes_as_a_number_for_the_page_to_say() {
+    let st = parse(&route::status_of_json(
+        r#"{"name":"S","reachable":true,"state":{"fine":1,"flags":0,"lastHeard":1797620369000}}"#,
+    ));
+    assert_eq!(st["reason"], "the stream is not seen on the network");
+    assert_eq!(st["heardMs"], 1_797_620_369_000u64);
+}

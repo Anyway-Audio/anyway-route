@@ -202,7 +202,15 @@ fn playing_only_while_the_engine_says_it_receives() {
         .contains("not seen on the network"));
     let mut heard = playing("Stage", 1);
     heard.states[0].last_heard_unix_ms = 1_797_625_169_000;
-    assert!(status_of_sub(&heard).reason.contains("last heard"));
+    // The time it was last heard is its own field: each screen says it in its own local time.
+    let st = status_of_sub(&heard);
+    assert!(!st.reason.contains("last heard"), "{}", st.reason);
+    assert_eq!(st.heard_ms, Some(1_797_625_169_000));
+    assert_eq!(
+        status_of_sub(&playing("Stage", 1)).heard_ms,
+        None,
+        "never heard"
+    );
     assert!(status_of_sub(&playing("Stage", 6))
         .reason
         .contains("no sound device"));
@@ -257,6 +265,7 @@ fn a_turned_off_subscription_is_off_or_unknown() {
         kind: StatusKind::Off,
         words: "Off".into(),
         reason: "turned off".into(),
+        heard_ms: None,
     };
     assert_eq!(sub_status(&d, &s), off);
     let mut lost = d.clone();
@@ -271,13 +280,10 @@ fn a_turned_off_subscription_is_off_or_unknown() {
 }
 
 #[test]
-fn a_send_s_state_and_a_time_heard_are_said_as_the_page_says_them() {
+fn a_send_s_state_is_said_as_the_page_says_it() {
     assert_eq!(send_text(1), "sending");
     assert_eq!(send_text(11), "another device announces its name");
     assert_eq!(send_text(42), "state 42");
-    assert_eq!(format_heard(0), "never");
-    // 2026-12-21 12:34:56 UTC
-    assert_eq!(format_heard(1_797_856_496_000), "12:34:56");
 }
 
 #[test]

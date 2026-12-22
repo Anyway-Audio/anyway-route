@@ -1261,17 +1261,21 @@ export function windowRises(reads) {
 }
 
 /**
- * What a player says, from one of its subscriptions (or none): `{kind, words, reason}`, the
- * core's (view::status). The time a stream was last heard is the page's, in local time.
+ * A state from the core (`{kind, words, reason, heardMs}`) as the page says it: when a stream
+ * not arriving was last heard, in this computer's time, after the reason.
  */
+function heardSaid({ kind, words, reason, heardMs }) {
+  return { kind, words, reason: heardMs ? `${reason}; last heard ${formatHeard(heardMs)}` : reason };
+}
+
+/** What a player says, from one of its subscriptions (or none): `{kind, words, reason}`, the core's (view::status). */
 export function playerStatus(sub, reachable) {
-  const state = sub && sub.state ? { ...sub.state, lastHeard: 0 } : null;
   const out = JSON.parse(
-    core.statusOf(JSON.stringify({ name: sub ? sub.name : "", none: !sub, reachable: Boolean(reachable), state, status: sub ? sub.status : null, rise: sub ? sub.rise : null })),
+    core.statusOf(
+      JSON.stringify({ name: sub ? sub.name : "", none: !sub, reachable: Boolean(reachable), state: sub ? sub.state : null, status: sub ? sub.status : null, rise: sub ? sub.rise : null }),
+    ),
   );
-  const s = sub && sub.state;
-  if (reachable && s && s.fine === 1 && s.lastHeard > 0) out.reason += `; last heard ${formatHeard(s.lastHeard)}`;
-  return out;
+  return heardSaid(out);
 }
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -1408,7 +1412,7 @@ export function buildView(peers, { eventCutoffs = {}, knownLeaders = new Set(), 
         })),
       };
     });
-  const routes = new Map(Object.entries(m.routes).map(([row, cols]) => [row, new Map(Object.entries(cols))]));
+  const routes = new Map(Object.entries(m.routes).map(([row, cols]) => [row, new Map(Object.entries(cols).map(([col, st]) => [col, heardSaid(st)]))]));
   // The Dante device each clock identity is, for the clocks list.
   const danteClocks = new Map();
   for (const f of foundDevices(list, engines)) if (f.dante && f.clock && f.name) danteClocks.set(f.clock, f.name);

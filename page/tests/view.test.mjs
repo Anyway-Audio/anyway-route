@@ -50,6 +50,7 @@ import {
   nameProblem,
   parseAdaptation,
   playerStatus,
+  formatHeard,
   refusalText,
   portsOf,
   subscriptionsOf,
@@ -1767,4 +1768,30 @@ test("the drawn rows and the summary come from the core", () => {
   const keys = rows.filter((r) => r.type === "channel").map((r) => r.key);
   const cols = JSON.parse(v.core.columns("[]")).map((c) => c.key);
   assert.deepEqual(JSON.parse(v.core.summary(JSON.stringify(keys), JSON.stringify(cols))), { on: true, problem: true }); // fine 1: no sound arriving
+});
+
+test("a stream last heard is said in this computer's time, on the matrix and in a player's state", () => {
+  const was = process.env.TZ;
+  process.env.TZ = "America/New_York";
+  try {
+    // 2026-12-19 18:59:29 UTC: 1:59:29 PM in New York.
+    const at = 1797620369000;
+    const local = formatHeard(at);
+    assert.match(local, /01:59:29/);
+    const a = engine("ws://192.0.2.11:8080/", "Console", {
+      endpoints: [sub(2, "Stagebox A")],
+      states: [{ id: 2, fine: 1, flags: 0, name: "Stagebox A", identity: "", lastHeard: at, delay: 0 }],
+    });
+    const routes = [...buildView([a]).routes.values()].flatMap((m) => [...m.values()]);
+    assert.ok(routes.length > 0);
+    for (const r of routes) {
+      assert.equal(r.reason, `the stream is not seen on the network; last heard ${local}`);
+      assert.deepEqual(Object.keys(r).sort(), ["kind", "reason", "words"]);
+    }
+    const st = playerStatus({ name: "Stagebox A", state: { fine: 1, flags: 0, lastHeard: at }, status: null, rise: null }, true);
+    assert.equal(st.reason, `the stream is not seen on the network; last heard ${local}`);
+  } finally {
+    if (was === undefined) delete process.env.TZ;
+    else process.env.TZ = was;
+  }
 });

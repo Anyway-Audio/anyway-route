@@ -212,12 +212,16 @@ impl StatusKind {
     }
 }
 
-/// A channel's state: its kind, its words, and why.
+/// A channel's state: its kind, its words, and why. `heard_ms`: when a stream not arriving was
+/// last heard (ms since 1970), for each screen to say in its own local time after the reason
+/// ("; last heard 7:00:12 PM"); the words never hold a time.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Status {
     pub kind: StatusKind,
     pub words: String,
     pub reason: String,
+    pub heard_ms: Option<u64>,
 }
 
 fn status(kind: StatusKind, words: &str, reason: impl Into<String>) -> Status {
@@ -225,6 +229,7 @@ fn status(kind: StatusKind, words: &str, reason: impl Into<String>) -> Status {
         kind,
         words: words.to_string(),
         reason: reason.into(),
+        heard_ms: None,
     }
 }
 
@@ -274,15 +279,6 @@ fn endpoint_words(state: OcaMediaStreamEndpointState) -> &'static str {
     }
 }
 
-/// A time in ms since 1970 as the time of day, `HH:MM:SS` (UTC), or "never".
-pub fn format_heard(ms: u64) -> String {
-    if ms == 0 {
-        return "never".to_string();
-    }
-    let s = (ms / 1000) % 86_400;
-    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
-}
-
 fn plural(n: u64, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
@@ -324,6 +320,7 @@ fn dropout_status(name: &str, rise: &Rise) -> Status {
         kind: StatusKind::Dropouts,
         words: format!("Playing with dropouts · {total} in {}", last_span(m.ms)),
         reason: format!("{name}: {}", parts.join(", ")),
+        heard_ms: None,
     }
 }
 
@@ -356,13 +353,14 @@ pub fn status_of(
         if s.fine == 0 {
             return status(Silent, "Silent", "its subscription is turned off");
         }
-        let mut reason = fine_words(s.fine)
+        let reason = fine_words(s.fine)
             .map(str::to_string)
             .unwrap_or_else(|| format!("state {}", s.fine));
+        let mut out = status(NoSound, "No sound arriving", reason);
         if s.fine == 1 && s.last_heard_unix_ms > 0 {
-            reason += &format!("; last heard {}", format_heard(s.last_heard_unix_ms));
+            out.heard_ms = Some(s.last_heard_unix_ms);
         }
-        return status(NoSound, "No sound arriving", reason);
+        return out;
     }
     if let Some(st) = endpoint {
         return match st.state {
