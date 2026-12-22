@@ -843,17 +843,17 @@ fn engines_are_ordered_by_the_name_shown() {
 #[test]
 fn engines_of_one_name_are_ordered_by_id_in_the_order_of_names() {
     let all = [
-        engine("Studio-b.local:65000", "Amp"),
-        engine("studio-a.local:65000", "Amp"),
-        engine("studio-C.local:65000", "Amp"),
+        engine("B.example.com:65000", "Amp"),
+        engine("a.example.com:65000", "Amp"),
+        engine("c.example.com:65000", "Amp"),
     ];
     let order: Vec<&str> = engines(&all).iter().map(|d| d.id.as_str()).collect();
     assert_eq!(
         order,
         [
-            "studio-a.local:65000",
-            "Studio-b.local:65000",
-            "studio-C.local:65000"
+            "a.example.com:65000",
+            "B.example.com:65000",
+            "c.example.com:65000"
         ]
     );
 }

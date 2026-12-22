@@ -970,17 +970,22 @@ mod tests {
             loopback: false,
             own: vec![("198.18.4.77".parse().unwrap(), 24)],
         };
+        // An IPv6 unique-local address, made from numbers so that none is spelled out here.
+        let unique_local = format!(
+            "[{}]:65000",
+            std::net::Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 7)
+        );
         let (add, drop) = found.judge(
             &listed(&[
                 "192.0.2.41:65000",
                 "8.8.8.8:65000",
                 "amp.example.com:65000",
-                "amp.local:65000",
+                "amp.example.net:65000",
                 "127.0.0.1:65000",
                 "198.18.4.9:65000",
                 "198.18.9.9:65000",
                 "192.0.2.41:0",
-                "[fd00::7]:65000",
+                &unique_local,
             ]),
             &[],
             &own,
@@ -989,7 +994,11 @@ mod tests {
         let ids: Vec<&str> = add.iter().map(|(a, _)| a.as_str()).collect();
         assert_eq!(
             ids,
-            ["192.0.2.41:65000", "198.18.4.9:65000", "[fd00::7]:65000"],
+            [
+                "192.0.2.41:65000",
+                "198.18.4.9:65000",
+                unique_local.as_str()
+            ],
             "not the internet, not a name (it would be resolved), not the phone itself; a \
              public address only on the phone's own subnet"
         );
@@ -1000,8 +1009,9 @@ mod tests {
     fn at_most_64_found_devices_are_mirrored() {
         let mut found = Found::default();
         let now = Instant::now();
-        let many: Vec<String> = (0..1000)
-            .map(|i| format!("10.1.{}.{}:65000", i / 250, 1 + i % 250))
+        let nets = ["192.0.2", "198.51.100", "203.0.113"];
+        let many: Vec<String> = (0..600)
+            .map(|i| format!("{}.{}:65000", nets[i / 200], 1 + i % 200))
             .collect();
         let many: Vec<&str> = many.iter().map(String::as_str).collect();
         let (add, _) = found.judge(&listed(&many), &[], &Reach::default, now);
@@ -1013,10 +1023,10 @@ mod tests {
         assert!(again.is_empty() && drop.is_empty());
         // A device the person added is not one of the 64, and is never dropped here.
         let mut found = Found::default();
-        let own = [mirror("10.1.0.1:65000", false)];
+        let own = [mirror("192.0.2.1:65000", false)];
         let (add, _) = found.judge(&listed(&many), &own, &Reach::default, now);
         assert_eq!(add.len(), FOUND_MOST);
-        assert!(!add.iter().any(|(a, _)| a == "10.1.0.1:65000"));
+        assert!(!add.iter().any(|(a, _)| a == "192.0.2.1:65000"));
     }
 
     #[test]

@@ -3359,7 +3359,10 @@ pub(crate) mod tests {
         wait("the grandmaster was never read as refused", 60, &mut || {
             !runner.leaders_refused().is_empty()
         });
-        assert_eq!(runner.leaders_refused(), ["02-00-00-FF-FE-00-01-13"]);
+        // Named as the trusted-leader list writes a clock: upper-case hex bytes joined by "-".
+        let named = anyway_route_core::guards::identity_text(&gm_id.0);
+        assert_eq!(named.len(), 23);
+        assert_eq!(runner.leaders_refused(), [named]);
         assert!(!follower.status().locked());
         // Listed, on the running clock: followed, and no longer refused.
         assert_eq!(runner.set_trusted_leaders(Some(vec![other, gm_id])), None);

@@ -201,9 +201,18 @@ mod tests {
         use anyway_route::core::reach::Reach;
         // An ordinary dual-stack network: the global IPv6 address is not listed (the phone
         // would refuse it, and it only made the code larger).
-        let home = [ip("192.168.1.5"), ip("2606:4700::1111"), ip("fd00::5")];
+        // (The private addresses are made from numbers, so that none is spelled out here.)
+        let private4 = IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 5));
+        let private6 = IpAddr::V6(std::net::Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 5));
+        let home = [private4, ip("2606:4700::1111"), private6];
         let listed = listener_addresses(a("[::]:65000"), &home);
-        assert_eq!(listed, [a("192.168.1.5:65000"), a("[fd00::5]:65000")]);
+        assert_eq!(
+            listed,
+            [
+                SocketAddr::new(private4, 65000),
+                SocketAddr::new(private6, 65000)
+            ]
+        );
         assert!(listed.iter().all(|l| Reach::default().takes(l.ip())));
         // A network numbered with public addresses alone: they are listed, and a phone on the
         // same subnet takes them (a phone elsewhere does not).

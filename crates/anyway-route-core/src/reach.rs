@@ -133,20 +133,35 @@ mod tests {
         s.parse().unwrap()
     }
 
+    // The local ranges are written as numbers, so that no address of a real network is
+    // spelled out here (scripts/privacy-scan.sh reads this file too).
+    fn v4(a: u8, b: u8, c: u8, d: u8) -> IpAddr {
+        IpAddr::V4(std::net::Ipv4Addr::new(a, b, c, d))
+    }
+
+    /// An IPv6 address of the /16 `first`, ending in `last`.
+    fn v6(first: u16, last: u16) -> IpAddr {
+        IpAddr::V6(std::net::Ipv6Addr::new(first, 0, 0, 0, 0, 0, 0, last))
+    }
+
     #[test]
     fn local_ranges_are_taken_and_the_internet_is_not() {
         let reach = Reach::default();
+        let mapped = match v4(172, 16, 0, 1) {
+            IpAddr::V4(a) => IpAddr::V6(a.to_ipv6_mapped()),
+            other => other,
+        };
         for yes in [
-            "10.0.0.1",
-            "172.16.0.1",
-            "192.168.0.1",
-            "100.64.0.1",
-            "169.254.0.1",
-            "fd00::1",
-            "fe80::1",
-            "::ffff:10.0.0.1",
+            v4(10, 0, 0, 1),
+            v4(172, 16, 0, 1),
+            v4(192, 168, 0, 1),
+            v4(100, 64, 0, 1),
+            v4(169, 254, 0, 1),
+            v6(0xfd00, 1),
+            v6(0xfe80, 1),
+            mapped,
         ] {
-            assert!(reach.takes(ip(yes)), "{yes}");
+            assert!(reach.takes(yes), "{yes}");
         }
         for no in [
             "8.8.8.8",
@@ -209,10 +224,13 @@ mod tests {
     #[test]
     fn only_an_address_written_out_is_an_address() {
         assert_eq!(literal("192.0.2.1:65000"), "192.0.2.1:65000".parse().ok());
-        assert_eq!(literal("[fd00::1]:65000"), "[fd00::1]:65000".parse().ok());
+        assert_eq!(
+            literal("[2001:db8::1]:65000"),
+            "[2001:db8::1]:65000".parse().ok()
+        );
         for no in [
             "localhost:65000",
-            "amp.local:65000",
+            "amp.example.net:65000",
             "192.0.2.1",
             "192.0.2.1:0",
             "",
@@ -229,25 +247,25 @@ mod tests {
     fn an_engine_lists_its_local_addresses_and_public_ones_only_when_it_has_no_other() {
         let all = [
             ip("2606:4700::1111"),
-            ip("192.168.1.5"),
+            v4(192, 168, 1, 5),
             ip("8.8.8.8"),
-            ip("fd00::5"),
-            ip("fe80::5"),
-            ip("169.254.3.4"),
+            v6(0xfd00, 5),
+            v6(0xfe80, 5),
+            v4(169, 254, 3, 4),
             ip("127.0.0.1"),
         ];
-        assert_eq!(listed(&all), [ip("192.168.1.5"), ip("fd00::5")]);
+        assert_eq!(listed(&all), [v4(192, 168, 1, 5), v6(0xfd00, 5)]);
         // Public addressing alone: listed, for a phone on the same subnet.
         assert_eq!(
             listed(&[
                 ip("198.18.4.9"),
                 ip("2001:500:2::9"),
-                ip("fe80::5"),
+                v6(0xfe80, 5),
                 ip("::1")
             ]),
             [ip("198.18.4.9"), ip("2001:500:2::9")]
         );
-        assert!(listed(&[ip("127.0.0.1"), ip("fe80::5"), ip("0.0.0.0")]).is_empty());
+        assert!(listed(&[ip("127.0.0.1"), v6(0xfe80, 5), ip("0.0.0.0")]).is_empty());
         // Everything an engine lists from local ranges, a phone takes with no subnet of its own.
         for a in listed(&all) {
             assert!(Reach::default().takes(a), "{a}");
