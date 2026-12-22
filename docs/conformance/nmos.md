@@ -8,14 +8,14 @@ Self-assessed: no outside body has tested or certified it. Clause numbers and st
 
 ## The claim
 
-- **As delivered:** Anyway Route implements AMWA IS-04 v1.3, IS-05 v1.1 and v1.2, BCP-002, BCP-003-01, IS-10, with these departures: the 2 in force below, and 9 open requirements, and no list here of all the standard asks.
+- **As delivered:** Anyway Route implements AMWA IS-04 v1.3, IS-05 v1.1 and v1.2, BCP-002, BCP-003-01, IS-10, with these departures: the 2 in force below, and 12 open requirements, and no list here of all the standard asks.
 - **Under strict:** no claim: this product does not read the setting yet.
-- **Answers, as delivered:** 49 in all: 9 No, 1 Not verified, 4 Partial, 31 Yes, 4 information only.
+- **Answers, as delivered:** 51 in all: 10 No, 1 Not verified, 6 Partial, 30 Yes, 4 information only.
 - **Evidence, as delivered:** 23 distinct pieces (tests, CI steps, records). The most requirements that rest on one alone: 2; over 8 would leave them open.
 - **Checked for:** 0.1.0-beta.3 and the changes on main since
 - **Covers:** `anyway-route run --nmos`, the engine as an NMOS node. NMOS is off without that flag.
 - **Not built:** TLS (BCP-003-01) and authorization (IS-10). The registry groups them with the rest, so the line above names them; nothing of either is here.
-- **Tool:** we have run AMWA's `nmos-testing` on one machine with no network, on 2026-12-22. No test failed in IS-04-01, IS-04-03 and IS-05-01; 4 did in IS-05-02: a Receiver given an address and no file (5-RTP-d), and a Sender sent to a unicast address (5-RTP-e). That is not JT-NM testing, and not a certificate.
+- **Tool:** we have run AMWA's `nmos-testing` on one machine with no network, on 2026-12-22, with `--nmos-allow-origin '*'`: the tool calls as a web page does, and with the delivered setting it is refused and cannot start. No test failed in IS-04-01, IS-04-03 and IS-05-01; 4 did in IS-05-02: a Receiver given an address and no file (5-RTP-d), and a Sender sent to a unicast address (5-RTP-e). That is not JT-NM testing, and not a certificate.
 - **Tried against:** the open-source `nmos-cpp` registry and a script acting as the controller. No commercial controller or registry has been tried, no second machine, and no send timed by PTP while NMOS ran.
 
 ## Departures, shortfalls and choices
@@ -31,7 +31,7 @@ Not deliberate: not built yet, and no setting changes them.
 
 ## Open requirements
 
-- Requirements that bind as delivered and are not answered yes on evidence: 4-API-d (no), 4-DM-b (partial), 4-RO-h (not verified), 5-API-d (no), 5-BE-b (no), 5-RTP-a (partial), 5-RTP-f (partial), 3-01-a (no), 10-a (no).
+- Requirements that bind as delivered and are not answered yes on evidence: 4-API-d (no), 4-API-f (no), 4-DM-b (partial), 4-DM-e (partial), 4-RO-h (not verified), 5-API-d (no), 5-BE-b (no), 5-BE-d (partial), 5-RTP-a (partial), 5-RTP-f (partial), 3-01-a (no), 10-a (no).
 
 ## Identification
 
@@ -53,6 +53,7 @@ Not deliberate: not built yet, and no setting changes them.
 | 4-API-b | What is served fits that version's schemas | shall | Yes | - | test `every_resource_meets_the_is04_v1_3_schemas_in_every_shape`; hardware: no hardware: AMWA nmos-testing, IS-04-01 (`docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware`) |  |
 | 4-API-c | Paths with and without a trailing slash; errors as JSON | shall | Yes | - | hardware: no hardware: AMWA nmos-testing, IS-04-01 (`docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware`); test `the_node_api_is_served_on_loopback_under_the_listeners_rules` |  |
 | 4-API-d | CORS headers on every answer | shall | No | - | test `a_head_is_read_under_the_host_origin_and_size_rules` | Only for the pages listed with `--nmos-allow-origin`: any other page's request is refused (403), so that no web page can change the engine. With `'*'` every answer has them |
+| 4-API-f | `OPTIONS` is answered where the API says so | shall | No | - | test `a_head_is_read_under_the_host_origin_and_size_rules`; hardware: no hardware: AMWA nmos-testing, IS-04-01 (`docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware`) | As 4-API-d: answered, but not to a page that is not listed, which gets 403. The tool's run, which had every page listed, passes |
 | 4-API-e | The old way to connect, `/target` | may | No | - |  | Answers 501, as v1.3 allows |
 
 ### IS-04 Data Model Resources
@@ -63,7 +64,7 @@ Not deliberate: not built yet, and no setting changes them.
 | 4-DM-b | A Source, a Flow and a Sender for each stream sent, with their parents | shall | Partial | - | test `an_engine_is_one_node_one_device_a_sender_per_send_and_a_receiver_per_output_pair`; test `a_send_to_a_unicast_address_is_neither_described_nor_routed_over_is05` | Not for a send to a unicast address, nor for one that is neither L16 nor L24: NMOS shows nothing of those |
 | 4-DM-c | A Receiver's and a Sender's subscription follows what is really set, however it was changed | shall | Yes | - | test `master_enable_false_disables_and_a_change_from_elsewhere_clears_the_sender_id`; test `a_sender_is_enabled_disabled_and_sent_to_another_group_that_can_be_sent_to` |  |
 | 4-DM-d | A resource's version goes up when it changes, and not otherwise | shall | Yes | - | test `versions_stay_while_unchanged_and_rise_when_a_resource_changes`; hardware: no hardware: two engines and the nmos-cpp registry in one network namespace (`docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware`) | Within 250 ms of a change made on the page or over AES70 |
-| 4-DM-e | `manifest_href` gives the Sender's description | should | Yes | - | hardware: no hardware: AMWA nmos-testing, IS-04-01 (`docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware`); hardware: no hardware: two engines and the nmos-cpp registry in one network namespace (`docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware`) | 404 while it is not sending |
+| 4-DM-e | `manifest_href` leads to the Sender's description over HTTP | shall | Partial | - | hardware: no hardware: AMWA nmos-testing, IS-04-01 (`docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware`); hardware: no hardware: two engines and the nmos-cpp registry in one network namespace (`docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware`) | While it is sending. Otherwise 404, which v1.3 allows for a Sender that is not active; but one that is active and still waits for its clock or its network answers 404 too |
 | 4-DM-f | The network interface each stream uses | should | Yes | - | test `a_receiver_is_bound_to_each_interface_and_a_sender_to_the_first` |  |
 | 4-DM-g | Clocks | information | - | - |  | **`clk0`, PTP while a grandmaster is known; `clk1`, the engine's own** |
 
@@ -86,6 +87,7 @@ Not deliberate: not built yet, and no setting changes them.
 |---|---|---|---|---|---|---|
 | 4-PP-a | It advertises itself by multicast DNS, with its protocol, version and authorization | shall | Yes | - | test `with_no_registry_the_node_advertises_itself_and_withdraws_once_registered`; hardware: no hardware: AMWA nmos-testing, IS-04-03 (`docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware`) |  |
 | 4-PP-b | A counter for each kind of resource goes up when one changes | shall | Yes | - | test `a_refresh_registers_only_what_changed_and_moves_the_peer_to_peer_counters` |  |
+| 4-PP-d | A counter goes from 255 to 0 | shall | Yes | - | test `a_peer_to_peer_counter_goes_from_255_to_0` |  |
 | 4-PP-c | The counters are withdrawn once it is registered | shall | Yes | - | test `with_no_registry_the_node_advertises_itself_and_withdraws_once_registered`; hardware: no hardware: AMWA nmos-testing, IS-04-01 (`docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware`) |  |
 
 ### IS-05 APIs The Connection API, v1.1 and v1.2
@@ -105,7 +107,7 @@ Not deliberate: not built yet, and no setting changes them.
 | 5-BE-a | Staged, then active: at once, after a wait, or at a time | shall | Yes | - | test `a_scheduled_activation_is_applied_when_it_comes_due`; test `an_activation_is_one_edit_and_one_history_line`; hardware: no hardware: AMWA nmos-testing, IS-05-01 (`docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware`) | Times are the system clock's, in TAI, and not the engine's PTP time |
 | 5-BE-b | An activation is applied again even when nothing in it is new | shall | No | - | test `an_activation_is_one_edit_and_one_history_line` | It is answered 200 and the version goes up, but a stream already set so is left as it is: no new join, no restart |
 | 5-BE-c | An activation raises the version in IS-04 | shall | Yes | - | hardware: no hardware: AMWA nmos-testing, IS-05-02 (`docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware`) |  |
-| 5-BE-d | `/active` shows what is really set, also when it was changed another way | shall | Yes | - | test `a_change_from_elsewhere_leaves_what_a_controller_staged`; test `master_enable_false_disables_and_a_change_from_elsewhere_clears_the_sender_id` |  |
+| 5-BE-d | `/active` shows what is really set, also when it was changed another way | shall | Partial | - | test `a_change_from_elsewhere_leaves_what_a_controller_staged`; test `master_enable_false_disables_and_a_change_from_elsewhere_clears_the_sender_id` | But for a Sender's `source_port`: its destination port is shown there, which is not the port it sends from |
 | 5-BE-e | `/active` does not show whether packets arrive | shall | Yes | - | test `a_receiver_activated_with_an_sdp_is_a_subscription_to_that_stream_on_its_outputs` | It is made from the patch, never from what is received |
 | 5-BE-f | An immediate activation of a Sender | information | - | - |  | **answered once the send has opened again, 0.5 s at most** |
 
@@ -113,7 +115,7 @@ Not deliberate: not built yet, and no setting changes them.
 
 | Statement | Feature | Level | As delivered | Under strict | Evidence | Departures and notes |
 |---|---|---|---|---|---|---|
-| 5-RTP-a | Every one of the core parameters is supported | shall | Partial | - | test `a_receivers_transport_params_are_written_into_its_sdp_and_read_back`; test `a_sender_is_enabled_disabled_and_sent_to_another_group_that_can_be_sent_to`; hardware: no hardware: AMWA nmos-testing, IS-05-01 (`docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware`) | A Sender's `source_port` is taken and shown, and not used: the system picks the port. Its `rtp_enabled` can only be true |
+| 5-RTP-a | Every one of the core parameters is supported | shall | Partial | - | test `a_receivers_transport_params_are_written_into_its_sdp_and_read_back`; test `a_sender_is_enabled_disabled_and_sent_to_another_group_that_can_be_sent_to`; hardware: no hardware: AMWA nmos-testing, IS-05-01 (`docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware`) | A Sender's `source_port` is taken and not used: the system picks the port. Its `rtp_enabled` can only be true |
 | 5-RTP-b | Where a file and parameters differ, the parameters win | shall | Yes | - | test `a_receivers_transport_params_are_written_into_its_sdp_and_read_back`; test `an_sdp_rewritten_keeps_all_but_its_addresses` | Not with a file of two streams, which is refused (400) |
 | 5-RTP-c | The media format comes from the file | should | Yes | - | test `a_receiver_activated_with_an_sdp_is_a_subscription_to_that_stream_on_its_outputs`; hardware: no hardware: two engines and the nmos-cpp registry in one network namespace (`docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware`) |  |
 | 5-RTP-d | Parameters without a file | may | Partial | - | test `a_receiver_given_a_sender_id_and_no_sdp_takes_the_senders_file_from_the_registry`; test `a_receiver_with_no_file_given_and_none_found_is_500_and_says_where_it_looked` | Only where the file can be found in the registry or by SAP or RAVENNA. Otherwise 500: no format is guessed |
@@ -128,7 +130,7 @@ Not deliberate: not built yet, and no setting changes them.
 |---|---|---|---|---|---|---|
 | 2-01-a | Natural groups by the `grouphint` tag | shall | Yes | - | test `bcp_002_tags_name_the_product_and_group_each_resource`; hardware: no hardware: AMWA nmos-testing, IS-04-01 (`docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware`) |  |
 | 2-02-a | One manufacturer, product and instance on the Node and on the Device, and a function on the Device | shall | Yes | - | test `bcp_002_tags_name_the_product_and_group_each_resource`; hardware: no hardware: AMWA nmos-testing, IS-04-01 (`docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware`) |  |
-| 2-02-b | The three together are unique among Nodes | shall | Yes | - | test `ids_are_the_device_cores_and_survive_restarts_renames_and_format_changes` | The instance is the Node ID |
+| 2-02-b | The three together are unique among Nodes | shall | Yes | - | test `ids_are_the_device_cores_and_survive_restarts_renames_and_format_changes` | The instance is the Node ID, so a copy of the `device-id` file on another computer breaks it, as 4-DM-a says |
 
 ### BCP-003-01, IS-10 Security
 

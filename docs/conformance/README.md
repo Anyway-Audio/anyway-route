@@ -12,7 +12,7 @@ Self-assessed, for 0.1.0-beta.3 and the changes on main since. A standard withou
 | AES67-2023 (PTP on the IEEE 1588-2019 basis) | no claim | no claim | none yet |
 | SMPTE ST 2110-10:2022 | no claim | no claim | none yet |
 | AES70-1, AES70-2 and AES70-3, 2024 editions | no claim | no claim | none yet |
-| AMWA IS-04 v1.3, IS-05 v1.1 and v1.2, BCP-002, BCP-003-01, IS-10 | implements, with 2 departures and 9 open requirements | no claim | [nmos.md](nmos.md) |
+| AMWA IS-04 v1.3, IS-05 v1.1 and v1.2, BCP-002, BCP-003-01, IS-10 | implements, with 2 departures and 12 open requirements | no claim | [nmos.md](nmos.md) |
 | RFC 6762, RFC 6763 | no claim | no claim | none yet |
 | RFC 2974 | no claim | no claim | none yet |
 | AES70-2018 | no claim | no claim | none yet |

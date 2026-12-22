@@ -15,7 +15,7 @@ form = "the pages of IS-04 v1.3, IS-05 v1.1 and v1.2 and BCP-002 that bind a nod
 scope = [
   "**Covers:** `anyway-route run --nmos`, the engine as an NMOS node. NMOS is off without that flag.",
   "**Not built:** TLS (BCP-003-01) and authorization (IS-10). The registry groups them with the rest, so the line above names them; nothing of either is here.",
-  "**Tool:** we have run AMWA's `nmos-testing` on one machine with no network, on 2026-12-22. No test failed in IS-04-01, IS-04-03 and IS-05-01; 4 did in IS-05-02: a Receiver given an address and no file (5-RTP-d), and a Sender sent to a unicast address (5-RTP-e). That is not JT-NM testing, and not a certificate.",
+  "**Tool:** we have run AMWA's `nmos-testing` on one machine with no network, on 2026-12-22, with `--nmos-allow-origin '*'`: the tool calls as a web page does, and with the delivered setting it is refused and cannot start. No test failed in IS-04-01, IS-04-03 and IS-05-01; 4 did in IS-05-02: a Receiver given an address and no file (5-RTP-d), and a Sender sent to a unicast address (5-RTP-e). That is not JT-NM testing, and not a certificate.",
   "**Tried against:** the open-source `nmos-cpp` registry and a script acting as the controller. No commercial controller or registry has been tried, no second machine, and no send timed by PTP while NMOS ran.",
 ]
 
@@ -83,6 +83,17 @@ evidence = ["test:a_head_is_read_under_the_host_origin_and_size_rules"]
 note = "Only for the pages listed with `--nmos-allow-origin`: any other page's request is refused (403), so that no web page can change the engine. With `'*'` every answer has them"
 
 [[section.statement]]
+id = "4-API-f"
+level = "shall"
+feature = "`OPTIONS` is answered where the API says so"
+answer = "no"
+evidence = [
+  "test:a_head_is_read_under_the_host_origin_and_size_rules",
+  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-04-01",
+]
+note = "As 4-API-d: answered, but not to a page that is not listed, which gets 403. The tool's run, which had every page listed, passes"
+
+[[section.statement]]
 id = "4-API-e"
 level = "may"
 feature = "The old way to connect, `/target`"
@@ -135,14 +146,14 @@ note = "Within 250 ms of a change made on the page or over AES70"
 
 [[section.statement]]
 id = "4-DM-e"
-level = "should"
-feature = "`manifest_href` gives the Sender's description"
-answer = "yes"
+level = "shall"
+feature = "`manifest_href` leads to the Sender's description over HTTP"
+answer = "partial"
 evidence = [
   "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-04-01",
   "hardware:docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware no hardware: two engines and the nmos-cpp registry in one network namespace",
 ]
-note = "404 while it is not sending"
+note = "While it is sending. Otherwise 404, which v1.3 allows for a Sender that is not active; but one that is active and still waits for its clock or its network answers 404 too"
 
 [[section.statement]]
 id = "4-DM-f"
@@ -259,6 +270,13 @@ answer = "yes"
 evidence = ["test:a_refresh_registers_only_what_changed_and_moves_the_peer_to_peer_counters"]
 
 [[section.statement]]
+id = "4-PP-d"
+level = "shall"
+feature = "A counter goes from 255 to 0"
+answer = "yes"
+evidence = ["test:a_peer_to_peer_counter_goes_from_255_to_0"]
+
+[[section.statement]]
 id = "4-PP-c"
 level = "shall"
 feature = "The counters are withdrawn once it is registered"
@@ -353,11 +371,12 @@ evidence = ["hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing
 id = "5-BE-d"
 level = "shall"
 feature = "`/active` shows what is really set, also when it was changed another way"
-answer = "yes"
+answer = "partial"
 evidence = [
   "test:a_change_from_elsewhere_leaves_what_a_controller_staged",
   "test:master_enable_false_disables_and_a_change_from_elsewhere_clears_the_sender_id",
 ]
+note = "But for a Sender's `source_port`: its destination port is shown there, which is not the port it sends from"
 
 [[section.statement]]
 id = "5-BE-e"
@@ -387,7 +406,7 @@ evidence = [
   "test:a_sender_is_enabled_disabled_and_sent_to_another_group_that_can_be_sent_to",
   "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-05-01",
 ]
-note = "A Sender's `source_port` is taken and shown, and not used: the system picks the port. Its `rtp_enabled` can only be true"
+note = "A Sender's `source_port` is taken and not used: the system picks the port. Its `rtp_enabled` can only be true"
 
 [[section.statement]]
 id = "5-RTP-b"
@@ -481,7 +500,7 @@ level = "shall"
 feature = "The three together are unique among Nodes"
 answer = "yes"
 evidence = ["test:ids_are_the_device_cores_and_survive_restarts_renames_and_format_changes"]
-note = "The instance is the Node ID"
+note = "The instance is the Node ID, so a copy of the `device-id` file on another computer breaks it, as 4-DM-a says"
 
 [[section]]
 clause = "BCP-003-01, IS-10"
