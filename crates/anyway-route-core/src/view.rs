@@ -361,6 +361,8 @@ pub struct Adapted {
 /// receiver's nor a send's.
 pub fn read_adaptation(bytes: &[u8]) -> Option<Adapted> {
     let text = std::str::from_utf8(bytes).ok()?;
+    // A byte order mark before it is no part of the text (as TextDecoder reads it).
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let lines: Vec<&str> = text
         .split('\n')
         .map(|l| l.strip_suffix('\r').unwrap_or(l))

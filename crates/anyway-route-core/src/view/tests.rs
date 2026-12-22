@@ -987,3 +987,10 @@ fn a_send_on_an_input_gone_is_named_by_its_channel() {
     );
     assert_eq!(missing_inputs_of(&d, &map[..1], 0), None);
 }
+
+/// A leading byte order mark is no part of adaptation data's text (TextDecoder dropped it).
+#[test]
+fn adaptation_data_after_a_byte_order_mark_is_read() {
+    let a = read_adaptation("\u{feff}anyway-route-stream 1\nname: Stage\n".as_bytes()).unwrap();
+    assert_eq!((a.kind, a.name.as_str()), (AdaptationKind::Stream, "Stage"));
+}
