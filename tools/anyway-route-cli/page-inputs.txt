@@ -1,7 +1,7 @@
 # What tools/anyway-route-cli/page was built from (written by scripts/page.sh --embed;
 # checked by cargo test, page::tests::the_embedded_page_records_what_it_was_built_from).
 toolchain 1.95
-fnv64 bf9b39d1e2ea6b8e scripts/page.sh
+fnv64 3303e4b432a1c46f scripts/page.sh
 fnv64 a7f5d6ffe58fd72c tools/anyway-route-page/Cargo.toml
 fnv64 f6aadd3dd94106f5 crates/anyway-route-core/Cargo.toml
 fnv64 e6e6cb9a578b2f45 crates/anyway-route-core/src/control/host.rs
