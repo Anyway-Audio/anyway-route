@@ -97,12 +97,13 @@ final class ListenModel {
         apply(patch)
     }
 
-    /// A tap on a Listen crossing: `source` on that ear, or silent if the ear already has
-    /// exactly it; the other ear is kept.
-    func toggle(_ ear: Ear, _ source: ListenSource) {
-        var patch = current?.patch ?? ListenPatch()
-        patch.toggle(ear, source)
-        apply(patch)
+    /// A tap on a Listen crossing, with the state the person saw: `on`, the ear plays `source`;
+    /// off, it goes silent only while it plays exactly `source` (the core's rule). Built on the
+    /// core's patch, the one the grid draws, or on the pick still under way, so that a pick on
+    /// the other ear made just before is kept.
+    func want(_ ear: Ear, _ source: ListenSource, on: Bool) {
+        let base = worker != nil ? current?.patch ?? core.listenPatch() : core.listenPatch()
+        apply(CoreRules.listenWant(base, ear, source, on: on))
     }
 
     /// An empty patch is the stop path.

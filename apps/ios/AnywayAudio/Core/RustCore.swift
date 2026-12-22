@@ -31,6 +31,12 @@ final class RustCore: RouteCore, @unchecked Sendable {
         RustScreenData.decode(json) ?? Acted(said: "", open: nil)
     }
 
+    func act(_ mode: Mode, _ target: Target, on: Bool) throws(CoreError) -> Acted {
+        var json = ""
+        try mapped { json = try core.actTo(mode: mode.rawValue, targetJson: RustScreenData.json(target), on: on) }
+        return Self.acted(json)
+    }
+
     func linkWord() -> String { core.linkWord() }
 
     func listenNote() -> String { core.listenNote() }
@@ -142,6 +148,12 @@ struct RustScreenData: ScreenData {
     func question(except: String, typed: String) -> Question? {
         view.locationQuestion(except: except, typed: typed).flatMap { Self.decode($0) }
     }
+
+    func owners() -> Owners { Self.decode(view.owners()) ?? Owners() }
+
+    func devices() -> [Listed] { Self.decode(view.devices()) ?? [] }
+
+    func noPage(_ id: String) -> NoPage? { view.noPage(id: id).flatMap { Self.decode($0) } }
 
     /// As the core reads it.
     static func json(_ value: some Encodable) -> String {

@@ -31,12 +31,14 @@ struct DevicePageView: View {
             if let problem = model.problem {
                 Text(problem).pageText().foregroundStyle(Style.attention).padding(.top, Style.unit)
             }
+            ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if let page {
                         content(page)
                     } else {
-                        Text("This device is gone").pageText().foregroundStyle(Style.mute)
+                        // The core says why there is no page: gone, not reached, no engine, Dante.
+                        Text(state.noPage?.words ?? "").pageText().foregroundStyle(Style.mute)
                             .padding(.top, Style.unit * 2)
                     }
                 }
@@ -44,6 +46,14 @@ struct DevicePageView: View {
                 .padding(.bottom, Style.unit * 4)
             }
             .scrollDismissesKeyboard(.interactively)
+            .task {
+                // Opened from a clock link: at its clock (UX standard 8.5).
+                guard model.clockShown == state.id, state.page != nil else { return }
+                model.clockShown = nil
+                try? await Task.sleep(for: .milliseconds(50))
+                proxy.scrollTo("clock", anchor: .top)
+            }
+            }
         }
         .padding(.horizontal, Style.margin)
         .padding(.top, Style.unit)
@@ -94,6 +104,11 @@ struct DevicePageView: View {
             if !page.why.isEmpty {
                 Text("Read only · \(page.why)").pageText().foregroundStyle(Style.mute)
                     .padding(.bottom, Style.unit)
+            } else if state.unlocked, !page.adminWhy.isEmpty {
+                // Routes, but the name and location need an admin: the core's words.
+                Text("Name and location read only · \(page.adminWhyReason)").pageText()
+                    .foregroundStyle(Style.mute)
+                    .padding(.bottom, Style.unit)
             }
             row("Name") { field(.name, "Name") }
                 .accessibilityElement(children: state.editable ? .contain : .combine)
@@ -111,6 +126,20 @@ struct DevicePageView: View {
         block("Outputs") { ports(page.outputGroups, output: true) }
         block("Sends") { lines(page.sendLines) }
         block("Receives") { lines(page.receiveLines) }
+        block("Clock") { clock(page.clock) }.id("clock")
+    }
+
+    /// The core's clock rows: a label and its value each.
+    @ViewBuilder
+    private func clock(_ clock: PageClock) -> some View {
+        if clock.rows.isEmpty { none }
+        ForEach(Array(clock.rows.enumerated()), id: \.offset) { _, row in
+            self.row(row.label) {
+                Text(row.value).pageText().padding(.vertical, Style.unit / 2)
+            }
+            .accessibilityElement(children: .combine)
+            hairline
+        }
     }
 
     private func block(_ title: String, first: Bool = false, @ViewBuilder _ inside: () -> some View) -> some View {

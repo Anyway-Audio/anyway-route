@@ -26,6 +26,7 @@ private struct TestData: ScreenData {
     var matrices = Count()
     var alertReads = Count()
     var pages = Count()
+    var crossings = Count()
 
     func matrix() -> Matrix? {
         matrices.add()
@@ -51,6 +52,7 @@ private struct TestData: ScreenData {
         return base.tap(mode, target)
     }
     func crossing(_ mode: Mode, row: String, col: String) -> Crossing? {
+        crossings.add()
         guard !gone.contains(row), let c = base.crossing(mode, row: row, col: col) else { return nil }
         guard let then else { return c }
         return Crossing(from: c.from, to: c.to, state: c.state, then: then, label: c.label, short: c.short,
@@ -66,6 +68,9 @@ private struct TestData: ScreenData {
     }
     func suggest(except: String, typed: String) -> [Suggestion] { base.suggest(except: except, typed: typed) }
     func question(except: String, typed: String) -> Question? { base.question(except: except, typed: typed) }
+    func owners() -> Owners { base.owners() }
+    func devices() -> [Listed] { base.devices() }
+    func noPage(_ id: String) -> NoPage? { base.noPage(id) }
 }
 
 @MainActor
@@ -492,7 +497,7 @@ struct ScreenModelTests {
         #expect(TreeText.spoken(quiet) == ["Console · Console mix · 4 ch"])
     }
 
-    @Test func unlockedTapTogglesListen() async {
+    @Test func unlockedTapSetsListenToWhatWasDrawn() async throws {
         let f = Fixture()
         f.model.toggleLock()
         let (row, right) = (f.row(3), f.right)
@@ -502,9 +507,125 @@ struct ScreenModelTests {
         #expect(f.listen.current?.patch.right?.channel == 3)
         // Through the listen model's worker, not `act`.
         #expect(f.acts.isEmpty)
+        // Drawn on (Vox on the left ear): a tap takes it off.
+        let (vox, left) = (f.row(8), f.left)
+        guard case .listen(_, let source) = f.model.data.tap(.unlocked, .cell(row: vox, col: left)) else {
+            Issue.record("not a listen crossing"); return
+        }
+        f.listen.setEar(.left, source)
+        await f.idle()
+        f.model.tap(row: vox, col: left)
+        await f.idle()
+        #expect(f.core.listenPatch().left == nil)
+        #expect(f.core.listenPatch().right?.channel == 3)
+    }
+
+    // MARK: Review 2 of #129
+
+    /// I1: own is two values compared a cell, never the core's whole crossing.
+    @Test func ownIsComparedNotAskedOfTheCoreACell() {
+        let data = TestData()
+        let f = Fixture()
+        f.core.screenData = data
+        let content = GridContent(rows: f.model.rows, columns: f.model.columns, data: data)
+        var own = 0
+        for r in f.model.rows.indices {
+            for c in f.model.columns.indices where content.isOwn(row: r, col: c) { own += 1 }
+        }
+        #expect(own > 0)
+        #expect(data.crossings.value == 0)
+    }
+
+    /// I2: a tap asks for the state the person saw; a second tap before the first has ended asks
+    /// the same again, and the crossing shows pending until its act ends.
+    @Test func aSecondTapBeforeTheFirstEndsAsksTheSameAgain() async {
+        let f = Fixture()
+        f.model.toggleLock()
+        let (row, col) = (f.row(8), f.lobby)
+        f.model.tap(row: row, col: col)
+        #expect(f.model.pending.contains(ScreenModel.cellKey(row, col)))
+        #expect(f.model.lastSaid.hasSuffix(" …"))
+        f.model.tap(row: row, col: col)
+        await f.idle()
+        #expect(f.acts.count == 2)
+        #expect(f.acts.allSatisfy { $0.hasSuffix(" to on") })
+        #expect(f.model.pending.isEmpty)
+        #expect(f.model.lastSaid.hasSuffix(" · done"))
+    }
+
+    /// I2: letting go asks for what the callout said when the finger came down.
+    @Test func lettingGoAsksForWhatTheCalloutSaid() async {
+        let f = Fixture()
+        f.model.toggleLock()
+        let (row, col) = (f.row(8), f.lobby)
+        f.model.press(row: row, col: col)
+        #expect(f.model.callout?.crossing.then == "let go to connect")
+        f.model.letGo()
+        await f.idle()
+        #expect(f.acts.count == 1 && f.acts[0].hasSuffix(" to on"))
+    }
+
+    /// I3: a Listen tap is built on the core's patch, the one the grid draws, not the listen
+    /// model's own memory of it.
+    @Test func aListenTapIsBuiltOnTheCoresPatch() async throws {
+        let f = Fixture()
+        f.model.toggleLock()
+        let (row, right) = (f.row(3), f.right)
         f.model.tap(row: row, col: right)
         await f.idle()
-        #expect(f.listen.current == nil && f.core.listenPatch().isEmpty)
+        #expect(f.listen.current?.patch.right?.channel == 3)
+        // The core dropped the ear (its stream went): the listen model still remembers it.
+        try f.core.setListen(ListenPatch())
+        #expect(f.listen.current?.patch.right?.channel == 3)
+        // Drawn off, so the tap connects it again; it does not turn the remembered ear off.
+        f.model.tap(row: row, col: right)
+        await f.idle()
+        #expect(f.core.listenPatch().right?.channel == 3)
+    }
+
+    /// I4: a device with no page says why, in the core's words.
+    @Test func aDeviceWithNoPageSaysWhyInTheCoresWords() {
+        let f = Fixture()
+        let page = DevicePageState(model: f.model, id: "gone")
+        #expect(page.page == nil)
+        #expect(page.noPage == NoPage(kind: .gone, words: "This device is gone"))
+        #expect(DevicePageState(model: f.model, id: "amp").noPage == nil)
+    }
+
+    /// I5: a location left with the near-duplicate question open is kept, not saved, and asked
+    /// again when the page opens.
+    @Test func aLocationLeftWithTheQuestionOpenIsKeptAndAskedAgain() async {
+        let f = Fixture()
+        let page = laptop(f)
+        page.type(.location, "FohBooth")
+        page.submit(.location)
+        #expect(page.question != nil)
+        page.leave()
+        await f.idle()
+        #expect(f.core.calls.isEmpty)
+        let again = DevicePageState(model: f.model, id: "l")
+        #expect(again.text(.location) == "FohBooth")
+        #expect(again.question?.ask == "Use FOH Booth?")
+        again.keep()
+        await f.idle()
+        #expect(f.core.calls == ["setLocation l FohBooth"])
+    }
+
+    /// I6: a clock link opens the device page at its clock, which the page draws.
+    @Test func aClockLinkOpensTheDevicePageAtItsClock() async throws {
+        let f = Fixture()
+        f.model.open(.value(of: .clock(device: "c")))
+        await f.idle()
+        #expect(f.model.devicePath == ["c"])
+        #expect(f.model.clockShown == "c")
+        #expect(try #require(f.model.whole.devicePage("c")).clock.rows.isEmpty == false)
+    }
+
+    /// I7: "From here" offers the core's list.
+    @Test func fromHereIsTheCoresList() {
+        let f = Fixture()
+        #expect(f.model.hereDevices == f.model.whole.devices())
+        #expect(!f.model.hereDevices.isEmpty)
     }
 
     @Test(.timeLimit(.minutes(1))) func quickListenTapsEndOnTheLast() async {

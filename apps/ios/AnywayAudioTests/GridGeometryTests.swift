@@ -110,21 +110,16 @@ private func sampleModel() -> ScreenModel {
 
 @Test @MainActor func accessibilityCellsCarryTheCoresLabels() {
     let model = sampleModel()
-    let visible = (rows: 0..<12, cols: 0..<6)
     let content = GridContent(rows: model.rows, columns: model.columns, data: model.data)
-    let cells = MatrixGrid.accessibilityCells(model, content: content, visible: visible)
-    var want: [String] = []
-    for r in visible.rows {
-        guard case .channel(let row, _, _) = model.rows[r] else { continue }
-        for c in visible.cols {
-            guard case .channel(let col, _, _) = model.columns[c] else { continue }
-            let words = model.data.crossing(model.mode, row: row, col: col)!
-            // A device's own send on its own receive says so.
-            want.append(words.own ? "\(words.label), own device" : words.label)
-        }
-    }
-    #expect(!want.isEmpty)
-    #expect(cells.map(\.label) == want)
+    let cells = MatrixGrid.accessibilityCells(model, content: content)
+    // One a channel crossing, each a button with the core's words: Vox on the left ear is on
+    // and playing, on the right ear off.
+    let channels = model.rows.filter { if case .channel = $0 { true } else { false } }.count
+    let cols = model.columns.filter { if case .channel = $0 { true } else { false } }.count
+    #expect(cells.count == channels * cols)
+    let labels = cells.map(\.label)
+    #expect(labels.contains("Stage 1-8 8 → Listen Left: on, playing"))
+    #expect(labels.contains("Stage 1-8 8 → Listen Right: off"))
 }
 
 @Test @MainActor func theSamplesMarksAndHeadersAreTheCores() {

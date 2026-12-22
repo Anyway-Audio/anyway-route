@@ -13,7 +13,7 @@ struct MatrixGrid: View {
         // only the view below.
         GridScroller(model: model, content: GridContent(rows: model.rows, columns: model.columns,
                                                         matrix: model.matrix, summary: model.data.summary,
-                                                        own: GridContent.own(model.data)))
+                                                        owners: model.owners, pending: model.pending))
     }
 
     /// One channel crossing for the accessibility tree.
@@ -37,7 +37,9 @@ struct MatrixGrid: View {
                 guard case .channel(let col, _, _) = columns[c],
                       let words = model.data.crossing(model.mode, row: row, col: col) else { return nil }
                 // A device's own send on its own receive says so: it is drawn dimmed.
-                let label = words.own ? "\(words.label), own device" : words.label
+                var label = words.own ? "\(words.label), own device" : words.label
+                // Under way: said as the status line says it.
+                if model.pending.contains(ScreenModel.cellKey(row, col)) { label += " …" }
                 return AccessibilityCell(row: row, col: col, label: label, rect: geometry.cellRect(row: r, col: c))
             }
         }
@@ -88,7 +90,10 @@ struct MatrixGrid: View {
                 } else {
                     rules.addRect(CGRect(x: cell.minX, y: cell.minY, width: boundary.width, height: cell.height))
                 }
-                guard !nothing, let mark = content.mark(row: row, col: col) else { continue }
+                // An act under way: its mark greys until it ends (the page greys a busy name); an
+                // empty one shows a grey ring.
+                let busy = !nothing && content.isPending(row: row, col: col)
+                guard !nothing, let mark = content.mark(row: row, col: col) ?? (busy ? .off : nil) else { continue }
                 // In a taller row the square keeps to the foot.
                 let centre = CGPoint(x: cell.midX, y: cell.maxY - GridGeometry.cell / 2)
                 func square(_ side: CGFloat) -> CGRect {
@@ -102,6 +107,9 @@ struct MatrixGrid: View {
                     path.addRect(CGRect(x: outer.maxX - width, y: outer.minY + width, width: width, height: 12 - 2 * width))
                 }
                 switch mark {
+                case .playing where busy: grey.addRect(square(12))
+                case .problem where busy: ring(&grey, 2)
+                case .off where busy: ring(&grey, 1)
                 case .playing: ink.addRect(square(12))
                 case .problem: ring(&red, 2)
                 case .off: ring(&ink, 1)

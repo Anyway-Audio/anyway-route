@@ -152,6 +152,12 @@ protocol ScreenData: Sendable {
     func suggest(except: String, typed: String) -> [Suggestion]
     /// The near-duplicate question for what is typed; nil when there is none to ask.
     func question(except: String, typed: String) -> Question?
+    /// Whose each row and column is: what says a crossing is a device's own, a compare a cell.
+    func owners() -> Owners
+    /// The matrix's devices, each once, as "From here" offers them.
+    func devices() -> [Listed]
+    /// Why device `id` has no page; nil when it has one.
+    func noPage(_ id: String) -> NoPage?
 }
 
 protocol RouteCore: AnyObject, Sendable {
@@ -159,6 +165,9 @@ protocol RouteCore: AnyObject, Sendable {
     func screen() -> ScreenData
     /// Does what a tap on `target` means in `mode`. Waits for an engine: not on the main thread.
     func act(_ mode: Mode, _ target: Target) throws(CoreError) -> Acted
+    /// As `act`, with the state the person wants the crossing in, as they saw it: planned to
+    /// stand so, not toggled; nothing when it already does. Not on the main thread.
+    func act(_ mode: Mode, _ target: Target, on: Bool) throws(CoreError) -> Acted
     /// The phone's link in a word.
     func linkWord() -> String
     /// How the two ears are timed, in a sentence; "" with fewer than two.
@@ -200,4 +209,9 @@ protocol RouteCore: AnyObject, Sendable {
 extension RouteCore {
     /// A core whose listen never waits has nothing to cut short.
     func interrupt() {}
+
+    /// A core with no wanted state (the tests' stand-ins) acts as a tap does.
+    func act(_ mode: Mode, _ target: Target, on: Bool) throws(CoreError) -> Acted {
+        try act(mode, target)
+    }
 }

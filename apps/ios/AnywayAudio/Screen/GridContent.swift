@@ -79,9 +79,11 @@ final class GridContent {
     private let routes: [String: [String: Status]]
     private let summary: ([String], [String]) -> Summary
     private var summaries: [Int: Summary] = [:]
-    /// Whether a crossing is a device's own send on its own receive (the core's `Crossing.own`).
-    private let ownCrossing: (String, String) -> Bool
-    private var owns: [Int: Bool] = [:]
+    /// Whose each row and column is: a crossing is a device's own send on its own receive when
+    /// both are the same engine's (the core's `Crossing.own`, read once a refresh).
+    private let owners: Owners
+    /// The crossings whose act is under way, by "row\u{1}col": drawn grey until it ends.
+    private let pending: Set<String>
 
     private var sendDevices: [String: SendDevice] = [:]
     private var groupNames: [String: [String: String]] = [:]
@@ -90,16 +92,17 @@ final class GridContent {
 
     convenience init(rows: [DrawnRow], columns: [DrawnColumn], data: ScreenData) {
         self.init(rows: rows, columns: columns, matrix: data.matrix(), summary: data.summary,
-                  own: Self.own(data))
+                  owners: data.owners())
     }
 
     init(rows: [DrawnRow], columns: [DrawnColumn], matrix: Matrix?,
          summary: @escaping ([String], [String]) -> Summary,
-         own: @escaping (String, String) -> Bool = { _, _ in false }) {
+         owners: Owners = Owners(), pending: Set<String> = []) {
         self.rows = rows
         self.columns = columns
         self.summary = summary
-        ownCrossing = own
+        self.owners = owners
+        self.pending = pending
         geometry = GridGeometry(rows: rows, columns: columns)
         routes = matrix?.routes ?? [:]
         for device in matrix?.sends.flatMap(\.devices) ?? [] {
@@ -243,23 +246,20 @@ final class GridContent {
         if case .empty = columns[col] { true } else { false }
     }
 
-    /// The core's `Crossing.own` of `data`'s crossing of a row and a column (its mode is no
-    /// matter: own is of the devices, not of the lock).
-    static func own(_ data: ScreenData) -> (String, String) -> Bool {
-        { data.crossing(.locked, row: $0, col: $1)?.own ?? false }
-    }
-
     /// A channel crossing of a device's own send on its own receive: drawn dimmed, still
-    /// tappable. Asked of the core once a crossing.
+    /// tappable. Two values compared; no call to the core.
     func isOwn(row: Int, col: Int) -> Bool {
         guard case .channel(let r, _, _) = rows[row], case .channel(let c, _, _) = columns[col] else {
             return false
         }
-        let at = row * columns.count + col
-        if let known = owns[at] { return known }
-        let own = ownCrossing(r, c)
-        owns[at] = own
-        return own
+        return owners.own(row: r, col: c)
+    }
+
+    /// A channel crossing whose act is under way.
+    func isPending(row: Int, col: Int) -> Bool {
+        guard !pending.isEmpty, case .channel(let r, _, _) = rows[row], case .channel(let c, _, _) = columns[col]
+        else { return false }
+        return pending.contains(ScreenModel.cellKey(r, c))
     }
 
     func mark(row: Int, col: Int) -> CellMark? {

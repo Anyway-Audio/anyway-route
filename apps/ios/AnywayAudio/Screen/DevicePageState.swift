@@ -29,6 +29,13 @@ final class DevicePageState {
     init(model: ScreenModel, id: String) {
         self.model = model
         self.id = id
+        // A location typed and left with the near-duplicate question open: typed again, and
+        // asked again (nothing was saved).
+        if let typed = model.unsavedLocation.removeValue(forKey: id) {
+            turn = model.lockTurns
+            type(.location, typed)
+            submit(.location)
+        }
     }
 
     /// The page as the core drew it at the model's last refresh: decoded once a refresh, however
@@ -44,6 +51,12 @@ final class DevicePageState {
 
     /// Unlocked, and the engine lets this person rename and place it.
     var editable: Bool { model.mode == .unlocked && page?.canAdminister == true }
+
+    /// Unlocked (the engine may still hold the name and location back).
+    var unlocked: Bool { model.mode == .unlocked }
+
+    /// Why there is no page, in the core's words; nil while there is one.
+    var noPage: NoPage? { page == nil ? model.whole.noPage(id) : nil }
 
     private var live: Bool { editable && turn == model.lockTurns }
 
@@ -95,8 +108,11 @@ final class DevicePageState {
         save(field, typed)
     }
 
-    /// The page is left: every field is saved as when the focus leaves it.
+    /// The page is left: every field is saved as when the focus leaves it. A location whose
+    /// near-duplicate question is open is not saved (the person has not answered): it is kept,
+    /// and asked again when the page opens.
     func leave() {
+        if question != nil, let typed = draft(.location) { model.unsavedLocation[id] = typed }
         for field in Array(drafts.keys) { submit(field) }
     }
 

@@ -40,6 +40,11 @@ final class ScreenModel {
     var alertsShown = false
     /// The device pages on the navigation stack.
     var devicePath: [String] = []
+    /// The device whose page was opened at its clock (a clock link); its page scrolls there.
+    var clockShown: String?
+    /// What was typed in a device's Location and not saved because the near-duplicate question
+    /// was open when its page was left: by device, kept to be asked again when it opens.
+    var unsavedLocation: [String: String] = [:]
     private(set) var lastSaid = ""
     private(set) var lastProblem: String? {
         didSet { problemOf = nil }
@@ -62,8 +67,12 @@ final class ScreenModel {
     private(set) var columns: [DrawnColumn] = []
     private(set) var trace: TraceView?
     private(set) var tree: Tree?
-    /// What "From here" offers: the matrix's devices, without the phone's ears.
-    private(set) var hereDevices: [(key: String, name: String)] = []
+    /// What "From here" offers: the core's list of the matrix's devices.
+    private(set) var hereDevices: [Listed] = []
+    /// Whose each row and column of `data` is (read once a refresh).
+    private(set) var owners = Owners()
+    /// The crossings whose act is under way (`cellKey`), drawn grey until it ends.
+    private(set) var pending: Set<String> = []
     private(set) var alerts: [AlertItem] = []
     private(set) var link = ""
     private(set) var listenNote = ""
@@ -101,7 +110,7 @@ final class ScreenModel {
         // What was traced is gone: no empty sheet.
         if traced != nil, trace == nil { closeTrace() }
         drawTree()
-        hereDevices = Self.devices(wholeMatrix)
+        hereDevices = whole.devices()
         alerts = whole.alerts()
         link = core.linkWord()
         listenNote = core.listenNote()
@@ -117,6 +126,7 @@ final class ScreenModel {
             data = whole
             matrix = wholeMatrix
         }
+        owners = data.owners()
         draw()
     }
 
@@ -134,16 +144,6 @@ final class ScreenModel {
         options.fromHere = options.fromHere.flatMap { Self.has(wholeMatrix, $0) ? $0 : nil }
         options.folds = options.fromHere == nil ? folds : []
         tree = whole.tree(options)
-    }
-
-    private static func devices(_ matrix: Matrix?) -> [(key: String, name: String)] {
-        guard let m = matrix else { return [] }
-        let sends = m.sends.flatMap(\.devices).map { (key: $0.key, name: $0.name) }
-        let receives = m.receives.flatMap(\.devices)
-            .filter { !$0.blocks.contains { $0.kind == .listen } }
-            .map { (key: $0.key, name: $0.name) }
-        var seen: Set<String> = []
-        return (sends + receives).filter { seen.insert($0.key).inserted }
     }
 
     private static func has(_ matrix: Matrix?, _ device: String) -> Bool {
@@ -172,15 +172,27 @@ final class ScreenModel {
         narrow()
     }
 
-    /// A tap on a crossing. An ear goes to the listen model, whose one worker lets the last pick
-    /// win; anything else is the core's to do.
+    /// A crossing's key in `pending`.
+    nonisolated static func cellKey(_ row: String, _ col: String) -> String { "\(row)\u{1}\(col)" }
+
+    /// A tap on a crossing, with the state the person saw: it asks for the other one (connect
+    /// what was drawn off, disconnect what was drawn on), so that a second tap before the first
+    /// is done, or a change from elsewhere, never undoes what was asked. An ear goes to the
+    /// listen model, whose one worker lets the last pick win; anything else is the core's.
     func tap(row: String, col: String) {
+        tap(row: row, col: col, on: matrix?.route(row: row, col: col) == nil)
+    }
+
+    private func tap(row: String, col: String, on: Bool) {
         let target = Target.cell(row: row, col: col)
-        if case .listen(let ear, let source) = data.tap(mode, target) {
+        switch data.tap(mode, target) {
+        case .listen(let ear, let source):
             lastSaid = ""
             lastProblem = nil
-            listen.toggle(ear, source)
-        } else {
+            listen.want(ear, source, on: on)
+        case .plan:
+            act(target, on: on)
+        default:
             act(target)
         }
     }
@@ -188,16 +200,22 @@ final class ScreenModel {
     /// A finger held on a crossing: says what letting go will do.
     func press(row: String, col: String) {
         callout = data.crossing(mode, row: row, col: col).map { (row, col, $0) }
+        heldOn = matrix?.route(row: row, col: col) != nil
     }
 
-    /// Taps the crossing under the finger, if the core still has it at this moment.
+    /// Whether the crossing held was drawn on when the finger came down.
+    private var heldOn = false
+
+    /// Taps the crossing under the finger, if the core still has it at this moment, asking for
+    /// what the callout said when the finger came down.
     func letGo() {
         guard let held = callout else { return }
         callout = nil
+        let wanted = !heldOn
         // A change may be on its way and not yet here.
         refresh()
         guard data.crossing(mode, row: held.row, col: held.col) != nil else { return }
-        tap(row: held.row, col: held.col)
+        tap(row: held.row, col: held.col, on: wanted)
     }
 
     func cancelPress() {
@@ -287,18 +305,30 @@ final class ScreenModel {
         }
     }
 
-    /// Has the core do what a tap on `target` means, off the main actor (it waits for an
-    /// engine), then shows what came of it.
-    private func act(_ target: Target) {
+    /// Has the core do what a tap on `target` means (toward `on` for a crossing), off the main
+    /// actor (it waits for an engine), then shows what came of it. A crossing is pending, drawn
+    /// grey and said "… " on the status line, until it ends.
+    private func act(_ target: Target, on: Bool? = nil) {
         let (core, mode) = (self.core, self.mode)
         // The status line is about what was asked last.
         listen.lastProblem = nil
         acting += 1
+        var key: String?
+        if on != nil, case .cell(let row, let col) = target {
+            key = Self.cellKey(row, col)
+            pending.insert(Self.cellKey(row, col))
+            lastProblem = nil
+            lastSaid = data.crossing(mode, row: row, col: col).map { "\($0.short) …" } ?? ""
+        }
         Task {
             let result: Result<Acted, CoreError> = await Task.detached {
-                do throws(CoreError) { return .success(try core.act(mode, target)) } catch { return .failure(error) }
+                do throws(CoreError) {
+                    if let on { return .success(try core.act(mode, target, on: on)) }
+                    return .success(try core.act(mode, target))
+                } catch { return .failure(error) }
             }.value
             acting -= 1
+            if let key { pending.remove(key) }
             switch result {
             case .success(let acted):
                 lastSaid = acted.said
@@ -317,9 +347,14 @@ final class ScreenModel {
         case .trace(let from):
             traced = from
             tracedCell = if case .cell(let row, let col) = target { (row, col) } else { nil }
-        case .device(let device, _), .clock(let device), .alert(let device, _):
+        case .device(let device, _), .alert(let device, _):
             // The page is pushed under the trace's sheet: the sheet goes.
             closeTrace()
+            openDevice(device)
+        case .clock(let device):
+            // The device page, at its clock (UX standard 8.5).
+            closeTrace()
+            clockShown = device
             openDevice(device)
         case .unknown:
             break

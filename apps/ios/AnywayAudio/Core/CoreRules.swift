@@ -26,6 +26,12 @@ enum CoreRules {
         ListenPatch(AnywayRouteMobile.listenToggle(patch: patch.rust, ear: ear.rust, source: source.rust))
     }
 
+    /// A tap that wants `source` on `ear` (`on`) or not, as the person saw it: on, the ear
+    /// plays it; off, it goes silent only while it plays exactly `source`.
+    static func listenWant(_ patch: ListenPatch, _ ear: Ear, _ source: ListenSource, on: Bool) -> ListenPatch {
+        ListenPatch(AnywayRouteMobile.listenWant(patch: patch.rust, ear: ear.rust, source: source.rust, on: on))
+    }
+
     /// An engine's pairing code as the core reads it: its name and addresses; nil when it is
     /// not one.
     static func engineCode(_ text: String) -> (name: String, addresses: [String])? {

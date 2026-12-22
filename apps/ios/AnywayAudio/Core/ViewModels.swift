@@ -228,7 +228,6 @@ struct ColChannel: Decodable, Equatable, Sendable {
     let key: String
     let n: UInt16
     let label: String
-    let title: String
     let target: ColTarget
 }
 
@@ -267,6 +266,26 @@ struct Matrix: Decodable, Equatable, Sendable {
     let routes: [String: [String: Status]]
 
     func route(row: String, col: String) -> Status? { routes[row]?[col] }
+}
+
+/// Whose each row and column is (the core's `lock::Owners`): a crossing is a device's own send
+/// on its own receive when its row's and its column's are the same.
+struct Owners: Decodable, Equatable, Sendable {
+    /// Row key → engine: only an engine's own send rows.
+    var rows: [String: String] = [:]
+    /// Column key → its engine.
+    var cols: [String: String] = [:]
+
+    func own(row: String, col: String) -> Bool {
+        guard let engine = rows[row] else { return false }
+        return cols[col] == engine
+    }
+}
+
+/// A device of the matrix, as "From here" lists it (the core's `fold::Listed`).
+struct Listed: Decodable, Equatable, Sendable {
+    let key: String
+    let name: String
 }
 
 // MARK: What is tapped
@@ -630,6 +649,16 @@ enum Tap: Decodable, Equatable, Sendable {
 struct Acted: Decodable, Equatable, Sendable {
     let said: String
     let open: Open?
+}
+
+/// Why a device has no page (the core's `device_page::NoPage`), and the words drawn in its place.
+struct NoPage: Decodable, Equatable, Sendable {
+    enum Kind: String, CoreWord {
+        case gone, notReached, beingRead, notEngine, dante, unknown
+        static var fallback: Kind { .unknown }
+    }
+    let kind: Kind
+    let words: String
 }
 
 // MARK: Alerts, a device, a location

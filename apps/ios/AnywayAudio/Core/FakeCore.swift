@@ -99,8 +99,19 @@ final class FakeCore: RouteCore, @unchecked Sendable {
     /// What the sample's `tap` says, with no engine called: an ear is toggled through
     /// `setListen`. Recorded once done, so it is the last call.
     func act(_ mode: Mode, _ target: Target) throws(CoreError) -> Acted {
+        try act(mode, target, wanted: nil)
+    }
+
+    /// As the core's act_to: an ear is set to the state wanted, not toggled. Recorded with "to
+    /// on" or "to off".
+    func act(_ mode: Mode, _ target: Target, on: Bool) throws(CoreError) -> Acted {
+        try act(mode, target, wanted: on)
+    }
+
+    private func act(_ mode: Mode, _ target: Target, wanted: Bool?) throws(CoreError) -> Acted {
         defer {
-            let text = "act \(mode.rawValue) \(RustScreenData.json(target))"
+            let to = wanted.map { $0 ? " to on" : " to off" } ?? ""
+            let text = "act \(mode.rawValue) \(RustScreenData.json(target))\(to)"
             lock.withLock { calls.append(text) }
         }
         let data = screen()
@@ -112,7 +123,9 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         case .plan:
             return Acted(said: said, open: nil)
         case .listen(let ear, let source):
-            try setListen(CoreRules.listenToggle(listenPatch(), ear, source))
+            let now = listenPatch()
+            try setListen(wanted.map { CoreRules.listenWant(now, ear, source, on: $0) }
+                ?? CoreRules.listenToggle(now, ear, source))
             return Acted(said: said, open: nil)
         case .open(let open):
             return Acted(said: "", open: open)
