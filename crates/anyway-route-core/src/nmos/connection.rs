@@ -45,9 +45,10 @@ use anyway_control_nmos::is05::{
 use anyway_control_nmos::{TaiTime, Uuid};
 use anyway_stream_proto::sdp::{Sdp, StreamInfo};
 
+use super::mapping::Mapped;
 use super::{
     describe, holder, ids, receiver_firsts, receiver_id, receiver_label, Changes, NodeSettings,
-    Versions,
+    Versions, OTHER_APIS,
 };
 use crate::core::{lock, Core, Refused, Shared};
 use crate::patch::{MapEntry, PathEntry, SendStream, Subscription, MAX_SDP};
@@ -64,6 +65,9 @@ pub struct Snapshot {
     pub resources: NodeResources,
     pub senders: Vec<(Uuid, SenderStaged, Constraints)>,
     pub receivers: Vec<(Uuid, ReceiverStaged, Constraints)>,
+    /// What each Output of the Channel Mapping API carries (IS-08), and the streams it shows
+    /// as Inputs.
+    pub mapped: Mapped,
 }
 
 /// The addresses of a Receiver's legs: the `--interface`, and the `--second-interface`.
@@ -82,6 +86,7 @@ pub fn snapshot(core: &Core, settings: &NodeSettings) -> Snapshot {
             resources,
             senders: Vec::new(),
             receivers: Vec::new(),
+            mapped: Mapped::default(),
         };
     }
     let ids = ids(core);
@@ -115,6 +120,7 @@ pub fn snapshot(core: &Core, settings: &NodeSettings) -> Snapshot {
         resources,
         senders,
         receivers,
+        mapped: Mapped::of(core),
     }
 }
 
@@ -198,7 +204,7 @@ pub fn check_destination(staged: &SenderStaged, _send: &SendStream) -> Result<()
 // ---- Receivers. ----
 
 /// The first stream an SDP describes, if it reads.
-fn first_stream(sdp: &str) -> Option<StreamInfo> {
+pub(super) fn first_stream(sdp: &str) -> Option<StreamInfo> {
     Sdp::parse(sdp).ok()?.streams().into_iter().next()
 }
 
@@ -446,7 +452,7 @@ pub fn receiver_stands(core: &ReceiverStaged, api: &ReceiverStaged) -> bool {
             && api.transport_file.data.is_none())
 }
 
-fn refused(e: Refused) -> NmosError {
+pub(super) fn refused(e: Refused) -> NmosError {
     match e {
         Refused::Patch(p) => NmosError::bad_request(p.to_string()),
         other => NmosError::internal(other.to_string()),
@@ -1107,6 +1113,7 @@ pub fn sync(
         mut resources,
         senders,
         receivers,
+        mapped: _,
     } = snap;
     for (id, active, _) in &senders {
         if let Some(a) = api
@@ -1140,6 +1147,7 @@ pub fn sync(
     if !(served.senders.is_subset(&next.senders) && served.receivers.is_subset(&next.receivers)) {
         queued = api.take_changed();
         let mut fresh = Api::new(resources.clone(), cors.clone());
+        fresh.set_other_apis(OTHER_APIS.to_vec());
         for (id, _, _) in &senders {
             if let (Some(c), Some(a)) = (api.sender(*id), api.sender_active(*id)) {
                 let _ = fresh.add_sender(*id, c.clone(), a.params.clone());

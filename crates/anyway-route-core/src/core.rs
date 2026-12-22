@@ -934,13 +934,58 @@ impl Core {
         lines: &[RouteLine],
         set: Option<&str>,
     ) -> Result<RoutesEdit, Refused> {
-        let edit = self.patch.with_routes(lines)?;
-        if edit.is_empty() {
+        let of = set.map_or(String::new(), |s| format!(" ({s})"));
+        self.take_with(now_ms, unix_ms, lines, &[], &|_| None, &of)
+    }
+
+    /// [`Core::take`], with the inputs of sends set in the same edit (a channel map from NMOS
+    /// IS-08 changes both at once): `sends` gives a send's id and its new sources. All of it is
+    /// made, or none; one save. `described` gives a stream's description by its session name,
+    /// for a stream the take subscribes to that the patch does not hold; `of` follows the
+    /// history's line of the take.
+    pub fn take_with(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        lines: &[RouteLine],
+        sends: &[(u32, Vec<u16>)],
+        described: &dyn Fn(&str) -> Option<String>,
+        of: &str,
+    ) -> Result<RoutesEdit, Refused> {
+        let mut edit = self.patch.with_routes(lines)?;
+        for id in &edit.added {
+            let Some(s) = edit.patch.get_mut(*id) else {
+                continue;
+            };
+            let sdp = described(&s.name).filter(|d| check_sdp(Some(d)).is_ok());
+            if let Some(p) = s.paths.first_mut() {
+                p.sdp = sdp;
+            }
+        }
+        let mut resourced = Vec::new();
+        for (id, sources) in sends {
+            edit.patch.check_sources(sources)?;
+            let send = edit.patch.send_mut(*id).ok_or(PatchError::UnknownId(*id))?;
+            if send.sources != *sources {
+                send.sources.clone_from(sources);
+                resourced.push(*id);
+            }
+        }
+        if edit.is_empty() && resourced.is_empty() {
             return Ok(edit);
         }
         self.commit(unix_ms, edit.patch.clone())?;
+        for &id in &resourced {
+            self.route_send(unix_ms, id, RouteChange::MapSet);
+            self.upsert_send(now_ms, unix_ms, id);
+        }
+        if !resourced.is_empty() {
+            self.sends_changed();
+        }
+        if edit.is_empty() {
+            return Ok(edit);
+        }
         let n = edit.outputs.len();
-        let of = set.map_or(String::new(), |s| format!(" ({s})"));
         let routes = if n == 1 { "route" } else { "routes" };
         self.say(unix_ms, 0, format!("took {n} {routes}{of}"));
         let said = |p: &crate::patch::Played| match p {

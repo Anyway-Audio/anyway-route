@@ -1887,3 +1887,333 @@ mod is05 {
         );
     }
 }
+
+/// IS-08: the patch as a channel map, and a change to it as one edit.
+mod is08 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use anyway_control_nmos::api::{Api, Cors, HttpResponse, Request};
+    use anyway_control_nmos::is05::Activation;
+    use anyway_control_nmos::is08::{Action, ChannelMapping, Io, MapFace, Parent, Route};
+
+    use super::*;
+    use crate::core::{lock, Shared};
+    use crate::nmos::connection::{snapshot, CoreFace};
+    use crate::nmos::mapping::*;
+
+    const SDP: &str = "v=0\r\no=- 7 7 IN IP4 192.0.2.20\r\ns=Stage\r\nc=IN IP4 239.69.7.7/32\r\nt=0 0\r\nm=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/8\r\na=ptime:1\r\na=ts-refclk:ptp=IEEE1588-2008:02-00-00-FF-FE-00-00-01:0\r\na=mediaclk:direct=0\r\n";
+
+    struct Bench {
+        _d: Dir,
+        core: Shared,
+        map: CoreMap,
+        edits: Arc<AtomicU64>,
+    }
+
+    /// Six outputs: "Stage" (8 channels, described) on 1 and 2, "Talk" on 5; a send of Mic 1
+    /// and Mic 2.
+    fn bench(tag: &str) -> Bench {
+        let d = Dir::new(&format!("is08-{tag}"));
+        let mut c = open(&d, 6);
+        let stage = subscribe(&mut c, "Stage", &[1, 2]);
+        c.set_source(0, 1_000, stage, "Stage".into(), Some(SDP.into()))
+            .unwrap();
+        subscribe(&mut c, "Talk", &[5]);
+        c.take_notices();
+        let core: Shared = Arc::new(Mutex::new(c));
+        let edits = Arc::new(AtomicU64::new(0));
+        let map = CoreMap {
+            core: core.clone(),
+            known: Default::default(),
+            now: Arc::new(|| (0, 2_000)),
+            tai: Arc::new(|| t(50)),
+            edits: edits.clone(),
+            who: CoreFace::source(Some("192.0.2.99:4000".parse().unwrap())),
+        };
+        Bench {
+            _d: d,
+            core,
+            map,
+            edits,
+        }
+    }
+
+    impl Bench {
+        fn stream(&self, name: &str) -> String {
+            stream_id(&ids(&lock(&self.core)), name)
+        }
+        fn send(&self) -> String {
+            send_id(&lock(&self.core).patch().sends[0])
+        }
+        fn patch(&self) -> Patch {
+            lock(&self.core).patch().clone()
+        }
+        fn plays(&self, output: u16) -> Option<(String, u16)> {
+            let p = self.patch();
+            p.plays(output).map(|(n, c)| (n.to_string(), c))
+        }
+        /// Checked and applied, as the API does.
+        fn make(&mut self, a: &Action) -> Result<(), u16> {
+            self.map.io().check(a).map_err(|e| e.code)?;
+            self.map.apply(a, t(1)).map(|_| ()).map_err(|e| e.code)
+        }
+    }
+
+    fn whole(io: &Io) -> Action {
+        io.outputs.iter().fold(Action::new(), |a, (id, o)| {
+            o.map
+                .iter()
+                .enumerate()
+                .fold(a, |a, (c, e)| a.with(id, c as u32, e.clone()))
+        })
+    }
+
+    #[test]
+    fn the_patch_is_the_channel_map() {
+        let mut b = bench("shape");
+        let io = b.map.io();
+        let ids = ids(&lock(&b.core));
+        let (stage, talk, send) = (b.stream("Stage"), b.stream("Talk"), b.send());
+        let outputs: Vec<&str> = io.outputs.keys().map(String::as_str).collect();
+        assert_eq!(outputs, ["out-1", "out-3", "out-5", send.as_str()]);
+        assert_eq!(io.inputs.len(), 3);
+        let one = &io.outputs["out-1"];
+        assert_eq!(one.name, "Out 1-2");
+        assert_eq!(one.source_id, None);
+        assert_eq!(
+            one.map,
+            [Some(Route::new(&stage, 0)), Some(Route::new(&stage, 1))]
+        );
+        assert_eq!(io.outputs["out-5"].map, [Some(Route::new(&talk, 0)), None]);
+        let s = &io.outputs[&send];
+        assert_eq!(
+            s.map,
+            [Some(Route::new(CARD, 0)), Some(Route::new(CARD, 1))]
+        );
+        let uid = b.patch().sends[0].uid.clone();
+        assert_eq!(s.source_id, Some(ids.source(&uid)));
+        // A stream has the channels of its description, and the Receiver that plays it.
+        assert_eq!(io.inputs[&stage].channels.len(), 8);
+        assert_eq!(io.inputs[&stage].parent, Parent::Receiver(ids.receiver(1)));
+        assert_eq!(io.inputs[&talk].parent, Parent::Receiver(ids.receiver(5)));
+        assert_eq!(io.inputs[CARD].channels[3], "Mic 4");
+        // Streams go to outputs, the card's inputs to sends; a send's channel is never empty.
+        for bad in [
+            Action::new().with("out-1", 0, Some(Route::new(CARD, 0))),
+            Action::new().with(&send, 0, Some(Route::new(&stage, 0))),
+            Action::new().with(&send, 0, None),
+        ] {
+            assert_eq!(b.make(&bad), Err(400));
+        }
+        assert_eq!(b.edits.load(Ordering::SeqCst), 0);
+        // Listed as a control of the Device.
+        let r = describe(&lock(&b.core), &settings());
+        assert!(r.devices[0].controls.iter().any(|c| {
+            c.kind == "urn:x-nmos:control:cm-ctrl/v1.0"
+                && c.href == "http://192.0.2.10:3212/x-nmos/channelmapping/v1.0/"
+        }));
+    }
+
+    #[test]
+    fn a_change_is_one_edit_with_the_history_of_a_take() {
+        let mut b = bench("edit");
+        let (stage, send) = (b.stream("Stage"), b.send());
+        let a = Action::new()
+            .with("out-3", 0, Some(Route::new(&stage, 6)))
+            .with("out-3", 1, Some(Route::new(&stage, 7)))
+            .with("out-5", 0, None)
+            .with(&send, 1, Some(Route::new(CARD, 3)));
+        let seen = lock(&b.core).history().newest(1)[0].seq;
+        assert_eq!(b.make(&a), Ok(()));
+        assert_eq!(b.plays(3), Some(("Stage".into(), 7)));
+        assert_eq!(b.plays(4), Some(("Stage".into(), 8)));
+        assert_eq!(
+            b.plays(1),
+            Some(("Stage".into(), 1)),
+            "not named: as it was"
+        );
+        assert_eq!(b.plays(5), None);
+        assert_eq!(b.patch().sends[0].sources, [1, 4]);
+        assert_eq!(b.edits.load(Ordering::SeqCst), 1);
+        // Saved as it is.
+        let c = lock(&b.core);
+        let text = fs::read_to_string(c.store_path()).unwrap();
+        assert_eq!(&Patch::parse_file(&text).unwrap().0, c.patch());
+        let said = c.history().since(seen);
+        assert!(said
+            .iter()
+            .any(|e| e.what.contains("took 3 routes (NMOS channel map)")));
+        // Each line names NMOS and the controller's address, as a change over IS-05 does.
+        assert!(!said.is_empty() && said.iter().all(|e| e.source == CoreFace::source(Some("192.0.2.99:4000".parse().unwrap()))));
+    }
+
+    #[test]
+    fn a_change_that_cannot_be_saved_changes_nothing() {
+        let mut b = bench("unsaved");
+        let before = b.patch();
+        let (stage, send) = (b.stream("Stage"), b.send());
+        let a = Action::new()
+            .with("out-3", 0, Some(Route::new(&stage, 6)))
+            .with(&send, 1, Some(Route::new(CARD, 3)));
+        // The folder goes, and a file takes its place.
+        let dir = lock(&b.core).store_path().parent().unwrap().to_path_buf();
+        fs::remove_dir_all(&dir).unwrap();
+        fs::write(&dir, "x").unwrap();
+        assert_eq!(b.make(&a), Err(500));
+        fs::remove_file(&dir).unwrap();
+        assert_eq!(b.patch(), before);
+        assert_eq!(b.edits.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_map_written_back_as_it_is_changes_nothing() {
+        let mut b = bench("same");
+        // One turned off plays nothing: its outputs read null, and null leaves it alone.
+        let talk = b.patch().subscriptions[1].id;
+        lock(&b.core).set_enabled(0, 1_000, talk, false).unwrap();
+        let before = b.patch();
+        let io = b.map.io();
+        assert_eq!(io.outputs["out-5"].map, [None, None]);
+        assert_eq!(b.make(&whole(&io)), Ok(()));
+        assert_eq!(b.patch(), before);
+        assert_eq!(b.edits.load(Ordering::SeqCst), 0);
+        // Routed again, it is turned on, as a click does.
+        let a = Action::new().with("out-5", 1, Some(Route::new(b.stream("Talk"), 0)));
+        assert_eq!(b.make(&a), Ok(()));
+        assert!(b.patch().get(talk).unwrap().enabled);
+    }
+
+    #[test]
+    fn a_stream_cleared_everywhere_can_be_routed_again() {
+        let mut b = bench("again");
+        let stage = b.stream("Stage");
+        let clear = Action::new().with("out-1", 0, None).with("out-1", 1, None);
+        assert_eq!(b.make(&clear), Ok(()));
+        assert!(b.patch().subscriptions.iter().all(|s| s.name != "Stage"));
+        let io = b.map.io();
+        assert_eq!(io.inputs[&stage].channels.len(), 8);
+        assert_eq!(io.inputs[&stage].parent, Parent::None);
+        let a = Action::new().with("out-3", 0, Some(Route::new(&stage, 5)));
+        assert_eq!(b.make(&a), Ok(()));
+        assert_eq!(b.plays(3), Some(("Stage".into(), 6)));
+        let p = b.patch();
+        let s = p.subscriptions.iter().find(|s| s.name == "Stage").unwrap();
+        assert_eq!(s.paths[0].sdp.as_deref(), Some(SDP), "its description too");
+        // Removed on the page: the same. Only so many are kept, the oldest let go first.
+        for n in 0..=MAX_KNOWN {
+            let id = subscribe(&mut lock(&b.core), &format!("S{n}"), &[6]);
+            b.map.io();
+            lock(&b.core).remove(0, 1_000, id).unwrap();
+        }
+        let io = b.map.io();
+        assert!(!io.inputs.contains_key(&b.stream("S0")));
+        assert!(io.inputs.contains_key(&b.stream("S1")));
+        // The card, Stage and Talk beside them.
+        assert_eq!(io.inputs.len(), MAX_KNOWN + 3);
+    }
+
+    #[test]
+    fn any_change_makes_what_it_names_and_leaves_the_rest() {
+        let mut b = bench("random");
+        let names = [b.stream("Stage"), b.stream("Talk")];
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        let mut random = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        let send = b.send();
+        for _ in 0..300 {
+            let before = b.map.io();
+            let mut a = Action::new();
+            for _ in 0..random(5) {
+                let output = ["out-1", "out-3", "out-5"][random(3) as usize];
+                let to = match random(3) {
+                    0 => None,
+                    n => {
+                        let id = &names[n as usize - 1];
+                        let most = before.inputs[id].channels.len() as u64;
+                        Some(Route::new(id, random(most) as u32))
+                    }
+                };
+                a = a.with(output, random(2) as u32, to);
+            }
+            if random(3) == 0 {
+                a = a.with(
+                    &send,
+                    random(2) as u32,
+                    Some(Route::new(CARD, random(4) as u32)),
+                );
+            }
+            assert_eq!(b.make(&a), Ok(()));
+            let after = b.map.io();
+            for (id, o) in &after.outputs {
+                for (c, now) in o.map.iter().enumerate() {
+                    let asked = a.entries().find(|(o, at, _)| o == id && *at as usize == c);
+                    let want = match asked {
+                        Some((_, _, to)) => to,
+                        None => before.outputs[id].map[c].as_ref(),
+                    };
+                    assert_eq!(now.as_ref(), want, "{id} {c}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_changed_map_bumps_the_device_and_the_sends_source() {
+        let mut b = bench("versions");
+        let s = settings();
+        let snap = |b: &Bench| snapshot(&lock(&b.core), &s);
+        let first = snap(&b);
+        let mut api = Api::new(first.resources.clone(), Cors::default());
+        assert!(first.mapped.bump(&first.mapped, &mut api, t(9)).is_empty());
+        let a = Action::new().with("out-5", 0, None);
+        assert_eq!(b.make(&a), Ok(()));
+        let second = snap(&b);
+        let out = second.mapped.bump(&first.mapped, &mut api, t(9));
+        assert_eq!(out.len(), 1);
+        assert_eq!(api.resources().devices[0].core.version, t(9));
+        // A send's inputs, changed over AES70: its Source as well.
+        let id = b.patch().sends[0].id;
+        lock(&b.core)
+            .set_send_sources(0, 1_000, id, vec![2, 1])
+            .unwrap();
+        let out = snap(&b).mapped.bump(&second.mapped, &mut api, t(10));
+        assert!(matches!(
+            out[..],
+            [Registration::Device(_), Registration::Source(_)]
+        ));
+        assert_eq!(api.resources().sources[0].core.version, t(10));
+    }
+
+    #[test]
+    fn a_scheduled_activation_reaches_the_engine_when_it_is_due() {
+        let mut b = bench("api");
+        let mut api = ChannelMapping::new(Uuid::new_v4([4; 16]), Cors::default());
+        let a = Action::new().with("out-3", 1, Some(Route::new(b.stream("Talk"), 0)));
+        let post = |api: &mut ChannelMapping, b: &mut Bench, body: Value| -> HttpResponse {
+            let body = body.to_string();
+            let req = Request::new("POST", "/x-nmos/channelmapping/v1.0/map/activations")
+                .with_host("192.0.2.10:3212")
+                .with_json(body.as_bytes());
+            api.handle(&req, t(20), &mut b.map)
+        };
+        let body = json!({"activation": {"mode": "activate_scheduled_relative", "requested_time": "3:0"},
+            "action": a.json()});
+        assert_eq!(post(&mut api, &mut b, body).status, 202);
+        assert_eq!(b.plays(4), None);
+        assert_eq!(api.next_deadline(), Some(t(23)));
+        // The page changes the same outputs meanwhile: what the activation names is made then.
+        assert!(api.poll(t(23), &mut b.map)[0].result.is_ok());
+        assert_eq!(b.plays(4), Some(("Talk".into(), 1)));
+        let now = a.request(Activation::IMMEDIATE);
+        assert_eq!(
+            post(&mut api, &mut b, now).status,
+            200,
+            "again: nothing to do, and no error"
+        );
+    }
+}
