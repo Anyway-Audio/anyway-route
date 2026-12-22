@@ -320,3 +320,69 @@ fn the_mockup_system_has_no_sound_only_on_amp_rack() {
     assert_eq!(dest_of(&ds, "c"), "239.0.0.2:5004");
     assert_eq!(ds.iter().find(|d| d.id == "amp").unwrap().alerts.len(), 1);
 }
+
+#[test]
+fn from_here_head_says_the_device_its_place_clock_and_each_lines_step() {
+    let (m, ds) = mockup_system();
+    let here = |id: &str| {
+        tree(
+            &m,
+            &ds,
+            &TreeOptions {
+                from_here: Some(id.into()),
+                ..Default::default()
+            },
+        )
+        .here
+    };
+    let h = here("c").expect("here");
+    assert_eq!(
+        (
+            h.device.as_str(),
+            h.device_name.as_str(),
+            h.located.as_str(),
+            h.clock.as_str()
+        ),
+        ("c", "Console", "FOH Booth / Rack B", "Follower")
+    );
+    assert_eq!(h.receives.len(), 1);
+    let r = &h.receives[0].step;
+    assert_eq!(
+        (r.kind, r.device.as_str(), r.label.as_str(), r.mark),
+        (StepKind::Receive, "c", "Stage 1-8", Mark::Ok)
+    );
+    assert_eq!(h.sends.len(), 1);
+    let s = &h.sends[0].step;
+    assert_eq!(
+        (s.kind, s.device.as_str(), s.label.as_str(), s.mark),
+        (StepKind::Send, "c", "Console mix", Mark::Ok)
+    );
+
+    let s = here("s").expect("here");
+    assert_eq!(
+        (s.located.as_str(), s.clock.as_str()),
+        ("Stage", "Follower")
+    );
+    assert!(s
+        .receives
+        .iter()
+        .all(|l| l.words.starts_with("Console mix")));
+    assert_eq!(
+        s.sends.iter().map(|l| l.words.as_str()).collect::<Vec<_>>(),
+        ["Stage 1-8 · 8 ch"]
+    );
+
+    assert!(here("nobody").is_none());
+}
+
+#[test]
+fn a_speaker_output_is_a_jack_block() {
+    let (m, _) = mockup_system();
+    let amp = m
+        .receives
+        .iter()
+        .flat_map(|l| &l.devices)
+        .find(|d| d.key == "amp")
+        .expect("amp");
+    assert_eq!(amp.blocks[0].kind, crate::view::matrix::BlockKind::Jack);
+}

@@ -656,8 +656,8 @@ pub(crate) fn mockup_system() -> (crate::view::matrix::Matrix, Vec<Device>) {
         located(card(s, false), "Stage"),
         located(card(c, false), "FOH Booth / Rack B"),
         located(card(l, true), "FOH Booth"),
-        located(amp, "House"),
-        located(lobby, "House"),
+        located(card(amp, false), "House"),
+        located(card(lobby, false), "House"),
     ];
     for d in &mut ds {
         d.clock = Some(locked_clock());

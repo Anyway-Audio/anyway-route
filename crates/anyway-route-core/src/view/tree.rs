@@ -151,7 +151,7 @@ pub fn names_run(names: &[String]) -> String {
     if let Some(v) = parts {
         if v.len() > 1
             && v.iter().all(|(p, _)| *p == v[0].0)
-            && v.windows(2).all(|w| w[1].1 == w[0].1 + 1)
+            && v.windows(2).all(|w| w[0].1.checked_add(1) == Some(w[1].1))
         {
             return format!("{} {}-{}", v[0].0, v[0].1, v[v.len() - 1].1);
         }
@@ -378,19 +378,13 @@ pub fn tree(m: &Matrix, devices: &[Device], o: &TreeOptions) -> Tree {
 /// The head of "from here": what device `id` receives (a line per stream) and sends.
 fn here_of(m: &Matrix, devices: &[Device], rows: &[RowAt], id: &str) -> Option<Here> {
     let d = devices.iter().find(|d| d.id == id)?;
+    // Every engine is a Receive device of the matrix, which holds its location as shown.
     let located = m
         .receives
         .iter()
         .flat_map(|l| &l.devices)
         .find(|x| x.key == id)
         .map(|x| x.located.clone())
-        .or_else(|| {
-            m.sends
-                .iter()
-                .flat_map(|l| &l.devices)
-                .find(|x| x.key == id)
-                .map(|x| x.located.clone())
-        })
         .unwrap_or_else(|| super::location::Location::of(d).shown());
     let cols = cols_of(m, devices);
     let mut receives: Vec<HereLine> = Vec::new();
