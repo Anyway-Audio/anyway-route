@@ -644,6 +644,9 @@ if [ "$os" = Linux ]; then
     say "ufw is active. Open the ports Anyway Route uses:"
     say "  sudo ufw allow 319:320/udp && sudo ufw allow 5004/udp && sudo ufw allow 9875/udp"
     say "  sudo ufw allow 5353/udp && sudo ufw allow 8080/tcp && sudo ufw allow 65000:65001/tcp"
+    say "and let IGMP in (ports alone leave it dropped: a stream then stops about 70 s after it"
+    say "is joined on a switch with IGMP snooping):"
+    say "  sudo ufw allow in proto igmp from any to 224.0.0.0/4"
   fi
 fi
 

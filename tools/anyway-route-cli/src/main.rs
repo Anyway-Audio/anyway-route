@@ -2449,8 +2449,8 @@ fn session(
             (&mut std::io::stdout(), &mut std::io::stderr()),
         )
         .await?;
-        // What firewalld drops of what the engine needs, said once it is known (firewall-cmd
-        // takes about 0.2 s a query).
+        // What the firewall (firewalld, ufw, nftables) drops of what the engine needs, said
+        // once it is known (firewall-cmd takes about 0.2 s a query).
         #[cfg(target_os = "linux")]
         if !address.is_loopback() && !address.is_unspecified() {
             let tcp: Vec<u16> = [Some(bound.tcp), bound.web, bound.core_web]
