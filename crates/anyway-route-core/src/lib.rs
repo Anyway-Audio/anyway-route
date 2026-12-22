@@ -14,6 +14,7 @@ pub mod control;
 pub mod core;
 pub mod dropouts;
 pub mod event_log;
+pub mod guards;
 pub mod health;
 pub mod history;
 pub mod ident;

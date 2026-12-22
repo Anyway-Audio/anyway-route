@@ -841,7 +841,7 @@ fn check_checksum(text: &str) -> Result<(), String> {
 
 /// Syncs the folder holding `file`, so that a rename in it is kept. Best effort: a filesystem
 /// that cannot sync a folder has nothing more to do. On Windows a folder is not opened to sync.
-fn sync_folder(file: &Path) {
+pub(crate) fn sync_folder(file: &Path) {
     let dir = match file.parent() {
         Some(d) if !d.as_os_str().is_empty() => d,
         _ => Path::new("."),
@@ -870,7 +870,7 @@ thread_local! {
 
 /// The paths synced on this thread since the last call.
 #[cfg(test)]
-fn take_synced() -> Vec<PathBuf> {
+pub(crate) fn take_synced() -> Vec<PathBuf> {
     SYNCED.with(|s| std::mem::take(&mut *s.borrow_mut()))
 }
 

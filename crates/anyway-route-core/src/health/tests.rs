@@ -946,3 +946,29 @@ fn a_standing_path_delay_alert_keeps_the_range_and_counts_the_changes() {
     assert!(a.text.contains("3 changes"), "{}", a.text);
     assert!(a.text.contains("between 400 µs and 5000 µs"), "{}", a.text);
 }
+
+// ER 1009 5.2 (F61): while the trusted-leader list refuses a grandmaster heard, one warning
+// stands and names the clocks refused; it follows the list read and clears when none is.
+#[test]
+fn a_refused_leader_is_a_warning_that_names_it_while_it_is_heard() {
+    let mut h = Health::new();
+    let unix = |s: u64| 1_700_000_000_000 + s * 1000;
+    let a = "00-1D-C1-FF-FE-12-34-56".to_string();
+    let b = "AC-DE-48-FF-FE-00-00-01".to_string();
+    assert!(h.leaders_refused(unix(0), &[]).is_empty());
+    let c = h.leaders_refused(unix(1), std::slice::from_ref(&a));
+    assert_eq!(raised(&c), [(AlertKind::LeaderRefused, 0)]);
+    let alert = h.alerts().last().unwrap().clone();
+    assert_eq!(alert.level(), Level::Warn);
+    assert!(alert.text.contains(&a), "{}", alert.text);
+    // Another refused too: the same alert says both, and nothing is raised again.
+    let c = h.leaders_refused(unix(2), &[a.clone(), b.clone()]);
+    assert!(raised(&c).is_empty() && cleared(&c).is_empty());
+    let now = h.alerts().last().unwrap();
+    assert_eq!(now.seq, alert.seq);
+    assert!(now.text.contains(&a) && now.text.contains(&b), "{}", now.text);
+    // None heard for a minute (Stream forgets them), or the list turned off: cleared.
+    let c = h.leaders_refused(unix(70), &[]);
+    assert_eq!(cleared(&c), [(AlertKind::LeaderRefused, 0)]);
+    assert!(h.alerts().iter().all(|a| a.kind != AlertKind::LeaderRefused));
+}
