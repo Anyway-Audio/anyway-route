@@ -174,6 +174,9 @@ listed at its end.
   paired or searched for still comes back on any network. **A list saved by an earlier version**
   did not say which devices were only found: all of them stay listed, and each is connected to
   only on a network the phone is on, until it is added again.
+  What the phone's own Bonjour browser hears is held to the same rule and the same limit of 64
+  through a call of its own in the phone's core (`found_nearby`), where it was taken as the
+  person's; the app does not call it yet.
 - A patch file over 8 MiB is not read (it is left alone, and said).
 
 ### Fixed

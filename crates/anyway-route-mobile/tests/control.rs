@@ -915,6 +915,43 @@ fn a_device_only_found_is_not_the_persons_own_after_a_restart() {
     until("and comes back", || reached(&core, &b.id()));
 }
 
+/// What the phone's own browser hears is held to the rule for what an engine lists: mirrored
+/// on a network the phone is on, by the name heard until it says its own, never saved, and
+/// not connected to where the rule refuses it. One of the person's own stays theirs.
+#[test]
+fn a_device_heard_nearby_is_mirrored_by_the_rule_and_never_saved() {
+    let dir = Folder::new("nearby");
+    let a = Face::serve(&dir, "a.toml", "Alpha", Mode::Normal);
+    let b = Face::serve(&dir, "b.toml", "Bravo", Mode::Normal);
+    let row = |core: &MobileCore, id: &str| core.devices().into_iter().find(|r| r.id == id);
+    let reached = |core: &MobileCore, id: &str| row(core, id).is_some_and(|r| r.reachable);
+    let core = phone(&dir);
+    core.add_address("127.0.0.1".into(), a.port);
+    // The person's own, heard as well: still theirs.
+    core.found_nearby("127.0.0.1".into(), a.port, "Alpha".into());
+    core.found_nearby("127.0.0.1".into(), b.port, "Bravo (nearby)".into());
+    // Not on a subnet of the phone's, a name, no port: none is mirrored.
+    core.found_nearby("192.0.2.1".into(), 65000, "Elsewhere".into());
+    core.found_nearby("amp.example.com".into(), 65000, "By name".into());
+    core.found_nearby("127.0.0.1".into(), 0, "No port".into());
+    until("both are reached", || {
+        reached(&core, &a.id()) && reached(&core, &b.id())
+    });
+    assert_eq!(core.devices().len(), 2, "{:?}", core.devices());
+    assert_eq!(row(&core, &b.id()).unwrap().name, "Bravo", "its own name");
+    drop(core);
+
+    let core = phone_elsewhere(&dir);
+    until("the person's own comes back", || reached(&core, &a.id()));
+    assert!(row(&core, &b.id()).is_none(), "heard, not saved");
+    core.found_nearby("127.0.0.1".into(), b.port, "Bravo (nearby)".into());
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(row(&core, &b.id()).is_none(), "refused on this network");
+    // The person adds it: theirs.
+    core.add_address("127.0.0.1".into(), b.port);
+    until("added, it is reached", || reached(&core, &b.id()));
+}
+
 /// A device found and reached, then added by the person: theirs from then on, though it was
 /// connected already.
 #[test]

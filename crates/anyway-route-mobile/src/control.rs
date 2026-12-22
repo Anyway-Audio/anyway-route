@@ -22,6 +22,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -78,14 +79,22 @@ pub const FOUND_MOST: usize = crate::known::MOST;
 /// when it does not answer. One that answers stays for as long as it does.
 pub const FOUND_KEEP: Duration = Duration::from_secs(60);
 
+/// The most addresses kept of what the phone's own browser heard ([`Control::found_nearby`]),
+/// mirrored or not: past it the one unheard for longest is forgotten.
+pub const HEARD_MOST: usize = 4 * FOUND_MOST;
+
 /// How often the engines' lists of devices found are looked at when none of them changed.
 pub const FOUND_LOOK: Duration = Duration::from_secs(10);
 
 /// What the phone may connect to now (its subnets change with its network).
 pub type ReachNow = Arc<dyn Fn() -> Reach + Send + Sync>;
 
-/// The devices mirrored because an engine listed them (DevicesFound), by id, with when one
-/// last listed each. What an engine lists is whatever announced itself on its network, so it
+/// The found devices to start mirroring (id and name), and the ids to drop.
+type Judged = (Vec<(String, String)>, Vec<String>);
+
+/// The devices mirrored because an engine listed them (DevicesFound) or the phone's own
+/// browser heard them (Bonjour), by id, with when each was last listed or heard. That is
+/// whatever announced itself on a network, and nobody chose it, so it
 /// is held to a rule narrower than the pairing code's (`anyway_route::core::reach`,
 /// `Reach::takes_found`): only an address written out (a name would be resolved through DNS,
 /// which may answer anything), only one on a subnet the phone itself is on, at most
@@ -95,6 +104,9 @@ pub type ReachNow = Arc<dyn Fn() -> Reach + Send + Sync>;
 #[derive(Default)]
 struct Found {
     listed_at: BTreeMap<String, Instant>,
+    /// What the phone's own browser heard in the last [`FOUND_KEEP`], by id: the name and when.
+    /// Judged as an engine's list is, at each look.
+    nearby: BTreeMap<String, (String, Instant)>,
     /// The devices of a saved list that did not say whose they are ([`crate::known`]): mirrored
     /// and never dropped, so that none of the person's is lost, but connected to only where a
     /// found device may be, until the person adds them again.
@@ -108,6 +120,17 @@ struct Found {
 }
 
 impl Found {
+    /// The phone's own browser heard a device at `at`.
+    fn hear(&mut self, at: SocketAddr, name: String, now: Instant) {
+        self.nearby.insert(at.to_string(), (name, now));
+        if self.nearby.len() > HEARD_MOST {
+            let longest = self.nearby.iter().min_by_key(|(_, (_, heard))| *heard);
+            if let Some(id) = longest.map(|(id, _)| id.clone()) {
+                self.nearby.remove(&id);
+            }
+        }
+    }
+
     /// Given what the engines list now and the mirrors there are: the devices to start
     /// mirroring (id and name), and the ids to drop: those the rule refuses now, and those no
     /// engine lists any more. While the phone is on no network at all, none is refused (it
@@ -119,7 +142,7 @@ impl Found {
         mirrors: &[Device],
         reach: &dyn Fn() -> Reach,
         now: Instant,
-    ) -> (Vec<(String, String)>, Vec<String>) {
+    ) -> Judged {
         let mut add = Vec::new();
         let mut rule: Option<Reach> = None;
         self.passed_over = 0;
@@ -135,13 +158,17 @@ impl Found {
                 self.listed_at.remove(id);
             }
         }
-        for (address, name) in listed {
+        self.nearby
+            .retain(|_, (_, heard)| now.saturating_duration_since(*heard) <= FOUND_KEEP);
+        let listed = listed.iter().map(|(address, name)| (address, name, now));
+        let nearby = self.nearby.iter().map(|(id, (name, at))| (id, name, *at));
+        for (address, name, heard) in listed.chain(nearby) {
             let Some(at) = anyway_route::core::reach::literal(address) else {
                 continue;
             };
             let id = at.to_string();
             if let Some(last) = self.listed_at.get_mut(&id) {
-                *last = now;
+                *last = heard.max(*last);
                 continue;
             }
             // Mirrored already for another reason (the person's own, one remembered): theirs.
@@ -154,7 +181,7 @@ impl Found {
                 continue;
             }
             if taken {
-                self.listed_at.insert(id.clone(), now);
+                self.listed_at.insert(id.clone(), heard);
                 add.push((id, name.clone()));
             }
         }
@@ -196,6 +223,14 @@ impl Found {
         let found = self.listed_at.remove(id).is_some();
         self.unsure.remove(id) || found
     }
+}
+
+/// Judges what the engines list and the phone hears now ([`Found::judge`]).
+fn look(inner: &mut Inner, now: Instant) -> Judged {
+    let listed = listed_now(&inner.devices);
+    let reach = inner.reach.clone();
+    let reach = || reach.as_ref().map_or_else(Reach::default, |r| r());
+    inner.found.judge(&listed, &inner.devices, &reach, now)
 }
 
 /// What the engines reachable now list. The list held of one that is not (the phone left its
@@ -308,7 +343,35 @@ impl Control {
         takes_found(&reach.map_or_else(Reach::default, |r| r()), id)
     }
 
-    /// Starts mirroring `host:port`, a device the person chose. It is their own from now on:
+    /// The phone's own browser heard a device at `host:port` calling itself `name`. Nobody
+    /// chose it: it is judged as what an engine lists is, one limit for both, and
+    /// is neither saved nor the person's own. Nothing for a host name, or for a device
+    /// mirrored for another reason.
+    pub fn found_nearby(&self, host: &str, port: u16, name: String) {
+        let Some(at) = anyway_route::core::reach::literal(&key(host, port)) else {
+            return;
+        };
+        let found = {
+            let mut guard = lock(&self.inner);
+            let now = Instant::now();
+            guard.found.hear(at, name, now);
+            look(&mut guard, now)
+        };
+        self.follow(found);
+    }
+
+    /// Drops and starts mirrors as judged.
+    fn follow(&self, (add, drop): Judged) {
+        for id in drop {
+            self.drop_mirror(&id);
+        }
+        for (address, name) in add {
+            self.add(address, name);
+        }
+    }
+
+    /// Starts mirroring `host:port`, a device the person chose (typed, paired or searched
+    /// for; never one only heard or listed: [`Control::found_nearby`]). It is their own from now on:
     /// kept whether or not an engine lists it, and saved once reached. One mirrored already
     /// that was not theirs is saved now if it is reached, else tried again at once.
     pub fn add_address(&self, host: &str, port: u16) {
@@ -415,25 +478,12 @@ impl Control {
             let list_changed = d.devices_found != before;
             let now = Instant::now();
             if inner.found.due(list_changed, now) {
-                let listed = listed_now(&inner.devices);
-                let reach = inner.reach.clone();
-                inner.found.judge(
-                    &listed,
-                    &inner.devices,
-                    &|| reach.as_ref().map_or_else(Reach::default, |r| r()),
-                    now,
-                )
+                look(inner, now)
             } else {
                 (Vec::new(), Vec::new())
             }
         };
-        let (add, drop) = found;
-        for id in drop {
-            self.drop_mirror(&id);
-        }
-        for (address, name) in add {
-            self.add(address, name);
-        }
+        self.follow(found);
         (self.changed)();
     }
 
@@ -1295,6 +1345,56 @@ mod tests {
             address: address.into(),
             ..FoundDeviceEntry::default()
         }
+    }
+
+    #[test]
+    fn what_the_phone_hears_nearby_has_the_rule_the_room_and_the_time_of_an_engines_list() {
+        let t0 = Instant::now();
+        let secs = |n| t0 + Duration::from_secs(n);
+        let hear = |found: &mut Found, address: &str, at| {
+            found.hear(address.parse().unwrap(), "Heard".into(), at);
+        };
+        // The rule: on the phone's subnet, and again after a network change.
+        let mut found = Found::default();
+        hear(&mut found, "192.0.2.41:65000", t0);
+        hear(&mut found, "8.8.8.8:65000", t0);
+        let home = || on("192.0.2.77");
+        let (add, _) = found.judge(&[], &[], &home, t0);
+        assert_eq!(add, [("192.0.2.41:65000".to_string(), "Heard".to_string())]);
+        assert!(!found.is_own("192.0.2.41:65000"));
+        let mirrors = [mirror("192.0.2.41:65000", true)];
+        let (add, drop) = found.judge(&[], &mirrors, &|| on("198.51.100.77"), secs(1));
+        assert!(add.is_empty());
+        assert_eq!(drop, ["192.0.2.41:65000"]);
+        // The time: a minute from when it was last heard, unless it answers.
+        let mut found = Found::default();
+        hear(&mut found, "192.0.2.41:65000", t0);
+        found.judge(&[], &[], &home, t0);
+        let silent = [mirror("192.0.2.41:65000", false)];
+        assert!(found.judge(&[], &silent, &home, secs(59)).1.is_empty());
+        assert!(found.judge(&[], &mirrors, &home, secs(61)).1.is_empty());
+        let (add, drop) = found.judge(&[], &silent, &home, secs(61));
+        assert_eq!((add.len(), drop.len()), (0, 1));
+        // The room: one limit for both, and what does not fit is counted.
+        let mut found = Found::default();
+        let many: Vec<String> = (1..=60).map(|i| format!("192.0.2.{i}:65000")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        for i in 61..=70 {
+            hear(&mut found, &format!("192.0.2.{i}:65000"), t0);
+        }
+        let (add, _) = found.judge(&listed(&many), &[], &home, t0);
+        assert_eq!((add.len(), found.passed_over), (FOUND_MOST, 6));
+        // What is heard and not mirrored is bounded too: the longest unheard goes.
+        let mut found = Found::default();
+        for i in 0..1_000u64 {
+            hear(
+                &mut found,
+                &format!("8.8.8.8:{}", 1 + i),
+                t0 + Duration::from_millis(i),
+            );
+        }
+        assert_eq!(found.nearby.len(), HEARD_MOST);
+        assert!(found.nearby.contains_key("8.8.8.8:1000"));
     }
 
     /// Before each connection, not only at the engines' lists: a found device's task on a
