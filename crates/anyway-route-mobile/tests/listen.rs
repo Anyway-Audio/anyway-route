@@ -1145,6 +1145,49 @@ fn the_leader_stopping_leaves_the_follower_playing() {
     drop(b);
 }
 
+/// Review finding 4: the leader stopping leaves the follower by arrival; the leader back, the
+/// follower is on the shared clock again once the leader has played for 2 s.
+#[test]
+fn the_leader_back_pairs_the_ears_again_after_two_seconds() {
+    let Some(interface) = discover::loopback() else {
+        return;
+    };
+    let dir = Folder::new("leader-back");
+    let sink = TestSink::new(2, RATE);
+    let listener = listener_on(&dir, interface, &sink);
+    let Pair { a, b, ka, kb } = pair_on(
+        &listener,
+        interface,
+        [78, 79],
+        [5215, 5217],
+        [tone(LEVEL_DB), tone(LEVEL_DB - 10.0)],
+        named_ptp,
+    );
+    let mut card = Card::new(&sink);
+    card.until("both playing", || all_playing(&listener, 2));
+    assert_eq!(listener.timing(), ListenTiming::SharedClock);
+    let model = ClockModel::fixed(net::local_now_ns(), net::system_tai_ns());
+    let group = a.stream.destination;
+    drop(a);
+    card.until("timed by arrival", || {
+        matches!(listener.timing(), ListenTiming::ByArrival { .. })
+    });
+    let a = Sender::start_with(interface, "Stage out", group, 5215, model, tone(LEVEL_DB));
+    assert_eq!(key_of(&a.stream), ka);
+    card.until("the leader plays again", || all_playing(&listener, 2));
+    let back = Instant::now();
+    card.until("on the shared clock again", || {
+        listener.timing() == ListenTiming::SharedClock
+    });
+    let took = back.elapsed();
+    eprintln!("the leader back: shared clock again after {took:?}");
+    assert!(took >= Duration::from_millis(1900), "paired after {took:?}");
+    heard_at(&mut card, [LEVEL_DB, LEVEL_DB - 10.0]);
+    assert_eq!(listener.streams(), [ka, kb]);
+    listener.stop();
+    drop((a, b));
+}
+
 /// What the shared clock is for: two senders whose clocks differ (B 5 ms ahead) but whose
 /// descriptions name one media clock play by timestamp, the same stamped instant in both ears;
 /// by arrival they would sit 240 frames apart.
