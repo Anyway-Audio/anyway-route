@@ -773,6 +773,69 @@ async function main() {
   await browser.evaluate(`(() => { const f = document.getElementById('focus'); f.value = ''; f.dispatchEvent(new Event('change', { bubbles: true })); })()`);
   ok(await until("all devices again", async () => same(await browser.evaluate(`[...document.querySelectorAll('#matrix tr.device th.rh .fold-name')].map((e) => e.textContent)`), allRows)), "All devices draws the whole matrix again");
 
+  // 8a. The trace: a panel at 1280 px, a sheet below 1200 px.
+  const traceText = (sel) => browser.evaluate(`(() => { const t = document.querySelector(${JSON.stringify(sel)}); return t && !t.hidden ? { what: (t.querySelector('p.what') || {}).textContent || '', h3: [...t.querySelectorAll('h3')].map((h) => h.textContent), quiet: (t.querySelector('p.quiet') || {}).textContent || '' } : null; })()`);
+  const litCount = () => browser.evaluate(`document.querySelectorAll('#matrix td.lit').length`);
+  await browser.evaluate(HELPERS);
+  const deskRow = await browser.evaluate(`__cell("Studio desk 2", ${JSON.stringify(outA(1))}).dataset.row`);
+  const nameOfRow = (r) => `[...document.querySelectorAll('#matrix th.rh[data-row]')].find((t) => t.dataset.row === ${JSON.stringify(r)}).querySelector('button.name')`;
+  await browser.evaluate(`${nameOfRow(deskRow)}.click()`);
+  const rowTrace = await traceText('#trace');
+  ok(
+    rowTrace && rowTrace.what.trim() !== '' && rowTrace.h3[0] === 'Starts' && /^1 · /.test(rowTrace.h3[1] ?? '') && (await litCount()) > 0 &&
+      (await browser.evaluate(`document.querySelectorAll('#matrix th.rh.hl').length === 1 && [...document.querySelectorAll('#matrix td.lit')].some((td) => td.closest('tr').querySelector('th.rh').dataset.row === ${JSON.stringify(deskRow)})`)),
+    `a trace from a row name: the core's what, Starts then 1 · …, the row's cells lit (${JSON.stringify(rowTrace)})`,
+  );
+  await browser.evaluate(`document.getElementById('trace-close').click()`);
+  ok((await litCount()) === 0, "closing the trace lights nothing");
+
+  // A trace kept open while its route goes.
+  const colOn = outA(1);
+  await browser.evaluate(`[...document.querySelectorAll('#matrix th.ch[data-col]')].find((t) => t.dataset.col === ${JSON.stringify(colOn)}).querySelector('button.name').click()`);
+  ok(await until("a receive's trace", async () => (await traceText('#trace'))?.what), "a receive's name opens its trace");
+  await click(browser, await cellAt(browser, "Studio desk 2", colOn));
+  const kept2 = await until("the trace after its route went", async () => {
+    const t = await traceText('#trace');
+    return t && t.quiet.includes('nothing connected') && (await browser.evaluate(`[...document.querySelectorAll('#matrix td.lit')].filter((td) => td.dataset.col !== ${JSON.stringify(colOn)}).length`)) === 0 ? t : null;
+  });
+  ok(kept2, `a trace kept open while its route goes: the core note, the lit path follows (only the receive's own column stays lit; the row that fed it is not) (${JSON.stringify(kept2)})`);
+  await click(browser, await cellAt(browser, "Studio desk 2", colOn));
+  await until("the route back", () => same(routesOf(ca), routesBefore[0]));
+  await browser.evaluate(`document.getElementById('trace-close').click()`);
+
+  // The trace moves from panel to sheet and back, the same trace.
+  await browser.evaluate(`${nameOfRow(deskRow)}.click()`);
+  const panelWhat = (await traceText('#trace'))?.what;
+  await viewport(browser, false, 760);
+  const sheet = await until("the sheet", async () => {
+    const t = await traceText('#sheet');
+    return t && (await browser.evaluate(`document.getElementById('trace').hidden && document.activeElement === document.getElementById('sheet-close') && document.getElementById('sheet').getAttribute('aria-modal') === 'true' && document.getElementById('sheet').getAttribute('role') === 'dialog'`)) ? t : null;
+  });
+  ok(sheet && sheet.what === panelWhat, `crossing 1200 px moves the trace from the panel to the sheet, the same trace, focus on Close (${JSON.stringify([panelWhat, sheet])})`);
+  await key(browser, 'Escape');
+  ok(await until("the sheet closed", () => browser.evaluate(`document.getElementById('sheet').hidden && document.getElementById('scrim').hidden`)), "Escape closes the sheet");
+  await browser.evaluate(`${nameOfRow(deskRow)}.click()`);
+  await until("the sheet again", () => browser.evaluate(`!document.getElementById('sheet').hidden`));
+  await browser.evaluate(`document.getElementById('scrim').click()`);
+  ok(await until("the scrim closed it", () => browser.evaluate(`document.getElementById('sheet').hidden`)), "a click on the scrim closes the sheet");
+  await browser.evaluate(`${nameOfRow(deskRow)}.click()`);
+  await viewport(browser, false, 1280);
+  ok(await until("back to the panel", async () => (await traceText('#trace'))?.what === panelWhat && (await browser.evaluate(`document.getElementById('sheet').hidden`))), "back above 1200 px the same trace is the panel");
+  await browser.evaluate(`document.getElementById('trace-close').click()`);
+
+  // Locked, a value opens what it comes from.
+  await browser.evaluate(`document.getElementById('lock').click()`);
+  await until("Locked", () => browser.evaluate(`document.body.classList.contains('locked')`));
+  await browser.evaluate(`${nameOfRow(deskRow)}.click()`);
+  const ctx = await browser.evaluate(`[...document.querySelectorAll('#trace a.ctx')].map((a) => a.textContent)`);
+  const clockLink = await browser.evaluate(`(() => { const a = [...document.querySelectorAll('#trace a.ctx')].find((x) => x.previousSibling && /clock $/.test(x.previousSibling.textContent)); if (!a) return false; a.click(); return true; })()`);
+  ok(clockLink && (await until("the clock's device view", () => browser.evaluate(`!document.getElementById('device').hidden`))), `in Locked mode the clock's value opens the clock's device view (${JSON.stringify(ctx)})`);
+  await browser.evaluate(`location.hash = ''`);
+  await until("the page again", () => browser.evaluate(`!document.getElementById('overview').hidden`));
+  await browser.evaluate(`document.getElementById('trace-close') && !document.getElementById('trace').hidden && document.getElementById('trace-close').click()`);
+  await browser.evaluate(`document.getElementById('lock').click()`);
+  await until("Unlocked", () => browser.evaluate(`!document.body.classList.contains('locked')`));
+
   // 7f. A long location is cut, whole in its title: needs SetDeviceRole from the test's controller.
   console.log("skip a long location is cut, whole in its title: parked until Route serves SetDeviceRole (#119)");
 

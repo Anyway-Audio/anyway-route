@@ -4279,6 +4279,9 @@ function start() {
   function opens(open, opener) {
     if (open.type === "trace") openTrace(open.from, opener);
     else if (open.type === "device") openDevice(open.device, open.editable);
+    else if (open.type === "clock") openDevice(open.device, false);
+    // The alert view is Task 12's: until then the Alerts tab.
+    else if (open.type === "alert") location.hash = "#alerts";
   }
 
   function clickCell(b) {
@@ -4301,26 +4304,186 @@ function start() {
   }
 
   // The trace open now (a TraceFrom), and what opened it, which takes the focus back on Close.
-  // Task 8 draws it; here it is shown, empty.
+  // It is drawn again from the core on every draw (the panel on the desktop, the sheet below
+  // 1200 px); it stays open when its route goes, the core's note says so.
   let traced = null;
   let tracer = null;
+  let tracedCell = null;
+  let tracedIn = null;
+  let tracedSig = "";
   const traceEl = $("trace");
+  const sheetEl = $("sheet");
+  const scrimEl = $("scrim");
+  const modalOff = ["header.top", "nav.tabs", "main", "footer.foot"];
   function openTrace(from, opener) {
+    const within = opener && (traceEl.contains(opener) || sheetEl.contains(opener));
     traced = from;
-    tracer = opener ?? null;
-    traceEl.hidden = false;
-    drawTraceBlock();
+    if (!within) {
+      tracer = opener ?? null;
+      tracedCell = opener && opener.dataset && opener.dataset.row && opener.dataset.col ? { row: opener.dataset.row, col: opener.dataset.col } : null;
+    }
+    tracedSig = "";
+    if (view) drawTrace();
+    else drawTraceBlock();
   }
   function closeTrace() {
     traced = null;
-    traceEl.hidden = true;
-    drawTraceBlock();
-    if (tracer && tracer.isConnected) tracer.focus();
+    tracedCell = null;
+    drawTrace();
+    const back = tracer;
     tracer = null;
+    if (back && back.isConnected) back.focus();
   }
   function drawTraceBlock() {
     ui.block.classList.toggle("with-trace", traced !== null && screen === "desktop");
   }
+  const traceTime = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+
+  /** A tap on a value (a Said's `opens`): what the core says it does. */
+  function tapSaid(target, opener) {
+    const t = tapOf(target);
+    if (t.type !== "open") {
+      if (t.why) say(t.why);
+      return;
+    }
+    // The sheet is modal: what it opens (a device, an alert) is seen with the sheet closed.
+    if (t.open.type !== "trace" && tracedIn === "sheet") {
+      const back = tracer;
+      traced = null;
+      tracer = null;
+      drawTrace();
+      if (back && back.isConnected) back.focus();
+    }
+    opens(t.open, opener);
+  }
+  function saidNode(x) {
+    const words = x.atMs != null ? traceTime(x.atMs) : x.words;
+    if (!x.opens) return document.createTextNode(words);
+    const a = el("a", "ctx", words);
+    a.href = "#";
+    a.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      tapSaid(x.opens, a);
+    });
+    return a;
+  }
+  function traceNodes(tv) {
+    const out = [];
+    out.push(...[tv.what && el("p", "what", tv.what), tv.sub && el("p", "sub", tv.sub)].filter(Boolean));
+    for (const sec of tv.sections) {
+      if (sec.heading !== "") out.push(el("h3", "", sec.heading));
+      const ol = el("ol", "steps");
+      for (const st of sec.steps) {
+        const li = el("li", st.dest ? "dest" : "");
+        li.append(el("span", "k", st.kind));
+        const w = el("span", "");
+        w.append(...st.what.map(saidNode));
+        li.append(w);
+        for (const ln of st.lines) {
+          const s = el("span", ln.problem ? "s problem" : "s");
+          if (ln.mark) {
+            const m = el("span", "mk");
+            m.dataset.kind = ln.mark;
+            s.append(m);
+          }
+          s.append(...ln.parts.map(saidNode));
+          li.append(s);
+        }
+        ol.append(li);
+      }
+      out.push(ol);
+    }
+    if (tv.tools.length) {
+      const p = el("p", "tools");
+      for (const t of tv.tools) {
+        const b = el("button", "text", t.words);
+        b.type = "button";
+        if (t.opens) b.addEventListener("click", () => tapSaid(t.opens, b));
+        p.append(b);
+      }
+      out.push(p);
+    }
+    if (tv.note) out.push(el("p", "quiet", tv.note));
+    return out;
+  }
+  let litOf = { rows: new Set(), cols: new Set() };
+  /** The path in the matrix: its cells lit, its headers marked, the cell that opened it. */
+  function applyLit() {
+    for (const n of ui.matrix.querySelectorAll("td.lit, td.tapped, th.hl[data-trace]")) {
+      n.classList.remove("lit", "tapped");
+      if (n.dataset.trace) {
+        n.classList.remove("hl");
+        delete n.dataset.trace;
+      }
+    }
+    if (traced === null) return;
+    for (const td of ui.matrix.querySelectorAll("tbody td")) {
+      const rh = td.parentElement.querySelector("th.rh[data-row]");
+      if (litOf.cols.has(td.dataset.col) || (rh && litOf.rows.has(rh.dataset.row))) td.classList.add("lit");
+    }
+    for (const th of ui.matrix.querySelectorAll("th.rh[data-row], th.ch[data-col]")) {
+      if (litOf.rows.has(th.dataset.row) || litOf.cols.has(th.dataset.col)) {
+        th.classList.add("hl");
+        th.dataset.trace = "1";
+      }
+    }
+    if (tracedCell) {
+      const b = ui.matrix.querySelector(`button.x[data-row="${CSS.escape(tracedCell.row)}"][data-col="${CSS.escape(tracedCell.col)}"]`);
+      if (b && b.parentElement) b.parentElement.classList.add("tapped");
+    }
+  }
+  function setSheet(on) {
+    scrimEl.hidden = !on;
+    sheetEl.hidden = !on;
+    for (const q of modalOff) for (const n of document.querySelectorAll(q)) n.inert = on;
+  }
+  function drawTrace() {
+    let tv = null;
+    if (traced !== null && view && view.core) {
+      try {
+        const r = JSON.parse(view.core.traceView(JSON.stringify(traced), JSON.stringify({ phone: screen === "phone" })));
+        if (r && Array.isArray(r.sections)) tv = r;
+      } catch {
+        tv = null;
+      }
+    }
+    const on = traced !== null && tv !== null;
+    const where = !on ? null : screen === "desktop" ? "panel" : "sheet";
+    const sig = `${where}|${JSON.stringify(tv)}`;
+    if (sig !== tracedSig) {
+      tracedSig = sig;
+      const body = where === "sheet" ? $("sheet-body") : $("trace-body");
+      $("trace-body").replaceChildren();
+      $("sheet-body").replaceChildren();
+      if (tv) body.replaceChildren(...traceNodes(tv));
+    }
+    litOf = { rows: new Set(tv ? tv.rows : []), cols: new Set(tv ? tv.cols : []) };
+    traceEl.hidden = where !== "panel";
+    if (where !== "sheet") setSheet(false);
+    else if (tracedIn !== "sheet") {
+      setSheet(true);
+      $("sheet-close").focus();
+    }
+    tracedIn = where;
+    drawTraceBlock();
+    applyLit();
+  }
+  $("sheet-close").addEventListener("click", () => closeTrace());
+  scrimEl.addEventListener("click", () => closeTrace());
+  sheetEl.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Tab") return;
+    const f = [...sheetEl.querySelectorAll("button, a[href]")];
+    if (!f.length) return;
+    const first = f[0];
+    const last = f[f.length - 1];
+    if (ev.shiftKey && document.activeElement === first) {
+      ev.preventDefault();
+      last.focus();
+    } else if (!ev.shiftKey && document.activeElement === last) {
+      ev.preventDefault();
+      first.focus();
+    }
+  });
 
   /** A device's page opens (read-only while Locked, as the core says). */
   let deviceEditable = false;
@@ -4380,7 +4543,7 @@ function start() {
   // The row and column under the pointer, marked in their headers.
   let marked = [];
   ui.matrix.addEventListener("pointerover", (ev) => {
-    for (const m of marked) m.classList.remove("hl");
+    for (const m of marked) if (!m.dataset.trace) m.classList.remove("hl");
     marked = [];
     const td = ev.target.closest("td, th.ch");
     if (!td) return;
@@ -4395,7 +4558,7 @@ function start() {
     for (const m of marked) m.classList.add("hl");
   });
   ui.matrix.addEventListener("pointerleave", () => {
-    for (const m of marked) m.classList.remove("hl");
+    for (const m of marked) if (!m.dataset.trace) m.classList.remove("hl");
     marked = [];
   });
 
@@ -5495,6 +5658,7 @@ function start() {
     }
     if (small) updateLists();
     else updateMatrix(columns, rowList);
+    drawTrace();
     drawOrphans(view);
     drawClocks(view);
     drawAlerts(view);
