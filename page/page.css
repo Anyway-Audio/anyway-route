@@ -263,9 +263,12 @@ body.phone nav.tabs a {
   font-weight: 700;
 }
 
-/* A view's own heading (Matrix, Signal tree): larger, as the mockups draw it. */
+/* A view's own heading (Matrix, Signal tree), placed as the mockups have it: 1.5em, the line its
+   font's, the Focus label 25 px under it (measured on the mockups' PNGs). */
 .block > .title > h2 {
-  font-size: 20px;
+  font-size: 1.5em;
+  line-height: normal;
+  margin: 13px 0 12px;
 }
 
 .block .body {
@@ -491,10 +494,15 @@ button.name:hover {
   display: none;
 }
 
-/* Shown, not editable (Locked, or From here off): drawn as the mockups draw it. */
+/* Shown, not editable. Locked, Focus is dimmed (opacity set, so every browser draws it alike);
+   From here's device, while From here is off, is drawn as the mockups draw it. */
 .side select:disabled {
   color: var(--fg);
   opacity: 1;
+}
+
+#focus:disabled {
+  opacity: 0.7;
 }
 
 details.block > summary {
@@ -1270,6 +1278,17 @@ a.hint:hover {
   color: inherit;
 }
 
+/* A phone's device page: the crumb right under the header, as the mockup has it (no tabs, no
+   status line while it says nothing). */
+body.phone.on-device #tabs,
+body.phone.on-device #status:empty {
+  display: none;
+}
+
+body.phone.on-device .crumb {
+  margin: var(--u) 0;
+}
+
 dl.facts {
   margin: 0;
   display: grid;
@@ -1564,6 +1583,20 @@ table.tree {
   max-width: calc(130 * var(--u));
 }
 
+/* State, Lost, Late and Clock where the mockup has them, whatever words the rows hold. */
+table.tree thead th:nth-child(2) {
+  width: 27.7%;
+}
+
+table.tree thead th:nth-child(3),
+table.tree thead th:nth-child(4) {
+  width: 8%;
+}
+
+table.tree thead th:nth-child(5) {
+  width: 10%;
+}
+
 table.tree th,
 table.tree td {
   text-align: left;
@@ -1762,6 +1795,34 @@ table.tree tr.loc .fold {
   text-transform: inherit;
   letter-spacing: inherit;
   font-size: inherit;
+}
+
+/* A location's chevron right before its name, as .h-loc's ("▾ Stage"). */
+table.tree tr.loc .fold,
+.ptree li.loc .fold {
+  gap: 0;
+}
+
+table.tree tr.loc .fold .chev,
+.ptree li.loc .fold .chev {
+  width: auto;
+  margin-right: 4px;
+  color: inherit;
+}
+
+/* The phone tree as tight as the mockup's: a location's fold no taller than its row, and a
+   line's button the row itself (44 px, its padding the row's). */
+.ptree li.loc .fold {
+  min-height: 0;
+}
+
+.ptree li:has(> button.open),
+.ptree li.root:has(> .row) {
+  padding: 0;
+}
+
+.ptree button.open {
+  padding: 6px 0;
 }
 
 table.tree tr.root td:first-child .g .fold {

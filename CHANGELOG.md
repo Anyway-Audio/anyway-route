@@ -23,7 +23,10 @@ listed at its end.
 - The page reads the DeviceRole (AES70 OcaDeviceManager, property 3.6), a device's location,
   of every AES70 device it opens, an engine or not (a device that is no Anyway device is
   closed once it has answered, or after 5 s without an answer: no location).
-- A device page's crumb reads "Matrix / <device>".
+- A device page's crumb reads "Matrix / <device>", and its sections go as the mockup has
+  them: the device, its inputs, outputs, sends and receives, then its clock and history.
+- A send's row says only its channel count ("4 ch"); its format (L24 · 48 kHz) moves into its
+  tooltip. Each channel row names the input it carries ("1 Kick").
 
 ### Added
 

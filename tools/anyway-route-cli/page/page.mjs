@@ -135,7 +135,6 @@ export class Reader {
   }
 }
 
-/** One receiver's state (AnywayDevice GetStates, property 3.2). */
 /**
  * The first element under `root` matching `sel` whose data attributes are `data`'s. A row's key
  * holds U+0000 (between a stream's name and its address), which no CSS selector can match: a
@@ -147,6 +146,7 @@ export function byData(root, sel, data) {
   return null;
 }
 
+/** One receiver's state (AnywayDevice GetStates, property 3.2). */
 export function readState(r) {
   return {
     id: r.u32(),
@@ -3828,11 +3828,19 @@ function start() {
     }
     outlinePress();
   }
-  /** The cell a long press holds stays outlined through a redraw. */
+  /** The cell a long press holds stays outlined through a redraw, its row and column lit. */
   function outlinePress() {
     if (!press || !press.fired) return;
-    const b = byData(ui.matrix, "button.x", { row: press.b.dataset.row, col: press.b.dataset.col });
+    const { row, col } = press.b.dataset;
+    const b = byData(ui.matrix, "button.x", { row, col });
     if (b && b.parentElement) b.parentElement.classList.add("tapped");
+    const tr = b && b.closest("tr");
+    const mark = (n, cls) => {
+      n.classList.add(cls);
+      n.dataset.press = cls;
+    };
+    for (const td of ui.matrix.querySelectorAll("tbody td")) if (td.dataset.col === col || td.parentElement === tr) mark(td, "lit");
+    for (const th of ui.matrix.querySelectorAll("th.rh[data-row], th.ch[data-col]")) if (th.dataset.row === row || th.dataset.col === col) mark(th, "hl");
   }
   function setSheet(on) {
     scrimEl.hidden = !on;
@@ -3998,9 +4006,16 @@ function start() {
     clearTimeout(press.timer);
     if (press.callout) press.callout.remove();
     const was = press.b;
+    const lit = press.fired;
     press = null;
     // The cell outlined only for the press, not the one a trace is of.
     if (was.parentElement && !(tracedCell && was.dataset.row === tracedCell.row && was.dataset.col === tracedCell.col)) was.parentElement.classList.remove("tapped");
+    if (!lit) return;
+    for (const n of ui.matrix.querySelectorAll("[data-press]")) {
+      n.classList.remove(n.dataset.press);
+      delete n.dataset.press;
+    }
+    applyLit();
   };
 
   /** The long press's callout, over its cell: the crossing's names, from the core. */
@@ -4045,6 +4060,7 @@ function start() {
       if (!press) return;
       press.fired = true;
       press.callout = showCallout(b);
+      outlinePress();
     }, HOLD_MS);
   });
   ui.matrix.addEventListener("pointermove", (ev) => {
@@ -4224,6 +4240,7 @@ function start() {
   /** The tabs (the phone's Alerts and Clocks at the end) and the one view shown. */
   function drawTabs() {
     const onDevice = Boolean(deviceRoute(location.hash));
+    document.body.classList.toggle("on-device", onDevice);
     const tab = onDevice ? "" : tabOf(location.hash);
     for (const t of TABS) ui.views[t].hidden = t !== (tab || "matrix");
     const shape = `${screen === "phone"}|${tab}|${standing}`;
@@ -5348,13 +5365,13 @@ function start() {
       s.append(...kids);
       return s;
     };
-    const line = (name, tail, step, square) => {
+    const line = (name, tail, step, square, clock = true) => {
       const counts = step.kind === "receive" ? ` · ${countOf(step.lost)} lost · ${countOf(step.late)} late` : "";
       // Red only on the state of the first bad step; its counts and clock stay muted.
       const second = el("span", "v");
       const state = stateOf(step, square);
       if (step.mark === "problem") state.className = "problem";
-      second.append(state, document.createTextNode(`${counts}${step.clock ? ` · clock ${step.clock}` : ""}`));
+      second.append(state, document.createTextNode(`${counts}${clock && step.clock ? ` · clock ${step.clock}` : ""}`));
       const first = el("span", "");
       first.append(...name, v(document.createTextNode(tail)));
       return [first, second];
@@ -5382,10 +5399,12 @@ function start() {
     for (const l of t.locations) {
       items.push(li("loc", foldButton(`t:${l.key}`, l.name, l.name)));
       for (const r of l.roots) {
+        // As the mockup: an open root sits flush; a folded one (or one nothing receives) has "▸".
+        // A root says its state alone; its clock is on each receive's line.
         const row = el("span", "row");
-        if (r.branches.length || r.folded) row.append(chevron(`t:${r.key}`, r.deviceName, r.folded));
-        else row.append(el("span", "g", "▸"));
-        row.append(openButton(`r:${r.key}`, r.from, ...line([...(r.place ? [pre(`${r.place} / `)] : []), document.createTextNode(r.deviceName)], ` · ${r.name} · ${r.count} ch`, r.step, r.square)));
+        if (r.folded) row.append(chevron(`t:${r.key}`, r.deviceName, r.folded));
+        else if (!r.branches.length) row.append(el("span", "g", "▸"));
+        row.append(openButton(`r:${r.key}`, r.from, ...line([...(r.place ? [pre(`${r.place} / `)] : []), document.createTextNode(r.deviceName)], ` · ${r.name} · ${r.count} ch`, r.step, r.square, false)));
         items.push(li("root", row));
         for (const b of r.branches) {
           items.push(li("branch", openButton(`b:${r.key}\u0001${b.device}`, b.from, ...line([...(b.place ? [pre(`${b.place} / `)] : []), document.createTextNode(b.deviceName)], ` · ch ${b.channels}`, b.step, b.square))));

@@ -1847,7 +1847,7 @@ section:has(input:checked) .shot figcaption { visibility: hidden; }
 </head>
 <body>
 <h1>The screens against the approved mockups</h1>
-<p>Each mockup (docs/design/mockups/png) beside the shot of the same name. Allowed differences: three engines in place of six (no Dante unit, Amp rack or Lobby speaker, so no House); no device of two kinds; locations in name order; clock words "—" on loopback; "also played to the speakers" not drawn.</p>
+<p>Each mockup (docs/design/mockups/png) beside the shot of the same name. Allowed differences: three engines in place of six (no Dante unit, Amp rack or Lobby speaker, so no House); no device of two kinds; locations in name order; clock words "Idle" or "—" on loopback, where the mockups have "locked"; "also played to the speakers" not drawn.</p>
 ${pairs}
 </body>
 </html>
@@ -2047,11 +2047,14 @@ async function mockupScene(browser) {
     await browser.touchDown(at);
     const then = await until("the callout", () => browser.evaluate(`document.querySelector('.callout[role=tooltip] .then')?.textContent ?? null`));
     ok(then === "playing · let go to trace", `a locked long press on a route says its state and what letting go does (${JSON.stringify(then)})`);
+    const lit = await browser.evaluate(`(() => { ${HELPERS}; const c = __cell("Console mix 1", ${JSON.stringify(outputColKey(keyLap, 1))}).parentElement; const tr = c.parentElement; const col = c.dataset.col ?? c.querySelector('button.x').dataset.col; const tds = [...document.querySelectorAll('#matrix tbody td')]; return { row: [...tr.querySelectorAll('td')].every((t) => t.classList.contains('lit')), col: tds.filter((t) => t.dataset.col === col).every((t) => t.classList.contains('lit')), n: tds.filter((t) => t.classList.contains('lit')).length }; })()`);
+    ok(lit.row && lit.col && lit.n > 1, `a long press lights its row and column in the grid (${JSON.stringify(lit)})`);
     await shot("phone-matrix.png", true);
     await dark("phone-matrix-dark.png", true);
     await browser.touchMove({ x: at.x, y: at.y + 160 });
     await browser.touchUp();
     await until("the callout gone", () => browser.evaluate(`!document.querySelector('.callout')`));
+    ok(await browser.evaluate(`!document.querySelector('#matrix [data-press]')`), "the press's lights go with the finger");
   } else {
     console.log("skip: the phone's long-press callout needs Chrome's Input.dispatchTouchEvent; phone-matrix.png is the grid without it");
     await shot("phone-matrix.png");

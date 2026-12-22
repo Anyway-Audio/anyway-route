@@ -62,7 +62,8 @@ fn the_receive_says_since_when_and_what_else_its_device_receives() {
         Some("0 received in 2 s")
     );
     assert_eq!(lines[2], "clock Follower");
-    assert_eq!(lines[3], "its other receive, Laptop play: Playing");
+    // Lower case, as the mockup: "its other receive, Laptop play: playing".
+    assert_eq!(lines[3], "its other receive, Laptop play: playing");
     let since = rx.lines[1].parts.last().expect("a time");
     assert_eq!(
         since.at_ms,
@@ -274,7 +275,7 @@ fn several_other_receives_are_listed_in_one_line() {
     let rx = &v.sections[1].steps[0];
     assert_eq!(
         words(&rx.lines[3].parts),
-        "its other receives, Laptop play: Playing, Stage 1-8: Playing"
+        "its other receives, Laptop play: playing, Stage 1-8: playing"
     );
 }
 

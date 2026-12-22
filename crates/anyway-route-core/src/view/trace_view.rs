@@ -400,7 +400,7 @@ impl View<'_> {
                             if i > 0 { ", " } else { "" },
                             display_name(&x.name)
                         )));
-                        let words = sub_status(d, x).words;
+                        let words = sub_status(d, x).words.to_lowercase();
                         parts.push(match first_output(x) {
                             Some(output) => link(
                                 words,
