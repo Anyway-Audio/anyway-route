@@ -1798,6 +1798,42 @@ export function deviceRoute(hash) {
   return { kind, id: v.slice(at + 1) };
 }
 
+/** The screen a width is: a phone below 700 px, narrow below 1200 px, else the desktop. */
+export function screenOf(width) {
+  return width < 700 ? "phone" : width < 1200 ? "narrow" : "desktop";
+}
+
+/** Where a screen's lock is remembered: the narrow screen shares the desktop's. */
+export function lockKey(screen) {
+  return screen === "phone" ? "anyway-route-lock-phone" : "anyway-route-lock-desktop";
+}
+
+/** The lock a screen opens in: the stored word when it is one of the two, else the core's default. */
+export function readLock(stored, screen) {
+  if (stored === "locked" || stored === "unlocked") return stored;
+  return core.lockDefault(screen === "phone" ? "phone" : "desktop");
+}
+
+/** The lock after the window changed screen: the one in force stays. */
+export function lockAfterResize(current, _from, _to) {
+  return current;
+}
+
+const TABS = Object.freeze(["matrix", "tree", "clocks", "alerts"]);
+
+/** The tab a page address names; a device route (`#device=…`) is not a tab. */
+export function tabOf(hash) {
+  const h = String(hash ?? "").replace(/^#/, "");
+  return TABS.includes(h) && h !== "matrix" ? h : "matrix";
+}
+
+const TAB_WORDS = Object.freeze({ matrix: "Matrix", tree: "Tree", clocks: "Clocks", alerts: "Alerts" });
+
+const LOCK_TITLES = Object.freeze({
+  locked: "Locked: a tap looks; unlock to patch",
+  unlocked: "Unlocked: a click patches; lock to look",
+});
+
 /** The state bit "locked" of GetDeviceInfo (bit 1): the engine is pinned. */
 const STATE_LOCKED = 1 << 1;
 
@@ -3625,7 +3661,9 @@ export function routable(row, col) {
 const LINK_WORDS = { live: "Live", waiting: "Lost", closed: "Closed", connecting: "Connecting" };
 
 /** Below this width the matrix gives way to one list per engine (a select per channel). */
-const NARROW = "(max-width: 699px)";
+const PHONE = "(max-width: 699px)";
+/** Below this width the trace is the sheet, not a panel. */
+const NARROW = "(max-width: 1199px)";
 
 function start() {
   const $ = (id) => document.getElementById(id);
@@ -3660,6 +3698,9 @@ function start() {
     alertsAckedList: $("alerts-acked-list"),
     eventsTools: $("events-tools"),
     eventsClear: $("events-clear"),
+    lock: $("lock"),
+    tabs: $("tabs"),
+    views: Object.fromEntries(TABS.map((t) => [t, $(`view-${t}`)])),
   };
   // The pairing code is shown once /pair.svg loads. The engine serves it beside the page (its own
   // or a --page folder's) unless its AES70 listener is on loopback or the link is too long for a
@@ -3673,7 +3714,13 @@ function start() {
     if (pairCode.complete) showPair();
   }
   const now = () => performance.now();
-  const narrow = typeof window.matchMedia === "function" ? window.matchMedia(NARROW) : { matches: false };
+  const media = (q) => (typeof window.matchMedia === "function" ? window.matchMedia(q) : { matches: false });
+  const phoneQ = media(PHONE);
+  const narrowQ = media(NARROW);
+  const screenNow = () => (phoneQ.matches ? "phone" : narrowQ.matches ? "narrow" : "desktop");
+  let screen = screenNow();
+  let standing = 0;
+  let tabsShape = "";
   let network = null;
   let view = null;
   let drawQueued = false;
@@ -3713,6 +3760,32 @@ function start() {
       // not kept
     }
   }
+  // Locked: a tap looks. Unlocked: a click patches. Kept per screen kind, by the word.
+  // (set once the core is loaded: its default is the core's)
+  let mode = "unlocked";
+  function applyMode() {
+    document.body.classList.toggle("locked", mode === "locked");
+    document.body.classList.toggle("phone", screen === "phone");
+    text(ui.lock, mode === "locked" ? "Locked" : "Unlocked");
+    attr(ui.lock, "aria-pressed", mode === "locked" ? "true" : "false");
+    ui.lock.title = LOCK_TITLES[mode];
+  }
+  function setMode(m) {
+    mode = m;
+    keep(lockKey(screen), mode);
+    applyMode();
+    queueDraw();
+  }
+  ui.lock.addEventListener("click", () => setMode(mode === "locked" ? "unlocked" : "locked"));
+  const screenChanged = () => {
+    const to = screenNow();
+    if (to === screen) return;
+    mode = lockAfterResize(mode, screen, to);
+    screen = to;
+    keep(lockKey(screen), mode);
+    applyMode();
+    queueDraw();
+  };
   const book = loadAlertBook(kept("anyway-route-alerts"));
   // The clocks trusted on this page (Trust leaders), and when each leader alarm was first seen.
   let trusted = trustedLeaders.read(kept("anyway-route-trusted-leaders"));
@@ -4387,6 +4460,31 @@ function start() {
     attr(ui.alertsAcked, "aria-expanded", ackedOpen ? "true" : "false");
     ui.alertsAckedList.hidden = !ackedOpen || s.acknowledged.length === 0;
     ui.alertsTools.hidden = ui.alertsClear.hidden && ui.alertsAcked.hidden;
+    standing = s.standing.length;
+  }
+
+  /** The tabs (the phone's Alerts and Clocks at the end) and the one view shown. */
+  function drawTabs() {
+    const onDevice = Boolean(deviceRoute(location.hash));
+    const tab = onDevice ? "" : tabOf(location.hash);
+    for (const t of TABS) ui.views[t].hidden = t !== (tab || "matrix");
+    const shape = `${screen === "phone"}|${tab}|${standing}`;
+    if (shape === tabsShape) return;
+    tabsShape = shape;
+    const link = (t) => {
+      const a = el("a", "", TAB_WORDS[t]);
+      a.href = t === "matrix" ? "#" : `#${t}`;
+      if (t === tab) a.setAttribute("aria-current", "page");
+      if (t === "alerts" && standing > 0) a.append(el("span", "count red", String(standing)));
+      return a;
+    };
+    if (screen === "phone") {
+      const end = el("span", "end");
+      end.append(link("alerts"), link("clocks"));
+      ui.tabs.replaceChildren(link("matrix"), link("tree"), end);
+    } else {
+      ui.tabs.replaceChildren(...TABS.map(link));
+    }
   }
 
   ui.alertsClear.addEventListener("click", () => {
@@ -5105,7 +5203,7 @@ function start() {
     view = buildView(network.snapshots(), { eventCutoffs: cutoffs, knownLeaders: trusted, now: Date.now(), alarmsSeen, settleMs: 10_000 });
     if (last && last.core) last.core.free();
     drawDevice(view);
-    const small = narrow.matches;
+    const small = phoneQ.matches;
     const columns = columnsOf(view);
     const rowList = rowsOf(view);
     const empty = view.receives.length === 0;
@@ -5149,6 +5247,7 @@ function start() {
     drawClocks(view);
     drawAlerts(view);
     drawEvents(view);
+    drawTabs();
     ui.others.hidden = view.others.length === 0;
     text(ui.others, view.others.length ? `Not Anyway devices: ${view.others.map((o) => o.name).join(", ")}` : "");
     const notes = network.notes();
@@ -5170,7 +5269,7 @@ function start() {
       queueDraw();
     }
   });
-  if (typeof narrow.addEventListener === "function") narrow.addEventListener("change", () => queueDraw());
+  for (const q of [phoneQ, narrowQ]) if (typeof q.addEventListener === "function") q.addEventListener("change", screenChanged);
   // "last heard" and the retry countdown age even when nothing is raised.
   setInterval(() => queueDraw(), 5000);
 
@@ -5178,6 +5277,8 @@ function start() {
     .then(async (glue) => {
       await glue.default();
       useCore(glue);
+      mode = readLock(kept(lockKey(screen)), screen);
+      applyMode();
       const named = extraEngines(location.search);
       network = new Network({
         homeUrl: `ws://${location.host}/`,

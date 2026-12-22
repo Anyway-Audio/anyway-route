@@ -122,6 +122,104 @@ h1 .logo {
   background: var(--red);
 }
 
+/* --- header: the link and the lock in a word; the tabs */
+
+header.top .right {
+  display: flex;
+  align-items: center;
+  gap: calc(2 * var(--u));
+}
+
+button.lock {
+  border: 1px solid var(--fg);
+  background: none;
+  height: calc(3 * var(--u));
+  padding: 0 var(--u);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+}
+
+nav.tabs {
+  display: flex;
+  align-items: baseline;
+  gap: calc(3 * var(--u));
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  line-height: calc(3 * var(--u));
+  padding-top: var(--u);
+}
+
+nav.tabs a {
+  color: var(--mute);
+  text-decoration: none;
+  border-bottom: 2px solid transparent;
+}
+
+nav.tabs a[aria-current] {
+  color: var(--fg);
+  font-weight: 700;
+  border-bottom-color: var(--fg);
+}
+
+nav.tabs .end {
+  margin-left: auto;
+  display: flex;
+  gap: calc(3 * var(--u));
+}
+
+nav.tabs .count {
+  margin-left: 4px;
+}
+
+.count.red,
+.red {
+  color: var(--red);
+}
+
+.side {
+  margin: var(--u) 0 0;
+  font-size: 11px;
+  color: var(--mute);
+}
+
+.side label {
+  display: flex;
+  align-items: center;
+  gap: var(--u);
+  min-height: calc(3 * var(--u));
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.side select {
+  font: inherit;
+  font-size: 13px;
+  color: var(--fg);
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: none;
+  padding: 2px 0;
+  width: 100%;
+}
+
+body.phone header.top .right {
+  gap: var(--u);
+}
+
+body.phone nav.tabs {
+  gap: calc(2 * var(--u));
+}
+
+body.phone nav.tabs a {
+  display: inline-flex;
+  align-items: center;
+  min-height: calc(5.5 * var(--u));
+  border-bottom: 0;
+}
+
 .status {
   margin: 0;
   min-height: calc(5 * var(--u));

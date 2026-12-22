@@ -1258,6 +1258,25 @@ async function virtualCard(browser) {
   await until("the matrix again", () => browser.evaluate(`!document.getElementById('overview').hidden`));
   await sleep(1000);
   if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-virtual.png`));
+  // The tabs and the lock, in the header.
+  const tabs = () => browser.evaluate(`[...document.querySelectorAll('nav.tabs a')].map((a) => a.textContent.replace(/\\d+$/, '') + (a.hasAttribute('aria-current') ? '*' : ''))`);
+  ok(same(await tabs(), ["Matrix*", "Tree", "Clocks", "Alerts"]), `the tabs are Matrix, Tree, Clocks, Alerts (${(await tabs()).join(", ")})`);
+  await browser.evaluate(`location.hash = '#clocks'`);
+  ok(
+    await until("the Clocks tab", () => browser.evaluate(`!document.getElementById('view-clocks').hidden && document.getElementById('view-matrix').hidden && document.querySelector('nav.tabs a[aria-current]').textContent === 'Clocks'`)),
+    "the Clocks tab shows the clocks and not the matrix",
+  );
+  await browser.evaluate(`location.hash = ''`);
+  const lock = () => browser.evaluate(`(() => { const b = document.getElementById('lock'); return [b.textContent, b.getAttribute('aria-pressed'), b.title, document.body.classList.contains('locked')].join('|'); })()`);
+  const before = await lock();
+  await browser.evaluate(`document.getElementById('lock').click()`);
+  const after = await lock();
+  ok(
+    (before === "Unlocked|false|Unlocked: a click patches; lock to look|false" && after === "Locked|true|Locked: a tap looks; unlock to patch|true") ||
+      (before.startsWith("Locked|true") && after.startsWith("Unlocked|false")),
+    `the lock says its word and toggles (${before} -> ${after})`,
+  );
+  await browser.evaluate(`document.getElementById('lock').click()`);
   ok(browser.errors.length === 0, `no script errors in the page${browser.errors.length ? `: ${browser.errors.join("; ")}` : ""}`);
   cg.close();
   ch.close();
