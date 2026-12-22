@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
+import AnywayRouteMobile
 import Foundation
 
 /// A core with made-up devices and streams, for building the screens before the real core
 /// exists, for the Simulator (launch argument -fake-core) and for tests. Names and addresses are
-/// invented.
+/// invented. Its screen is the core's view of the mockups' sample system.
 final class FakeCore: RouteCore, @unchecked Sendable {
     private let lock = NSLock()
     private var rows: [DeviceRow]
     private var details: [String: DeviceDetail]
     private var locked: Set<String> = []
     private let streamRows: [StreamRow]
+    /// The sample's streams an ear can play, and how many channels of each it patches.
+    private let sampleChannels: [String: UInt16]
+    private var data: ScreenData
     private var patch = ListenPatch()
     private var ticks: UInt64 = 0
     private weak var observer: CoreObserver?
@@ -36,7 +40,19 @@ final class FakeCore: RouteCore, @unchecked Sendable {
     }
     private var refusing: String?
 
+    /// What the screens draw; setting it tells the observer, as a change on the network would.
+    var screenData: ScreenData {
+        get { lock.withLock { data } }
+        set {
+            lock.withLock { data = newValue }
+            notify()
+        }
+    }
+
     init() {
+        let sample = RustScreenData(RouteView.sample())
+        data = sample
+        sampleChannels = Self.channels(of: sample)
         streamRows = [
             StreamRow(id: "s-stage", name: "Stage out", origin: "Stage engine", format: "48 kHz L24", channels: 2),
             StreamRow(id: "s-dante", name: "Dante 8x8 1-8", origin: "Dante 8x8", format: "48 kHz L24", channels: 8),
@@ -68,6 +84,70 @@ final class FakeCore: RouteCore, @unchecked Sendable {
             dante.id: DeviceDetail(row: dante, outputs: [], sends: [], alerts: []),
         ]
         locked = [booth.id]
+    }
+
+    /// The streams the sample's rows can put on an ear: what a tap on a Listen column names.
+    private static func channels(of data: ScreenData) -> [String: UInt16] {
+        let left = data.columns(folds: []).lazy.compactMap {
+            if case .channel(let key, _, _) = $0 { key } else { nil }
+        }.first
+        guard let left else { return [:] }
+        var channels: [String: UInt16] = [:]
+        for case .channel(let row, _, _) in data.rows(folds: []) {
+            guard case .listen(_, let source) = data.tap(.unlocked, .cell(row: row, col: left)) else { continue }
+            channels[source.stream] = max(channels[source.stream] ?? 0, source.channel)
+        }
+        return channels
+    }
+
+    func screen() -> ScreenData { screenData }
+
+    /// What the sample's `tap` says, with no engine called: an ear is toggled through
+    /// `setListen`. Recorded once done, so it is the last call.
+    func act(_ mode: Mode, _ target: Target) throws(CoreError) -> Acted {
+        defer {
+            let text = "act \(mode.rawValue) \(RustScreenData.json(target))"
+            lock.withLock { calls.append(text) }
+        }
+        let data = screen()
+        var said = ""
+        if case .cell(let row, let col) = target, let c = data.crossing(mode, row: row, col: col) {
+            said = "\(c.short) · done"
+        }
+        switch data.tap(mode, target) {
+        case .plan:
+            return Acted(said: said, open: nil)
+        case .listen(let ear, let source):
+            try setListen(CoreRules.listenToggle(listenPatch(), ear, source))
+            return Acted(said: said, open: nil)
+        case .open(let open):
+            return Acted(said: "", open: open)
+        case .nothing(let why):
+            throw .refused(why)
+        case .unknown:
+            throw .refused("a tap this app does not know")
+        }
+    }
+
+    func linkWord() -> String { "Live" }
+
+    func listenNote() -> String { "" }
+
+    func setName(device: String, name: String) throws(CoreError) {
+        record("setName \(device) \(name)")
+    }
+
+    func setLocation(device: String, text: String) throws(CoreError) {
+        record("setLocation \(device) \(text)")
+    }
+
+    func setPortName(device: String, output: Bool, index: UInt16, name: String) throws(CoreError) {
+        record("setPortName \(device) \(output ? "out" : "in") \(index) \(name)")
+    }
+
+    private func record(_ call: String) {
+        lock.withLock { calls.append(call) }
+        notify()
     }
 
     func devices() -> [DeviceRow] { lock.withLock { rows } }
@@ -122,11 +202,12 @@ final class FakeCore: RouteCore, @unchecked Sendable {
     func setListen(_ wanted: ListenPatch) throws(CoreError) {
         for (name, source) in [("L", wanted.left), ("R", wanted.right)] {
             guard let source else { continue }
-            guard let s = streamRows.first(where: { $0.id == source.stream }) else {
+            let found = streamRows.first(where: { $0.id == source.stream })?.channels ?? sampleChannels[source.stream]
+            guard let channels = found else {
                 throw .refused("Listen \(name): the stream is not on the network")
             }
-            guard source.channel != 0, source.channel <= s.channels else {
-                throw .refused("Listen \(name): no such channel: the stream has \(s.channels)")
+            guard source.channel != 0, source.channel <= channels else {
+                throw .refused("Listen \(name): no such channel: the stream has \(channels)")
             }
         }
         lock.withLock {

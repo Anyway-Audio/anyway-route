@@ -1,0 +1,570 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+import Foundation
+
+/// The screens' view models: the core's JSON (anyway-route-core's \`view\`, serde, camelCase,
+/// tagged enums by "type") mirrored field for field. Decoding only; no rule is kept here. A
+/// tag or word a newer core adds decodes as \`unknown\`, so an older app never fails on it.
+
+/// A plain word of the core's: one it does not know is \`fallback\`.
+protocol CoreWord: RawRepresentable, Decodable, Sendable where RawValue == String {
+    static var fallback: Self { get }
+}
+
+extension CoreWord {
+    init(from decoder: Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? Self.fallback
+    }
+}
+
+/// The keys of every tagged enum.
+private enum Key: String, CodingKey {
+    case type, key, name, fold, device, note, noteTitle, group, block
+    case destination, channel, output, input, ear, row, col, of, id, subscription, send
+    case from, editable, open, source, why
+}
+
+private extension Decoder {
+    /// The tagged enum's fields and its "type".
+    func tagged() throws -> (KeyedDecodingContainer<Key>, String) {
+        let c = try container(keyedBy: Key.self)
+        return (c, try c.decode(String.self, forKey: .type))
+    }
+}
+
+/// Whether taps route (unlocked) or only look (locked).
+enum Mode: String, CoreWord, Encodable {
+    case locked, unlocked
+    /// The one that changes nothing.
+    static var fallback: Mode { .locked }
+}
+
+enum StatusKind: String, CoreWord {
+    case playing, dropouts
+    case noSound = "nosound"
+    case silent, off, unknown
+    static var fallback: StatusKind { .unknown }
+}
+
+struct Status: Decodable, Equatable, Sendable {
+    let kind: StatusKind
+    let words: String
+    let reason: String
+    let heardMs: UInt64?
+}
+
+// MARK: The matrix as drawn
+
+enum DrawnRow: Decodable, Equatable, Sendable {
+    case location(key: String, name: String, fold: [String]?)
+    case device(key: String, device: String, name: String, note: String, noteTitle: String, fold: [String]?)
+    case group(key: String, device: String, group: String, fold: [String]?)
+    case channel(key: String, device: String, group: String)
+    case unknown
+
+    init(from decoder: Decoder) throws {
+        let (c, type) = try decoder.tagged()
+        func text(_ k: Key) throws -> String { try c.decode(String.self, forKey: k) }
+        func fold() throws -> [String]? { try c.decodeIfPresent([String].self, forKey: .fold) }
+        switch type {
+        case "location": self = .location(key: try text(.key), name: try text(.name), fold: try fold())
+        case "device":
+            self = .device(key: try text(.key), device: try text(.device), name: try text(.name),
+                           note: try text(.note), noteTitle: try text(.noteTitle), fold: try fold())
+        case "group":
+            self = .group(key: try text(.key), device: try text(.device), group: try text(.group), fold: try fold())
+        case "channel": self = .channel(key: try text(.key), device: try text(.device), group: try text(.group))
+        default: self = .unknown
+        }
+    }
+}
+
+enum DrawnColumn: Decodable, Equatable, Sendable {
+    case location(key: String, name: String, fold: [String])
+    case empty(key: String, device: String)
+    case folded(key: String, device: String, fold: [String])
+    case channel(key: String, device: String, block: String)
+    case unknown
+
+    init(from decoder: Decoder) throws {
+        let (c, type) = try decoder.tagged()
+        func text(_ k: Key) throws -> String { try c.decode(String.self, forKey: k) }
+        func fold() throws -> [String] { try c.decode([String].self, forKey: .fold) }
+        switch type {
+        case "location": self = .location(key: try text(.key), name: try text(.name), fold: try fold())
+        case "empty": self = .empty(key: try text(.key), device: try text(.device))
+        case "folded": self = .folded(key: try text(.key), device: try text(.device), fold: try fold())
+        case "channel": self = .channel(key: try text(.key), device: try text(.device), block: try text(.block))
+        default: self = .unknown
+        }
+    }
+}
+
+struct Summary: Decodable, Equatable, Sendable {
+    var on = false
+    var problem = false
+}
+
+struct Crossing: Decodable, Equatable, Sendable {
+    let from: String
+    let to: String
+    let state: String
+    let then: String
+    let label: String
+    let short: String
+}
+
+// MARK: What is tapped
+
+enum TraceFrom: Codable, Hashable, Sendable {
+    case send(name: String, destination: String, channel: UInt16)
+    case receive(device: String, output: UInt16)
+    case input(device: String, input: UInt16)
+    case listen(ear: Ear)
+    case unknown
+
+    init(from decoder: Decoder) throws {
+        let (c, type) = try decoder.tagged()
+        func text(_ k: Key) throws -> String { try c.decode(String.self, forKey: k) }
+        func number(_ k: Key) throws -> UInt16 { try c.decode(UInt16.self, forKey: k) }
+        switch type {
+        case "send":
+            self = .send(name: try text(.name), destination: try text(.destination), channel: try number(.channel))
+        case "receive": self = .receive(device: try text(.device), output: try number(.output))
+        case "input": self = .input(device: try text(.device), input: try number(.input))
+        case "listen": self = .listen(ear: try c.decode(Ear.self, forKey: .ear))
+        default: self = .unknown
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Key.self)
+        switch self {
+        case .send(let name, let destination, let channel):
+            try c.encode("send", forKey: .type)
+            try c.encode(name, forKey: .name)
+            try c.encode(destination, forKey: .destination)
+            try c.encode(channel, forKey: .channel)
+        case .receive(let device, let output):
+            try c.encode("receive", forKey: .type)
+            try c.encode(device, forKey: .device)
+            try c.encode(output, forKey: .output)
+        case .input(let device, let input):
+            try c.encode("input", forKey: .type)
+            try c.encode(device, forKey: .device)
+            try c.encode(input, forKey: .input)
+        case .listen(let ear):
+            try c.encode("listen", forKey: .type)
+            try c.encode(ear, forKey: .ear)
+        case .unknown:
+            try c.encode("unknown", forKey: .type)
+        }
+    }
+}
+
+enum ValueOf: Codable, Hashable, Sendable {
+    case route(row: String, col: String)
+    case send(name: String, destination: String, channel: UInt16)
+    case receive(device: String, output: UInt16)
+    case clock(device: String)
+    case alert(device: String, id: String, subscription: UInt32?, send: UInt32?)
+    case unknown
+
+    init(from decoder: Decoder) throws {
+        let (c, type) = try decoder.tagged()
+        func text(_ k: Key) throws -> String { try c.decode(String.self, forKey: k) }
+        func number(_ k: Key) throws -> UInt16 { try c.decode(UInt16.self, forKey: k) }
+        switch type {
+        case "route": self = .route(row: try text(.row), col: try text(.col))
+        case "send":
+            self = .send(name: try text(.name), destination: try text(.destination), channel: try number(.channel))
+        case "receive": self = .receive(device: try text(.device), output: try number(.output))
+        case "clock": self = .clock(device: try text(.device))
+        case "alert":
+            self = .alert(device: try text(.device), id: try text(.id),
+                          subscription: try c.decodeIfPresent(UInt32.self, forKey: .subscription),
+                          send: try c.decodeIfPresent(UInt32.self, forKey: .send))
+        default: self = .unknown
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Key.self)
+        switch self {
+        case .route(let row, let col):
+            try c.encode("route", forKey: .type)
+            try c.encode(row, forKey: .row)
+            try c.encode(col, forKey: .col)
+        case .send(let name, let destination, let channel):
+            try c.encode("send", forKey: .type)
+            try c.encode(name, forKey: .name)
+            try c.encode(destination, forKey: .destination)
+            try c.encode(channel, forKey: .channel)
+        case .receive(let device, let output):
+            try c.encode("receive", forKey: .type)
+            try c.encode(device, forKey: .device)
+            try c.encode(output, forKey: .output)
+        case .clock(let device):
+            try c.encode("clock", forKey: .type)
+            try c.encode(device, forKey: .device)
+        case .alert(let device, let id, let subscription, let send):
+            try c.encode("alert", forKey: .type)
+            try c.encode(device, forKey: .device)
+            try c.encode(id, forKey: .id)
+            try c.encodeIfPresent(subscription, forKey: .subscription)
+            try c.encodeIfPresent(send, forKey: .send)
+        case .unknown:
+            try c.encode("unknown", forKey: .type)
+        }
+    }
+}
+
+enum Target: Codable, Hashable, Sendable {
+    case cell(row: String, col: String)
+    case deviceName(device: String)
+    case value(of: ValueOf)
+    case unknown
+
+    init(from decoder: Decoder) throws {
+        let (c, type) = try decoder.tagged()
+        func text(_ k: Key) throws -> String { try c.decode(String.self, forKey: k) }
+        switch type {
+        case "cell": self = .cell(row: try text(.row), col: try text(.col))
+        case "deviceName": self = .deviceName(device: try text(.device))
+        case "value": self = .value(of: try c.decode(ValueOf.self, forKey: .of))
+        default: self = .unknown
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Key.self)
+        switch self {
+        case .cell(let row, let col):
+            try c.encode("cell", forKey: .type)
+            try c.encode(row, forKey: .row)
+            try c.encode(col, forKey: .col)
+        case .deviceName(let device):
+            try c.encode("deviceName", forKey: .type)
+            try c.encode(device, forKey: .device)
+        case .value(let of):
+            try c.encode("value", forKey: .type)
+            try c.encode(of, forKey: .of)
+        case .unknown:
+            try c.encode("unknown", forKey: .type)
+        }
+    }
+}
+
+// MARK: The trace
+
+struct Said: Decodable, Equatable, Sendable {
+    let words: String
+    let opens: Target?
+    let atMs: UInt64?
+}
+
+struct Line: Decodable, Equatable, Sendable {
+    let parts: [Said]
+    let mark: StatusKind?
+    let problem: Bool
+}
+
+struct StepView: Decodable, Equatable, Sendable {
+    let kind: String
+    let what: [Said]
+    let lines: [Line]
+    let dest: Bool
+}
+
+struct TraceSection: Decodable, Equatable, Sendable {
+    let heading: String
+    let steps: [StepView]
+}
+
+struct TraceView: Decodable, Equatable, Sendable {
+    let what: String
+    let sub: String
+    let sections: [TraceSection]
+    let tools: [Said]
+    let note: String
+    let rows: [String]
+    let cols: [String]
+}
+
+// MARK: The tree
+
+struct TreeOptions: Encodable, Equatable, Sendable {
+    var problemsOnly = false
+    var fromHere: String?
+    var folds: Set<String> = []
+}
+
+enum Mark: String, CoreWord {
+    case ok, problem, afterProblem, off, unknown, notMeasured
+    static var fallback: Mark { .unknown }
+}
+
+enum StepKind: String, CoreWord {
+    case input, send, receive, output, listen, unknown
+    static var fallback: StepKind { .unknown }
+}
+
+enum ChannelKind: String, CoreWord {
+    case jack, app, unknown
+    static var fallback: ChannelKind { .unknown }
+}
+
+enum RootSide: String, CoreWord {
+    case all, below, above, unknown
+    static var fallback: RootSide { .unknown }
+}
+
+struct Step: Decodable, Equatable, Sendable {
+    let kind: StepKind
+    let device: String
+    let deviceName: String
+    let label: String
+    let index: UInt16
+    let row: String
+    let channelKind: ChannelKind?
+    let words: String
+    let reason: String
+    let heardMs: UInt64?
+    let mark: Mark
+    let lost: UInt64?
+    let late: UInt64?
+    let clock: String
+}
+
+struct Leaf: Decodable, Equatable, Sendable {
+    let channel: UInt16
+    let step: Step
+}
+
+struct Branch: Decodable, Equatable, Sendable {
+    let device: String
+    let deviceName: String
+    let location: String
+    let place: String
+    let channels: String
+    let step: Step
+    let problem: Bool
+    let leaves: [Leaf]
+}
+
+struct Root: Decodable, Equatable, Sendable {
+    let key: String
+    let device: String
+    let deviceName: String
+    let channels: String
+    let name: String
+    let count: UInt16
+    let place: String
+    let folded: Bool
+    let step: Step
+    let side: RootSide
+    let problem: Bool
+    let branches: [Branch]
+}
+
+struct TreeLocation: Decodable, Equatable, Sendable {
+    let key: String
+    let name: String
+    let folded: Bool
+    let roots: [Root]
+}
+
+struct HereLine: Decodable, Equatable, Sendable {
+    let words: String
+    let step: Step
+}
+
+struct Here: Decodable, Equatable, Sendable {
+    let device: String
+    let deviceName: String
+    let located: String
+    let clock: String
+    let receives: [HereLine]
+    let sends: [HereLine]
+}
+
+struct Tree: Decodable, Equatable, Sendable {
+    let locations: [TreeLocation]
+    let here: Here?
+}
+
+// MARK: What a tap means
+
+enum Open: Decodable, Hashable, Sendable {
+    case trace(TraceFrom)
+    case device(device: String, editable: Bool)
+    case clock(device: String)
+    case alert(device: String, id: String)
+    case unknown
+
+    init(from decoder: Decoder) throws {
+        let (c, type) = try decoder.tagged()
+        func text(_ k: Key) throws -> String { try c.decode(String.self, forKey: k) }
+        switch type {
+        case "trace": self = .trace(try c.decode(TraceFrom.self, forKey: .from))
+        case "device":
+            self = .device(device: try text(.device), editable: try c.decode(Bool.self, forKey: .editable))
+        case "clock": self = .clock(device: try text(.device))
+        case "alert": self = .alert(device: try text(.device), id: try text(.id))
+        default: self = .unknown
+        }
+    }
+}
+
+enum Tap: Decodable, Equatable, Sendable {
+    /// Engine \`device\` is to be called; \`act\` makes the calls.
+    case plan(device: String)
+    case open(Open)
+    case listen(Ear, ListenSource)
+    case nothing(why: String)
+    case unknown
+
+    init(from decoder: Decoder) throws {
+        let (c, type) = try decoder.tagged()
+        switch type {
+        case "plan": self = .plan(device: try c.decode(String.self, forKey: .device))
+        case "open": self = .open(try c.decode(Open.self, forKey: .open))
+        case "listen":
+            self = .listen(try c.decode(Ear.self, forKey: .ear),
+                           try c.decode(ListenSource.self, forKey: .source))
+        case "nothing": self = .nothing(why: try c.decode(String.self, forKey: .why))
+        default: self = .unknown
+        }
+    }
+}
+
+/// What \`act\` did: what to say, and the view to open.
+struct Acted: Decodable, Equatable, Sendable {
+    let said: String
+    let open: Open?
+}
+
+// MARK: Alerts, a device, a location
+
+struct AlertItem: Decodable, Equatable, Sendable {
+    let seq: UInt64
+    let key: String
+    let id: String
+    let engineId: String
+    let engineKey: String
+    let engine: String
+    let engineKeeps: Bool
+    let acked: Bool
+    let level: String
+    let text: String
+    let sinceMs: UInt64
+    let about: String
+    let subscription: UInt32?
+    let opens: Target
+}
+
+struct Fact: Decodable, Equatable, Sendable {
+    let label: String
+    let value: String
+    let href: String?
+    let problem: Bool
+}
+
+struct Port: Decodable, Equatable, Sendable {
+    let index: UInt16
+    let name: String
+}
+
+struct PortGroup: Decodable, Equatable, Sendable {
+    let kind: String
+    let ports: [Port]
+}
+
+struct PageLine: Decodable, Equatable, Sendable {
+    let name: String
+    let words: String
+    let mark: StatusKind?
+    let opens: Target?
+}
+
+struct InputPick: Decodable, Equatable, Sendable {
+    let index: UInt16
+    let missing: Bool
+}
+
+struct PageSend: Decodable, Equatable, Sendable {
+    let id: UInt32
+    let name: String
+    let channels: UInt16
+    let inputs: [InputPick]
+    let destination: String
+    let on: Bool
+    let words: String
+    let problem: Bool
+}
+
+struct Path2: Decodable, Equatable, Sendable {
+    let id: UInt32
+    let destination: String
+    let words: String
+    let problem: Bool
+}
+
+struct PageReceive: Decodable, Equatable, Sendable {
+    let id: UInt32
+    let name: String
+    let label: String
+    let outputs: String
+    let path2: Path2?
+    let inSet: Bool
+    let delay: String
+    let on: Bool
+    let words: String
+    let problem: Bool
+}
+
+struct DevicePage: Decodable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let location: String
+    let located: String
+    let reachable: Bool
+    let ready: Bool
+    let locked: Bool
+    let canOperate: Bool
+    let canAdminister: Bool
+    let editable: Bool
+    let why: String
+    let adminWhy: String
+    let whyReason: String
+    let adminWhyReason: String
+    let fault: Bool
+    let facts: [Fact]
+    let inputs: [Port]
+    let outputs: [Port]
+    let inputGroups: [PortGroup]
+    let outputGroups: [PortGroup]
+    let settable: Bool
+    let card: String
+    let sends: [PageSend]
+    let receives: [PageReceive]
+    let sendLines: [PageLine]
+    let receiveLines: [PageLine]
+    let alerts: [AlertItem]
+}
+
+struct Suggestion: Decodable, Equatable, Sendable {
+    let text: String
+    let parent: String
+    let last: String
+    let inUse: String
+}
+
+struct Question: Decodable, Equatable, Sendable {
+    let ask: String
+    let why: String
+    let take: String
+    let keep: String
+    let text: String
+}

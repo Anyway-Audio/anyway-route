@@ -9,6 +9,13 @@ import Testing
 final class RefusingCore: RouteCore, @unchecked Sendable {
     let error: CoreError
     init(_ error: CoreError) { self.error = error }
+    func screen() -> ScreenData { FakeCore().screen() }
+    func act(_ mode: Mode, _ target: Target) throws(CoreError) -> Acted { throw error }
+    func linkWord() -> String { "No devices" }
+    func listenNote() -> String { "" }
+    func setName(device: String, name: String) throws(CoreError) { throw error }
+    func setLocation(device: String, text: String) throws(CoreError) { throw error }
+    func setPortName(device: String, output: Bool, index: UInt16, name: String) throws(CoreError) { throw error }
     func devices() -> [DeviceRow] { [] }
     func device(id: String) -> DeviceDetail? { nil }
     func setFeed(device: String, output: UInt16, option: FeedOption?) throws(CoreError) {}

@@ -3,6 +3,7 @@
 
 import AnywayRouteMobile
 import Foundation
+import os
 
 /// The real core, anyway-route-mobile, through its UniFFI bindings: a thin mapping between its
 /// types and the app's, with nothing decided here.
@@ -13,6 +14,31 @@ final class RustCore: RouteCore, @unchecked Sendable {
 
     init(stateDir: String) {
         core = MobileCore(config: CoreConfig(stateDir: stateDir))
+    }
+
+    func screen() -> ScreenData { RustScreenData(core.routeView()) }
+
+    func act(_ mode: Mode, _ target: Target) throws(CoreError) -> Acted {
+        var json = ""
+        try mapped { json = try core.act(mode: mode.rawValue, targetJson: RustScreenData.json(target)) }
+        guard let acted: Acted = RustScreenData.decode(json) else { throw .refused("the core's answer was not read") }
+        return acted
+    }
+
+    func linkWord() -> String { core.linkWord() }
+
+    func listenNote() -> String { core.listenNote() }
+
+    func setName(device: String, name: String) throws(CoreError) {
+        try mapped { try core.setName(device: device, name: name) }
+    }
+
+    func setLocation(device: String, text: String) throws(CoreError) {
+        try mapped { try core.setLocation(device: device, text: text) }
+    }
+
+    func setPortName(device: String, output: Bool, index: UInt16, name: String) throws(CoreError) {
+        try mapped { try core.setPortName(device: device, output: output, index: index, name: name) }
     }
 
     func devices() -> [DeviceRow] { core.devices().map(DeviceRow.init) }
@@ -74,6 +100,63 @@ final class RustCore: RouteCore, @unchecked Sendable {
             }
         } catch {
             throw .refused("\(error)")
+        }
+    }
+}
+
+/// A `RouteView` of the core's, its JSON decoded. An answer that does not decode (an error in
+/// JSON, say) is logged and gives nothing.
+struct RustScreenData: ScreenData {
+    private let view: RouteView
+
+    init(_ view: RouteView) { self.view = view }
+
+    func rows(folds: Set<String>) -> [DrawnRow] { Self.decode(view.rows(folds: Array(folds))) ?? [] }
+
+    func columns(folds: Set<String>) -> [DrawnColumn] { Self.decode(view.columns(folds: Array(folds))) ?? [] }
+
+    func summary(rows: [String], cols: [String]) -> Summary {
+        Self.decode(view.summary(rows: rows, cols: cols)) ?? Summary()
+    }
+
+    func focus(_ device: String) -> ScreenData { RustScreenData(view.focus(device: device)) }
+
+    func trace(_ from: TraceFrom) -> TraceView? { Self.decode(view.traceView(fromJson: Self.json(from))) }
+
+    func tree(_ o: TreeOptions) -> Tree? { Self.decode(view.tree(optionsJson: Self.json(o))) }
+
+    func tap(_ mode: Mode, _ target: Target) -> Tap {
+        Self.decode(view.tap(mode: mode.rawValue, targetJson: Self.json(target))) ?? .nothing(why: "")
+    }
+
+    func crossing(_ mode: Mode, row: String, col: String) -> Crossing? {
+        view.crossing(mode: mode.rawValue, row: row, col: col).flatMap { Self.decode($0) }
+    }
+
+    func alerts() -> [AlertItem] { Self.decode(view.alerts()) ?? [] }
+
+    func devicePage(_ id: String) -> DevicePage? { view.devicePage(id: id).flatMap { Self.decode($0) } }
+
+    func suggest(except: String, typed: String) -> [Suggestion] {
+        Self.decode(view.locationSuggest(except: except, typed: typed)) ?? []
+    }
+
+    func question(except: String, typed: String) -> Question? {
+        view.locationQuestion(except: except, typed: typed).flatMap { Self.decode($0) }
+    }
+
+    /// As the core reads it.
+    static func json(_ value: some Encodable) -> String {
+        (try? JSONEncoder().encode(value)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }
+
+    static func decode<T: Decodable>(_ json: String) -> T? {
+        do {
+            return try JSONDecoder().decode(T.self, from: Data(json.utf8))
+        } catch {
+            Logger(subsystem: "audio.anyway.app", category: "core")
+                .error("\(String(describing: T.self)) not read: \(String(describing: error))")
+            return nil
         }
     }
 }
