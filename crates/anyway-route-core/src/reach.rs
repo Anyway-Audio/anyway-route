@@ -55,8 +55,7 @@ fn same_subnet(a: IpAddr, b: IpAddr, prefix: u8) -> bool {
     let bits = |x: &[u8], y: &[u8]| {
         let prefix = usize::from(prefix).min(x.len() * 8);
         let (whole, rest) = (prefix / 8, prefix % 8);
-        x[..whole] == y[..whole]
-            && (rest == 0 || (x[whole] ^ y[whole]) >> (8 - rest) == 0)
+        x[..whole] == y[..whole] && (rest == 0 || (x[whole] ^ y[whole]) >> (8 - rest) == 0)
     };
     match (a, b) {
         (IpAddr::V4(a), IpAddr::V4(b)) => bits(&a.octets(), &b.octets()),
@@ -86,7 +85,9 @@ impl Reach {
         unicast(ip)
             && (local(ip)
                 || self.own.iter().any(|(mine, prefix)| {
-                    *prefix > 0 && !mine.is_loopback() && same_subnet(ip, mine.to_canonical(), *prefix)
+                    *prefix > 0
+                        && !mine.is_loopback()
+                        && same_subnet(ip, mine.to_canonical(), *prefix)
                 }))
     }
 
@@ -209,7 +210,13 @@ mod tests {
     fn only_an_address_written_out_is_an_address() {
         assert_eq!(literal("192.0.2.1:65000"), "192.0.2.1:65000".parse().ok());
         assert_eq!(literal("[fd00::1]:65000"), "[fd00::1]:65000".parse().ok());
-        for no in ["localhost:65000", "amp.local:65000", "192.0.2.1", "192.0.2.1:0", ""] {
+        for no in [
+            "localhost:65000",
+            "amp.local:65000",
+            "192.0.2.1",
+            "192.0.2.1:0",
+            "",
+        ] {
             assert_eq!(literal(no), None, "{no}");
         }
         let reach = Reach::default();
@@ -232,7 +239,12 @@ mod tests {
         assert_eq!(listed(&all), [ip("192.168.1.5"), ip("fd00::5")]);
         // Public addressing alone: listed, for a phone on the same subnet.
         assert_eq!(
-            listed(&[ip("198.18.4.9"), ip("2001:500:2::9"), ip("fe80::5"), ip("::1")]),
+            listed(&[
+                ip("198.18.4.9"),
+                ip("2001:500:2::9"),
+                ip("fe80::5"),
+                ip("::1")
+            ]),
             [ip("198.18.4.9"), ip("2001:500:2::9")]
         );
         assert!(listed(&[ip("127.0.0.1"), ip("fe80::5"), ip("0.0.0.0")]).is_empty());

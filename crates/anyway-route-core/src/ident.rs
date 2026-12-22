@@ -151,7 +151,7 @@ mod tests {
         let d = scratch("folder-sync");
         let _ = crate::store::take_synced();
         write_whole(&d.join("device-id"), b"x\n").unwrap();
-        assert_eq!(crate::store::take_synced(), [d.clone()]);
+        assert_eq!(crate::store::take_synced(), std::slice::from_ref(&d));
         // A write that fails syncs nothing and leaves no part behind.
         assert!(write_whole(&d.join("no-such-folder").join("device-id"), b"x\n").is_err());
         assert!(crate::store::take_synced().is_empty());

@@ -12,10 +12,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::dropouts::{Counters, Dropouts, Sample};
 use crate::event_log::{EventLog, Kind, RouteChange, Source};
+use crate::guards::{self, Guards};
 use crate::health::{identity_text, AlertKind, Change, ClockEvent, Health, LinkInput};
 use crate::history::History;
 use crate::ident::{new_session_id, new_uid, random_u64};
-use crate::guards::{self, Guards};
 use crate::labels::{self, LabelOf, Labels};
 use crate::network::{
     ClockState, FoundEngine, SeenStream, StreamsSeen, MAX_ENGINES, MAX_ENGINES_COUNTED,
@@ -620,7 +620,10 @@ impl Core {
             say(&mut history, line);
         }
         if let Some(list) = &guards.trusted_leaders {
-            say(&mut history, format!("{} (from {})", trusted_words(list), guards::GUARDS_FILE));
+            say(
+                &mut history,
+                format!("{} (from {})", trusted_words(list), guards::GUARDS_FILE),
+            );
         }
         let mut core = Core {
             patch,
@@ -2392,7 +2395,10 @@ impl Core {
 
     /// The interface the engine's listeners are bound to, as the program reads it from the
     /// system (it serves one; none when it cannot be read).
-    pub fn set_control_interfaces(&mut self, interfaces: Vec<anyway_control_face::SystemInterface>) {
+    pub fn set_control_interfaces(
+        &mut self,
+        interfaces: Vec<anyway_control_face::SystemInterface>,
+    ) {
         self.control_network.interfaces = interfaces;
     }
 

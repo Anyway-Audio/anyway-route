@@ -226,9 +226,11 @@ pub fn check(interface: Option<&str>, tcp: &[u16]) -> Option<String> {
         };
         return ufw_line(lets);
     }
-    let nft = Command::new("nft").args(["list", "ruleset"]).output().ok()?;
-    (nft.status.success() && nft_drops_igmp(&String::from_utf8_lossy(&nft.stdout)))
-        .then(nft_line)
+    let nft = Command::new("nft")
+        .args(["list", "ruleset"])
+        .output()
+        .ok()?;
+    (nft.status.success() && nft_drops_igmp(&String::from_utf8_lossy(&nft.stdout))).then(nft_line)
 }
 
 /// Reads firewalld (which runs) for the zone of `interface`, else the default zone, and
@@ -351,13 +353,20 @@ mod tests {
         let allowed = "### tuple ### allow igmp any 224.0.0.0/4 any 0.0.0.0/0 in\n-A ufw-user-input -p igmp -d 224.0.0.0/4 -j ACCEPT\n";
         assert!(ufw_lets_igmp_in(&[allowed]));
         // By hand in before.rules, by number.
-        assert!(ufw_lets_igmp_in(&["", "-A ufw-before-input -p 2 -j ACCEPT\n"]));
+        assert!(ufw_lets_igmp_in(&[
+            "",
+            "-A ufw-before-input -p 2 -j ACCEPT\n"
+        ]));
         // The ports alone, a commented rule, a rule that drops it, a rule on output: not let in.
         let ports = "-A ufw-user-input -p udp --dport 5004 -j ACCEPT\n-A ufw-user-input -p udp -m multiport --dports 319:320 -j ACCEPT\n";
         assert!(!ufw_lets_igmp_in(&[ports]));
-        assert!(!ufw_lets_igmp_in(&["# -A ufw-before-input -p igmp -j ACCEPT\n"]));
+        assert!(!ufw_lets_igmp_in(&[
+            "# -A ufw-before-input -p igmp -j ACCEPT\n"
+        ]));
         assert!(!ufw_lets_igmp_in(&["-A ufw-user-input -p igmp -j DROP\n"]));
-        assert!(!ufw_lets_igmp_in(&["-A ufw-user-output -p igmp -j ACCEPT\n"]));
+        assert!(!ufw_lets_igmp_in(&[
+            "-A ufw-user-output -p igmp -j ACCEPT\n"
+        ]));
         assert!(!ufw_lets_igmp_in(&[]));
     }
 
@@ -365,10 +374,16 @@ mod tests {
     fn an_active_ufw_without_igmp_is_said_with_the_line_that_opens_it() {
         assert_eq!(ufw_line(Some(true)), None);
         let missing = ufw_line(Some(false)).unwrap();
-        assert!(missing.starts_with("firewall: ufw is active and does not let in IGMP"), "{missing}");
+        assert!(
+            missing.starts_with("firewall: ufw is active and does not let in IGMP"),
+            "{missing}"
+        );
         assert!(missing.contains("about 70 s"), "{missing}");
         assert!(missing.ends_with(UFW_IGMP), "{missing}");
-        assert_eq!(UFW_IGMP, "sudo ufw allow in proto igmp from any to 224.0.0.0/4");
+        assert_eq!(
+            UFW_IGMP,
+            "sudo ufw allow in proto igmp from any to 224.0.0.0/4"
+        );
         // Its rules cannot be read (the engine is not root): said as not known, with the line.
         let unknown = ufw_line(None).unwrap();
         assert!(unknown.contains("cannot be read"), "{unknown}");
@@ -389,13 +404,21 @@ mod tests {
             assert!(!nft_drops_igmp(&with), "{accept}");
         }
         // An input chain that accepts by default, no input chain, nothing at all: not said.
-        assert!(!nft_drops_igmp(&drops.replace("hook input priority filter; policy drop", "hook input priority filter; policy accept")));
+        assert!(!nft_drops_igmp(&drops.replace(
+            "hook input priority filter; policy drop",
+            "hook input priority filter; policy accept"
+        )));
         assert!(!nft_drops_igmp("table inet filter {\n\tchain forward {\n\t\ttype filter hook forward priority filter; policy drop;\n\t}\n}\n"));
         assert!(!nft_drops_igmp(""));
         // A rule that drops IGMP is no accept.
-        assert!(nft_drops_igmp(&drops.replace("udp dport 5004 accept", "ip protocol igmp drop")));
+        assert!(nft_drops_igmp(
+            &drops.replace("udp dport 5004 accept", "ip protocol igmp drop")
+        ));
         let line = nft_line();
-        assert!(line.starts_with("firewall: nftables has an input chain that drops by default"), "{line}");
+        assert!(
+            line.starts_with("firewall: nftables has an input chain that drops by default"),
+            "{line}"
+        );
         assert!(line.contains("ip protocol igmp accept"), "{line}");
     }
 }

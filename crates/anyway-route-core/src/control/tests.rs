@@ -4696,7 +4696,14 @@ fn the_trusted_leaders_are_kept_saved_and_read_again() {
     assert!(!file.exists());
 
     // Lower case is the same identity; a clock named twice is kept once.
-    set_trusted(&mut p, &mut dev, e, true, &[GM_A, "ac-de-48-ff-fe-00-00-01", GM_A]).unwrap();
+    set_trusted(
+        &mut p,
+        &mut dev,
+        e,
+        true,
+        &[GM_A, "ac-de-48-ff-fe-00-00-01", GM_A],
+    )
+    .unwrap();
     {
         let c = lock(&core);
         assert_eq!(
@@ -4879,17 +4886,11 @@ fn a_held_step_is_read_raised_and_accepted() {
     // The engine has not yet given it to the clock: it waits, and its alert stands.
     lock(&core).set_steps_held(4_000, &[(0, 200_000_000), (110, -5_000_000)]);
     assert_eq!(lock(&core).step_accepts(), [(0, 200_000_000)]);
-    assert_eq!(
-        alerts_of(&mut p, &mut dev, e, AlertKind::StepHeld).len(),
-        2
-    );
+    assert_eq!(alerts_of(&mut p, &mut dev, e, AlertKind::StepHeld).len(), 2);
     // Given: the clock holds it no longer, and nothing waits.
     lock(&core).set_steps_held(5_000, &[(110, -5_000_000)]);
     assert!(lock(&core).step_accepts().is_empty());
-    assert_eq!(
-        alerts_of(&mut p, &mut dev, e, AlertKind::StepHeld).len(),
-        1
-    );
+    assert_eq!(alerts_of(&mut p, &mut dev, e, AlertKind::StepHeld).len(), 1);
     accept(&mut p, &mut dev, -5_000_000).unwrap();
     assert_eq!(held(&mut p, &mut dev), HeldStepEntry::default());
     lock(&core).set_steps_held(6_000, &[]);

@@ -37,7 +37,12 @@ pub struct LinkFacts {
 }
 
 /// The interface as the control network object says it.
-pub fn describe(address: Ipv4Addr, hostname: &str, held: &Held, link: &LinkFacts) -> SystemInterface {
+pub fn describe(
+    address: Ipv4Addr,
+    hostname: &str,
+    held: &Held,
+    link: &LinkFacts,
+) -> SystemInterface {
     SystemInterface {
         index: held.index.unwrap_or(0),
         hostname: hostname.trim().to_string(),
@@ -158,7 +163,12 @@ mod tests {
             wireless: true,
             ..link
         };
-        let said = describe(Ipv4Addr::new(192, 0, 2, 10), "", &held([255, 255, 0, 0]), &down);
+        let said = describe(
+            Ipv4Addr::new(192, 0, 2, 10),
+            "",
+            &held([255, 255, 0, 0]),
+            &down,
+        );
         assert!(!said.link_up);
         assert!(said.wireless);
         assert_eq!(said.prefix_len, 16);

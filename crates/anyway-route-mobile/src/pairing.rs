@@ -257,7 +257,7 @@ mod tests {
                 }
             )
             .unwrap()
-                .addresses,
+            .addresses,
             ["127.0.0.1:65001"]
         );
     }

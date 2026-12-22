@@ -82,7 +82,9 @@ pub fn ptp_config(domain: u8, role: Option<ClockPin>) -> PtpConfig {
 fn allow_list(list: &[ClockIdentity]) -> AllowedGrandmasters {
     let mut kept: Vec<ClockIdentity> = Vec::new();
     for id in list {
-        if !kept.contains(id) && kept.len() < anyway_stream::ordinary_clock::MAX_ALLOWED_GRANDMASTERS {
+        if !kept.contains(id)
+            && kept.len() < anyway_stream::ordinary_clock::MAX_ALLOWED_GRANDMASTERS
+        {
             kept.push(*id);
         }
     }
@@ -946,7 +948,10 @@ impl Runner {
         let mut line = None;
         for (domain, clock) in &self.ptp {
             // Cut to what a list holds (the core keeps at most as many): never more given.
-            let list = self.trusted.as_deref().map(|l| allow_list(l).as_slice().to_vec());
+            let list = self
+                .trusted
+                .as_deref()
+                .map(|l| allow_list(l).as_slice().to_vec());
             if let Err(e) = clock.service.set_allowed_grandmasters(list) {
                 line = Some(format!(
                     "the clock in domain {domain} did not take the trusted-leader list: {e}"
@@ -3264,10 +3269,14 @@ pub(crate) mod tests {
         let accepts = core.step_accepts().to_vec();
         assert_eq!(accepts, [(111, held[0].1)]);
         assert!(runner.accept_step(accepts[0].0, accepts[0].1));
-        wait("the step stayed held after it was accepted", 30, &mut || {
-            runner.steps_held().is_empty()
+        wait(
+            "the step stayed held after it was accepted",
+            30,
+            &mut || runner.steps_held().is_empty(),
+        );
+        wait("it never locked again", 60, &mut || {
+            follower.status().locked()
         });
-        wait("it never locked again", 60, &mut || follower.status().locked());
         core.set_steps_held(1_700_000_002_000, &runner.steps_held());
         assert!(core.step_accepts().is_empty());
         assert!(core
@@ -3302,7 +3311,9 @@ pub(crate) mod tests {
             let list = asked[i].allowed_grandmasters.expect("on");
             assert_eq!(list.as_slice(), [a], "a serving clock and a following one");
         }
-        let none = asked[3].allowed_grandmasters.expect("on with no clock listed");
+        let none = asked[3]
+            .allowed_grandmasters
+            .expect("on with no clock listed");
         assert!(none.as_slice().is_empty());
         assert!(asked[4].allowed_grandmasters.is_none(), "off again");
     }
@@ -3359,9 +3370,11 @@ pub(crate) mod tests {
         assert_eq!(follower.status().grandmaster(), Some(gm_id));
         // Unlisted again: left at once.
         assert_eq!(runner.set_trusted_leaders(Some(Vec::new())), None);
-        wait("it kept following a clock no longer listed", 30, &mut || {
-            !follower.status().locked() || follower.status().grandmaster() != Some(gm_id)
-        });
+        wait(
+            "it kept following a clock no longer listed",
+            30,
+            &mut || !follower.status().locked() || follower.status().grandmaster() != Some(gm_id),
+        );
     }
 
     /// Where a running clock's role can be changed: a pinned clock starts automatic, alone on

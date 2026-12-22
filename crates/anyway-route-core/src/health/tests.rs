@@ -966,9 +966,16 @@ fn a_refused_leader_is_a_warning_that_names_it_while_it_is_heard() {
     assert!(raised(&c).is_empty() && cleared(&c).is_empty());
     let now = h.alerts().last().unwrap();
     assert_eq!(now.seq, alert.seq);
-    assert!(now.text.contains(&a) && now.text.contains(&b), "{}", now.text);
+    assert!(
+        now.text.contains(&a) && now.text.contains(&b),
+        "{}",
+        now.text
+    );
     // None heard for a minute (Stream forgets them), or the list turned off: cleared.
     let c = h.leaders_refused(unix(70), &[]);
     assert_eq!(cleared(&c), [(AlertKind::LeaderRefused, 0)]);
-    assert!(h.alerts().iter().all(|a| a.kind != AlertKind::LeaderRefused));
+    assert!(h
+        .alerts()
+        .iter()
+        .all(|a| a.kind != AlertKind::LeaderRefused));
 }

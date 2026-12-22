@@ -1039,7 +1039,10 @@ mod tests {
         // Only .43 is still listed. Within the wait nothing is dropped.
         let still = listed(&["192.0.2.43:65000"]);
         let soon = t0 + FOUND_KEEP - Duration::from_secs(1);
-        assert!(found.judge(&still, &mirrors, &Reach::default, soon).1.is_empty());
+        assert!(found
+            .judge(&still, &mirrors, &Reach::default, soon)
+            .1
+            .is_empty());
         // Past it: the one that does not answer goes; the one that answers stays, as does the
         // one still listed (as of `soon`) and the one the person added.
         let later = t0 + FOUND_KEEP + Duration::from_secs(1);
@@ -1058,7 +1061,12 @@ mod tests {
         let mut found = Found::default();
         found.judge(&listed(&["192.0.2.50:65000"]), &[], &Reach::default, t0);
         found.taken_over("192.0.2.50:65000");
-        let (_, drop) = found.judge(&[], &[mirror("192.0.2.50:65000", false)], &Reach::default, later);
+        let (_, drop) = found.judge(
+            &[],
+            &[mirror("192.0.2.50:65000", false)],
+            &Reach::default,
+            later,
+        );
         assert!(drop.is_empty());
     }
 

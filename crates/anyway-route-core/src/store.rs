@@ -2285,7 +2285,11 @@ endpoint = 3
         Store::at(d.file()).save(&sample()).unwrap();
         let mut text = fs::read_to_string(d.file()).unwrap();
         // Without its checksum line, as a file edited by hand.
-        text = text.lines().filter(|l| !l.starts_with("# crc32")).map(|l| format!("{l}\n")).collect();
+        text = text
+            .lines()
+            .filter(|l| !l.starts_with("# crc32"))
+            .map(|l| format!("{l}\n"))
+            .collect();
         let line = format!("# {}\n", "x".repeat(1021));
         while text.len() as u64 <= MAX_FILE_BYTES {
             text.push_str(&line);

@@ -166,7 +166,12 @@ mod tests {
             identity(A),
             Some([0x00, 0x1d, 0xc1, 0xff, 0xfe, 0x12, 0x34, 0x56])
         );
-        assert_eq!(identity("ac-de-48-ff-fe-00-00-01").map(|i| identity_text(&i)).as_deref(), Some("AC-DE-48-FF-FE-00-00-01"));
+        assert_eq!(
+            identity("ac-de-48-ff-fe-00-00-01")
+                .map(|i| identity_text(&i))
+                .as_deref(),
+            Some("AC-DE-48-FF-FE-00-00-01")
+        );
         for bad in [
             "",
             "00-1D-C1-FF-FE-12-34",
@@ -186,7 +191,9 @@ mod tests {
         let list = vec![A.to_lowercase(), A.to_string()];
         assert_eq!(checked(&list), Ok(vec![A.to_string()]));
         assert!(checked(&["x".to_string()]).is_err());
-        let many: Vec<String> = (0..65).map(|n| format!("00-00-00-FF-FE-00-01-{n:02X}")).collect();
+        let many: Vec<String> = (0..65)
+            .map(|n| format!("00-00-00-FF-FE-00-01-{n:02X}"))
+            .collect();
         assert!(checked(&many).is_err());
         assert_eq!(checked(&many[..64]).map(|l| l.len()), Ok(64));
     }
@@ -203,7 +210,9 @@ mod tests {
             save(&path, &g).unwrap();
             assert_eq!(load(&path), (g, None));
         }
-        assert!(!std::fs::read_to_string(&path).unwrap().contains("trusted_leaders ="));
+        assert!(!std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("trusted_leaders ="));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -222,8 +231,15 @@ mod tests {
             let (g, line) = load(&path);
             assert_eq!(g.trusted_leaders, Some(Vec::new()), "{bad:?}");
             let line = line.expect("said");
-            assert!(line.contains("does not read") && line.contains("own clock"), "{line}");
-            assert_eq!(std::fs::read_to_string(&path).unwrap(), bad, "left as it is");
+            assert!(
+                line.contains("does not read") && line.contains("own clock"),
+                "{line}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                bad,
+                "left as it is"
+            );
         }
         let _ = std::fs::remove_dir_all(&d);
     }

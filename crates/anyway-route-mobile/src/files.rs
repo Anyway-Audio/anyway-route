@@ -93,7 +93,7 @@ mod tests {
         let synced = SYNCED.with(|s| std::mem::take(&mut *s.borrow_mut()));
         assert_eq!(synced[0], dir.join("f.part"));
         #[cfg(unix)]
-        assert_eq!(synced[1..], [dir.clone()]);
+        assert_eq!(synced[1..], *std::slice::from_ref(&dir));
         assert_eq!(std::fs::read_to_string(dir.join("f.txt")).unwrap(), "kept");
         assert!(!dir.join("f.part").exists());
         let _ = std::fs::remove_dir_all(&dir);

@@ -134,10 +134,22 @@ mod tests {
         let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
         let all = [
             ("lo0".to_string(), ip("127.0.0.1"), ip("255.0.0.0")),
-            ("pdp_ip0".to_string(), ip("198.18.200.7"), ip("255.255.255.252")),
-            ("pdp_ip0".to_string(), ip("2001:500:9::7"), ip("ffff:ffff:ffff:ffff::")),
+            (
+                "pdp_ip0".to_string(),
+                ip("198.18.200.7"),
+                ip("255.255.255.252"),
+            ),
+            (
+                "pdp_ip0".to_string(),
+                ip("2001:500:9::7"),
+                ip("ffff:ffff:ffff:ffff::"),
+            ),
             ("en0".to_string(), ip("198.18.4.77"), ip("255.255.254.0")),
-            ("en0".to_string(), ip("2001:500:2::77"), ip("ffff:ffff:ffff:ffff::")),
+            (
+                "en0".to_string(),
+                ip("2001:500:2::77"),
+                ip("ffff:ffff:ffff:ffff::"),
+            ),
             ("en2".to_string(), ip("192.168.7.2"), ip("255.255.255.0")),
             ("utun3".to_string(), ip("100.64.0.9"), ip("255.255.255.255")),
             ("ens".to_string(), ip("198.18.9.9"), ip("255.255.255.0")),
