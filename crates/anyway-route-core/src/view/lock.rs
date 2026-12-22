@@ -8,9 +8,12 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::matrix::Matrix;
-use super::trace::{cols_of, rows_of, TraceFrom};
-use super::{route_plan, sends_of, subscriptions_of, Device, OcaIODirection, Plan};
+use super::matrix::{Matrix, RowKind};
+use super::status::StatusKind;
+use super::trace::{cols_of, input_step, rows_of, TraceFrom};
+use super::{
+    display_name, ports_of, route_plan, sends_of, subscriptions_of, Device, OcaIODirection, Plan,
+};
 
 /// Locked (a tap only looks) or Unlocked (a tap may change).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -127,7 +130,7 @@ fn nothing() -> Tap {
 
 /// A crossing: the row's stream channel and the column's engine output, and whether the route
 /// is on.
-struct Crossing {
+struct Cross {
     name: String,
     destination: String,
     channel: u16,
@@ -136,10 +139,10 @@ struct Crossing {
     on: bool,
 }
 
-fn crossing(m: &Matrix, devices: &[Device], row: &str, col: &str) -> Option<Crossing> {
+fn cross(m: &Matrix, devices: &[Device], row: &str, col: &str) -> Option<Cross> {
     let r = rows_of(m).into_iter().find(|r| r.key == row)?;
     let (_, device, output) = cols_of(m, devices).into_iter().find(|(k, _, _)| k == col)?;
-    Some(Crossing {
+    Some(Cross {
         on: m.route(row, col).is_some(),
         name: r.name,
         destination: r.destination,
@@ -149,8 +152,96 @@ fn crossing(m: &Matrix, devices: &[Device], row: &str, col: &str) -> Option<Cros
     })
 }
 
+/// A crossing in words: the callout's three lines, the `aria-label` and title, and the status
+/// line's words. `then` is read from [`tap`], so the words cannot disagree with what a tap does.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Crossing {
+    /// "{device} · {send} · {n} {channel}".
+    pub from: String,
+    /// "→ {receiver} {output}".
+    pub to: String,
+    /// The route's words, or "Off" when there is no route.
+    pub state: String,
+    pub then: String,
+    pub label: String,
+    /// "{send} {n} → {receiver} {output}".
+    pub short: String,
+    /// The row's engine is the column's: a device's own send on its own receive (drawn dimmed,
+    /// still routable: a loopback).
+    pub own: bool,
+}
+
+/// The words of the crossing of `row` and `col` in `mode`; none when either is no longer there.
+pub fn crossing(
+    m: &Matrix,
+    devices: &[Device],
+    mode: Mode,
+    row: &str,
+    col: &str,
+) -> Option<Crossing> {
+    let r = rows_of(m).into_iter().find(|r| r.key == row)?;
+    let (_, device, output) = cols_of(m, devices).into_iter().find(|(k, _, _)| k == col)?;
+    let receiver = devices.iter().find(|d| d.id == device);
+    let receiver_name = receiver.map(|d| d.name.clone()).unwrap_or_default();
+    let out_name = receiver
+        .and_then(|d| {
+            ports_of(d)
+                .0
+                .into_iter()
+                .find(|p| p.index == output)
+                .map(|p| p.name)
+        })
+        .unwrap_or_else(|| format!("Out {output}"));
+    let route = m.route(row, col);
+    let send = display_name(&r.name);
+    let n = r.channel;
+    let channel = match input_step(devices, &r) {
+        Some(s) => format!("{n} {}", s.label),
+        None => n.to_string(),
+    };
+    let target = Target::Cell {
+        row: row.to_string(),
+        col: col.to_string(),
+    };
+    let then = match tap(m, devices, mode, &target) {
+        // The route's state first, when there is one: "playing · let go to trace".
+        Tap::Open { .. } => match route {
+            Some(s) => format!("{} · let go to trace", s.words.to_lowercase()),
+            None => "let go to trace".to_string(),
+        },
+        Tap::Plan { plan: Ok(_), .. } if route.is_some() => "let go to disconnect".to_string(),
+        Tap::Plan { plan: Ok(_), .. } => "let go to connect".to_string(),
+        Tap::Plan { plan: Err(why), .. } | Tap::Nothing { why } => format!("cannot route: {why}"),
+    };
+    let to = format!("{receiver_name} {out_name}");
+    let short = format!("{send} {n} → {to}");
+    // v2's cell aria-label: the short words, then on with the route's words (and its reason
+    // when it is not playing), or off.
+    let label = match route {
+        Some(s) => format!(
+            "{short}: on, {}{}",
+            s.words.to_lowercase(),
+            if s.reason.is_empty() || s.kind == StatusKind::Playing {
+                String::new()
+            } else {
+                format!(" ({})", s.reason)
+            }
+        ),
+        None => format!("{short}: off"),
+    };
+    Some(Crossing {
+        from: format!("{} · {send} · {channel}", r.device_name),
+        to: format!("→ {to}"),
+        state: route.map_or_else(|| "Off".to_string(), |s| s.words.clone()),
+        then,
+        label,
+        short,
+        own: r.kind == RowKind::Engine && r.device == device,
+    })
+}
+
 /// A crossing's locked tap: its receive's trace when on, else its send channel's.
-fn crossing_trace(c: Crossing) -> Tap {
+fn crossing_trace(c: Cross) -> Tap {
     open(Open::Trace {
         from: if c.on {
             TraceFrom::Receive {
@@ -171,7 +262,7 @@ fn crossing_trace(c: Crossing) -> Tap {
 pub fn tap(m: &Matrix, devices: &[Device], mode: Mode, t: &Target) -> Tap {
     match t {
         Target::Cell { row, col } => {
-            let Some(c) = crossing(m, devices, row, col) else {
+            let Some(c) = cross(m, devices, row, col) else {
                 return nothing();
             };
             if mode == Mode::Locked {
@@ -200,7 +291,7 @@ pub fn tap(m: &Matrix, devices: &[Device], mode: Mode, t: &Target) -> Tap {
 
 fn value(m: &Matrix, devices: &[Device], of: &ValueOf) -> Tap {
     match of {
-        ValueOf::Route { row, col } => match crossing(m, devices, row, col) {
+        ValueOf::Route { row, col } => match cross(m, devices, row, col) {
             Some(c) => crossing_trace(c),
             None => nothing(),
         },

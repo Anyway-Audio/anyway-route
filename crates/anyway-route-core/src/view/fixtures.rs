@@ -506,3 +506,175 @@ pub(crate) fn sub_id(ds: &[Device]) -> u32 {
     let c = ds.iter().find(|d| d.id == "c").expect("Console");
     subscriptions_of(c)[0].id
 }
+
+/// The first send's destination of device `id`.
+pub(crate) fn dest_of(ds: &[Device], id: &str) -> String {
+    ds.iter()
+        .find(|d| d.id == id)
+        .and_then(|d| d.send_states.first())
+        .map(|s| s.destination.clone())
+        .expect("a send")
+}
+
+/// An engine `id` named `name`, its inputs and outputs named as given (1-based).
+fn named_ports(id: &str, name: &str, inputs: &[&str], outputs: &[&str]) -> Device {
+    let mut p: Vec<OcaPort> = outputs
+        .iter()
+        .enumerate()
+        .map(|(i, n)| out_named(i as u16 + 1, n))
+        .collect();
+    p.extend(
+        inputs
+            .iter()
+            .enumerate()
+            .map(|(i, n)| port(OcaIODirection::Input, i as u16 + 1, n)),
+    );
+    with_ports(engine(id, name), p)
+}
+
+/// `d` sends `name` ("n" channels, from inputs 1 to n) to `destination`, sending.
+fn sending(mut d: Device, name: &str, n: u16, destination: &str) -> Device {
+    let inputs: Vec<u16> = (1..=n).collect();
+    d.endpoints
+        .get_or_insert_with(Vec::new)
+        .push(send(1, name, &inputs));
+    d.send_states = vec![send_state(1, 1, name, destination)];
+    d
+}
+
+/// A locked follower clock.
+fn locked_clock() -> DeviceClockEntry {
+    DeviceClockEntry {
+        clock: anyway_control_face::wire::ClockEntry {
+            role: clock_role::FOLLOWING,
+            locked: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+/// The mockups' sample system, grouped by location and by channel kind: Stagebox A (`s`, at
+/// Stage), Console (`c`, at FOH Booth / Rack B), Laptop (`l`, a virtual card, at FOH Booth),
+/// Amp rack (`amp`) and Lobby speaker (`lobby`), both at House. Console mix to Amp rack has no
+/// sound arriving, and Amp rack holds a warn alert about it; every other receive plays.
+pub(crate) fn mockup_system() -> (crate::view::matrix::Matrix, Vec<Device>) {
+    let eight: Vec<u16> = (1..=8).collect();
+    let mut s = sending(
+        named_ports(
+            "s",
+            "Stagebox A",
+            &[
+                "Kick", "Snare", "Hat", "Bass DI", "Guitar", "Keys L", "Keys R", "Vox",
+            ],
+            &["Wedge 1", "Wedge 2"],
+        ),
+        "Stage 1-8",
+        8,
+        "239.0.0.1:5004",
+    );
+    s = playing_on(
+        s,
+        2,
+        "Console mix",
+        vec![to_output(3, 1), to_output(4, 2)],
+        3,
+    );
+    let ins: Vec<String> = eight.iter().map(|i| format!("In {i}")).collect();
+    let ins: Vec<&str> = ins.iter().map(String::as_str).collect();
+    let c = playing_on(
+        sending(
+            named_ports(
+                "c",
+                "Console",
+                &["Main L", "Main R", "Wedge 1", "Wedge 2"],
+                &ins,
+            ),
+            "Console mix",
+            4,
+            "239.0.0.2:5004",
+        ),
+        2,
+        "Stage 1-8",
+        (1..=6).map(|i| to_output(i, i)).collect(),
+        3,
+    );
+    let l = playing_on(
+        playing_on(
+            sending(
+                named_ports(
+                    "l",
+                    "Laptop",
+                    &["Play L", "Play R"],
+                    &["Rec 1", "Rec 2", "Rec 3", "Rec 4"],
+                ),
+                "Laptop play",
+                2,
+                "239.0.0.3:5004",
+            ),
+            2,
+            "Stage 1-8",
+            vec![to_output(7, 3), to_output(8, 4)],
+            3,
+        ),
+        3,
+        "Console mix",
+        vec![to_output(1, 1), to_output(2, 2)],
+        3,
+    );
+    let mut amp = playing_on(
+        playing_on(
+            named_ports(
+                "amp",
+                "Amp rack",
+                &[],
+                &["Main L", "Main R", "Fill L", "Fill R"],
+            ),
+            2,
+            "Console mix",
+            vec![to_output(1, 1), to_output(2, 2)],
+            1,
+        ),
+        3,
+        "Laptop play",
+        vec![to_output(1, 3), to_output(2, 4)],
+        3,
+    );
+    amp.alerts = vec![AlertEntry {
+        seq: 5,
+        level: 1,
+        endpoint: 2,
+        since: anyway_control_face::wire::WireTime {
+            seconds: 1_766_349_666,
+            source: anyway_control_face::numbers::time_source::SYSTEM,
+            ..Default::default()
+        },
+        text: "Console mix: no sound arriving".into(),
+        ..Default::default()
+    }];
+    let lobby = playing_on(
+        named_ports("lobby", "Lobby speaker", &[], &["Lobby"]),
+        2,
+        "Console mix",
+        vec![to_output(1, 1)],
+        3,
+    );
+    let mut ds = vec![
+        located(card(s, false), "Stage"),
+        located(card(c, false), "FOH Booth / Rack B"),
+        located(card(l, true), "FOH Booth"),
+        located(card(amp, false), "House"),
+        located(card(lobby, false), "House"),
+    ];
+    for d in &mut ds {
+        d.clock = Some(locked_clock());
+    }
+    let m = crate::view::matrix::matrix(
+        &ds,
+        &crate::view::matrix::MatrixOptions {
+            by_location: true,
+            split_kind: true,
+        },
+    );
+    (m, ds)
+}

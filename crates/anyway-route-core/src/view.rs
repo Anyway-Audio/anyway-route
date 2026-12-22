@@ -15,7 +15,7 @@
 //! counters `u64`; times in ms and rates in ppm as `f64`. Names from the network come through
 //! as they are: any length, any script, possibly empty.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use anyway_control_device::model::{
     OcaIODirection, OcaMediaStreamCastMode, OcaMediaStreamEndpoint, OcaMediaStreamEndpointState,
@@ -25,19 +25,37 @@ use anyway_control_face::adaptation::{self, Adaptation};
 use anyway_control_face::numbers::{caps, clock_role, st};
 use anyway_control_face::transport::no_stream_mode;
 use anyway_control_face::wire::{
-    AlertEntry, DeviceClockEntry, DeviceInfoEntry, DeviceStateEntry, FoundDeviceEntry, HealthEntry,
-    SendStateEntry, StateEntry, StreamSeenEntry,
+    AlertEntry, ClockPointEntry, DeviceClockEntry, DeviceInfoEntry, DeviceStateEntry,
+    FoundDeviceEntry, HealthEntry, HistoryEntry, SendStateEntry, StateEntry, StreamSeenEntry,
 };
 
+pub mod alerts;
+pub mod clocks;
+pub mod device_page;
 pub mod fold;
 pub mod listen;
 pub mod location;
 pub mod lock;
 pub mod matrix;
+mod sorted;
 pub mod status;
 pub mod streams;
 pub mod trace;
+pub mod trace_view;
 pub mod tree;
+
+/// `collect` into a `BTreeMap` or `BTreeSet` by inserting each item in turn (`Extend`): the same
+/// map or set (a later value over an earlier one), without the sort `collect` runs first, which
+/// the page's WebAssembly module would carry once for each type collected.
+pub(crate) trait Inserted: Iterator + Sized {
+    fn inserted<C: Default + Extend<Self::Item>>(self) -> C {
+        let mut c = C::default();
+        c.extend(self);
+        c
+    }
+}
+
+impl<I: Iterator> Inserted for I {}
 
 pub use listen::{
     columns as listen_columns, Ear, ListenColumn, ListenPatch, ListenReceive, ListenSource,
@@ -230,9 +248,48 @@ pub struct Device {
     pub health: Option<HealthEntry>,
     pub clock: Option<DeviceClockEntry>,
     pub device_states: Vec<DeviceStateEntry>,
+    /// `device_states` has been read (an empty list then says no fault; not read, it says
+    /// nothing).
+    pub device_states_read: bool,
     /// The receivers' counts as read, oldest first: the newest read at or before the dropout
     /// window's start and every later one ([`status::take_read`] keeps it so).
     pub counter_reads: Vec<status::CounterRead>,
+    /// Its model and version as its device manager says them (the page's `identity.model`,
+    /// `identity.version`); "" when not read.
+    pub model: String,
+    pub version: String,
+    /// What this controller may do on it (AnywayDevice GetMyAccess). `None`: not read, or not
+    /// served; the page then gives full access.
+    pub access: Option<Access>,
+    /// Its own page and its metrics (AnywayEngine's WebURL and MetricsURL); "" when it says
+    /// none, or has not been read.
+    pub web_url: String,
+    pub metrics_url: String,
+    /// Its device manager's operational state (OcaDeviceGenericState, GetOperationalState:
+    /// 0 Normal, 1 Initializing, 2 Updating, 3 Fault, 4 Shutdown). `None`: not read.
+    pub operational: Option<u8>,
+    /// The alerts acknowledged on the engine, `(seq, text)` (AnywayEngine class version 2,
+    /// GetAcknowledgedAlerts). `None`: the engine does not keep them (version 1, or not read),
+    /// and the controller keeps its own book.
+    pub acknowledged: Option<Vec<(u64, String)>>,
+    /// It has the AnywayEngine object (the page's `hasEngine`): `Some(false)` for an AnywayDevice
+    /// without one, which has no health; `None`: not said. (`engine` is the page's `isAnyway`.)
+    pub has_engine: Option<bool>,
+    /// Its history lines as read (AnywayDevice GetHistory), newest first.
+    pub history: Vec<HistoryEntry>,
+    /// The clock's last points (AnywayEngine GetClockHistory), read while its page is open.
+    pub clock_history: Vec<ClockPointEntry>,
+    /// The members it answered it does not have (the page's `unsupported`: "clock", "health",
+    /// ...): what they would show is said to be not reported.
+    pub unsupported: Vec<String>,
+}
+
+/// What this controller may do on a device (AnywayDevice GetMyAccess): its role (1 viewer, 2
+/// operator, 3 admin) and whether another controller has locked the device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Access {
+    pub role: u8,
+    pub locked: bool,
 }
 
 impl Device {
@@ -249,6 +306,11 @@ impl Device {
 
     fn is_engine(&self) -> bool {
         self.engine == Some(true)
+    }
+
+    /// It has not answered that it lacks member `key` (the page's `reported(k)`).
+    pub fn reported(&self, key: &str) -> bool {
+        !self.unsupported.iter().any(|k| k == key)
     }
 }
 
@@ -481,18 +543,17 @@ pub struct Second {
 /// An engine's subscriptions, by id.
 pub fn subscriptions_of(d: &Device) -> Vec<Sub> {
     let eps = d.endpoints.as_deref().unwrap_or(&[]);
-    let mut first_of_set: BTreeMap<u16, u32> = BTreeMap::new();
+    let mut first_of_set: sorted::SortedMap<u16, u32> = sorted::SortedMap::new();
     for e in eps {
         if e.direction != OcaIODirection::Input || e.redundant_set_id == 0 {
             continue;
         }
-        let at = first_of_set
-            .entry(e.redundant_set_id)
-            .or_insert(e.id_internal);
+        let at = first_of_set.or_insert(e.redundant_set_id, e.id_internal);
         *at = (*at).min(e.id_internal);
     }
     // Each set's later path: the first such endpoint in the list, by the set.
-    let mut second_of_set: BTreeMap<u16, &OcaMediaStreamEndpoint> = BTreeMap::new();
+    let mut second_of_set: sorted::SortedMap<u16, &OcaMediaStreamEndpoint> =
+        sorted::SortedMap::new();
     for e in eps {
         if e.direction != OcaIODirection::Input
             || e.redundant_set_id == 0
@@ -500,7 +561,7 @@ pub fn subscriptions_of(d: &Device) -> Vec<Sub> {
         {
             continue;
         }
-        second_of_set.entry(e.redundant_set_id).or_insert(e);
+        second_of_set.or_insert(e.redundant_set_id, e);
     }
     let mut out: Vec<Sub> = eps
         .iter()
@@ -647,13 +708,13 @@ pub fn new_subscription(
 /// The lowest redundant set ID (1 to 65535) none of an engine's endpoints has; 0 when all are
 /// taken (the page's `freeSetId`).
 pub fn free_set_id(d: &Device) -> u16 {
-    let taken: BTreeSet<u16> = d
+    let taken: sorted::SortedSet<u16> = d
         .endpoints
         .as_deref()
         .unwrap_or(&[])
         .iter()
         .map(|e| e.redundant_set_id)
-        .collect();
+        .inserted();
     (1..=u16::MAX).find(|n| !taken.contains(n)).unwrap_or(0)
 }
 
@@ -686,7 +747,7 @@ pub fn route_plan(d: &Device, name: &str, channel: u16, output: u16, on: bool) -
     if !outputs.iter().any(|o| o.index == output) {
         return Err("this engine has no such output".into());
     }
-    let have: BTreeSet<u16> = outputs.iter().map(|o| o.index).collect();
+    let have: sorted::SortedSet<u16> = outputs.iter().map(|o| o.index).inserted();
     let subs = subscriptions_of(d);
     let at = |e: &(u16, OcaPortID)| is_output(&e.1) && e.1.index == output;
     let missing = |e: &(u16, OcaPortID)| is_output(&e.1) && !have.contains(&e.1.index);
@@ -759,7 +820,11 @@ pub fn route_plan(d: &Device, name: &str, channel: u16, output: u16, on: bool) -
 
 /// Why a send's map cannot be given again as it stands: the channels of it, other than `k`,
 /// that take an input the engine no longer has (the page's `missingInputs`).
-fn missing_inputs(have: &BTreeSet<u16>, map: &[(u16, OcaPortID)], k: u16) -> Option<String> {
+fn missing_inputs(
+    have: &sorted::SortedSet<u16>,
+    map: &[(u16, OcaPortID)],
+    k: u16,
+) -> Option<String> {
     let gone: Vec<u16> = map
         .iter()
         .filter(|(ch, p)| *ch != k && !have.contains(&p.index))
@@ -792,7 +857,7 @@ fn missing_inputs(have: &BTreeSet<u16>, map: &[(u16, OcaPortID)], k: u16) -> Opt
 /// Why send map `map` cannot be given again on `d`: its channels other than `k` that take an
 /// input `d` no longer has (the page's `missingInputs`, its sendChannelsPlan check).
 pub fn missing_inputs_of(d: &Device, map: &[(u16, OcaPortID)], k: u16) -> Option<String> {
-    let have: BTreeSet<u16> = ports_of(d).1.iter().map(|p| p.index).collect();
+    let have: sorted::SortedSet<u16> = ports_of(d).1.iter().map(|p| p.index).inserted();
     missing_inputs(&have, map, k)
 }
 
@@ -830,7 +895,7 @@ pub fn pick_plan(d: &Device, send: u32, k: u16, input: u16) -> Plan {
             "a send carries at most {SEND_MAX_CHANNELS} channels"
         ));
     }
-    let have: BTreeSet<u16> = inputs.iter().map(|x| x.index).collect();
+    let have: sorted::SortedSet<u16> = inputs.iter().map(|x| x.index).inserted();
     if let Some(why) = missing_inputs(&have, &map, k) {
         return Err(why);
     }
@@ -978,22 +1043,29 @@ pub fn engines(devices: &[Device]) -> Vec<&Device> {
     v
 }
 
+/// A URL's host and port (its authority, without user info), or `None` for text that is no
+/// URL (no `scheme://`).
+pub fn url_authority(address: &str) -> Option<&str> {
+    let (scheme, rest) = address.split_once("://")?;
+    if scheme.is_empty()
+        || !scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+    {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    authority.rsplit('@').next()
+}
+
 /// The host of `host:port` (or of a bare host), or of a URL (the page's peers are keyed by
 /// their `ws:` URLs).
 pub fn address_host(address: &str) -> &str {
-    if let Some((scheme, rest)) = address.split_once("://") {
-        if !scheme.is_empty()
-            && scheme
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
-        {
-            let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-            let host = authority.rsplit('@').next().unwrap_or("");
-            if let Some(v6) = host.strip_prefix('[') {
-                return v6.split(']').next().unwrap_or("");
-            }
-            return host.split(':').next().unwrap_or("");
+    if let Some(host) = url_authority(address) {
+        if let Some(v6) = host.strip_prefix('[') {
+            return v6.split(']').next().unwrap_or("");
         }
+        return host.split(':').next().unwrap_or("");
     }
     if let Some(rest) = address.strip_prefix('[') {
         return rest.split(']').next().unwrap_or("");
@@ -1229,7 +1301,7 @@ pub fn send_picks(d: &Device) -> Vec<SendPick> {
 // Rows.
 
 /// A clock role kept, from its priority1 (the page's `clockRole`).
-fn clock_role_word(c: &DeviceClockEntry) -> &'static str {
+pub(crate) fn clock_role_word(c: &DeviceClockEntry) -> &'static str {
     match c.priority1 {
         1 => "Primary",
         2 => "Backup",
@@ -1237,8 +1309,14 @@ fn clock_role_word(c: &DeviceClockEntry) -> &'static str {
     }
 }
 
+/// An alert's key: its device and its number, as the page's alert list keys it. A tap on it
+/// opens the alert.
+pub fn alert_key(d: &Device, a: &AlertEntry) -> String {
+    format!("{}#{}", d.id, a.seq)
+}
+
 /// The clock as it runs, in one word (the page's `clockSummary` state).
-fn clock_state_word(c: &DeviceClockEntry) -> &'static str {
+pub(crate) fn clock_state_word(c: &DeviceClockEntry) -> &'static str {
     match c.clock.role {
         clock_role::LEADING => "Leader",
         clock_role::FOLLOWING if c.clock.locked => "Follower",
@@ -1393,7 +1471,7 @@ pub fn rows(devices: &[Device]) -> Vec<DeviceRow> {
         }
         out.push(device_row(d));
     }
-    let mirrored: BTreeSet<&str> = devices.iter().map(|d| address_host(&d.id)).collect();
+    let mirrored: sorted::SortedSet<&str> = devices.iter().map(|d| address_host(&d.id)).inserted();
     for x in dante_found(devices) {
         if !mirrored.contains(x.host.as_str()) {
             out.push(dante_row(&x));

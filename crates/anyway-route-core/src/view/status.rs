@@ -14,6 +14,7 @@ use anyway_control_device::model::{OcaMediaStreamEndpointState, OcaMediaStreamEn
 use anyway_control_face::wire::StateEntry;
 use serde::{Deserialize, Serialize};
 
+use super::Inserted;
 use super::{Device, Sub};
 
 /// When a stream that plays is said to play "with dropouts": what rose between two reads of
@@ -171,7 +172,7 @@ pub fn rises(reads: &[CounterRead]) -> BTreeMap<u32, Rise> {
             },
         )
     })
-    .collect()
+    .inserted()
 }
 
 /// A channel's state as one kind.
@@ -397,7 +398,7 @@ pub fn player_status(d: &Device, sub: Option<&Sub>) -> Status {
         .iter()
         .find(|(id, _)| *id == sub.id)
         .map(|(_, s)| s);
-    let rise = rises(&d.counter_reads).remove(&sub.id);
+    let rise = rises(&d.counter_reads).get(&sub.id).cloned();
     status_of(&sub.name, d.reachable, state, endpoint, rise.as_ref())
 }
 

@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::view::fixtures::*;
-use crate::view::matrix::col_key;
+use crate::view::matrix::{col_key, row_key};
 
 #[test]
 fn unlocked_a_crossing_patches_locked_it_opens_its_trace() {
@@ -234,4 +234,86 @@ fn a_crossing_no_one_has_does_nothing() {
         tap(&m, &ds, Mode::Locked, &t),
         Tap::Nothing { .. }
     ));
+}
+
+#[test]
+fn a_crossing_says_its_names_and_what_letting_go_does() {
+    let (m, ds) = mockup_system();
+    let row = row_key("Stage 1-8", &dest_of(&ds, "s"), 8);
+    let c = crossing(&m, &ds, Mode::Locked, &row, &col_key("l", 4)).expect("crossing");
+    assert_eq!(c.from, "Stagebox A · Stage 1-8 · 8 Vox");
+    assert_eq!(c.to, "→ Laptop Rec 4");
+    // Locked on a route: its state first, as the mockup's callout.
+    assert_eq!(c.then, "playing · let go to trace");
+    assert_eq!(
+        crossing(&m, &ds, Mode::Unlocked, &row, &col_key("l", 4))
+            .unwrap()
+            .then,
+        "let go to disconnect"
+    );
+    assert_eq!(
+        crossing(&m, &ds, Mode::Unlocked, &row, &col_key("c", 8))
+            .unwrap()
+            .then,
+        "let go to connect"
+    );
+    assert!(crossing(&m, &ds, Mode::Locked, "nope", "nope").is_none());
+}
+
+#[test]
+fn a_crossings_words_are_v2s_verbatim() {
+    let (m, ds) = mockup_system();
+    let row = row_key("Laptop play", &dest_of(&ds, "l"), 1);
+    let on = crossing(&m, &ds, Mode::Locked, &row, &col_key("amp", 3)).unwrap();
+    assert_eq!(on.short, "Laptop play 1 → Amp rack Fill L");
+    assert_eq!(on.label, "Laptop play 1 → Amp rack Fill L: on, playing");
+    assert_eq!(on.state, "Playing");
+    let off = crossing(&m, &ds, Mode::Locked, &row, &col_key("amp", 1)).unwrap();
+    assert_eq!(off.label, "Laptop play 1 → Amp rack Main L: off");
+    assert_eq!(off.state, "Off");
+}
+
+#[test]
+fn a_crossing_that_cannot_be_patched_says_why() {
+    let (m, mut ds) = mockup_system();
+    let row = row_key("Stage 1-8", &dest_of(&ds, "s"), 8);
+    // The laptop's card no longer has Rec 4, though the matrix still draws its column.
+    let l = ds.iter_mut().find(|d| d.id == "l").unwrap();
+    l.ports
+        .as_mut()
+        .unwrap()
+        .retain(|p| p.id.index != 4 || p.id.direction != OcaIODirection::Output);
+    let c = crossing(&m, &ds, Mode::Unlocked, &row, &col_key("l", 4)).unwrap();
+    assert_eq!(c.then, "cannot route: this engine has no such output");
+}
+
+#[test]
+fn a_route_not_playing_adds_its_reason_to_the_label() {
+    let (m, ds) = mockup_system();
+    let row = row_key("Console mix", &dest_of(&ds, "c"), 1);
+    let c = crossing(&m, &ds, Mode::Locked, &row, &col_key("amp", 1)).unwrap();
+    assert_eq!(
+        c.label,
+        "Console mix 1 → Amp rack Main L: on, no sound arriving (the stream is not seen on the network)"
+    );
+}
+
+#[test]
+fn a_devices_own_send_on_its_own_receive_is_own_and_still_patches() {
+    let (m, ds) = mockup_system();
+    let row = row_key("Laptop play", &dest_of(&ds, "l"), 1);
+    let own = crossing(&m, &ds, Mode::Unlocked, &row, &col_key("l", 1)).unwrap();
+    assert!(own.own);
+    assert_eq!(own.then, "let go to connect");
+    assert!(
+        !crossing(&m, &ds, Mode::Unlocked, &row, &col_key("amp", 1))
+            .unwrap()
+            .own
+    );
+    let other = row_key("Stage 1-8", &dest_of(&ds, "s"), 1);
+    assert!(
+        !crossing(&m, &ds, Mode::Unlocked, &other, &col_key("l", 1))
+            .unwrap()
+            .own
+    );
 }

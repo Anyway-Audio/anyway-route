@@ -14,7 +14,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use super::matrix::{Matrix, ReceiveDevice, SendDevice};
+use super::matrix::{Matrix, ReceiveDevice, SendDevice, NOT_SEEN_DEVICE};
+use super::sorted::SortedSet;
+use super::Inserted;
 
 /// One row as drawn. `fold`: the channel keys a folded header stands for (`None` when open).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -227,40 +229,74 @@ pub fn summary(m: &Matrix, rows: &[String], cols: &[String]) -> Summary {
     out
 }
 
+/// A device of the matrix: its key and name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Listed {
+    pub key: String,
+    pub name: String,
+}
+
+/// The matrix's devices, each once, in the order the matrix draws them: the Send rows' devices
+/// from the top (locations in order, within each as drawn; not "Not seen"), then the devices
+/// that only receive, in the Receive columns' order. The focus picker lists them.
+pub fn devices(m: &Matrix) -> Vec<Listed> {
+    let mut seen = SortedSet::new();
+    let mut out = Vec::new();
+    let sends = m
+        .sends
+        .iter()
+        .flat_map(|l| &l.devices)
+        .map(|d| (&d.key, &d.name));
+    let receives = m
+        .receives
+        .iter()
+        .flat_map(|l| &l.devices)
+        .map(|d| (&d.key, &d.name));
+    for (key, name) in sends.chain(receives) {
+        if key != NOT_SEEN_DEVICE && seen.insert(key.clone()) {
+            out.push(Listed {
+                key: key.clone(),
+                name: name.clone(),
+            });
+        }
+    }
+    out
+}
+
 /// The matrix focused on `device`: its own send groups and receive columns, the send groups
 /// routed to its columns, and the receive columns its groups are routed to. The device's own
 /// rows and columns stay even when it has none to route; other devices, and locations, left
 /// empty are dropped; routes stay only between rows and columns still there. No such device:
 /// an empty matrix.
 pub fn focus(m: &Matrix, device: &str) -> Matrix {
-    let own_rows: BTreeSet<&str> = m
+    let own_rows: SortedSet<&str> = m
         .sends
         .iter()
         .flat_map(|l| &l.devices)
         .filter(|d| d.key == device)
         .flat_map(|d| d.groups.iter().flat_map(|g| &g.channels))
         .map(|c| c.key.as_str())
-        .collect();
-    let own_cols: BTreeSet<&str> = m
+        .inserted();
+    let own_cols: SortedSet<&str> = m
         .receives
         .iter()
         .flat_map(|l| &l.devices)
         .filter(|d| d.key == device)
         .flat_map(|d| d.blocks.iter().flat_map(|b| &b.channels))
         .map(|c| c.key.as_str())
-        .collect();
+        .inserted();
     // The columns its rows play on, and the rows its columns play.
-    let fed: BTreeSet<&str> = own_rows
+    let fed: SortedSet<&str> = own_rows
         .iter()
         .filter_map(|r| m.routes.get(*r))
         .flat_map(|cs| cs.keys().map(String::as_str))
-        .collect();
-    let feeding: BTreeSet<&str> = m
+        .inserted();
+    let feeding: SortedSet<&str> = m
         .routes
         .iter()
         .filter(|(_, cs)| cs.keys().any(|c| own_cols.contains(c.as_str())))
         .map(|(r, _)| r.as_str())
-        .collect();
+        .inserted();
 
     let mut sends = m.sends.clone();
     for l in &mut sends {
@@ -289,18 +325,18 @@ pub fn focus(m: &Matrix, device: &str) -> Matrix {
     }
     receives.retain(|l| !l.devices.is_empty());
 
-    let rows: BTreeSet<&str> = sends
+    let rows: SortedSet<&str> = sends
         .iter()
         .flat_map(|l| &l.devices)
         .flat_map(|d| d.groups.iter().flat_map(|g| &g.channels))
         .map(|c| c.key.as_str())
-        .collect();
-    let cols: BTreeSet<&str> = receives
+        .inserted();
+    let cols: SortedSet<&str> = receives
         .iter()
         .flat_map(|l| &l.devices)
         .flat_map(|d| d.blocks.iter().flat_map(|b| &b.channels))
         .map(|c| c.key.as_str())
-        .collect();
+        .inserted();
     let routes: BTreeMap<_, _> = m
         .routes
         .iter()
@@ -310,11 +346,11 @@ pub fn focus(m: &Matrix, device: &str) -> Matrix {
                 .iter()
                 .filter(|(c, _)| cols.contains(c.as_str()))
                 .map(|(c, s)| (c.clone(), s.clone()))
-                .collect();
+                .inserted();
             (r.clone(), kept)
         })
         .filter(|(_, cs)| !cs.is_empty())
-        .collect();
+        .inserted();
     Matrix {
         by_location: m.by_location,
         sends,

@@ -185,25 +185,6 @@ fn the_route_view_draws_the_matrix() {
 }
 
 #[test]
-fn a_status_is_the_cores_from_what_the_page_holds() {
-    let st = |j: &str| parse(&route::status_of_json(j));
-    assert_eq!(st(r#"{"none":true,"reachable":true}"#)["words"], "Silent");
-    assert_eq!(
-        st(r#"{"none":true,"reachable":true}"#)["reason"],
-        "nothing connected"
-    );
-    assert_eq!(st(r#"{"none":true,"reachable":false}"#)["kind"], "unknown");
-    let playing = st(
-        r#"{"name":"S","reachable":true,"state":{"fine":3,"flags":0,"lastHeard":0},"rise":{"resyncs":1,"lost":0,"gaps":0,"ms":2000,"dropping":true}}"#,
-    );
-    assert_eq!(playing["kind"], "dropouts");
-    assert_eq!(
-        st(r#"{"name":"S","reachable":true,"status":{"State":4,"ErrorCode":0}}"#)["kind"],
-        "playing"
-    );
-}
-
-#[test]
 fn a_value_of_the_wrong_shape_is_left_out_never_the_whole_peer() {
     let d = peer::device(
         r#"{"id":"a","engine":true,"reachable":true,"name":7,
@@ -230,15 +211,6 @@ fn a_value_of_the_wrong_shape_is_left_out_never_the_whole_peer() {
 }
 
 #[test]
-fn a_time_last_heard_comes_as_a_number_for_the_page_to_say() {
-    let st = parse(&route::status_of_json(
-        r#"{"name":"S","reachable":true,"state":{"fine":1,"flags":0,"lastHeard":1797620369000}}"#,
-    ));
-    assert_eq!(st["reason"], "the stream is not seen on the network");
-    assert_eq!(st["heardMs"], 1_797_620_369_000u64);
-}
-
-#[test]
 fn devices_found_and_addresses_are_the_cores() {
     let e = r#"[{"id":"ws://192.0.2.10:8080/","engine":true,"reachable":true,
       "devicesFound":[{"name":"AVIO","wsUrl":"","address":"192.0.2.26","aid":"001dc1fffe0a0b0c0000000000000000","caps":65536},
@@ -262,18 +234,7 @@ fn devices_found_and_addresses_are_the_cores() {
 }
 
 #[test]
-fn a_standard_state_the_page_does_not_know_is_no_sound_of_a_state_not_known() {
-    for state in [0, 9] {
-        let st = parse(&route::status_of_json(&format!(
-            r#"{{"name":"S","reachable":true,"status":{{"State":{state},"ErrorCode":0}}}}"#
-        )));
-        assert_eq!(
-            (st["words"].as_str(), st["reason"].as_str()),
-            (Some("No sound arriving"), Some("its state is not known")),
-            "State {state}"
-        );
-    }
-    // Read from a peer's statuses the same.
+fn a_peers_statuses_are_read_whatever_their_state() {
     let d = peer::device(r#"{"id":"a","statuses":[[2,{"State":9,"ErrorCode":0}]]}"#).unwrap();
     assert_eq!(d.statuses.len(), 1);
 }
@@ -340,4 +301,768 @@ fn a_tagged_input_reads_as_the_core_writes_it() {
     assert!(crate::input::target(r#"{"type":"nope"}"#).is_err());
     assert!(crate::input::trace_from(r#"{"type":"send","name":"S"}"#).is_err());
     assert!(crate::input::target(r#"{"type":"cell","row":"r","col":3}"#).is_err());
+}
+
+#[test]
+fn a_tree_takes_folds_from_json() {
+    let peers = r#"[{"id":"ws://s/","reachable":true,"engine":true,"name":"Stagebox A","role":"Stage",
+        "ports":[{"Owner":4096,"ID":{"Direction":1,"Index":1},"Role":""}],
+        "endpoints":[{"IDInternal":1,"Direction":2,"UserLabel":"Stagebox A","ChannelMap":[[1,{"Direction":1,"Index":1}]],"AdaptationData":[],"RedundantSetID":0}],
+        "sendStates":[{"id":1,"fine":1,"name":"Stagebox A","destination":"239.0.0.1:5004"}]}]"#;
+    let v = route::RouteView::build(peers, r#"{"byLocation":true}"#).unwrap();
+    let t = parse(&v.tree_json(r#"{"folds":["t:l:Stage"]}"#));
+    assert_eq!(t["locations"][0]["folded"], true);
+    assert_eq!(t["locations"][0]["roots"], json!([]));
+    let open = parse(&v.tree_json("{}"));
+    assert_eq!(open["locations"][0]["roots"][0]["count"], 1);
+}
+
+#[test]
+fn a_trace_view_from_json() {
+    let peers = r#"[
+        {"id":"ws://c/","reachable":true,"engine":true,"name":"Console","role":"FOH Booth",
+         "ports":[{"Owner":4096,"ID":{"Direction":1,"Index":1},"Role":"Main L"}],
+         "endpoints":[{"IDInternal":1,"Direction":2,"UserLabel":"Console mix","ChannelMap":[[1,{"Direction":1,"Index":1}]],"AdaptationData":[],"RedundantSetID":0}],
+         "sendStates":[{"id":1,"fine":1,"name":"Console mix","destination":"239.0.0.2:5004"}]},
+        {"id":"ws://amp/","reachable":true,"engine":true,"name":"Amp rack","role":"House",
+         "ports":[{"Owner":4096,"ID":{"Direction":2,"Index":1},"Role":"Main L"}],
+         "endpoints":[{"IDInternal":2,"Direction":1,"UserLabel":"Console mix","ChannelMap":[[1,{"Direction":2,"Index":1}]],"AdaptationData":[],"RedundantSetID":0}],
+         "states":[{"id":2,"fine":3,"name":"Console mix"}]}]"#;
+    let v = route::RouteView::build(peers, r#"{"byLocation":true}"#).unwrap();
+    let t = parse(&v.trace_view_json(
+        r#"{"type":"receive","device":"ws://amp/","output":1}"#,
+        "{}",
+    ));
+    assert_eq!(t["what"], "Console mix 1 → Amp rack Main L");
+    assert_eq!(t["sections"][0]["heading"], "Starts");
+    let phone = parse(&v.trace_view_json(
+        r#"{"type":"receive","device":"ws://amp/","output":1}"#,
+        r#"{"phone":true}"#,
+    ));
+    assert_eq!(phone["what"], "");
+    assert!(v.trace_view_json("{}", "{}").contains("error"));
+    assert!(v
+        .trace_view_json(
+            r#"{"type":"receive","device":"x","output":1}"#,
+            r#"{"phone":3}"#
+        )
+        .contains("error"));
+}
+
+/// The peer's and the page's structs are read by hand (peer::Members) as serde's derive read
+/// them, error for error: an object by name, an array by place, a member of the wrong shape left
+/// out (peer).
+#[test]
+fn members_read_as_serdes_derive_read_them() {
+    // By place: `[Owner, ID, Role]`; an entry longer than its struct is left out.
+    let d = peer::device(
+        r#"{"id":"a","ports":[[4097,{"Direction":1,"Index":3},"In"],[1,{"Direction":1,"Index":3},"x","extra"]],
+        "statuses":[[2,{"State":4,"ErrorCode":0}],[3,{"State":4},5],[70000,{}]]}"#,
+    )
+    .unwrap();
+    let ports = d.ports.unwrap();
+    assert_eq!(
+        (ports.len(), ports[0].owner, ports[0].role.as_str()),
+        (1, 4097, "In")
+    );
+    assert_eq!(d.statuses.len(), 2);
+    // Errors in serde's words.
+    let err = |r: Result<Device, String>| r.unwrap_err();
+    use anyway_route_core::view::Device;
+    assert_eq!(
+        err(peer::device("null")),
+        "invalid type: null, expected struct Snapshot"
+    );
+    assert_eq!(
+        err(peer::device(
+            "[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31]"
+        )),
+        "invalid length 31, expected fewer elements in array"
+    );
+    assert_eq!(
+        peer::map("[[1]]").unwrap_err(),
+        "invalid length 1, expected a tuple of size 2"
+    );
+    assert_eq!(
+        peer::map(r#"[[1,{"Direction":2,"Index":1},3]]"#).unwrap_err(),
+        "invalid length 3, expected fewer elements in array"
+    );
+    assert_eq!(
+        peer::map("[[70000,{}]]").unwrap_err(),
+        "invalid value: integer `70000`, expected u16"
+    );
+    assert_eq!(
+        peer::counters("{}").unwrap_err(),
+        "invalid type: map, expected a sequence"
+    );
+}
+
+/// The options and the lock's mode are read by hand as the core's serde form reads them.
+#[test]
+fn options_read_as_the_core_reads_them() {
+    use anyway_route_core::view::{lock, matrix::MatrixOptions, tree::TreeOptions};
+    let inputs = [
+        "{}",
+        "null",
+        "[]",
+        "[true]",
+        "[true,false]",
+        "[true,false,null]",
+        "[true,null,[\"a\"],1]",
+        "7",
+        r#"{"byLocation":true,"splitKind":true,"x":1}"#,
+        r#"{"byLocation":1}"#,
+        r#"{"splitKind":null}"#,
+        r#"{"problemsOnly":true,"fromHere":"ws://a/","folds":["t:b","t:a","t:b"]}"#,
+        r#"{"fromHere":null,"folds":[]}"#,
+        r#"{"fromHere":3}"#,
+        r#"{"folds":"x"}"#,
+        r#"{"folds":[1]}"#,
+        r#"{"problemsOnly":"x","folds":[1]}"#,
+    ];
+    // As the page read them before: by way of a Value.
+    fn by_serde<T: serde::de::DeserializeOwned>(s: &str) -> Result<T, String> {
+        T::deserialize(parse(s)).map_err(|e| e.to_string())
+    }
+    for s in inputs {
+        let serde_m = by_serde::<MatrixOptions>(s);
+        let serde_t = by_serde::<TreeOptions>(s);
+        let hand_m = crate::peer::read_with(s, crate::peer::record::<MatrixOptions>);
+        let hand_t = crate::peer::read_with(s, crate::peer::record::<TreeOptions>);
+        assert_eq!(hand_m, serde_m, "{s}");
+        assert_eq!(hand_t, serde_t, "{s}");
+    }
+    for m in ["locked", "unlocked", "Locked", ""] {
+        let serde_mode = serde_json::from_value::<lock::Mode>(json!(m)).map_err(|e| e.to_string());
+        assert_eq!(route::mode_of(m), serde_mode, "{m}");
+    }
+}
+
+#[test]
+fn locations_and_the_lock_answer_from_peers_and_screens() {
+    let peers = r#"[{"id":"c","engine":true,"name":"Console","role":"FOH Booth / Rack B"},
+        {"id":"l","engine":true,"name":"Laptop","role":"FOH Booth"},
+        {"id":"n","engine":true,"name":"New"}]"#;
+    let s = parse(&route::location_suggest_json(peers, "n", "Fo"));
+    assert_eq!(s[0]["text"], "FOH Booth");
+    assert_eq!(s[0]["inUse"], "2 devices");
+    assert_eq!(s[1]["parent"], "FOH Booth / ");
+    let q = parse(&route::location_question_json(peers, "n", "FohBooth"));
+    assert_eq!(q["ask"], "Use FOH Booth?");
+    assert_eq!(q["keep"], "Keep FohBooth");
+    assert_eq!(
+        route::location_question_json(peers, "n", "FOH Booth"),
+        "null"
+    );
+    assert_eq!(route::lock_default("phone"), "locked");
+    assert_eq!(route::lock_default("desktop"), "unlocked");
+    let v = route::RouteView::build("[]", "{}").unwrap();
+    assert_eq!(v.crossing_json("locked", "a", "b"), "null");
+    assert!(v.crossing_json("bad", "a", "b").contains("error"));
+}
+
+#[test]
+fn alerts_and_a_device_page_from_json() {
+    let peers = r#"[{"id":"ws://192.0.2.10:65001/","reachable":true,"engine":true,"name":"Amp rack",
+        "identity":{"model":"Anyway Route engine","version":"0.1.0"},
+        "ports":[{"Owner":4096,"ID":{"Direction":2,"Index":1},"Role":"Main L"}],"endpoints":[],
+        "deviceInfo":{"aid":"0123456789abcdef0123456789abcdef","caps":0,"state":0,"uptime":250},
+        "states":[{"id":2,"fine":1,"name":"Console mix"}],
+        "alerts":[{"seq":5,"kind":3,"level":1,"id":2,"since":1766349666000,"text":"no sound"},
+                  {"seq":6,"kind":1,"level":2,"id":0,"since":1766349667000,"text":"clock"}],
+        "acknowledgedAlerts":[{"seq":5,"text":"no sound"}],
+        "access":{"role":2,"locked":false},"operational":"NormalOperation"},
+        {"id":"192.0.2.30:65000","reachable":true,"engine":false,"name":"Other"}]"#;
+    let v = route::RouteView::build(peers, "{}").unwrap();
+    let a = parse(&v.alerts_json("{}"));
+    assert_eq!(a[0]["about"], "clock", "fail first");
+    assert_eq!(a[0]["acked"], false);
+    assert_eq!(a[1]["acked"], true);
+    assert_eq!(a[1]["engineKeeps"], true);
+    assert_eq!(a[1]["key"], "ws://192.0.2.10:65001/#5");
+    assert_eq!(
+        a[1]["id"],
+        "0123456789abcdef0123456789abcdef#5#1766349666000"
+    );
+    assert_eq!(a[1]["since"], 1766349666000u64);
+    assert_eq!(
+        a[0]["opens"]["of"],
+        json!({"type": "clock", "device": "ws://192.0.2.10:65001/"})
+    );
+    assert_eq!(a[1]["about"], "Console mix");
+    assert_eq!(a[1]["opens"]["of"]["type"], "alert");
+    assert_eq!(a[1]["opens"]["of"]["subscription"], 2);
+    let p = parse(&v.device_page_json("ws://192.0.2.10:65001/"));
+    assert_eq!(p["name"], "Amp rack");
+    assert_eq!(p["canOperate"], true);
+    assert_eq!(p["canAdminister"], false);
+    assert_eq!(p["adminWhy"], "needs admin");
+    let facts: Vec<(String, String)> = p["facts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["label"].as_str().unwrap().into(),
+                f["value"].as_str().unwrap().into(),
+            )
+        })
+        .collect();
+    let fact = |l: &str| facts.iter().find(|(k, _)| k == l).map(|(_, v)| v.as_str());
+    assert_eq!(fact("Model"), Some("Anyway Route engine"));
+    assert_eq!(fact("Uptime"), Some("4 min 10 s"));
+    assert_eq!(fact("State"), Some("Normal"));
+    assert_eq!(fact("Access"), Some("Operator"));
+    assert_eq!(p["card"], "Sound device, 0 in, 1 out");
+    assert_eq!(p["outputGroups"][0]["kind"], "Jack");
+    assert_eq!(v.device_page_json("192.0.2.30:65000"), "null");
+    assert_eq!(v.device_page_json("ws://nowhere/"), "null");
+    // An engine that does not keep its alerts (no acknowledgedAlerts): never acked here.
+    let old = route::RouteView::build(
+        r#"[{"id":"a","reachable":true,"engine":true,"alerts":[{"seq":1,"kind":1,"level":1,"id":0,"since":0,"text":"x"}],"acknowledgedAlerts":null}]"#,
+        "{}",
+    )
+    .unwrap();
+    let a = parse(&old.alerts_json("{}"));
+    assert_eq!(
+        (a[0]["engineKeeps"].clone(), a[0]["acked"].clone()),
+        (json!(false), json!(false))
+    );
+    assert!(route::RouteView::build("x", "{}").is_err());
+}
+
+#[test]
+fn a_full_snapshot_comes_through_member_by_member() {
+    use anyway_control_device::model::{OcaIODirection, OcaMediaStreamEndpointState};
+    // Every member set to a value other than its default: pins each hand-typed key.
+    let d = peer::device(
+        r#"{"id":"ws://192.0.2.10:65001/","reachable":true,"engine":true,"name":"Console",
+        "foundName":"Console found","role":"FOH Booth",
+        "ports":[{"Owner":4096,"ID":{"Direction":2,"Index":3},"Role":"Main L"}],
+        "endpoints":[{"IDInternal":2,"Direction":1,"UserLabel":"L","ChannelMap":[[1,{"Direction":2,"Index":3}]],
+          "AdaptationData":[97],"RedundantSetID":3}],
+        "endpointsStale":true,
+        "statuses":[[2,{"State":4,"ErrorCode":7}]],
+        "deviceInfo":{"aid":"000102030405060708090a0b0c0d0e0f","caps":131072,"state":2,"uptime":93784},
+        "states":[{"id":2,"fine":1,"flags":64,"name":"X","identity":"ident","lastHeard":1797856496000,"delay":3.5}],
+        "sendStates":[{"id":1,"fine":2,"flags":8,"name":"S","uid":"u1","destination":"239.0.0.1:5004","sent":9}],
+        "streamsSeen":[{"name":"N","origin":"o","sessionId":"11","host":"192.0.2.20","destination":"239.0.0.2:5004",
+          "channels":2,"encoding":"L24","sampleRate":48000,"packetTime":1000,"own":true}],
+        "devicesFound":[{"name":"F","wsUrl":"ws://192.0.2.30/","address":"192.0.2.30:65000",
+          "aid":"0f0e0d0c0b0a09080706050403020100","caps":65536}],
+        "alerts":[{"seq":4,"kind":3,"level":2,"id":2,"since":1500,"text":"t"}],
+        "health":{"links":[{"id":2,"grade":2}],"known":5,"pathDelayNs":31000,"offsetMinNs":-20,"offsetMaxNs":30,
+          "jitterMinNs":400,"jitterMaxNs":900,"leaderChanges":"9007199254740993"},
+        "clock":{"domain":5,"role":2,"locked":true,"settings":{"priority1":1,"priority2":128,"neverLead":true},
+          "known":255,"leader":{"identity":"L-ID","priority1":128,"clockClass":6,"accuracy":33,"variance":20061},
+          "own":{"identity":"O-ID","priority1":250,"priority2":127,"clockClass":248,"accuracy":254,"variance":65535},
+          "offsetNs":-1500,"jitterNs":830,"steadiness":17,"timestamping":2},
+        "deviceStates":[{"code":3,"text":"x"}],
+        "counterReads":[{"at":2000,"entries":[{"id":2,"lost":1,"late":2,"gaps":3,"resyncs":4}]}],
+        "identity":{"name":"ignored","model":"Anyway Route engine","version":"0.1.0"},
+        "access":{"role":2,"locked":true},
+        "webUrl":"http://192.0.2.10:8080/","metricsUrl":"http://192.0.2.10:9100/metrics",
+        "operational":3,
+        "acknowledgedAlerts":[{"seq":4,"text":"t"}],
+        "hasEngine":false,
+        "history":[{"seq":9,"time":9500,"id":2,"line":"renamed",
+          "source":{"kind":3,"principal":"p","name":"Laptop","via":2,"peer":"192.0.2.50:5000"}},
+          {"seq":8,"time":0,"id":0,"line":"x","source":"Console"}],
+        "clockHistory":[{"time":2000,"role":2,"locked":true,"known":7,"offsetNs":-3,"pathDelayNs":12000,
+          "jitterNs":300,"leader":"L-ID"}],
+        "unsupported":["clock",7,"health"]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            d.id.as_str(),
+            d.reachable,
+            d.engine,
+            d.name.as_str(),
+            d.found_name.as_str(),
+            d.role.as_deref()
+        ),
+        (
+            "ws://192.0.2.10:65001/",
+            true,
+            Some(true),
+            "Console",
+            "Console found",
+            Some("FOH Booth")
+        )
+    );
+    let port = &d.ports.as_ref().unwrap()[0];
+    assert_eq!(
+        (port.owner, port.id.index, port.role.as_str()),
+        (4096, 3, "Main L")
+    );
+    assert_eq!(port.id.direction, OcaIODirection::Output);
+    let e = &d.endpoints.as_ref().unwrap()[0];
+    assert_eq!(
+        (
+            e.id_internal,
+            e.user_label.as_str(),
+            e.redundant_set_id,
+            e.adaptation_data.as_slice(),
+            e.channel_map.0[0].1.index
+        ),
+        (2, "L", 3, &[97u8][..], 3)
+    );
+    assert_eq!(e.direction, OcaIODirection::Input);
+    assert_eq!(e.channel_map.0[0].0, 1, "the stream channel");
+    assert_eq!(e.channel_map.0[0].1.direction, OcaIODirection::Output);
+    assert!(d.endpoints_stale);
+    assert_eq!((d.statuses[0].0, d.statuses[0].1.error_code), (2, 7));
+    assert_eq!(
+        d.statuses[0].1.state,
+        OcaMediaStreamEndpointState::try_from(4).unwrap()
+    );
+    let i = d.info.as_ref().unwrap();
+    assert_eq!(
+        (i.aid[15], i.caps, i.state, i.uptime_s),
+        (15, 131072, 2, 93784)
+    );
+    let s = &d.states[0];
+    assert_eq!(
+        (
+            s.endpoint,
+            s.fine,
+            s.flags,
+            s.name.as_str(),
+            s.identity.as_str(),
+            s.last_heard_unix_ms,
+            s.delay_ms
+        ),
+        (2, 1, 64, "X", "ident", 1797856496000, 3.5)
+    );
+    let s = &d.send_states[0];
+    assert_eq!(
+        (
+            s.endpoint,
+            s.fine,
+            s.flags,
+            s.name.as_str(),
+            s.uid.as_str(),
+            s.destination.as_str(),
+            s.sent
+        ),
+        (1, 2, 8, "S", "u1", "239.0.0.1:5004", 9)
+    );
+    let s = &d.streams_seen[0];
+    assert_eq!(
+        (
+            s.name.as_str(),
+            s.origin.as_str(),
+            s.session_id,
+            s.host.as_str(),
+            s.destination.as_str()
+        ),
+        ("N", "o", 11, "192.0.2.20", "239.0.0.2:5004")
+    );
+    assert_eq!(
+        (
+            s.channels,
+            s.encoding.as_str(),
+            s.sample_rate,
+            s.packet_time_us,
+            s.own
+        ),
+        (2, "L24", 48000, 1000, true)
+    );
+    let f = &d.devices_found[0];
+    assert_eq!(
+        (
+            f.name.as_str(),
+            f.ws_url.as_str(),
+            f.address.as_str(),
+            f.aid[0],
+            f.caps
+        ),
+        ("F", "ws://192.0.2.30/", "192.0.2.30:65000", 15, 65536)
+    );
+    let a = &d.alerts[0];
+    assert_eq!(
+        (a.seq, a.kind, a.level, a.endpoint, a.text.as_str()),
+        (4, 3, 2, 2, "t")
+    );
+    assert_eq!((a.since.seconds, a.since.nanoseconds), (1, 500_000_000));
+    assert_eq!(d.health.as_ref().unwrap().links[0].endpoint, 2);
+    assert_eq!(d.health.as_ref().unwrap().links[0].grade, 2);
+    let c = d.clock.as_ref().unwrap();
+    assert_eq!(
+        (
+            c.clock.domain,
+            c.clock.role,
+            c.clock.locked,
+            c.priority1,
+            c.priority2,
+            c.never_lead
+        ),
+        (5, 2, true, 1, 128, true)
+    );
+    assert_eq!(
+        (d.device_states[0].code, d.device_states[0].text.as_str()),
+        (3, "x")
+    );
+    assert!(d.device_states_read);
+    let r = &d.counter_reads[0];
+    let ce = &r.entries[0];
+    assert_eq!(
+        (r.at_ms, ce.id, ce.lost, ce.late, ce.gaps, ce.resyncs),
+        (2000, 2, 1, 2, 3, 4)
+    );
+    assert_eq!(
+        (d.model.as_str(), d.version.as_str()),
+        ("Anyway Route engine", "0.1.0")
+    );
+    let x = d.access.as_ref().unwrap();
+    assert_eq!((x.role, x.locked), (2, true));
+    assert_eq!(
+        (d.web_url.as_str(), d.metrics_url.as_str()),
+        ("http://192.0.2.10:8080/", "http://192.0.2.10:9100/metrics")
+    );
+    assert_eq!(d.operational, Some(3));
+    assert_eq!(d.acknowledged, Some(vec![(4, "t".to_string())]));
+    let h = d.health.as_ref().unwrap();
+    assert_eq!(
+        (
+            h.known,
+            h.path_delay_ns,
+            h.offset_min_ns,
+            h.offset_max_ns,
+            h.jitter_min_ns,
+            h.jitter_max_ns,
+            h.leader_changes
+        ),
+        (5, 31000, -20, 30, 400, 900, 9007199254740993)
+    );
+    let k = &c.clock;
+    assert_eq!(
+        (
+            k.known,
+            k.leader_identity.as_str(),
+            k.leader_priority1,
+            k.leader_class,
+            k.leader_accuracy,
+            k.leader_variance
+        ),
+        (255, "L-ID", 128, 6, 33, 20061)
+    );
+    assert_eq!(
+        (
+            k.own_identity.as_str(),
+            k.own_priority1,
+            k.own_priority2,
+            k.own_class,
+            k.own_accuracy,
+            k.own_variance
+        ),
+        ("O-ID", 250, 127, 248, 254, 65535)
+    );
+    assert_eq!(
+        (k.offset_ns, k.jitter_ns, k.steadiness, k.timestamping),
+        (-1500, 830, 17, 2)
+    );
+    assert_eq!(d.has_engine, Some(false));
+    let l = &d.history[0];
+    assert_eq!(
+        (
+            l.seq,
+            l.time.seconds,
+            l.time.nanoseconds,
+            l.endpoint,
+            l.line.as_str()
+        ),
+        (9, 9, 500_000_000, 2, "renamed")
+    );
+    let s = &l.source;
+    assert_eq!(
+        (
+            s.kind,
+            s.principal.as_str(),
+            s.name.as_str(),
+            s.via,
+            s.peer.as_str()
+        ),
+        (3, "p", "Laptop", 2, "192.0.2.50:5000")
+    );
+    assert_eq!(
+        d.history[1].source.name, "Console",
+        "a source as text is its name"
+    );
+    let p = &d.clock_history[0];
+    assert_eq!(
+        (
+            p.time.seconds,
+            p.role,
+            p.locked,
+            p.known,
+            p.offset_ns,
+            p.path_delay_ns,
+            p.jitter_ns,
+            p.leader.as_str()
+        ),
+        (2, 2, true, 7, -3, 12000, 300, "L-ID")
+    );
+    assert_eq!(
+        d.unsupported,
+        ["clock", "health"],
+        "a member that is no name is left out"
+    );
+    // The operational state by its name, as anyway-control-web may give it.
+    let n = peer::device(r#"{"id":"a","operational":"NormalOperation"}"#).unwrap();
+    assert_eq!(n.operational, Some(0));
+    let n = peer::device(r#"{"id":"a","operational":"Shutdown"}"#).unwrap();
+    assert_eq!(n.operational, Some(4));
+    let n = peer::device(r#"{"id":"a"}"#).unwrap();
+    assert_eq!(
+        (n.operational, n.access.is_none(), n.acknowledged.is_none()),
+        (None, true, true)
+    );
+    assert!(!n.device_states_read, "left out: not read");
+    let n = peer::device(r#"{"id":"a","deviceStates":[]}"#).unwrap();
+    assert!(n.device_states_read && n.device_states.is_empty());
+}
+
+#[test]
+fn answers_serialise_as_serde_json_serialises_them() {
+    use anyway_route_core::view::{
+        alerts, device_page, fold, lock, matrix, trace, trace_view, tree,
+    };
+    use std::collections::BTreeSet;
+    fn same<T: serde::Serialize>(what: &str, t: T) {
+        assert_eq!(
+            crate::out::value(&t).unwrap().to_string(),
+            serde_json::to_value(&t).unwrap().to_string(),
+            "{what}"
+        );
+    }
+    let peers = r#"[
+        {"id":"ws://c/","reachable":true,"engine":true,"name":"Console","role":"FOH Booth",
+         "ports":[{"Owner":4096,"ID":{"Direction":1,"Index":1},"Role":"Main L"},{"Owner":4096,"ID":{"Direction":2,"Index":1},"Role":"Ch 1"}],
+         "endpoints":[{"IDInternal":1,"Direction":2,"UserLabel":"Console mix","ChannelMap":[[1,{"Direction":1,"Index":1}]],"AdaptationData":[],"RedundantSetID":0},
+                      {"IDInternal":3,"Direction":1,"UserLabel":"Gone","ChannelMap":[[1,{"Direction":2,"Index":1}]],"AdaptationData":[],"RedundantSetID":0}],
+         "sendStates":[{"id":1,"fine":1,"name":"Console mix","destination":"239.0.0.2:5004"}],
+         "states":[{"id":3,"fine":2,"name":"Gone","delay":1.25}],
+         "deviceInfo":{"aid":"000102030405060708090a0b0c0d0e0f","caps":131072,"uptime":90061},
+         "alerts":[{"seq":1,"kind":3,"level":2,"id":3,"since":1797856496123,"text":"late"}],
+         "clock":{"domain":0,"role":2,"locked":true,"settings":{"priority1":1,"priority2":128}}},
+        {"id":"ws://amp/","reachable":true,"engine":true,"name":"Amp rack","role":"House",
+         "ports":[{"Owner":4096,"ID":{"Direction":2,"Index":1},"Role":"Main L"}],
+         "endpoints":[{"IDInternal":2,"Direction":1,"UserLabel":"Console mix","ChannelMap":[[1,{"Direction":2,"Index":1}]],"AdaptationData":[],"RedundantSetID":0}],
+         "states":[{"id":2,"fine":3,"name":"Console mix"}]}]"#;
+    let devices = peer::devices(peers).unwrap();
+    for o in [
+        matrix::MatrixOptions::default(),
+        matrix::MatrixOptions {
+            by_location: true,
+            split_kind: true,
+        },
+    ] {
+        let m = matrix::matrix(&devices, &o);
+        same("matrix", &m);
+        same("devices", fold::devices(&m));
+        same("rows", fold::drawn_rows(&m, &BTreeSet::new()));
+        same("columns", fold::drawn_columns(&m, &BTreeSet::new()));
+        same("alerts", alerts::alert_list(&devices));
+        same(
+            "tree",
+            tree::tree(&m, &devices, &tree::TreeOptions::default()),
+        );
+        for id in ["ws://c/", "ws://amp/", "none"] {
+            same("device page", device_page::device_page(&m, &devices, id));
+            same("focus", fold::focus(&m, id));
+        }
+        let froms = [
+            trace::TraceFrom::Send {
+                name: "Console mix".into(),
+                destination: "239.0.0.2:5004".into(),
+                channel: 1,
+            },
+            trace::TraceFrom::Receive {
+                device: "ws://amp/".into(),
+                output: 1,
+            },
+            trace::TraceFrom::Input {
+                device: "ws://c/".into(),
+                input: 1,
+            },
+        ];
+        for f in &froms {
+            same("trace", trace::trace(&m, &devices, f));
+            for phone in [false, true] {
+                let o = trace_view::TraceViewOptions { phone };
+                same("trace view", trace_view::trace_view(&m, &devices, f, &o));
+            }
+        }
+        for mode in [lock::Mode::Locked, lock::Mode::Unlocked] {
+            let rows = fold::drawn_rows(&m, &BTreeSet::new());
+            let cols = fold::drawn_columns(&m, &BTreeSet::new());
+            for r in &rows {
+                for c in &cols {
+                    let r = serde_json::to_value(r).unwrap();
+                    let c = serde_json::to_value(c).unwrap();
+                    let (r, c) = (
+                        r["key"].as_str().unwrap_or(""),
+                        c["key"].as_str().unwrap_or(""),
+                    );
+                    same("crossing", lock::crossing(&m, &devices, mode, r, c));
+                }
+            }
+        }
+    }
+    // The values serde_json gives for the shapes the derive can write.
+    same("float", (1.5f32, f64::NAN, 0.1f32, -0.0f64));
+    same("text", ('x', "a\u{1}b", String::new()));
+    same("options", (Some(1u8), None::<u8>, ()));
+    same("numbers", (i64::MIN, u64::MAX, -1i8, 65535u16));
+    same("bytes", serde_bytes_like(&[1, 2, 255]));
+    let mut map = std::collections::BTreeMap::new();
+    map.insert(3u32, "c");
+    map.insert(1u32, "a");
+    same("number keys", &map);
+    same(
+        "bool keys",
+        std::collections::BTreeMap::from([(true, 1), (false, 2)]),
+    );
+    assert!(crate::out::value(std::collections::BTreeMap::from([((1, 2), 1)])).is_err());
+    assert!(serde_json::to_value(std::collections::BTreeMap::from([((1, 2), 1)])).is_err());
+}
+
+/// A value serialised as bytes (`serialize_bytes`).
+fn serde_bytes_like(b: &[u8]) -> impl serde::Serialize + '_ {
+    struct Bytes<'a>(&'a [u8]);
+    impl serde::Serialize for Bytes<'_> {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_bytes(self.0)
+        }
+    }
+    Bytes(b)
+}
+
+#[test]
+fn the_clocks_tab_and_a_device_pages_clock_and_history_from_json() {
+    let peers = r#"[{"id":"ws://192.0.2.11:65001/","reachable":true,"engine":true,"name":"Stagebox A",
+        "ports":[],"endpoints":[{"IDInternal":2,"Direction":2,"UserLabel":"Stage","ChannelMap":[],
+          "AdaptationData":[],"RedundantSetID":0}],
+        "clock":{"domain":0,"role":1,"locked":true,"known":12,
+          "own":{"identity":"02-00-00-FF-FE-00-00-01","priority1":1,"priority2":128,"clockClass":248,
+            "accuracy":254,"variance":65535},
+          "settings":{"priority1":1,"priority2":128,"neverLead":false}},
+        "health":{"known":1,"pathDelayNs":900,"leaderChanges":0},
+        "history":[{"seq":3,"time":4000,"id":2,"line":"renamed","source":{"kind":2}}],
+        "clockHistory":[{"time":1000,"role":1,"locked":true,"known":2,"pathDelayNs":900}],
+        "unsupported":[]},
+        {"id":"ws://192.0.2.12:65001/","reachable":true,"engine":true,"name":"Console","clock":null,
+          "unsupported":["clock"]}]"#;
+    let v = route::RouteView::build(peers, "{}").unwrap();
+    let tab = parse(&v.clocks_json("{}"));
+    let c = tab["items"].as_array().unwrap();
+    assert_eq!(c.len(), 2);
+    assert_eq!(
+        (
+            &c[0]["key"],
+            &c[0]["name"],
+            &c[0]["settable"],
+            &c[0]["role"]
+        ),
+        (
+            &json!("ws://192.0.2.12:65001/"),
+            &json!("Console"),
+            &json!(false),
+            &json!("auto")
+        )
+    );
+    assert_eq!(
+        c[0]["rows"][0]["value"],
+        "unknown (not reported by this device)"
+    );
+    assert_eq!(
+        c[1]["summary"],
+        json!({"state": "Leader", "offset": "—", "rank": "1/1", "warning": "", "alarm": false, "title": ""})
+    );
+    assert_eq!(c[1]["role"], "primary");
+    assert_eq!(
+        c[1]["rows"][0],
+        json!({"label": "Clock", "value": "leading: it serves as a PTP master, domain 0"})
+    );
+    let p = parse(&v.device_page_json("ws://192.0.2.11:65001/"));
+    assert_eq!(p["clock"]["settable"], true);
+    assert_eq!(p["clock"]["role"], "primary");
+    let labels: Vec<&str> = p["clock"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["label"].as_str().unwrap())
+        .collect();
+    assert!(labels.contains(&"Never lead") && labels.contains(&"Last 1 s"));
+    assert!(
+        !labels.contains(&"Role"),
+        "the role in force is the select's"
+    );
+    assert_eq!(
+        p["history"],
+        json!([{"seq": 3, "time": 4000, "about": "Stage", "text": "renamed", "who": "anonymous"}])
+    );
+}
+
+#[test]
+fn the_clocks_options_are_read_and_a_leader_alarm_settles_from_json() {
+    use anyway_route_core::view::clocks::ClockOptions;
+    let read = |s: &str| crate::peer::read_with(s, crate::peer::record::<ClockOptions>);
+    assert_eq!(read("{}"), Ok(ClockOptions::default()));
+    assert_eq!(
+        read(r#"{"known":["x"],"seen":[["clocks#a#0",5]],"now":9,"settleMs":3}"#),
+        Ok(ClockOptions {
+            known: vec!["x".into()],
+            seen: vec![("clocks#a#0".into(), 5)],
+            now: 9,
+            settle_ms: 3,
+        })
+    );
+    assert!(read(r#"{"seen":[["a"]]}"#).is_err());
+    assert!(read(r#"{"now":"soon"}"#).is_err());
+    // Two engines follow a clock that is no engine's, at priority1 0: an unknown leader.
+    let follower = |id: &str, own: &str| {
+        format!(
+            r#"{{"id":"{id}","reachable":true,"engine":true,"name":"{id}","clock":{{"domain":0,"role":2,
+            "locked":true,"known":{k},"leader":{{"identity":"02-00-00-FF-FE-AA-BB-CC","priority1":0,
+            "clockClass":248,"accuracy":254,"variance":65535}},"own":{{"identity":"{own}"}},
+            "settings":{{"priority1":250,"priority2":128,"neverLead":false}}}}}}"#,
+            k = 1 | 2 | 4
+        )
+    };
+    let peers = format!(
+        "[{},{}]",
+        follower("ws://192.0.2.11/", "02-00-00-FF-FE-00-00-01"),
+        follower("ws://192.0.2.12/", "02-00-00-FF-FE-00-00-02")
+    );
+    let v = route::RouteView::build(&peers, "{}").unwrap();
+    let id = "clocks#unknown-0-02-00-00-FF-FE-AA-BB-CC#0";
+    let early = format!(r#"{{"now":2000,"settleMs":10000,"seen":[["{id}",1000]]}}"#);
+    assert_eq!(parse(&v.alerts_json(&early)), json!([]));
+    let tab = parse(&v.clocks_json(&early));
+    assert_eq!(tab["seen"], json!([[id, 1000]]));
+    assert_eq!(tab["leadersNow"], json!(["02-00-00-FF-FE-AA-BB-CC"]));
+    assert_eq!(tab["items"][2]["summary"]["alarm"], false, "not yet");
+    let late = format!(r#"{{"now":11000,"settleMs":10000,"seen":[["{id}",1000]]}}"#);
+    let a = parse(&v.alerts_json(&late));
+    assert_eq!(
+        (
+            &a[0]["id"],
+            &a[0]["since"],
+            &a[0]["engine"],
+            &a[0]["opens"]["of"]
+        ),
+        (
+            &json!(id),
+            &json!(1000),
+            &json!("Clocks"),
+            &json!({"type": "clock", "device": "clock:02-00-00-FF-FE-AA-BB-CC"})
+        )
+    );
+    let tab = parse(&v.clocks_json(&late));
+    assert_eq!(tab["items"][2]["key"], "clock:02-00-00-FF-FE-AA-BB-CC");
+    assert_eq!(tab["items"][2]["summary"]["alarm"], true);
+    assert!(v.clocks_json("7").contains("error"));
 }

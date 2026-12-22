@@ -9,6 +9,44 @@ listed at its end.
 
 ## Unreleased
 
+### Changed: the routing page draws the approved screens, from the shared core
+
+- The routing page's matrix, clicks, channel states, grouping, folds, trace, tree, location
+  rules, alerts and device page are anyway-route-core's, the phone's, in the page's
+  WebAssembly module (under its 350 KB budget, gzip -9); the page's JavaScript reads the
+  engines and draws what the core returns. The host page (Dante followers, link-health words)
+  and the events list are still the page's own.
+- The page shows the location (the DeviceRole) it reads of each AES70 device it opens, and
+  an engine's location is set from its device page.
+- A device page's crumb reads "Matrix / <device>", and its sections go as the mockup has
+  them: the device, its inputs, outputs, sends and receives, then its clock and history.
+- A send's row says only its channel count ("4 ch"); its format (L24 · 48 kHz) moves into its
+  tooltip. Each channel row names the input it carries ("1 Kick").
+- A crosspoint where a device's own send meets its own receive is shaded, as the mockups'
+  n/a cells, and still routes (a loopback, for tests).
+
+### Added
+
+- **The routing page's approved screens** (docs/design/ux-standard.md, mockups in
+  docs/design/mockups/): **Locked and Unlocked**, a word in the header (Locked, a tap looks:
+  a crosspoint, a name or a value opens its trace, device, clock or alert; Unlocked, a click
+  patches), a phone opening Locked and a wider screen Unlocked, each kept per screen;
+  **tabs** Matrix, Tree, Clocks, Alerts (with the count standing); the matrix **grouped by
+  location** (Location → Device → Send in the rows, Location → Device → JACK │ APP in the
+  columns, each location folding); **Focus** on one device and what it is connected to; the
+  **trace** of a send or a receive, a panel at the matrix's right on the desktop and a sheet
+  on narrower screens, its path lit in the matrix; the **signal tree** (sends by location,
+  the devices that receive them, where each plays; Problems only; From here); and the
+  **Location** field in a device's page, with the locations in use suggested and a near
+  duplicate asked about before anything is written. On a phone, the matrix in a grid that
+  scrolls both ways, a tap on the nearest crosspoint and a long press that says the crossing
+  first.
+
+### Removed
+
+- The routing page's phone picker list (each engine's receive channels as a list of
+  pickers): a phone draws the matrix.
+
 ### Added: a download can be checked against who built it
 
 - Every file of a release, and its `SHA256SUMS`, now has a build attestation (GitHub artifact

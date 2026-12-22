@@ -6,12 +6,16 @@
 //! every step after it "after a problem", as in a trace. "Problems only" keeps the bad paths;
 //! "from here" keeps what feeds one device and what it feeds.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use super::matrix::Matrix;
+use super::status::StatusKind;
 use super::trace::{
-    cols_of, mark_line, output_step, receive_step, rows_of, send_step, Mark, RowAt, Step,
+    cols_of, mark_line, output_step, receive_step, rows_of, send_step, Mark, RowAt, Step, TraceFrom,
 };
+use super::trace_view::{kind_word, send_kind};
 use super::Device;
 
 /// What the tree keeps.
@@ -22,6 +26,9 @@ pub struct TreeOptions {
     pub problems_only: bool,
     /// Only what feeds this device (by key) and what it feeds.
     pub from_here: Option<String>,
+    /// Folded: `t:` and a location's key or a root's key. A folded location keeps its name and
+    /// no roots; a folded root keeps its own step and no branches.
+    pub folds: BTreeSet<String>,
 }
 
 /// Which side of the device "from here" a root is on.
@@ -45,6 +52,57 @@ pub struct Leaf {
     pub step: Step,
 }
 
+/// The outputs of one kind (Jack or App) a branch plays on, in the core's order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeafRun {
+    /// "Jack" or "App".
+    pub kind: String,
+    pub labels: Vec<String>,
+    /// The first bad output's words, else "after a problem", else "".
+    pub words: String,
+    /// `Problem` for a bad output, `AfterProblem`, else `Ok`.
+    pub mark: Mark,
+}
+
+/// The square a step's mark is drawn with: none after a problem, and none where nothing is
+/// measured.
+pub fn square(m: Mark) -> Option<StatusKind> {
+    match m {
+        Mark::AfterProblem | Mark::NotMeasured => None,
+        m => Some(send_kind(m)),
+    }
+}
+
+fn runs_of(leaves: &[Leaf]) -> Vec<LeafRun> {
+    let mut runs: Vec<LeafRun> = Vec::new();
+    for l in leaves {
+        let kind = kind_word(l.step.channel_kind);
+        let at = match runs.iter().position(|r| r.kind == kind) {
+            Some(i) => i,
+            None => {
+                runs.push(LeafRun {
+                    kind: kind.to_string(),
+                    labels: Vec::new(),
+                    words: String::new(),
+                    mark: Mark::Ok,
+                });
+                runs.len() - 1
+            }
+        };
+        let r = &mut runs[at];
+        r.labels.push(l.step.label.clone());
+        if l.step.mark == Mark::Problem && r.mark != Mark::Problem {
+            r.mark = Mark::Problem;
+            r.words = l.step.words.clone();
+        } else if l.step.mark == Mark::AfterProblem && r.mark == Mark::Ok {
+            r.mark = Mark::AfterProblem;
+            r.words = "after a problem".into();
+        }
+    }
+    runs
+}
+
 /// An engine that receives a root's send.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,12 +111,20 @@ pub struct Branch {
     pub device_name: String,
     /// Its location as shown ("" when the matrix is not grouped by location).
     pub location: String,
+    /// Its location as shown ("FOH Booth / Rack B"), for the muted prefix of its name.
+    pub place: String,
     /// The stream channels it takes, as ranges.
     pub channels: String,
     /// The Receive step of its worst route.
     pub step: Step,
+    /// The square of its state.
+    pub square: Option<StatusKind>,
     pub problem: bool,
     pub leaves: Vec<Leaf>,
+    /// The leaves by kind.
+    pub runs: Vec<LeafRun>,
+    /// What a tap on it traces: its first output, up to what feeds it.
+    pub from: TraceFrom,
 }
 
 /// A send.
@@ -70,11 +136,23 @@ pub struct Root {
     pub device: String,
     pub device_name: String,
     pub channels: String,
+    /// The send's name as shown.
+    pub name: String,
+    /// Its channel count.
+    pub count: u16,
+    /// The levels of its device's location after the first ("" when none).
+    pub place: String,
+    /// Folded: its branches are not listed.
+    pub folded: bool,
     /// The Send step.
     pub step: Step,
+    /// The square of its state.
+    pub square: Option<StatusKind>,
     pub side: RootSide,
     pub problem: bool,
     pub branches: Vec<Branch>,
+    /// What a tap on it traces: its first channel, down to every receive of it.
+    pub from: TraceFrom,
 }
 
 /// The roots at one location.
@@ -83,7 +161,56 @@ pub struct Root {
 pub struct TreeLocation {
     pub key: String,
     pub name: String,
+    /// Folded: its roots are not listed.
+    pub folded: bool,
     pub roots: Vec<Root>,
+}
+
+/// One line of a "from here" head: what it says, and the step it stands for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HereLine {
+    pub words: String,
+    pub step: Step,
+    pub square: Option<StatusKind>,
+}
+
+/// A send that feeds the "from here" device, with where it is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HereAbove {
+    /// Its location's name.
+    pub location: String,
+    /// The send, with only the branch that is the device.
+    pub root: Root,
+}
+
+/// A receive of what the "from here" device sends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HereBelow {
+    /// Its root's key.
+    pub root: String,
+    pub branch: Branch,
+}
+
+/// The head of a "from here" tree: the device, and what it receives and sends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Here {
+    pub device: String,
+    pub device_name: String,
+    pub located: String,
+    /// Its clock, in one word ("" when not known).
+    pub clock: String,
+    /// "{stream} → {outputs}" for each stream it receives.
+    pub receives: Vec<HereLine>,
+    /// "{send} · {n} ch" for each send.
+    pub sends: Vec<HereLine>,
+    /// What feeds it, in the tree's order.
+    pub above: Vec<HereAbove>,
+    /// What it feeds, in the tree's order.
+    pub below: Vec<HereBelow>,
 }
 
 /// The tree.
@@ -91,6 +218,32 @@ pub struct TreeLocation {
 #[serde(rename_all = "camelCase")]
 pub struct Tree {
     pub locations: Vec<TreeLocation>,
+    /// With "from here": the device's head.
+    pub here: Option<Here>,
+}
+
+/// Names as a run: names "`<p> <n>`" with one prefix and consecutive numbers give "`<p> a-b`" (one
+/// name: itself); any others are joined by " · ".
+pub fn names_run(names: &[String]) -> String {
+    let split = |n: &String| -> Option<(String, u64)> {
+        let (p, d) = n.rsplit_once(' ')?;
+        (!p.is_empty() && !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| d.parse().ok().map(|v| (p.to_string(), v)))
+            .flatten()
+    };
+    if let [one] = names {
+        return one.clone();
+    }
+    let parts: Option<Vec<(String, u64)>> = names.iter().map(split).collect();
+    if let Some(v) = parts {
+        if v.len() > 1
+            && v.iter().all(|(p, _)| *p == v[0].0)
+            && v.windows(2).all(|w| w[0].1.checked_add(1) == Some(w[1].1))
+        {
+            return format!("{} {}-{}", v[0].0, v[0].1, v[v.len() - 1].1);
+        }
+    }
+    names.join(" · ")
 }
 
 /// Channels as ranges: sorted and distinct, runs as "a-b", joined by ", ".
@@ -125,7 +278,7 @@ fn root_of(
     devices: &[Device],
     rows: &[&RowAt],
     cols: &[(String, String, u16)],
-    receive_location: &dyn Fn(&str) -> String,
+    receive_location: &dyn Fn(&str) -> (String, String),
 ) -> Root {
     let first = rows[0];
     let mut send = send_step(devices, first);
@@ -183,12 +336,21 @@ fn root_of(
             })
             .collect();
         let chs: Vec<u16> = routes.iter().map(|(r, _)| r.channel).collect();
+        let (location, place) = receive_location(&device);
+        let from = TraceFrom::Receive {
+            device: device.clone(),
+            output: routes[0].1,
+        };
         branches.push(Branch {
+            from,
             device_name: step.device_name.clone(),
-            location: receive_location(&device),
+            location,
+            place,
             device,
             channels: channel_ranges(&chs),
             problem: bad(step.mark) || leaves.iter().any(|l| bad(l.step.mark)),
+            square: None,
+            runs: Vec::new(),
             step,
             leaves,
         });
@@ -205,16 +367,31 @@ fn root_of(
     } else if send.mark == Mark::Problem {
         root_bad = true;
     }
+    // The squares and runs are read last: a problem above has marked what follows it.
+    for b in &mut branches {
+        b.square = square(b.step.mark);
+        b.runs = runs_of(&b.leaves);
+    }
     let chs: Vec<u16> = rows.iter().map(|r| r.channel).collect();
     Root {
+        square: square(send.mark),
         key: super::matrix::group_key(&first.name, &first.destination),
         device: first.device.clone(),
         device_name: first.device_name.clone(),
         channels: channel_ranges(&chs),
+        name: super::display_name(&first.name),
+        count: rows.len() as u16,
+        place: String::new(),
+        folded: false,
         step: send,
         side: RootSide::All,
         problem: root_bad || branches.iter().any(|b| b.problem),
         branches,
+        from: TraceFrom::Send {
+            name: first.name.clone(),
+            destination: first.destination.clone(),
+            channel: first.channel,
+        },
     }
 }
 
@@ -223,11 +400,15 @@ fn root_of(
 pub fn tree(m: &Matrix, devices: &[Device], o: &TreeOptions) -> Tree {
     let all_rows = rows_of(m);
     let cols = cols_of(m, devices);
-    let receive_location = |device: &str| -> String {
+    let receive_location = |device: &str| -> (String, String) {
         m.receives
             .iter()
-            .find(|l| l.devices.iter().any(|d| d.key == device))
-            .map(|l| l.name.clone())
+            .find_map(|l| {
+                l.devices
+                    .iter()
+                    .find(|d| d.key == device)
+                    .map(|d| (l.name.clone(), d.located.clone()))
+            })
             .unwrap_or_default()
     };
     let mut locations = Vec::new();
@@ -244,6 +425,7 @@ pub fn tree(m: &Matrix, devices: &[Device], o: &TreeOptions) -> Tree {
                     continue;
                 }
                 let mut root = root_of(m, devices, &rows, &cols, &receive_location);
+                root.place = d.place.clone();
                 if let Some(here) = &o.from_here {
                     if root.device == *here {
                         root.side = RootSide::Below;
@@ -264,6 +446,10 @@ pub fn tree(m: &Matrix, devices: &[Device], o: &TreeOptions) -> Tree {
                         root.branches.retain(|b| b.problem);
                     }
                 }
+                if o.folds.contains(&format!("t:{}", root.key)) {
+                    root.folded = true;
+                    root.branches.clear();
+                }
                 roots.push(root);
             }
         }
@@ -275,14 +461,124 @@ pub fn tree(m: &Matrix, devices: &[Device], o: &TreeOptions) -> Tree {
         // "Problems first" (spec 8.2) is problems only: no root without a problem is left to
         // sort below them (tests: problems_only_keeps_bad_paths_problems_first).
         if !roots.is_empty() {
+            let folded = o.folds.contains(&format!("t:{}", l.key));
+            if folded {
+                roots.clear();
+            }
             locations.push(TreeLocation {
                 key: l.key.clone(),
                 name: l.name.clone(),
+                folded,
                 roots,
             });
         }
     }
-    Tree { locations }
+    let mut here = o
+        .from_here
+        .as_deref()
+        .and_then(|id| here_of(m, devices, &all_rows, id));
+    if let Some(h) = &mut here {
+        for l in &locations {
+            for r in &l.roots {
+                if r.side == RootSide::Above {
+                    h.above.push(HereAbove {
+                        location: l.name.clone(),
+                        root: r.clone(),
+                    });
+                } else {
+                    for b in &r.branches {
+                        h.below.push(HereBelow {
+                            root: r.key.clone(),
+                            branch: b.clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    Tree { locations, here }
+}
+
+/// The head of "from here": what device `id` receives (a line per stream) and sends.
+fn here_of(m: &Matrix, devices: &[Device], rows: &[RowAt], id: &str) -> Option<Here> {
+    let d = devices.iter().find(|d| d.id == id)?;
+    // Every engine is a Receive device of the matrix, which holds its location as shown.
+    let located = m
+        .receives
+        .iter()
+        .flat_map(|l| &l.devices)
+        .find(|x| x.key == id)
+        .map(|x| x.located.clone())
+        .unwrap_or_else(|| super::location::Location::of(d).shown());
+    let cols = cols_of(m, devices);
+    let mut receives: Vec<HereLine> = Vec::new();
+    // The streams it receives, in row order; the outputs each plays on, in column order.
+    let mut seen: Vec<(String, String)> = Vec::new();
+    for r in rows {
+        let at = (r.name.clone(), r.destination.clone());
+        if seen.contains(&at) {
+            continue;
+        }
+        let group: Vec<&RowAt> = rows
+            .iter()
+            .filter(|x| x.name == r.name && x.destination == r.destination)
+            .collect();
+        let mut outputs: Vec<(u16, &RowAt)> = Vec::new();
+        for (key, device, output) in &cols {
+            if device != id {
+                continue;
+            }
+            if let Some(x) = group.iter().find(|x| m.route(&x.key, key).is_some()) {
+                outputs.push((*output, x));
+            }
+        }
+        if outputs.is_empty() {
+            continue;
+        }
+        seen.push(at);
+        let names: Vec<String> = outputs
+            .iter()
+            .map(|(o, _)| output_step(devices, id, *o).label)
+            .collect();
+        let (o, x) = outputs[0];
+        let mut step = receive_step(m, devices, x, id, o);
+        step.label = super::display_name(&r.name);
+        receives.push(HereLine {
+            words: format!("{} → {}", super::display_name(&r.name), names_run(&names)),
+            square: square(step.mark),
+            step,
+        });
+    }
+    let mut sends = Vec::new();
+    let mut seen: Vec<(String, String)> = Vec::new();
+    for r in rows.iter().filter(|r| r.device == id) {
+        let at = (r.name.clone(), r.destination.clone());
+        if seen.contains(&at) {
+            continue;
+        }
+        seen.push(at);
+        let n = rows
+            .iter()
+            .filter(|x| x.device == id && x.name == r.name && x.destination == r.destination)
+            .count();
+        let mut step = send_step(devices, r);
+        step.label = super::display_name(&r.name);
+        sends.push(HereLine {
+            words: format!("{} · {n} ch", super::display_name(&r.name)),
+            square: square(step.mark),
+            step,
+        });
+    }
+    Some(Here {
+        device: id.to_string(),
+        device_name: super::display_name(&d.shown_name()),
+        located,
+        clock: super::device_row(d).clock_state,
+        receives,
+        sends,
+        above: Vec::new(),
+        below: Vec::new(),
+    })
 }
 
 #[cfg(test)]

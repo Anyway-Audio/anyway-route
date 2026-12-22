@@ -45,6 +45,22 @@ impl Location {
         self.0.join(" / ")
     }
 
+    /// Only the first level: the location a device is listed under ("FOH Booth" for
+    /// "FOH Booth / Rack B"); none for none.
+    pub fn first(&self) -> Location {
+        Location(self.0.iter().take(1).cloned().collect())
+    }
+
+    /// The levels after the first, joined by " / "; "" when there are none.
+    pub fn place(&self) -> String {
+        self.0
+            .iter()
+            .skip(1)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" / ")
+    }
+
     /// As shown: the text, or "No location".
     pub fn shown(&self) -> String {
         if self.is_none() {
@@ -177,6 +193,113 @@ pub fn near_duplicate(in_use: &[Location], new: &Location) -> Option<Location> {
     }
     let out = Location(out);
     (out != *new).then_some(out)
+}
+
+/// One offer while a location is typed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Suggestion {
+    /// The whole path.
+    pub text: String,
+    /// The levels before the last, each followed by " / " (drawn muted); "" for a first level.
+    pub parent: String,
+    /// The last level.
+    pub last: String,
+    /// "1 device" or "{n} devices".
+    pub in_use: String,
+}
+
+fn devices_word(n: usize) -> String {
+    if n == 1 {
+        "1 device".to_string()
+    } else {
+        format!("{n} devices")
+    }
+}
+
+/// The devices at or below `path`.
+fn count_under(devices: &[Device], path: &Location) -> usize {
+    devices
+        .iter()
+        .filter(|d| Location::of(d).0.starts_with(&path.0))
+        .count()
+}
+
+fn others(devices: &[Device], except: &str) -> Vec<Device> {
+    devices.iter().filter(|d| d.id != except).cloned().collect()
+}
+
+/// What to offer while `typed` is typed for the device `except`: every location in use by the
+/// other devices, and each of its prefixes, whose level at the typed depth starts with the typed
+/// level (by [`normal`]), under finished levels matched as [`suggestions`] matches them; each
+/// with how many devices are at or below it. Distinct, in [`location_order`].
+pub fn suggest(devices: &[Device], except: &str, typed: &str) -> Vec<Suggestion> {
+    let others = others(devices, except);
+    let used = in_use(&others);
+    let depth = Location::parse(match typed.rfind('/') {
+        Some(at) => &typed[..at],
+        None => "",
+    })
+    .0
+    .len();
+    let heads: Vec<Location> = suggestions(&used, typed)
+        .iter()
+        .map(|t| Location::parse(t))
+        .collect();
+    let mut all: Vec<Location> = Vec::new();
+    for l in &used {
+        for k in depth + 1..=l.0.len() {
+            let p = Location(l.0[..k].to_vec());
+            if heads.iter().any(|h| p.0.starts_with(&h.0)) && !all.contains(&p) {
+                all.push(p);
+            }
+        }
+    }
+    super::sort_with(&mut all, location_order);
+    all.into_iter()
+        .map(|p| Suggestion {
+            in_use: devices_word(count_under(&others, &p)),
+            parent: p.0[..p.0.len() - 1]
+                .iter()
+                .map(|l| format!("{l} / "))
+                .collect(),
+            last: p.0[p.0.len() - 1].clone(),
+            text: p.text(),
+        })
+        .collect()
+}
+
+/// The question asked when what is typed is very nearly a location in use.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Question {
+    /// "Use {text}?".
+    pub ask: String,
+    /// "In use by {in_use}".
+    pub why: String,
+    /// "Use {text}".
+    pub take: String,
+    /// "Keep {typed shown}".
+    pub keep: String,
+    pub text: String,
+}
+
+/// The near duplicate of `typed` among the locations the other devices than `except` are at;
+/// none when it is no near duplicate, or `typed` is blank.
+pub fn question(devices: &[Device], except: &str, typed: &str) -> Option<Question> {
+    let new = Location::parse(typed);
+    if new.is_none() {
+        return None;
+    }
+    let others = others(devices, except);
+    let near = near_duplicate(&in_use(&others), &new)?;
+    let text = near.text();
+    Some(Question {
+        ask: format!("Use {text}?"),
+        why: format!("In use by {}", devices_word(count_under(&others, &near))),
+        take: format!("Use {text}"),
+        keep: format!("Keep {}", new.shown()),
+        text,
+    })
 }
 
 #[cfg(test)]

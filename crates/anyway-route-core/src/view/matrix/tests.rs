@@ -100,7 +100,9 @@ fn the_send_rows_are_engines_then_other_devices_then_those_not_seen() {
     use RowKind::*;
     assert_eq!(kinds, [Engine, Engine, Engine, Host, Host, None]);
     let studio = &devices_of(&m)[2].groups[0];
-    assert_eq!(studio.detail, "2 ch L24 48 kHz");
+    // The detail is the count; the format is in the title.
+    assert_eq!(studio.detail, "2 ch");
+    assert!(studio.title.contains("L24 · 48 kHz"), "{}", studio.title);
     assert!(studio.title.contains("sending"), "{}", studio.title);
     assert_eq!(studio.sending, Some(true));
     let gone = &devices_of(&m)[5].groups[0];
@@ -598,4 +600,54 @@ fn other_devices_are_listed_by_name() {
     let m = matrix(&[e], &MatrixOptions::default());
     let names: Vec<&str> = m.sends[0].devices.iter().map(|d| d.name.as_str()).collect();
     assert_eq!(names, ["Console", "Alpha", "Zed"]);
+}
+
+#[test]
+fn a_location_groups_by_its_first_level_the_rest_is_the_place() {
+    let ds = [
+        located(engine("c", "Console"), "FOH Booth / Rack B"),
+        located(engine("l", "Laptop"), "FOH Booth"),
+    ];
+    let m = matrix(
+        &ds,
+        &MatrixOptions {
+            by_location: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(m.receives.len(), 1);
+    assert_eq!(
+        (m.receives[0].key.as_str(), m.receives[0].name.as_str()),
+        ("l:FOH Booth", "FOH Booth")
+    );
+    let places: Vec<_> = m.receives[0]
+        .devices
+        .iter()
+        .map(|d| (d.name.as_str(), d.place.as_str(), d.located.as_str()))
+        .collect();
+    assert_eq!(
+        places,
+        [
+            ("Console", "Rack B", "FOH Booth / Rack B"),
+            ("Laptop", "", "FOH Booth")
+        ]
+    );
+}
+
+/// "1 Kick": a channel row carries the name of the input it is fed from, where an engine sends it.
+#[test]
+fn a_channel_row_says_the_input_it_carries() {
+    let (m, _) = mockup_system();
+    let stage = devices_of(&m)
+        .into_iter()
+        .flat_map(|d| &d.groups)
+        .find(|g| g.name == "Stage 1-8")
+        .expect("Stage 1-8");
+    let inputs: Vec<_> = stage
+        .channels
+        .iter()
+        .map(|c| (c.label.as_str(), c.input.as_str()))
+        .collect();
+    assert_eq!(inputs[0], ("1", "Kick"));
+    assert_eq!(inputs[7], ("8", "Vox"));
 }

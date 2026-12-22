@@ -8,12 +8,17 @@
 //! Each export wraps a plain `…_json` function, which the native tests call.
 
 use anyway_control_device::model::{OcaMediaStreamEndpoint, OcaPortID, OcaStatus};
+use anyway_route_core::view::clocks::ClockOptions;
+use anyway_route_core::view::matrix::MatrixOptions;
+use anyway_route_core::view::trace_view::TraceViewOptions;
+use anyway_route_core::view::tree::TreeOptions;
 use anyway_route_core::view::{
-    self, fold, location, lock, matrix, status, trace, tree, AdaptationKind, Call, Device, Plan,
+    self, fold, location, lock, matrix, status, trace, trace_view, tree, AdaptationKind, Call,
+    Device, Plan,
 };
-use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 
 use crate::peer;
@@ -249,7 +254,9 @@ pub(crate) fn new_subscription_json(
     };
     let mut e = view::new_subscription(name, map, set_id);
     e.user_label = label.to_string();
-    if let Ok(Some(bytes)) = peer::read_json::<Option<Vec<u8>>>(adaptation) {
+    if let Ok(Some(bytes)) =
+        peer::read_with(adaptation, |v| peer::option(v, |x| peer::seq(x, peer::u8_)))
+    {
         e.adaptation_data = bytes;
     }
     endpoint_json(&e).to_string()
@@ -339,11 +346,6 @@ pub fn name_order(a: &str, b: &str) -> i32 {
     view::name_order(a, b) as i32
 }
 
-#[wasm_bindgen(js_name = optionLabel)]
-pub fn option_label(name: &str, channel: u16) -> String {
-    view::option_label(name, channel)
-}
-
 #[wasm_bindgen(js_name = mapKey)]
 pub fn map_key(map: &str) -> String {
     map_key_json(map)
@@ -398,129 +400,6 @@ pub(crate) fn take_read_json(reads: &str, read: &str) -> String {
     Value::Array(v.iter().map(read_value).collect()).to_string()
 }
 
-fn sub_of(d: &Device, id: Option<u32>) -> Option<view::Sub> {
-    let id = id?;
-    view::subscriptions_of(d).into_iter().find(|s| s.id == id)
-}
-
-pub(crate) fn player_status_json(peer: &str, sub: Option<u32>) -> String {
-    with_peer(peer, |d| {
-        json!(status::player_status(d, sub_of(d, sub).as_ref()))
-    })
-}
-
-pub(crate) fn sub_status_json(peer: &str, sub: u32) -> String {
-    with_peer(peer, |d| match sub_of(d, Some(sub)) {
-        Some(s) => json!(status::sub_status(d, &s)),
-        None => json!({ "error": "no such subscription" }),
-    })
-}
-
-/// What the page's `playerStatus(sub, reachable)` is given: a subscription's name, its state,
-/// its status and its rise as the page keeps them.
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct StatusIn {
-    name: String,
-    /// No subscription: nothing connected.
-    none: bool,
-    reachable: bool,
-    state: Option<StateIn>,
-    status: Option<EndpointStatusIn>,
-    rise: Option<RiseIn>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default, rename_all = "camelCase")]
-struct StateIn {
-    fine: u8,
-    flags: u16,
-    last_heard: f64,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct EndpointStatusIn {
-    #[serde(rename = "State")]
-    state: u8,
-    #[serde(rename = "ErrorCode")]
-    error_code: u16,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct CountsIn {
-    resyncs: u64,
-    lost: u64,
-    gaps: u64,
-    ms: u64,
-}
-
-impl CountsIn {
-    fn model(&self) -> status::Counts {
-        status::Counts {
-            resyncs: self.resyncs,
-            lost: self.lost,
-            late: 0,
-            gaps: self.gaps,
-            ms: self.ms,
-        }
-    }
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct RiseIn {
-    #[serde(flatten)]
-    last: CountsIn,
-    dropping: bool,
-    minute: Option<CountsIn>,
-}
-
-pub(crate) fn status_of_json(json: &str) -> String {
-    let s: StatusIn = match peer::read_json(json) {
-        Ok(s) => s,
-        Err(e) => return error(e),
-    };
-    if s.none {
-        let d = Device {
-            reachable: s.reachable,
-            ..Device::default()
-        };
-        return json!(status::player_status(&d, None)).to_string();
-    }
-    let state = s.state.map(|x| anyway_control_face::wire::StateEntry {
-        fine: x.fine,
-        flags: x.flags,
-        name: s.name.clone(),
-        last_heard_unix_ms: x.last_heard.max(0.0) as u64,
-        ..Default::default()
-    });
-    // A standard state outside the ones known is Unknown: "its state is not known".
-    let endpoint = s.status.map(
-        |x| anyway_control_device::model::OcaMediaStreamEndpointStatus {
-            state: x
-                .state
-                .try_into()
-                .unwrap_or(anyway_control_device::model::OcaMediaStreamEndpointState::Unknown),
-            error_code: x.error_code,
-        },
-    );
-    let rise = s.rise.map(|r| status::Rise {
-        last: r.last.model(),
-        minute: r.minute.as_ref().map(CountsIn::model),
-        dropping: r.dropping,
-    });
-    json!(status::status_of(
-        &s.name,
-        s.reachable,
-        state.as_ref(),
-        endpoint.as_ref(),
-        rise.as_ref()
-    ))
-    .to_string()
-}
-
 #[wasm_bindgen(js_name = counterRises)]
 pub fn counter_rises(before: &str, after: &str, ms: f64) -> String {
     counter_rises_json(before, after, ms)
@@ -534,40 +413,6 @@ pub fn window_rises(reads: &str) -> String {
 #[wasm_bindgen(js_name = takeRead)]
 pub fn take_read(reads: &str, read: &str) -> String {
     take_read_json(reads, read)
-}
-
-#[wasm_bindgen(js_name = playerStatus)]
-pub fn player_status(peer: &str, sub: Option<u32>) -> String {
-    player_status_json(peer, sub)
-}
-
-#[wasm_bindgen(js_name = subStatus)]
-pub fn sub_status(peer: &str, sub: u32) -> String {
-    sub_status_json(peer, sub)
-}
-
-/// The page's `playerStatus(sub, reachable)`: `{name, reachable, state, status, rise}`.
-#[wasm_bindgen(js_name = statusOf)]
-pub fn status_of(json: &str) -> String {
-    status_of_json(json)
-}
-
-/// The rule "with dropouts" is judged by: `{resyncs, gaps, lostOrLate, windowMs, pollMs}`.
-#[wasm_bindgen(js_name = dropoutRule)]
-pub fn dropout_rule() -> String {
-    json!({
-        "resyncs": status::DROPOUT_RESYNCS,
-        "gaps": status::DROPOUT_GAPS,
-        "lostOrLate": status::DROPOUT_LOST_OR_LATE,
-        "windowMs": status::DROPOUT_WINDOW_MS,
-        "pollMs": status::CLOCK_POLL_MS,
-    })
-    .to_string()
-}
-
-#[wasm_bindgen(js_name = sendText)]
-pub fn send_text(fine: u8) -> String {
-    status::send_text(fine)
 }
 
 // ---------------------------------------------------------------------
@@ -633,33 +478,50 @@ fn location_value(l: &location::Location) -> Value {
     json!({ "levels": l.0, "text": l.text(), "shown": l.shown(), "key": l.key() })
 }
 
-fn in_use(json: &str) -> Result<Vec<location::Location>, String> {
-    let v: Vec<String> = peer::read_json(json)?;
-    Ok(v.iter().map(|t| location::Location::parse(t)).collect())
-}
-
 #[wasm_bindgen(js_name = locationParse)]
 pub fn location_parse(text: &str) -> String {
     location_value(&location::Location::parse(text)).to_string()
 }
 
-#[wasm_bindgen(js_name = locationSuggestions)]
-pub fn location_suggestions(in_use_json: &str, typed: &str) -> String {
-    match in_use(in_use_json) {
-        Ok(u) => json!(location::suggestions(&u, typed)).to_string(),
+pub(crate) fn location_suggest_json(peers: &str, except: &str, typed: &str) -> String {
+    match peer::devices(peers) {
+        Ok(d) => json!(location::suggest(&d, except, typed)).to_string(),
         Err(e) => error(e),
     }
 }
 
-#[wasm_bindgen(js_name = locationNearDuplicate)]
-pub fn location_near_duplicate(in_use_json: &str, text: &str) -> String {
-    match in_use(in_use_json) {
-        Ok(u) => match location::near_duplicate(&u, &location::Location::parse(text)) {
-            Some(l) => json!(l.shown()).to_string(),
-            None => "null".to_string(),
-        },
+pub(crate) fn location_question_json(peers: &str, except: &str, typed: &str) -> String {
+    match peer::devices(peers) {
+        Ok(d) => json!(location::question(&d, except, typed)).to_string(),
         Err(e) => error(e),
     }
+}
+
+/// What to offer while a location is typed for device `except`: `[{text, parent, last, inUse}]`.
+#[wasm_bindgen(js_name = locationSuggest)]
+pub fn location_suggest(peers_json: &str, except: &str, typed: &str) -> String {
+    location_suggest_json(peers_json, except, typed)
+}
+
+/// The near-duplicate question for what is typed, or `null`.
+#[wasm_bindgen(js_name = locationQuestion)]
+pub fn location_question(peers_json: &str, except: &str, typed: &str) -> String {
+    location_question_json(peers_json, except, typed)
+}
+
+/// How a screen opens: "locked" or "unlocked"; `screen`: "phone" or "desktop". Any screen other
+/// than "phone" is the desktop (the narrow screen shares the desktop's default).
+#[wasm_bindgen(js_name = lockDefault)]
+pub fn lock_default(screen: &str) -> String {
+    let screen = match screen {
+        "phone" => lock::Screen::Phone,
+        _ => lock::Screen::Desktop,
+    };
+    match lock::Mode::default_for(screen) {
+        lock::Mode::Locked => "locked",
+        lock::Mode::Unlocked => "unlocked",
+    }
+    .to_string()
 }
 
 // ---------------------------------------------------------------------
@@ -668,22 +530,64 @@ pub fn location_near_duplicate(in_use_json: &str, text: &str) -> String {
 /// The routing view of a list of peers: their devices and their matrix, built once.
 #[wasm_bindgen]
 pub struct RouteView {
-    devices: Vec<Device>,
+    /// Shared by a view and the views focused from it.
+    devices: Rc<Vec<Device>>,
     matrix: Result<matrix::Matrix, String>,
 }
 
+// The options the page gives, read by hand as their serde form reads them (pinned by
+// `options_read_as_the_core_reads_them`).
+peer::members!(strict MatrixOptions {
+    "byLocation" => by_location: peer::boolean,
+    "splitKind" => split_kind: peer::boolean,
+});
+peer::members!(strict TreeOptions {
+    "problemsOnly" => problems_only: peer::boolean,
+    "fromHere" => from_here: |v| peer::option(v, peer::string),
+    "folds" => folds: |v| Ok(set(peer::seq(v, peer::string)?)),
+});
+
+peer::members!(strict ClockOptions {
+    "known" => known: |v| peer::seq(v, peer::string),
+    "seen" => seen: |v| peer::seq(v, |x| peer::pair(x, peer::string, peer::u64_)),
+    "now" => now: peer::u64_,
+    "settleMs" => settle_ms: peer::u64_,
+});
+
+peer::members!(strict TraceViewOptions {
+    "phone" => phone: peer::boolean,
+});
+
+/// "locked" or "unlocked".
+pub(crate) fn mode_of(mode: &str) -> Result<lock::Mode, String> {
+    match mode {
+        "locked" => Ok(lock::Mode::Locked),
+        "unlocked" => Ok(lock::Mode::Unlocked),
+        _ => Err(format!(
+            "unknown variant `{mode}`, expected `locked` or `unlocked`"
+        )),
+    }
+}
+
+/// Keys as a set (`BTreeSet` built by `extend`, not `collect`: the page module is smaller).
+fn set(keys: Vec<String>) -> BTreeSet<String> {
+    let mut f = BTreeSet::new();
+    f.extend(keys);
+    f
+}
+
 fn keys(json: &str) -> Result<Vec<String>, String> {
-    peer::read_json(json)
+    peer::read_with(json, |v| peer::seq(v, peer::string))
 }
 
 impl RouteView {
     /// The view of `peers` (snapshots) with `options` (MatrixOptions).
     pub(crate) fn build(peers: &str, options: &str) -> Result<RouteView, String> {
         let devices = peer::devices(peers)?;
-        let o: matrix::MatrixOptions = peer::read_json(options)?;
+        let o = peer::read_with(options, peer::record::<MatrixOptions>)?;
         let m = matrix::matrix(&devices, &o);
         Ok(RouteView {
-            devices,
+            devices: Rc::new(devices),
             matrix: Ok(m),
         })
     }
@@ -696,26 +600,28 @@ impl RouteView {
     }
 
     pub(crate) fn matrix_json(&self) -> String {
-        self.on(|m| serde_json::to_value(m).map_err(|e| e.to_string()))
+        self.on(|m| crate::out::value(m).map_err(|e| e.to_string()))
+    }
+
+    pub(crate) fn devices_json(&self) -> String {
+        self.on(|m| crate::out::value(fold::devices(m)).map_err(|e| e.to_string()))
     }
 
     pub(crate) fn rows_json(&self, folds: &str) -> String {
         self.on(|m| {
-            let f: BTreeSet<String> = keys(folds)?.into_iter().collect();
-            serde_json::to_value(fold::drawn_rows(m, &f)).map_err(|e| e.to_string())
+            crate::out::value(fold::drawn_rows(m, &set(keys(folds)?))).map_err(|e| e.to_string())
         })
     }
 
     pub(crate) fn columns_json(&self, folds: &str) -> String {
         self.on(|m| {
-            let f: BTreeSet<String> = keys(folds)?.into_iter().collect();
-            serde_json::to_value(fold::drawn_columns(m, &f)).map_err(|e| e.to_string())
+            crate::out::value(fold::drawn_columns(m, &set(keys(folds)?))).map_err(|e| e.to_string())
         })
     }
 
     pub(crate) fn summary_json(&self, rows: &str, cols: &str) -> String {
         self.on(|m| {
-            serde_json::to_value(fold::summary(m, &keys(rows)?, &keys(cols)?))
+            crate::out::value(fold::summary(m, &keys(rows)?, &keys(cols)?))
                 .map_err(|e| e.to_string())
         })
     }
@@ -723,21 +629,59 @@ impl RouteView {
     pub(crate) fn trace_json(&self, from: &str) -> String {
         self.on(|m| {
             let from = crate::input::trace_from(from)?;
-            serde_json::to_value(trace::trace(m, &self.devices, &from)).map_err(|e| e.to_string())
+            crate::out::value(trace::trace(m, &self.devices, &from)).map_err(|e| e.to_string())
+        })
+    }
+
+    pub(crate) fn trace_view_json(&self, from: &str, options: &str) -> String {
+        self.on(|m| {
+            let from = crate::input::trace_from(from)?;
+            let o = peer::read_with(options, peer::record::<TraceViewOptions>)?;
+            crate::out::value(trace_view::trace_view(m, &self.devices, &from, &o))
+                .map_err(|e| e.to_string())
         })
     }
 
     pub(crate) fn tree_json(&self, options: &str) -> String {
         self.on(|m| {
-            let o: tree::TreeOptions = peer::read_json(options)?;
-            serde_json::to_value(tree::tree(m, &self.devices, &o)).map_err(|e| e.to_string())
+            let o = peer::read_with(options, peer::record::<TreeOptions>)?;
+            crate::out::value(tree::tree(m, &self.devices, &o)).map_err(|e| e.to_string())
+        })
+    }
+
+    pub(crate) fn crossing_json(&self, mode: &str, row: &str, col: &str) -> String {
+        self.on(|m| {
+            let mode = mode_of(mode)?;
+            crate::out::value(lock::crossing(m, &self.devices, mode, row, col))
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    pub(crate) fn alerts_json(&self, options: &str) -> String {
+        self.on(|_| {
+            let o = peer::read_with(options, peer::record::<ClockOptions>)?;
+            crate::out::value(view::alerts::alerts(&self.devices, &o)).map_err(|e| e.to_string())
+        })
+    }
+
+    pub(crate) fn device_page_json(&self, id: &str) -> String {
+        self.on(|m| {
+            crate::out::value(view::device_page::device_page(m, &self.devices, id))
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    pub(crate) fn clocks_json(&self, options: &str) -> String {
+        self.on(|_| {
+            let o = peer::read_with(options, peer::record::<ClockOptions>)?;
+            crate::out::value(view::clocks::clocks_tab(&self.devices, &o))
+                .map_err(|e| e.to_string())
         })
     }
 
     pub(crate) fn tap_json(&self, mode: &str, target: &str) -> String {
         self.on(|m| {
-            let mode: lock::Mode =
-                serde_json::from_value(json!(mode)).map_err(|e| e.to_string())?;
+            let mode = mode_of(mode)?;
             let t = crate::input::target(target)?;
             Ok(match lock::tap(m, &self.devices, mode, &t) {
                 lock::Tap::Plan { device, plan } => {
@@ -757,13 +701,18 @@ impl RouteView {
     #[wasm_bindgen(constructor)]
     pub fn new(peers: &str, options: &str) -> RouteView {
         RouteView::build(peers, options).unwrap_or_else(|e| RouteView {
-            devices: Vec::new(),
+            devices: Rc::default(),
             matrix: Err(e),
         })
     }
 
     pub fn matrix(&self) -> String {
         self.matrix_json()
+    }
+
+    /// The matrix's devices, each once, in the order it draws them (`[{key, name}]`).
+    pub fn devices(&self) -> String {
+        self.devices_json()
     }
 
     pub fn rows(&self, folds: &str) -> String {
@@ -781,7 +730,7 @@ impl RouteView {
     /// The view focused on one device (a new view).
     pub fn focus(&self, device: &str) -> RouteView {
         RouteView {
-            devices: self.devices.clone(),
+            devices: Rc::clone(&self.devices),
             matrix: self
                 .matrix
                 .as_ref()
@@ -794,12 +743,41 @@ impl RouteView {
         self.trace_json(from)
     }
 
+    /// The trace in the words the screens draw; `options`: `{"phone": bool}`.
+    #[wasm_bindgen(js_name = traceView)]
+    pub fn trace_view(&self, from: &str, options: &str) -> String {
+        self.trace_view_json(from, options)
+    }
+
     pub fn tree(&self, options: &str) -> String {
         self.tree_json(options)
+    }
+
+    /// A crossing in words (or `null` when it is gone); `mode`: "locked" or "unlocked".
+    pub fn crossing(&self, mode: &str, row: &str, col: &str) -> String {
+        self.crossing_json(mode, row, col)
     }
 
     /// `mode`: "locked" or "unlocked".
     pub fn tap(&self, mode: &str, target: &str) -> String {
         self.tap_json(mode, target)
+    }
+
+    /// The leader alarms raised, then every engine's alerts, fail first, then newest
+    /// (`[AlertItem]`); `options`: ClockOptions (`{known, seen, now, settleMs}`).
+    pub fn alerts(&self, options: &str) -> String {
+        self.alerts_json(options)
+    }
+
+    /// The Clocks tab (`{items: [ClockItem], leadersNow, seen}`): each engine's clock by name,
+    /// then the clocks no engine is; `options` as for `alerts`.
+    pub fn clocks(&self, options: &str) -> String {
+        self.clocks_json(options)
+    }
+
+    /// Engine `id` opened (`DevicePage`), or `null` for a device that is no engine.
+    #[wasm_bindgen(js_name = devicePage)]
+    pub fn device_page(&self, id: &str) -> String {
+        self.device_page_json(id)
     }
 }
