@@ -171,6 +171,8 @@ protocol CoreObserver: AnyObject, Sendable {
 /// The routing view of the devices as they stood when it was made: what the screens draw, as
 /// the core decides it.
 protocol ScreenData: Sendable {
+    /// The names, blocks and routes behind `rows` and `columns`.
+    func matrix() -> Matrix?
     func rows(folds: Set<String>) -> [DrawnRow]
     func columns(folds: Set<String>) -> [DrawnColumn]
     /// Whether anything is on, and any problem, among the crossings of `rows` and `cols`.

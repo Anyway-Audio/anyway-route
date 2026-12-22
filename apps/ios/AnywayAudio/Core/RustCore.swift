@@ -111,6 +111,8 @@ struct RustScreenData: ScreenData {
 
     init(_ view: RouteView) { self.view = view }
 
+    func matrix() -> Matrix? { Self.decode(view.matrix()) }
+
     func rows(folds: Set<String>) -> [DrawnRow] { Self.decode(view.rows(folds: Array(folds))) ?? [] }
 
     func columns(folds: Set<String>) -> [DrawnColumn] { Self.decode(view.columns(folds: Array(folds))) ?? [] }

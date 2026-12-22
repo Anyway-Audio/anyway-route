@@ -22,7 +22,7 @@ extension CoreWord {
 private enum Key: String, CodingKey {
     case type, key, name, fold, device, note, noteTitle, group, block
     case destination, channel, output, input, ear, row, col, of, id, subscription, send
-    case from, editable, open, source, why
+    case from, editable, open, source, why, index
 }
 
 private extension Decoder {
@@ -113,6 +113,124 @@ struct Crossing: Decodable, Equatable, Sendable {
     let then: String
     let label: String
     let short: String
+}
+
+// MARK: The matrix
+
+enum RowKind: String, CoreWord {
+    case engine, host
+    /// The core's "none": not a device.
+    case noDevice = "none"
+    case unknown
+    static var fallback: RowKind { .unknown }
+}
+
+enum BlockKind: String, CoreWord {
+    case outputs, jack, app, listen, unknown
+    static var fallback: BlockKind { .unknown }
+}
+
+struct RowChannel: Decodable, Equatable, Sendable {
+    let key: String
+    let n: UInt16
+    let label: String
+    let name: String
+    let destination: String
+}
+
+struct SendGroup: Decodable, Equatable, Sendable {
+    let key: String
+    let name: String
+    let destination: String
+    let detail: String
+    let title: String
+    let missing: Bool
+    let shared: Bool
+    let sending: Bool?
+    let channels: [RowChannel]
+}
+
+struct SendDevice: Decodable, Equatable, Sendable {
+    let key: String
+    let name: String
+    let kind: RowKind
+    let dante: Bool
+    let ready: Bool?
+    let note: String
+    let noteTitle: String
+    let place: String
+    let located: String
+    let groups: [SendGroup]
+}
+
+struct SendLocation: Decodable, Equatable, Sendable {
+    let key: String
+    /// Its levels, outermost first.
+    let location: [String]
+    let name: String
+    let devices: [SendDevice]
+}
+
+enum ColTarget: Decodable, Equatable, Sendable {
+    case output(device: String, index: UInt16)
+    case listen(ear: Ear)
+    case unknown
+
+    init(from decoder: Decoder) throws {
+        let (c, type) = try decoder.tagged()
+        switch type {
+        case "output":
+            self = .output(device: try c.decode(String.self, forKey: .device),
+                           index: try c.decode(UInt16.self, forKey: .index))
+        case "listen": self = .listen(ear: try c.decode(Ear.self, forKey: .ear))
+        default: self = .unknown
+        }
+    }
+}
+
+struct ColChannel: Decodable, Equatable, Sendable {
+    let key: String
+    let n: UInt16
+    let label: String
+    let title: String
+    let target: ColTarget
+}
+
+struct ColBlock: Decodable, Equatable, Sendable {
+    let key: String
+    let kind: BlockKind
+    let name: String
+    let channels: [ColChannel]
+}
+
+struct ReceiveDevice: Decodable, Equatable, Sendable {
+    let key: String
+    let name: String
+    let place: String
+    let located: String
+    let reachable: Bool
+    let ready: Bool
+    let orphans: [UInt32]
+    let notes: [String]
+    let inputs: [Port]
+    let blocks: [ColBlock]
+}
+
+struct ReceiveLocation: Decodable, Equatable, Sendable {
+    let key: String
+    let location: [String]
+    let name: String
+    let devices: [ReceiveDevice]
+}
+
+struct Matrix: Decodable, Equatable, Sendable {
+    let byLocation: Bool
+    let sends: [SendLocation]
+    let receives: [ReceiveLocation]
+    /// Row key, then column key: the route's state.
+    let routes: [String: [String: Status]]
+
+    func route(row: String, col: String) -> Status? { routes[row]?[col] }
 }
 
 // MARK: What is tapped

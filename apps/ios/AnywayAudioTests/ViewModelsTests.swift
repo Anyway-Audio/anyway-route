@@ -59,6 +59,7 @@ struct ViewModelsTests {
         #expect(try JSONDecoder().decode(ValueOf.self, from: json) == .unknown)
         #expect(try JSONDecoder().decode(Open.self, from: json) == .unknown)
         #expect(try JSONDecoder().decode(Tap.self, from: json) == .unknown)
+        #expect(try JSONDecoder().decode(ColTarget.self, from: json) == .unknown)
     }
 
     @Test func aNewWordFromANewerCoreDecodes() throws {
@@ -66,6 +67,8 @@ struct ViewModelsTests {
         #expect(try JSONDecoder().decode(StatusKind.self, from: word) == .unknown)
         #expect(try JSONDecoder().decode(Mark.self, from: word) == .unknown)
         #expect(try JSONDecoder().decode(StepKind.self, from: word) == .unknown)
+        #expect(try JSONDecoder().decode(BlockKind.self, from: word) == .unknown)
+        #expect(try JSONDecoder().decode(RowKind.self, from: word) == .unknown)
     }
 
     @Test func targetsAreWrittenAsTheCoreReadsThem() throws {
@@ -116,6 +119,29 @@ struct ViewModelsTests {
         #expect(s.data.question(except: "amp", typed: "house") != nil)
         let focused = s.data.focus("lobby").columns(folds: [])
         #expect(focused.allSatisfy { if case .channel(_, let d, _) = $0 { d == "lobby" || d == "\u{2}listen" } else { true } })
+    }
+
+    @Test func theMatrixDecodesWithTheGridsNamesAndRoutes() throws {
+        let s = Sample()
+        let m = try #require(s.data.matrix())
+        let listen = try #require(m.receives.first)
+        let phone = try #require(listen.devices.first)
+        #expect(listen.name == "Listen" && phone.name == "This phone")
+        let ears = try #require(phone.blocks.first)
+        #expect(ears.kind == .listen && ears.channels.map(\.label) == ["Left", "Right"])
+        #expect(ears.channels.map(\.target) == [.listen(ear: .left), .listen(ear: .right)])
+        let stage = try #require(m.receives.first { $0.name == "Stage" })
+        #expect(stage.location == ["Stage"])
+        let box = try #require(stage.devices.first)
+        #expect(box.name == "Stagebox A" && box.located == "Stage")
+        let jack = try #require(box.blocks.first)
+        #expect(jack.kind == .jack && jack.name == "JACK")
+        #expect(jack.channels.first?.target == .output(device: box.key, index: 1))
+        let group = try #require(m.sends.flatMap(\.devices).flatMap(\.groups).first { $0.name == "Stage 1-8" })
+        let vox = try #require(group.channels.first { $0.n == 8 })
+        #expect(vox.key == s.vox)
+        #expect(m.route(row: vox.key, col: ears.channels[0].key)?.kind == .playing)
+        #expect(m.route(row: vox.key, col: ears.channels[1].key) == nil)
     }
 
     @Test func foldsDecodeAsDrawn() throws {
