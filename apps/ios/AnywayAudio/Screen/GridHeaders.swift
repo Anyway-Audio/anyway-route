@@ -36,6 +36,7 @@ struct GridHeaders: View {
     let port: CGRect
     let lit: Set<Int>
     let toggle: (String) -> Void
+    let open: (String) -> Void
 
     private var geometry: GridGeometry { content.geometry }
 
@@ -99,18 +100,35 @@ struct GridHeaders: View {
 
     @ViewBuilder
     private func device(_ run: HeaderRun) -> some View {
-        foldable(run, spoken: run.place.isEmpty ? run.name : "\(run.place) / \(run.name)") {
-            VStack(spacing: Style.unit / 2) {
-                OnEnd(length: 112) {
-                    Text("\(Text(run.place.isEmpty ? "" : "\(run.place) / ").fontWeight(.regular).foregroundStyle(Style.mute))\(run.name)")
-                        .pageText(weight: .bold)
-                }
-                if run.fold != nil { Chevron(folded: run.folded) }
-            }
-            .padding(.bottom, Style.unit / 2)
-            .frame(width: GridGeometry.cell, height: GridGeometry.deviceHeader, alignment: .bottom)
-            .frame(width: width(run), alignment: .leading)
+        let spoken = run.place.isEmpty ? run.name : "\(run.place) / \(run.name)"
+        let name = OnEnd(length: 112) {
+            Text("\(Text(run.place.isEmpty ? "" : "\(run.place) / ").fontWeight(.regular).foregroundStyle(Style.mute))\(run.name)")
+                .pageText(weight: .bold)
         }
+        // The name opens the device's page; the chevron under it folds.
+        VStack(alignment: .leading, spacing: Style.unit / 2) {
+            if let page = run.page {
+                Button { open(page) } label: { name.contentShape(Rectangle()) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(spoken)
+                    .accessibilityHint("Opens the device")
+            } else {
+                name.accessibilityLabel(spoken)
+            }
+            if let key = run.fold {
+                Button { toggle(key) } label: {
+                    Chevron(folded: run.folded)
+                        .frame(width: GridGeometry.cell)
+                        .frame(width: width(run), alignment: .leading)
+                        .contentShape(Rectangle().inset(by: -Style.unit / 2))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Fold \(spoken)")
+                .accessibilityValue(run.folded ? "Folded" : "Open")
+            }
+        }
+        .padding(.bottom, Style.unit / 2)
+        .frame(width: width(run), height: GridGeometry.deviceHeader, alignment: .bottomLeading)
         .offset(x: geometry.x(run.cols.lowerBound), y: GridGeometry.locationHeader)
     }
 
@@ -171,10 +189,13 @@ struct GridRowLabel: View {
     /// The first row's rule is the headers'.
     let first: Bool
     let toggle: (String) -> Void
+    let open: (String) -> Void
 
     var body: some View {
         Group {
-            if let key = label.fold {
+            if let page = label.page {
+                device(opening: page)
+            } else if let key = label.fold {
                 Button { toggle(key) } label: { words }
                     .buttonStyle(.plain)
                     .accessibilityValue(label.folded ? "Folded" : "Open")
@@ -207,10 +228,8 @@ struct GridRowLabel: View {
             case .location:
                 Text(label.name).smallCaps(weight: .bold)
             case .device:
-                Text("\(Text(label.place.isEmpty ? "" : "\(label.place) / ").fontWeight(.regular).foregroundStyle(Style.mute))\(label.name)")
-                    .pageText(weight: .bold)
-                    .layoutPriority(1)
-                if !label.note.isEmpty { Text(label.note).pageText().foregroundStyle(Style.mute) }
+                deviceName.layoutPriority(1)
+                note
             case .group:
                 Text(label.name).pageText()
             case .channel:
@@ -229,6 +248,55 @@ struct GridRowLabel: View {
         .padding(.top, label.kind == .location || label.kind == .device ? Style.unit : 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .contentShape(Rectangle())
+    }
+
+    private var deviceName: some View {
+        Text("\(Text(label.place.isEmpty ? "" : "\(label.place) / ").fontWeight(.regular).foregroundStyle(Style.mute))\(label.name)")
+            .pageText(weight: .bold)
+    }
+
+    @ViewBuilder
+    private var note: some View {
+        if !label.note.isEmpty { Text(label.note).pageText().foregroundStyle(Style.mute) }
+    }
+
+    /// A device whose name opens its page: the chevron, and the row past the name, fold it.
+    private func device(opening page: String) -> some View {
+        HStack(spacing: 0) {
+            if let key = label.fold {
+                Button { toggle(key) } label: {
+                    Chevron(folded: label.folded)
+                        .padding(.leading, indent)
+                        .padding(.trailing, Style.unit / 2)
+                        .frame(minWidth: Style.cell, maxHeight: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Fold \(label.name)")
+                .accessibilityValue(label.folded ? "Folded" : "Open")
+            }
+            Button { open(page) } label: {
+                deviceName
+                    .frame(maxHeight: .infinity)
+                    .contentShape(Rectangle())
+            }
+            .padding(.leading, label.fold == nil ? indent : 0)
+            .accessibilityHint("Opens the device")
+            .layoutPriority(1)
+            Button { if let key = label.fold { toggle(key) } } label: {
+                // The spacer keeps the row's width with no note.
+                HStack(spacing: 0) {
+                    note.padding(.leading, Style.unit / 2)
+                    Spacer(minLength: 0)
+                }
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+            }
+            .accessibilityHidden(label.note.isEmpty)
+        }
+        .buttonStyle(.plain)
+        .lineLimit(1)
+        .padding(.trailing, Style.unit)
+        .padding(.top, Style.unit)
     }
 }
 

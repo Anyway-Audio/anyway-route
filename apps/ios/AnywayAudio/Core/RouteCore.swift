@@ -36,45 +36,6 @@ struct DeviceRow: Identifiable, Sendable, Equatable {
     }
 }
 
-/// One channel of one stream that can feed a receive channel.
-struct FeedOption: Hashable, Sendable {
-    let stream: String
-    let channel: UInt16
-    let label: String
-}
-
-/// The channels of one stream, as a picker section.
-struct FeedGroup: Sendable, Equatable {
-    let stream: String
-    let options: [FeedOption]
-}
-
-/// One receive channel (an output) of an engine: what feeds it now and what could.
-struct OutputPick: Identifiable, Sendable, Equatable {
-    var id: UInt16 { output }
-    let output: UInt16
-    let label: String
-    let current: FeedOption?
-    let groups: [FeedGroup]
-}
-
-/// One channel of one of an engine's sends: which input it carries now and which it could.
-struct SendPick: Identifiable, Sendable, Equatable {
-    var id: String { "\(send).\(channel)" }
-    let send: UInt32
-    let sendName: String
-    let channel: UInt16
-    let current: UInt16?
-    let inputs: [UInt16]
-}
-
-struct DeviceDetail: Sendable, Equatable {
-    let row: DeviceRow
-    let outputs: [OutputPick]
-    let sends: [SendPick]
-    let alerts: [String]
-}
-
 struct StreamRow: Identifiable, Sendable, Equatable {
     let id: String
     let name: String
@@ -209,9 +170,6 @@ protocol RouteCore: AnyObject, Sendable {
     func setPortName(device: String, output: Bool, index: UInt16, name: String) throws(CoreError)
     /// Every device, in the core's order (by the name shown).
     func devices() -> [DeviceRow]
-    func device(id: String) -> DeviceDetail?
-    func setFeed(device: String, output: UInt16, option: FeedOption?) throws(CoreError)
-    func setSendInput(device: String, send: UInt32, channel: UInt16, input: UInt16?) throws(CoreError)
     func addAddress(host: String, port: UInt16)
     /// Looks for engines with no Bonjour (anyway.local, then the phone's subnet); nothing while
     /// a search is under way. The observer is told as engines are found and when it ends.

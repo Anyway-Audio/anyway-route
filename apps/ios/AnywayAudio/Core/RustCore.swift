@@ -43,16 +43,6 @@ final class RustCore: RouteCore, @unchecked Sendable {
 
     func devices() -> [DeviceRow] { core.devices().map(DeviceRow.init) }
 
-    func device(id: String) -> DeviceDetail? { core.device(id: id).map(DeviceDetail.init) }
-
-    func setFeed(device: String, output: UInt16, option: FeedOption?) throws(CoreError) {
-        try mapped { try core.setFeed(device: device, output: output, option: option.map(\.rust)) }
-    }
-
-    func setSendInput(device: String, send: UInt32, channel: UInt16, input: UInt16?) throws(CoreError) {
-        try mapped { try core.setSendInput(device: device, send: send, channel: channel, input: input) }
-    }
-
     func addAddress(host: String, port: UInt16) { core.addAddress(host: host, port: port) }
 
     func search() { core.search() }
@@ -196,30 +186,6 @@ private extension DeviceRow {
     init(_ r: AnywayRouteMobile.DeviceRow) {
         self.init(id: r.id, name: r.name, displayName: r.displayName, kind: DeviceKind(r.kind), health: Health(r.health),
                   clockRole: r.clockRole, clockState: r.clockState, reachable: r.reachable)
-    }
-}
-
-private extension FeedOption {
-    init(_ o: AnywayRouteMobile.FeedOption) {
-        self.init(stream: o.stream, channel: o.channel, label: o.label)
-    }
-    var rust: AnywayRouteMobile.FeedOption {
-        AnywayRouteMobile.FeedOption(stream: stream, channel: channel, label: label)
-    }
-}
-
-private extension DeviceDetail {
-    init(_ d: AnywayRouteMobile.DeviceDetail) {
-        self.init(
-            row: DeviceRow(d.row),
-            outputs: d.outputs.map { o in
-                OutputPick(output: o.output, label: o.label, current: o.current.map(FeedOption.init),
-                           groups: o.groups.map { FeedGroup(stream: $0.stream, options: $0.options.map(FeedOption.init)) })
-            },
-            sends: d.sends.map {
-                SendPick(send: $0.send, sendName: $0.sendName, channel: $0.channel, current: $0.current, inputs: $0.inputs)
-            },
-            alerts: d.alerts)
     }
 }
 

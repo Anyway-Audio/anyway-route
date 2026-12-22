@@ -24,13 +24,6 @@ final class RecordingCore: RouteCore, @unchecked Sendable {
         try inner.setPortName(device: device, output: output, index: index, name: name)
     }
     func devices() -> [DeviceRow] { inner.devices() }
-    func device(id: String) -> DeviceDetail? { inner.device(id: id) }
-    func setFeed(device: String, output: UInt16, option: FeedOption?) throws(CoreError) {
-        try inner.setFeed(device: device, output: output, option: option)
-    }
-    func setSendInput(device: String, send: UInt32, channel: UInt16, input: UInt16?) throws(CoreError) {
-        try inner.setSendInput(device: device, send: send, channel: channel, input: input)
-    }
     func addAddress(host: String, port: UInt16) { lock.withLock { added.append((host, port)) } }
     func search() { inner.search() }
     func isSearching() -> Bool { inner.isSearching() }

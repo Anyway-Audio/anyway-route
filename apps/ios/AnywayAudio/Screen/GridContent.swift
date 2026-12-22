@@ -43,6 +43,8 @@ struct HeaderRun: Identifiable {
     /// The key its fold button toggles; nil: plain text.
     var fold: String?
     var folded = false
+    /// The engine whose page its name opens; nil: none.
+    var page: String?
 }
 
 /// What a row's label says.
@@ -56,6 +58,8 @@ struct RowLabel {
     var note = ""
     var fold: String?
     var folded = false
+    /// The engine whose page its name opens; nil: none.
+    var page: String?
 }
 
 /// The drawn rows and columns with their names and marks looked up once, so that a frame only
@@ -144,6 +148,7 @@ final class GridContent {
                 deviceRun?.place = d.place
                 deviceRun?.fold = listen || !foldable ? nil : "c:\(key)"
                 deviceRun?.folded = folded
+                deviceRun?.page = listen ? nil : key
             }
             switch column {
             case .channel(let key, let d, let block):
@@ -198,7 +203,8 @@ final class GridContent {
             return RowLabel(kind: .location, name: name, fold: key, folded: fold != nil)
         case .device(let key, let device, let name, let note, _, let fold):
             return RowLabel(kind: .device, name: name, place: sendDevices[device]?.place ?? "", note: note,
-                            fold: note.isEmpty ? key : nil, folded: fold != nil)
+                            fold: note.isEmpty ? key : nil, folded: fold != nil,
+                            page: sendDevices[device]?.kind == .engine ? device : nil)
         case .group(let key, let device, let group, let fold):
             return RowLabel(kind: .group, name: groupNames[device]?[group] ?? "", fold: key, folded: fold != nil)
         case .channel(let key, _, _):

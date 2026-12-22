@@ -23,59 +23,6 @@ struct DevicesModelTests {
         #expect(model.dotColor(stage) == nil)
     }
 
-    @Test func pickFeedCallsCore() async throws {
-        let model = DevicesModel(core: core)
-        let detail = try #require(model.detail("d-stage"))
-        let option = try #require(detail.outputs[1].groups[1].options.first)
-        model.pickFeed(device: "d-stage", output: 2, option: option)
-        await model.untilIdle()
-        #expect(core.calls.last == "setFeed d-stage 2 \(option.label)")
-        #expect(model.detail("d-stage")?.outputs[1].current == option)
-        #expect(model.lastProblem == nil)
-    }
-
-    @Test func pickInputCallsCore() async {
-        let model = DevicesModel(core: core)
-        model.pickInput(device: "d-stage", send: 1, channel: 1, input: 2)
-        await model.untilIdle()
-        #expect(core.calls.last == "setSendInput d-stage 1.1 2")
-        #expect(model.detail("d-stage")?.sends.first?.current == 2)
-    }
-
-    @Test func refusedPickReverts() async throws {
-        let model = DevicesModel(core: core)
-        let before = try #require(model.detail("d-booth"))
-        let option = try #require(before.outputs[0].groups[0].options.first)
-        model.pickFeed(device: "d-booth", output: 1, option: option)
-        await model.untilIdle()
-        #expect(model.detail("d-booth")?.outputs[0].current == before.outputs[0].current)
-        #expect(model.lastProblem == "Booth engine refused: locked")
-    }
-
-    /// A pick returns at once and shows as applying until the engine has answered.
-    @Test func aPickShowsApplyingUntilDone() async {
-        let model = DevicesModel(core: core)
-        model.pickInput(device: "d-stage", send: 1, channel: 1, input: 2)
-        #expect(model.applying == 1)
-        await model.untilIdle()
-        #expect(model.applying == 0)
-        #expect(model.detail("d-stage")?.sends.first?.current == 2)
-    }
-
-    @Test func detailDisablesPickersWhenUnreachable() async {
-        let model = DevicesModel(core: core)
-        #expect(model.canEdit("d-stage"))
-        core.setReachable(id: "d-stage", false)
-        #expect(model.detail("d-stage")?.row.reachable == false)
-        #expect(!model.canEdit("d-stage"))
-    }
-
-    @Test func dataOnlyDevicesCannotBeEdited() async {
-        let model = DevicesModel(core: core)
-        #expect(!model.canEdit("d-dante"))
-        #expect(!model.canEdit("d-amp"))
-    }
-
     @Test func namesFromNetworkRender() async {
         let long = String(repeating: "Ä", count: 200)
         let model = DevicesModel(core: core)

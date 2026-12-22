@@ -56,9 +56,4 @@ extension View {
     func smallCaps(weight: Font.Weight = .regular) -> some View {
         modifier(PageText(size: 11, weight: weight, caps: true))
     }
-
-    /// A section title as the page draws one: small, upper case, quiet.
-    func sectionTitle() -> some View {
-        font(.caption.weight(.semibold)).textCase(.uppercase).foregroundStyle(Style.quiet)
-    }
 }

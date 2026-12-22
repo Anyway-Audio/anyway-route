@@ -10,8 +10,6 @@ import Foundation
 final class FakeCore: RouteCore, @unchecked Sendable {
     private let lock = NSLock()
     private var rows: [DeviceRow]
-    private var details: [String: DeviceDetail]
-    private var locked: Set<String> = []
     private let streamRows: [StreamRow]
     /// The sample's streams an ear can play, and how many channels of each it patches.
     private let sampleChannels: [String: UInt16]
@@ -40,6 +38,13 @@ final class FakeCore: RouteCore, @unchecked Sendable {
     }
     private var refusing: String?
 
+    /// While set, each edit of a device is refused with it, as an engine would: for tests.
+    var refusal: CoreError? {
+        get { lock.withLock { editRefusal } }
+        set { lock.withLock { editRefusal = newValue } }
+    }
+    private var editRefusal: CoreError?
+
     /// What the screens draw; setting it tells the observer, as a change on the network would.
     var screenData: ScreenData {
         get { lock.withLock { data } }
@@ -58,14 +63,6 @@ final class FakeCore: RouteCore, @unchecked Sendable {
             StreamRow(id: "s-dante", name: "Dante 8x8 1-8", origin: "Dante 8x8", format: "48 kHz L24", channels: 8),
             StreamRow(id: "s-booth", name: "Booth mix", origin: "Booth engine", format: "48 kHz L24", channels: 2),
         ]
-        let groups = streamRows.map { s in
-            FeedGroup(stream: s.name, options: (1...s.channels).map {
-                FeedOption(stream: s.id, channel: $0, label: "\(s.name) · \($0)")
-            })
-        }
-        func outputs(_ n: UInt16) -> [OutputPick] {
-            (1...n).map { OutputPick(output: $0, label: "out \($0)", current: nil, groups: groups) }
-        }
         let stage = DeviceRow(id: "d-stage", name: "Stage engine", kind: .engine, health: .fine, clockRole: "leader", clockState: "locked", reachable: true)
         let booth = DeviceRow(id: "d-booth", name: "Booth engine", kind: .engine, health: .fine, clockRole: "follower", clockState: "locked", reachable: true)
         let lobby = DeviceRow(id: "d-lobby", name: "Lobby engine", kind: .engine, health: .attention, clockRole: "follower", clockState: "no clock", reachable: true)
@@ -73,17 +70,6 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         let dante = DeviceRow(id: "d-dante", name: "Dante 8x8", kind: .dante, health: .unknown, clockRole: "—", clockState: "—", reachable: true)
         // In the core's order: by the name shown, without regard to case.
         rows = [amp, booth, dante, lobby, stage]
-        details = [
-            stage.id: DeviceDetail(row: stage, outputs: outputs(4), sends: [
-                SendPick(send: 1, sendName: "Stage out", channel: 1, current: 1, inputs: [1, 2]),
-                SendPick(send: 1, sendName: "Stage out", channel: 2, current: 2, inputs: [1, 2]),
-            ], alerts: []),
-            booth.id: DeviceDetail(row: booth, outputs: outputs(2), sends: [], alerts: []),
-            lobby.id: DeviceDetail(row: lobby, outputs: outputs(2), sends: [], alerts: ["No sound arriving on out 1"]),
-            amp.id: DeviceDetail(row: amp, outputs: [], sends: [], alerts: []),
-            dante.id: DeviceDetail(row: dante, outputs: [], sends: [], alerts: []),
-        ]
-        locked = [booth.id]
     }
 
     /// The streams the sample's rows can put on an ear: what a tap on a Listen column names.
@@ -134,45 +120,27 @@ final class FakeCore: RouteCore, @unchecked Sendable {
     func listenNote() -> String { "" }
 
     func setName(device: String, name: String) throws(CoreError) {
-        record("setName \(device) \(name)")
+        try record("setName \(device) \(name)")
     }
 
     func setLocation(device: String, text: String) throws(CoreError) {
-        record("setLocation \(device) \(text)")
+        try record("setLocation \(device) \(text)")
     }
 
     func setPortName(device: String, output: Bool, index: UInt16, name: String) throws(CoreError) {
-        record("setPortName \(device) \(output ? "out" : "in") \(index) \(name)")
+        try record("setPortName \(device) \(output ? "out" : "in") \(index) \(name)")
     }
 
-    private func record(_ call: String) {
-        lock.withLock { calls.append(call) }
+    private func record(_ call: String) throws(CoreError) {
+        let refusal = lock.withLock {
+            calls.append(call)
+            return editRefusal
+        }
         notify()
+        if let refusal { throw refusal }
     }
 
     func devices() -> [DeviceRow] { lock.withLock { rows } }
-
-    func device(id: String) -> DeviceDetail? { lock.withLock { details[id] } }
-
-    func setFeed(device: String, output: UInt16, option: FeedOption?) throws(CoreError) {
-        try change(device, "setFeed \(device) \(output) \(option?.label ?? "—")") { (d: DeviceDetail) throws(CoreError) -> DeviceDetail in
-            guard let i = d.outputs.firstIndex(where: { $0.output == output }) else { throw .notFound }
-            var outputs = d.outputs
-            let o = outputs[i]
-            outputs[i] = OutputPick(output: o.output, label: o.label, current: option, groups: o.groups)
-            return DeviceDetail(row: d.row, outputs: outputs, sends: d.sends, alerts: d.alerts)
-        }
-    }
-
-    func setSendInput(device: String, send: UInt32, channel: UInt16, input: UInt16?) throws(CoreError) {
-        try change(device, "setSendInput \(device) \(send).\(channel) \(input.map(String.init) ?? "—")") { (d: DeviceDetail) throws(CoreError) -> DeviceDetail in
-            guard let i = d.sends.firstIndex(where: { $0.send == send && $0.channel == channel }) else { throw .notFound }
-            var sends = d.sends
-            let s = sends[i]
-            sends[i] = SendPick(send: s.send, sendName: s.sendName, channel: s.channel, current: input, inputs: s.inputs)
-            return DeviceDetail(row: d.row, outputs: d.outputs, sends: sends, alerts: d.alerts)
-        }
-    }
 
     func setAudioActive(_ active: Bool) {
         lock.withLock { audio.append(active) }
@@ -293,11 +261,9 @@ final class FakeCore: RouteCore, @unchecked Sendable {
     /// Marks a device reachable or not, as a lost connection would.
     func setReachable(id: String, _ reachable: Bool) {
         lock.withLock {
-            guard let d = details[id] else { return }
-            let r = d.row
-            let row = DeviceRow(id: r.id, name: r.name, displayName: r.displayName, kind: r.kind, health: r.health, clockRole: r.clockRole, clockState: r.clockState, reachable: reachable)
-            details[id] = DeviceDetail(row: row, outputs: d.outputs, sends: d.sends, alerts: d.alerts)
-            rows = rows.map { $0.id == id ? row : $0 }
+            rows = rows.map { r in
+                r.id != id ? r : DeviceRow(id: r.id, name: r.name, displayName: r.displayName, kind: r.kind, health: r.health, clockRole: r.clockRole, clockState: r.clockState, reachable: reachable)
+            }
         }
         notify()
     }
@@ -306,28 +272,9 @@ final class FakeCore: RouteCore, @unchecked Sendable {
     func addDevice(name: String) -> String {
         let id = "d-\(UUID().uuidString)"
         let row = DeviceRow(id: id, name: name, kind: .aes70, health: .unknown, clockRole: "—", clockState: "—", reachable: true)
-        lock.withLock {
-            rows.append(row)
-            details[id] = DeviceDetail(row: row, outputs: [], sends: [], alerts: [])
-        }
+        lock.withLock { rows.append(row) }
         notify()
         return id
-    }
-
-    private func change(_ id: String, _ call: String, _ edit: (DeviceDetail) throws(CoreError) -> DeviceDetail) throws(CoreError) {
-        lock.lock()
-        calls.append(call)
-        guard let d = details[id] else { lock.unlock(); throw .notFound }
-        guard d.row.reachable else { lock.unlock(); throw .unreachable }
-        guard !locked.contains(id) else { lock.unlock(); throw .refused("locked") }
-        do {
-            details[id] = try edit(d)
-        } catch {
-            lock.unlock()
-            throw error
-        }
-        lock.unlock()
-        notify()
     }
 
     private func notify() {

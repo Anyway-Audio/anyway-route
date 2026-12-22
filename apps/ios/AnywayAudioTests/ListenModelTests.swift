@@ -17,9 +17,6 @@ final class RefusingCore: RouteCore, @unchecked Sendable {
     func setLocation(device: String, text: String) throws(CoreError) { throw error }
     func setPortName(device: String, output: Bool, index: UInt16, name: String) throws(CoreError) { throw error }
     func devices() -> [DeviceRow] { [] }
-    func device(id: String) -> DeviceDetail? { nil }
-    func setFeed(device: String, output: UInt16, option: FeedOption?) throws(CoreError) {}
-    func setSendInput(device: String, send: UInt32, channel: UInt16, input: UInt16?) throws(CoreError) {}
     func addAddress(host: String, port: UInt16) {}
     func streams() -> [StreamRow] { [StreamRow(id: "s-x", name: "X", origin: "Y", format: "44.1 kHz L24", channels: 2)] }
     func setListen(_ patch: ListenPatch) throws(CoreError) { throw error }

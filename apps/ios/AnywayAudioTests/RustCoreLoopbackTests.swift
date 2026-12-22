@@ -44,18 +44,6 @@ struct RustCoreLoopbackTests {
         #expect(await engineRow() != nil)
     }
 
-    @Test func setFeedRoundTrips() async throws {
-        let row = try #require(await engineRow())
-        _ = await until(5) { core.device(id: row.id)?.outputs.first?.groups.isEmpty == false }
-        let detail = try #require(core.device(id: row.id))
-        let output = try #require(detail.outputs.first)
-        let option = try #require(output.groups.first?.options.first, "no stream to feed from")
-        try core.setFeed(device: row.id, output: output.output, option: option)
-        #expect(await until(3) { core.device(id: row.id)?.outputs.first?.current == option })
-        try core.setFeed(device: row.id, output: output.output, option: nil)
-        #expect(await until(3) { core.device(id: row.id)?.outputs.first?.current == nil })
-    }
-
     /// The stream named in ANYWAY_STREAM (another machine's send, heard over SAP on the phone's
     /// interface), else the first seen. SAP announces every 30 s or so: up to 35 s.
     @Test func listenToLoopbackSend() async throws {

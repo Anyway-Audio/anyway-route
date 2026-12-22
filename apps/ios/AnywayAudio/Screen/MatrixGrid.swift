@@ -263,7 +263,8 @@ private struct GridScroller: View {
 
     private var labels: some View {
         ForEach(content.geometry.visible(port.rect).rows, id: \.self) { row in
-            GridRowLabel(label: content.rowLabel(row), lit: litRow(row), first: row == 0) { model.toggleFold($0) }
+            GridRowLabel(label: content.rowLabel(row), lit: litRow(row), first: row == 0,
+                         toggle: { model.toggleFold($0) }, open: { model.openDevice($0) })
                 .frame(width: GridGeometry.labelWidth, height: content.geometry.height(row: row))
                 .offset(x: port.offset.x, y: content.geometry.y(row))
         }
@@ -275,7 +276,8 @@ private struct GridScroller: View {
 
     private var headers: some View {
         GridHeaders(content: content, cols: content.geometry.visible(port.rect).cols, port: port.rect,
-                    lit: Set((model.trace?.cols ?? []).compactMap { content.colIndex[$0] })) { model.toggleFold($0) }
+                    lit: Set((model.trace?.cols ?? []).compactMap { content.colIndex[$0] }),
+                    toggle: { model.toggleFold($0) }, open: { model.openDevice($0) })
             .offset(y: port.offset.y)
     }
 

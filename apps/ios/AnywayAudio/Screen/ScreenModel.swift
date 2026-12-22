@@ -22,6 +22,8 @@ final class ScreenModel {
     private let defaults: UserDefaults
 
     private(set) var mode: Mode
+    /// How many times the lock has been turned: what was typed before a turn is dropped.
+    private(set) var lockTurns = 0
     var pane = Pane.matrix
     private(set) var folds: Set<String>
     /// The one device the matrix is narrowed to; nil: all devices.
@@ -127,6 +129,7 @@ final class ScreenModel {
 
     func toggleLock() {
         mode = mode == .locked ? .unlocked : .locked
+        lockTurns += 1
         defaults.set(mode.rawValue, forKey: Saved.lock)
         callout = nil
     }
@@ -187,7 +190,40 @@ final class ScreenModel {
 
     /// A link in a trace or the tree.
     func open(_ said: Said) {
-        if let target = said.opens { act(target) }
+        if let target = said.opens { open(target) }
+    }
+
+    /// A line that opens something (a device page's sends and receives).
+    func open(_ target: Target) {
+        act(target)
+    }
+
+    /// Carries out an edit of a device off the main actor (it waits for the engine); a refusal
+    /// shows in `lastProblem`.
+    func save(_ change: @escaping @Sendable (RouteCore) throws(CoreError) -> Void) {
+        let core = self.core
+        listen.lastProblem = nil
+        lastSaid = ""
+        acting += 1
+        Task {
+            let result: Result<Void, CoreError> = await Task.detached {
+                do throws(CoreError) { try change(core); return .success(()) } catch { return .failure(error) }
+            }.value
+            acting -= 1
+            switch result {
+            case .success: lastProblem = nil
+            case .failure(let error): lastProblem = Self.words(error)
+            }
+            refresh()
+        }
+    }
+
+    private static func words(_ error: CoreError) -> String {
+        switch error {
+        case .refused(let why): why
+        case .unreachable: "the engine is not reachable"
+        case .notFound: "it is no longer there"
+        }
     }
 
     /// The trace of the send channel on matrix row `row`: for a "Sends" line "from here", the
@@ -248,11 +284,7 @@ final class ScreenModel {
                 if let open = acted.open { show(open, from: target) }
             case .failure(let error):
                 lastSaid = ""
-                lastProblem = switch error {
-                case .refused(let why): why
-                case .unreachable: "the engine is not reachable"
-                case .notFound: "it is no longer there"
-                }
+                lastProblem = Self.words(error)
             }
             refresh()
         }

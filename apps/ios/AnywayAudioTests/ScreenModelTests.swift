@@ -576,4 +576,143 @@ struct ScreenModelTests {
         #expect(!f.model.alertsShown)
         #expect(f.model.traced != nil || !f.model.devicePath.isEmpty)
     }
+
+    // MARK: The device page
+
+    /// Laptop's page, unlocked.
+    private func laptop(_ f: Fixture) -> DevicePageState {
+        if f.model.mode == .locked { f.model.toggleLock() }
+        return DevicePageState(model: f.model, id: "l")
+    }
+
+    @Test func aNearDuplicateIsAskedBeforeSaving() async {
+        let f = Fixture()
+        let page = laptop(f)
+        page.type(.location, "FohBooth")
+        page.submit(.location)
+        await f.idle()
+        #expect(page.question?.ask == "Use FOH Booth?")
+        #expect(page.text(.location) == "FohBooth")
+        #expect(f.core.calls.isEmpty)
+        // Leaving the field asks nothing anew and saves nothing.
+        page.submit(.location)
+        page.leave()
+        await f.idle()
+        #expect(f.core.calls.isEmpty)
+        page.take()
+        await f.idle()
+        #expect(f.core.calls.last == "setLocation l FOH Booth")
+        #expect(page.question == nil)
+    }
+
+    @Test func keepSavesWhatWasTyped() async {
+        let f = Fixture()
+        let page = laptop(f)
+        page.type(.location, "FohBooth")
+        page.submit(.location)
+        page.keep()
+        await f.idle()
+        #expect(f.core.calls == ["setLocation l FohBooth"])
+        #expect(page.question == nil)
+    }
+
+    @Test func typingAgainDropsTheQuestion() async {
+        let f = Fixture()
+        let page = laptop(f)
+        page.type(.location, "FohBooth")
+        page.submit(.location)
+        page.type(.location, "Green room")
+        #expect(page.question == nil)
+        page.submit(.location)
+        await f.idle()
+        #expect(f.core.calls == ["setLocation l Green room"])
+    }
+
+    @Test func aSuggestionIsSavedAsItIs() async throws {
+        let f = Fixture()
+        let page = laptop(f)
+        #expect(page.suggestions.isEmpty)
+        page.type(.location, "Fo")
+        let offer = try #require(page.suggestions.first)
+        #expect(offer.last == "FOH Booth")
+        page.take(offer)
+        await f.idle()
+        // The laptop's own location already: nothing to save.
+        #expect(f.core.calls.isEmpty)
+        page.type(.location, "Ho")
+        page.take(try #require(page.suggestions.first))
+        await f.idle()
+        #expect(f.core.calls == ["setLocation l House"])
+    }
+
+    @Test func aBlankLocationSavesNone() async {
+        let f = Fixture()
+        let page = laptop(f)
+        page.type(.location, "  ")
+        page.submit(.location)
+        await f.idle()
+        #expect(f.core.calls == ["setLocation l "])
+    }
+
+    @Test func namesAndPortNamesAreSavedOnceWhenChanged() async {
+        let f = Fixture()
+        let page = laptop(f)
+        page.type(.name, "Laptop")
+        page.submit(.name)
+        page.type(.name, "Laptop 2")
+        page.submit(.name)
+        page.submit(.name)
+        await f.idle()
+        page.type(.port(output: true, index: 2), "Main")
+        page.leave()
+        await f.idle()
+        #expect(f.core.calls == ["setName l Laptop 2", "setPortName l out 2 Main"])
+    }
+
+    @Test func aRefusedSaveShowsWhy() async {
+        let f = Fixture()
+        let page = laptop(f)
+        f.core.refusal = .refused("the name is too long")
+        page.type(.name, "Laptop 2")
+        page.submit(.name)
+        await f.idle()
+        #expect(f.model.problem == "the name is too long")
+        #expect(page.text(.name) == "Laptop")
+    }
+
+    @Test func lockedPagesAreReadOnlyAndLockingDropsAnEdit() async {
+        let f = Fixture()
+        let page = laptop(f)
+        #expect(page.editable)
+        page.type(.name, "Lapt")
+        #expect(page.text(.name) == "Lapt")
+        page.type(.location, "FohBooth")
+        page.submit(.location)
+        f.model.toggleLock()
+        #expect(!page.editable)
+        #expect(page.text(.name) == "Laptop")
+        #expect(page.text(.location) == "FOH Booth")
+        #expect(page.question == nil && page.suggestions.isEmpty)
+        page.submit(.name)
+        page.take()
+        page.keep()
+        page.type(.name, "Other")
+        page.submit(.name)
+        await f.idle()
+        #expect(f.core.calls.isEmpty)
+        // Unlocked again: the dropped edit does not come back.
+        f.model.toggleLock()
+        #expect(page.text(.name) == "Laptop")
+        #expect(page.question == nil)
+    }
+
+    /// A device's name in the grid opens its page; the phone's ears have none.
+    @Test func theGridsDeviceNamesNameTheirPages() {
+        let f = Fixture()
+        let content = GridContent(rows: f.model.rows, columns: f.model.columns, data: f.model.data)
+        let rows = f.model.rows.indices.compactMap { content.rowLabel($0).page }
+        #expect(rows.sorted() == ["amp", "c", "l", "lobby", "s"])
+        #expect(content.deviceRuns.compactMap(\.page).sorted() == ["amp", "c", "l", "lobby", "s"])
+        for page in rows { #expect(f.model.whole.devicePage(page) != nil) }
+    }
 }

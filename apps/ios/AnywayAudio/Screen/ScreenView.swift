@@ -28,7 +28,7 @@ struct ScreenView: View {
             .padding(.top, Style.unit)
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: String.self) { id in
-                DeviceDetailView(model: devices, id: id)
+                DevicePageView(model: model, id: id)
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
