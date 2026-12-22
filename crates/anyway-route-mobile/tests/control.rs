@@ -1872,8 +1872,12 @@ fn a_location_over_255_bytes_is_refused_before_asking() {
         reason: "at most 255 bytes".into(),
     });
     assert_eq!(e.control.set_location(&e.id, &long), refused);
-    assert_eq!(e.control.rename(&e.id, &long), refused);
-    assert_eq!(e.control.name_port(&e.id, true, 1, &long), refused);
+    // A name by the core's rule, in the page's words.
+    let name_refused = Err(CoreError::Refused {
+        reason: "a name holds at most 255 bytes".into(),
+    });
+    assert_eq!(e.control.rename(&e.id, &long), name_refused);
+    assert_eq!(e.control.name_port(&e.id, true, 1, &long), name_refused);
     let patch = lock(&face.core).patch().clone();
     assert_eq!(patch.name, "Desk");
     assert_eq!(patch.outputs[0], "Speakers L");
