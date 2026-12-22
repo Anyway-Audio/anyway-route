@@ -38,7 +38,7 @@ final class RefusingCore: RouteCore, @unchecked Sendable {
 struct ListenModelTests {
     let core = FakeCore()
 
-    /// The Streams screen's tap patches the channel to both ears.
+    /// `listen` patches the channel to both ears.
     @Test func listenPatchesBothEars() async throws {
         let model = ListenModel(core: core)
         let stream = try #require(core.streams().first)

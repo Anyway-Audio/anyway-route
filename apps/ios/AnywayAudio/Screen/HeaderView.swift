@@ -8,21 +8,41 @@ struct HeaderView: View {
     let model: ScreenModel
 
     var body: some View {
-        VStack(spacing: Style.unit) {
-            HStack(spacing: Style.unit) {
-                Image("Logo")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(height: 28)
-                    .accessibilityLabel("Anyway Route")
-                Spacer(minLength: 0)
+        VStack(spacing: 0) {
+            // One row; at large text the logo has its own, so that it keeps its size.
+            ViewThatFits(in: .horizontal) {
                 HStack(spacing: Style.unit) {
-                    Circle().frame(width: Style.unit, height: Style.unit).accessibilityHidden(true)
-                    Text(model.link).smallCaps().lineLimit(1)
+                    logo
+                    Spacer(minLength: 0)
+                    link
+                    lock
                 }
-                lock
+                VStack(alignment: .leading, spacing: 0) {
+                    logo
+                    HStack(spacing: Style.unit) {
+                        link
+                        Spacer(minLength: 0)
+                        lock
+                    }
+                }
             }
+            .frame(maxWidth: .infinity, minHeight: Style.target)
             Rectangle().fill(Style.ruleColor).frame(height: Style.rule)
+        }
+    }
+
+    /// 28 pt high, its width from the drawing's 201.742 by 30.333.
+    private var logo: some View {
+        Image("Logo")
+            .resizable()
+            .frame(width: 28 * 201.742 / 30.333, height: 28)
+            .accessibilityLabel("Anyway Route")
+    }
+
+    private var link: some View {
+        HStack(spacing: Style.unit) {
+            Circle().frame(width: Style.unit, height: Style.unit).accessibilityHidden(true)
+            Text(model.link).smallCaps().lineLimit(1).fixedSize()
         }
     }
 
@@ -33,14 +53,14 @@ struct HeaderView: View {
                 .smallCaps()
                 .fixedSize()
                 .padding(.horizontal, Style.unit)
-                .frame(height: Style.cell)
+                // The box grows with the text.
+                .frame(minHeight: Style.cell)
                 .border(Color.primary, width: Style.line)
                 // Drawn 24 pt high, hit 44 pt high.
-                .frame(height: Style.target)
+                .frame(minHeight: Style.target)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .padding(.vertical, -(Style.target - Style.cell) / 2)
         .accessibilityAddTraits(locked ? .isSelected : [])
         .accessibilityHint(locked ? "Locked: a tap looks; unlock to patch" : "Unlocked: a click patches; lock to look")
     }

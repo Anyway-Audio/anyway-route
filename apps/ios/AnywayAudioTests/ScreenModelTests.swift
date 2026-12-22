@@ -3,6 +3,7 @@
 
 import AnywayRouteMobile
 import Foundation
+import SwiftUI
 import Testing
 @testable import AnywayAudio
 
@@ -113,6 +114,13 @@ struct ScreenModelTests {
         let sample = f.core.screen().alerts()
         #expect(!sample.isEmpty)
         #expect(f.model.alerts.count == sample.count)
+    }
+
+    /// As the page: red is for what needs attention, and only a failure does.
+    @Test func onlyAFailingAlertIsRed() {
+        #expect(Style.levelColor("fail") == Style.attention)
+        #expect(Style.levelColor("warn") == Style.mute)
+        #expect(Style.levelColor("info") == Style.mute)
     }
 
     @Test func aDeviceChosenInTheMenuIsPushed() async {

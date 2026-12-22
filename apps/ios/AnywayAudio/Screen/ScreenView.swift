@@ -22,7 +22,8 @@ struct ScreenView: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, Style.margin)
-            .padding(.top, Style.margin)
+            // With the header's 44 pt row, the logo sits 16 pt down, as on the page.
+            .padding(.top, Style.unit)
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: String.self) { id in
                 DeviceDetailView(model: devices, id: id)
@@ -52,27 +53,50 @@ struct ScreenView: View {
         }
     }
 
+    /// One row; at large text two, and at the largest a word a line, so that none leaves the
+    /// screen.
     private var switches: some View {
-        HStack(spacing: Style.unit * 2) {
-            paneButton("Matrix", .matrix)
-            paneButton("Tree", .tree)
-            Spacer(minLength: 0)
-            Button { model.alertsShown = true } label: {
-                HStack(spacing: Style.unit / 2) {
-                    Text("Alerts").foregroundStyle(Style.mute)
-                    if !model.alerts.isEmpty {
-                        Text("\(model.alerts.count)").foregroundStyle(Style.attention)
-                    }
-                }
-                .switchWord()
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Style.unit * 2) {
+                paneButtons
+                Spacer(minLength: 0)
+                endButtons
             }
-            if devices.searching || connecting {
-                ProgressView().accessibilityLabel(connecting ? "Connecting" : "Searching")
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: Style.unit * 2) { paneButtons }
+                HStack(spacing: Style.unit * 2) { endButtons }
             }
-            devicesMenu
+            VStack(alignment: .leading, spacing: 0) {
+                paneButtons
+                endButtons
+            }
         }
         .buttonStyle(.plain)
-        .frame(minHeight: Style.target)
+        .frame(maxWidth: .infinity, minHeight: Style.target, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var paneButtons: some View {
+        paneButton("Matrix", .matrix)
+        paneButton("Tree", .tree)
+    }
+
+    /// Alerts and Devices.
+    @ViewBuilder
+    private var endButtons: some View {
+        Button { model.alertsShown = true } label: {
+            HStack(spacing: Style.unit / 2) {
+                Text("Alerts").foregroundStyle(Style.mute)
+                if !model.alerts.isEmpty {
+                    Text("\(model.alerts.count)").foregroundStyle(Style.attention)
+                }
+            }
+            .switchWord()
+        }
+        if devices.searching || connecting {
+            ProgressView().accessibilityLabel(connecting ? "Connecting" : "Searching")
+        }
+        devicesMenu
     }
 
     private func paneButton(_ word: String, _ pane: Pane) -> some View {
@@ -110,15 +134,16 @@ struct ScreenView: View {
         }
     }
 
-    /// The page's status line: what the last act said, and why one failed.
+    /// The page's status line: what the last act said, and why one failed (a Connect too).
     @ViewBuilder
     private var status: some View {
-        if !model.lastSaid.isEmpty || model.problem != nil {
+        let problems = [model.problem, devices.lastProblem].compactMap { $0 }
+        if !model.lastSaid.isEmpty || !problems.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 if !model.lastSaid.isEmpty {
                     Text(model.lastSaid).foregroundStyle(Style.mute)
                 }
-                if let problem = model.problem {
+                ForEach(Array(problems.enumerated()), id: \.offset) { _, problem in
                     Text(problem).foregroundStyle(Style.attention)
                 }
             }
@@ -139,6 +164,11 @@ struct ScreenView: View {
         .foregroundStyle(Style.mute)
         .padding(.top, Style.unit)
     }
+}
+
+extension Style {
+    /// An alert's level, as the page colours it: red only for a failure.
+    static func levelColor(_ level: String) -> Color { level == "fail" ? attention : mute }
 }
 
 private extension View {
@@ -185,7 +215,7 @@ private struct AlertsSheet: View {
     private func row(_ alert: AlertItem) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: Style.unit) {
-                Text(alert.level).foregroundStyle(Style.attention)
+                Text(alert.level).foregroundStyle(Style.levelColor(alert.level))
                 Text(alert.engine)
             }
             .smallCaps()

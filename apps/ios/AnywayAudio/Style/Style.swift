@@ -19,8 +19,6 @@ enum Style {
     static let lineColor = Color.primary.opacity(0.12)
     static let ruleColor = Color.primary.opacity(0.85)
     static let mute = Color.primary.opacity(0.5)
-    /// The width of the label column in a detail list (channel names, stat names).
-    static let labelColumn: CGFloat = 96
 }
 
 /// The system's typeface at one of the page's sizes, growing with Dynamic Type.
