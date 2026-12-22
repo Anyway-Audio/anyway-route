@@ -4373,6 +4373,7 @@ function start() {
       ev.preventDefault();
       const t = tapOf({ type: "deviceName", device: route.id });
       if (t.type === "open") opens(t.open, dev);
+      else say(t.why || "nothing to do");
     }
   });
 
@@ -5406,14 +5407,8 @@ function start() {
 
   /** The Focus select: All devices, then every device of the matrix in its order; the matrix drawn is the focused one. */
   function drawFocus(v) {
-    const devices = [];
-    const seen = new Set();
-    for (const d of [...v.sends, ...v.receives]) {
-      if (!seen.has(d.key)) {
-        seen.add(d.key);
-        devices.push([d.key, d.name]);
-      }
-    }
+    // The devices and their order are the core's (view::fold::devices).
+    const devices = JSON.parse(v.core.devices()).map((d) => [d.key, d.name]);
     const at = readFocus(focus, devices.map((d) => d[0]));
     const sig = JSON.stringify([devices, at]);
     if (sig !== focusSig) {

@@ -794,6 +794,10 @@ impl RouteView {
         self.on(|m| serde_json::to_value(m).map_err(|e| e.to_string()))
     }
 
+    pub(crate) fn devices_json(&self) -> String {
+        self.on(|m| serde_json::to_value(fold::devices(m)).map_err(|e| e.to_string()))
+    }
+
     pub(crate) fn rows_json(&self, folds: &str) -> String {
         self.on(|m| {
             serde_json::to_value(fold::drawn_rows(m, &set(keys(folds)?))).map_err(|e| e.to_string())
@@ -887,6 +891,11 @@ impl RouteView {
 
     pub fn matrix(&self) -> String {
         self.matrix_json()
+    }
+
+    /// The matrix's devices, each once, in the order it draws them (`[{key, name}]`).
+    pub fn devices(&self) -> String {
+        self.devices_json()
     }
 
     pub fn rows(&self, folds: &str) -> String {

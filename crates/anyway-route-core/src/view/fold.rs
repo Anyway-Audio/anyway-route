@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use super::matrix::{Matrix, ReceiveDevice, SendDevice};
+use super::matrix::{Matrix, ReceiveDevice, SendDevice, NOT_SEEN_DEVICE};
 use super::Inserted;
 
 /// One row as drawn. `fold`: the channel keys a folded header stands for (`None` when open).
@@ -223,6 +223,40 @@ pub fn summary(m: &Matrix, rows: &[String], cols: &[String]) -> Summary {
                 out.on = true;
                 out.problem |= s.kind.is_problem();
             }
+        }
+    }
+    out
+}
+
+/// A device of the matrix: its key and name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Listed {
+    pub key: String,
+    pub name: String,
+}
+
+/// The matrix's devices, each once, in the order the matrix draws them: the Send rows' devices
+/// from the top (locations in order, within each as drawn; not "Not seen"), then the devices
+/// that only receive, in the Receive columns' order. The focus picker lists them.
+pub fn devices(m: &Matrix) -> Vec<Listed> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    let sends = m
+        .sends
+        .iter()
+        .flat_map(|l| &l.devices)
+        .map(|d| (&d.key, &d.name));
+    let receives = m
+        .receives
+        .iter()
+        .flat_map(|l| &l.devices)
+        .map(|d| (&d.key, &d.name));
+    for (key, name) in sends.chain(receives) {
+        if key != NOT_SEEN_DEVICE && seen.insert(key.clone()) {
+            out.push(Listed {
+                key: key.clone(),
+                name: name.clone(),
+            });
         }
     }
     out

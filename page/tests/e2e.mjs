@@ -767,7 +767,7 @@ async function main() {
   });
   const kept = await browser.evaluate(`localStorage.getItem('anyway-route-focus')`);
   ok(
-    focused && focused.includes("Engine B") && focused.every((n) => allRows.includes(n)) && kept && kept !== "",
+    focused && same(focused, ["Engine B", "Engine C"]) && ["Engine A", "Not seen"].every((n) => allRows.includes(n) && !focused.includes(n)) && kept && kept !== "",
     `focus on Engine B narrows the rows to its own and its feeds (${JSON.stringify([allRows, focused])}), and is kept`,
   );
   await browser.evaluate(`(() => { const f = document.getElementById('focus'); f.value = ''; f.dispatchEvent(new Event('change', { bubbles: true })); })()`);
