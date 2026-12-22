@@ -18,12 +18,19 @@ listed at its end.
   engine whose user has left the screen for 2 s stops and lets both go. A driver of another layout is said with what to do: update Anyway
   Route (a newer driver) or reinstall it (an older one).
 - The package's agent runs `run --wait-for-ports`: a port another program holds (another
-  user's Anyway Route) is waited for, not a reason to end and be started again every 2 s.
+  user's Anyway Route) is waited for, not a reason to end and be started again every 2 s. The
+  program run by launchd as `audio.anyway.route` does the same without the flag, so an agent an
+  older package wrote for another user does too. After a wait for the screen, a named
+  interface's address is read again.
 - On macOS the program rotates its output file (`~/Library/Logs/anyway-route/output.log`) at
   5 MiB, keeping one older copy.
-- The package restarts Core Audio with `launchctl kickstart -k` and checks, for up to 10 s,
-  that the driver Core Audio runs is the new one (`anyway-route card-version`, new); when it
-  is not, the install finishes and asks for a restart of the Mac. The uninstall does the same.
+- The package restarts Core Audio with `killall coreaudiod` (`launchctl kickstart -k` is refused
+  with System Integrity Protection on) and checks, for up to 10 s, that the driver Core Audio
+  runs is the new one (`anyway-route card-version`, new); when it is not, its old helpers and
+  Core Audio are ended with SIGKILL once, and then the install finishes and asks for a restart
+  of the Mac, in the installer's log (`/var/log/install.log`), not its window. The uninstall
+  does the same. The driver in place is kept aside during the install and put back if the new
+  one is not in place.
 - The package's scripts and `uninstall.sh` run only the system's own commands (their own
   PATH), and run nothing as a user from a folder another user can write. Uninstall with
   `sudo /bin/sh /usr/local/share/anyway-route/uninstall.sh`.

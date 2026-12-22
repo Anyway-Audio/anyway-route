@@ -28,17 +28,23 @@ and the program share one shared-memory layout. The commit is pinned in
 tag is `v` and the bridge's version in `Cargo.lock`, and the tag still names that commit. It
 builds on a runner of its own, which reads no secret; the build job then signs the driver with
 the Developer ID Application certificate. The package's preinstall
-removes the driver in place (whatever build it was: one installed by hand with Stream's
-`install.sh`, say) and a legacy `Paradiso.driver`; its postinstall restarts Core Audio
-(`launchctl kickstart -k system/com.apple.audio.coreaudiod`: every program's sound stops for
-a moment) so that the new driver is loaded, and checks it was, for up to 10 s
+moves the driver in place (whatever build it was: one installed by hand with Stream's
+`install.sh`, say) aside, to `/Library/Audio/Plug-Ins/Anyway.driver.before-install`
+(outside `HAL`, so it is never loaded), and removes a legacy `Paradiso.driver`; its postinstall
+drops that copy when the new driver is in place, and puts it back when it is not (an install
+that went wrong). It then restarts Core Audio (`killall coreaudiod`, which launchd starts again
+at once; not `launchctl kickstart -k`, which macOS refuses for coreaudiod with System
+Integrity Protection on, since 14.4; every program's sound stops for a moment) so that the new driver is loaded, and checks it was, for up to 10 s
 (`restart-core-audio.sh`, run from the package's own scripts, never from `/usr/local`): the
 driver helpers from before are gone, and `anyway-route card-version` says the driver Core
 Audio runs is the one this program is built for. That program is never run as root: it runs as
 the user at the screen (else as `nobody`), and only when it and every folder above it are root's,
 no one else can write them, and none has an ACL; otherwise only the helper's restart is checked, and that is
 said. When an old helper survives, it is ended with SIGKILL, and Core Audio too, once; when that
-fails as well, the install finishes and asks for a restart of the Mac. `uninstall.sh` removes
+fails as well, the install finishes and asks for a restart of the Mac. These lines, and the
+request to restart the Mac, go to the installer's log (`/var/log/install.log`, or Installer's
+Window › Installer Log), not to its window: after an install, look there
+(`grep anyway-route /var/log/install.log | tail`). `uninstall.sh` removes
 the driver when its bundle id is `audio.anyway.card` and restarts Core Audio the same way
 (written out in it, not run from a file), until no helper of the card is left. `sh packaging/macos/test-restart-core-audio.sh` tests
 that script with stand-ins, touching nothing. That id is also the one of a driver installed by hand from Anyway Stream
@@ -54,8 +60,9 @@ It replaces an agent made by `scripts/install.sh` (same label; it says so); that
 
 **Several users.** The Anyway Card's memory goes only to the engine of the user at the Mac's
 screen (from the card's layout 3), and so do the network ports: the package's agent (on the
-Anyway Card, with `--wait-for-ports`) binds nothing while another user is at the screen. It
-says once that another user is at the Mac's screen and waits, with no ports and no card, until
+Anyway Card, run by launchd as `audio.anyway.route` or with `--wait-for-ports`; so an agent an
+older package wrote for another user, without the flag, behaves the same) binds nothing while another user is at the screen. It
+says once that another user (or, at the login window, nobody) is at the Mac's screen and waits, with no ports and no card, until
 its user is back. An engine whose user leaves the screen for 2 s stops (its ports and the card
 are let go, so the user at the screen gets both) and waits the same way; a quicker switch there
 and back keeps it running. While it is starting or between the two, a refused card is asked for

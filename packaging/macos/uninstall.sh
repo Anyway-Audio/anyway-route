@@ -43,31 +43,33 @@ if [ -d "$driver" ] && [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifie
   helpers() { /usr/bin/pgrep -U _coreaudiod -f "$helper" || true; }
   before=$(helpers)
   gone=no
-  if /bin/launchctl kickstart -k system/com.apple.audio.coreaudiod >/dev/null 2>&1; then
-    for try in 1 2; do
-      end=$(($(/bin/date +%s) + 10))
-      while :; do
-        if [ -z "$(helpers)" ]; then gone=yes; break; fi
-        [ "$(/bin/date +%s)" -lt "$end" ] || break
-        /bin/sleep 0.5
-      done
-      [ "$gone" = no ] && [ "$try" = 1 ] || break
-      for p in $before; do
-        case "$p" in "" | *[!0-9]*) continue ;; esac
-        # Only a process that is still one of the helpers (a process ID can be reused).
-        case " $(helpers | /usr/bin/tr '\n' ' ') " in
-          *" $p "*) /bin/kill -9 "$p" 2>/dev/null || true ;;
-        esac
-      done
-      /usr/bin/killall -9 coreaudiod 2>/dev/null || true
+  # Core Audio ended (SIGTERM; launchd starts it again at once): not launchctl kickstart -k,
+  # which macOS refuses for coreaudiod with System Integrity Protection on (since 14.4).
+  /usr/bin/killall coreaudiod 2>/dev/null || true
+  for try in 1 2; do
+    end=$(($(/bin/date +%s) + 10))
+    while :; do
+      if [ -z "$(helpers)" ]; then gone=yes; break; fi
+      [ "$(/bin/date +%s)" -lt "$end" ] || break
+      /bin/sleep 0.5
     done
-  fi
+    [ "$gone" = no ] && [ "$try" = 1 ] || break
+    for p in $before; do
+      case "$p" in "" | *[!0-9]*) continue ;; esac
+      # Only a process that is still one of the helpers (a process ID can be reused).
+      case " $(helpers | /usr/bin/tr '\n' ' ') " in
+        *" $p "*) /bin/kill -9 "$p" 2>/dev/null || true ;;
+      esac
+    done
+    /usr/bin/killall -9 coreaudiod 2>/dev/null || true
+  done
   if [ "$gone" = yes ]; then
     echo "Core Audio restarted; the Anyway Card is no longer listed."
   else
     echo "Core Audio still runs the Anyway Card's driver: restart the Mac to finish the uninstall."
   fi
 fi
+/bin/rm -rf /Library/Audio/Plug-Ins/Anyway.driver.before-install
 /bin/rm -f /usr/local/bin/anyway-route
 /bin/rm -rf /usr/local/share/anyway-route /usr/local/share/doc/anyway-route
 /usr/sbin/pkgutil --forget audio.anyway.route.pkg >/dev/null 2>&1 || true

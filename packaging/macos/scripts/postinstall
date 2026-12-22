@@ -22,7 +22,22 @@ here=$(cd "$(dirname "$0")" && pwd)
 share=/usr/local/share/anyway-route
 # The Anyway Card: Core Audio loads a driver only when it starts. The script is the package's
 # own, beside this one (never one under /usr/local, which a user may be able to write).
+# The driver preinstall kept aside: put back when the new one is not in place (an install that
+# went wrong), else dropped.
+put_back() {
+  hal=/Library/Audio/Plug-Ins/HAL
+  aside=/Library/Audio/Plug-Ins/Anyway.driver.before-install
+  [ -e "$aside" ] || return 0
+  if [ -d "$hal/Anyway.driver/Contents" ]; then
+    /bin/rm -rf "$aside"
+  else
+    /bin/rm -rf "$hal/Anyway.driver"
+    /bin/mv "$aside" "$hal/Anyway.driver" &&
+      echo "anyway-route: the new driver is not in place; the one from before is put back"
+  fi
+}
 if [ -f "$here/with-driver" ]; then
+  put_back
   /bin/sh "$here/restart-core-audio.sh" loaded ||
     echo "anyway-route: Core Audio was not restarted: restart the Mac to finish the install."
 fi

@@ -17,9 +17,9 @@ failures=0
 
 # A world for one case: $1 the case's name. The stand-ins read and write files in $w/state:
 #   helpers           the helper process IDs pgrep finds now
-#   after-kickstart   what helpers becomes after a kickstart (absent: unchanged)
+#   after-kickstart   what helpers becomes after Core Audio is restarted (killall coreaudiod)
 #   after-kill        what helpers becomes after kill -9 of a helper (absent: unchanged)
-#   kickstart-fails   launchctl kickstart fails
+#   killall-fails     killall coreaudiod fails
 #   loads             the driver Core Audio runs is this program's once the helpers are new
 #   calls             every call, one a line
 world() {
@@ -33,8 +33,6 @@ if [ "\$1" = asuser ]; then
   shift 2
   exec "\$@"
 fi
-[ ! -f "$w/state/kickstart-fails" ] || exit 1
-[ ! -f "$w/state/after-kickstart" ] || cp "$w/state/after-kickstart" "$w/state/helpers"
 EOF
   cat >"$w/bin/pgrep" <<EOF
 #!/bin/sh
@@ -49,7 +47,13 @@ echo "kill \$*" >>"$w/state/calls"
 EOF
   cat >"$w/bin/killall" <<EOF
 #!/bin/sh
+# killall coreaudiod (SIGTERM): launchd starts Core Audio again, and with it the helper as
+# after-kickstart says; killall-fails: it fails.
 echo "killall \$*" >>"$w/state/calls"
+if [ "\$1" = coreaudiod ]; then
+  [ ! -f "$w/state/killall-fails" ] || exit 1
+  [ ! -f "$w/state/after-kickstart" ] || cp "$w/state/after-kickstart" "$w/state/helpers"
+fi
 EOF
   cat >"$w/bin/sudo" <<EOF
 #!/bin/sh
@@ -162,10 +166,12 @@ echo 777 >"$w/state/after-kickstart"
 : >"$w/state/loads"
 run loaded
 check restarted "exits 0" is "$status" 0
-check restarted "Core Audio restarted with kickstart -k" called "launchctl kickstart -k system/com.apple.audio.coreaudiod"
+check restarted "Core Audio restarted with killall (kickstart -k is refused with SIP on since macOS 14.4)" called "killall coreaudiod"
+check restarted "no kickstart" not_called "kickstart"
 check restarted "the driver's version read" called "anyway-route card-version"
 check restarted "says it is loaded" has "Core Audio restarted. Anyway Card driver: 0.1.0 layout 3-3"
-check restarted "nothing killed" not_called "kill"
+check restarted "no helper killed" not_called "^kill "
+check restarted "Core Audio not killed hard" not_called "killall -9"
 
 # 2. The old helper survives the restart, and goes with SIGKILL.
 world survives
@@ -203,13 +209,17 @@ echo 777 >"$w/state/after-kickstart"
 : >"$w/state/loads"
 run loaded
 check first "loaded" has "Core Audio restarted."
-check first "nothing killed" not_called "kill"
+check first "no helper killed" not_called "^kill "
+check first "Core Audio not killed hard" not_called "killall -9"
 
-# 6. Core Audio cannot be restarted.
+# 6. Core Audio's killall fails, and the old helper stays: the harder step is still tried,
+# then a restart is asked for.
 world refused
-: >"$w/state/kickstart-fails"
+echo 501 >"$w/state/helpers"
+: >"$w/state/killall-fails"
 run loaded
 check refused "exits 0" is "$status" 0
+check refused "the harder step tried" called "killall -9 coreaudiod"
 check refused "asks for a restart of the Mac" has "restart the Mac to finish the install"
 
 # 7. An uninstall: the helper goes.
@@ -317,6 +327,46 @@ for f in "$here/restart-core-audio.sh" "$here/uninstall.sh" "$here/scripts/prein
   w="$base/usage"
   check path "$(basename "$f") sets PATH" is "$out" 1
 done
+
+# 17. preinstall keeps the driver in place aside (put back if the install fails before its
+# postinstall checks the new one), and postinstall puts it back or drops it.
+pre_world() {
+  w="$base/$1"
+  mkdir -p "$w/bin" "$w/Plug-Ins/HAL" "$w/scripts"
+  : >"$w/scripts/with-driver"
+  printf '#!/bin/sh\nexec /bin/rm "$@"\n' >"$w/bin/rm"
+  printf '#!/bin/sh\nexec /bin/mv "$@"\n' >"$w/bin/mv"
+  chmod 0755 "$w/bin/"*
+  for f in preinstall postinstall; do
+    sed -e "s|/Library/Audio/Plug-Ins|$w/Plug-Ins|g" -e "s|/bin/rm |$w/bin/rm |g" -e "s|/bin/mv |$w/bin/mv |g" \
+      "$here/scripts/$f" >"$w/scripts/$f"
+  done
+}
+pre_world pre-aside
+mkdir -p "$w/Plug-Ins/HAL/Anyway.driver/Contents" && echo old >"$w/Plug-Ins/HAL/Anyway.driver/Contents/v"
+mkdir -p "$w/Plug-Ins/Anyway.driver.before-install/Contents" && echo older >"$w/Plug-Ins/Anyway.driver.before-install/Contents/v"
+out=$(sh "$w/scripts/preinstall" 2>&1) && status=0 || status=$?
+check pre-aside "exits 0" is "$status" 0
+check pre-aside "the driver in place is moved aside" is "$(cat "$w/Plug-Ins/Anyway.driver.before-install/Contents/v" 2>/dev/null)" old
+check pre-aside "and is not in HAL" is "$([ -e "$w/Plug-Ins/HAL/Anyway.driver" ] && echo there || echo gone)" gone
+# The install failed before the new driver landed: put back.
+sed -n '/^put_back() {$/,/^}$/p' "$w/scripts/postinstall" >"$w/put_back.sh"
+check pre-aside "postinstall has put_back" is "$([ -s "$w/put_back.sh" ] && echo yes)" yes
+if [ -s "$w/put_back.sh" ]; then
+  sh -c '. "$1"; put_back' sh "$w/put_back.sh" >/dev/null 2>&1 || true
+  check pre-aside "no new driver: the old one put back" is "$(cat "$w/Plug-Ins/HAL/Anyway.driver/Contents/v" 2>/dev/null)" old
+  # The new driver in place: the old copy is dropped.
+  mkdir -p "$w/Plug-Ins/Anyway.driver.before-install/Contents"
+  rm -rf "$w/Plug-Ins/HAL/Anyway.driver"; mkdir -p "$w/Plug-Ins/HAL/Anyway.driver/Contents" && echo new >"$w/Plug-Ins/HAL/Anyway.driver/Contents/v"
+  sh -c '. "$1"; put_back' sh "$w/put_back.sh" >/dev/null 2>&1 || true
+  check pre-aside "the new driver kept" is "$(cat "$w/Plug-Ins/HAL/Anyway.driver/Contents/v")" new
+  check pre-aside "the old copy dropped" is "$([ -e "$w/Plug-Ins/Anyway.driver.before-install" ] && echo there || echo gone)" gone
+fi
+
+# 16. uninstall.sh restarts Core Audio the same way: killall, never kickstart -k.
+w="$base/usage"
+check uninstall "no kickstart" is "$(grep -v '^ *#' "$here/uninstall.sh" | grep -c 'kickstart' || true)" 0
+check uninstall "killall coreaudiod" is "$(grep -c '^ */usr/bin/killall coreaudiod 2>/dev/null || true$' "$here/uninstall.sh" || true)" 1
 
 if [ "$failures" -ne 0 ]; then
   echo "$failures failed"

@@ -34,7 +34,6 @@ case "$want" in
     exit 2
     ;;
 esac
-coreaudiod=system/com.apple.audio.coreaudiod
 program=/usr/local/bin/anyway-route
 helper='^Core Audio Driver \(Anyway\.driver\)$'
 
@@ -139,10 +138,10 @@ say_restart() {
 }
 
 before=$(helpers)
-if ! /bin/launchctl kickstart -k "$coreaudiod" >/dev/null 2>&1; then
-  say_restart
-  exit 0
-fi
+# Core Audio ended (SIGTERM): launchd starts it again at once. Not launchctl kickstart -k,
+# which macOS refuses for coreaudiod with System Integrity Protection on (since 14.4), even
+# to root.
+/usr/bin/killall coreaudiod 2>/dev/null || true
 if wait_done "$before"; then
   say_done
   exit 0
