@@ -43,6 +43,15 @@ listed at its end.
   AES70 way to accept it comes with the next Anyway Control release; until then a restart of
   the engine follows it.
 
+- **Arch Linux: pacman packages and a signed pacman repository** (`packaging/arch/`,
+  docs/packaging/pacman.md, docs/getting-started/arch.md). Each release has
+  `anyway-route-desktop` and `anyway-route` `.pkg.tar.zst` packages for x86_64 and aarch64,
+  made from the release's own programs, the same two as the `.deb` and `.rpm`:
+  `sudo pacman -S anyway-route-desktop` installs the engine with its sound card and the
+  routing page, gives it its capabilities, and starts it for the user who ran it. Anyway
+  Audio's pacman repository, `anyway`, serves them signed once it is open; the AUR
+  package is kept for when the AUR is back.
+
 ### Fixed
 
 - A master contested for a long time no longer fills the 256-event log: Anyway Stream says it

@@ -152,23 +152,11 @@ sudo dnf install ./anyway-route-desktop-<version>-x86_64-unknown-linux-gnu.rpm
 (`aarch64` for arm64; `anyway-route-<version>-...` for a server, without the sound card.)
 More: [the RPM packages](../packaging/rpm.md).
 
-**Arch Linux** (x86-64; arm64 untested): the AUR package `anyway-route-bin` (**after the
-owner's account step**: [PUBLISHING.md](../../packaging/aur/PUBLISHING.md); not there yet),
-with an AUR helper or by hand:
-
-```
-yay -S anyway-route-bin
-# or: git clone https://aur.archlinux.org/anyway-route-bin.git && cd anyway-route-bin && makepkg -si
-```
-
-As Arch packages do, it starts nothing by itself. Then:
-
-```
-mkdir -p ~/.config/anyway-route
-echo 'ANYWAY_ROUTE_ARGS=--card virtual' >> ~/.config/anyway-route/service.env   # the Anyway Route sound card (PipeWire)
-systemctl --user enable --now anyway-route
-sudo loginctl enable-linger "$USER"    # from boot, before a login
-```
+**Arch Linux** (x86-64, arm64): Anyway Audio's signed pacman repository,
+`sudo pacman -Syu anyway-route-desktop` once it is added: [arch.md](arch.md) (**not open yet**:
+from the first release with the packages, [packaging/pacman.md](../packaging/pacman.md)). The AUR package
+`anyway-route-bin` is kept for when the AUR is back
+([PUBLISHING.md](../../packaging/aur/PUBLISHING.md); not published).
 
 **Alpine, containers, small boards** (x86-64, arm64): the static program
 (`anyway-route-<version>-<arch>-unknown-linux-musl.tar.gz`), with no library to install and no

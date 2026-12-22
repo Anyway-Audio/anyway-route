@@ -1,0 +1,74 @@
+# Maintainer: Anyway Audio <chase@anyway.audio>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
+#
+# The PKGBUILD of Anyway Audio's pacman repository (docs/packaging/pacman.md), from a release's
+# own prebuilt Linux archives, as the Debian packages are: packaging/arch/build-pkgs.sh fills
+# in @VERSION@ (the release), @PKGVER@ (pacman's version of it: no '-'), @PKGREL@ and the
+# archives' sums, and builds it for x86_64 and aarch64. Two packages, one or the other, as the
+# .deb and the .rpm:
+# - anyway-route: the plain program (the -gnu archive). No virtual sound card, no libpipewire.
+# - anyway-route-desktop: the program with the virtual sound card (the -gnu-pipewire archive);
+#   depends on libpipewire, not the PipeWire daemon.
+
+pkgbase=anyway-route
+pkgname=('anyway-route' 'anyway-route-desktop')
+_upver=@VERSION@
+pkgver=@PKGVER@
+pkgrel=@PKGREL@
+pkgdesc='AES67 audio engine with a web routing page'
+arch=('x86_64' 'aarch64')
+url='https://anyway.audio/'
+license=('AGPL-3.0-or-later')
+# The scriptlets (/usr/lib/anyway-route/package-setup): setcap (libcap), runuser (util-linux).
+depends=('glibc' 'gcc-libs' 'alsa-lib' 'libcap' 'util-linux')
+options=('!strip' '!debug')
+source_x86_64=("anyway-route-${_upver}-x86_64-unknown-linux-gnu.tar.gz"
+               "anyway-route-${_upver}-x86_64-unknown-linux-gnu-pipewire.tar.gz"
+               'README.Arch' 'package-setup')
+source_aarch64=("anyway-route-${_upver}-aarch64-unknown-linux-gnu.tar.gz"
+                "anyway-route-${_upver}-aarch64-unknown-linux-gnu-pipewire.tar.gz"
+                'README.Arch' 'package-setup')
+sha256sums_x86_64=('@SUM_X86_64@' '@SUM_X86_64_PW@' '@SUM_README@' '@SUM_SETUP@')
+sha256sums_aarch64=('@SUM_AARCH64@' '@SUM_AARCH64_PW@' '@SUM_README@' '@SUM_SETUP@')
+
+# $1: the package's name; $2: its archive's folder.
+_install_common() {
+  cd "$srcdir/$2"
+  install -Dm755 anyway-route "$pkgdir/usr/bin/anyway-route"
+  # The units of dist/, with the program at /usr/bin, as the Debian and RPM packages.
+  install -d "$pkgdir/usr/lib/systemd/user" "$pkgdir/usr/lib/systemd/system"
+  sed 's|^ExecStart=%h/.local/bin/anyway-route |ExecStart=/usr/bin/anyway-route |' \
+    dist/systemd/user/anyway-route.service >"$pkgdir/usr/lib/systemd/user/anyway-route.service"
+  sed -e 's|/usr/local/bin/anyway-route|/usr/bin/anyway-route|g' \
+    -e 's|^Environment="ANYWAY_ROUTE_ARGS=--interface eth0"$|Environment=ANYWAY_ROUTE_ARGS=|' \
+    dist/systemd/anyway-route.service >"$pkgdir/usr/lib/systemd/system/anyway-route.service"
+  grep -q '^ExecStart=/usr/bin/anyway-route ' "$pkgdir/usr/lib/systemd/user/anyway-route.service"
+  grep -q '^ExecStart=/usr/bin/anyway-route ' "$pkgdir/usr/lib/systemd/system/anyway-route.service"
+  grep -q '^Environment=ANYWAY_ROUTE_ARGS=$' "$pkgdir/usr/lib/systemd/system/anyway-route.service"
+  # The packages' setup, the same as the .deb's and the .rpm's, and this package's marker,
+  # which the other one's removal sees in a swap.
+  install -Dm755 "$srcdir/package-setup" "$pkgdir/usr/lib/anyway-route/package-setup"
+  echo "$1" >"$pkgdir/usr/lib/anyway-route/package.$1"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$1/LICENSE"
+  install -Dm644 THIRD-PARTY-NOTICES.txt "$pkgdir/usr/share/licenses/$1/THIRD-PARTY-NOTICES.txt"
+  install -d "$pkgdir/usr/share/doc/$1"
+  install -m644 README.md CHANGELOG.md COMMERCIAL.md TRADEMARKS.md "$pkgdir/usr/share/doc/$1/"
+  install -m644 "$srcdir/README.Arch" "$pkgdir/usr/share/doc/$1/README.Arch"
+}
+
+package_anyway-route() {
+  pkgdesc='AES67 audio engine with a web routing page (no virtual sound card: servers)'
+  conflicts=('anyway-route-desktop')
+  install=anyway-route.install
+  _install_common anyway-route "anyway-route-${_upver}-${CARCH}-unknown-linux-gnu"
+}
+
+package_anyway-route-desktop() {
+  pkgdesc='AES67 audio engine with a web routing page, and its PipeWire sound card'
+  depends+=('libpipewire')
+  provides=("anyway-route=${pkgver}")
+  conflicts=('anyway-route')
+  install=anyway-route-desktop.install
+  _install_common anyway-route-desktop "anyway-route-${_upver}-${CARCH}-unknown-linux-gnu-pipewire"
+}

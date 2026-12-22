@@ -1,0 +1,37 @@
+# The install script of @NAME@ in Anyway Audio's pacman repository (docs/packaging/pacman.md),
+# written by packaging/arch/build-pkgs.sh, as the Debian package's postinst and prerm:
+#   1. setcap: PTP's ports 319 and 320 and real-time priority, at each install and upgrade;
+#   2. /usr/lib/anyway-route/package-setup (packaging/linux/package-setup): on a first install,
+#      for the person who ran pacman through sudo (unless the system service is enabled), the
+#      sound card (anyway-route-desktop), lingering, and the user service enabled and started;
+#      on an upgrade, the running services started again; on removal, stopped and disabled.
+#   3. A swap (pacman -S of the other package): pacman removes the old package before it
+#      installs this one, so pre_remove records the services' state first (package-setup
+#      remember) and post_install restores exactly it (package-setup restore), in place of a
+#      first install's setup. A state older than two minutes (a removal with no install after
+#      it) is ignored and deleted.
+
+_state=/var/lib/anyway-route-package/swap-state
+
+_caps() {
+  if ! setcap cap_net_bind_service,cap_sys_nice+ep usr/bin/anyway-route 2>/dev/null; then
+    echo "anyway-route: setcap did not take (a filesystem without capabilities?); PTP needs it:"
+    echo "  sudo setcap cap_net_bind_service,cap_sys_nice+ep /usr/bin/anyway-route"
+  fi
+}
+
+post_install() {
+  _caps
+  sh /usr/lib/anyway-route/package-setup restore "$_state" && return 0
+  sh /usr/lib/anyway-route/package-setup configure first @NAME@ /usr/share/doc/@NAME@/README.Arch || true
+}
+
+post_upgrade() {
+  _caps
+  sh /usr/lib/anyway-route/package-setup configure upgrade @NAME@ /usr/share/doc/@NAME@/README.Arch || true
+}
+
+pre_remove() {
+  sh /usr/lib/anyway-route/package-setup remember "$_state" || true
+  sh /usr/lib/anyway-route/package-setup remove @NAME@ || true
+}
