@@ -22,6 +22,12 @@ listed at its end.
   every AES70 device it opens, an engine or not (a device that is no Anyway device is closed
   once it has answered, or after 5 s without an answer: no location), and shows nothing of it
   yet.
+- The page's WebAssembly module now carries the rules of the approved UX screens, shared
+  with the phone, ahead of the screens that draw them: locations grouped by their first
+  level, the signal tree's folds and "from here" head, the trace in the screens' words, a
+  crossing's words, location suggestions with counts and the near-duplicate question, the
+  alert list and the device page. Nothing on the page changes yet. The module stays under
+  its 350 KB budget (gzip -9).
 
 ### Added
 
