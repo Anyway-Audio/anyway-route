@@ -1,0 +1,14 @@
+version = 5
+name = "Golden Engine"
+location = "FOH Booth / Rack B"
+outputs = [
+    "Out 1",
+    "Out 2",
+]
+inputs = []
+default_send_decided = false
+last_id = 0
+sends_on_card = false
+subscription = []
+send = []
+# crc32 2d89de45: written by Anyway Route over the lines above; remove this line if you edit the file by hand
