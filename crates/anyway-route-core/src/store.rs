@@ -563,8 +563,9 @@ impl Store {
                 "the patch file could not be read, so it is left alone",
             ));
         }
-        // Written as the version its fields need: 5 with a location, 4 with a virtual card, else 3. A send to a
-        // unicast address is a controller session's, gone with it: never written.
+        // Written as the version its fields need: 5 with a location, 4 with a virtual card,
+        // else 3. A send to a unicast address is a controller session's, gone with it: never
+        // written.
         let fixed;
         let unicast = patch.sends.iter().any(|s| s.is_unicast());
         let patch = if patch.version == patch.file_version() && !unicast {
