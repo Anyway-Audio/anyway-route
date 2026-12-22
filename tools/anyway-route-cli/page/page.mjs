@@ -1747,9 +1747,79 @@ export function refusalText(error) {
 /** The WebAssembly module's exports, once loaded (useCore). */
 let core = null;
 
-/** Takes the loaded module (its glue) as the routing core the page's functions call. */
-export function useCore(glue) {
+/**
+ * The module's exports that are not in the first load (scripts/page.sh, REST_EXPORTS: the device
+ * page, the trace, the Location field's editing): their code is in
+ * anyway_control_web_rest.wasm, fetched when one of those screens is first opened, and calling
+ * one before that traps. So each use of one asks `needRest` first.
+ */
+export const REST_EXPORTS = Object.freeze(["routeview_devicePage", "routeview_traceView", "routeview_trace", "locationParse", "locationQuestion", "locationSuggest"]);
+
+/** A load of the rest that failed is tried again no sooner than this (each draw asks). */
+export const REST_RETRY_MS = 5000;
+
+const rest = { state: "ready", error: "", load: null, now: () => Date.now(), retryAt: 0, waiting: [] };
+
+/**
+ * Takes the loaded module (its glue) as the routing core the page's functions call. `loadRest`
+ * (async) instantiates the module's second part against the first's exports; without one the
+ * module is whole (node's tests instantiate both at once). `now` is the clock, for the tests.
+ */
+export function useCore(glue, loadRest = null, now = () => Date.now()) {
   core = glue;
+  rest.state = loadRest ? "idle" : "ready";
+  rest.error = "";
+  rest.load = loadRest;
+  rest.now = now;
+  rest.retryAt = 0;
+  rest.waiting = [];
+}
+
+/** The second part's state (`idle`, `loading`, `ready`, `failed`) and, failed, why. */
+export function restState() {
+  return { state: rest.state, error: rest.error };
+}
+
+/**
+ * Whether the module's second part is loaded. When it is not, its load is started (once; again
+ * after one that failed, `REST_RETRY_MS` later) and `then` is called when that load ends, loaded
+ * or not: the caller draws again and asks again.
+ */
+export function needRest(then = null) {
+  if (rest.state === "ready") return true;
+  if (rest.state === "failed" && rest.now() < rest.retryAt) return false;
+  if (then) rest.waiting.push(then);
+  if (rest.state === "loading") return false;
+  rest.state = "loading";
+  const load = rest.load;
+  const ended = (error) => {
+    // A core set anew (useCore) while this one loaded is not this load's to end.
+    if (rest.load !== load) return;
+    rest.state = error === null ? "ready" : "failed";
+    rest.error = error ?? "";
+    rest.retryAt = rest.now() + REST_RETRY_MS;
+    for (const f of rest.waiting.splice(0)) f();
+  };
+  Promise.resolve()
+    .then(() => load())
+    .then(
+      () => ended(null),
+      (e) => ended(String((e && e.message) || e).slice(0, 120)),
+    );
+  return false;
+}
+
+/**
+ * What the page says when the engine that served it now serves another page (it was updated
+ * and started again under an open tab): "" when it serves the same one, or when either answer
+ * is missing (`was`, what /version.json said when the page loaded; `now`, what it says since).
+ * Each is `{engine, page}`: the engine's version and a hash of the page's files.
+ */
+export function staleNote(was, now) {
+  const ok = (v) => v && typeof v.page === "string" && v.page !== "" && typeof v.engine === "string";
+  if (!ok(was) || !ok(now) || was.page === now.page) return "";
+  if (was.engine !== now.engine) return `The engine serving this page is now ${now.engine} (this page is from ${was.engine}). Reload the page.`;
+  return "The engine serves a newer copy of this page. Reload the page.";
 }
 
 /**
@@ -3036,6 +3106,8 @@ function start() {
     emptyEvents: $("empty-events"),
     others: $("others"),
     skipped: $("skipped"),
+    stale: $("stale"),
+    staleText: $("stale-text"),
     dialog: $("confirm"),
     dialogText: $("confirm-text"),
     dialogYes: $("confirm-yes"),
@@ -3831,7 +3903,11 @@ function start() {
   }
   function drawTrace() {
     let tv = null;
-    if (traced !== null && view && view.core) {
+    // The trace is in the module's second part: loaded when a trace is first opened, drawn then.
+    if (traced !== null && view && view.core && !needRest(queueDraw)) {
+      const r = restState();
+      if (r.state === "failed") say(`The trace could not be loaded (${r.error}). Trying again.`);
+    } else if (traced !== null && view && view.core) {
       try {
         const r = JSON.parse(view.core.traceView(JSON.stringify(traced), JSON.stringify({ phone: screen === "phone" })));
         if (r && Array.isArray(r.sections)) tv = r;
@@ -4543,6 +4619,7 @@ function start() {
   /** The locations in use for what is typed in the Location field `t`; none drawn when none. */
   function suggestLocations(t) {
     const list = t.parentElement.querySelector("ul.suggest");
+    if (!needRest()) return;
     const all = JSON.parse(core.locationSuggest(peersJson(), openEngine(), t.value));
     const items = (Array.isArray(all) ? all : []).map((x, n) => {
       const li = el("li");
@@ -4828,7 +4905,11 @@ function start() {
     else if (active && ui.device.contains(active) && active.tagName === "INPUT" && active.type === "text") return;
     let name = route.id;
     let parts;
-    if (route.kind === "engine") {
+    if (route.kind === "engine" && !needRest(queueDraw)) {
+      // The device page is in the module's second part: loaded when one is first opened.
+      const r = restState();
+      parts = [block("Device", el("p", "empty", r.state === "failed" ? `This view could not be loaded (${r.error}). Trying again.` : "Loading"))];
+    } else if (route.kind === "engine") {
       const d = JSON.parse(v.core.devicePage(route.id));
       parts = d && d.id ? engineView(d) : [block("Device", el("p", "empty", "Not found"))];
       if (d) name = d.name;
@@ -4866,6 +4947,8 @@ function start() {
     const key = openEngine();
     if (!key) return;
     const id = Number(t.dataset.id);
+    // An engine's view is drawn only with the module's second part loaded (drawDevice).
+    if (!needRest()) return;
     const d = view && JSON.parse(view.core.devicePage(key));
     if (!d || !d.id) return;
     const done = () => {
@@ -5120,6 +5203,7 @@ function start() {
     }
     const answer = ev.target.closest("button[data-edit='loc-take'], button[data-edit='loc-keep']");
     if (answer && locEdit) {
+      if (!needRest()) return;
       const key = openEngine();
       const e = locEdit;
       locEdit = null;
@@ -5131,6 +5215,7 @@ function start() {
     }
     const add = ev.target.closest("button[data-edit='new-send']");
     if (add) {
+      if (!needRest()) return;
       const key = openEngine();
       const d = view && JSON.parse(view.core.devicePage(key));
       if (!d || !d.id) return;
@@ -5594,9 +5679,37 @@ function start() {
     const servedBy = network.peer(network.homeKey);
     const link = servedBy ? servedBy.link : { state: "connecting" };
     ui.link.dataset.state = link.state;
+    // The engine came back (started again, updated perhaps): does it still serve this page?
+    const live = link.state === "live";
+    if (live && !homeWasLive) checkServed();
+    homeWasLive = live;
     text(ui.linkText, LINK_WORDS[link.state] ?? "Connecting");
     ui.link.title = link.state === "live" ? `Connected to ${engineName(servedBy)}` : "";
   }
+
+  // What the engine says it serves (/version.json: its version and a hash of the page's
+  // files): read when the page loads, and again each time the engine that served it comes back.
+  // A page that differs by then is said, with a button (staleNote). An engine or a host that
+  // serves no such file is not checked.
+  let served = null;
+  let homeWasLive = false;
+  function checkServed() {
+    fetch("version.json", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((now) => {
+        if (!now) return;
+        if (!served) {
+          served = now;
+          return;
+        }
+        const note = staleNote(served, now);
+        ui.stale.hidden = note === "";
+        text(ui.staleText, note);
+      })
+      .catch(() => {});
+  }
+  checkServed();
+  $("stale-reload").addEventListener("click", () => location.reload());
 
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && network) {
@@ -5610,8 +5723,14 @@ function start() {
 
   import("./anyway_control_web.js")
     .then(async (glue) => {
-      await glue.default();
-      useCore(glue);
+      const first = await glue.default();
+      // The module's second part, instantiated against the first's exports when a screen that
+      // needs it is first opened (needRest).
+      useCore(glue, async () => {
+        const r = await fetch("anyway_control_web_rest.wasm");
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        await WebAssembly.instantiateStreaming(r, { first });
+      });
       mode = readLock(kept(lockKey(screen)), screen);
       applyMode();
       const named = extraEngines(location.search);

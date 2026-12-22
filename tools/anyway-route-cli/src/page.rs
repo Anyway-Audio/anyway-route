@@ -4,7 +4,9 @@
 //! The routing page's files, for the web listener (`anyway-route run --web <port> --page <dir>`):
 //! read once from a directory at start and served from memory until the program ends (the
 //! listener serves a fixed table; there is no file system behind it). Without `--page`, the
-//! page built into the program ([`EMBEDDED`]).
+//! page built into the program ([`EMBEDDED`], gzipped only). Beside either, what the engine
+//! serves ([`VERSION_PATH`]); and for an engine that serves no page but names where it is
+//! (`--page-at`), the one small page that goes there ([`pointer`]).
 
 use std::path::Path;
 
@@ -23,37 +25,35 @@ const MAX_ENTRIES: usize = 4096;
 
 /// The routing page built into the program, served without `--page`: what `scripts/page.sh
 /// --embed` wrote to `tools/anyway-route-cli/page` (checked in; `scripts/page.sh --check`, run by
-/// CI, builds it again from the source and fails when a byte differs), each file plain and
-/// gzipped, as `load` serves a directory of them.
-pub static EMBEDDED: [File; 12] = [
-    File::new(
-        "/anyway_control_web.js",
-        "text/javascript; charset=utf-8",
-        include_bytes!("../page/anyway_control_web.js"),
-    ),
+/// CI, builds it again from the source and fails when a byte differs). Only the gzipped form of
+/// each file is built in (the plain copies beside them are for the tests), but `index.html`,
+/// which is there plain too: every browser takes gzip, and the listener answers 406 to a client
+/// that does not. The WebAssembly module is in
+/// two parts, the first load and the rest the page fetches on demand
+/// (docs/design/page-delivery.md). Empty without the feature `page`: such a program serves a page
+/// only with `--page`.
+#[cfg(feature = "page")]
+pub static EMBEDDED: &[File] = &[
     File::gzip(
         "/anyway_control_web.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../page/anyway_control_web.js.gz"),
     ),
-    File::wasm(
-        "/anyway_control_web_bg.wasm",
-        include_bytes!("../page/anyway_control_web_bg.wasm"),
-    ),
     File::wasm_gzip(
         "/anyway_control_web_bg.wasm",
         include_bytes!("../page/anyway_control_web_bg.wasm.gz"),
     ),
-    File::new(
-        "/favicon.svg",
-        "image/svg+xml",
-        include_bytes!("../page/favicon.svg"),
+    File::wasm_gzip(
+        "/anyway_control_web_rest.wasm",
+        include_bytes!("../page/anyway_control_web_rest.wasm.gz"),
     ),
     File::gzip(
         "/favicon.svg",
         "image/svg+xml",
         include_bytes!("../page/favicon.svg.gz"),
     ),
+    // Plain as well, alone of the files: a client that takes no gzip (a health check, curl)
+    // is answered at `/`, for 11 KB.
     File::new(
         "/index.html",
         "text/html; charset=utf-8",
@@ -64,20 +64,10 @@ pub static EMBEDDED: [File; 12] = [
         "text/html; charset=utf-8",
         include_bytes!("../page/index.html.gz"),
     ),
-    File::new(
-        "/page.css",
-        "text/css; charset=utf-8",
-        include_bytes!("../page/page.css"),
-    ),
     File::gzip(
         "/page.css",
         "text/css; charset=utf-8",
         include_bytes!("../page/page.css.gz"),
-    ),
-    File::new(
-        "/page.mjs",
-        "text/javascript; charset=utf-8",
-        include_bytes!("../page/page.mjs"),
     ),
     File::gzip(
         "/page.mjs",
@@ -85,6 +75,100 @@ pub static EMBEDDED: [File; 12] = [
         include_bytes!("../page/page.mjs.gz"),
     ),
 ];
+
+/// No page is built into this program (built without the feature `page`).
+#[cfg(not(feature = "page"))]
+pub static EMBEDDED: &[File] = &[];
+
+/// Where the engine says what it serves: its version and a hash of the page's files, which the
+/// page reads when it loads and again when the engine comes back, to say that it is out of date
+/// (page.mjs, `staleNote`).
+pub const VERSION_PATH: &str = "/version.json";
+
+/// FNV-1a, 64 bits: enough to see that the page's files changed, not a guard against a forgery.
+fn fnv(hash: u64, bytes: &[u8]) -> u64 {
+    bytes.iter().fold(hash, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// A hash of the page `files` are: of each file's path, form (gzipped or not) and bytes, in the
+/// order of path, whatever order they are given in. `/version.json` itself is left out.
+pub fn page_hash(files: &[File]) -> String {
+    let mut sorted: Vec<&File> = files.iter().filter(|f| f.path != VERSION_PATH).collect();
+    sorted.sort_by_key(|f| (f.path, f.gzip));
+    let mut h = 0xcbf2_9ce4_8422_2325;
+    for f in sorted {
+        h = fnv(h, f.path.as_bytes());
+        h = fnv(h, &[0, u8::from(f.gzip)]);
+        h = fnv(h, &(f.bytes.len() as u64).to_be_bytes());
+        h = fnv(h, f.bytes);
+    }
+    format!("{h:016x}")
+}
+
+/// `files` with [`VERSION_PATH`] added (in place of one the page brought): `{"engine": this
+/// program's version, "page": the files' hash}`. Kept for the program's life: made once.
+pub fn with_version(files: &'static [File]) -> &'static [File] {
+    let text = format!(
+        "{{\"engine\":\"{}\",\"page\":\"{}\"}}\n",
+        env!("CARGO_PKG_VERSION"),
+        page_hash(files)
+    );
+    let text: &'static str = Box::leak(text.into_boxed_str());
+    let mut all: Vec<File> = files
+        .iter()
+        .filter(|f| f.path != VERSION_PATH)
+        .copied()
+        .collect();
+    all.push(File::new(VERSION_PATH, "application/json", text.as_bytes()));
+    Box::leak(all.into_boxed_slice())
+}
+
+/// What an engine whose page is served by another machine (`--page-at <url>`) answers at its
+/// own address: one small page that goes there, and says where. `url` is as [`page_at`] took it.
+pub fn pointer(url: &str) -> &'static [File] {
+    let href = url.replace('&', "&amp;");
+    let html = format!(
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+         <meta http-equiv=\"refresh\" content=\"0; url={href}\">\n<title>Anyway Route</title>\n\
+         </head>\n<body>\n<p>This engine serves no routing page. Its page is at \
+         <a href=\"{href}\">{href}</a>.</p>\n</body>\n</html>\n"
+    );
+    let html: &'static str = Box::leak(html.into_boxed_str());
+    Box::leak(Box::new([File::new(
+        "/index.html",
+        "text/html; charset=utf-8",
+        html.as_bytes(),
+    )]))
+}
+
+/// The address given to `--page-at`: `http://host[:port]` and a path, of characters that need
+/// no escaping in a link (letters, digits and `/ . _ ~ - % ? & = : @ + , ;`). Returned with a
+/// path (`/` when none was given), and its origin (`http://host[:port]`), which the web
+/// listener's list of pages takes.
+pub fn page_at(text: &str) -> Result<(String, String), String> {
+    let bad = || "not the address of a page (http://host[:port]/)".to_string();
+    let rest = text.strip_prefix("http://").ok_or_else(bad)?;
+    let (authority, path) = match rest.find(['/', '?']) {
+        Some(i) if rest.as_bytes()[i] == b'/' => (&rest[..i], rest[i..].to_string()),
+        Some(i) => (&rest[..i], format!("/{}", &rest[i..])),
+        None => (rest, "/".to_string()),
+    };
+    let origin = format!("http://{authority}");
+    anyway_control_net::web::OriginList::new()
+        .insert(&origin)
+        .map_err(|e| format!("{}: {e}", bad()))?;
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"/._~-%?&=:@+,;".contains(&b);
+    if !path.bytes().all(plain) {
+        return Err(format!(
+            "{}: its path holds a character a link cannot carry as it is",
+            bad()
+        ));
+    }
+    Ok((format!("{origin}{path}"), origin))
+}
 
 /// The page as read: its files, and what was left out, for the start lines.
 #[derive(Debug)]
@@ -385,10 +469,26 @@ mod tests {
                 out.push_str(&format!("lock {package}\n"));
             }
         }
-        // And what was built from them, as built into this program.
-        for file in &EMBEDDED {
-            let name = format!("{}{}", &file.path[1..], if file.gzip { ".gz" } else { "" });
-            out.push_str(&format!("built {:016x} {name}\n", fnv(file.bytes)));
+        // And what was built from them: each file of tools/anyway-route-cli/page (the gzipped
+        // ones are built into this program, the plain ones are what the tests read).
+        let mut built = Vec::new();
+        files_under(
+            root,
+            std::path::Path::new("tools/anyway-route-cli/page"),
+            &mut built,
+        );
+        built.sort();
+        for path in built {
+            let bytes = std::fs::read(root.join(&path)).unwrap_or_else(|e| panic!("{path}: {e}"));
+            let name = path.rsplit('/').next().unwrap_or(&path);
+            // The bytes as they are: a gzipped file's carriage returns are its own.
+            let hash = super::fnv(0xcbf2_9ce4_8422_2325, &bytes);
+            let hash = if name.ends_with(".gz") || name.ends_with(".wasm") {
+                hash
+            } else {
+                fnv(&bytes)
+            };
+            out.push_str(&format!("built {hash:016x} {name}\n"));
         }
         out
     }
@@ -462,58 +562,178 @@ version = "9.0.0"
     }
 
     #[test]
-    fn the_embedded_page_is_built_from_this_source() {
-        // The page's own files, byte for byte; the WebAssembly module and its glue are checked by
-        // scripts/page.sh --check, which builds them (CI).
-        for (path, source) in [
+    fn the_page_built_is_built_from_this_source() {
+        // The page's own files, byte for byte; the WebAssembly module, its glue and the gzipped
+        // copies built into the program are checked by scripts/page.sh --check, which builds
+        // them (CI).
+        for (path, built, source) in [
             (
-                "/index.html",
+                "index.html",
+                &include_bytes!("../page/index.html")[..],
                 &include_bytes!("../../../page/index.html")[..],
             ),
-            ("/page.css", include_bytes!("../../../page/page.css")),
-            ("/page.mjs", include_bytes!("../../../page/page.mjs")),
-            ("/favicon.svg", include_bytes!("../../../page/favicon.svg")),
+            (
+                "page.css",
+                include_bytes!("../page/page.css"),
+                include_bytes!("../../../page/page.css"),
+            ),
+            (
+                "page.mjs",
+                include_bytes!("../page/page.mjs"),
+                include_bytes!("../../../page/page.mjs"),
+            ),
+            (
+                "favicon.svg",
+                include_bytes!("../page/favicon.svg"),
+                include_bytes!("../../../page/favicon.svg"),
+            ),
         ] {
-            let plain = EMBEDDED
-                .iter()
-                .find(|f| f.path == path && !f.gzip)
-                .unwrap_or_else(|| panic!("{path} is embedded"));
             assert!(
-                plain.bytes == source,
+                built == source,
                 "{path} differs from page/: run scripts/page.sh --embed"
             );
         }
     }
 
+    #[cfg(feature = "page")]
     #[test]
-    fn the_embedded_page_has_each_file_plain_and_gzipped() {
+    fn the_embedded_page_has_each_file_gzipped_and_only_the_index_plain() {
         let paths = [
             "/anyway_control_web.js",
             "/anyway_control_web_bg.wasm",
+            "/anyway_control_web_rest.wasm",
             "/favicon.svg",
             "/index.html",
             "/page.css",
             "/page.mjs",
         ];
-        assert_eq!(EMBEDDED.len(), 2 * paths.len());
+        assert_eq!(EMBEDDED.len(), paths.len() + 1);
         for path in paths {
+            let file = EMBEDDED.iter().find(|f| f.path == path && f.gzip);
+            let file = file.expect(path);
+            assert!(is_gzip(file.bytes), "{path} is gzip");
+            assert_eq!(Some(file.content_type), content_type(path), "{path}");
             let plain = EMBEDDED.iter().find(|f| f.path == path && !f.gzip);
-            let gzip = EMBEDDED.iter().find(|f| f.path == path && f.gzip);
-            let (plain, gzip) = (plain.expect(path), gzip.expect(path));
-            assert_eq!(Some(plain.content_type), content_type(path), "{path}");
-            assert_eq!(plain.content_type, gzip.content_type, "{path}");
-            assert!(is_gzip(gzip.bytes), "{path}.gz is gzip");
-            assert!(gzip.bytes.len() < plain.bytes.len(), "{path}");
+            assert_eq!(plain.is_some(), path == "/index.html", "{path}");
+        }
+        // What the plain copies would add to the program (about 1.4 MB) is not in it.
+        let built_in: usize = EMBEDDED.iter().map(|f| f.bytes.len()).sum();
+        assert!(built_in < 500_000, "{built_in} bytes of page built in");
+    }
+
+    #[cfg(not(feature = "page"))]
+    #[test]
+    fn without_the_feature_no_page_is_built_in() {
+        assert!(EMBEDDED.is_empty());
+    }
+
+    #[test]
+    fn the_page_loads_the_module_it_carries_and_its_rest_on_demand() {
+        let text = include_str!("../page/page.mjs");
+        assert!(
+            text.contains("\"./anyway_control_web.js\""),
+            "page.mjs imports the glue"
+        );
+        assert!(
+            text.contains("\"anyway_control_web_rest.wasm\""),
+            "page.mjs fetches the module's second part"
+        );
+    }
+
+    #[test]
+    fn the_version_file_says_the_engine_and_a_hash_that_follows_the_files() {
+        static A: [File; 2] = [
+            File::new("/index.html", "text/html; charset=utf-8", b"<p>a</p>"),
+            File::gzip("/page.mjs", "text/javascript; charset=utf-8", b"one"),
+        ];
+        static SWAPPED: [File; 2] = [A[1], A[0]];
+        static CHANGED: [File; 2] = [
+            A[0],
+            File::gzip("/page.mjs", "text/javascript; charset=utf-8", b"two"),
+        ];
+        static PLAIN: [File; 2] = [
+            A[0],
+            File::new("/page.mjs", "text/javascript; charset=utf-8", b"one"),
+        ];
+        let hash = page_hash(&A);
+        assert_eq!(hash.len(), 16);
+        assert_eq!(page_hash(&SWAPPED), hash, "the order given does not matter");
+        assert_ne!(page_hash(&CHANGED), hash, "a byte changed");
+        assert_ne!(page_hash(&PLAIN), hash, "another form");
+
+        let served = with_version(&A);
+        assert_eq!(served.len(), 3);
+        let v = served.iter().find(|f| f.path == VERSION_PATH).unwrap();
+        assert_eq!(v.content_type, "application/json");
+        assert!(!v.gzip);
+        assert_eq!(
+            std::str::from_utf8(v.bytes).unwrap(),
+            format!(
+                "{{\"engine\":\"{}\",\"page\":\"{hash}\"}}\n",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
+        // Made again from what is served: one version file, the same hash.
+        let again = with_version(served);
+        assert_eq!(again.len(), 3);
+        assert_eq!(page_hash(again), hash);
+    }
+
+    #[test]
+    fn page_at_takes_a_plain_http_address_and_gives_its_origin() {
+        assert_eq!(
+            page_at("http://192.0.2.20:8080"),
+            Ok((
+                "http://192.0.2.20:8080/".to_string(),
+                "http://192.0.2.20:8080".to_string()
+            ))
+        );
+        assert_eq!(
+            page_at("http://studio.local:8080/?engine=192.0.2.30:8080&x=1"),
+            Ok((
+                "http://studio.local:8080/?engine=192.0.2.30:8080&x=1".to_string(),
+                "http://studio.local:8080".to_string()
+            ))
+        );
+        assert_eq!(
+            page_at("http://studio.local?engine=a").unwrap().0,
+            "http://studio.local/?engine=a"
+        );
+        for bad in [
+            "",
+            "studio.local:8080",
+            "https://studio.local/",
+            "ws://192.0.2.20:8080/",
+            "http://",
+            "http://bad name.local/",
+            "http://studio.local/\"><script>",
+            "http://studio.local/a b",
+            "http://studio.local/<",
+            "http://studio.local/'",
+        ] {
+            assert!(page_at(bad).is_err(), "{bad:?}");
         }
     }
 
     #[test]
-    fn the_embedded_page_loads_the_module_it_carries() {
-        let page = EMBEDDED.iter().find(|f| f.path == "/page.mjs").unwrap();
-        let text = std::str::from_utf8(page.bytes).unwrap();
+    fn the_pointer_is_one_small_page_that_goes_to_the_address() {
+        let (url, _) = page_at("http://192.0.2.20:8080/?engine=a&b=c").unwrap();
+        let files = pointer(&url);
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            (files[0].path, files[0].gzip),
+            ("/index.html", false),
+            "plain: any client reads it"
+        );
+        let html = std::str::from_utf8(files[0].bytes).unwrap();
+        assert!(html.len() < 1024, "{}", html.len());
+        assert!(html.contains(
+            "<meta http-equiv=\"refresh\" content=\"0; url=http://192.0.2.20:8080/?engine=a&amp;b=c\">"
+        ));
+        assert!(html.contains("<a href=\"http://192.0.2.20:8080/?engine=a&amp;b=c\">"));
         assert!(
-            text.contains("\"./anyway_control_web.js\""),
-            "page.mjs imports the glue"
+            !html.contains("<script"),
+            "nothing to run: the listener's policy allows none"
         );
     }
 

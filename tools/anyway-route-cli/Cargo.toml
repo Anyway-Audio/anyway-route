@@ -12,6 +12,11 @@ keywords = ["aes67", "aes70", "audio", "routing", "patch"]
 categories = ["multimedia::audio", "command-line-utilities"]
 
 [features]
+default = ["page"]
+# The routing page built into the program (gzipped, about 440 KB). Without it the program
+# serves a page only from a folder (`--page`), and otherwise runs as with `--no-page`: for a
+# small device whose page a bigger machine serves.
+page = []
 # The system's virtual sound card on Linux (`--card virtual`), through PipeWire: needs
 # libpipewire-0.3 (0.3.49 or newer) and libclang to build. Without it `--card virtual` runs the
 # null card.

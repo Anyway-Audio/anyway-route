@@ -278,6 +278,15 @@ struct Run {
     /// built into the program
     #[arg(long, conflicts_with = "no_web")]
     page: Option<PathBuf>,
+    /// Serve no routing page: the web port carries only AES70 over WebSocket, for the pages
+    /// other engines serve (a small device: a bigger machine serves the page for it)
+    #[arg(long, conflicts_with_all = ["no_web", "page"])]
+    no_page: bool,
+    /// The routing page is served by another machine, at this address (`http://host[:port]/`):
+    /// this engine serves none (as with --no-page), answers its own address with a link
+    /// there, and lets that page open its WebSocket. Not saved: only for this run
+    #[arg(long, value_name = "URL", value_parser = page_at_arg, conflicts_with_all = ["no_web", "page"])]
+    page_at: Option<String>,
     /// Also let this page's origin (`http://host[:port]`) open the WebSocket, as an engine's
     /// page found by DNS-SD would: for a page DNS-SD does not find (on loopback, say, or with
     /// --no-announce). May be given more than once. Not saved: only for this run
@@ -340,6 +349,28 @@ struct Run {
     /// The `--page` folder's files, once read.
     #[arg(skip)]
     page_loaded: std::cell::OnceCell<Result<page::Loaded, String>>,
+    /// The page's files as served (with what the engine says of them, `/version.json`), once
+    /// made.
+    #[arg(skip)]
+    page_served: std::cell::OnceCell<&'static [anyway_control_net::web::File]>,
+}
+
+/// Where the engine's routing page is.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+enum Page {
+    /// Served by this engine, on its web listener.
+    #[default]
+    Here,
+    /// Nowhere this engine knows of (`--no-page`, or a program built without one): the web
+    /// listener carries the WebSocket only.
+    None,
+    /// Served by another machine, at this address (`--page-at`).
+    At(String),
+}
+
+/// The address given to --page-at, as [`page::page_at`] takes it (with a path).
+fn page_at_arg(text: &str) -> Result<String, String> {
+    page::page_at(text).map(|(url, _)| url)
 }
 
 /// An origin given to --allow-page, as the web listener's list takes it (`http://host[:port]`,
@@ -571,6 +602,30 @@ impl Run {
         self.web.is_none()
     }
 
+    /// Where this engine's page is: here unless `--no-page` or `--page-at` says otherwise, or
+    /// the program has none built in and `--page` names none.
+    fn page_where(&self) -> Page {
+        match &self.page_at {
+            Some(url) => Page::At(url.clone()),
+            None if self.no_page || (self.page.is_none() && page::EMBEDDED.is_empty()) => {
+                Page::None
+            }
+            None => Page::Here,
+        }
+    }
+
+    /// The origins let in beside those DNS-SD finds: each `--allow-page`, and the page's own
+    /// when another machine serves it (`--page-at`).
+    fn allowed_pages(&self) -> Vec<String> {
+        let mut all = self.allow_page.clone();
+        if let Some((_, origin)) = self.page_at.as_deref().and_then(|u| page::page_at(u).ok()) {
+            if !all.contains(&origin) {
+                all.push(origin);
+            }
+        }
+        all
+    }
+
     /// The device core's WebSocket port: `--ws-port`, else 65001.
     fn ws_port(&self) -> u16 {
         self.ws_port.unwrap_or(control::CORE_WEB_PORT)
@@ -654,7 +709,10 @@ impl Run {
         let Some(files) = options else {
             return Ok((None, lines));
         };
-        let paired = pairing.and_then(|(name, bound)| with_pairing(files, name, bound));
+        // The pairing code is the page's: none beside a page that is not here.
+        let paired = pairing
+            .filter(|_| self.page_where() == Page::Here)
+            .and_then(|(name, bound)| with_pairing(files, name, bound));
         let files = match paired {
             Some((with, link)) => {
                 lines.push(format!(
@@ -681,9 +739,37 @@ impl Run {
             let said = "web: off (--no-web): no routing page";
             return Ok((None, vec![said.to_string()]));
         }
+        match self.page_where() {
+            Page::Here => {}
+            Page::At(url) => {
+                let mut said = format!(
+                    "page: served by another machine, at {url} (--page-at): this engine serves \
+                     only AES70 over WebSocket on its web port, and lets that page in"
+                );
+                let origin = page::page_at(&url).map(|(_, o)| o).unwrap_or_default();
+                if !dnssd::origin_host_is_local(&origin) {
+                    said.push_str(
+                        "; warning: its host is not on the local network, so a page served \
+                         there (from the internet, say) can control this engine",
+                    );
+                }
+                return Ok((Some(page::pointer(&url)), vec![said]));
+            }
+            Page::None => {
+                let said = if self.no_page {
+                    "page: none (--no-page): this engine serves only AES70 over WebSocket on its web port, for the pages other engines serve"
+                } else {
+                    "page: none is built into this program (--page <dir> serves one): only AES70 over WebSocket on its web port, for the pages other engines serve"
+                };
+                return Ok((Some(&[]), vec![said.to_string()]));
+            }
+        }
         let Some(dir) = &self.page else {
             let said = "page: the routing page built into this program";
-            return Ok((Some(&page::EMBEDDED), vec![said.to_string()]));
+            let files = *self
+                .page_served
+                .get_or_init(|| page::with_version(page::EMBEDDED));
+            return Ok((Some(files), vec![said.to_string()]));
         };
         // Read once for the program: an engine started again on a new address serves the
         // same files, and the folder's bytes (kept for the program's life) are not read again.
@@ -703,7 +789,10 @@ impl Run {
                 .iter()
                 .map(|l| format!("page: left out {l}")),
         );
-        Ok((Some(loaded.files), lines))
+        let files = *self
+            .page_served
+            .get_or_init(|| page::with_version(loaded.files));
+        Ok((Some(files), lines))
     }
 
     fn lookup(&self) -> Lookup {
@@ -1068,7 +1157,19 @@ fn describe_lines(
             "AES70 over WebSocket: ws://{ws}/ (the device core's, for every controller)"
         ));
     }
-    if let Some(web) = bound.web {
+    if let Some(web) = bound.web.filter(|_| !bound.page_here) {
+        if web.ip().is_unspecified() {
+            lines.push(format!(
+                "web: AES70 over WebSocket on port {} of every interface (no routing page here)",
+                web.port()
+            ));
+        } else {
+            lines.push(format!(
+                "web: AES70 over WebSocket at ws://{web}/ (no routing page here)"
+            ));
+        }
+    }
+    if let Some(web) = bound.web.filter(|_| bound.page_here) {
         let port = web.port();
         if let Some(host) = host {
             lines.push(format!(
@@ -1440,6 +1541,8 @@ struct Listening {
     /// The hosts of the --allow-page origins: its stateless rule lets in any page of the local
     /// network, and these too.
     core_web_hosts: Vec<String>,
+    /// Where the routing page is: on the web listener, nowhere, or on another machine.
+    page: Page,
 }
 
 impl Listening {
@@ -1465,6 +1568,8 @@ struct Bound {
     web: Option<SocketAddr>,
     /// The device core's WebSocket listener.
     core_web: Option<SocketAddr>,
+    /// The web listener serves the routing page (not with `--no-page` or `--page-at`).
+    page_here: bool,
 }
 
 /// The page's address for the web listener bound at `web`: the address and the port it is
@@ -1474,6 +1579,17 @@ fn page_url(web: Option<SocketAddr>) -> String {
     web.filter(|w| !w.ip().is_unspecified())
         .map(|w| format!("http://{w}/"))
         .unwrap_or_default()
+}
+
+/// The extension's WebURL: where this engine's page is. Its own address as bound
+/// ([`page_url`]) when it serves the page; the address given when another machine does
+/// (`--page-at`); empty when it has none (`--no-page`).
+fn web_url(web: Option<SocketAddr>, page: &Page) -> String {
+    match page {
+        Page::Here => page_url(web),
+        Page::None => String::new(),
+        Page::At(url) => url.clone(),
+    }
 }
 
 /// The listing of the sends the RAVENNA way, or why there is none (a line to say once). None
@@ -1563,11 +1679,12 @@ async fn start_server(
         tcp: served.server.local_addr(),
         web,
         core_web,
+        page_here: listening.page == Page::Here,
     };
     // The extension's WebURL: the page's address as bound. Set again at each start: a server
     // started again after it stopped may be bound to another port (--web 0), and the sessions
     // that could have been told of it ended with the server that stopped.
-    lock(core).set_web_url(page_url(bound.web));
+    lock(core).set_web_url(web_url(bound.web, &listening.page));
     *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(served.notify);
     // The OCP.1 TCP listener and the device core's WebSocket listener; the page's WebSocket is
     // for the engines' own pages and is not announced.
@@ -1602,7 +1719,8 @@ async fn start_server(
 
 /// The anyway.local election (see `claim`), when this engine announces itself by DNS-SD and
 /// serves the page: it stands when it serves the page on port 8080 of one address, and watches
-/// only otherwise. `held` is told whether the name is held by an engine (this one, or a holder
+/// only otherwise (an engine that serves no page, `--no-page` or `--page-at`, never stands: the
+/// name is a page's). `held` is told whether the name is held by an engine (this one, or a holder
 /// found) each time that changes. None without DNS-SD or the page.
 fn stand_for_anyway_local(
     core: &Shared,
@@ -1618,7 +1736,11 @@ fn stand_for_anyway_local(
     // Standing needs port 8080 of one IPv4 address; otherwise the thread only watches for a
     // holder (whose page may open this engine).
     let address = match web.ip() {
-        std::net::IpAddr::V4(a) if web.port() == claim::PORT && !a.is_unspecified() => Some(a),
+        std::net::IpAddr::V4(a)
+            if web.port() == claim::PORT && !a.is_unspecified() && listening.page == Page::Here =>
+        {
+            Some(a)
+        }
         _ => None,
     };
     let name_core = core.clone();
@@ -2381,7 +2503,12 @@ fn session(
             web_optional: run.web_is_default(),
             core_web: Some(SocketAddr::from((address, run.ws_port()))),
             core_web_optional: run.ws_port.is_none(),
-            core_web_hosts: run.allow_page.iter().filter_map(|o| origin_host(o)).collect(),
+            core_web_hosts: run
+                .allowed_pages()
+                .iter()
+                .filter_map(|o| origin_host(o))
+                .collect(),
+            page: run.page_where(),
         };
         let slot: NotifySlot = Arc::new(Mutex::new(None));
         let host = local_name(host_name().as_deref());
@@ -2417,7 +2544,7 @@ fn session(
         let admit = Arc::new(Mutex::new(Admit::new(
             origin_list.clone(),
             host.clone(),
-            run.allow_page.clone(),
+            run.allowed_pages(),
         )));
         let say_all: Arc<dyn Fn(Vec<String>) + Send + Sync> = {
             let core = core.clone();
@@ -3431,6 +3558,7 @@ mod tests {
                 tcp: addr,
                 web: None,
                 core_web: None,
+                page_here: true,
             },
             None,
         ));
@@ -3519,6 +3647,7 @@ mod tests {
                     core_web: None,
                     core_web_optional: false,
                     core_web_hosts: Vec::new(),
+                    page: Page::Here,
                 },
                 &path,
                 vec!["device: \"Example\"".to_string()],
@@ -3676,6 +3805,7 @@ mod tests {
         assert_eq!(r.metrics, None, "off unless asked for");
     }
 
+    #[cfg(feature = "page")]
     #[test]
     fn the_page_is_served_and_its_websocket_opened_under_anyway_local() {
         let list = OriginList::with_limit(ORIGIN_LIMIT);
@@ -3693,11 +3823,12 @@ mod tests {
         let loopback = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
         let listening = Listening {
             tcp: loopback,
-            web: Some((loopback, Run::web_options(&page::EMBEDDED, &list))),
+            web: Some((loopback, Run::web_options(page::EMBEDDED, &list))),
             web_optional: false,
             core_web: None,
             core_web_optional: false,
             core_web_hosts: Vec::new(),
+            page: Page::Here,
         };
         let slot: NotifySlot = Arc::new(Mutex::new(None));
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -3740,6 +3871,193 @@ mod tests {
                 .await
                 .unwrap();
             assert!(head.starts_with("HTTP/1.1 4"), "{head}");
+            serving.abort();
+        });
+    }
+
+    /// F40: an engine that serves no page answers no file, opens its WebSocket to the pages let
+    /// in as any engine does, and says no page of its own (WebURL empty); one that names where
+    /// its page is answers its own address with the link there, and says that address.
+    #[test]
+    fn an_engine_without_the_page_serves_the_websocket_alone() {
+        let d = dir("no-page");
+        let core: Shared = Arc::new(Mutex::new(Core::open(
+            Store::at(d.0.join("patch.toml")),
+            None,
+            "Anyway Route test",
+            None,
+            vec!["Out 1".into()],
+            true,
+            0,
+            1_000,
+        )));
+        let loopback = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let patience = Duration::from_secs(20);
+        let host = "http://10.0.0.20:8080";
+        for (extra, status, url) in [
+            (&["--no-page"][..], "HTTP/1.1 404", String::new()),
+            (&["--page-at", host], "HTTP/1.1 200", format!("{host}/")),
+        ] {
+            let args = [&["run", "--interface", "127.0.0.1"][..], extra].concat();
+            let Some(Command::Run(run)) = parse(&args).unwrap().command else {
+                panic!("not run")
+            };
+            let list = OriginList::with_limit(ORIGIN_LIMIT);
+            let (options, _) = run.page(&list, None).unwrap();
+            let listening = Listening {
+                tcp: loopback,
+                web: Some((loopback, options.expect("a web listener"))),
+                web_optional: false,
+                core_web: None,
+                core_web_optional: false,
+                core_web_hosts: Vec::new(),
+                page: run.page_where(),
+            };
+            let slot: NotifySlot = Arc::new(Mutex::new(None));
+            rt.block_on(async {
+                let (running, bound) = start_server(&core, Clock::new(), &listening, &slot, None)
+                    .await
+                    .expect("binds on loopback");
+                let web = bound.web.expect("a web listener");
+                assert!(!bound.page_here);
+                assert_eq!(lock(&core).web_url(), url, "{extra:?}");
+                let mut admit = Admit::new(list.clone(), None, run.allowed_pages());
+                admit.set_web(Some(web));
+                let serving = tokio::spawn(running);
+                let get = format!(
+                    "GET / HTTP/1.1\r\nHost: {web}\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+                );
+                let answer = tokio::time::timeout(patience, request_all(web, &get))
+                    .await
+                    .unwrap();
+                assert!(answer.starts_with(status), "{extra:?}: {answer}");
+                assert_eq!(
+                    answer.contains(&format!("href=\"{host}/\"")),
+                    !url.is_empty(),
+                    "{answer}"
+                );
+                for path in ["/page.mjs", "/anyway_control_web_bg.wasm", "/version.json"] {
+                    let get = format!(
+                        "GET {path} HTTP/1.1\r\nHost: {web}\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+                    );
+                    let head = tokio::time::timeout(patience, request(web, &get))
+                        .await
+                        .unwrap();
+                    assert!(head.starts_with("HTTP/1.1 404"), "{path}: {head}");
+                }
+                // The page of the machine named may open the WebSocket; with --no-page, only
+                // the pages DNS-SD finds (none here), so that one is refused.
+                let head = tokio::time::timeout(patience, upgrade(web, host))
+                    .await
+                    .unwrap();
+                let want = if url.is_empty() { "HTTP/1.1 403" } else { "HTTP/1.1 101" };
+                assert!(head.starts_with(want), "{extra:?}: {head}");
+                // A controller that is no browser page (no Origin) is let in, as on any engine.
+                let plain = format!(
+                    "GET / HTTP/1.1\r\nHost: {web}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+                     Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+                );
+                let head = tokio::time::timeout(patience, request(web, &plain))
+                    .await
+                    .unwrap();
+                assert!(head.starts_with("HTTP/1.1 101"), "{extra:?}: {head}");
+                serving.abort();
+            });
+        }
+    }
+
+    /// F40: the page built in is gzipped only, but for its index; with it, what the engine
+    /// says it serves.
+    #[cfg(feature = "page")]
+    #[test]
+    fn the_page_built_in_is_served_gzipped_with_the_engines_version() {
+        let d = dir("gzip-only");
+        let core: Shared = Arc::new(Mutex::new(Core::open(
+            Store::at(d.0.join("patch.toml")),
+            None,
+            "Anyway Route test",
+            None,
+            vec!["Out 1".into()],
+            true,
+            0,
+            1_000,
+        )));
+        let Some(Command::Run(run)) = parse(&["run", "--interface", "127.0.0.1"]).unwrap().command
+        else {
+            panic!("not run")
+        };
+        let list = OriginList::with_limit(ORIGIN_LIMIT);
+        let (options, _) = run.page(&list, None).unwrap();
+        let loopback = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
+        let listening = Listening {
+            tcp: loopback,
+            web: Some((loopback, options.unwrap())),
+            web_optional: false,
+            core_web: None,
+            core_web_optional: false,
+            core_web_hosts: Vec::new(),
+            page: run.page_where(),
+        };
+        let slot: NotifySlot = Arc::new(Mutex::new(None));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (running, bound) = start_server(&core, Clock::new(), &listening, &slot, None)
+                .await
+                .expect("binds on loopback");
+            let web = bound.web.expect("a web listener");
+            assert!(bound.page_here);
+            let serving = tokio::spawn(running);
+            let patience = Duration::from_secs(20);
+            let get = |path: &str, gzip: bool| {
+                let accept = if gzip {
+                    "Accept-Encoding: gzip\r\n"
+                } else {
+                    ""
+                };
+                format!("GET {path} HTTP/1.1\r\nHost: {web}\r\n{accept}Connection: close\r\n\r\n")
+            };
+            for (path, gzip, status) in [
+                ("/", true, "HTTP/1.1 200"),
+                ("/", false, "HTTP/1.1 200"),
+                ("/page.mjs", true, "HTTP/1.1 200"),
+                ("/page.mjs", false, "HTTP/1.1 406"),
+                ("/anyway_control_web_bg.wasm", true, "HTTP/1.1 200"),
+                ("/anyway_control_web_rest.wasm", true, "HTTP/1.1 200"),
+                ("/anyway_control_web_rest.wasm", false, "HTTP/1.1 406"),
+                ("/version.json", false, "HTTP/1.1 200"),
+            ] {
+                let head = tokio::time::timeout(patience, request(web, &get(path, gzip)))
+                    .await
+                    .unwrap();
+                assert!(head.starts_with(status), "{path} gzip {gzip}: {head}");
+                if path.ends_with(".wasm") && gzip {
+                    assert!(
+                        head.contains("Content-Type: application/wasm\r\n"),
+                        "{head}"
+                    );
+                    assert!(head.contains("Content-Encoding: gzip\r\n"), "{head}");
+                }
+            }
+            let version =
+                tokio::time::timeout(patience, request_all(web, &get("/version.json", false)))
+                    .await
+                    .unwrap();
+            let body = version.split("\r\n\r\n").nth(1).unwrap_or_default();
+            assert_eq!(
+                body,
+                format!(
+                    "{{\"engine\":\"{}\",\"page\":\"{}\"}}\n",
+                    env!("CARGO_PKG_VERSION"),
+                    page::page_hash(page::EMBEDDED)
+                )
+            );
             serving.abort();
         });
     }
@@ -3835,6 +4153,7 @@ mod tests {
                 .iter()
                 .filter_map(|o| origin_host(o))
                 .collect(),
+            page: Page::Here,
         };
         let slot: NotifySlot = Arc::new(Mutex::new(None));
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -3880,11 +4199,12 @@ mod tests {
         let list = OriginList::with_limit(ORIGIN_LIMIT);
         let listening = Listening {
             tcp: loopback,
-            web: Some((loopback, Run::web_options(&page::EMBEDDED, &list))),
+            web: Some((loopback, Run::web_options(page::EMBEDDED, &list))),
             web_optional: false,
             core_web: None,
             core_web_optional: false,
             core_web_hosts: Vec::new(),
+            page: Page::Here,
         };
         let slot: NotifySlot = Arc::new(Mutex::new(None));
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -4038,13 +4358,23 @@ mod tests {
         assert!(plain.web_is_default());
         let (options, lines) = plain.page(&OriginList::new(), None).unwrap();
         let options = options.expect("a web listener");
-        assert_eq!(
-            options.files.len(),
-            page::EMBEDDED.len(),
-            "the page built in"
-        );
         assert_eq!(options.origin_policy, OriginPolicy::Listed);
-        assert_eq!(lines, ["page: the routing page built into this program"]);
+        if cfg!(feature = "page") {
+            assert_eq!(
+                options.files.len(),
+                page::EMBEDDED.len() + 1,
+                "the page built in, and what the engine says it serves"
+            );
+            assert_eq!(lines, ["page: the routing page built into this program"]);
+        } else {
+            // Built without a page: as with --no-page, and said so.
+            assert_eq!(plain.page_where(), Page::None);
+            assert!(options.files.is_empty());
+            assert_eq!(
+                lines,
+                ["page: none is built into this program (--page <dir> serves one): only AES70 over WebSocket on its web port, for the pages other engines serve"]
+            );
+        }
 
         let Some(Command::Run(web)) = with(&["--web", "9000"]).unwrap().command else {
             panic!("not run")
@@ -4067,6 +4397,119 @@ mod tests {
         };
         let e = missing.page(&OriginList::new(), None).expect_err("refused");
         assert!(e.starts_with("--page: cannot read "), "{e}");
+    }
+
+    #[cfg(feature = "page")]
+    #[test]
+    fn the_page_served_carries_what_the_engine_says_it_serves() {
+        let Some(Command::Run(plain)) = parse(&["run", "--interface", "192.0.2.10"])
+            .unwrap()
+            .command
+        else {
+            panic!("not run")
+        };
+        assert_eq!(plain.page_where(), Page::Here);
+        let (files, _) = plain.page_files().unwrap();
+        let files = files.unwrap();
+        assert_eq!(files.len(), page::EMBEDDED.len() + 1);
+        let v = files
+            .iter()
+            .find(|f| f.path == page::VERSION_PATH)
+            .expect("version.json");
+        let text = std::str::from_utf8(v.bytes).unwrap();
+        assert!(
+            text.starts_with(&format!(
+                "{{\"engine\":\"{}\",\"page\":\"",
+                env!("CARGO_PKG_VERSION")
+            )),
+            "{text}"
+        );
+        // Made once: an engine started again serves the same table.
+        let (again, _) = plain.page_files().unwrap();
+        assert!(std::ptr::eq(files, again.unwrap()));
+    }
+
+    #[test]
+    fn no_page_serves_the_websocket_alone_and_page_at_points_to_another_machine() {
+        let base = ["run", "--interface", "192.0.2.10"];
+        let with = |extra: &[&str]| parse(&[&base[..], extra].concat());
+        let run = |extra: &[&str]| match with(extra).unwrap().command {
+            Some(Command::Run(r)) => r,
+            _ => panic!("not run"),
+        };
+
+        let none = run(&["--no-page"]);
+        assert_eq!(none.page_where(), Page::None);
+        assert_eq!(
+            none.web_port(),
+            Some(DEFAULT_WEB_PORT),
+            "the listener stays"
+        );
+        let (options, lines) = none.page(&OriginList::new(), None).unwrap();
+        let options = options.expect("a web listener, for the WebSocket");
+        assert!(options.files.is_empty(), "no file is served");
+        assert_eq!(options.origin_policy, OriginPolicy::Listed);
+        assert_eq!(
+            lines,
+            ["page: none (--no-page): this engine serves only AES70 over WebSocket on its web port, for the pages other engines serve"]
+        );
+        assert!(none.allowed_pages().is_empty());
+
+        let at = run(&[
+            "--page-at",
+            "http://10.0.0.20:8080",
+            "--allow-page",
+            "http://10.0.0.30:8080",
+        ]);
+        assert_eq!(at.page_where(), Page::At("http://10.0.0.20:8080/".into()));
+        assert_eq!(
+            at.allowed_pages(),
+            ["http://10.0.0.30:8080", "http://10.0.0.20:8080"],
+            "the page's origin is let in, after the ones given"
+        );
+        // No pairing code is added to a page that is not here.
+        let pairing = Some(("Desk", "192.0.2.10:65000".parse().unwrap()));
+        let (options, lines) = at.page(&OriginList::new(), pairing).unwrap();
+        let files = options.expect("a web listener").files;
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, "/index.html");
+        assert!(std::str::from_utf8(files[0].bytes)
+            .unwrap()
+            .contains("href=\"http://10.0.0.20:8080/\""));
+        assert_eq!(
+            lines,
+            ["page: served by another machine, at http://10.0.0.20:8080/ (--page-at): this engine serves only AES70 over WebSocket on its web port, and lets that page in"]
+        );
+        let (_, lines) = run(&["--page-at", "http://203.0.113.9/"])
+            .page(&OriginList::new(), None)
+            .unwrap();
+        assert!(
+            lines[0].ends_with("can control this engine"),
+            "off the local network: warned: {lines:?}"
+        );
+
+        for bad in [
+            &["--no-page", "--no-web"][..],
+            &["--no-page", "--page", "somewhere"],
+            &["--page-at", "http://192.0.2.20:8080", "--no-web"],
+            &["--page-at", "http://192.0.2.20:8080", "--page", "somewhere"],
+            &["--page-at", "https://192.0.2.20/"],
+            &["--page-at", "192.0.2.20:8080"],
+        ] {
+            assert!(with(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_web_url_is_where_the_page_is() {
+        let web = Some("192.0.2.10:8080".parse().unwrap());
+        assert_eq!(web_url(web, &Page::Here), "http://192.0.2.10:8080/");
+        assert_eq!(web_url(web, &Page::None), "");
+        assert_eq!(
+            web_url(web, &Page::At("http://192.0.2.20:8080/".into())),
+            "http://192.0.2.20:8080/"
+        );
+        assert_eq!(web_url(None, &Page::Here), "");
     }
 
     #[test]
@@ -4182,6 +4625,7 @@ mod tests {
             tcp: "192.0.2.10:65000".parse().unwrap(),
             web: Some("192.0.2.10:8080".parse().unwrap()),
             core_web: None,
+            page_here: true,
         };
         let lines = describe_lines(&core, &path, bound, Some("studio"));
         assert_eq!(lines[1], "AES70: 192.0.2.10:65000");
@@ -4197,6 +4641,20 @@ mod tests {
         let lines = describe_lines(&core, &path, bound, None);
         assert!(
             lines[3].starts_with("web: http://192.0.2.10:8080/ "),
+            "{lines:?}"
+        );
+        // No page here (--no-page, --page-at): the WebSocket alone is said.
+        let bare = Bound {
+            page_here: false,
+            ..bound
+        };
+        let lines = describe_lines(&core, &path, bare, Some("studio"));
+        assert_eq!(
+            lines[3],
+            "web: AES70 over WebSocket at ws://192.0.2.10:8080/ (no routing page here)"
+        );
+        assert!(
+            !lines.iter().any(|l| l.contains("the routing page")),
             "{lines:?}"
         );
         let every = Bound {
@@ -4272,11 +4730,12 @@ mod tests {
         rt.block_on(async {
             let mut listening = Listening {
                 tcp: "127.0.0.1:0".parse().unwrap(),
-                web: Some((web, Run::web_options(&page::EMBEDDED, &OriginList::new()))),
+                web: Some((web, Run::web_options(page::EMBEDDED, &OriginList::new()))),
                 web_optional: true,
                 core_web: None,
                 core_web_optional: false,
             core_web_hosts: Vec::new(),
+            page: Page::Here,
             };
             let slot: NotifySlot = Arc::new(Mutex::new(None));
             let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -4471,7 +4930,7 @@ mod tests {
     #[test]
     fn the_page_serves_the_pairing_code_beside_its_files_unless_on_loopback() {
         let at: SocketAddr = "192.0.2.10:65000".parse().unwrap();
-        let (files, link) = with_pairing(&page::EMBEDDED, "Desk", at).expect("a code");
+        let (files, link) = with_pairing(page::EMBEDDED, "Desk", at).expect("a code");
         assert_eq!(link, "anyway://engine?v=1&name=Desk&a=192.0.2.10:65000");
         assert_eq!(files.len(), page::EMBEDDED.len() + 1);
         let svg = files
@@ -4483,9 +4942,7 @@ mod tests {
         // Made again (a new address): the old code is replaced, not served twice.
         let (again, _) = with_pairing(files, "Desk", at).unwrap();
         assert_eq!(again.len(), files.len());
-        assert!(
-            with_pairing(&page::EMBEDDED, "Desk", "127.0.0.1:65000".parse().unwrap()).is_none()
-        );
+        assert!(with_pairing(page::EMBEDDED, "Desk", "127.0.0.1:65000".parse().unwrap()).is_none());
     }
 
     #[test]

@@ -67,7 +67,7 @@ if (!CHROME === !FIREFOX) {
   console.error("name one browser to drive: CHROME (Chrome or chrome-headless-shell) or FIREFOX");
   process.exit(2);
 }
-for (const f of [BIN, join(PAGE, "index.html"), join(PAGE, "anyway_control_web_bg.wasm")]) {
+for (const f of [BIN, join(PAGE, "index.html"), join(PAGE, "anyway_control_web_bg.wasm"), join(PAGE, "anyway_control_web_rest.wasm")]) {
   if (!existsSync(f)) {
     console.error(`missing: ${f}`);
     process.exit(2);
@@ -597,6 +597,19 @@ async function main() {
     })()`),
   );
   ok(true, "the matrix shows three engines' columns and every stream's rows");
+  // The first view is drawn from the module's first load alone: its second part (the device
+  // page, the trace) is not fetched until one of those is opened (checked at the device view).
+  const fetched = () => browser.evaluate(`performance.getEntriesByType('resource').map((e) => e.name.split('/').pop().split('?')[0])`);
+  const atFirst = await fetched();
+  ok(
+    atFirst.includes("anyway_control_web_bg.wasm") && !atFirst.includes("anyway_control_web_rest.wasm"),
+    `the first view fetches the module's first part only (${atFirst.filter((n) => n.endsWith(".wasm")).join(", ")})`,
+  );
+  const says = await browser.evaluate(`fetch('version.json', { cache: 'no-store' }).then((r) => r.json())`);
+  ok(
+    atFirst.includes("version.json") && typeof says.engine === "string" && /^[0-9a-f]{16}$/.test(says.page) && (await browser.evaluate(`document.getElementById('stale').hidden`)),
+    `the page read what the engine serves (${JSON.stringify(says)}), and says nothing of it while it is the same`,
+  );
   // The header: the logo "anyway. route" drawn, its name said in words; the Corner mark as icon.
   const head = await browser.evaluate(`(() => {
     const h1 = document.querySelector('header.top h1');
@@ -991,6 +1004,8 @@ async function main() {
     browser.evaluate(`!document.getElementById('device').hidden && document.getElementById('overview').hidden && document.querySelector('#device input[data-edit="name"]')?.value === 'Engine A'`),
   );
   ok(true, "clicking an engine's name opens its device view");
+  const rests = (await fetched()).filter((n) => n === "anyway_control_web_rest.wasm").length;
+  ok(rests === 1, `the module's second part was fetched once, when a screen needed it (${rests})`);
   const facts = await browser.evaluate(`[...document.querySelectorAll('#device dl.facts dt')].map((x) => x.textContent)`);
   ok(["Version", "Address", "Uptime", "Access"].every((f) => facts.includes(f)), `the device view says its facts (${facts.join(", ")})`);
   ok(same(facts.slice(0, 4), ["Name", "Location", "Model", "Card"]), `Location is the fact after Name, Card after Model (${facts.slice(0, 4).join(", ")})`);

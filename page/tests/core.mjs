@@ -11,5 +11,7 @@ import { useCore } from "../page.mjs";
 
 const dir = resolve(process.env.PAGE ?? "tools/anyway-route-cli/page");
 export const glue = await import(pathToFileURL(join(dir, "anyway_control_web.js")).href);
-glue.initSync({ module: readFileSync(join(dir, "anyway_control_web_bg.wasm")) });
+const first = glue.initSync({ module: readFileSync(join(dir, "anyway_control_web_bg.wasm")) });
+// Both parts at once (the page loads the second on demand: rest.test.mjs).
+new WebAssembly.Instance(new WebAssembly.Module(readFileSync(join(dir, "anyway_control_web_rest.wasm"))), { first });
 useCore(glue);

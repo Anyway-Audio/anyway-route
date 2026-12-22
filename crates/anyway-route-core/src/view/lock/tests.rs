@@ -305,7 +305,15 @@ fn a_devices_own_send_on_its_own_receive_is_own_and_still_patches() {
     let own = crossing(&m, &ds, Mode::Unlocked, &row, &col_key("l", 1)).unwrap();
     assert!(own.own);
     assert_eq!(own.then, "let go to connect");
-    assert!(!crossing(&m, &ds, Mode::Unlocked, &row, &col_key("amp", 1)).unwrap().own);
+    assert!(
+        !crossing(&m, &ds, Mode::Unlocked, &row, &col_key("amp", 1))
+            .unwrap()
+            .own
+    );
     let other = row_key("Stage 1-8", &dest_of(&ds, "s"), 1);
-    assert!(!crossing(&m, &ds, Mode::Unlocked, &other, &col_key("l", 1)).unwrap().own);
+    assert!(
+        !crossing(&m, &ds, Mode::Unlocked, &other, &col_key("l", 1))
+            .unwrap()
+            .own
+    );
 }
