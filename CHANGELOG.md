@@ -36,6 +36,23 @@ listed at its end.
   replaced Booth mic 1" when the output played another channel. The made route's row and
   column are outlined for a moment.
 
+### Fixed: small faults
+
+- **`anyway.local` answers again within seconds after two parts of a network join.** Each part
+  may have an engine that holds the name; one could lose it while the other gave it up, and
+  then nobody answered for up to 5 minutes. A lost claim is now tried again after 10 s, then
+  20 s, 40 s and so on up to 5 minutes.
+- **Two engines on one computer no longer make their default sends under one name**, so a
+  subscription to one cannot take the other's. **Changed**: a new patch's default send takes the
+  engine's name when `--name` gives one, and with another `--port` than 65000 and no
+  `--name`, `<computer> (<port>)`. A patch made before keeps its send's name. Two engines given the
+  same `--name` still share one.
+- **"Resyncing" counts every jump of a new player.** One whose first count seen was already
+  at or past the old player's was taken for the same, and its jumps were undercounted; a
+  moment with no player counted the same player's old jumps again.
+- **macOS: an Anyway Card thread that hangs no longer holds the engine up.** Opening and
+  letting go of the card's sides waited for room in that thread's channel, without bound.
+  The history now says when that thread has hung for a second, and when it runs again.
 ### Changed: how the routing page is delivered (F40, docs/design/page-delivery.md)
 
 - **The page's first load is smaller, and the rest comes when it is needed.** The page's

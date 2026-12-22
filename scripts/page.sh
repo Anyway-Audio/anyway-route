@@ -38,9 +38,11 @@
 # default the one below, rustup +toolchain), source paths remapped
 # (--remap-path-prefix: the workspace to /anyway-route, the Cargo home to
 # /cargo, the standard library's sources to /rustc/<commit> whether or not
-# rust-src is installed), wasm-bindgen's name and producers sections removed, gzip -n. So
+# rust-src is installed), cargo's hashes made free of the building machine's kind
+# (scripts/page-rustc.sh), wasm-bindgen's name and producers sections removed, gzip -n. So
 # the same source gives the same files on any machine (measured: Linux
-# laptop and CI). The name.gz copies are the exception: their bytes are the
+# laptop, another Linux machine, and a build host of another kind, Alpine's musl; a Mac is to
+# be checked). The name.gz copies are the exception: their bytes are the
 # gzip program's own, and macOS's gzip and GNU gzip write different bytes for
 # the same input (a few bytes' difference in size), so --check does not compare
 # them with a fresh build's; it unpacks them. The copy checked in is whichever
@@ -260,14 +262,15 @@ done
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
 cargo_home="${CARGO_HOME:-$HOME/.cargo}"
 cargo_home="$(cd "$cargo_home" && pwd -P)"
-# Its own target directory, so that these flags never rebuild the native one.
-wasm_target="$target_dir/page-wasm"
+# Its own target directory, so that these flags never rebuild the native one; and another than
+# before scripts/page-rustc.sh, whose use cargo does not see: it would keep what is built there.
+wasm_target="$target_dir/page-module"
 # The standard library's sources, when the rust-src component is installed, are named by
 # their place on this machine; without it, as /rustc/<commit>. Named so either way.
 sysroot="$(rustc "+$toolchain" --print sysroot)"
 commit="$(rustc "+$toolchain" -vV | awk '/^commit-hash:/ { print $2 }')"
 RUSTFLAGS="--remap-path-prefix=$root=/anyway-route --remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$sysroot/lib/rustlib/src/rust=/rustc/$commit" \
-    CARGO_TARGET_DIR="$wasm_target" \
+    CARGO_TARGET_DIR="$wasm_target" RUSTC_WRAPPER="$root/scripts/page-rustc.sh" \
     cargo "+$toolchain" build -q --locked -p anyway-route-page --profile wasm-release --target wasm32-unknown-unknown
 pkg="$target_dir/anyway-route-page-pkg"
 rm -rf -- "$pkg"

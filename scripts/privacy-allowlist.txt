@@ -66,7 +66,7 @@ match studio-a.local tools/anyway-route-cli/src/nmos/tests.rs 1 -- an invented h
 match a.b-mdns.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match a.b.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match amp.local tools/anyway-route-cli/src/dnssd.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
-match anyway.local CHANGELOG.md 6 -- the name an elected engine answers to (the product's own name, no machine's)
+match anyway.local CHANGELOG.md 7 -- the name an elected engine answers to (the product's own name, no machine's)
 match anyway.local docs/getting-started/*.md 5 -- the name an elected engine answers to (the product's own name, no machine's)
 match anyway.local scripts/install.* 2 -- the name an elected engine answers to (the product's own name, no machine's)
 match s.local scripts/install.sh 1 -- printf '%s.local': the machine's own name, read at run time

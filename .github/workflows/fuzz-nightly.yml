@@ -3,8 +3,10 @@
 
 # The fuzz targets (fuzz/README.md), each run for ten minutes every night and
 # when asked. A pull request runs each for 30 s (ci.yml, the job "Fuzz patch file parser (60 s)").
-# A crash fails the run and keeps its input as an artifact for 30 days: add it
-# to fuzz/corpus/<target>/ with the fix. Memory only: nothing here touches the
+# A crash fails the run and names its target, no more: the input could crash a
+# released engine, and this log is public. Run the target on a machine of ours
+# (fuzz/README.md) to find it again, and add it to fuzz/corpus/<target>/ with
+# the fix. Memory only: nothing here touches the
 # network or the disk, and no secret is read.
 name: Fuzz, nightly
 
@@ -51,19 +53,4 @@ jobs:
         working-directory: fuzz
         run: cargo "+$NIGHTLY" fuzz build
       - name: Run each for 10 minutes
-        run: fuzz/run.sh 600
-      - name: The crashing inputs, if any
-        if: ${{ failure() }}
-        working-directory: fuzz
-        run: |
-          for f in artifacts/*/*; do
-            [ -f "$f" ] && { echo "::group::$f"; xxd "$f" | head -50; echo "::endgroup::"; }
-          done
-          true
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ failure() }}
-        with:
-          name: fuzz-crashes
-          path: fuzz/artifacts
-          if-no-files-found: ignore
-          retention-days: 30
+        run: fuzz/run.sh 600 --quiet

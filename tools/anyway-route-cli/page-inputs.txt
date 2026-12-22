@@ -1,14 +1,15 @@
 # What tools/anyway-route-cli/page was built from (written by scripts/page.sh --embed;
 # checked by cargo test, page::tests::the_embedded_page_records_what_it_was_built_from).
 toolchain 1.95
-fnv64 c7f01ca9758d630f scripts/page.sh
+fnv64 b8aa9b2fe36afe96 scripts/page.sh
+fnv64 c270c657828180a9 scripts/page-rustc.sh
 fnv64 a7f5d6ffe58fd72c tools/anyway-route-page/Cargo.toml
 fnv64 f6aadd3dd94106f5 crates/anyway-route-core/Cargo.toml
 fnv64 e6e6cb9a578b2f45 crates/anyway-route-core/src/control/host.rs
 fnv64 bff5217022b3ff4a crates/anyway-route-core/src/control/mod.rs
-fnv64 47d889c78069492b crates/anyway-route-core/src/control/tests.rs
+fnv64 94fc7595034a269b crates/anyway-route-core/src/control/tests.rs
 fnv64 40875cadeb676c2e crates/anyway-route-core/src/core.rs
-fnv64 e595bf4d689e7d10 crates/anyway-route-core/src/core/tests.rs
+fnv64 a986a94eea874ce6 crates/anyway-route-core/src/core/tests.rs
 fnv64 626d42515aaaa7c4 crates/anyway-route-core/src/dropouts.rs
 fnv64 bab2f584b7a8cdba crates/anyway-route-core/src/dropouts/tests.rs
 fnv64 5290aacbfcb01d69 crates/anyway-route-core/src/event_log.rs
@@ -27,8 +28,8 @@ fnv64 63ed35245c468925 crates/anyway-route-core/src/nmos/connection.rs
 fnv64 44b5157919db59ba crates/anyway-route-core/src/nmos/tests.rs
 fnv64 efb6a7ceaac471ec crates/anyway-route-core/src/patch.rs
 fnv64 7568f3d4eb355244 crates/anyway-route-core/src/reach.rs
-fnv64 1ccd622d00c56792 crates/anyway-route-core/src/resolve.rs
-fnv64 cc16cddd8a8785b5 crates/anyway-route-core/src/resolve/tests.rs
+fnv64 8ec74b41b9751b90 crates/anyway-route-core/src/resolve.rs
+fnv64 7c9da2da58290868 crates/anyway-route-core/src/resolve/tests.rs
 fnv64 5d8430888f230151 crates/anyway-route-core/src/send_state.rs
 fnv64 747a4b9fc8aae7c0 crates/anyway-route-core/src/send_state/tests.rs
 fnv64 65e2384182923591 crates/anyway-route-core/src/store.rs
@@ -200,17 +201,17 @@ lock zerotrie 0.2.5
 lock zerovec 0.11.9
 lock zerovec-derive 0.11.7
 lock zmij 1.0.23
-built 0e09321d3e9d4b49 anyway_control_web.js
-built e8b3ac38ad85586a anyway_control_web.js.gz
-built f6aa6b09f0046f24 anyway_control_web_bg.wasm
-built 24b939ceee5029a8 anyway_control_web_bg.wasm.gz
-built 871191ccfc9e3c4f anyway_control_web_rest.wasm
-built 7c1633c44cc79c23 anyway_control_web_rest.wasm.gz
+built 43ab2b6d84a1e61f anyway_control_web.js
+built 44036fd58cea58b1 anyway_control_web.js.gz
+built 86c2aa5f7aa1d344 anyway_control_web_bg.wasm
+built 8f91eed6c2dd7d66 anyway_control_web_bg.wasm.gz
+built ed4bc3e2739f14ef anyway_control_web_rest.wasm
+built df9b67cebc5b74cb anyway_control_web_rest.wasm.gz
 built 8f7b32c4fdf261da favicon.svg
 built ec0902f9f8614c36 favicon.svg.gz
-built 4b4589066c128f89 index.html
-built efa1ef84aa9da699 index.html.gz
+built 2043b6e74384c64b index.html
+built 0e3d661f8d05b296 index.html.gz
 built 49395694138f7ea6 page.css
 built 2e611d207c92ba87 page.css.gz
-built 7d3d257207996e9b page.mjs
-built 77451e2800cd9c08 page.mjs.gz
+built f3791acc9492d589 page.mjs
+built 359120e5388a027d page.mjs.gz
