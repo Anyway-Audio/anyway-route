@@ -11,7 +11,7 @@
 //   CHROME=<chrome or chrome-headless-shell> | FIREFOX=<firefox> \
 //   ANYWAY_ROUTE=target/debug/anyway-route \
 //   PAGE=target/page \
-//   [DEVICE=alsa:null] [SCREENSHOTS=<dir>] \
+//   [DEVICE=alsa:null] [SCREENSHOTS=<dir>] [E2E_PATIENCE=<n>] \
 //   node page/tests/e2e.mjs
 //
 // DEVICE is the output and input device the engines open (`anyway-route
@@ -110,8 +110,11 @@ async function freeDynamicPort() {
   throw new Error("no free port in 49152 to 65535");
 }
 
+// E2E_PATIENCE=<n> waits n times as long for each step: for a machine busy with other work,
+// where the engines take longer to play than the waits below allow. What is checked is the same.
+const PATIENCE = Math.max(1, Number(process.env.E2E_PATIENCE) || 1);
 async function until(what, fn, ms = 15000) {
-  const end = Date.now() + ms;
+  const end = Date.now() + ms * PATIENCE;
   let last;
   while (Date.now() < end) {
     try {
@@ -177,7 +180,10 @@ async function startEngine(label, extra = [], web = null, { sound = true } = {})
 const glue = await import(pathToFileURL(join(PAGE, "anyway_control_web.js")).href);
 // Both parts of the module at once (the page under test loads the second on demand).
 const firstPart = await glue.default({ module_or_path: readFileSync(join(PAGE, "anyway_control_web_bg.wasm")) });
-new WebAssembly.Instance(new WebAssembly.Module(readFileSync(join(PAGE, "anyway_control_web_rest.wasm"))), { first: firstPart });
+{
+  const part = new WebAssembly.Module(readFileSync(join(PAGE, "anyway_control_web_rest.wasm")));
+  new WebAssembly.Instance(part, { [WebAssembly.Module.imports(part)[0].module]: firstPart });
+}
 useCore(glue);
 
 async function checker(engine) {
@@ -281,7 +287,7 @@ async function startChrome() {
   const page = (method, params) => send(method, params, sessionId);
   const errors = [];
   listeners.push((m) => {
-    if (m.method === "Runtime.exceptionThrown") errors.push(m.params.exceptionDetails.text);
+    if (m.method === "Runtime.exceptionThrown") errors.push(`${m.params.exceptionDetails.text} ${m.params.exceptionDetails.exception?.description ?? ""}`.trim());
     if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error") {
       errors.push(m.params.args.map((a) => a.value ?? a.description).join(" "));
     }
@@ -617,7 +623,12 @@ async function main() {
   ok(parts.restStart >= parts.firstEnd, `the module's second part is fetched after the first load (${JSON.stringify(parts)})`);
   const says = await browser.evaluate(`fetch('version.json', { cache: 'no-store' }).then((r) => r.json())`);
   ok(
-    atFirst.includes("version.json") && typeof says.engine === "string" && /^[0-9a-f]{16}$/.test(says.page) && (await browser.evaluate(`document.getElementById('stale').hidden`)),
+    atFirst.includes("version.json") &&
+      typeof says.engine === "string" &&
+      /^[0-9a-f]{16}$/.test(says.page) &&
+      says.page === (await browser.evaluate(`document.querySelector('meta[name="anyway-page"]').content`)) &&
+      (await browser.evaluate(`import('./page.mjs').then((m) => m.PAGE_ID)`)) === says.page &&
+      (await browser.evaluate(`document.getElementById('stale').hidden`)),
     `the page read what the engine serves (${JSON.stringify(says)}), and says nothing of it while it is the same`,
   );
   // The header: the logo "anyway. route" drawn, its name said in words; the Corner mark as icon.

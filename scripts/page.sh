@@ -172,17 +172,24 @@ if [ "$have" != "$want" ]; then
     echo "error: $bindgen is wasm-bindgen $have; Cargo.lock has $want" >&2
     exit 1
 fi
+# Binaryen: the release scripts/binaryen.sh names, known by the SHA-256 of its tools (a cached
+# copy or one on the PATH that prints the right version may still be another build, and
+# another build gives other bytes). A directory named in BINARYEN_BIN is the builder's own
+# choice (a build from source where there is no release): taken by its version, and said.
 binaryen="${BINARYEN_BIN:-}"
 if [ -z "$binaryen" ]; then
-    if [ -x "$HOME/.cache/anyway-route-tools/binaryen-version_$binaryen_version/bin/wasm-split" ]; then
-        binaryen="$HOME/.cache/anyway-route-tools/binaryen-version_$binaryen_version/bin"
-    elif command -v wasm-split >/dev/null 2>&1; then
-        binaryen="$(dirname "$(command -v wasm-split)")"
+    for c in "$HOME/.cache/anyway-route-tools/binaryen-version_$binaryen_version/bin" "$(dirname "$(command -v wasm-split 2>/dev/null || echo /nonexistent/x)")"; do
+        if [ -x "$c/wasm-split" ] && "$root/scripts/binaryen.sh" --verify "$c" 2>/dev/null; then
+            binaryen="$c"
+            break
+        fi
+    done
+    if [ -z "$binaryen" ]; then
+        echo "error: the Binaryen $binaryen_version release (wasm-split, wasm-metadce, wasm-opt, wasm-dis) was not found, in ~/.cache/anyway-route-tools or on the PATH, with the SHA-256 scripts/binaryen.sh names (scripts/binaryen.sh fetches it; BINARYEN_BIN names the bin directory of a build of your own)" >&2
+        exit 1
     fi
-fi
-if [ -z "$binaryen" ]; then
-    echo "error: Binaryen $binaryen_version (wasm-split, wasm-metadce, wasm-opt, wasm-dis) was not found (scripts/binaryen.sh fetches it, or name its bin directory in BINARYEN_BIN)" >&2
-    exit 1
+elif ! "$root/scripts/binaryen.sh" --verify "$binaryen" 2>/dev/null; then
+    echo "note: $binaryen (BINARYEN_BIN) is not the Binaryen $binaryen_version release scripts/binaryen.sh names; its split may differ from the page checked in" >&2
 fi
 for tool in wasm-split wasm-metadce wasm-opt wasm-dis; do
     if [ ! -x "$binaryen/$tool" ]; then
@@ -262,10 +269,26 @@ if [ ! -s "$split/rest.names" ]; then
     echo "error: nothing to move out of the first load: REST_EXPORTS reach only what the rest reaches too" >&2
     exit 1
 fi
+# The build's ID: 16 hex digits of the SHA-256 of what the page is made from (its sources, the
+# glue and the module before the split). It is in the names the two parts link by, so parts of
+# two builds do not link (they share one memory, and wasm-split's names are otherwise numbers
+# that any build's parts would match); and the page carries it (PAGE_ID in page.mjs, anyway-page
+# in index.html), to know its own module and to compare itself with what the engine serves.
+sha() {
+    if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
+}
+page_id="$( (cd page && sha index.html page.css page.mjs favicon.svg) | cat - <(cd "$pkg" && sha anyway_control_web.js anyway_control_web_bg.wasm) | sha | cut -c1-16)"
+case "$page_id" in
+    *[!0-9a-f]* | "") echo "error: the page's ID could not be worked out" >&2; exit 1 ;;
+esac
+if [ "$(grep -c '^export const PAGE_ID = "";$' page/page.mjs)" != 1 ] || [ "$(grep -c '^<meta name="anyway-page" content="">$' page/index.html)" != 1 ]; then
+    echo "error: page/page.mjs must hold the line 'export const PAGE_ID = \"\";' and page/index.html the line '<meta name=\"anyway-page\" content=\"\">', once each: the build writes its ID there" >&2
+    exit 1
+fi
 # --no-placeholders: the first load imports nothing new, so wasm-bindgen's glue loads it as it
 # is. Anything wasm-split says is an error here (a name it does not know, say).
 if ! "$binaryen/wasm-split" "$whole" --split-funcs="@$split/rest.names" --no-placeholders \
-    --export-prefix=__rest_ --import-namespace=first \
+    --export-prefix="__rest_${page_id}_" --import-namespace="first-$page_id" \
     -o1 "$split/first.wasm" -o2 "$split/rest.wasm" >"$split/said.txt" 2>&1 || [ -s "$split/said.txt" ]; then
     cat "$split/said.txt" >&2
     echo "error: wasm-split did not split the module cleanly" >&2
@@ -274,7 +297,9 @@ fi
 
 mkdir -p -- "$out"
 for n in "${NAMES[@]}"; do rm -f -- "$out/$n" "$out/$n.gz"; done
-cp -- page/index.html page/page.css page/page.mjs page/favicon.svg "$out/"
+cp -- page/page.css page/favicon.svg "$out/"
+sed "s/^export const PAGE_ID = \"\";\$/export const PAGE_ID = \"$page_id\";/" page/page.mjs >"$out/page.mjs"
+sed "s/^<meta name=\"anyway-page\" content=\"\">\$/<meta name=\"anyway-page\" content=\"$page_id\">/" page/index.html >"$out/index.html"
 cp -- "$split/first.wasm" "$out/anyway_control_web_bg.wasm"
 cp -- "$split/rest.wasm" "$out/anyway_control_web_rest.wasm"
 # The glue is generated from anyway-control-web (AGPL-3.0-or-later), which wasm-bindgen
@@ -298,5 +323,5 @@ if [ "$mode" = embed ]; then
         page::tests::the_embedded_page_records_what_it_was_built_from >/dev/null
     echo "recorded in tools/anyway-route-cli/page-inputs.txt"
 fi
-echo "page built in $out (wasm-bindgen $have, Binaryen $binaryen_version); serve it with"
+echo "page $page_id built in $out (wasm-bindgen $have, Binaryen $binaryen_version); serve it with"
 echo "  anyway-route run --interface <address> --web <port> --page $out"

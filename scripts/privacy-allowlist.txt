@@ -91,6 +91,8 @@ match name.local tools/anyway-route-cli/src/main.rs 2 -- an invented host name, 
 match observer.local tools/anyway-route-cli/src/claim.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match rebound-mdns.local tools/anyway-route-cli/src/dnssd.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match rebound.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match desk.local tools/anyway-route-cli/src/page.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
+match desk-2.local tools/anyway-route-cli/src/page.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match self-mdns.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match studio-mdns-.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match studio-mdns-12.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests

@@ -120,24 +120,25 @@ the page shows, so they stay.
 | | Raw | gzip -9 |
 |---|---:|---:|
 | Before: one module | 1,056,117 | 346,522 |
-| First load (`anyway_control_web_bg.wasm`) | 986,736 | 324,368 |
-| On demand (`anyway_control_web_rest.wasm`) | 77,532 | 27,468 |
-| Both | 1,064,268 | 351,836 |
+| First load (`anyway_control_web_bg.wasm`) | 990,544 | 324,170 |
+| On demand (`anyway_control_web_rest.wasm`) | 85,182 | 27,579 |
+| Both | 1,075,726 | 351,749 |
 
-The split costs 5,314 bytes in all (the exports and imports between the parts) and frees 22,154
-in the first load.
+The split costs 5,227 bytes in all (the exports and imports between the parts, named by the
+build: see "One build" below) and frees 22,352 in the first load.
 
 ### Budgets (`scripts/page.sh --check`, run by CI)
 
-- **First load: 350,000 bytes** gzip -9, `wasm_gzip_max`, unchanged. Headroom is now 25,632.
+- **First load: 350,000 bytes** gzip -9, `wasm_gzip_max`, unchanged. Headroom is now 25,830.
 - **Both parts: 400,000 bytes** gzip -9, `wasm_total_gzip_max`, new. Without it a split would
-  hide growth: code could pile up in the part loaded later. Both now weigh 351,836.
+  hide growth: code could pile up in the part loaded later. Both now weigh 351,749.
 
 ### When the second part loads, and what can go wrong
 
 The page loads it the first time a trace or an engine's device page is opened (`needRest` in
 `page.mjs`), or 3 s after the first load (`REST_AFTER_MS`), whichever comes first; once. The
-view says "Loading" until it is there, then draws.
+view (the device page, or the trace's panel or sheet) says "Loading" until it is there, then
+draws.
 
 Why not only when a screen is opened: a page outlives the engine that served it. It goes on
 showing and routing the other engines over their own WebSockets, and with the serving engine
@@ -147,7 +148,39 @@ serving engine went away under load.) So the second part is out of the first loa
 what the budget and the first paint are about, but it follows within seconds. The cost is that
 each open still fetches both parts, until the ETag below makes the second fetch a 304. A load that fails is
 said ("This view could not be loaded (HTTP 503). Trying again.") and tried again no sooner than
-5 s later.
+5 s later. The load the page starts by itself is tried again by itself: 5 s after it failed,
+then 10, 20, 40 and every 60 s (`preloadRest`), so a page whose fetch failed once still has
+every screen before its host goes. A fetch that has not ended in 20 s (`REST_FETCH_MS`) has
+failed.
+
+### One build
+
+The two parts share one memory and one function table, so a second part linked to the first of
+another build would run on data laid out otherwise: wrong text at best. That can be asked for:
+the engine is updated between the page's load and the fetch of the second part (3 s, or longer
+after a fetch that failed). And `wasm-split` names what the parts exchange by number, which
+any two builds' parts would match.
+
+So each build has an ID: 16 hex digits of the SHA-256 of what the page is made from (its
+sources, the glue, the module before the split), worked out by `scripts/page.sh`. It is in:
+
+- the names the first part exports to the second (`__rest_<id>_…`) and the name the second
+  imports them under (`first-<id>`), so parts of two builds do not link (a
+  `WebAssembly.LinkError`, before any of the second part has run);
+- `page.mjs` (`PAGE_ID`; empty in the source) and `index.html` (`<meta name="anyway-page">`).
+
+The page checks before it links (`pairFault`): the first part it loaded must export this
+build's names, or nothing is started; the second part, compiled, must import only from this
+build's first, or it is not instantiated. Either way the page says "This page's files are from
+two versions of the engine. Reload the page.", above its tabs with the Reload button and in the
+view asked for, and does not try again. `page/tests/rest.test.mjs` makes a second part of
+another build (the same bytes under another ID) and checks the refusal, that it does not link
+even when given the name it asks for, and that the first part works on afterwards.
+
+Not covered: the glue (`anyway_control_web.js`) of one build with the module of another, which
+is as any wasm-bindgen page; the ID check above catches it only when `page.mjs` or the first
+part differ too. All files are revalidated at each load (`no-cache`), so the window is the
+moments of one page load.
 
 Calling one of the six exports before the second part is instantiated traps (a
 `WebAssembly.RuntimeError`), and the module goes on working afterwards. Each call site asks
@@ -157,7 +190,8 @@ Calling one of the six exports before the second part is instantiated traps (a
   differ; it draws the first view with only the first part loaded, checks that the six trap,
   then loads the rest and checks that they answer.
 - `page/tests/e2e.mjs` (Chrome and Firefox) checks that the second part is fetched after the
-  first load has ended, and once.
+  first load has ended, and once, and that the page, its `index.html` and `/version.json` name
+  one build.
 - `scripts/page.sh` fails if an export named in `REST_EXPORTS` does not exist, if nothing would
   be moved, or if `wasm-split` says anything at all.
 
@@ -166,9 +200,15 @@ Node's tests instantiate both parts at once (`page/tests/core.mjs`).
 ### The build tool
 
 Binaryen is Apache-2.0 and is run as a tool; none of it is in the page. `scripts/binaryen.sh`
-fetches release `version_133` for Linux (x86_64, aarch64) or macOS (arm64, x86_64) and checks
-its SHA-256 before unpacking; `page.sh` refuses any other version, since another version may
-give other bytes. Built twice on one machine the two parts are byte for byte the same. That the
+fetches release `version_133` for Linux (x86_64, aarch64) or macOS (arm64, x86_64), checks
+the archive's SHA-256, unpacks it under a temporary name and moves it into place whole.
+`page.sh` takes a copy (the cached one, or one on the PATH) only when each tool in it has the
+release's SHA-256 (`scripts/binaryen.sh --verify`): a copy that prints the right version may
+still be another build, and another build may give other bytes. `BINARYEN_BIN` names a build
+of one's own, taken by its version and said. If the release is ever gone from GitHub: building
+the engine needs none of this (the page built is checked in); to build the page, build Binaryen
+from its source at the tag `version_133`, name it in `BINARYEN_BIN`, and compare with
+`scripts/page.sh --check`. Built twice on one machine the two parts are byte for byte the same. That the
 macOS build of Binaryen gives the same bytes as the Linux one is **not verified**; CI (Linux)
 is the reference.
 
@@ -181,7 +221,7 @@ bulk memory.
 
 | | Before | Now |
 |---|---|---|
-| Page bytes built into the program | 1,808,415 (each file plain and gzipped) | 447,680 (gzipped; `index.html` plain too) |
+| Page bytes built into the program | 1,808,415 (each file plain and gzipped) | 449,401 (gzipped; `index.html` plain too) |
 | Built without a page | not possible | `--no-default-features` (the feature `page`) |
 | Engine with the WebSocket and no page | not possible | `--no-page` |
 | Engine whose page is elsewhere | not possible | `--page-at <url>` |
@@ -202,14 +242,19 @@ of the engines it finds by DNS-SD, and `--allow-page` origins.
 one small page that goes there (a link and a refresh, no script), the WebURL is that address,
 and that page's origin may open the WebSocket (as `--allow-page` would, for this run). The
 address must be `http://host[:port]` with a path of plain characters. An address off the local
-network is warned of at start, as `--allow-page` warns.
+network is warned of at start, as `--allow-page` warns. The engine's own address (its web
+port at the address it serves, at `localhost` when that is loopback, or at the computer's
+name) is refused at start: the page there would be the one that sends the browser there.
 
-**`/version.json`** is `{"engine": "<version>", "page": "<hash>"}`: the program's version and
-a hash (FNV-1a, 64 bits) of the page's files as served, the built-in page's or a `--page`
-folder's. The page reads it when it loads and again each time the engine that served it comes
-back after being away. If the page hash differs then, the page says so above its tabs, with a
-Reload button: "The engine serving this page is now 0.1.0-beta.4 (this page is from
-0.1.0-beta.3). Reload the page." Nothing is reloaded by itself: a change under way is the
+**`/version.json`** is `{"engine": "<version>", "page": "<id>"}`: the program's version and
+the ID of the page it serves, the built-in page's or a `--page` folder's: the build's ID above,
+read from `index.html` (for a page that carries none, a hash of its files, FNV-1a, 64 bits).
+The page reads it when it loads and again each time the engine that served it comes back after
+being away, and compares it with its own ID (`PAGE_ID`), not with what it was told first: a
+page loaded while the engine was being updated is said at once. If they differ, the page says
+so above its tabs, with a Reload button: "The engine serving this page is now 0.1.0-beta.4
+(this page is from 0.1.0-beta.3). Reload the page." (without the versions when the page never
+saw its own engine's). Nothing is reloaded by itself: a change under way is the
 person's to finish. A host that serves no such file (an older engine, a static host) is not
 checked. The check is of the page against the engine that serves it; a page driving an older
 engine elsewhere is BACKLOG F43.
@@ -226,7 +271,7 @@ release. Until then every open fetches the first load again.
 - **Long caching** (`Cache-Control: immutable` under names that carry a hash) would save the
   304 round trips as well. It needs the names in `index.html` and in the glue rewritten at
   build, and the listener to send another `Cache-Control` for those paths.
-- **`page.mjs`** (64,625 bytes gzipped) is in the first load and has no budget. Its device
+- **`page.mjs`** (66,359 bytes gzipped) is in the first load and has no budget. Its device
   page and trace drawing can move to a module imported on demand.
 - **Allowed origins that are kept** across restarts (the constrained-devices review, 6.2 item
   13): `--page-at` and `--allow-page` are for one run, so a small engine's service file names

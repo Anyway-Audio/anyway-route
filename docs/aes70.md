@@ -47,7 +47,7 @@ Who may connect:
   (anyway-control-net's stateless local-network Origin rule, `OriginPolicy::LocalNetwork`). It
   keeps no list: an `https` origin and `Origin: null` are refused, and so is a page whose host
   is not of the local network (a web site's), unless it is the host of an `--allow-page`
-  origin (below), which this listener lets in too, on any port;
+  origin or of the `--page-at` address (below), which this listener lets in too, on any port;
 - **on the page's listener**, the WebSocket is opened only by pages on a list
   (anyway-control-net's `OriginPolicy::Listed`, on an `OriginList` of at most 256): the
   engine's own page (its origin is the request's `Host`), and the origins below. The list is
@@ -71,7 +71,11 @@ Who may connect:
   well-formed `http://host[:port]`, nothing else checked, since the operator chose it) is
   listed too, after this engine's own, and stays whatever DNS-SD finds. Each is said at
   start, in the history (`web: also letting in pages from <origin> (--allow-page)`), with a
-  warning when its host is not of the local network by the Host rule above. Any other page
+  warning when its host is not of the local network by the Host rule above. The origin of
+  `--page-at <url>` (the machine that serves this engine's routing page, when the engine
+  serves none itself) is listed as one more `--allow-page` origin, said in the start line of
+  the page (`page: served by another machine, at <url> (--page-at)`) with the same warning;
+  the engine's own address is refused there. Any other page
   is refused (403). A program (no `Origin`) is let in, as over TCP;
 - **how far that holds:** the core listener lets in any page of the local network, as the
   device core asks of every device: what it keeps out is a page from off the network (a web

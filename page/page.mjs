@@ -1766,6 +1766,47 @@ export const REST_AFTER_MS = 3000;
 /** A load of the rest that failed is tried again no sooner than this (each draw asks). */
 export const REST_RETRY_MS = 5000;
 
+/** The longest the page waits between its own tries (preloadRest: twice as long each time). */
+export const REST_RETRY_MAX_MS = 60000;
+
+/** A fetch of the rest that has not ended by then has failed. */
+export const REST_FETCH_MS = 20000;
+
+/**
+ * The ID of the build this file is of: 16 hex digits that scripts/page.sh works out from the
+ * page's sources and its module before the split, and writes here, in index.html
+ * (`<meta name="anyway-page">`), in the names the module's first part exports to the second
+ * (`__rest_<id>_…`) and in the name the second imports them under (`first-<id>`). So the parts
+ * of two builds do not link, the page knows which build it is (pairFault), and it compares
+ * itself, not what it was first told, with what the engine serves (/version.json). Empty in
+ * the source (page/page.mjs, which node's tests load): nothing is checked then.
+ */
+export const PAGE_ID = "";
+
+/** What the page says when its files are not of one build. Nothing is tried again. */
+export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
+
+/**
+ * Why the module's parts are not this page's, or "" when they are: `firstExports`, the names
+ * the first part exports; `restImports`, what the second part imports
+ * (`WebAssembly.Module.imports`; none while it is not fetched yet). The parts share one memory,
+ * so the second is never instantiated against a first of another build.
+ */
+export function pairFault(pageId, firstExports, restImports = []) {
+  if (pageId === "") return "";
+  const prefix = `__rest_${pageId}_`;
+  if (!firstExports.some((n) => n.startsWith(prefix))) return "the module's first part is of another build than the page";
+  if (restImports.some((i) => i.module !== `first-${pageId}` || (i.name.startsWith("__rest_") && !i.name.startsWith(prefix)))) return "the module's second part is of another build than the first";
+  return "";
+}
+
+/** The error a loader of the rest throws when the parts are of two builds (pairFault). */
+export function stalePage(why = "") {
+  const e = new Error(why || PARTS_NOTE);
+  e.name = "StalePage";
+  return e;
+}
+
 const rest = { state: "ready", error: "", load: null, now: () => Date.now(), retryAt: 0, waiting: [] };
 
 /**
@@ -1783,7 +1824,10 @@ export function useCore(glue, loadRest = null, now = () => Date.now()) {
   rest.waiting = [];
 }
 
-/** The second part's state (`idle`, `loading`, `ready`, `failed`) and, failed, why. */
+/**
+ * The second part's state (`idle`, `loading`, `ready`, `failed`, or `stale`: of another build
+ * than the first, which no retry mends) and, failed or stale, why.
+ */
 export function restState() {
   return { state: rest.state, error: rest.error };
 }
@@ -1791,19 +1835,21 @@ export function restState() {
 /**
  * Whether the module's second part is loaded. When it is not, its load is started (once; again
  * after one that failed, `REST_RETRY_MS` later) and `then` is called when that load ends, loaded
- * or not: the caller draws again and asks again.
+ * or not: the caller draws again and asks again. A second part of another build (`stale`) is
+ * never asked for again: the page is to be reloaded.
  */
 export function needRest(then = null) {
   if (rest.state === "ready") return true;
+  if (rest.state === "stale") return false;
   if (rest.state === "failed" && rest.now() < rest.retryAt) return false;
   if (then) rest.waiting.push(then);
   if (rest.state === "loading") return false;
   rest.state = "loading";
   const load = rest.load;
-  const ended = (error) => {
+  const ended = (error, stale = false) => {
     // A core set anew (useCore) while this one loaded is not this load's to end.
     if (rest.load !== load) return;
-    rest.state = error === null ? "ready" : "failed";
+    rest.state = error === null ? "ready" : stale ? "stale" : "failed";
     rest.error = error ?? "";
     rest.retryAt = rest.now() + REST_RETRY_MS;
     for (const f of rest.waiting.splice(0)) f();
@@ -1812,21 +1858,54 @@ export function needRest(then = null) {
     .then(() => load())
     .then(
       () => ended(null),
-      (e) => ended(String((e && e.message) || e).slice(0, 120)),
+      // Parts that do not link are of two builds as well (their names carry the build's ID).
+      (e) => ended(String((e && e.message) || e).slice(0, 120), Boolean(e) && (e.name === "StalePage" || e instanceof WebAssembly.LinkError)),
     );
   return false;
 }
 
 /**
+ * Loads the rest unasked, and after a load that failed tries again by itself: `wait` later,
+ * then twice as long each time, up to `REST_RETRY_MAX_MS`. `later(f, ms)` is the timer
+ * (setTimeout); `then` is called at the end of each try. Nothing more once it is loaded, or
+ * of another build.
+ */
+export function preloadRest(later = (f, ms) => setTimeout(f, ms), then = null, wait = REST_RETRY_MS) {
+  const ended = () => {
+    if (then) then();
+    if (rest.state === "failed") later(() => preloadRest(later, then, Math.min(wait * 2, REST_RETRY_MAX_MS)), wait);
+  };
+  if (needRest(ended)) return;
+  // A load that failed a moment ago is not tried again yet (needRest): asked when it may be.
+  if (rest.state === "failed" && !rest.waiting.includes(ended)) later(() => preloadRest(later, then, wait), Math.max(1, rest.retryAt - rest.now()));
+}
+
+/**
+ * What a screen of the rest shows in its place while it is not loaded ("" when it is): `what`
+ * is "trace" or "view".
+ */
+export function restWords(what) {
+  if (rest.state === "ready") return "";
+  if (rest.state === "stale") return PARTS_NOTE;
+  if (rest.state === "failed") return `${what === "trace" ? "The trace" : "This view"} could not be loaded (${rest.error}). Trying again.`;
+  return "Loading";
+}
+
+/** The trace's view while the rest is not loaded: `words` (restWords) and nothing else. */
+export function waitingTrace(words) {
+  return { what: words, sub: "", sections: [], tools: [], note: "", rows: [], cols: [] };
+}
+
+/**
  * What the page says when the engine that served it now serves another page (it was updated
  * and started again under an open tab): "" when it serves the same one, or when either answer
- * is missing (`was`, what /version.json said when the page loaded; `now`, what it says since).
- * Each is `{engine, page}`: the engine's version and a hash of the page's files.
+ * is missing (`was`, the page open: its own ID (PAGE_ID) and the engine's version when it
+ * loaded, "" if not known; `now`, what /version.json says). Each is `{engine, page}`.
  */
 export function staleNote(was, now) {
   const ok = (v) => v && typeof v.page === "string" && v.page !== "" && typeof v.engine === "string";
   if (!ok(was) || !ok(now) || was.page === now.page) return "";
-  if (was.engine !== now.engine) return `The engine serving this page is now ${now.engine} (this page is from ${was.engine}). Reload the page.`;
+  if (was.engine !== "" && was.engine !== now.engine) return `The engine serving this page is now ${now.engine} (this page is from ${was.engine}). Reload the page.`;
   return "The engine serves a newer copy of this page. Reload the page.";
 }
 
@@ -3913,8 +3992,8 @@ function start() {
     let tv = null;
     // The trace is in the module's second part: loaded when a trace is first opened, drawn then.
     if (traced !== null && view && view.core && !needRest(queueDraw)) {
-      const r = restState();
-      if (r.state === "failed") say(`The trace could not be loaded (${r.error}). Trying again.`);
+      // Said where the trace will be: "Loading", or why it is not.
+      tv = waitingTrace(restWords("trace"));
     } else if (traced !== null && view && view.core) {
       try {
         const r = JSON.parse(view.core.traceView(JSON.stringify(traced), JSON.stringify({ phone: screen === "phone" })));
@@ -4915,8 +4994,7 @@ function start() {
     let parts;
     if (route.kind === "engine" && !needRest(queueDraw)) {
       // The device page is in the module's second part: loaded when one is first opened.
-      const r = restState();
-      parts = [block("Device", el("p", "empty", r.state === "failed" ? `This view could not be loaded (${r.error}). Trying again.` : "Loading"))];
+      parts = [block("Device", el("p", "empty", restWords("view")))];
     } else if (route.kind === "engine") {
       const d = JSON.parse(v.core.devicePage(route.id));
       parts = d && d.id ? engineView(d) : [block("Device", el("p", "empty", "Not found"))];
@@ -5689,28 +5767,37 @@ function start() {
     ui.link.dataset.state = link.state;
     // The engine came back (started again, updated perhaps): does it still serve this page?
     const live = link.state === "live";
+    if (restState().state === "stale") partsStale();
     if (live && !homeWasLive) checkServed();
     homeWasLive = live;
     text(ui.linkText, LINK_WORDS[link.state] ?? "Connecting");
     ui.link.title = link.state === "live" ? `Connected to ${engineName(servedBy)}` : "";
   }
 
-  // What the engine says it serves (/version.json: its version and a hash of the page's
-  // files): read when the page loads, and again each time the engine that served it comes back.
-  // A page that differs by then is said, with a button (staleNote). An engine or a host that
-  // serves no such file is not checked.
+  // What the engine says it serves (/version.json: its version and the ID of its page): read
+  // when the page loads, and again each time the engine that served it comes back. A page
+  // whose own ID (PAGE_ID) is another is said, with a button (staleNote), at the first answer
+  // already: a page loaded while the engine was being updated may be the old one. A page with
+  // no ID (not built by scripts/page.sh) goes by the first answer instead. An engine or a host
+  // that serves no such file is not checked.
   let served = null;
   let homeWasLive = false;
+  let partsAreStale = false;
+  /** The page's files are of two builds (PARTS_NOTE): said until the page is reloaded. */
+  function partsStale() {
+    if (partsAreStale) return;
+    partsAreStale = true;
+    ui.stale.hidden = false;
+    text(ui.staleText, PARTS_NOTE);
+  }
   function checkServed() {
     fetch("version.json", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((now) => {
-        if (!now) return;
-        if (!served) {
-          served = now;
-          return;
-        }
-        const note = staleNote(served, now);
+        if (!now || partsAreStale) return;
+        const own = PAGE_ID !== "";
+        if (!served && (!own || now.page === PAGE_ID)) served = now;
+        const note = staleNote(own ? { engine: served ? served.engine : "", page: PAGE_ID } : served, now);
         ui.stale.hidden = note === "";
         text(ui.staleText, note);
       })
@@ -5732,14 +5819,26 @@ function start() {
   import("./anyway_control_web.js")
     .then(async (glue) => {
       const first = await glue.default();
+      // This file and the module it loaded are of one build, or nothing is started.
+      if (pairFault(PAGE_ID, Object.keys(first)) !== "") {
+        partsStale();
+        ui.link.dataset.state = "closed";
+        text(ui.linkText, "Closed");
+        say(PARTS_NOTE);
+        return;
+      }
       // The module's second part, instantiated against the first's exports when a screen that
-      // needs it is first opened (needRest).
+      // needs it is first opened (needRest), and only when it is of the same build: checked
+      // before it is linked, and its imports are named by the build besides.
       useCore(glue, async () => {
-        const r = await fetch("anyway_control_web_rest.wasm");
+        const r = await fetch("anyway_control_web_rest.wasm", { signal: AbortSignal.timeout(REST_FETCH_MS) });
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        await WebAssembly.instantiateStreaming(r, { first });
+        const part = await WebAssembly.compileStreaming(r);
+        const fault = pairFault(PAGE_ID, Object.keys(first), WebAssembly.Module.imports(part));
+        if (fault !== "") throw stalePage(fault);
+        await WebAssembly.instantiate(part, { [`first-${PAGE_ID}`]: first });
       });
-      setTimeout(() => needRest(), REST_AFTER_MS);
+      setTimeout(() => preloadRest(undefined, queueDraw), REST_AFTER_MS);
       mode = readLock(kept(lockKey(screen)), screen);
       applyMode();
       const named = extraEngines(location.search);

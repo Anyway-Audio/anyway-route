@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::ExitCode;
@@ -284,7 +284,8 @@ struct Run {
     no_page: bool,
     /// The routing page is served by another machine, at this address (`http://host[:port]/`):
     /// this engine serves none (as with --no-page), answers its own address with a link
-    /// there, and lets that page open its WebSocket. Not saved: only for this run
+    /// there, and lets that page open its WebSocket. Not this engine's own address. Not saved:
+    /// only for this run
     #[arg(long, value_name = "URL", value_parser = page_at_arg, conflicts_with_all = ["no_web", "page"])]
     page_at: Option<String>,
     /// Also let this page's origin (`http://host[:port]`) open the WebSocket, as an engine's
@@ -1587,6 +1588,32 @@ fn page_url(web: Option<SocketAddr>) -> String {
         .unwrap_or_default()
 }
 
+/// The addresses the web listener bound on `address` answers on: that one, or with
+/// `--interface 0.0.0.0` every one of the machine's, and loopback.
+fn web_addresses(address: Ipv4Addr) -> Vec<IpAddr> {
+    if !address.is_unspecified() {
+        return vec![IpAddr::V4(address)];
+    }
+    [IpAddr::V4(Ipv4Addr::LOCALHOST)]
+        .into_iter()
+        .chain(
+            anyway_stream::net::interfaces()
+                .into_iter()
+                .map(|(_, a)| IpAddr::V4(a)),
+        )
+        .collect()
+}
+
+/// Why `--page-at <url>` is refused when it names this engine's own web listener
+/// ([`page::page_at_is_here`]): the page there would be the one that sends the browser there.
+fn page_at_here(url: &str) -> String {
+    format!(
+        "--page-at {url} is this engine's own address: the page there would only send the \
+         browser to itself, for ever. Name the machine that serves the page, or leave \
+         --page-at out (this engine then serves its own; --no-page serves none)"
+    )
+}
+
 /// The extension's WebURL: where this engine's page is. Its own address as bound
 /// ([`page_url`]) when it serves the page; the address given when another machine does
 /// (`--page-at`); empty when it has none (`--no-page`).
@@ -2448,6 +2475,16 @@ fn session(
     ));
     let origin_list = OriginList::with_limit(ORIGIN_LIMIT);
     let engine_name = lock(&core).patch().name.clone();
+    if let (Page::At(url), Some(port)) = (run.page_where(), run.web_port()) {
+        if page::page_at_is_here(
+            &url,
+            port,
+            &web_addresses(address),
+            &host_name().iter().map(String::as_str).collect::<Vec<_>>(),
+        ) {
+            return Err(page_at_here(&url));
+        }
+    }
     let (web, page_lines) = run.page(
         &origin_list,
         Some((&engine_name, SocketAddr::from((address, run.port)))),
@@ -4061,7 +4098,7 @@ mod tests {
                 format!(
                     "{{\"engine\":\"{}\",\"page\":\"{}\"}}\n",
                     env!("CARGO_PKG_VERSION"),
-                    page::page_hash(page::EMBEDDED)
+                    page::page_id(page::EMBEDDED).expect("the build's ID")
                 )
             );
             serving.abort();

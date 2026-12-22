@@ -107,13 +107,27 @@ pub fn page_hash(files: &[File]) -> String {
     format!("{h:016x}")
 }
 
+/// The ID the page's build gave it (scripts/page.sh: 16 hex digits, in `/index.html` as
+/// `<meta name="anyway-page" content="…">`, and in page.mjs and both parts of its module, which
+/// is how the page knows itself). None for a page that carries none (not built by page.sh).
+pub fn page_id(files: &[File]) -> Option<String> {
+    const BEFORE: &str = "<meta name=\"anyway-page\" content=\"";
+    let index = files.iter().find(|f| f.path == "/index.html" && !f.gzip)?;
+    let html = std::str::from_utf8(index.bytes).ok()?;
+    let rest = &html[html.find(BEFORE)? + BEFORE.len()..];
+    let id = &rest[..rest.find('"')?];
+    let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    (id.len() == 16 && id.bytes().all(hex)).then(|| id.to_string())
+}
+
 /// `files` with [`VERSION_PATH`] added (in place of one the page brought): `{"engine": this
-/// program's version, "page": the files' hash}`. Kept for the program's life: made once.
+/// program's version, "page": the page's own ID}` ([`page_id`]; for a page that carries none,
+/// the files' hash, [`page_hash`]). Kept for the program's life: made once.
 pub fn with_version(files: &'static [File]) -> &'static [File] {
     let text = format!(
         "{{\"engine\":\"{}\",\"page\":\"{}\"}}\n",
         env!("CARGO_PKG_VERSION"),
-        page_hash(files)
+        page_id(files).unwrap_or_else(|| page_hash(files))
     );
     let text: &'static str = Box::leak(text.into_boxed_str());
     let mut all: Vec<File> = files
@@ -168,6 +182,43 @@ pub fn page_at(text: &str) -> Result<(String, String), String> {
         ));
     }
     Ok((format!("{origin}{path}"), origin))
+}
+
+/// Whether the address given to `--page-at` (`url`, as [`page_at`] took it) is this engine's
+/// own web listener: the port it listens on (`port`), at one of the addresses it answers on
+/// (`own`), `localhost` when one of those is loopback, or one of the computer's names (`names`,
+/// with or without `.local`). The page at that address would be the pointer to it.
+pub fn page_at_is_here(url: &str, port: u16, own: &[std::net::IpAddr], names: &[&str]) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = &rest[..rest.find(['/', '?']).unwrap_or(rest.len())];
+    let (host, its_port) = match authority.strip_prefix('[') {
+        Some(v6) => match v6.split_once(']') {
+            Some((host, after)) => (host, after.strip_prefix(':')),
+            None => return false,
+        },
+        None => match authority.rsplit_once(':') {
+            Some((host, p)) => (host, Some(p)),
+            None => (authority, None),
+        },
+    };
+    let its_port = match its_port {
+        Some(p) => p.parse::<u16>().ok(),
+        None => Some(80),
+    };
+    if its_port != Some(port) {
+        return false;
+    }
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    match host.parse::<std::net::IpAddr>() {
+        Ok(a) => own.contains(&a),
+        Err(_) if host == "localhost" => own.iter().any(std::net::IpAddr::is_loopback),
+        Err(_) => names.iter().any(|n| {
+            let n = n.trim().trim_end_matches('.').to_ascii_lowercase();
+            !n.is_empty() && (host == n || host.strip_suffix(".local") == Some(n.as_str()))
+        }),
+    }
 }
 
 /// The page as read: its files, and what was left out, for the start lines.
@@ -563,9 +614,29 @@ version = "9.0.0"
 
     #[test]
     fn the_page_built_is_built_from_this_source() {
-        // The page's own files, byte for byte; the WebAssembly module, its glue and the gzipped
-        // copies built into the program are checked by scripts/page.sh --check, which builds
-        // them (CI).
+        // The page's own files, byte for byte but for the build's ID, which scripts/page.sh
+        // writes into the two lines kept empty for it; the WebAssembly module, its glue and
+        // the gzipped copies built into the program are checked by scripts/page.sh --check,
+        // which builds them (CI).
+        let id = page_id(&[File::new(
+            "/index.html",
+            "text/html; charset=utf-8",
+            include_bytes!("../page/index.html"),
+        )])
+        .expect("the page built has its build's ID");
+        let with_id = |source: &[u8]| {
+            std::str::from_utf8(source)
+                .unwrap()
+                .replace(
+                    "\n<meta name=\"anyway-page\" content=\"\">\n",
+                    &format!("\n<meta name=\"anyway-page\" content=\"{id}\">\n"),
+                )
+                .replace(
+                    "\nexport const PAGE_ID = \"\";\n",
+                    &format!("\nexport const PAGE_ID = \"{id}\";\n"),
+                )
+                .into_bytes()
+        };
         for (path, built, source) in [
             (
                 "index.html",
@@ -589,7 +660,11 @@ version = "9.0.0"
             ),
         ] {
             assert!(
-                built == source,
+                built != source || !matches!(path, "index.html" | "page.mjs"),
+                "{path} carries no build ID: run scripts/page.sh --embed"
+            );
+            assert!(
+                built == with_id(source),
                 "{path} differs from page/: run scripts/page.sh --embed"
             );
         }
@@ -677,6 +752,98 @@ version = "9.0.0"
         let again = with_version(served);
         assert_eq!(again.len(), 3);
         assert_eq!(page_hash(again), hash);
+    }
+
+    #[test]
+    fn the_version_file_names_the_page_by_the_id_its_build_gave_it() {
+        static BUILT: [File; 2] = [
+            File::new(
+                "/index.html",
+                "text/html; charset=utf-8",
+                b"<head>\n<meta name=\"anyway-page\" content=\"0123456789abcdef\">\n</head>",
+            ),
+            File::gzip("/page.mjs", "text/javascript; charset=utf-8", b"one"),
+        ];
+        assert_eq!(page_id(&BUILT).as_deref(), Some("0123456789abcdef"));
+        let v = with_version(&BUILT);
+        let v = v.iter().find(|f| f.path == VERSION_PATH).unwrap();
+        assert_eq!(
+            std::str::from_utf8(v.bytes).unwrap(),
+            format!(
+                "{{\"engine\":\"{}\",\"page\":\"0123456789abcdef\"}}\n",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
+        // No ID (the source's empty one, a page made by hand), or not one: the files' hash.
+        for html in [
+            &b"<meta name=\"anyway-page\" content=\"\">"[..],
+            b"<meta name=\"anyway-page\" content=\"0123456789ABCDEF\">",
+            b"<meta name=\"anyway-page\" content=\"0123456789abcdef0\">",
+            b"<meta name=\"anyway-page\" content=\"0123",
+            b"<p>a</p>",
+        ] {
+            let files = [File::new("/index.html", "text/html; charset=utf-8", html)];
+            assert_eq!(page_id(&files), None, "{:?}", std::str::from_utf8(html));
+        }
+        // The gzipped copy is not read for it.
+        let gz = [File::gzip(
+            "/index.html",
+            "text/html; charset=utf-8",
+            BUILT[0].bytes,
+        )];
+        assert_eq!(page_id(&gz), None);
+    }
+
+    #[test]
+    #[cfg(feature = "page")]
+    fn the_page_built_in_carries_one_id_in_its_page_and_its_record() {
+        let id = page_id(EMBEDDED).expect("the page built in has its build's ID");
+        // The plain copy of page.mjs beside the gzipped one served (scripts/page.sh --check
+        // holds the two to one build).
+        let mjs = include_str!("../page/page.mjs");
+        assert!(mjs.contains(&format!("\nexport const PAGE_ID = \"{id}\";\n")));
+    }
+
+    #[test]
+    fn page_at_naming_the_engines_own_address_is_seen() {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+        let own = [IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10))];
+        let names = ["Desk"];
+        for (url, here) in [
+            ("http://192.0.2.10:8080/", true),
+            ("http://192.0.2.10:8080/?engine=a", true),
+            ("http://192.0.2.10:8080", true),
+            ("http://desk:8080/", true),
+            ("http://DESK.local:8080/", true),
+            ("http://desk.local.:8080/", true),
+            // Another port, another machine, another name.
+            ("http://192.0.2.10:8081/", false),
+            ("http://192.0.2.10/", false),
+            ("http://192.0.2.20:8080/", false),
+            ("http://desk-2.local:8080/", false),
+            ("http://desk.example:8080/", false),
+            // Loopback is not served by an engine on one interface.
+            ("http://127.0.0.1:8080/", false),
+            ("http://localhost:8080/", false),
+            ("https://192.0.2.10:8080/", false),
+        ] {
+            assert_eq!(page_at_is_here(url, 8080, &own, &names), here, "{url}");
+        }
+        assert!(page_at_is_here("http://192.0.2.10/", 80, &own, &names));
+        let all = [
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V6(Ipv6Addr::LOCALHOST),
+            own[0],
+        ];
+        for url in [
+            "http://127.0.0.1:8080/",
+            "http://localhost:8080/",
+            "http://[::1]:8080/",
+        ] {
+            assert!(page_at_is_here(url, 8080, &all, &[]), "{url}");
+        }
+        assert!(!page_at_is_here("http://[::1]:8081/", 8080, &all, &[]));
+        assert!(!page_at_is_here("http://desk:8080/", 8080, &all, &[""]));
     }
 
     #[test]
