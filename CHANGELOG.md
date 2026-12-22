@@ -20,6 +20,7 @@ private PipeWire and WirePlumber on Debian 12).
 
 ### Fixed
 
+- **NMOS: a Sender's `/constraints` give `destination_ip` as a multicast group** (a `pattern`), the rule the face already applies, so a controller sees it before it patches (`docs/nmos.md`). A timing test on Windows was made steady, and the macOS getting-started guide's note on the `.pkg` was corrected.
 - **Linux: the card's outputs are never played back into the card.** On a desktop the virtual card could play its outputs back into its own network send; it now plays to one real sound output and never to itself. With `--card virtual`
   the outputs are also played to the speakers (`anyway_route.speakers`), which followed the
   default output: when a person made the card's own "Anyway Route (*name*): to network" sink
