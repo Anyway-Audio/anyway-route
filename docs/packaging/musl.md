@@ -40,13 +40,12 @@ or, in a container, `--cap-add NET_BIND_SERVICE --cap-add SYS_NICE`.
 
 ## anyway-stream and musl
 
-anyway-stream 0.1.0-beta.5 (the Stream engine's crate, from crates.io) does not build for
-musl: `realtime.rs` makes a `libc::sched_param` naming only `sched_priority`, and musl's has
-four more fields. Until a release of anyway-stream fixes it (`let mut param: libc::sched_param
-= std::mem::zeroed(); param.sched_priority = 50;`), `build-musl.sh` builds with a copy of its
-source with that line changed, and says so (a warning in the job). The copy is made only
-while the line is there, so the next anyway-stream release that fixes it ends it; the
-`Cargo.lock` is put back after the build.
+anyway-stream up to 0.1.0-beta.5 did not build for musl (`realtime.rs` made a
+`libc::sched_param` naming only `sched_priority`, and musl's has four more fields), and
+`build-musl.sh` built with a copy of its source with that line changed. The release this
+engine is built on, anyway-stream 0.1.0-beta.7, zeroes the struct first and builds for musl as
+it is, so nothing is changed now: the script still looks for the old line, changes it only
+where it finds it, and says so (a warning in the job).
 
 ## Tested
 

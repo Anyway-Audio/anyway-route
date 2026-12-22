@@ -45,8 +45,13 @@ const LOOK: Duration = Duration::from_secs(1);
 pub enum Seen {
     /// No engine has run yet.
     Starting,
-    /// An engine runs: whether its thread is alive, and its heartbeat's age.
-    Running { alive: bool, engine_age_ms: u64 },
+    /// An engine runs: whether its thread is alive, its heartbeat's age, and the part of its
+    /// pass it is in, with how long it has been there.
+    Running {
+        alive: bool,
+        engine_age_ms: u64,
+        doing: (&'static str, u64),
+    },
     /// Between engines, for this long.
     Between { for_ms: u64 },
 }
@@ -66,7 +71,8 @@ pub fn verdict(
         Seen::Running {
             alive,
             engine_age_ms,
-        } => judge(alive, engine_age_ms, main_age_ms, limit),
+            doing,
+        } => judge(alive, engine_age_ms, doing, main_age_ms, limit),
         Seen::Between { for_ms } => (for_ms > limit).then(|| {
             format!(
                 "no engine has run for {} s since the last one stopped (stopping it, or starting the next, hangs)",
@@ -86,6 +92,7 @@ pub fn verdict(
 pub fn judge(
     engine_alive: bool,
     engine_age_ms: u64,
+    doing: (&str, u64),
     main_age_ms: u64,
     limit_ms: u64,
 ) -> Option<String> {
@@ -94,8 +101,10 @@ pub fn judge(
     }
     if engine_age_ms > limit_ms {
         return Some(format!(
-            "the engine's pass has not gone round for {} s",
-            engine_age_ms / 1000
+            "the engine's pass has not gone round for {} s (it is at: {}, for {} s)",
+            engine_age_ms / 1000,
+            doing.0,
+            doing.1 / 1000
         ));
     }
     if main_age_ms > limit_ms {
@@ -300,6 +309,7 @@ fn watch(w: &Watched, limit: Option<Duration>, notify: &Notify) {
                     Seen::Running {
                         alive: a.heartbeat.alive(),
                         engine_age_ms: a.heartbeat.age_ms(),
+                        doing: a.heartbeat.doing(),
                     },
                     Some(a.core.clone()),
                 ),
@@ -341,22 +351,25 @@ fn watch(w: &Watched, limit: Option<Duration>, notify: &Notify) {
 mod tests {
     use super::*;
 
+    const DOING: (&str, u64) = ("checking the output device", 29_500);
+
     #[test]
     fn a_stale_heartbeat_or_an_ended_thread_is_a_hang() {
-        assert_eq!(judge(true, 100, 100, 30_000), None);
+        assert_eq!(judge(true, 100, DOING, 100, 30_000), None);
         assert_eq!(
-            judge(true, 30_000, 30_000, 30_000),
+            judge(true, 30_000, DOING, 30_000, 30_000),
             None,
             "at the limit is not past it"
         );
-        let why = judge(true, 31_000, 0, 30_000).unwrap();
+        let why = judge(true, 31_000, DOING, 0, 30_000).unwrap();
         assert!(
-            why.contains("engine's pass") && why.contains("31 s"),
+            why.contains("engine's pass has not gone round for 31 s")
+                && why.contains("checking the output device, for 29 s"),
             "{why}"
         );
-        let why = judge(true, 0, 45_000, 30_000).unwrap();
+        let why = judge(true, 0, DOING, 45_000, 30_000).unwrap();
         assert!(why.contains("main loop"), "{why}");
-        let why = judge(false, 0, 0, 30_000).unwrap();
+        let why = judge(false, 0, DOING, 0, 30_000).unwrap();
         assert!(why.contains("ended"), "{why}");
     }
 
@@ -365,6 +378,7 @@ mod tests {
         let run = |age| Seen::Running {
             alive: true,
             engine_age_ms: age,
+            doing: DOING,
         };
         // Before the first engine: never hung, no keep-alive.
         assert_eq!(
@@ -397,6 +411,7 @@ mod tests {
         let seen = |age| Seen::Running {
             alive: true,
             engine_age_ms: age,
+            doing: DOING,
         };
         assert_eq!(verdict(seen(29_000), 0, None, limit), (None, true));
         assert_eq!(verdict(seen(31_000), 0, None, limit), (None, false));
@@ -409,6 +424,7 @@ mod tests {
             Seen::Running {
                 alive: true,
                 engine_age_ms: 70_000,
+                doing: DOING,
             },
             0,
             None,
@@ -425,6 +441,7 @@ mod tests {
             Seen::Running {
                 alive: false,
                 engine_age_ms: 0,
+                doing: DOING,
             },
             0,
             None,

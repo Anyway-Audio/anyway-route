@@ -1,3 +1,5 @@
 # Golden files, fixtures and the documents tests read are compared byte for
 # byte: check text out with LF on every system, Windows included.
 * text=auto eol=lf
+# Fuzz seeds are bytes, line ends included (a request head's are CR LF).
+fuzz/corpus/** -text

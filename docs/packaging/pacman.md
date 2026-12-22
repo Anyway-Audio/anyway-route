@@ -93,13 +93,20 @@ Anyway Route is in beta).
 
 Its workflow ([`packaging/arch/pacman-repo/publish.yml`](../../packaging/arch/pacman-repo/publish.yml),
 committed there as `.github/workflows/publish.yml`), every hour and on a push: in an Arch Linux
-container, downloads the `.pkg.tar.zst` files of the newest release that has them, checks each
-against that release's `SHA256SUMS`, makes the repository with
-[`packaging/arch/make-repo.sh`](../../packaging/arch/make-repo.sh) (from anyway-route's `main`)
-**unsigned** in the job `build`, which never has the key, and hands it on as an artifact. The
-job `sign`, on a runner of its own, runs no code from anyway-route (only gpg and the
-repository's own files), so a changed `main` there cannot reach the key or the gpg it signs
-with: it checks the artifact holds only the repository's files (no links), that the secret's
+container, downloads the `.pkg.tar.zst` files of the newest release that has them, checks where
+each came from (`verify-release.sh`: the file's [build attestation](../verifying-downloads.md)
+must say that this repository's release workflow built it, for its release's tag, at that tag's
+commit, on `main`; 0.1.0-beta.3's packages, released before attestations, are pinned by SHA-256
+in `unattested.sha256`; anything else is refused, the run fails and the repository stays as it
+was) in the job `build`, which never has the key, and hands only the packages on as an
+artifact. The job `sign`, on a runner of its own, under the environment `signing` (where the key
+is kept: with its required reviewer, a person approves each new set of packages), runs no code
+from anyway-route (only gh, gpg, pacman's tools and the repository's own files), so a changed
+`main` there cannot reach the key or the gpg it signs with: it checks the artifact holds only
+packages (no links), checks every package's attestation again, makes the repository
+**unsigned** with that repository's own copy of
+[`packaging/arch/make-repo.sh`](../../packaging/arch/make-repo.sh) (when the script changes
+here, copy it there), checks that the secret's
 key is the committed `anyway-pacman-key.asc`, signs, and copies that file, byte for byte, into
 the site; `deploy` publishes it. It deploys only
 when the set of packages changed (or on a push or a run by hand). Until the secret and the
@@ -124,7 +131,7 @@ repository, and its private half is only in the repository's secret.
 
 ## The signing key (the owner, once)
 
-A key of its own, not the apt one: the apt key's private half is only in the apt repository's
+A key of its own, not the apt one: the apt key's private half is in the apt repository's
 secret, which another repository cannot read, and a key per repository keeps a loss of one
 from touching the other. OpenPGP, Ed25519, no passphrase (CI uses it unattended), **no expiry**
 (users import it once into pacman's keyring; a renewed expiry would never reach them, and every
@@ -143,6 +150,14 @@ a temporary keyring that is deleted afterwards:
     cp "$GNUPGHOME"/openpgp-revocs.d/*.rev ~/anyway-pacman-key-revocation.rev
     rm -rf "$GNUPGHOME"; unset GNUPGHOME
 
+An offline copy of the private key exists, with the owner (stated 2026-12-22); nobody else
+holds one. The secret is an **environment secret** of the environment `signing` in
+Anyway-Audio/pacman, not a repository secret. Before the key is stored anywhere, check that
+it is this one, with a line that prints only the fingerprint and imports nothing:
+
+    gpg --show-keys --with-colons <the private key file> | awk -F: '/^fpr/ { print $10; exit }'   # 0A395FE1B1EBF7369B29B554270D388DF6327D59
+    gh secret set PACMAN_SIGNING_KEY --env signing -R Anyway-Audio/pacman < <the private key file>
+
 ## Making the repository (the owner, once)
 
 1. Create the **public** repository `Anyway-Audio/pacman` (empty, no README).
@@ -150,22 +165,26 @@ a temporary keyring that is deleted afterwards:
 
        git clone https://github.com/Anyway-Audio/pacman ~/pacman && cd ~/pacman
        mkdir -p .github/workflows
-       cp "$route"/packaging/arch/pacman-repo/publish.yml .github/workflows/publish.yml
+       cp "$route"/packaging/arch/pacman-repo/publish.yml "$route"/packaging/arch/pacman-repo/test.yml .github/workflows/
        cp "$route"/packaging/arch/pacman-repo/index.html "$route"/packaging/arch/pacman-repo/README.md "$route"/LICENSE .
+       cp "$route"/packaging/arch/pacman-repo/verify-release.sh "$route"/packaging/arch/pacman-repo/test-verify-release.sh \
+          "$route"/packaging/arch/pacman-repo/unattested.sha256 "$route"/packaging/arch/make-repo.sh .
 
    (and, if wanted, Anyway-Audio/apt's `.github/dependabot.yml`, the same for both).
 3. *Settings*, *Pages*, *Source*: **GitHub Actions**.
-4. The key (above): the secret `PACMAN_SIGNING_KEY` set, `anyway-pacman-key.asc` in the
-   repository's root.
+4. The key (above): the secret `PACMAN_SIGNING_KEY` set in the environment `signing`
+   (*Settings*, *Environments*: deployment branches limited to `main`, a required reviewer;
+   `gh secret set PACMAN_SIGNING_KEY --env signing -R Anyway-Audio/pacman`),
+   `anyway-pacman-key.asc` in the repository's root.
 5. `git add -A && git commit -s -m "The pacman repository" && git push`: the push runs the
    workflow, which publishes the newest release's packages (once a release has them: the
    first release after this change).
 6. The fingerprint, in a pull request here: in this page ("The user's lines") and in
    [getting-started/arch.md](../getting-started/arch.md).
 
-Done (2026-12-21): steps 1, 3 and 4 (the repository, Pages from Actions, the key, its secret,
-`anyway-pacman-key.asc`) and 6. Left: step 2 and 5, the workflow, page and README committed,
-once this packaging is on `main`.
+Done: steps 1, 3, 4 and 6 on 2026-12-21, and steps 2 and 5 with 0.1.0-beta.3 (2026-12-22),
+since when the repository serves that release's packages for x86_64 and aarch64, each with a
+signed database (`anyway.db` and `anyway.db.sig` read from the site on 2026-12-22).
 
 ## Each release
 
@@ -197,4 +216,5 @@ that release by hand; prefer the next release.
 - Not tested: aarch64 installed (Arch Linux has no arm64 image; the aarch64 packages are
   checked for their contents only); the user service enabled and started under a booted
   systemd on Arch (a rootless Podman container's D-Bus did not start; the same `package-setup`
-  is tested so on Debian 12); the Pages repository itself (its workflow not committed yet).
+  is tested so on Debian 12); an install from the Pages repository itself on an Arch Linux machine (its database and
+  signature are served; the test above installs from a repository made the same way).
