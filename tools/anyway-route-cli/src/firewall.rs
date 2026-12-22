@@ -171,6 +171,42 @@ pub fn ufw_line(lets: Option<bool>) -> Option<String> {
     }
 }
 
+/// A line to say of the firewall, and whether what it says was read (`certain`) or could
+/// not be (the firewall's rules are root's): a line that is not certain cannot be put right
+/// by anything the reader does, so it is said once ([`first_time`]), not at every start.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Said {
+    pub text: String,
+    pub certain: bool,
+}
+
+/// [`ufw_line`] as [`Said`]: not certain when the rules could not be read.
+pub fn ufw_said(lets: Option<bool>) -> Option<Said> {
+    ufw_line(lets).map(|text| Said {
+        text,
+        certain: lets.is_some(),
+    })
+}
+
+/// The file in the store's folder that keeps the last line said once.
+const NOTED_FILE: &str = "firewall-noted";
+
+/// Whether `line` is to be said: true the first time for the store whose folder is `dir`,
+/// and again only after another line was said; the line is kept in `firewall-noted` there.
+/// True with no folder to keep it in (None: an engine that writes nothing beside its patch
+/// file) or when it cannot be kept: better said twice than never.
+pub fn first_time(dir: Option<&std::path::Path>, line: &str) -> bool {
+    let Some(dir) = dir else {
+        return true;
+    };
+    let file = dir.join(NOTED_FILE);
+    if std::fs::read_to_string(&file).is_ok_and(|kept| kept.trim_end() == line) {
+        return false;
+    }
+    let _ = std::fs::write(&file, format!("{line}\n"));
+    true
+}
+
 /// Whether an nftables ruleset (`nft list ruleset`) has a chain on the input hook that drops
 /// by default while no rule anywhere accepts IGMP. Rules that accept it some other way (a
 /// whole interface, a whole address range) are not followed: the line says "may".
@@ -203,14 +239,19 @@ pub fn nft_line() -> String {
 /// line to say, if any: firewalld ([`firewalld`]: every need, by zone), else ufw (IGMP only:
 /// its rule files are root's, so most often it can only be said that it is not known), else a
 /// bare nftables ruleset (IGMP only, and only where `nft` may list it: as root). A firewall it
-/// cannot read is not guessed at. Call it off the engine's thread.
-pub fn check(interface: Option<&str>, tcp: &[u16]) -> Option<String> {
+/// cannot read is not guessed at. A line that is not certain (ufw's rules, unread) is for
+/// [`first_time`]: said once for a store. Call it off the engine's thread.
+pub fn check(interface: Option<&str>, tcp: &[u16]) -> Option<Said> {
+    let certain = |text| Said {
+        text,
+        certain: true,
+    };
     let firewalld_runs = Command::new("firewall-cmd")
         .arg("--state")
         .output()
         .is_ok_and(|o| o.status.success());
     if firewalld_runs {
-        return firewalld(interface, tcp);
+        return firewalld(interface, tcp).map(certain);
     }
     if std::fs::read_to_string("/etc/ufw/ufw.conf").is_ok_and(|c| ufw_enabled(&c)) {
         let files: Vec<String> = ["/etc/ufw/user.rules", "/etc/ufw/before.rules"]
@@ -224,13 +265,14 @@ pub fn check(interface: Option<&str>, tcp: &[u16]) -> Option<String> {
             (false, 2) => Some(false),
             (false, _) => None,
         };
-        return ufw_line(lets);
+        return ufw_said(lets);
     }
     let nft = Command::new("nft")
         .args(["list", "ruleset"])
         .output()
         .ok()?;
-    (nft.status.success() && nft_drops_igmp(&String::from_utf8_lossy(&nft.stdout))).then(nft_line)
+    (nft.status.success() && nft_drops_igmp(&String::from_utf8_lossy(&nft.stdout)))
+        .then(|| certain(nft_line()))
 }
 
 /// Reads firewalld (which runs) for the zone of `interface`, else the default zone, and
@@ -420,5 +462,31 @@ mod tests {
             "{line}"
         );
         assert!(line.contains("ip protocol igmp accept"), "{line}");
+    }
+
+    /// ufw's rules are root's: from a user service they can never be read, so the line that
+    /// says it is not known would be said at every start, for ever, and nothing the reader
+    /// does could stop it. It is said once for a store, and again only when it changes.
+    #[test]
+    fn a_line_that_cannot_be_settled_is_said_once_for_a_store() {
+        let dir = std::env::temp_dir().join(format!("anyway-route-fw-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let unknown = ufw_said(None).unwrap();
+        assert!(!unknown.certain);
+        assert!(first_time(Some(&dir), &unknown.text));
+        assert!(!first_time(Some(&dir), &unknown.text), "said again");
+        assert!(!first_time(Some(&dir), &unknown.text));
+        // Another line (another version's words, another firewall) is said, once.
+        assert!(first_time(Some(&dir), "firewall: something else"));
+        assert!(!first_time(Some(&dir), "firewall: something else"));
+        assert!(first_time(Some(&dir), &unknown.text));
+        // With nowhere to keep it (--read-only, --pinned), or a folder that cannot be
+        // written, it is said: better twice than never.
+        assert!(first_time(None, &unknown.text));
+        assert!(first_time(Some(&dir.join("not/there")), &unknown.text));
+        // What is known is said at every start until it is put right.
+        assert!(ufw_said(Some(false)).unwrap().certain);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -87,3 +87,56 @@ fn a_second_copy_on_a_held_store_stops_before_it_changes_the_patch_file() {
     drop(held);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The patch file kept where the program kept it under its old name is brought forward only
+/// by the copy that holds the store: a second copy must stop before it copies anything into
+/// the running engine's folder (it took the lock after that, before).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_second_copy_does_not_bring_the_old_patch_file_into_a_held_store() {
+    let dir = std::env::temp_dir().join(format!(
+        "anyway-route-store-held-legacy-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (new, old) = (dir.join("anyway-route"), dir.join("cielo"));
+    std::fs::create_dir_all(&new).unwrap();
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(
+        old.join("patch.toml"),
+        b"version = 2\nname = \"Example Engine\"\noutputs = [\"Out 1\"]\n",
+    )
+    .unwrap();
+    // The running engine: it holds the store and has saved no patch yet.
+    let patch = new.join("patch.toml");
+    let held = StoreLock::take(&patch).expect("the running engine's lock");
+    let out = Command::new(env!("CARGO_BIN_EXE_anyway-route"))
+        .env("XDG_CONFIG_HOME", &dir)
+        .args([
+            "run",
+            "--interface",
+            "127.0.0.1",
+            "--no-announce",
+            "--discovery",
+            "sap",
+            "--no-web",
+            "--card",
+            "null",
+            "--port",
+        ])
+        .arg(free_port().to_string())
+        .output()
+        .expect("the program runs");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("another Anyway Route engine is already running"),
+        "{err}"
+    );
+    assert!(
+        !patch.exists(),
+        "the old patch file was copied into the running engine's store"
+    );
+    drop(held);
+    let _ = std::fs::remove_dir_all(&dir);
+}
