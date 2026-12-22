@@ -114,7 +114,7 @@ fn from_a_send_each_receive_is_a_numbered_section() {
     assert_eq!(words(&laptop[0].what), "Laptop · Console mix 1-2");
     assert_eq!(
         words(&laptop[0].lines[0].parts),
-        "playing · 0 lost · 0 late"
+        "playing · — lost · — late"
     );
     assert_eq!(laptop[0].lines[0].mark, Some(StatusKind::Playing));
     assert!(!laptop[0].lines[0].problem);
@@ -489,4 +489,53 @@ fn a_send_that_is_the_problem_has_its_clock_on_a_line_of_its_own() {
     let send = &ok.sections[0].steps[1];
     assert_eq!(send.lines.len(), 1);
     assert_eq!(words(&send.lines[0].parts), "sending · clock Follower");
+}
+
+/// A playing receive's lost and late are the last read's; not read yet, a dash each (as the
+/// tree says them), never "0".
+#[test]
+fn a_playing_receive_says_its_counts_or_a_dash_before_they_are_read() {
+    use crate::view::status::{CounterEntry, CounterRead};
+    let laptop = |ds: &[Device], m: &crate::view::matrix::Matrix| {
+        let v = trace_view(
+            m,
+            ds,
+            &TraceFrom::Receive {
+                device: "l".into(),
+                output: 1,
+            },
+            &TraceViewOptions::default(),
+        );
+        let step = v
+            .sections
+            .iter()
+            .flat_map(|s| &s.steps)
+            .find(|s| words(&s.what).starts_with("Laptop · Console mix"))
+            .cloned()
+            .expect("the Laptop's receive");
+        words(&step.lines[0].parts)
+    };
+    let (m, mut ds) = mockup_system();
+    assert_eq!(laptop(&ds, &m), "playing · — lost · — late");
+    let e = |lost, late| CounterEntry {
+        id: 3,
+        lost,
+        late,
+        gaps: 0,
+        resyncs: 0,
+    };
+    let l = ds.iter().position(|d| d.id == "l").unwrap();
+    ds[l].counter_reads = vec![
+        CounterRead {
+            at_ms: 0,
+            entries: vec![e(0, 0)],
+        },
+        CounterRead {
+            at_ms: 2_000,
+            entries: vec![e(3, 2)],
+        },
+    ];
+    assert_eq!(laptop(&ds, &m), "playing · 3 lost · 2 late");
+    ds[l].counter_reads[1].entries = vec![e(0, 0)];
+    assert_eq!(laptop(&ds, &m), "playing · 0 lost · 0 late");
 }

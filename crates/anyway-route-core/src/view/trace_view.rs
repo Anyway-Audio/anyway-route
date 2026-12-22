@@ -21,6 +21,11 @@ use super::{
     alert_key, display_name, location::Location, subscriptions_of, Device, OcaIODirection, Sub,
 };
 
+/// A count as said: one not read yet is a dash, as the tree says it.
+fn count(n: Option<u64>) -> String {
+    n.map_or_else(|| "—".to_string(), |n| n.to_string())
+}
+
 /// A piece of a line: its words and what a tap on it opens. With `at_ms` the screen draws that
 /// time (ms since 1970) in its own clock format in place of `words`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -351,8 +356,8 @@ impl View<'_> {
             lines.push(line(
                 vec![plain(format!(
                     "playing · {} lost · {} late",
-                    s.lost.unwrap_or(0),
-                    s.late.unwrap_or(0)
+                    count(s.lost),
+                    count(s.late)
                 ))],
                 Some(kind),
                 false,
