@@ -477,7 +477,7 @@ struct Snapshot {
     alerts: Vec<Alert>,
     health: Option<Health>,
     clock: Option<Clock>,
-    device_states: Vec<DeviceState>,
+    device_states: Option<Vec<DeviceState>>,
     counter_reads: Vec<CounterReadIn>,
     identity: Identity,
     access: Option<AccessIn>,
@@ -631,7 +631,7 @@ members!(lenient Snapshot {
     "alerts" => alerts: |v| list(v, record::<Alert>),
     "health" => health: |v| opt(v, record::<Health>),
     "clock" => clock: |v| opt(v, record::<Clock>),
-    "deviceStates" => device_states: |v| list(v, record::<DeviceState>),
+    "deviceStates" => device_states: |v| entries(v, record::<DeviceState>),
     "counterReads" => counter_reads: |v| list(v, record::<CounterReadIn>),
     "identity" => identity: |v| any(v, record::<Identity>),
     "access" => access: |v| opt(v, record::<AccessIn>),
@@ -775,8 +775,10 @@ impl Snapshot {
                 priority2: c.settings.priority2,
                 never_lead: c.settings.never_lead,
             }),
+            device_states_read: self.device_states.is_some(),
             device_states: self
                 .device_states
+                .unwrap_or_default()
                 .into_iter()
                 .map(|s| DeviceStateEntry {
                     code: s.code,

@@ -170,18 +170,21 @@ fn sub_of(d: &Device, row: &Row, output: u16) -> Option<Sub> {
 }
 
 /// A raised alert of `d` about subscription `sub`: what opens it (the alert itself, not a
-/// trace), and when it was raised.
-fn alert_about(d: &Device, sub: u32) -> Option<(Target, u64)> {
+/// trace), and when it was raised (as the alert list says it: [`super::alerts::time_ms`]; `None` when not
+/// known).
+fn alert_about(d: &Device, sub: u32) -> Option<(Target, Option<u64>)> {
     let a = d.alerts.iter().find(|a| a.endpoint == sub)?;
-    let ms = a.since.seconds * 1000 + u64::from(a.since.nanoseconds) / 1_000_000;
+    let ms = super::alerts::time_ms(&a.since);
     Some((
+        // `subscription: None` is a ruling: the trace's Alert tool opens the alert itself, not
+        // the trace that is already open.
         value(ValueOf::Alert {
             device: d.id.clone(),
             id: alert_key(d, a),
             subscription: None,
             send: None,
         }),
-        ms,
+        (ms > 0).then_some(ms),
     ))
 }
 
@@ -349,10 +352,10 @@ impl View<'_> {
                 let alert = d.zip(sub.as_ref()).and_then(|(d, x)| alert_about(d, x.id));
                 let mut parts = vec![plain("0 received in 2 s · since ")];
                 parts.push(match (alert, s.heard_ms) {
-                    (Some((opens, ms)), _) => Said {
+                    (Some((opens, ms)), heard) => Said {
                         words: "—".into(),
                         opens: Some(opens),
-                        at_ms: Some(ms),
+                        at_ms: ms.or(heard),
                     },
                     (None, Some(ms)) => Said {
                         words: "—".into(),

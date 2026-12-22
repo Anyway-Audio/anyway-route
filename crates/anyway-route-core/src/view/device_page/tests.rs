@@ -293,6 +293,19 @@ fn device_wide_faults_and_the_operational_state_are_said() {
     );
     assert!(bad.fault);
     assert!(fact(&bad, "State").unwrap().problem);
+    // Device states read, none of them, and no operational state read: Normal, as page.mjs.
+    let mut e = desk();
+    e.device_states_read = true;
+    assert_eq!(value(&page(e), "State"), "Normal");
+    assert_eq!(
+        value(&page(desk()), "State"),
+        NONE,
+        "nothing read: nothing said"
+    );
+    let mut e = desk();
+    e.device_states_read = true;
+    e.operational = Some(1);
+    assert_eq!(value(&page(e), "State"), "Initializing");
     let mut e = desk();
     e.operational = Some(2);
     assert_eq!(value(&page(e), "State"), "Updating");

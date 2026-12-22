@@ -64,7 +64,11 @@ fn the_receive_says_since_when_and_what_else_its_device_receives() {
     assert_eq!(lines[2], "clock Follower");
     assert_eq!(lines[3], "its other receive, Laptop play: Playing");
     let since = rx.lines[1].parts.last().expect("a time");
-    assert!(since.at_ms.is_some());
+    assert_eq!(
+        since.at_ms,
+        Some(1_766_349_666_000),
+        "when the alert was raised, as the alert list says it"
+    );
     assert!(matches!(
         since.opens,
         Some(Target::Value {

@@ -646,6 +646,7 @@ pub(crate) fn mockup_system() -> (crate::view::matrix::Matrix, Vec<Device>) {
         endpoint: 2,
         since: anyway_control_face::wire::WireTime {
             seconds: 1_766_349_666,
+            source: anyway_control_face::numbers::time_source::SYSTEM,
             ..Default::default()
         },
         text: "Console mix: no sound arriving".into(),

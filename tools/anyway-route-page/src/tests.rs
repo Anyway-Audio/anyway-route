@@ -606,6 +606,7 @@ fn alerts_and_a_device_page_from_json() {
 
 #[test]
 fn a_full_snapshot_comes_through_member_by_member() {
+    use anyway_control_device::model::{OcaIODirection, OcaMediaStreamEndpointState};
     // Every member set to a value other than its default: pins each hand-typed key.
     let d = peer::device(
         r#"{"id":"ws://192.0.2.10:65001/","reachable":true,"engine":true,"name":"Console",
@@ -657,6 +658,7 @@ fn a_full_snapshot_comes_through_member_by_member() {
         (port.owner, port.id.index, port.role.as_str()),
         (4096, 3, "Main L")
     );
+    assert_eq!(port.id.direction, OcaIODirection::Output);
     let e = &d.endpoints.as_ref().unwrap()[0];
     assert_eq!(
         (
@@ -668,8 +670,15 @@ fn a_full_snapshot_comes_through_member_by_member() {
         ),
         (2, "L", 3, &[97u8][..], 3)
     );
+    assert_eq!(e.direction, OcaIODirection::Input);
+    assert_eq!(e.channel_map.0[0].0, 1, "the stream channel");
+    assert_eq!(e.channel_map.0[0].1.direction, OcaIODirection::Output);
     assert!(d.endpoints_stale);
     assert_eq!((d.statuses[0].0, d.statuses[0].1.error_code), (2, 7));
+    assert_eq!(
+        d.statuses[0].1.state,
+        OcaMediaStreamEndpointState::try_from(4).unwrap()
+    );
     let i = d.info.as_ref().unwrap();
     assert_eq!(
         (i.aid[15], i.caps, i.state, i.uptime_s),
@@ -757,6 +766,7 @@ fn a_full_snapshot_comes_through_member_by_member() {
         (d.device_states[0].code, d.device_states[0].text.as_str()),
         (3, "x")
     );
+    assert!(d.device_states_read);
     let r = &d.counter_reads[0];
     let ce = &r.entries[0];
     assert_eq!(
@@ -785,4 +795,7 @@ fn a_full_snapshot_comes_through_member_by_member() {
         (n.operational, n.access.is_none(), n.acknowledged.is_none()),
         (None, true, true)
     );
+    assert!(!n.device_states_read, "left out: not read");
+    let n = peer::device(r#"{"id":"a","deviceStates":[]}"#).unwrap();
+    assert!(n.device_states_read && n.device_states.is_empty());
 }

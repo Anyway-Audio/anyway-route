@@ -246,6 +246,9 @@ pub struct Device {
     pub health: Option<HealthEntry>,
     pub clock: Option<DeviceClockEntry>,
     pub device_states: Vec<DeviceStateEntry>,
+    /// `device_states` has been read (an empty list then says no fault; not read, it says
+    /// nothing).
+    pub device_states_read: bool,
     /// The receivers' counts as read, oldest first: the newest read at or before the dropout
     /// window's start and every later one ([`status::take_read`] keeps it so).
     pub counter_reads: Vec<status::CounterRead>,
@@ -1020,22 +1023,29 @@ pub fn engines(devices: &[Device]) -> Vec<&Device> {
     v
 }
 
+/// A URL's host and port (its authority, without user info), or `None` for text that is no
+/// URL (no `scheme://`).
+pub fn url_authority(address: &str) -> Option<&str> {
+    let (scheme, rest) = address.split_once("://")?;
+    if scheme.is_empty()
+        || !scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+    {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    authority.rsplit('@').next()
+}
+
 /// The host of `host:port` (or of a bare host), or of a URL (the page's peers are keyed by
 /// their `ws:` URLs).
 pub fn address_host(address: &str) -> &str {
-    if let Some((scheme, rest)) = address.split_once("://") {
-        if !scheme.is_empty()
-            && scheme
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
-        {
-            let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-            let host = authority.rsplit('@').next().unwrap_or("");
-            if let Some(v6) = host.strip_prefix('[') {
-                return v6.split(']').next().unwrap_or("");
-            }
-            return host.split(':').next().unwrap_or("");
+    if let Some(host) = url_authority(address) {
+        if let Some(v6) = host.strip_prefix('[') {
+            return v6.split(']').next().unwrap_or("");
         }
+        return host.split(':').next().unwrap_or("");
     }
     if let Some(rest) = address.strip_prefix('[') {
         return rest.split(']').next().unwrap_or("");

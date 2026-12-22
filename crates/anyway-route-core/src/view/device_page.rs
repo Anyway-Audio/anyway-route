@@ -19,7 +19,7 @@ use super::status::{send_text, sub_status, StatusKind};
 use super::tree::channel_ranges;
 use super::{
     display_name, is_output, name_order, pinned, ports_of, sends_of, sort_with, subscriptions_of,
-    Device, Port,
+    url_authority, Device, Port,
 };
 
 /// page.mjs `NONE`: a value not known.
@@ -179,11 +179,7 @@ pub fn web_href(url: &str) -> Option<String> {
 
 /// The host and port of a URL, or the text itself (page.mjs `hostOf`).
 fn host_of(url: &str) -> String {
-    let Some((_, rest)) = url.split_once("://") else {
-        return url.to_string();
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    authority.rsplit('@').next().unwrap_or("").to_string()
+    url_authority(url).unwrap_or(url).to_string()
 }
 
 /// GetMyAccess's role in one word (page.mjs `ACCESS_WORDS`).
@@ -300,8 +296,6 @@ pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePag
         ""
     };
     let fault = !d.device_states.is_empty();
-    // page.mjs reads "Normal" also from device states read empty; the core's device does not
-    // tell those from not read, so the operational state alone says it here.
     let state = if fault {
         let each: Vec<String> = d
             .device_states
@@ -315,8 +309,12 @@ pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePag
             })
             .collect();
         format!("Fault: {}", each.join(", "))
+    } else if let Some(op) = d.operational.filter(|&op| op != 0) {
+        operational_word(op)
+    } else if d.device_states_read || d.operational.is_some() {
+        "Normal".to_string()
     } else {
-        d.operational.map_or(NONE.to_string(), operational_word)
+        NONE.to_string()
     };
     let or_none = |s: &str| {
         if s.is_empty() {
