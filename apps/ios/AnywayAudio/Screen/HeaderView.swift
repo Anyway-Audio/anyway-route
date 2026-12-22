@@ -9,7 +9,8 @@ struct HeaderView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // One row; at large text the logo has its own, so that it keeps its size.
+            // One row; at large text the logo has its own, so that it keeps its size, and at the
+            // largest the link and the lock too, so that neither leaves the screen.
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: Style.unit) {
                     logo
@@ -25,8 +26,13 @@ struct HeaderView: View {
                         lock
                     }
                 }
+                VStack(alignment: .leading, spacing: 0) {
+                    logo
+                    link
+                    lock
+                }
             }
-            .frame(maxWidth: .infinity, minHeight: Style.target)
+            .frame(maxWidth: .infinity, minHeight: Style.target, alignment: .leading)
             Rectangle().fill(Style.ruleColor).frame(height: Style.rule)
         }
     }
