@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Chase Fiore
 
-# Tests verify-release.sh, which decides what publish.yml may sign: with a stand-in gh, and
-# for real against Anyway Route's v0.1.0-beta.3, a release made before attestations (its
-# packages pass only because they are pinned; without the pin list they are refused).
+# Tests what publish.yml signs with: verify-release.sh, which decides what may be signed (with
+# a stand-in gh, and for real against Anyway Route's v0.1.0-beta.3, a release made before
+# attestations: its packages pass only because they are pinned, and without the pin list they
+# are refused), and make-repo.sh, which makes the databases.
 name: Test
 
 on:
@@ -16,9 +17,13 @@ permissions: {}
 jobs:
   verify-release:
     runs-on: ubuntu-latest
+    # As publish.yml: repo-add and vercmp are pacman's.
+    container: archlinux:latest
     permissions:
       contents: read # the checkout, and reading anyway-route's release and attestations
     steps:
+      - name: Tools
+        run: pacman -Syu --noconfirm --needed git github-cli gnupg >/dev/null
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -43,3 +48,20 @@ jobs:
           grep -q "has no build attestation that passes" refusal.txt ||
             { echo "::error::refused, but not for want of an attestation"; exit 1; }
           echo "refused, as it must be"
+      # make-repo.sh, which the signing job runs: the unsigned repository from these packages.
+      - name: make-repo.sh makes the repository from them
+        run: |
+          set -euo pipefail
+          sh make-repo.sh rel site -
+          for a in x86_64 aarch64; do
+            [ "$(find "site/$a" -name '*.pkg.tar.zst' | wc -l)" = 2 ] || { echo "::error::$a: not two packages"; exit 1; }
+            [ "$(sha256sum <"site/$a/anyway.db")" = "$(sha256sum <"site/$a/anyway.db.tar.gz")" ] || { echo "::error::$a: anyway.db is not a copy of anyway.db.tar.gz"; exit 1; }
+            # The database names both packages, each with the SHA-256 of the file beside it.
+            db=$(bsdtar -xOf "site/$a/anyway.db")
+            for f in "site/$a"/*.pkg.tar.zst; do
+              sum=$(sha256sum "$f")
+              grep -q -x "${sum%% *}" <<<"$db" ||
+                { echo "::error::$a: the database does not hold the SHA-256 of ${f##*/}"; exit 1; }
+            done
+          done
+          [ -z "$(find site -type l)" ] || { echo "::error::a link in the repository"; exit 1; }

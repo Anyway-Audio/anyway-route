@@ -1,6 +1,6 @@
 # macOS signing and notarization: the secrets to add
 
-The release workflow (`.github/workflows/release.yml`, its job `mac-package`) signs the Mac
+The release workflow (`.github/workflows/release.yml`, its job `mac-sign`) signs the Mac
 program with a Developer ID and the hardened runtime, builds the installer package
 `anyway-route-<version>-aarch64-apple-darwin.pkg`, signs it, notarizes it with Apple and
 staples the ticket to it, **when the environment `signing` has the five secrets below**.
@@ -86,7 +86,9 @@ The next tag then releases the package with the other files.
 
 ## What the workflow does with them
 
-The job `mac-package` is the only one that reads the secrets, and it is kept apart from
+The job `mac-sign` is the only one that reads the secrets (it names the environment `signing`
+outright, and runs only on a tag push or a run by hand on `main`; on anything else its
+unsigned twin `mac-unsigned` runs instead, with no environment), and it is kept apart from
 everything that runs code: it checks out nothing, builds nothing and downloads no tool. The
 macOS build job (which runs cargo, so every dependency's build script) hands it files only:
 the package's payload and scripts, the archive's folder and the entitlements

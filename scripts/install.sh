@@ -52,16 +52,22 @@
 # SHA256SUMS comes from the same release as the archive and is not signed:
 # it shows the download is whole, not who made it. The attestation is the
 # check of that: it is signed through Sigstore with the identity of the
-# GitHub Actions run that built the file, and `gh attestation verify` takes
-# it only for this repository, its workflow .github/workflows/release.yml,
-# this version's tag and a runner of GitHub's. A file put into a release by
-# hand, or by anything but that workflow, has none and is refused. Still
-# trusted: GitHub (its Actions runners and its account of which workflow
-# ran), Sigstore, the people who can push to this repository and tag it,
-# this script itself (the one-liner takes it from the main branch), and
-# `gh`. Without `gh`, or with it not signed in, the attestation is not
-# checked and the script says so: then the release itself is trusted too.
-# Releases up to 0.1.0-beta.3 were made before attestations and have none.
+# GitHub Actions run that built the file, and it is taken only for this
+# repository, its workflow .github/workflows/release.yml, this version's
+# tag, the commit that tag names (which must be on main) and a runner of
+# GitHub's. A file put into a release by hand, or by anything but that
+# workflow, has none and is refused. It does not show that the workflow or
+# the source at that tag is what it should be: that rests on who may change
+# main and make a v* tag (a setting of the repository: verifying-downloads.md).
+# Still trusted: GitHub (its Actions runners and its account of which
+# workflow ran), Sigstore, the people who can change this repository's main
+# and tag it, this script itself (the one-liner takes it from
+# the main branch), and `gh`. Without `gh`, or with it
+# not signed in, the attestation is not checked and the script says so: then
+# the release itself is trusted too. Releases up to 0.1.0-beta.3 were made
+# before attestations and have none: their archives are installed only if
+# they are the files that were in those releases on 2026-12-22, by their
+# SHA-256, kept in this script.
 #
 # Usage: sh install.sh [options]
 #   or:  curl -fsSL https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scripts/install.sh | sh
@@ -293,44 +299,143 @@ write_env_card() {
   mv -f "$1.new" "$1"
 }
 
+# The archives of the releases made before attestations (up to 0.1.0-beta.3), by SHA-256, as
+# they were in the releases on 2026-12-22 (GitHub's own record of each file's SHA-256, which
+# was also each release's SHA256SUMS). The list is closed: nothing is ever added to it. A
+# file of one of those versions is installed only when it is one of these, so that such a
+# release cannot be changed afterwards, with its SHA256SUMS, and still install.
+unattested_archives() {
+  cat <<'PINS'
+3ba942a2b6d0d8e4af252bb3f81a41d24436c469d642665d948073d7224a6193  anyway-route-0.1.0-alpha.2-aarch64-apple-darwin.tar.gz
+3b1e515aa92d561b361821e94fb4ffdffe7d6f12c635381c5de7c0a91cb378c6  anyway-route-0.1.0-alpha.2-aarch64-unknown-linux-gnu.tar.gz
+ee9b9496a0f5b756981f6efa96c7cf0fd92356565d99ef329cefa5cff79d8134  anyway-route-0.1.0-alpha.2-x86_64-unknown-linux-gnu.tar.gz
+f1b8b7783e0ad0c69f0905fee05ca92191ae678a60831900570a61bf9144c31f  anyway-route-0.1.0-alpha.3-aarch64-apple-darwin.tar.gz
+ae715dcfc2d430bd671b72aebcd822251ddcded8be41021532701d58efd39882  anyway-route-0.1.0-alpha.3-aarch64-unknown-linux-gnu-pipewire.tar.gz
+5f615dbef46fc8fbbb59591ee1bf7870f47828f4e2e58d2cd78e541930c10f46  anyway-route-0.1.0-alpha.3-aarch64-unknown-linux-gnu.tar.gz
+dc154d8abc195e5a9e0a7bd71fb463a436be61c5438d59d30dfe63cc640f41af  anyway-route-0.1.0-alpha.3-x86_64-unknown-linux-gnu-pipewire.tar.gz
+6e808cf2e0a13aebf91e55ee8a5678f73b668f7de801ffde38fe49e476dcb7b3  anyway-route-0.1.0-alpha.3-x86_64-unknown-linux-gnu.tar.gz
+dc04f4bd98fb33c28f4c7a4f5b94804e8ee991cd9eb0a9ebc4f1bafafda4fd01  anyway-route-0.1.0-alpha.4-aarch64-apple-darwin.tar.gz
+71cd90ba7a0a807be56263b454e5d4b68c604bdb469cb38df6220308b05f86e3  anyway-route-0.1.0-alpha.4-aarch64-unknown-linux-gnu-pipewire.tar.gz
+3d8366d252d50e069a8802021f233944a0cb3a3cc8148b0906ae8cad28307dec  anyway-route-0.1.0-alpha.4-aarch64-unknown-linux-gnu.tar.gz
+2bfe2221596b6c703111911e1dba3b3ced1de5bbf8be39c9fd846cc3d620e722  anyway-route-0.1.0-alpha.4-aarch64-unknown-linux-musl.tar.gz
+c5f52e02aa7d30c91c5c974919b67748ec3ca5f99d793e13db4d0c69937f837b  anyway-route-0.1.0-alpha.4-x86_64-unknown-linux-gnu-pipewire.tar.gz
+a8a5f1c82aec4645ce9c99bc4f0c9376a1369105eae22b2508abaf39640f5c19  anyway-route-0.1.0-alpha.4-x86_64-unknown-linux-gnu.tar.gz
+5f745ddf27d575fbbc3101fe8e85deca71566dd5c36623693a075733538430d4  anyway-route-0.1.0-alpha.4-x86_64-unknown-linux-musl.tar.gz
+9e104821e195d7501b841102814caba5589a241846257d8647ab83998ce5b52f  anyway-route-0.1.0-alpha.5-aarch64-apple-darwin.tar.gz
+d93cc91f9a100cc8df75787848e0e63b96019bc9821faa3671ed0646bc3c413e  anyway-route-0.1.0-alpha.5-aarch64-unknown-linux-gnu-pipewire.tar.gz
+9ac45b0338f2042de3528da94ea46c29b538c4edbd626477497b0b27e59be043  anyway-route-0.1.0-alpha.5-aarch64-unknown-linux-gnu.tar.gz
+7fd4a3069579adccb95c4b8f9d758a43dd241b3688815896effffe3a7ff0d7ab  anyway-route-0.1.0-alpha.5-aarch64-unknown-linux-musl.tar.gz
+b01b6d54c0546209c8d8706ea3135efb273a32fb1ec1d2e5e5a8671a68fc3989  anyway-route-0.1.0-alpha.5-x86_64-unknown-linux-gnu-pipewire.tar.gz
+0a5ede78acdd29fce523addfaa0efe9a4539061d88a84e2734989a9a843eb507  anyway-route-0.1.0-alpha.5-x86_64-unknown-linux-gnu.tar.gz
+83937b4835f534142c85f8d23ddabf6efe53773d1c124ffcc622f2eb8f2ab5b7  anyway-route-0.1.0-alpha.5-x86_64-unknown-linux-musl.tar.gz
+8415b97e88e342038421ddedbda8de5208b9d4265f31ac44e85eb2320eb4b98f  anyway-route-0.1.0-alpha.6-aarch64-apple-darwin.tar.gz
+5ca9da377289650c8a92d9f3385a4a516bb2c47527b03bf3acfa261a48979c1d  anyway-route-0.1.0-alpha.6-aarch64-unknown-linux-gnu-pipewire.tar.gz
+3b50d9fe4b7cb3778a1c748ac2f93db1e57420f7aa0984693f89dc136922cbb5  anyway-route-0.1.0-alpha.6-aarch64-unknown-linux-gnu.tar.gz
+fe4fec2ffb56ced481417e75ddf5f9ea2b9526a2fe12dda83dc456a3938e7c8e  anyway-route-0.1.0-alpha.6-aarch64-unknown-linux-musl.tar.gz
+74fb247967047c9134101ab52b05edabc006e2d7e6bacec9cdf0fc7b40d9a567  anyway-route-0.1.0-alpha.6-x86_64-unknown-linux-gnu-pipewire.tar.gz
+7f960a40703adc121d94db22ec63f05775fc9d25fe9fd95656fd979c03ad9470  anyway-route-0.1.0-alpha.6-x86_64-unknown-linux-gnu.tar.gz
+6616cf6c757d7fda46f69fb121414da7feefbb0bc64d3e02be9be64267aebb76  anyway-route-0.1.0-alpha.6-x86_64-unknown-linux-musl.tar.gz
+7fb45fb4f35d0bf099ef69cf2c803b446c9df7c9b1a671781d069c3fe2c3a7c1  anyway-route-0.1.0-beta.1-aarch64-apple-darwin.tar.gz
+02cfdac2bd13e9a0a309d1809e6697d4862b5410ad99ccbb44419c3a5eebe8ff  anyway-route-0.1.0-beta.1-aarch64-unknown-linux-gnu-pipewire.tar.gz
+5c07dbe898d4f0d8285ff51439a39d2ee5d6078fbb3b3bd50af2fa47e506e948  anyway-route-0.1.0-beta.1-aarch64-unknown-linux-gnu.tar.gz
+9c6885f667cc20e9e406475349fc77db903bd1ed7d227ccd958fa5f80ddd6857  anyway-route-0.1.0-beta.1-aarch64-unknown-linux-musl.tar.gz
+505b2e9e7e4502ea3e58afbe4957e321901396638179cf01caf2e0f5ef4357a3  anyway-route-0.1.0-beta.1-x86_64-unknown-linux-gnu-pipewire.tar.gz
+1daa73a80f22fc95e818bfe23f3acb9dd79e5e2793631b1d6ea1743759925d3b  anyway-route-0.1.0-beta.1-x86_64-unknown-linux-gnu.tar.gz
+a997dd7dba06c8ebfe11e5717ce1887123323775ae461c904968f87d04e4ee17  anyway-route-0.1.0-beta.1-x86_64-unknown-linux-musl.tar.gz
+d5cdcce85581f81b9abed47732d6828e81150d07178c309167b73c13ac599ca9  anyway-route-0.1.0-beta.2-aarch64-apple-darwin.tar.gz
+3f6065461ae5a0f50a7b35e9866dd38bf075da02c6a3f61129cdc1e7478f8ec8  anyway-route-0.1.0-beta.2-aarch64-unknown-linux-gnu-pipewire.tar.gz
+0411a36374be0b5d9a19bf44410a8e53123d9f21582b050f44188d33d1a38778  anyway-route-0.1.0-beta.2-aarch64-unknown-linux-gnu.tar.gz
+8ba23af29202d15461a1ebacbb3e25f7589dd0f6dfc59884dd28d19f4b983c4a  anyway-route-0.1.0-beta.2-aarch64-unknown-linux-musl.tar.gz
+1e9fde4e73ec0daab74f155efb2227a5bbc53dc81afdf0410a0b1d2fce824914  anyway-route-0.1.0-beta.2-x86_64-unknown-linux-gnu-pipewire.tar.gz
+4518756a53ad1126537218cc812370c79bd8cc76bf8ba0df3d4ffac5c5812e48  anyway-route-0.1.0-beta.2-x86_64-unknown-linux-gnu.tar.gz
+d111f88305e8356a87d3f3b3007ce129c0b005704c5254a561edf31594019d1d  anyway-route-0.1.0-beta.2-x86_64-unknown-linux-musl.tar.gz
+a524f6934525be9f9e91fb79ba01dde4a364bf31d2b43a559e985fe6e0704cba  anyway-route-0.1.0-beta.3-aarch64-apple-darwin.tar.gz
+da8b16c83db795ae57bbaf635ec1a93f3c36052ff97133b5e7c41f14a4768397  anyway-route-0.1.0-beta.3-aarch64-unknown-linux-gnu-pipewire.tar.gz
+669cc9d0f8c06308a44afa0ac0e9acb19f08ea4dcb5905ffd040006aa3248963  anyway-route-0.1.0-beta.3-aarch64-unknown-linux-gnu.tar.gz
+7f04678727f03b717447b01b3017cebd308712ab90857686bd1d395a536397be  anyway-route-0.1.0-beta.3-aarch64-unknown-linux-musl.tar.gz
+247cf726741e4b4a64e99cf03d45bd641918464c09c68eda97cc131df16c7440  anyway-route-0.1.0-beta.3-x86_64-unknown-linux-gnu-pipewire.tar.gz
+59efe38825e214751952836d9729dbd0a3cf41d433c9c3d2a78cc30a6fc2d404  anyway-route-0.1.0-beta.3-x86_64-unknown-linux-gnu.tar.gz
+7e7353b15dfb8e4d7090e4fe421d802fa097f909327eb0c4b70078e402b19c4a  anyway-route-0.1.0-beta.3-x86_64-unknown-linux-musl.tar.gz
+PINS
+}
+
 # The build attestation of a downloaded file (see "What is checked" at the
-# top): that this repository's release workflow built it, at this version's
-# tag, on a runner of GitHub's. `gh attestation verify` asks GitHub for the
-# attestations of the file's SHA-256 and checks their Sigstore signatures.
-# Ends the script, with nothing installed, when the file has no attestation
-# that passes; says so and goes on when the check cannot be made (no gh, or
-# gh not signed in: its status 4), unless one was required. Uses $version,
-# $tag, $repo and $attestation.
+# top): that this repository's release workflow built it, from this version's
+# tag, at the commit that tag names, which is on main, on a runner of
+# GitHub's. `gh api` reads the tag and whether its commit is on main;
+# `gh attestation verify` asks GitHub for the attestations of the file's
+# SHA-256 and checks their Sigstore signatures. Ends the script, with nothing
+# installed, when any of that does not hold; says so and goes on when the
+# check cannot be made (no gh, or gh not signed in: its status 4), unless one
+# was required. A release from before attestations has none: its file must be
+# one of unattested_archives. $2 is the file's SHA-256. Uses $version, $tag,
+# $repo and $attestation.
 check_attestation() {
   _file=$1
+  _sum=$2
   _name=${_file##*/}
   if [ "$attestation" = off ]; then
     say "  build attestation: not checked (turned off); SHA256SUMS alone vouches for this download."
     return 0
   fi
-  _why=""
   case "$version" in
-    0.1.0-alpha.*|0.1.0-beta.1|0.1.0-beta.2|0.1.0-beta.3)
-      _why="$version was released before attestations and has none" ;;
+    0.1.0-alpha.*|0.1.0-beta.[1-3])
+      unattested_archives | grep -q -x -F -- "$_sum  $_name" ||
+        die "REFUSED: $version was released before attestations, and $_name is not the file that was in that release on 2026-12-22 (by its SHA-256, kept in this script). Nothing was installed. (--no-attestation installs on SHA256SUMS alone.)"
+      if [ "$attestation" = require ]; then
+        die "$_name has no build attestation: $version was released before attestations. Nothing was installed (--require-attestation)."
+      fi
+      say "  build attestation: none: $version was released before attestations."
+      say "  It is the file that was in that release on 2026-12-22 (by its SHA-256, kept in this script); who built it is not shown."
+      return 0 ;;
   esac
-  if [ -z "$_why" ]; then
-    if ! command -v gh >/dev/null 2>&1; then
-      _why="the GitHub CLI (gh) is not installed"
-    elif ! gh attestation verify --help 2>/dev/null | grep -q -- '--source-ref'; then
-      _why="this gh is too old to check one (it has no 'gh attestation verify --source-ref')"
+  _why=""
+  if ! command -v gh >/dev/null 2>&1; then
+    _why="the GitHub CLI (gh) is not installed"
+  elif ! gh attestation verify --help 2>/dev/null | grep -q -- '--source-digest'; then
+    _why="this gh is too old to check one (it has no 'gh attestation verify --source-digest')"
+  else
+    # The tag itself (refs/tags/TAG: a branch of that name is not asked about), and the
+    # commit it names. A signed or annotated tag is an object of its own, which names it.
+    _status=0
+    _ref=$(gh api "repos/$repo/git/ref/tags/$tag" --jq '.object.type + " " + .object.sha' 2>&1) || _status=$?
+    if [ "$_status" = 0 ] && [ "${_ref%% *}" = tag ]; then
+      _ref=$(gh api "repos/$repo/git/tags/${_ref#* }" --jq '.object.type + " " + .object.sha' 2>&1) || _status=$?
+    fi
+    if [ "$_status" = 4 ]; then
+      _why="gh is not signed in (gh auth login, then run this again)"
     else
-      _status=0
+      _refused="Nothing was installed. (If GitHub could not be reached, try again; --no-attestation installs on SHA256SUMS alone.)"
+      _commit=${_ref#* }
+      if [ "$_status" != 0 ] || [ "${_ref%% *}" != commit ] ||
+         ! printf '%s\n' "$_commit" | grep -Eqx '[0-9a-f]{40}'; then
+        printf '%s\n' "$_ref" | sed 's/^/  gh: /' >&2
+        die "REFUSED: could not read $repo's tag $tag, which $_name should have been built from. $_refused"
+      fi
+      # base...head: "behind" or "identical" says main holds the commit; "ahead" or
+      # "diverged", that the tag is of a commit that is not on main.
+      _on=$(gh api "repos/$repo/compare/main...$_commit" --jq .status 2>&1) || {
+        printf '%s\n' "$_on" | sed 's/^/  gh: /' >&2
+        die "REFUSED: could not find whether $repo's tag $tag is on main. $_refused"
+      }
+      case "$_on" in
+        identical|behind) ;;
+        *) die "REFUSED: $repo's tag $tag ($_commit) is not on main ($_on): a release is built from main. Nothing was installed." ;;
+      esac
       _out=$(gh attestation verify "$_file" --repo "$repo" \
         --signer-workflow "$repo/.github/workflows/release.yml" \
-        --source-ref "refs/tags/$tag" --deny-self-hosted-runners 2>&1) || _status=$?
+        --source-ref "refs/tags/$tag" --source-digest "$_commit" \
+        --deny-self-hosted-runners 2>&1) || _status=$?
       case "$_status" in
         0)
-          say "  build attestation ok: built by $repo's release workflow at $tag."
+          say "  build attestation ok: signed for a run of $repo's release workflow, on a runner of"
+          say "  GitHub's, at the tag $tag (commit $_commit, which is on main)."
+          say "  That is where this file was built, as GitHub and Sigstore say; it is not a check of the source."
           return 0 ;;
         4) _why="gh is not signed in (gh auth login, then run this again)" ;;
         *)
           printf '%s\n' "$_out" | sed 's/^/  gh: /' >&2
-          die "REFUSED: $_name has no build attestation that passes: nothing shows that $repo's release workflow built it at $tag. Nothing was installed. (If GitHub could not be reached, try again; --no-attestation installs on SHA256SUMS alone.)" ;;
+          die "REFUSED: $_name has no build attestation that passes: nothing shows that $repo's release workflow built it at $tag ($_commit). $_refused" ;;
       esac
     fi
   fi
@@ -628,7 +733,7 @@ if [ "$got" != "$want" ]; then
   die "checksum mismatch for $archive: got $got, SHA256SUMS says $want. Nothing was installed."
 fi
 say "  checksum ok: $got"
-check_attestation "$tmp/$archive"
+check_attestation "$tmp/$archive" "$got"
 [ -n "${variant:-}" ] && say "  (the program with the virtual sound card, for PipeWire)"
 
 (cd "$tmp" && tar -xzf "$archive") || die "could not unpack $archive"

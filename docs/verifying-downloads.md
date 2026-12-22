@@ -35,14 +35,35 @@ that passes, and `gh` says so and ends with an error.
 The workflow makes the attestation in its last job, from the very files it then uploads to the
 release, and nothing else in this repository can make one for that workflow and tag.
 
+**What that line does not show.** That the tag is on `main`, or that the workflow at the tag
+is the one reviewed on `main`: a `v*` tag runs `release.yml` as it is in the tagged commit,
+wherever that commit is. Two things stand against a tag made on some other commit:
+
+- Only the owner can make a `v*` tag: a ruleset of this repository
+  ([RELEASING.md](RELEASING.md#tags)). The release process depends on it. It is a setting, which
+  a download cannot check.
+- `scripts/install.sh` and the apt and pacman repositories do check it: they read the tag
+  (`refs/tags/v<version>`), refuse it unless its commit is on `main`, and ask for the
+  attestation of that commit (`--source-digest`). By hand:
+
+      gh api repos/Anyway-Audio/anyway-route/git/ref/tags/v<version> --jq .object     # the tag; a signed tag is an object,
+      gh api repos/Anyway-Audio/anyway-route/git/tags/<that sha> --jq .object.sha     # which names the commit
+      gh api repos/Anyway-Audio/anyway-route/compare/main...<commit> --jq .status     # "behind" or "identical": on main
+
+  and add `--source-digest <commit>` to the line above.
+
 ## What checks it for you
 
 - **`scripts/install.sh`** checks `SHA256SUMS` always, and the attestation where `gh` is
-  installed and signed in: then a file that does not pass is refused and nothing is installed.
+  installed and signed in: the tag, that its commit is on `main`, and the attestation for that
+  commit. A file that does not pass is refused and nothing is installed.
   Without `gh`, or with `gh` not signed in, it says "build attestation: NOT checked" and goes on
   with the checksum alone. `--require-attestation` (or `ANYWAY_ROUTE_ATTESTATION=require`)
-  installs nothing unless the attestation was checked; `--no-attestation` skips it. For the
-  releases up to 0.1.0-beta.3 it says that they have none.
+  installs nothing unless the attestation was checked; `--no-attestation` skips it. The
+  releases up to 0.1.0-beta.3 have none: the script holds the SHA-256 of each of their
+  archives, as they were on 2026-12-22, and installs no other file for those versions (so
+  such a release cannot be changed afterwards, with its `SHA256SUMS`, and still install); it
+  says that who built them is not shown.
 - **The apt and pacman repositories** ([Anyway-Audio/apt](https://github.com/Anyway-Audio/apt),
   [Anyway-Audio/pacman](https://github.com/Anyway-Audio/pacman)) sign a package only when its
   attestation passes, and also check that the tag's commit is on this repository's `main`
@@ -67,8 +88,8 @@ of it is checked by anything of ours.
   and **`gh`**, which checks it.
 - **Whoever can change this repository's `main` branch or push a `v*` tag.** The attestation
   says the release workflow built the file from the tagged source; it does not say the source
-  is good. A change to `main` needs a pull request with green CI; who may make tags is a
-  repository setting.
+  is good. A change to `main` needs a pull request with green CI; only the owner may make a
+  `v*` tag (a ruleset; see above).
 - **What the build is made from**: the crates in `Cargo.lock` (checksummed, crates.io only),
   the Rust toolchain, the runner images and build containers, and the pinned downloads
   ([RELEASING.md](RELEASING.md#pinned-build-inputs)). They are pinned so that they do not change

@@ -43,8 +43,8 @@
 # still trusted.
 #
 # The only secrets read are the macOS signing ones (docs/packaging/macos-signing.md), by the
-# job "mac-package" alone, under the environment `signing`, on a tag push or a run by hand on
-# main, never on a pull request or another branch. That job checks out nothing and runs
+# job "mac-sign" alone, under the environment `signing`, on a tag push or a run by hand on
+# main; it does not run on a pull request or another branch (the job "mac-unsigned" does). That job checks out nothing and runs
 # nothing from the repository or from a build: it is handed files (the "kit") and runs Apple's
 # tools on them. With no secrets the Mac files are unsigned and the package is not released.
 #
@@ -135,7 +135,7 @@ jobs:
   # program share one shared-memory layout. The commit is pinned in
   # packaging/macos/anyway-stream.pin: its tag must be the bridge's version in Cargo.lock and
   # must still name that commit. Built on a runner of its own, which reads no secret, so nothing
-  # the build runs is near the signing identity; the job "mac-package" signs it (ad-hoc here).
+  # the build runs is near the signing identity; the job "mac-sign" signs it (ad-hoc here).
   # The archive's SHA-256 is this job's output, and the build job refuses an archive that does
   # not have it.
   mac-driver:
@@ -257,7 +257,7 @@ jobs:
 
       # The Anyway Card's driver, built by the job "Anyway Card driver" on a runner of its own:
       # fetched here and refused unless it is the archive that job made (its SHA-256, which
-      # comes as the job's output, not with the file). Signed later, by the job "mac-package".
+      # comes as the job's output, not with the file). Signed later, by the job "mac-sign".
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: runner.os == 'macOS'
         with:
@@ -307,7 +307,7 @@ jobs:
           New-Item -ItemType Directory -Force out | Out-Null
           ./packaging/windows/build-msi.ps1 -Version $env:VERSION -BinDir "target/$env:TARGET/release" `
             -DocDir . -Out "out/anyway-route-$env:VERSION-$env:TARGET.msi"
-      # Linux and Windows. The Mac archive is packed by the job "mac-package", from the kit
+      # Linux and Windows. The Mac archive is packed by the job "mac-sign", from the kit
       # below, once the program in it is signed.
       - name: Pack
         id: pack
@@ -371,7 +371,7 @@ jobs:
           path: out/anyway-route-${{ needs.version.outputs.version }}-${{ matrix.target }}.msi
           if-no-files-found: error
 
-      # macOS: the kit for the job "mac-package", which signs, packs and builds the installer
+      # macOS: the kit for the job "mac-sign", which signs, packs and builds the installer
       # package. Everything that job needs, as files: the package's payload, scripts and
       # component list (packaging/macos/build-pkg.sh with KIT, which builds no package), the
       # archive's folder, and the entitlements. One tar file, so modes are kept. Its name does
@@ -405,25 +405,27 @@ jobs:
   # handed it. So no build script, dependency or repository script is ever on the runner that
   # holds the keys.
   #
-  # It signs only on a tag push or a run by hand on main, and then under the environment
-  # `signing`, where the secrets belong (limited there to main and v* tags, with a required
-  # reviewer: a person approves each signing). On a pull request, or by hand on another branch,
-  # it names no environment, reads no secret, and packs the same files unsigned: the package
-  # is then a run artifact for the "pkg on macos-latest" job only, never released (macOS
-  # refuses an unsigned package downloaded by a browser). With the secrets missing it says
-  # which, and does the same.
-  mac-package:
+  # It runs only on a tag push or a run by hand on main, and always under the environment
+  # `signing`, named here outright: the secrets belong there (limited there to main and v*
+  # tags, with a required reviewer: a person approves each signing). On a pull request, or by
+  # hand on another branch, it does not run at all, and the job "mac-unsigned" below packs the
+  # same files unsigned, with no environment and no secret. With the secrets missing this job
+  # says which, and packs unsigned too.
+  #
+  # One of the two is always skipped, so every job after them says for itself when it runs
+  # (`!cancelled() && !failure()`: none before it failed), since a job is otherwise skipped
+  # when any job before it was.
+  mac-sign:
     name: macOS signing and package
     needs: [version, build]
+    if: ${{ (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
     runs-on: macos-26
     timeout-minutes: 60
-    environment:
-      name: ${{ ((github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && 'signing' || '' }}
+    environment: signing
     permissions: {}
     env:
       VERSION: ${{ needs.version.outputs.version }}
       TARGET: aarch64-apple-darwin
-      SIGN: ${{ (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -442,8 +444,7 @@ jobs:
           test -f "$kit/archive/anyway-route-$VERSION-$TARGET/anyway-route"
           cmp "$kit/root/usr/local/bin/anyway-route" "$kit/archive/anyway-route-$VERSION-$TARGET/anyway-route"
           echo "KIT=$kit" >>"$GITHUB_ENV"
-      # macOS Developer ID signing: when this run may sign (SIGN) and the environment has the
-      # signing secrets. The program is signed with the hardened runtime and a timestamp
+      # macOS Developer ID signing: when the environment has the signing secrets. The program is signed with the hardened runtime and a timestamp
       # before it is packed, so the archive's checksum is of the signed file; the .pkg (below)
       # is signed, notarized and stapled, which notarizes the program too (a bare executable
       # cannot be stapled; Gatekeeper finds its ticket online). Otherwise this is skipped and
@@ -453,7 +454,6 @@ jobs:
         # Whether the secrets are there is decided here, in the shell, by their lengths (never
         # their values): with any missing, it ends with a notice naming them and the signing
         # steps after it skip (they need its outputs).
-        if: env.SIGN == 'true'
         env:
           P12: ${{ secrets.MACOS_CERTIFICATES_P12 }}
           P12_PASSWORD: ${{ secrets.MACOS_CERTIFICATES_PASSWORD }}
@@ -540,7 +540,7 @@ jobs:
       # The macOS installer package, built on every run from the kit's payload. Signed,
       # notarized (notarytool, an App Store Connect API key) and stapled only when the binary
       # was signed above; then it is a release file. The pkgbuild line is the one at the end of
-      # packaging/macos/build-pkg.sh: keep the two in step.
+      # packaging/macos/build-pkg.sh and in the job "mac-unsigned": keep the three in step.
       - name: macOS package
         id: pkg
         env:
@@ -598,6 +598,72 @@ jobs:
         env:
           KC: ${{ steps.mac-sign.outputs.keychain }}
         run: security delete-keychain "$KC" || true
+
+  # The unsigned twin of "mac-sign", for every run that job is not for (a pull request, a run
+  # by hand on a branch other than main): the same kit, packed as it is, and the installer
+  # package unsigned, which is a run artifact for the "pkg on macos-latest" job only, never
+  # released (macOS refuses an unsigned package downloaded by a browser). No environment, no
+  # secret, nothing checked out.
+  mac-unsigned:
+    name: macOS package, unsigned
+    needs: [version, build]
+    if: ${{ !((github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions: {}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TARGET: aarch64-apple-darwin
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mac-kit-aarch64-apple-darwin
+          path: ${{ runner.temp }}/kit-in
+      - name: Unpack the kit (files only; nothing from it is run in this job)
+        run: |
+          set -euo pipefail
+          kit="$RUNNER_TEMP/kit"
+          mkdir "$kit"
+          tar -xf "$RUNNER_TEMP/kit-in/mac-kit.tar" -C "$kit"
+          test -f "$kit/root/usr/local/bin/anyway-route"
+          test -f "$kit/root/Library/Audio/Plug-Ins/HAL/Anyway.driver/Contents/MacOS/Anyway"
+          test -f "$kit/components.plist"
+          test -f "$kit/entitlements.plist"
+          test -f "$kit/archive/anyway-route-$VERSION-$TARGET/anyway-route"
+          cmp "$kit/root/usr/local/bin/anyway-route" "$kit/archive/anyway-route-$VERSION-$TARGET/anyway-route"
+          echo "KIT=$kit" >>"$GITHUB_ENV"
+      - name: Pack
+        id: pack
+        run: |
+          set -euo pipefail
+          name="anyway-route-$VERSION-$TARGET"
+          mkdir -p out
+          # COPYFILE_DISABLE: no macOS ._ files in the archive.
+          COPYFILE_DISABLE=1 tar -czf "out/$name.tar.gz" -C "$KIT/archive" "$name"
+          ls -l out
+          echo "file=$name.tar.gz" >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: anyway-route-aarch64-apple-darwin
+          path: out/${{ steps.pack.outputs.file }}
+          if-no-files-found: error
+      # The installer package, unsigned: the pkgbuild line of the job "mac-sign" (and of
+      # packaging/macos/build-pkg.sh: keep the three in step), for the "pkg on macos-latest" job.
+      - name: macOS package
+        id: pkg
+        run: |
+          set -euo pipefail
+          name="anyway-route-$VERSION-$TARGET.pkg"
+          mkdir -p pkg
+          COPYFILE_DISABLE=1 pkgbuild --root "$KIT/root" --scripts "$KIT/scripts" --identifier audio.anyway.route.pkg \
+            --version "$VERSION" --install-location / --ownership recommended \
+            --component-plist "$KIT/components.plist" "pkg/$name"
+          echo "file=$name" >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pkg-for-test-aarch64-apple-darwin
+          path: pkg/${{ steps.pkg.outputs.file }}
+          if-no-files-found: error
 
   # The Linux programs again with the system's virtual sound card (feature
   # `pipewire`): `anyway-route-<version>-<target>-pipewire.tar.gz`, which
@@ -888,7 +954,9 @@ jobs:
 
   checksums:
     name: SHA256SUMS
-    needs: [version, build, mac-package, build-pipewire, build-musl, rpm, pacman]
+    needs: [version, build, mac-sign, mac-unsigned, build-pipewire, build-musl, rpm, pacman]
+    # One of mac-sign and mac-unsigned ran, and nothing failed.
+    if: ${{ !cancelled() && !failure() && (needs.mac-sign.result == 'success' || needs.mac-unsigned.result == 'success') }}
     runs-on: ubuntu-latest
     permissions: {}
     steps:
@@ -941,6 +1009,7 @@ jobs:
   install-script:
     name: install.sh on ${{ matrix.os }}
     needs: [version, checksums]
+    if: ${{ !cancelled() && !failure() && needs.checksums.result == 'success' }}
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read # the checkout
@@ -967,7 +1036,7 @@ jobs:
         run: |
           set -eu
           ANYWAY_ROUTE_RELEASES_URL="file://$RUNNER_TEMP/releases" \
-            sh scripts/install.sh --version "$VERSION" --prefix "$RUNNER_TEMP/prefix" --no-sudo --no-service
+            sh scripts/install.sh --version "$VERSION" --prefix "$RUNNER_TEMP/prefix" --no-sudo --no-service --no-attestation
           out=$("$RUNNER_TEMP/prefix/bin/anyway-route" --version)
           [ "$out" = "anyway-route $VERSION" ] || { echo "::error::installed anyway-route says '$out'"; exit 1; }
           ls "$RUNNER_TEMP/prefix/share/doc/anyway-route/" "$RUNNER_TEMP/prefix/share/anyway-route/"
@@ -985,15 +1054,16 @@ jobs:
           dir="$RUNNER_TEMP/releases/v$VERSION"
           for f in "$dir"/anyway-route-*.tar.gz; do printf 'x' >>"$f"; done
           if ANYWAY_ROUTE_RELEASES_URL="file://$RUNNER_TEMP/releases" \
-            sh scripts/install.sh --version "$VERSION" --prefix "$RUNNER_TEMP/bad" --no-sudo --no-service; then
+            sh scripts/install.sh --version "$VERSION" --prefix "$RUNNER_TEMP/bad" --no-sudo --no-service --no-attestation; then
             echo "::error::install.sh accepted an archive that does not match SHA256SUMS"
             exit 1
           fi
           [ ! -e "$RUNNER_TEMP/bad/bin/anyway-route" ]
       # The check of the build attestation (docs/verifying-downloads.md), with a stand-in gh:
-      # passed, refused, gh not signed in or too old, required, turned off, and a release from
-      # before attestations. (In the steps above the runner's own gh is not signed in, so the
-      # check is said not to be made: this run's files have no attestation yet.)
+      # passed, refused, the tag not on main or not there, gh not signed in or too old,
+      # required, turned off, and a release from before attestations. (The steps above pass
+      # --no-attestation: this run's files have no attestation, which is made at the very end,
+      # on a tag only.)
       - name: The build attestation is checked, and a file without one refused
         run: sh scripts/test-install-attestation.sh
 
@@ -1002,6 +1072,7 @@ jobs:
   install-script-windows:
     name: install.ps1 on windows-latest
     needs: [version, checksums]
+    if: ${{ !cancelled() && !failure() && needs.checksums.result == 'success' }}
     runs-on: windows-latest
     permissions:
       contents: read # the checkout
@@ -1040,6 +1111,7 @@ jobs:
   msi:
     name: MSI on windows-latest
     needs: [version, checksums]
+    if: ${{ !cancelled() && !failure() && needs.checksums.result == 'success' }}
     runs-on: windows-latest
     permissions: {}
     env:
@@ -1086,7 +1158,8 @@ jobs:
   # stopped by the uninstaller), /usr/local/share/anyway-route/uninstall.sh leaving nothing.
   pkg:
     name: pkg on macos-latest
-    needs: [version, mac-package]
+    needs: [version, mac-sign, mac-unsigned]
+    if: ${{ !cancelled() && !failure() && (needs.mac-sign.result == 'success' || needs.mac-unsigned.result == 'success') }}
     runs-on: macos-latest
     permissions: {}
     env:
@@ -1144,6 +1217,7 @@ jobs:
   apt:
     name: apt on ${{ matrix.name }}
     needs: [version, checksums]
+    if: ${{ !cancelled() && !failure() && needs.checksums.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -1206,6 +1280,7 @@ jobs:
   rpm-test:
     name: dnf on ${{ matrix.image }} (${{ matrix.target }})
     needs: [version, checksums]
+    if: ${{ !cancelled() && !failure() && needs.checksums.result == 'success' }}
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read # the checkout
@@ -1242,6 +1317,7 @@ jobs:
   card-test:
     name: The card on ${{ matrix.image }}
     needs: [version, checksums]
+    if: ${{ !cancelled() && !failure() && needs.checksums.result == 'success' }}
     runs-on: ubuntu-22.04
     permissions:
       contents: read # the checkout
@@ -1275,6 +1351,7 @@ jobs:
   aur:
     name: AUR on Arch Linux
     needs: [version, checksums]
+    if: ${{ !cancelled() && !failure() && needs.checksums.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read # the checkout
@@ -1306,6 +1383,7 @@ jobs:
   pacman-test:
     name: pacman on Arch Linux
     needs: [version, checksums]
+    if: ${{ !cancelled() && !failure() && needs.checksums.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read # the checkout
@@ -1339,6 +1417,7 @@ jobs:
   musl-test:
     name: Alpine (${{ matrix.os }})
     needs: [version, checksums]
+    if: ${{ !cancelled() && !failure() && needs.checksums.result == 'success' }}
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read # the checkout
@@ -1363,13 +1442,17 @@ jobs:
 
   release:
     name: GitHub release
-    needs: [version, checksums, install-script, install-script-windows, msi, pkg, apt, rpm-test, card-test, aur, pacman-test, musl-test]
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [version, mac-sign, checksums, install-script, install-script-windows, msi, pkg, apt, rpm-test, card-test, aur, pacman-test, musl-test]
+    # On a tag push only, and only when every one of those jobs passed: the Mac files are then
+    # the job "mac-sign"'s, never the unsigned twin's.
+    if: ${{ !cancelled() && !failure() && !contains(needs.*.result, 'skipped') && github.event_name == 'push' && github.ref_type == 'tag' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write # create the release and upload its files
       id-token: write # this run's identity, for the attestation's signing certificate (Sigstore)
       attestations: write # keep the attestation with this repository
+      # Not artifact-metadata: actions/attest's README lists it, for the "storage record" it
+      # makes of a container image pushed to a registry (push-to-registry), which this is not.
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

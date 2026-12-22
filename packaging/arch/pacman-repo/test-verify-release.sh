@@ -23,7 +23,8 @@ cat >"$work/bin/gh" <<'GH'
 #!/bin/sh
 echo "$*" >>"$GH_FAKE_LOG"
 case "$1 $2" in
-  "api repos/Anyway-Audio/anyway-route/commits/"*) echo "$GH_FAKE_SHA" ;;
+  "api repos/Anyway-Audio/anyway-route/git/ref/tags/"*) echo "$GH_FAKE_REF" ;;
+  "api repos/Anyway-Audio/anyway-route/git/tags/"*) echo "commit $GH_FAKE_SHA" ;;
   "api repos/Anyway-Audio/anyway-route/compare/main..."*) echo "$GH_FAKE_COMPARE" ;;
   "attestation verify")
     [ "$GH_FAKE_STATUS" = 0 ] || echo "Error: stand-in gh: no attestations found" >&2
@@ -40,7 +41,7 @@ run() {
   shift 3
   rm -f "$log"
   status=0
-  PATH="$work/bin:$PATH" GH_FAKE_LOG="$log" GH_FAKE_SHA="$sha" GH_FAKE_STATUS="$_s" GH_FAKE_COMPARE="$_c" \
+  PATH="$work/bin:$PATH" GH_FAKE_LOG="$log" GH_FAKE_SHA="$sha" GH_FAKE_REF="${ref:-commit $sha}" GH_FAKE_STATUS="$_s" GH_FAKE_COMPARE="$_c" \
     GITHUB_ACTIONS="" sh "$work/repo/verify-release.sh" "$@" >"$work/out-$_n" 2>&1 || status=$?
 }
 said() { grep -q -- "$2" "$work/out-$1" || { cat "$work/out-$1"; fail "$1: did not say '$2'"; }; }
@@ -64,7 +65,8 @@ said changed "nothing is signed or published"
 run attested 0 behind v0.1.0-beta.4 "$work/files/new.pkg.tar.zst"
 [ "$status" = 0 ] || { cat "$work/out-attested"; fail "attested: refused"; }
 said attested "ok, attested"
-grep -q -x -- "api repos/Anyway-Audio/anyway-route/commits/v0.1.0-beta.4 --jq .sha" "$log" || fail "attested: the tag's commit was not asked for"
+grep -q -x -- "api repos/Anyway-Audio/anyway-route/git/ref/tags/v0.1.0-beta.4 --jq .object.type + \" \" + .object.sha" "$log" || { cat "$log"; fail "attested: the tag was not asked for"; }
+if grep -q "/commits/" "$log"; then fail "attested: asked by a name that a branch could also have"; fi
 grep -q -x -- "api repos/Anyway-Audio/anyway-route/compare/main...$sha --jq .status" "$log" || fail "attested: main was not compared"
 grep -q -x -- "attestation verify $work/files/new.pkg.tar.zst --repo Anyway-Audio/anyway-route --signer-workflow Anyway-Audio/anyway-route/.github/workflows/release.yml --source-ref refs/tags/v0.1.0-beta.4 --source-digest $sha --deny-self-hosted-runners" "$log" ||
   { cat "$log"; fail "attested: gh attestation verify was not asked as it must be"; }
@@ -95,4 +97,15 @@ run link 0 behind v0.1.0-beta.3 "$work/files/link.pkg.tar.zst"
 [ "$status" = 1 ] || fail "link: status $status, not 1"
 said link "not a plain file"
 
-echo "test-verify-release: ok (6 cases)"
+# 7. A signed or annotated tag: its object is read for the commit. A tag that names no commit
+#    is refused.
+tagobj=fedcba9876543210fedcba9876543210fedcba98
+ref="tag $tagobj" run annotated 0 behind v0.1.0-beta.4 "$work/files/new.pkg.tar.zst"
+[ "$status" = 0 ] || { cat "$work/out-annotated"; fail "annotated: refused"; }
+grep -q "^api repos/Anyway-Audio/anyway-route/git/tags/$tagobj " "$log" || fail "annotated: the tag object was not read"
+grep -q -- "--source-digest $sha " "$log" || fail "annotated: the attestation was not asked for the commit"
+ref="tree $sha" run notcommit 0 behind v0.1.0-beta.4 "$work/files/new.pkg.tar.zst"
+[ "$status" = 1 ] || fail "notcommit: status $status, not 1"
+said notcommit "names no commit"
+
+echo "test-verify-release: ok (7 cases)"

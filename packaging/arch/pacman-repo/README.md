@@ -17,7 +17,9 @@ on anyway-route's `main`, on a runner of GitHub's. The packages released before 
 made attestations (0.1.0-beta.3's) pass by their SHA-256, pinned in `unattested.sha256`;
 nothing is ever added to that list. Any other file found in a release is refused: the run
 fails, nothing is signed, and the repository stays as it was. It is checked twice, the second
-time on the runner that signs, which runs no code from anyway-route. The signing job runs
+time on the runner that signs, which runs no code from anyway-route and takes nothing from
+another job but the packages: it makes the databases itself, with `make-repo.sh` here (a copy of
+anyway-route's `packaging/arch/make-repo.sh`, kept the same by hand). The signing job runs
 under the environment `signing`, where the key is kept: with its required reviewer, a person
 approves each new set of packages. `test-verify-release.sh` and `.github/workflows/test.yml`
 test the check.

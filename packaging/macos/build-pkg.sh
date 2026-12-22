@@ -27,9 +27,9 @@
 # package's payload is left in KIT/root, its scripts in KIT/scripts and, with DRIVER, the
 # component list in KIT/components.plist, for a `pkgbuild` run later by the caller. This is how
 # release.yml keeps the signing keys away from this script: its build job makes the kit, and
-# its job "mac-package", which holds the keys and runs nothing from the repository, signs the
-# two programs in KIT/root and runs the pkgbuild line at the end of this file. Keep the two
-# lines in step.
+# its job "mac-sign", which holds the keys and runs nothing from the repository, signs the
+# two programs in KIT/root and runs the pkgbuild line at the end of this file (as its unsigned
+# twin "mac-unsigned" does, with no keys). Keep the three lines in step.
 # Runs on macOS (pkgbuild).
 
 set -eu

@@ -46,10 +46,17 @@ printf '%s\n' "$tag" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9
 # The commit the tag names, which must be on main: asked once, and only when a file needs it.
 commit=""
 tag_commit() {
-  commit=$(gh api "repos/$repo/commits/$tag" --jq .sha) ||
-    { err "REFUSED: could not read the commit of $repo's tag $tag"; exit 1; }
-  printf '%s\n' "$commit" | grep -Eqx '[0-9a-f]{40}' ||
-    { err "REFUSED: $repo's tag $tag gave no commit ('$commit')"; exit 1; }
+  # The tag itself, refs/tags/TAG and nothing else of that name (a branch called TAG is not
+  # asked about). A signed or annotated tag is an object of its own, which names the commit.
+  ref=$(gh api "repos/$repo/git/ref/tags/$tag" --jq '.object.type + " " + .object.sha') ||
+    { err "REFUSED: could not read $repo's tag $tag"; exit 1; }
+  if [ "${ref%% *}" = tag ]; then
+    ref=$(gh api "repos/$repo/git/tags/${ref#* }" --jq '.object.type + " " + .object.sha') ||
+      { err "REFUSED: could not read the tag object of $repo's tag $tag"; exit 1; }
+  fi
+  commit=${ref#* }
+  { [ "${ref%% *}" = commit ] && printf '%s\n' "$commit" | grep -Eqx '[0-9a-f]{40}'; } ||
+    { err "REFUSED: $repo's tag $tag names no commit ('$ref')"; exit 1; }
   # base...head: "behind" or "identical" when main holds the commit.
   on_main=$(gh api "repos/$repo/compare/main...$commit" --jq .status) ||
     { err "REFUSED: could not compare $tag ($commit) with $repo's main"; exit 1; }

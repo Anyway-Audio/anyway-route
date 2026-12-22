@@ -92,6 +92,15 @@ is never deleted; a mistake is fixed by a new version and a new tag. The
 tag ruleset "release tags: no move, no deletion" is active for
 `refs/tags/v*` and has no bypass actors.
 
+**Only the owner may create a `v*` tag: required.** A `v*` tag runs the release workflow as it
+is in the tagged commit, and the environment `signing` lets any `v*` tag ask for the signing
+keys. So who can push such a tag can, with one approval, get anything signed and released
+under this repository's name; `gh attestation verify` by hand does not show that a tag is on
+`main` ([verifying-downloads.md](verifying-downloads.md)). The ruleset "release tags: only the
+owner creates" (target: tags `v*`; rule: restrict creations; bypass: the owner, as repository
+admin) must be active before a release is tagged. Check:
+`env -u GH_TOKEN gh api repos/Anyway-Audio/anyway-route/rulesets`.
+
 ## First publish: 0.1.0-alpha.1 (done 2026-12-18)
 
 Kept as the record of how it was made, and as the steps for the next publish (with its
@@ -205,12 +214,16 @@ release, a pre-release when the version has a pre-release part. A pull request t
 workflow, an install script, the notices script, `dist/` or `packaging/` runs the same dry run,
 with no release; so does a run by hand (`workflow_dispatch`).
 
-**A person approves each release.** The job "macOS signing and package" runs under the
+**A person approves each release.** The job "macOS signing and package" (`mac-sign`) runs under the
 environment `signing` ([packaging/macos-signing.md](packaging/macos-signing.md)), which has a
 required reviewer: after the tag is pushed the run waits there (GitHub sends a notice) until the
 owner approves it in the run's page, *Review deployments*. Nothing is signed, attested or
 released before that, since every later job needs that one. A run by hand on `main` waits the
-same way; a pull request or a run by hand on another branch signs nothing and does not wait.
+same way; a pull request or a run by hand on another branch does not run that job (its
+unsigned twin, `mac-unsigned`, packs the Mac files instead), signs nothing and does not wait.
+The apt and pacman repositories each wait for an approval of their own before they sign the
+release's packages: three approvals a release, each of which can be given in GitHub's phone
+app.
 
 **Attestations.** The `release` job attests the files it uploads, and nothing else can: a file
 added to a release by hand has no attestation, so `scripts/install.sh` (with `gh`) and the apt
