@@ -56,4 +56,9 @@ To build for a phone, give Xcode your signing team once:
 
 The multicast entitlement (SAP and multicast Listen on a phone) is off until
 Apple grants it, because a build that claims it without the grant fails to
-sign. Once granted, set `MULTICAST_ENTITLEMENT = YES` in Base.xcconfig.
+sign. Once granted, set `MULTICAST_ENTITLEMENT = YES` in Base.xcconfig, and
+turn on the Multicast Networking capability for the App ID in the developer
+account, so that automatic signing fetches a profile that carries it.
+`test.sh` checks that the switch and the entitlements file agree. The
+Simulator does not enforce the entitlement: there the app always counts as
+able to receive multicast.
