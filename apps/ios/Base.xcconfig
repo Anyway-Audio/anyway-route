@@ -3,4 +3,15 @@
 //
 // Settings for every target. The signing team is your own, in Signing.xcconfig (not kept in
 // git: copy Signing.xcconfig.example). Without it the app builds for the Simulator only.
+
+// Apple's multicast entitlement (com.apple.developer.networking.multicast), which SAP and
+// multicast Listen need on a phone. Apple grants it on request, and a device or TestFlight
+// build that claims it without the grant fails to sign: NO until it is granted. YES signs the
+// app with AnywayAudio/AnywayAudio.entitlements and tells the core the app can receive
+// multicast (Info.plist AnywayMulticast); NO says a multicast stream not heard is the app's
+// lack of multicast access, not the Wi-Fi's.
+MULTICAST_ENTITLEMENT = NO
+MULTICAST_ENTITLEMENTS_FILE_YES = AnywayAudio/AnywayAudio.entitlements
+MULTICAST_ENTITLEMENTS_FILE_NO =
+
 #include? "Signing.xcconfig"

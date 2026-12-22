@@ -96,6 +96,11 @@ fn swift_bindings_are_made_and_say_the_agreed_surface() {
         "func exportFiles() -> [String]",
         "func setObserver(observer: CoreObserver?)",
         "func setAudioActive(active: Bool)",
+        // The app's life: the network looked at again on the foreground, and what an
+        // interruption, the output going and the background do to listening (the core's rules).
+        "func networkChanged()",
+        "func listenStep(life: ListenLife, event: ListenEvent) -> ListenStep",
+        "case interruptionEnded(shouldResume: Bool",
         "public protocol CoreObserver",
         "func coreChanged()",
         "public struct DeviceRow",
@@ -110,6 +115,10 @@ fn swift_bindings_are_made_and_say_the_agreed_surface() {
         "public var interface: String?",
         // A default, so that CoreConfig(stateDir:) still builds.
         "interface: String? = nil",
+        // Whether the app can receive multicast (its entitlement): what a stream not heard is
+        // said to be.
+        "public var multicast: Bool",
+        "multicast: Bool = true",
         // Names as shown and the listen rules come from the core (one copy for every
         // controller), not from Swift.
         "public var displayName: String",

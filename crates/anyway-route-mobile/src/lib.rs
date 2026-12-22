@@ -22,6 +22,7 @@ pub mod control;
 pub mod files;
 pub mod known;
 pub mod listen;
+pub mod listen_life;
 pub mod listen_timing;
 pub mod pairing;
 pub mod phone_send;
@@ -54,6 +55,12 @@ pub struct CoreConfig {
     /// said once. 127.0.0.1 is taken though no interface lists it, for tests.
     #[uniffi(default = None)]
     pub interface: Option<String>,
+    /// Whether the app can receive multicast: on an iPhone, whether its build claims Apple's
+    /// multicast entitlement (granted on request). False: a multicast stream not heard is said
+    /// to be the app's lack of multicast access, not the Wi-Fi's. Streams an engine sends to
+    /// the phone (unicast) are heard either way.
+    #[uniffi(default = true)]
+    pub multicast: bool,
 }
 
 /// Told when anything the core shows may have changed: re-read. Called from a core thread, at
@@ -259,7 +266,10 @@ pub struct MobileCore {
     listen_patch: Mutex<ListenPatch>,
     /// One `set_listen` at a time (an `interrupt` does not wait for it).
     listen_turn: Mutex<()>,
-    sap: Option<streams::Sap>,
+    /// Joined again by [`MobileCore::network_changed`]; None when SAP is not heard at all.
+    sap: Mutex<Option<streams::Sap>>,
+    /// How many times SAP was joined again (for tests).
+    sap_joins: std::sync::atomic::AtomicU64,
     control: control::Control,
     runtime: Option<tokio::runtime::Runtime>,
     coalescer: Coalescer,
@@ -312,13 +322,15 @@ impl MobileCore {
             options.audio,
             changed.clone(),
         ));
+        listener.set_can_multicast(config.multicast);
         let phone_send = phone_send::Keeper::new(control.clone(), listener.clone(), here.clone());
         Arc::new(MobileCore {
             listener,
             phone_send,
             listen_patch: Mutex::new(ListenPatch::default()),
             listen_turn: Mutex::new(()),
-            sap,
+            sap: Mutex::new(sap),
+            sap_joins: std::sync::atomic::AtomicU64::new(0),
             control,
             runtime: Some(runtime),
             coalescer,
@@ -331,6 +343,12 @@ impl MobileCore {
             stream_cache,
             fading: stream_cache::Fading::default(),
         })
+    }
+
+    /// How many times SAP was joined again by [`MobileCore::network_changed`] (for tests).
+    #[doc(hidden)]
+    pub fn sap_joins(&self) -> u64 {
+        self.sap_joins.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// One device as the mirror holds it (for tests: not in the bindings, where the device page
@@ -491,7 +509,12 @@ impl MobileCore {
     }
 
     fn heard(&self) -> std::collections::BTreeMap<String, anyway_stream::proto::sdp::StreamInfo> {
-        self.sap.as_ref().map(|s| s.heard()).unwrap_or_default()
+        self.sap
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|s| s.heard())
+            .unwrap_or_default()
     }
 }
 
@@ -736,6 +759,31 @@ impl MobileCore {
     pub fn set_audio_active(&self, active: bool) {
         self.listener.set_audio_active(active);
     }
+
+    /// The phone's network may have changed (the app came back to the foreground, where the
+    /// system may have taken its sockets while it was suspended; a Wi-Fi joined or left): SAP
+    /// is joined again on the interface the phone has now (what it heard is kept: see
+    /// [`streams::Sap::rejoin`]), and the observer told. Nothing when
+    /// SAP is not heard at all. Waits for the browse before to end (a poll, at most): call it
+    /// off the main thread.
+    pub fn network_changed(&self) {
+        let sap = || self.sap.lock().unwrap_or_else(PoisonError::into_inner);
+        // The browse before is told to end under the lock, and waited for outside it: what it
+        // heard stays listed meanwhile, and reads (`heard`, from the main thread) never wait
+        // on its socket.
+        let Some((thread, kept)) = sap().as_mut().map(streams::Sap::end) else {
+            return;
+        };
+        // It ends (and lets go of its socket) before the new one joins.
+        if let Some(t) = thread {
+            let _ = t.join();
+        }
+        let joined = streams::Sap::rejoin(kept, (self.here)(), self.changed.clone());
+        *sap() = Some(joined);
+        self.sap_joins
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        (self.changed)();
+    }
 }
 
 /// The screens (see [`route_view`]).
@@ -882,6 +930,34 @@ mod tests {
         assert!(began.elapsed() < Duration::from_millis(50));
     }
 
+    /// The app says whether it can receive multicast (its multicast entitlement): the
+    /// listener, which words what is not heard, is told.
+    #[test]
+    fn the_apps_multicast_access_reaches_the_listener() {
+        for multicast in [true, false] {
+            let dir = std::env::temp_dir().join(format!(
+                "anyway-route-mobile-multicast-{}-{multicast}",
+                std::process::id()
+            ));
+            let core = MobileCore::with_options(
+                CoreConfig {
+                    state_dir: dir.to_string_lossy().into_owned(),
+                    interface: None,
+                    multicast,
+                },
+                Options {
+                    interface: Some(Ipv4Addr::LOCALHOST),
+                    audio: Arc::new(|| Err("no output in this test".into())),
+                    sap: false,
+                    pair_loopback: false,
+                },
+            );
+            assert_eq!(core.listener.can_multicast(), multicast);
+            drop(core);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     /// Holds the core, and lets it go inside the callback: the last hold released on the
     /// observer's own thread, as Swift may.
     struct LastHold(Mutex<Option<Arc<MobileCore>>>, Arc<AtomicUsize>);
@@ -904,6 +980,7 @@ mod tests {
             CoreConfig {
                 state_dir: dir.to_string_lossy().into_owned(),
                 interface: None,
+                multicast: true,
             },
             Options {
                 interface: Some(Ipv4Addr::LOCALHOST),

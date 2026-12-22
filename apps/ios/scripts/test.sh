@@ -11,6 +11,16 @@ set -eu
 cd "$(dirname "$0")/.."
 ./scripts/gen.sh
 mkdir -p build
+# The multicast entitlement is claimed only when MULTICAST_ENTITLEMENT is YES (Base.xcconfig):
+# a build that claims it without Apple's grant fails to sign.
+settings=$(xcodebuild -showBuildSettings -project AnywayAudio.xcodeproj -target AnywayAudio 2>/dev/null)
+switch=$(echo "$settings" | sed -n 's/^ *MULTICAST_ENTITLEMENT = //p')
+claimed=$(echo "$settings" | sed -n 's/^ *CODE_SIGN_ENTITLEMENTS = //p')
+case "$switch:$claimed" in
+  NO:) ;;
+  YES:AnywayAudio/AnywayAudio.entitlements) ;;
+  *) echo "test: MULTICAST_ENTITLEMENT is '$switch' but CODE_SIGN_ENTITLEMENTS is '$claimed'" >&2; exit 1 ;;
+esac
 status=0
 xcodebuild test -project AnywayAudio.xcodeproj -scheme AnywayAudio \
   -destination "platform=iOS Simulator,name=${SIM:-AnywayAudio Test}" "$@" > build/test.log 2>&1 || status=$?
