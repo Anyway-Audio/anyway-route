@@ -35,10 +35,9 @@ use anyway_stream::playout::LinkOffset;
 use anyway_stream::proto::sdp::StreamInfo;
 use anyway_stream_audio::{AddError, FeedConfig, FeedId, PlayerStats};
 
-use crate::api::{CoreError, ListenStats};
+pub use anyway_route::core::view::Ear;
 
-/// The subscription's id in the listen engine.
-const SUB: u32 = 1;
+use crate::api::{CoreError, ListenStats};
 
 /// The file names in `state_dir`.
 pub const HISTORY_FILE: &str = "listen-history.log";
@@ -75,13 +74,43 @@ pub const START_ALLOWANCE_MS: u32 = 250;
 /// Why the output is closed while the app's audio session is down.
 const AUDIO_INACTIVE: &str = "the audio session is not active";
 
+/// A feed the sink plays: which ears its map plays and its counts.
+struct Feed {
+    id: FeedId,
+    ears: Vec<Ear>,
+    stats: Arc<PlayerStats>,
+}
+
+/// The feeds of the sink open now, shared with the listener (a receive reads its counts by the
+/// ears its map plays).
+type Feeds = Arc<Mutex<Vec<Feed>>>;
+
+/// The ears a feed plays, read from its map (output 1 is Listen L, output 2 Listen R).
+pub fn ears_of(map: &[Option<u16>]) -> Vec<Ear> {
+    [Ear::Left, Ear::Right]
+        .into_iter()
+        .filter(|e| {
+            map.get(usize::from(e.output() - 1))
+                .is_some_and(Option::is_some)
+        })
+        .collect()
+}
+
+/// The ears a receive's map plays, left first.
+fn ears_of_map(map: &[MapEntry]) -> Vec<Ear> {
+    [Ear::Left, Ear::Right]
+        .into_iter()
+        .filter(|e| map.iter().any(|m| m.output == e.output()))
+        .collect()
+}
+
 /// The sink the engine is given: the one `OpenAudio` opened, failing while the app says its
 /// audio session is down (so the engine lets it go and opens it again when it is up), and
 /// keeping each feed's PlayerStats for the counts.
 struct Seam {
     inner: Box<dyn Sink>,
     active: Arc<AtomicBool>,
-    stats: Arc<Mutex<Option<Arc<PlayerStats>>>>,
+    feeds: Feeds,
 }
 
 impl Sink for Seam {
@@ -98,12 +127,24 @@ impl Sink for Seam {
         let rate = config.media.sample_rate;
         let frames = (u64::from(START_ALLOWANCE_MS) * u64::from(rate) / 1000) as u32;
         config.link_offset = LinkOffset::told(rate, frames);
+        let ears = ears_of(&config.map);
         let (id, stats) = self.inner.add(config)?;
-        *self.stats.lock().unwrap_or_else(PoisonError::into_inner) = Some(stats.clone());
+        self.feeds
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Feed {
+                id,
+                ears,
+                stats: stats.clone(),
+            });
         Ok((id, stats))
     }
 
     fn remove(&mut self, id: FeedId) {
+        self.feeds
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|f| f.id != id);
         self.inner.remove(id)
     }
 
@@ -159,76 +200,144 @@ fn no_discovery() -> DiscoveryStart {
 }
 
 // ---------------------------------------------------------------------
-// One listen.
+// One engine, a receive per stream.
 
-/// The map for `channels`: one channel to both outputs, two to left and right.
-pub fn listen_map(channels: &[u16], of: u16) -> Result<Vec<MapEntry>, CoreError> {
-    let entry = |output, channel| MapEntry { output, channel };
-    if channels.iter().any(|&c| c == 0 || c > of) {
-        return Err(CoreError::refused(format!(
-            "no such channel: the stream has {of}"
-        )));
-    }
-    match channels {
-        [a] => Ok(vec![entry(1, *a), entry(2, *a)]),
-        [a, b] => Ok(vec![entry(1, *a), entry(2, *b)]),
-        _ => Err(CoreError::refused("1 or 2 channels")),
-    }
-}
+/// The most streams the phone listens to at once: one per ear.
+pub const MAX_RECEIVES: usize = 2;
 
-/// What a listen running holds.
-struct Running {
-    engine: Mutex<Option<Engine>>,
-    core: Shared,
-    stats: Arc<Mutex<Option<Arc<PlayerStats>>>>,
-    /// The longest silence after playing began, in frames, and the cursor that reads them.
-    longest: Mutex<(u64, Option<RunCursor>)>,
-    rate: u32,
+/// One stream received: a subscription of the listen engine.
+struct Receive {
+    sub: u32,
     stream: String,
+    info: StreamInfo,
     /// When the listening began, and whether the stream is multicast: what is said when
     /// nothing has arrived [`NOT_HEARD_AFTER`] on.
     began: Instant,
     multicast: bool,
     /// Whether the stream is being sent as far as the core can tell ([`Listener::set_sent`]):
     /// what is said of a stream not heard is that it is not sent, not that the Wi-Fi lost it.
-    sent: AtomicBool,
+    sent: bool,
+    /// The longest silence after playing began, in frames, and the cursor that reads them
+    /// (with the counts it reads, so that a feed made again is read afresh).
+    longest: u64,
+    cursor: Option<(Arc<PlayerStats>, RunCursor)>,
+}
+
+impl Receive {
+    fn new(sub: u32, stream: &str, info: &StreamInfo) -> Receive {
+        Receive {
+            sub,
+            stream: stream.to_string(),
+            info: info.clone(),
+            began: Instant::now(),
+            multicast: info.destination.is_multicast(),
+            sent: true,
+            longest: 0,
+            cursor: None,
+        }
+    }
+}
+
+/// The listen engine's subscription for `info`, playing `map`.
+fn subscription(id: u32, info: &StreamInfo, map: Vec<MapEntry>) -> Subscription {
+    Subscription {
+        id,
+        label: info.name.clone(),
+        name: info.name.clone(),
+        identity: None,
+        enabled: true,
+        last_ptp: false,
+        redundant_set: 0,
+        map,
+        paths: vec![PathEntry {
+            endpoint: id,
+            sdp: Some(info.to_sdp()),
+        }],
+    }
+}
+
+/// What the listen engine running holds.
+struct Running {
+    engine: Mutex<Option<Engine>>,
+    core: Shared,
+    clock: Clock,
+    feeds: Feeds,
+    /// In the order added.
+    receives: Mutex<Vec<Receive>>,
     stop: Arc<AtomicBool>,
     writer: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Running {
-    fn stats(&self) -> ListenStats {
+    fn receives(&self) -> std::sync::MutexGuard<'_, Vec<Receive>> {
+        self.receives.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// One edit of the engine's core, at the engine's time.
+    fn edit<T>(
+        &self,
+        f: impl FnOnce(&mut Core, u64, u64) -> Result<T, anyway_route::core::core::Refused>,
+    ) -> Result<T, CoreError> {
+        let (now, unix) = self.clock.now();
+        f(&mut lock(&self.core), now, unix).map_err(|e| CoreError::refused(format!("{e:?}")))
+    }
+
+    fn map_of(&self, sub: u32) -> Option<Vec<MapEntry>> {
+        lock(&self.core).patch().get(sub).map(|s| s.map.clone())
+    }
+
+    /// Each receive's counts, in the order added.
+    fn report(&self) -> Vec<(String, ListenStats)> {
+        let mut receives = self.receives();
+        receives
+            .iter_mut()
+            .map(|r| (r.stream.clone(), self.stats(r)))
+            .collect()
+    }
+
+    fn stats(&self, r: &mut Receive) -> ListenStats {
         let nan = f64::NAN;
-        let core = lock(&self.core);
-        let state = core.state(SUB);
-        let counts = core.counters(SUB).map(|c| c.since_start);
+        let (state, counts, margin, map) = {
+            let core = lock(&self.core);
+            (
+                core.state(r.sub).cloned(),
+                core.counters(r.sub).map(|c| c.since_start),
+                core.health()
+                    .link_summary(r.sub)
+                    .and_then(|l| l.headroom_ms)
+                    .unwrap_or(nan),
+                core.patch().get(r.sub).map(|s| s.map.clone()),
+            )
+        };
+        let ears = map.as_deref().map(ears_of_map).unwrap_or_default();
         let player = self
-            .stats
+            .feeds
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let margin = core
-            .health()
-            .link_summary(SUB)
-            .and_then(|l| l.headroom_ms)
-            .unwrap_or(nan);
-        let mut longest = self.longest.lock().unwrap_or_else(PoisonError::into_inner);
+            .iter()
+            .rev()
+            .find(|f| !ears.is_empty() && f.ears == ears)
+            .map(|f| f.stats.clone());
         if let Some(p) = &player {
-            let (most, cursor) = &mut *longest;
-            let cursor = cursor.get_or_insert_with(|| p.silence_runs());
-            while let Some(run) = cursor.next_run() {
-                if run.cause != SilenceCause::NotStarted {
-                    *most = (*most).max(run.frames);
+            if !r.cursor.as_ref().is_some_and(|(q, _)| Arc::ptr_eq(p, q)) {
+                r.cursor = Some((p.clone(), p.silence_runs()));
+            }
+            if let Some((_, cursor)) = r.cursor.as_mut() {
+                while let Some(run) = cursor.next_run() {
+                    if run.cause != SilenceCause::NotStarted {
+                        r.longest = r.longest.max(run.frames);
+                    }
                 }
             }
         }
+        let rate = r.info.sample_rate;
         let c = counts.unwrap_or_default();
-        let unheard = c.received == 0 && self.began.elapsed() >= NOT_HEARD_AFTER;
+        let unheard = c.received == 0 && r.began.elapsed() >= NOT_HEARD_AFTER;
         ListenStats {
             state: if unheard {
-                not_heard_word(self.multicast, self.sent.load(Ordering::Relaxed)).to_string()
+                not_heard_word(r.multicast, r.sent).to_string()
             } else {
-                state_word(state.map(|s| s.fine))
+                state_word(state.as_ref().map(|s| s.fine))
             },
             unheard,
             received: c.received,
@@ -241,8 +350,8 @@ impl Running {
             resyncs: c.resyncs,
             // Route does not give the receiver's interarrival jitter yet.
             jitter_ms: nan,
-            longest_dropout_ms: if player.is_some() && self.rate > 0 {
-                longest.0 as f64 * 1000.0 / f64::from(self.rate)
+            longest_dropout_ms: if player.is_some() && rate > 0 {
+                r.longest as f64 * 1000.0 / f64::from(rate)
             } else {
                 nan
             },
@@ -323,15 +432,16 @@ fn open_csv(path: &Path) -> io::Result<File> {
     Ok(f)
 }
 
-/// The phone's listening: at most one stream at a time.
+/// The phone's listening: one engine, with a receive for each stream the Listen patch names
+/// (at most [`MAX_RECEIVES`]).
 pub struct Listener {
     state_dir: PathBuf,
-    /// Where the phone is: read at each listen.
+    /// Where the phone is: read when the engine starts.
     here: crate::Here,
     audio: OpenAudio,
     active: Arc<AtomicBool>,
     running: Mutex<Option<Arc<Running>>>,
-    /// One listen or stop at a time: two listens at once would both start an engine.
+    /// One change at a time: two at once could both start an engine.
     turn: Mutex<()>,
     changed: Arc<dyn Fn() + Send + Sync>,
 }
@@ -354,65 +464,128 @@ impl Listener {
         }
     }
 
-    /// Plays `channels` of `stream` (its id `id`); stops what played before.
-    ///
-    /// The same stream again (its send to the phone asked for again while listening): the
-    /// listen before is ended but stays in place until this one has started, so the listening
-    /// never reads as idle ([`Listener::stats`] None) between the two; it goes if this one
-    /// fails to start.
-    pub fn listen(&self, id: &str, stream: &StreamInfo, channels: &[u16]) -> Result<(), CoreError> {
-        let map = listen_map(channels, stream.channels)?;
-        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
-        let before = self
-            .running
+    fn running(&self) -> Option<Arc<Running>> {
+        self.running
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
-            .filter(|r| r.stream == id);
-        match before {
-            Some(r) => r.end(),
-            None => self.stop_now(),
-        }
-        let started = self.start(id, stream, map);
-        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
-        let said = match started {
-            Ok(r) => {
-                *running = Some(r);
-                Ok(())
-            }
-            Err(e) => {
-                *running = None;
-                Err(e)
-            }
-        };
-        drop(running);
+    }
+
+    /// Adds the receive of `stream` (its key) from `info` playing `map`, or, when it is held,
+    /// changes its map (the same `info`) or replaces it (a new `info`: a send to the phone
+    /// asked again), in place, so that it never reads as idle between the two. No other
+    /// receive is touched. The engine starts with the first receive.
+    pub fn set(
+        &self,
+        stream: &str,
+        info: &StreamInfo,
+        map: Vec<MapEntry>,
+    ) -> Result<(), CoreError> {
+        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        let said = self.set_now(stream, info, map);
         (self.changed)();
         said
     }
 
-    /// Starts the listen engine for `stream` with `map`, the listen before already ended.
+    /// `set`, with the turn held.
+    fn set_now(
+        &self,
+        stream: &str,
+        info: &StreamInfo,
+        map: Vec<MapEntry>,
+    ) -> Result<(), CoreError> {
+        let Some(r) = self.running() else {
+            let r = self.start(stream, info, map)?;
+            *self.running.lock().unwrap_or_else(PoisonError::into_inner) = Some(r);
+            return Ok(());
+        };
+        let held = r
+            .receives()
+            .iter()
+            .find(|x| x.stream == stream)
+            .map(|x| (x.sub, x.info.clone()));
+        match held {
+            Some((sub, old)) if old == *info => {
+                r.edit(|core, now, unix| core.set_map(now, unix, sub, map))
+            }
+            Some((sub, _)) => {
+                r.edit(|core, now, unix| {
+                    core.replace_subscription(now, unix, subscription(sub, info, map))
+                })?;
+                if let Some(x) = r.receives().iter_mut().find(|x| x.sub == sub) {
+                    *x = Receive::new(sub, stream, info);
+                }
+                Ok(())
+            }
+            None => {
+                if r.receives().len() >= MAX_RECEIVES {
+                    return Err(CoreError::refused(
+                        "the phone listens to two streams at most",
+                    ));
+                }
+                let sub = r.edit(|core, now, unix| {
+                    let id = core.patch().next_id();
+                    core.add(now, unix, subscription(id, info, map))
+                })?;
+                r.receives().push(Receive::new(sub, stream, info));
+                Ok(())
+            }
+        }
+    }
+
+    /// Removes the receive of `stream` only (nothing when it is not held); the engine stops
+    /// with the last.
+    pub fn remove(&self, stream: &str) {
+        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        self.remove_now(stream);
+    }
+
+    /// `remove`, with the turn held.
+    fn remove_now(&self, stream: &str) {
+        let Some(r) = self.running() else {
+            return;
+        };
+        let (sub, last) = {
+            let mut receives = r.receives();
+            let Some(i) = receives.iter().position(|x| x.stream == stream) else {
+                return;
+            };
+            let sub = receives.remove(i).sub;
+            (sub, receives.is_empty())
+        };
+        if last {
+            self.stop_now();
+        } else {
+            let _ = r.edit(|core, now, unix| core.remove(now, unix, sub));
+            (self.changed)();
+        }
+    }
+
+    /// Starts the listen engine with its first receive.
     fn start(
         &self,
-        id: &str,
-        stream: &StreamInfo,
+        stream: &str,
+        info: &StreamInfo,
         map: Vec<MapEntry>,
     ) -> Result<Arc<Running>, CoreError> {
         std::fs::create_dir_all(&self.state_dir)
             .map_err(|e| CoreError::refused(format!("cannot write the state folder: {e}")))?;
         let clock = Clock::new();
         let (now, unix) = clock.now();
-        let stats = Arc::new(Mutex::new(None));
+        let feeds: Feeds = Arc::new(Mutex::new(Vec::new()));
         let opener = {
-            let (audio, active, stats) = (self.audio.clone(), self.active.clone(), stats.clone());
+            let (audio, active, feeds) = (self.audio.clone(), self.active.clone(), feeds.clone());
             Box::new(move || {
                 if !active.load(Ordering::Relaxed) {
                     return Err(AUDIO_INACTIVE.to_string());
                 }
                 let inner = audio()?;
+                // A sink opened again starts with no feeds.
+                feeds.lock().unwrap_or_else(PoisonError::into_inner).clear();
                 Ok(Box::new(Seam {
                     inner,
                     active: active.clone(),
-                    stats: stats.clone(),
+                    feeds: feeds.clone(),
                 }) as Box<dyn Sink>)
             })
         };
@@ -437,26 +610,12 @@ impl Listener {
             unix,
         );
         let core: Shared = Arc::new(Mutex::new(core));
-        lock(&core)
-            .add(
-                now,
-                unix,
-                Subscription {
-                    id: SUB,
-                    label: stream.name.clone(),
-                    name: stream.name.clone(),
-                    identity: None,
-                    enabled: true,
-                    last_ptp: false,
-                    redundant_set: 0,
-                    map,
-                    paths: vec![PathEntry {
-                        endpoint: SUB,
-                        sdp: Some(stream.to_sdp()),
-                    }],
-                },
-            )
-            .map_err(|e| CoreError::refused(format!("{e:?}")))?;
+        let sub = {
+            let mut c = lock(&core);
+            let id = c.patch().next_id();
+            c.add(now, unix, subscription(id, info, map))
+                .map_err(|e| CoreError::refused(format!("{e:?}")))?
+        };
         let changed = self.changed.clone();
         let engine = Engine::start(
             core.clone(),
@@ -480,17 +639,13 @@ impl Listener {
         let running = Arc::new(Running {
             engine: Mutex::new(Some(engine)),
             core,
-            stats,
-            longest: Mutex::new((0, None)),
-            rate: stream.sample_rate,
-            stream: id.to_string(),
-            began: Instant::now(),
-            multicast: stream.destination.is_multicast(),
-            sent: AtomicBool::new(true),
+            clock,
+            feeds,
+            receives: Mutex::new(vec![Receive::new(sub, stream, info)]),
             stop: stop.clone(),
             writer: Mutex::new(None),
         });
-        // The counts, once a second, while it listens.
+        // The counts of each receive, once a second, while it listens.
         let writer = {
             let (running, path) = (Arc::downgrade(&running), self.state_dir.join(STATS_FILE));
             std::thread::Builder::new()
@@ -504,8 +659,10 @@ impl Listener {
                         }
                         let Some(r) = running.upgrade() else { break };
                         if let Some(f) = file.as_mut() {
-                            let _ =
-                                f.write_all(csv_line(unix_ms(), &r.stream, &r.stats()).as_bytes());
+                            let at = unix_ms();
+                            for (stream, s) in r.report() {
+                                let _ = f.write_all(csv_line(at, &stream, &s).as_bytes());
+                            }
                         }
                     }
                 })
@@ -518,7 +675,7 @@ impl Listener {
         Ok(running)
     }
 
-    /// Stops listening (nothing when idle).
+    /// Stops listening to every stream (nothing when idle).
     pub fn stop(&self) {
         let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
         self.stop_now();
@@ -537,31 +694,33 @@ impl Listener {
         }
     }
 
-    /// The counts while listening.
-    pub fn stats(&self) -> Option<ListenStats> {
-        let r = self
-            .running
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()?;
-        Some(r.stats())
+    /// The streams held, in the order added.
+    pub fn streams(&self) -> Vec<String> {
+        self.running().map_or_else(Vec::new, |r| {
+            r.receives().iter().map(|x| x.stream.clone()).collect()
+        })
     }
 
-    /// Tells the listening whether its stream is being sent (what is said of a stream not
-    /// heard); nothing when idle.
-    pub fn set_sent(&self, sent: bool) {
-        if let Some(r) = &*self.running.lock().unwrap_or_else(PoisonError::into_inner) {
-            r.sent.store(sent, Ordering::Relaxed);
+    /// The map a held stream plays, as the engine has it.
+    pub fn map_of(&self, stream: &str) -> Option<Vec<MapEntry>> {
+        let r = self.running()?;
+        let sub = r.receives().iter().find(|x| x.stream == stream)?.sub;
+        r.map_of(sub)
+    }
+
+    /// The counts of each receive, in [`Listener::streams`] order; empty when idle.
+    pub fn report(&self) -> Vec<(String, ListenStats)> {
+        self.running().map_or_else(Vec::new, |r| r.report())
+    }
+
+    /// Tells the receive of `stream` whether it is being sent (what is said of a stream not
+    /// heard); nothing when it is not held.
+    pub fn set_sent(&self, stream: &str, sent: bool) {
+        if let Some(r) = self.running() {
+            if let Some(x) = r.receives().iter_mut().find(|x| x.stream == stream) {
+                x.sent = sent;
+            }
         }
-    }
-
-    /// The stream listened to.
-    pub fn stream(&self) -> Option<String> {
-        self.running
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .map(|r| r.stream.clone())
     }
 
     /// The app's audio session is up or down: while down the output is closed, and the engine
@@ -571,13 +730,16 @@ impl Listener {
         (self.changed)();
     }
 
-    /// The files to share: the counts (written now as well, so that it is current) and the
+    /// The files to share: the counts (written now as well, so that they are current) and the
     /// history, those that exist.
     pub fn export_files(&self) -> Vec<String> {
-        if let Some(s) = self.stats() {
-            let stream = self.stream().unwrap_or_default();
+        let report = self.report();
+        if !report.is_empty() {
             if let Ok(mut f) = open_csv(&self.state_dir.join(STATS_FILE)) {
-                let _ = f.write_all(csv_line(unix_ms(), &stream, &s).as_bytes());
+                let at = unix_ms();
+                for (stream, s) in &report {
+                    let _ = f.write_all(csv_line(at, stream, s).as_bytes());
+                }
             }
         }
         [STATS_FILE, HISTORY_FILE]
@@ -587,6 +749,48 @@ impl Listener {
             .filter_map(|p| std::path::absolute(&p).ok())
             .map(|p| p.to_string_lossy().into_owned())
             .collect()
+    }
+
+    // -----------------------------------------------------------------
+    // The one-stream calls, until their callers are moved onto `set` (they go then).
+
+    /// Plays `channels` of `stream` (its id `id`) as the only receive: one channel in both
+    /// ears, two in L and R.
+    pub fn listen(&self, id: &str, stream: &StreamInfo, channels: &[u16]) -> Result<(), CoreError> {
+        let map = listen_map(channels, stream.channels)?;
+        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        for other in self.streams().into_iter().filter(|s| s != id) {
+            self.remove_now(&other);
+        }
+        let said = self.set_now(id, stream, map);
+        (self.changed)();
+        said
+    }
+
+    /// The first receive's counts.
+    pub fn stats(&self) -> Option<ListenStats> {
+        self.report().into_iter().next().map(|(_, s)| s)
+    }
+
+    /// The first receive's stream.
+    pub fn stream(&self) -> Option<String> {
+        self.streams().into_iter().next()
+    }
+}
+
+/// The map for `channels`: one channel to both outputs, two to left and right (the one-stream
+/// calls' rule, until they go).
+pub(crate) fn listen_map(channels: &[u16], of: u16) -> Result<Vec<MapEntry>, CoreError> {
+    let entry = |output, channel| MapEntry { output, channel };
+    if channels.iter().any(|&c| c == 0 || c > of) {
+        return Err(CoreError::refused(format!(
+            "no such channel: the stream has {of}"
+        )));
+    }
+    match channels {
+        [a] => Ok(vec![entry(1, *a), entry(2, *a)]),
+        [a, b] => Ok(vec![entry(1, *a), entry(2, *b)]),
+        _ => Err(CoreError::refused("1 or 2 channels")),
     }
 }
 
@@ -658,20 +862,104 @@ mod tests {
     }
 
     #[test]
-    fn one_channel_is_dual_mono_two_are_left_and_right() {
-        let e = |output, channel| MapEntry { output, channel };
-        assert_eq!(listen_map(&[3], 4).unwrap(), vec![e(1, 3), e(2, 3)]);
-        assert_eq!(listen_map(&[2, 1], 2).unwrap(), vec![e(1, 2), e(2, 1)]);
-        assert_eq!(
-            listen_map(&[], 2),
-            Err(CoreError::refused("1 or 2 channels"))
+    fn a_feeds_ears_are_read_from_its_map() {
+        assert_eq!(ears_of(&[Some(0), None]), vec![Ear::Left]);
+        assert_eq!(ears_of(&[None, Some(1)]), vec![Ear::Right]);
+        assert_eq!(ears_of(&[Some(0), Some(0)]), vec![Ear::Left, Ear::Right]);
+        assert_eq!(ears_of(&[None, None]), Vec::<Ear>::new());
+    }
+
+    /// A description of a stream nothing is sent to (on loopback, so no group is joined).
+    fn fixture(name: &str, port: u16) -> StreamInfo {
+        StreamInfo {
+            name: name.to_string(),
+            origin: std::net::Ipv4Addr::LOCALHOST,
+            session_id: u64::from(port),
+            session_version: 1,
+            destination: std::net::Ipv4Addr::LOCALHOST,
+            port,
+            ttl: 1,
+            payload_type: 97,
+            encoding: anyway_stream::proto::pcm::Encoding::L24,
+            sample_rate: 48_000,
+            channels: 2,
+            frames_per_packet: 48,
+            ref_clock: anyway_stream::proto::sdp::RefClock::Local,
+            media_clock_offset: None,
+            source: None,
+        }
+    }
+
+    fn test_listener(tag: &str) -> (Listener, anyway_route::sink::TestSink, PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "anyway-route-mobile-unit-{}-{tag}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sink = anyway_route::sink::TestSink::new(2, 48_000);
+        let opened = sink.clone();
+        let listener = Listener::new(
+            dir.clone(),
+            Arc::new(|| std::net::Ipv4Addr::LOCALHOST),
+            Arc::new(move || Ok(Box::new(opened.clone()) as Box<dyn Sink>)),
+            Arc::new(|| {}),
         );
-        assert_eq!(
-            listen_map(&[1, 2, 1], 2),
-            Err(CoreError::refused("1 or 2 channels"))
+        (listener, sink, dir)
+    }
+
+    fn on(ear: Ear, channel: u16) -> MapEntry {
+        MapEntry {
+            output: ear.output(),
+            channel,
+        }
+    }
+
+    #[test]
+    fn a_third_stream_is_refused() {
+        let (listener, _sink, dir) = test_listener("third");
+        let (a, b, c) = (
+            fixture("Stage out", 5201),
+            fixture("Booth mix", 5203),
+            fixture("Third", 5205),
         );
-        assert!(listen_map(&[3], 2).is_err());
-        assert!(listen_map(&[0], 2).is_err());
+        listener.set("a", &a, vec![on(Ear::Left, 1)]).unwrap();
+        listener.set("b", &b, vec![on(Ear::Right, 1)]).unwrap();
+        assert_eq!(
+            listener.set("c", &c, vec![on(Ear::Right, 2)]),
+            Err(CoreError::refused(
+                "the phone listens to two streams at most"
+            ))
+        );
+        assert_eq!(listener.streams(), ["a", "b"]);
+        assert_eq!(listener.map_of("b"), Some(vec![on(Ear::Right, 1)]));
+        assert_eq!(listener.report().len(), 2);
+        // A held stream's map changes in place.
+        listener.set("a", &a, vec![on(Ear::Left, 2)]).unwrap();
+        assert_eq!(listener.map_of("a"), Some(vec![on(Ear::Left, 2)]));
+        assert_eq!(listener.streams(), ["a", "b"]);
+        listener.stop();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn removing_the_last_receive_stops_the_engine() {
+        let (listener, sink, dir) = test_listener("last");
+        let a = fixture("Stage out", 5207);
+        listener.set("a", &a, vec![on(Ear::Left, 1)]).unwrap();
+        assert_eq!(listener.streams(), ["a"]);
+        listener.remove("a");
+        assert!(listener.streams().is_empty());
+        assert!(listener.report().is_empty());
+        assert_eq!(listener.map_of("a"), None);
+        // The feed is let go: retired once the output has rendered its fade.
+        let mut card = sink.clone();
+        for _ in 0..100 {
+            card.render(480);
+            card.collect();
+        }
+        assert_eq!(card.feeds(), 0);
+        listener.remove("a"); // nothing held: nothing
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

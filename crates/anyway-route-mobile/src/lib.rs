@@ -452,7 +452,8 @@ impl MobileCore {
     pub fn stats(&self) -> Option<ListenStats> {
         if let Some(id) = self.listener.stream() {
             let rows = view::streams::rows(&self.control.snapshot(), &self.heard());
-            self.listener.set_sent(view::streams::is_sent(&rows, &id));
+            self.listener
+                .set_sent(&id, view::streams::is_sent(&rows, &id));
         }
         self.listener.stats()
     }

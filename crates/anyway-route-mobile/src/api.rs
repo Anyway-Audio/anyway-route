@@ -13,8 +13,8 @@
 //! possibly empty; `display_name` is the same name as every controller shows it.
 
 pub use anyway_route::core::view::{
-    DeviceDetail, DeviceKind, DeviceRow, FeedGroup, FeedOption, Health, ListenSelection,
-    OutputPick, SendPick, StreamRow,
+    DeviceDetail, DeviceKind, DeviceRow, FeedGroup, FeedOption, Health, OutputPick, SendPick,
+    StreamRow,
 };
 
 /// What a device is.
@@ -125,45 +125,6 @@ pub struct StreamRow {
     pub stale: bool,
     /// The send of an engine that answers, switched off: shown as off, not to be listened to.
     pub off: bool,
-}
-
-/// The channels listened to, 1-based: one, played in both outputs (dual mono), or two (left,
-/// right). Made and changed only with the `listen_*` functions, which hold the rules.
-#[uniffi::remote(Record)]
-pub struct ListenSelection {
-    pub channels: Vec<u16>,
-}
-
-/// Listening starts on `channel`, in both outputs.
-#[uniffi::export]
-pub fn listen_first(channel: u16) -> ListenSelection {
-    ListenSelection::first(channel)
-}
-
-/// `channel` on the right: stereo. The left channel again changes nothing; a new one replaces
-/// the right.
-#[uniffi::export]
-pub fn listen_add(selection: ListenSelection, channel: u16) -> ListenSelection {
-    selection.add(channel)
-}
-
-/// Back to the left channel alone, in both outputs.
-#[uniffi::export]
-pub fn listen_remove_second(selection: ListenSelection) -> ListenSelection {
-    selection.remove_second()
-}
-
-/// One channel, played in both outputs.
-#[uniffi::export]
-pub fn listen_is_dual_mono(selection: ListenSelection) -> bool {
-    selection.is_dual_mono()
-}
-
-/// One or two distinct channels, each one of a stream of `channel_count` channels: what
-/// `listen` takes (it checks again).
-#[uniffi::export]
-pub fn listen_valid(selection: ListenSelection, channel_count: u16) -> bool {
-    selection.valid(channel_count)
 }
 
 /// A name from the network as shown (one the rows do not carry already): the whole name, or
