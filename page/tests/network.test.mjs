@@ -906,3 +906,48 @@ test("a device's role is read from its device manager, and a device without one 
   assert.equal(withRole.role, "Stage");
   assert.equal(peerSnapshot(withRole.snapshot()).role, "Stage");
 });
+
+test("a device that is no Anyway device is placed by the role it reports, then closed; one without a role has no location", async () => {
+  const saved = FakeEngine.roles;
+  FakeEngine.roles = { [STREAMS_ROLE]: STREAMS };
+  let net, other, fake;
+  try {
+    ({ net } = liveNetwork());
+    net.add("ws://127.0.0.9:65001/", false, "");
+    other = net.peer("ws://127.0.0.9:65001/");
+    fake = FakeEngine.last;
+    fake.push({ type: "state", state: "live" });
+    other.drive();
+  } finally {
+    FakeEngine.roles = saved;
+  }
+  assert.equal(other.isAnyway, false);
+  const ask = fake.calls.find((c) => c.method === "GetDeviceRole");
+  assert.ok(ask, "its role is asked of it too");
+  assert.equal(other.closedForGood, false, "kept open until it answers");
+  fake.push({ type: "answer", request: ask.id, ok: true, outputs: ["Stage/Rack A"] });
+  other.drive();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(other.role, "Stage/Rack A");
+  assert.equal(other.closedForGood, true, "closed once it has answered");
+  assert.equal(peerSnapshot(other.snapshot()).role, "Stage/Rack A");
+
+  // A device that refuses it: no location, and closed all the same.
+  FakeEngine.roles = { [STREAMS_ROLE]: STREAMS };
+  try {
+    net.add("ws://127.0.0.10:65001/", false, "");
+  } finally {
+    FakeEngine.roles = saved;
+  }
+  const refusing = net.peer("ws://127.0.0.10:65001/");
+  const f2 = FakeEngine.last;
+  f2.push({ type: "state", state: "live" });
+  refusing.drive();
+  const ask2 = f2.calls.find((c) => c.method === "GetDeviceRole");
+  f2.push({ type: "answer", request: ask2.id, ok: false, error: "the device answered BadMethod" });
+  refusing.drive();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(refusing.role, null);
+  assert.equal(refusing.closedForGood, true);
+  for (const p of net.peers.values()) p.close();
+});

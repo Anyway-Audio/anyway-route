@@ -18,8 +18,9 @@ listed at its end.
     dash: its address, else "(no name)"); an engine with none is shown by its address.
   - Names sort the same on every screen (by their Unicode lowercase, then as written).
   - The engine serving the page is no longer listed first: it takes its place by name.
-- The page reads each engine's DeviceRole (AES70 OcaDeviceManager, property 3.6), its
-  location, and shows nothing of it yet.
+- The page reads the DeviceRole (AES70 OcaDeviceManager, property 3.6), its location, of
+  every AES70 device it opens, an engine or not (a device that is no Anyway device is closed
+  once it has answered), and shows nothing of it yet.
 
 ### Fixed
 

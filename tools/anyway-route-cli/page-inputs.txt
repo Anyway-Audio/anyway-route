@@ -196,5 +196,5 @@ built ad538d3a7d6a059f index.html
 built 025123da7e7ff97d index.html.gz
 built 66f0d2a7e69134f3 page.css
 built 4c55e3fe8bc02212 page.css.gz
-built 641599e37d548e9c page.mjs
-built f7ce2eeccd7b1007 page.mjs.gz
+built 3a861f1b88cf0dfc page.mjs
+built 361024edad47e29b page.mjs.gz

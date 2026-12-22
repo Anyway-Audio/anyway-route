@@ -2507,8 +2507,9 @@ export class Peer {
     this.identity = null;
     this.isAnyway = null;
     // Its DeviceRole (the device manager's, property 3.6): where it is; null until read (and
-    // when it has none to give), "" when it says none.
+    // when it has none to give), "" when it says none. `roleRead`: it has answered (or refused).
     this.role = null;
+    this.roleRead = false;
     // The objects found by role: the transport object, AnywayDevice, AnywayEngine (null: none).
     this.streams = null;
     this.device = null;
@@ -2763,6 +2764,9 @@ export class Peer {
     this.engineObject = this.device === null ? null : this.findRole(ENGINE_ROLE);
     // An Anyway device has AnywayDevice; any other AES70 device is listed by name and closed.
     this.isAnyway = this.device !== null;
+    // Every AES70 device is asked where it is: one not ours is placed by the location it
+    // reports, then closed (Network.changed).
+    this.readRole();
     if (!this.isAnyway) return;
     this.streams = this.findRole(STREAMS_ROLE);
     const t = this.now();
@@ -2786,7 +2790,6 @@ export class Peer {
       this.subscribed.add(`${ono}/${event}`);
     }
     this.readAll();
-    this.readRole();
     if (this.wantDetail) this.readOperational();
     clearInterval(this.clockTimer);
     this.clockTimer = setInterval(() => this.tick(), CLOCK_POLL_MS);
@@ -2842,15 +2845,22 @@ export class Peer {
 
   /** The device manager's DeviceRole (GetDeviceRole), into `role`. */
   readRole() {
-    if (!this.reachable || this.unsupported.has("role")) return;
+    if (!this.reachable || this.unsupported.has("role")) {
+      this.roleRead = true;
+      return;
+    }
     this.callOn(DEVICE_MANAGER, "GetDeviceRole", []).then(
       (c) => {
         const v = (c.outputs ?? [])[0];
         this.role = typeof v === "string" ? v : null;
-        this.onChange(this);
+        this.roleRead = true;
+        if (!this.closedForGood) this.onChange(this);
       },
       (err) => {
         if (memberMissing(err && err.message)) this.unsupported.add("role");
+        // Refused or not answered: no location.
+        this.roleRead = true;
+        if (!this.closedForGood) this.onChange(this);
       },
     );
   }
@@ -3303,7 +3313,8 @@ export class Network {
 
   changed(peer) {
     if (peer.key === this.homeKey) this.follow(peer.devicesFound, peer.deviceInfo ? peer.deviceInfo.aid : "");
-    if (peer.isAnyway === false && !peer.closedForGood) peer.close();
+    // A device that is no Anyway device is closed once it has said where it is (its role).
+    if (peer.isAnyway === false && peer.roleRead && !peer.closedForGood) peer.close();
     this.onChange();
   }
 
