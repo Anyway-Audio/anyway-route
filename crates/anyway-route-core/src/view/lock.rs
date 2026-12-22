@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::matrix::Matrix;
+use super::matrix::{Matrix, RowKind};
 use super::status::StatusKind;
 use super::trace::{cols_of, input_step, rows_of, TraceFrom};
 use super::{
@@ -166,6 +166,9 @@ pub struct Crossing {
     pub label: String,
     /// "{send} {n} → {receiver} {output}".
     pub short: String,
+    /// The row's engine is the column's: a device's own send on its own receive (drawn dimmed,
+    /// still routable: a loopback).
+    pub own: bool,
 }
 
 /// The words of the crossing of `row` and `col` in `mode`; none when either is no longer there.
@@ -233,6 +236,7 @@ pub fn crossing(
         then,
         label,
         short,
+        own: r.kind == RowKind::Engine && r.device == device,
     })
 }
 

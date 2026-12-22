@@ -3578,6 +3578,8 @@ function start() {
       if (x) {
         attr(b, "aria-label", x.label);
         b.title = x.label;
+        // A device's own send on its own receive: dimmed, still a button (the core's rule).
+        b.parentElement?.classList.toggle("own", x.own);
       }
     }
     // Folded blocks: a dot where any route inside is on.

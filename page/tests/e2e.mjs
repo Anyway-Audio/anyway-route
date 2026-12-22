@@ -674,6 +674,33 @@ async function main() {
   });
   ok(shown, `the page shows the route on: ${shown.label}`);
 
+  // 4b. A device's own send on its own receive (the core's Crossing.own): dimmed, still a button
+  // that patches (a loopback), its label the crossing's.
+  const own = await browser.evaluate(`(() => { ${HELPERS};
+    const b = __cell('Studio desk 1', ${JSON.stringify(outA(2))});
+    const o = __cell('Kitchen line 1', ${JSON.stringify(outA(2))});
+    return { own: b.parentElement.classList.contains('own'), other: o.parentElement.classList.contains('own'), label: b.getAttribute('aria-label'), dim: getComputedStyle(b.parentElement).backgroundColor };
+  })()`);
+  ok(
+    own.own && !own.other && own.label === "Studio desk 1 → Engine A Out 2: off" && own.dim !== "rgba(0, 0, 0, 0)",
+    `Engine A's own send on its own output is dimmed (td.own, shaded), another's is not (${JSON.stringify(own)})`,
+  );
+  await click(browser, await cellAt(browser, "Studio desk 1", outA(2)));
+  ok(
+    await until("A plays Studio desk 1 on its own output 2", () => same(routesOf(ca), ["Studio desk: 1>2 2>1"])),
+    "click: a dimmed own crosspoint still patches Studio desk 1 to Engine A output 2 (AES70)",
+  );
+  const ownOn = await until("the page shows the own route on", async () => {
+    const st = await cellState(browser, "Studio desk 1", outA(2));
+    return st && st.pressed === "true" ? st : null;
+  });
+  ok(ownOn, `the page shows the own route on: ${ownOn.label}`);
+  await click(browser, await cellAt(browser, "Studio desk 1", outA(2)));
+  ok(
+    await until("Studio desk 1 off A's output 2", () => same(routesOf(ca), ["Studio desk: 2>1"])),
+    "click again: the own route goes off (AES70)",
+  );
+
   // 5. The matrix's columns are outputs only: no send's channels, no "+", no input rows.
   const axes = await browser.evaluate(`(() => ({
     plus: [...document.querySelectorAll('#matrix th.ch')].filter((t) => t.textContent.trim() === '+').length,

@@ -22,6 +22,8 @@ listed at its end.
   them: the device, its inputs, outputs, sends and receives, then its clock and history.
 - A send's row says only its channel count ("4 ch"); its format (L24 · 48 kHz) moves into its
   tooltip. Each channel row names the input it carries ("1 Kick").
+- A crosspoint where a device's own send meets its own receive is shaded, as the mockups'
+  n/a cells, and still routes (a loopback, for tests).
 
 ### Added
 

@@ -967,7 +967,8 @@ table {
   border-top: 1px solid var(--rule);
 }
 
-.matrix td.na {
+.matrix td.na,
+.matrix td.own {
   background: var(--hl);
   border-color: transparent;
 }
