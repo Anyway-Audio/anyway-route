@@ -12,7 +12,7 @@ final class FakeCore: RouteCore, @unchecked Sendable {
     private var details: [String: DeviceDetail]
     private var locked: Set<String> = []
     private let streamRows: [StreamRow]
-    private var listening: (stream: String, channels: [UInt16])?
+    private var patch = ListenPatch()
     private var ticks: UInt64 = 0
     private weak var observer: CoreObserver?
     /// Every call that changes something, as text, for tests.
@@ -28,6 +28,13 @@ final class FakeCore: RouteCore, @unchecked Sendable {
     private var holding = false
     private var listensUnderWay = 0
     private var interrupted = false
+    /// An ear patched to this stream fails to start (cleared, the other ear plays on), as an
+    /// engine that refuses would: for tests.
+    var refuseStream: String? {
+        get { lock.withLock { refusing } }
+        set { lock.withLock { refusing = newValue } }
+    }
+    private var refusing: String?
 
     init() {
         streamRows = [
@@ -110,10 +117,20 @@ final class FakeCore: RouteCore, @unchecked Sendable {
 
     func streams() -> [StreamRow] { streamRows }
 
-    func listen(stream: String, channels: [UInt16]) throws(CoreError) {
-        guard streamRows.contains(where: { $0.id == stream }) else { throw .notFound }
+    /// The core's rules (anyway-route-core's ListenPatch::check): a stream not on the network
+    /// or a channel it does not have is refused, naming the ear, and nothing changes.
+    func setListen(_ wanted: ListenPatch) throws(CoreError) {
+        for (name, source) in [("L", wanted.left), ("R", wanted.right)] {
+            guard let source else { continue }
+            guard let s = streamRows.first(where: { $0.id == source.stream }) else {
+                throw .refused("Listen \(name): the stream is not on the network")
+            }
+            guard source.channel != 0, source.channel <= s.channels else {
+                throw .refused("Listen \(name): no such channel: the stream has \(s.channels)")
+            }
+        }
         lock.withLock {
-            calls.append("listen \(stream) \(channels)")
+            calls.append("setListen L=\(Self.text(wanted.left)) R=\(Self.text(wanted.right))")
             listensUnderWay += 1
         }
         defer {
@@ -130,11 +147,26 @@ final class FakeCore: RouteCore, @unchecked Sendable {
             return interrupted
         }
         if cut { throw .refused("the listening stopped") }
-        lock.withLock {
-            listening = (stream, channels)
+        // An ear on the refused stream is cleared; the other plays on.
+        let failed = lock.withLock { () -> String? in
+            var kept = wanted
+            let refused = refusing
+            let left = kept.left != nil && kept.left?.stream == refused
+            let right = kept.right != nil && kept.right?.stream == refused
+            if left { kept.left = nil }
+            if right { kept.right = nil }
+            patch = kept
             ticks = 0
+            return left && right ? "L and R" : left ? "L" : right ? "R" : nil
         }
         notify()
+        if let failed { throw .refused("Listen \(failed): refused (made up)") }
+    }
+
+    func listenPatch() -> ListenPatch { lock.withLock { patch } }
+
+    private static func text(_ s: ListenSource?) -> String {
+        s.map { "\($0.stream):\($0.channel)" } ?? "—"
     }
 
     func interrupt() {
@@ -146,19 +178,28 @@ final class FakeCore: RouteCore, @unchecked Sendable {
 
     func stop() {
         lock.withLock {
-            listening = nil
+            patch = ListenPatch()
             calls.append("stop")
         }
         notify()
     }
 
-    func stats() -> ListenStats? {
+    /// Made-up stats for each ear, and the timing the core would give the patch.
+    func listenReport() -> ListenReport? {
         lock.withLock {
-            guard listening != nil else { return nil }
+            guard !patch.isEmpty else { return nil }
             ticks += 1
-            return ListenStats(state: "receiving", received: ticks * 1000, lost: 0, late: 0, duplicated: 0,
-                               reordered: 0, dropouts: 0, underrunFrames: 0, resyncs: 0,
-                               jitterMs: 0.4, longestDropoutMs: 0, delayMs: 92, marginMs: 31, rateCorrectionPpm: -3.2)
+            let stats = ListenStats(state: "receiving", received: ticks * 1000, lost: 0, late: 0, duplicated: 0,
+                                    reordered: 0, dropouts: 0, underrunFrames: 0, resyncs: 0,
+                                    jitterMs: 0.4, longestDropoutMs: 0, delayMs: 92, marginMs: 31, rateCorrectionPpm: -3.2)
+            let timing: ListenTiming = switch (patch.left, patch.right) {
+            case let (l?, r?): l.stream == r.stream ? .oneStream : .byArrival("the streams are not timed by one clock")
+            default: .oneEar
+            }
+            return ListenReport(
+                left: patch.left.map { ListenEarReport(ear: .left, source: $0, stats: stats) },
+                right: patch.right.map { ListenEarReport(ear: .right, source: $0, stats: stats) },
+                timing: timing)
         }
     }
 

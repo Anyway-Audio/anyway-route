@@ -13,9 +13,11 @@
 //! possibly empty; `display_name` is the same name as every controller shows it.
 
 pub use anyway_route::core::view::{
-    DeviceDetail, DeviceKind, DeviceRow, FeedGroup, FeedOption, Health, ListenSelection,
-    OutputPick, SendPick, StreamRow,
+    DeviceDetail, DeviceKind, DeviceRow, Ear, FeedGroup, FeedOption, Health, ListenColumn,
+    ListenPatch, ListenSource, OutputPick, SendPick, StreamRow,
 };
+
+pub use crate::listen_timing::ListenTiming;
 
 /// What a device is.
 #[uniffi::remote(Enum)]
@@ -127,43 +129,66 @@ pub struct StreamRow {
     pub off: bool,
 }
 
-/// The channels listened to, 1-based: one, played in both outputs (dual mono), or two (left,
-/// right). Made and changed only with the `listen_*` functions, which hold the rules.
+/// One of the phone's two ears: a Listen column.
+#[uniffi::remote(Enum)]
+pub enum Ear {
+    Left,
+    Right,
+}
+
+/// A send channel an ear plays: a stream (a [`StreamRow::id`]) and its channel, 1-based.
 #[uniffi::remote(Record)]
-pub struct ListenSelection {
-    pub channels: Vec<u16>,
+pub struct ListenSource {
+    pub stream: String,
+    pub channel: u16,
 }
 
-/// Listening starts on `channel`, in both outputs.
-#[uniffi::export]
-pub fn listen_first(channel: u16) -> ListenSelection {
-    ListenSelection::first(channel)
+/// What each ear plays; None is silent. Listen L and R are two independent mono receives:
+/// each may take any send channel of any stream. Changed with [`listen_set`] and
+/// [`listen_toggle`], played with `MobileCore::set_listen`.
+#[uniffi::remote(Record)]
+pub struct ListenPatch {
+    pub left: Option<ListenSource>,
+    pub right: Option<ListenSource>,
 }
 
-/// `channel` on the right: stereo. The left channel again changes nothing; a new one replaces
-/// the right.
-#[uniffi::export]
-pub fn listen_add(selection: ListenSelection, channel: u16) -> ListenSelection {
-    selection.add(channel)
+/// A Listen column as the matrix draws it.
+#[uniffi::remote(Record)]
+pub struct ListenColumn {
+    pub ear: Ear,
+    /// "L" or "R".
+    pub name: String,
+    /// What it plays; None is silent.
+    pub current: Option<FeedOption>,
 }
 
-/// Back to the left channel alone, in both outputs.
+/// `patch` with `ear` playing `source` (None, or channel 0: silent); the other ear is kept.
 #[uniffi::export]
-pub fn listen_remove_second(selection: ListenSelection) -> ListenSelection {
-    selection.remove_second()
+pub fn listen_set(patch: ListenPatch, ear: Ear, source: Option<ListenSource>) -> ListenPatch {
+    patch.set(ear, source)
 }
 
-/// One channel, played in both outputs.
+/// A tap on a crossing: `source` on `ear`, or, when the ear already plays it, silence.
 #[uniffi::export]
-pub fn listen_is_dual_mono(selection: ListenSelection) -> bool {
-    selection.is_dual_mono()
+pub fn listen_toggle(patch: ListenPatch, ear: Ear, source: ListenSource) -> ListenPatch {
+    patch.toggle(ear, source)
 }
 
-/// One or two distinct channels, each one of a stream of `channel_count` channels: what
-/// `listen` takes (it checks again).
-#[uniffi::export]
-pub fn listen_valid(selection: ListenSelection, channel_count: u16) -> bool {
-    selection.valid(channel_count)
+/// One ear while it plays: what it plays and the counts of the receive that plays it (when
+/// both ears play one stream, both carry that one receive's counts).
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ListenEarReport {
+    pub ear: Ear,
+    pub source: ListenSource,
+    pub stats: ListenStats,
+}
+
+/// The listening: each ear (None: silent) and how the two are timed.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ListenReport {
+    pub left: Option<ListenEarReport>,
+    pub right: Option<ListenEarReport>,
+    pub timing: ListenTiming,
 }
 
 /// A name from the network as shown (one the rows do not carry already): the whole name, or

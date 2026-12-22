@@ -122,6 +122,9 @@ match 169.254.9.9 tools/anyway-route-cli/src/dante.rs 1 -- an invented link-loca
 match fe80::1 tools/anyway-route-cli/src/dante.rs 1 -- an invented link-local address (no machine's): the Dante device's address order test needs one
 match 00-1d-c1-ff-fe-0a-0b-0c tools/anyway-route-cli/src/dante.rs 4 -- an invented Dante identity (Audinate's public OUI, made-up device bytes) for the cmc id= tests
 match 00-1d-c1-ff-fe-0a-0b-0c page/tests/dante.test.mjs 3 -- an invented Dante identity (Audinate's public OUI, made-up device bytes) for the page's Dante clock tests
+match 00-1d-c1-ff-fe-0a-0b-0c crates/anyway-route-core/src/view/matrix.rs 1 -- an invented Dante identity (Audinate's public OUI, made-up device bytes): dante_clock_identity's doc, the form it writes
+match 00-1d-c1-ff-fe-0a-0b-0c crates/anyway-route-core/src/view/matrix/tests.rs 4 -- an invented Dante identity (Audinate's public OUI, made-up device bytes) for the core's Dante clock tests
+match 00-1d-c1-ff-fe-0a-0b-0c tools/anyway-route-page/src/tests.rs 1 -- an invented Dante identity (Audinate's public OUI, made-up device bytes) for the bridge's devices-found test
 match 00-1d-c1-ff-fe-0a-0b-0d tools/anyway-route-cli/src/dante.rs 1 -- an invented Dante identity (Audinate's public OUI, made-up device bytes): a second device of the same name
 
 # The Debian package's Maintainer field must be "Name <address>"; the project's commit
@@ -130,6 +133,7 @@ match chase@anyway.audio packaging/debian/nfpm.yaml 1 -- Debian Maintainer field
 match chase@anyway.audio packaging/rpm/anyway-route.spec 1 -- RPM %changelog entry (needs an address); the commit identity
 match chase@anyway.audio packaging/aur/PKGBUILD 1 -- AUR Maintainer line (needs an address); the commit identity
 match chase@anyway.audio packaging/aur/bump.sh 1 -- writes the AUR Maintainer line; the commit identity
+match chase@anyway.audio packaging/arch/PKGBUILD.in 1 -- the pacman packages' Maintainer line (needs an address); the commit identity
 match chase@anyway.audio packaging/rpm/COPR.md 1 -- the project address the owner signs up to Fedora with; the commit identity
 match chase@anyway.audio packaging/aur/PUBLISHING.md 1 -- the project address the owner signs up to the AUR with; the commit identity
 match aur@aur.archlinux.org packaging/aur/PUBLISHING.md 1 -- the AUR's public git address (ssh://aur@aur.archlinux.org/...), not a person

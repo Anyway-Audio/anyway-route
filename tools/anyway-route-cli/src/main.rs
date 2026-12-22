@@ -232,6 +232,13 @@ struct Run {
     /// touched. Not saved: only for this run
     #[arg(long, value_enum, default_value_t = PtpArg::Auto)]
     ptp: PtpArg,
+    /// Opt-in step guard, in milliseconds (1 to 3600000): a step of the PTP leader's time
+    /// beyond it, while the leader stays the same, is not followed; the engine keeps its old
+    /// time and raises the step_held alert until the step is accepted (or the engine starts
+    /// again). Off by default, since a real leader's step must be followed (SMPTE ER 1009
+    /// 5.12). Not saved: only for this run
+    #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u32).range(1..=3_600_000))]
+    ptp_max_step: Option<u32>,
     /// The patch file (the default place for this system when not given)
     #[arg(long, conflicts_with = "state_dir")]
     patch: Option<PathBuf>,
@@ -572,6 +579,25 @@ impl Run {
     /// The sends are timed by the engine's own clock: --send-own-clock, or --ptp never.
     fn own_clock(&self) -> bool {
         self.send_own_clock || self.ptp == PtpArg::Never
+    }
+
+    /// The step guard, in nanoseconds (`--ptp-max-step`); None when off.
+    fn ptp_max_step_ns(&self) -> Option<i64> {
+        self.ptp_max_step.map(|ms| i64::from(ms) * 1_000_000)
+    }
+
+    /// The line said at start for `--ptp-max-step`: what it holds, or that it has no effect
+    /// with `--ptp never`.
+    fn ptp_max_step_note(&self) -> Option<String> {
+        let ms = self.ptp_max_step?;
+        Some(match self.ptp {
+            PtpArg::Auto => format!(
+                "ptp: a step of the leader's time beyond {ms} ms is held until accepted (--ptp-max-step)"
+            ),
+            PtpArg::Never => {
+                String::from("ptp: --ptp-max-step has no effect with --ptp never: no PTP clock runs")
+            }
+        })
     }
 
     /// The runner's PTP policy (--ptp).
@@ -2518,6 +2544,10 @@ fn session(
         runner.set_domain(run.domain);
         runner.set_may_serve(run.may_serve());
         runner.set_ptp_policy(run.ptp_policy());
+        runner.set_ptp_max_step(run.ptp_max_step_ns());
+        if let Some(note) = run.ptp_max_step_note() {
+            lock(&core).say(clock.now().1, 0, note);
+        }
         if run.ptp == PtpArg::Never {
             lock(&core).say(
                 clock.now().1,
@@ -3153,6 +3183,51 @@ mod tests {
         // A domain is 0 to 255, as Paradiso's own --domain.
         assert!(parse(&["run", "--interface", "192.0.2.10", "--domain", "256"]).is_err());
         assert!(parse(&["run", "--interface", "192.0.2.10", "--domain", "255"]).is_ok());
+    }
+
+    // F66: the opt-in step guard, in milliseconds; off by default.
+    #[test]
+    fn ptp_max_step_is_off_by_default_and_taken_in_milliseconds() {
+        let run_of = |args: &[&str]| {
+            let Some(Command::Run(run)) = parse(args).unwrap().command else {
+                panic!("not run")
+            };
+            run
+        };
+        assert_eq!(
+            run_of(&["run", "--interface", "192.0.2.10"]).ptp_max_step_ns(),
+            None
+        );
+        let on = run_of(&["run", "--interface", "192.0.2.10", "--ptp-max-step", "50"]);
+        assert_eq!(on.ptp_max_step_ns(), Some(50_000_000));
+        // Stream slews anything within 1 ms: a smaller guard would hold slews' steps too; 0 or
+        // less, or past an hour, is refused.
+        for bad in ["0", "-5", "3600001", "x"] {
+            assert!(
+                parse(&["run", "--interface", "192.0.2.10", "--ptp-max-step", bad]).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(parse(&["run", "--interface", "192.0.2.10", "--ptp-max-step", "1"]).is_ok());
+        // Said at start, or that it has no effect with --ptp never.
+        assert_eq!(
+            run_of(&["run", "--interface", "192.0.2.10"]).ptp_max_step_note(),
+            None
+        );
+        assert!(on
+            .ptp_max_step_note()
+            .unwrap()
+            .contains("beyond 50 ms is held"));
+        let never = run_of(&[
+            "run",
+            "--interface",
+            "192.0.2.10",
+            "--ptp",
+            "never",
+            "--ptp-max-step",
+            "50",
+        ]);
+        assert!(never.ptp_max_step_note().unwrap().contains("no effect"));
     }
 
     #[test]

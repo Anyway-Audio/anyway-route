@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+use super::*;
+use crate::view::fixtures::*;
+use crate::view::matrix::{matrix, MatrixOptions};
+
+fn kinds(rows: &[DrawnRow]) -> Vec<&'static str> {
+    rows.iter()
+        .map(|r| match r {
+            DrawnRow::Device { .. } => "device",
+            DrawnRow::Group { .. } => "group",
+            DrawnRow::Channel { .. } => "channel",
+            DrawnRow::Location { .. } => "location",
+        })
+        .collect()
+}
+
+#[test]
+fn unfolded_rows_are_device_group_channel_as_the_page_draws_them() {
+    let m = matrix(&two_engines_one_route(), &MatrixOptions::default());
+    assert_eq!(
+        kinds(&drawn_rows(&m, &BTreeSet::new())),
+        ["device", "group", "channel", "channel", "device", "group", "channel", "channel"]
+    );
+}
+
+#[test]
+fn a_folded_device_is_one_row_standing_for_all_its_channels() {
+    let m = matrix(&two_engines_one_route(), &MatrixOptions::default());
+    let folds = BTreeSet::from(["r:s".to_string()]);
+    let rows = drawn_rows(&m, &folds);
+    let at = rows
+        .iter()
+        .position(|r| matches!(r, DrawnRow::Device { device, .. } if device == "s"))
+        .unwrap();
+    let DrawnRow::Device { fold: Some(f), .. } = &rows[at] else {
+        panic!("{rows:?}")
+    };
+    assert_eq!(f.len(), 2);
+    assert!(rows
+        .get(at + 1)
+        .is_none_or(|r| matches!(r, DrawnRow::Device { .. })));
+}
+
+#[test]
+fn a_folded_stream_is_one_row_and_a_device_with_a_note_has_none_under_it() {
+    let ds = vec![
+        engine("e", "Empty"),
+        sender("s", "Stagebox A", "239.0.0.1:5004"),
+    ];
+    let m = matrix(&ds, &MatrixOptions::default());
+    let group = format!(
+        "r:s\u{1}{}",
+        crate::view::matrix::group_key("Stagebox A", "239.0.0.1:5004")
+    );
+    let rows = drawn_rows(&m, &BTreeSet::from([group.clone()]));
+    assert_eq!(kinds(&rows), ["device", "device", "group"]);
+    let DrawnRow::Device { note, fold, .. } = &rows[0] else {
+        panic!()
+    };
+    assert_eq!((note.as_str(), fold), ("no sends", &None));
+    let DrawnRow::Group {
+        key, fold: Some(f), ..
+    } = &rows[2]
+    else {
+        panic!()
+    };
+    assert_eq!((key, f.len()), (&group, 2));
+}
+
+#[test]
+fn columns_are_each_output_a_folded_engine_one_and_an_engine_with_none_empty() {
+    let mut ds = two_engines_one_route();
+    ds.push(with_ports(engine("z", "Zone"), vec![]));
+    let m = matrix(&ds, &MatrixOptions::default());
+    let cols = drawn_columns(&m, &BTreeSet::from(["c:c".to_string()]));
+    let keys: Vec<_> = cols
+        .iter()
+        .map(|c| match c {
+            DrawnColumn::Channel { key, .. } => key.clone(),
+            DrawnColumn::Folded { key, fold, .. } => format!("{key}={}", fold.len()),
+            DrawnColumn::Empty { key, .. } => key.clone(),
+            DrawnColumn::Location { key, .. } => key.clone(),
+        })
+        .collect();
+    assert_eq!(keys, ["c:c=2", "o\u{1}s\u{1}1", "o\u{1}s\u{1}2", "e:z"]);
+}
+
+#[test]
+fn a_summary_says_on_and_red_when_a_route_inside_is_a_problem() {
+    let m = matrix(&one_route_without_sound(), &MatrixOptions::default());
+    let rows: Vec<String> = m.routes.keys().cloned().collect();
+    let cols: Vec<String> = m.routes.values().flat_map(|c| c.keys().cloned()).collect();
+    assert_eq!(
+        summary(&m, &rows, &cols),
+        Summary {
+            on: true,
+            problem: true
+        }
+    );
+    assert_eq!(
+        summary(&m, &rows, &[]),
+        Summary {
+            on: false,
+            problem: false
+        }
+    );
+    let fine = matrix(&two_engines_one_route(), &MatrixOptions::default());
+    let rows: Vec<String> = fine.routes.keys().cloned().collect();
+    let cols: Vec<String> = fine
+        .routes
+        .values()
+        .flat_map(|c| c.keys().cloned())
+        .collect();
+    assert_eq!(
+        summary(&fine, &rows, &cols),
+        Summary {
+            on: true,
+            problem: false
+        }
+    );
+}
+
+#[test]
+fn location_headers_only_when_grouped_by_location_and_folded_columns_by_location() {
+    let ds = located_console_and_stagebox();
+    let flat = matrix(&ds, &MatrixOptions::default());
+    assert!(!drawn_rows(&flat, &BTreeSet::new())
+        .iter()
+        .any(|r| matches!(r, DrawnRow::Location { .. })));
+    assert!(!drawn_columns(&flat, &BTreeSet::new())
+        .iter()
+        .any(|c| matches!(c, DrawnColumn::Location { .. })));
+    let m = matrix(
+        &ds,
+        &MatrixOptions {
+            by_location: true,
+            ..Default::default()
+        },
+    );
+    let rows = drawn_rows(&m, &BTreeSet::new());
+    assert_eq!(kinds(&rows)[..2], ["location", "device"]);
+    let folds = BTreeSet::from(["c:l:FOH Booth".to_string()]);
+    let cols = drawn_columns(&m, &folds);
+    assert!(cols
+        .iter()
+        .any(|c| matches!(c, DrawnColumn::Location { name, .. } if name == "FOH Booth")));
+    // A folded location row stands for every channel under it.
+    let rows = drawn_rows(&m, &BTreeSet::from(["r:l:Stage".to_string()]));
+    let stage = rows
+        .iter()
+        .find_map(|r| match r {
+            DrawnRow::Location { name, fold, .. } if name == "Stage" => Some(fold.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(stage.map(|f| f.len()), Some(2));
+}
+
+#[test]
+fn focus_keeps_a_device_and_what_it_is_connected_to_one_step_away() {
+    let m = matrix(&chain(), &MatrixOptions::default());
+    let f = focus(&m, "c");
+    let rows: Vec<_> = f.sends[0].devices.iter().map(|d| d.name.as_str()).collect();
+    let cols: Vec<_> = f.receives[0]
+        .devices
+        .iter()
+        .map(|d| d.name.as_str())
+        .collect();
+    assert_eq!(rows, ["Console", "Stagebox A"]);
+    assert_eq!(cols, ["Console", "House amp"]);
+    // Routes only between what is left: Stagebox A → Console and Console → House amp.
+    assert_eq!(f.routes.values().map(|c| c.len()).sum::<usize>(), 4);
+    assert!(focus(&m, "nobody").sends.is_empty());
+}

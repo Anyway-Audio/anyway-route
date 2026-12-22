@@ -148,6 +148,8 @@ Times are TAI read from the system clock.
   send can use (multicast, outside 224.0.0.0/24, 224.0.1.0/24 and SAP's groups; not port 0, 319,
   320, 9875) that no other send uses; others are refused at staging (400). Unicast is refused:
   the Sender is `rtp.mcast`.
+  The Sender's `/constraints` list `destination_ip` as a multicast group (a `pattern`), so a
+  controller sees the same rule before it patches.
 - `source_port` is shown as the destination port and is **not** what the stream is sent from:
   the system picks that port, and the engine does not read it yet. A value given is ignored.
 - The `transportfile` is the send's SDP while it is sending; 404 while it is not (disabled, no

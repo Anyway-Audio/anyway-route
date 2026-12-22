@@ -27,11 +27,10 @@ final class RecordingCore: RouteCore, @unchecked Sendable {
     func isSearching() -> Bool { inner.isSearching() }
     func pair(code: String) throws(CoreError) -> String { try inner.pair(code: code) }
     func streams() -> [StreamRow] { inner.streams() }
-    func listen(stream: String, channels: [UInt16]) throws(CoreError) {
-        try inner.listen(stream: stream, channels: channels)
-    }
+    func setListen(_ patch: ListenPatch) throws(CoreError) { try inner.setListen(patch) }
+    func listenPatch() -> ListenPatch { inner.listenPatch() }
+    func listenReport() -> ListenReport? { inner.listenReport() }
     func stop() { inner.stop() }
-    func stats() -> ListenStats? { inner.stats() }
     func exportFiles() throws(CoreError) -> [URL] { try inner.exportFiles() }
     func setAudioActive(_ active: Bool) { inner.setAudioActive(active) }
     func setObserver(_ observer: CoreObserver?) { inner.setObserver(observer) }

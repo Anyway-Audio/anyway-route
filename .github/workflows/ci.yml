@@ -161,7 +161,8 @@ jobs:
   # be the page built from this source: scripts/page.sh --check builds it with
   # the pinned toolchain (the workspace's rust-version) and wasm-bindgen of the
   # version in Cargo.lock, in Fedora as on the laptop it was built on, and
-  # compares every byte.
+  # compares every byte; it also fails if the module is heavier, gzip -9, than
+  # scripts/page.sh allows (wasm_gzip_max).
   page:
     name: The page built into the program
     runs-on: ubuntu-latest
@@ -181,6 +182,9 @@ jobs:
           # The CLI is a tool, not part of the page: built with stable.
           rustup toolchain install stable --profile minimal
           cargo +stable install --locked wasm-bindgen-cli --version "$want"
+      # The core builds for the browser without its AES70 face (feature engine).
+      - name: The core for wasm32
+        run: cargo check -p anyway-route-core --no-default-features --target wasm32-unknown-unknown --locked
       - name: Check
         run: scripts/page.sh --check
 

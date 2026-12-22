@@ -9,13 +9,89 @@ listed at its end.
 
 ## Unreleased
 
+### Changed: the routing page runs the phone's routing model
+
+- The routing page's matrix, clicks and channel states are now anyway-route-core's, the
+  phone's, in the page's WebAssembly module; what is drawn is the same, apart from:
+  - A blank name (only spaces, or a byte order mark) reads "(no name)" everywhere: a stream,
+    a subscription (no longer "subscription 2"), a device found with no name (no longer a
+    dash: its address, else "(no name)"); an engine with none is shown by its address.
+  - Names sort the same on every screen (by their Unicode lowercase, then as written).
+  - The engine serving the page is no longer listed first: it takes its place by name.
+- The page reads the DeviceRole (AES70 OcaDeviceManager, property 3.6), its location, of
+  every AES70 device it opens, an engine or not (a device that is no Anyway device is closed
+  once it has answered, or after 5 s without an answer: no location), and shows nothing of it
+  yet.
+
 ### Added
+
+- **PTP counters and alerts a user can see** (SMPTE ER 1009 5.4 to 5.9, 5.12): /metrics gains
+  the follower's Delay_Reqs sent and Delay_Resps missing, the Syncs and Announces from the
+  master followed with the intervals it states, the measured Sync rate against the stated one
+  (`anyway_route_ptp_master_sync_rate_ratio`), the PTP management messages received and how
+  each was taken, and a held step (see `docs/metrics.md`). New alert 20, **PTP excess
+  traffic** (warn): Syncs from the master at more than 1.5 times its stated rate over 10 s, or
+  management messages refused for their rate. Only a stated interval of -7 to 4 is judged
+  (127 is none stated; other values are suspect), and a change of master or of its interval
+  starts the window again.
+- **`--ptp-max-step <MS>`**, an opt-in step guard, off by default: a step of the leader's
+  time beyond it, while the leader stays the same, is held, not followed; the engine keeps
+  its old time and raises alert 21, **step held** (fail), until the step is accepted. The
+  guard is on every clock the engine runs, and each domain holding a step has its own alert
+  (`anyway_route_ptp_step_held_seconds{domain}`). With `--ptp never` it says it has no
+  effect. The
+  AES70 way to accept it comes with the next Anyway Control release; until then a restart of
+  the engine follows it.
+
+- **Arch Linux: pacman packages and a signed pacman repository** (`packaging/arch/`,
+  docs/packaging/pacman.md, docs/getting-started/arch.md). Each release has
+  `anyway-route-desktop` and `anyway-route` `.pkg.tar.zst` packages for x86_64 and aarch64,
+  made from the release's own programs, the same two as the `.deb` and `.rpm`:
+  `sudo pacman -S anyway-route-desktop` installs the engine with its sound card and the
+  routing page, gives it its capabilities, and starts it for the user who ran it. Anyway
+  Audio's pacman repository, `anyway`, serves them signed once it is open; the AUR
+  package is kept for when the AUR is back.
 
 - The patch file is version 5 for an engine with a location (`location`, where the engine is, levels split by "/"); one without a location is written as version 3 or 4 as before, and the first save as version 5 keeps the older bytes as `patch.toml.v3` or `.v4`. See docs/patch-file.md.
 - The engine's location is the AES70 device manager's DeviceRole (3.6): a controller with Administer sets it with SetDeviceRole, any controller reads it, it is saved in the patch and served again after a restart. Docs: docs/aes70.md.
 
 ### Fixed
 
+- A master contested for a long time no longer fills the 256-event log: Anyway Stream says it
+  again each minute, and a repeat its standing alert already says only holds the alert again.
+- A path delay that wanders (some Wi-Fi) no longer fills the event log: while the "path delay
+  jumped" alert stands, a change is held in it (newest, count, lowest and highest) and logged
+  only when it moves more than 1 ms beyond every delay already logged.
+- The "leader stepped" alert said only the newest step, so a 200 ms step followed within its
+  10 minutes by a 1.5 ms relock read "by 1.5 ms": it now says the largest step, how many and
+  the last.
+
+## 0.1.0-beta.2 (2026-12-21)
+
+Fixes since 0.1.0-beta.1, the first of them for anyone who runs `--card virtual` on a Linux
+desktop: the speakers no longer play the card's outputs back into the card's own send. The
+card now also works on Debian 12 (PipeWire 0.3, WirePlumber 0.4), the phone's listening
+has two fixes, and an NMOS Sender's constraints name its multicast group. No change to the patch file or to the AES70 face. The hardware not yet run is
+as listed under 0.1.0-beta.1; this release has been run only in CI (Linux, macOS, and a
+private PipeWire and WirePlumber on Debian 12).
+
+### Fixed
+
+- **Linux: the card's outputs are never played back into the card.** On a desktop the virtual card could play its outputs back into its own network send; it now plays to one real sound output and never to itself. With `--card virtual`
+  the outputs are also played to the speakers (`anyway_route.speakers`), which followed the
+  default output: when a person made the card's own "Anyway Route (*name*): to network" sink
+  the default output, what the engine received was played into the card's inputs and sent
+  back to the network, and nothing played on the speakers. The speakers stream now plays to
+  a real sound output the engine picks: the default output when it is not the card's, else
+  the one before it, else the best ranked real sink; it follows sinks coming and going, plays
+  nowhere when there is no real sink (said once on standard error), and a move into the card
+  is undone. See `docs/virtual-card.md`. Checked by a new test on a private PipeWire and
+  WirePlumber in CI.
+- **Linux: the speakers' loopback no longer leaves freed memory on the engine's PipeWire
+  connection.** PipeWire's loopback module, loaded in the engine's context, used the
+  engine's connection and left two listeners on it when taken down (each time the speakers
+  moved to another output), which an error of that connection or its closing would have
+  read. It is now loaded in a context of its own, with its own connection, closed with it.
 - **Linux, on Debian 12's PipeWire 0.3.65 and WirePlumber 0.4.13** (found by a run there;
   now checked in CI there too, "Linux (pipewire, Debian 12)"):
   - The speakers stream no longer links into the card's own sink for a moment when the
@@ -38,21 +114,6 @@ listed at its end.
   - The test script's private WirePlumber 0.4 starts (it exited: it reads Lua
     configuration, and wanted D-Bus for the flatpak portal and logind), and its tests play
     a WAV file (0.3.65's pw-cat has no `--raw`).
-- **Linux: the speakers' loopback no longer leaves freed memory on the engine's PipeWire
-  connection.** PipeWire's loopback module, loaded in the engine's context, used the
-  engine's connection and left two listeners on it when taken down (each time the speakers
-  moved to another output), which an error of that connection or its closing would have
-  read. It is now loaded in a context of its own, with its own connection, closed with it.
-- **Linux: the card's outputs are never played back into the card.** With `--card virtual`
-  the outputs are also played to the speakers (`anyway_route.speakers`), which followed the
-  default output: when a person made the card's own "Anyway Route (*name*): to network" sink
-  the default output, what the engine received was played into the card's inputs and sent
-  back to the network, and nothing played on the speakers. The speakers stream now plays to
-  a real sound output the engine picks: the default output when it is not the card's, else
-  the one before it, else the best ranked real sink; it follows sinks coming and going, plays
-  nowhere when there is no real sink (said once on standard error), and a move into the card
-  is undone. See `docs/virtual-card.md`. Checked by a new test on a private PipeWire and
-  WirePlumber in CI.
 - The phone core: a send to the phone asked for again while listening, whose listen then
   failed to start, is now ended and the listening stopped (the send was held by the engine
   with nothing playing it until the next end). A stop (or an interrupt) landing between the ask for a send and the listen it is
@@ -80,6 +141,7 @@ listed at its end.
   its card 400 ms after its sink is made, as a slow runner did when it heard
   "output 3 at -inf dBFS" (B-2026-12-20-a, fixed at its cause by `TestSink::start_clock_at` in
   0.1.0-beta.1; the test fails without that).
+- **NMOS: a Sender's `/constraints` give `destination_ip` as a multicast group** (a `pattern`), the rule the face already applies, so a controller sees it before it patches (`docs/nmos.md`). A timing test on Windows was made steady, and the macOS getting-started guide's note on the `.pkg` was corrected.
 
 ## 0.1.0-beta.1 (2026-12-21)
 

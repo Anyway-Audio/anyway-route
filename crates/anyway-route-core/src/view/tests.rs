@@ -6,99 +6,11 @@
 //! the same fixtures and the same expected calls, so that the phone and the page make the same
 //! change for the same pick. Each test names the page test it ports.
 
+use super::fixtures::*;
 use super::*;
+use crate::patch::MapEntry;
+use anyway_control_device::model::OcaMediaStreamEndpointState as EpState;
 use anyway_control_device::model::OcaStatus as Status;
-use anyway_control_device::model::{OcaMediaStreamEndpointState as EpState, OcaPort};
-
-fn port(dir: OcaIODirection, i: u16, role: &str) -> OcaPort {
-    OcaPort {
-        owner: 4096,
-        id: OcaPortID {
-            direction: dir,
-            index: i,
-        },
-        role: role.to_string(),
-    }
-}
-
-fn out(i: u16) -> OcaPort {
-    port(OcaIODirection::Output, i, &format!("Out {i}"))
-}
-
-fn out_named(i: u16, role: &str) -> OcaPort {
-    port(OcaIODirection::Output, i, role)
-}
-
-fn inp(i: u16) -> OcaPort {
-    port(OcaIODirection::Input, i, &format!("In {i}"))
-}
-
-/// view.test.mjs's PORTS: two outputs (Speakers L and R), two inputs.
-fn ports() -> Vec<OcaPort> {
-    vec![
-        out_named(1, "Speakers L"),
-        out_named(2, "Speakers R"),
-        inp(1),
-        inp(2),
-    ]
-}
-
-fn stereo() -> Vec<(u16, OcaPortID)> {
-    vec![to_output(1, 1), to_output(2, 2)]
-}
-
-/// view.test.mjs's `sub(id, name, map)`.
-fn sub(id: u32, name: &str, map: Vec<(u16, OcaPortID)>) -> OcaMediaStreamEndpoint {
-    let mut e = new_subscription(name, map, 0);
-    e.id_internal = id;
-    e
-}
-
-fn sub_in_set(id: u32, name: &str, map: Vec<(u16, OcaPortID)>, set: u16) -> OcaMediaStreamEndpoint {
-    let mut e = sub(id, name, map);
-    e.redundant_set_id = set;
-    e
-}
-
-/// view.test.mjs's `send(id, name, inputs)`.
-fn send(id: u32, name: &str, inputs: &[u16]) -> OcaMediaStreamEndpoint {
-    let mut e = new_subscription(name, Vec::new(), 0);
-    e.id_internal = id;
-    e.direction = OcaIODirection::Output;
-    e.user_label = name.to_string();
-    e.adaptation_data = Vec::new();
-    e.channel_map = OcaMultiMap(
-        inputs
-            .iter()
-            .enumerate()
-            .map(|(k, &i)| from_input(k as u16 + 1, i))
-            .collect(),
-    );
-    e
-}
-
-/// view.test.mjs's `engine(key, name, more)`: reachable, read, PORTS, no endpoints.
-fn engine(id: &str, name: &str) -> Device {
-    Device {
-        id: id.to_string(),
-        reachable: true,
-        engine: Some(true),
-        name: name.to_string(),
-        ports: Some(ports()),
-        endpoints: Some(Vec::new()),
-        ..Device::default()
-    }
-}
-
-fn with(mut d: Device, endpoints: Vec<OcaMediaStreamEndpoint>) -> Device {
-    d.endpoints = Some(endpoints);
-    d
-}
-
-fn with_ports(mut d: Device, ports: Vec<OcaPort>) -> Device {
-    d.ports = Some(ports);
-    d
-}
 
 /// The page's `ops(plan)`: each call's method and its first argument ("new" for an endpoint
 /// added).
@@ -113,15 +25,6 @@ fn ops(plan: &Plan) -> Vec<(&'static str, String)> {
             Call::Start { id } => ("ApplyEndpointCommand", id.to_string()),
         })
         .collect()
-}
-
-fn state(id: u32, fine: u8, name: &str) -> StateEntry {
-    StateEntry {
-        endpoint: id,
-        fine,
-        name: name.to_string(),
-        ..StateEntry::default()
-    }
 }
 
 fn err(plan: Plan) -> String {
@@ -170,7 +73,8 @@ fn a_route_from_a_stream_already_had_joins_its_map() {
         route_plan(&p, "Desk", 2, 3, true).unwrap(),
         vec![Call::SetMap {
             id: 2,
-            map: vec![to_output(1, 1), to_output(2, 3)]
+            map: vec![to_output(1, 1), to_output(2, 3)],
+            kept: vec![],
         }]
     );
     // A turned-off one is turned on too.
@@ -212,7 +116,8 @@ fn a_route_takes_an_output_from_another_stream() {
         plan.unwrap()[1],
         Call::SetMap {
             id: 2,
-            map: vec![to_output(2, 2)]
+            map: vec![to_output(2, 2)],
+            kept: vec![],
         }
     );
     assert_eq!(
@@ -227,7 +132,8 @@ fn a_route_takes_an_output_from_another_stream() {
         route_plan(&p, "Old", 2, 1, true).unwrap(),
         vec![Call::SetMap {
             id: 2,
-            map: vec![to_output(2, 2), to_output(2, 1)]
+            map: vec![to_output(2, 2), to_output(2, 1)],
+            kept: vec![],
         }]
     );
     // Already so: nothing to do.
@@ -251,7 +157,8 @@ fn a_route_turned_off_takes_its_entry_out() {
         route_plan(&p, "Desk", 1, 1, false).unwrap(),
         vec![Call::SetMap {
             id: 2,
-            map: vec![to_output(2, 2)]
+            map: vec![to_output(2, 2)],
+            kept: vec![],
         }]
     );
     assert_eq!(
@@ -275,7 +182,8 @@ fn of_two_paths_the_first_is_planned_for() {
         route_plan(&p, "Two", 1, 2, true).unwrap(),
         vec![Call::SetMap {
             id: 2,
-            map: vec![to_output(1, 1), to_output(1, 2)]
+            map: vec![to_output(1, 1), to_output(1, 2)],
+            kept: vec![],
         }]
     );
 }
@@ -359,14 +267,16 @@ fn an_input_picked_replaces_the_one_carried() {
         pick_plan(&p, 1, 2, 1).unwrap(),
         vec![Call::SetMap {
             id: 1,
-            map: vec![from_input(1, 1), from_input(2, 1)]
+            map: vec![from_input(1, 1), from_input(2, 1)],
+            kept: vec![],
         }]
     );
     assert_eq!(
         pick_plan(&p, 1, 3, 2).unwrap(),
         vec![Call::SetMap {
             id: 1,
-            map: vec![from_input(1, 1), from_input(2, 2), from_input(3, 2)]
+            map: vec![from_input(1, 1), from_input(2, 2), from_input(3, 2)],
+            kept: vec![],
         }]
     );
     assert_eq!(pick_plan(&p, 1, 1, 1).unwrap(), vec![]);
@@ -453,13 +363,18 @@ fn a_route_on_an_output_taken_away_is_kept() {
         route_plan(&p, "Stage", 2, 2, true).unwrap(),
         vec![Call::SetMap {
             id: 2,
-            map: vec![to_output(1, 1), to_output(2, 2)]
+            map: vec![to_output(1, 1), to_output(2, 2)],
+            kept: vec![to_output(2, 3)],
         }]
     );
     // The last route it plays turned off: the subscription stays, for the route kept.
     assert_eq!(
         route_plan(&p, "Stage", 1, 1, false).unwrap(),
-        vec![Call::SetMap { id: 2, map: vec![] }]
+        vec![Call::SetMap {
+            id: 2,
+            map: vec![],
+            kept: vec![to_output(2, 3)],
+        }]
     );
 }
 
@@ -481,7 +396,8 @@ fn a_send_with_an_input_taken_away_is_said() {
         pick_plan(&p, 1, 2, 3).unwrap(),
         vec![Call::SetMap {
             id: 1,
-            map: vec![from_input(1, 1), from_input(2, 3)]
+            map: vec![from_input(1, 1), from_input(2, 3)],
+            kept: vec![],
         }]
     );
     // Two gone: neither can be picked alone.
@@ -498,20 +414,6 @@ fn a_send_with_an_input_taken_away_is_said() {
 }
 
 // --- the phone list (page.mjs buildLists, optionsFor, currentRow)
-
-fn seen(name: &str, destination: &str, channels: u16, host: &str) -> StreamSeenEntry {
-    StreamSeenEntry {
-        name: name.into(),
-        origin: host.into(),
-        host: host.into(),
-        destination: destination.into(),
-        channels,
-        encoding: "L24".into(),
-        sample_rate: 48_000,
-        packet_time_us: 1000,
-        ..StreamSeenEntry::default()
-    }
-}
 
 #[test]
 fn the_phone_list_offers_every_stream_and_shows_what_feeds_each_output() {
@@ -649,14 +551,16 @@ fn a_pick_on_the_phone_list_is_the_page_s_route_plan() {
         route_plan(&a, "Desk", 2, 1, true).unwrap(),
         vec![Call::SetMap {
             id: 2,
-            map: vec![to_output(2, 2), to_output(2, 1)]
+            map: vec![to_output(2, 2), to_output(2, 1)],
+            kept: vec![],
         }]
     );
     assert_eq!(
         route_plan(&a, "Desk", 2, 2, false).unwrap(),
         vec![Call::SetMap {
             id: 2,
-            map: vec![to_output(1, 1)]
+            map: vec![to_output(1, 1)],
+            kept: vec![],
         }]
     );
 }
@@ -831,7 +735,8 @@ fn a_feed_pick_is_route_plan_on_and_nothing_is_route_plan_off_of_what_fed_it() {
         feed_plan(&devices, &a, 1, None).unwrap().unwrap(),
         vec![Call::SetMap {
             id: 2,
-            map: vec![to_output(2, 2)]
+            map: vec![to_output(2, 2)],
+            kept: vec![],
         }]
     );
     // What feeds it already: nothing to do.
@@ -991,55 +896,272 @@ fn devices_are_ordered_by_name_without_regard_to_case() {
     assert_eq!(names, ["Amp", "booth", "Stage"]);
 }
 
-#[test]
-fn a_listen_selection_holds_one_or_two_distinct_channels_from_1() {
-    let none = ListenSelection::first(0);
-    assert!(none.channels.is_empty());
-    assert_eq!(none.add(4).channels, [4]);
-    assert_eq!(ListenSelection::first(2).add(0).channels, [2]);
-    let twice = ListenSelection {
-        channels: vec![3, 3],
-    };
-    assert_eq!(twice.add(5).channels, [3, 5]);
-    assert_eq!(twice.remove_second().channels, [3]);
-    let three = ListenSelection {
-        channels: vec![1, 2, 3],
-    };
-    assert_eq!(three.add(4).channels, [1, 4]);
-    assert_eq!(three.remove_second().channels, [1]);
-    let zero_first = ListenSelection {
-        channels: vec![0, 2],
-    };
-    assert_eq!(zero_first.remove_second().channels, [2]);
+fn listen_row(id: &str, name: &str, channels: u16) -> StreamRow {
+    StreamRow {
+        id: id.into(),
+        name: name.into(),
+        display_name: display_name(name),
+        origin: String::new(),
+        format: String::new(),
+        channels,
+        stale: false,
+        off: false,
+    }
 }
 
 #[test]
-fn a_listen_selection_is_valid_only_within_the_streams_channels() {
-    let sel = |c: &[u16]| ListenSelection {
-        channels: c.to_vec(),
+fn each_ear_takes_its_own_source_and_an_empty_ear_is_silent() {
+    let s = |stream: &str, channel| ListenSource {
+        stream: stream.into(),
+        channel,
     };
-    assert!(sel(&[3]).valid(4));
-    assert!(sel(&[4, 1]).valid(4));
-    assert!(!sel(&[5]).valid(4));
-    assert!(!sel(&[]).valid(4));
-    assert!(!sel(&[0]).valid(4));
-    assert!(!sel(&[3, 3]).valid(4));
-    assert!(!sel(&[1, 2, 3]).valid(4));
+    let p = ListenPatch::default().set(Ear::Left, Some(s("a", 3)));
+    assert_eq!(p.right, None);
+    assert_eq!(
+        p.receives(),
+        vec![ListenReceive {
+            stream: "a".into(),
+            map: vec![MapEntry {
+                output: 1,
+                channel: 3
+            }]
+        }]
+    );
+    let p = p.set(Ear::Right, Some(s("b", 1)));
+    assert_eq!(
+        p.receives()
+            .iter()
+            .map(|r| r.stream.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "b"]
+    );
+    assert_eq!(
+        p.set(Ear::Left, Some(s("a", 0))).left,
+        None,
+        "channel 0 is no source"
+    );
+    assert!(ListenPatch::default().receives().is_empty());
+    assert!(ListenPatch::default().is_empty());
+    assert!(!p.is_empty());
+    assert_eq!(p.get(Ear::Right), Some(&s("b", 1)));
+    assert_eq!((Ear::Left.output(), Ear::Right.output()), (1, 2));
+    assert_eq!((Ear::Left.name(), Ear::Right.name()), ("L", "R"));
 }
 
 #[test]
-fn dual_mono_until_a_second_channel_then_stereo() {
-    let one = ListenSelection::first(3);
-    assert_eq!(one.channels, [3]);
-    assert!(one.is_dual_mono());
-    // The left channel again changes nothing.
-    assert_eq!(one.add(3), one);
-    let two = one.add(5);
-    assert_eq!(two.channels, [3, 5]);
-    assert!(!two.is_dual_mono());
-    // A new right channel replaces the right one.
-    assert_eq!(two.add(7).channels, [3, 7]);
-    assert_eq!(two.add(3), two);
-    assert_eq!(two.remove_second(), one);
-    assert_eq!(one.remove_second(), one);
+fn one_stream_on_both_ears_is_one_receive() {
+    let s = |channel| ListenSource {
+        stream: "a".into(),
+        channel,
+    };
+    let p = ListenPatch {
+        left: Some(s(1)),
+        right: Some(s(2)),
+    };
+    assert_eq!(
+        p.receives(),
+        vec![ListenReceive {
+            stream: "a".into(),
+            map: vec![
+                MapEntry {
+                    output: 1,
+                    channel: 1
+                },
+                MapEntry {
+                    output: 2,
+                    channel: 2
+                }
+            ]
+        }]
+    );
+    let same = ListenPatch {
+        left: Some(s(4)),
+        right: Some(s(4)),
+    };
+    assert_eq!(
+        same.receives()[0].map,
+        vec![
+            MapEntry {
+                output: 1,
+                channel: 4
+            },
+            MapEntry {
+                output: 2,
+                channel: 4
+            }
+        ]
+    );
+    // Only the right ear patched: its stream is the one receive, on output 2.
+    let right = ListenPatch {
+        left: None,
+        right: Some(s(2)),
+    };
+    assert_eq!(
+        right.receives(),
+        vec![ListenReceive {
+            stream: "a".into(),
+            map: vec![MapEntry {
+                output: 2,
+                channel: 2
+            }]
+        }]
+    );
+}
+
+#[test]
+fn a_tap_on_the_source_an_ear_has_unpatches_it() {
+    let s = ListenSource {
+        stream: "a".into(),
+        channel: 2,
+    };
+    let p = ListenPatch::default().toggle(Ear::Right, s.clone());
+    assert_eq!(p.right, Some(s.clone()));
+    assert_eq!(p.left, None);
+    assert_eq!(p.toggle(Ear::Right, s).right, None);
+}
+
+#[test]
+fn a_patch_is_checked_ear_by_ear() {
+    let s = |stream: &str, channel| {
+        Some(ListenSource {
+            stream: stream.into(),
+            channel,
+        })
+    };
+    let count = |id: &str| (id == "a").then_some(2);
+    assert_eq!(
+        ListenPatch {
+            left: s("a", 2),
+            right: None
+        }
+        .check(count),
+        Ok(())
+    );
+    assert_eq!(
+        ListenPatch {
+            left: s("a", 1),
+            right: s("a", 3)
+        }
+        .check(count),
+        Err((Ear::Right, "no such channel: the stream has 2".into()))
+    );
+    assert_eq!(
+        ListenPatch {
+            left: s("gone", 1),
+            right: None
+        }
+        .check(count),
+        Err((Ear::Left, "the stream is not on the network".into()))
+    );
+    // Left is reported first when both are bad.
+    assert_eq!(
+        ListenPatch {
+            left: s("a", 3),
+            right: s("gone", 1)
+        }
+        .check(count),
+        Err((Ear::Left, "no such channel: the stream has 2".into()))
+    );
+}
+
+#[test]
+fn the_listen_columns_say_what_each_ear_plays() {
+    let rows = [listen_row("a", "Stage out", 2)];
+    let p = ListenPatch {
+        left: Some(ListenSource {
+            stream: "a".into(),
+            channel: 2,
+        }),
+        right: None,
+    };
+    let c = listen_columns(&p, &rows);
+    assert_eq!(
+        c.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        ["L", "R"]
+    );
+    assert_eq!((c[0].ear, c[1].ear), (Ear::Left, Ear::Right));
+    assert_eq!(
+        c[0].current.as_ref().map(|o| o.label.as_str()),
+        Some("Stage out 2")
+    );
+    assert_eq!(c[0].current.as_ref().map(|o| o.stream.as_str()), Some("a"));
+    assert_eq!(c[1].current, None);
+    // A stream no longer listed is labelled by the name in its key, else by the key.
+    let gone = ListenPatch {
+        left: Some(ListenSource {
+            stream: "239.69.0.9:5004|Booth mix".into(),
+            channel: 1,
+        }),
+        right: Some(ListenSource {
+            stream: "odd".into(),
+            channel: 3,
+        }),
+    };
+    let c = listen_columns(&gone, &rows);
+    assert_eq!(
+        c[0].current.as_ref().map(|o| o.label.as_str()),
+        Some("Booth mix 1")
+    );
+    assert_eq!(
+        c[1].current.as_ref().map(|o| o.label.as_str()),
+        Some("odd 3")
+    );
+}
+
+/// "adaptation data is read in either line ending and either name, the SDP left alone": a
+/// send's kind and the identity line too.
+#[test]
+fn adaptation_says_its_kind_and_identity() {
+    let text = "cielo-stream 1\r\nname: Stage\r\nidentity: unit-1\r\n\r\nv=0\r\ns=Other\r\n";
+    assert_eq!(
+        read_adaptation(text.as_bytes()),
+        Some(Adapted {
+            kind: AdaptationKind::Stream,
+            name: "Stage".into(),
+            identity: "unit-1".into(),
+            destination: String::new(),
+        })
+    );
+    let send = read_adaptation(b"anyway-route-send 1\nname: S\n").unwrap();
+    assert_eq!((send.kind, send.name.as_str()), (AdaptationKind::Send, "S"));
+    assert_eq!(parse_adaptation(b"anyway-route-send 1\nname: S\n"), None);
+    assert_eq!(read_adaptation(b"something else\n"), None);
+    assert_eq!(read_adaptation(&[0xff, 0xfe]), None);
+}
+
+/// D4: a name of nothing but JavaScript's white space (U+FEFF included) has no name.
+#[test]
+fn a_name_of_only_a_byte_order_mark_has_no_name() {
+    assert_eq!(name_problem("\u{feff}"), Some("the stream has no name"));
+}
+
+/// sendChannelsPlan's check: a send's channels (up to the count asked) on an input the engine
+/// no longer has.
+#[test]
+fn a_send_on_an_input_gone_is_named_by_its_channel() {
+    let d = with_ports(engine("a", "A"), ports());
+    let map = vec![from_input(1, 1), from_input(2, 9)];
+    assert_eq!(
+        missing_inputs_of(&d, &map, 0).as_deref(),
+        Some("channel 2 takes an input the card no longer has: give it back first, or pick that channel again")
+    );
+    assert_eq!(missing_inputs_of(&d, &map[..1], 0), None);
+}
+
+/// A leading byte order mark is no part of adaptation data's text (TextDecoder dropped it).
+#[test]
+fn adaptation_data_after_a_byte_order_mark_is_read() {
+    let a = read_adaptation("\u{feff}anyway-route-stream 1\nname: Stage\n".as_bytes()).unwrap();
+    assert_eq!((a.kind, a.name.as_str()), (AdaptationKind::Stream, "Stage"));
+}
+
+/// One stable sort for every list the view sorts: equal ones keep their order.
+#[test]
+fn the_view_s_sort_is_stable() {
+    let mut v = vec![(2, 'a'), (1, 'b'), (2, 'c'), (1, 'd'), (0, 'e')];
+    sort_with(&mut v, |a, b| a.0.cmp(&b.0));
+    assert_eq!(v, [(0, 'e'), (1, 'b'), (1, 'd'), (2, 'a'), (2, 'c')]);
+    let mut e: Vec<u8> = Vec::new();
+    sort_with(&mut e, Ord::cmp);
+    assert!(e.is_empty());
 }

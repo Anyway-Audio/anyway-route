@@ -324,6 +324,21 @@ mod tests {
     }
 
     /// What `page-inputs.txt` holds for the workspace at `root` now.
+    /// Every file under `dir` (relative to `root`), by its path relative to `root`.
+    fn files_under(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<String>) {
+        let entries =
+            std::fs::read_dir(root.join(dir)).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+        for entry in entries {
+            let entry = entry.unwrap();
+            let path = dir.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                files_under(root, &path, out);
+            } else {
+                out.push(path.to_str().unwrap().replace('\\', "/"));
+            }
+        }
+    }
+
     fn page_inputs(root: &std::path::Path) -> String {
         let read = |p: &str| std::fs::read(root.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
         let script = read("scripts/page.sh");
@@ -338,17 +353,35 @@ mod tests {
              # checked by cargo test, page::tests::the_embedded_page_records_what_it_was_built_from).\n",
         );
         out.push_str(&format!("toolchain {toolchain}\n"));
-        for file in [
+        // The page crate's sources and the routing core's (built into the module from this
+        // workspace, not from the registry), every file, in order: a test file needs no
+        // rebuild, but is cheap to record.
+        let mut files: Vec<String> = [
             "scripts/page.sh",
             "tools/anyway-route-page/Cargo.toml",
-            "tools/anyway-route-page/src/lib.rs",
+            "crates/anyway-route-core/Cargo.toml",
+        ]
+        .map(String::from)
+        .into();
+        let mut sources = Vec::new();
+        for dir in [
+            "tools/anyway-route-page/src",
+            "crates/anyway-route-core/src",
         ] {
+            files_under(root, std::path::Path::new(dir), &mut sources);
+        }
+        sources.sort();
+        files.extend(sources);
+        for file in &files {
             out.push_str(&format!("fnv64 {:016x} {file}\n", fnv(&read(file))));
         }
         let lock = String::from_utf8(read("Cargo.lock")).unwrap();
         for package in lock_graph(&lock, "anyway-route-page") {
-            // The page crate's own version moves with every release and is not built in.
-            if !package.starts_with("anyway-route-page ") {
+            // The page crate's own version and the core's move with every release, and their
+            // sources are hashed above.
+            if !package.starts_with("anyway-route-page ")
+                && !package.starts_with("anyway-route-core ")
+            {
                 out.push_str(&format!("lock {package}\n"));
             }
         }

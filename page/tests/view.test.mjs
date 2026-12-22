@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Chase Fiore
 
 // The routing page's pure part: node --test page/tests/
+import { glue } from "./core.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 
@@ -45,11 +46,11 @@ import {
   sourceText,
   counterRises,
   windowRises,
-  DROPOUT_RULE,
   formatNs,
   nameProblem,
   parseAdaptation,
   playerStatus,
+  formatHeard,
   refusalText,
   portsOf,
   subscriptionsOf,
@@ -133,6 +134,10 @@ const writeSeen = (w, s) =>
     .bool(s.own);
 
 // --- reading
+
+
+// The core's dropout rule (view::status), as the page judges by it.
+const DROPOUT_RULE = JSON.parse(glue.dropoutRule());
 
 test("a string counts characters, not bytes", () => {
   const w = new Writer().string("Küche \u{1F50A}").u8(7);
@@ -532,11 +537,12 @@ test("the Send rows: each engine's streams under it (its inputs are no rows), th
   const v = buildView([c, b, amp, a]);
   assert.deepEqual(
     v.sends.map((d) => [d.name, d.groups.map((g) => `${g.name}:${g.channels.map((x) => x.label).join(",")}`)]),
+    // D3: the served engine (Studio Mac) in the order of names, not first.
     [
-      ["Studio Mac", ["Studio Mac:1,2"]],
       ["Desk PC", ["Desk PC:1,2"]],
       // An engine that sends nothing, and a device that is no engine, sending nothing: listed all the same.
       ["Kitchen", []],
+      ["Studio Mac", ["Studio Mac:1,2"]],
       ["192.0.2.20", ["Mono mic:1"]],
       ["Amp", []],
       ["Not seen", ["Gone away:1"]],
@@ -544,9 +550,9 @@ test("the Send rows: each engine's streams under it (its inputs are no rows), th
   );
   assert.deepEqual(
     v.sends.map((d) => d.note),
-    ["", "", "no sends", "", "no streams", ""],
+    ["", "no sends", "", "", "no streams", ""], // D3
   );
-  const studio = v.sends[0].groups[0];
+  const studio = v.sends[2].groups[0]; // D3
   assert.equal(studio.detail, "2 ch L24 48 kHz");
   assert.match(studio.title, /sending/);
   assert.equal(v.sends[5].groups[0].missing, true);
@@ -562,10 +568,11 @@ test("the Receive columns: each engine's outputs only (a send's channels are pic
   const v = buildView([c, b, amp, a]);
   assert.deepEqual(
     v.receives.map((d) => [d.name, d.blocks.map((blk) => `${blk.name}:${blk.channels.map((x) => x.label).join(",")}`)]),
+    // D3
     [
-      ["Studio Mac", ["Out:Speakers L,Speakers R"]],
       ["Desk PC", ["Out:Speakers L,Speakers R"]],
       ["Kitchen", ["Out:HDMI"]],
+      ["Studio Mac", ["Out:Speakers L,Speakers R"]],
     ],
   );
   // No "+" column anywhere: nothing on the matrix adds a channel.
@@ -1175,7 +1182,9 @@ test("with dropouts: any resync, or gaps, or lost and late packets past the thre
   assert.equal(rise({ lost: DROPOUT_RULE.lostOrLate - 2, late: 2 }).lost, DROPOUT_RULE.lostOrLate);
 });
 
-const kitchen = (rises) =>
+// Its counts read twice, 2 s apart, as a Peer holds them: the reads (which the core judges the
+// route from) and what rose between them.
+const kitchen = (before, after) =>
   engine("ws://a/", "A", {
     endpoints: [sub(2, "Kitchen line")],
     states: [{ id: 2, fine: 3, flags: 16, name: "Kitchen line", identity: "", lastHeard: 0, delay: 34 }],
@@ -1193,11 +1202,15 @@ const kitchen = (rises) =>
         own: false,
       },
     ],
-    rises,
+    counterReads: [
+      { at: 0, entries: before },
+      { at: 2000, entries: after },
+    ],
+    rises: counterRises(before, after, 2000),
   });
 
 test("a route whose stream has dropouts says so with the count, and is not drawn as a clean one", () => {
-  const v = buildView([kitchen(counterRises(COUNTS_1, COUNTS_2, 2000))]);
+  const v = buildView([kitchen(COUNTS_1, COUNTS_2)]);
   const routes = [...v.routes.values()].flatMap((m) => [...m.values()]);
   assert.deepEqual(
     routes.map((r) => r.kind),
@@ -1207,7 +1220,7 @@ test("a route whose stream has dropouts says so with the count, and is not drawn
   assert.equal(routes[0].words, "Playing with dropouts · 440 in the last 2 s");
   assert.equal(routes[0].reason, "Kitchen line: 440 resyncs");
   // The same stream with steady counts plays.
-  const calm = buildView([kitchen(counterRises(COUNTS_2, COUNTS_2, 2000))]);
+  const calm = buildView([kitchen(COUNTS_2, COUNTS_2)]);
   assert.equal([...[...calm.routes.values()][0].values()][0].kind, "playing");
 });
 
@@ -1721,4 +1734,64 @@ test("a leader alarm is listed once it has stood its settling time, with a stead
   observeAlerts(book, [], new Set(["clocks"]), 30_000);
   assert.equal(book.resolved[0].id, a.id);
   assert.deepEqual(leaderAlerts([]), []);
+});
+
+test("a blank name reads (no name) everywhere, never a dash or a number", () => {
+  const a = engine("ws://192.0.2.11:8080/", " ﻿", { endpoints: [sub(4, "")], states: [{ id: 4, fine: 3, name: "" }] });
+  const v = buildView([a]);
+  assert.equal(v.receives[0].name, "ws://192.0.2.11:8080/"); // the key: name and found name are blank
+  assert.ok(v.sends.flatMap((d) => d.groups).every((g) => g.name !== ""));
+  assert.equal(subscriptionsOf(a)[0].name, "");
+  assert.equal(nameProblem("﻿"), "the stream has no name"); // D4
+});
+
+test("engines are in the core's order, the served one among them", () => {
+  const v = buildView([engine("ws://b/", "b", { served: true }), engine("ws://a/", "B"), engine("ws://c/", "a")]);
+  assert.deepEqual(
+    v.receives.map((r) => r.name),
+    ["a", "B", "b"],
+  ); // D2, D3
+});
+
+test("the drawn rows and the summary come from the core", () => {
+  const a = engine("ws://192.0.2.11:8080/", "Stagebox A", {
+    endpoints: [send(1, "Stagebox A")],
+    sendStates: [{ id: 1, fine: 1, name: "Stagebox A", destination: "239.0.0.1:5004" }],
+  });
+  const b = engine("ws://192.0.2.12:8080/", "Console", { endpoints: [sub(2, "Stagebox A")], states: [{ id: 2, fine: 1, name: "Stagebox A" }] });
+  const v = buildView([a, b]);
+  const rows = JSON.parse(v.core.rows("[]"));
+  assert.deepEqual(
+    rows.map((r) => r.type),
+    ["device", "device", "group", "channel", "channel"],
+  );
+  const keys = rows.filter((r) => r.type === "channel").map((r) => r.key);
+  const cols = JSON.parse(v.core.columns("[]")).map((c) => c.key);
+  assert.deepEqual(JSON.parse(v.core.summary(JSON.stringify(keys), JSON.stringify(cols))), { on: true, problem: true }); // fine 1: no sound arriving
+});
+
+test("a stream last heard is said in this computer's time, on the matrix and in a player's state", () => {
+  const was = process.env.TZ;
+  process.env.TZ = "America/New_York";
+  try {
+    // 2026-12-19 18:59:29 UTC: 1:59:29 PM in New York.
+    const at = 1797620369000;
+    const local = formatHeard(at);
+    assert.match(local, /01:59:29/);
+    const a = engine("ws://192.0.2.11:8080/", "Console", {
+      endpoints: [sub(2, "Stagebox A")],
+      states: [{ id: 2, fine: 1, flags: 0, name: "Stagebox A", identity: "", lastHeard: at, delay: 0 }],
+    });
+    const routes = [...buildView([a]).routes.values()].flatMap((m) => [...m.values()]);
+    assert.ok(routes.length > 0);
+    for (const r of routes) {
+      assert.equal(r.reason, `the stream is not seen on the network; last heard ${local}`);
+      assert.deepEqual(Object.keys(r).sort(), ["kind", "reason", "words"]);
+    }
+    const st = playerStatus({ name: "Stagebox A", state: { fine: 1, flags: 0, lastHeard: at }, status: null, rise: null }, true);
+    assert.equal(st.reason, `the stream is not seen on the network; last heard ${local}`);
+  } finally {
+    if (was === undefined) delete process.env.TZ;
+    else process.env.TZ = was;
+  }
 });

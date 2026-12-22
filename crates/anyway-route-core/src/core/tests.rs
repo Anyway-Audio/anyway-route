@@ -2676,3 +2676,94 @@ fn a_clock_role_set_from_another_host_raises_an_alert_naming_who_and_from_where(
         said[0]
     );
 }
+
+// F59 follow-up: Stream says a contested master again each minute while it lasts; the standing
+// alert is held again, and the 256-event log takes the first only, so it is not filled.
+#[test]
+fn a_master_contested_again_while_its_alert_stands_adds_no_event() {
+    use crate::event_log::Kind as EventKind;
+    use crate::health::ClockEvent;
+    let d = Dir::new("contested-again");
+    let mut c = open(&d);
+    let contested = || ClockEvent::Contested {
+        master: "00-1D-C1-FF-FE-12-34-56/1".into(),
+    };
+    let before = c.events().len();
+    c.clock_event(1_700_000_000_000, contested());
+    let first = c.events().len();
+    assert!(first > before, "the first is logged");
+    for minute in 1..30u64 {
+        c.clock_event(1_700_000_000_000 + minute * 60_000, contested());
+    }
+    assert_eq!(c.events().len(), first, "a repeat adds nothing");
+    let clock_events = c
+        .events()
+        .newest(256)
+        .filter(|e| matches!(e.kind, EventKind::Clock { .. }))
+        .count();
+    assert_eq!(clock_events, 1);
+    // Another master is news.
+    c.clock_event(
+        1_700_000_000_000 + 31 * 60_000,
+        ClockEvent::Contested {
+            master: "AC-DE-48-FF-FE-00-00-01/1".into(),
+        },
+    );
+    assert!(c.events().len() > first);
+}
+
+// A wandering path delay (some Wi-Fi) is said each time it moves beyond Stream's 1 ms lock
+// bound, at most once in 10 s: while its alert stands, a change within the delays already
+// logged (widened by 1 ms) holds the alert again and adds no event, so 60 changes do not fill
+// the 256-event log.
+#[test]
+fn a_wandering_path_delay_does_not_fill_the_event_log() {
+    use crate::event_log::Kind as EventKind;
+    use crate::health::ClockEvent;
+    let d = Dir::new("path-wander");
+    let mut c = open(&d);
+    let leader = "00-1D-C1-FF-FE-12-34-56".to_string();
+    let delays = [300_000i64, 3_200_000, 1_100_000, 4_000_000];
+    for n in 0..60u64 {
+        let from = delays[(n as usize) % delays.len()];
+        let to = delays[(n as usize + 1) % delays.len()];
+        c.clock_event(
+            1_700_000_000_000 + n * 10_000,
+            ClockEvent::PathDelayChanged {
+                leader: leader.clone(),
+                from_ns: from,
+                to_ns: to,
+            },
+        );
+    }
+    let logged = c
+        .events()
+        .newest(256)
+        .filter(|e| matches!(e.kind, EventKind::Clock { .. }))
+        .count();
+    // The first change (0.3 to 3.2 ms) is logged; every later delay, 0.3 to 4.0 ms, lies
+    // within 1 ms of what it said.
+    assert_eq!(logged, 1, "{logged} path delay events");
+    let a = c
+        .health()
+        .alerts()
+        .iter()
+        .find(|a| a.kind == AlertKind::PathDelayJumped)
+        .unwrap();
+    assert!(a.text.contains("60 changes"), "{}", a.text);
+    // A delay well beyond any logged is news.
+    c.clock_event(
+        1_700_000_700_000,
+        ClockEvent::PathDelayChanged {
+            leader,
+            from_ns: 4_000_000,
+            to_ns: 9_000_000,
+        },
+    );
+    let after = c
+        .events()
+        .newest(256)
+        .filter(|e| matches!(e.kind, EventKind::Clock { .. }))
+        .count();
+    assert_eq!(after, logged + 1);
+}

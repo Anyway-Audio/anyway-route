@@ -15,6 +15,7 @@ Anyway Route lets you patch network audio from a web page: in a grid of every ch
 |---|---|---|
 | Raspberry Pi 4 or 5 (Raspberry Pi OS, 64-bit) | Runs as a service and serves the routing page. Playing audio on a Pi has not been tried yet. | [raspberry-pi.md](raspberry-pi.md) |
 | Linux desktop or laptop (Ubuntu 22.04 or later, Debian 12 or later, Fedora) | Runs, serves the page and finds the other engines. Playing a Dante device's stream on Linux has not been tried yet. | [linux.md](linux.md) |
+| Linux desktop or laptop with Arch Linux | As the line above, from Anyway Audio's own pacman repository (not open yet). | [arch.md](arch.md) |
 | Mac with Apple silicon (M1 or later) | Has received a Dante device's AES67 stream. The program is signed with a Developer ID and the package notarized by Apple; macOS may ask for permission to use the local network. | [macos.md](macos.md) |
 | Windows 10 or 11 (x86-64) | **Not supported yet.** It has only been run in tests on one computer, never on a real network. Try it only if you want to help find what breaks. | [windows.md](windows.md) |
 | Intel Mac, 32-bit Raspberry Pi OS, Raspberry Pi 3 or older | No ready-made program. | |
@@ -25,7 +26,7 @@ Then: [Your first route](first-route.md): open the page, see your devices, make 
 
 If you have Rust 1.95 or later, you can build the program from crates.io instead of using a ready-made one:
 
-    cargo install anyway-route-cli --version 0.1.0-beta.1 --locked
+    cargo install anyway-route-cli --version 0.1.0-beta.2 --locked
 
 The crate is `anyway-route-cli`; the program it installs is `anyway-route`, in `~/.cargo/bin`. On Linux this needs a C compiler and the ALSA development files first (Fedora: `sudo dnf install gcc pkgconf-pkg-config alsa-lib-devel`; Debian, Ubuntu and Raspberry Pi OS: `sudo apt install build-essential pkg-config libasound2-dev`); on macOS, Xcode's command line tools. On Linux, `--features pipewire` adds the virtual sound card (`--card virtual`); it also needs libpipewire-0.3's headers and libclang (Fedora: `pipewire-devel clang-devel`; Debian and Ubuntu: `libpipewire-0.3-dev libclang-dev`). Without it `--card virtual` runs the null card. It installs the program only, not the service files the install scripts above put in place: see [running.md](../running.md) to run it.
 

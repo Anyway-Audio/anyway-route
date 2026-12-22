@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+use super::*;
+use crate::view::fixtures::*;
+use crate::view::matrix::col_key;
+
+#[test]
+fn unlocked_a_crossing_patches_locked_it_opens_its_trace() {
+    let (m, ds) = stagebox_unrouted();
+    let cell = Target::Cell {
+        row: row_of(&m, "Stagebox A", 1),
+        col: col_key("c", 1),
+    };
+    assert!(matches!(
+        tap(&m, &ds, Mode::Unlocked, &cell),
+        Tap::Plan { device, plan: Ok(calls) } if device == "c" && !calls.is_empty()
+    ));
+    assert!(matches!(
+        tap(&m, &ds, Mode::Locked, &cell),
+        Tap::Open {
+            open: Open::Trace {
+                from: TraceFrom::Send { channel: 1, .. }
+            }
+        }
+    ));
+}
+
+#[test]
+fn unlocked_a_crossing_on_turns_it_off() {
+    let (m, ds) = stagebox_to_console_and_amp();
+    let cell = Target::Cell {
+        row: row_of(&m, "Stagebox A", 1),
+        col: col_key("c", 3),
+    };
+    let Tap::Plan {
+        plan: Ok(calls), ..
+    } = tap(&m, &ds, Mode::Unlocked, &cell)
+    else {
+        panic!()
+    };
+    assert!(
+        matches!(calls[..], [crate::view::Call::Delete { id: 5 }]),
+        "{calls:?}"
+    );
+}
+
+#[test]
+fn a_crossing_on_traces_from_its_receive_when_locked() {
+    let (m, ds) = stagebox_to_console_and_amp();
+    let cell = Target::Cell {
+        row: row_of(&m, "Stagebox A", 1),
+        col: col_key("c", 3),
+    };
+    assert!(matches!(
+        tap(&m, &ds, Mode::Locked, &cell),
+        Tap::Open {
+            open: Open::Trace {
+                from: TraceFrom::Receive { output: 3, .. }
+            }
+        }
+    ));
+}
+
+#[test]
+fn a_device_name_opens_its_page_editable_only_unlocked() {
+    let (m, ds) = stagebox_unrouted();
+    let t = Target::DeviceName { device: "c".into() };
+    assert!(matches!(
+        tap(&m, &ds, Mode::Locked, &t),
+        Tap::Open {
+            open: Open::Device {
+                editable: false,
+                ..
+            }
+        }
+    ));
+    assert!(matches!(
+        tap(&m, &ds, Mode::Unlocked, &t),
+        Tap::Open {
+            open: Open::Device { editable: true, .. }
+        }
+    ));
+    // A device that is no engine is never edited here.
+    let ds = vec![aes70("x", "Amp")];
+    let m = crate::view::matrix::matrix(&ds, &Default::default());
+    let t = Target::DeviceName { device: "x".into() };
+    assert!(matches!(
+        tap(&m, &ds, Mode::Unlocked, &t),
+        Tap::Open {
+            open: Open::Device {
+                editable: false,
+                ..
+            }
+        }
+    ));
+}
+
+#[test]
+fn a_value_opens_what_it_comes_from_in_either_mode() {
+    let (m, ds) = stagebox_to_console_and_amp();
+    for mode in [Mode::Locked, Mode::Unlocked] {
+        let clock = Target::Value {
+            of: ValueOf::Clock { device: "c".into() },
+        };
+        assert!(matches!(
+            tap(&m, &ds, mode, &clock),
+            Tap::Open {
+                open: Open::Clock { .. }
+            }
+        ));
+        let alert = Target::Value {
+            of: ValueOf::Alert {
+                device: "c".into(),
+                id: "c#5#0".into(),
+                subscription: Some(sub_id(&ds)),
+                send: None,
+            },
+        };
+        assert!(matches!(
+            tap(&m, &ds, mode, &alert),
+            Tap::Open {
+                open: Open::Trace {
+                    from: TraceFrom::Receive { output: 3, .. }
+                }
+            }
+        ));
+        let send = Target::Value {
+            of: ValueOf::Alert {
+                device: "s".into(),
+                id: "s#9#0".into(),
+                subscription: None,
+                send: Some(1),
+            },
+        };
+        assert!(matches!(
+            tap(&m, &ds, mode, &send),
+            Tap::Open {
+                open: Open::Trace {
+                    from: TraceFrom::Send { channel: 1, .. }
+                }
+            }
+        ));
+        let other = Target::Value {
+            of: ValueOf::Alert {
+                device: "c".into(),
+                id: "c#1#0".into(),
+                subscription: None,
+                send: None,
+            },
+        };
+        assert!(matches!(
+            tap(&m, &ds, mode, &other),
+            Tap::Open {
+                open: Open::Alert { .. }
+            }
+        ));
+        let route = Target::Value {
+            of: ValueOf::Route {
+                row: row_of(&m, "Stagebox A", 1),
+                col: col_key("c", 3),
+            },
+        };
+        assert!(matches!(
+            tap(&m, &ds, mode, &route),
+            Tap::Open {
+                open: Open::Trace {
+                    from: TraceFrom::Receive { output: 3, .. }
+                }
+            }
+        ));
+        let receive = Target::Value {
+            of: ValueOf::Receive {
+                device: "h".into(),
+                output: 1,
+            },
+        };
+        assert!(matches!(
+            tap(&m, &ds, mode, &receive),
+            Tap::Open {
+                open: Open::Trace {
+                    from: TraceFrom::Receive { output: 1, .. }
+                }
+            }
+        ));
+    }
+}
+
+#[test]
+fn an_alert_on_a_subscription_on_no_output_opens_the_alert() {
+    let (_, mut ds) = stagebox_to_console_and_amp();
+    ds[1].endpoints.as_mut().unwrap()[0].channel_map.0.clear();
+    let m = crate::view::matrix::matrix(&ds, &Default::default());
+    let alert = Target::Value {
+        of: ValueOf::Alert {
+            device: "c".into(),
+            id: "c#5#0".into(),
+            subscription: Some(5),
+            send: None,
+        },
+    };
+    assert!(matches!(
+        tap(&m, &ds, Mode::Locked, &alert),
+        Tap::Open {
+            open: Open::Alert { .. }
+        }
+    ));
+}
+
+#[test]
+fn the_phone_opens_locked_the_desktop_unlocked() {
+    assert_eq!(Mode::default_for(Screen::Phone), Mode::Locked);
+    assert_eq!(Mode::default_for(Screen::Desktop), Mode::Unlocked);
+    assert!(!Mode::Locked.editable());
+    assert!(Mode::Unlocked.editable());
+    assert_eq!(serde_json::to_string(&Mode::Locked).unwrap(), "\"locked\"");
+}
+
+#[test]
+fn a_crossing_no_one_has_does_nothing() {
+    let (m, ds) = stagebox_unrouted();
+    let t = Target::Cell {
+        row: "s\u{1}nope".into(),
+        col: col_key("c", 1),
+    };
+    assert!(
+        matches!(tap(&m, &ds, Mode::Unlocked, &t), Tap::Nothing { why } if why == "no such crossing")
+    );
+    let t = Target::Cell {
+        row: row_of(&m, "Stagebox A", 1),
+        col: col_key("c", 9),
+    };
+    assert!(matches!(
+        tap(&m, &ds, Mode::Locked, &t),
+        Tap::Nothing { .. }
+    ));
+}

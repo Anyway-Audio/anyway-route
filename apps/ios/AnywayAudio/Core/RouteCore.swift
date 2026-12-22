@@ -112,6 +112,52 @@ struct ListenStats: Sendable, Equatable {
     var unheard = false
 }
 
+/// One of the phone's two Listen columns: L plays in the left ear, R in the right.
+enum Ear: Sendable, Hashable { case left, right }
+
+/// One send channel of one stream, as an ear plays it (`stream` is a `StreamRow.id`).
+struct ListenSource: Hashable, Sendable {
+    let stream: String
+    let channel: UInt16
+}
+
+/// What each ear plays: two independent mono receives; an empty ear is silent. Changed only by
+/// the core's rules (ListenPatch.swift).
+struct ListenPatch: Equatable, Sendable {
+    var left: ListenSource?
+    var right: ListenSource?
+
+    var isEmpty: Bool { left == nil && right == nil }
+}
+
+/// How the two ears are kept in step, as the core reports it.
+enum ListenTiming: Equatable, Sendable {
+    /// Nothing patched.
+    case silent
+    /// One ear patched.
+    case oneEar
+    /// One stream on both ears: the same samples.
+    case oneStream
+    /// Two streams aligned by RTP timestamp (both name one media clock).
+    case sharedClock
+    /// Two streams played as they arrive, and why.
+    case byArrival(String)
+}
+
+/// One ear: what it plays and what its receive measures (both ears carry the same stats when
+/// they play one stream).
+struct ListenEarReport: Equatable, Sendable {
+    let ear: Ear
+    let source: ListenSource
+    let stats: ListenStats
+}
+
+struct ListenReport: Equatable, Sendable {
+    let left: ListenEarReport?
+    let right: ListenEarReport?
+    let timing: ListenTiming
+}
+
 enum CoreError: Error, Equatable {
     case refused(String)
     case unreachable
@@ -137,13 +183,18 @@ protocol RouteCore: AnyObject, Sendable {
     /// mirrored and remembered. Its id. Blocks while it tries: not on the main thread.
     func pair(code: String) throws(CoreError) -> String
     func streams() -> [StreamRow]
-    /// One channel plays in both outputs (dual mono); two play left and right.
-    func listen(stream: String, channels: [UInt16]) throws(CoreError)
+    /// Plays what the patch names in each ear. A patch that cannot be played changes nothing;
+    /// an ear that fails to start is cleared and the other plays on (the error names the ear).
+    func setListen(_ patch: ListenPatch) throws(CoreError)
+    /// The patch last set, less any ear whose stream is no longer received.
+    func listenPatch() -> ListenPatch
+    /// What each ear measures and how they are kept in step; nil when both ears are silent.
+    func listenReport() -> ListenReport?
+    /// Silences both ears (cutting short a setListen under way first).
     func stop()
-    /// Cuts short a listen under way on another thread (it throws refused). Returns at once:
+    /// Cuts short a setListen under way on another thread (it throws refused). Returns at once:
     /// for the main thread, when a newer pick replaces one still starting.
     func interrupt()
-    func stats() -> ListenStats?
     func exportFiles() throws(CoreError) -> [URL]
     /// The phone's audio session is had (true) or was taken or let go (false).
     func setAudioActive(_ active: Bool)

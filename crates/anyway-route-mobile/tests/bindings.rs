@@ -66,9 +66,12 @@ fn swift_bindings_are_made_and_say_the_agreed_surface() {
         "func setSendInput(device: String, send: UInt32, channel: UInt16, input: UInt16?) throws",
         "func addAddress(host: String, port: UInt16)",
         "func streams() -> [StreamRow]",
-        "func listen(stream: String, channels: [UInt16]) throws",
+        "func setListen(patch: ListenPatch) throws",
+        "func listenPatch() -> ListenPatch",
+        "func listenReport() -> ListenReport?",
+        "func listenColumns() -> [ListenColumn]",
         "func stop()",
-        "func stats() -> ListenStats?",
+        "func interrupt()",
         "func exportFiles() -> [String]",
         "func setObserver(observer: CoreObserver?)",
         "func setAudioActive(active: Bool)",
@@ -86,15 +89,19 @@ fn swift_bindings_are_made_and_say_the_agreed_surface() {
         "public var interface: String?",
         // A default, so that CoreConfig(stateDir:) still builds.
         "interface: String? = nil",
-        "func listenValid(selection: ListenSelection, channelCount: UInt16) -> Bool",
         // Names as shown and the listen rules come from the core (one copy for every
         // controller), not from Swift.
         "public var displayName: String",
-        "public struct ListenSelection",
-        "func listenFirst(channel: UInt16) -> ListenSelection",
-        "func listenAdd(selection: ListenSelection, channel: UInt16) -> ListenSelection",
-        "func listenRemoveSecond(selection: ListenSelection) -> ListenSelection",
-        "func listenIsDualMono(selection: ListenSelection) -> Bool",
+        "public struct ListenPatch",
+        "public struct ListenSource",
+        "public struct ListenColumn",
+        "public enum Ear",
+        "public struct ListenReport",
+        "public struct ListenEarReport",
+        "public enum ListenTiming",
+        "case byArrival(why: String",
+        "func listenSet(patch: ListenPatch, ear: Ear, source: ListenSource?) -> ListenPatch",
+        "func listenToggle(patch: ListenPatch, ear: Ear, source: ListenSource) -> ListenPatch",
         "func displayName(name: String) -> String",
         "public enum DeviceKind",
         "public enum Health",
@@ -105,6 +112,10 @@ fn swift_bindings_are_made_and_say_the_agreed_surface() {
         "case NotFound",
     ] {
         assert!(swift.contains(item), "the Swift lacks `{item}`");
+    }
+    // The one-stream listen is retired (Listen L and R are two patches).
+    for gone in ["func listen(stream:", "func stats()", "ListenSelection"] {
+        assert!(!swift.contains(gone), "the Swift still has `{gone}`");
     }
     assert!(out.join("anyway_route_mobileFFI.h").exists());
     // The module the Swift imports is the one the module map declares (checked here too, where

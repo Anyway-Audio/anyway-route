@@ -178,6 +178,13 @@ struct Held {
     /// The session's number (see STARTED); 0 before the first.
     session_number: u64,
     feed: Option<(FeedId, Arc<PlayerStats>)>,
+    /// Feeds a map change replaced, playing on until `feed` sounds (the mixer hands their
+    /// outputs over with a crossfade) or OUTGOING_NS after `outgoing_since`, then removed: so
+    /// an output the change keeps plays on without a gap.
+    outgoing: Vec<FeedId>,
+    outgoing_since: i64,
+    /// Whether the feed that replaced them has sounded yet.
+    sounded: Sounded,
     /// The feed's number; 0 before the first.
     feed_number: u64,
     /// The sink was busy, or was replaced: the feed is added on the next report.
@@ -222,6 +229,8 @@ pub struct Runner {
     domain: u8,
     /// Whether PTP may run at all (see set_ptp_policy).
     ptp_policy: PtpPolicy,
+    /// The step guard given to every clock started (see set_ptp_max_step).
+    ptp_max_step_ns: Option<i64>,
     #[cfg(feature = "ptp")]
     ptp_start: PtpStart,
     /// How a running clock's priority1 is changed (see stream_set_priority1): None, and a role
@@ -361,9 +370,7 @@ fn retry_both(
     options.stream_clock = held.stream_clock;
     match open_both(interfaces, held, &second, ptp, options) {
         Ok(session) => {
-            if let Some((feed, _)) = held.feed.take() {
-                sink.remove(feed);
-            }
+            remove_feeds(sink, held);
             held.session = Some(session);
             held.session_number = next_number();
             held.second_refused = None;
@@ -428,6 +435,79 @@ fn combine(results: impl IntoIterator<Item = Result<(), String>>) -> Result<(), 
 /// Adds the feed of a held session, as `paradiso receive --play` builds it, on the outputs the
 /// device has (an Err with nothing failed says which it lacks). A busy sink is tried again on
 /// the next report; a refusal, or a map with no output on the device, stops the session.
+/// How long a feed a map change replaced plays on at most while its replacement has not
+/// sounded.
+const OUTGOING_NS: i64 = 2_000_000_000;
+
+/// Removes a held join's feed and any it replaced.
+fn remove_feeds(sink: &mut dyn Sink, held: &mut Held) {
+    for feed in held
+        .feed
+        .take()
+        .map(|(f, _)| f)
+        .into_iter()
+        .chain(held.outgoing.drain(..))
+    {
+        sink.remove(feed);
+    }
+}
+
+/// Whether a new feed has sounded, from its counts at each report: it has played audio for its
+/// link offset and SOUNDED_MS more since the offset last changed. A feed of a session already
+/// running plays its first blocks from audio received before it was added, but the mixer holds
+/// it unheard until it reaches the frames that were newest then (its link offset on, and the
+/// resampler's reach); a raise of the offset restarts its playout that much further back, so
+/// the audio played before a raise does not count.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct Sounded {
+    /// The offset (ms, times raised) last seen, and the audio frames played by then.
+    seen: Option<(f64, u64)>,
+    from_frames: u64,
+}
+
+impl Sounded {
+    /// One report: the feed's offset (None while the card is being learned), its audio frames
+    /// played so far, the device rate.
+    fn check(&mut self, offset: Option<(f64, u64)>, audio_frames: u64, rate: u32) -> bool {
+        let Some((offset_ms, raises)) = offset else {
+            return false;
+        };
+        match self.seen {
+            // First seen: nothing moved it before.
+            None if raises == 0 => {}
+            Some(seen) if seen == (offset_ms, raises) => {}
+            _ => self.from_frames = audio_frames,
+        }
+        self.seen = Some((offset_ms, raises));
+        let frames = (offset_ms + f64::from(SOUNDED_MS)) * f64::from(rate) / 1000.0;
+        audio_frames.saturating_sub(self.from_frames) as f64 >= frames
+    }
+}
+
+/// Removes the feeds a map change replaced once the new one has sounded (and so taken their
+/// outputs; see [`Sounded`]), it is gone, or OUTGOING_NS is over.
+fn settle_outgoing(sink: &mut dyn Sink, held: &mut Held, now_ns: i64) {
+    if held.outgoing.is_empty() {
+        return;
+    }
+    let rate = sink.rate();
+    let sounded = match held.feed.as_ref() {
+        None => true,
+        Some((_, stats)) => held
+            .sounded
+            .check(stats.offset(), stats.delivery().audio_frames, rate),
+    };
+    if sounded || now_ns.saturating_sub(held.outgoing_since) >= OUTGOING_NS {
+        for feed in held.outgoing.drain(..) {
+            sink.remove(feed);
+        }
+    }
+}
+
+/// How long past its link offset a new feed plays before the feeds it replaced go: the
+/// resampler's reach and two blocks of 10 ms.
+const SOUNDED_MS: u32 = 40;
+
 fn add_feed(sink: &mut dyn Sink, held: &mut Held) -> Result<(), String> {
     let Some(session) = held.session.as_ref() else {
         return Ok(());
@@ -683,6 +763,9 @@ impl Held {
             wait_until_ns: None,
             session: None,
             feed: None,
+            outgoing: Vec::new(),
+            outgoing_since: 0,
+            sounded: Sounded::default(),
             add_pending: false,
             failed: None,
             grandmaster: None,
@@ -737,6 +820,7 @@ impl Runner {
             may_serve: true,
             domain: 0,
             ptp_policy: PtpPolicy::default(),
+            ptp_max_step_ns: None,
             #[cfg(feature = "ptp")]
             ptp_start: Box::new(PtpService::start_with),
             // Without the feature `ptp` no clock runs whose role could be changed.
@@ -801,6 +885,15 @@ impl Runner {
         self.ptp.get(&domain).map(|c| c.service.clone())
     }
 
+    /// The step the step guard holds on each running clock, by domain (F66): every clock
+    /// started, for a stream or a send of any domain, carries the guard.
+    pub fn steps_held(&self) -> Vec<(u8, i64)> {
+        self.ptp
+            .iter()
+            .filter_map(|(domain, c)| c.service.status().step_held.map(|by| (*domain, by)))
+            .collect()
+    }
+
     /// The engine's PTP domain (see `set_domain`).
     pub fn domain(&self) -> u8 {
         self.domain
@@ -834,7 +927,8 @@ impl Runner {
             return Ok(clock.service.clone());
         }
         let started = self.start_role(domain);
-        let config = ptp_config(domain, started);
+        let mut config = ptp_config(domain, started);
+        config.max_step_ns = self.ptp_max_step_ns;
         let service = (self.ptp_start)(self.interface, config)
             .map_err(|e| format!("PTP in domain {domain} could not start: {e}"))?;
         let service = Arc::new(service);
@@ -992,6 +1086,15 @@ impl Runner {
         self.ptp_policy = policy;
     }
 
+    /// The opt-in step guard (`--ptp-max-step`, ER 1009 5.12): a step of the time of the
+    /// grandmaster followed beyond `max_step_ns`, while its identity stays the same, is held
+    /// (Anyway Stream's `PtpConfig::max_step_ns`) until it is accepted. `None`, the default,
+    /// follows every step, as a real grandmaster's must be. Given to every clock started after
+    /// it is set; set it before the engine starts.
+    pub fn set_ptp_max_step(&mut self, max_step_ns: Option<i64>) {
+        self.ptp_max_step_ns = max_step_ns;
+    }
+
     /// Whether PTP may run at all (see set_ptp_policy).
     pub fn ptp_policy(&self) -> PtpPolicy {
         self.ptp_policy
@@ -1012,10 +1115,8 @@ impl Runner {
 
     /// Stops a subscription's session, removing its feed, which fades.
     fn leave(&mut self, id: u32) {
-        if let Some(mut held) = self.held.remove(&id) {
-            if let (Some(sink), Some((feed, _))) = (self.sink.as_mut(), held.feed.take()) {
-                sink.remove(feed);
-            }
+        if let (Some(mut held), Some(sink)) = (self.held.remove(&id), self.sink.as_deref_mut()) {
+            remove_feeds(sink, &mut held);
         }
     }
 
@@ -1087,7 +1188,8 @@ impl Runner {
         combine([started, ptp_error.map_or(Ok(()), Err)])
     }
 
-    /// A new feed from the same running session on the current map.
+    /// A new feed from the same running session on the current map. The feed it replaces plays
+    /// on until the new one sounds (see `settle_outgoing`): an output on both keeps its audio.
     fn refeed(&mut self, id: u32, feed_map: Option<Vec<Option<u16>>>) -> Result<(), String> {
         let Some(map) = feed_map else {
             self.leave(id);
@@ -1102,9 +1204,15 @@ impl Runner {
             return Ok(());
         };
         if let Some((feed, _)) = held.feed.take() {
-            sink.remove(feed);
+            held.outgoing.push(feed);
+            held.outgoing_since = local_now_ns();
+            held.sounded = Sounded::default();
         }
-        add_feed(sink, held)
+        let added = add_feed(sink, held);
+        if held.feed.is_none() {
+            settle_outgoing(sink, held, local_now_ns());
+        }
+        added
     }
 
     /// After `apply` panicked on this action: leaves nothing the resolver cannot mend. A Join or
@@ -1118,8 +1226,8 @@ impl Runner {
             Action::Leave { id } => self.leave(*id),
             Action::Refeed { id } => {
                 if let Some(held) = self.held.get_mut(id) {
-                    if let (Some(sink), Some((feed, _))) = (self.sink.as_mut(), held.feed.take()) {
-                        sink.remove(feed);
+                    if let Some(sink) = self.sink.as_deref_mut() {
+                        remove_feeds(sink, held);
                     }
                     held.session = None;
                     held.wait_until_ns = None;
@@ -1160,6 +1268,9 @@ impl Runner {
             if let (true, Some(sink)) = (held.add_pending, self.sink.as_deref_mut()) {
                 let added = add_feed(sink, held);
                 note(&mut self.notes, *id, held, added);
+            }
+            if let Some(sink) = self.sink.as_deref_mut() {
+                settle_outgoing(sink, held, now_ns);
             }
             let (report, sample) = report(held, ptp.as_deref(), now_ns, device_rate);
             reports.push((*id, report));
@@ -1206,6 +1317,7 @@ impl Runner {
         self.sink = None;
         for held in self.held.values_mut() {
             held.feed = None;
+            held.outgoing.clear();
             held.add_pending = held.session.is_some();
         }
         self.device_error = Some(failure.clone());
@@ -1231,6 +1343,7 @@ impl Runner {
         self.sink = None;
         for held in self.held.values_mut() {
             held.feed = None;
+            held.outgoing.clear();
             held.add_pending = held.session.is_some();
         }
         self.open();
@@ -1240,8 +1353,8 @@ impl Runner {
     /// Removes every feed from the sink, waiting for their fades (at most FADE_WAIT).
     fn stop_feeds(&mut self) {
         for held in self.held.values_mut() {
-            if let (Some(sink), Some((feed, _))) = (self.sink.as_mut(), held.feed.take()) {
-                sink.remove(feed);
+            if let Some(sink) = self.sink.as_deref_mut() {
+                remove_feeds(sink, held);
             }
         }
         if let Some(sink) = self.sink.as_mut() {
@@ -1299,8 +1412,8 @@ impl Runner {
     /// FADE_WAIT), stops the sessions.
     pub fn stop_all(&mut self) {
         for held in self.held.values_mut() {
-            if let (Some(sink), Some((feed, _))) = (self.sink.as_mut(), held.feed.take()) {
-                sink.remove(feed);
+            if let Some(sink) = self.sink.as_deref_mut() {
+                remove_feeds(sink, held);
             }
         }
         if let Some(sink) = self.sink.as_mut() {
@@ -1959,14 +2072,22 @@ pub(crate) mod tests {
                 Some(vec![None, Some(0), None, None]),
             )
             .unwrap();
+        // The old feed plays on until the new one sounds (the reports hand over): output 2,
+        // on both, has no gap.
         let began = Instant::now();
+        let mut quiet = 0;
         loop {
             assert!(began.elapsed() < DEADLINE, "output 3 never went silent");
-            let block = Card::channel(card.run_blocks(1), 2, 4);
-            if block.iter().all(|s| *s == 0.0) {
+            runner.reports(net::local_now_ns());
+            let blocks = card.run_blocks(1).to_vec();
+            if peak(&Card::channel(&blocks, 1, 4)) < 0.05 {
+                quiet += 1;
+            }
+            if Card::channel(&blocks, 2, 4).iter().all(|s| *s == 0.0) {
                 break;
             }
         }
+        assert_eq!(quiet, 0, "output 2 had quiet blocks");
         let began = Instant::now();
         let playing = |runner: &mut Runner| {
             runner
@@ -1993,6 +2114,27 @@ pub(crate) mod tests {
         assert!(packets(&runner, 1) > before, "the session was restarted");
         runner.stop_all();
         sender.stop();
+    }
+
+    /// macOS CI: a new feed's offset raised after a report has seen it. The audio it played
+    /// before the raise does not count: the old feed is kept until it has played the raised
+    /// offset and SOUNDED_MS from the raise.
+    #[test]
+    fn a_new_feed_whose_offset_is_raised_has_not_sounded_until_past_the_raised_offset() {
+        let ms = |ms: u64| ms * u64::from(RATE) / 1000;
+        let mut s = Sounded::default();
+        assert!(!s.check(None, ms(50), RATE), "the card not learned yet");
+        assert!(!s.check(Some((250.0, 0)), ms(100), RATE));
+        // Raised to 450 ms when it had played 300 ms.
+        assert!(!s.check(Some((450.0, 1)), ms(300), RATE));
+        // 500 ms played in all, 200 since the raise: not yet (it would be by the total).
+        assert!(!s.check(Some((450.0, 1)), ms(500), RATE));
+        assert!(!s.check(Some((450.0, 1)), ms(300 + 480), RATE));
+        assert!(s.check(Some((450.0, 1)), ms(300 + 490), RATE));
+        // Not raised: its offset and SOUNDED_MS from the start.
+        let mut s = Sounded::default();
+        assert!(!s.check(Some((250.0, 0)), ms(289), RATE));
+        assert!(s.check(Some((250.0, 0)), ms(290), RATE));
     }
 
     #[test]
@@ -2705,6 +2847,25 @@ pub(crate) mod tests {
         })
     }
 
+    // F66: the opt-in step guard reaches every clock started; off by default.
+    #[test]
+    #[cfg(feature = "ptp")]
+    fn the_step_guard_is_off_by_default_and_given_to_every_clock_started() {
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        runner.set_ptp_start(keeping_ptp(asked.clone()));
+        assert!(runner.ptp_service(110).is_err());
+        runner.set_ptp_max_step(Some(50_000_000));
+        runner.keep_serving(Some(111));
+        assert!(runner.ptp_service(111).is_err());
+        assert!(runner.ptp_service(112).is_err());
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked[0].max_step_ns, None, "off by default");
+        assert_eq!(asked[1].max_step_ns, Some(50_000_000), "a serving clock");
+        assert_eq!(asked[2].max_step_ns, Some(50_000_000), "a following one");
+    }
+
     #[test]
     #[cfg(feature = "ptp")]
     fn the_clock_that_serves_by_default_serves_by_its_true_quality() {
@@ -2923,6 +3084,92 @@ pub(crate) mod tests {
             backup.status().role == Role::Master
         });
         assert_eq!(asked.lock().unwrap().len(), 1, "never started again");
+    }
+
+    /// F66 on every clock (Route #122 review): the step guard is on each clock the runner
+    /// starts, not only the engine's own domain's, and each running clock's held step is read.
+    /// A stream on domain 111 follows a grandmaster that then steps its time by 200 ms (started
+    /// again with the same identity, 200 ms on): held on domain 111, read there. Real clocks on
+    /// the loopback only, domain 111 (never 0).
+    #[test]
+    #[cfg(feature = "ptp")]
+    fn a_step_held_on_a_clock_of_another_domain_is_read() {
+        use anyway_stream::clock::ClockModel;
+        use anyway_stream::net::{local_now_ns, system_tai_ns};
+        const PORT: u16 = 42_196;
+        let network = anyway_stream::ptp_service::TestNetwork {
+            group: Ipv4Addr::new(239, 255, 80, 77),
+            event_port: PORT,
+            general_port: PORT + 1,
+            link: Some(anyway_stream::net::LinkKind::Wired),
+        };
+        let gm_id = ClockIdentity([0x02, 0, 0, 0xFF, 0xFE, 0, 0x01, 0x11]);
+        let gm = |offset_ns: i64| {
+            let mut config = PtpConfig::prefer(111, 1);
+            config.identity = Some(gm_id);
+            config.own_time = Some(ClockModel::fixed(
+                local_now_ns(),
+                system_tai_ns() + offset_ns,
+            ));
+            PtpService::start_for_test(Ipv4Addr::LOCALHOST, config, network)
+                .expect("the grandmaster starts")
+        };
+        let wait = |what: &str, secs: u64, done: &mut dyn FnMut() -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(secs);
+            while !done() {
+                assert!(std::time::Instant::now() < deadline, "{what}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let first = gm(0);
+        wait("the grandmaster never served", 30, &mut || {
+            first.status().role == Role::Master
+        });
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        runner.set_ptp_start(loopback_ptp_on(asked.clone(), PORT));
+        runner.set_domain(110);
+        runner.set_may_serve(false);
+        runner.set_ptp_max_step(Some(10_000_000));
+        // A stream timed by domain 111, not the engine's 110.
+        let follower = runner.ptp_service(111).expect("a loopback clock starts");
+        wait("it never locked", 60, &mut || follower.status().locked());
+        assert!(runner.steps_held().is_empty());
+        // The grandmaster's time moves 200 ms on, its identity the same.
+        drop(first);
+        let _second = gm(200_000_000);
+        wait("no step held on domain 111", 60, &mut || {
+            !runner.steps_held().is_empty()
+        });
+        let held = runner.steps_held();
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].0, 111);
+        assert!((held[0].1 - 200_000_000).abs() < 5_000_000, "{held:?}");
+        // What the engine makes of it: alert 21 naming domain 111.
+        let dir = std::env::temp_dir().join(format!("route-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut core = anyway_route_core::core::Core::open(
+            anyway_route_core::store::Store::at(dir.join("patch.toml")),
+            None,
+            "Anyway Route test",
+            None,
+            (1..=2).map(|n| format!("Out {n}")).collect(),
+            true,
+            0,
+            1_000,
+        );
+        core.set_steps_held(1_700_000_000_000, &held);
+        let alert = core
+            .health()
+            .alerts()
+            .iter()
+            .find(|a| a.kind == anyway_route_core::health::AlertKind::StepHeld)
+            .expect("alert 21")
+            .clone();
+        assert!(alert.text.contains("domain 111"), "{}", alert.text);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Where a running clock's role can be changed: a pinned clock starts automatic, alone on

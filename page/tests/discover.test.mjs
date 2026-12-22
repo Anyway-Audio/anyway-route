@@ -8,6 +8,7 @@
 // The fixtures of view.test.mjs always gave each engine outputs, inputs and a stream; an
 // engine with none of them (a Pi with no sound card, as on the bench) fell out of the matrix
 // and the phone's lists, and no test saw it. These fixtures have none.
+import "./core.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 

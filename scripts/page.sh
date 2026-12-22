@@ -17,7 +17,8 @@
 #                            of what it was built from, which cargo test checks
 #   scripts/page.sh --check  builds it in a fresh directory and compares it,
 #                            byte for byte, with that copy; exits 1 if any
-#                            file differs (CI runs this)
+#                            file differs, or if the module is heavier than
+#                            wasm_gzip_max below (CI runs this)
 #
 # Reproducible: built with the Rust toolchain PAGE_TOOLCHAIN names (by
 # default the one below, rustup +toolchain), source paths remapped
@@ -42,6 +43,10 @@ NAMES=(index.html page.css page.mjs favicon.svg anyway_control_web.js anyway_con
 # it does not move with stable (a new rustc gives other bytes).
 toolchain="${PAGE_TOOLCHAIN:-1.95}"
 embedded="$root/tools/anyway-route-cli/page"
+# The most the module may weigh, gzip -9 (anyway_control_web_bg.wasm.gz): --check fails above
+# it. The budget the owner set (B24, 2026-12-21): 350 KB. Moving it is the owner's decision,
+# not a build's.
+wasm_gzip_max=350000
 
 mode=build
 case "${1:-}" in
@@ -74,6 +79,12 @@ if [ "$mode" = check ]; then
         exit 1
     fi
     echo "the page built into the program matches its source (toolchain $toolchain)"
+    weight="$(wc -c <"$fresh/page/anyway_control_web_bg.wasm.gz" | tr -d ' ')"
+    if [ "$weight" -gt "$wasm_gzip_max" ]; then
+        echo "error: anyway_control_web_bg.wasm is $weight bytes gzip -9, over the $wasm_gzip_max this allows (scripts/page.sh, wasm_gzip_max)" >&2
+        exit 1
+    fi
+    echo "anyway_control_web_bg.wasm: $weight bytes gzip -9, at most $wasm_gzip_max"
     exit 0
 fi
 
