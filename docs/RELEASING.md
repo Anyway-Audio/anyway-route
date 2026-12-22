@@ -38,6 +38,7 @@ Run on the commit to be released:
     cargo clippy --workspace --all-targets -- -D warnings
     cargo test --workspace
     cargo doc --workspace --no-deps
+    cargo rustdoc -p anyway-route-cli --bin anyway-route --target-dir target/doc-cli -- --document-private-items
     scripts/test-privacy-scan.sh
     scripts/privacy-scan.sh
     scripts/check-licence-notice.sh

@@ -387,6 +387,42 @@ fn the_devices_an_engine_found_are_listed_and_mirrored() {
     assert_eq!(names, ["Alpha", "Bravo", "Stage box"]);
 }
 
+/// A device an engine lists by a host name is not mirrored: the phone would resolve the name
+/// through DNS and connect wherever that says (system review 2026-12-22, finding 2). Here the
+/// name is `localhost`, where an engine does answer, so before the rule it was mirrored and
+/// reached.
+#[test]
+fn a_device_an_engine_lists_by_name_is_not_mirrored() {
+    let dir = Folder::new("found-name");
+    let a = Face::serve(&dir, "a.toml", "Alpha", Mode::Normal);
+    let b = Face::serve(&dir, "b.toml", "Bravo", Mode::Normal);
+    let c = Face::serve(&dir, "c.toml", "Charlie", Mode::Normal);
+    let found = |name: &str, address: String| FoundEngine {
+        name: name.into(),
+        ws_url: String::new(),
+        address,
+        aid: [0; 16],
+        caps: 0,
+    };
+    lock(&a.core).set_engines(
+        1_000,
+        vec![
+            found("By name", format!("localhost:{}", c.port)),
+            found("Bravo", b.id()),
+        ],
+    );
+    let core = phone(&dir);
+    core.add_address("127.0.0.1".into(), a.port);
+    until("Bravo is mirrored from Alpha's list", || {
+        core.devices().iter().any(|r| r.id == b.id() && r.reachable)
+    });
+    // Time for a mirror by name to have been made and reached, had there been one.
+    std::thread::sleep(Duration::from_millis(500));
+    let ids: Vec<String> = core.devices().into_iter().map(|r| r.id).collect();
+    assert!(!ids.iter().any(|i| i.contains("localhost")), "{ids:?}");
+    assert!(!core.devices().iter().any(|r| r.name == "Charlie"));
+}
+
 #[test]
 fn an_address_where_nothing_answers_is_listed_unreachable() {
     let dir = Folder::new("nothing");

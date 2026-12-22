@@ -758,8 +758,22 @@ enum Read {
     Damaged(String),
 }
 
+/// The most bytes a patch file is read at. Far past what the program writes (32
+/// subscriptions and 16 sends at their limits come to well under 1 MiB); a larger file is not
+/// a patch, and is not read into memory to find that out.
+pub const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+
 fn read_patch(path: &Path) -> Read {
     let at = path.display();
+    // Not understood, and not damage either: left alone, never set aside.
+    if let Ok(m) = std::fs::metadata(path) {
+        if m.is_file() && m.len() > MAX_FILE_BYTES {
+            return Read::Newer(format!(
+                "{at} is {} bytes, larger than a patch file can be ({MAX_FILE_BYTES} bytes): it is not read",
+                m.len()
+            ));
+        }
+    }
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Read::Absent,
@@ -841,7 +855,7 @@ fn check_checksum(text: &str) -> Result<(), String> {
 
 /// Syncs the folder holding `file`, so that a rename in it is kept. Best effort: a filesystem
 /// that cannot sync a folder has nothing more to do. On Windows a folder is not opened to sync.
-fn sync_folder(file: &Path) {
+pub(crate) fn sync_folder(file: &Path) {
     let dir = match file.parent() {
         Some(d) if !d.as_os_str().is_empty() => d,
         _ => Path::new("."),
@@ -870,7 +884,7 @@ thread_local! {
 
 /// The paths synced on this thread since the last call.
 #[cfg(test)]
-fn take_synced() -> Vec<PathBuf> {
+pub(crate) fn take_synced() -> Vec<PathBuf> {
     SYNCED.with(|s| std::mem::take(&mut *s.borrow_mut()))
 }
 
@@ -2261,6 +2275,37 @@ endpoint = 3
         assert!(matches!(s.load(), Loaded::Unreadable(_)));
         assert!(s.save(&sample()).is_err());
         assert_eq!(fs::read(d.file()).unwrap(), bytes);
+    }
+
+    // System review 2026-12-22, finding 11: the file was read whole whatever its size.
+    #[test]
+    fn a_file_too_large_to_be_a_patch_is_unreadable_and_is_not_read_in() {
+        let d = Dir::new("huge");
+        // A patch followed by comment lines past the bound: it would parse, were it read.
+        Store::at(d.file()).save(&sample()).unwrap();
+        let mut text = fs::read_to_string(d.file()).unwrap();
+        // Without its checksum line, as a file edited by hand.
+        text = text
+            .lines()
+            .filter(|l| !l.starts_with("# crc32"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let line = format!("# {}\n", "x".repeat(1021));
+        while text.len() as u64 <= MAX_FILE_BYTES {
+            text.push_str(&line);
+        }
+        fs::write(d.file(), &text).unwrap();
+        let mut s = Store::at(d.file());
+        match s.load() {
+            Loaded::Unreadable(why) => {
+                assert!(why.contains("larger than a patch file can be"), "{why}")
+            }
+            _ => panic!("read in"),
+        }
+        // Left alone, like any file not understood.
+        assert!(s.save(&sample()).is_err());
+        assert_eq!(fs::metadata(d.file()).unwrap().len(), text.len() as u64);
+        assert_eq!(MAX_FILE_BYTES, 8 * 1024 * 1024);
     }
 
     #[test]

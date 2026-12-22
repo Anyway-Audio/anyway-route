@@ -73,6 +73,7 @@ installed) and on macOS; run them first:
     cargo clippy --workspace --all-targets -- -D warnings
     cargo test --workspace
     cargo doc --workspace --no-deps
+    cargo rustdoc -p anyway-route-cli --bin anyway-route --target-dir target/doc-cli -- --document-private-items
 
 Also run, when you change dependencies, scripts or text that names
 addresses or hosts (CI runs them):

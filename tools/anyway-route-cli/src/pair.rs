@@ -61,34 +61,22 @@ pub fn link(name: &str, addresses: &[SocketAddr]) -> String {
     url
 }
 
-/// Whether a phone could reach `ip`: not loopback, not link-local, not unspecified, not
-/// multicast.
-fn listable(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            !(v4.is_loopback() || v4.is_link_local() || v4.is_unspecified() || v4.is_multicast())
-        }
-        IpAddr::V6(v6) => {
-            let link_local = (v6.segments()[0] & 0xffc0) == 0xfe80;
-            !(v6.is_loopback() || link_local || v6.is_unspecified() || v6.is_multicast())
-        }
-    }
-}
-
 /// The addresses a listener bound to `bound` is reached at: the address itself when it is
 /// one; for the unspecified IPv4 address every IPv4 address of `system`; for the unspecified
 /// IPv6 address every address of `system` (a dual-stack socket). Each at `bound`'s port, only
-/// the ones [`listable`] passes, IPv4 first then IPv6, each in ascending order, none twice.
+/// the ones the phone's rule lists (`anyway_route::core::reach::listed`: the local-range
+/// addresses, or the public ones when there is no other; never loopback or link-local), IPv4
+/// first then IPv6, each in ascending order, none twice.
 pub fn listener_addresses(bound: SocketAddr, system: &[IpAddr]) -> Vec<SocketAddr> {
     let ip = bound.ip();
-    let mut ips: Vec<IpAddr> = if !ip.is_unspecified() {
+    let ips: Vec<IpAddr> = if !ip.is_unspecified() {
         vec![ip.to_canonical()]
     } else if ip.is_ipv4() {
         system.iter().copied().filter(IpAddr::is_ipv4).collect()
     } else {
         system.iter().map(|i| i.to_canonical()).collect()
     };
-    ips.retain(|i| listable(*i));
+    let mut ips = anyway_route::core::reach::listed(&ips);
     // IpAddr orders every IPv4 address before every IPv6 one.
     ips.sort();
     ips.dedup();
@@ -205,6 +193,39 @@ mod tests {
         );
         // A loopback listener is reached by no phone.
         assert!(listener_addresses(a("127.0.0.1:65000"), &system).is_empty());
+    }
+
+    // System review 2026-12-22, finding 4: the code listed addresses the phone refuses.
+    #[test]
+    fn the_code_lists_only_what_a_phone_takes() {
+        use anyway_route::core::reach::Reach;
+        // An ordinary dual-stack network: the global IPv6 address is not listed (the phone
+        // would refuse it, and it only made the code larger).
+        // (The private addresses are made from numbers, so that none is spelled out here.)
+        let private4 = IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 5));
+        let private6 = IpAddr::V6(std::net::Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 5));
+        let home = [private4, ip("2606:4700::1111"), private6];
+        let listed = listener_addresses(a("[::]:65000"), &home);
+        assert_eq!(
+            listed,
+            [
+                SocketAddr::new(private4, 65000),
+                SocketAddr::new(private6, 65000)
+            ]
+        );
+        assert!(listed.iter().all(|l| Reach::default().takes(l.ip())));
+        // A network numbered with public addresses alone: they are listed, and a phone on the
+        // same subnet takes them (a phone elsewhere does not).
+        let campus = [ip("198.18.4.9"), ip("2001:500:2::9")];
+        let listed = listener_addresses(a("[::]:65000"), &campus);
+        assert_eq!(listed, [a("198.18.4.9:65000"), a("[2001:500:2::9]:65000")]);
+        let there = Reach {
+            loopback: false,
+            own: vec![(ip("198.18.4.77"), 24), (ip("2001:500:2::77"), 64)],
+            zones: Vec::new(),
+        };
+        assert!(listed.iter().all(|l| there.takes(l.ip())));
+        assert!(!listed.iter().any(|l| Reach::default().takes(l.ip())));
     }
 
     #[test]

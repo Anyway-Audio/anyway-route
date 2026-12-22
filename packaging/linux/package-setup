@@ -246,6 +246,9 @@ configure() {
     echo "ufw is active: open the ports (see $doc):"
     echo "  sudo ufw allow 319:320/udp && sudo ufw allow 5004/udp && sudo ufw allow 9875/udp"
     echo "  sudo ufw allow 5353/udp && sudo ufw allow 8080/tcp && sudo ufw allow 65000:65001/tcp"
+    echo "and let IGMP in (ports alone leave it dropped: a stream then stops about 70 s after it"
+    echo "is joined on a switch with IGMP snooping):"
+    echo "  sudo ufw allow in proto igmp from any to 224.0.0.0/4"
   elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
     echo "firewalld is running: open the ports (see $doc):"
     echo "  sudo firewall-cmd --permanent --add-port=319-320/udp --add-port=5004/udp --add-port=9875/udp \\"

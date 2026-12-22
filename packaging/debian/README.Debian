@@ -50,9 +50,11 @@ need the container to allow binding them).
 
 Firewall: the package does not change it. The ports: PTP 319-320/udp, audio 5004/udp,
 announcements (SAP) 9875/udp, multicast DNS 5353/udp, IGMP, the routing page 8080/tcp,
-AES70 65000-65001/tcp.
+AES70 65000-65001/tcp. IGMP is a protocol, not a port: with it dropped, a stream stops about
+70 s after it is joined on a switch with IGMP snooping, and new streams are not found.
   ufw:        sudo ufw allow 319:320/udp && sudo ufw allow 5004/udp && sudo ufw allow 9875/udp
               sudo ufw allow 5353/udp && sudo ufw allow 8080/tcp && sudo ufw allow 65000:65001/tcp
+              sudo ufw allow in proto igmp from any to 224.0.0.0/4
   firewalld:  sudo firewall-cmd --permanent --add-port=319-320/udp --add-port=5004/udp \
                 --add-port=9875/udp --add-port=8080/tcp --add-port=65000-65001/tcp
               sudo firewall-cmd --permanent --add-service=mdns

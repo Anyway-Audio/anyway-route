@@ -51,7 +51,11 @@ jobs:
       - name: Docs
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --workspace --no-deps
+        # The program's binary by itself, in a folder of its own: it is named as the
+        # library is, and the two wrote to one folder (tools/anyway-route-cli/Cargo.toml).
+        run: |
+          cargo doc --workspace --no-deps
+          cargo rustdoc -p anyway-route-cli --bin anyway-route --target-dir target/doc-cli -- --document-private-items
       - name: Tests
         # The container runs as root, which a read-only file does not stop:
         # the one test that makes its previous copy unwritable is left out
@@ -121,7 +125,9 @@ jobs:
       - name: Docs
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --workspace --no-deps --features anyway-route-cli/pipewire
+        run: |
+          cargo doc --workspace --no-deps --features anyway-route-cli/pipewire
+          cargo rustdoc -p anyway-route-cli --bin anyway-route --features pipewire --target-dir target/doc-cli -- --document-private-items
       - name: Tests
         env:
           ANYWAY_ROUTE_REQUIRE_MULTICAST: "1"
@@ -164,8 +170,10 @@ jobs:
   # be the page built from this source: scripts/page.sh --check builds it with
   # the pinned toolchain (the workspace's rust-version) and wasm-bindgen of the
   # version in Cargo.lock, in Fedora as on the laptop it was built on, and
-  # compares every byte; it also fails if the module is heavier, gzip -9, than
-  # scripts/page.sh allows (wasm_gzip_max).
+  # compares every byte of each file, and each gzip copy by what it unpacks to
+  # (macOS's gzip and GNU gzip write different bytes); it also fails if the
+  # module built in is heavier, gzip -9, than scripts/page.sh allows
+  # (wasm_gzip_max).
   page:
     name: The page built into the program
     runs-on: warp-ubuntu-2604-x64-4x
@@ -188,6 +196,10 @@ jobs:
       # The core builds for the browser without its AES70 face (feature engine).
       - name: The core for wasm32
         run: cargo check -p anyway-route-core --no-default-features --target wasm32-unknown-unknown --locked
+      # What --check compares, tried on copies of the page checked in (a name.gz from another
+      # gzip passes; other content, a name or a time, or too heavy a module fails).
+      - name: The check itself
+        run: scripts/test-page-check.sh
       - name: Check
         run: scripts/page.sh --check
 

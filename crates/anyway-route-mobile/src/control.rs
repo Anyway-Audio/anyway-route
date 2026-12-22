@@ -23,7 +23,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyway_control_client::generated::calls::oca_device_manager;
 use anyway_control_client::generated::events::oca_root::PROPERTY_CHANGED;
@@ -43,6 +43,7 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
 use crate::api::CoreError;
+use anyway_route::core::reach::Reach;
 use anyway_route::core::view::{self as model, Device};
 
 /// The keep-alive interval: a device silent for three of them is lost.
@@ -68,6 +69,81 @@ const PAGES_MOST: u32 = 32;
 /// The default AES70 port.
 pub const DEFAULT_PORT: u16 = 65000;
 
+/// The most devices mirrored because an engine found them (as many as are remembered,
+/// `known::MOST`): each is a connection the phone keeps, or keeps trying. One past it is not
+/// mirrored until one of them is dropped; the devices the person added do not count.
+pub const FOUND_MOST: usize = crate::known::MOST;
+
+/// How long a device mirrored because an engine found it is kept once no engine lists it,
+/// when it does not answer. One that answers stays for as long as it does.
+pub const FOUND_KEEP: Duration = Duration::from_secs(60);
+
+/// What the phone may connect to now (its subnets change with its network).
+pub type ReachNow = Arc<dyn Fn() -> Reach + Send + Sync>;
+
+/// The devices mirrored because an engine listed them (DevicesFound), by id, with when one
+/// last listed each. What an engine lists is whatever announced itself on its network, so it
+/// is held to a rule narrower than the pairing code's (`anyway_route::core::reach`,
+/// `Reach::takes_found`): only an address written out (a name would be resolved through DNS,
+/// which may answer anything), only one on a subnet the phone itself is on, at most
+/// [`FOUND_MOST`], and dropped again when no engine lists it.
+#[derive(Default)]
+struct Found {
+    listed_at: BTreeMap<String, Instant>,
+}
+
+impl Found {
+    /// Given what the engines list now and the mirrors there are: the devices to start
+    /// mirroring (id and name), and the ids to drop. `reach` is asked only when there is an
+    /// address not yet mirrored to judge.
+    fn judge(
+        &mut self,
+        listed: &[(String, String)],
+        mirrors: &[Device],
+        reach: &dyn Fn() -> Reach,
+        now: Instant,
+    ) -> (Vec<(String, String)>, Vec<String>) {
+        let mut add = Vec::new();
+        let mut rule: Option<Reach> = None;
+        for (address, name) in listed {
+            let Some(at) = anyway_route::core::reach::literal(address) else {
+                continue;
+            };
+            let id = at.to_string();
+            if let Some(last) = self.listed_at.get_mut(&id) {
+                *last = now;
+                continue;
+            }
+            // Mirrored already for another reason (the person's own, one remembered): theirs.
+            if mirrors.iter().any(|d| d.id == id) || self.listed_at.len() >= FOUND_MOST {
+                continue;
+            }
+            if rule.get_or_insert_with(reach).takes_found(at) {
+                self.listed_at.insert(id.clone(), now);
+                add.push((id, name.clone()));
+            }
+        }
+        let drop: Vec<String> = self
+            .listed_at
+            .iter()
+            .filter(|(id, last)| {
+                now.saturating_duration_since(**last) > FOUND_KEEP
+                    && !mirrors.iter().any(|d| &d.id == *id && d.reachable)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &drop {
+            self.listed_at.remove(id);
+        }
+        (add, drop)
+    }
+
+    /// Device `id` is the person's own from now on (they added it): never dropped here.
+    fn taken_over(&mut self, id: &str) {
+        self.listed_at.remove(id);
+    }
+}
+
 /// What the mirrors hold, shared with the tasks.
 #[derive(Default)]
 struct Inner {
@@ -81,6 +157,10 @@ struct Inner {
     tasks: BTreeMap<String, tokio::task::JoinHandle<()>>,
     /// The devices reached, kept for the next start; None: not kept.
     known: Option<crate::known::Known>,
+    /// The mirrors made because an engine listed them.
+    found: Found,
+    /// What the phone may connect to; None: the local ranges only.
+    reach: Option<ReachNow>,
 }
 
 /// The mirrors of every device the phone knows.
@@ -135,9 +215,32 @@ impl Control {
         lock(&self.inner).devices.clone()
     }
 
-    /// Starts mirroring `host:port` (nothing when it is mirrored already).
+    /// What the phone may connect to among the devices the engines list, asked as each new
+    /// one is judged. Without it: the local ranges only.
+    pub fn set_reach(&self, reach: ReachNow) {
+        lock(&self.inner).reach = Some(reach);
+    }
+
+    /// Starts mirroring `host:port` (nothing when it is mirrored already). It is the person's
+    /// own from now on: kept whether or not an engine lists it.
     pub fn add_address(&self, host: &str, port: u16) {
-        self.add(key(host, port), String::new());
+        let id = key(host, port);
+        lock(&self.inner).found.taken_over(&id);
+        self.add(id, String::new());
+    }
+
+    /// Stops mirroring device `id`: its task, its connection and what was held of it.
+    fn drop_mirror(&self, id: &str) {
+        let mut inner = lock(&self.inner);
+        if let Some(task) = inner.tasks.remove(id) {
+            task.abort();
+        }
+        if let Some(client) = inner.clients.remove(id) {
+            client.close();
+        }
+        inner.writing.remove(id);
+        inner.reads.remove(id);
+        inner.devices.retain(|d| d.id != id);
     }
 
     fn add(&self, id: String, found_name: String) {
@@ -203,9 +306,20 @@ impl Control {
                 return;
             };
             f(d, inner.reads.entry(id.to_string()).or_default());
-            model::aes70_found(&inner.devices)
+            let listed = model::aes70_found(&inner.devices);
+            let reach = inner.reach.clone();
+            inner.found.judge(
+                &listed,
+                &inner.devices,
+                &|| reach.as_ref().map_or_else(Reach::default, |r| r()),
+                Instant::now(),
+            )
         };
-        for (address, name) in found {
+        let (add, drop) = found;
+        for id in drop {
+            self.drop_mirror(&id);
+        }
+        for (address, name) in add {
             self.add(address, name);
         }
         (self.changed)();
@@ -806,8 +920,10 @@ async fn paged<T: Decode + Encode + Send + 'static>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Read, Reads};
+    use super::{Found, Read, Reads, FOUND_KEEP, FOUND_MOST};
+    use anyway_route::core::reach::Reach;
     use anyway_route::core::view::Device;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn a_role_read_is_the_device_s_location_and_a_refusal_is_none() {
@@ -826,6 +942,148 @@ mod tests {
         }
         .apply(&mut d);
         assert_eq!(d.role, None);
+    }
+
+    // System review 2026-12-22, finding 2: every address any engine listed was mirrored, a
+    // name through DNS, with no cap, and for good.
+
+    fn listed(addresses: &[&str]) -> Vec<(String, String)> {
+        addresses
+            .iter()
+            .map(|a| (a.to_string(), String::new()))
+            .collect()
+    }
+
+    fn mirror(id: &str, reachable: bool) -> Device {
+        Device {
+            id: id.into(),
+            reachable,
+            ..Device::default()
+        }
+    }
+
+    /// A phone on the three documentation subnets the tests' found devices are on.
+    fn doc_nets() -> Reach {
+        Reach {
+            loopback: false,
+            own: ["192.0.2.250", "198.51.100.250", "203.0.113.250"]
+                .iter()
+                .map(|a| (a.parse().unwrap(), 24))
+                .collect(),
+            zones: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn only_an_address_written_out_on_the_phones_own_subnet_is_mirrored_from_an_engines_list() {
+        let mut found = Found::default();
+        let now = Instant::now();
+        let own = || Reach {
+            loopback: false,
+            own: vec![
+                ("198.18.4.77".parse().unwrap(), 24),
+                ("192.0.2.77".parse().unwrap(), 24),
+            ],
+            zones: Vec::new(),
+        };
+        // An IPv6 unique-local address, made from numbers so that none is spelled out here.
+        let unique_local = format!(
+            "[{}]:65000",
+            std::net::Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 7)
+        );
+        let (add, drop) = found.judge(
+            &listed(&[
+                "192.0.2.41:65000",
+                "8.8.8.8:65000",
+                "amp.example.com:65000",
+                "amp.example.net:65000",
+                "127.0.0.1:65000",
+                "198.18.4.9:65000",
+                "198.18.9.9:65000",
+                "192.0.2.41:0",
+                "198.51.100.1:80",
+                &unique_local,
+            ]),
+            &[],
+            &own,
+            now,
+        );
+        let ids: Vec<&str> = add.iter().map(|(a, _)| a.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["192.0.2.41:65000", "198.18.4.9:65000"],
+            "not the internet, not a name (it would be resolved), not the phone itself, and \
+             not a local range the phone is not on (a router's page, a VPN's host): only the \
+             phone's own subnets"
+        );
+        assert!(drop.is_empty());
+    }
+
+    #[test]
+    fn at_most_64_found_devices_are_mirrored() {
+        let mut found = Found::default();
+        let now = Instant::now();
+        let nets = ["192.0.2", "198.51.100", "203.0.113"];
+        let many: Vec<String> = (0..600)
+            .map(|i| format!("{}.{}:65000", nets[i / 200], 1 + i % 200))
+            .collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let (add, _) = found.judge(&listed(&many), &[], &doc_nets, now);
+        assert_eq!(add.len(), FOUND_MOST);
+        assert_eq!(FOUND_MOST, 64);
+        // Again: none more, and none twice.
+        let mirrors: Vec<Device> = add.iter().map(|(a, _)| mirror(a, false)).collect();
+        let (again, drop) = found.judge(&listed(&many), &mirrors, &doc_nets, now);
+        assert!(again.is_empty() && drop.is_empty());
+        // A device the person added is not one of the 64, and is never dropped here.
+        let mut found = Found::default();
+        let own = [mirror("192.0.2.1:65000", false)];
+        let (add, _) = found.judge(&listed(&many), &own, &doc_nets, now);
+        assert_eq!(add.len(), FOUND_MOST);
+        assert!(!add.iter().any(|(a, _)| a == "192.0.2.1:65000"));
+    }
+
+    #[test]
+    fn a_found_device_no_engine_lists_any_more_is_dropped_once_it_does_not_answer() {
+        let mut found = Found::default();
+        let t0 = Instant::now();
+        let (add, _) = found.judge(
+            &listed(&["192.0.2.41:65000", "192.0.2.42:65000", "192.0.2.43:65000"]),
+            &[mirror("192.0.2.9:65000", false)],
+            &doc_nets,
+            t0,
+        );
+        assert_eq!(add.len(), 3);
+        let mirrors = [
+            mirror("192.0.2.9:65000", false),
+            mirror("192.0.2.41:65000", false),
+            mirror("192.0.2.42:65000", true),
+            mirror("192.0.2.43:65000", false),
+        ];
+        // Only .43 is still listed. Within the wait nothing is dropped.
+        let still = listed(&["192.0.2.43:65000"]);
+        let soon = t0 + FOUND_KEEP - Duration::from_secs(1);
+        assert!(found.judge(&still, &mirrors, &doc_nets, soon).1.is_empty());
+        // Past it: the one that does not answer goes; the one that answers stays, as does the
+        // one still listed (as of `soon`) and the one the person added.
+        let later = t0 + FOUND_KEEP + Duration::from_secs(1);
+        let (add, drop) = found.judge(&still, &mirrors, &doc_nets, later);
+        assert!(add.is_empty());
+        assert_eq!(drop, ["192.0.2.41:65000"]);
+        // Dropped, it makes room, and is mirrored again if an engine lists it again.
+        let (add, _) = found.judge(
+            &listed(&["192.0.2.41:65000"]),
+            &mirrors[..1],
+            &doc_nets,
+            later,
+        );
+        assert_eq!(add.len(), 1);
+        // One the person then adds themselves is theirs: never dropped.
+        let mut found = Found::default();
+        found.judge(&listed(&["192.0.2.50:65000"]), &[], &doc_nets, t0);
+        found.taken_over("192.0.2.50:65000");
+        let (_, drop) = found.judge(&[], &[mirror("192.0.2.50:65000", false)], &doc_nets, later);
+        assert!(drop.is_empty());
     }
 
     #[test]

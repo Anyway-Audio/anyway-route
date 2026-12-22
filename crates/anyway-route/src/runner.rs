@@ -17,7 +17,7 @@ use anyway_route_core::patch::ClockPin;
 use anyway_route_core::resolve::{Action, PathState, Report, SecondPath, StreamClockWhy};
 use anyway_stream::follower::LockState;
 use anyway_stream::net::local_now_ns;
-use anyway_stream::ordinary_clock::{NotServing, Role};
+use anyway_stream::ordinary_clock::{AllowedGrandmasters, NotServing, Role};
 use anyway_stream::playout::Playout;
 use anyway_stream::playout::{LinkOffset, MAX_OFFSET_MS};
 use anyway_stream::proto::ptp::ClockIdentity;
@@ -74,6 +74,27 @@ pub fn ptp_config(domain: u8, role: Option<ClockPin>) -> PtpConfig {
             None => PtpConfig::serve_by_quality(domain),
             Some(priority1) => PtpConfig::prefer(domain, priority1),
         },
+    }
+}
+
+/// A trusted-leader list as Anyway Stream's allow-list: the clocks of `list`, each once, cut to
+/// the 64 an allow-list holds (the core keeps no more).
+fn allow_list(list: &[ClockIdentity]) -> AllowedGrandmasters {
+    let mut kept: Vec<ClockIdentity> = Vec::new();
+    for id in list {
+        if !kept.contains(id)
+            && kept.len() < anyway_stream::ordinary_clock::MAX_ALLOWED_GRANDMASTERS
+        {
+            kept.push(*id);
+        }
+    }
+    // Never refused at that length; were it, the longest list taken (the empty one always is).
+    let mut n = kept.len();
+    loop {
+        if let Ok(list) = AllowedGrandmasters::new(&kept[..n]) {
+            return list;
+        }
+        n = n.saturating_sub(1);
     }
 }
 
@@ -231,6 +252,8 @@ pub struct Runner {
     ptp_policy: PtpPolicy,
     /// The step guard given to every clock started (see set_ptp_max_step).
     ptp_max_step_ns: Option<i64>,
+    /// The trusted-leader list given to every clock (see set_trusted_leaders); None: off.
+    trusted: Option<Vec<ClockIdentity>>,
     #[cfg(feature = "ptp")]
     ptp_start: PtpStart,
     /// How a running clock's priority1 is changed (see stream_set_priority1): None, and a role
@@ -821,6 +844,7 @@ impl Runner {
             domain: 0,
             ptp_policy: PtpPolicy::default(),
             ptp_max_step_ns: None,
+            trusted: None,
             #[cfg(feature = "ptp")]
             ptp_start: Box::new(PtpService::start_with),
             // Without the feature `ptp` no clock runs whose role could be changed.
@@ -894,6 +918,71 @@ impl Runner {
             .collect()
     }
 
+    /// Gives the step held on the clock of `domain` to that clock as accepted (AnywayEngine's
+    /// AcceptHeldStep, through the core's `step_accepts`): the clock follows the leader's time
+    /// from now on, as a step. Only while it holds a step that is still the one accepted
+    /// (`by_ns`, within twice `STEP_SAME_NS`: the figure creeps while it is held); false, and
+    /// nothing done, when no clock runs in the domain, it holds none, or it holds another.
+    pub fn accept_step(&mut self, domain: u8, by_ns: i64) -> bool {
+        let Some(clock) = self.ptp.get(&domain) else {
+            return false;
+        };
+        let same = |held: i64| {
+            held.abs_diff(by_ns) <= 2 * anyway_route_core::core::STEP_SAME_NS.unsigned_abs()
+        };
+        if !clock.service.status().step_held.is_some_and(same) {
+            return false;
+        }
+        clock.service.accept_step();
+        true
+    }
+
+    /// The trusted-leader list (F61, ER 1009 5.2; the core's `trusted_leaders`): the only
+    /// grandmasters any clock of this engine follows, its own always counting as listed; None
+    /// turns it off, the default, and the best clock heard leads. Given to every running clock
+    /// at once, without starting it again (Anyway Stream's `set_allowed_grandmasters`: a master
+    /// followed that is not listed is left at once), and to every clock started after. Returns
+    /// a line to say when a clock did not take it.
+    pub fn set_trusted_leaders(&mut self, list: Option<Vec<ClockIdentity>>) -> Option<String> {
+        self.trusted = list;
+        let mut line = None;
+        for (domain, clock) in &self.ptp {
+            // Cut to what a list holds (the core keeps at most as many): never more given.
+            let list = self
+                .trusted
+                .as_deref()
+                .map(|l| allow_list(l).as_slice().to_vec());
+            if let Err(e) = clock.service.set_allowed_grandmasters(list) {
+                line = Some(format!(
+                    "the clock in domain {domain} did not take the trusted-leader list: {e}"
+                ));
+            }
+        }
+        line
+    }
+
+    /// The trusted-leader list as last given (see set_trusted_leaders).
+    #[cfg(test)]
+    pub(crate) fn trusted_leaders(&self) -> Option<&[ClockIdentity]> {
+        self.trusted.as_deref()
+    }
+
+    /// The grandmasters the trusted-leader list refused in the last minute, on any running
+    /// clock (Anyway Stream's `ClockStatus::refused_grandmasters`), each once, as
+    /// `00-1D-C1-FF-FE-12-34-56`, in order.
+    pub fn leaders_refused(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .ptp
+            .values()
+            .flat_map(|c| c.service.status().refused_grandmasters)
+            .flatten()
+            .map(|r| anyway_route_core::guards::identity_text(&r.grandmaster.0))
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// The engine's PTP domain (see `set_domain`).
     pub fn domain(&self) -> u8 {
         self.domain
@@ -929,6 +1018,7 @@ impl Runner {
         let started = self.start_role(domain);
         let mut config = ptp_config(domain, started);
         config.max_step_ns = self.ptp_max_step_ns;
+        config.allowed_grandmasters = self.trusted.as_deref().map(allow_list);
         let service = (self.ptp_start)(self.interface, config)
             .map_err(|e| format!("PTP in domain {domain} could not start: {e}"))?;
         let service = Arc::new(service);
@@ -3146,6 +3236,10 @@ pub(crate) mod tests {
         assert_eq!(held.len(), 1);
         assert_eq!(held[0].0, 111);
         assert!((held[0].1 - 200_000_000).abs() < 5_000_000, "{held:?}");
+        // An accept for another domain, or for a step far from the one held, is not given.
+        assert!(!runner.accept_step(110, held[0].1));
+        assert!(!runner.accept_step(111, held[0].1 + 50_000_000));
+        assert!(!runner.steps_held().is_empty());
         // What the engine makes of it: alert 21 naming domain 111.
         let dir = std::env::temp_dir().join(format!("route-held-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -3169,7 +3263,121 @@ pub(crate) mod tests {
             .expect("alert 21")
             .clone();
         assert!(alert.text.contains("domain 111"), "{}", alert.text);
+        // Accepted over AES70 (the core keeps the accept for the engine), given to the clock:
+        // it follows the leader's time again, and holds nothing.
+        assert_eq!(core.accept_step(1_700_000_001_000, held[0].1), Ok(true));
+        let accepts = core.step_accepts().to_vec();
+        assert_eq!(accepts, [(111, held[0].1)]);
+        assert!(runner.accept_step(accepts[0].0, accepts[0].1));
+        wait(
+            "the step stayed held after it was accepted",
+            30,
+            &mut || runner.steps_held().is_empty(),
+        );
+        wait("it never locked again", 60, &mut || {
+            follower.status().locked()
+        });
+        core.set_steps_held(1_700_000_002_000, &runner.steps_held());
+        assert!(core.step_accepts().is_empty());
+        assert!(core
+            .health()
+            .alerts()
+            .iter()
+            .all(|a| a.kind != anyway_route_core::health::AlertKind::StepHeld));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // F61: the trusted-leader list reaches every clock started, and every clock running.
+    #[test]
+    #[cfg(feature = "ptp")]
+    fn the_trusted_leaders_are_off_by_default_and_given_to_every_clock_started() {
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        runner.set_ptp_start(keeping_ptp(asked.clone()));
+        assert!(runner.ptp_service(110).is_err());
+        let a = ClockIdentity([0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x12, 0x34, 0x56]);
+        assert_eq!(runner.set_trusted_leaders(Some(vec![a])), None);
+        runner.keep_serving(Some(111));
+        assert!(runner.ptp_service(111).is_err());
+        assert!(runner.ptp_service(112).is_err());
+        assert_eq!(runner.set_trusted_leaders(Some(Vec::new())), None);
+        assert!(runner.ptp_service(113).is_err());
+        assert_eq!(runner.set_trusted_leaders(None), None);
+        assert!(runner.ptp_service(114).is_err());
+        let asked = asked.lock().unwrap();
+        assert!(asked[0].allowed_grandmasters.is_none(), "off by default");
+        for i in [1, 2] {
+            let list = asked[i].allowed_grandmasters.expect("on");
+            assert_eq!(list.as_slice(), [a], "a serving clock and a following one");
+        }
+        let none = asked[3]
+            .allowed_grandmasters
+            .expect("on with no clock listed");
+        assert!(none.as_slice().is_empty());
+        assert!(asked[4].allowed_grandmasters.is_none(), "off again");
+    }
+
+    /// A running clock takes the list without starting again: a grandmaster the list does not
+    /// name is refused and read as refused; named, it is followed, and nothing reads refused.
+    #[test]
+    #[cfg(feature = "ptp")]
+    fn a_running_clock_refuses_a_leader_not_listed_and_follows_it_once_listed() {
+        const AT: u16 = 42_194;
+        let network = anyway_stream::ptp_service::TestNetwork {
+            group: Ipv4Addr::new(239, 255, 80, 77),
+            event_port: AT,
+            general_port: AT + 1,
+            link: Some(anyway_stream::net::LinkKind::Wired),
+        };
+        let gm_id = ClockIdentity([0x02, 0, 0, 0xFF, 0xFE, 0, 0x01, 0x13]);
+        let other = ClockIdentity([0x02, 0, 0, 0xFF, 0xFE, 0, 0x01, 0x14]);
+        let mut config = PtpConfig::prefer(113, 1);
+        config.identity = Some(gm_id);
+        let gm = PtpService::start_for_test(Ipv4Addr::LOCALHOST, config, network)
+            .expect("the grandmaster starts");
+        let wait = |what: &str, secs: u64, done: &mut dyn FnMut() -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(secs);
+            while !done() {
+                assert!(std::time::Instant::now() < deadline, "{what}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        wait("the grandmaster never served", 30, &mut || {
+            gm.status().role == Role::Master
+        });
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        runner.set_ptp_start(loopback_ptp_on(asked.clone(), AT));
+        runner.set_domain(113);
+        runner.set_may_serve(false);
+        // On, naming another clock: the grandmaster heard is refused, and read as refused.
+        assert_eq!(runner.set_trusted_leaders(Some(vec![other])), None);
+        let follower = runner.ptp_service(113).expect("a loopback clock starts");
+        assert!(runner.leaders_refused().is_empty());
+        wait("the grandmaster was never read as refused", 60, &mut || {
+            !runner.leaders_refused().is_empty()
+        });
+        // Named as the trusted-leader list writes a clock: upper-case hex bytes joined by "-".
+        let named = anyway_route_core::guards::identity_text(&gm_id.0);
+        assert_eq!(named.len(), 23);
+        assert_eq!(runner.leaders_refused(), [named]);
+        assert!(!follower.status().locked());
+        // Listed, on the running clock: followed, and no longer refused.
+        assert_eq!(runner.set_trusted_leaders(Some(vec![other, gm_id])), None);
+        assert!(runner.leaders_refused().is_empty());
+        wait("it never locked to the listed grandmaster", 60, &mut || {
+            follower.status().locked()
+        });
+        assert_eq!(follower.status().grandmaster(), Some(gm_id));
+        // Unlisted again: left at once.
+        assert_eq!(runner.set_trusted_leaders(Some(Vec::new())), None);
+        wait(
+            "it kept following a clock no longer listed",
+            30,
+            &mut || !follower.status().locked() || follower.status().grandmaster() != Some(gm_id),
+        );
     }
 
     /// Where a running clock's role can be changed: a pinned clock starts automatic, alone on

@@ -163,9 +163,9 @@ a temporary keyring that is deleted afterwards:
 6. The fingerprint, in a pull request here: in this page ("The user's lines") and in
    [getting-started/arch.md](../getting-started/arch.md).
 
-Done (2026-12-21): steps 1, 3 and 4 (the repository, Pages from Actions, the key, its secret,
-`anyway-pacman-key.asc`) and 6. Left: step 2 and 5, the workflow, page and README committed,
-once this packaging is on `main`.
+Done: steps 1, 3, 4 and 6 on 2026-12-21, and steps 2 and 5 with 0.1.0-beta.3 (2026-12-22),
+since when the repository serves that release's packages for x86_64 and aarch64, each with a
+signed database (`anyway.db` and `anyway.db.sig` read from the site on 2026-12-22).
 
 ## Each release
 
@@ -197,4 +197,5 @@ that release by hand; prefer the next release.
 - Not tested: aarch64 installed (Arch Linux has no arm64 image; the aarch64 packages are
   checked for their contents only); the user service enabled and started under a booted
   systemd on Arch (a rootless Podman container's D-Bus did not start; the same `package-setup`
-  is tested so on Debian 12); the Pages repository itself (its workflow not committed yet).
+  is tested so on Debian 12); an install from the Pages repository itself on an Arch Linux machine (its database and
+  signature are served; the test above installs from a repository made the same way).

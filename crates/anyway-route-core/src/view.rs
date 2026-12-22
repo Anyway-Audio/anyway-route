@@ -1030,7 +1030,8 @@ pub fn name_order(a: &str, b: &str) -> std::cmp::Ordering {
         .then_with(|| a.cmp(b))
 }
 
-/// The engines, in the page's order (by name).
+/// The engines, in the page's order: by the name shown, and engines of one name by their ids,
+/// both in [`name_order`] (the page's `nameOrder` of the name, then of the key).
 pub fn engines(devices: &[Device]) -> Vec<&Device> {
     let mut v: Vec<&Device> = devices.iter().filter(|d| d.is_engine()).collect();
     sort_with(&mut v, |a, b| {
@@ -1038,7 +1039,7 @@ pub fn engines(devices: &[Device]) -> Vec<&Device> {
             &display_name(&a.shown_name()),
             &display_name(&b.shown_name()),
         )
-        .then_with(|| a.id.cmp(&b.id))
+        .then_with(|| name_order(&a.id, &b.id))
     });
     v
 }

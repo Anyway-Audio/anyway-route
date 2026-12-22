@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! What firewalld lets in, read at start (Linux): a zone that drops IGMP, PTP or the engine's
-//! ports is said, with the lines that open them. Dropped IGMP is the quiet one: the computer
+//! What the firewall lets in, read at start (Linux): a firewalld zone that drops IGMP, PTP or
+//! the engine's ports is said, with the lines that open them; an active ufw, or a bare nftables
+//! ruleset, is read for IGMP alone, as far as an ordinary user may read it. Dropped IGMP is the quiet one: the computer
 //! never answers the network's "who still wants this group?" queries, so a switch with IGMP
 //! snooping stops sending it each multicast group about 70 s after it was joined (a stream,
 //! and the SAP announcements, by which new streams are found); the engine's join again every
@@ -104,7 +105,7 @@ pub fn line(zone: &str, missing: &[(String, String)]) -> Option<String> {
     }
     let mut why = Vec::new();
     if what.contains(&"IGMP") {
-        why.push("a stream stops about 70 s after it is joined on a switch with IGMP snooping, and new streams are not found");
+        why.push(IGMP_WHY);
     }
     if what.iter().any(|w| w.starts_with("PTP")) {
         why.push("other PTP clocks are not heard");
@@ -121,10 +122,121 @@ pub fn line(zone: &str, missing: &[(String, String)]) -> Option<String> {
     ))
 }
 
-/// Reads firewalld (when it runs) for the zone of `interface`, else the default zone, and
-/// returns the line to say, if any. Runs `firewall-cmd`, which needs no root to query: about
-/// 0.2 s a call, so call it off the engine's thread.
+/// The ufw rule that lets IGMP in. `ufw allow <port>` rules open ports only: IGMP is a protocol
+/// of its own, and ufw's input policy drops it.
+pub const UFW_IGMP: &str = "sudo ufw allow in proto igmp from any to 224.0.0.0/4";
+
+/// What dropped IGMP does, as every line here says it.
+const IGMP_WHY: &str = "a stream stops about 70 s after it is joined on a switch with IGMP snooping, and new streams are not found";
+
+/// Whether ufw is switched on, from its `/etc/ufw/ufw.conf` (`ENABLED=yes`), which any user
+/// may read; `ufw status` needs root.
+pub fn ufw_enabled(conf: &str) -> bool {
+    conf.lines().any(|l| {
+        l.trim()
+            .strip_prefix("ENABLED=")
+            .is_some_and(|v| v.trim().trim_matches('"').eq_ignore_ascii_case("yes"))
+    })
+}
+
+/// Whether any of ufw's rule files (`user.rules`, `before.rules`: iptables-restore text) holds
+/// a rule that accepts IGMP on an input chain.
+pub fn ufw_lets_igmp_in(rules: &[&str]) -> bool {
+    rules.iter().flat_map(|r| r.lines()).any(|l| {
+        let l = l.trim();
+        let words: Vec<&str> = l.split_whitespace().collect();
+        let chain_in = words
+            .windows(2)
+            .any(|w| w[0] == "-A" && w[1].to_ascii_lowercase().contains("input"));
+        let igmp = words
+            .windows(2)
+            .any(|w| w[0] == "-p" && (w[1].eq_ignore_ascii_case("igmp") || w[1] == "2"));
+        let accept = words.windows(2).any(|w| w[0] == "-j" && w[1] == "ACCEPT");
+        !l.starts_with('#') && chain_in && igmp && accept
+    })
+}
+
+/// The line for an active ufw: None when its rules let IGMP in, the rule to add when they do
+/// not, and, when the rules cannot be read (`lets` None: they are root's, and the engine is
+/// not), that it is not known, with the rule.
+pub fn ufw_line(lets: Option<bool>) -> Option<String> {
+    match lets {
+        Some(true) => None,
+        Some(false) => Some(format!(
+            "firewall: ufw is active and does not let in IGMP ({IGMP_WHY}); open it with: {UFW_IGMP}"
+        )),
+        None => Some(format!(
+            "firewall: ufw is active and its rules cannot be read from here, so whether it lets in IGMP is not known; if it does not, {IGMP_WHY}. The rule that opens it (once is enough): {UFW_IGMP}"
+        )),
+    }
+}
+
+/// Whether an nftables ruleset (`nft list ruleset`) has a chain on the input hook that drops
+/// by default while no rule anywhere accepts IGMP. Rules that accept it some other way (a
+/// whole interface, a whole address range) are not followed: the line says "may".
+pub fn nft_drops_igmp(ruleset: &str) -> bool {
+    let drops = ruleset
+        .lines()
+        .any(|l| l.contains("hook input") && l.contains("policy drop"));
+    let accepts = ruleset.lines().any(|l| {
+        let words: Vec<&str> = l
+            .split(|c: char| c.is_whitespace() || matches!(c, ',' | '{' | '}' | ';'))
+            .filter(|w| !w.is_empty())
+            .collect();
+        let igmp = words.contains(&"igmp")
+            || words
+                .windows(2)
+                .any(|w| matches!(w[0], "protocol" | "l4proto") && w[1] == "2");
+        igmp && words.contains(&"accept")
+    });
+    drops && !accepts
+}
+
+/// The line for an nftables ruleset that [`nft_drops_igmp`].
+pub fn nft_line() -> String {
+    format!(
+        "firewall: nftables has an input chain that drops by default and no rule that accepts IGMP, so IGMP may be dropped ({IGMP_WHY}); a rule that lets it in, in that chain: ip protocol igmp accept"
+    )
+}
+
+/// Reads the firewall that runs for what it drops of what the engine needs, and returns the
+/// line to say, if any: firewalld ([`firewalld`]: every need, by zone), else ufw (IGMP only:
+/// its rule files are root's, so most often it can only be said that it is not known), else a
+/// bare nftables ruleset (IGMP only, and only where `nft` may list it: as root). A firewall it
+/// cannot read is not guessed at. Call it off the engine's thread.
 pub fn check(interface: Option<&str>, tcp: &[u16]) -> Option<String> {
+    let firewalld_runs = Command::new("firewall-cmd")
+        .arg("--state")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if firewalld_runs {
+        return firewalld(interface, tcp);
+    }
+    if std::fs::read_to_string("/etc/ufw/ufw.conf").is_ok_and(|c| ufw_enabled(&c)) {
+        let files: Vec<String> = ["/etc/ufw/user.rules", "/etc/ufw/before.rules"]
+            .iter()
+            .filter_map(|f| std::fs::read_to_string(f).ok())
+            .collect();
+        // Both must be read to say no; either is enough to say yes.
+        let refs: Vec<&str> = files.iter().map(String::as_str).collect();
+        let lets = match (ufw_lets_igmp_in(&refs), files.len()) {
+            (true, _) => Some(true),
+            (false, 2) => Some(false),
+            (false, _) => None,
+        };
+        return ufw_line(lets);
+    }
+    let nft = Command::new("nft")
+        .args(["list", "ruleset"])
+        .output()
+        .ok()?;
+    (nft.status.success() && nft_drops_igmp(&String::from_utf8_lossy(&nft.stdout))).then(nft_line)
+}
+
+/// Reads firewalld (which runs) for the zone of `interface`, else the default zone, and
+/// returns the line to say, if any. Runs `firewall-cmd`, which needs no root to query: about
+/// 0.2 s a call.
+fn firewalld(interface: Option<&str>, tcp: &[u16]) -> Option<String> {
     let run = |args: &[&str]| -> Option<(bool, String)> {
         let out = Command::new("firewall-cmd").args(args).output().ok()?;
         Some((
@@ -132,9 +244,6 @@ pub fn check(interface: Option<&str>, tcp: &[u16]) -> Option<String> {
             String::from_utf8_lossy(&out.stdout).trim().to_string(),
         ))
     };
-    if !run(&["--state"])?.0 {
-        return None;
-    }
     let zone = interface
         .and_then(|i| run(&[&format!("--get-zone-of-interface={i}")]))
         .filter(|(ok, z)| *ok && !z.is_empty())
@@ -226,5 +335,90 @@ mod tests {
         assert_eq!(service_of("--query-port=319/udp"), Some("ptp"));
         assert_eq!(service_of("--query-port=5353/udp"), Some("mdns"));
         assert_eq!(service_of("--query-protocol=igmp"), None);
+    }
+    // System review 2026-12-22, finding 3: ufw drops IGMP unless a rule lets it in, and the
+    // check read firewalld only.
+    #[test]
+    fn ufw_is_active_when_its_file_says_enabled() {
+        assert!(ufw_enabled("# comment\nENABLED=yes\nLOGLEVEL=low\n"));
+        assert!(ufw_enabled("ENABLED=\"yes\"\n"));
+        assert!(!ufw_enabled("ENABLED=no\n"));
+        assert!(!ufw_enabled("#ENABLED=yes\n"));
+        assert!(!ufw_enabled(""));
+    }
+
+    #[test]
+    fn ufw_lets_igmp_in_only_by_a_rule_that_accepts_it_on_input() {
+        // As `ufw allow in proto igmp from any to 224.0.0.0/4` writes it.
+        let allowed = "### tuple ### allow igmp any 224.0.0.0/4 any 0.0.0.0/0 in\n-A ufw-user-input -p igmp -d 224.0.0.0/4 -j ACCEPT\n";
+        assert!(ufw_lets_igmp_in(&[allowed]));
+        // By hand in before.rules, by number.
+        assert!(ufw_lets_igmp_in(&[
+            "",
+            "-A ufw-before-input -p 2 -j ACCEPT\n"
+        ]));
+        // The ports alone, a commented rule, a rule that drops it, a rule on output: not let in.
+        let ports = "-A ufw-user-input -p udp --dport 5004 -j ACCEPT\n-A ufw-user-input -p udp -m multiport --dports 319:320 -j ACCEPT\n";
+        assert!(!ufw_lets_igmp_in(&[ports]));
+        assert!(!ufw_lets_igmp_in(&[
+            "# -A ufw-before-input -p igmp -j ACCEPT\n"
+        ]));
+        assert!(!ufw_lets_igmp_in(&["-A ufw-user-input -p igmp -j DROP\n"]));
+        assert!(!ufw_lets_igmp_in(&[
+            "-A ufw-user-output -p igmp -j ACCEPT\n"
+        ]));
+        assert!(!ufw_lets_igmp_in(&[]));
+    }
+
+    #[test]
+    fn an_active_ufw_without_igmp_is_said_with_the_line_that_opens_it() {
+        assert_eq!(ufw_line(Some(true)), None);
+        let missing = ufw_line(Some(false)).unwrap();
+        assert!(
+            missing.starts_with("firewall: ufw is active and does not let in IGMP"),
+            "{missing}"
+        );
+        assert!(missing.contains("about 70 s"), "{missing}");
+        assert!(missing.ends_with(UFW_IGMP), "{missing}");
+        assert_eq!(
+            UFW_IGMP,
+            "sudo ufw allow in proto igmp from any to 224.0.0.0/4"
+        );
+        // Its rules cannot be read (the engine is not root): said as not known, with the line.
+        let unknown = ufw_line(None).unwrap();
+        assert!(unknown.contains("cannot be read"), "{unknown}");
+        assert!(unknown.contains(UFW_IGMP), "{unknown}");
+    }
+
+    #[test]
+    fn nftables_is_said_only_when_an_input_chain_drops_by_default_and_nothing_accepts_igmp() {
+        let drops = "table inet filter {\n\tchain input {\n\t\ttype filter hook input priority filter; policy drop;\n\t\tct state established,related accept\n\t\tudp dport 5004 accept\n\t}\n\tchain forward {\n\t\ttype filter hook forward priority filter; policy drop;\n\t}\n}\n";
+        assert!(nft_drops_igmp(drops));
+        for accept in [
+            "\t\tip protocol igmp accept\n",
+            "\t\tmeta l4proto igmp accept\n",
+            "\t\tmeta l4proto { icmp, igmp } accept\n",
+            "\t\tip protocol 2 accept\n",
+        ] {
+            let with = drops.replace("\t\tudp dport 5004 accept\n", accept);
+            assert!(!nft_drops_igmp(&with), "{accept}");
+        }
+        // An input chain that accepts by default, no input chain, nothing at all: not said.
+        assert!(!nft_drops_igmp(&drops.replace(
+            "hook input priority filter; policy drop",
+            "hook input priority filter; policy accept"
+        )));
+        assert!(!nft_drops_igmp("table inet filter {\n\tchain forward {\n\t\ttype filter hook forward priority filter; policy drop;\n\t}\n}\n"));
+        assert!(!nft_drops_igmp(""));
+        // A rule that drops IGMP is no accept.
+        assert!(nft_drops_igmp(
+            &drops.replace("udp dport 5004 accept", "ip protocol igmp drop")
+        ));
+        let line = nft_line();
+        assert!(
+            line.starts_with("firewall: nftables has an input chain that drops by default"),
+            "{line}"
+        );
+        assert!(line.contains("ip protocol igmp accept"), "{line}");
     }
 }

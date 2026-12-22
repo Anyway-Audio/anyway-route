@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::dropouts::{Counters, Dropouts, Sample};
 use crate::event_log::{EventLog, Kind, RouteChange, Source};
+use crate::guards::{self, Guards};
 use crate::health::{identity_text, AlertKind, Change, ClockEvent, Health, LinkInput};
 use crate::history::History;
 use crate::ident::{new_session_id, new_uid, random_u64};
@@ -43,6 +44,9 @@ pub enum Refused {
     /// A pinned clock role, on an engine that serves no clock (`--no-serve` or
     /// `--send-own-clock`); nothing was changed.
     CannotServe,
+    /// A trusted-leader list the engine cannot keep (the reason): text that is no clock
+    /// identity, or more clocks than the list holds; nothing was changed.
+    BadLeaders(String),
 }
 
 impl std::fmt::Display for Refused {
@@ -54,6 +58,7 @@ impl std::fmt::Display for Refused {
                 f,
                 "this engine serves no PTP clock (--no-serve or --send-own-clock), so its clock cannot be pinned"
             ),
+            Refused::BadLeaders(why) => write!(f, "the trusted-leader list is refused: {why}"),
             Refused::Pinned => write!(
                 f,
                 "the patch is pinned (--pinned): the patch file decides, and changes are refused"
@@ -91,6 +96,9 @@ pub enum Notice {
     Engines,
     /// The PTP clock (see `Core::clock`) changed in more than its measured values.
     Clock,
+    /// The PTP guards changed: the trusted-leader list, or the step held as a controller reads
+    /// it (see `Core::trusted_leaders`, `Core::step_held`).
+    ClockGuards,
     /// The alerts raised (see `Core::health`) changed.
     Alerts,
     /// An event with this sequence number was added to the event log (see `Core::events`).
@@ -166,6 +174,9 @@ pub struct Core {
     /// The engine's own page, `http://a.b.c.d:port/`; empty when it serves none.
     web_url: String,
     metrics_url: String,
+    /// How the engine is controlled, for the control network object: the OCP.1 port, the
+    /// DNS-SD name announced and the interface served on, as the program last told.
+    control_network: anyway_control_face::ControlNetworkFacts,
     /// Whether this engine can serve a clock at all (not `--no-serve`, not
     /// `--send-own-clock`): a pinned role is refused when it cannot.
     clock_servable: bool,
@@ -174,6 +185,18 @@ pub struct Core {
     /// What the engine's PTP clock received (for /metrics); None while no clock runs.
     ptp_counts: Option<crate::network::PtpCounts>,
     steps_held: Vec<(u8, i64)>,
+    /// Each held step as a controller reads it: the figure first read for it (set_steps_held).
+    steps_shown: Vec<(u8, i64)>,
+    /// The held steps a controller accepted (AcceptHeldStep), by domain, that the engine has
+    /// yet to give its clock; each goes once the clock no longer holds it.
+    step_accepts: Vec<(u8, i64)>,
+    /// The PTP guards kept beside the patch file (the trusted-leader list), their file, and a
+    /// number that rises each time they change, for the engine to see it.
+    guards: Guards,
+    guards_path: PathBuf,
+    guards_generation: u64,
+    /// The grandmasters the trusted-leader list refused lately, as the engine last read them.
+    leaders_refused: Vec<String>,
     /// The clock's and the subscriptions' recent history, and the alerts.
     health: Health,
     /// Typed events: route changes, leader changes, alerts, start and stop.
@@ -591,6 +614,17 @@ impl Core {
         if let Some(line) = labels_unread {
             say(&mut history, line);
         }
+        let guards_path = guards::path_beside(store.path());
+        let (guards, guards_unread) = guards::load(&guards_path);
+        if let Some(line) = guards_unread {
+            say(&mut history, line);
+        }
+        if let Some(list) = &guards.trusted_leaders {
+            say(
+                &mut history,
+                format!("{} (from {})", trusted_words(list), guards::GUARDS_FILE),
+            );
+        }
         let mut core = Core {
             patch,
             send_name,
@@ -613,9 +647,16 @@ impl Core {
             engines: Vec::new(),
             web_url: String::new(),
             metrics_url: String::new(),
+            control_network: Default::default(),
             clock: ClockState::default(),
             ptp_counts: None,
             steps_held: Vec::new(),
+            steps_shown: Vec::new(),
+            step_accepts: Vec::new(),
+            guards,
+            guards_path,
+            guards_generation: 0,
+            leaders_refused: Vec::new(),
             clock_servable: true,
             health: Health::new(),
             events: EventLog::new(),
@@ -2339,6 +2380,33 @@ impl Core {
         &self.metrics_url
     }
 
+    /// The TCP port the engine's OCP.1 listener is bound to, said once it is bound (again at
+    /// each start of the server); 0 before. For the control network object (OcaControlNetwork).
+    pub fn set_control_port(&mut self, port: u16) {
+        self.control_network.port = port;
+    }
+
+    /// The DNS-SD instance name the engine is announced under now, a conflict rename included;
+    /// None while it is not announced (`--no-announce`, `--discovery sap`, the server stopped):
+    /// the control network object then answers the name the engine's name gives.
+    pub fn set_control_service_name(&mut self, name: Option<String>) {
+        self.control_network.service_name = name;
+    }
+
+    /// The interface the engine's listeners are bound to, as the program reads it from the
+    /// system (it serves one; none when it cannot be read).
+    pub fn set_control_interfaces(
+        &mut self,
+        interfaces: Vec<anyway_control_face::SystemInterface>,
+    ) {
+        self.control_network.interfaces = interfaces;
+    }
+
+    /// How the engine is controlled, as last told (see the three setters above).
+    pub fn control_network(&self) -> &anyway_control_face::ControlNetworkFacts {
+        &self.control_network
+    }
+
     /// The engine's PTP clock as read now; controllers are told when it changes in more than
     /// the offset's and the jitter's values.
     pub fn set_clock(&mut self, clock: ClockState) {
@@ -2354,17 +2422,169 @@ impl Core {
 
     /// The steps the step guard holds now, by PTP domain, read from every running clock (F66):
     /// a StepHeld alert for each, and `anyway_route_ptp_step_held_seconds{domain}`.
+    /// An accept a controller gave (see accept_step) waits while its clock still holds that
+    /// step, and goes once it does not; controllers are told when the step they read as held
+    /// (see step_held) changes.
     pub fn set_steps_held(&mut self, unix_ms: u64, held: &[(u8, i64)]) {
+        let read = self.step_held();
         self.steps_held = held.to_vec();
+        // What a controller reads stays as first read while the clock's own figure (how far
+        // the leader's time is from the time kept, which creeps with the two rates) stays
+        // within STEP_SAME_NS of it, so that the step read is still the step held when it is
+        // accepted; a figure further off is another step, read anew.
+        self.steps_shown
+            .retain(|(d, shown)| held.iter().any(|(h, by)| h == d && same_step(*shown, *by)));
+        for (domain, by_ns) in held {
+            if !self.steps_shown.iter().any(|(d, _)| d == domain) {
+                self.steps_shown.push((*domain, *by_ns));
+            }
+        }
+        let shown = &self.steps_shown;
+        self.step_accepts.retain(|a| shown.contains(a));
+        if self.step_held() != read {
+            self.notices.push(Notice::ClockGuards);
+        }
         let before = self.health.alerts().to_vec();
         let changes = self.health.steps_held(unix_ms, held);
         let moved = !changes.is_empty() || self.health.alerts() != before.as_slice();
         self.take_held(unix_ms, changes, moved);
     }
 
-    /// The steps held now, by domain (see set_steps_held).
+    /// The steps held now, by domain, as the clocks last gave them (see set_steps_held).
     pub fn steps_held(&self) -> &[(u8, i64)] {
         &self.steps_held
+    }
+
+    /// The held step of one domain as a controller reads it, when it is not yet accepted: the
+    /// engine's own domain's first, else the lowest domain's.
+    fn step_waiting(&self) -> Option<(u8, i64)> {
+        let own = self.clock.domain;
+        let mut waiting = self
+            .steps_shown
+            .iter()
+            .filter(|s| !self.step_accepts.contains(s));
+        let mut least: Option<(u8, i64)> = None;
+        for &(domain, by_ns) in &mut waiting {
+            if domain == own {
+                return Some((domain, by_ns));
+            }
+            if least.is_none_or(|(d, _)| domain < d) {
+                least = Some((domain, by_ns));
+            }
+        }
+        least
+    }
+
+    /// The held step a controller reads (AnywayEngine's HeldStep holds one): the engine's own
+    /// domain's first, else the lowest domain's, leaving out a step already accepted that the
+    /// engine has yet to give its clock. The figure is the one first read for that step (see
+    /// set_steps_held). None when none is held (or the guard is off).
+    pub fn step_held(&self) -> Option<i64> {
+        self.step_waiting().map(|(_, by_ns)| by_ns)
+    }
+
+    /// Accepts the held step a controller read (AnywayEngine's AcceptHeldStep, Administer;
+    /// F66): `by_ns` must be the one [`Core::step_held`] gives now, else false and nothing
+    /// changes. The accept is kept for the engine, which gives it to the clock at its next pass
+    /// ([`Core::step_accepts`]): that clock then follows the leader's time, as a step, which
+    /// moves the time of everything timed by it. Said in the history with who accepted it.
+    /// Ok(false) for another figure, or none held. **A pinned engine refuses** (`Pinned`):
+    /// until secure control (F4) every session of the subnet may administer, and on an engine
+    /// someone pinned a held step is released only at the machine (a restart), as it was
+    /// before there was an accept.
+    pub fn accept_step(&mut self, unix_ms: u64, by_ns: i64) -> Result<bool, Refused> {
+        if self.store.store_mode() == Mode::Pinned {
+            return Err(Refused::Pinned);
+        }
+        let Some((domain, held)) = self.step_waiting() else {
+            return Ok(false);
+        };
+        if held != by_ns {
+            return Ok(false);
+        }
+        self.step_accepts.push((domain, by_ns));
+        self.say(
+            unix_ms,
+            0,
+            format!(
+                "PTP step held accepted: by {:.1} ms, domain {domain}; the clock follows the leader's time from now on",
+                by_ns as f64 / 1e6
+            ),
+        );
+        self.notices.push(Notice::ClockGuards);
+        Ok(true)
+    }
+
+    /// The accepted steps the engine has yet to give its clocks, by domain (see accept_step).
+    pub fn step_accepts(&self) -> &[(u8, i64)] {
+        &self.step_accepts
+    }
+
+    /// The trusted-leader list (F61; ER 1009 5.2): the only grandmasters the engine's clocks
+    /// follow, each as `00-1D-C1-FF-FE-12-34-56`; None while the list is off (the default),
+    /// and the best clock heard leads. The engine's own clock always counts as listed.
+    pub fn trusted_leaders(&self) -> Option<&[String]> {
+        self.guards.trusted_leaders.as_deref()
+    }
+
+    /// Rises each time the trusted-leader list changes: the engine gives the list to its
+    /// clocks when this has moved.
+    pub fn clock_guards_generation(&self) -> u64 {
+        self.guards_generation
+    }
+
+    /// Sets the trusted-leader list (AnywayEngine's SetTrustedLeaders, Administer), or turns it
+    /// off with None: kept in the guards file beside the patch file (in memory only with
+    /// `--read-only`), so that it is in force at the next start, with a history line that names
+    /// the clocks; controllers are told, and the engine gives it to its clocks at its next
+    /// pass. Each identity is kept once, in upper case. The list it already has changes
+    /// nothing. Refused, changing nothing, for text that is no clock identity or more than 64
+    /// clocks, a pinned patch, or a write that fails.
+    pub fn set_trusted_leaders(
+        &mut self,
+        unix_ms: u64,
+        list: Option<Vec<String>>,
+    ) -> Result<(), Refused> {
+        let list = match list {
+            Some(l) => Some(guards::checked(&l).map_err(Refused::BadLeaders)?),
+            None => None,
+        };
+        if list == self.guards.trusted_leaders {
+            return Ok(());
+        }
+        let copy = Guards {
+            trusted_leaders: list,
+        };
+        let kept = match self.store.store_mode() {
+            Mode::Pinned => return Err(Refused::Pinned),
+            Mode::ReadOnly => "kept in memory only (--read-only)",
+            Mode::Normal => {
+                guards::save(&self.guards_path, &copy)
+                    .map_err(|e| Refused::NotSaved(e.to_string()))?;
+                "saved"
+            }
+        };
+        let line = match &copy.trusted_leaders {
+            Some(list) => format!("{}; {kept}", trusted_words(list)),
+            None => format!("trusted PTP leaders: off, the best clock heard leads; {kept}"),
+        };
+        self.guards = copy;
+        self.guards_generation += 1;
+        self.say(unix_ms, 0, line);
+        self.notices.push(Notice::ClockGuards);
+        Ok(())
+    }
+
+    /// The grandmasters the trusted-leader list refused in the last minute, as the engine reads
+    /// them from its clocks (Anyway Stream's `ClockStatus::refused_grandmasters`): the
+    /// LeaderRefused alert stands while there is one, and names them.
+    pub fn set_leaders_refused(&mut self, unix_ms: u64, refused: &[String]) {
+        if refused == self.leaders_refused.as_slice() {
+            return;
+        }
+        self.leaders_refused = refused.to_vec();
+        let changes = self.health.leaders_refused(unix_ms, refused);
+        self.take_held(unix_ms, changes, true);
     }
 
     /// What the engine's PTP clock received, as read now; None while no clock runs. The alerts
@@ -2624,6 +2844,28 @@ mod tests;
 /// Who a session is and where from, for people (`anonymous from 192.0.2.7:50000`), when it is
 /// a controller on another host; None for the engine itself, the patch file, and a session on
 /// this machine (a loopback peer, the local way in, or no peer: inside this process).
+/// How far a held step's figure may creep from the one a controller read and still be that
+/// step: 1 ms (two clocks 100 ppm apart creep that far in 10 s).
+pub const STEP_SAME_NS: i64 = 1_000_000;
+
+/// Whether a held step that reads `now_ns` is still the step first read as `shown_ns`.
+pub fn same_step(shown_ns: i64, now_ns: i64) -> bool {
+    shown_ns.abs_diff(now_ns) <= STEP_SAME_NS.unsigned_abs()
+}
+
+/// The trusted-leader list in words, for the history.
+fn trusted_words(list: &[String]) -> String {
+    if list.is_empty() {
+        "trusted PTP leaders: on with no clock listed, only this engine's own clock may lead"
+            .to_string()
+    } else {
+        format!(
+            "trusted PTP leaders: only {} may lead (and this engine's own clock)",
+            list.join(", ")
+        )
+    }
+}
+
 fn remote_session(who: &FaceSource) -> Option<String> {
     use anyway_control_face::numbers::{source_kind, via};
     if who.kind == source_kind::DEVICE || who.via == via::LOCAL {

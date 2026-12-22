@@ -35,6 +35,7 @@ use anyway_stream_audio::InputProbe;
 use clap::{Args, Parser, Subcommand};
 
 mod claim;
+mod control_net;
 mod dante;
 mod dnssd;
 #[cfg(target_os = "linux")]
@@ -1525,6 +1526,41 @@ fn anyway_keys(core: &anyway_route::core::core::Core) -> dnssd::AnywayKeys {
     )
 }
 
+/// The lock of the store at `patch`, taken before anything of it is read or written. Err when
+/// another engine holds it: this copy stops. None when it cannot be taken for another reason
+/// (no lock file in a mode that writes none, a folder that cannot be written): the engine
+/// tries again as it starts, and says why. In the mode that writes, the store's folder is made
+/// first, as the first save would make it: the lock file lives there.
+fn hold_store(
+    patch: &Path,
+    mode: Mode,
+) -> Result<Option<anyway_route::core::store::StoreLock>, String> {
+    use anyway_route::core::store::LockError;
+    if mode == Mode::Normal {
+        if let Some(dir) = patch.parent().filter(|d| !d.as_os_str().is_empty()) {
+            let _ = std::fs::create_dir_all(dir);
+        }
+    }
+    match anyway_route::engine::claim_store(patch, mode) {
+        Ok(held) => Ok(Some(held)),
+        Err(e @ LockError::Held(_)) => Err(e.to_string()),
+        Err(_) => Ok(None),
+    }
+}
+
+/// How often the interface the engine serves on is read again for the control network object
+/// (its link and its speed can change while the address stays).
+const CONTROL_INTERFACE_MS: u64 = 10_000;
+
+/// The interface the OCP.1 listener at `tcp` is bound to, for the control network object, read
+/// from the system now (`control_net::read`); none for a listener on an IPv6 address.
+fn control_interfaces(tcp: SocketAddr) -> Vec<anyway_route::core::control::face::SystemInterface> {
+    match tcp.ip().to_canonical() {
+        std::net::IpAddr::V4(address) => control_net::read(address, host_name().as_deref()),
+        std::net::IpAddr::V6(_) => Vec::new(),
+    }
+}
+
 /// Builds the control face and serves it; the engine's notices go to it through `slot`. With
 /// `dnssd`, the server's listeners are announced while it runs.
 async fn start_server(
@@ -1567,7 +1603,16 @@ async fn start_server(
     // The extension's WebURL: the page's address as bound. Set again at each start: a server
     // started again after it stopped may be bound to another port (--web 0), and the sessions
     // that could have been told of it ended with the server that stopped.
-    lock(core).set_web_url(page_url(bound.web));
+    // The control network object's: the OCP.1 port as bound and the interface it is on (read
+    // here, outside the core's lock, and again every CONTROL_INTERFACE_MS while the engine
+    // runs); its service name comes once the engine is announced.
+    let interfaces = control_interfaces(bound.tcp);
+    {
+        let mut core = lock(core);
+        core.set_web_url(page_url(bound.web));
+        core.set_control_port(bound.tcp.port());
+        core.set_control_interfaces(interfaces);
+    }
     *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(served.notify);
     // The OCP.1 TCP listener and the device core's WebSocket listener; the page's WebSocket is
     // for the engines' own pages and is not announced.
@@ -1577,6 +1622,7 @@ async fn start_server(
     let names_core = core.clone();
     let keys_core = core.clone();
     let refused_core = core.clone();
+    let named_core = core.clone();
     let announcement = dnssd.map(|d| {
         d.announce(
             &listeners,
@@ -1586,6 +1632,8 @@ async fn start_server(
             },
             move || anyway_keys(&lock(&keys_core)),
             move |why| lock(&refused_core).keys_refused(clock.now().1, why),
+            // The control network object's service name: the name announced, as renamed.
+            move |name| lock(&named_core).set_control_service_name(name),
         )
     });
     let run = served.server.run();
@@ -2249,6 +2297,11 @@ fn session(
     let stop = program.stop.clone();
     let legacy_note = std::mem::take(&mut program.first_lines);
     let mode = program.storage.mode;
+    // The store's lock first, before the patch is read, a sound device probed or anything
+    // saved: a second copy on a store another engine holds stops here, having changed nothing
+    // of it (before, it had saved what its options change, `--card` say, by the time its
+    // engine found the store held). Held until this session's engine stops.
+    let store_held = hold_store(&path, mode)?;
     // The devices the patch names: the carried patch's, else the file's.
     let (stored_output, stored_input) = match &carried {
         Some(p) => (p.device.clone(), p.input_device.clone()),
@@ -2396,8 +2449,8 @@ fn session(
             (&mut std::io::stdout(), &mut std::io::stderr()),
         )
         .await?;
-        // What firewalld drops of what the engine needs, said once it is known (firewall-cmd
-        // takes about 0.2 s a query).
+        // What the firewall (firewalld, ufw, nftables) drops of what the engine needs, said
+        // once it is known (firewall-cmd takes about 0.2 s a query).
         #[cfg(target_os = "linux")]
         if !address.is_loopback() && !address.is_unspecified() {
             let tcp: Vec<u16> = [Some(bound.tcp), bound.web, bound.core_web]
@@ -2558,7 +2611,7 @@ fn session(
         // A pinned clock role is refused when no clock may serve.
         lock(&core).set_clock_servable(run.may_serve() && !run.own_clock());
         runner.set_second_interface(run.second_interface);
-        let engine = Engine::start(
+        let engine = Engine::start_holding(
             core.clone(),
             runner,
             Box::new(sends),
@@ -2574,6 +2627,7 @@ fn session(
                 sends: run.send_rules(),
             },
             notify,
+            store_held,
         )
         .map_err(|e| format!("cannot start the engine: {e}"))?;
         watchdog.arm(engine.heartbeat(), core.clone());
@@ -2590,9 +2644,16 @@ fn session(
         let wired = |a: Ipv4Addr| {
             anyway_stream::net::link_kind(a) == anyway_stream::net::LinkKind::Wired
         };
+        let mut control_at = clock.now_ms() + CONTROL_INTERFACE_MS;
         while !stop.load(Ordering::SeqCst) {
             seen = print_new(&core, seen);
             watchdog.beat();
+            // The control network object's interface, as it is now (its link, its speed).
+            if clock.now_ms() >= control_at {
+                control_at = clock.now_ms() + CONTROL_INTERFACE_MS;
+                let read = control_net::read(address, host_name().as_deref());
+                lock(&core).set_control_interfaces(read);
+            }
             if let Some((name, f)) = follow.as_mut().filter(|_| clock.now_ms() >= look_at) {
                 look_at = clock.now_ms() + interface::CHECK_MS;
                 let listing = interfaces();
@@ -3708,6 +3769,17 @@ mod tests {
             let (running, bound) = start_server(&core, Clock::new(), &listening, &slot, None)
                 .await
                 .expect("binds on loopback");
+            // The control network object is told the OCP.1 port as bound and the interface
+            // it is on; with no announcement, no service name.
+            {
+                let core = lock(&core);
+                let control = core.control_network();
+                assert_eq!(control.port, bound.tcp.port());
+                assert_ne!(control.port, 0);
+                assert_eq!(control.interfaces.len(), 1, "{control:?}");
+                assert_eq!(control.interfaces[0].address, "127.0.0.1");
+                assert_eq!(control.service_name, None);
+            }
             let web = bound.web.expect("a web listener");
             // Held (by this engine, or a holder found): the page under the name is let in.
             set_origins(

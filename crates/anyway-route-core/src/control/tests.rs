@@ -4604,3 +4604,323 @@ fn a_send_to_a_phone_ends_when_its_session_turns_its_keep_alive_off_or_long() {
         .iter()
         .any(|l| l.line == line));
 }
+
+/// The control network object says how this engine is controlled, as the program told the
+/// core: the OCP.1 port, the interface served on, and the DNS-SD name announced (a conflict
+/// rename followed); before it is told, no port and no interface, and the name the engine's
+/// name gives.
+#[test]
+#[allow(deprecated)]
+fn the_control_network_says_the_port_the_interface_and_the_name_announced() {
+    use anyway_control_device::model::oca_application_network as an;
+    use anyway_control_face::{ControlNetworkFacts, HostCell, SystemInterface};
+    let d = Dir::new("control-network");
+    let core = open(&d);
+    let (mut dev, _, _, mut p, h) = rig(&core);
+    let on = h.0.control_network.ono();
+    let service = |p: &mut Peer, dev: &mut Device| {
+        let (id,): (Vec<u8>,) = p.call(dev, on, an::GET_SERVICE_ID, &()).unwrap();
+        String::from_utf8(id).unwrap()
+    };
+    assert_eq!(
+        h.1.with(|host| host.control_network()),
+        ControlNetworkFacts::default()
+    );
+    assert_eq!(service(&mut p, &mut dev), "Anyway Route test");
+    let interface = SystemInterface {
+        index: 2,
+        hostname: "studio".into(),
+        address: "192.0.2.10".into(),
+        prefix_len: 24,
+        mac: [2, 0, 0, 0, 0, 1],
+        link_up: true,
+        speed_bps: 1_000_000_000,
+        wireless: false,
+    };
+    {
+        let mut c = lock(&core);
+        c.set_control_port(65000);
+        c.set_control_interfaces(vec![interface.clone()]);
+        c.set_control_service_name(Some("Anyway Route test (2)".into()));
+    }
+    assert_eq!(
+        h.1.with(|host| host.control_network()),
+        ControlNetworkFacts {
+            port: 65000,
+            service_name: Some("Anyway Route test (2)".into()),
+            interfaces: vec![interface],
+        }
+    );
+    assert_eq!(service(&mut p, &mut dev), "Anyway Route test (2)");
+    // Withdrawn (the server stopped, or --no-announce): the name the engine's name gives.
+    lock(&core).set_control_service_name(None);
+    assert_eq!(service(&mut p, &mut dev), "Anyway Route test");
+}
+
+const GM_A: &str = "00-1D-C1-FF-FE-12-34-56";
+const GM_B: &str = "AC-DE-48-FF-FE-00-00-01";
+
+fn trusted_of(p: &mut Peer, dev: &mut Device, e: u32) -> TrustedLeadersEntry {
+    let (t,): (TrustedLeadersEntry,) = p.call(dev, e, en::GET_TRUSTED_LEADERS, &()).unwrap();
+    t
+}
+
+fn set_trusted(
+    p: &mut Peer,
+    dev: &mut Device,
+    e: u32,
+    on: bool,
+    ids: &[&str],
+) -> Result<(), OcaStatus> {
+    let ids: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
+    p.call(dev, e, en::SET_TRUSTED_LEADERS, &(on, ids))
+}
+
+/// F61: the trusted-leader list set over AES70 is the engine's own: kept by the core for the
+/// engine to give its clocks, saved beside the patch file, read again at the next start, said
+/// in the history, and raised to subscribers.
+#[test]
+fn the_trusted_leaders_are_kept_saved_and_read_again() {
+    let d = Dir::new("trusted-leaders");
+    let core = open(&d);
+    let (mut dev, _, _, mut p, h) = rig(&core);
+    let e = engine_ono(&h);
+    subscribe(&mut p, &mut dev, e, CHANGED);
+    assert_eq!(
+        trusted_of(&mut p, &mut dev, e),
+        TrustedLeadersEntry::default()
+    );
+    assert_eq!(lock(&core).trusted_leaders(), None, "off by default");
+    let before = lock(&core).clock_guards_generation();
+    let file = d.0.join(crate::guards::GUARDS_FILE);
+    assert!(!file.exists());
+
+    // Lower case is the same identity; a clock named twice is kept once.
+    set_trusted(
+        &mut p,
+        &mut dev,
+        e,
+        true,
+        &[GM_A, "ac-de-48-ff-fe-00-00-01", GM_A],
+    )
+    .unwrap();
+    {
+        let c = lock(&core);
+        assert_eq!(
+            c.trusted_leaders(),
+            Some(&[GM_A.to_string(), GM_B.to_string()][..])
+        );
+        assert_ne!(c.clock_guards_generation(), before, "the engine sees it");
+        let line = c.history().newest(1)[0].line.clone();
+        assert!(
+            line.contains("trusted PTP leaders") && line.contains(GM_A) && line.contains("saved"),
+            "{line}"
+        );
+    }
+    let now = trusted_of(&mut p, &mut dev, e);
+    assert!(now.on);
+    assert_eq!(now.leaders, [GM_A, GM_B]);
+    tell(&mut dev, &h);
+    let told = notified(&mut p, &mut dev);
+    assert!(
+        changed(&told, e).contains(&en::PROP_TRUSTED_LEADERS),
+        "{:?}",
+        changed(&told, e)
+    );
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains(GM_A) && text.contains(GM_B), "{text}");
+
+    // The next start reads it: the guard is on before any controller connects.
+    drop((dev, p, h));
+    drop(core);
+    let core = open(&d);
+    assert_eq!(
+        lock(&core).trusted_leaders(),
+        Some(&[GM_A.to_string(), GM_B.to_string()][..])
+    );
+    let (mut dev, _, _, mut p, h) = rig(&core);
+    let e = engine_ono(&h);
+    assert_eq!(trusted_of(&mut p, &mut dev, e).leaders, [GM_A, GM_B]);
+
+    // On with no clock listed: only the engine's own may lead. Then off: the file says so.
+    set_trusted(&mut p, &mut dev, e, true, &[]).unwrap();
+    assert_eq!(lock(&core).trusted_leaders(), Some(&[][..]));
+    assert!(trusted_of(&mut p, &mut dev, e).on);
+    set_trusted(&mut p, &mut dev, e, false, &[]).unwrap();
+    assert_eq!(lock(&core).trusted_leaders(), None);
+    drop((dev, p, h));
+    drop(core);
+    assert_eq!(lock(&open(&d)).trusted_leaders(), None);
+}
+
+/// A pinned engine refuses the list as it refuses every edit; one that cannot write its file
+/// refuses it and keeps the list it had.
+#[test]
+fn the_trusted_leaders_are_refused_when_pinned_or_not_saved() {
+    let d = Dir::new("trusted-leaders-pinned");
+    let core: Shared = Arc::new(Mutex::new(Core::open(
+        Store::at(d.file()).with_mode(crate::store::Mode::Pinned),
+        None,
+        "Anyway Route test",
+        None,
+        vec!["Out 1".into()],
+        true,
+        0,
+        1_000,
+    )));
+    let (mut dev, _, _, mut p, h) = rig(&core);
+    let e = engine_ono(&h);
+    assert_eq!(
+        set_trusted(&mut p, &mut dev, e, true, &[GM_A]),
+        Err(OcaStatus::Locked)
+    );
+    assert_eq!(lock(&core).trusted_leaders(), None);
+    assert!(!d.0.join(crate::guards::GUARDS_FILE).exists());
+
+    let d = Dir::new("trusted-leaders-not-saved");
+    let core = open(&d);
+    let (mut dev, _, _, mut p, h) = rig(&core);
+    let e = engine_ono(&h);
+    set_trusted(&mut p, &mut dev, e, true, &[GM_A]).unwrap();
+    d.break_it();
+    assert_eq!(
+        set_trusted(&mut p, &mut dev, e, true, &[GM_B]),
+        Err(OcaStatus::DeviceError)
+    );
+    assert_eq!(
+        lock(&core).trusted_leaders(),
+        Some(&[GM_A.to_string()][..]),
+        "an edit refused changes nothing"
+    );
+}
+
+/// F66: the step the engine's step guard holds is read over AES70, raised to subscribers when
+/// it changes, and accepted there: the accept waits for the engine, which gives it to the
+/// clock, and the step no longer reads as held meanwhile.
+#[test]
+fn a_held_step_is_read_raised_and_accepted() {
+    let d = Dir::new("held-step");
+    let core = open(&d);
+    let (mut dev, _, _, mut p, h) = rig(&core);
+    let e = engine_ono(&h);
+    subscribe(&mut p, &mut dev, e, CHANGED);
+    let held = |p: &mut Peer, dev: &mut Device| {
+        let (s,): (HeldStepEntry,) = p.call(dev, e, en::GET_HELD_STEP, &()).unwrap();
+        s
+    };
+    let accept = |p: &mut Peer, dev: &mut Device, by: i64| {
+        p.call::<_, ()>(dev, e, en::ACCEPT_HELD_STEP, &(by,))
+    };
+    assert_eq!(held(&mut p, &mut dev), HeldStepEntry::default());
+    assert_eq!(
+        accept(&mut p, &mut dev, 200_000_000),
+        Err(OcaStatus::ParameterOutOfRange),
+        "none is held"
+    );
+
+    // The engine's own domain (0 here) holds one; so does a clock of another domain.
+    lock(&core).set_steps_held(2_000, &[(0, 200_000_000), (110, -5_000_000)]);
+    tell(&mut dev, &h);
+    let told = notified(&mut p, &mut dev);
+    assert!(
+        changed(&told, e).contains(&en::PROP_HELD_STEP),
+        "{:?}",
+        changed(&told, e)
+    );
+    assert_eq!(
+        held(&mut p, &mut dev),
+        HeldStepEntry {
+            held: true,
+            by_ns: 200_000_000
+        },
+        "the engine's own domain's first"
+    );
+    // Read again, the same: nothing raised.
+    lock(&core).set_steps_held(3_000, &[(0, 200_000_000), (110, -5_000_000)]);
+    tell(&mut dev, &h);
+    assert!(!changed(&notified(&mut p, &mut dev), e).contains(&en::PROP_HELD_STEP));
+
+    // The clock's figure creeps (the two rates differ): within 1 ms it is the same step, read
+    // as first read, so that what a controller read can still be accepted; nothing is raised.
+    lock(&core).set_steps_held(3_500, &[(0, 200_000_900), (110, -5_000_000)]);
+    tell(&mut dev, &h);
+    assert!(!changed(&notified(&mut p, &mut dev), e).contains(&en::PROP_HELD_STEP));
+    assert_eq!(held(&mut p, &mut dev).by_ns, 200_000_000);
+    // Further off, it is another step: read anew and raised; and back.
+    lock(&core).set_steps_held(3_600, &[(0, 203_000_000), (110, -5_000_000)]);
+    tell(&mut dev, &h);
+    assert!(changed(&notified(&mut p, &mut dev), e).contains(&en::PROP_HELD_STEP));
+    assert_eq!(held(&mut p, &mut dev).by_ns, 203_000_000);
+    assert_eq!(
+        accept(&mut p, &mut dev, 200_000_000),
+        Err(OcaStatus::ParameterOutOfRange),
+        "no longer the step held"
+    );
+    lock(&core).set_steps_held(3_700, &[(0, 200_000_000), (110, -5_000_000)]);
+
+    // Another step than the one held is not accepted.
+    assert_eq!(
+        accept(&mut p, &mut dev, 1),
+        Err(OcaStatus::ParameterOutOfRange)
+    );
+    assert!(lock(&core).step_accepts().is_empty());
+
+    accept(&mut p, &mut dev, 200_000_000).unwrap();
+    {
+        let c = lock(&core);
+        assert_eq!(c.step_accepts(), [(0, 200_000_000)]);
+        let line = c.history().newest(1)[0].line.clone();
+        assert!(
+            line.contains("accepted") && line.contains("200.0 ms") && line.contains("domain 0"),
+            "{line}"
+        );
+    }
+    // The other domain's is the one held now, as a controller reads it.
+    assert_eq!(
+        held(&mut p, &mut dev),
+        HeldStepEntry {
+            held: true,
+            by_ns: -5_000_000
+        }
+    );
+    // The engine has not yet given it to the clock: it waits, and its alert stands.
+    lock(&core).set_steps_held(4_000, &[(0, 200_000_000), (110, -5_000_000)]);
+    assert_eq!(lock(&core).step_accepts(), [(0, 200_000_000)]);
+    assert_eq!(alerts_of(&mut p, &mut dev, e, AlertKind::StepHeld).len(), 2);
+    // Given: the clock holds it no longer, and nothing waits.
+    lock(&core).set_steps_held(5_000, &[(110, -5_000_000)]);
+    assert!(lock(&core).step_accepts().is_empty());
+    assert_eq!(alerts_of(&mut p, &mut dev, e, AlertKind::StepHeld).len(), 1);
+    accept(&mut p, &mut dev, -5_000_000).unwrap();
+    assert_eq!(held(&mut p, &mut dev), HeldStepEntry::default());
+    lock(&core).set_steps_held(6_000, &[]);
+    assert!(lock(&core).step_accepts().is_empty());
+    assert_eq!(held(&mut p, &mut dev), HeldStepEntry::default());
+}
+
+/// A pinned engine fixes its patch, not its clock: a held step is still accepted there.
+#[test]
+fn a_pinned_engine_refuses_to_accept_a_held_step() {
+    let d = Dir::new("held-step-pinned");
+    let core: Shared = Arc::new(Mutex::new(Core::open(
+        Store::at(d.file()).with_mode(crate::store::Mode::Pinned),
+        None,
+        "Anyway Route test",
+        None,
+        vec!["Out 1".into()],
+        true,
+        0,
+        1_000,
+    )));
+    let (mut dev, _, _, mut p, h) = rig(&core);
+    let e = engine_ono(&h);
+    lock(&core).set_steps_held(2_000, &[(0, 7_000_000)]);
+    // Until secure control (F4) every session may administer: on an engine someone pinned,
+    // a peer of its subnet must not release a step that, before, took someone at the machine.
+    assert_eq!(
+        p.call::<_, ()>(&mut dev, e, en::ACCEPT_HELD_STEP, &(7_000_000i64,)),
+        Err(OcaStatus::Locked)
+    );
+    assert!(lock(&core).step_accepts().is_empty());
+    assert_eq!(lock(&core).step_held(), Some(7_000_000), "still held");
+}
