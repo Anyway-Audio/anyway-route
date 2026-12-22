@@ -1280,9 +1280,22 @@ a.hint:hover {
 
 /* A phone's device page: the crumb right under the header, as the mockup has it (no tabs, no
    status line while it says nothing). */
-body.phone.on-device #tabs,
-body.phone.on-device #status:empty {
+body.phone.on-device #tabs {
   display: none;
+}
+
+/* Out of sight while it says nothing, still a live region. */
+body.phone.on-device #status:empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  min-height: 0;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 body.phone.on-device .crumb {
@@ -1818,7 +1831,7 @@ table.tree tr.loc .fold .chev,
 
 .ptree li:has(> button.open),
 .ptree li.root:has(> .row) {
-  padding: 0;
+  padding-block: 0;
 }
 
 .ptree button.open {

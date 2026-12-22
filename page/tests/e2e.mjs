@@ -2080,19 +2080,19 @@ async function mockupScene(browser) {
   // An open root has no chevron, and still folds: its line is the fold button, tapped.
   const rootLine = () => browser.evaluate(`(() => { const b = document.querySelector('#ptree li.root button.fold'); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, expanded: b.getAttribute('aria-expanded'), label: b.getAttribute('aria-label'), text: b.textContent, branches: document.querySelectorAll('#ptree li.branch').length }; })()`);
   const open0 = await rootLine();
-  ok(open0 && open0.expanded === "true" && open0.label.startsWith("Fold ") && !open0.text.includes("▸"), `phone tree: an open root's line is its fold button, with no chevron (${JSON.stringify(open0)})`);
+  ok(open0 && open0.expanded === "true" && open0.label === "Fold Console · Console mix" && !open0.text.includes("▸"), `phone tree: an open root's line is its fold button, with no chevron (${JSON.stringify(open0)})`);
   await browser.tap(open0);
   const shut = await until("the root folded", async () => {
     const r = await rootLine();
     return r && r.expanded === "false" ? r : null;
   });
-  ok(shut.label.startsWith("Unfold ") && shut.text.startsWith("▸") && shut.branches < open0.branches, `phone tree: a tap folds the root, "▸" before it (${JSON.stringify(shut)})`);
+  ok(shut.label === "Unfold Console · Console mix" && shut.text.startsWith("▸") && shut.branches < open0.branches, `phone tree: a tap folds the root, "▸" before it (${JSON.stringify(shut)})`);
   await browser.tap(shut);
   const again = await until("the root open again", async () => {
     const r = await rootLine();
     return r && r.expanded === "true" ? r : null;
   });
-  ok(again.branches === open0.branches && !again.text.includes("▸"), `phone tree: a tap on the folded root opens it again (${JSON.stringify(again)})`);
+  ok(again.label === open0.label && again.branches === open0.branches && !again.text.includes("▸"), `phone tree: a tap on the folded root opens it again (${JSON.stringify(again)})`);
   // phone-device: Laptop's page, Unlocked, "Fo" typed in its Location; then a near duplicate.
   await browser.evaluate(`document.getElementById('lock').click()`);
   await until("Unlocked", () => browser.evaluate(`!document.body.classList.contains('locked')`));

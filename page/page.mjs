@@ -5409,7 +5409,8 @@ function start() {
           b.type = "button";
           b.dataset.fold = `t:${r.key}`;
           b.setAttribute("aria-expanded", r.folded ? "false" : "true");
-          b.setAttribute("aria-label", `${r.folded ? "Unfold" : "Fold"} ${r.deviceName}`);
+          // Named by its device and its send, as two roots of one device differ.
+          b.setAttribute("aria-label", `${r.folded ? "Unfold" : "Fold"} ${r.deviceName} · ${r.name}`);
           if (r.folded) parts[0].prepend(el("span", "g", "▸ "));
           b.append(...parts);
           row.append(b);
