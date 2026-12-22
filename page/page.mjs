@@ -3257,12 +3257,21 @@ export function controlKey(n) {
 
 /** The controls a press acts on, outside the matrix's crosspoints (theirs is cellUnsettled). */
 export const CONTROLS = "button, a, select, input, textarea, summary";
-const PLACED = "button:not(.x), a, select, input, textarea, summary";
+/**
+ * Not measured at each draw: the matrix's own header controls (a fold, a channel's name, a
+ * device's link), which are most of a large page's controls and only open something. A press
+ * on one that slid under the pointer opens the wrong trace or fold, never changes a route.
+ * The crosspoints have their own rule (cellUnsettled); every other control is measured.
+ * The e2e lists what this leaves out and fails if any of it sends a change to an engine.
+ */
+export const UNMEASURED = "table.matrix";
+const PLACED = CONTROLS.split(", ")
+  .map((c) => `${c}:not(${UNMEASURED} *)`)
+  .join(", ");
 
 /** The controls drawn under `root` and where (client coordinates): `[{ key, left, top, right, bottom }]`. */
 export function controlPlaces(root) {
   const out = [];
-  // The crosspoints are thousands, and not asked for at all.
   for (const n of root.querySelectorAll(PLACED)) {
     if (n.classList.contains("x")) continue;
     const r = n.getBoundingClientRect();
@@ -3851,7 +3860,7 @@ function start() {
   function updateMatrix(columns, rowList) {
     const nowOn = new Map();
     const at = performance.now();
-    for (const [k, until] of mineCols) if (until < at) mineCols.delete(k);
+    for (const [k, m] of mine) if (m.until < at) mine.delete(k);
     for (const [k, when] of flipped) if (at - when >= PRESS_SETTLE_MS) flipped.delete(k);
     for (const [b, { rk, ck }] of cells) {
       const c = cols.get(ck);
@@ -3861,9 +3870,13 @@ function start() {
       const key = crossKey(rk, ck);
       const was = cellOn.get(key);
       nowOn.set(key, route !== null);
-      if (was !== undefined && was !== (route !== null) && !mineCols.has(ck)) {
-        flipped.set(key, at);
-        settling();
+      if (was !== undefined && was !== (route !== null)) {
+        // This page's own press, come true: seen once.
+        if (mine.get(key)?.on === (route !== null)) mine.delete(key);
+        else {
+          flipped.set(key, at);
+          settling();
+        }
       }
       const d = deviceOf(c);
       attr(b, "data-kind", route ? route.kind : null);
@@ -3955,25 +3968,29 @@ function start() {
     // What the press does, said when it is done: "off", "on", or "on, replaced" and what the
     // output played until now (an output plays one channel).
     let word = "off";
+    const asked = [[crossKey(r.key, c.key), !on]];
     if (!on) {
       word = "on";
       for (const [rk, m] of view.routes) {
         if (rk === r.key || !m.get(c.key)) continue;
         const was = JSON.parse(view.core.crossing(mode, rk, c.key) ?? "null");
         word = `on, replaced ${was ? was.short.split(" → ")[0] : "another"}`;
+        asked.push([crossKey(rk, c.key), false]);
         break;
       }
     }
-    // This page's own change of the column: its crosspoints going on and off are no surprise,
-    // until the engine has said it is done and the page has drawn it.
-    mineCols.set(c.key, performance.now() + 10_000);
+    // This page's own change: these crosspoints taking these states are no surprise, until
+    // the engine has said it is done and the page has drawn it.
+    for (const [k, state] of asked) mine.set(k, { on: state, until: performance.now() + 10_000 });
     const made = network
       .route(t.device, { name: r.ch.row.name, channel: r.ch.row.channel, output: c.ch.col.index }, !on)
       .then(() => {
         showMade(r.key, c.key);
         return word;
       })
-      .finally(() => mineCols.set(c.key, performance.now() + 1000));
+      .finally(() => {
+        for (const [k, state] of asked) if (mine.get(k)?.on === state) mine.set(k, { on: state, until: performance.now() + 1000 });
+      });
     act(what, made);
   }
 
@@ -4000,8 +4017,12 @@ function start() {
   let cellOn = new Map();
   /** When a crosspoint went on or off other than by this page's own press. */
   const flipped = new Map();
-  /** The columns this page's own press is changing, each until when: an output plays one channel. */
-  const mineCols = new Map();
+  /**
+   * What this page's own press asked for, each until when: the crosspoint it switches, and the
+   * one it replaces, with the state each is to take. Only those are no surprise; anything
+   * else in the column is another's doing.
+   */
+  const mine = new Map();
   const crossKey = (row, col) => `${row}\u0001${col}`;
   /** Where the matrix's box is on the page, whatever is scrolled: what a draw left, to compare at a press. */
   let wrapWas = null;
@@ -6132,6 +6153,8 @@ function start() {
   function draw() {
     if (!network) return;
     // What a press may be on, where it is before this draw.
+    // A move no draw made, since the last one: known from now (not later than this draw).
+    movedOutsideADraw();
     const controlsWas = placesBefore();
     const t = ui.matrix.getClientRects().length ? ui.matrix.getBoundingClientRect() : null;
     gridWas = null;

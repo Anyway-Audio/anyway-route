@@ -2490,6 +2490,32 @@ async function movedUnderThePointer(browser) {
     for (const x of sendsOf(ca.snapshot())) if (x.name === L1 || x.name === L2) await ca.call("DeleteEndpoint", [x.id]);
   }
 
+  // The controls the guard does not measure (the matrix's own headers): each kind is listed
+  // here, and none of them may ever send a change to an engine. A new kind (a Take, a clear)
+  // fails this until it is either measured or shown to change nothing.
+  await fresh(false);
+  await ca.call("AddEndpoint", [subscription("Tree desk", [[1, { Direction: 2, Index: 1 }]]), "Running"]);
+  await until("a route to look at", () => same(routes(), ["Tree desk: 1>1"]));
+  await settled(browser);
+  const OPENERS = ["A.dev", "BUTTON.fold", "BUTTON.name"];
+  const leftOut = () => browser.evaluate(`[...document.querySelectorAll('#matrix button:not(.x), #matrix a, #matrix select, #matrix input, #matrix textarea, #matrix summary')].map((n) => n.tagName + (n.classList[0] ? '.' + n.classList[0] : ''))`);
+  const kindsOut = [...new Set(await leftOut())].sort();
+  ok(same(kindsOut, OPENERS), `moved: the controls the guard leaves unmeasured are the matrix's openers only (${kindsOut.join(", ")})`);
+  // What an engine is asked to keep: its name, its subscriptions and sends as made (not their state, which lives).
+  const whole = () => JSON.stringify([ca, cb].map((p) => [p.snapshot().name, subscriptionsOf(p.snapshot()).map((x) => [x.id, x.name, x.map, x.label]), sendsOf(p.snapshot()).map((x) => [x.id, x.name, x.inputs, x.destination])]));
+  const wholeWas = whole();
+  const count = (await leftOut()).length;
+  for (let i = 0; i < count; i++) {
+    // Each of them pressed (a script's click, as a key's): whatever it opens is closed again.
+    await browser.evaluate(`(() => { const n = [...document.querySelectorAll('#matrix button:not(.x), #matrix a, #matrix select, #matrix input, #matrix textarea, #matrix summary')][${i}]; if (n) n.click(); })()`);
+    await sleep(150);
+    await browser.evaluate(`(() => { for (const id of ['trace-close', 'sheet-close']) { const b = document.getElementById(id); if (b && b.offsetParent !== null) b.click(); } if (location.hash !== '' && location.hash !== '#') location.hash = ''; })()`);
+    await sleep(150);
+  }
+  await sleep(1500);
+  ok(whole() === wholeWas && same(routes(), ["Tree desk: 1>1"]), `moved: none of the ${count} unmeasured controls sent a change to an engine${whole() === wholeWas ? "" : `: ${wholeWas} became ${whole()}`}`);
+  await browser.evaluate(`localStorage.clear()`).catch(() => {});
+
   // The device page: a send's switch slides under the pointer.
   await fresh(false);
   const sendId = (name) => sendsOf(ca.snapshot()).find((x) => x.name === name).id;
