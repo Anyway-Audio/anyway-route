@@ -593,6 +593,12 @@ impl anyway_control_face::Host for EngineHost<'_> {
             .map(str::to_string)
     }
 
+    /// The OCP.1 port, the DNS-SD name announced and the interface served on, as the program
+    /// told the core; before it has, no port and no interface.
+    fn control_network(&self) -> anyway_control_face::ControlNetworkFacts {
+        self.core.control_network().clone()
+    }
+
     fn info(&self) -> DeviceFacts {
         let identity = self.core.identity();
         // A virtual card's ports are set over AES70 (AddPort, DeletePort); a hardware device's

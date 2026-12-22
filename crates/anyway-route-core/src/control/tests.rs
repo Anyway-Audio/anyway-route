@@ -4604,3 +4604,55 @@ fn a_send_to_a_phone_ends_when_its_session_turns_its_keep_alive_off_or_long() {
         .iter()
         .any(|l| l.line == line));
 }
+
+/// The control network object says how this engine is controlled, as the program told the
+/// core: the OCP.1 port, the interface served on, and the DNS-SD name announced (a conflict
+/// rename followed); before it is told, no port and no interface, and the name the engine's
+/// name gives.
+#[test]
+#[allow(deprecated)]
+fn the_control_network_says_the_port_the_interface_and_the_name_announced() {
+    use anyway_control_device::model::oca_application_network as an;
+    use anyway_control_face::{ControlNetworkFacts, HostCell, SystemInterface};
+    let d = Dir::new("control-network");
+    let core = open(&d);
+    let (mut dev, _, _, mut p, h) = rig(&core);
+    let on = h.0.control_network.ono();
+    let service = |p: &mut Peer, dev: &mut Device| {
+        let (id,): (Vec<u8>,) = p.call(dev, on, an::GET_SERVICE_ID, &()).unwrap();
+        String::from_utf8(id).unwrap()
+    };
+    assert_eq!(
+        h.1.with(|host| host.control_network()),
+        ControlNetworkFacts::default()
+    );
+    assert_eq!(service(&mut p, &mut dev), "Anyway Route test");
+    let interface = SystemInterface {
+        index: 2,
+        hostname: "studio".into(),
+        address: "192.0.2.10".into(),
+        prefix_len: 24,
+        mac: [2, 0, 0, 0, 0, 1],
+        link_up: true,
+        speed_bps: 1_000_000_000,
+        wireless: false,
+    };
+    {
+        let mut c = lock(&core);
+        c.set_control_port(65000);
+        c.set_control_interfaces(vec![interface.clone()]);
+        c.set_control_service_name(Some("Anyway Route test (2)".into()));
+    }
+    assert_eq!(
+        h.1.with(|host| host.control_network()),
+        ControlNetworkFacts {
+            port: 65000,
+            service_name: Some("Anyway Route test (2)".into()),
+            interfaces: vec![interface],
+        }
+    );
+    assert_eq!(service(&mut p, &mut dev), "Anyway Route test (2)");
+    // Withdrawn (the server stopped, or --no-announce): the name the engine's name gives.
+    lock(&core).set_control_service_name(None);
+    assert_eq!(service(&mut p, &mut dev), "Anyway Route test");
+}

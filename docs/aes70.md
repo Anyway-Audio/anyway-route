@@ -163,17 +163,48 @@ announce a stream and send one (see the README).
 |---|---|---|---|
 | 1 | DeviceManager | OcaDeviceManager | The engine's name (the patch's `name`), model "Anyway Route engine", manufacturer "Anyway Audio", version; the operational state (below) |
 | 4 | SubscriptionManager | OcaSubscriptionManager | Subscriptions to change notifications |
-| 100 | (empty) | OcaBlock | The three objects below |
+| 100 | (empty) | OcaBlock | The four objects below |
 | 4096 | Streams | OcaMediaTransportApplication | The subscriptions, as input endpoints; the sends, as output endpoints; the outputs and inputs, as ports; a counter set per endpoint |
 | 4097 | Anyway Device | AnywayDevice (class index 2, below) | The device's identity and limits, fine states of subscriptions and sends, device states, the re-pick of a send's address, the PTP clock, the history, the session's access |
 | 4098 | Anyway Engine | AnywayEngine (class index 3, below) | What the engine sees on the network (streams seen, devices found), its page's address, alerts, health, the clock's history, the event log |
+| 4099 | Control Network | OcaControlNetwork (class ID 1.4.1, deprecated in AES70-2-2024) | How the engine is controlled: the OCP.1 protocol, the DNS-SD name it is announced under, the control port and the interface it is on; read-only (below) |
 
 The objects, roles and numbers are the device core's register: anyway-control's
 `crates/anyway-control-face/NUMBERS.md`, with its constants in `src/numbers.rs` and
 `numbers.json` generated from them. [aes70-numbers.md](aes70-numbers.md) says where the members
 of Anyway Route's own class, AnywayRouteSubscriptions (role `Anyway Route`, object 4097), went:
-that class is withdrawn. The object numbers of the last three are those a new engine gives
+that class is withdrawn. The object numbers of the last four are those a new engine gives
 them; a controller should find them by role in the root block (object 100).
+
+**The control network (object 4099, role `Control Network`) says how the engine is controlled.**
+It is the device core's OcaControlNetwork, there for AES70-1-2018 clause 7.3.1 (every device has
+at least one) and the controllers and compliance tools of that edition; AES70-2-2024 deprecates
+the class and its Annex B no longer asks for the object. It is read-only and raises nothing: a
+change shows at the next read. The engine fills it with what it knows and nothing else:
+
+- **GetControlProtocol** answers OCP.1 (1), the only protocol the engine speaks.
+- **GetServiceID** answers the DNS-SD instance name the engine is announced under now, as bytes
+  of UTF-8: the engine's name as the announcer cut and cleaned it, and the name a conflict
+  renamed it to (`Studio (2)`) while that lasts. While the engine is not announced
+  (`--no-announce`, `--discovery sap`, or before the announcement is live) it answers the
+  instance name the engine's name would give.
+- **GetSystemInterfaces** answers one interface: the one the engine's listeners are bound to
+  (the engine serves one address). Its address and the OCP.1 TCP port as bound (65000 unless
+  `--port` says otherwise), its prefix length, its index as the system numbers it, and the
+  computer's host name. On Linux also its hardware address, whether its link carries, and its
+  speed, read from `/sys/class/net`; on macOS and Windows these three are not read, and are
+  sent as not known (an all-zero hardware address, speed 0) with the link shown up, since the
+  interface holds the address served. The link type is wireless when Anyway Stream reads the
+  interface as Wi-Fi, and wired Ethernet for every other, a kind not known included (loopback,
+  a bridge, a tunnel): the descriptor has no "not known". The gateway, the DNS servers, the
+  domain and how the address was assigned are not known to the engine and are sent empty. The
+  interface is read when the listener is bound and every 10 s after; the list is empty only
+  when no interface holds the address at that moment.
+- SetLabel, SetServiceID, SetSystemInterfaces, GetState, GetErrorCode and Control answer
+  **NotImplemented**. GetLabel answers the role.
+
+The descriptor's bytes are the 2018 layout, as the device core writes them (its PROVISIONAL
+list): not checked against another maker's controller.
 
 **The device name is the patch's `name`, and SetDeviceName saves it.** A name set over AES70 is
 written to the patch file before it is answered, with a line in the history; subscribed

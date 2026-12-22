@@ -166,6 +166,9 @@ pub struct Core {
     /// The engine's own page, `http://a.b.c.d:port/`; empty when it serves none.
     web_url: String,
     metrics_url: String,
+    /// How the engine is controlled, for the control network object: the OCP.1 port, the
+    /// DNS-SD name announced and the interface served on, as the program last told.
+    control_network: anyway_control_face::ControlNetworkFacts,
     /// Whether this engine can serve a clock at all (not `--no-serve`, not
     /// `--send-own-clock`): a pinned role is refused when it cannot.
     clock_servable: bool,
@@ -613,6 +616,7 @@ impl Core {
             engines: Vec::new(),
             web_url: String::new(),
             metrics_url: String::new(),
+            control_network: Default::default(),
             clock: ClockState::default(),
             ptp_counts: None,
             steps_held: Vec::new(),
@@ -2337,6 +2341,30 @@ impl Core {
     /// The engine's metrics URL, empty when it serves none.
     pub fn metrics_url(&self) -> &str {
         &self.metrics_url
+    }
+
+    /// The TCP port the engine's OCP.1 listener is bound to, said once it is bound (again at
+    /// each start of the server); 0 before. For the control network object (OcaControlNetwork).
+    pub fn set_control_port(&mut self, port: u16) {
+        self.control_network.port = port;
+    }
+
+    /// The DNS-SD instance name the engine is announced under now, a conflict rename included;
+    /// None while it is not announced (`--no-announce`, `--discovery sap`, the server stopped):
+    /// the control network object then answers the name the engine's name gives.
+    pub fn set_control_service_name(&mut self, name: Option<String>) {
+        self.control_network.service_name = name;
+    }
+
+    /// The interface the engine's listeners are bound to, as the program reads it from the
+    /// system (it serves one; none when it cannot be read).
+    pub fn set_control_interfaces(&mut self, interfaces: Vec<anyway_control_face::SystemInterface>) {
+        self.control_network.interfaces = interfaces;
+    }
+
+    /// How the engine is controlled, as last told (see the three setters above).
+    pub fn control_network(&self) -> &anyway_control_face::ControlNetworkFacts {
+        &self.control_network
     }
 
     /// The engine's PTP clock as read now; controllers are told when it changes in more than
