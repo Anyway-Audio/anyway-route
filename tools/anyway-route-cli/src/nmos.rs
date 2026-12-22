@@ -1617,7 +1617,7 @@ pub async fn refresh(
 // ---- Start and stop. ----
 
 /// What `--nmos` and its flags ask for.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Start {
     pub settings: NodeSettings,
     /// Shared with the Connection API's face: moves with each change it applies.

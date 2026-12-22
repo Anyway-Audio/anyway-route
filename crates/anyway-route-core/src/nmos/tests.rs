@@ -2043,7 +2043,7 @@ mod is08 {
         let said = c.history().since(seen);
         assert!(said
             .iter()
-            .any(|e| e.what.contains("took 3 routes (NMOS channel map)")));
+            .any(|e| e.line.contains("took 3 routes (NMOS channel map)")));
         // Each line names NMOS and the controller's address, as a change over IS-05 does.
         assert!(!said.is_empty() && said.iter().all(|e| e.source == CoreFace::source(Some("192.0.2.99:4000".parse().unwrap()))));
     }
