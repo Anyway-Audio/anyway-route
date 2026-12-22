@@ -3104,13 +3104,13 @@ pub(crate) mod tests {
             link: Some(anyway_stream::net::LinkKind::Wired),
         };
         let gm_id = ClockIdentity([0x02, 0, 0, 0xFF, 0xFE, 0, 0x01, 0x11]);
+        // Read once for both: a system clock being corrected between two readings (seen on a
+        // hosted Windows machine, by 7 and 16 ms) would add to the step or take from it.
+        let (local, tai) = (local_now_ns(), system_tai_ns());
         let gm = |offset_ns: i64| {
             let mut config = PtpConfig::prefer(111, 1);
             config.identity = Some(gm_id);
-            config.own_time = Some(ClockModel::fixed(
-                local_now_ns(),
-                system_tai_ns() + offset_ns,
-            ));
+            config.own_time = Some(ClockModel::fixed(local, tai + offset_ns));
             PtpService::start_for_test(Ipv4Addr::LOCALHOST, config, network)
                 .expect("the grandmaster starts")
         };
