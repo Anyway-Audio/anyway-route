@@ -327,8 +327,9 @@ struct Card {
     skips: Vec<(usize, u64)>,
 }
 
-/// The most blocks a card renders late: 100 ms.
-const MOST_BEHIND: u64 = 10;
+/// The most blocks a card renders late: 500 ms, well within a feed's ring (a Windows runner holds
+/// a test off 100 to 160 ms often, and those are played, late, as they were).
+const MOST_BEHIND: u64 = 50;
 /// The most blocks a card renders in one go.
 const AT_ONCE: u64 = 4;
 
