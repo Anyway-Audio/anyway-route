@@ -31,7 +31,9 @@ use anyway_control_face::wire::{
 pub mod listen;
 pub mod streams;
 
-pub use listen::ListenSelection;
+pub use listen::{
+    columns as listen_columns, Ear, ListenColumn, ListenPatch, ListenReceive, ListenSource,
+};
 
 // ---------------------------------------------------------------------
 // What a controller shows.

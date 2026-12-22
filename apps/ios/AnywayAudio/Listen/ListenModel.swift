@@ -5,12 +5,12 @@ import AVFoundation
 import Foundation
 import Observation
 
-/// Listening to one stream at a time on the phone, and the stats the core reports for it.
+/// Listening on the phone, Listen L and R (two independent mono receives, each any channel of
+/// any stream), and what the core reports for each.
 @Observable @MainActor
 final class ListenModel {
     struct Current: Equatable, Sendable {
-        let stream: StreamRow
-        var selection: ListenSelection
+        var patch: ListenPatch
         /// Asked for and not playing yet: the core is still starting it (an engine may take
         /// seconds to start its send to the phone).
         var starting = false
@@ -21,7 +21,7 @@ final class ListenModel {
     private var observers: [NSObjectProtocol] = []
     private(set) var streams: [StreamRow] = []
     private(set) var current: Current?
-    private(set) var stats: ListenStats?
+    private(set) var report: ListenReport?
     /// Why listening stopped or could not start, in one line; nil when nothing went wrong.
     var lastProblem: String?
     private var ticker: Task<Void, Never>?
@@ -59,8 +59,14 @@ final class ListenModel {
         streams = core.streams()
     }
 
-    /// Listens to one channel of a stream in both outputs (dual mono), stopping any other first.
-    /// Returns at once: the stream shows as starting until the core has started it.
+    /// A stream the phone knows of, by id (for the names an ear's source shows).
+    func stream(_ id: String) -> StreamRow? {
+        streams.first { $0.id == id }
+    }
+
+    /// The Streams screen's tap: that channel of the stream to both Listen L and Listen R (an
+    /// explicit both-ears patch), replacing what played. Returns at once: the stream shows as
+    /// starting until the core has started it.
     func listen(_ stream: StreamRow, channel: UInt16) {
         guard !stream.stale else {
             lastProblem = "\(stream.displayName) is not being sent now"
@@ -70,30 +76,42 @@ final class ListenModel {
             lastProblem = "\(stream.displayName) is switched off on its device"
             return
         }
-        want(.listen(Current(stream: stream, selection: ListenSelection(first: channel), starting: true)))
+        let source = ListenSource(stream: stream.id, channel: channel)
+        var patch = ListenPatch()
+        patch.set(.left, source)
+        patch.set(.right, source)
+        apply(patch)
     }
 
-    /// A second channel: stereo, the first left and this one right.
-    func addChannel(_ channel: UInt16) {
-        guard var c = current else { return }
-        c.selection.add(channel)
-        c.starting = true
-        want(.listen(c))
+    /// Listen R to that channel of Listen L's stream; nil: the same as Listen L.
+    func setRight(_ channel: UInt16?) {
+        guard var patch = current?.patch, let left = patch.left else { return }
+        patch.set(.right, channel.map { ListenSource(stream: left.stream, channel: $0) } ?? left)
+        apply(patch)
     }
 
-    func removeSecond() {
-        guard var c = current else { return }
-        c.selection.removeSecond()
-        c.starting = true
-        want(.listen(c))
+    /// One ear to any source, or silent (nil); the other ear is kept. Both silent stops.
+    func setEar(_ ear: Ear, _ source: ListenSource?) {
+        var patch = current?.patch ?? ListenPatch()
+        patch.set(ear, source)
+        apply(patch)
+    }
+
+    /// An empty patch is the stop path.
+    private func apply(_ patch: ListenPatch) {
+        if patch.isEmpty {
+            stop(reason: nil)
+        } else {
+            want(.listen(Current(patch: patch, starting: true)))
+        }
     }
 
     func stop(reason: String?) {
         want(.stop(reason))
     }
 
-    func refreshStats() {
-        stats = current == nil || current?.starting == true ? nil : core.stats()
+    func refreshReport() {
+        report = current == nil || current?.starting == true ? nil : core.listenReport()
     }
 
     func exportFiles() -> [URL] {
@@ -132,13 +150,13 @@ final class ListenModel {
         switch w {
         case .listen(let c):
             current = c
-            stats = nil
+            report = nil
             lastProblem = nil
         case .stop(let reason):
             ticker?.cancel()
             ticker = nil
             current = nil
-            stats = nil
+            report = nil
             lastProblem = reason
         }
         wanted = w
@@ -169,6 +187,9 @@ final class ListenModel {
 
     private struct Problem: Error {
         let text: String
+        /// What the core still plays (one ear may play on when the other failed); empty when
+        /// nothing does.
+        var kept = ListenPatch()
     }
 
     /// Carries out `w`, off the main thread.
@@ -193,18 +214,23 @@ final class ListenModel {
                 core.setAudioActive(true)
             }
             do throws(CoreError) {
-                try core.listen(stream: c.stream.id, channels: c.selection.channels)
+                try core.setListen(c.patch)
                 return Done(holding: true, result: .success(()))
             } catch {
-                // The session was taken for this start, or held for one before: let it go.
-                core.stop()
-                session.deactivate()
-                core.setAudioActive(false)
                 let text = switch error {
                 case .refused(let why): why
                 case .unreachable: "the stream is not reachable"
                 case .notFound: "the stream is gone"
                 }
+                // One ear failed and the other plays on: keep the session.
+                let kept = core.listenPatch()
+                if !kept.isEmpty {
+                    return Done(holding: true, result: .failure(Problem(text: text, kept: kept)))
+                }
+                // The session was taken for this start, or held for one before: let it go.
+                core.stop()
+                session.deactivate()
+                core.setAudioActive(false)
                 return Done(holding: false, result: .failure(Problem(text: text)))
             }
         }
@@ -218,11 +244,17 @@ final class ListenModel {
             current = c
             lastProblem = nil
             startTicker()
+        case .failure(let p) where !p.kept.isEmpty:
+            c.patch = p.kept
+            c.starting = false
+            current = c
+            lastProblem = p.text
+            startTicker()
         case .failure(let p):
             ticker?.cancel()
             ticker = nil
             current = nil
-            stats = nil
+            report = nil
             lastProblem = p.text
         }
     }
@@ -231,7 +263,7 @@ final class ListenModel {
         guard ticker == nil else { return }
         ticker = Task { [weak self] in
             while !Task.isCancelled {
-                self?.refreshStats()
+                self?.refreshReport()
                 try? await Task.sleep(for: .seconds(1))
             }
         }

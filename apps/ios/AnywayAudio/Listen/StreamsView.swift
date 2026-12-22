@@ -22,7 +22,7 @@ struct StreamsView: View {
                             Button("Listen to ch \(ch)") { model.listen(s, channel: UInt16(ch)) }
                         }
                     } label: {
-                        Image(systemName: model.current?.stream.id != s.id ? "play.fill"
+                        Image(systemName: !Self.plays(model.current?.patch, s.id) ? "play.fill"
                               : model.current?.starting == true ? "hourglass" : "speaker.wave.2.fill")
                             .accessibilityLabel("Listen to \(s.displayName)")
                     } primaryAction: {
@@ -39,6 +39,12 @@ struct StreamsView: View {
                 }
             }
         }
+    }
+
+    /// Either ear plays the stream.
+    static func plays(_ patch: ListenPatch?, _ stream: String) -> Bool {
+        guard let patch else { return false }
+        return patch.left?.stream == stream || patch.right?.stream == stream
     }
 
     /// The line under a stream's name: where it comes from and what it is, the parts not
