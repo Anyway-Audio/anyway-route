@@ -20,7 +20,8 @@
 # By hand (workflow_dispatch), on any branch, and on a pull request that
 # changes this file, an install script or third-party-notices.py, it is a dry run:
 # the same builds and SHA256SUMS, kept as the run's artifacts, and no release.
-# Only a run by hand on main signs the Mac files (below); on another branch nothing is signed.
+# Only a run by hand on main signs the Mac files (below); on another branch nothing is signed,
+# nor on any run while packaging/macos/anyway-stream.pin is a draft's pin of an Anyway Stream commit.
 #
 # On Linux it also builds the Debian packages (packaging/debian/: anyway-route, and
 # anyway-route-desktop from the -pipewire program) and installs them from a signed apt
@@ -495,14 +496,17 @@ jobs:
   #
   # These two `if`s are the signing gate: whatever else they come to say, mac-unsigned's must
   # stay the exact opposite of mac-sign's, so that one of them always runs and never both. A
-  # change that keeps some runs from signing (a draft's pin of Anyway Stream, say: then
-  # mac-sign's `if` also needs `needs.version.outputs.draft == 'false'`, and mac-unsigned's is
-  # the negation of the whole of it) is made to both, here, and nowhere else: not as a
+  # change that keeps some runs from signing (a draft's pin of Anyway Stream is one: mac-sign's
+  # `if` also needs `needs.version.outputs.draft == 'false'`, and mac-unsigned's is the
+  # negation of the whole of it) is made to both, here, and nowhere else: not as a
   # condition on the steps, and never by giving the environment a name that is an expression.
   mac-sign:
     name: macOS signing and package
     needs: [version, build]
-    if: ${{ (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
+    # A tag push or a run by hand on main, and a release's pin of Anyway Stream (the version
+    # job's draft is "false"): a draft's pin of an unreleased Anyway Stream commit never meets
+    # the Developer ID.
+    if: ${{ ((github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && needs.version.outputs.draft == 'false' }}
     runs-on: macos-26
     timeout-minutes: 60
     environment: signing
@@ -699,7 +703,9 @@ jobs:
   mac-unsigned:
     name: macOS package, unsigned
     needs: [version, build]
-    if: ${{ !((github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
+    # The negation of the whole of mac-sign's `if`: so a draft's pin (draft "true") runs here
+    # on every event, and exactly one of the two jobs runs.
+    if: ${{ !(((github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) && needs.version.outputs.draft == 'false') }}
     runs-on: macos-26
     timeout-minutes: 30
     permissions: {}
