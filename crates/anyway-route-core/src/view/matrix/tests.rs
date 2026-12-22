@@ -668,32 +668,15 @@ fn the_listen_columns_are_first_and_play_what_the_patch_says() {
     let labels: Vec<_> = d.blocks[0]
         .channels
         .iter()
-        .map(|c| (c.n, c.label.as_str(), c.title.as_str()))
+        .map(|c| (c.n, c.label.as_str()))
         .collect();
-    assert_eq!(
-        labels,
-        [
-            (1, "Left", "Listen Left: this phone's left ear"),
-            (2, "Right", "Listen Right: this phone's right ear")
-        ]
-    );
+    assert_eq!(labels, [(1, "Left"), (2, "Right")]);
     let row = row_key("Stage 1-8", &dest_of(&ds, "s"), 8);
     assert_eq!(
         m.route(&row, &col_key(LISTEN_DEVICE, 1)).map(|s| s.kind),
         Some(StatusKind::Playing)
     );
     assert_eq!(m.route(&row, &col_key(LISTEN_DEVICE, 2)), None);
-}
-
-#[test]
-fn an_output_column_is_titled_by_its_device_and_label() {
-    let ds = mockup_engines();
-    let m = matrix(&ds, &MatrixOptions::default());
-    let amp = receives_of(&m)
-        .into_iter()
-        .find(|d| d.key == "amp")
-        .expect("Amp rack");
-    assert_eq!(amp.blocks[0].channels[0].title, "Amp rack · Main L");
 }
 
 #[cfg(feature = "phone")]

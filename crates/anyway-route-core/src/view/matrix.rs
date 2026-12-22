@@ -262,8 +262,6 @@ pub struct ColChannel {
     pub key: String,
     pub n: u16,
     pub label: String,
-    /// The column in full: "{device} · {label}", or which ear of this phone.
-    pub title: String,
     pub target: ColTarget,
 }
 
@@ -733,7 +731,6 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
                         key: col_key(&p.id, out.index),
                         n: out.index,
                         label: out.name.clone(),
-                        title: format!("{} · {}", display_name(&p.shown_name()), out.name),
                         target: ColTarget::Output {
                             device: p.id.clone(),
                             index: out.index,
@@ -961,11 +958,6 @@ fn listen_location() -> ReceiveLocation {
             key: col_key(LISTEN_DEVICE, ear.output()),
             n: ear.output(),
             label: ear.side().to_string(),
-            title: format!(
-                "Listen {}: this phone's {} ear",
-                ear.side(),
-                ear.side().to_lowercase()
-            ),
             target: ColTarget::Listen { ear },
         })
         .collect();
