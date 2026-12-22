@@ -7,6 +7,7 @@ import SwiftUI
 struct AnywayAudioApp: App {
     @State private var devices: DevicesModel
     @State private var listen: ListenModel
+    @State private var screen: ScreenModel
     private let browser: Browser
 
     init() {
@@ -19,21 +20,35 @@ struct AnywayAudioApp: App {
         core.setObserver(changes)
         _devices = State(initialValue: DevicesModel(core: core, changes: changes))
         let listen = ListenModel(core: core, changes: changes)
-        if let s = UserDefaults.standard.string(forKey: "listen-stream"),
-           let row = listen.streams.first(where: { $0.id == s }) {
-            listen.listen(row, channel: 1)
+        // Hand checks: `-listen-left <stream>:<channel>` patches the left ear.
+        if let argument = UserDefaults.standard.string(forKey: "listen-left"),
+           let source = ListenSource(argument: argument) {
+            listen.setEar(.left, source)
         }
         _listen = State(initialValue: listen)
+        let screen = ScreenModel(core: core, listen: listen, changes: changes)
+        // Screenshots and hand checks: `-open-device <id>`.
+        if let id = UserDefaults.standard.string(forKey: "open-device") { screen.openDevice(id) }
+        _screen = State(initialValue: screen)
         browser = Browser(core: core)
         browser.start()
     }
 
     var body: some Scene {
         WindowGroup {
-            RootView(devices: devices, listen: listen)
+            RootView(screen: screen, devices: devices)
                 // An engine's code opened from the system camera (anyway://engine?...).
-                // Offered only: the Devices screen asks before it connects.
+                // Offered only: the screen asks before it connects.
                 .onOpenURL { url in devices.offer(code: url.absoluteString) }
         }
+    }
+}
+
+extension ListenSource {
+    /// `<stream>:<channel>`; a stream's id may hold colons of its own.
+    init?(argument: String) {
+        guard let colon = argument.lastIndex(of: ":"), colon != argument.startIndex,
+              let channel = UInt16(argument[argument.index(after: colon)...]) else { return nil }
+        self.init(stream: String(argument[..<colon]), channel: channel)
     }
 }

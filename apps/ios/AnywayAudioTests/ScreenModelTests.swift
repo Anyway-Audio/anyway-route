@@ -108,6 +108,51 @@ private func until(_ done: () -> Bool) async {
 
 @MainActor
 struct ScreenModelTests {
+    @Test func theAlertsCountIsTheCoresList() async {
+        let f = Fixture()
+        let sample = f.core.screen().alerts()
+        #expect(!sample.isEmpty)
+        #expect(f.model.alerts.count == sample.count)
+    }
+
+    @Test func aDeviceChosenInTheMenuIsPushed() async {
+        let f = Fixture()
+        f.model.openDevice("c")
+        #expect(f.model.devicePath == ["c"])
+        // Chosen again while it shows: not pushed on itself.
+        f.model.openDevice("c")
+        #expect(f.model.devicePath == ["c"])
+    }
+
+    /// A failed Listen tap is only in the listen model's problem; the status line has both.
+    @Test func aListenFailureIsOnTheStatusLineUntilTheNextAct() async {
+        let f = Fixture()
+        f.listen.lastProblem = "the stream is gone"
+        #expect(f.model.problem == "the stream is gone")
+        f.model.tap(row: "x", col: "y")
+        await f.idle()
+        #expect(f.model.problem == "no such crossing")
+        #expect(f.listen.lastProblem == nil)
+    }
+
+    @Test func launchArgumentsOpenTheViewAndTheLockWithoutSaving() async {
+        let f = Fixture {
+            $0.set("tree", forKey: "open-view")
+            $0.set("unlocked", forKey: "open-lock")
+        }
+        #expect(f.model.pane == .tree)
+        #expect(f.model.mode == .unlocked)
+        #expect(f.defaults.string(forKey: "anyway-route-lock") == nil)
+    }
+
+    @Test func aLaunchArgumentNamesAStreamAndChannel() {
+        #expect(ListenSource(argument: "239.0.0.1:5004|Stage 1-8:3")
+            == ListenSource(stream: "239.0.0.1:5004|Stage 1-8", channel: 3))
+        #expect(ListenSource(argument: "Stage") == nil)
+        #expect(ListenSource(argument: "Stage:x") == nil)
+        #expect(ListenSource(argument: ":1") == nil)
+    }
+
     @Test func opensLockedAndRemembers() async {
         let f = Fixture()
         #expect(f.model.mode == .locked)

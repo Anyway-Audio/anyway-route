@@ -55,7 +55,10 @@ final class ScreenModel {
         self.core = core
         self.listen = listen
         self.defaults = defaults
-        mode = defaults.string(forKey: Saved.lock).flatMap(Mode.init(rawValue:)) ?? CoreRules.lockDefault()
+        // `-open-lock` and `-open-view` (screenshots and hand checks) are read, never saved.
+        mode = (defaults.string(forKey: "open-lock") ?? defaults.string(forKey: Saved.lock))
+            .flatMap(Mode.init(rawValue:)) ?? CoreRules.lockDefault()
+        if defaults.string(forKey: "open-view") == "tree" { pane = .tree }
         folds = Set(defaults.stringArray(forKey: Saved.folded) ?? [])
         wantedFocus = defaults.string(forKey: Saved.focus)
         let screen = core.screen()
@@ -154,6 +157,14 @@ final class ScreenModel {
         act(alert.opens)
     }
 
+    /// A device chosen by name: its page.
+    func openDevice(_ device: String) {
+        if devicePath.last != device { devicePath.append(device) }
+    }
+
+    /// Why the last act, or the listening, did not do what was asked: the status line's.
+    var problem: String? { lastProblem ?? listen.lastProblem }
+
     func closeTrace() {
         traced = nil
         trace = nil
@@ -173,6 +184,8 @@ final class ScreenModel {
     /// engine), then shows what came of it.
     private func act(_ target: Target) {
         let (core, mode) = (self.core, self.mode)
+        // The status line is about what was asked last.
+        listen.lastProblem = nil
         acting += 1
         Task {
             let result: Result<Acted, CoreError> = await Task.detached {
@@ -201,7 +214,7 @@ final class ScreenModel {
         case .trace(let from):
             traced = from
         case .device(let device, _), .clock(let device), .alert(let device, _):
-            if devicePath.last != device { devicePath.append(device) }
+            openDevice(device)
         case .unknown:
             break
         }
