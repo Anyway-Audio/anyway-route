@@ -117,16 +117,17 @@ wait_done() {
   done
 }
 
+# $1: the step that worked, "killall" or "killall -9".
 say_done() {
   case "$want" in
     loaded)
       if [ "$trusted" = yes ]; then
-        echo "anyway-route: Core Audio restarted. $(version 2>&1 || true)"
+        echo "anyway-route: Core Audio restarted ($1). $(version 2>&1 || true)"
       else
-        echo "anyway-route: Core Audio restarted, and the card's driver with it; its version was not read ($program or its folder can be written by a user other than root, so it is not run here)."
+        echo "anyway-route: Core Audio restarted ($1), and the card's driver with it; its version was not read ($program or its folder can be written by a user other than root, so it is not run here)."
       fi
       ;;
-    gone) echo "anyway-route: Core Audio restarted; the Anyway Card is no longer listed." ;;
+    gone) echo "anyway-route: Core Audio restarted ($1); the Anyway Card is no longer listed." ;;
   esac
 }
 
@@ -160,7 +161,7 @@ before=$(helpers)
 # to root.
 /usr/bin/killall coreaudiod 2>/dev/null || true
 if wait_done "$before"; then
-  say_done
+  say_done killall
   exit 0
 fi
 # Once more, harder: the helpers from before that are still there, then Core Audio (launchd
@@ -175,7 +176,7 @@ for p in $before; do
 done
 /usr/bin/killall -9 coreaudiod 2>/dev/null || true
 if wait_done "$before"; then
-  say_done
+  say_done "killall -9"
   exit 0
 fi
 say_restart

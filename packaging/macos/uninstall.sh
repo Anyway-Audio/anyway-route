@@ -43,6 +43,8 @@ if [ -d "$driver" ] && [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifie
   helpers() { /usr/bin/pgrep -U _coreaudiod -f "$helper" || true; }
   before=$(helpers)
   gone=no
+  # The step that worked, for the line that says so.
+  how=killall
   # Core Audio ended (SIGTERM; launchd starts it again at once): not launchctl kickstart -k,
   # which macOS refuses for coreaudiod with System Integrity Protection on (since 14.4).
   /usr/bin/killall coreaudiod 2>/dev/null || true
@@ -62,9 +64,10 @@ if [ -d "$driver" ] && [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifie
       esac
     done
     /usr/bin/killall -9 coreaudiod 2>/dev/null || true
+    how="killall -9"
   done
   if [ "$gone" = yes ]; then
-    echo "Core Audio restarted; the Anyway Card is no longer listed."
+    echo "Core Audio restarted ($how); the Anyway Card is no longer listed."
   else
     echo "Core Audio still runs the Anyway Card's driver: restart the Mac to finish the uninstall."
   fi

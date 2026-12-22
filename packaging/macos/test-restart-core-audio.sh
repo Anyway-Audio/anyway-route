@@ -188,7 +188,8 @@ check restarted "exits 0" is "$status" 0
 check restarted "Core Audio restarted with killall (kickstart -k is refused with SIP on since macOS 14.4)" called "killall coreaudiod"
 check restarted "no kickstart" not_called "kickstart"
 check restarted "the driver's version read" called "anyway-route card-version"
-check restarted "says it is loaded" has "Core Audio restarted. Anyway Card driver: 0.1.0 layout 3-3"
+check restarted "says it is loaded" has "Core Audio restarted (killall). Anyway Card driver: 0.1.0 layout 3-3"
+check restarted "says the plain killall worked" is "$(printf '%s' "$out" | grep -c 'killall -9')" 0
 check restarted "no helper killed" not_called "^kill "
 check restarted "Core Audio not killed hard" not_called "killall -9"
 
@@ -201,7 +202,7 @@ run loaded
 check survives "exits 0" is "$status" 0
 check survives "the old helper killed once" is "$(grep -c '^kill -9 501$' "$w/state/calls")" 1
 check survives "and Core Audio" called "killall -9 coreaudiod"
-check survives "then loaded" has "Core Audio restarted."
+check survives "then loaded" has "Core Audio restarted (killall -9)."
 check survives "no restart asked" is "$(printf '%s' "$out" | grep -c 'restart the Mac')" 0
 
 # 3. Nothing helps: the install finishes and asks for a restart.
@@ -259,8 +260,15 @@ world gone
 echo 501 >"$w/state/helpers"
 : >"$w/state/after-kickstart"
 run gone
-check gone "says the card is no longer listed" has "no longer listed"
+check gone "says the card is no longer listed" has "Core Audio restarted (killall); the Anyway Card is no longer listed"
 check gone "the version is not asked" not_called "anyway-route"
+
+# 7b. An uninstall whose helper goes only with SIGKILL: said so.
+world gone-hard
+echo 501 >"$w/state/helpers"
+: >"$w/state/after-kill"
+run gone
+check gone-hard "says the harder step worked" has "Core Audio restarted (killall -9); the Anyway Card is no longer listed"
 
 # 8. An uninstall whose helper survives everything.
 world gone-stuck
@@ -301,7 +309,7 @@ run loaded
 check unsafe "the program is not run" not_called "anyway-route"
 check unsafe "exits 0" is "$status" 0
 check unsafe "says the version was not read" has "not read"
-check unsafe "the new helper is enough" has "Core Audio restarted"
+check unsafe "the new helper is enough" has "Core Audio restarted (killall), and the card's driver with it"
 
 # 12. A folder above the program that another user can write: not run.
 world ancestor
@@ -398,7 +406,7 @@ fi
 # 18. postinstall starts again the package agent of each other user logged in (two here,
 # one refused), and writes into nobody's home.
 world agents
-printf '501 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow\n502 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow\n503 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow\n504 /usr/bin/other\n' >"$w/state/ps"
+printf '501 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow\n502 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow\n503 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow\n504 /usr/bin/other\n505 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow\n' >"$w/state/ps"
 for u in 502 503; do printf 'gui/%s/audio.anyway.route = {\n\tprogram = /usr/local/bin/anyway-route\n}\n' "$u" >"$w/state/job-$u"; done
 : >"$w/state/kick-refused-503"
 sed -n '/^restart_agents() {$/,/^}$/p' "$here/scripts/postinstall" |
@@ -413,7 +421,11 @@ if [ -s "$w/agents.sh" ]; then
   check agents "the refusal is said with the uid" has "user 503"
   check agents "and when it takes the new program" has "next login"
   check agents "no refusal said for 502" is "$(printf '%s' "$out" | grep -c 'user 502 could not')" 0
-check agents "502 said started again" has "started the agent of user 502 again"
+  check agents "502 said started again" has "started the agent of user 502 again"
+  check agents "505, logged in with no package agent, said skipped (uid only)" has "user 505 is logged in but runs no agent of this package; skipped"
+  check agents "505 not asked to start" not_called "kickstart -k gui/505/"
+  check agents "the console user is not said skipped" is "$(printf '%s' "$out" | grep -c 'user 501')" 0
+  check agents "502 and 503 are not said skipped" is "$(printf '%s' "$out" | grep -c -E 'user 50[23] is logged in')" 0
 fi
 
 # 16. uninstall.sh restarts Core Audio the same way: killall, never kickstart -k.

@@ -49,8 +49,11 @@ restart_agents() {
   for u in $(/bin/ps -axo uid=,comm= | /usr/bin/awk '$2 ~ /\/loginwindow$/ { print $1 }' | /usr/bin/sort -u); do
     case "$u" in "" | *[!0-9]* | 0) continue ;; esac
     [ "$u" != "$1" ] || continue
-    /bin/launchctl print "gui/$u/audio.anyway.route" 2>/dev/null |
-      /usr/bin/grep -q -E '^[[:space:]]*program = /usr/local/bin/anyway-route$' || continue
+    if ! /bin/launchctl print "gui/$u/audio.anyway.route" 2>/dev/null |
+      /usr/bin/grep -q -E '^[[:space:]]*program = /usr/local/bin/anyway-route$'; then
+      echo "anyway-route: user $u is logged in but runs no agent of this package; skipped"
+      continue
+    fi
     if /bin/launchctl kickstart -k "gui/$u/audio.anyway.route" >/dev/null 2>&1; then
       echo "anyway-route: started the agent of user $u again, on the new program"
     else
