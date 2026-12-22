@@ -74,6 +74,7 @@ match studio-pi.local docs/getting-started/*.md 4 -- an invented Raspberry Pi in
 match my-laptop.local docs/getting-started/linux.md 1 -- an invented laptop in the user's guide (no machine's)
 match my-mac.local docs/getting-started/macos.md 1 -- an invented Mac in the user's guide (no machine's)
 match anyway.local docs/routing-page.md 8 -- the name an elected engine answers to (the product's own name, no machine's)
+match anyway.local docs/design/page-delivery.md 1 -- the name an elected engine answers to (the product's own name, no machine's)
 match anyway.local crates/anyway-route-core/src/control/mod.rs 1 -- the name an elected engine answers to (the product's own name, no machine's)
 match anyway.local crates/anyway-route-mobile/src/search.rs 4 -- the name an elected engine answers to (the product's own name, no machine's)
 match anyway.local crates/anyway-route-mobile/src/lib.rs 1 -- the name an elected engine answers to (the product's own name, no machine's)

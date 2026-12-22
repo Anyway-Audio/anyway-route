@@ -210,5 +210,5 @@ built 31fc457e38cba625 index.html
 built cee14417652f1f54 index.html.gz
 built 761b95d66cc176cd page.css
 built adeadd8dae816ddd page.css.gz
-built 363a19d068981920 page.mjs
-built c5193c919c37dfe9 page.mjs.gz
+built 98e41d063460f0ac page.mjs
+built e5da457983a98a58 page.mjs.gz

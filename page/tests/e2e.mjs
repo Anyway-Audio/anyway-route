@@ -604,13 +604,17 @@ async function main() {
   );
   ok(true, "the matrix shows three engines' columns and every stream's rows");
   // The first view is drawn from the module's first load alone: its second part (the device
-  // page, the trace) is not fetched until one of those is opened (checked at the device view).
+  // page, the trace) is fetched after it, when one of those is opened or a few seconds on.
   const fetched = () => browser.evaluate(`performance.getEntriesByType('resource').map((e) => e.name.split('/').pop().split('?')[0])`);
   const atFirst = await fetched();
-  ok(
-    atFirst.includes("anyway_control_web_bg.wasm") && !atFirst.includes("anyway_control_web_rest.wasm"),
-    `the first view fetches the module's first part only (${atFirst.filter((n) => n.endsWith(".wasm")).join(", ")})`,
+  const parts = await until("the module's second part", () =>
+    browser.evaluate(`(() => {
+      const of = (n) => performance.getEntriesByType('resource').find((e) => e.name.endsWith('/' + n));
+      const [first, rest] = [of('anyway_control_web_bg.wasm'), of('anyway_control_web_rest.wasm')];
+      return first && rest && rest.responseEnd > 0 ? { firstEnd: Math.round(first.responseEnd), restStart: Math.round(rest.startTime) } : null;
+    })()`),
   );
+  ok(parts.restStart >= parts.firstEnd, `the module's second part is fetched after the first load (${JSON.stringify(parts)})`);
   const says = await browser.evaluate(`fetch('version.json', { cache: 'no-store' }).then((r) => r.json())`);
   ok(
     atFirst.includes("version.json") && typeof says.engine === "string" && /^[0-9a-f]{16}$/.test(says.page) && (await browser.evaluate(`document.getElementById('stale').hidden`)),
@@ -1011,7 +1015,7 @@ async function main() {
   );
   ok(true, "clicking an engine's name opens its device view");
   const rests = (await fetched()).filter((n) => n === "anyway_control_web_rest.wasm").length;
-  ok(rests === 1, `the module's second part was fetched once, when a screen needed it (${rests})`);
+  ok(rests === 1, `the module's second part was fetched once (${rests})`);
   const facts = await browser.evaluate(`[...document.querySelectorAll('#device dl.facts dt')].map((x) => x.textContent)`);
   ok(["Version", "Address", "Uptime", "Access"].every((f) => facts.includes(f)), `the device view says its facts (${facts.join(", ")})`);
   ok(same(facts.slice(0, 4), ["Name", "Location", "Model", "Card"]), `Location is the fact after Name, Card after Model (${facts.slice(0, 4).join(", ")})`);
@@ -1773,7 +1777,17 @@ async function virtualCard(browser) {
     browser.evaluate(`Boolean(document.querySelector('#device select[data-edit="port-count"][data-dir="out"]')) && Boolean(document.querySelector('#device select[data-edit="port-count"][data-dir="in"]'))`),
   );
   await setField('#device select[data-edit="port-count"][data-dir="out"]', "4");
-  ok(await until("G has 4 outputs", () => portsOf(cg.snapshot()).outputs.length === 4), "4 outputs set in the device view (AddPort)");
+  ok(
+    await until("G has 4 outputs", async () => {
+      if (portsOf(cg.snapshot()).outputs.length === 4) return true;
+      // The select is drawn from the card's facts, which the page may have before it has read
+      // the engine's ports; an edit made in between is refused and said, and is made again.
+      const said = await browser.evaluate(`document.getElementById('status').textContent`);
+      if (said.includes("has not been read yet")) await setField('#device select[data-edit="port-count"][data-dir="out"]', "4");
+      return false;
+    }),
+    "4 outputs set in the device view (AddPort)",
+  );
   await until("the outputs drawn", () => browser.evaluate(`document.querySelector('#device select[data-edit="port-count"][data-dir="out"]')?.value === '4'`));
   await setField('#device select[data-edit="port-count"][data-dir="in"]', "4");
   ok(await until("G has 4 in, 4 out", () => counts(cg) === "4 in, 4 out"), `4 inputs too (${counts(cg)})`);

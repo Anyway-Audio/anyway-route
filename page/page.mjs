@@ -1750,10 +1750,18 @@ let core = null;
 /**
  * The module's exports that are not in the first load (scripts/page.sh, REST_EXPORTS: the device
  * page, the trace, the Location field's editing): their code is in
- * anyway_control_web_rest.wasm, fetched when one of those screens is first opened, and calling
- * one before that traps. So each use of one asks `needRest` first.
+ * anyway_control_web_rest.wasm, fetched when one of those screens is first opened or
+ * `REST_AFTER_MS` after the first load, whichever is first, and calling one before that traps.
+ * So each use of one asks `needRest` first.
  */
 export const REST_EXPORTS = Object.freeze(["routeview_devicePage", "routeview_traceView", "routeview_trace", "locationParse", "locationQuestion", "locationSuggest"]);
+
+/**
+ * The rest is fetched this long after the first load at the latest, asked for or not: the page
+ * goes on routing the other engines when the engine that served it goes away, and must then
+ * have every screen with it.
+ */
+export const REST_AFTER_MS = 3000;
 
 /** A load of the rest that failed is tried again no sooner than this (each draw asks). */
 export const REST_RETRY_MS = 5000;
@@ -5731,6 +5739,7 @@ function start() {
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         await WebAssembly.instantiateStreaming(r, { first });
       });
+      setTimeout(() => needRest(), REST_AFTER_MS);
       mode = readLock(kept(lockKey(screen)), screen);
       applyMode();
       const named = extraEngines(location.search);

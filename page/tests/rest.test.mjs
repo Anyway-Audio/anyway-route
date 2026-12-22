@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { REST_EXPORTS, buildView, needRest, restState, staleNote, useCore } from "../page.mjs";
+import { REST_AFTER_MS, REST_EXPORTS, REST_RETRY_MS, buildView, needRest, restState, staleNote, useCore } from "../page.mjs";
 
 const dir = resolve(process.env.PAGE ?? "tools/anyway-route-cli/page");
 const glue = await import(pathToFileURL(join(dir, "anyway_control_web.js")).href);
@@ -58,7 +58,7 @@ test("the first load draws the page's first view, and the rest's screens trap un
   // Failed: not tried again at once (each draw asks), then tried again.
   assert.equal(needRest(), false);
   assert.equal(loads, 1);
-  t += 5000;
+  t += REST_RETRY_MS;
   fail = false;
   assert.equal(needRest(() => (told += 1)), false);
   await new Promise((r) => setTimeout(r, 0));
@@ -69,6 +69,13 @@ test("the first load draws the page's first view, and the rest's screens trap un
   assert.equal(typeof v.core.devicePage("x"), "string");
   assert.equal(typeof v.core.traceView("{}", "{}"), "string");
   v.core.free();
+});
+
+test("the rest is fetched soon after the first load, asked for or not", () => {
+  // The page outlives the engine that served it (it routes the others): every screen is with
+  // it within seconds, not only once one is opened.
+  assert.ok(REST_AFTER_MS > 0 && REST_AFTER_MS <= 5000, String(REST_AFTER_MS));
+  assert.match(readFileSync("page/page.mjs", "utf8"), /setTimeout\(\(\) => needRest\(\), REST_AFTER_MS\)/);
 });
 
 test("without a loader the module is whole (node's tests, a page built unsplit)", () => {

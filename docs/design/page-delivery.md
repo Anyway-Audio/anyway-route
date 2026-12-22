@@ -136,7 +136,16 @@ in the first load.
 ### When the second part loads, and what can go wrong
 
 The page loads it the first time a trace or an engine's device page is opened (`needRest` in
-`page.mjs`), once. The view says "Loading" until it is there, then draws. A load that fails is
+`page.mjs`), or 3 s after the first load (`REST_AFTER_MS`), whichever comes first; once. The
+view says "Loading" until it is there, then draws.
+
+Why not only when a screen is opened: a page outlives the engine that served it. It goes on
+showing and routing the other engines over their own WebSockets, and with the serving engine
+gone nothing more can be fetched. Loaded only on demand, a page whose host had just died could
+no longer open a trace or a device, which it can today. (Seen in the end-to-end test when a
+serving engine went away under load.) So the second part is out of the first load, which is
+what the budget and the first paint are about, but it follows within seconds. The cost is that
+each open still fetches both parts, until the ETag below makes the second fetch a 304. A load that fails is
 said ("This view could not be loaded (HTTP 503). Trying again.") and tried again no sooner than
 5 s later.
 
@@ -147,8 +156,8 @@ Calling one of the six exports before the second part is instantiated traps (a
 - `page/tests/rest.test.mjs` fails if `REST_EXPORTS` in `page.mjs` and in `scripts/page.sh`
   differ; it draws the first view with only the first part loaded, checks that the six trap,
   then loads the rest and checks that they answer.
-- `page/tests/e2e.mjs` (Chrome and Firefox) checks that the first view fetches only the first
-  part, and that the second is fetched once, when a device is opened.
+- `page/tests/e2e.mjs` (Chrome and Firefox) checks that the second part is fetched after the
+  first load has ended, and once.
 - `scripts/page.sh` fails if an export named in `REST_EXPORTS` does not exist, if nothing would
   be moved, or if `wasm-split` says anything at all.
 
@@ -172,7 +181,7 @@ bulk memory.
 
 | | Before | Now |
 |---|---|---|
-| Page bytes built into the program | 1,808,415 (each file plain and gzipped) | 447,545 (gzipped; `index.html` plain too) |
+| Page bytes built into the program | 1,808,415 (each file plain and gzipped) | 447,680 (gzipped; `index.html` plain too) |
 | Built without a page | not possible | `--no-default-features` (the feature `page`) |
 | Engine with the WebSocket and no page | not possible | `--no-page` |
 | Engine whose page is elsewhere | not possible | `--page-at <url>` |
@@ -206,7 +215,7 @@ checked. The check is of the page against the engine that serves it; a page driv
 engine elsewhere is BACKLOG F43.
 
 **ETag and 304.** The listener is anyway-control-net's, so the change is there (Anyway Control,
-branch `feat/web-etag`): each file is sent with a strong `ETag` of its bytes, and a request
+pull request 81): each file is sent with a strong `ETag` of its bytes, and a request
 that names it in `If-None-Match` is answered 304 with no body. Answers stay
 `Cache-Control: no-cache`, so the browser asks each time and gets a few hundred bytes for a
 file it holds. Route needs no code for it: it arrives with the pin to Anyway Control's next
@@ -217,7 +226,7 @@ release. Until then every open fetches the first load again.
 - **Long caching** (`Cache-Control: immutable` under names that carry a hash) would save the
   304 round trips as well. It needs the names in `index.html` and in the glue rewritten at
   build, and the listener to send another `Cache-Control` for those paths.
-- **`page.mjs`** (64,490 bytes gzipped) is in the first load and has no budget. Its device
+- **`page.mjs`** (64,625 bytes gzipped) is in the first load and has no budget. Its device
   page and trace drawing can move to a module imported on demand.
 - **Allowed origins that are kept** across restarts (the constrained-devices review, 6.2 item
   13): `--page-at` and `--allow-page` are for one run, so a small engine's service file names
