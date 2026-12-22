@@ -1,7 +1,7 @@
 # What tools/anyway-route-cli/page was built from (written by scripts/page.sh --embed;
 # checked by cargo test, page::tests::the_embedded_page_records_what_it_was_built_from).
 toolchain 1.95
-fnv64 22913069c0285a08 scripts/page.sh
+fnv64 08ae472a82173b71 scripts/page.sh
 fnv64 a7f5d6ffe58fd72c tools/anyway-route-page/Cargo.toml
 fnv64 f6aadd3dd94106f5 crates/anyway-route-core/Cargo.toml
 fnv64 85841d6f61779a91 crates/anyway-route-core/src/control/host.rs
@@ -198,17 +198,17 @@ lock zerotrie 0.2.5
 lock zerovec 0.11.9
 lock zerovec-derive 0.11.7
 lock zmij 1.0.23
-built 8d8980a98b593d3f anyway_control_web.js
-built ed03432c50fd0ac3 anyway_control_web.js.gz
-built 574c2b51bbbabb02 anyway_control_web_bg.wasm
-built be0505a34595ab1d anyway_control_web_bg.wasm.gz
-built 5f402dd39e62a276 anyway_control_web_rest.wasm
-built c4f349f8b7c78666 anyway_control_web_rest.wasm.gz
+built dfcbb9ea52609b44 anyway_control_web.js
+built bd25502fc5cff607 anyway_control_web.js.gz
+built 7cceac0e36bb3286 anyway_control_web_bg.wasm
+built ff5a02ce3ac1a1de anyway_control_web_bg.wasm.gz
+built 8f784a9ef5d89088 anyway_control_web_rest.wasm
+built 872aa8b51212fedc anyway_control_web_rest.wasm.gz
 built 8f7b32c4fdf261da favicon.svg
 built ec0902f9f8614c36 favicon.svg.gz
-built 49663f0d4ff0813b index.html
-built 3e5c5ae6094766da index.html.gz
+built 13b006c3bd1feafe index.html
+built 32feb545bfa01d24 index.html.gz
 built 761b95d66cc176cd page.css
 built adeadd8dae816ddd page.css.gz
-built a6c4717a4e02ba3e page.mjs
-built a615145e8d5393c3 page.mjs.gz
+built 4dc0633d47991160 page.mjs
+built 181070e5d14f62f8 page.mjs.gz

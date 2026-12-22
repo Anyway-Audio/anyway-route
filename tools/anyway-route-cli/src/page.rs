@@ -186,8 +186,11 @@ pub fn page_at(text: &str) -> Result<(String, String), String> {
 
 /// Whether the address given to `--page-at` (`url`, as [`page_at`] took it) is this engine's
 /// own web listener: the port it listens on (`port`), at one of the addresses it answers on
-/// (`own`), `localhost` when one of those is loopback, or one of the computer's names (`names`,
-/// with or without `.local`). The page at that address would be the pointer to it.
+/// (`own`), `localhost` or a name under it when one of those is loopback, or one of the
+/// computer's names (`names`): bare, with `.local`, or as anyway-dns names it
+/// (`<name>-mdns.local`, `<name>-mdns-<n>.local`). An engine on every interface (`own` holds
+/// the unspecified address) is also at that address itself and at every loopback address.
+/// The page at that address would be the pointer to it.
 pub fn page_at_is_here(url: &str, port: u16, own: &[std::net::IpAddr], names: &[&str]) -> bool {
     let Some(rest) = url.strip_prefix("http://") else {
         return false;
@@ -211,12 +214,27 @@ pub fn page_at_is_here(url: &str, port: u16, own: &[std::net::IpAddr], names: &[
         return false;
     }
     let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let every = own.iter().any(std::net::IpAddr::is_unspecified);
+    // The name before `.local`, without anyway-dns's `-mdns` or `-mdns-<n>` after it.
+    let computer = |label: &str| -> String {
+        let base = match label.rsplit_once("-mdns-") {
+            Some((base, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => base,
+            _ => label.strip_suffix("-mdns").unwrap_or(label),
+        };
+        base.to_string()
+    };
     match host.parse::<std::net::IpAddr>() {
-        Ok(a) => own.contains(&a),
-        Err(_) if host == "localhost" => own.iter().any(std::net::IpAddr::is_loopback),
+        Ok(a) => own.contains(&a) || (every && (a.is_loopback() || a.is_unspecified())),
+        Err(_) if host == "localhost" || host.ends_with(".localhost") => {
+            every || own.iter().any(std::net::IpAddr::is_loopback)
+        }
         Err(_) => names.iter().any(|n| {
             let n = n.trim().trim_end_matches('.').to_ascii_lowercase();
-            !n.is_empty() && (host == n || host.strip_suffix(".local") == Some(n.as_str()))
+            !n.is_empty()
+                && (host == n
+                    || host
+                        .strip_suffix(".local")
+                        .is_some_and(|label| label == n || computer(label) == n))
         }),
     }
 }
@@ -843,6 +861,56 @@ version = "9.0.0"
             assert!(page_at_is_here(url, 8080, &all, &[]), "{url}");
         }
         assert!(!page_at_is_here("http://[::1]:8081/", 8080, &all, &[]));
+        // The name anyway-dns gives the computer, with or without its number.
+        for (url, here) in [
+            ("http://desk-mdns.local:8080/", true),
+            ("http://Desk-mdns-2.local:8080/", true),
+            ("http://desk-mdns-.local:8080/", false),
+            ("http://desk-mdns-x.local:8080/", false),
+            ("http://other-mdns.local:8080/", false),
+            ("http://desk-mdns:8080/", false),
+        ] {
+            assert_eq!(page_at_is_here(url, 8080, &own, &names), here, "{url}");
+        }
+        // On every interface (--interface 0.0.0.0): that address itself, all of loopback, and
+        // the names under localhost.
+        let every = [IpAddr::V4(Ipv4Addr::UNSPECIFIED), own[0]];
+        for url in [
+            "http://0.0.0.0:8080/",
+            "http://127.0.0.1:8080/",
+            "http://127.0.0.2:8080/",
+            "http://[::1]:8080/",
+            "http://[::]:8080/",
+            "http://localhost:8080/",
+            "http://foo.localhost:8080/",
+            "http://192.0.2.10:8080/",
+        ] {
+            assert!(page_at_is_here(url, 8080, &every, &[]), "{url}");
+            assert!(!page_at_is_here(url, 8081, &every, &[]), "{url}");
+        }
+        assert!(!page_at_is_here(
+            "http://192.0.2.20:8080/",
+            8080,
+            &every,
+            &[]
+        ));
+        // On one interface that is not loopback, none of those is this engine.
+        for url in [
+            "http://0.0.0.0:8080/",
+            "http://127.0.0.2:8080/",
+            "http://foo.localhost:8080/",
+        ] {
+            assert!(!page_at_is_here(url, 8080, &own, &names), "{url}");
+        }
+        // On loopback itself: its names, not the rest of 127.0.0.0/8.
+        let lo = [IpAddr::V4(Ipv4Addr::LOCALHOST)];
+        assert!(page_at_is_here(
+            "http://foo.localhost:8080/",
+            8080,
+            &lo,
+            &[]
+        ));
+        assert!(!page_at_is_here("http://127.0.0.2:8080/", 8080, &lo, &[]));
         assert!(!page_at_is_here("http://desk:8080/", 8080, &all, &[""]));
     }
 

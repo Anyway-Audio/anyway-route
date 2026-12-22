@@ -20,6 +20,8 @@ import {
   REST_RETRY_MAX_MS,
   REST_RETRY_MS,
   buildView,
+  glueFault,
+  inTime,
   needRest,
   pairFault,
   preloadRest,
@@ -189,7 +191,47 @@ test("the load of the rest that the page starts itself is tried again, each time
 
   // The fetch itself is given up after REST_FETCH_MS, so a load never hangs for good.
   assert.ok(REST_FETCH_MS >= 5000 && REST_FETCH_MS <= 60000);
-  assert.match(readFileSync("page/page.mjs", "utf8"), /fetch\("anyway_control_web_rest\.wasm", \{ signal: AbortSignal\.timeout\(REST_FETCH_MS\) \}\)/);
+  const src = readFileSync("page/page.mjs", "utf8");
+  assert.match(src, /inTime\(REST_FETCH_MS, async \(signal\) => \{\n\s+const r = await fetch\("anyway_control_web_rest\.wasm", \{ signal \}\);/);
+  // Not AbortSignal.timeout: Safari 15 has none, and the second part would never load there.
+  assert.ok(!/AbortSignal\.timeout\(/.test(src));
+});
+
+test("what has not ended in time is given up, and its signal aborted", async () => {
+  assert.equal(await inTime(1000, async () => "done"), "done");
+  await assert.rejects(inTime(1000, async () => {
+    throw new Error("HTTP 503");
+  }), /^Error: HTTP 503$/);
+  let aborted = false;
+  const slow = (signal) =>
+    new Promise((_, no) => {
+      signal.addEventListener("abort", () => {
+        aborted = true;
+        no(new DOMException("aborted", "AbortError"));
+      });
+    });
+  await assert.rejects(inTime(20, slow), /^Error: no answer in 0 s$/);
+  assert.equal(aborted, true);
+  await assert.rejects(inTime(REST_FETCH_MS, (signal) => (signal.aborted ? "late" : Promise.reject(new Error("x")))), /^Error: x$/);
+});
+
+test("the glue and the first part are known as this build's before the module is instantiated", () => {
+  // The glue as built ends with the build's ID.
+  assert.equal(glue.PAGE_ID, id);
+  assert.equal(glueFault(id, glue), "");
+  assert.equal(glueFault(OTHER, glue), "the module's glue is of another build than the page");
+  assert.equal(glueFault(id, {}), "the module's glue is of another build than the page", "a glue with no ID");
+  assert.equal(glueFault("", {}), "", "a page with no ID checks nothing");
+  // The first part, compiled and not instantiated: its export names say whose it is.
+  const names = WebAssembly.Module.exports(new WebAssembly.Module(readFileSync(join(dir, "anyway_control_web_bg.wasm")))).map((e) => e.name);
+  assert.equal(pairFault(id, names), "");
+  assert.equal(pairFault(OTHER, names), "the module's first part is of another build than the page");
+  // The page asks both before glue.default, which it gives the module it compiled.
+  const src = readFileSync("page/page.mjs", "utf8");
+  const load = src.slice(src.indexOf('import("./anyway_control_web.js")'));
+  const [asksGlue, compiles, asksPart, starts] = ["glueFault(PAGE_ID, glue)", 'WebAssembly.compileStreaming(fetch("anyway_control_web_bg.wasm"))', "pairFault(PAGE_ID, WebAssembly.Module.exports(firstPart)", "glue.default({ module_or_path: firstPart })"].map((t) => load.indexOf(t));
+  assert.ok(0 < asksGlue && asksGlue < compiles && compiles < asksPart && asksPart < starts, JSON.stringify([asksGlue, compiles, asksPart, starts]));
+  assert.ok(!load.includes("glue.default()"));
 });
 
 test("the names the page holds back are the ones scripts/page.sh moves out", () => {

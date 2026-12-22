@@ -151,7 +151,7 @@ said ("This view could not be loaded (HTTP 503). Trying again.") and tried again
 5 s later. The load the page starts by itself is tried again by itself: 5 s after it failed,
 then 10, 20, 40 and every 60 s (`preloadRest`), so a page whose fetch failed once still has
 every screen before its host goes. A fetch that has not ended in 20 s (`REST_FETCH_MS`) has
-failed.
+failed (an `AbortController` and a timer: `AbortSignal.timeout` is not in Safari 15).
 
 ### One build
 
@@ -162,25 +162,28 @@ after a fetch that failed). And `wasm-split` names what the parts exchange by nu
 any two builds' parts would match.
 
 So each build has an ID: 16 hex digits of the SHA-256 of what the page is made from (its
-sources, the glue, the module before the split), worked out by `scripts/page.sh`. It is in:
+sources, the glue, the module before the split) and of how it is split (Binaryen's release, the
+list of functions moved), worked out by `scripts/page.sh`. It is in:
 
 - the names the first part exports to the second (`__rest_<id>_…`) and the name the second
   imports them under (`first-<id>`), so parts of two builds do not link (a
   `WebAssembly.LinkError`, before any of the second part has run);
-- `page.mjs` (`PAGE_ID`; empty in the source) and `index.html` (`<meta name="anyway-page">`).
+- `page.mjs` (`PAGE_ID`; empty in the source), `index.html` (`<meta name="anyway-page">`) and
+  the last line of the glue (`anyway_control_web.js`).
 
-The page checks before it links (`pairFault`): the first part it loaded must export this
-build's names, or nothing is started; the second part, compiled, must import only from this
-build's first, or it is not instantiated. Either way the page says "This page's files are from
+The page checks before anything of the module runs: the glue must carry this build's ID
+(`glueFault`), asked before the module is fetched; the first part is compiled by the page, and
+must export this build's names (`pairFault`) before the page gives it to the glue to
+instantiate; the second part, compiled, must import only from this build's first, or it is not
+instantiated. A mismatch at the glue or the first part starts nothing. Either way the page says "This page's files are from
 two versions of the engine. Reload the page.", above its tabs with the Reload button and in the
 view asked for, and does not try again. `page/tests/rest.test.mjs` makes a second part of
 another build (the same bytes under another ID) and checks the refusal, that it does not link
 even when given the name it asks for, and that the first part works on afterwards.
 
-Not covered: the glue (`anyway_control_web.js`) of one build with the module of another, which
-is as any wasm-bindgen page; the ID check above catches it only when `page.mjs` or the first
-part differ too. All files are revalidated at each load (`no-cache`), so the window is the
-moments of one page load.
+`page.css` and `index.html` of another build than `page.mjs` are not refused (they run no
+code of the module); `/version.json` then says the page is not the engine's, as for any page
+out of date.
 
 Calling one of the six exports before the second part is instantiated traps (a
 `WebAssembly.RuntimeError`), and the module goes on working afterwards. Each call site asks
@@ -243,8 +246,10 @@ one small page that goes there (a link and a refresh, no script), the WebURL is 
 and that page's origin may open the WebSocket (as `--allow-page` would, for this run). The
 address must be `http://host[:port]` with a path of plain characters. An address off the local
 network is warned of at start, as `--allow-page` warns. The engine's own address (its web
-port at the address it serves, at `localhost` when that is loopback, or at the computer's
-name) is refused at start: the page there would be the one that sends the browser there.
+port at the address it serves; at `localhost` or a name under it when that is loopback; at
+the computer's name, bare, with `.local` or as anyway-dns names it with `-mdns` after it; and
+for an engine on every interface, at `0.0.0.0` and any loopback address) is refused at start:
+the page there would be the one that sends the browser there.
 
 **`/version.json`** is `{"engine": "<version>", "page": "<id>"}`: the program's version and
 the ID of the page it serves, the built-in page's or a `--page` folder's: the build's ID above,

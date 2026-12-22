@@ -1776,12 +1776,13 @@ export const REST_FETCH_MS = 20000;
  * The ID of the build this file is of: 16 hex digits that scripts/page.sh works out from the
  * page's sources and its module before the split, and writes here, in index.html
  * (`<meta name="anyway-page">`), in the names the module's first part exports to the second
- * (`__rest_<id>_…`) and in the name the second imports them under (`first-<id>`). So the parts
- * of two builds do not link, the page knows which build it is (pairFault), and it compares
+ * (`__rest_<id>_…`), in the name the second imports them under (`first-<id>`) and at the end
+ * of the glue. So the parts of two builds do not link, the page knows its glue and its module
+ * as its own before either runs (glueFault, pairFault), and it compares
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "ee67ee6260983b74";
+export const PAGE_ID = "2aaa521800292555";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -1798,6 +1799,37 @@ export function pairFault(pageId, firstExports, restImports = []) {
   if (!firstExports.some((n) => n.startsWith(prefix))) return "the module's first part is of another build than the page";
   if (restImports.some((i) => i.module !== `first-${pageId}` || (i.name.startsWith("__rest_") && !i.name.startsWith(prefix)))) return "the module's second part is of another build than the first";
   return "";
+}
+
+/**
+ * Why the module's glue (anyway_control_web.js, which scripts/page.sh ends with the build's ID)
+ * is not this page's, or "" when it is. Asked before the module is fetched: glue and module of
+ * two builds would pass each other values laid out otherwise.
+ */
+export function glueFault(pageId, glue) {
+  return pageId !== "" && glue.PAGE_ID !== pageId ? "the module's glue is of another build than the page" : "";
+}
+
+/**
+ * `run(signal)`'s answer, or an error when it has not ended within `ms`: its signal is aborted
+ * then (a fetch given it ends, and the reading of its body). An AbortController and a timer,
+ * not AbortSignal.timeout, which Safari 15 does not have.
+ */
+export async function inTime(ms, run) {
+  const stop = new AbortController();
+  let late = false;
+  const timer = setTimeout(() => {
+    late = true;
+    stop.abort();
+  }, ms);
+  try {
+    return await run(stop.signal);
+  } catch (e) {
+    if (late) throw new Error(`no answer in ${Math.round(ms / 1000)} s`);
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** The error a loader of the rest throws when the parts are of two builds (pairFault). */
@@ -5817,22 +5849,27 @@ function start() {
 
   import("./anyway_control_web.js")
     .then(async (glue) => {
-      const first = await glue.default();
-      // This file and the module it loaded are of one build, or nothing is started.
-      if (pairFault(PAGE_ID, Object.keys(first)) !== "") {
+      // This file, the glue and the module's first part are of one build, or nothing is
+      // started: the glue is checked before the module is fetched, and the module is compiled
+      // and its exports read before it is instantiated, so nothing of another build ever runs.
+      const firstPart = glueFault(PAGE_ID, glue) === "" ? await WebAssembly.compileStreaming(fetch("anyway_control_web_bg.wasm")) : null;
+      if (firstPart === null || pairFault(PAGE_ID, WebAssembly.Module.exports(firstPart).map((e) => e.name)) !== "") {
         partsStale();
         ui.link.dataset.state = "closed";
         text(ui.linkText, "Closed");
         say(PARTS_NOTE);
         return;
       }
+      const first = await glue.default({ module_or_path: firstPart });
       // The module's second part, instantiated against the first's exports when a screen that
       // needs it is first opened (needRest), and only when it is of the same build: checked
       // before it is linked, and its imports are named by the build besides.
       useCore(glue, async () => {
-        const r = await fetch("anyway_control_web_rest.wasm", { signal: AbortSignal.timeout(REST_FETCH_MS) });
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        const part = await WebAssembly.compileStreaming(r);
+        const part = await inTime(REST_FETCH_MS, async (signal) => {
+          const r = await fetch("anyway_control_web_rest.wasm", { signal });
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return WebAssembly.compileStreaming(r);
+        });
         const fault = pairFault(PAGE_ID, Object.keys(first), WebAssembly.Module.imports(part));
         // Said above the tabs at once, whatever view is open; the view asked for says it too.
         if (fault !== "") {

@@ -1589,19 +1589,23 @@ fn page_url(web: Option<SocketAddr>) -> String {
 }
 
 /// The addresses the web listener bound on `address` answers on: that one, or with
-/// `--interface 0.0.0.0` every one of the machine's, and loopback.
+/// `--interface 0.0.0.0` the unspecified address (which [`page::page_at_is_here`] reads as
+/// every interface, all of loopback included) and each of the machine's own.
 fn web_addresses(address: Ipv4Addr) -> Vec<IpAddr> {
     if !address.is_unspecified() {
         return vec![IpAddr::V4(address)];
     }
-    [IpAddr::V4(Ipv4Addr::LOCALHOST)]
-        .into_iter()
-        .chain(
-            anyway_stream::net::interfaces()
-                .into_iter()
-                .map(|(_, a)| IpAddr::V4(a)),
-        )
-        .collect()
+    [
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+    ]
+    .into_iter()
+    .chain(
+        anyway_stream::net::interfaces()
+            .into_iter()
+            .map(|(_, a)| IpAddr::V4(a)),
+    )
+    .collect()
 }
 
 /// Why `--page-at <url>` is refused when it names this engine's own web listener
