@@ -211,6 +211,8 @@ jobs:
       # gzip passes; other content, a name or a time, or too heavy a module fails).
       - name: The check itself
         run: scripts/test-page-check.sh
+      - name: The module does not depend on the build machine's kind (the wrapper's own tests)
+        run: scripts/test-page-rustc.sh
       - name: Check
         run: scripts/page.sh --check
 
