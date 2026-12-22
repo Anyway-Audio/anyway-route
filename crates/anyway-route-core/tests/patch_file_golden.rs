@@ -11,7 +11,8 @@
 //!    fixture adds a line.
 //! 2. What this Anyway Route writes for the patches below, byte for byte, in
 //!    `tests/golden/v3/` (version 3: the version it writes for a patch without a virtual card)
-//!    and `tests/golden/v4/` (version 4: a patch with one, `[card]`). If a test here fails, the format
+//!    `tests/golden/v4/` (version 4: a patch with one, `[card]`) and `tests/golden/v5/` (version 5:
+//!    a patch with a location). If a test here fails, the format
 //!    changed. That is not allowed for version 3 except by a compatible addition (see the
 //!    document), and then the golden files grow by that addition only. The version 2 goldens,
 //!    as page-engine builds wrote them (with the checksum line), are kept as
@@ -21,7 +22,7 @@
 
 use anyway_route_core::patch::{
     Card, CardKind, ClockPin, Format, MapEntry, Patch, PathEntry, SendStream, Subscription,
-    CARD_VERSION, NEWEST_VERSION, PATCH_VERSION,
+    CARD_VERSION, LOCATION_VERSION, NEWEST_VERSION, PATCH_VERSION,
 };
 use anyway_route_core::store::{Loaded, Store};
 use std::fs;
@@ -287,6 +288,30 @@ fn a_patch_without_a_card_is_written_as_version_3() {
     assert!(String::from_utf8_lossy(&bytes).starts_with("version = 3\n"));
 }
 
+/// New in version 5: the engine's location, written only when there is one.
+#[test]
+fn the_version_5_bytes_written_for_a_location_are_pinned() {
+    let mut p = v3_minimal();
+    p.location = "FOH Booth / Rack B".into();
+    let bytes = saved(&p, "location");
+    assert!(String::from_utf8_lossy(&bytes).starts_with("version = 5\n"));
+    check_golden_in(5, "location.toml", &bytes);
+}
+
+/// A location over a virtual card is version 5 too, with the `[card]` as in version 4.
+#[test]
+fn a_location_over_a_card_is_written_as_version_5_with_the_card() {
+    let mut p = v4_card();
+    p.location = "Stage".into();
+    let bytes = saved(&p, "loccard");
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(
+        text.starts_with("version = 5\n") && text.contains("[card]"),
+        "{text}"
+    );
+    assert_eq!(p.file_version(), LOCATION_VERSION);
+}
+
 #[test]
 fn every_fixture_of_every_version_loads() {
     let mut seen = 0;
@@ -308,9 +333,13 @@ fn every_fixture_of_every_version_loads() {
             let (p, was) = Patch::parse_file(&text)
                 .unwrap_or_else(|e| panic!("{} no longer loads: {e:?}", file.display()));
             assert_eq!(p.version, version.max(PATCH_VERSION), "{}", file.display());
+            // Version 4 holds a card; version 5 holds a location, and a card when it says so.
+            let card = version == CARD_VERSION
+                || (version == LOCATION_VERSION && file.to_string_lossy().contains("card"));
+            assert_eq!(p.card.is_some(), card, "{}", file.display());
             assert_eq!(
-                p.card.is_some(),
-                version >= CARD_VERSION,
+                !p.location.is_empty(),
+                version == LOCATION_VERSION,
                 "{}",
                 file.display()
             );
@@ -332,7 +361,7 @@ fn every_fixture_of_every_version_loads() {
             seen += 1;
         }
     }
-    assert!(seen >= 12, "the fixtures are missing");
+    assert!(seen >= 14, "the fixtures are missing");
 }
 
 /// Every golden is what a save writes: read and written again it is the same bytes, and
@@ -340,7 +369,7 @@ fn every_fixture_of_every_version_loads() {
 /// compatible field addition cannot fail on a file nobody may edit.
 #[test]
 fn every_golden_round_trips_byte_for_byte() {
-    let goldens = ["tests/golden/v3", "tests/golden/v4"].map(|g| {
+    let goldens = ["tests/golden/v3", "tests/golden/v4", "tests/golden/v5"].map(|g| {
         fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(g))
             .unwrap()
             .collect::<Vec<_>>()
@@ -500,6 +529,16 @@ const PINS: &[(&str, usize, &str)] = &[
         "v4/card.toml",
         572,
         "c15c8e5a32d02c7941c5c07908459af5df19f70a8e020b385f732e1f0635728d",
+    ),
+    (
+        "v5/location-card.toml",
+        494,
+        "323ae984ddf6af25cedc43fbd442e371f25bd5132babcbaa3d5c45c2674d46a6",
+    ),
+    (
+        "v5/location.toml",
+        320,
+        "1d5392ce96d394986de0180b160349eb676b2e150fd5546adee56d5e4c536423",
     ),
 ];
 

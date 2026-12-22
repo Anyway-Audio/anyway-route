@@ -9,6 +9,10 @@ listed at its end.
 
 ## Unreleased
 
+### Added
+
+- The patch file is version 5 for an engine with a location (`location`, where the engine is, levels split by "/"); one without a location is written as version 3 or 4 as before, and the first save as version 5 keeps the older bytes as `patch.toml.v3` or `.v4`. See docs/patch-file.md.
+
 ### Fixed
 
 - **Linux, on Debian 12's PipeWire 0.3.65 and WirePlumber 0.4.13** (found by a run there;
