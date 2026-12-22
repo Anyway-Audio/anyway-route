@@ -208,5 +208,5 @@ built 0321c63ef14c6c0c index.html
 built a286c3b856239139 index.html.gz
 built f206eab9aa2f7398 page.css
 built 75cd69a37400d24f page.css.gz
-built 8eb71f68b9b000c6 page.mjs
-built 6484ba3b0fa443bc page.mjs.gz
+built e8c365b7a3134ae2 page.mjs
+built b8cade85db25a623 page.mjs.gz

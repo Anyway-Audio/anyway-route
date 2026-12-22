@@ -3565,7 +3565,6 @@ function start() {
 
   function updateMatrix(columns, rowList) {
     for (const [b, { rk, ck }] of cells) {
-      const r = rows.get(rk);
       const c = cols.get(ck);
       const route = routeAt(rk, ck);
       const d = deviceOf(c);
@@ -3574,15 +3573,10 @@ function start() {
       const usable = d.ready && !d.pending;
       attr(b, "aria-disabled", usable ? null : "true");
       // The words are the core's (view::lock::crossing): v2's aria-label, and the cell's title.
-      const x = mode === null ? null : JSON.parse(view.core.crossing(mode, rk, ck) ?? "null");
+      const x = JSON.parse(view.core.crossing(mode, rk, ck) ?? "null");
       if (x) {
         attr(b, "aria-label", x.label);
         b.title = x.label;
-      } else {
-        const what = cellWords(r, c);
-        const state = route ? `on, ${route.words.toLowerCase()}${route.reason && route.kind !== "playing" ? ` (${route.reason})` : ""}` : "off";
-        attr(b, "aria-label", `${what}: ${state}`);
-        b.title = `${what}\n${route ? `${route.words}${route.reason ? ` · ${route.reason}` : ""}` : "—"}`;
       }
     }
     // Folded blocks: a dot where any route inside is on.
@@ -3616,13 +3610,6 @@ function start() {
     return view.receives.find((x) => x.key === c.device.key) ?? { ...c.device, reachable: false, ready: false };
   }
 
-  /** A cell in words: "Desk PC 1 → Studio Mac Speakers L". */
-  function cellWords(r, c) {
-    const from = `${r.group.name} ${r.ch.n}`;
-    const to = `${c.device.name} ${c.ch.label}`;
-    return `${from} → ${to}`;
-  }
-
   const tapOf = (target) => JSON.parse(view.core.tap(mode ?? "unlocked", JSON.stringify(target)));
 
   /**
@@ -3644,9 +3631,10 @@ function start() {
   function clickCell(b) {
     const r = rows.get(b.dataset.row);
     const c = cols.get(b.dataset.col);
-    if (!r || !c || mode === null) return;
+    const x = r && c ? JSON.parse(view.core.crossing(mode, r.key, c.key) ?? "null") : null;
+    if (!x) return;
     const d = deviceOf(c);
-    const what = cellWords(r, c);
+    const what = x.short;
     // What the core says the tap does (view::lock::tap): Unlocked, a plan on one engine, made
     // again when that engine's queue reaches it, from its endpoints as they are then, so that
     // two quick taps never plan from the same endpoints; Locked, the crossing's trace.
@@ -3656,8 +3644,7 @@ function start() {
     if (!d.reachable) return say(`${what}: ${d.name} is not reachable`);
     if (!d.ready) return say(`${what}: ${d.name} is being read; try again in a moment`);
     const on = routeAt(r.key, c.key) !== null;
-    const x = JSON.parse(view.core.crossing(mode, r.key, c.key) ?? "null");
-    act(x ? x.short : what, network.route(t.device, { name: r.ch.row.name, channel: r.ch.row.channel, output: c.ch.col.index }, !on));
+    act(what, network.route(t.device, { name: r.ch.row.name, channel: r.ch.row.channel, output: c.ch.col.index }, !on));
   }
 
   // The trace open now (a TraceFrom), and what opened it, which takes the focus back on Close.
@@ -4012,7 +3999,7 @@ function start() {
 
   /** The long press's callout, over its cell: the crossing's names, from the core. */
   function showCallout(b) {
-    const x = mode === null ? null : JSON.parse(view.core.crossing(mode, b.dataset.row, b.dataset.col) ?? "null");
+    const x = JSON.parse(view.core.crossing(mode, b.dataset.row, b.dataset.col) ?? "null");
     if (!x) return null;
     const wrap = ui.matrix.parentElement;
     const callout = el("div", "callout");
@@ -5341,7 +5328,7 @@ function start() {
       rows.push(treeRow("loc", [c]));
       for (const r of l.roots) {
         const g = el("span", "g");
-        if (r.branches.length || r.folded) g.append(chevron(`t:${r.key}`, r.deviceName, r.folded));
+        if (r.branches.length || r.folded) g.append(chevron(`t:${r.key}`, `${r.deviceName} · ${r.name}`, r.folded));
         else g.textContent = "▸";
         const name = openButton(`r:${r.key}`, r.from, ...(r.place ? [pre(`${r.place} / `)] : []), document.createTextNode(r.deviceName), pre(` · ${r.name} · ${r.count} ch`));
         const state = td(r.step.mark === "problem" ? "problem" : "", stateOf(r.step, r.square));
