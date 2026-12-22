@@ -63,6 +63,10 @@ listed at its end.
 - **`--card null`: the card keeps to the time after a stall and past 107 hours.** What it was
   more than 100 ms late for was skipped, but its clock was not moved on, so its receives stayed
   that much late; and its clock, counted in 64 bits, jumped back after 107 hours of playing.
+  After a stall it now plays what is due in blocks of 10 ms: one block of 100 ms made its
+  receives keep about 60 ms more delay for good.
+- **`--card null`: a card whose thread ended by a fault is opened again**, and the fault said;
+  the engine kept it, and played nothing on it.
 - **The watchdog's line names the part of the pass that hangs**, and for how long it has: "the
   engine's pass has not gone round for 30 s (it is at: checking the output device, for 30 s)". A
   short time there means a pass slow in many places, not stuck in one.

@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -124,6 +124,8 @@ impl Default for Clock {
 /// The parts of a pass, in order, so that a watchdog can say in which one it hangs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Part {
+    /// No pass is under way: none has begun, or the last one is done.
+    Between,
     Discovery,
     SendWorld,
     SendReports,
@@ -138,7 +140,8 @@ enum Part {
 }
 
 impl Part {
-    const ALL: [Part; 11] = [
+    const ALL: [Part; 12] = [
+        Part::Between,
         Part::Discovery,
         Part::SendWorld,
         Part::SendReports,
@@ -155,6 +158,7 @@ impl Part {
     /// As a line says it: what the pass is doing.
     fn name(self) -> &'static str {
         match self {
+            Part::Between => "between two passes",
             Part::Discovery => "discovery (reading what is announced)",
             Part::SendWorld => "the sends' input device, link and clock",
             Part::SendReports => "the sends' reports",
@@ -170,12 +174,21 @@ impl Part {
     }
 }
 
-/// The part of the pass the engine thread is in, and since when: two atomic numbers it writes at
-/// each part.
+/// The part of the pass the engine thread is in, and since when (the engine clock's `now_ms`):
+/// one atomic number, so that a reader never has one part with another's time.
 #[derive(Default)]
-struct Doing {
-    part: AtomicU8,
-    since_ms: AtomicU64,
+struct Doing(AtomicU64);
+
+impl Doing {
+    fn at(&self, part: Part, now_ms: u64) {
+        // The time in 56 bits of ms: two million years.
+        self.0.store(now_ms << 8 | part as u64, Ordering::Relaxed);
+    }
+
+    fn read(&self) -> (Part, u64) {
+        let n = self.0.load(Ordering::Relaxed);
+        (Part::ALL[(n & 0xff) as usize], n >> 8)
+    }
 }
 
 /// What a watchdog reads of the engine thread: when its pass last went round, the part of it the
@@ -201,8 +214,7 @@ impl Heartbeat {
     /// What the pass is doing, and for how many milliseconds it has been. A pass held for long
     /// in a part it has just begun is slow in many places, not stuck in one.
     pub fn doing(&self) -> (&'static str, u64) {
-        let part = Part::ALL[usize::from(self.doing.part.load(Ordering::Relaxed))];
-        let since = self.doing.since_ms.load(Ordering::Relaxed);
+        let (part, since) = self.doing.read();
         (part.name(), self.clock.now_ms().saturating_sub(since))
     }
 
@@ -624,8 +636,7 @@ impl Pass {
 
     /// The pass is at `part` from now.
     fn at(&self, part: Part) {
-        self.doing.since_ms.store(self.now_ms(), Ordering::Relaxed);
-        self.doing.part.store(part as u8, Ordering::Relaxed);
+        self.doing.at(part, self.now_ms());
     }
 
     /// An engine history line (subscription 0).
@@ -1334,6 +1345,7 @@ impl Pass {
         if waiting {
             (self.notify)();
         }
+        self.at(Part::Between);
     }
 
     /// Tells the core what the runner sees: each subscription's counts first, so that a gap
@@ -3028,6 +3040,20 @@ mod tests {
         let path = fake.path.clone();
         fake.pass.run(&stop, &AtomicU64::new(0));
         assert_eq!(path.world().calls, ["close 1 Withdraw"]);
+    }
+
+    #[test]
+    fn a_part_is_read_with_its_own_time_and_none_is_between_two_passes() {
+        let doing = Doing::default();
+        assert_eq!(doing.read(), (Part::Between, 0));
+        for (n, part) in Part::ALL.into_iter().enumerate() {
+            assert_eq!(part as usize, n, "ALL is in the order of the parts");
+            doing.at(part, 1_000 + n as u64);
+            assert_eq!(doing.read(), (part, 1_000 + n as u64));
+        }
+        let mut fake = Fake::new("between", own_clock(), Some(2));
+        fake.pass();
+        assert_eq!(fake.pass.doing.read().0, Part::Between, "the pass is done");
     }
 
     #[test]

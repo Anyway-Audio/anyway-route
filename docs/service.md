@@ -23,7 +23,7 @@ program does for that, and how to put it under each system's supervisor. The uni
   held. An interface with no address (a cable pulled) is not a change: the engine waits for the
   address to come back, as it always has. Given an address, the engine never changes it.
 - **Watches itself.** A watchdog thread looks once a second at the engine thread's heartbeat
-  (a number the engine pass writes each round, about 20 a second, and two at each of its eleven
+  (a number the engine pass writes each round, about 20 a second, and one at each of its eleven
   parts; nothing is allocated and no lock is taken for them) and at the main loop's (the loop
   that also serves AES70 and the page).
   When either has not gone round for `--watchdog` seconds (30 by default; 0 for none), or the
@@ -221,7 +221,7 @@ refuses each change with the reason, as before.
 ## Small devices
 
 What these features cost: the watchdog is one thread that wakes once a second and reads a few
-numbers; the engine pass writes about two dozen numbers a round; following an address lists the
+numbers; the engine pass writes about a dozen numbers a round; following an address lists the
 interfaces once every 2 s (one `getifaddrs`) on the main loop; the notify protocol is one datagram per
 state and one every half `WatchdogSec`. A save writes the patch file (a few KB) once and syncs
 it, gives the old file its second name (no bytes written), and syncs the folder: two syncs per
