@@ -31,11 +31,12 @@ fn alert(seq: u64, kind: u8, level: u8, id: u32, since: u64, text: &str) -> Aler
     }
 }
 
-/// view.test.mjs's peers: `{key, reachable, identity: {name}, alerts}`.
+/// view.test.mjs's peers: `{key, reachable, identity: {name}, alerts}`, engines.
 fn peer(key: &str, name: &str, alerts: Vec<AlertEntry>) -> Device {
     Device {
         id: key.into(),
         reachable: true,
+        engine: Some(true),
         name: name.into(),
         alerts,
         ..Device::default()
@@ -103,11 +104,13 @@ fn an_engines_alerts_about_its_patch_file_say_so_not_the_clock() {
         .iter()
         .map(|x| (x.level.as_str(), x.about.as_str()))
         .collect();
+    // Alike in level and time, by the engines' order: one name, then by key (k1 before k8), as
+    // the page's buildView gave the engines.
     assert_eq!(
         got,
         [
-            ("fail", "patch file"),
             ("fail", "clock"),
+            ("fail", "patch file"),
             ("warn", "patch file"),
             ("warn", "patch file"),
             ("warn", "patch file"),
@@ -307,5 +310,25 @@ fn an_alert_about_the_clock_opens_the_clocks_view_one_about_the_patch_file_the_a
         )
         .len(),
         1
+    );
+}
+
+#[test]
+fn alerts_alike_in_level_and_time_keep_the_engines_name_order() {
+    // Given in another order than their names: listed by name, as the page read the engines.
+    let zulu = peer(
+        "ws://192.0.2.12/",
+        "Zulu",
+        vec![alert(1, 3, 1, 2, 1000, "z")],
+    );
+    let alpha = peer(
+        "ws://192.0.2.11/",
+        "Alpha",
+        vec![alert(1, 3, 1, 2, 1000, "a")],
+    );
+    let list = alert_list(&[zulu, alpha]);
+    assert_eq!(
+        list.iter().map(|a| a.engine.as_str()).collect::<Vec<_>>(),
+        ["Alpha", "Zulu"]
     );
 }

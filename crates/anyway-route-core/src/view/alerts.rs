@@ -14,7 +14,7 @@ use serde::Serialize;
 
 use super::clocks::{alarms, ClockOptions, LeaderAlarm};
 use super::lock::{Target, ValueOf};
-use super::{alert_key, display_name, sort_with, Device};
+use super::{alert_key, display_name, engines, sort_with, Device};
 
 /// One alert of one engine. `level` is "fail", "warn" or "info".
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -168,9 +168,13 @@ fn alerts_of_device(d: &Device) -> Vec<AlertItem> {
         .collect()
 }
 
-/// The alerts of every reachable engine, fail first, then newest (page.mjs `alertList`).
+/// The alerts of every reachable engine, fail first, then newest, then in the engines' name
+/// order (page.mjs `alertList`, which read the engines by name).
 pub fn alert_list(devices: &[Device]) -> Vec<AlertItem> {
-    let mut out: Vec<AlertItem> = devices.iter().flat_map(alerts_of_device).collect();
+    let mut out: Vec<AlertItem> = engines(devices)
+        .into_iter()
+        .flat_map(alerts_of_device)
+        .collect();
     sort_with(&mut out, |a, b| {
         rank(&b.level)
             .cmp(&rank(&a.level))

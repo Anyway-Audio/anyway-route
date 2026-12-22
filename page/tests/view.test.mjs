@@ -783,11 +783,13 @@ test("the Leader is the grandmaster the engines follow; a clock that serves besi
   assert.equal(of("ws://laptop/").state, "Rival");
   // buildView names the followers in the engines' order: by name.
   assert.match(of("ws://laptop/").warning, /^A second master in domain 0: Pi A, Pi B follow 00-1D-C1-FF-FE-12-34-56 \(rank 1\), the grandmaster/);
-  assert.deepEqual(of("ws://pi1/"), { state: "Follower", offset: NONE, rank: NONE, warning: "", alarm: false });
+  assert.deepEqual(of("ws://pi1/"), { state: "Follower", offset: NONE, rank: NONE, warning: "", alarm: false, title: "" });
   // The Dante unit, which the engines follow, is the Leader, at rank 1 of 3 (trusted here: not
   // found by DNS-SD, it would be an unknown leader).
   const dante = v.clocks.find((c) => c.key === `clock:${DANTE.identity}`);
-  assert.deepEqual(dante.summary, { state: "Leader", offset: NONE, rank: "1/3", warning: "", alarm: false });
+  assert.deepEqual(dante.summary, { state: "Leader", offset: NONE, rank: "1/3", warning: "", alarm: false, title: "" });
+  // Its view's "Followed by" is the core's, in the engines' order.
+  assert.equal(v.followedBy.get(DANTE.identity), "Pi A, Pi B");
   // In the laptop's rows too.
   assert.ok(v.clocks.find((c) => c.key === "ws://laptop/").rows.some((x) => x.label === "Warning" && /second master/.test(x.value)));
 });

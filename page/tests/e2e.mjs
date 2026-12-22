@@ -1435,6 +1435,30 @@ async function signalTree(browser) {
   });
   ok(fromAlert, `an alert about a receive opens its trace: the Matrix tab, the trace on Engine TB's receive ("${alertText}", ${JSON.stringify(fromAlert)})`);
   await closeTrace();
+  // Locked, the same: a value opens what it comes from in either mode.
+  await browser.evaluate(`(() => { const b = document.getElementById('lock'); if (b.getAttribute('aria-pressed') !== 'true') b.click(); })()`);
+  await browser.evaluate(`location.hash = '#alerts'`);
+  await until(
+    "TB's alert, Locked",
+    () =>
+      browser.evaluate(`(() => {
+        if (!document.body.classList.contains('locked')) return null;
+        const li = [...document.querySelectorAll('#alerts li')].find((l) => (l.querySelector('.who')?.textContent ?? '').startsWith('Engine TB · '));
+        const a = li && li.querySelector('a.ctx');
+        if (!a) return null;
+        a.click();
+        return true;
+      })()`),
+    30000,
+  );
+  const lockedAlert = await until("the trace the alert opens, Locked", async () => {
+    const t = await traceText();
+    const matrix = await browser.evaluate(`!document.getElementById('view-matrix').hidden`);
+    return matrix && t && t.what === "Tree desk 1 → Engine TB Out 1" ? t : null;
+  });
+  ok(lockedAlert, `Locked, the alert's text opens its trace too (${JSON.stringify(lockedAlert)})`);
+  await closeTrace();
+  await browser.evaluate(`document.getElementById('lock').click()`);
   await browser.evaluate(`location.hash = '#tree'`);
   // From here: Engine TB, what feeds it and what it feeds.
   await browser.evaluate(`(() => { const c = [...document.querySelectorAll('#view-tree input[type=checkbox]')][1]; c.click(); })()`);

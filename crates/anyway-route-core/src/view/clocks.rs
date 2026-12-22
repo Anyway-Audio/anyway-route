@@ -506,7 +506,8 @@ fn rival<'a>(c: &ClockEntry, r: &'a ClockRanking) -> Option<&'a Leader> {
 
 /// A clock in one row (page.mjs `clockSummary`): its state in one word (Leader, Rival,
 /// Follower, Locking, Free-run, Idle) or a dash, its offset, its rank "n/total" in its domain,
-/// and its warnings; `alarm` when a leader alarm stands on it (said in a row under it).
+/// and its warnings; `alarm` when a leader alarm stands on it (said in a row under it);
+/// `title`, what its state means when the word alone does not say (Idle).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ClockSummary {
     pub state: String,
@@ -514,6 +515,7 @@ pub struct ClockSummary {
     pub rank: String,
     pub warning: String,
     pub alarm: bool,
+    pub title: String,
 }
 
 /// Engine `d`'s clock in one row (page.mjs `clockSummary`). Leader is the domain's
@@ -527,6 +529,7 @@ pub fn clock_summary(d: &Device, r: &ClockRanking) -> ClockSummary {
             rank: NONE.into(),
             warning: String::new(),
             alarm: false,
+            title: String::new(),
         };
     };
     let c = &dc.clock;
@@ -560,6 +563,11 @@ pub fn clock_summary(d: &Device, r: &ClockRanking) -> ClockSummary {
         rank: rank.map_or(NONE.into(), |n| format!("{n}/{}", r.total_of(c.domain))),
         warning: warnings.join(" "),
         alarm: false,
+        title: if state == "Idle" {
+            format!("Idle: {CLOCK_IDLE}")
+        } else {
+            String::new()
+        },
     }
 }
 
@@ -953,6 +961,7 @@ pub fn other_clock_item(
             rank: format!("{}/{}", o.rank, o.total),
             warning: warning.join(" "),
             alarm: alarm.is_some(),
+            title: String::new(),
         },
         rows,
     }
@@ -967,6 +976,42 @@ pub struct ClocksTab {
     pub items: Vec<ClockItem>,
     pub leaders_now: Vec<String>,
     pub seen: Vec<(String, u64)>,
+    /// Each clock an engine follows, by identity, and the engines that follow it, in words (a
+    /// clock view's "Followed by").
+    pub followed_by: Vec<(String, String)>,
+}
+
+/// The engines that follow each clock (page.mjs `clockView`'s "Followed by"), by the rule the
+/// leaders are found by (an engine reached that follows and knows its leader's identity, named
+/// as shown): each identity followed, in the order first followed, with its followers in its
+/// domain (the domain it is ranked in, else its first follower's), joined by ", ".
+pub fn followed_by(engines: &[&Device], r: &ClockRanking) -> Vec<(String, String)> {
+    let mut out: Vec<(String, u8, Vec<String>)> = Vec::new();
+    for p in engines {
+        let Some(c) = running(p).map(|c| &c.clock) else {
+            continue;
+        };
+        if c.role != role::FOLLOWING || c.known & known::LEADER_IDENTITY == 0 {
+            continue;
+        }
+        let id = &c.leader_identity;
+        let domain = match out.iter().find(|x| &x.0 == id) {
+            Some(x) => x.1,
+            None => r
+                .ranked
+                .iter()
+                .find(|x| &x.identity == id)
+                .map_or(c.domain, |x| x.domain),
+        };
+        if c.domain != domain {
+            continue;
+        }
+        match out.iter_mut().find(|x| &x.0 == id) {
+            Some(x) => x.2.push(p.shown_name()),
+            None => out.push((id.clone(), domain, vec![p.shown_name()])),
+        }
+    }
+    out.into_iter().map(|x| (x.0, x.2.join(", "))).collect()
 }
 
 /// The Clocks tab of `devices`, with what the controller keeps (`o`).
@@ -992,6 +1037,7 @@ pub fn clocks_tab(devices: &[Device], o: &ClockOptions) -> ClocksTab {
         items,
         leaders_now: r.leaders.iter().map(|l| l.1.identity.clone()).collect(),
         seen: a.seen,
+        followed_by: followed_by(&engines(devices), &r),
     }
 }
 

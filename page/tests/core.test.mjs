@@ -114,7 +114,7 @@ test("the core gives the device page's clock and history and the Clocks tab from
   assert.deepEqual(d.history, [{ seq: 4, time: 9000, about: "engine", text: "engine started", who: "the device" }]);
   const [c] = JSON.parse(v.clocks("{}")).items;
   assert.deepEqual([c.key, c.name, c.settable, c.role], [p.key, "Stagebox A", true, "backup"]);
-  assert.deepEqual(c.summary, { state: "Leader", offset: "—", rank: "1/1", warning: "", alarm: false });
+  assert.deepEqual(c.summary, { state: "Leader", offset: "—", rank: "1/1", warning: "", alarm: false, title: "" });
   assert.equal(c.rows.find((r) => r.label === "Role").value, "pinned backup");
   // A member it does not have, from the Peer's Set: not reported.
   const old = new glue.RouteView(JSON.stringify([peerSnapshot({ ...p, unsupported: new Set(["clock"]) })]), "{}");

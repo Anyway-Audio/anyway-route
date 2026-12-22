@@ -13,7 +13,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  CLOCK_IDLE,
   NONE,
   NO_AID,
   ROUTE_MODEL,
@@ -227,7 +226,8 @@ test("a clock that runs no PTP says it idles, not a dash and not unknown", () =>
     ["Idle", "Idle"],
   );
   const by = Object.fromEntries(v.clocks[0].rows.map((r) => [r.label, r.value]));
-  assert.equal(by.Clock, `idle: ${CLOCK_IDLE}, domain 0`);
+  assert.equal(by.Clock, "idle: no PTP clock runs until a stream is received or sent, or the clock is pinned, domain 0");
+  assert.equal(v.clocks[0].summary.title, "Idle: no PTP clock runs until a stream is received or sent, or the clock is pinned");
   // The clock's own six rows (the rank and health rows follow them).
   assert.ok(!v.clocks[0].rows.slice(0, 6).some((r) => /unknown/.test(r.value)), "no unknown");
   // Not read, or not reached: still a dash, never "Idle".

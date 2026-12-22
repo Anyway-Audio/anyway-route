@@ -1056,7 +1056,7 @@ fn the_clocks_tab_and_a_device_pages_clock_and_history_from_json() {
     );
     assert_eq!(
         c[1]["summary"],
-        json!({"state": "Leader", "offset": "—", "rank": "1/1", "warning": "", "alarm": false})
+        json!({"state": "Leader", "offset": "—", "rank": "1/1", "warning": "", "alarm": false, "title": ""})
     );
     assert_eq!(c[1]["role"], "primary");
     assert_eq!(

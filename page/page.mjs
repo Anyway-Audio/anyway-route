@@ -646,9 +646,6 @@ export function formatHeard(ms) {
   return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
-/** Why an engine's clock idles (GetClock's role 0: no PTP clock runs), in words. */
-export const CLOCK_IDLE = "no PTP clock runs until a stream is received or sent, or the clock is pinned";
-
 /**
  * The clock roles an engine keeps, as the priority1 SetClockSettings takes
  * and GetClock's settings give: pinned primary 1, pinned backup 2, and
@@ -899,7 +896,7 @@ export function shown(value) {
  *   unknown).
  * - `clocks`: the core's Clocks tab (view::clocks): each engine's clock in one row (`summary`)
  *   and its rows of detail, then each clock an engine follows that is no engine's;
- *   `leadersNow`, the leaders "Trust leaders" trusts;
+ *   `leadersNow`, the leaders "Trust leaders" trusts; `followedBy`, identity → who follows it;
  * - `alerts`: the core's (view::alerts), the leader alarms first, each with what it `opens`;
  * - `events` (those after `eventCutoffs`, see clearEvents), `others` (AES70 devices
  *   found that are not Anyway devices).
@@ -975,13 +972,18 @@ export function buildView(
   // The Clocks tab and the alerts are the core's (view::clocks, view::alerts): the leader alarms
   // settle by when each was first seen, which the page keeps across draws (`alarmsSeen`).
   const clockOptions = JSON.stringify({ known: [...knownLeaders], seen: [...alarmsSeen], now, settleMs });
-  const tab = JSON.parse(routeView.clocks(clockOptions));
-  alarmsSeen.clear();
-  for (const [id, t] of tab.seen) alarmsSeen.set(id, t);
+  const answer = JSON.parse(routeView.clocks(clockOptions));
+  // An answer of {error} (a bad input) keeps what the page kept and draws no clocks.
+  const tab = Array.isArray(answer.items) ? answer : { items: [], leadersNow: [], seen: null, followedBy: [] };
+  if (tab.seen) {
+    alarmsSeen.clear();
+    for (const [id, t] of tab.seen) alarmsSeen.set(id, t);
+  }
   const others = list
     .filter((p) => p.isAnyway === false)
     .map((p) => ({ key: p.key, name: (p.identity && (p.identity.name || p.identity.model)) || p.key }));
-  const alerts = JSON.parse(routeView.alerts(clockOptions));
+  const listed = JSON.parse(routeView.alerts(clockOptions));
+  const alerts = Array.isArray(listed) ? listed : [];
   const events = eventList(engines, EVENTS_SHOWN, eventCutoffs);
   return {
     sends,
@@ -993,6 +995,7 @@ export function buildView(
     core: routeView,
     clocks: tab.items,
     leadersNow: tab.leadersNow,
+    followedBy: new Map(tab.followedBy),
     others,
     alerts,
     events,
@@ -4086,7 +4089,7 @@ function start() {
       } else role.textContent = NONE;
       const s = c.summary;
       const state = el("td", "state", s.state);
-      if (s.state === "Idle") state.title = `Idle: ${CLOCK_IDLE}`;
+      if (s.title) state.title = s.title;
       if (s.warning) {
         const w = el("span", "warn", " !");
         w.title = s.warning;
@@ -4750,15 +4753,11 @@ function start() {
 
   function clockView(v, identity) {
     const c = v.clocks.find((x) => x.key === `clock:${identity}`);
-    const follow = network
-      .snapshots()
-      .filter((p) => p.isAnyway && p.reachable && p.clock && p.clock.role === 2 && p.clock.leader.identity === identity)
-      .map((p) => (p.identity && p.identity.name) || p.key);
     return [
       block(
         "Clock",
         el("p", "quiet", "Read only · not an Anyway engine"),
-        facts([{ label: "Identity", value: identity }, ...(c ? c.rows : []), { label: "Followed by", value: follow.join(", ") || NONE }]),
+        facts([{ label: "Identity", value: identity }, ...(c ? c.rows : []), { label: "Followed by", value: v.followedBy.get(identity) || NONE }]),
       ),
     ];
   }

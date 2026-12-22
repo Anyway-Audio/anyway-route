@@ -291,6 +291,7 @@ fn the_leader_is_the_grandmaster_the_engines_follow_a_clock_that_serves_beside_i
             rank: NONE.into(),
             warning: String::new(),
             alarm: false,
+            title: String::new(),
         }
     );
     // The Dante unit, which the engines follow, is the Leader, at rank 1 of 3 (its item is the
@@ -355,6 +356,7 @@ fn the_leader_is_the_grandmaster_the_engines_follow_a_clock_that_serves_beside_i
             rank: "1/1".into(),
             warning: String::new(),
             alarm: false,
+            title: String::new(),
         }
     );
     // Two that serve and none followed: the better ranked leads, the other is a Rival.
@@ -579,6 +581,7 @@ fn a_clock_in_one_row_its_state_in_a_word_its_offset_its_rank_in_its_domain() {
         rank: rank.into(),
         warning: warning.into(),
         alarm: false,
+        title: String::new(),
     };
     assert_eq!(
         clock_summary(&p, &r),
@@ -715,6 +718,9 @@ fn a_clock_that_runs_no_ptp_says_it_idles_not_a_dash_and_not_unknown() {
             rank: NONE.into(),
             warning: String::new(),
             alarm: false,
+            title:
+                "Idle: no PTP clock runs until a stream is received or sent, or the clock is pinned"
+                    .into(),
         }
     );
     let rows = clock_rows(Some(&idle.clock), true, true);
@@ -1182,5 +1188,52 @@ fn the_other_clocks_are_after_the_engines_each_leader_or_rival_with_how_to_set_i
     assert_eq!(
         labelled(&rival.rows, "Warning"),
         [rival.summary.warning.as_str()]
+    );
+}
+
+#[test]
+fn a_clock_is_followed_by_the_engines_that_follow_it_in_its_domain_even_unranked() {
+    // B and A follow the Dante unit in domain 0 (listed by name); C follows it in domain 110;
+    // D follows a clock whose quality it has not said (not ranked); E's leader identity is not
+    // known (no follower).
+    let a = clocked(
+        "ws://a/",
+        "A",
+        clock_of("02-00-00-FF-FE-00-00-01", None, 250, Some(DANTE), 0),
+    );
+    let mut b = clocked(
+        "ws://b/",
+        "",
+        clock_of("02-00-00-FF-FE-00-00-02", None, 250, Some(DANTE), 0),
+    );
+    b.found_name = "Bench B".into();
+    let c = clocked(
+        "ws://c/",
+        "C",
+        clock_of("02-00-00-FF-FE-00-00-03", None, 250, Some(DANTE), 110),
+    );
+    let mut d = clocked(
+        "ws://d/",
+        "D",
+        clock_of("02-00-00-FF-FE-00-00-04", None, 250, Some(STRANGER), 0),
+    );
+    if let Some(x) = d.clock.as_mut() {
+        x.clock.known &= !known::LEADER_QUALITY;
+    }
+    let mut e = clocked(
+        "ws://e/",
+        "E",
+        clock_of("02-00-00-FF-FE-00-00-05", None, 250, Some(STRANGER), 0),
+    );
+    if let Some(x) = e.clock.as_mut() {
+        x.clock.known &= !known::LEADER_IDENTITY;
+    }
+    let tab = clocks_tab(&[d, c, b, a, e], &ClockOptions::default());
+    assert_eq!(
+        tab.followed_by,
+        [
+            (DANTE.0.to_string(), "A, Bench B".to_string()),
+            (STRANGER.0.to_string(), "D".to_string()),
+        ]
     );
 }
