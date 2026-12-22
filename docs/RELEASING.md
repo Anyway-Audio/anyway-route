@@ -222,8 +222,8 @@ released before that, since every later job needs that one. A run by hand on `ma
 same way; a pull request or a run by hand on another branch does not run that job (its
 unsigned twin, `mac-unsigned`, packs the Mac files instead), signs nothing and does not wait.
 The apt and pacman repositories each wait for an approval of their own before they sign the
-release's packages: three approvals a release, each of which can be given in GitHub's phone
-app.
+release's packages: three approvals a release, each of which can be given from a phone
+(github.com in the phone's browser).
 
 **Attestations.** The `release` job attests the files it uploads, and nothing else can: a file
 added to a release by hand has no attestation, so `scripts/install.sh` (with `gh`) and the apt

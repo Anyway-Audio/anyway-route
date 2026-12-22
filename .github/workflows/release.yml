@@ -417,6 +417,13 @@ jobs:
   # One of the two is always skipped, so every job after them says for itself when it runs
   # (`!cancelled() && !failure()`: none before it failed), since a job is otherwise skipped
   # when any job before it was.
+  #
+  # These two `if`s are the signing gate: whatever else they come to say, mac-unsigned's must
+  # stay the exact opposite of mac-sign's, so that one of them always runs and never both. A
+  # change that keeps some runs from signing (a draft's pin of Anyway Stream, say: then
+  # mac-sign's `if` also needs `needs.version.outputs.draft == 'false'`, and mac-unsigned's is
+  # the negation of the whole of it) is made to both, here, and nowhere else: not as a
+  # condition on the steps, and never by giving the environment a name that is an expression.
   mac-sign:
     name: macOS signing and package
     needs: [version, build]
@@ -978,9 +985,16 @@ jobs:
       - name: Write and check SHA256SUMS
         env:
           VERSION: ${{ needs.version.outputs.version }}
+          # A tag's release has the signed, notarized macOS package (the job "mac-sign" made
+          # it), but in a fork that says it has no Developer ID (the job "mac-sign").
+          TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+          UNSIGNED_ALLOWED: ${{ vars.MACOS_UNSIGNED_RELEASE }}
         run: |
           set -euo pipefail
           cd out
+          if [ "$TAG" = true ] && [ "$UNSIGNED_ALLOWED" != true ]; then
+            [ -f "anyway-route-$VERSION-aarch64-apple-darwin.pkg" ] || { echo "::error::missing anyway-route-$VERSION-aarch64-apple-darwin.pkg: a release has the signed macOS package"; exit 1; }
+          fi
           for t in x86_64-unknown-linux-gnu.tar.gz aarch64-unknown-linux-gnu.tar.gz \
                    x86_64-unknown-linux-gnu-pipewire.tar.gz aarch64-unknown-linux-gnu-pipewire.tar.gz \
                    aarch64-apple-darwin.tar.gz x86_64-pc-windows-msvc.zip x86_64-pc-windows-msvc.msi \
@@ -1455,7 +1469,7 @@ jobs:
     needs: [version, mac-sign, checksums, install-script, install-script-windows, msi, pkg, apt, rpm-test, card-test, aur, pacman-test, musl-test]
     # On a tag push only, and only when every one of those jobs passed: the Mac files are then
     # the job "mac-sign"'s, never the unsigned twin's.
-    if: ${{ !cancelled() && !failure() && !contains(needs.*.result, 'skipped') && github.event_name == 'push' && github.ref_type == 'tag' }}
+    if: ${{ !cancelled() && !failure() && needs.mac-sign.result == 'success' && !contains(needs.*.result, 'skipped') && github.event_name == 'push' && github.ref_type == 'tag' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write # create the release and upload its files

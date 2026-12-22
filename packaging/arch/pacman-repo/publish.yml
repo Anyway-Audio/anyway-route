@@ -121,8 +121,12 @@ jobs:
     needs: build
     if: needs.build.outputs.publish == 'true'
     runs-on: ubuntu-latest
-    # repo-add and vercmp are pacman's.
-    container: archlinux:latest
+    # repo-add and vercmp are pacman's. By digest (the multi-architecture index, the one
+    # anyway-route's release workflow builds the packages in): the image that holds the key
+    # does not change by itself. Moved by a pull request, with anyway-route's. Not pinned:
+    # git, gh and gnupg, which the first step takes from Arch's mirrors (pacman checks their
+    # signatures), with the image's packages brought up to date.
+    container: archlinux:latest@sha256:ff915a70e9b20e35d4bd0b596df4d5955ad252c3df03b9fcc8f71890ea5ae334
     environment: signing
     permissions:
       contents: read # the checkout, and reading anyway-route's attestations
