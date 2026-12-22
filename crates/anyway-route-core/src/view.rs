@@ -29,6 +29,7 @@ use anyway_control_face::wire::{
 };
 
 pub mod listen;
+pub mod location;
 pub mod status;
 pub mod streams;
 
@@ -204,6 +205,9 @@ pub struct Device {
     pub name: String,
     /// The name an engine found it by (DNS-SD), for one not read yet.
     pub found_name: String,
+    /// Its DeviceRole (OcaDeviceManager property 3.6) as read: where it is
+    /// ([`location::Location`]). `None`: not read, refused or not served.
+    pub role: Option<String>,
     pub info: Option<DeviceInfoEntry>,
     pub ports: Option<Vec<OcaPort>>,
     pub endpoints: Option<Vec<OcaMediaStreamEndpoint>>,
