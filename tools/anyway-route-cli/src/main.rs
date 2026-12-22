@@ -261,7 +261,7 @@ struct Run {
     #[arg(long)]
     pinned: bool,
     /// The AES70 port (OCP.1 over TCP; 49152 to 65535)
-    #[arg(long, default_value_t = 65000)]
+    #[arg(long, default_value_t = DEFAULT_PORT)]
     port: u16,
     /// Serve the routing page, and AES70 over WebSocket, on this port of the --interface
     /// address (to the local network only) [default: 8080; taken, the engine goes on without
@@ -550,6 +550,8 @@ fn lock_admit(admit: &Mutex<Admit>) -> std::sync::MutexGuard<'_, Admit> {
 
 /// The port the routing page is served on when `--web` does not say.
 const DEFAULT_WEB_PORT: u16 = 8080;
+/// The AES70 port `run` listens on when not told otherwise.
+const DEFAULT_PORT: u16 = 65000;
 
 /// Where the engine keeps its state, and what it may write there.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -907,6 +909,18 @@ fn send_name() -> String {
     computer_name(name.as_deref(), kind)
 }
 
+/// The name of the default send of an engine named `given` (`--name`) with its AES70 server on
+/// `port`: that name, else the computer's. Two engines on one computer (a second is on a port of
+/// its own) must not send under one name, or a subscription to one of them could take the
+/// other's: with no name given, a port other than the default is in the send's name.
+fn default_send_name(given: Option<&str>, computer: &str, port: u16) -> String {
+    match given.map(str::trim).filter(|n| !n.is_empty()) {
+        Some(name) => name.to_string(),
+        None if port == DEFAULT_PORT => computer.to_string(),
+        None => format!("{computer} ({port})"),
+    }
+}
+
 /// The system's host name, as the system's own multicast DNS responder (Avahi, mDNSResponder,
 /// Windows) answers for it in `.local`: on Linux the kernel's host name, on macOS its local
 /// host name (`scutil --get LocalHostName`), on Windows its own DNS host name
@@ -1135,7 +1149,7 @@ fn open_core(
         inputs: input
             .as_ref()
             .map_or(Vec::new(), |i| input_names(i.channels)),
-        send_name: send_name(),
+        send_name: default_send_name(run.name.as_deref(), &send_name(), run.port),
     };
     Ok(Arc::new(Mutex::new(Core::open_with(
         store,
@@ -3608,6 +3622,16 @@ mod tests {
             run_of(&["run", "--interface", "192.0.2.10", "--ptp-domain", "9"]).domain,
             9
         );
+    }
+
+    #[test]
+    fn two_engines_on_one_computer_do_not_share_a_default_send_name() {
+        let first = default_send_name(None, "desk", DEFAULT_PORT);
+        let second = default_send_name(None, "desk", 65_010);
+        assert_eq!(first, "desk");
+        assert_eq!(second, "desk (65010)");
+        assert_eq!(default_send_name(Some("Stage"), "desk", 65_010), "Stage");
+        assert_eq!(default_send_name(Some(" "), "desk", DEFAULT_PORT), "desk");
     }
 
     #[test]

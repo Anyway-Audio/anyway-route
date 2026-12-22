@@ -32,6 +32,10 @@ listed at its end.
   may have an engine that holds the name; one could lose it while the other gave it up, and
   then nobody answered for up to 5 minutes. A lost claim is now tried again after 10 s, then
   20 s, 40 s and so on up to 5 minutes.
+- **Two engines on one computer no longer make their default sends under one name**, so a
+  subscription to one cannot take the other's. **Changed**: a new patch's default send takes the
+  engine's name when `--name` gives one, and with another `--port` than 65000 and no
+  `--name`, `<computer> (<port>)`. A patch made before keeps its send's name.
 ### Changed: how the routing page is delivered (F40, docs/design/page-delivery.md)
 
 - **The page's first load is smaller, and the rest comes when it is needed.** The page's

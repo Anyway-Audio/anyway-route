@@ -335,7 +335,9 @@ programs on the machine play to the card; a `--card null` card's silence), never
 device's input such as a laptop's microphone, which would put the room on the network unasked.
 An engine with no virtual card gets no default send; nothing is sent until a person makes one.
 One send is made for a store that has never had one, at the first moment all three are known:
-the virtual card, its inputs and the computer's name (the send's `name`). That is when the store
+the virtual card, its inputs and the computer's name (the send's `name`; the engine's own,
+when `--name` gives one; with an AES70 port other than 65000 and no `--name`, the port follows
+in brackets, so that two engines on one computer do not send under one name). That is when the store
 is made, if the program gives them then; otherwise when a later start gives the card (or its
 inputs). A store made without a card stays undecided, so a card given at a later start makes it
 then. It takes `sources = [1, 2]` (`[1]` if the card has one input) and `enabled = true`. If the store already holds a send
