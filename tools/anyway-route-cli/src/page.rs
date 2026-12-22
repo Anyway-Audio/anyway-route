@@ -6,7 +6,7 @@
 //! listener serves a fixed table; there is no file system behind it). Without `--page`, the
 //! page built into the program ([`EMBEDDED`], gzipped only). Beside either, what the engine
 //! serves ([`VERSION_PATH`]); and for an engine that serves no page but names where it is
-//! (`--page-at`), the one small page that goes there ([`pointer`]).
+//! (`--page-at`), the one small page that goes there ([`pointer()`]).
 
 use std::path::Path;
 
@@ -689,27 +689,27 @@ version = "9.0.0"
             ))
         );
         assert_eq!(
-            page_at("http://studio.local:8080/?engine=192.0.2.30:8080&x=1"),
+            page_at("http://engine-b.example:8080/?engine=192.0.2.30:8080&x=1"),
             Ok((
-                "http://studio.local:8080/?engine=192.0.2.30:8080&x=1".to_string(),
-                "http://studio.local:8080".to_string()
+                "http://engine-b.example:8080/?engine=192.0.2.30:8080&x=1".to_string(),
+                "http://engine-b.example:8080".to_string()
             ))
         );
         assert_eq!(
-            page_at("http://studio.local?engine=a").unwrap().0,
-            "http://studio.local/?engine=a"
+            page_at("http://engine-b.example?engine=a").unwrap().0,
+            "http://engine-b.example/?engine=a"
         );
         for bad in [
             "",
-            "studio.local:8080",
-            "https://studio.local/",
+            "engine-b.example:8080",
+            "https://engine-b.example/",
             "ws://192.0.2.20:8080/",
             "http://",
-            "http://bad name.local/",
-            "http://studio.local/\"><script>",
-            "http://studio.local/a b",
-            "http://studio.local/<",
-            "http://studio.local/'",
+            "http://bad name.example/",
+            "http://engine-b.example/\"><script>",
+            "http://engine-b.example/a b",
+            "http://engine-b.example/<",
+            "http://engine-b.example/'",
         ] {
             assert!(page_at(bad).is_err(), "{bad:?}");
         }

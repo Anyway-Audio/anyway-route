@@ -167,14 +167,17 @@ async function startEngine(label, extra = [], web = null, { sound = true } = {})
   child.stdout.on("data", (d) => (log += d));
   child.stderr.on("data", (d) => (log += d));
   const e = { label, port, web, child, ws: `ws://127.0.0.1:${web}/`, log: () => log };
-  await until(`engine ${label} serving`, () => log.includes(`web: http://127.0.0.1:${web}/`), 20000);
+  // With the page, or (--no-page) with its WebSocket alone.
+  await until(`engine ${label} serving`, () => log.includes(`web: http://127.0.0.1:${web}/`) || log.includes(`ws://127.0.0.1:${web}/ (no routing page here)`), 20000);
   return e;
 }
 
 // --- a checker: the page's own Peer over its own WebSocket
 
 const glue = await import(pathToFileURL(join(PAGE, "anyway_control_web.js")).href);
-await glue.default({ module_or_path: readFileSync(join(PAGE, "anyway_control_web_bg.wasm")) });
+// Both parts of the module at once (the page under test loads the second on demand).
+const firstPart = await glue.default({ module_or_path: readFileSync(join(PAGE, "anyway_control_web_bg.wasm")) });
+new WebAssembly.Instance(new WebAssembly.Module(readFileSync(join(PAGE, "anyway_control_web_rest.wasm"))), { first: firstPart });
 useCore(glue);
 
 async function checker(engine) {
@@ -566,7 +569,10 @@ async function main() {
   const metrics = await freePort();
   const A = await startEngine("A", ["--page", PAGE, "--metrics", String(metrics)], aWeb);
   const B = await startEngine("B", allow);
-  const C = await startEngine("C", allow);
+  // C serves no page (--no-page): its WebSocket alone, opened by A's page as any engine's is.
+  const C = await startEngine("C", [...allow, "--no-page"]);
+  const bare = await fetch(`http://127.0.0.1:${C.web}/`).then((r) => r.status);
+  ok(bare === 404 && C.log().includes("page: none (--no-page)"), `an engine started with --no-page serves no file (GET / is ${bare}) and says so`);
   const ca = await checker(A);
   const cb = await checker(B);
   const cc = await checker(C);

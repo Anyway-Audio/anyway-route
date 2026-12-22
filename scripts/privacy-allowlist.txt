@@ -66,14 +66,14 @@ match studio-a.local tools/anyway-route-cli/src/nmos/tests.rs 1 -- an invented h
 match a.b-mdns.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match a.b.local tools/anyway-route-cli/src/dnssd.rs 1 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
 match amp.local tools/anyway-route-cli/src/dnssd.rs 2 -- an invented host name, or anyway-dns's pattern for one, in docs and tests
-match anyway.local CHANGELOG.md 5 -- the name an elected engine answers to (the product's own name, no machine's)
+match anyway.local CHANGELOG.md 6 -- the name an elected engine answers to (the product's own name, no machine's)
 match anyway.local docs/getting-started/*.md 5 -- the name an elected engine answers to (the product's own name, no machine's)
 match anyway.local scripts/install.* 2 -- the name an elected engine answers to (the product's own name, no machine's)
 match s.local scripts/install.sh 1 -- printf '%s.local': the machine's own name, read at run time
 match studio-pi.local docs/getting-started/*.md 4 -- an invented Raspberry Pi in the user's guide (no machine's)
 match my-laptop.local docs/getting-started/linux.md 1 -- an invented laptop in the user's guide (no machine's)
 match my-mac.local docs/getting-started/macos.md 1 -- an invented Mac in the user's guide (no machine's)
-match anyway.local docs/routing-page.md 7 -- the name an elected engine answers to (the product's own name, no machine's)
+match anyway.local docs/routing-page.md 8 -- the name an elected engine answers to (the product's own name, no machine's)
 match anyway.local crates/anyway-route-core/src/control/mod.rs 1 -- the name an elected engine answers to (the product's own name, no machine's)
 match anyway.local crates/anyway-route-mobile/src/search.rs 4 -- the name an elected engine answers to (the product's own name, no machine's)
 match anyway.local crates/anyway-route-mobile/src/lib.rs 1 -- the name an elected engine answers to (the product's own name, no machine's)
@@ -102,7 +102,7 @@ match 169.254.2.20 tools/anyway-route-cli/src/dnssd.rs 1 -- an invented link-loc
 match 169.254.2.21 tools/anyway-route-cli/src/dnssd.rs 1 -- an invented link-local address (no machine's): the origins test needs local addresses, since public, documentation and loopback ones are refused
 match 169.254.2.23 tools/anyway-route-cli/src/dnssd.rs 1 -- an invented link-local address (no machine's): the origins test needs local addresses, since public, documentation and loopback ones are refused
 match 169.254.2.24 tools/anyway-route-cli/src/dnssd.rs 1 -- an invented link-local address (no machine's): the origins test needs local addresses, since public, documentation and loopback ones are refused
-match 169.254.2.20 tools/anyway-route-cli/src/main.rs 1 -- an invented link-local address (no machine's): an --allow-page origin of the local network, said without a warning
+match 169.254.2.20 tools/anyway-route-cli/src/main.rs 7 -- an invented link-local address (no machine's): an --allow-page or --page-at origin of the local network, said without a warning
 match 192.168.1.1 tools/anyway-route-cli/src/main.rs 1 -- a router's address, invented, for the test that a page no engine announced is refused
 
 # The metrics listener's tests (tools/anyway-route-cli/src/metrics.rs).

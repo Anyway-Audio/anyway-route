@@ -10,6 +10,16 @@ homepage = "https://anyway.audio"
 readme = "README.md"
 keywords = ["aes67", "aes70", "audio", "routing", "patch"]
 categories = ["multimedia::audio", "command-line-utilities"]
+# The plain copies of the built page are the tests' (the program has the gzipped ones built
+# in, and index.html): not in the package.
+exclude = [
+    "page/anyway_control_web.js",
+    "page/anyway_control_web_bg.wasm",
+    "page/anyway_control_web_rest.wasm",
+    "page/favicon.svg",
+    "page/page.css",
+    "page/page.mjs",
+]
 
 [features]
 default = ["page"]

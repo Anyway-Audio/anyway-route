@@ -614,6 +614,12 @@ impl Run {
         }
     }
 
+    /// The engine serves the routing page (its capability bit PAGE_HOST): the web listener is
+    /// on and the page is here.
+    fn serves_page(&self) -> bool {
+        self.web_port().is_some() && self.page_where() == Page::Here
+    }
+
     /// The origins let in beside those DNS-SD finds: each `--allow-page`, and the page's own
     /// when another machine serves it (`--page-at`).
     fn allowed_pages(&self) -> Vec<String> {
@@ -2418,7 +2424,7 @@ fn session(
     // The device ID, beside the patch file (written only when the store may write there).
     let dir = path.parent().unwrap_or(std::path::Path::new("."));
     let (aid, id_line) = anyway_route::core::ident::device_id(dir, mode == Mode::Normal);
-    let page_host = if run.web_port().is_some() {
+    let page_host = if run.serves_page() {
         1 << control::face::numbers::caps::PAGE_HOST
     } else {
         0
@@ -3897,7 +3903,7 @@ mod tests {
             .build()
             .unwrap();
         let patience = Duration::from_secs(20);
-        let host = "http://10.0.0.20:8080";
+        let host = "http://169.254.2.20:8080";
         for (extra, status, url) in [
             (&["--no-page"][..], "HTTP/1.1 404", String::new()),
             (&["--page-at", host], "HTTP/1.1 200", format!("{host}/")),
@@ -4440,6 +4446,9 @@ mod tests {
 
         let none = run(&["--no-page"]);
         assert_eq!(none.page_where(), Page::None);
+        assert!(!none.serves_page(), "not announced as a page host");
+        assert_eq!(run(&[]).serves_page(), cfg!(feature = "page"));
+        assert!(!run(&["--no-web"]).serves_page());
         assert_eq!(
             none.web_port(),
             Some(DEFAULT_WEB_PORT),
@@ -4457,14 +4466,18 @@ mod tests {
 
         let at = run(&[
             "--page-at",
-            "http://10.0.0.20:8080",
+            "http://169.254.2.20:8080",
             "--allow-page",
-            "http://10.0.0.30:8080",
+            "http://192.0.2.30:8080",
         ]);
-        assert_eq!(at.page_where(), Page::At("http://10.0.0.20:8080/".into()));
+        assert_eq!(
+            at.page_where(),
+            Page::At("http://169.254.2.20:8080/".into())
+        );
+        assert!(!at.serves_page());
         assert_eq!(
             at.allowed_pages(),
-            ["http://10.0.0.30:8080", "http://10.0.0.20:8080"],
+            ["http://192.0.2.30:8080", "http://169.254.2.20:8080"],
             "the page's origin is let in, after the ones given"
         );
         // No pairing code is added to a page that is not here.
@@ -4475,10 +4488,10 @@ mod tests {
         assert_eq!(files[0].path, "/index.html");
         assert!(std::str::from_utf8(files[0].bytes)
             .unwrap()
-            .contains("href=\"http://10.0.0.20:8080/\""));
+            .contains("href=\"http://169.254.2.20:8080/\""));
         assert_eq!(
             lines,
-            ["page: served by another machine, at http://10.0.0.20:8080/ (--page-at): this engine serves only AES70 over WebSocket on its web port, and lets that page in"]
+            ["page: served by another machine, at http://169.254.2.20:8080/ (--page-at): this engine serves only AES70 over WebSocket on its web port, and lets that page in"]
         );
         let (_, lines) = run(&["--page-at", "http://203.0.113.9/"])
             .page(&OriginList::new(), None)
