@@ -42,10 +42,57 @@ listed at its end.
   scrolls both ways, a tap on the nearest crosspoint and a long press that says the crossing
   first.
 
+- **The PTP guards over AES70** (AnywayEngine class version 3, Anyway Control 0.1.0-beta.7;
+  docs/aes70.md, "The PTP guards"). **The trusted-leader list**, off by default:
+  SetTrustedLeaders (Administer) gives the grandmasters the engine's clocks may follow, by
+  clock identity; it is saved in `ptp-guards.toml` beside the patch file, given to every clock
+  the engine runs without restarting it, and read at the next start. New alert 22, **leader
+  refused** (warn), names a grandmaster heard that the list refuses. A pinned engine refuses
+  the edit (Locked). A `ptp-guards.toml` that does not read leaves the list on and empty
+  (only the engine's own clock may lead) until it is set again or the file removed.
+  **A held step** (`--ptp-max-step`) is read with GetHeldStep and accepted with
+  AcceptHeldStep (Administer), which until now needed a restart of the engine.
+- The AES70 control network object (OcaControlNetwork, object 4099, Anyway Control
+  0.1.0-beta.7) says the AES70 port, the interface the engine serves on (its address, prefix,
+  and on Linux its hardware address, link and speed) and the DNS-SD name announced.
+- The start-time firewall line also reads ufw (whether IGMP is let in, where its rules can be
+  read) and, run as root, a bare nftables ruleset.
+
 ### Removed
 
 - The routing page's phone picker list (each engine's receive channels as a list of
   pickers): a phone draws the matrix.
+
+### Changed
+
+- **A phone's pairing code lists only addresses the phone takes.** The code lists the engine's
+  private, shared (100.64.0.0/10) and IPv6 unique-local addresses, and its public IPv4 or
+  global IPv6 addresses only when it has no other; the phone takes a public address only on a
+  subnet it is on itself (Wi-Fi or wired, never cellular). Before, a network numbered with
+  public addresses got "the code gives no address to connect to", and elsewhere global IPv6
+  addresses only made the code larger.
+- **The phone mirrors a device an engine found only at a local address written out** (never a
+  name, which it would have resolved through DNS; never an address off its own networks), at
+  most 64 of them, and drops one a minute after no engine lists it, unless it answers.
+- A patch file over 8 MiB is not read (it is left alone, and said).
+
+### Fixed
+
+- **A second copy of the engine started on the same patch file no longer changes it.** It took
+  the store's lock only once its engine started, after it had saved what its options change
+  (`--card`), so the running engine read another card, with its sends switched off, at its
+  next start. The lock is now taken before the file is read.
+- **ufw: the lines the packages, the installer and the READMEs print now let IGMP in**
+  (`sudo ufw allow in proto igmp from any to 224.0.0.0/4`). With the ports alone, a stream
+  stopped about 70 s after it was joined on a switch with IGMP snooping. If you opened the
+  ports from the earlier lines, run that one line too.
+- `device-id`, `labels.toml` and the phone's kept files are synced to the disk with their
+  folder, as the patch file is: a loss of power just after a first start no longer brings
+  back an engine with a new device ID.
+- Engines of one name are ordered by their addresses in the order of names (the core's
+  `view::engines`), as the routing page orders them.
+- `scripts/page.sh --check` compares each `.gz` copy of the page by what it unpacks to, so a
+  page embedded on a Mac and checked on Linux (another gzip) no longer fails.
 
 ## 0.1.0-beta.3 (2026-12-22)
 

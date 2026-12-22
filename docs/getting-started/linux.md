@@ -153,8 +153,8 @@ sudo dnf install ./anyway-route-desktop-<version>-x86_64-unknown-linux-gnu.rpm
 More: [the RPM packages](../packaging/rpm.md).
 
 **Arch Linux** (x86-64, arm64): Anyway Audio's signed pacman repository,
-`sudo pacman -Syu anyway-route-desktop` once it is added: [arch.md](arch.md) (**not open yet**:
-from the first release with the packages, [packaging/pacman.md](../packaging/pacman.md)). The AUR package
+`sudo pacman -Syu anyway-route-desktop` once it is added: [arch.md](arch.md) (open since
+0.1.0-beta.3; how it is made: [packaging/pacman.md](../packaging/pacman.md)). The AUR package
 `anyway-route-bin` is kept for when the AUR is back
 ([PUBLISHING.md](../../packaging/aur/PUBLISHING.md); not published).
 
@@ -170,5 +170,5 @@ curl -fsSL https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scri
 Alpine has no systemd, so it is not started as a service: the line prints how to start it
 (`anyway-route run --card null`). More: [the musl program](../packaging/musl.md).
 
-**Debian, Ubuntu, Raspberry Pi OS:** the signed apt repository, [Or with apt](#or-with-apt)
+**Debian, Ubuntu, Raspberry Pi OS:** the signed apt repository, [Or with dnf or apt](#or-with-dnf-or-apt)
 above (more: [docs/packaging/apt.md](../packaging/apt.md)).

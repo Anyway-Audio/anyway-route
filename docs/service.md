@@ -53,7 +53,11 @@ program does for that, and how to put it under each system's supervisor. The uni
   as an alert on the page. One edited by hand with its checksum line left in is read as it is,
   with a warning.
 - **Keeps its state where it is told.** `--state-dir DIR` holds the patch file, its previous
-  copy and its lock; `--log-dir DIR` the history log.
+  copy and its lock, and the small files beside it (`device-id`, `labels.toml`,
+  `ptp-guards.toml`; [patch-file.md](patch-file.md), "Beside it"); `--log-dir DIR` the history log.
+  The lock is taken before anything there is read: a second copy started on the same folder
+  stops at once ("another Anyway Route engine is already running on the patch file ..."),
+  having read, probed and written nothing.
   `--read-only` and `--pinned` write nothing beside the patch file (see below).
 - **Lets in the pages it is told of.** The hosts of the `--allow-page` origins are accepted on
   the device core's WebSocket listener (65001, `--ws-port`) on any port, beside the local
