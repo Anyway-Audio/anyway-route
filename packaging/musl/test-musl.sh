@@ -18,7 +18,7 @@ for p in alsa-lib gcompat libc6-compat; do
 done
 
 out=$(ANYWAY_ROUTE_RELEASES_URL="file://$releases" \
-  sh scripts/install.sh --version "$version" --prefix /tmp/prefix --no-sudo 2>&1) || { echo "$out"; fail "install.sh failed"; }
+  sh scripts/install.sh --version "$version" --prefix /tmp/prefix --no-sudo --no-attestation 2>&1) || { echo "$out"; fail "install.sh failed"; }
 echo "$out"
 echo "$out" | grep -q -- "-unknown-linux-musl" || fail "install.sh did not pick the musl program"
 echo "$out" | grep -q -- "--card null" || fail "install.sh did not choose --card null"

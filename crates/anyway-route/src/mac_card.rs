@@ -802,6 +802,26 @@ mod tests {
         assert_eq!(card.open_sink(0).err(), Some(NO_OUTPUTS.to_string()));
     }
 
+    /// The real card, not a fake: Anyway.driver installed and loaded by coreaudiod. Taken,
+    /// sized to the patch's counts, both sides opened, and running after a second with no
+    /// trouble said. CI's macOS job installs the driver it builds and runs this
+    /// (`-- --ignored the_installed_anyway_card`); on a Mac with the package installed, stop
+    /// the engine first: one process owns the card.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "needs Anyway.driver installed and loaded by coreaudiod, and no engine running"]
+    fn the_installed_anyway_card_is_taken_sized_and_opened_on_both_sides() {
+        let (mut sink, mut source) = openers(count(4), count(2));
+        let sink = sink().unwrap_or_else(|e| panic!("the card's inputs side: {e}"));
+        assert_eq!(sink.channels(), 4);
+        assert_eq!(sink.rate(), RATE);
+        let source = source().unwrap_or_else(|e| panic!("the card's outputs side: {e}"));
+        assert_eq!(source.channels(), 2);
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(sink.failed(), None, "the card's thread");
+        assert_eq!(source.failed(), None);
+    }
+
     #[test]
     fn a_missing_card_says_it_is_not_installed() {
         let card = Card::with_host(count(2), count(2), || Err::<FakeHost, _>(OwnError::Missing));

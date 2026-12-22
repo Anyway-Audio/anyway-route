@@ -172,7 +172,41 @@ pub fn loopback() -> Option<Ipv4Addr> {
              set the new one (the old is read for one release)"
         );
     }
+    // The first test of a process to ask takes the turn, for all of the process's tests.
+    static TURN: OnceLock<Option<std::fs::File>> = OnceLock::new();
+    TURN.get_or_init(|| take_turn(&turn_path()));
     decide(WORKS.get_or_init(probe), required)
+}
+
+/// The file whose lock says whose turn it is to test on this machine's loopback; one for each
+/// network namespace on Linux, whose loopbacks do not hear each other.
+fn turn_path() -> std::path::PathBuf {
+    let namespace = std::fs::read_link("/proc/self/ns/net")
+        .map(|l| {
+            l.to_string_lossy()
+                .replace(|c: char| !c.is_ascii_digit(), "")
+        })
+        .unwrap_or_default();
+    std::env::temp_dir().join(format!("anyway-route-loopback-tests{namespace}.lock"))
+}
+
+/// Waits until no other process holds the turn, and holds it until the file is dropped (the
+/// system lets it go when the process ends, however it ends). The tests' streams have fixed
+/// names, groups and ports, so two copies of them running at once on one loopback hear each
+/// other's senders, and fail. None where the file cannot be made or locked: the tests run
+/// without a turn, as they did.
+fn take_turn(path: &std::path::Path) -> Option<std::fs::File> {
+    let file = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .ok()?;
+    if file.try_lock().is_err() {
+        eprintln!("waiting: another process tests on this machine's loopback");
+        file.lock().ok()?;
+    }
+    Some(file)
 }
 
 fn decide(probed: &Result<(), String>, required: bool) -> Option<Ipv4Addr> {
@@ -213,6 +247,39 @@ fn probe() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{require_multicast, REQUIRE_MULTICAST, REQUIRE_MULTICAST_LEGACY};
+
+    #[test]
+    fn one_process_at_a_time_tests_on_the_loopback() {
+        let path = std::env::temp_dir().join(format!("anyway-route-turn-{}", std::process::id()));
+        let first = take_turn(&path).expect("nobody holds it");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let p = path.clone();
+        // Another opening of the file is as another process: its lock is its own.
+        let second = std::thread::spawn(move || {
+            let turn = take_turn(&p);
+            tx.send(()).unwrap();
+            turn
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "both have the turn"
+        );
+        drop(first);
+        rx.recv_timeout(Duration::from_secs(60))
+            .expect("the turn was not passed on");
+        assert!(second.join().unwrap().is_some());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Whether this machine's loopback carries multicast, asked by itself: CI's macOS job
+    /// runs it (`-- --ignored`) after giving the runner a route for multicast out of
+    /// loopback, and runs the tests that need multicast only if it passes
+    /// (scripts/ci-skips.sh).
+    #[test]
+    #[ignore = "a question for CI, not a test of the program"]
+    fn multicast_sent_out_of_loopback_is_heard_there() {
+        super::probe().unwrap();
+    }
 
     #[test]
     fn the_cores_sap_directory_bounds_are_anyway_streams() {

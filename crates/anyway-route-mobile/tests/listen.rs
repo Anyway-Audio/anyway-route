@@ -326,11 +326,18 @@ struct Card {
     out: Vec<f32>,
     /// Where in `out` the card skipped, and how many blocks.
     skips: Vec<(usize, u64)>,
+    /// The most blocks it renders late ([`MOST_BEHIND`], unless a test needs a card on time).
+    most_behind: u64,
 }
 
 /// The most blocks a card renders late: 500 ms, well within a feed's ring (a Windows runner holds
 /// a test off 100 to 160 ms often, and those are played, late, as they were).
 const MOST_BEHIND: u64 = 50;
+/// The same for a test of one feed taking over from another. The engine lets the old feed go
+/// once the new one has played its delay and 40 ms more, by when it sounds on a card that is on
+/// time; on one that renders L ms late it sounds L ms later, and the ear is silent until then. A
+/// real card's block is never for a time already past.
+const ON_TIME: u64 = 2;
 /// The most blocks a card renders in one go.
 const AT_ONCE: u64 = 4;
 
@@ -344,6 +351,7 @@ impl Card {
             blocks: 0,
             out: Vec::new(),
             skips: Vec::new(),
+            most_behind: MOST_BEHIND,
         }
     }
 
@@ -353,7 +361,7 @@ impl Card {
             std::thread::sleep(Duration::from_millis(2));
             return;
         }
-        if due - self.blocks > MOST_BEHIND {
+        if due - self.blocks > self.most_behind {
             let missed = due - self.blocks - 1;
             eprintln!(
                 "the card was held off {} ms: it skips {missed} blocks",
@@ -1296,7 +1304,10 @@ fn a_stall_on_one_stream_raises_both_ears() {
     heard_at(&mut card, [LEVEL_DB, LEVEL_DB - 10.0]);
     let start = |k: &str| of(&listener, k).unwrap().delay_ms;
     let (sa, sb) = (start(&p.ka), start(&p.kb));
-    p.b.pause(Duration::from_millis(300));
+    // A stall the delay in force does not cover, whatever it is: a machine that held a sender
+    // off before now has raised it already (once to 322 ms, which 300 ms does not raise again).
+    let stall_ms = sa.max(sb).ceil() as u64 + 34;
+    p.b.pause(Duration::from_millis(stall_ms));
     render_for(&mut card, Duration::from_millis(500));
     card.until("both playing again", || all_playing(&listener, 2));
     render_for(&mut card, Duration::from_secs(2));
@@ -1304,8 +1315,8 @@ fn a_stall_on_one_stream_raises_both_ears() {
         of(&listener, &p.ka).unwrap().delay_ms,
         of(&listener, &p.kb).unwrap().delay_ms,
     );
-    eprintln!("a 300 ms stall on R: delay L {sa:.3} -> {da:.3} ms, R {sb:.3} -> {db:.3} ms");
-    // One packet held 300 ms (the sender then skips to the present): the receive's lateness
+    eprintln!("a {stall_ms} ms stall on R: delay L {sa:.3} -> {da:.3} ms, R {sb:.3} -> {db:.3} ms");
+    // One packet held that long (the sender then skips to the present): the receive's lateness
     // rises by less than the hold. Both ears rise, from the phone's allowance, and end equal.
     assert!(sa >= 250.0 && sb >= 250.0, "delays at the start {sa} {sb}");
     assert!(da > sa + 30.0 && db > sb + 30.0, "delays {da} {db}");
@@ -1666,6 +1677,7 @@ fn a_map_change_leaves_no_gap_in_the_ear_it_keeps() {
     let (ka, kc) = (key_of(&a.stream), key_of(&c.stream));
     listener.set(&ka, &a.stream, both(1)).unwrap();
     let mut card = Card::new(&sink);
+    card.most_behind = ON_TIME;
     card.until("playing", || all_playing(&listener, 1));
     heard_at(&mut card, [LEVEL_DB, LEVEL_DB]);
 

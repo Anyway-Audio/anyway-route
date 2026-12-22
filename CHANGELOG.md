@@ -9,6 +9,59 @@ listed at its end.
 
 ## Unreleased
 
+### Fixed: a press could make another route than the one aimed at
+
+- **A press on the matrix acts only on the crossing aimed at.** When another controller
+  added or removed a send, or an engine was still being read, the page drew its matrix anew
+  and rows moved under a pointer already aimed: the press then made another route, or
+  switched a playing one off, and said "done". In every release since 0.1.0-alpha.2. Now a
+  crossing whose row or column moved less than 800 ms before the press takes none, and the
+  page says "The matrix moved as you pressed. Nothing changed; press again."; a crossing is
+  fixed when the pointer goes down and acted on when it comes up, only if the pointer is
+  still on it (mouse, finger and pen alike); and the matrix is scrolled, where it can be, so
+  that the crossing under the pointer stays where it is. The page's other controls (an
+  alert's link, a switch on the device page, a clock's role) are held back the same way when
+  another control was at that point a moment before.
+- **Changed**: the status line says what a press did, not "done": "on", "off", or "on,
+  replaced Booth mic 1" when the output played another channel. The made route's row and
+  column are outlined for a moment.
+
+### Changed: how the routing page is delivered (F40, docs/design/page-delivery.md)
+
+- **The page's first load is smaller, and the rest comes when it is needed.** The page's
+  WebAssembly module is in two parts: the first load (324,203 bytes gzipped, was 346,569),
+  and the device page, the trace and the Location field's editing (27,568 bytes), fetched the
+  first time one of them is opened, or 3 s after the page loads. A view that waits for it says "Loading"; a load that
+  fails is said and tried again.
+- **Changed**: the program has the page's files built in gzipped only (450,026 bytes, was
+  1,808,415 with the plain copies). Every browser takes gzip. A client that does not (curl
+  without `--compressed`) is answered 406 for every file but `index.html`, which is still
+  served plain as well.
+- **The page says when it is out of date.** Each build of the page has an ID, in the page
+  and in both parts of its module. The engine serves `/version.json` (its version and the ID
+  of its page). The page reads it when it loads and when the engine that served it comes
+  back; if the engine serves another page than the one open (it was updated under an open
+  tab, or while the page loaded), the page says so above its tabs, with a Reload button.
+  Nothing reloads by itself. The module's second part is linked only to the first part of its
+  own build: one from another build is refused ("This page's files are from two versions of
+  the engine. Reload the page.") and not tried again.
+
+### Added
+
+- **`--no-page`**: the engine serves no routing page and keeps its web port for AES70 over
+  WebSocket, for the pages other engines serve. For a small device: a bigger machine's page
+  shows and routes it. It does not stand for `anyway.local`.
+- **`--page-at <url>`**: as `--no-page`, and the engine names where its page is: its own
+  address answers with a link there, that page may open its WebSocket (for this run, as
+  `--allow-page`), and the address is what it says as its page (WebURL). The engine's own
+  address is refused at start.
+- **A program with no page in it**: `cargo build -p anyway-route-cli --no-default-features`
+  (the new feature `page`, on by default). It runs as with `--no-page` unless `--page <dir>`
+  gives it one.
+- Building the page needs Binaryen 133 as well (`scripts/binaryen.sh` fetches it, SHA-256
+  checked). `scripts/page.sh --check` holds the first load to 350,000 bytes gzipped, as
+  before, and both parts together to 400,000.
+
 ### Changed: the routing page draws the approved screens, from the shared core
 
 - The routing page's matrix, clicks, channel states, grouping, folds, trace, tree, location
@@ -42,10 +95,135 @@ listed at its end.
   scrolls both ways, a tap on the nearest crosspoint and a long press that says the crossing
   first.
 
+- **The PTP guards over AES70** (AnywayEngine class version 3, Anyway Control 0.1.0-beta.7;
+  docs/aes70.md, "The PTP guards"). **The trusted-leader list**, off by default:
+  SetTrustedLeaders (Administer) gives the grandmasters the engine's clocks may follow, by
+  clock identity; it is saved in `ptp-guards.toml` beside the patch file, given to every clock
+  the engine runs without restarting it, and read at the next start. New alert 22, **leader
+  refused** (warn), names a grandmaster heard that the list refuses. A pinned engine refuses
+  the edit (Locked). A `ptp-guards.toml` that does not read leaves the list on and empty
+  (only the engine's own clock may lead) until it is set again or the file removed; a key
+  this version does not know (a later version's file, after a downgrade) is read past and
+  said, and the list stays as the file gives it.
+  **A held step** (`--ptp-max-step`) is read with GetHeldStep and accepted with
+  AcceptHeldStep (Administer), which until now needed a restart of the engine; a pinned
+  engine refuses the accept (Locked), and still needs the restart.
+- The AES70 control network object (OcaControlNetwork, object 4099, Anyway Control
+  0.1.0-beta.7) says the AES70 port, the interface the engine serves on (its address, prefix,
+  and on Linux its hardware address, link and speed) and the DNS-SD name announced.
+- The start-time firewall line also reads ufw (whether IGMP is let in, where its rules can be
+  read) and, run as root, a bare nftables ruleset.
+
+- Fuzz targets for what the engine and the phone read from the network and from files beside
+  the patch: the request heads of the metrics and NMOS listeners, the SDP an NMOS controller
+  gives, `ptp-guards.toml`, and the pairing code with the rule for what a phone may connect
+  to (`fuzz/README.md`); CI runs each for 30 s on a pull request and for 10 minutes a night.
+- The phone's core says how many found devices it does not follow when the engines found
+  more than 64 (`devices_note`, worded by `view::found_not_shown_line`): they were dropped
+  without a word.
+- CI on macOS runs the tests that send and hear streams on loopback where the runner's
+  loopback carries multicast (it is given a route for it), and installs the Anyway Card's
+  driver and opens the card with the engine's own code. The tests left out by name on macOS
+  and Windows are one list with a reason each (`.github/test-skips.txt`).
+
+- **DisableNotifications is refused** (OcaSubscriptionManager 3.3: PermissionDenied, to every
+  session). Any program on the network could silence an engine for every page and phone
+  with that one command. A declared departure (docs/aes70.md, "A departure:
+  DisableNotifications is refused").
+
 ### Removed
 
 - The routing page's phone picker list (each engine's receive channels as a list of
   pickers): a phone draws the matrix.
+
+### Added: a download can be checked against who built it
+
+- Every file of a release, and its `SHA256SUMS`, now has a build attestation (GitHub artifact
+  attestations): a signed statement that this repository's release workflow built that file,
+  for that version's tag. `gh attestation verify` checks it; `docs/verifying-downloads.md` says
+  how, and what is still trusted. Releases up to 0.1.0-beta.3 have none.
+- `scripts/install.sh` checks it where the GitHub CLI (`gh`) is installed and signed in (and
+  that the version's tag is on `main`), and then installs nothing that does not pass. Without
+  `gh` it says the check was not made and goes on with `SHA256SUMS`, as before. New:
+  `--require-attestation`, `--no-attestation`, `ANYWAY_ROUTE_ATTESTATION`.
+- For the releases up to 0.1.0-beta.3, `scripts/install.sh` now installs only the archives
+  that were in them on 2026-12-22 (it holds their SHA-256): a mirror
+  (`ANYWAY_ROUTE_RELEASES_URL`) with other files for those versions needs `--no-attestation`.
+- A release whose macOS signing secrets are missing now fails instead of going out with
+  unsigned Mac files. A fork with no Developer ID sets the repository variable
+  `MACOS_UNSIGNED_RELEASE` to `true`.
+- The apt and pacman repositories sign a package only when its attestation passes (the packages
+  already released are pinned by SHA-256), and a person approves each signing.
+
+### Changed
+
+- **A phone's pairing code lists only addresses the phone takes.** The code lists the engine's
+  private, shared (100.64.0.0/10) and IPv6 unique-local addresses, and its public IPv4 or
+  global IPv6 addresses only when it has no other; the phone takes a public address only on a
+  subnet it is on itself (Wi-Fi or wired, never cellular). Before, a network numbered with
+  public addresses got "the code gives no address to connect to", and elsewhere global IPv6
+  addresses only made the code larger.
+- **The phone mirrors a device an engine found only at an address written out on one of the
+  phone's own subnets** (never a name, which it would have resolved through DNS; never
+  another subnet's address, a router's or a VPN host's, whatever its range; a link-local
+  IPv6 address only with no zone or its own interface's), at most 64 of them, and drops one a minute after no engine lists it, unless it answers.
+- A patch file over 8 MiB is not read (it is left alone, and said).
+
+### Fixed
+
+- **A second copy of the engine started on the same patch file no longer changes it.** It took
+  the store's lock only once its engine started, after it had saved what its options change
+  (`--card`), so the running engine read another card, with its sends switched off, at its
+  next start. The lock is now taken before the file is read, and before a patch file kept
+  under the program's old name is brought forward; the program holds it from start to end,
+  so the store is no longer free between one engine and the next when its interface's
+  address changes. When the lock cannot be taken for another reason than another engine
+  holding it, the old patch file is left where it is and a start line says so; the copy is
+  not tried again in that run, even when the engine takes the lock later, so the engine
+  starts with an empty patch and the old file can be copied by hand.
+- **A request line with a line break or another control character in it is refused (400)**
+  by the NMOS and metrics listeners, and so is a header line with a control character
+  other than a tab (NUL, ESC, a bare CR or LF); the Origin and Access-Control-Request-Headers
+  values, which the NMOS listener writes back in its answer, take no control character at
+  all. The request's target could carry a bare CR or LF. Found by the new fuzz target.
+- ufw's rules cannot be read by an engine that is not root, so the line "its rules cannot be
+  read from here" was said at every start: it is now said once for a store (kept in
+  `firewall-noted` beside the patch file), and again only if it changes.
+- macOS: the engine and `start-agent.sh` say it when both the package's launchd agent and
+  Homebrew's service are set to run (the second engine stopped and was started again every
+  few seconds, in silence).
+- **ufw: the lines the packages, the installer and the READMEs print now let IGMP in**
+  (`sudo ufw allow in proto igmp from any to 224.0.0.0/4`). With the ports alone, a stream
+  stopped about 70 s after it was joined on a switch with IGMP snooping. If you opened the
+  ports from the earlier lines, run that one line too.
+- `device-id`, `labels.toml` and the phone's kept files are synced to the disk with their
+  folder, as the patch file is: a loss of power just after a first start no longer brings
+  back an engine with a new device ID.
+- Engines of one name are ordered by their addresses in the order of names (the core's
+  `view::engines`), as the routing page orders them.
+- `scripts/page.sh --check` compares each `.gz` copy of the page by what it unpacks to, so a
+  page embedded on a Mac and checked on Linux (another gzip) no longer fails.
+- **`--card null`: the engine is no longer held up, and ended by its watchdog, by its own
+  card.** The null card (no sound hardware: what `scripts/install.sh` picks where there is no
+  PipeWire, a Raspberry Pi OS Lite among them) played its outputs under a lock the engine's pass
+  also takes. When the card could not play as fast as real time, the pass got the lock seldom or
+  never: after 30 s the watchdog ended the engine ("the engine's pass has not gone round for
+  30 s", status 70), and its sends and receives with it. The pass now reaches the card without
+  waiting for it, as with the PipeWire and Mac cards. Seen whole in debug builds (three engines
+  on a busy desktop). A release build does the same work with about a twentieth of the
+  processor, so there it takes many streams or a small or busy machine: held to 12 % of a
+  desktop core with 8 streams of 8 channels, one wait of the pass was 20 s before and under 1 ms
+  now. In every release since 0.1.0-alpha.3.
+- **`--card null`: the card keeps to the time after a stall and past 107 hours.** What it was
+  more than 100 ms late for was skipped, but its clock was not moved on, so its receives stayed
+  that much late; and its clock, counted in 64 bits, jumped back after 107 hours of playing.
+  After a stall it now plays what is due in blocks of 10 ms: one block of 100 ms made its
+  receives keep about 60 ms more delay for good.
+- **`--card null`: a card whose thread ended by a fault is opened again**, and the fault said;
+  the engine kept it, and played nothing on it.
+- **The watchdog's line names the part of the pass that hangs**, and for how long it has: "the
+  engine's pass has not gone round for 30 s (it is at: checking the output device, for 30 s)". A
+  short time there means a pass slow in many places, not stuck in one.
 
 ## 0.1.0-beta.3 (2026-12-22)
 

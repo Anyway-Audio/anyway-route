@@ -1747,9 +1747,198 @@ export function refusalText(error) {
 /** The WebAssembly module's exports, once loaded (useCore). */
 let core = null;
 
-/** Takes the loaded module (its glue) as the routing core the page's functions call. */
-export function useCore(glue) {
+/**
+ * The module's exports that are not in the first load (scripts/page.sh, REST_EXPORTS: the device
+ * page, the trace, the Location field's editing): their code is in
+ * anyway_control_web_rest.wasm, fetched when one of those screens is first opened or
+ * `REST_AFTER_MS` after the first load, whichever is first, and calling one before that traps.
+ * So each use of one asks `needRest` first.
+ */
+export const REST_EXPORTS = Object.freeze(["routeview_devicePage", "routeview_traceView", "routeview_trace", "locationParse", "locationQuestion", "locationSuggest"]);
+
+/**
+ * The rest is fetched this long after the first load at the latest, asked for or not: the page
+ * goes on routing the other engines when the engine that served it goes away, and must then
+ * have every screen with it.
+ */
+export const REST_AFTER_MS = 3000;
+
+/** A load of the rest that failed is tried again no sooner than this (each draw asks). */
+export const REST_RETRY_MS = 5000;
+
+/** The longest the page waits between its own tries (preloadRest: twice as long each time). */
+export const REST_RETRY_MAX_MS = 60000;
+
+/** A fetch of the rest that has not ended by then has failed. */
+export const REST_FETCH_MS = 20000;
+
+/**
+ * The ID of the build this file is of: 16 hex digits that scripts/page.sh works out from the
+ * page's sources and its module before the split, and writes here, in index.html
+ * (`<meta name="anyway-page">`), in the names the module's first part exports to the second
+ * (`__rest_<id>_…`), in the name the second imports them under (`first-<id>`) and at the end
+ * of the glue. So the parts of two builds do not link, the page knows its glue and its module
+ * as its own before either runs (glueFault, pairFault), and it compares
+ * itself, not what it was first told, with what the engine serves (/version.json). Empty in
+ * the source (page/page.mjs, which node's tests load): nothing is checked then.
+ */
+export const PAGE_ID = "d47e7ca732818574";
+
+/** What the page says when its files are not of one build. Nothing is tried again. */
+export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
+
+/**
+ * Why the module's parts are not this page's, or "" when they are: `firstExports`, the names
+ * the first part exports; `restImports`, what the second part imports
+ * (`WebAssembly.Module.imports`; none while it is not fetched yet). The parts share one memory,
+ * so the second is never instantiated against a first of another build.
+ */
+export function pairFault(pageId, firstExports, restImports = []) {
+  if (pageId === "") return "";
+  const prefix = `__rest_${pageId}_`;
+  if (!firstExports.some((n) => n.startsWith(prefix))) return "the module's first part is of another build than the page";
+  if (restImports.some((i) => i.module !== `first-${pageId}` || (i.name.startsWith("__rest_") && !i.name.startsWith(prefix)))) return "the module's second part is of another build than the first";
+  return "";
+}
+
+/**
+ * Why the module's glue (anyway_control_web.js, which scripts/page.sh ends with the build's ID)
+ * is not this page's, or "" when it is. Asked before the module is fetched: glue and module of
+ * two builds would pass each other values laid out otherwise.
+ */
+export function glueFault(pageId, glue) {
+  return pageId !== "" && glue.PAGE_ID !== pageId ? "the module's glue is of another build than the page" : "";
+}
+
+/**
+ * `run(signal)`'s answer, or an error when it has not ended within `ms`: its signal is aborted
+ * then (a fetch given it ends, and the reading of its body). An AbortController and a timer,
+ * not AbortSignal.timeout, which Safari 15 does not have.
+ */
+export async function inTime(ms, run) {
+  const stop = new AbortController();
+  let late = false;
+  const timer = setTimeout(() => {
+    late = true;
+    stop.abort();
+  }, ms);
+  try {
+    return await run(stop.signal);
+  } catch (e) {
+    if (late) throw new Error(`no answer in ${Math.round(ms / 1000)} s`);
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The error a loader of the rest throws when the parts are of two builds (pairFault). */
+export function stalePage(why = "") {
+  const e = new Error(why || PARTS_NOTE);
+  e.name = "StalePage";
+  return e;
+}
+
+const rest = { state: "ready", error: "", load: null, now: () => Date.now(), retryAt: 0, waiting: [] };
+
+/**
+ * Takes the loaded module (its glue) as the routing core the page's functions call. `loadRest`
+ * (async) instantiates the module's second part against the first's exports; without one the
+ * module is whole (node's tests instantiate both at once). `now` is the clock, for the tests.
+ */
+export function useCore(glue, loadRest = null, now = () => Date.now()) {
   core = glue;
+  rest.state = loadRest ? "idle" : "ready";
+  rest.error = "";
+  rest.load = loadRest;
+  rest.now = now;
+  rest.retryAt = 0;
+  rest.waiting = [];
+}
+
+/**
+ * The second part's state (`idle`, `loading`, `ready`, `failed`, or `stale`: of another build
+ * than the first, which no retry mends) and, failed or stale, why.
+ */
+export function restState() {
+  return { state: rest.state, error: rest.error };
+}
+
+/**
+ * Whether the module's second part is loaded. When it is not, its load is started (once; again
+ * after one that failed, `REST_RETRY_MS` later) and `then` is called when that load ends, loaded
+ * or not: the caller draws again and asks again. A second part of another build (`stale`) is
+ * never asked for again: the page is to be reloaded.
+ */
+export function needRest(then = null) {
+  if (rest.state === "ready") return true;
+  if (rest.state === "stale") return false;
+  if (rest.state === "failed" && rest.now() < rest.retryAt) return false;
+  if (then) rest.waiting.push(then);
+  if (rest.state === "loading") return false;
+  rest.state = "loading";
+  const load = rest.load;
+  const ended = (error, stale = false) => {
+    // A core set anew (useCore) while this one loaded is not this load's to end.
+    if (rest.load !== load) return;
+    rest.state = error === null ? "ready" : stale ? "stale" : "failed";
+    rest.error = error ?? "";
+    rest.retryAt = rest.now() + REST_RETRY_MS;
+    for (const f of rest.waiting.splice(0)) f();
+  };
+  Promise.resolve()
+    .then(() => load())
+    .then(
+      () => ended(null),
+      // Parts that do not link are of two builds as well (their names carry the build's ID).
+      (e) => ended(String((e && e.message) || e).slice(0, 120), Boolean(e) && (e.name === "StalePage" || e instanceof WebAssembly.LinkError)),
+    );
+  return false;
+}
+
+/**
+ * Loads the rest unasked, and after a load that failed tries again by itself: `wait` later,
+ * then twice as long each time, up to `REST_RETRY_MAX_MS`. `later(f, ms)` is the timer
+ * (setTimeout); `then` is called at the end of each try. Nothing more once it is loaded, or
+ * of another build.
+ */
+export function preloadRest(later = (f, ms) => setTimeout(f, ms), then = null, wait = REST_RETRY_MS) {
+  const ended = () => {
+    if (then) then();
+    if (rest.state === "failed") later(() => preloadRest(later, then, Math.min(wait * 2, REST_RETRY_MAX_MS)), wait);
+  };
+  if (needRest(ended)) return;
+  // A load that failed a moment ago is not tried again yet (needRest): asked when it may be.
+  if (rest.state === "failed" && !rest.waiting.includes(ended)) later(() => preloadRest(later, then, wait), Math.max(1, rest.retryAt - rest.now()));
+}
+
+/**
+ * What a screen of the rest shows in its place while it is not loaded ("" when it is): `what`
+ * is "trace" or "view".
+ */
+export function restWords(what) {
+  if (rest.state === "ready") return "";
+  if (rest.state === "stale") return PARTS_NOTE;
+  if (rest.state === "failed") return `${what === "trace" ? "The trace" : "This view"} could not be loaded (${rest.error}). Trying again.`;
+  return "Loading";
+}
+
+/** The trace's view while the rest is not loaded: `words` (restWords) and nothing else. */
+export function waitingTrace(words) {
+  return { what: words, sub: "", sections: [], tools: [], note: "", rows: [], cols: [] };
+}
+
+/**
+ * What the page says when the engine that served it now serves another page (it was updated
+ * and started again under an open tab): "" when it serves the same one, or when either answer
+ * is missing (`was`, the page open: its own ID (PAGE_ID) and the engine's version when it
+ * loaded, "" if not known; `now`, what /version.json says). Each is `{engine, page}`.
+ */
+export function staleNote(was, now) {
+  const ok = (v) => v && typeof v.page === "string" && v.page !== "" && typeof v.engine === "string";
+  if (!ok(was) || !ok(now) || was.page === now.page) return "";
+  if (was.engine !== "" && was.engine !== now.engine) return `The engine serving this page is now ${now.engine} (this page is from ${was.engine}). Reload the page.`;
+  return "The engine serves a newer copy of this page. Reload the page.";
 }
 
 /**
@@ -3008,6 +3197,93 @@ export function nearestCell(table, x, y) {
   return best;
 }
 
+/**
+ * How long a control must have been where it is before a press on it acts, in ms. The page is
+ * drawn anew when another controller, or an engine just read, adds or removes a send: rows and
+ * columns then move under a pointer already aimed, and the press would make another route than
+ * the one meant, with an ordinary "done". Nobody re-aims in less than a reaction time (some
+ * 200 to 300 ms to see a change, more to stop a press already under way), so a press that soon
+ * after a move is not trusted; 800 ms because a wrong route in a live room costs far more than
+ * a second press.
+ */
+export const PRESS_SETTLE_MS = 800;
+
+/**
+ * Where the matrix's rows and columns are drawn (client coordinates, whole px): each channel
+ * row's top by its key, each channel column's left by its key. `null` when the table is not
+ * drawn at all (another tab is shown), which is no place to have moved from.
+ */
+export function gridPlaces(table) {
+  if (table.getClientRects().length === 0) return null;
+  const rows = new Map();
+  const cols = new Map();
+  for (const th of table.querySelectorAll("tbody th.rh[data-row]")) rows.set(th.dataset.row, Math.round(th.parentElement.getBoundingClientRect().top));
+  for (const th of table.querySelectorAll("thead th.ch[data-col]")) cols.set(th.dataset.col, Math.round(th.getBoundingClientRect().left));
+  return { rows, cols };
+}
+
+/**
+ * The rows and columns of `after` that are not where `before` had them: moved, or new. None
+ * when there was no `before` (the matrix first shown is where it is, and slid under nothing).
+ */
+export function gridMoved(before, after) {
+  const out = { rows: new Set(), cols: new Set() };
+  if (!before || !after) return out;
+  for (const [k, top] of after.rows) if (before.rows.get(k) !== top) out.rows.add(k);
+  for (const [k, left] of after.cols) if (before.cols.get(k) !== left) out.cols.add(k);
+  return out;
+}
+
+/** `moves` (each `{ at, ... }`, oldest first) without those older than PRESS_SETTLE_MS at `now`. */
+export function recentMoves(moves, now) {
+  return moves.filter((m) => now - m.at < PRESS_SETTLE_MS);
+}
+
+/**
+ * Whether the crosspoint of `row` and `col` was somewhere else, or not there, less than
+ * PRESS_SETTLE_MS before `now`: `moves` is what gridMoved found at each draw, with `at`, its time
+ * (`all`: the whole matrix moved).
+ */
+export function cellUnsettled(moves, row, col, now) {
+  return recentMoves(moves, now).some((m) => m.all || m.rows.has(row) || m.cols.has(col));
+}
+
+/** What a control is, whatever element draws it now: the same after its list is drawn anew. */
+export function controlKey(n) {
+  const a = (name) => n.getAttribute(name) ?? "";
+  const data = Object.entries({ ...n.dataset }).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0));
+  return JSON.stringify([n.tagName, n.id ?? "", data, a("href"), a("name"), a("aria-label"), (n.textContent ?? "").trim().slice(0, 80)]);
+}
+
+/** The controls a press acts on, outside the matrix's crosspoints (theirs is cellUnsettled). */
+export const CONTROLS = "button, a, select, input, textarea, summary";
+
+/** The controls drawn under `root` and where (client coordinates): `[{ key, left, top, right, bottom }]`. */
+export function controlPlaces(root) {
+  const out = [];
+  for (const n of root.querySelectorAll(CONTROLS)) {
+    if (n.classList.contains("x")) continue;
+    const r = n.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) continue;
+    out.push({ key: controlKey(n), left: Math.round(r.left), top: Math.round(r.top), right: Math.round(r.right), bottom: Math.round(r.bottom) });
+  }
+  return out;
+}
+
+/** Whether two controlPlaces are the same controls in the same places. */
+export function samePlaces(a, b) {
+  return a.length === b.length && a.every((p, i) => p.key === b[i].key && p.left === b[i].left && p.top === b[i].top && p.right === b[i].right && p.bottom === b[i].bottom);
+}
+
+/**
+ * Whether another control than `key` was at the point less than PRESS_SETTLE_MS before `now`:
+ * `moves` is `[{ at, was }]`, the controlPlaces before each draw that moved any. A control
+ * that appears where none was is pressed at once.
+ */
+export function otherWasThere(moves, key, x, y, now) {
+  return recentMoves(moves, now).some((m) => m.was.some((p) => p.key !== key && x >= p.left && x <= p.right && y >= p.top && y <= p.bottom));
+}
+
 /** The link's state in one word. */
 const LINK_WORDS = { live: "Live", waiting: "Lost", closed: "Closed", connecting: "Connecting" };
 
@@ -3036,6 +3312,8 @@ function start() {
     emptyEvents: $("empty-events"),
     others: $("others"),
     skipped: $("skipped"),
+    stale: $("stale"),
+    staleText: $("stale-text"),
     dialog: $("confirm"),
     dialogText: $("confirm-text"),
     dialogYes: $("confirm-yes"),
@@ -3562,6 +3840,7 @@ function start() {
     }
     for (const c of columns) cols.set(c.key, c);
     table.replaceChildren(thead, tbody);
+    if (press) press.redrawn = true;
   }
 
   function updateMatrix(columns, rowList) {
@@ -3580,6 +3859,13 @@ function start() {
         b.title = x.label;
         // A device's own send on its own receive: dimmed, still a button (the core's rule).
         b.parentElement?.classList.toggle("own", x.own);
+      }
+    }
+    // The route just made, on its row and its column.
+    for (const th of ui.matrix.querySelectorAll("th.made")) th.classList.remove("made");
+    if (madeAt) {
+      for (const th of ui.matrix.querySelectorAll("th.rh[data-row], th.ch[data-col]")) {
+        if (th.dataset.row === madeAt.row || th.dataset.col === madeAt.col) th.classList.add("made");
       }
     }
     // Folded blocks: a dot where any route inside is on.
@@ -3647,7 +3933,204 @@ function start() {
     if (!d.reachable) return say(`${what}: ${d.name} is not reachable`);
     if (!d.ready) return say(`${what}: ${d.name} is being read; try again in a moment`);
     const on = routeAt(r.key, c.key) !== null;
-    act(what, network.route(t.device, { name: r.ch.row.name, channel: r.ch.row.channel, output: c.ch.col.index }, !on));
+    // What the press does, said when it is done: "off", "on", or "on, replaced" and what the
+    // output played until now (an output plays one channel).
+    let word = "off";
+    if (!on) {
+      word = "on";
+      for (const [rk, m] of view.routes) {
+        if (rk === r.key || !m.get(c.key)) continue;
+        const was = JSON.parse(view.core.crossing(mode, rk, c.key) ?? "null");
+        word = `on, replaced ${was ? was.short.split(" → ")[0] : "another"}`;
+        break;
+      }
+    }
+    const made = network.route(t.device, { name: r.ch.row.name, channel: r.ch.row.channel, output: c.ch.col.index }, !on).then(() => {
+      showMade(r.key, c.key);
+      return word;
+    });
+    act(what, made);
+  }
+
+  /** How long a made route's row and column stay marked, so that a wrong one is noticed. */
+  const MADE_MS = 2500;
+  let madeAt = null;
+  function showMade(row, col) {
+    if (madeAt) clearTimeout(madeAt.timer);
+    madeAt = {
+      row,
+      col,
+      timer: setTimeout(() => {
+        madeAt = null;
+        queueDraw();
+      }, MADE_MS),
+    };
+  }
+
+  // --- presses: nothing acts on a control that has just slid under the pointer
+
+  const MOVED = "The matrix moved as you pressed. Nothing changed; press again.";
+  const MOVED_PAGE = "The page moved as you pressed. Nothing changed; press again.";
+  const mainEl = document.querySelector("main");
+  let gridMoves = [];
+  let pageMoves = [];
+  /** The press under way on a control outside the crosspoints: what was pressed, and whether it acts. */
+  let down = null;
+  let settleTimer = 0;
+  /** Where the pointer last was (a mouse or a pen; a finger while it is down). */
+  let pointerAt = null;
+
+  /** While anything moved less than PRESS_SETTLE_MS ago, the document says so (`data-settling`). */
+  function settling() {
+    document.documentElement.dataset.settling = "1";
+    clearTimeout(settleTimer);
+    settleTimer = setTimeout(() => {
+      delete document.documentElement.dataset.settling;
+    }, PRESS_SETTLE_MS);
+  }
+
+  /** The control a press at `n` is on: none in the matrix's crosspoints, none outside `main`. */
+  const controlOf = (n) => {
+    const c = n && n.closest ? n.closest(CONTROLS) : null;
+    return c && !c.classList.contains("x") && mainEl.contains(c) ? c : null;
+  };
+
+  /** A click made by a pointer that must not act: nothing else hears it. */
+  const drop = (ev) => {
+    ev.stopImmediatePropagation();
+    ev.preventDefault();
+  };
+
+  document.addEventListener(
+    "pointerdown",
+    (ev) => {
+      if (!ev.isPrimary) return;
+      pointerAt = { x: ev.clientX, y: ev.clientY };
+      const c = controlOf(ev.target);
+      down = { key: c ? controlKey(c) : null, at: ev.target, refused: false, moved: false };
+      if (c && otherWasThere(pageMoves, down.key, ev.clientX, ev.clientY, performance.now())) {
+        down.refused = true;
+        // Nothing takes the press: no focus, no list opened.
+        ev.preventDefault();
+        say(MOVED_PAGE);
+      }
+    },
+    true,
+  );
+  document.addEventListener(
+    "pointermove",
+    (ev) => {
+      if (ev.isPrimary) pointerAt = { x: ev.clientX, y: ev.clientY };
+    },
+    true,
+  );
+  document.addEventListener(
+    "pointerup",
+    (ev) => {
+      if (ev.pointerType === "touch") pointerAt = null;
+      // Drawn anew under the press: the control pressed is gone, or another is there now.
+      if (down && down.moved && !down.refused && down.key !== null) {
+        const now = controlOf(document.elementFromPoint(ev.clientX, ev.clientY));
+        if (!down.at.isConnected || !now || controlKey(now) !== down.key) {
+          down.refused = true;
+          say(MOVED_PAGE);
+        }
+      }
+    },
+    true,
+  );
+  document.addEventListener(
+    "click",
+    (ev) => {
+      // A key's click, or a script's (detail 0), is on the control itself, whatever moved.
+      if (ev.detail === 0 || !down) return;
+      const d = down;
+      down = null;
+      if (d.refused) return drop(ev);
+      // Pressed beside a control, and one slid under the pointer before the release.
+      if (d.moved && d.key === null && controlOf(ev.target)) {
+        drop(ev);
+        say(MOVED_PAGE);
+      }
+    },
+    true,
+  );
+  window.addEventListener("hashchange", () => {
+    // Another view, by the user's own doing: what was drawn before is no press's concern.
+    pageMoves = [];
+  });
+
+  /** The controls outside the matrix, where they are drawn, for the draw that may move them. */
+  const placesNow = () => controlPlaces(mainEl);
+
+  /** After a draw: what it moved is kept for PRESS_SETTLE_MS, and a press under way is told. */
+  function noteMoves(controlsWas, tableWas, gridWas) {
+    const now = performance.now();
+    gridMoves = recentMoves(gridMoves, now);
+    pageMoves = recentMoves(pageMoves, now);
+    let moved = false;
+    if (!samePlaces(controlsWas, placesNow())) {
+      pageMoves.push({ at: now, was: controlsWas });
+      if (down) down.moved = true;
+      moved = true;
+    }
+    const t = ui.matrix.getClientRects().length ? ui.matrix.getBoundingClientRect() : null;
+    // Drawn anew, its rows and columns say what moved (it may have been scrolled to keep them).
+    const all = Boolean(!gridWas && tableWas && t && (Math.round(t.left) !== tableWas.left || Math.round(t.top) !== tableWas.top));
+    const m = gridWas ? gridMoved(gridWas, gridPlaces(ui.matrix)) : { rows: new Set(), cols: new Set() };
+    if (all || m.rows.size || m.cols.size) {
+      gridMoves.push({ at: now, all, ...m });
+      moved = true;
+    }
+    if (moved) settling();
+  }
+
+  /**
+   * Before the matrix is drawn anew: the crosspoint to keep where it is (the one under the
+   * pointer, else the first one in view), as its row's top and its column's left.
+   */
+  function anchorNow(places) {
+    if (!places) return null;
+    const wrap = ui.matrix.parentElement.getBoundingClientRect();
+    const head = ui.matrix.querySelector("thead tr:last-child th");
+    const names = ui.matrix.querySelector("tbody th.rh");
+    const top = head ? head.getBoundingClientRect().bottom : wrap.top;
+    const left = names ? names.getBoundingClientRect().right : wrap.left;
+    let rowAt = null;
+    let colAt = null;
+    const under = pointerAt ? document.elementFromPoint(pointerAt.x, pointerAt.y) : null;
+    const td = under && ui.matrix.contains(under) ? under.closest("td") : null;
+    if (td) {
+      rowAt = td.parentElement.querySelector("th.rh[data-row]")?.dataset.row ?? null;
+      colAt = td.dataset.col ?? null;
+    }
+    // The rows from the anchor's on, in the order drawn: the first of them still there is kept.
+    const from = (map, key, least) => {
+      const keys = [...map.keys()];
+      const i = key !== null && map.has(key) ? keys.indexOf(key) : keys.findIndex((k) => map.get(k) >= Math.floor(least));
+      return i < 0 ? [] : keys.slice(i).map((k) => [k, map.get(k)]);
+    };
+    return { rows: from(places.rows, rowAt, top), cols: from(places.cols, colAt, left) };
+  }
+
+  /** After the matrix is drawn anew: scrolled so that the anchor is where it was, as far as it scrolls. */
+  function keepAnchor(anchor) {
+    const now = anchor && gridPlaces(ui.matrix);
+    if (!now) return;
+    const delta = (list, map) => {
+      const kept = list.find(([k]) => map.has(k));
+      return kept ? map.get(kept[0]) - kept[1] : 0;
+    };
+    let dy = delta(anchor.rows, now.rows);
+    let dx = delta(anchor.cols, now.cols);
+    if (!dx && !dy) return;
+    const wrap = ui.matrix.parentElement;
+    const [x0, y0] = [wrap.scrollLeft, wrap.scrollTop];
+    wrap.scrollBy(dx, dy);
+    dx -= Math.round(wrap.scrollLeft - x0);
+    dy -= Math.round(wrap.scrollTop - y0);
+    // What the matrix's own scroll could not take, the page's takes (it stops at its ends).
+    if (dx || dy) window.scrollBy(dx, dy);
   }
 
   // The trace open now (a TraceFrom), and what opened it, which takes the focus back on Close.
@@ -3831,7 +4314,11 @@ function start() {
   }
   function drawTrace() {
     let tv = null;
-    if (traced !== null && view && view.core) {
+    // The trace is in the module's second part: loaded when a trace is first opened, drawn then.
+    if (traced !== null && view && view.core && !needRest(queueDraw)) {
+      // Said where the trace will be: "Loading", or why it is not.
+      tv = waitingTrace(restWords("trace"));
+    } else if (traced !== null && view && view.core) {
       try {
         const r = JSON.parse(view.core.traceView(JSON.stringify(traced), JSON.stringify({ phone: screen === "phone" })));
         if (r && Array.isArray(r.sections)) tv = r;
@@ -3917,8 +4404,9 @@ function start() {
       toggleFold(fold.dataset.fold);
       return;
     }
+    // A pointer's press on a crosspoint acts at its release (below); a key's click acts here.
     const b = ev.target.closest("button.x");
-    if (b) return clickCell(b);
+    if (b) return ev.detail === 0 ? clickCell(b) : undefined;
     // A channel's name opens its trace, in either mode: a send's down to what plays it, a
     // receive's up to what feeds it.
     const nm = ev.target.closest("button.name");
@@ -3982,7 +4470,6 @@ function start() {
   const HOLD_MS = 500;
   /** The least a finger's cell is: 44 px each way, whatever the cell's own size. */
   const FINGER = 44;
-  let swallow = 0;
   const clearPress = () => {
     if (!press) return;
     clearTimeout(press.timer);
@@ -4027,17 +4514,29 @@ function start() {
     const b = press.b;
     return b.isConnected ? b : byData(ui.matrix, "button.x", { row: b.dataset.row, col: b.dataset.col });
   };
+  // A press on a crosspoint, by a mouse, a finger or a pen: the crossing is fixed when the
+  // pointer goes down (its row and column, not the element, which a draw replaces) and acted
+  // on when it comes up, only if the pointer is still on it. One that moved less than
+  // PRESS_SETTLE_MS before the press takes none.
   ui.matrix.addEventListener("pointerdown", (ev) => {
-    // A click after this press is its own, not the last press's.
-    swallow = 0;
-    if (ev.pointerType !== "touch" || !phoneQ.matches) return;
-    // A second finger cancels.
-    if (press) return clearPress();
+    // A second finger cancels. A mouse's press whose release was never heard (let go outside
+    // the window) is forgotten for the new one.
+    if (press && ev.pointerType === "touch") return clearPress();
+    if (press) clearPress();
+    if (!ev.isPrimary || (ev.pointerType === "mouse" && ev.button !== 0)) return;
+    const phone = ev.pointerType === "touch" && phoneQ.matches;
     // A header, a name or a fold is a control of its own, whatever cell lies under it.
-    if (ev.target.closest("th")) return;
-    const b = nearestCell(ui.matrix, ev.clientX, ev.clientY);
-    if (!b || !ev.isPrimary) return;
-    press = { id: ev.pointerId, b, fired: false, callout: null, timer: 0 };
+    if (phone && ev.target.closest("th")) return;
+    const b = phone ? nearestCell(ui.matrix, ev.clientX, ev.clientY) : ev.target.closest("button.x");
+    if (!b) {
+      // Where no crossing is now, in a matrix that has just moved: one may have been there.
+      const bare = ev.target.closest("tbody") && !ev.target.closest(CONTROLS);
+      if (bare && recentMoves(gridMoves, performance.now()).length) say(MOVED);
+      return;
+    }
+    if (cellUnsettled(gridMoves, b.dataset.row, b.dataset.col, performance.now())) return say(MOVED);
+    press = { id: ev.pointerId, b, phone, fired: false, redrawn: false, callout: null, timer: 0 };
+    if (!phone) return;
     press.timer = setTimeout(() => {
       if (!press) return;
       press.fired = true;
@@ -4046,7 +4545,7 @@ function start() {
     }, HOLD_MS);
   });
   ui.matrix.addEventListener("pointermove", (ev) => {
-    if (!press || ev.pointerId !== press.id) return;
+    if (!press || !press.phone || ev.pointerId !== press.id) return;
     const cell = pressedCell();
     if (!cell) return clearPress();
     const r = cell.getBoundingClientRect();
@@ -4057,29 +4556,28 @@ function start() {
       clearPress();
     }
   });
-  ui.matrix.addEventListener("pointerup", (ev) => {
+  // The release is heard wherever it lands: the pressed element may be gone, drawn anew.
+  document.addEventListener("pointerup", (ev) => {
     if (!press || ev.pointerId !== press.id) return;
+    const { phone, redrawn } = press;
     const again = pressedCell();
     clearPress();
-    // The click that follows is this press's, acted on here.
-    swallow = Date.now() + 500;
-    if (again) clickCell(again);
+    let on = false;
+    if (again && phone) {
+      // A finger: within its 44 px of the crossing, as when it went down.
+      const r = again.getBoundingClientRect();
+      on = Math.abs(ev.clientX - (r.left + r.width / 2)) <= Math.max(r.width, FINGER) / 2 && Math.abs(ev.clientY - (r.top + r.height / 2)) <= Math.max(r.height, FINGER) / 2;
+    } else if (again) {
+      const under = document.elementFromPoint(ev.clientX, ev.clientY);
+      on = Boolean(under) && under.closest("button.x") === again;
+    }
+    if (on) clickCell(again);
+    else if (redrawn) say(MOVED);
   });
-  ui.matrix.addEventListener("pointercancel", () => clearPress());
+  document.addEventListener("pointercancel", () => clearPress());
   ui.matrix.addEventListener("contextmenu", (ev) => {
     if (phoneQ.matches) ev.preventDefault();
   });
-  ui.matrix.addEventListener(
-    "click",
-    (ev) => {
-      if (swallow > Date.now() && ev.target.closest("button.x")) {
-        swallow = 0;
-        ev.stopImmediatePropagation();
-        ev.preventDefault();
-      }
-    },
-    true,
-  );
 
 
   // --- clocks: one row each; its name opens its view, which has every detail
@@ -4543,6 +5041,7 @@ function start() {
   /** The locations in use for what is typed in the Location field `t`; none drawn when none. */
   function suggestLocations(t) {
     const list = t.parentElement.querySelector("ul.suggest");
+    if (!needRest()) return;
     const all = JSON.parse(core.locationSuggest(peersJson(), openEngine(), t.value));
     const items = (Array.isArray(all) ? all : []).map((x, n) => {
       const li = el("li");
@@ -4828,7 +5327,10 @@ function start() {
     else if (active && ui.device.contains(active) && active.tagName === "INPUT" && active.type === "text") return;
     let name = route.id;
     let parts;
-    if (route.kind === "engine") {
+    if (route.kind === "engine" && !needRest(queueDraw)) {
+      // The device page is in the module's second part: loaded when one is first opened.
+      parts = [block("Device", el("p", "empty", restWords("view")))];
+    } else if (route.kind === "engine") {
       const d = JSON.parse(v.core.devicePage(route.id));
       parts = d && d.id ? engineView(d) : [block("Device", el("p", "empty", "Not found"))];
       if (d) name = d.name;
@@ -4866,6 +5368,8 @@ function start() {
     const key = openEngine();
     if (!key) return;
     const id = Number(t.dataset.id);
+    // An engine's view is drawn only with the module's second part loaded (drawDevice).
+    if (!needRest()) return;
     const d = view && JSON.parse(view.core.devicePage(key));
     if (!d || !d.id) return;
     const done = () => {
@@ -5120,6 +5624,7 @@ function start() {
     }
     const answer = ev.target.closest("button[data-edit='loc-take'], button[data-edit='loc-keep']");
     if (answer && locEdit) {
+      if (!needRest()) return;
       const key = openEngine();
       const e = locEdit;
       locEdit = null;
@@ -5131,6 +5636,7 @@ function start() {
     }
     const add = ev.target.closest("button[data-edit='new-send']");
     if (add) {
+      if (!needRest()) return;
       const key = openEngine();
       const d = view && JSON.parse(view.core.devicePage(key));
       if (!d || !d.id) return;
@@ -5530,8 +6036,20 @@ function start() {
     });
   }
 
+  /** What the draw under way found before it drew the matrix anew (gridPlaces), if it did. */
+  let gridWas = null;
+
   function draw() {
     if (!network) return;
+    // What a press may be on, where it is before this draw.
+    const controlsWas = placesNow();
+    const t = ui.matrix.getClientRects().length ? ui.matrix.getBoundingClientRect() : null;
+    gridWas = null;
+    drawAll();
+    noteMoves(controlsWas, t && { left: Math.round(t.left), top: Math.round(t.top) }, gridWas);
+  }
+
+  function drawAll() {
     // The last draw's core view is freed: nothing holds it past its draw.
     const last = view;
     view = buildView(network.snapshots(), { eventCutoffs: cutoffs, knownLeaders: trusted, now: Date.now(), alarmsSeen, settleMs: 10_000 });
@@ -5568,7 +6086,10 @@ function start() {
         active && active.dataset
           ? { row: active.dataset.row, col: active.dataset.col, fold: active.dataset.fold }
           : null;
+      gridWas = gridPlaces(ui.matrix);
+      const anchor = anchorNow(gridWas);
       buildMatrix(view, columns, rowList);
+      keepAnchor(anchor);
       shape = sig;
       if (at && (at.row || at.fold)) {
         const again = at.fold ? byData(document, "button.fold", { fold: at.fold }) : byData(document, "button.x", { row: at.row, col: at.col });
@@ -5594,9 +6115,45 @@ function start() {
     const servedBy = network.peer(network.homeKey);
     const link = servedBy ? servedBy.link : { state: "connecting" };
     ui.link.dataset.state = link.state;
+    // The engine came back (started again, updated perhaps): does it still serve this page?
+    const live = link.state === "live";
+    if (live && !homeWasLive) checkServed();
+    homeWasLive = live;
     text(ui.linkText, LINK_WORDS[link.state] ?? "Connecting");
     ui.link.title = link.state === "live" ? `Connected to ${engineName(servedBy)}` : "";
   }
+
+  // What the engine says it serves (/version.json: its version and the ID of its page): read
+  // when the page loads, and again each time the engine that served it comes back. A page
+  // whose own ID (PAGE_ID) is another is said, with a button (staleNote), at the first answer
+  // already: a page loaded while the engine was being updated may be the old one. A page with
+  // no ID (not built by scripts/page.sh) goes by the first answer instead. An engine or a host
+  // that serves no such file is not checked.
+  let served = null;
+  let homeWasLive = false;
+  let partsAreStale = false;
+  /** The page's files are of two builds (PARTS_NOTE): said until the page is reloaded. */
+  function partsStale() {
+    if (partsAreStale) return;
+    partsAreStale = true;
+    ui.stale.hidden = false;
+    text(ui.staleText, PARTS_NOTE);
+  }
+  function checkServed() {
+    fetch("version.json", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((now) => {
+        if (!now || partsAreStale) return;
+        const own = PAGE_ID !== "";
+        if (!served && (!own || now.page === PAGE_ID)) served = now;
+        const note = staleNote(own ? { engine: served ? served.engine : "", page: PAGE_ID } : served, now);
+        ui.stale.hidden = note === "";
+        text(ui.staleText, note);
+      })
+      .catch(() => {});
+  }
+  checkServed();
+  $("stale-reload").addEventListener("click", () => location.reload());
 
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && network) {
@@ -5610,8 +6167,41 @@ function start() {
 
   import("./anyway_control_web.js")
     .then(async (glue) => {
-      await glue.default();
-      useCore(glue);
+      // This file, the glue and the module's first part are of one build, or nothing is
+      // started: the glue is checked before the module is fetched, and the module is compiled
+      // and its exports read before it is instantiated, so nothing of another build ever runs.
+      const firstPart = glueFault(PAGE_ID, glue) === "" ? await WebAssembly.compileStreaming(fetch("anyway_control_web_bg.wasm")) : null;
+      if (firstPart === null || pairFault(PAGE_ID, WebAssembly.Module.exports(firstPart).map((e) => e.name)) !== "") {
+        partsStale();
+        ui.link.dataset.state = "closed";
+        text(ui.linkText, "Closed");
+        say(PARTS_NOTE);
+        return;
+      }
+      const first = await glue.default({ module_or_path: firstPart });
+      // The module's second part, instantiated against the first's exports when a screen that
+      // needs it is first opened (needRest), and only when it is of the same build: checked
+      // before it is linked, and its imports are named by the build besides.
+      useCore(glue, async () => {
+        const part = await inTime(REST_FETCH_MS, async (signal) => {
+          const r = await fetch("anyway_control_web_rest.wasm", { signal });
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return WebAssembly.compileStreaming(r);
+        });
+        const fault = pairFault(PAGE_ID, Object.keys(first), WebAssembly.Module.imports(part));
+        // Said above the tabs at once, whatever view is open; the view asked for says it too.
+        if (fault !== "") {
+          partsStale();
+          throw stalePage(fault);
+        }
+        try {
+          await WebAssembly.instantiate(part, { [`first-${PAGE_ID}`]: first });
+        } catch (e) {
+          if (e instanceof WebAssembly.LinkError) partsStale();
+          throw e;
+        }
+      });
+      setTimeout(() => preloadRest(undefined, queueDraw), REST_AFTER_MS);
       mode = readLock(kept(lockKey(screen)), screen);
       applyMode();
       const named = extraEngines(location.search);

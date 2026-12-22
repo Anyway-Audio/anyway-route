@@ -16,3 +16,11 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 panic = "abort"
+
+# The audio path is optimized in debug builds too: unoptimized, one mixer of a few streams takes
+# most of a core, so that an engine or a test falls behind real time by itself.
+[profile.dev.package.anyway-stream]
+opt-level = 2
+
+[profile.dev.package.anyway-stream-audio]
+opt-level = 2

@@ -237,6 +237,12 @@ body.phone nav.tabs a {
   border-bottom: 0;
 }
 
+/* The engine now serves another page than this one (page.mjs, staleNote). */
+.stale {
+  margin: 0;
+  padding: var(--u) 0;
+}
+
 .status {
   margin: 0;
   min-height: calc(5 * var(--u));
@@ -820,6 +826,17 @@ table {
 
 .matrix th.ch.hl .v,
 .matrix th.rh.hl .label {
+  font-weight: 700;
+}
+
+/* The route just made or taken away: its row and its column, for a moment. */
+.matrix th.made {
+  background: var(--hl);
+  box-shadow: inset 0 0 0 2px var(--fg);
+}
+
+.matrix th.ch.made .v,
+.matrix th.rh.made .label {
   font-weight: 700;
 }
 

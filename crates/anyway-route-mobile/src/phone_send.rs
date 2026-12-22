@@ -635,25 +635,27 @@ mod tests {
         assert!(!touched);
     }
 
+    /// Counted in looks, not in time: a loaded machine makes each poll longer, never one more.
     #[test]
     fn a_wait_for_a_send_ends_within_a_poll_of_a_stop() {
-        let generation = Arc::new(AtomicU64::new(0));
-        let bump = generation.clone();
-        let began = Instant::now();
-        let stopper = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(150));
-            bump.fetch_add(1, Ordering::SeqCst);
-        });
-        let waited = wait_open(&generation, 0, Duration::from_secs(5), POLL_EVERY, || {
-            Ok::<Option<u8>, CoreError>(None)
-        });
-        stopper.join().unwrap();
-        assert_eq!(waited, Ok(Waited::Stopped));
-        assert!(
-            began.elapsed() < Duration::from_millis(150) + POLL_EVERY * 2,
-            "{:?}",
-            began.elapsed()
+        let generation = AtomicU64::new(0);
+        let mut looks = 0;
+        let waited = wait_open(
+            &generation,
+            0,
+            Duration::from_secs(3600),
+            Duration::from_millis(1),
+            || {
+                looks += 1;
+                // The listening moves on during the third look.
+                if looks == 3 {
+                    generation.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok::<Option<u8>, CoreError>(None)
+            },
         );
+        assert_eq!(waited, Ok(Waited::Stopped));
+        assert_eq!(looks, 3, "no look after the stop");
     }
 
     #[test]

@@ -837,6 +837,27 @@ fn engines_are_ordered_by_the_name_shown() {
     assert_eq!(order, ["192.0.2.1:65000", "192.0.2.9:65000"]);
 }
 
+/// Two engines of one name are ordered by their ids in the order of names too (as the page
+/// orders them: nameOrder of the name, then nameOrder of the key), not by the ids' bytes, in
+/// which every capital letter comes before every small one.
+#[test]
+fn engines_of_one_name_are_ordered_by_id_in_the_order_of_names() {
+    let all = [
+        engine("B.example.com:65000", "Amp"),
+        engine("a.example.com:65000", "Amp"),
+        engine("c.example.com:65000", "Amp"),
+    ];
+    let order: Vec<&str> = engines(&all).iter().map(|d| d.id.as_str()).collect();
+    assert_eq!(
+        order,
+        [
+            "a.example.com:65000",
+            "B.example.com:65000",
+            "c.example.com:65000"
+        ]
+    );
+}
+
 #[test]
 fn a_blank_name_is_passed_over_wherever_a_name_falls_back() {
     // A subscription whose state names it blank: the adaptation's name.
