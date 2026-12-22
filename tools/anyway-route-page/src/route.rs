@@ -856,6 +856,12 @@ impl RouteView {
         })
     }
 
+    pub(crate) fn clocks_json(&self) -> String {
+        self.on(|_| {
+            crate::out::value(view::clocks::clocks(&self.devices)).map_err(|e| e.to_string())
+        })
+    }
+
     pub(crate) fn tap_json(&self, mode: &str, target: &str) -> String {
         self.on(|m| {
             let mode = mode_of(mode)?;
@@ -943,6 +949,11 @@ impl RouteView {
     /// Every engine's alerts, fail first, then newest (`[AlertItem]`).
     pub fn alerts(&self) -> String {
         self.alerts_json()
+    }
+
+    /// The Clocks tab: each engine's clock, by name (`[ClockItem]`).
+    pub fn clocks(&self) -> String {
+        self.clocks_json()
     }
 
     /// Engine `id` opened (`DevicePage`), or `null` for a device that is no engine.

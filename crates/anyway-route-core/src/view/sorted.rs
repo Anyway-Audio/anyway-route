@@ -5,6 +5,9 @@
 //! `BTreeMap`'s and `BTreeSet`'s rules (ordered by key; a key inserted again keeps the first key
 //! and takes the later value; a set keeps the first of two equal entries), with far less code for
 //! each key type, for the page's WebAssembly module. The views' public types stay `BTreeMap`.
+//!
+//! Inserts and removals are O(n) (a search, then a shift). That is fine for page-sized sets (a
+//! few hundred entries) and was chosen for the smaller code, not for speed.
 
 use std::borrow::Borrow;
 

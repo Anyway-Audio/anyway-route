@@ -3,8 +3,13 @@
 
 //! The core's answers as JSON values: the `Value` `serde_json::to_value` gives, value for value
 //! (`answers_serialise_as_serde_json_serialises_them` pins it), with less code for each type
-//! serialised, for the page module's size. A struct's members go through one function,
-//! [`Fields::put`], whatever their type.
+//! serialised, for the page module's size. Compared as text (`to_string`), so `-0.0` and member
+//! order are pinned too, not only `Value ==`.
+//!
+//! Limits: `i128` and `u128` are not supported (serde's default `serialize_i128` errors), and a
+//! map's keys must be strings, whole numbers or bools (no float keys); anything else is an error.
+//!
+//! A struct's members go through one function, [`Fields::put`], whatever their type.
 
 use serde::ser::{self, Error as _, Serialize};
 use serde_json::{Error, Map, Value};

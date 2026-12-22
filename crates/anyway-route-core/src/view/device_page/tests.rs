@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! device.test.mjs's `engineDetail` and `formatUptime` cases. Its history and clock rows are
-//! not here: the core's device does not hold the history, and the clock rows stay in the page.
+//! device.test.mjs's `engineDetail` and `formatUptime` cases, its history and its clock among
+//! them (the clock's own rows are view/clocks/tests.rs's).
 
 use super::*;
 use crate::view::fixtures::*;
@@ -461,4 +461,207 @@ fn a_device_page_says_its_card_ports_by_kind_and_its_streams_in_words() {
     let c = device_page(&m, &ds, "c").expect("Console");
     assert_eq!(c.located, "FOH Booth / Rack B");
     assert_eq!(c.location, "FOH Booth / Rack B");
+}
+
+fn at(ms: u64) -> anyway_control_face::wire::WireTime {
+    anyway_control_face::wire::WireTime {
+        negative: false,
+        seconds: ms / 1000,
+        nanoseconds: (ms % 1000) as u32 * 1_000_000,
+        source: anyway_control_face::numbers::time_source::SYSTEM,
+    }
+}
+
+#[test]
+fn the_devices_history_is_listed_newest_first_each_line_about_its_endpoint() {
+    use anyway_control_face::wire::{HistoryEntry, SourceEntry};
+    let src = SourceEntry {
+        kind: 2,
+        via: 2,
+        peer: "192.0.2.50:5000".into(),
+        ..SourceEntry::default()
+    };
+    let line = |seq: u64, ms: u64, endpoint: u32, text: &str, source: &SourceEntry| HistoryEntry {
+        seq,
+        time: at(ms),
+        endpoint,
+        line: text.into(),
+        source: source.clone(),
+    };
+    let mut d = desk();
+    d.history = vec![
+        line(9, 9000, 1, "renamed", &src),
+        line(8, 8000, 2, "added", &src),
+        line(7, 7000, 0, "engine started", &SourceEntry::default()),
+        // A source with a name is said by it; an endpoint gone by its number; a kind not in the
+        // register by its number.
+        line(
+            6,
+            0,
+            7,
+            "removed",
+            &SourceEntry {
+                name: "Console".into(),
+                ..src.clone()
+            },
+        ),
+        line(
+            5,
+            5000,
+            0,
+            "x",
+            &SourceEntry {
+                kind: 9,
+                ..SourceEntry::default()
+            },
+        ),
+    ];
+    let p = page(d);
+    assert_eq!(
+        p.history
+            .iter()
+            .map(|h| (h.about.as_str(), h.text.as_str(), h.who.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("Desk", "renamed", "anonymous"),
+            ("Stage", "added", "anonymous"),
+            ("engine", "engine started", "the device"),
+            ("endpoint 7", "removed", "Console"),
+            ("engine", "x", "source 9"),
+        ]
+    );
+    assert_eq!(
+        p.history
+            .iter()
+            .map(|h| (h.seq, h.time))
+            .collect::<Vec<_>>(),
+        [(9, 9000), (8, 8000), (7, 7000), (6, 0), (5, 5000)]
+    );
+}
+
+#[test]
+fn a_device_pages_clock_is_its_rows_its_settings_its_health_and_its_last_seconds() {
+    use anyway_control_face::numbers::clock_known as k;
+    use anyway_control_face::wire::{ClockEntry, ClockPointEntry, DeviceClockEntry, HealthEntry};
+    let clock = |priority1: u8| DeviceClockEntry {
+        clock: ClockEntry {
+            domain: 5,
+            role: 2,
+            locked: true,
+            known: k::OWN_IDENTITY | k::OWN_DATASET | k::LEADER_IDENTITY,
+            leader_identity: "02-00-00-FF-FE-00-00-0A".into(),
+            own_identity: "02-00-00-FF-FE-00-00-01".into(),
+            own_priority1: 250,
+            own_priority2: 128,
+            own_class: 248,
+            own_accuracy: 0xfe,
+            own_variance: 0xffff,
+            ..ClockEntry::default()
+        },
+        priority1,
+        priority2: 7,
+        never_lead: true,
+    };
+    let mut d = desk();
+    d.clock = Some(clock(1));
+    d.health = Some(HealthEntry {
+        known: 1,
+        path_delay_ns: 31_000,
+        leader_changes: 2,
+        ..HealthEntry::default()
+    });
+    d.clock_history = vec![ClockPointEntry {
+        role: 2,
+        locked: true,
+        known: 2,
+        path_delay_ns: 12_000,
+        ..ClockPointEntry::default()
+    }];
+    let p = page(d.clone());
+    assert!(p.clock.settable);
+    assert_eq!(p.clock.role, "primary");
+    assert_eq!(
+        p.clock
+            .rows
+            .iter()
+            .map(|r| r.label.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "Clock",
+            "Follows",
+            "Offset",
+            "Jitter",
+            "Steadiness",
+            "Timestamping",
+            "Role",
+            "Rank",
+            "Quality",
+            "Domain",
+            "Priority2",
+            "Never lead",
+            "Path delay",
+            "Jitter, last minute",
+            "Leader changes",
+            "Last 1 s",
+            "Path delay, last 1 s",
+            "Jitter, last 1 s",
+        ]
+    );
+    let row = |p: &DevicePage, label: &str| {
+        p.clock
+            .rows
+            .iter()
+            .find(|r| r.label == label)
+            .map(|r| r.value.clone())
+    };
+    // The role not yet in force says so; once in force, the select above says it alone.
+    assert!(row(&p, "Role")
+        .unwrap()
+        .starts_with("pinned primary; its clock still announces priority1 250"));
+    assert_eq!(
+        row(&p, "Rank").as_deref(),
+        Some("1 of 1 clocks seen in domain 5")
+    );
+    assert_eq!(row(&p, "Domain").as_deref(), Some("5"));
+    assert_eq!(row(&p, "Priority2").as_deref(), Some("7"));
+    assert_eq!(row(&p, "Never lead").as_deref(), Some("yes"));
+    assert_eq!(row(&p, "Path delay").as_deref(), Some("31.0 µs"));
+    assert_eq!(
+        row(&p, "Path delay, last 1 s").as_deref(),
+        Some("12.0 µs to 12.0 µs")
+    );
+    let mut auto = d.clone();
+    auto.clock = Some(clock(250));
+    let a = page(auto);
+    assert_eq!((a.clock.role, row(&a, "Role")), ("auto", None));
+    // A viewer may not set it; a device without the engine object has no health.
+    let mut viewer = d.clone();
+    viewer.access = Some(Access {
+        role: 1,
+        locked: false,
+    });
+    assert!(!page(viewer).clock.settable);
+    let mut bare = d.clone();
+    bare.has_engine = Some(false);
+    let b = page(bare);
+    assert!(!b.clock.settable);
+    assert_eq!(row(&b, "Path delay"), None);
+    // A clock the device does not report, and one not reachable.
+    let mut unsupported = d.clone();
+    unsupported.unsupported = vec!["clock".into(), "health".into()];
+    let u = page(unsupported);
+    assert_eq!(
+        row(&u, "Clock").as_deref(),
+        Some("unknown (not reported by this device)")
+    );
+    assert_eq!(
+        row(&u, "Path delay").as_deref(),
+        Some("unknown (not reported by this engine)")
+    );
+    let mut lost = d;
+    lost.reachable = false;
+    let l = page(lost);
+    assert!(!l.clock.settable);
+    assert_eq!(row(&l, "Domain"), None);
+    assert_eq!(row(&l, "Clock").as_deref(), Some("unknown (not reachable)"));
 }

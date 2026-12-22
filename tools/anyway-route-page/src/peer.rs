@@ -20,8 +20,9 @@ use anyway_control_device::model::{
 };
 use anyway_control_face::numbers::time_source;
 use anyway_control_face::wire::{
-    AlertEntry, ClockEntry, DeviceClockEntry, DeviceInfoEntry, DeviceStateEntry, FoundDeviceEntry,
-    HealthEntry, LinkHealthEntry, SendStateEntry, StateEntry, StreamSeenEntry, WireTime,
+    AlertEntry, ClockEntry, ClockPointEntry, DeviceClockEntry, DeviceInfoEntry, DeviceStateEntry,
+    FoundDeviceEntry, HealthEntry, HistoryEntry, LinkHealthEntry, SendStateEntry, SourceEntry,
+    StateEntry, StreamSeenEntry, WireTime,
 };
 use anyway_route_core::view::status::{CounterEntry, CounterRead};
 use anyway_route_core::view::{new_subscription, Access, Device};
@@ -225,6 +226,11 @@ fn num<T: TryFrom<u64> + Default>(v: &Value) -> T {
     n.and_then(|n| T::try_from(n).ok()).unwrap_or_default()
 }
 
+/// A whole number that may be negative (the page's `Reader.i64`, always a number); else 0.
+fn int(v: &Value) -> i64 {
+    v.as_i64().unwrap_or(0)
+}
+
 fn real(v: &Value) -> f32 {
     v.as_f64().unwrap_or(0.0) as f32
 }
@@ -376,12 +382,51 @@ struct ClockSettings {
     never_lead: bool,
 }
 
+/// The leader a clock follows (`readClock`'s `leader`).
+#[derive(Default)]
+struct ClockLeader {
+    identity: String,
+    priority1: u8,
+    class: u8,
+    accuracy: u8,
+    variance: u16,
+}
+
+/// A clock's own dataset (`readClock`'s `own`).
+#[derive(Default)]
+struct ClockOwn {
+    identity: String,
+    priority1: u8,
+    priority2: u8,
+    class: u8,
+    accuracy: u8,
+    variance: u16,
+}
+
 #[derive(Default)]
 struct Clock {
     domain: u8,
     role: u8,
     locked: bool,
     settings: ClockSettings,
+    known: u16,
+    leader: ClockLeader,
+    own: ClockOwn,
+    offset: i64,
+    jitter: i64,
+    steadiness: u16,
+    timestamping: u8,
+}
+
+/// Who made a change (`readSource`); a text is a name.
+fn source(v: &Value) -> SourceEntry {
+    match v {
+        Value::String(s) => SourceEntry {
+            name: s.clone(),
+            ..SourceEntry::default()
+        },
+        _ => any(v, record::<SourceEntry>),
+    }
 }
 
 /// The snapshot page.mjs's `peerSnapshot` writes. The entries the core keeps as the wire's
@@ -414,6 +459,10 @@ struct Snapshot {
     metrics_url: String,
     operational: Option<u8>,
     acknowledged_alerts: Option<Vec<Acked>>,
+    has_engine: Option<bool>,
+    history: Vec<HistoryEntry>,
+    clock_history: Vec<ClockPointEntry>,
+    unsupported: Vec<String>,
 }
 
 /// The operational state as a number (OcaDeviceGenericState), or by its name as
@@ -520,6 +569,13 @@ members!(lenient Acked { "seq" => seq: num, "text" => text: text });
 members!(lenient LinkHealthEntry { "id" => endpoint: num, "grade" => grade: num });
 members!(lenient HealthEntry {
     "links" => links: |v| list(v, record::<LinkHealthEntry>),
+    "known" => known: num,
+    "pathDelayNs" => path_delay_ns: int,
+    "offsetMinNs" => offset_min_ns: int,
+    "offsetMaxNs" => offset_max_ns: int,
+    "jitterMinNs" => jitter_min_ns: int,
+    "jitterMaxNs" => jitter_max_ns: int,
+    "leaderChanges" => leader_changes: num,
 });
 members!(lenient ClockSettings {
     "priority1" => priority1: num,
@@ -531,6 +587,52 @@ members!(lenient Clock {
     "role" => role: num,
     "locked" => locked: flag,
     "settings" => settings: |v| any(v, record::<ClockSettings>),
+    "known" => known: num,
+    "leader" => leader: |v| any(v, record::<ClockLeader>),
+    "own" => own: |v| any(v, record::<ClockOwn>),
+    "offsetNs" => offset: int,
+    "jitterNs" => jitter: int,
+    "steadiness" => steadiness: num,
+    "timestamping" => timestamping: num,
+});
+members!(lenient ClockLeader {
+    "identity" => identity: text,
+    "priority1" => priority1: num,
+    "clockClass" => class: num,
+    "accuracy" => accuracy: num,
+    "variance" => variance: num,
+});
+members!(lenient ClockOwn {
+    "identity" => identity: text,
+    "priority1" => priority1: num,
+    "priority2" => priority2: num,
+    "clockClass" => class: num,
+    "accuracy" => accuracy: num,
+    "variance" => variance: num,
+});
+members!(lenient SourceEntry {
+    "kind" => kind: num,
+    "principal" => principal: text,
+    "name" => name: text,
+    "via" => via: num,
+    "peer" => peer: text,
+});
+members!(lenient HistoryEntry {
+    "seq" => seq: num,
+    "time" => time: wire_time,
+    "id" => endpoint: num,
+    "line" => line: text,
+    "source" => source: source,
+});
+members!(lenient ClockPointEntry {
+    "time" => time: wire_time,
+    "role" => role: num,
+    "locked" => locked: flag,
+    "known" => known: num,
+    "offsetNs" => offset_ns: int,
+    "pathDelayNs" => path_delay_ns: int,
+    "jitterNs" => jitter_ns: int,
+    "leader" => leader: text,
 });
 members!(lenient DeviceStateEntry { "code" => code: num, "text" => text: text });
 members!(lenient CounterRead as "CounterReadIn", {
@@ -571,6 +673,10 @@ members!(lenient Snapshot {
     "metricsUrl" => metrics_url: text,
     "operational" => operational: operational,
     "acknowledgedAlerts" => acknowledged_alerts: |v| entries(v, record::<Acked>),
+    "hasEngine" => has_engine: |v| opt(v, boolean),
+    "history" => history: |v| list(v, record::<HistoryEntry>),
+    "clockHistory" => clock_history: |v| list(v, record::<ClockPointEntry>),
+    "unsupported" => unsupported: |v| list(v, string),
 });
 
 impl Snapshot {
@@ -610,7 +716,22 @@ impl Snapshot {
                     domain: c.domain,
                     role: c.role,
                     locked: c.locked,
-                    ..ClockEntry::default()
+                    known: c.known,
+                    leader_identity: c.leader.identity,
+                    leader_priority1: c.leader.priority1,
+                    leader_class: c.leader.class,
+                    leader_accuracy: c.leader.accuracy,
+                    leader_variance: c.leader.variance,
+                    own_identity: c.own.identity,
+                    own_priority1: c.own.priority1,
+                    own_priority2: c.own.priority2,
+                    own_class: c.own.class,
+                    own_accuracy: c.own.accuracy,
+                    own_variance: c.own.variance,
+                    offset_ns: c.offset,
+                    jitter_ns: c.jitter,
+                    steadiness: c.steadiness,
+                    timestamping: c.timestamping,
                 },
                 priority1: c.settings.priority1,
                 priority2: c.settings.priority2,
@@ -631,6 +752,10 @@ impl Snapshot {
             acknowledged: self
                 .acknowledged_alerts
                 .map(|v| v.into_iter().map(|a| (a.seq, a.text)).collect()),
+            has_engine: self.has_engine,
+            history: self.history,
+            clock_history: self.clock_history,
+            unsupported: self.unsupported,
         }
     }
 }

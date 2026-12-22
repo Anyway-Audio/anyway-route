@@ -25,11 +25,12 @@ use anyway_control_face::adaptation::{self, Adaptation};
 use anyway_control_face::numbers::{caps, clock_role, st};
 use anyway_control_face::transport::no_stream_mode;
 use anyway_control_face::wire::{
-    AlertEntry, DeviceClockEntry, DeviceInfoEntry, DeviceStateEntry, FoundDeviceEntry, HealthEntry,
-    SendStateEntry, StateEntry, StreamSeenEntry,
+    AlertEntry, ClockPointEntry, DeviceClockEntry, DeviceInfoEntry, DeviceStateEntry,
+    FoundDeviceEntry, HealthEntry, HistoryEntry, SendStateEntry, StateEntry, StreamSeenEntry,
 };
 
 pub mod alerts;
+pub mod clocks;
 pub mod device_page;
 pub mod fold;
 pub mod listen;
@@ -271,6 +272,16 @@ pub struct Device {
     /// GetAcknowledgedAlerts). `None`: the engine does not keep them (version 1, or not read),
     /// and the controller keeps its own book.
     pub acknowledged: Option<Vec<(u64, String)>>,
+    /// It has the AnywayEngine object (the page's `hasEngine`): `Some(false)` for an AnywayDevice
+    /// without one, which has no health; `None`: not said. (`engine` is the page's `isAnyway`.)
+    pub has_engine: Option<bool>,
+    /// Its history lines as read (AnywayDevice GetHistory), newest first.
+    pub history: Vec<HistoryEntry>,
+    /// The clock's last points (AnywayEngine GetClockHistory), read while its page is open.
+    pub clock_history: Vec<ClockPointEntry>,
+    /// The members it answered it does not have (the page's `unsupported`: "clock", "health",
+    /// ...): what they would show is said to be not reported.
+    pub unsupported: Vec<String>,
 }
 
 /// What this controller may do on a device (AnywayDevice GetMyAccess): its role (1 viewer, 2
@@ -295,6 +306,11 @@ impl Device {
 
     fn is_engine(&self) -> bool {
         self.engine == Some(true)
+    }
+
+    /// It has not answered that it lacks member `key` (the page's `reported(k)`).
+    pub fn reported(&self, key: &str) -> bool {
+        !self.unsupported.iter().any(|k| k == key)
     }
 }
 
@@ -1285,7 +1301,7 @@ pub fn send_picks(d: &Device) -> Vec<SendPick> {
 // Rows.
 
 /// A clock role kept, from its priority1 (the page's `clockRole`).
-fn clock_role_word(c: &DeviceClockEntry) -> &'static str {
+pub(crate) fn clock_role_word(c: &DeviceClockEntry) -> &'static str {
     match c.priority1 {
         1 => "Primary",
         2 => "Backup",
@@ -1300,7 +1316,7 @@ pub fn alert_key(d: &Device, a: &AlertEntry) -> String {
 }
 
 /// The clock as it runs, in one word (the page's `clockSummary` state).
-fn clock_state_word(c: &DeviceClockEntry) -> &'static str {
+pub(crate) fn clock_state_word(c: &DeviceClockEntry) -> &'static str {
     match c.clock.role {
         clock_role::LEADING => "Leader",
         clock_role::FOLLOWING if c.clock.locked => "Follower",

@@ -2517,6 +2517,12 @@ export function peerSnapshot(p) {
     operational: p.operational,
     // Only from an engine that keeps them (engineKeepsAlerts); null: this browser's book.
     acknowledgedAlerts: engineKeepsAlerts(p) ? p.acknowledgedAlerts : null,
+    // The clocks' and the device page's history (view::clocks, view::device_page).
+    hasEngine: p.hasEngine,
+    history: p.history,
+    clockHistory: p.clockHistory,
+    // A Peer keeps them as a Set, its snapshot as an array (unsupportedOf).
+    unsupported: p.unsupported instanceof Set ? [...p.unsupported] : p.unsupported,
   };
   for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
   return out;

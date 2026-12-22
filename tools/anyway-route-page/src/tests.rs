@@ -414,9 +414,9 @@ fn members_read_as_serdes_derive_read_them() {
     );
     assert_eq!(
         err(peer::device(
-            "[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27]"
+            "[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31]"
         )),
-        "invalid length 27, expected fewer elements in array"
+        "invalid length 31, expected fewer elements in array"
     );
     assert_eq!(
         peer::map("[[1]]").unwrap_err(),
@@ -624,15 +624,26 @@ fn a_full_snapshot_comes_through_member_by_member() {
         "devicesFound":[{"name":"F","wsUrl":"ws://192.0.2.30/","address":"192.0.2.30:65000",
           "aid":"0f0e0d0c0b0a09080706050403020100","caps":65536}],
         "alerts":[{"seq":4,"kind":3,"level":2,"id":2,"since":1500,"text":"t"}],
-        "health":{"links":[{"id":2,"grade":2}]},
-        "clock":{"domain":5,"role":2,"locked":true,"settings":{"priority1":1,"priority2":128,"neverLead":true}},
+        "health":{"links":[{"id":2,"grade":2}],"known":5,"pathDelayNs":31000,"offsetMinNs":-20,"offsetMaxNs":30,
+          "jitterMinNs":400,"jitterMaxNs":900,"leaderChanges":"9007199254740993"},
+        "clock":{"domain":5,"role":2,"locked":true,"settings":{"priority1":1,"priority2":128,"neverLead":true},
+          "known":255,"leader":{"identity":"L-ID","priority1":128,"clockClass":6,"accuracy":33,"variance":20061},
+          "own":{"identity":"O-ID","priority1":250,"priority2":127,"clockClass":248,"accuracy":254,"variance":65535},
+          "offsetNs":-1500,"jitterNs":830,"steadiness":17,"timestamping":2},
         "deviceStates":[{"code":3,"text":"x"}],
         "counterReads":[{"at":2000,"entries":[{"id":2,"lost":1,"late":2,"gaps":3,"resyncs":4}]}],
         "identity":{"name":"ignored","model":"Anyway Route engine","version":"0.1.0"},
         "access":{"role":2,"locked":true},
         "webUrl":"http://192.0.2.10:8080/","metricsUrl":"http://192.0.2.10:9100/metrics",
         "operational":3,
-        "acknowledgedAlerts":[{"seq":4,"text":"t"}]}"#,
+        "acknowledgedAlerts":[{"seq":4,"text":"t"}],
+        "hasEngine":false,
+        "history":[{"seq":9,"time":9500,"id":2,"line":"renamed",
+          "source":{"kind":3,"principal":"p","name":"Laptop","via":2,"peer":"192.0.2.50:5000"}},
+          {"seq":8,"time":0,"id":0,"line":"x","source":"Console"}],
+        "clockHistory":[{"time":2000,"role":2,"locked":true,"known":7,"offsetNs":-3,"pathDelayNs":12000,
+          "jitterNs":300,"leader":"L-ID"}],
+        "unsupported":["clock",7,"health"]}"#,
     )
     .unwrap();
     assert_eq!(
@@ -785,6 +796,92 @@ fn a_full_snapshot_comes_through_member_by_member() {
     );
     assert_eq!(d.operational, Some(3));
     assert_eq!(d.acknowledged, Some(vec![(4, "t".to_string())]));
+    let h = d.health.as_ref().unwrap();
+    assert_eq!(
+        (
+            h.known,
+            h.path_delay_ns,
+            h.offset_min_ns,
+            h.offset_max_ns,
+            h.jitter_min_ns,
+            h.jitter_max_ns,
+            h.leader_changes
+        ),
+        (5, 31000, -20, 30, 400, 900, 9007199254740993)
+    );
+    let k = &c.clock;
+    assert_eq!(
+        (
+            k.known,
+            k.leader_identity.as_str(),
+            k.leader_priority1,
+            k.leader_class,
+            k.leader_accuracy,
+            k.leader_variance
+        ),
+        (255, "L-ID", 128, 6, 33, 20061)
+    );
+    assert_eq!(
+        (
+            k.own_identity.as_str(),
+            k.own_priority1,
+            k.own_priority2,
+            k.own_class,
+            k.own_accuracy,
+            k.own_variance
+        ),
+        ("O-ID", 250, 127, 248, 254, 65535)
+    );
+    assert_eq!(
+        (k.offset_ns, k.jitter_ns, k.steadiness, k.timestamping),
+        (-1500, 830, 17, 2)
+    );
+    assert_eq!(d.has_engine, Some(false));
+    let l = &d.history[0];
+    assert_eq!(
+        (
+            l.seq,
+            l.time.seconds,
+            l.time.nanoseconds,
+            l.endpoint,
+            l.line.as_str()
+        ),
+        (9, 9, 500_000_000, 2, "renamed")
+    );
+    let s = &l.source;
+    assert_eq!(
+        (
+            s.kind,
+            s.principal.as_str(),
+            s.name.as_str(),
+            s.via,
+            s.peer.as_str()
+        ),
+        (3, "p", "Laptop", 2, "192.0.2.50:5000")
+    );
+    assert_eq!(
+        d.history[1].source.name, "Console",
+        "a source as text is its name"
+    );
+    let p = &d.clock_history[0];
+    assert_eq!(
+        (
+            p.time.seconds,
+            p.role,
+            p.locked,
+            p.known,
+            p.offset_ns,
+            p.path_delay_ns,
+            p.jitter_ns,
+            p.leader.as_str()
+        ),
+        (2, 2, true, 7, -3, 12000, 300, "L-ID")
+    );
+    assert_eq!(
+        d.unsupported,
+        ["clock", "health"],
+        "a member that is no name is left out"
+    );
     // The operational state by its name, as anyway-control-web may give it.
     let n = peer::device(r#"{"id":"a","operational":"NormalOperation"}"#).unwrap();
     assert_eq!(n.operational, Some(0));
@@ -808,8 +905,8 @@ fn answers_serialise_as_serde_json_serialises_them() {
     use std::collections::BTreeSet;
     fn same<T: serde::Serialize>(what: &str, t: T) {
         assert_eq!(
-            crate::out::value(&t).unwrap(),
-            serde_json::to_value(&t).unwrap(),
+            crate::out::value(&t).unwrap().to_string(),
+            serde_json::to_value(&t).unwrap().to_string(),
             "{what}"
         );
     }
@@ -914,4 +1011,70 @@ fn serde_bytes_like(b: &[u8]) -> impl serde::Serialize + '_ {
         }
     }
     Bytes(b)
+}
+
+#[test]
+fn the_clocks_tab_and_a_device_pages_clock_and_history_from_json() {
+    let peers = r#"[{"id":"ws://192.0.2.11:65001/","reachable":true,"engine":true,"name":"Stagebox A",
+        "ports":[],"endpoints":[{"IDInternal":2,"Direction":2,"UserLabel":"Stage","ChannelMap":[],
+          "AdaptationData":[],"RedundantSetID":0}],
+        "clock":{"domain":0,"role":1,"locked":true,"known":12,
+          "own":{"identity":"02-00-00-FF-FE-00-00-01","priority1":1,"priority2":128,"clockClass":248,
+            "accuracy":254,"variance":65535},
+          "settings":{"priority1":1,"priority2":128,"neverLead":false}},
+        "health":{"known":1,"pathDelayNs":900,"leaderChanges":0},
+        "history":[{"seq":3,"time":4000,"id":2,"line":"renamed","source":{"kind":2}}],
+        "clockHistory":[{"time":1000,"role":1,"locked":true,"known":2,"pathDelayNs":900}],
+        "unsupported":[]},
+        {"id":"ws://192.0.2.12:65001/","reachable":true,"engine":true,"name":"Console","clock":null,
+          "unsupported":["clock"]}]"#;
+    let v = route::RouteView::build(peers, "{}").unwrap();
+    let c = parse(&v.clocks_json());
+    let c = c.as_array().unwrap();
+    assert_eq!(c.len(), 2);
+    assert_eq!(
+        (
+            &c[0]["key"],
+            &c[0]["name"],
+            &c[0]["settable"],
+            &c[0]["role"]
+        ),
+        (
+            &json!("ws://192.0.2.12:65001/"),
+            &json!("Console"),
+            &json!(false),
+            &json!("auto")
+        )
+    );
+    assert_eq!(
+        c[0]["rows"][0]["value"],
+        "unknown (not reported by this device)"
+    );
+    assert_eq!(
+        c[1]["summary"],
+        json!({"state": "Leader", "offset": "—", "rank": "1/1", "warning": ""})
+    );
+    assert_eq!(c[1]["role"], "primary");
+    assert_eq!(
+        c[1]["rows"][0],
+        json!({"label": "Clock", "value": "leading: it serves as a PTP master, domain 0"})
+    );
+    let p = parse(&v.device_page_json("ws://192.0.2.11:65001/"));
+    assert_eq!(p["clock"]["settable"], true);
+    assert_eq!(p["clock"]["role"], "primary");
+    let labels: Vec<&str> = p["clock"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["label"].as_str().unwrap())
+        .collect();
+    assert!(labels.contains(&"Never lead") && labels.contains(&"Last 1 s"));
+    assert!(
+        !labels.contains(&"Role"),
+        "the role in force is the select's"
+    );
+    assert_eq!(
+        p["history"],
+        json!([{"seq": 3, "time": 4000, "about": "Stage", "text": "renamed", "who": "anonymous"}])
+    );
 }
