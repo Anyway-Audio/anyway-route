@@ -84,6 +84,21 @@ pub fn own_subnets(interfaces: &[(String, IpAddr, IpAddr)]) -> Vec<(IpAddr, u8)>
         .collect()
 }
 
+/// The interface indexes of the phone's own interfaces, of `interfaces` (name, index): Wi-Fi
+/// or wired, as [`own_subnets`] has it. The only zones a found link-local IPv6 address may
+/// name (`Reach::zones`).
+pub fn own_zones(interfaces: &[(String, Option<u32>)]) -> Vec<u32> {
+    let mut zones: Vec<u32> = interfaces
+        .iter()
+        .filter(|(n, _)| is_lan(n))
+        .filter_map(|(_, i)| *i)
+        .filter(|i| *i != 0)
+        .collect();
+    zones.sort_unstable();
+    zones.dedup();
+    zones
+}
+
 /// Each of `hosts` that answers on `port` within [`TRY_WAIT`], [`AT_ONCE`] at a time,
 /// handed to `found` as it answers.
 pub async fn sweep(
@@ -129,6 +144,20 @@ pub async fn well_known(port: u16) -> Vec<Ipv4Addr> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_zones_are_those_of_wifi_and_wired_interfaces_only() {
+        let all = [
+            ("en0".to_string(), Some(12)),
+            ("en0".to_string(), Some(12)),
+            ("en3".to_string(), Some(15)),
+            ("pdp_ip0".to_string(), Some(4)),
+            ("utun2".to_string(), Some(31)),
+            ("lo0".to_string(), Some(1)),
+            ("en9".to_string(), None),
+        ];
+        assert_eq!(super::own_zones(&all), [12, 15]);
+    }
+
     #[test]
     fn the_phones_subnets_are_its_wifi_and_wired_ones_never_the_carriers() {
         let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();

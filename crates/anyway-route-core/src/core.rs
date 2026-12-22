@@ -2487,14 +2487,20 @@ impl Core {
     /// F66): `by_ns` must be the one [`Core::step_held`] gives now, else false and nothing
     /// changes. The accept is kept for the engine, which gives it to the clock at its next pass
     /// ([`Core::step_accepts`]): that clock then follows the leader's time, as a step, which
-    /// moves the time of everything timed by it. Said in the history with who accepted it. Not
-    /// a change of the patch: a pinned engine takes it too.
-    pub fn accept_step(&mut self, unix_ms: u64, by_ns: i64) -> bool {
+    /// moves the time of everything timed by it. Said in the history with who accepted it.
+    /// Ok(false) for another figure, or none held. **A pinned engine refuses** (`Pinned`):
+    /// until secure control (F4) every session of the subnet may administer, and on an engine
+    /// someone pinned a held step is released only at the machine (a restart), as it was
+    /// before there was an accept.
+    pub fn accept_step(&mut self, unix_ms: u64, by_ns: i64) -> Result<bool, Refused> {
+        if self.store.store_mode() == Mode::Pinned {
+            return Err(Refused::Pinned);
+        }
         let Some((domain, held)) = self.step_waiting() else {
-            return false;
+            return Ok(false);
         };
         if held != by_ns {
-            return false;
+            return Ok(false);
         }
         self.step_accepts.push((domain, by_ns));
         self.say(
@@ -2506,7 +2512,7 @@ impl Core {
             ),
         );
         self.notices.push(Notice::ClockGuards);
-        true
+        Ok(true)
     }
 
     /// The accepted steps the engine has yet to give its clocks, by domain (see accept_step).

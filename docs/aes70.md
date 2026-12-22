@@ -1046,6 +1046,11 @@ engine's own clock lead.
   `trusted_leaders` key (or no file). A file that is there and does not read leaves the list
   **on and empty**, and the history says why: a guard someone set is not dropped because its
   file was damaged. Set the list again, or remove the file and start the engine again.
+  Under `--pinned` (the edit is refused) and `--read-only` (the list set is kept in memory
+  only) the file is never written again, so there the list is closed at every start until
+  the file is removed by hand. A file with a key this version does not know (written by a
+  later one, then a downgrade) is no damage: the key is read past, said in the history, and
+  the list is as the file gives it.
 - A change reaches the running clocks at the engine's next pass (well within a second), without
   starting them again. A leader followed that is no longer listed is left at once, for the
   best listed clock already heard if there is one.
@@ -1071,7 +1076,10 @@ over AES70.
   held (the next domain's, if another holds one); alert 21 clears once the clock has taken
   it. An accept whose step is gone by then (the leader's time came back, the grandmaster
   changed) does nothing. It is said in the history with who accepted it.
-- An accept is not a change of the patch: a pinned or read-only engine takes it.
+- **A pinned engine answers Locked.** Until secure control (F4) every session of the subnet
+  may administer, and a held step on an engine someone pinned is released only at the
+  machine, by a restart, as before there was an accept. A read-only engine takes an accept:
+  it is not a change of the patch.
 
 Kinds 7 to 11 are about the engine (endpoint 0) and its patch file, and stand from the start
 until the engine stops; a start that reads the file whole and as written has none of them but
@@ -1476,8 +1484,8 @@ built on, nor the device core's face settles them. They may change:
 - the controller port is 65000 by default, as Primo Mobile's virtual amp
 - the device core's WebSocket listener is on port 65001 by default (anyway-control-net's WebOptions::device_core: the stateless local-network Origin rule, with the hosts of the --allow-page origins allowed too, GET /sdp/<endpoint>), announced as _ocaws._tcp; the page's listener on 8080 keeps its WebSocket for the engines' own pages, is private (anyway-control-net's WebOptions::private: not an AES70 transport, so outside AES70-3-2024 8.4.3.4.1's port range) and is not announced
 - the Labels set over AES70 on the transport object, AnywayDevice and AnywayEngine are kept in the file labels.toml beside the patch file (keys streams, device, engine), not in the patch file; a file that does not read is said in the history and replaced at the next label set
-- the trusted-leader list set over AES70 (AnywayEngine SetTrustedLeaders) is kept in the file ptp-guards.toml beside the patch file (key trusted_leaders; no key is off), is given to every clock the engine runs, and is refused Locked on a pinned engine; a file that does not read leaves the list on with no clock listed, which is said in the history; alert 22 (leader refused) stands while a clock hears a grandmaster the list refuses
-- GetHeldStep answers one held step, the engine's own domain's first, else the lowest domain's, as the figure first read while the clock's own stays within 1 ms of it; AcceptHeldStep is given to that clock at the engine's next pass, reads as no longer held from its answer on, and is taken by a pinned engine too (it is no change of the patch)
+- the trusted-leader list set over AES70 (AnywayEngine SetTrustedLeaders) is kept in the file ptp-guards.toml beside the patch file (key trusted_leaders; no key is off), is given to every clock the engine runs, and is refused Locked on a pinned engine; a file that does not read leaves the list on with no clock listed, which is said in the history (a key not known is read past and said, and is no such file); alert 22 (leader refused) stands while a clock hears a grandmaster the list refuses
+- GetHeldStep answers one held step, the engine's own domain's first, else the lowest domain's, as the figure first read while the clock's own stays within 1 ms of it; AcceptHeldStep is given to that clock at the engine's next pass, reads as no longer held from its answer on, and is refused Locked by a pinned engine (until secure control, a held step on a pinned engine is released only by a restart at the machine); a read-only engine takes it
 - the page's web listener lets in the pages of the engines found by DNS-SD and its own (anyway-control-net's OriginPolicy::Listed, an OriginList of at most 256, set again at each change of the devices found): each device's announced _ocaws._tcp way by address, by its SRV host and by the computer name read from anyway-dns's <computer>-mdns.local (since the device core, those ways are the devices' 65001 listeners, which serve no page: another engine's page reaches this engine at its own 65001 listener instead), and http://anyway.local:8080 while an engine (this one, or one found that announces itself its holder) holds that name; only hosts that pass the Host rule, not loopback nor localhost, are listed; names that are not ASCII are left out; each origin given to --allow-page is listed too
 
 The face's own rules (the transport object, AnywayDevice and AnywayEngine, the adaptation data,

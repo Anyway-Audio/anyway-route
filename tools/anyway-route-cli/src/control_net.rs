@@ -86,11 +86,18 @@ fn number(path: &str) -> Option<i64> {
 /// does not say: Wi-Fi, a virtual device).
 #[cfg(target_os = "linux")]
 fn shown(name: &str) -> (Option<bool>, Option<u64>) {
-    if name.is_empty() || name.contains(['/', '.']) {
+    shown_in("/sys/class/net", name)
+}
+
+/// [`shown`], under `root`. A name is one path component: none with `/` or `..` in it is
+/// looked up. A dot alone is no such thing: a VLAN interface is named with one (`eth0.30`).
+#[cfg(target_os = "linux")]
+fn shown_in(root: &str, name: &str) -> (Option<bool>, Option<u64>) {
+    if name.is_empty() || name == "." || name.contains('/') || name.contains("..") {
         return (None, None);
     }
-    let carrier = number(&format!("/sys/class/net/{name}/carrier")).map(|c| c == 1);
-    let speed = number(&format!("/sys/class/net/{name}/speed"))
+    let carrier = number(&format!("{root}/{name}/carrier")).map(|c| c == 1);
+    let speed = number(&format!("{root}/{name}/speed"))
         .and_then(|s| u64::try_from(s).ok())
         .filter(|s| *s > 0);
     (carrier, speed)
@@ -130,6 +137,39 @@ mod tests {
             index: Some(2),
             netmask: Ipv4Addr::from(netmask),
         }
+    }
+
+    /// A VLAN interface (`eth0.30`) has a speed and a carrier like any other; only a name
+    /// that would leave the folder is not looked up.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_vlan_interfaces_speed_is_read_and_no_name_leaves_the_folder() {
+        let root = std::env::temp_dir().join(format!("anyway-route-sysnet-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let net = root.join("net");
+        for (name, speed) in [("eth0.30", "2500\n"), ("eth0", "1000\n")] {
+            std::fs::create_dir_all(net.join(name)).unwrap();
+            std::fs::write(net.join(name).join("speed"), speed).unwrap();
+            std::fs::write(net.join(name).join("carrier"), "1\n").unwrap();
+        }
+        std::fs::write(root.join("speed"), "7\n").unwrap();
+        std::fs::write(root.join("carrier"), "1\n").unwrap();
+        let net = net.to_str().unwrap();
+        assert_eq!(shown_in(net, "eth0.30"), (Some(true), Some(2500)));
+        assert_eq!(shown_in(net, "eth0"), (Some(true), Some(1000)));
+        for no in [
+            "",
+            ".",
+            "..",
+            "../net/eth0",
+            "eth0/../eth0",
+            "eth0/",
+            "/",
+            "eth0..30",
+        ] {
+            assert_eq!(shown_in(net, no), (None, None), "{no:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

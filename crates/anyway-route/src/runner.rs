@@ -3265,7 +3265,7 @@ pub(crate) mod tests {
         assert!(alert.text.contains("domain 111"), "{}", alert.text);
         // Accepted over AES70 (the core keeps the accept for the engine), given to the clock:
         // it follows the leader's time again, and holds nothing.
-        assert!(core.accept_step(1_700_000_001_000, held[0].1));
+        assert_eq!(core.accept_step(1_700_000_001_000, held[0].1), Ok(true));
         let accepts = core.step_accepts().to_vec();
         assert_eq!(accepts, [(111, held[0].1)]);
         assert!(runner.accept_step(accepts[0].0, accepts[0].1));

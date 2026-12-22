@@ -235,6 +235,7 @@ mod tests {
                 ("198.18.4.77".parse().unwrap(), 24),
                 ("2001:500:2::77".parse().unwrap(), 64),
             ],
+            zones: Vec::new(),
         };
         assert_eq!(
             parse_with(code, &there).unwrap().addresses,
@@ -253,7 +254,7 @@ mod tests {
                 code,
                 &Allow {
                     loopback: true,
-                    own: Vec::new()
+                    ..Allow::default()
                 }
             )
             .unwrap()

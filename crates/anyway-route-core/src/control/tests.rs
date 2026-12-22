@@ -4900,7 +4900,7 @@ fn a_held_step_is_read_raised_and_accepted() {
 
 /// A pinned engine fixes its patch, not its clock: a held step is still accepted there.
 #[test]
-fn a_pinned_engine_still_accepts_a_held_step() {
+fn a_pinned_engine_refuses_to_accept_a_held_step() {
     let d = Dir::new("held-step-pinned");
     let core: Shared = Arc::new(Mutex::new(Core::open(
         Store::at(d.file()).with_mode(crate::store::Mode::Pinned),
@@ -4915,7 +4915,12 @@ fn a_pinned_engine_still_accepts_a_held_step() {
     let (mut dev, _, _, mut p, h) = rig(&core);
     let e = engine_ono(&h);
     lock(&core).set_steps_held(2_000, &[(0, 7_000_000)]);
-    p.call::<_, ()>(&mut dev, e, en::ACCEPT_HELD_STEP, &(7_000_000i64,))
-        .unwrap();
-    assert_eq!(lock(&core).step_accepts(), [(0, 7_000_000)]);
+    // Until secure control (F4) every session may administer: on an engine someone pinned,
+    // a peer of its subnet must not release a step that, before, took someone at the machine.
+    assert_eq!(
+        p.call::<_, ()>(&mut dev, e, en::ACCEPT_HELD_STEP, &(7_000_000i64,)),
+        Err(OcaStatus::Locked)
+    );
+    assert!(lock(&core).step_accepts().is_empty());
+    assert_eq!(lock(&core).step_held(), Some(7_000_000), "still held");
 }

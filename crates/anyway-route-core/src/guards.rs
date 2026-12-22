@@ -24,7 +24,6 @@ const MAX_FILE_BYTES: u64 = 16 * 1024;
 
 /// The guards kept.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Guards {
     /// The grandmasters the engine's clocks may follow, each as eight hex bytes joined by `-`
     /// in upper case (`00-1D-C1-FF-FE-12-34-56`); None: the list is off, and the best clock
@@ -88,14 +87,29 @@ impl Guards {
         )
     }
 
-    /// Reads the file's text. Refused whole when it is not TOML, has a key it does not know,
-    /// or lists what [`checked`] refuses.
+    /// Reads the file's text. Refused whole when it is not TOML or lists what [`checked`]
+    /// refuses. A key it does not know is read past ([`unknown_keys`] names them): a later
+    /// release's file must not read as damage after a downgrade, since a file that does not
+    /// read closes the list.
     pub fn parse(text: &str) -> Result<Guards, String> {
         let guards: Guards = toml::from_str(text).map_err(|e| e.message().to_string())?;
         Ok(Guards {
             trusted_leaders: guards.trusted_leaders.as_deref().map(checked).transpose()?,
         })
     }
+}
+
+/// The top-level keys of a guards file's text that this version does not know (a later
+/// release's), in the file's order; none for text that is not TOML.
+pub fn unknown_keys(text: &str) -> Vec<String> {
+    toml::from_str::<toml::Table>(text)
+        .map(|t| {
+            t.keys()
+                .filter(|k| k.as_str() != "trusted_leaders")
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The guards file beside the patch file `patch`.
@@ -109,7 +123,9 @@ pub fn path_beside(patch: &Path) -> PathBuf {
 /// Reads the guards at `path`: off when there is no file. A file that is there and does not
 /// read gives the list **on and empty** (only the engine's own clock may lead) and the line
 /// that says why: a guard someone set is not dropped because its file was damaged. The file is
-/// left where it is; the next list set replaces it.
+/// left where it is; the next list set replaces it. A file with keys this version does not
+/// know (a later release's, after a downgrade) is no damage: the list is as the file gives it,
+/// and the line names the keys read past.
 pub fn load(path: &Path) -> (Guards, Option<String>) {
     let read = std::fs::metadata(path).and_then(|m| {
         if m.len() > MAX_FILE_BYTES {
@@ -129,7 +145,17 @@ pub fn load(path: &Path) -> (Guards, Option<String>) {
         Err(e) => return (closed, Some(unread(path, &e.to_string()))),
     };
     match Guards::parse(&text) {
-        Ok(g) => (g, None),
+        Ok(g) => {
+            let unknown = unknown_keys(&text);
+            let line = (!unknown.is_empty()).then(|| {
+                format!(
+                    "the PTP guards file {} has keys this version does not know ({}), as a later version writes: read past, and the trusted-leader list is as the file gives it; setting the list from this version writes the file without them",
+                    path.display(),
+                    unknown.join(", ")
+                )
+            });
+            (g, line)
+        }
         Err(why) => (closed, Some(unread(path, &why))),
     }
 }
@@ -216,6 +242,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// A file a later release wrote, with a key this one does not know, is not damage: after a
+    /// downgrade the list stays as the file gives it (the house grandmaster is still
+    /// followed), and the key read past is said.
+    #[test]
+    fn a_key_of_a_later_release_is_read_past_and_said() {
+        let d = dir("newer");
+        let path = d.join(GUARDS_FILE);
+        std::fs::write(
+            &path,
+            format!("version = 2\ntrusted_leaders = [\"{A}\"]\n[later]\nmax_step_ms = 50\n"),
+        )
+        .unwrap();
+        let (g, line) = load(&path);
+        assert_eq!(g.trusted_leaders, Some(vec![A.to_string()]));
+        let line = line.expect("said");
+        assert!(line.contains("later") && line.contains("version"), "{line}");
+        assert!(
+            line.contains("read past") && !line.contains("does not read"),
+            "{line}"
+        );
+        // With no list in it, the list is off, as with any file with no such key.
+        std::fs::write(&path, "other = 1\n").unwrap();
+        let (g, line) = load(&path);
+        assert_eq!(g.trusted_leaders, None);
+        assert!(line.expect("said").contains("other"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// A damaged file does not turn a guard off: the list reads on and empty, and it is said.
     #[test]
     fn a_file_that_does_not_read_leaves_only_the_engines_own_clock_and_says_so() {
@@ -224,7 +278,6 @@ mod tests {
         for bad in [
             "trusted_leaders = [\"not a clock\"]\n",
             "trusted_leaders = 3\n",
-            "other = 1\n",
             "not toml [",
         ] {
             std::fs::write(&path, bad).unwrap();

@@ -226,12 +226,15 @@ fn system_interfaces() -> Vec<(String, Ipv4Addr, Ipv4Addr)> {
         .collect()
 }
 
-/// What the phone may connect to now, from a pairing code or an engine's list of devices
-/// found: the local ranges, and a public address only on a subnet of its Wi-Fi or wired
-/// interface as it stands ([`search::own_subnets`]); loopback only for tests.
+/// What the phone may connect to now. From a pairing code: the local ranges, and a public
+/// address only on a subnet of its Wi-Fi or wired interface as it stands
+/// ([`search::own_subnets`]). From an engine's list of devices found: only those subnets, and
+/// a link-local IPv6 zone only of those interfaces ([`search::own_zones`]). Loopback only for
+/// tests.
 fn reach_now(loopback: bool) -> pairing::Allow {
-    let interfaces: Vec<(String, std::net::IpAddr, std::net::IpAddr)> = if_addrs::get_if_addrs()
-        .unwrap_or_default()
+    let all = if_addrs::get_if_addrs().unwrap_or_default();
+    let zones: Vec<(String, Option<u32>)> = all.iter().map(|i| (i.name.clone(), i.index)).collect();
+    let interfaces: Vec<(String, std::net::IpAddr, std::net::IpAddr)> = all
         .into_iter()
         .map(|i| match i.addr {
             if_addrs::IfAddr::V4(v4) => (i.name, v4.ip.into(), v4.netmask.into()),
@@ -241,6 +244,7 @@ fn reach_now(loopback: bool) -> pairing::Allow {
     pairing::Allow {
         loopback,
         own: search::own_subnets(&interfaces),
+        zones: search::own_zones(&zones),
     }
 }
 

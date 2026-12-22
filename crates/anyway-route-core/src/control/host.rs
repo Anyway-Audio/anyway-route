@@ -533,12 +533,11 @@ fn edit(
             // The engine's PTP guards (AnywayEngine class version 3). The face has checked the
             // identities and that the step is the one held; the core checks again.
             Change::SetTrustedLeaders(list) => done(core.set_trusted_leaders(unix_ms, list)),
-            Change::AcceptStep { by_ns } => {
-                if !core.accept_step(unix_ms, by_ns) {
-                    return Err(FaceRefused::OutOfRange);
-                }
-                Ok(Applied::Done)
-            }
+            Change::AcceptStep { by_ns } => match core.accept_step(unix_ms, by_ns) {
+                Ok(true) => Ok(Applied::Done),
+                Ok(false) => return Err(FaceRefused::OutOfRange),
+                Err(e) => Err(e),
+            },
             // Not kept by the engine: it keeps no link offset; it has no phantom power; it is
             // restarted by its service manager, and its patch file is its own to reset.
             _ => return Err(FaceRefused::NotImplemented),

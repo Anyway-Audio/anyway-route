@@ -5,8 +5,8 @@
 # Tries the comparison scripts/page.sh --check makes (page.sh --compare BUILT COPY), with the
 # page checked in as the page built and copies of it changed one way each: a name.gz written
 # by another gzip (other bytes, the same content) passes, as a copy embedded on macOS must
-# pass on Linux; a name.gz that holds something else, or carries a name and a time, a changed
-# file, a file page.sh does not build, and a module over the budget each fail. Builds nothing: needs only gzip, cmp, od.
+# pass on Linux; a name.gz that holds something else, carries a name and a time, or is more than one gzip member, a changed
+# file, a file page.sh does not build, and a module over the budget each fail. Builds nothing: needs only gzip, cmp, od and python3.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 page="tools/anyway-route-cli/page"
@@ -70,6 +70,22 @@ copy named
 cp -- "$page/favicon.svg" "$work/favicon.svg"
 gzip -9 -c -- "$work/favicon.svg" >"$work/named/favicon.svg.gz"
 try named 1 "favicon.svg.gz (its header carries"
+
+# One gzip member only: a browser may stop at the end of the first, where gzip reads on.
+copy two-members
+half=$(($(wc -c <"$page/page.mjs") / 2))
+{
+    head -c "$half" -- "$page/page.mjs" | gzip -9 -n -c
+    tail -c +"$((half + 1))" -- "$page/page.mjs" | gzip -9 -n -c
+} >"$work/two-members/page.mjs.gz"
+try two-members 1 "page.mjs.gz (it is not one gzip member"
+
+copy empty-first
+{
+    : | gzip -9 -n -c
+    gzip -9 -n -c -- "$page/page.css"
+} >"$work/empty-first/page.css.gz"
+try empty-first 1 "page.css.gz (it is not one gzip member"
 
 copy changed
 printf '\n' >>"$work/changed/page.mjs"

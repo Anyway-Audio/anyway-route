@@ -85,6 +85,25 @@ if [ "$mode" = check ]; then
         "$root"/*) shown="${embedded#"$root"/}" ;;
         *) shown="$embedded" ;;
     esac
+    # gzip reads every member of a file one after another, and a browser may stop after the
+    # first: so each copy must be one member and nothing more. gzip itself cannot say (it
+    # unpacks them all alike), so python3's zlib reads one member and what is left over.
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "error: python3 is needed to check the gzip copies (one member each)" >&2
+        exit 1
+    fi
+    one_member() {
+        python3 -I -c '
+import sys, zlib
+data = open(sys.argv[1], "rb").read()
+d = zlib.decompressobj(31)
+try:
+    d.decompress(data)
+except zlib.error:
+    sys.exit(1)
+sys.exit(0 if d.eof and not d.unused_data else 1)
+' "$1"
+    }
     bad=0
     for n in "${NAMES[@]}"; do
         if ! cmp -s -- "$fresh_page/$n" "$embedded/$n"; then
@@ -94,12 +113,16 @@ if [ "$mode" = check ]; then
         # The gzip copy: not the fresh build's bytes (they are the gzip program's own, and
         # differ between macOS and GNU gzip), but what it holds, which must be the file
         # built from this source; and its header, which must name no file and no time
-        # (flags 0 and time 0, bytes 3 to 7: gzip -n), so that one program gives one answer.
+        # (flags 0 and time 0, bytes 3 to 7: gzip -n), so that one program gives one answer;
+        # and it must be a single gzip member.
         if ! gzip -dc -- "$embedded/$n.gz" 2>/dev/null | cmp -s -- - "$fresh_page/$n"; then
             echo "differs: $shown/$n.gz (it does not unpack to $n as built from this source)" >&2
             bad=1
         elif [ "$(od -An -tx1 -j3 -N5 -- "$embedded/$n.gz" | tr -d ' \n')" != 0000000000 ]; then
             echo "differs: $shown/$n.gz (its header carries a name or a time; it was not written with gzip -n)" >&2
+            bad=1
+        elif ! one_member "$embedded/$n.gz"; then
+            echo "differs: $shown/$n.gz (it is not one gzip member with nothing after it; a browser may read only the first)" >&2
             bad=1
         fi
     done

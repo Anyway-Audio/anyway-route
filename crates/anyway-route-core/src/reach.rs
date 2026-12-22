@@ -2,11 +2,13 @@
 // Copyright (C) 2026 Chase Fiore
 
 //! Which addresses a phone connects to, one rule for both sides: the engine lists in its
-//! pairing code only what [`listed`] passes, and the phone takes from a code, and from the
-//! devices an engine says it found, only what [`Reach::takes`] passes.
+//! pairing code only what [`listed`] passes, and the phone takes from a code only what
+//! [`Reach::takes`] passes, and from the devices an engine says it found only what
+//! [`Reach::takes_found`] passes.
 //!
 //! A pairing code is a link any web page can open, and an engine's list of devices found is
-//! whatever was announced on its network: neither may point the phone at the internet. So:
+//! whatever was announced on its network: neither may point the phone at the internet. From a
+//! pairing code, which a person chose to open:
 //!
 //! - an address of a local range ([`local`]) is always taken: private (RFC 1918), shared
 //!   (RFC 6598, as VPNs use), link-local, IPv6 unique-local;
@@ -17,6 +19,14 @@
 //! - loopback only where it is allowed (tests);
 //! - never an unspecified or multicast address, and never a host name: a name would be
 //!   resolved through DNS, which may answer anything ([`literal`]).
+//!
+//! From an engine's list of devices found, which nobody chose, less is taken: **only an
+//! address on one of the phone's own subnets**, of whatever range, so that a hostile engine
+//! (or whatever announced itself to an honest one) cannot aim the phone at a router's page on
+//! another subnet or at a host of a VPN the phone is on; and a link-local IPv6 address only
+//! with no zone or the zone of one of the phone's own interfaces. What is left: a device on
+//! the phone's own subnet that is not an Anyway device is still connected to (a TCP
+//! connection and an AES70 hello, nothing a browser would send), at most 64 of them.
 //!
 //! The engine, which cannot know the phone's subnets, lists its local-range addresses, and
 //! its other addresses only when it has no local-range one: on an ordinary network the code
@@ -73,6 +83,9 @@ pub struct Reach {
     /// ranges is taken only on one of these subnets. A prefix of 0 is passed over (it would
     /// take every address), as is a loopback address.
     pub own: Vec<(IpAddr, u8)>,
+    /// The interface indexes of the phone's own (Wi-Fi or wired) interfaces: the only zones a
+    /// found link-local IPv6 address may name ([`Reach::takes_found`]).
+    pub zones: Vec<u32>,
 }
 
 impl Reach {
@@ -82,13 +95,32 @@ impl Reach {
         if ip.is_loopback() {
             return self.loopback;
         }
-        unicast(ip)
-            && (local(ip)
-                || self.own.iter().any(|(mine, prefix)| {
-                    *prefix > 0
-                        && !mine.is_loopback()
-                        && same_subnet(ip, mine.to_canonical(), *prefix)
-                }))
+        unicast(ip) && (local(ip) || self.on_own_subnet(ip))
+    }
+
+    /// Whether the phone may connect to `at`, an address an engine says it found.
+    /// Narrower than [`Reach::takes`]: only loopback where it is allowed, and an address on
+    /// one of the phone's own subnets, whatever its range; a link-local IPv6 address with no
+    /// zone or with the zone of one of the phone's own interfaces.
+    pub fn takes_found(&self, at: SocketAddr) -> bool {
+        let ip = at.ip().to_canonical();
+        if ip.is_loopback() {
+            return self.loopback;
+        }
+        if let SocketAddr::V6(v6) = at {
+            let link_local = (v6.ip().segments()[0] & 0xffc0) == 0xfe80;
+            if link_local && v6.scope_id() != 0 && !self.zones.contains(&v6.scope_id()) {
+                return false;
+            }
+        }
+        unicast(ip) && self.on_own_subnet(ip)
+    }
+
+    /// Whether `ip` (canonical) is on one of the phone's own subnets.
+    fn on_own_subnet(&self, ip: IpAddr) -> bool {
+        self.own.iter().any(|(mine, prefix)| {
+            *prefix > 0 && !mine.is_loopback() && same_subnet(ip, mine.to_canonical(), *prefix)
+        })
     }
 
     /// [`literal`], when the phone may connect to it.
@@ -186,6 +218,7 @@ mod tests {
         let reach = Reach {
             loopback: false,
             own: vec![(ip("198.18.4.20"), 23), (ip("2001:500:2::20"), 64)],
+            zones: Vec::new(),
         };
         assert!(reach.takes(ip("198.18.5.9")));
         assert!(!reach.takes(ip("198.18.6.9")), "the next subnet");
@@ -196,20 +229,75 @@ mod tests {
         let all = Reach {
             loopback: false,
             own: vec![(ip("198.18.4.20"), 0), (ip("::"), 0)],
+            zones: Vec::new(),
         };
         assert!(!all.takes(ip("8.8.8.8")) && !all.takes(ip("2606:4700::1111")));
         // Nor does the phone's own loopback address make loopback taken.
         let own_loop = Reach {
             loopback: false,
             own: vec![(ip("127.0.0.1"), 8)],
+            zones: Vec::new(),
         };
         assert!(!own_loop.takes(ip("127.0.0.5")));
         // A prefix that is not whole bytes.
         let odd = Reach {
             loopback: false,
             own: vec![(ip("198.18.4.129"), 25)],
+            zones: Vec::new(),
         };
         assert!(odd.takes(ip("198.18.4.200")) && !odd.takes(ip("198.18.4.100")));
+    }
+
+    /// What an engine says it found is whatever announced itself on the engine's network: a
+    /// hostile one must not aim the phone at a router's page on another subnet, or at a host
+    /// of a VPN the phone is on. Only the phone's own subnets.
+    #[test]
+    fn a_found_device_is_taken_only_on_a_subnet_the_phone_is_on() {
+        let at = |s: &str| -> SocketAddr { s.parse().unwrap() };
+        let on = |ip: IpAddr| SocketAddr::new(ip, 65000);
+        let reach = Reach {
+            loopback: false,
+            own: vec![
+                (v4(10, 20, 0, 7), 24),
+                (v6(0xfe80, 7), 64),
+                (ip("2001:db8:5::7"), 64),
+            ],
+            zones: vec![12],
+        };
+        assert!(reach.takes_found(on(v4(10, 20, 0, 50))));
+        assert!(reach.takes_found(at("[2001:db8:5::50]:65000")));
+        for no in [
+            on(v4(10, 20, 1, 1)),   // the next subnet: a router's page
+            on(v4(192, 168, 0, 1)), // a local range the phone is not on
+            on(v4(100, 64, 0, 9)),  // a VPN's host
+            on(v6(0xfd00, 9)),
+            at("8.8.8.8:65000"),
+            at("127.0.0.1:65000"),
+            at("[::1]:65000"),
+            at("0.0.0.0:65000"),
+            at("239.69.1.1:65000"),
+            at("[2001:db8:6::50]:65000"),
+        ] {
+            assert!(!reach.takes_found(no), "{no}");
+            // The pairing code's rule is the wider one, and is not changed.
+        }
+        assert!(reach.takes(v4(192, 168, 0, 1)));
+        // Link-local IPv6: with no zone, or the zone of the phone's own interface; never
+        // another interface's (a tunnel's).
+        let ll = |zone: u32| match v6(0xfe80, 0x50) {
+            IpAddr::V6(a) => SocketAddr::V6(std::net::SocketAddrV6::new(a, 65000, 0, zone)),
+            IpAddr::V4(_) => unreachable!(),
+        };
+        assert!(reach.takes_found(ll(0)) && reach.takes_found(ll(12)));
+        assert!(!reach.takes_found(ll(31)));
+        // A phone with no interface up takes none; loopback only where it is allowed.
+        assert!(!Reach::default().takes_found(on(v4(10, 20, 0, 50))));
+        assert!(!Reach::default().takes_found(ll(0)));
+        let test = Reach {
+            loopback: true,
+            ..Reach::default()
+        };
+        assert!(test.takes_found(at("127.0.0.1:65000")));
     }
 
     #[test]
@@ -217,6 +305,7 @@ mod tests {
         let reach = Reach {
             loopback: true,
             own: Vec::new(),
+            zones: Vec::new(),
         };
         assert!(reach.takes(ip("127.0.0.1")) && reach.takes(ip("::1")));
     }

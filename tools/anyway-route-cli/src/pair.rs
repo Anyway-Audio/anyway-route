@@ -222,6 +222,7 @@ mod tests {
         let there = Reach {
             loopback: false,
             own: vec![(ip("198.18.4.77"), 24), (ip("2001:500:2::77"), 64)],
+            zones: Vec::new(),
         };
         assert!(listed.iter().all(|l| there.takes(l.ip())));
         assert!(!listed.iter().any(|l| Reach::default().takes(l.ip())));

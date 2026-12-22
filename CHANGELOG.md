@@ -49,9 +49,12 @@ listed at its end.
   the engine runs without restarting it, and read at the next start. New alert 22, **leader
   refused** (warn), names a grandmaster heard that the list refuses. A pinned engine refuses
   the edit (Locked). A `ptp-guards.toml` that does not read leaves the list on and empty
-  (only the engine's own clock may lead) until it is set again or the file removed.
+  (only the engine's own clock may lead) until it is set again or the file removed; a key
+  this version does not know (a later version's file, after a downgrade) is read past and
+  said, and the list stays as the file gives it.
   **A held step** (`--ptp-max-step`) is read with GetHeldStep and accepted with
-  AcceptHeldStep (Administer), which until now needed a restart of the engine.
+  AcceptHeldStep (Administer), which until now needed a restart of the engine; a pinned
+  engine refuses the accept (Locked), and still needs the restart.
 - The AES70 control network object (OcaControlNetwork, object 4099, Anyway Control
   0.1.0-beta.7) says the AES70 port, the interface the engine serves on (its address, prefix,
   and on Linux its hardware address, link and speed) and the DNS-SD name announced.
@@ -71,9 +74,10 @@ listed at its end.
   subnet it is on itself (Wi-Fi or wired, never cellular). Before, a network numbered with
   public addresses got "the code gives no address to connect to", and elsewhere global IPv6
   addresses only made the code larger.
-- **The phone mirrors a device an engine found only at a local address written out** (never a
-  name, which it would have resolved through DNS; never an address off its own networks), at
-  most 64 of them, and drops one a minute after no engine lists it, unless it answers.
+- **The phone mirrors a device an engine found only at an address written out on one of the
+  phone's own subnets** (never a name, which it would have resolved through DNS; never
+  another subnet's address, a router's or a VPN host's, whatever its range; a link-local
+  IPv6 address only with no zone or its own interface's), at most 64 of them, and drops one a minute after no engine lists it, unless it answers.
 - A patch file over 8 MiB is not read (it is left alone, and said).
 
 ### Fixed
