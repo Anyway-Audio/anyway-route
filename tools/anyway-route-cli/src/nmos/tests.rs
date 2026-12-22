@@ -984,6 +984,8 @@ async fn a_stop_ends_within_its_budget_when_the_registry_does_not_answer_deletes
         registries: vec![registry],
         development: false,
         query_apis: query_apis.clone(),
+        map: None,
+        ours: None,
     };
     let mut start = start;
     start.settings.address = Ipv4Addr::LOCALHOST;
@@ -1019,6 +1021,8 @@ async fn a_running_node_dropped_without_stop_lets_its_port_go() {
         registries: Vec::new(),
         development: false,
         query_apis: Default::default(),
+        map: None,
+        ours: None,
     };
     start.settings.address = Ipv4Addr::LOCALHOST;
     let say: Arc<dyn Fn(String) + Send + Sync> = Arc::new(|_| {});
@@ -1322,4 +1326,92 @@ fn a_hostile_chunk_size_is_refused_not_a_panic() {
     assert!(dechunk(b"+5\r\nabcde\r\n0\r\n\r\n").is_err());
     assert_eq!(dechunk(b"3\r\nabc\r\n0\r\n\r\n").unwrap().unwrap(), b"abc");
     assert_eq!(dechunk(b"3\r\nab").unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_channel_map_is_changed_over_http_in_one_edit_and_registered_at_once() {
+    use anyway_route::core::nmos::connection::CoreFace;
+    use anyway_route::core::nmos::mapping::CARD;
+    let d = Dir::new("is08http");
+    let core = core(&d);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let mut s = settings(at.port());
+    s.connection_api = true;
+    let edits: Arc<AtomicU64> = Default::default();
+    let mut n = Node::new(
+        &lock(&core),
+        s.clone(),
+        Cors::default(),
+        t(1),
+        edits.clone(),
+    );
+    let (c, e, known) = (core.clone(), edits.clone(), n.known.clone());
+    n.map = Some(Arc::new(move |peer| CoreMap {
+        core: c.clone(),
+        known: known.clone(),
+        now: Arc::new(|| (0, 5_000)),
+        tai: Arc::new(tai_now),
+        edits: e.clone(),
+        who: CoreFace::source(peer),
+    }));
+    let node = Arc::new(Mutex::new(n));
+    let task = tokio::spawn(serve(
+        listener,
+        node.clone(),
+        Options::default(),
+        core_face(&core, &s, edits.clone()),
+    ));
+    let get = |path: &str| format!("GET /x-nmos/{path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    let (status, body) = http(at, &get("")).await;
+    assert_eq!(status, 200);
+    assert!(String::from_utf8_lossy(&body).contains("channelmapping/"));
+    let (status, body) = http(at, &get("channelmapping/v1.0/map/active")).await;
+    assert_eq!(status, 200);
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    let send = v["map"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .find(|k| k.starts_with("send-"))
+        .unwrap()
+        .clone();
+    let post = |mode: Value| {
+        let body = serde_json::json!({"activation": mode, "action": {
+            &send: {"0": {"input": CARD, "channel_index": 1}, "1": {"input": CARD, "channel_index": 0}},
+        }})
+        .to_string();
+        format!(
+            "POST /x-nmos/channelmapping/v1.0/map/activations HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    let version = |n: &Node| n.api.resources().sources[0].core.version;
+    let before = version(&lock_node(&node));
+    let (status, answer) = http(at, &post(serde_json::json!({"mode": "activate_immediate"}))).await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&answer));
+    assert_eq!(lock(&core).patch().sends[0].sources, [2, 1]);
+    assert!(version(&lock_node(&node)) > before);
+    // A pass that finds nothing new bumps nothing.
+    let after = version(&lock_node(&node));
+    lock_node(&node).refresh(&lock(&core), t(2));
+    lock_node(&node).refresh(&lock(&core), t(3));
+    let settled = version(&lock_node(&node));
+    lock_node(&node).refresh(&lock(&core), t(4));
+    assert_eq!(version(&lock_node(&node)), settled);
+    assert!(settled >= after);
+    // Scheduled, then cancelled.
+    let later =
+        serde_json::json!({"mode": "activate_scheduled_relative", "requested_time": "60:0"});
+    let (status, body) = http(at, &post(later)).await;
+    assert_eq!(status, 202);
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    let id = v.as_object().unwrap().keys().next().unwrap();
+    let (status, body) = http(
+        at,
+        &format!("DELETE /x-nmos/channelmapping/v1.0/map/activations/{id} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+    )
+    .await;
+    assert_eq!((status, body.len()), (204, 0));
+    task.abort();
 }

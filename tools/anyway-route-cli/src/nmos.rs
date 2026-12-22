@@ -38,18 +38,21 @@ use std::time::{Duration, Instant};
 use anyway_control_net::device::IpPrefix;
 use anyway_route::core::core::{lock, Core, Shared};
 use anyway_route::core::nmos::connection::{snapshot, sync, Served, Snapshot, Synced};
+use anyway_route::core::nmos::mapping::{CoreMap, Mapped, SharedKnown};
 use anyway_route::core::nmos::model::api::{
     Api, Applied, HttpResponse, Request, TransportFileAnswer,
 };
 pub use anyway_route::core::nmos::model::api::{Cors, Face};
+use anyway_route::core::nmos::model::is04::Registration;
 use anyway_route::core::nmos::model::is05::{
     NmosError, ReceiverLeg, ReceiverStaged, SenderStaged, TransportFile,
 };
+use anyway_route::core::nmos::model::is08::{is_channel_mapping, ChannelMapping};
 use anyway_route::core::nmos::model::registration::{
     Answer, Call, Event, Registrar, Registry, Skipped,
 };
 use anyway_route::core::nmos::model::{TaiTime, Uuid};
-use anyway_route::core::nmos::{NodeSettings, Versions};
+use anyway_route::core::nmos::{NodeSettings, Versions, OTHER_APIS};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, Semaphore};
@@ -173,6 +176,14 @@ pub struct Node {
     pub query_found: BTreeMap<String, SocketAddr>,
     /// The registry's Query APIs, for the face (see [`Node::update_query_apis`]).
     pub query_apis: QueryApis,
+    /// The Channel Mapping API's pending activations (IS-08); the map is the core's.
+    pub channels: ChannelMapping,
+    /// Its way to the engine; none: not served.
+    pub map: Option<MapFn>,
+    /// The channel map as the last pass read it, for the versions it bumps.
+    pub mapped: Mapped,
+    /// The streams it shows as Inputs, shared with [`Node::map`]'s.
+    pub known: SharedKnown,
 }
 
 /// How many snapshots in a row a refresh pass lets go as stale before it applies one anyway.
@@ -180,6 +191,10 @@ pub const STALE_TRIES: usize = 3;
 
 /// Makes the Connection API's face for a request from a peer (none: a scheduled activation).
 pub type FaceFn = Arc<dyn Fn(Option<SocketAddr>) -> Box<dyn Face + Send> + Send + Sync>;
+
+/// Makes the Channel Mapping API's way to the engine, for a request from a peer (none: a
+/// scheduled activation).
+pub type MapFn = Arc<dyn Fn(Option<SocketAddr>) -> CoreMap + Send + Sync>;
 
 /// The node, shared by the listener, the refresh and the registration.
 pub type Shared_ = Arc<Mutex<Node>>;
@@ -211,13 +226,18 @@ impl Node {
         edits: Arc<AtomicU64>,
     ) -> Node {
         let snap = snapshot(core, &settings);
+        let cors_of_channels = cors.clone();
         let mut resources = snap.resources.clone();
         let changes = Versions::carry(None, &mut resources, now);
         let mut registrar = Registrar::new(resources.node.clone());
         for r in changes.changed.into_iter().skip(1) {
             registrar.set(r);
         }
+        let mapped = snap.mapped.clone();
+        // Differs at every start: activation identifiers are made from it.
+        let seed = Uuid::new_v5(&resources.node.core.id, format!("run:{now}").as_bytes());
         let mut api = Api::new(resources, cors.clone());
+        api.set_other_apis(OTHER_APIS.to_vec());
         let mut served = Served::default();
         // The same resources again: their versions stay; the Connection API is filled.
         let _ = sync(&mut api, &mut served, &cors, snap, now);
@@ -235,6 +255,10 @@ impl Node {
             wake: Default::default(),
             query_found: BTreeMap::new(),
             query_apis: Default::default(),
+            channels: ChannelMapping::new(seed, cors_of_channels),
+            map: None,
+            mapped,
+            known: Default::default(),
         }
     }
 
@@ -290,8 +314,11 @@ impl Node {
     /// ones in a row, under the node's lock then the core's, when it cannot be stale. Returns
     /// whether anything changed.
     pub fn apply_now(&mut self, snap: Snapshot, now: TaiTime) -> bool {
+        let mapped = snap.mapped.clone();
         let Synced { changes, queued } =
             sync(&mut self.api, &mut self.served, &self.cors, snap, now);
+        // The channel map's changes, whoever made them (IS-08 "Version Increments").
+        let remapped = self.remapped(mapped, now);
         let mut changed = !changes.is_empty();
         for id in changes.removed {
             self.registrar.remove(id);
@@ -302,13 +329,36 @@ impl Node {
             }
         }
         let from_is05 = queued.into_iter().chain(self.api.take_changed());
-        for r in changes.changed.into_iter().chain(from_is05) {
+        // After the others: a resource changed twice is registered as it is last.
+        for r in changes.changed.into_iter().chain(from_is05).chain(remapped) {
             changed = true;
             let k = kind_index(&r);
             self.ver[k] = self.ver[k].wrapping_add(1);
             self.registrar.set(r);
         }
         changed
+    }
+
+    /// The channel map as it is now: what changed with it since the last gets a new version.
+    fn remapped(&mut self, mapped: Mapped, now: TaiTime) -> Vec<Registration> {
+        self.known
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .see(&mapped);
+        let changed = mapped.bump(&self.mapped, &mut self.api, now);
+        self.mapped = mapped;
+        changed
+    }
+
+    /// Registers again what the Channel Mapping API changed (the map read again from the
+    /// engine), without waiting for the next pass.
+    fn take_mapped(&mut self, map: &CoreMap, now: TaiTime) {
+        let mapped = Mapped::of(&lock(&map.core));
+        for r in self.remapped(mapped, now) {
+            let k = kind_index(&r);
+            self.ver[k] = self.ver[k].wrapping_add(1);
+            self.registrar.set(r);
+        }
     }
 
     /// Registers again what the Connection API changed (an activation), without waiting for
@@ -495,6 +545,7 @@ fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         202 => "Accepted",
+        204 => "No Content",
         307 => "Temporary Redirect",
         400 => "Bad Request",
         403 => "Forbidden",
@@ -502,6 +553,7 @@ fn reason(status: u16) -> &'static str {
         405 => "Method Not Allowed",
         411 => "Length Required",
         413 => "Content Too Large",
+        415 => "Unsupported Media Type",
         423 => "Locked",
         500 => "Internal Server Error",
         501 => "Not Implemented",
@@ -516,10 +568,11 @@ pub fn write_answer(r: &HttpResponse) -> Vec<u8> {
     for (k, v) in &r.headers {
         out.push_str(&format!("{k}: {v}\r\n"));
     }
-    out.push_str(&format!(
-        "Content-Length: {}\r\nConnection: close\r\n\r\n",
-        r.body.len()
-    ));
+    // A 204 has no body, and says no length (RFC 9110 section 8.6).
+    if r.status != 204 {
+        out.push_str(&format!("Content-Length: {}\r\n", r.body.len()));
+    }
+    out.push_str("Connection: close\r\n\r\n");
     let mut out = out.into_bytes();
     if r.send_body {
         out.extend_from_slice(&r.body);
@@ -605,8 +658,22 @@ async fn serve_one(
                         req = req.with_content_type(t);
                     }
                     req.request_headers = head.request_headers.as_deref();
-                    let mut face = DynFace(face(Some(peer)));
                     let mut n = lock_node(&node);
+                    if let Some(map) = n.map.clone().filter(|_| is_channel_mapping(req.target)) {
+                        n.channels
+                            .set_host_names(crate::heads::host_name_of(&head.host));
+                        let (now, mut map) = (tai_now(), map(Some(peer)));
+                        let answer = n.channels.handle(&req, now, &mut map);
+                        if req.method == "POST" && answer.status == 200 {
+                            n.take_mapped(&map, now);
+                        }
+                        // As below.
+                        if answer.status == 202 {
+                            n.wake.notify_one();
+                        }
+                        return answer;
+                    }
+                    let mut face = DynFace(face(Some(peer)));
                     // The listener's Host rule has decided, for this connection; the API's own
                     // check is given the name it let in, and no other.
                     n.api.set_host_names(crate::heads::host_name_of(&head.host));
@@ -1466,7 +1533,7 @@ pub async fn refresh(
                 let mut n = lock_node(&node);
                 let now = tai_now();
                 let mut scheduled = DynFace(face(None));
-                let lines: Vec<String> = n
+                let mut lines: Vec<String> = n
                     .api
                     .poll(now, &mut scheduled)
                     .into_iter()
@@ -1480,6 +1547,20 @@ pub async fn refresh(
                     })
                     .collect();
                 n.take_activated();
+                if let Some(map) = n.map.clone() {
+                    let mut map = map(None);
+                    let done = n.channels.poll(now, &mut map);
+                    if !done.is_empty() {
+                        n.take_mapped(&map, now);
+                    }
+                    lines.extend(done.into_iter().filter_map(|a| {
+                        let e = a.result.err()?.error;
+                        Some(format!(
+                            "NMOS: the scheduled channel map {} failed, and nothing of it was made: {e}",
+                            a.id
+                        ))
+                    }));
+                }
                 lines
             })
         };
@@ -1513,7 +1594,9 @@ pub async fn refresh(
         // Until the next pass, or a scheduled activation due sooner.
         let wait = {
             let n = lock_node(&node);
-            n.api.next_deadline().map_or(REFRESH, |d| {
+            let due = n.api.next_deadline().into_iter();
+            let due = due.chain(n.channels.next_deadline()).min();
+            due.map_or(REFRESH, |d| {
                 // Past already: at once.
                 d.checked_sub(tai_now())
                     .map_or(Duration::ZERO, |d| d.as_duration())
@@ -1544,6 +1627,11 @@ pub struct Start {
     pub development: bool,
     /// Shared with the face's [`RegistryFinder`]: the registry's Query APIs.
     pub query_apis: QueryApis,
+    /// The Channel Mapping API's way to the engine, and the streams it shows, which are the
+    /// same ones; none: it is not served.
+    pub map: Option<(MapFn, SharedKnown)>,
+    /// What an IS-09 System API's parameters are compared with; none: none is looked for.
+    pub ours: Option<system::Ours>,
 }
 
 /// A node being served: its tasks.
@@ -1554,6 +1642,8 @@ pub struct Running {
     serving: Option<tokio::task::JoinHandle<()>>,
     refreshing: Option<tokio::task::JoinHandle<()>>,
     registering: Option<tokio::task::JoinHandle<()>>,
+    /// The IS-09 read; ends by itself.
+    system: Option<tokio::task::JoinHandle<()>>,
 }
 
 /// Dropped without [`Running::stop`] (an early return): every task is ended at once, so the
@@ -1564,6 +1654,7 @@ impl Drop for Running {
             &mut self.serving,
             &mut self.refreshing,
             &mut self.registering,
+            &mut self.system,
         ] {
             if let Some(t) = t.take() {
                 t.abort();
@@ -1598,9 +1689,24 @@ pub async fn start(
         start.edits.clone(),
     );
     n.query_apis = start.query_apis.clone();
+    if let Some((map, known)) = start.map {
+        n.map = Some(map);
+        n.known = known;
+    }
     let node = Arc::new(Mutex::new(n));
     let discovery = Discovery::new(&start.registries, start.development, &name);
     let (stop, stopping) = watch::channel(false);
+    let system = mdns.clone().zip(start.ours).map(|(mdns, ours)| {
+        let (node, say, stopping) = (node.clone(), say.clone(), stopping.clone());
+        tokio::spawn(system::read(
+            node,
+            mdns,
+            start.development,
+            ours,
+            say,
+            stopping,
+        ))
+    });
     let serving = tokio::spawn(serve(listener, node.clone(), start.options, face.clone()));
     let refreshing = tokio::spawn(refresh(
         node.clone(),
@@ -1619,6 +1725,7 @@ pub async fn start(
         serving: Some(serving),
         refreshing: Some(refreshing),
         registering: Some(registering),
+        system,
     })
 }
 
@@ -1665,5 +1772,6 @@ pub fn mac_of(name: &str) -> Option<[u8; 6]> {
     (out != [0; 6]).then_some(out)
 }
 
+pub mod system;
 #[cfg(test)]
 mod tests;
