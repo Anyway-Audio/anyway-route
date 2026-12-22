@@ -407,7 +407,9 @@ fi
 # one refused), and writes into nobody's home.
 world agents
 printf '501 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow\n502 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow\n503 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow\n504 /usr/bin/other\n505 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow\n' >"$w/state/ps"
-for u in 502 503; do printf 'gui/%s/audio.anyway.route = {\n\tprogram = /usr/local/bin/anyway-route\n}\n' "$u" >"$w/state/job-$u"; done
+# 502's agent file is this package's (--wait-for-ports in its arguments); 503's an older one's.
+printf 'gui/502/audio.anyway.route = {\n\tprogram = /usr/local/bin/anyway-route\n\targuments = {\n\t\t/usr/local/bin/anyway-route\n\t\trun\n\t\t--card\n\t\tvirtual\n\t\t--wait-for-ports\n\t}\n}\n' >"$w/state/job-502"
+printf 'gui/503/audio.anyway.route = {\n\tprogram = /usr/local/bin/anyway-route\n\targuments = {\n\t\t/usr/local/bin/anyway-route\n\t\trun\n\t\t--card\n\t\tvirtual\n\t}\n}\n' >"$w/state/job-503"
 : >"$w/state/kick-refused-503"
 sed -n '/^restart_agents() {$/,/^}$/p' "$here/scripts/postinstall" |
   sed -e "s|/bin/launchctl|$w/bin/launchctl|g" -e "s|/bin/ps |$w/bin/ps |g" -e "s|/usr/bin/grep|/usr/bin/grep|g" >"$w/agents.sh"
@@ -425,6 +427,9 @@ if [ -s "$w/agents.sh" ]; then
   check agents "505, logged in with no package agent, said skipped (uid only)" has "user 505 is logged in but runs no agent of this package; skipped"
   check agents "505 not asked to start" not_called "kickstart -k gui/505/"
   check agents "the console user is not said skipped" is "$(printf '%s' "$out" | grep -c 'user 501')" 0
+  check agents "503's older agent file: that user is told to run start-agent.sh" has "the agent file of user 503 is an older package's; that user runs /usr/local/share/anyway-route/start-agent.sh once"
+  check agents "502's file is up to date: not told" is "$(printf '%s' "$out" | grep -c 'agent file of user 502')" 0
+  check agents "nothing written in a home: no file outside the test's world" is "$(find "$w" -newer "$w/agents.sh" -type f ! -path "$w/state/*" | wc -l | tr -d ' ')" 0
   check agents "502 and 503 are not said skipped" is "$(printf '%s' "$out" | grep -c -E 'user 50[23] is logged in')" 0
 fi
 

@@ -49,8 +49,8 @@ restart_agents() {
   for u in $(/bin/ps -axo uid=,comm= | /usr/bin/awk '$2 ~ /\/loginwindow$/ { print $1 }' | /usr/bin/sort -u); do
     case "$u" in "" | *[!0-9]* | 0) continue ;; esac
     [ "$u" != "$1" ] || continue
-    if ! /bin/launchctl print "gui/$u/audio.anyway.route" 2>/dev/null |
-      /usr/bin/grep -q -E '^[[:space:]]*program = /usr/local/bin/anyway-route$'; then
+    job=$(/bin/launchctl print "gui/$u/audio.anyway.route" 2>/dev/null || true)
+    if ! printf '%s\n' "$job" | /usr/bin/grep -q -E '^[[:space:]]*program = /usr/local/bin/anyway-route$'; then
       echo "anyway-route: user $u is logged in but runs no agent of this package; skipped"
       continue
     fi
@@ -58,6 +58,12 @@ restart_agents() {
       echo "anyway-route: started the agent of user $u again, on the new program"
     else
       echo "anyway-route: the agent of user $u could not be started again; that user's engine takes the new program at their next login"
+    fi
+    # An agent file an older package wrote (no --wait-for-ports): the program waits for its
+    # ports anyway when launchd runs it as this job, and the file is that user's, so it is
+    # not changed here; that user brings it up to date with start-agent.sh.
+    if ! printf '%s\n' "$job" | /usr/bin/grep -q -E '^[[:space:]]*--wait-for-ports$'; then
+      echo "anyway-route: the agent file of user $u is an older package's; that user runs /usr/local/share/anyway-route/start-agent.sh once to bring it up to date"
     fi
   done
 }

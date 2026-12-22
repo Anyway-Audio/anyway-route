@@ -69,7 +69,10 @@ It replaces an agent made by `scripts/install.sh` (same label; it says so); that
 **Several users.** The Anyway Card's memory goes only to the engine of the user at the Mac's
 screen (from the card's layout 3), and so do the network ports: the package's agent (on the
 Anyway Card, run by launchd as `audio.anyway.route` or with `--wait-for-ports`; so an agent an
-older package wrote for another user, without the flag, behaves the same) binds nothing while another user is at the screen. It
+older package wrote for another user, without the flag, behaves the same) binds nothing while another user is at the screen.
+The package never writes in another user's home, so such an agent file stays as it was: the
+installer log names that user's uid and says to run
+`/usr/local/share/anyway-route/start-agent.sh` once, as that user, to bring it up to date. It
 says once that another user (or, at the login window, nobody) is at the Mac's screen and waits, with no ports and no card, until
 its user is back. An engine whose user leaves the screen for 2 s stops (its ports and the card
 are let go, so the user at the screen gets both) and waits the same way; a quicker switch there
