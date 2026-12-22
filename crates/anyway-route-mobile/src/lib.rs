@@ -351,14 +351,12 @@ impl MobileCore {
         })
     }
 
-    /// Tries each of `hosts` on `port` and mirrors what answers (a search's sweep, for tests).
+    /// Looks for engines at `hosts` on `port` (a search's sweep, for tests).
     #[doc(hidden)]
     pub fn sweep_hosts(&self, hosts: Vec<Ipv4Addr>, port: u16) {
         let control = self.control.clone();
         if let Some(rt) = &self.runtime {
-            rt.spawn(search::sweep(hosts, port, move |h| {
-                control.add_address(&h.to_string(), port);
-            }));
+            rt.spawn(search::find(control, hosts, port));
         }
     }
 
@@ -458,7 +456,7 @@ impl MobileCore {
 
     /// Mirrors the AES70 device at `host`:`port`, which **the person chose** (typed it, say).
     /// It is theirs from then on: saved once reached, and connected to on any network. Never
-    /// for a device the app only heard of: that is `found_nearby`.
+    /// for a device the app only heard of or searched for: that is `found_nearby`.
     pub fn add_address(&self, host: String, port: u16) {
         self.control.add_address(&host, port);
     }
@@ -466,8 +464,8 @@ impl MobileCore {
     /// The app's own browser (Bonjour) heard an AES70 device called `name` at `host`:`port`, an
     /// address written out. Nobody chose it, so it is held to the rule for what an engine
     /// lists: mirrored only on one of the phone's own subnets, at most 64 with those the
-    /// engines list, never saved, and never the person's own. It is dropped a minute after it
-    /// was last heard unless it answers, or an engine lists it: the app calls this again for
+    /// engines list (four at one address), never saved, and never the person's own. It is dropped a minute after it
+    /// was last heard, listed by an engine or answered: the app calls this again for
     /// what it still hears, at least every 30 s. The app resolves the service to its address
     /// by DNS-SD, not by connecting to it: a connection of its own would go round the rule.
     pub fn found_nearby(&self, host: String, port: u16, name: String) {
@@ -662,8 +660,12 @@ impl MobileCore {
     }
 
     /// Looks for engines with no Bonjour: `anyway.local`, then every other address of the
-    /// phone's /24 on the AES70 port (see [`search`]). What answers is mirrored. Nothing when a
-    /// search is under way; the observer is told when it ends.
+    /// phone's /24 on the AES70 port (see [`search`]). What answers as an engine is mirrored
+    /// as `found_nearby` does it: on the phone's own subnets, **not saved**, and not the
+    /// person's until they add it (`add_address`) or pair with it. After a restart the same
+    /// engines are there once they are found anew on that network, by Bonjour, in an engine's
+    /// list or by another search, which the app starts by itself when it reaches no engine.
+    /// Nothing when a search is under way; the observer is told when it ends.
     pub fn search(&self) {
         use std::sync::atomic::Ordering;
         let Some(rt) = &self.runtime else {
@@ -686,11 +688,9 @@ impl MobileCore {
         (self.changed)();
         rt.spawn(async move {
             let port = control::DEFAULT_PORT;
-            for h in search::well_known(port).await {
-                control.add_address(&h.to_string(), port);
-            }
-            let into = control.clone();
-            search::sweep(hosts, port, move |h| into.add_address(&h.to_string(), port)).await;
+            let named = search::well_known(port).await;
+            search::find(control.clone(), named, port).await;
+            search::find(control, hosts, port).await;
             searching.store(false, Ordering::SeqCst);
             changed();
         });
