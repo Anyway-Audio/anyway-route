@@ -170,6 +170,10 @@ protocol RouteCore: AnyObject, Sendable {
     func act(_ mode: Mode, _ target: Target, on: Bool) throws(CoreError) -> Acted
     /// The phone's link in a word.
     func linkWord() -> String
+    /// The phone's link as the header and its panel show it: the state, the header's word, what
+    /// VoiceOver says of it, the panel's title and its rows. The core's (shared with the page);
+    /// until it lands, `LinkSummary.standIn`.
+    func linkSummary() -> LinkSummary
     /// How the two ears are timed, in a sentence; "" with fewer than two.
     func listenNote() -> String
     /// The three edits wait for the engine: not on the main thread.
@@ -219,6 +223,10 @@ protocol RouteCore: AnyObject, Sendable {
 }
 
 extension RouteCore {
+    /// Until the core gives its own (one function shared with the page): the stand-in rule, from
+    /// the devices and the search.
+    func linkSummary() -> LinkSummary { LinkSummary.standIn(devices(), searching: isSearching()) }
+
     /// A core whose listen never waits has nothing to cut short.
     func interrupt() {}
 
@@ -228,5 +236,81 @@ extension RouteCore {
     /// A core with no wanted state (the tests' stand-ins) acts as a tap does.
     func act(_ mode: Mode, _ target: Target, on: Bool) throws(CoreError) -> Acted {
         try act(mode, target)
+    }
+}
+
+/// How many of the devices known the phone reaches, as the header's sign shows it.
+enum LinkState: Sendable, Equatable {
+    /// Every device known is reachable.
+    case live
+    /// Some are, not all.
+    case degraded
+    /// None of those known is.
+    case lost
+    /// None known yet, and a search is under way.
+    case searching
+    /// None known.
+    case none
+}
+
+/// One device of the link's panel.
+struct LinkRow: Identifiable, Sendable, Equatable {
+    let id: String
+    let name: String
+    /// Its state in words: "Live", "Not reachable since 18:42".
+    let words: String
+    let reachable: Bool
+}
+
+/// The phone's link: the header's sign and word, and the panel it slides out. The shape of the
+/// core's function (shared with the page), so that the real one drops in.
+struct LinkSummary: Sendable, Equatable {
+    let state: LinkState
+    /// The header's word: "Live", "Lost", "Searching", "No devices".
+    let header: String
+    /// What VoiceOver says of the header: "Live, all 4 devices".
+    let label: String
+    /// The panel's title: "3 of 4 live".
+    let title: String
+    /// Missing ones first.
+    let rows: [LinkRow]
+
+    /// The header's sign, one shape for each meaning so that it reads without colour: a dot when
+    /// all is well (or nothing is known yet), a cross where a device is missing.
+    enum Sign: Equatable { case dot, cross }
+    var sign: Sign {
+        switch state {
+        case .degraded, .lost: .cross
+        case .live, .searching, .none: .dot
+        }
+    }
+
+    static let empty = LinkSummary(state: .none, header: "No devices", label: "No devices", title: "", rows: [])
+
+    /// The stand-in for the core's rule, until it lands (and for the tests' cores): from the
+    /// devices, the search and when each missing one was last reached (`since`, by id).
+    static func standIn(_ devices: [DeviceRow], searching: Bool, since: [String: String] = [:]) -> LinkSummary {
+        let total = devices.count
+        let live = devices.filter(\.reachable).count
+        guard total > 0 else {
+            let word = searching ? "Searching" : "No devices"
+            return LinkSummary(state: searching ? .searching : .none, header: word, label: word, title: "", rows: [])
+        }
+        let state: LinkState = live == total ? .live : live == 0 ? .lost : .degraded
+        let one = total == 1 ? "device" : "devices"
+        let label = switch state {
+        case .live: "Live, all \(total) \(one)"
+        case .lost: "Lost, 0 of \(total) \(one) live. Shows the devices."
+        default: "Degraded, \(live) of \(total) \(one) live. Shows the devices."
+        }
+        let missing = devices.filter { !$0.reachable }.map { d in
+            LinkRow(id: d.id, name: d.displayName,
+                    words: since[d.id].map { "Not reachable since \($0)" } ?? "Not reachable", reachable: false)
+        }
+        let reached = devices.filter(\.reachable).map {
+            LinkRow(id: $0.id, name: $0.displayName, words: "Live", reachable: true)
+        }
+        return LinkSummary(state: state, header: state == .lost ? "Lost" : "Live", label: label,
+                           title: "\(live) of \(total) live", rows: missing + reached)
     }
 }

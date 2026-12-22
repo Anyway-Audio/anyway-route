@@ -15,18 +15,29 @@ struct ScreenView: View {
     @State private var adding = false
     @State private var scanning = false
     @State private var connecting = false
+    /// The header's height, so that the link's panel starts under it.
+    @State private var headerHeight: CGFloat = 0
 
     var body: some View {
         NavigationStack(path: $model.devicePath) {
             VStack(alignment: .leading, spacing: 0) {
                 HeaderView(model: model)
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { headerHeight = $0 }
                 switches.padding(.top, Style.unit)
                 status
-                pane
+                pane.accessibilityHidden(model.linkPanelOpen)
             }
             .padding(.horizontal, Style.margin)
             // With the header's 44 pt row, the logo sits 16 pt down, as on the page.
             .padding(.top, Style.unit)
+            // The link's panel lies over the screen: an overlay, so nothing under it moves.
+            .overlay(alignment: .topTrailing) {
+                if model.linkPanelOpen {
+                    GeometryReader { g in
+                        LinkPanel(model: model, top: max(headerHeight - g.frame(in: .global).minY, 0))
+                    }
+                }
+            }
             .toolbar(.hidden, for: .navigationBar)
             // A call or the notification centre came over the screen: no finger press goes on.
             .onChange(of: scenePhase) { _, phase in if phase != .active { model.touchesLost() } }

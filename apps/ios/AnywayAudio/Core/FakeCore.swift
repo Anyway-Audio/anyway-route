@@ -226,7 +226,20 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         lock.withLock { calls.append("search") }
     }
 
-    func isSearching() -> Bool { false }
+    /// Whether a search is under way (tests of the header's "Searching").
+    var searching: Bool {
+        get { lock.withLock { searchingNow } }
+        set { lock.withLock { searchingNow = newValue } }
+    }
+    private var searchingNow = false
+    func isSearching() -> Bool { searching }
+
+    /// When each device the fake lost was last reached, as the panel says it ("18:42").
+    private var lostAt: [String: String] = [:]
+    func linkSummary() -> LinkSummary {
+        let (rows, since) = lock.withLock { (rows, lostAt) }
+        return LinkSummary.standIn(rows, searching: searching, since: since)
+    }
 
     /// The fake pairs any code the core's rule reads (see CoreRules.engineCode).
     func pair(code: String) throws(CoreError) -> String {
@@ -333,10 +346,17 @@ final class FakeCore: RouteCore, @unchecked Sendable {
     /// Marks a device reachable or not, as a lost connection would.
     func setReachable(id: String, _ reachable: Bool) {
         lock.withLock {
+            lostAt[id] = reachable ? nil : Date().formatted(date: .omitted, time: .shortened)
             rows = rows.map { r in
                 r.id != id ? r : DeviceRow(id: r.id, name: r.name, displayName: r.displayName, kind: r.kind, health: r.health, clockRole: r.clockRole, clockState: r.clockState, reachable: reachable)
             }
         }
+        notify()
+    }
+
+    /// Forgets every device, as a first start would have none.
+    func removeAllDevices() {
+        lock.withLock { rows = [] }
         notify()
     }
 

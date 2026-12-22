@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+import SwiftUI
+
+/// The link's panel, slid out from the header's word over the matrix: "3 of 4 live", then each
+/// device with its state, the missing first. It lies over the screen and never moves what is
+/// under it; the matrix takes no press while it is out (`ScreenModel.linkPanelOpen`). A tap on
+/// the word again, a tap outside or a swipe closes it.
+struct LinkPanel: View {
+    let model: ScreenModel
+    /// How far down the screen the panel starts: under the header.
+    let top: CGFloat
+
+    var body: some View {
+        let s = model.linkSummary
+        ZStack(alignment: .topTrailing) {
+            // Outside the panel: a tap closes it, and reaches nothing under it.
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture { close() }
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(s.title).smallCaps(weight: .bold)
+                    .frame(minHeight: Style.target, alignment: .leading)
+                    .accessibilityAddTraits(.isHeader)
+                Rectangle().fill(Style.ruleColor).frame(height: Style.line)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(s.rows) { row in
+                            Text("\(row.name) · \(row.words)")
+                                .foregroundStyle(row.reachable ? Color.primary : Style.attention)
+                                .frame(maxWidth: .infinity, minHeight: Style.target, alignment: .leading)
+                        }
+                    }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            }
+            .padding(.horizontal, Style.margin)
+            .frame(maxWidth: 320, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .background(Style.background)
+            .border(Color.primary, width: Style.line)
+            .padding(.top, top)
+            .padding(.trailing, Style.margin)
+            .gesture(DragGesture(minimumDistance: 20).onEnded { g in
+                if abs(g.translation.width) > 40 || g.translation.height < -40 { close() }
+            })
+            .accessibilityElement(children: .contain)
+            .accessibilityAddTraits(.isModal)
+            .accessibilityAction(.escape) { close() }
+            .transition(.move(edge: .trailing).combined(with: .opacity))
+        }
+    }
+
+    private func close() {
+        withAnimation(.easeOut(duration: 0.2)) { model.closeLinkPanel() }
+    }
+}

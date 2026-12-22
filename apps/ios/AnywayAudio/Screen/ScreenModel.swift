@@ -77,6 +77,24 @@ final class ScreenModel {
     private(set) var pending: Set<String> = []
     private(set) var alerts: [AlertItem] = []
     private(set) var link = ""
+    /// The link as the header and its panel show it (the core's).
+    private(set) var linkSummary = LinkSummary.empty
+    /// The link's panel is out, over the matrix: the matrix under it takes no press.
+    private(set) var linkPanelOpen = false
+
+    /// Slides the link's panel out, or back.
+    func toggleLinkPanel() { linkPanelOpen ? closeLinkPanel() : openLinkPanel() }
+
+    func openLinkPanel() {
+        linkPanelOpen = true
+        // A finger already down on the matrix acts on nothing now.
+        callout = nil
+        down = nil
+    }
+
+    func closeLinkPanel() {
+        linkPanelOpen = false
+    }
     private(set) var listenNote = ""
 
     init(core: RouteCore, listen: ListenModel, changes: CoreChanges? = nil, defaults: UserDefaults = .standard) {
@@ -115,6 +133,7 @@ final class ScreenModel {
         hereDevices = whole.devices()
         alerts = whole.alerts()
         link = core.linkWord()
+        linkSummary = core.linkSummary()
         listenNote = core.listenNote()
     }
 
@@ -309,6 +328,8 @@ final class ScreenModel {
     /// toward the other state than the one drawn at touch-down.
     func press(tapped row: String, col: String) {
         defer { down = nil }
+        // Under the link's panel: nothing, and nothing said (nothing moved).
+        if linkPanelOpen { return }
         // Locked, a tap only looks (a trace): nothing to hold back, nothing to say.
         if mode == .locked {
             tap(row: row, col: col)
@@ -331,6 +352,7 @@ final class ScreenModel {
     /// focus came to it (none recorded: the state now). Done only if it is still so and was not
     /// switched in the last `CoreRules.pressSettle`; else refused, and said.
     func activate(row: String, col: String) {
+        if linkPanelOpen { return }
         let now = matrix?.route(row: row, col: col) != nil
         let key = Self.cellKey(row, col)
         let announced = readOut.flatMap { $0.key == key ? $0.on : nil } ?? now
@@ -355,6 +377,7 @@ final class ScreenModel {
     /// does `action` straight away (on what has the focus).
     func press(tree line: String, _ action: () -> Void) {
         defer { down = nil }
+        if linkPanelOpen { return }
         guard let d = liveDown, d.still,
               ["*", "t\u{1}" + line].allSatisfy({ stood($0, in: movedAt, before: d.at) })
         else { _ = refuse(); return }
@@ -510,6 +533,7 @@ final class ScreenModel {
 
     /// A finger held on a crossing: says what letting go will do.
     func press(row: String, col: String) {
+        if linkPanelOpen { callout = nil; return }
         // Locked, a hold only looks: nothing to hold back.
         if mode == .locked {
             callout = data.crossing(mode, row: row, col: col).map { (row, col, $0) }
@@ -530,7 +554,7 @@ final class ScreenModel {
     func letGo() {
         // Every way out forgets the touch-down, refused or vanished callouts too.
         defer { down = nil }
-        guard let held = callout else { return }
+        guard !linkPanelOpen, let held = callout else { callout = nil; return }
         callout = nil
         let wanted = !heldOn
         // A change may be on its way and not yet here.

@@ -45,11 +45,30 @@ struct HeaderView: View {
             .accessibilityLabel("Anyway Route")
     }
 
+    /// The link's sign and word: a dot when every device is reachable, a cross in its place
+    /// when one is missing (a shape, not a colour). A tap slides out the panel of devices.
     private var link: some View {
-        HStack(spacing: Style.unit) {
-            Circle().frame(width: Style.unit, height: Style.unit).accessibilityHidden(true)
-            Text(model.link).smallCaps().lineLimit(1).fixedSize()
+        let s = model.linkSummary
+        return Button {
+            withAnimation(.easeOut(duration: 0.2)) { model.toggleLinkPanel() }
+        } label: {
+            HStack(spacing: Style.unit) {
+                switch s.sign {
+                case .dot:
+                    Circle().frame(width: Style.unit, height: Style.unit)
+                case .cross:
+                    Image(systemName: "xmark").font(.system(size: Style.unit, weight: .bold))
+                }
+                Text(s.header).smallCaps().lineLimit(1).fixedSize()
+            }
+            .frame(minHeight: Style.target)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .disabled(s.rows.isEmpty)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(s.label)
+        .accessibilityAddTraits(model.linkPanelOpen ? .isSelected : [])
     }
 
     private var lock: some View {

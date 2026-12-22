@@ -1055,6 +1055,117 @@ struct ScreenModelTests {
         #expect(f.model.lastSaid != Self.moved)
     }
 
+    // MARK: Live badge
+
+    /// Every device reachable: a dot and "Live"; VoiceOver hears how many.
+    @Test func theHeaderSignsAllLiveWithADot() async {
+        let f = Fixture()
+        let s = f.model.linkSummary
+        #expect(s.state == .live && s.sign == .dot && s.header == "Live")
+        #expect(s.label == "Live, all 5 devices")
+    }
+
+    /// Some missing: a cross in place of the dot, still "Live"; no count on the header.
+    @Test func theHeaderSignsSomeMissingWithACross() async {
+        let f = Fixture()
+        f.core.setReachable(id: "d-amp", false)
+        await until { f.model.linkSummary.state == .degraded }
+        let s = f.model.linkSummary
+        #expect(s.sign == .cross && s.header == "Live")
+        #expect(s.label == "Degraded, 4 of 5 devices live. Shows the devices.")
+    }
+
+    /// None of those known: a cross and "Lost".
+    @Test func theHeaderSignsNoneReachableAsLost() async {
+        let f = Fixture()
+        for d in f.core.devices() { f.core.setReachable(id: d.id, false) }
+        await until { f.model.linkSummary.state == .lost }
+        let s = f.model.linkSummary
+        #expect(s.sign == .cross && s.header == "Lost")
+        #expect(s.title == "0 of 5 live")
+    }
+
+    /// No device yet: "Searching" while a search is under way, else "No devices"; both as today.
+    @Test func theHeaderSaysSearchingOrNoDevices() async {
+        let f = Fixture()
+        f.core.searching = true
+        f.core.removeAllDevices()
+        await until { f.model.linkSummary.state == .searching }
+        #expect(f.model.linkSummary.header == "Searching" && f.model.linkSummary.sign == .dot)
+        f.core.searching = false
+        f.core.removeAllDevices()
+        await until { f.model.linkSummary.state == .none }
+        #expect(f.model.linkSummary.header == "No devices" && f.model.linkSummary.sign == .dot)
+    }
+
+    /// The panel: "3 of 5 live", then the missing devices first, each with when this phone last
+    /// reached it, then the live ones.
+    @Test func thePanelListsTheMissingFirst() async {
+        let f = Fixture()
+        f.core.setReachable(id: "d-booth", false)
+        f.core.setReachable(id: "d-amp", false)
+        await until { f.model.linkSummary.title == "3 of 5 live" }
+        let rows = f.model.linkSummary.rows
+        #expect(rows.count == 5)
+        #expect(Set(rows.prefix(2).map(\.id)) == ["d-booth", "d-amp"])
+        #expect(rows.prefix(2).allSatisfy { !$0.reachable && $0.words.hasPrefix("Not reachable since ") })
+        #expect(rows.dropFirst(2).allSatisfy { $0.reachable && $0.words == "Live" })
+    }
+
+    /// While the panel is out the matrix under it takes no press, tap, hold, activate or tree
+    /// press, and says nothing about a move; closed, a press acts.
+    @Test func theMatrixTakesNoPressWhileThePanelIsOut() async {
+        let f = Fixture()
+        f.model.toggleLock()
+        let (row, col) = (f.row(8), f.lobby)
+        f.model.toggleLinkPanel()
+        #expect(f.model.linkPanelOpen)
+        f.model.touchDown(row: row, col: col)
+        f.model.press(tapped: row, col: col)
+        f.model.touchDown(row: row, col: col)
+        f.model.press(row: row, col: col)
+        f.model.letGo()
+        f.model.activate(row: row, col: col)
+        var treePressed = false
+        f.model.touchDown()
+        f.model.press(tree: "x") { treePressed = true }
+        await f.idle()
+        #expect(f.acts.isEmpty && !treePressed && f.model.callout == nil)
+        #expect(f.model.lastSaid != Self.moved)
+        f.model.toggleLinkPanel()
+        #expect(!f.model.linkPanelOpen)
+        f.model.touchDown(row: row, col: col)
+        f.model.press(tapped: row, col: col)
+        await f.idle()
+        #expect(f.acts.count == 1)
+    }
+
+    /// Locked, a tap only looks; under the panel it does not even look.
+    @Test func aLockedTapUnderThePanelOpensNothing() async {
+        let f = Fixture()
+        f.model.openLinkPanel()
+        f.model.touchDown(row: f.row(8), col: f.lobby)
+        f.model.press(tapped: f.row(8), col: f.lobby)
+        await f.idle()
+        #expect(f.model.traced == nil && f.acts.isEmpty)
+    }
+
+    /// The panel lies over the matrix: opening and closing it stamps no move, so a press
+    /// straight after acts, and nothing is shifted.
+    @Test func thePanelNeverMovesTheGrid() async {
+        let f = Fixture()
+        f.model.toggleLock()
+        let (row, col) = (f.row(8), f.lobby)
+        let rows = f.model.rows
+        f.model.toggleLinkPanel()
+        f.model.toggleLinkPanel()
+        #expect(f.model.rows == rows && f.model.shift.by == .zero)
+        f.model.touchDown(row: row, col: col)
+        f.model.press(tapped: row, col: col)
+        await f.idle()
+        #expect(f.acts.count == 1 && f.model.lastSaid != Self.moved)
+    }
+
     /// I7: "From here" offers the core's list.
     @Test func fromHereIsTheCoresList() {
         let f = Fixture()
