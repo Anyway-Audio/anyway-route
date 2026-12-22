@@ -158,25 +158,26 @@ fn root_of(
                 worst = x;
             }
         }
-        let mut line = vec![
+        // The send and the receive are one line; each output is a line of its own after them
+        // (the outputs are side by side: one gone leaves the others as they are).
+        let head = [
             send.clone(),
             receive_step(m, devices, worst.0, &device, worst.1),
         ];
-        line.extend(
-            routes
-                .iter()
-                .map(|(_, o)| output_step(devices, &device, *o)),
-        );
-        mark_line(&mut line);
-        root_bad |= line[0].mark == Mark::Problem;
-        let mut steps = line.into_iter().skip(1);
-        let step = steps.next().expect("the receive");
+        let mut marked = head.clone();
+        mark_line(&mut marked);
+        root_bad |= marked[0].mark == Mark::Problem;
+        let [_, step] = marked;
         let leaves: Vec<Leaf> = routes
             .iter()
-            .zip(steps)
-            .map(|((r, _), step)| Leaf {
-                channel: r.channel,
-                step,
+            .map(|(r, o)| {
+                let mut line = head.to_vec();
+                line.push(output_step(devices, &device, *o));
+                mark_line(&mut line);
+                Leaf {
+                    channel: r.channel,
+                    step: line.pop().expect("the output"),
+                }
             })
             .collect();
         let chs: Vec<u16> = routes.iter().map(|(r, _)| r.channel).collect();

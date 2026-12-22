@@ -201,3 +201,36 @@ fn from_here_shows_a_loopback_send_once() {
     assert_eq!(roots.len(), 1);
     assert_eq!(roots[0].side, RootSide::Below);
 }
+
+/// A branch's leaves are its outputs side by side, not a chain: one output gone is a problem
+/// of its own, and the next output still plays.
+#[test]
+fn a_leaf_gone_leaves_its_siblings_alone() {
+    let (m, ds) = drawn(vec![
+        stagebox(),
+        card(
+            playing_on(
+                engine("l", "Laptop"),
+                2,
+                "Stagebox A",
+                vec![to_output(1, 3), to_output(2, 1)],
+                3,
+            ),
+            true,
+        ),
+    ]);
+    let t = tree(&m, &ds, &TreeOptions::default());
+    let b = &t.locations[0].roots[0].branches[0];
+    let marks: Vec<(u16, String, Mark)> = b
+        .leaves
+        .iter()
+        .map(|l| (l.channel, l.step.label.clone(), l.step.mark))
+        .collect();
+    assert_eq!(marks[0].2, Mark::Problem, "{marks:?}");
+    assert_eq!(
+        marks[1].2,
+        Mark::NotMeasured,
+        "an output is not measured: {marks:?}"
+    );
+    assert_eq!(b.step.mark, Mark::Ok);
+}
