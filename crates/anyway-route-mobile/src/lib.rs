@@ -7,7 +7,9 @@
 //! - The routing model is anyway-route-core's `view` (shared with every controller): mirrors
 //!   in, rows and picks out; a pick in, the AES70 calls the routing page makes out.
 //! - [`control`]: the AES70 mirrors (OCP.1 over TCP) and the writes.
-//! - [`listen`]: Route's engine playing one stream into the phone's sound output, packet-timed.
+//! - [`listen`]: Route's engine playing Listen L and R, two independent mono receives (up to
+//!   two streams, kept in step: [`listen_timing`]), into the phone's sound output,
+//!   packet-timed.
 //! - [`streams`]: SAP heard on the phone's interface.
 //!
 //! Reads come from memory and never wait on the network; writes wait for the engine, 3 s at
@@ -20,6 +22,7 @@ pub mod control;
 pub mod files;
 pub mod known;
 pub mod listen;
+pub mod listen_timing;
 pub mod pairing;
 pub mod phone_send;
 pub mod search;
@@ -246,8 +249,12 @@ pub struct MobileCore {
     // Dropped in this order: the listen engine, the SAP browse, the mirrors, the runtime, the
     // observer.
     listener: Arc<listen::Listener>,
-    /// The send to the phone the listening plays, kept while it listens.
+    /// The sends to the phone the listening plays, one per stream, kept while it listens.
     phone_send: phone_send::Keeper,
+    /// What the Listen columns were last patched to ([`MobileCore::set_listen`]).
+    listen_patch: Mutex<ListenPatch>,
+    /// One `set_listen` at a time (an `interrupt` does not wait for it).
+    listen_turn: Mutex<()>,
     sap: Option<streams::Sap>,
     control: control::Control,
     runtime: Option<tokio::runtime::Runtime>,
@@ -305,6 +312,8 @@ impl MobileCore {
         Arc::new(MobileCore {
             listener,
             phone_send,
+            listen_patch: Mutex::new(ListenPatch::default()),
+            listen_turn: Mutex::new(()),
             sap,
             control,
             runtime: Some(runtime),
@@ -328,6 +337,48 @@ impl MobileCore {
             rt.spawn(search::sweep(hosts, port, move |h| {
                 control.add_address(&h.to_string(), port);
             }));
+        }
+    }
+
+    /// Starts the receive of `stream` playing `map`: from a send to the phone when an engine
+    /// sends it, else by multicast. Played only if no stop or interrupt landed since its
+    /// restart (see [`phone_send::Keeper::play`]).
+    fn receive(
+        &self,
+        devices: &[view::Device],
+        stream: String,
+        info: &anyway_stream::proto::sdp::StreamInfo,
+        map: Vec<anyway_route::core::patch::MapEntry>,
+    ) -> Result<(), CoreError> {
+        let generation = self.phone_send.restart_stream(&stream);
+        let started = self.start(devices, stream.clone(), info, map, generation);
+        self.phone_send.started(&stream);
+        started
+    }
+
+    /// `receive` from its generation on.
+    fn start(
+        &self,
+        devices: &[view::Device],
+        stream: String,
+        info: &anyway_stream::proto::sdp::StreamInfo,
+        map: Vec<anyway_route::core::patch::MapEntry>,
+        generation: u64,
+    ) -> Result<(), CoreError> {
+        let source = phone_send::source_of(devices, &stream);
+        let asked = match &source {
+            Some((engine, inputs)) => self.phone_send.ask(engine, &stream, inputs)?,
+            None => None,
+        };
+        match (&source, &asked) {
+            (Some((engine, inputs)), Some(a)) => self.phone_send.play(
+                stream,
+                &a.info,
+                map,
+                Some((engine.clone(), inputs.clone(), a)),
+                generation,
+            ),
+            _ => self.phone_send.play(stream, info, map, None, generation),
         }
     }
 
@@ -402,59 +453,161 @@ impl MobileCore {
         rows
     }
 
-    /// Plays `channels` of stream `stream`: one channel in both ears, two as left and right.
-    /// Stops what played before.
+    /// Plays `patch` in Listen L and R: two independent mono receives, each any send channel
+    /// of any stream (one stream on both ears is one receive). What plays and is still patched
+    /// plays on untouched; a stream moved within is re-mapped, nothing asked; a stream no
+    /// longer patched is ended.
     ///
     /// A stream an Anyway engine sends is asked of that engine as a send to the phone (see
     /// [`phone_send`]), which a Wi-Fi that keeps multicast off the air does not stop; any
     /// other stream is heard by multicast.
-    pub fn listen(&self, stream: String, channels: Vec<u16>) -> Result<(), CoreError> {
+    ///
+    /// A stream with no description (and not held) and a channel the stream has not are
+    /// refused naming the ear ("Listen R: ..."): either way nothing changes. An ear whose receive
+    /// fails to start, or whose stream could not be re-mapped, is cleared and silent (that
+    /// stream ended), the other plays on, and the first failure is refused by ear.
+    pub fn set_listen(&self, patch: ListenPatch) -> Result<(), CoreError> {
+        let _turn = self
+            .listen_turn
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let devices = self.control.snapshot();
-        let info = view::streams::description(&devices, &self.heard(), &stream)
-            .ok_or(CoreError::NotFound)?;
-        crate::listen::listen_map(&channels, info.channels)?;
-        // The send held and its keeping end first: once the listener has stopped, nothing
-        // starts it again from the send before.
-        let generation = self.phone_send.restart();
-        let source = phone_send::source_of(&devices, &stream);
-        let asked = match &source {
-            Some((engine, inputs)) => self.phone_send.ask(engine, &stream, inputs)?,
-            None => None,
-        };
-        // Played only if no stop or interrupt landed since the restart (see Keeper::play).
-        match (&source, &asked) {
-            (Some((engine, inputs)), Some(a)) => self.phone_send.play(
-                stream,
-                &a.info,
-                channels,
-                Some((engine.clone(), inputs.clone(), a)),
-                generation,
-            ),
-            _ => self
-                .phone_send
-                .play(stream, &info, channels, None, generation),
+        let heard = self.heard();
+        // A stream held whose description is gone (no longer announced) is known by the one
+        // it plays from; one with neither is refused by ear in the check.
+        let mut infos = std::collections::BTreeMap::new();
+        for s in [&patch.left, &patch.right].into_iter().flatten() {
+            let info = view::streams::description(&devices, &heard, &s.stream)
+                .or_else(|| self.listener.info_of(&s.stream));
+            if let Some(info) = info {
+                infos.insert(s.stream.clone(), info);
+            }
+        }
+        patch
+            .check(|id| infos.get(id).map(|i| i.channels))
+            .map_err(|(ear, why)| CoreError::refused(format!("Listen {}: {why}", ear.name())))?;
+        let receives = patch.receives();
+        for held in self.listener.streams() {
+            if !receives.iter().any(|r| r.stream == held) {
+                self.phone_send.end_stream(&held);
+            }
+        }
+        let mut kept = patch.clone();
+        let mut first = None;
+        for r in receives {
+            let info = &infos[&r.stream];
+            let ears = [Ear::Left, Ear::Right]
+                .into_iter()
+                .filter(|e| r.map.iter().any(|m| m.output == e.output()))
+                .collect::<Vec<_>>();
+            let held = self.listener.streams().contains(&r.stream);
+            let stream = r.stream.clone();
+            let said = if held {
+                self.phone_send.set_map(&r.stream, r.map)
+            } else {
+                self.receive(&devices, r.stream, info, r.map)
+            };
+            if let Err(e) = said {
+                // Its ears are cleared: what it played stops with them (a map that could not be
+                // changed plays on as it was), so the patch and the audio agree.
+                if held {
+                    self.phone_send.end_stream(&stream);
+                }
+                for &ear in &ears {
+                    kept = kept.set(ear, None);
+                }
+                if first.is_none() {
+                    let names: Vec<&str> = ears.iter().map(|e| e.name()).collect();
+                    let why = match e {
+                        CoreError::Refused { reason } => reason,
+                        other => other.to_string(),
+                    };
+                    first = Some(CoreError::refused(format!(
+                        "Listen {}: {why}",
+                        names.join(" and ")
+                    )));
+                }
+            }
+        }
+        *self
+            .listen_patch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = kept;
+        (self.changed)();
+        first.map_or(Ok(()), Err)
+    }
+
+    /// What plays now: the patch last set, less any ear whose stream is no longer received
+    /// (its send to the phone gone and not to be had again, say).
+    pub fn listen_patch(&self) -> ListenPatch {
+        let held = self.listener.streams();
+        let patch = self
+            .listen_patch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let keep = |s: Option<ListenSource>| s.filter(|s| held.contains(&s.stream));
+        ListenPatch {
+            left: keep(patch.left),
+            right: keep(patch.right),
         }
     }
 
-    /// Cuts short a [`MobileCore::listen`] under way on another thread (it returns refused,
-    /// with the send it was being given deleted). Returns at once, with no call to an engine:
-    /// the app calls it from the main thread when a newer pick replaces one still starting.
+    /// While listening: each ear's counts (in cielo's names) and how the ears are timed; None
+    /// when nothing is patched.
+    pub fn listen_report(&self) -> Option<ListenReport> {
+        let patch = self.listen_patch();
+        if patch.is_empty() {
+            return None;
+        }
+        let rows = view::streams::rows(&self.control.snapshot(), &self.heard());
+        for id in self.listener.streams() {
+            self.listener
+                .set_sent(&id, view::streams::is_sent(&rows, &id));
+        }
+        let report = self.listener.report();
+        let ear = |ear: Ear| {
+            let source = patch.get(ear)?.clone();
+            let stats = report
+                .iter()
+                .find(|(s, _)| *s == source.stream)
+                .map(|(_, s)| s.clone())?;
+            Some(ListenEarReport { ear, source, stats })
+        };
+        Some(ListenReport {
+            left: ear(Ear::Left),
+            right: ear(Ear::Right),
+            timing: self.listener.timing(),
+        })
+    }
+
+    /// The two Listen columns, L then R, with what each plays.
+    pub fn listen_columns(&self) -> Vec<ListenColumn> {
+        let rows = view::streams::rows(&self.control.snapshot(), &self.heard());
+        view::listen_columns(&self.listen_patch(), &rows)
+    }
+
+    /// Cuts short a [`MobileCore::set_listen`] under way on another thread (an ear it was
+    /// starting is refused, with the send it was being given deleted). Returns at once, with
+    /// no call to an engine: the app calls it from the main thread when a newer pick replaces
+    /// one still starting.
     pub fn interrupt(&self) {
         self.phone_send.cancel();
     }
 
-    /// Stops listening; nothing when idle.
+    /// Stops listening (both ears silent); nothing when idle. A `set_listen` under way is cut
+    /// short first, as by `interrupt`.
     pub fn stop(&self) {
+        self.phone_send.cancel();
+        let _turn = self
+            .listen_turn
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *self
+            .listen_patch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = ListenPatch::default();
         self.phone_send.stop();
-    }
-
-    /// The counts while listening; None when idle.
-    pub fn stats(&self) -> Option<ListenStats> {
-        if let Some(id) = self.listener.stream() {
-            let rows = view::streams::rows(&self.control.snapshot(), &self.heard());
-            self.listener.set_sent(view::streams::is_sent(&rows, &id));
-        }
-        self.listener.stats()
     }
 
     /// The files to share (absolute paths): the counts as CSV and the listen history.

@@ -121,7 +121,7 @@ struct AudioSessionTests {
         await m.untilIdle()
         #expect(m.current == nil)
         #expect(m.lastProblem == "could not start the audio: another app has the audio")
-        #expect(!core.calls.contains { $0.hasPrefix("listen") })
+        #expect(!core.calls.contains { $0.hasPrefix("setListen") })
     }
 
     @Test func notificationsWhileNotListeningChangeNothing() async {

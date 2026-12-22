@@ -50,10 +50,27 @@ struct FakeCoreTests {
     @Test func listenThenStop() throws {
         let core = FakeCore()
         let stream = try #require(core.streams().first)
-        try core.listen(stream: stream.id, channels: [1])
-        #expect(core.stats() != nil)
+        let source = ListenSource(stream: stream.id, channel: 1)
+        try core.setListen(ListenPatch(left: source, right: source))
+        #expect(core.listenReport()?.timing == .oneStream)
         core.stop()
-        #expect(core.stats() == nil)
+        #expect(core.listenReport() == nil)
+        #expect(core.listenPatch().isEmpty)
+    }
+
+    /// A patch the fake cannot play changes nothing, and names the ear.
+    @Test func aBadPatchChangesNothing() throws {
+        let core = FakeCore()
+        let stream = try #require(core.streams().first { $0.channels == 2 })
+        let playing = ListenPatch(left: ListenSource(stream: stream.id, channel: 1), right: nil)
+        try core.setListen(playing)
+        #expect(throws: CoreError.refused("Listen R: no such channel: the stream has 2")) {
+            try core.setListen(ListenPatch(left: playing.left, right: ListenSource(stream: stream.id, channel: 3)))
+        }
+        #expect(throws: CoreError.notFound) {
+            try core.setListen(ListenPatch(left: ListenSource(stream: "s-none", channel: 1), right: nil))
+        }
+        #expect(core.listenPatch() == playing)
     }
 
     @Test func observerCalledOnChange() throws {
@@ -61,7 +78,7 @@ struct FakeCoreTests {
         let observer = CountingObserver()
         core.setObserver(observer)
         let stream = try #require(core.streams().first)
-        try core.listen(stream: stream.id, channels: [1])
+        try core.setListen(ListenPatch(left: ListenSource(stream: stream.id, channel: 1), right: nil))
         #expect(observer.count >= 1)
     }
 }

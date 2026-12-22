@@ -39,7 +39,9 @@ pub mod streams;
 pub mod trace;
 pub mod tree;
 
-pub use listen::ListenSelection;
+pub use listen::{
+    columns as listen_columns, Ear, ListenColumn, ListenPatch, ListenReceive, ListenSource,
+};
 
 // ---------------------------------------------------------------------
 // What a controller shows.

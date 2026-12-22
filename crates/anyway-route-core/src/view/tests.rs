@@ -8,6 +8,7 @@
 
 use super::fixtures::*;
 use super::*;
+use crate::patch::MapEntry;
 use anyway_control_device::model::OcaMediaStreamEndpointState as EpState;
 use anyway_control_device::model::OcaStatus as Status;
 
@@ -895,57 +896,216 @@ fn devices_are_ordered_by_name_without_regard_to_case() {
     assert_eq!(names, ["Amp", "booth", "Stage"]);
 }
 
-#[test]
-fn a_listen_selection_holds_one_or_two_distinct_channels_from_1() {
-    let none = ListenSelection::first(0);
-    assert!(none.channels.is_empty());
-    assert_eq!(none.add(4).channels, [4]);
-    assert_eq!(ListenSelection::first(2).add(0).channels, [2]);
-    let twice = ListenSelection {
-        channels: vec![3, 3],
-    };
-    assert_eq!(twice.add(5).channels, [3, 5]);
-    assert_eq!(twice.remove_second().channels, [3]);
-    let three = ListenSelection {
-        channels: vec![1, 2, 3],
-    };
-    assert_eq!(three.add(4).channels, [1, 4]);
-    assert_eq!(three.remove_second().channels, [1]);
-    let zero_first = ListenSelection {
-        channels: vec![0, 2],
-    };
-    assert_eq!(zero_first.remove_second().channels, [2]);
+fn listen_row(id: &str, name: &str, channels: u16) -> StreamRow {
+    StreamRow {
+        id: id.into(),
+        name: name.into(),
+        display_name: display_name(name),
+        origin: String::new(),
+        format: String::new(),
+        channels,
+        stale: false,
+        off: false,
+    }
 }
 
 #[test]
-fn a_listen_selection_is_valid_only_within_the_streams_channels() {
-    let sel = |c: &[u16]| ListenSelection {
-        channels: c.to_vec(),
+fn each_ear_takes_its_own_source_and_an_empty_ear_is_silent() {
+    let s = |stream: &str, channel| ListenSource {
+        stream: stream.into(),
+        channel,
     };
-    assert!(sel(&[3]).valid(4));
-    assert!(sel(&[4, 1]).valid(4));
-    assert!(!sel(&[5]).valid(4));
-    assert!(!sel(&[]).valid(4));
-    assert!(!sel(&[0]).valid(4));
-    assert!(!sel(&[3, 3]).valid(4));
-    assert!(!sel(&[1, 2, 3]).valid(4));
+    let p = ListenPatch::default().set(Ear::Left, Some(s("a", 3)));
+    assert_eq!(p.right, None);
+    assert_eq!(
+        p.receives(),
+        vec![ListenReceive {
+            stream: "a".into(),
+            map: vec![MapEntry {
+                output: 1,
+                channel: 3
+            }]
+        }]
+    );
+    let p = p.set(Ear::Right, Some(s("b", 1)));
+    assert_eq!(
+        p.receives()
+            .iter()
+            .map(|r| r.stream.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "b"]
+    );
+    assert_eq!(
+        p.set(Ear::Left, Some(s("a", 0))).left,
+        None,
+        "channel 0 is no source"
+    );
+    assert!(ListenPatch::default().receives().is_empty());
+    assert!(ListenPatch::default().is_empty());
+    assert!(!p.is_empty());
+    assert_eq!(p.get(Ear::Right), Some(&s("b", 1)));
+    assert_eq!((Ear::Left.output(), Ear::Right.output()), (1, 2));
+    assert_eq!((Ear::Left.name(), Ear::Right.name()), ("L", "R"));
 }
 
 #[test]
-fn dual_mono_until_a_second_channel_then_stereo() {
-    let one = ListenSelection::first(3);
-    assert_eq!(one.channels, [3]);
-    assert!(one.is_dual_mono());
-    // The left channel again changes nothing.
-    assert_eq!(one.add(3), one);
-    let two = one.add(5);
-    assert_eq!(two.channels, [3, 5]);
-    assert!(!two.is_dual_mono());
-    // A new right channel replaces the right one.
-    assert_eq!(two.add(7).channels, [3, 7]);
-    assert_eq!(two.add(3), two);
-    assert_eq!(two.remove_second(), one);
-    assert_eq!(one.remove_second(), one);
+fn one_stream_on_both_ears_is_one_receive() {
+    let s = |channel| ListenSource {
+        stream: "a".into(),
+        channel,
+    };
+    let p = ListenPatch {
+        left: Some(s(1)),
+        right: Some(s(2)),
+    };
+    assert_eq!(
+        p.receives(),
+        vec![ListenReceive {
+            stream: "a".into(),
+            map: vec![
+                MapEntry {
+                    output: 1,
+                    channel: 1
+                },
+                MapEntry {
+                    output: 2,
+                    channel: 2
+                }
+            ]
+        }]
+    );
+    let same = ListenPatch {
+        left: Some(s(4)),
+        right: Some(s(4)),
+    };
+    assert_eq!(
+        same.receives()[0].map,
+        vec![
+            MapEntry {
+                output: 1,
+                channel: 4
+            },
+            MapEntry {
+                output: 2,
+                channel: 4
+            }
+        ]
+    );
+    // Only the right ear patched: its stream is the one receive, on output 2.
+    let right = ListenPatch {
+        left: None,
+        right: Some(s(2)),
+    };
+    assert_eq!(
+        right.receives(),
+        vec![ListenReceive {
+            stream: "a".into(),
+            map: vec![MapEntry {
+                output: 2,
+                channel: 2
+            }]
+        }]
+    );
+}
+
+#[test]
+fn a_tap_on_the_source_an_ear_has_unpatches_it() {
+    let s = ListenSource {
+        stream: "a".into(),
+        channel: 2,
+    };
+    let p = ListenPatch::default().toggle(Ear::Right, s.clone());
+    assert_eq!(p.right, Some(s.clone()));
+    assert_eq!(p.left, None);
+    assert_eq!(p.toggle(Ear::Right, s).right, None);
+}
+
+#[test]
+fn a_patch_is_checked_ear_by_ear() {
+    let s = |stream: &str, channel| {
+        Some(ListenSource {
+            stream: stream.into(),
+            channel,
+        })
+    };
+    let count = |id: &str| (id == "a").then_some(2);
+    assert_eq!(
+        ListenPatch {
+            left: s("a", 2),
+            right: None
+        }
+        .check(count),
+        Ok(())
+    );
+    assert_eq!(
+        ListenPatch {
+            left: s("a", 1),
+            right: s("a", 3)
+        }
+        .check(count),
+        Err((Ear::Right, "no such channel: the stream has 2".into()))
+    );
+    assert_eq!(
+        ListenPatch {
+            left: s("gone", 1),
+            right: None
+        }
+        .check(count),
+        Err((Ear::Left, "the stream is not on the network".into()))
+    );
+    // Left is reported first when both are bad.
+    assert_eq!(
+        ListenPatch {
+            left: s("a", 3),
+            right: s("gone", 1)
+        }
+        .check(count),
+        Err((Ear::Left, "no such channel: the stream has 2".into()))
+    );
+}
+
+#[test]
+fn the_listen_columns_say_what_each_ear_plays() {
+    let rows = [listen_row("a", "Stage out", 2)];
+    let p = ListenPatch {
+        left: Some(ListenSource {
+            stream: "a".into(),
+            channel: 2,
+        }),
+        right: None,
+    };
+    let c = listen_columns(&p, &rows);
+    assert_eq!(
+        c.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        ["L", "R"]
+    );
+    assert_eq!((c[0].ear, c[1].ear), (Ear::Left, Ear::Right));
+    assert_eq!(
+        c[0].current.as_ref().map(|o| o.label.as_str()),
+        Some("Stage out 2")
+    );
+    assert_eq!(c[0].current.as_ref().map(|o| o.stream.as_str()), Some("a"));
+    assert_eq!(c[1].current, None);
+    // A stream no longer listed is labelled by the name in its key, else by the key.
+    let gone = ListenPatch {
+        left: Some(ListenSource {
+            stream: "239.69.0.9:5004|Booth mix".into(),
+            channel: 1,
+        }),
+        right: Some(ListenSource {
+            stream: "odd".into(),
+            channel: 3,
+        }),
+    };
+    let c = listen_columns(&gone, &rows);
+    assert_eq!(
+        c[0].current.as_ref().map(|o| o.label.as_str()),
+        Some("Booth mix 1")
+    );
+    assert_eq!(
+        c[1].current.as_ref().map(|o| o.label.as_str()),
+        Some("odd 3")
+    );
 }
 
 /// "adaptation data is read in either line ending and either name, the SDP left alone": a
