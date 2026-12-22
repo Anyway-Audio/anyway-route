@@ -2566,7 +2566,12 @@ fn a_sender_restart_is_one_line_saying_so() {
     // (docs/aes70.md, "A pause with nothing lost reads short"; 171 ms was seen of 200), and by
     // as much as the card is late: a card that plays each frame L ms late reaches the end of
     // the audio L ms later, and plays that much less silence (49 ms of 200 on a busy machine).
-    let least = (STOPPED_MS - 100).saturating_sub(out.card_late_ms);
+    assert!(
+        out.card_late_ms <= STOPPED_MS - 200,
+        "the test's card was {} ms late: this machine is too busy to judge by",
+        out.card_late_ms
+    );
+    let least = STOPPED_MS - 100 - out.card_late_ms;
     assert_one_line(
         &out,
         least..=STOPPED_MS + 800,
