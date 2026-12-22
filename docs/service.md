@@ -100,6 +100,13 @@ fault that keeps coming back more slowly; older releases do not know them.
 A system service plays through ALSA directly. On a desktop whose sound goes through PipeWire or
 PulseAudio, use the user service below.
 
+**An upgrade of the package restarts the engine**: the system service, and every user's
+running user service, are started again on the new program as the package is installed, so
+every stream it plays or sends has a gap of a few seconds then. With unattended upgrades
+turned on for the repository that can be in the middle of use: hold the package
+(`apt-mark hold anyway-route`, `dnf versionlock`, `IgnorePkg` in pacman.conf) on a machine
+that must not stop, and upgrade it by hand between uses.
+
 ## systemd, as a user service (Linux desktop)
 
 [`dist/systemd/user/anyway-route.service`](../dist/systemd/user/anyway-route.service): the
@@ -152,6 +159,14 @@ sed -e "s|HOME_FOLDER|$HOME|g" -e "s|PROGRAM_PATH|$HOME/.local/bin/anyway-route|
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/audio.anyway.route.plist
 launchctl print gui/$(id -u)/audio.anyway.route
 ```
+
+**One service, not two.** The package's agent and `scripts/install.sh`'s share the label
+`audio.anyway.route` and replace each other. Homebrew's service
+(`brew services start anyway-route`) has its own label, `homebrew.mxcl.anyway-route`, and
+nothing replaces it: with both set to run, the second engine stops at once (one engine to a
+patch file) and launchd starts it again every 2 s. The engine says so in its start lines,
+and `start-agent.sh` when it is run; keep one (`brew services stop anyway-route`, or
+`launchctl bootout gui/$(id -u)/audio.anyway.route` and remove its file).
 
 The program chooses its interface; to name one, add `--interface` and its name (`en0`) to
 `ProgramArguments` after `run`. `KeepAlive` starts it again whenever it ends; `ThrottleInterval` 2 s between starts (launchd's

@@ -423,6 +423,13 @@ impl MobileCore {
         view::rows(&self.control.snapshot())
     }
 
+    /// The line for the foot of the device list when the engines found more devices than
+    /// this app follows (64): how many are shown and how many are not. None when every
+    /// device found that may be followed is.
+    pub fn devices_note(&self) -> Option<String> {
+        self.control.found_note()
+    }
+
     /// One device, opened.
     pub fn device(&self, id: String) -> Option<DeviceDetail> {
         view::detail(&self.control.snapshot(), &id)

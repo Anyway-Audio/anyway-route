@@ -1435,6 +1435,18 @@ pub fn aes70_found(devices: &[Device]) -> Vec<(String, String)> {
     out
 }
 
+/// The line for an app that follows at most `most` of the devices the engines found, when
+/// `passed_over` more were found that it may follow and does not (the phone's limit: a
+/// device beyond it was dropped without a word); None when none was passed over. For the
+/// foot of the device list.
+pub fn found_not_shown_line(passed_over: usize, most: usize) -> Option<String> {
+    (passed_over > 0).then(|| {
+        format!(
+            "{most} devices the engines found are shown; {passed_over} more are not (this app follows at most {most} found devices at once)"
+        )
+    })
+}
+
 /// The row of a Dante device found.
 pub fn dante_row(x: &Dante) -> DeviceRow {
     let name = [&x.name, &x.host, &x.id]

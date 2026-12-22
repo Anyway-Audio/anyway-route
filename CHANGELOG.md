@@ -61,6 +61,23 @@ listed at its end.
 - The start-time firewall line also reads ufw (whether IGMP is let in, where its rules can be
   read) and, run as root, a bare nftables ruleset.
 
+- Fuzz targets for what the engine and the phone read from the network and from files beside
+  the patch: the request heads of the metrics and NMOS listeners, the SDP an NMOS controller
+  gives, `ptp-guards.toml`, and the pairing code with the rule for what a phone may connect
+  to (`fuzz/README.md`); CI runs each for 30 s on a pull request and for 10 minutes a night.
+- The phone's core says how many found devices it does not follow when the engines found
+  more than 64 (`devices_note`, worded by `view::found_not_shown_line`): they were dropped
+  without a word.
+- CI on macOS runs the tests that send and hear streams on loopback where the runner's
+  loopback carries multicast (it is given a route for it), and installs the Anyway Card's
+  driver and opens the card with the engine's own code. The tests left out by name on macOS
+  and Windows are one list with a reason each (`.github/test-skips.txt`).
+
+- **DisableNotifications is refused** (OcaSubscriptionManager 3.3: PermissionDenied, to every
+  session). Any program on the network could silence an engine for every page and phone
+  with that one command. A declared departure (docs/aes70.md, "A departure:
+  DisableNotifications is refused").
+
 ### Removed
 
 - The routing page's phone picker list (each engine's receive channels as a list of
@@ -85,7 +102,24 @@ listed at its end.
 - **A second copy of the engine started on the same patch file no longer changes it.** It took
   the store's lock only once its engine started, after it had saved what its options change
   (`--card`), so the running engine read another card, with its sends switched off, at its
-  next start. The lock is now taken before the file is read.
+  next start. The lock is now taken before the file is read, and before a patch file kept
+  under the program's old name is brought forward; the program holds it from start to end,
+  so the store is no longer free between one engine and the next when its interface's
+  address changes. When the lock cannot be taken for another reason than another engine
+  holding it, the old patch file is left where it is and a start line says so; the copy is
+  not tried again in that run, even when the engine takes the lock later, so the engine
+  starts with an empty patch and the old file can be copied by hand.
+- **A request line with a line break or another control character in it is refused (400)**
+  by the NMOS and metrics listeners, and so is a header line with a control character
+  other than a tab (NUL, ESC, a bare CR or LF); the Origin and Access-Control-Request-Headers
+  values, which the NMOS listener writes back in its answer, take no control character at
+  all. The request's target could carry a bare CR or LF. Found by the new fuzz target.
+- ufw's rules cannot be read by an engine that is not root, so the line "its rules cannot be
+  read from here" was said at every start: it is now said once for a store (kept in
+  `firewall-noted` beside the patch file), and again only if it changes.
+- macOS: the engine and `start-agent.sh` say it when both the package's launchd agent and
+  Homebrew's service are set to run (the second engine stopped and was started again every
+  few seconds, in silence).
 - **ufw: the lines the packages, the installer and the READMEs print now let IGMP in**
   (`sudo ufw allow in proto igmp from any to 224.0.0.0/4`). With the ports alone, a stream
   stopped about 70 s after it was joined on a switch with IGMP snooping. If you opened the

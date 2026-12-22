@@ -40,11 +40,14 @@ already there is used, and without one the engine says it is not locked.
 its lock in `DIR` (`DIR/patch.toml`), in place of `--patch`; `--log-dir DIR` puts the history
 log there. See [service.md](service.md).
 
-**Beside it.** Three small files live beside the patch file and are not part of it: `device-id`,
+**Beside it.** A few small files live beside the patch file and are not part of it: `device-id`,
 the engine's device ID; `labels.toml`, the Labels a controller set over AES70 on the
 engine's three objects ([aes70.md](aes70.md), "Labels"); and `ptp-guards.toml`, the
 trusted-leader list a controller set over AES70, there only once one was set
-([aes70.md](aes70.md), "The PTP guards"). None changes the patch file's format or version.
+([aes70.md](aes70.md), "The PTP guards"). `firewall-noted` (Linux) keeps the one line about
+the firewall that the engine cannot settle by itself and so says only once (ufw's rules,
+which only root reads); delete it to have the line said again. None changes the patch
+file's format or version.
 
 Default places: macOS `~/Library/Application Support/Anyway Route/patch.toml`; Linux
 `$XDG_CONFIG_HOME/anyway-route/patch.toml` (or `~/.config/anyway-route/patch.toml`); Windows

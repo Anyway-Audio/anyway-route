@@ -160,7 +160,7 @@ pub struct Engine {
     thread: Option<JoinHandle<()>>,
     heartbeat: Heartbeat,
     /// The claim on the store, released (after the thread is joined) when the engine is dropped.
-    _store: Option<StoreLock>,
+    _store: Option<Arc<StoreLock>>,
     stop: Arc<AtomicBool>,
     clock: Clock,
 }
@@ -1439,14 +1439,17 @@ impl Engine {
     /// ([`claim_store`]): a program that opens the core from a patch file takes the lock first,
     /// so that a second copy stops before it reads or writes anything of the first's. With
     /// None the lock is taken here, as `start` does (too late to keep a second copy from
-    /// saving what its options change: for a core no other program shares).
+    /// saving what its options change: for a core no other program shares). The lock is
+    /// shared: a program that starts one engine after another on the same store (an
+    /// interface whose address changed) keeps its own hold between them, so that no other
+    /// copy can take the store in the gap.
     pub fn start_holding(
         core: Shared,
         runner: Runner,
         sends: Box<dyn SendPath>,
         options: EngineOptions,
         notify: Box<dyn Fn() + Send>,
-        held: Option<StoreLock>,
+        held: Option<Arc<StoreLock>>,
     ) -> io::Result<Engine> {
         let clock = options.clock;
         // One engine to a store: a second would send the same sessions to the same addresses,
@@ -1459,7 +1462,7 @@ impl Engine {
                     (c.store_path().to_path_buf(), c.store_mode())
                 };
                 match claim_store(&store, mode) {
-                    Ok(claim) => (Some(claim), None),
+                    Ok(claim) => (Some(Arc::new(claim)), None),
                     Err(e @ LockError::Held(_)) => {
                         return Err(io::Error::new(io::ErrorKind::AlreadyExists, e.to_string()))
                     }

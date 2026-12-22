@@ -54,7 +54,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, Semaphore};
 
-use crate::metrics::{peer_allowed, strict_v4, Subnets};
+use crate::metrics::{peer_allowed, Subnets};
 
 pub const MAX_HEAD_BYTES: usize = 8192;
 /// A bulk activation of every Receiver, each with a transport file of the patch's largest
@@ -455,132 +455,16 @@ impl Face for DynFace {
 
 // ---- The listener. ----
 
-/// A request head as read, before the body.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Head {
-    pub method: String,
-    pub target: String,
-    pub origin: Option<String>,
-    pub request_headers: Option<String>,
-    pub content_length: usize,
-}
+#[cfg(test)]
+pub use crate::heads::nmos_host_allowed as host_allowed;
+pub use crate::heads::Head;
 
 /// Reads a request head (without its final blank line) under the Host and Origin rules: the
 /// request, or the status to refuse it with.
 pub fn read_head(head: &str, options: &Options) -> Result<Head, u16> {
-    let mut lines = head.split("\r\n");
-    let first = lines.next().ok_or(400u16)?;
-    let parts: Vec<&str> = first.split(' ').collect();
-    let [method, target, version] = parts[..] else {
-        return Err(400);
-    };
-    if version != "HTTP/1.1" && version != "HTTP/1.0" {
-        return Err(400);
-    }
-    if !target.starts_with('/') {
-        return Err(400);
-    }
-    let (mut host, mut origin, mut acrh, mut length) = (Vec::new(), None, None, None);
-    for line in lines {
-        // A bare CR or LF inside a line is refused, not taken into a value.
-        if line.contains(['\r', '\n']) {
-            return Err(400);
-        }
-        let (name, value) = line.split_once(':').ok_or(400u16)?;
-        if name.is_empty() || !name.bytes().all(is_token) {
-            return Err(400);
-        }
-        let value = value.trim_matches([' ', '\t']);
-        match name.to_ascii_lowercase().as_str() {
-            "host" => host.push(value),
-            "origin" => {
-                if origin.replace(value.to_string()).is_some() {
-                    return Err(400);
-                }
-            }
-            "access-control-request-headers" => acrh = Some(value.to_string()),
-            "content-length" => {
-                if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
-                    return Err(400);
-                }
-                let n: usize = value.parse().map_err(|_| 413u16)?;
-                if length.replace(n).is_some_and(|m| m != n) {
-                    return Err(400);
-                }
-            }
-            "transfer-encoding" => return Err(411),
-            _ => {}
-        }
-    }
-    let [host] = host[..] else {
-        return Err(400);
-    };
-    if !host_allowed(host, &options.names) {
-        return Err(403);
-    }
-    if origin
-        .as_deref()
-        .is_some_and(|o| !options.origin_allowed(o))
-    {
-        return Err(403);
-    }
-    let content_length = length.unwrap_or(0);
-    if content_length > MAX_BODY_BYTES {
-        return Err(413);
-    }
-    Ok(Head {
-        method: method.into(),
-        target: target.into(),
-        origin,
-        request_headers: acrh,
-        content_length,
+    crate::heads::read_nmos_head(head, &options.names, MAX_BODY_BYTES, &|o| {
+        options.origin_allowed(o)
     })
-}
-
-/// A header name's characters (RFC 9110 `tchar`).
-fn is_token(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
-}
-
-/// The Host rule against DNS rebinding: an IP literal (a rebinding attack needs a name),
-/// `localhost`, a `.local` name, or one of `names`; with or without a port.
-pub fn host_allowed(host: &str, names: &[String]) -> bool {
-    let host = host.trim().to_ascii_lowercase();
-    if let Some(rest) = host.strip_prefix('[') {
-        let Some((inner, after)) = rest.split_once(']') else {
-            return false;
-        };
-        return port_ok(after) && inner.parse::<std::net::Ipv6Addr>().is_ok();
-    }
-    let (name, after) = match host.rfind(':') {
-        Some(i) => (&host[..i], &host[i..]),
-        None => (host.as_str(), ""),
-    };
-    if !port_ok(after) {
-        return false;
-    }
-    if strict_v4(name).is_some() || name == "localhost" {
-        return true;
-    }
-    let label_ok =
-        |l: &str| !l.is_empty() && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-    if let Some(label) = name.strip_suffix(".local") {
-        return label.split('.').all(label_ok);
-    }
-    names.iter().any(|n| n.eq_ignore_ascii_case(name))
-}
-
-/// `""` or `":<port>"` with a port of 1 to 65535 and no leading zero.
-fn port_ok(after: &str) -> bool {
-    match after.strip_prefix(':') {
-        None => after.is_empty(),
-        Some(p) => {
-            !p.is_empty()
-                && !p.starts_with('0')
-                && p.bytes().all(|b| b.is_ascii_digit())
-                && p.parse::<u16>().is_ok_and(|n| n > 0)
-        }
-    }
 }
 
 fn reason(status: u16) -> &'static str {

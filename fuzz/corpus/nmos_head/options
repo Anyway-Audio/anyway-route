@@ -1,0 +1,4 @@
+OPTIONS /x-nmos/connection/v1.1/ HTTP/1.1
+Host: registry.example.com
+Origin: http://example.com
+Access-Control-Request-Headers: content-type

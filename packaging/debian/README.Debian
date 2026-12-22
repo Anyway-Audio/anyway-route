@@ -38,6 +38,10 @@ Two systemd units come with it:
       sudo systemctl enable --now anyway-route
   Options: ANYWAY_ROUTE_ARGS=... in /etc/default/anyway-route.
 
+An upgrade of the package starts the running services again on the new program: every
+stream has a gap of a few seconds then. Where unattended upgrades are on and the machine
+must not stop, hold the package and upgrade it by hand between uses.
+
 The package gives the program PTP's ports 319 and 320 and real-time priority with setcap
 (cap_net_bind_service, cap_sys_nice) at each install and upgrade. Real-time priority for
 the user service also needs the user's limit, for example "@audio - rtprio 95" in

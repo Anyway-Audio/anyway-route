@@ -40,6 +40,7 @@ mod dante;
 mod dnssd;
 #[cfg(target_os = "linux")]
 mod firewall;
+mod heads;
 mod interface;
 mod metrics;
 mod nmos;
@@ -1534,7 +1535,7 @@ fn anyway_keys(core: &anyway_route::core::core::Core) -> dnssd::AnywayKeys {
 fn hold_store(
     patch: &Path,
     mode: Mode,
-) -> Result<Option<anyway_route::core::store::StoreLock>, String> {
+) -> Result<Option<Arc<anyway_route::core::store::StoreLock>>, String> {
     use anyway_route::core::store::LockError;
     if mode == Mode::Normal {
         if let Some(dir) = patch.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -1542,7 +1543,7 @@ fn hold_store(
         }
     }
     match anyway_route::engine::claim_store(patch, mode) {
-        Ok(held) => Ok(Some(held)),
+        Ok(held) => Ok(Some(Arc::new(held))),
         Err(e @ LockError::Held(_)) => Err(e.to_string()),
         Err(_) => Ok(None),
     }
@@ -1786,6 +1787,44 @@ fn bring_legacy_patch_forward(
     }
 }
 
+/// The old patch file brought forward (`bring_legacy_patch_forward`) only when this copy holds
+/// the store's lock (`held`). Without it nothing is written to the store: the lock that could
+/// not be taken for another reason than "held" proves nothing about another engine. Then, when
+/// only `old` has a patch file, the line says it was left where it is.
+fn legacy_patch_note(held: bool, new: &Path, old: Option<&Path>) -> Option<String> {
+    if held {
+        return bring_legacy_patch_forward(new, old);
+    }
+    let old = old?;
+    (old.is_file() && new.symlink_metadata().is_err()).then(|| {
+        format!(
+            "patch file: not copied from {} (where it was kept when this program was called Cielo): the store at {} could not be locked, so nothing is written to it yet; starting without it",
+            old.display(),
+            new.display()
+        )
+    })
+}
+
+/// On a Mac with both the package's (or install.sh's) launchd agent and Homebrew's service
+/// set to run for the user whose home is `home`: the line that says so. Each has a label of
+/// its own, so neither replaces the other; the second engine stops at once (one engine to a
+/// patch file) and launchd starts it again every few seconds, for good.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn two_services_line(home: &Path) -> Option<String> {
+    let agents = home.join("Library/LaunchAgents");
+    let (ours, brews) = (
+        agents.join("audio.anyway.route.plist"),
+        agents.join("homebrew.mxcl.anyway-route.plist"),
+    );
+    (ours.exists() && brews.exists()).then(|| {
+        format!(
+            "service: both the Anyway Route agent ({}) and Homebrew's service ({}) are set to run at login; two engines cannot share one patch file, so the second stops and is started again every few seconds. Keep one: brew services stop anyway-route, or launchctl bootout gui/$(id -u)/audio.anyway.route and remove its file",
+            ours.display(),
+            brews.display()
+        )
+    })
+}
+
 /// The start line for `--second-interface`, or why it is refused: 0.0.0.0 and the
 /// `--interface` address are refused; an address this machine does not have now is taken (the
 /// second network's interface may get its address later; second paths are tried again until
@@ -1875,6 +1914,11 @@ struct Program {
     notify: supervise::Notify,
     /// The start lines said once, for the first engine only (bringing the old file forward).
     first_lines: Vec<String>,
+    /// The store's lock, held by the program from before anything of the store is read,
+    /// copied or written until it ends: every engine it starts shares it, so no other copy
+    /// can take the store between one engine and the next. None when it could not be taken
+    /// for a reason other than another engine holding it; each session tries again.
+    store_held: Option<Arc<anyway_route::core::store::StoreLock>>,
     /// `--interfaces-from`, for tests.
     interfaces_from: Option<PathBuf>,
     /// `--interface auto`: the interface was chosen by the program, which may choose again.
@@ -1908,12 +1952,20 @@ fn interfaces_listed(from: Option<&Path>) -> Vec<(String, Ipv4Addr)> {
 
 fn run(mut run: Run) -> Result<(), String> {
     let storage = run.storage(default_path);
+    // The store's lock first, before the patch is read, an old patch file brought forward, a
+    // sound device probed or anything saved: a second copy on a store another engine holds
+    // stops here, having changed nothing of it. Held until the program ends.
+    let store_held = hold_store(&storage.patch, storage.mode)?;
     // Without --patch or --state-dir, a patch file kept where Cielo kept it (this program's old
     // name) is copied to the new place once, and the old file is left alone. Said in the start
     // lines. Not in a mode that writes nothing.
     let legacy_note =
         if run.patch.is_none() && run.state_dir.is_none() && storage.mode == Mode::Normal {
-            bring_legacy_patch_forward(&storage.patch, legacy_default_path().as_deref())
+            legacy_patch_note(
+                store_held.is_some(),
+                &storage.patch,
+                legacy_default_path().as_deref(),
+            )
         } else {
             None
         };
@@ -1928,6 +1980,9 @@ fn run(mut run: Run) -> Result<(), String> {
         }
     }
     let mut first_lines: Vec<String> = legacy_note.into_iter().collect();
+    #[cfg(target_os = "macos")]
+    first_lines
+        .extend(std::env::var_os("HOME").and_then(|home| two_services_line(Path::new(&home))));
     if let Some(dir) = &run.log_dir {
         if let Err(e) = std::fs::create_dir_all(dir) {
             first_lines.push(format!(
@@ -1957,6 +2012,7 @@ fn run(mut run: Run) -> Result<(), String> {
         watchdog,
         notify,
         first_lines,
+        store_held,
         interfaces_from: run.interfaces_from.clone(),
         auto: run.interface == InterfaceArg::Auto,
         rechosen: None,
@@ -2297,11 +2353,12 @@ fn session(
     let stop = program.stop.clone();
     let legacy_note = std::mem::take(&mut program.first_lines);
     let mode = program.storage.mode;
-    // The store's lock first, before the patch is read, a sound device probed or anything
-    // saved: a second copy on a store another engine holds stops here, having changed nothing
-    // of it (before, it had saved what its options change, `--card` say, by the time its
-    // engine found the store held). Held until this session's engine stops.
-    let store_held = hold_store(&path, mode)?;
+    // The program's hold on the store (taken before anything else, in `run`), shared with
+    // this session's engine; where it could not be taken then, tried again now.
+    if program.store_held.is_none() {
+        program.store_held = hold_store(&path, mode)?;
+    }
+    let store_held = program.store_held.clone();
     // The devices the patch names: the carried patch's, else the file's.
     let (stored_output, stored_input) = match &carried {
         Some(p) => (p.device.clone(), p.input_device.clone()),
@@ -2459,9 +2516,16 @@ fn session(
                 .map(|a| a.port())
                 .collect();
             let (core, interface) = (core.clone(), own_interface.clone());
+            // Where a line that cannot be settled is kept, so that it is said once: beside
+            // the patch file, in the mode that writes there.
+            let noted = (mode == Mode::Normal)
+                .then(|| path.parent().map(Path::to_path_buf))
+                .flatten();
             std::thread::spawn(move || {
-                if let Some(line) = firewall::check(interface.as_deref(), &tcp) {
-                    lock(&core).say(clock.now().1, 0, line);
+                if let Some(said) = firewall::check(interface.as_deref(), &tcp) {
+                    if said.certain || firewall::first_time(noted.as_deref(), &said.text) {
+                        lock(&core).say(clock.now().1, 0, said.text);
+                    }
                 }
             });
         }
@@ -2833,6 +2897,47 @@ mod tests {
         );
         assert_eq!(bring_legacy_patch_forward(&new, None), None);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Without the store's lock nothing is copied into the store: another engine may hold it
+    /// by a lock this copy could not even ask for. The line says the file was left.
+    #[test]
+    fn an_old_patch_file_is_not_brought_into_a_store_that_is_not_locked() {
+        let d = std::env::temp_dir().join(format!("anyway-route-legacy-nl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("old")).unwrap();
+        let (new, old) = (d.join("new/patch.toml"), d.join("old/patch.toml"));
+        assert_eq!(
+            legacy_patch_note(false, &new, Some(&old)),
+            None,
+            "nothing to say"
+        );
+        std::fs::write(&old, b"version = 2\n").unwrap();
+        let said = legacy_patch_note(false, &new, Some(&old)).expect("said");
+        assert!(said.starts_with("patch file: not copied from "), "{said}");
+        assert!(said.contains("could not be locked"), "{said}");
+        assert!(!new.exists(), "nothing was written to the store");
+        // With the lock it is copied, as before; with a patch file there, nothing is said.
+        let said = legacy_patch_note(true, &new, Some(&old)).expect("said");
+        assert!(said.starts_with("patch file: copied from "), "{said}");
+        assert_eq!(legacy_patch_note(false, &new, Some(&old)), None);
+        assert_eq!(legacy_patch_note(false, &new, None), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn two_services_set_to_run_on_a_mac_are_said() {
+        let home = std::env::temp_dir().join(format!("anyway-route-two-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let agents = home.join("Library/LaunchAgents");
+        std::fs::create_dir_all(&agents).unwrap();
+        assert_eq!(two_services_line(&home), None);
+        std::fs::write(agents.join("audio.anyway.route.plist"), "").unwrap();
+        assert_eq!(two_services_line(&home), None, "one is as it should be");
+        std::fs::write(agents.join("homebrew.mxcl.anyway-route.plist"), "").unwrap();
+        let line = two_services_line(&home).expect("said");
+        assert!(line.contains("brew services stop anyway-route"), "{line}");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

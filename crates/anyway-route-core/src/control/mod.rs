@@ -16,7 +16,10 @@ pub mod host;
 use std::io;
 use std::net::SocketAddr;
 
-use anyway_control_device::{Device, DeviceInfo, Limits};
+use anyway_control_device::model::{object_numbers, oca_subscription_manager};
+use anyway_control_device::{
+    Authorizer, AuthzRequest, Decision, Device, DeviceInfo, Limits, Refusal, RoleAuthorizer,
+};
 use anyway_control_face::FaceOptions;
 use anyway_control_net::device::{DeviceHandle, Server};
 use anyway_control_net::web::WebOptions;
@@ -93,6 +96,26 @@ pub fn firmware() -> String {
 /// The device manager's model name; DNS-SD names the engine by it when its name is empty.
 pub const MODEL: &str = "Anyway Route engine";
 
+/// The engine's rule for commands, over the roles' own ([`RoleAuthorizer`]): no session may
+/// turn the device's notifications off (OcaSubscriptionManager's DisableNotifications, 3.3;
+/// PermissionDenied). The method silences the device for every controller, and until there
+/// are roles (secure control, F4) every session of the subnet is an administrator: any
+/// program on the network could blind every page and phone for as long as it stayed
+/// connected. A departure from AES70-2-2024 Annex A, said in docs/aes70.md.
+/// ReEnableNotifications is taken as ever. Code of the engine's own is never asked.
+struct NoQuiet;
+
+impl Authorizer for NoQuiet {
+    fn decide(&self, req: &AuthzRequest<'_>) -> Decision {
+        if req.ono == object_numbers::SUBSCRIPTION_MANAGER
+            && req.method == oca_subscription_manager::DISABLE_NOTIFICATIONS
+        {
+            return Decision::Deny(Refusal::PermissionDenied);
+        }
+        RoleAuthorizer.decide(req)
+    }
+}
+
 /// Builds the device: device manager named from the patch (a controller may rename it), model
 /// "Anyway Route engine", manufacturer "Anyway Audio", version = the crate's; and the face on
 /// it, the core its host.
@@ -105,6 +128,7 @@ pub fn build(core: Shared, clock: Clock) -> Face {
     info.version = env!("CARGO_PKG_VERSION").into();
     info.organization_id = anyway_control_face::numbers::ORGANISATION_ID;
     let mut device = Device::new(info, Limits::default());
+    device.set_authorizer(NoQuiet);
     let cell = cell(core, clock);
     let objects = anyway_control_face::build(&mut device, cell.clone(), FaceOptions::default())
         .expect("a new device has free object numbers");

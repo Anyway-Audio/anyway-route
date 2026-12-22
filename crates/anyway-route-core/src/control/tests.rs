@@ -4899,6 +4899,36 @@ fn a_held_step_is_read_raised_and_accepted() {
 }
 
 /// A pinned engine fixes its patch, not its clock: a held step is still accepted there.
+/// Any program on the network could call DisableNotifications (OcaSubscriptionManager 3.3)
+/// and silence the engine for every page and phone for as long as it stayed connected. Until
+/// there are roles (F4) the engine refuses it to every session; the caller carries on, and
+/// notifications go on for all.
+#[test]
+fn disable_notifications_is_refused_and_notifications_go_on() {
+    let d = Dir::new("no-quiet");
+    let core = open(&d);
+    let (mut dev, _, _, mut p, h) = rig(&core);
+    let e = engine_ono(&h);
+    subscribe(&mut p, &mut dev, e, CHANGED);
+    let manager = anyway_control_device::model::object_numbers::SUBSCRIPTION_MANAGER;
+    assert_eq!(
+        p.call::<_, ()>(&mut dev, manager, sm::DISABLE_NOTIFICATIONS, &()),
+        Err(OcaStatus::PermissionDenied)
+    );
+    // The same session goes on: it may still ask for them to be on, and call anything else.
+    p.call::<_, ()>(&mut dev, manager, sm::RE_ENABLE_NOTIFICATIONS, &())
+        .unwrap();
+    // And a change is still told.
+    lock(&core).set_steps_held(2_000, &[(0, 7_000_000)]);
+    tell(&mut dev, &h);
+    let told = notified(&mut p, &mut dev);
+    assert!(
+        changed(&told, e).contains(&en::PROP_HELD_STEP),
+        "a change is still told after the refused call: {:?}",
+        changed(&told, e)
+    );
+}
+
 #[test]
 fn a_pinned_engine_refuses_to_accept_a_held_step() {
     let d = Dir::new("held-step-pinned");
