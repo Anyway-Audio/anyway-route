@@ -48,7 +48,11 @@ jobs:
       - name: Docs
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --workspace --no-deps
+        # The program's binary by itself, in a folder of its own: it is named as the
+        # library is, and the two wrote to one folder (tools/anyway-route-cli/Cargo.toml).
+        run: |
+          cargo doc --workspace --no-deps
+          cargo rustdoc -p anyway-route-cli --bin anyway-route --target-dir target/doc-cli -- --document-private-items
       - name: Tests
         # The container runs as root, which a read-only file does not stop:
         # the one test that makes its previous copy unwritable is left out
@@ -118,7 +122,9 @@ jobs:
       - name: Docs
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --workspace --no-deps --features anyway-route-cli/pipewire
+        run: |
+          cargo doc --workspace --no-deps --features anyway-route-cli/pipewire
+          cargo rustdoc -p anyway-route-cli --bin anyway-route --features pipewire --target-dir target/doc-cli -- --document-private-items
       - name: Tests
         env:
           ANYWAY_ROUTE_REQUIRE_MULTICAST: "1"

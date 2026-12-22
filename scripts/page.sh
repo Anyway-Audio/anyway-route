@@ -86,23 +86,15 @@ if [ "$mode" = check ]; then
         *) shown="$embedded" ;;
     esac
     # gzip reads every member of a file one after another, and a browser may stop after the
-    # first: so each copy must be one member and nothing more. gzip itself cannot say (it
-    # unpacks them all alike), so python3's zlib reads one member and what is left over.
-    if ! command -v python3 >/dev/null 2>&1; then
-        echo "error: python3 is needed to check the gzip copies (one member each)" >&2
-        exit 1
-    fi
+    # first: so each copy must be one member. gzip itself cannot say (it unpacks them all
+    # alike), but a member ends with the checksum and the length of what it holds, whatever
+    # program wrote it: the copy's last 8 bytes must be those of the whole file, which they
+    # are not when the file was split over members. (A copy with an empty member before the
+    # whole one passes here; the program's own test
+    # the_embedded_gzip_copies_are_one_member_each walks each copy and finds that too.)
+    trailer() { tail -c 8 | od -An -tx1 | tr -d ' \n'; }
     one_member() {
-        python3 -I -c '
-import sys, zlib
-data = open(sys.argv[1], "rb").read()
-d = zlib.decompressobj(31)
-try:
-    d.decompress(data)
-except zlib.error:
-    sys.exit(1)
-sys.exit(0 if d.eof and not d.unused_data else 1)
-' "$1"
+        [ "$(trailer <"$1")" = "$(gzip -1 -n -c -- "$2" | trailer)" ]
     }
     bad=0
     for n in "${NAMES[@]}"; do
@@ -121,8 +113,8 @@ sys.exit(0 if d.eof and not d.unused_data else 1)
         elif [ "$(od -An -tx1 -j3 -N5 -- "$embedded/$n.gz" | tr -d ' \n')" != 0000000000 ]; then
             echo "differs: $shown/$n.gz (its header carries a name or a time; it was not written with gzip -n)" >&2
             bad=1
-        elif ! one_member "$embedded/$n.gz"; then
-            echo "differs: $shown/$n.gz (it is not one gzip member with nothing after it; a browser may read only the first)" >&2
+        elif ! one_member "$embedded/$n.gz" "$fresh_page/$n"; then
+            echo "differs: $shown/$n.gz (it is not one gzip member: its last 8 bytes are not the checksum and length of $n; a browser may read only the first member)" >&2
             bad=1
         fi
     done

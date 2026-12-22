@@ -6,7 +6,7 @@
 # page checked in as the page built and copies of it changed one way each: a name.gz written
 # by another gzip (other bytes, the same content) passes, as a copy embedded on macOS must
 # pass on Linux; a name.gz that holds something else, carries a name and a time, or is more than one gzip member, a changed
-# file, a file page.sh does not build, and a module over the budget each fail. Builds nothing: needs only gzip, cmp, od and python3.
+# file, a file page.sh does not build, and a module over the budget each fail. Builds nothing: needs only gzip, cmp, od and tail.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 page="tools/anyway-route-cli/page"
@@ -79,13 +79,6 @@ half=$(($(wc -c <"$page/page.mjs") / 2))
     tail -c +"$((half + 1))" -- "$page/page.mjs" | gzip -9 -n -c
 } >"$work/two-members/page.mjs.gz"
 try two-members 1 "page.mjs.gz (it is not one gzip member"
-
-copy empty-first
-{
-    : | gzip -9 -n -c
-    gzip -9 -n -c -- "$page/page.css"
-} >"$work/empty-first/page.css.gz"
-try empty-first 1 "page.css.gz (it is not one gzip member"
 
 copy changed
 printf '\n' >>"$work/changed/page.mjs"

@@ -393,6 +393,190 @@ mod tests {
         out
     }
 
+    /// Where the first gzip member of `gz` ends (the index after its 8-byte trailer), for a
+    /// member with no optional header field, as `gzip -n` writes it. The deflate stream is
+    /// walked, not unpacked: finding its end needs its symbols, not its output. None for
+    /// what is no such member.
+    fn first_member_end(gz: &[u8]) -> Option<usize> {
+        struct Bits<'a> {
+            data: &'a [u8],
+            at: usize,
+        }
+        impl Bits<'_> {
+            fn take(&mut self, n: u32) -> Option<u32> {
+                let mut v = 0;
+                for i in 0..n {
+                    let byte = *self.data.get(self.at / 8)?;
+                    v |= u32::from((byte >> (self.at % 8)) & 1) << i;
+                    self.at += 1;
+                }
+                Some(v)
+            }
+        }
+        /// A canonical Huffman code, by lengths: counts of each length, symbols in order.
+        struct Code {
+            count: [u16; 16],
+            symbol: Vec<u16>,
+        }
+        fn code(lengths: &[u8]) -> Code {
+            let mut count = [0u16; 16];
+            for l in lengths {
+                count[usize::from(*l)] += 1;
+            }
+            count[0] = 0;
+            let mut symbol: Vec<(u8, u16)> = lengths
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| **l != 0)
+                .map(|(s, l)| (*l, s as u16))
+                .collect();
+            symbol.sort();
+            Code {
+                count,
+                symbol: symbol.into_iter().map(|(_, s)| s).collect(),
+            }
+        }
+        fn decode(bits: &mut Bits, c: &Code) -> Option<u16> {
+            let (mut code, mut first, mut index) = (0i32, 0i32, 0i32);
+            for len in 1..16 {
+                code |= bits.take(1)? as i32;
+                let count = i32::from(c.count[len]);
+                if code - count < first {
+                    return c.symbol.get((index + code - first) as usize).copied();
+                }
+                index += count;
+                first = (first + count) << 1;
+                code <<= 1;
+            }
+            None
+        }
+        const LEN_EXTRA: [u32; 29] = [
+            0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+        ];
+        const DIST_EXTRA: [u32; 30] = [
+            0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12,
+            12, 13, 13,
+        ];
+        const ORDER: [usize; 19] = [
+            16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+        ];
+        if gz.len() < 18 || gz[..4] != [0x1f, 0x8b, 8, 0] {
+            return None;
+        }
+        let mut bits = Bits {
+            data: gz,
+            at: 10 * 8,
+        };
+        loop {
+            let last = bits.take(1)? == 1;
+            match bits.take(2)? {
+                0 => {
+                    let at = bits.at.div_ceil(8);
+                    let len = usize::from(u16::from_le_bytes([*gz.get(at)?, *gz.get(at + 1)?]));
+                    bits.at = (at + 4 + len) * 8;
+                }
+                kind @ (1 | 2) => {
+                    let (lit, dist) = if kind == 1 {
+                        let mut l = [8u8; 288];
+                        l[144..256].fill(9);
+                        l[256..280].fill(7);
+                        (code(&l), code(&[5u8; 30]))
+                    } else {
+                        let nlen = bits.take(5)? as usize + 257;
+                        let ndist = bits.take(5)? as usize + 1;
+                        let ncode = bits.take(4)? as usize + 4;
+                        let mut cl = [0u8; 19];
+                        for o in ORDER.iter().take(ncode) {
+                            cl[*o] = bits.take(3)? as u8;
+                        }
+                        let cl = code(&cl);
+                        let mut lengths = Vec::with_capacity(nlen + ndist);
+                        while lengths.len() < nlen + ndist {
+                            match decode(&mut bits, &cl)? {
+                                s @ 0..=15 => lengths.push(s as u8),
+                                16 => {
+                                    let prev = *lengths.last()?;
+                                    let n = 3 + bits.take(2)? as usize;
+                                    lengths.extend(std::iter::repeat_n(prev, n));
+                                }
+                                17 => {
+                                    let n = 3 + bits.take(3)? as usize;
+                                    lengths.extend(std::iter::repeat_n(0, n));
+                                }
+                                _ => {
+                                    let n = 11 + bits.take(7)? as usize;
+                                    lengths.extend(std::iter::repeat_n(0, n));
+                                }
+                            }
+                        }
+                        if lengths.len() != nlen + ndist {
+                            return None;
+                        }
+                        (code(&lengths[..nlen]), code(&lengths[nlen..]))
+                    };
+                    loop {
+                        match decode(&mut bits, &lit)? {
+                            0..=255 => {}
+                            256 => break,
+                            s => {
+                                bits.take(*LEN_EXTRA.get(usize::from(s) - 257)?)?;
+                                let d = decode(&mut bits, &dist)?;
+                                bits.take(*DIST_EXTRA.get(usize::from(d))?)?;
+                            }
+                        }
+                    }
+                }
+                _ => return None,
+            }
+            if last {
+                let end = bits.at.div_ceil(8) + 8;
+                return (end <= gz.len()).then_some(end);
+            }
+        }
+    }
+
+    /// Each gzip copy built into the program is one gzip member and nothing more. gzip reads
+    /// every member of a file one after another, so `scripts/page.sh --check` (which
+    /// compares what a copy unpacks to) cannot tell; a browser may stop after the first.
+    #[test]
+    fn the_embedded_gzip_copies_are_one_member_each() {
+        let dir = root().join("tools/anyway-route-cli/page");
+        let mut seen = 0;
+        let mut one = Vec::new();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "gz") {
+                let gz = std::fs::read(&path).unwrap();
+                assert_eq!(
+                    first_member_end(&gz),
+                    Some(gz.len()),
+                    "{}: not one gzip member with nothing after it",
+                    path.display()
+                );
+                seen += 1;
+                one = gz;
+            }
+        }
+        assert_eq!(seen, EMBEDDED.len() / 2, "a gzip copy of every file");
+        // The walk itself: two members, an empty member first, and bytes after the end are
+        // each told from one member.
+        let empty = [
+            0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 2, 3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        assert_eq!(first_member_end(&empty), Some(empty.len()));
+        let twice = [one.clone(), one.clone()].concat();
+        assert_eq!(first_member_end(&twice), Some(one.len()));
+        let empty_first = [empty.to_vec(), one.clone()].concat();
+        assert_eq!(first_member_end(&empty_first), Some(empty.len()));
+        let trailing = [one.clone(), vec![0]].concat();
+        assert_eq!(first_member_end(&trailing), Some(one.len()));
+        assert_eq!(first_member_end(&one[..one.len() - 1]), None);
+        assert_eq!(
+            first_member_end(b"not gzip at all, whatever its length"),
+            None
+        );
+    }
+
     /// The record of what the embedded WebAssembly module and its glue were built from, as
     /// scripts/page.sh --embed wrote it (`page-inputs.txt`): the toolchain page.sh names, a hash
     /// of page.sh and of the page crate's files, and each package of the page crate's graph
