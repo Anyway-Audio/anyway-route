@@ -122,6 +122,9 @@ match 169.254.9.9 tools/anyway-route-cli/src/dante.rs 1 -- an invented link-loca
 match fe80::1 tools/anyway-route-cli/src/dante.rs 1 -- an invented link-local address (no machine's): the Dante device's address order test needs one
 match 00-1d-c1-ff-fe-0a-0b-0c tools/anyway-route-cli/src/dante.rs 4 -- an invented Dante identity (Audinate's public OUI, made-up device bytes) for the cmc id= tests
 match 00-1d-c1-ff-fe-0a-0b-0c page/tests/dante.test.mjs 3 -- an invented Dante identity (Audinate's public OUI, made-up device bytes) for the page's Dante clock tests
+match 00-1d-c1-ff-fe-0a-0b-0c crates/anyway-route-core/src/view/matrix.rs 1 -- an invented Dante identity (Audinate's public OUI, made-up device bytes): dante_clock_identity's doc, the form it writes
+match 00-1d-c1-ff-fe-0a-0b-0c crates/anyway-route-core/src/view/matrix/tests.rs 4 -- an invented Dante identity (Audinate's public OUI, made-up device bytes) for the core's Dante clock tests
+match 00-1d-c1-ff-fe-0a-0b-0c tools/anyway-route-page/src/tests.rs 1 -- an invented Dante identity (Audinate's public OUI, made-up device bytes) for the bridge's devices-found test
 match 00-1d-c1-ff-fe-0a-0b-0d tools/anyway-route-cli/src/dante.rs 1 -- an invented Dante identity (Audinate's public OUI, made-up device bytes): a second device of the same name
 
 # The Debian package's Maintainer field must be "Name <address>"; the project's commit
