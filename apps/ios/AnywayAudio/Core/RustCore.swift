@@ -79,6 +79,8 @@ final class RustCore: RouteCore, @unchecked Sendable {
 
     func setAudioActive(_ active: Bool) { core.setAudioActive(active: active) }
 
+    func networkChanged() { core.networkChanged() }
+
     func setObserver(_ observer: CoreObserver?) {
         let relay = observer.map(Relay.init)
         self.observer = relay

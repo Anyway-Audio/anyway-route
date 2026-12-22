@@ -22,8 +22,11 @@ final class ListenModel {
     private(set) var streams: [StreamRow] = []
     private(set) var current: Current?
     private(set) var report: ListenReport?
-    /// Why listening stopped or could not start, in one line; nil when nothing went wrong.
+    /// Why listening stopped, paused or could not start, in one line; nil when nothing went
+    /// wrong.
     var lastProblem: String?
+    /// What played when an interruption paused it, to play again if the system says to resume.
+    private(set) var paused: ListenPatch?
     private var ticker: Task<Void, Never>?
 
     init(
@@ -35,11 +38,11 @@ final class ListenModel {
         self.session = session
         changes?.add { [weak self] in self?.refreshStreams() }
         refreshStreams()
-        for name in [AVAudioSession.interruptionNotification, AVAudioSession.routeChangeNotification] {
+        for name in ListenEvent.names {
             // No queue: the block runs where the notification is posted (the system may post
             // from another thread), and hops to the main actor from there.
             observers.append(notifications.addObserver(forName: name, object: nil, queue: nil) { [weak self] note in
-                guard let event = AudioEvent(note) else { return }
+                guard let event = ListenEvent(note) else { return }
                 if Thread.isMainThread {
                     MainActor.assumeIsolated { self?.heard(event) }
                 } else {
@@ -49,10 +52,39 @@ final class ListenModel {
         }
     }
 
-    /// The system took the audio, or the output went: stop, and say why.
-    func heard(_ event: AudioEvent) {
-        guard current != nil else { return }
-        stop(reason: event.reason)
+    /// Where the listening is, for the core's rule.
+    var life: ListenLife {
+        current != nil ? .playing : paused != nil ? .paused : .idle
+    }
+
+    /// What the system told: the core's rule says what it does, and the words; this only
+    /// carries it out.
+    func heard(_ event: ListenEvent) {
+        let step = CoreRules.listenStep(life, event)
+        switch step.action {
+        case .nothing:
+            break
+        case .pause:
+            let kept = current?.patch
+            stop(reason: step.words)
+            paused = kept
+        case .resume:
+            if let patch = paused { apply(patch) }
+        case .forget:
+            paused = nil
+        case .stop:
+            stop(reason: step.words)
+        }
+        if let words = step.words { lastProblem = words }
+        if step.refresh { refreshNetwork() }
+    }
+
+    /// SAP joined again on the phone's interface now (off the main thread: it waits for the
+    /// browse before to end), and the streams read again.
+    private func refreshNetwork() {
+        let core = self.core
+        Task.detached { core.networkChanged() }
+        refreshStreams()
     }
 
     func refreshStreams() {
@@ -155,6 +187,8 @@ final class ListenModel {
     private var holding = false
 
     private func want(_ w: Want) {
+        // A pick or a stop replaces a pause.
+        paused = nil
         switch w {
         case .listen(let c):
             current = c

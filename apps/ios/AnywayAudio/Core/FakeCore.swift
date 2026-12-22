@@ -163,6 +163,10 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         lock.withLock { calls.append("search") }
     }
 
+    func networkChanged() {
+        lock.withLock { calls.append("networkChanged") }
+    }
+
     func isSearching() -> Bool { false }
 
     /// The fake pairs any code the core's rule reads (see CoreRules.engineCode).

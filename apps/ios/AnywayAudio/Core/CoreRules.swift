@@ -26,6 +26,32 @@ enum CoreRules {
         ListenPatch(AnywayRouteMobile.listenToggle(patch: patch.rust, ear: ear.rust, source: source.rust))
     }
 
+    /// What `event` does to listening that is `life` (pause, resume, stop, and the words).
+    static func listenStep(_ life: ListenLife, _ event: ListenEvent) -> ListenStep {
+        let rustLife: AnywayRouteMobile.ListenLife = switch life {
+        case .idle: .idle
+        case .playing: .playing
+        case .paused: .paused
+        }
+        let rustEvent: AnywayRouteMobile.ListenEvent = switch event {
+        case .interruptionBegan: .interruptionBegan
+        case .interruptionEnded(let resume): .interruptionEnded(shouldResume: resume)
+        case .outputGone: .outputGone
+        case .mediaReset: .mediaReset
+        case .background: .background
+        case .foreground: .foreground
+        }
+        let s = AnywayRouteMobile.listenStep(life: rustLife, event: rustEvent)
+        let action: ListenStep.Action = switch s.action {
+        case .nothing: .nothing
+        case .pause: .pause
+        case .resume: .resume
+        case .forget: .forget
+        case .stop: .stop
+        }
+        return ListenStep(action: action, words: s.words, refresh: s.refresh)
+    }
+
     /// An engine's pairing code as the core reads it: its name and addresses; nil when it is
     /// not one.
     static func engineCode(_ text: String) -> (name: String, addresses: [String])? {

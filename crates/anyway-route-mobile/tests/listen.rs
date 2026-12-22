@@ -966,6 +966,32 @@ fn a_stream_sent_to_the_phones_own_address_is_played() {
     drop(sender);
 }
 
+/// The app came back to the foreground, or the phone's network changed: SAP is joined again on
+/// the interface the phone has now, and what is announced after is listed.
+#[test]
+fn sap_is_heard_again_once_the_network_changed() {
+    let Some(interface) = discover::loopback() else {
+        return;
+    };
+    let dir = Folder::new("network-changed");
+    let sink = TestSink::new(2, RATE);
+    let core = phone(&dir, interface, &sink);
+    core.network_changed();
+    core.network_changed();
+    let sender = Sender::start(
+        interface,
+        "Phone network test",
+        Ipv4Addr::new(239, 69, 252, 47),
+        5157,
+    );
+    let id = key_of(&sender.stream);
+    let mut card = Card::new(&sink);
+    card.until("the stream is listed from SAP joined again", || {
+        core.streams().iter().any(|s| s.id == id && !s.stale)
+    });
+    drop(sender);
+}
+
 /// A stream nothing arrives from, listened to on `group`: what the listener says once
 /// [`NOT_HEARD_AFTER`] has passed (and that it says nothing of the kind before).
 fn unheard_on(name: &str, group: Ipv4Addr, port: u16) -> ListenStats {
