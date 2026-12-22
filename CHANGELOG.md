@@ -9,6 +9,59 @@ listed at its end.
 
 ## Unreleased
 
+### Fixed: a press could make another route than the one aimed at
+
+- **A press on the matrix acts only on the crossing aimed at.** When another controller
+  added or removed a send, or an engine was still being read, the page drew its matrix anew
+  and rows moved under a pointer already aimed: the press then made another route, or
+  switched a playing one off, and said "done". In every release since 0.1.0-alpha.2. Now a
+  crossing whose row or column moved less than 800 ms before the press takes none, and the
+  page says "The matrix moved as you pressed. Nothing changed; press again."; a crossing is
+  fixed when the pointer goes down and acted on when it comes up, only if the pointer is
+  still on it (mouse, finger and pen alike); and the matrix is scrolled, where it can be, so
+  that the crossing under the pointer stays where it is. The page's other controls (an
+  alert's link, a switch on the device page, a clock's role) are held back the same way when
+  another control was at that point a moment before.
+- **Changed**: the status line says what a press did, not "done": "on", "off", or "on,
+  replaced Booth mic 1" when the output played another channel. The made route's row and
+  column are outlined for a moment.
+
+### Changed: how the routing page is delivered (F40, docs/design/page-delivery.md)
+
+- **The page's first load is smaller, and the rest comes when it is needed.** The page's
+  WebAssembly module is in two parts: the first load (324,203 bytes gzipped, was 346,569),
+  and the device page, the trace and the Location field's editing (27,568 bytes), fetched the
+  first time one of them is opened, or 3 s after the page loads. A view that waits for it says "Loading"; a load that
+  fails is said and tried again.
+- **Changed**: the program has the page's files built in gzipped only (450,026 bytes, was
+  1,808,415 with the plain copies). Every browser takes gzip. A client that does not (curl
+  without `--compressed`) is answered 406 for every file but `index.html`, which is still
+  served plain as well.
+- **The page says when it is out of date.** Each build of the page has an ID, in the page
+  and in both parts of its module. The engine serves `/version.json` (its version and the ID
+  of its page). The page reads it when it loads and when the engine that served it comes
+  back; if the engine serves another page than the one open (it was updated under an open
+  tab, or while the page loaded), the page says so above its tabs, with a Reload button.
+  Nothing reloads by itself. The module's second part is linked only to the first part of its
+  own build: one from another build is refused ("This page's files are from two versions of
+  the engine. Reload the page.") and not tried again.
+
+### Added
+
+- **`--no-page`**: the engine serves no routing page and keeps its web port for AES70 over
+  WebSocket, for the pages other engines serve. For a small device: a bigger machine's page
+  shows and routes it. It does not stand for `anyway.local`.
+- **`--page-at <url>`**: as `--no-page`, and the engine names where its page is: its own
+  address answers with a link there, that page may open its WebSocket (for this run, as
+  `--allow-page`), and the address is what it says as its page (WebURL). The engine's own
+  address is refused at start.
+- **A program with no page in it**: `cargo build -p anyway-route-cli --no-default-features`
+  (the new feature `page`, on by default). It runs as with `--no-page` unless `--page <dir>`
+  gives it one.
+- Building the page needs Binaryen 133 as well (`scripts/binaryen.sh` fetches it, SHA-256
+  checked). `scripts/page.sh --check` holds the first load to 350,000 bytes gzipped, as
+  before, and both parts together to 400,000.
+
 ### Changed: anyway-dns and anyway-stream-proto come from Anyway Base, by range
 
 - `anyway-dns` and `anyway-stream-proto` are now released from Anyway Base

@@ -6,7 +6,24 @@ import "./core.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { byData, lockAfterResize, lockKey, nearestCell, readFocus, readLock, screenOf, tabOf } from "../page.mjs";
+import {
+  byData,
+  cellUnsettled,
+  controlKey,
+  controlPlaces,
+  gridMoved,
+  gridPlaces,
+  lockAfterResize,
+  lockKey,
+  nearestCell,
+  otherWasThere,
+  readFocus,
+  readLock,
+  samePlaces,
+  screenOf,
+  PRESS_SETTLE_MS,
+  tabOf,
+} from "../page.mjs";
 
 test("the screen is told by width at 700 and 1200 px", () => {
   assert.deepEqual([390, 699, 700, 1199, 1200].map(screenOf), ["phone", "phone", "narrow", "narrow", "desktop"]);
@@ -94,4 +111,82 @@ test("byData finds a cell whose row key holds U+0000, which no CSS selector matc
   assert.equal(byData(root, "button.x", { row, col: "o\u0001ws://x/\u00017" }), cells[2]);
   assert.equal(byData(root, "button.x", { row, col: "o\u0001ws://x/\u00018" }), null);
   assert.deepEqual(seen, ["button.x", "button.x"]);
+});
+
+// A fake matrix for gridPlaces: rows 40 px high from y 50, columns 40 px wide from x 100.
+function fakeGrid(rowKeys, colKeys, shown = true) {
+  const rows = rowKeys.map((k, i) => ({ dataset: { row: k }, parentElement: { getBoundingClientRect: () => rect(0, 50 + 40 * i, 300, 40) } }));
+  const cols = colKeys.map((k, i) => ({ dataset: { col: k }, getBoundingClientRect: () => rect(100 + 40 * i, 0, 40, 50) }));
+  return {
+    getClientRects: () => (shown ? [rect(0, 0, 300, 300)] : []),
+    querySelectorAll: (q) => (q.startsWith("tbody") ? rows : cols),
+  };
+}
+
+test("a row added before others moves them, and the rows and columns that stayed did not move", () => {
+  const before = gridPlaces(fakeGrid(["Booth 1", "Booth 2", "Tree 1"], ["A1", "A2"]));
+  // Another controller makes the send "Aux": its row is drawn first.
+  const after = gridPlaces(fakeGrid(["Aux 1", "Booth 1", "Booth 2", "Tree 1"], ["A1", "A2"]));
+  const m = gridMoved(before, after);
+  assert.deepEqual([...m.rows].sort(), ["Aux 1", "Booth 1", "Booth 2", "Tree 1"]);
+  assert.deepEqual([...m.cols], []);
+  // A row added after them moves none of them; it is new where it is.
+  const last = gridMoved(before, gridPlaces(fakeGrid(["Booth 1", "Booth 2", "Tree 1", "Zed 1"], ["A1", "A2", "B1"])));
+  assert.deepEqual([...last.rows], ["Zed 1"]);
+  assert.deepEqual([...last.cols], ["B1"]);
+});
+
+test("a matrix not drawn before has moved under nothing", () => {
+  assert.equal(gridPlaces(fakeGrid(["a"], ["b"], false)), null);
+  const m = gridMoved(null, gridPlaces(fakeGrid(["a"], ["b"])));
+  assert.equal(m.rows.size + m.cols.size, 0);
+});
+
+test("a crosspoint whose row or column moved takes no press for PRESS_SETTLE_MS, the others at once", () => {
+  assert.equal(PRESS_SETTLE_MS, 800);
+  const moves = [{ at: 1000, rows: new Set(["r2"]), cols: new Set(["c9"]) }];
+  assert.equal(cellUnsettled(moves, "r2", "c1", 1001), true, "its row moved");
+  assert.equal(cellUnsettled(moves, "r1", "c9", 1799), true, "its column moved");
+  assert.equal(cellUnsettled(moves, "r1", "c1", 1001), false, "neither moved");
+  assert.equal(cellUnsettled(moves, "r2", "c1", 1800), false, "long enough ago");
+  assert.equal(cellUnsettled([{ at: 1000, all: true, rows: new Set(), cols: new Set() }], "r1", "c1", 1500), true, "the whole matrix moved");
+  assert.equal(cellUnsettled([], "r1", "c1", 0), false);
+});
+
+const control = (tag, data, text, r, attrs = {}) => ({
+  tagName: tag,
+  id: "",
+  dataset: data,
+  textContent: text,
+  classList: { contains: (c) => c === attrs.class },
+  getAttribute: (n) => attrs[n] ?? null,
+  getBoundingClientRect: () => r,
+});
+
+test("a control is the same control wherever it is drawn, and another is another", () => {
+  const a = control("A", { alert: "7", list: "standing" }, "Acknowledge", rect(10, 10, 80, 20));
+  const again = control("A", { list: "standing", alert: "7" }, " Acknowledge ", rect(10, 40, 80, 20));
+  const other = control("A", { alert: "8", list: "standing" }, "Acknowledge", rect(10, 10, 80, 20));
+  assert.equal(controlKey(a), controlKey(again));
+  assert.notEqual(controlKey(a), controlKey(other));
+});
+
+test("a press where another control was a moment ago is known, and one where none was is not", () => {
+  const ack7 = control("A", { alert: "7" }, "Acknowledge", rect(10, 10, 80, 20));
+  const ack8 = control("A", { alert: "8" }, "Acknowledge", rect(10, 40, 80, 20));
+  const cell = control("BUTTON", { row: "r", col: "c" }, "", rect(200, 10, 20, 20), { class: "x" });
+  const hidden = control("BUTTON", {}, "Clear", rect(0, 0, 0, 0));
+  const root = (list) => ({ querySelectorAll: () => list });
+  const was = controlPlaces(root([ack7, ack8, cell, hidden]));
+  assert.deepEqual(was.map((p) => p.top), [10, 40], "no crosspoints, nothing not drawn");
+  // Alert 7 ends: alert 8's link is drawn where 7's was.
+  const up = control("A", { alert: "8" }, "Acknowledge", rect(10, 10, 80, 20));
+  const now = controlPlaces(root([up]));
+  assert.equal(samePlaces(was, now), false);
+  assert.equal(samePlaces(was, controlPlaces(root([ack7, ack8]))), true);
+  const moves = [{ at: 1000, was }];
+  assert.equal(otherWasThere(moves, controlKey(up), 20, 20, 1300), true, "7 was there");
+  assert.equal(otherWasThere(moves, controlKey(up), 20, 20, 1800), false, "long enough ago");
+  assert.equal(otherWasThere(moves, controlKey(ack7), 20, 20, 1300), false, "the same control, not moved");
+  assert.equal(otherWasThere(moves, controlKey(up), 300, 300, 1300), false, "nothing was there");
 });

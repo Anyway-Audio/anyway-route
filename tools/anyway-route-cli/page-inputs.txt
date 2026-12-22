@@ -1,7 +1,7 @@
 # What tools/anyway-route-cli/page was built from (written by scripts/page.sh --embed;
 # checked by cargo test, page::tests::the_embedded_page_records_what_it_was_built_from).
 toolchain 1.95
-fnv64 3303e4b432a1c46f scripts/page.sh
+fnv64 c7f01ca9758d630f scripts/page.sh
 fnv64 a7f5d6ffe58fd72c tools/anyway-route-page/Cargo.toml
 fnv64 d800b0d99dce0994 crates/anyway-route-core/Cargo.toml
 fnv64 e6e6cb9a578b2f45 crates/anyway-route-core/src/control/host.rs
@@ -16,7 +16,7 @@ fnv64 c56b42b3268aa47d crates/anyway-route-core/src/guards.rs
 fnv64 d4dd8dcc259d71a3 crates/anyway-route-core/src/health.rs
 fnv64 06125538e86c01eb crates/anyway-route-core/src/health/tests.rs
 fnv64 4c0ef5e1642a2f0a crates/anyway-route-core/src/history.rs
-fnv64 fd15fe613dee2443 crates/anyway-route-core/src/ident.rs
+fnv64 deedc6ab62ad79e8 crates/anyway-route-core/src/ident.rs
 fnv64 87a1f41ddfc53d56 crates/anyway-route-core/src/labels.rs
 fnv64 f7aeac7aaa8532e4 crates/anyway-route-core/src/lib.rs
 fnv64 c0f34e120986939f crates/anyway-route-core/src/metrics.rs
@@ -200,15 +200,17 @@ lock zerotrie 0.2.5
 lock zerovec 0.11.9
 lock zerovec-derive 0.11.7
 lock zmij 1.0.23
-built 8d8980a98b593d3f anyway_control_web.js
-built c3647f44ffcf3411 anyway_control_web.js.gz
-built f7921b625f6f7578 anyway_control_web_bg.wasm
-built 50bf7b26f3daf701 anyway_control_web_bg.wasm.gz
+built 0e09321d3e9d4b49 anyway_control_web.js
+built e8b3ac38ad85586a anyway_control_web.js.gz
+built f6aa6b09f0046f24 anyway_control_web_bg.wasm
+built 24b939ceee5029a8 anyway_control_web_bg.wasm.gz
+built 871191ccfc9e3c4f anyway_control_web_rest.wasm
+built 7c1633c44cc79c23 anyway_control_web_rest.wasm.gz
 built 8f7b32c4fdf261da favicon.svg
 built ec0902f9f8614c36 favicon.svg.gz
-built 0321c63ef14c6c0c index.html
-built a286c3b856239139 index.html.gz
-built f70720ae3d766983 page.css
-built ef664a229e575b9b page.css.gz
-built fa5230f15f2800c2 page.mjs
-built b75493a755e9fb7e page.mjs.gz
+built 4b4589066c128f89 index.html
+built efa1ef84aa9da699 index.html.gz
+built 49395694138f7ea6 page.css
+built 2e611d207c92ba87 page.css.gz
+built 7d3d257207996e9b page.mjs
+built 77451e2800cd9c08 page.mjs.gz

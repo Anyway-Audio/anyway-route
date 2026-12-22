@@ -73,6 +73,19 @@ impl Due {
     }
 }
 
+impl Due {
+    /// One round of the card's thread: plays the next block, if any is due, and says how long to
+    /// sleep before the next round (None: at once).
+    fn round(&mut self, now_ns: i64, mut render: impl FnMut(i64, usize)) -> Option<Duration> {
+        let Some((at, frames)) = self.next(now_ns) else {
+            return Some(NULL_TICK);
+        };
+        render(at, frames);
+        // A full block may have more due behind it; after less, nothing is, until a tick on.
+        (frames < NULL_BLOCK as usize).then_some(NULL_TICK)
+    }
+}
+
 /// The null card's outputs: a mixer a thread plays at [`NULL_RATE`], keeping to the local
 /// clock, into nothing. The engine reaches the mixer through channels only ([`MixerFront`]): a
 /// card that cannot keep up (many streams on a small machine) plays late, and holds nothing up.
@@ -94,11 +107,12 @@ impl NullSink {
                 let mut data = vec![0.0f32; NULL_BLOCK as usize * channels];
                 let mut due = Due::new(local_now_ns());
                 while !s.load(Ordering::Relaxed) {
-                    let Some((at, frames)) = due.next(local_now_ns()) else {
-                        std::thread::sleep(NULL_TICK);
-                        continue;
+                    let render = |at: i64, frames: usize| {
+                        mixer.render(&mut data[..frames * channels], at + AHEAD_NS, AHEAD_NS);
                     };
-                    mixer.render(&mut data[..frames * channels], at + AHEAD_NS, AHEAD_NS);
+                    if let Some(wait) = due.round(local_now_ns(), render) {
+                        std::thread::sleep(wait);
+                    }
                 }
             })
             .ok();
@@ -384,6 +398,46 @@ mod tests {
         now = 1_000 + 5 * 86_400 * 1_000_000_000;
         late(&mut due, now);
         assert_eq!(due.next(now + ns(96)), Some((now, 96)));
+    }
+
+    /// Runs the card's rounds over `span_ns` of simulated time from `from_ns`, a render taking
+    /// `render_ns`; the frames of each block rendered.
+    fn rounds(due: &mut Due, from_ns: i64, span_ns: i64, render_ns: i64) -> Vec<usize> {
+        let (mut now, mut blocks) = (from_ns, Vec::new());
+        while now < from_ns + span_ns {
+            let before = blocks.len();
+            let wait = due.round(now, |_, frames| blocks.push(frames));
+            now += render_ns * (blocks.len() - before) as i64;
+            // A round costs something itself: a loop that never sleeps still ends.
+            now += wait.map_or(1_000, |w| w.as_nanos() as i64);
+        }
+        blocks
+    }
+
+    /// Rendering a block costs much the same for one frame as for a hundred, so the card sleeps
+    /// a tick after what is due is played. Going round at once instead, it found the few frames
+    /// that came due during the render, and played those, and so on: on a Raspberry Pi 63 % of a
+    /// core for 8 streams, not 23 %.
+    #[test]
+    fn a_null_card_renders_at_most_once_a_tick() {
+        const SECOND: i64 = 1_000_000_000;
+        let ticks = SECOND / NULL_TICK.as_nanos() as i64;
+        for render_ns in [20_000, 300_000, 1_500_000] {
+            let blocks = rounds(&mut Due::new(0), 0, SECOND, render_ns);
+            let frames: usize = blocks.iter().sum();
+            assert!(
+                blocks.len() as i64 <= ticks,
+                "{} renders in {ticks} ticks, each taking {render_ns} ns",
+                blocks.len()
+            );
+            // And all that was due is played, but the last round's.
+            assert!((47_500..=48_000).contains(&frames), "{frames} frames");
+        }
+        // Behind, it catches up in full blocks with no sleep between them.
+        let mut due = Due::new(0);
+        let blocks = rounds(&mut due, SECOND, 20_000_000, 300_000);
+        assert_eq!(blocks[..10], [480; 10], "{blocks:?}");
+        assert!(blocks.len() <= 20, "{blocks:?}");
     }
 
     /// After a stall a block's time jumps by the whole gap. The feed jumps with it, once, and
