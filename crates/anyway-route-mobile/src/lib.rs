@@ -226,6 +226,28 @@ fn system_interfaces() -> Vec<(String, Ipv4Addr, Ipv4Addr)> {
         .collect()
 }
 
+/// What the phone may connect to now. From a pairing code: the local ranges, and a public
+/// address only on a subnet of its Wi-Fi or wired interface as it stands
+/// ([`search::own_subnets`]). From an engine's list of devices found: only those subnets, and
+/// a link-local IPv6 zone only of those interfaces ([`search::own_zones`]). Loopback only for
+/// tests.
+fn reach_now(loopback: bool) -> pairing::Allow {
+    let all = if_addrs::get_if_addrs().unwrap_or_default();
+    let zones: Vec<(String, Option<u32>)> = all.iter().map(|i| (i.name.clone(), i.index)).collect();
+    let interfaces: Vec<(String, std::net::IpAddr, std::net::IpAddr)> = all
+        .into_iter()
+        .map(|i| match i.addr {
+            if_addrs::IfAddr::V4(v4) => (i.name, v4.ip.into(), v4.netmask.into()),
+            if_addrs::IfAddr::V6(v6) => (i.name, v6.ip.into(), v6.netmask.into()),
+        })
+        .collect();
+    pairing::Allow {
+        loopback,
+        own: search::own_subnets(&interfaces),
+        zones: search::own_zones(&zones),
+    }
+}
+
 /// The phone's address now: Wi-Fi, else a wired adapter ([`search::lan`]; never the cellular
 /// link); loopback when neither is up.
 fn phone_address() -> Ipv4Addr {
@@ -262,7 +284,7 @@ pub struct MobileCore {
     /// Where the phone is now: whose subnet a search tries.
     here: Here,
     /// What a pairing code may point at beyond the phone's networks.
-    pair_allow: pairing::Allow,
+    pair_loopback: bool,
     /// A search is under way (one at a time).
     searching: Arc<std::sync::atomic::AtomicBool>,
     /// The streams listed last.
@@ -299,6 +321,8 @@ impl MobileCore {
             changed.clone(),
             known::Known::load(state_dir.join(known::FILE)),
         );
+        let pair_loopback = options.pair_loopback;
+        control.set_reach(Arc::new(move || reach_now(pair_loopback)));
         let sap = options
             .sap
             .then(|| streams::Sap::start(interface, changed.clone()));
@@ -319,9 +343,7 @@ impl MobileCore {
             runtime: Some(runtime),
             coalescer,
             here,
-            pair_allow: pairing::Allow {
-                loopback: options.pair_loopback,
-            },
+            pair_loopback: options.pair_loopback,
             searching: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             changed,
             stream_cache,
@@ -399,6 +421,13 @@ impl MobileCore {
     /// Every device known, by name.
     pub fn devices(&self) -> Vec<DeviceRow> {
         view::rows(&self.control.snapshot())
+    }
+
+    /// The line for the foot of the device list when the engines found more devices than
+    /// this app follows (64): how many are shown and how many are not. None when every
+    /// device found that may be followed is.
+    pub fn devices_note(&self) -> Option<String> {
+        self.control.found_note()
     }
 
     /// One device, opened.
@@ -660,7 +689,7 @@ impl MobileCore {
     /// then remembered like any engine reached). Its id; refused for a code that is not an
     /// engine's or when no address answers. Blocks while it tries: call it off the main thread.
     pub fn pair(&self, code: String) -> Result<String, CoreError> {
-        let c = pairing::parse_with(&code, self.pair_allow)?;
+        let c = pairing::parse_with(&code, &reach_now(self.pair_loopback))?;
         let rt = self.runtime.as_ref().ok_or(CoreError::Unreachable)?;
         let first = rt.block_on(async {
             for a in &c.addresses {

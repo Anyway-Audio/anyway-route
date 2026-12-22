@@ -69,8 +69,9 @@ impl Dnssd {
     /// listener; not the page's, whose WebSocket is for the engines' own pages) under the names
     /// `names` gives (the device's name and its model), with the device core's TXT keys `keys`
     /// gives (`anyway`, `aid`, `caps`, `st`, `fw`) on every service; both are followed as they
-    /// change (read every second: a change of the keys updates the records in place). Dropped,
-    /// the services are withdrawn. Says what it is announced as, and what could not be. Must be
+    /// change (read every second: a change of the keys updates the records in place). `named`
+    /// is told the instance name it is announced under once it is live, again after a conflict
+    /// renames it, and None when it ends. Dropped, the services are withdrawn. Says what it is announced as, and what could not be. Must be
     /// called in a tokio runtime.
     pub fn announce(
         &self,
@@ -78,6 +79,7 @@ impl Dnssd {
         names: impl Fn() -> (String, String) + Send + 'static,
         keys: impl Fn() -> AnywayKeys + Send + 'static,
         keys_refused: impl Fn(Option<String>) + Send + 'static,
+        named: impl Fn(Option<String>) + Send + 'static,
     ) -> Arc<Announcement> {
         let (name, model) = names();
         let mut told = keys();
@@ -138,6 +140,7 @@ impl Dnssd {
             announcement.subscribe(),
             self.own.clone(),
             self.say.clone(),
+            named,
         ));
         announcement
     }
@@ -207,6 +210,7 @@ async fn report(
     mut state: watch::Receiver<AnnouncementState>,
     own: Arc<watch::Sender<Own>>,
     say: Say,
+    named: impl Fn(Option<String>),
 ) {
     let mut said: Option<String> = None;
     let mut skipped_said = false;
@@ -225,6 +229,7 @@ async fn report(
             }
             said = s.instance.clone();
             own.send_replace(Some(said.clone()));
+            named(said.clone());
         } else if !s.live && s.services.is_empty() && !s.skipped.is_empty() {
             // Nothing to announce: no instance of this engine can be found.
             own.send_if_modified(|o| o.is_none() && o.insert(None).is_none());
@@ -235,6 +240,7 @@ async fn report(
             // other announcement comes, and nothing of this engine is announced.
             let closed = matches!(s.ended, None | Some(AnnouncementEnd::Closed));
             own.send_replace(if closed { None } else { Some(None) });
+            named(None);
             if let Some(why) = ended_line(s.ended.as_ref()) {
                 say(why);
             }
@@ -242,6 +248,7 @@ async fn report(
         }
         if state.changed().await.is_err() {
             own.send_replace(None);
+            named(None);
             return;
         }
     }
@@ -1001,7 +1008,11 @@ mod tests {
         let own = Arc::new(watch::channel::<Own>(None).0);
         let mut own_rx = own.subscribe();
         let (say, lines) = sayer();
-        let task = tokio::spawn(report(state_rx, own.clone(), say));
+        let names: Arc<std::sync::Mutex<Vec<Option<String>>>> = Arc::default();
+        let named = names.clone();
+        let task = tokio::spawn(report(state_rx, own.clone(), say, move |n| {
+            named.lock().unwrap().push(n)
+        }));
         settle().await;
         assert_eq!(*own_rx.borrow_and_update(), None, "not known while probing");
 
@@ -1042,6 +1053,12 @@ mod tests {
             ]
         );
         assert_eq!(ended_line(Some(&AnnouncementEnd::Closed)), None);
+        // What the control network object answers as its service name: the name once live,
+        // the name a conflict gave, and none once it ended.
+        assert_eq!(
+            names.lock().unwrap().clone(),
+            [Some("Studio".into()), Some("Studio (2)".into()), None]
+        );
     }
 
     /// The own name `report` leaves once an announcement, live as "Studio", ends with `ended`.
@@ -1052,7 +1069,7 @@ mod tests {
         let (state, state_rx) = watch::channel(s.clone());
         let own = Arc::new(watch::channel::<Own>(None).0);
         let (say, _) = sayer();
-        let task = tokio::spawn(report(state_rx, own.clone(), say));
+        let task = tokio::spawn(report(state_rx, own.clone(), say, |_| {}));
         settle().await;
         assert_eq!(*own.borrow(), Some(Some("Studio".into())));
         s.live = false;
@@ -1163,6 +1180,7 @@ mod tests {
             || ("Laptop".to_string(), "Anyway Route engine".to_string()),
             || AnywayKeys::new([0x1a; 16], 0, 0, "0.1.0"),
             |_| {},
+            |_| {},
         );
 
         // The peer, in its own namespace: its multicast DNS driver's thread is started from a
@@ -1194,6 +1212,7 @@ mod tests {
             &[Listener::tcp(SocketAddr::from((peer_at, 65000)))],
             || ("Peer".to_string(), "Anyway Route engine".to_string()),
             || AnywayKeys::new([0x2b; 16], 0, 0, "0.1.0"),
+            |_| {},
             |_| {},
         );
         // Every way the peer was told the laptop is at, as told.
@@ -1321,6 +1340,7 @@ mod tests {
                     move || (name.to_string(), "Anyway Route engine".to_string()),
                     move || keys.lock().unwrap().clone(),
                     move |why| *r.lock().unwrap() = Some(why),
+                    |_| {},
                 );
                 let found: Found = Arc::default();
                 let f = found.clone();

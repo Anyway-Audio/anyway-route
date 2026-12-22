@@ -235,10 +235,13 @@ pub enum AlertKind {
     /// The opt-in step guard (`--ptp-max-step`) holds a step of the leader's time: the old time
     /// is kept until the step is accepted (ER 1009 5.12, 5.13).
     StepHeld,
+    /// The trusted-leader list (off by default) refused a grandmaster heard: it is not followed
+    /// (ER 1009 5.2).
+    LeaderRefused,
 }
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 21] = [
+    pub const ALL: [AlertKind; 22] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -260,6 +263,7 @@ impl AlertKind {
         AlertKind::ClockRoleChanged,
         AlertKind::PtpExcessTraffic,
         AlertKind::StepHeld,
+        AlertKind::LeaderRefused,
     ];
 
     pub fn number(self) -> u8 {
@@ -285,6 +289,7 @@ impl AlertKind {
             AlertKind::ClockRoleChanged => 19,
             AlertKind::PtpExcessTraffic => 20,
             AlertKind::StepHeld => 21,
+            AlertKind::LeaderRefused => 22,
         }
     }
 
@@ -312,6 +317,7 @@ impl AlertKind {
             AlertKind::ClockRoleChanged => "clock_role_changed",
             AlertKind::PtpExcessTraffic => "ptp_excess_traffic",
             AlertKind::StepHeld => "step_held",
+            AlertKind::LeaderRefused => "leader_refused",
         }
     }
 
@@ -368,6 +374,9 @@ impl AlertKind {
             AlertKind::PtpExcessTraffic => "PTP traffic beyond what the leader states",
             AlertKind::StepHeld => {
                 "PTP step held: the leader's time moved beyond --ptp-max-step, and the old time is kept"
+            }
+            AlertKind::LeaderRefused => {
+                "PTP leader refused: not in the trusted-leader list, so it is not followed"
             }
         }
     }
@@ -1298,6 +1307,28 @@ impl Health {
                     self.held_steps.insert(domain, self.next_seq - 1);
                 }
             }
+        }
+        out
+    }
+
+    /// The grandmasters the trusted-leader list refused in the last minute (F61), as the engine
+    /// read them from its clocks: one LeaderRefused alert while there is any, whose text names
+    /// them and follows the list; cleared when there is none.
+    pub fn leaders_refused(&mut self, unix_ms: u64, refused: &[String]) -> Vec<Change> {
+        let mut out = Vec::new();
+        if refused.is_empty() {
+            self.clear(AlertKind::LeaderRefused, 0, &mut out);
+            return out;
+        }
+        let detail = refused.join(", ");
+        let text = format!("{}: {detail}", AlertKind::LeaderRefused.words());
+        match self
+            .alerts
+            .iter_mut()
+            .find(|a| a.kind == AlertKind::LeaderRefused && a.endpoint == 0)
+        {
+            Some(a) => a.text = text,
+            None => self.raise(AlertKind::LeaderRefused, 0, unix_ms, detail, &mut out),
         }
         out
     }

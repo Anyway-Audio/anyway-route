@@ -38,6 +38,10 @@ Two systemd units come with it:
       sudo systemctl enable --now anyway-route
   Options: ANYWAY_ROUTE_ARGS=... in /etc/default/anyway-route.
 
+An upgrade of the package starts the running services again on the new program: every
+stream has a gap of a few seconds then. Where unattended upgrades are on and the machine
+must not stop, hold the package and upgrade it by hand between uses.
+
 The package gives the program PTP's ports 319 and 320 and real-time priority with setcap
 (cap_net_bind_service, cap_sys_nice) at each install and upgrade. Real-time priority for
 the user service also needs the user's limit, for example "@audio - rtprio 95" in
@@ -50,9 +54,11 @@ need the container to allow binding them).
 
 Firewall: the package does not change it. The ports: PTP 319-320/udp, audio 5004/udp,
 announcements (SAP) 9875/udp, multicast DNS 5353/udp, IGMP, the routing page 8080/tcp,
-AES70 65000-65001/tcp.
+AES70 65000-65001/tcp. IGMP is a protocol, not a port: with it dropped, a stream stops about
+70 s after it is joined on a switch with IGMP snooping, and new streams are not found.
   ufw:        sudo ufw allow 319:320/udp && sudo ufw allow 5004/udp && sudo ufw allow 9875/udp
               sudo ufw allow 5353/udp && sudo ufw allow 8080/tcp && sudo ufw allow 65000:65001/tcp
+              sudo ufw allow in proto igmp from any to 224.0.0.0/4
   firewalld:  sudo firewall-cmd --permanent --add-port=319-320/udp --add-port=5004/udp \
                 --add-port=9875/udp --add-port=8080/tcp --add-port=65000-65001/tcp
               sudo firewall-cmd --permanent --add-service=mdns

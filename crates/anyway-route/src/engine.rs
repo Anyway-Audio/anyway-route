@@ -121,13 +121,84 @@ impl Default for Clock {
     }
 }
 
-/// What a watchdog reads of the engine thread: when its pass last went round, and whether the
-/// thread is still there. The pass writes one atomic number a round, no more: nothing is
-/// allocated and no lock is taken for it.
+/// The parts of a pass, in order, so that a watchdog can say in which one it hangs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Part {
+    /// No pass is under way: none has begun, or the last one is done.
+    Between,
+    Discovery,
+    SendWorld,
+    SendReports,
+    Decide,
+    Receives,
+    Sends,
+    Reports,
+    Feeds,
+    OutputDevice,
+    Clock,
+    Notify,
+}
+
+impl Part {
+    const ALL: [Part; 12] = [
+        Part::Between,
+        Part::Discovery,
+        Part::SendWorld,
+        Part::SendReports,
+        Part::Decide,
+        Part::Receives,
+        Part::Sends,
+        Part::Reports,
+        Part::Feeds,
+        Part::OutputDevice,
+        Part::Clock,
+        Part::Notify,
+    ];
+
+    /// As a line says it: what the pass is doing.
+    fn name(self) -> &'static str {
+        match self {
+            Part::Between => "between two passes",
+            Part::Discovery => "discovery (reading what is announced)",
+            Part::SendWorld => "the sends' input device, link and clock",
+            Part::SendReports => "the sends' reports",
+            Part::Decide => "deciding what to start and stop",
+            Part::Receives => "starting and stopping receives",
+            Part::Sends => "opening and closing sends",
+            Part::Reports => "the receives' reports",
+            Part::Feeds => "letting go of finished feeds on the output device",
+            Part::OutputDevice => "checking the output device",
+            Part::Clock => "reading the PTP clock",
+            Part::Notify => "telling the controllers what changed",
+        }
+    }
+}
+
+/// The part of the pass the engine thread is in, and since when (the engine clock's `now_ms`):
+/// one atomic number, so that a reader never has one part with another's time.
+#[derive(Default)]
+struct Doing(AtomicU64);
+
+impl Doing {
+    fn at(&self, part: Part, now_ms: u64) {
+        // The time in 56 bits of ms: two million years.
+        self.0.store(now_ms << 8 | part as u64, Ordering::Relaxed);
+    }
+
+    fn read(&self) -> (Part, u64) {
+        let n = self.0.load(Ordering::Relaxed);
+        (Part::ALL[(n & 0xff) as usize], n >> 8)
+    }
+}
+
+/// What a watchdog reads of the engine thread: when its pass last went round, the part of it the
+/// thread is in, and whether the thread is still there. The pass writes atomic numbers, no
+/// more: nothing is allocated and no lock is taken for it.
 #[derive(Clone)]
 pub struct Heartbeat {
     /// The engine clock's `now_ms` at the start of the last round.
     beat: Arc<AtomicU64>,
+    doing: Arc<Doing>,
     alive: Arc<AtomicBool>,
     clock: Clock,
 }
@@ -138,6 +209,13 @@ impl Heartbeat {
         self.clock
             .now_ms()
             .saturating_sub(self.beat.load(Ordering::Relaxed))
+    }
+
+    /// What the pass is doing, and for how many milliseconds it has been. A pass held for long
+    /// in a part it has just begun is slow in many places, not stuck in one.
+    pub fn doing(&self) -> (&'static str, u64) {
+        let (part, since) = self.doing.read();
+        (part.name(), self.clock.now_ms().saturating_sub(since))
     }
 
     /// The engine thread has not ended (it ends only when the engine is stopped, or by a fault
@@ -160,7 +238,7 @@ pub struct Engine {
     thread: Option<JoinHandle<()>>,
     heartbeat: Heartbeat,
     /// The claim on the store, released (after the thread is joined) when the engine is dropped.
-    _store: Option<StoreLock>,
+    _store: Option<Arc<StoreLock>>,
     stop: Arc<AtomicBool>,
     clock: Clock,
 }
@@ -479,6 +557,8 @@ type LinkOf = Box<dyn Fn(Ipv4Addr) -> net::LinkKind + Send>;
 /// The engine thread's own state.
 struct Pass {
     core: Shared,
+    /// The part of the pass it is in, for the watchdog.
+    doing: Arc<Doing>,
     runner: Runner,
     sends: Box<dyn SendPath>,
     options: EngineOptions,
@@ -547,11 +627,19 @@ struct Pass {
     kept_from_leading: Option<Deaf>,
     /// The send domain's clock's events, read for the alerts (ptp_watch.rs).
     ptp_watch: crate::ptp_watch::PtpWatch,
+    /// The core's trusted-leader list as last given to the clocks, by its generation; None
+    /// before the first pass.
+    guards_given: Option<u64>,
 }
 
 impl Pass {
     fn now_ms(&self) -> u64 {
         self.options.clock.now_ms()
+    }
+
+    /// The pass is at `part` from now.
+    fn at(&self, part: Part) {
+        self.doing.at(part, self.now_ms());
     }
 
     /// An engine history line (subscription 0).
@@ -1154,19 +1242,57 @@ impl Pass {
         }
     }
 
+    /// The PTP guards a controller set (AnywayEngine class version 3), given to the clocks:
+    /// the trusted-leader list when it changed (and at the first pass, before any clock is
+    /// started: the list kept beside the patch file is in force from the start), and each held
+    /// step accepted, on the clock that holds it. An accept its clock does not take (it holds
+    /// that step no longer) is dropped by the core when the steps held are next read.
+    fn give_guards(&mut self) {
+        let (generation, list, accepts) = {
+            let core = lock(&self.core);
+            let generation = core.clock_guards_generation();
+            let list = (self.guards_given != Some(generation))
+                .then(|| core.trusted_leaders().map(<[String]>::to_vec));
+            (generation, list, core.step_accepts().to_vec())
+        };
+        if let Some(list) = list {
+            let ids = list.map(|l| {
+                l.iter()
+                    .filter_map(|t| anyway_route_core::guards::identity(t))
+                    .map(anyway_stream::proto::ptp::ClockIdentity)
+                    .collect()
+            });
+            if let Some(line) = self.runner.set_trusted_leaders(ids) {
+                self.say(line);
+            }
+            self.guards_given = Some(generation);
+        }
+        for (domain, by_ns) in accepts {
+            self.runner.accept_step(domain, by_ns);
+        }
+    }
+
     fn once(&mut self) {
         #[cfg(test)]
         if self.fault_each_pass {
             panic!("a fault in every pass");
         }
+        // The first part named covers the PTP guards too (two locks and a list handed over):
+        // a watchdog that finds the pass there says discovery.
+        self.at(Part::Discovery);
+        // The PTP guards first, before any clock is started in this pass.
+        self.give_guards();
         self.discover();
         // What the sends' world is now, before the core is asked what to do. Their reports come
         // first, once to the pass: a stall is judged from them, so that a pass held for a second
         // while the send threads went on finds the count risen, and not a send with nothing to
         // show for it (a send opened in this pass reports at the next).
+        self.at(Part::SendWorld);
         self.check_sends();
+        self.at(Part::SendReports);
         self.read_send_reports();
 
+        self.at(Part::Decide);
         let (now, unix) = (self.now_ms(), unix_ms());
         let (actions, send_actions): (Vec<MappedAction>, _) = {
             let mut core = lock(&self.core);
@@ -1189,6 +1315,7 @@ impl Pass {
             (actions, core.take_send_actions())
         };
 
+        self.at(Part::Receives);
         for (action, map) in actions {
             let id = action_id(&action);
             let runner = &mut self.runner;
@@ -1212,15 +1339,20 @@ impl Pass {
             }
         }
 
+        self.at(Part::Sends);
         self.apply_sends(send_actions);
 
+        self.at(Part::Reports);
         self.report();
         // Lines from sessions started or feeds added in reports, said by the same rule.
         for (id, line) in self.runner.take_notes() {
             self.say_for(id, line);
         }
+        self.at(Part::Feeds);
         self.runner.collect();
+        self.at(Part::OutputDevice);
         self.check_device();
+        self.at(Part::Clock);
         let domain = self.runner.domain();
         let running = self.runner.running_ptp(domain);
         let clock = clock_state(domain, running.as_deref());
@@ -1240,15 +1372,19 @@ impl Pass {
             core.set_ptp_counts(now, unix, counts);
             // Every running clock's held step, not only the engine's domain's.
             core.set_steps_held(unix, &self.runner.steps_held());
+            // And the leaders the trusted-leader list refused on any of them.
+            core.set_leaders_refused(unix, &self.runner.leaders_refused());
             for event in told {
                 core.clock_event(unix, event);
             }
         }
 
+        self.at(Part::Notify);
         let waiting = lock(&self.core).has_notices();
         if waiting {
             (self.notify)();
         }
+        self.at(Part::Between);
     }
 
     /// Tells the core what the runner sees: each subscription's counts first, so that a gap
@@ -1329,6 +1465,7 @@ impl Pass {
     ) -> Pass {
         Pass {
             core,
+            doing: Arc::default(),
             runner,
             sends,
             options,
@@ -1369,8 +1506,19 @@ impl Pass {
             restart_wait_ms: RESTART_WAIT_MS.0,
             kept_from_leading: None,
             ptp_watch: Default::default(),
+            guards_given: None,
         }
     }
+}
+
+/// Takes the lock of the store at `patch` for an engine in `mode`, as the engine holds it for
+/// its life. A store that writes nothing (not `Mode::Normal`) makes no lock file: it takes one
+/// that is there.
+pub fn claim_store(
+    patch: &std::path::Path,
+    mode: anyway_route_core::store::Mode,
+) -> Result<StoreLock, LockError> {
+    StoreLock::take_with(patch, mode == anyway_route_core::store::Mode::Normal)
 }
 
 impl Engine {
@@ -1384,21 +1532,43 @@ impl Engine {
         options: EngineOptions,
         notify: Box<dyn Fn() + Send>,
     ) -> io::Result<Engine> {
+        Engine::start_holding(core, runner, sends, options, notify, None)
+    }
+
+    /// As [`Engine::start`], holding `held`, the store's lock taken before the core was opened
+    /// ([`claim_store`]): a program that opens the core from a patch file takes the lock first,
+    /// so that a second copy stops before it reads or writes anything of the first's. With
+    /// None the lock is taken here, as `start` does (too late to keep a second copy from
+    /// saving what its options change: for a core no other program shares). The lock is
+    /// shared: a program that starts one engine after another on the same store (an
+    /// interface whose address changed) keeps its own hold between them, so that no other
+    /// copy can take the store in the gap.
+    pub fn start_holding(
+        core: Shared,
+        runner: Runner,
+        sends: Box<dyn SendPath>,
+        options: EngineOptions,
+        notify: Box<dyn Fn() + Send>,
+        held: Option<Arc<StoreLock>>,
+    ) -> io::Result<Engine> {
         let clock = options.clock;
         // One engine to a store: a second would send the same sessions to the same addresses,
         // and a send's own session id is never a clash.
-        let (store, mode) = {
-            let c = lock(&core);
-            (c.store_path().to_path_buf(), c.store_mode())
-        };
-        // A store that writes nothing makes no lock file (it takes one that is there).
-        let create = mode == anyway_route_core::store::Mode::Normal;
-        let (claim, claim_said) = match StoreLock::take_with(&store, create) {
-            Ok(claim) => (Some(claim), None),
-            Err(e @ LockError::Held(_)) => {
-                return Err(io::Error::new(io::ErrorKind::AlreadyExists, e.to_string()))
+        let (claim, claim_said) = match held {
+            Some(held) => (Some(held), None),
+            None => {
+                let (store, mode) = {
+                    let c = lock(&core);
+                    (c.store_path().to_path_buf(), c.store_mode())
+                };
+                match claim_store(&store, mode) {
+                    Ok(claim) => (Some(Arc::new(claim)), None),
+                    Err(e @ LockError::Held(_)) => {
+                        return Err(io::Error::new(io::ErrorKind::AlreadyExists, e.to_string()))
+                    }
+                    Err(e) => (None, Some(e.to_string())),
+                }
             }
-            Err(e) => (None, Some(e.to_string())),
         };
         if let Some(said) = claim_said {
             lock(&core).say(unix_ms(), 0, said);
@@ -1408,6 +1578,7 @@ impl Engine {
         let stopping = stop.clone();
         let heartbeat = Heartbeat {
             beat: Arc::new(AtomicU64::new(clock.now_ms())),
+            doing: pass.doing.clone(),
             alive: Arc::new(AtomicBool::new(true)),
             clock,
         };
@@ -2398,6 +2569,36 @@ mod tests {
         assert_eq!(*asked.lock().unwrap(), [(0, Serve::Never)]);
     }
 
+    /// F61: the trusted-leader list the core keeps reaches the clocks at the first pass (the
+    /// one kept from the last run, before any clock starts) and again whenever it changes.
+    #[test]
+    fn the_cores_trusted_leaders_are_given_to_the_clocks_at_each_change() {
+        use anyway_stream::proto::ptp::ClockIdentity;
+        let rules = SendRules {
+            allow_wifi: false,
+            clock: SendClock::Ptp { domain: 0 },
+        };
+        let mut fake = Fake::new("guards", rules, Some(2));
+        const A: &str = "00-1D-C1-FF-FE-12-34-56";
+        let a = ClockIdentity([0x00, 0x1D, 0xC1, 0xFF, 0xFE, 0x12, 0x34, 0x56]);
+        lock(&fake.pass.core)
+            .set_trusted_leaders(1_000, Some(vec![A.to_string()]))
+            .unwrap();
+        assert_eq!(fake.pass.runner.trusted_leaders(), None);
+        fake.pass();
+        assert_eq!(fake.pass.runner.trusted_leaders(), Some(&[a][..]));
+        lock(&fake.pass.core)
+            .set_trusted_leaders(2_000, Some(Vec::new()))
+            .unwrap();
+        fake.pass();
+        assert_eq!(fake.pass.runner.trusted_leaders(), Some(&[][..]));
+        lock(&fake.pass.core)
+            .set_trusted_leaders(3_000, None)
+            .unwrap();
+        fake.pass();
+        assert_eq!(fake.pass.runner.trusted_leaders(), None);
+    }
+
     /// Under PtpPolicy::Never an enabled send timed by PTP starts no clock, at any pass, and a
     /// pinned clock role starts none either: the send waits for a clock that never comes.
     #[test]
@@ -2941,6 +3142,20 @@ mod tests {
         let path = fake.path.clone();
         fake.pass.run(&stop, &AtomicU64::new(0));
         assert_eq!(path.world().calls, ["close 1 Withdraw"]);
+    }
+
+    #[test]
+    fn a_part_is_read_with_its_own_time_and_none_is_between_two_passes() {
+        let doing = Doing::default();
+        assert_eq!(doing.read(), (Part::Between, 0));
+        for (n, part) in Part::ALL.into_iter().enumerate() {
+            assert_eq!(part as usize, n, "ALL is in the order of the parts");
+            doing.at(part, 1_000 + n as u64);
+            assert_eq!(doing.read(), (part, 1_000 + n as u64));
+        }
+        let mut fake = Fake::new("between", own_clock(), Some(2));
+        fake.pass();
+        assert_eq!(fake.pass.doing.read().0, Part::Between, "the pass is done");
     }
 
     #[test]

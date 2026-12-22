@@ -9,15 +9,20 @@
 # `cargo build --release --locked -p anyway-route-cli --target <arch>-unknown-linux-musl`
 # with no `pipewire` feature, and writes OUTDIR/anyway-route (static, no interpreter) and
 # OUTDIR/THIRD-PARTY-NOTICES.txt (the crates' notices, and alsa-lib's licence).
-# CARGO_TARGET_DIR is honoured; RUST_TOOLCHAIN (default stable) is what rustup installs.
+# CARGO_TARGET_DIR is honoured; RUST_TOOLCHAIN (default stable; release.yml gives the
+# release's pinned version) is what rustup installs. alsa-lib's source and rustup's installer
+# are each downloaded by version and refused unless they have the SHA-256 written here.
 
 set -eu
 out=$1
 alsa_version=1.2.16.1
 alsa_sum=f740db7f488255944ffd4428416ee3390a96742856916433df468c281436480e
+# rustup-init, from https://static.rust-lang.org/rustup/archive/<version>/<target>/ (each
+# file's .sha256 is beside it).
+rustup_version=1.29.4
 case "$(uname -m)" in
-  x86_64) target=x86_64-unknown-linux-musl ;;
-  aarch64) target=aarch64-unknown-linux-musl ;;
+  x86_64) target=x86_64-unknown-linux-musl rustup_sum=a397e77f0ad7c5238e11a33ac1b3dfe93afe226fe58eea5193b137046c9e1fce ;;
+  aarch64) target=aarch64-unknown-linux-musl rustup_sum=d1a89ace81f633bc00a712e34a95fb4131609ac7f1f1719657742709b18116c7 ;;
   *) echo "build-musl.sh: no musl build for $(uname -m)" >&2; exit 1 ;;
 esac
 [ -f /etc/alpine-release ] || { echo "build-musl.sh: run in an Alpine container" >&2; exit 1; }
@@ -47,7 +52,10 @@ cp "$work/alsa-lib-$alsa_version/COPYING" "$out/ALSA-LIB-COPYING"
 test -f /opt/alsa/lib/libasound.a
 
 if ! command -v cargo >/dev/null 2>&1; then
-  curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-toolchain "${RUST_TOOLCHAIN:-stable}"
+  curl -fsSL -o "$work/rustup-init" "https://static.rust-lang.org/rustup/archive/$rustup_version/$target/rustup-init"
+  echo "$rustup_sum  $work/rustup-init" | sha256sum -c -
+  chmod +x "$work/rustup-init"
+  "$work/rustup-init" -y -q --profile minimal --default-toolchain "${RUST_TOOLCHAIN:-stable}"
   . "$HOME/.cargo/env"
 fi
 rustup target add "$target" >/dev/null 2>&1 || true

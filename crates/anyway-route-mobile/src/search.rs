@@ -7,7 +7,7 @@
 //! AES70 port, [`AT_ONCE`] at a time. What answers is mirrored, and from it the devices it
 //! found.
 
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
 /// The name an engine claims on the network (Route docs/aes70.md, "anyway.local").
@@ -61,6 +61,44 @@ pub fn lan(interfaces: &[(String, Ipv4Addr, Ipv4Addr)]) -> Option<(Ipv4Addr, Ipv
     })
 }
 
+/// Whether an interface of this name is the phone's own network's: Wi-Fi or a wired adapter
+/// (`en` and a number), never the cellular data link (`pdp_ip`) or a tunnel.
+fn is_lan(name: &str) -> bool {
+    name.strip_prefix("en")
+        .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The subnets the phone is on, of `interfaces` (name, address, netmask; IPv4 and IPv6): each
+/// address of a Wi-Fi or wired interface with its prefix length. Never the cellular link's,
+/// whose subnet is the carrier's. What `anyway_route::core::reach::Reach::own` takes: a
+/// public address is connected to only on one of these.
+pub fn own_subnets(interfaces: &[(String, IpAddr, IpAddr)]) -> Vec<(IpAddr, u8)> {
+    let ones = |mask: &IpAddr| match mask {
+        IpAddr::V4(m) => u32::from(*m).leading_ones() as u8,
+        IpAddr::V6(m) => u128::from(*m).leading_ones() as u8,
+    };
+    interfaces
+        .iter()
+        .filter(|(n, a, _)| is_lan(n) && !a.is_loopback() && !a.is_unspecified())
+        .map(|(_, a, m)| (*a, ones(m)))
+        .collect()
+}
+
+/// The interface indexes of the phone's own interfaces, of `interfaces` (name, index): Wi-Fi
+/// or wired, as [`own_subnets`] has it. The only zones a found link-local IPv6 address may
+/// name (`Reach::zones`).
+pub fn own_zones(interfaces: &[(String, Option<u32>)]) -> Vec<u32> {
+    let mut zones: Vec<u32> = interfaces
+        .iter()
+        .filter(|(n, _)| is_lan(n))
+        .filter_map(|(_, i)| *i)
+        .filter(|i| *i != 0)
+        .collect();
+    zones.sort_unstable();
+    zones.dedup();
+    zones
+}
+
 /// Each of `hosts` that answers on `port` within [`TRY_WAIT`], [`AT_ONCE`] at a time,
 /// handed to `found` as it answers.
 pub async fn sweep(
@@ -106,6 +144,59 @@ pub async fn well_known(port: u16) -> Vec<Ipv4Addr> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_zones_are_those_of_wifi_and_wired_interfaces_only() {
+        let all = [
+            ("en0".to_string(), Some(12)),
+            ("en0".to_string(), Some(12)),
+            ("en3".to_string(), Some(15)),
+            ("pdp_ip0".to_string(), Some(4)),
+            ("utun2".to_string(), Some(31)),
+            ("lo0".to_string(), Some(1)),
+            ("en9".to_string(), None),
+        ];
+        assert_eq!(super::own_zones(&all), [12, 15]);
+    }
+
+    #[test]
+    fn the_phones_subnets_are_its_wifi_and_wired_ones_never_the_carriers() {
+        let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+        let all = [
+            ("lo0".to_string(), ip("127.0.0.1"), ip("255.0.0.0")),
+            (
+                "pdp_ip0".to_string(),
+                ip("198.18.200.7"),
+                ip("255.255.255.252"),
+            ),
+            (
+                "pdp_ip0".to_string(),
+                ip("2001:500:9::7"),
+                ip("ffff:ffff:ffff:ffff::"),
+            ),
+            ("en0".to_string(), ip("198.18.4.77"), ip("255.255.254.0")),
+            (
+                "en0".to_string(),
+                ip("2001:500:2::77"),
+                ip("ffff:ffff:ffff:ffff::"),
+            ),
+            ("en2".to_string(), ip("203.0.113.2"), ip("255.255.255.0")),
+            (
+                "utun3".to_string(),
+                ip("198.51.100.9"),
+                ip("255.255.255.255"),
+            ),
+            ("ens".to_string(), ip("198.18.9.9"), ip("255.255.255.0")),
+        ];
+        assert_eq!(
+            super::own_subnets(&all),
+            [
+                (ip("198.18.4.77"), 23),
+                (ip("2001:500:2::77"), 64),
+                (ip("203.0.113.2"), 24)
+            ]
+        );
+    }
+
     use super::*;
 
     const SLASH_24: Ipv4Addr = Ipv4Addr::new(255, 255, 255, 0);

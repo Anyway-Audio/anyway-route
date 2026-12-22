@@ -1,11 +1,16 @@
 # macOS signing and notarization: the secrets to add
 
-The release workflow (`.github/workflows/release.yml`, the macOS build) signs the Mac program
-with a Developer ID and the hardened runtime, builds the installer package
+The release workflow (`.github/workflows/release.yml`, its job `mac-sign`) signs the Mac
+program with a Developer ID and the hardened runtime, builds the installer package
 `anyway-route-<version>-aarch64-apple-darwin.pkg`, signs it, notarizes it with Apple and
-staples the ticket to it, **when the repository has the five secrets below**. Without them
-those steps are skipped, the program keeps its ad-hoc signature, and no package is released
-(an unsigned one is built and tried on a runner only). On pull requests nothing is signed.
+staples the ticket to it, **when the environment `signing` has the five secrets below**.
+With any of them missing the job fails, naming them, and nothing is released: a release does
+not go out unsigned because a secret was lost. A fork with no Developer ID sets the repository
+variable `MACOS_UNSIGNED_RELEASE` to `true` (Settings, Secrets and variables, Actions,
+Variables): then those steps are skipped, the program keeps its ad-hoc signature, and no
+package is released (an unsigned one is built and tried on a runner only). It signs only on a `v*` tag
+push or a run by hand on `main`: on pull requests and on other branches nothing is signed and
+no secret is read.
 
 The owner does the steps below once, on a Mac with Xcode or its command-line tools, signed in
 to the Apple Developer account. Nothing secret goes into a file in a repository, a chat or an
@@ -33,18 +38,36 @@ The Account Holder of the team creates them (Apple limits who may).
 2. **Download** the key (`AuthKey_<KEY ID>.p8`; it can be downloaded only once). Note the
    **Key ID** beside it and the **Issuer ID** above the list.
 
-## 3. The secrets, on the repository
+## 3. The secrets, in the environment `signing`
 
-With the GitHub CLI, signed in as an owner of Anyway-Audio, in the folder with the files:
+The secrets are **environment secrets**, not repository secrets: a repository secret can be
+read by any workflow on any branch, so a branch whose copy of a workflow prints it is enough to
+lose it. An environment secret is given only to a job that names the environment, and the
+environment says which branches and tags may use it and who must approve.
 
-    base64 -i anyway-signing.p12 | gh secret set MACOS_CERTIFICATES_P12 -R Anyway-Audio/anyway-route
-    gh secret set MACOS_CERTIFICATES_PASSWORD -R Anyway-Audio/anyway-route      # prompts: the .p12's password
-    gh secret set APPLE_API_KEY_P8 -R Anyway-Audio/anyway-route < AuthKey_<KEY ID>.p8
-    gh secret set APPLE_API_KEY_ID -R Anyway-Audio/anyway-route                 # prompts: the Key ID
-    gh secret set APPLE_API_ISSUER_ID -R Anyway-Audio/anyway-route              # prompts: the Issuer ID
+The environment, once (the repository's Settings, Environments, **New environment**, name
+`signing`):
 
-(Or the repository's Settings, Secrets and variables, Actions, **New repository secret**, one
-by one; for the .p12, paste the output of `base64 -i anyway-signing.p12`.)
+- **Deployment branches and tags**: *Selected branches and tags*; add the branch `main` and the
+  tag `v*`. Nothing else may use the environment.
+- **Required reviewers**: on, with the owner as reviewer (leave *Prevent self-review* off while
+  there is one maintainer). Each signing then waits for a person to approve it in the run's
+  page.
+- **Allow administrators to bypass configured protection rules**: off.
+
+Then the five secrets, with the GitHub CLI, signed in as an owner of Anyway-Audio, in the
+folder with the files (`--env signing` is what makes them environment secrets):
+
+    base64 -i anyway-signing.p12 | gh secret set MACOS_CERTIFICATES_P12 --env signing -R Anyway-Audio/anyway-route
+    gh secret set MACOS_CERTIFICATES_PASSWORD --env signing -R Anyway-Audio/anyway-route      # prompts: the .p12's password
+    gh secret set APPLE_API_KEY_P8 --env signing -R Anyway-Audio/anyway-route < AuthKey_<KEY ID>.p8
+    gh secret set APPLE_API_KEY_ID --env signing -R Anyway-Audio/anyway-route                 # prompts: the Key ID
+    gh secret set APPLE_API_ISSUER_ID --env signing -R Anyway-Audio/anyway-route              # prompts: the Issuer ID
+
+(Or the environment's page, **Add environment secret**, one by one; for the .p12, paste the
+output of `base64 -i anyway-signing.p12`.) No repository secret of these names may be left:
+`gh secret list -R Anyway-Audio/anyway-route` must not show them (`gh secret delete <NAME> -R
+Anyway-Audio/anyway-route` removes one).
 
 Then delete `anyway-signing.p12` and the `.p8` from the Mac's disk, or keep them only in a
 password manager: the certificates stay in the login keychain, and a lost API key is revoked
@@ -52,9 +75,10 @@ and replaced in App Store Connect.
 
 ## 4. Try it before a release
 
-Actions, **Release**, **Run workflow** on `main` (a run by hand signs, notarizes and staples,
-but makes no release). In the run, the macOS build's steps "macOS signing of the binary" and
-"macOS notarization of the package" must be green, and the artifact
+Actions, **Release**, **Run workflow** on `main` (a run by hand on `main` signs, notarizes and
+staples, but makes no release; on another branch it signs nothing). The job "macOS signing and
+package" waits for the environment's reviewer: approve it. In the run, its steps "macOS
+signing of the binary" and "macOS notarization of the package" must be green, and the artifact
 `anyway-route-pkg-aarch64-apple-darwin` holds the package. On a Mac:
 
     pkgutil --check-signature anyway-route-<version>-aarch64-apple-darwin.pkg   # Developer ID Installer, trusted
@@ -65,7 +89,17 @@ The next tag then releases the package with the other files.
 
 ## What the workflow does with them
 
-On a tag push or a run by hand, in the macOS build: a temporary keychain, deleted at the end
+The job `mac-sign` is the only one that reads the secrets (it names the environment `signing`
+outright, and runs only on a tag push or a run by hand on `main`; on anything else its
+unsigned twin `mac-unsigned` runs instead, with no environment), and it is kept apart from
+everything that runs code: it checks out nothing, builds nothing and downloads no tool. The
+macOS build job (which runs cargo, so every dependency's build script) hands it files only:
+the package's payload and scripts, the archive's folder and the entitlements
+(`packaging/macos/build-pkg.sh` with `KIT`). It runs Apple's own programs on them and nothing
+from them. The one thing it downloads is Apple's Developer ID intermediate certificate, taken
+only if it has the SHA-256 written in the workflow.
+
+On a tag push or a run by hand on `main`, in that job: a temporary keychain, deleted at the end
 of the job, takes the .p12; `codesign --force --options runtime --timestamp --identifier
 audio.anyway.route` signs `anyway-route` before it is packed (so `SHA256SUMS` is of the signed
 file); `pkgbuild --sign "Developer ID Installer: ..." --timestamp` builds the package;
