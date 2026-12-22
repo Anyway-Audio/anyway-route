@@ -40,7 +40,7 @@ Not deliberate: not built yet, and no setting changes them.
 | Supplier | Anyway Audio |
 | Contact | https://github.com/Anyway-Audio/anyway-route/issues |
 | Implementation and version | Anyway Route 0.1.0-beta.3 and the changes on main since: `anyway-route`, with Anyway Control's `anyway-control-nmos` 0.1.0-beta.7 |
-| Systems | Linux, macOS, Windows. The tool was run on Linux only |
+| Systems | Linux and macOS; on Windows it has run only in tests. The AMWA tool was run on Linux only |
 | Protocol | AMWA IS-04 v1.3; IS-05 v1.1 and v1.2; BCP-002-01 and BCP-002-02 |
 
 ## Statements

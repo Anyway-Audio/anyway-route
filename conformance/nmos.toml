@@ -33,7 +33,7 @@ answer = "Anyway Route 0.1.0-beta.3 and the changes on main since: `anyway-route
 
 [[identification]]
 item = "Systems"
-answer = "Linux, macOS, Windows. The tool was run on Linux only"
+answer = "Linux and macOS; on Windows it has run only in tests. The AMWA tool was run on Linux only"
 
 [[identification]]
 item = "Protocol"
