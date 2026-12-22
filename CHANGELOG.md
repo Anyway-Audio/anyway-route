@@ -9,6 +9,15 @@ listed at its end.
 
 ## Unreleased
 
+### Changed: anyway-dns and anyway-stream-proto come from Anyway Base, by range
+
+- `anyway-dns` and `anyway-stream-proto` are now released from Anyway Base
+  (https://github.com/Anyway-Audio/anyway-base), the repository of the crates the Anyway
+  products share; their names on crates.io are the same. `anyway-route-core`, `anyway-route`
+  and `anyway-route-cli` require them as `0.1.0-beta.7` and `0.1.0-beta.4` (that version or
+  any later `0.1`), no longer with `=`. Nothing changes in behaviour, and `Cargo.lock` holds
+  the same versions as before. Dependabot now proposes their updates.
+
 ### Changed: the routing page draws the approved screens, from the shared core
 
 - The routing page's matrix, clicks, channel states, grouping, folds, trace, tree, location
