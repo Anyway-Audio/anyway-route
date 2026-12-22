@@ -2696,3 +2696,57 @@ fn a_master_contested_again_while_its_alert_stands_adds_no_event() {
     );
     assert!(c.events().len() > first);
 }
+
+// A wandering path delay (some Wi-Fi) is said each time it moves beyond Stream's 1 ms lock
+// bound, at most once in 10 s: while its alert stands, a change within the delays already
+// logged (widened by 1 ms) holds the alert again and adds no event, so 60 changes do not fill
+// the 256-event log.
+#[test]
+fn a_wandering_path_delay_does_not_fill_the_event_log() {
+    use crate::event_log::Kind as EventKind;
+    use crate::health::ClockEvent;
+    let d = Dir::new("path-wander");
+    let mut c = open(&d);
+    let leader = "00-1D-C1-FF-FE-12-34-56".to_string();
+    let delays = [300_000i64, 3_200_000, 1_100_000, 4_000_000];
+    for n in 0..60u64 {
+        let from = delays[(n as usize) % delays.len()];
+        let to = delays[(n as usize + 1) % delays.len()];
+        c.clock_event(
+            1_700_000_000_000 + n * 10_000,
+            ClockEvent::PathDelayChanged {
+                leader: leader.clone(),
+                from_ns: from,
+                to_ns: to,
+            },
+        );
+    }
+    let logged = c
+        .events()
+        .newest(256)
+        .filter(|e| matches!(e.kind, EventKind::Clock { .. }))
+        .count();
+    assert!(logged <= 3, "{logged} path delay events");
+    let a = c
+        .health()
+        .alerts()
+        .iter()
+        .find(|a| a.kind == AlertKind::PathDelayJumped)
+        .unwrap();
+    assert!(a.text.contains("60 changes"), "{}", a.text);
+    // A delay well beyond any logged is news.
+    c.clock_event(
+        1_700_000_700_000,
+        ClockEvent::PathDelayChanged {
+            leader,
+            from_ns: 4_000_000,
+            to_ns: 9_000_000,
+        },
+    );
+    let after = c
+        .events()
+        .newest(256)
+        .filter(|e| matches!(e.kind, EventKind::Clock { .. }))
+        .count();
+    assert_eq!(after, logged + 1);
+}

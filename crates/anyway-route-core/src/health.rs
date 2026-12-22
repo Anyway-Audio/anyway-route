@@ -516,6 +516,24 @@ fn ms_text(ns: i64) -> String {
     format!("{:.1}", ns as f64 / 1e6)
 }
 
+/// The path-delay changes said while the PathDelayJumped alert stands.
+#[derive(Clone, Copy, Debug)]
+struct PathChanges {
+    /// The lowest and highest delay moved to, and how many changes.
+    low_ns: i64,
+    high_ns: i64,
+    count: u32,
+    /// The delays the event log has said (from and to of each change logged).
+    logged_low_ns: i64,
+    logged_high_ns: i64,
+}
+
+/// A path-delay change while its alert stands is logged again only when it moves to a delay
+/// this far beyond every delay already logged: Anyway Stream's lock bound (1 ms), the size of
+/// change it says at all. Stream takes path delays from -1 ms to 10 ms only, so while the alert
+/// stands at most about a dozen more lines are logged, however the delay wanders within.
+pub const PATH_DELAY_LOG_STEP_NS: i64 = 1_000_000;
+
 /// A condition with hysteresis.
 #[derive(Clone, Copy, Debug, Default)]
 struct Hyst {
@@ -645,6 +663,8 @@ pub struct Health {
     /// The steps of the leader said while the LeaderStepped alert stands: the largest (by
     /// size), the last, and how many.
     steps: Option<(i64, i64, u32)>,
+    /// The path-delay changes said while the PathDelayJumped alert stands.
+    path: Option<PathChanges>,
     /// The start of the PTP counts' window: when, the Syncs from the master and the management
     /// messages refused for their rate by then.
     ptp_window: Option<(u64, u64, u64)>,
@@ -698,6 +718,7 @@ impl Health {
             recent_changes: std::collections::VecDeque::with_capacity(THRASHING_CHANGES + 1),
             held: BTreeMap::new(),
             steps: None,
+            path: None,
             ptp_window: None,
             sync_ratio: None,
             excess: Hyst::default(),
@@ -1096,6 +1117,34 @@ impl Health {
                 );
             }
         }
+        if let ClockEvent::PathDelayChanged { from_ns, to_ns, .. } = event {
+            let news = self.is_news(event);
+            if !self.standing(kind) {
+                self.path = None;
+            }
+            let p = self.path.get_or_insert(PathChanges {
+                low_ns: *to_ns,
+                high_ns: *to_ns,
+                count: 0,
+                logged_low_ns: (*from_ns).min(*to_ns),
+                logged_high_ns: (*from_ns).max(*to_ns),
+            });
+            p.count += 1;
+            p.low_ns = p.low_ns.min(*to_ns);
+            p.high_ns = p.high_ns.max(*to_ns);
+            if news {
+                p.logged_low_ns = p.logged_low_ns.min(*from_ns).min(*to_ns);
+                p.logged_high_ns = p.logged_high_ns.max(*from_ns).max(*to_ns);
+            }
+            if p.count > 1 {
+                detail = format!(
+                    "{detail} ({} changes, between {} µs and {} µs)",
+                    p.count,
+                    p.low_ns / 1_000,
+                    p.high_ns / 1_000
+                );
+            }
+        }
         self.raise_held(kind, PTP_EVENT_HOLD_MS, unix_ms, detail)
     }
 
@@ -1196,6 +1245,25 @@ impl Health {
         self.alerts
             .iter()
             .any(|a| a.kind == kind && a.endpoint == 0)
+    }
+
+    /// Whether the event log takes `event`: not when its standing alert already says it word
+    /// for word (a contested master said again each minute), nor a path-delay change, while its
+    /// alert stands, to a delay within PATH_DELAY_LOG_STEP_NS of those already logged (a
+    /// wandering Wi-Fi delay). The alert holds every one either way.
+    pub fn is_news(&self, event: &ClockEvent) -> bool {
+        if self.says_already(event) {
+            return false;
+        }
+        match (event, self.path) {
+            (ClockEvent::PathDelayChanged { to_ns, .. }, Some(p))
+                if self.standing(AlertKind::PathDelayJumped) =>
+            {
+                *to_ns < p.logged_low_ns - PATH_DELAY_LOG_STEP_NS
+                    || *to_ns > p.logged_high_ns + PATH_DELAY_LOG_STEP_NS
+            }
+            _ => true,
+        }
     }
 
     /// Whether what `event` says already stands, word for word, in its alert: a repeat (a

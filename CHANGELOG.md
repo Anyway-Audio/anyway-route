@@ -28,6 +28,9 @@ listed at its end.
 
 - A master contested for a long time no longer fills the 256-event log: Anyway Stream says it
   again each minute, and a repeat its standing alert already says only holds the alert again.
+- A path delay that wanders (some Wi-Fi) no longer fills the event log: while the "path delay
+  jumped" alert stands, a change is held in it (newest, count, lowest and highest) and logged
+  only when it moves more than 1 ms beyond every delay already logged.
 - The "leader stepped" alert said only the newest step, so a 200 ms step followed within its
   10 minutes by a 1.5 ms relock read "by 1.5 ms": it now says the largest step, how many and
   the last.

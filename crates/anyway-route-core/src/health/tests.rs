@@ -755,3 +755,30 @@ fn a_held_step_is_a_fail_while_it_is_held() {
     let c = ptp_run(&mut h, 9, 9, |_| None);
     assert_eq!(cleared(&c), [(AlertKind::StepHeld, 0)]);
 }
+
+// While the path-delay alert stands, a further change is held in it: the text says the newest
+// change, how many, and the lowest and highest delay moved to.
+#[test]
+fn a_standing_path_delay_alert_keeps_the_range_and_counts_the_changes() {
+    let mut h = Health::new();
+    run(&mut h, 0, 1, &locked(LEADER_A), &[]);
+    for (at, from_ns, to_ns) in [
+        (2_000, 25_000, 2_025_000),
+        (12_000, 2_025_000, 400_000),
+        (22_000, 400_000, 5_000_000),
+    ] {
+        h.clock_event(
+            1_700_000_000_000 + at,
+            &ClockEvent::PathDelayChanged {
+                leader: LEADER_A.into(),
+                from_ns,
+                to_ns,
+            },
+        );
+    }
+    let a = h.alerts().last().unwrap();
+    assert_eq!(a.kind, AlertKind::PathDelayJumped);
+    assert!(a.text.contains("400 µs to 5000 µs"), "{}", a.text);
+    assert!(a.text.contains("3 changes"), "{}", a.text);
+    assert!(a.text.contains("between 400 µs and 5000 µs"), "{}", a.text);
+}

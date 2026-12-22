@@ -1402,13 +1402,17 @@ impl Core {
     /// What the engine's PTP clock told of (Anyway Stream's events, read by the engine): an
     /// event in the log, and an alert raised, or the standing one says the newest. An event
     /// its standing alert already says word for word (a contested master said again each
-    /// minute) only holds the alert again: it is not logged or said again, so a repeat does not
-    /// fill the event log.
+    /// minute), or a path-delay change within the delays already logged
+    /// ([`Health::is_news`]), only holds the alert again: it is not logged or said again, so a
+    /// repeat does not fill the event log.
     pub fn clock_event(&mut self, unix_ms: u64, event: ClockEvent) {
-        let repeat = self.health.says_already(&event);
+        let repeat = !self.health.is_news(&event);
+        let before = repeat.then(|| self.health.alerts().to_vec());
         let changes = self.health.clock_event(unix_ms, &event);
-        if repeat {
-            self.take_held(unix_ms, changes, false);
+        if let Some(before) = before {
+            // A standing alert that now says more (a count, a range) is news to controllers.
+            let moved = self.health.alerts() != before.as_slice();
+            self.take_held(unix_ms, changes, moved);
             return;
         }
         let kind = Kind::Clock { event };
