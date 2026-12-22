@@ -64,4 +64,5 @@ allow-wildcard-paths = true
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = []
+# Until Anyway Control 0.1.0-beta.7: DeviceRole (docs/design/plans/2026-12-21-ux-location-field.md). Remove with the release.
+allow-git = ["https://github.com/Anyway-Audio/anyway-control"]
