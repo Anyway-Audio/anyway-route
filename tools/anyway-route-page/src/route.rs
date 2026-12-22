@@ -8,6 +8,7 @@
 //! Each export wraps a plain `…_json` function, which the native tests call.
 
 use anyway_control_device::model::{OcaMediaStreamEndpoint, OcaPortID, OcaStatus};
+use anyway_route_core::view::clocks::ClockOptions;
 use anyway_route_core::view::matrix::MatrixOptions;
 use anyway_route_core::view::trace_view::TraceViewOptions;
 use anyway_route_core::view::tree::TreeOptions;
@@ -740,6 +741,13 @@ peer::members!(strict TreeOptions {
     "folds" => folds: |v| Ok(set(peer::seq(v, peer::string)?)),
 });
 
+peer::members!(strict ClockOptions {
+    "known" => known: |v| peer::seq(v, peer::string),
+    "seen" => seen: |v| peer::seq(v, |x| peer::pair(x, peer::string, peer::u64_)),
+    "now" => now: peer::u64_,
+    "settleMs" => settle_ms: peer::u64_,
+});
+
 peer::members!(strict TraceViewOptions {
     "phone" => phone: peer::boolean,
 });
@@ -843,9 +851,10 @@ impl RouteView {
         })
     }
 
-    pub(crate) fn alerts_json(&self) -> String {
+    pub(crate) fn alerts_json(&self, options: &str) -> String {
         self.on(|_| {
-            crate::out::value(view::alerts::alert_list(&self.devices)).map_err(|e| e.to_string())
+            let o = peer::read_with(options, peer::record::<ClockOptions>)?;
+            crate::out::value(view::alerts::alerts(&self.devices, &o)).map_err(|e| e.to_string())
         })
     }
 
@@ -856,9 +865,11 @@ impl RouteView {
         })
     }
 
-    pub(crate) fn clocks_json(&self) -> String {
+    pub(crate) fn clocks_json(&self, options: &str) -> String {
         self.on(|_| {
-            crate::out::value(view::clocks::clocks(&self.devices)).map_err(|e| e.to_string())
+            let o = peer::read_with(options, peer::record::<ClockOptions>)?;
+            crate::out::value(view::clocks::clocks_tab(&self.devices, &o))
+                .map_err(|e| e.to_string())
         })
     }
 
@@ -946,14 +957,16 @@ impl RouteView {
         self.tap_json(mode, target)
     }
 
-    /// Every engine's alerts, fail first, then newest (`[AlertItem]`).
-    pub fn alerts(&self) -> String {
-        self.alerts_json()
+    /// The leader alarms raised, then every engine's alerts, fail first, then newest
+    /// (`[AlertItem]`); `options`: ClockOptions (`{known, seen, now, settleMs}`).
+    pub fn alerts(&self, options: &str) -> String {
+        self.alerts_json(options)
     }
 
-    /// The Clocks tab: each engine's clock, by name (`[ClockItem]`).
-    pub fn clocks(&self) -> String {
-        self.clocks_json()
+    /// The Clocks tab (`{items: [ClockItem], leadersNow, seen}`): each engine's clock by name,
+    /// then the clocks no engine is; `options` as for `alerts`.
+    pub fn clocks(&self, options: &str) -> String {
+        self.clocks_json(options)
     }
 
     /// Engine `id` opened (`DevicePage`), or `null` for a device that is no engine.

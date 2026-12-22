@@ -640,19 +640,6 @@ export function parseAdaptation(bytes) {
 // ---------------------------------------------------------------------
 // Words.
 
-/** Nanoseconds as text: ns, µs or ms; a sign when `signed`. */
-export function formatNs(ns, signed = false) {
-  if (typeof ns !== "number" || !Number.isFinite(ns)) return "unknown";
-  const sign = signed ? (ns > 0 ? "+" : ns < 0 ? "−" : "") : ns < 0 ? "−" : "";
-  const a = Math.abs(ns);
-  if (a < 1000) return `${sign}${a} ns`;
-  if (a < 1e6) return `${sign}${(a / 1e3).toFixed(1)} µs`;
-  if (a < 1e9) return `${sign}${(a / 1e6).toFixed(1)} ms`;
-  return `${sign}${(a / 1e9).toFixed(2)} s`;
-}
-
-const hex = (n, width) => `0x${n.toString(16).toUpperCase().padStart(width, "0")}`;
-
 /** A time in milliseconds since 1970 as the time of day, or "never". */
 export function formatHeard(ms) {
   if (typeof ms !== "number" || ms <= 0) return "never";
@@ -661,81 +648,6 @@ export function formatHeard(ms) {
 
 /** Why an engine's clock idles (GetClock's role 0: no PTP clock runs), in words. */
 export const CLOCK_IDLE = "no PTP clock runs until a stream is received or sent, or the clock is pinned";
-
-/**
- * A computer's clock, as rows of words: `[{label, value}]`. A field the
- * engine does not know (its Known bit clear) says "unknown"; so does every
- * field of an engine the page cannot reach (`clock` null).
- */
-export function clockRows(clock, reachable = true, reported = true) {
-  const U = "unknown";
-  if (!clock || !reachable || !reported) {
-    const why = !reachable
-      ? "unknown (not reachable)"
-      : !reported
-        ? "unknown (not reported by this device)"
-        : "unknown (not read yet)";
-    return [
-      { label: "Clock", value: why },
-      { label: "Follows", value: U },
-      { label: "Offset", value: U },
-      { label: "Jitter", value: U },
-      { label: "Steadiness", value: U },
-      { label: "Timestamping", value: U },
-    ];
-  }
-  const has = (bit) => (clock.known & bit) !== 0;
-  const role =
-    clock.role === 1
-      ? "leading: it serves as a PTP master"
-      : clock.role === 2
-        ? clock.locked
-          ? "following, locked"
-          : "following, not locked yet"
-        : clock.role === 3
-          ? "alone: free-running (no leader)"
-          : clock.role === 0
-            ? `idle: ${CLOCK_IDLE}`
-            : "no PTP clock";
-  let follows;
-  if (clock.role === 1) follows = "nobody: it leads";
-  else if (clock.role === 2) {
-    follows = has(KNOWN.leaderIdentity) ? clock.leader.identity : U;
-    if (has(KNOWN.leaderQuality)) {
-      const l = clock.leader;
-      follows += ` (priority1 ${l.priority1}, class ${l.clockClass}, accuracy ${hex(l.accuracy, 2)}, variance ${hex(l.variance, 4)})`;
-    }
-  } else if (clock.role === 3) follows = "nobody";
-  else follows = U;
-  if (clock.role === 0) {
-    // Nothing runs, so nothing is unknown: there is no offset, jitter or timestamping to know.
-    return [
-      { label: "Clock", value: `${role}, domain ${clock.domain}` },
-      { label: "Follows", value: NONE },
-      { label: "Offset", value: NONE },
-      { label: "Jitter", value: NONE },
-      { label: "Steadiness", value: NONE },
-      { label: "Timestamping", value: NONE },
-    ];
-  }
-  return [
-    { label: "Clock", value: `${role}, domain ${clock.domain}` },
-    { label: "Follows", value: follows },
-    { label: "Offset", value: has(KNOWN.offset) ? formatNs(clock.offsetNs, true) : U },
-    { label: "Jitter", value: has(KNOWN.jitter) ? formatNs(clock.jitterNs) : U },
-    { label: "Steadiness", value: has(KNOWN.steadiness) ? `${hex(clock.steadiness, 4)} (offsetScaledLogVariance)` : U },
-    {
-      label: "Timestamping",
-      value: has(KNOWN.timestamping)
-        ? clock.timestamping === 2
-          ? "hardware"
-          : clock.timestamping === 1
-            ? "software"
-            : U
-        : U,
-    },
-  ];
-}
 
 /**
  * The clock roles an engine keeps, as the priority1 SetClockSettings takes
@@ -751,194 +663,13 @@ export function clockRole(clock) {
   return p === CLOCK_ROLE.primary ? "primary" : p === CLOCK_ROLE.backup ? "backup" : "auto";
 }
 
-const ROLE_WORDS = { primary: "pinned primary", backup: "pinned backup", auto: "automatic (by quality)" };
-
-/** Audinate's OUI, which a Dante device's clock identity starts with. */
-const DANTE_OUI = "00-1D-C1";
-
-/** How a person sets a clock Anyway cannot set, by its identity. */
-export function handSetHint(identity) {
-  return identity.toUpperCase().startsWith(DANTE_OUI)
-    ? "a Dante device: Anyway cannot set it. To pin it, make it Preferred Leader in Dante Controller."
-    : "not an Anyway engine: Anyway cannot set it. Set its priority1 by hand (the Anyway grandmaster appliance: PTP_PRIORITY1 in its site.env, 1 for primary, 2 for backup).";
-}
-
-/**
- * Every clock the page knows of, ranked as the best master clock algorithm
- * ranks them (IEEE 1588-2019 9.3.4: priority1, class, accuracy, variance,
- * priority2, identity; lower wins): each reachable engine's own dataset
- * (one that only follows has none and is not ranked), and each leader an
- * engine follows that is not an engine (its priority2 is not in the clock
- * property, so it ranks after an equal clock whose priority2 is known).
- * Each PTP domain is its own network of clocks: clocks are ranked within
- * their domain, and the warnings look only at one domain.
- * Gives `{ ranked: [{identity, engineKey, name, domain, rank}], byEngine:
- * Map(key -> rank), total (clocks of the first engine's domain, as before),
- * totals: Map(domain -> clocks), others: [{identity, domain, rank, quality,
- * hint}], leaders: Map(domain -> {identity, name, rank, followers}),
- * warnings: Map(key -> [text]) }`. Only clocks some engine sees are here: a
- * clock no engine hears is not.
- *
- * The leader of a domain is the grandmaster the engines follow: the one most
- * of them follow (the better ranked of two alike). Where no engine follows
- * one, it is the best ranked engine that serves. Any other clock that serves,
- * or that an engine follows, is a rival master (see clockSummary).
- */
-export function clockRanking(engines) {
-  const all = new Map();
-  for (const p of engines) {
-    const c = p.clock;
-    if (!c || !p.reachable) continue;
-    if ((c.known & KNOWN.ownDataset) !== 0 && (c.known & KNOWN.ownIdentity) !== 0) {
-      const o = c.own;
-      all.set(`${c.domain}/${o.identity}`, {
-        identity: o.identity,
-        engineKey: p.key,
-        name: engineName(p),
-        domain: c.domain,
-        tuple: [o.priority1, o.clockClass, o.accuracy, o.variance, o.priority2],
-        quality: o,
-      });
-    }
-  }
-  for (const p of engines) {
-    const c = p.clock;
-    if (!c || !p.reachable || c.role !== 2) continue;
-    const both = KNOWN.leaderIdentity | KNOWN.leaderQuality;
-    if ((c.known & both) !== both || all.has(`${c.domain}/${c.leader.identity}`)) continue;
-    const l = c.leader;
-    all.set(`${c.domain}/${l.identity}`, {
-      identity: l.identity,
-      engineKey: null,
-      name: l.identity,
-      domain: c.domain,
-      tuple: [l.priority1, l.clockClass, l.accuracy, l.variance, 256],
-      quality: l,
-    });
-  }
-  const ranked = [...all.values()].sort((a, b) => {
-    if (a.domain !== b.domain) return a.domain - b.domain;
-    for (let i = 0; i < a.tuple.length; i++) if (a.tuple[i] !== b.tuple[i]) return a.tuple[i] - b.tuple[i];
-    return a.identity < b.identity ? -1 : a.identity > b.identity ? 1 : 0;
-  });
-  const totals = new Map();
-  for (const r of ranked) {
-    totals.set(r.domain, (totals.get(r.domain) ?? 0) + 1);
-    r.rank = totals.get(r.domain);
-  }
-  const byEngine = new Map(ranked.filter((r) => r.engineKey !== null).map((r) => [r.engineKey, r.rank]));
-  const others = ranked
-    .filter((r) => r.engineKey === null)
-    .map((r) => ({ identity: r.identity, domain: r.domain, rank: r.rank, quality: r.quality, hint: handSetHint(r.identity) }));
-  const warnings = new Map();
-  const warn = (key, text) => warnings.set(key, [...(warnings.get(key) ?? []), text]);
-  for (const role of ["primary", "backup"]) {
-    const pinned = engines.filter((p) => p.reachable && p.clock && clockRole(p.clock) === role);
-    for (const domain of new Set(pinned.map((p) => p.clock.domain))) {
-      const here = pinned.filter((p) => p.clock.domain === domain);
-      if (here.length < 2) continue;
-      const names = here.map(engineName).join(" and ");
-      for (const p of here) {
-        warn(p.key, `${names} are both pinned ${role} in domain ${domain}: the better quality, then the lower identity, wins. Set one to another role.`);
-      }
-    }
-  }
-  for (const o of others) {
-    if (o.quality.priority1 > CLOCK_ROLE.backup) continue;
-    for (const p of engines) {
-      if (p.reachable && p.clock && p.clock.domain === o.domain && clockRole(p.clock) !== "auto") {
-        warn(p.key, `${o.identity} announces priority1 ${o.quality.priority1}, as a pinned clock does: it ranks with the pins by its quality. ${o.hint}`);
-      }
-    }
-  }
-  const leaders = new Map();
-  const rankOf = (domain, identity) => ranked.find((r) => r.domain === domain && r.identity === identity);
-  const votes = new Map();
-  for (const p of engines) {
-    const c = p.clock;
-    if (!c || !p.reachable || c.role !== 2 || (c.known & KNOWN.leaderIdentity) === 0) continue;
-    const key = `${c.domain}/${c.leader.identity}`;
-    const v = votes.get(key) ?? { domain: c.domain, identity: c.leader.identity, followers: [] };
-    v.followers.push(engineName(p));
-    votes.set(key, v);
-  }
-  for (const v of votes.values()) {
-    const was = leaders.get(v.domain);
-    const r = rankOf(v.domain, v.identity);
-    const better =
-      !was || v.followers.length > was.followers.length || (v.followers.length === was.followers.length && (r?.rank ?? Infinity) < (was.rank ?? Infinity));
-    if (better) leaders.set(v.domain, { identity: v.identity, name: r?.name ?? v.identity, rank: r?.rank, followers: v.followers });
-  }
-  for (const r of ranked) {
-    if (leaders.has(r.domain) || r.engineKey === null) continue;
-    const p = engines.find((x) => x.key === r.engineKey);
-    if (p && p.clock.role === 1) leaders.set(r.domain, { identity: r.identity, name: r.name, rank: r.rank, followers: [] });
-  }
-  for (const o of others) {
-    const l = leaders.get(o.domain);
-    o.leads = l !== undefined && l.identity === o.identity;
-    o.total = totals.get(o.domain);
-  }
-  const first = ranked[0];
-  return { ranked, byEngine, total: first ? totals.get(first.domain) : 0, totals, others, leaders, warnings };
-}
-
-/**
- * The leader alarms (ER 1009 5.2 Rogue Leader, 5.14 Change Leader Priority, 6.4; F57), one per
- * domain at most, each a fail: detection only, the best clock still leads.
- * - "unknown leader": the domain's leader is not an engine, a Dante device found (`dante`, its
- *   clock identities), or a clock trusted on this page (`known`); it says why it won: by
- *   priority (priority1 under 128, or over a better clock) or by quality.
- * - "leader by priority": a known leader that is no pin (an engine pinned primary or backup, or
- *   a clock at priority1 1 or 2, set by hand) and wins by priority1 under 128, or by priority1
- *   over a clock of better quality (a better class, or accuracy; IEEE 1588-2019 9.3.4).
- * Gives `[{domain, identity, kind: "unknown"|"priority", text}]`.
- */
-export function leaderAlarms(engines, ranking, { known = new Set(), dante = new Set() } = {}) {
-  const out = [];
-  for (const [domain, leader] of ranking.leaders ?? new Map()) {
-    const id = leader.identity;
-    const r = (ranking.ranked ?? []).find((x) => x.domain === domain && x.identity === id);
-    const engine = engines.find(
-      (p) => p.reachable && p.clock && p.clock.domain === domain && (p.clock.known & KNOWN.ownIdentity) !== 0 && p.clock.own.identity === id,
-    );
-    const isKnown = Boolean(engine) || dante.has(id) || known.has(id);
-    if (!r) {
-      // Its quality is not known: only whether it is known can be said.
-      if (!isKnown) out.push({ domain, identity: id, kind: "unknown", text: `unknown leader ${id}` });
-      continue;
-    }
-    const [p1, cls, acc] = r.tuple;
-    // A clock it beats on priority1 alone: of a better class, or of the same class and a better
-    // accuracy. The variance is left out: it is measured, and clocks alike differ in it a little.
-    const better = (ranking.ranked ?? []).find(
-      (x) => x.domain === domain && x.identity !== id && x.tuple[0] > p1 && (x.tuple[1] < cls || (x.tuple[1] === cls && x.tuple[2] < acc)),
-    );
-    const byPriority = p1 < 128 || better !== undefined;
-    if (!isKnown) {
-      const why = byPriority ? `won by priority (priority1 ${p1})` : `won by quality (class ${cls}, accuracy ${hex(acc, 2)}, priority1 ${p1})`;
-      out.push({ domain, identity: id, kind: "unknown", text: `unknown leader ${id}: ${why}` });
-      continue;
-    }
-    const pin = engine ? clockRole(engine.clock) !== "auto" : p1 === CLOCK_ROLE.primary || p1 === CLOCK_ROLE.backup;
-    if (!byPriority || pin) continue;
-    const name = r.engineKey === null ? id : r.name;
-    const why = better ? `priority1 ${p1} over ${better.name}, a better clock (class ${better.tuple[1]})` : `priority1 ${p1}, not a pin`;
-    out.push({ domain, identity: id, kind: "priority", text: `leader by priority ${name}: ${why}` });
-  }
-  return out;
-}
-
 /**
  * The clocks trusted on this page (F61, "Trust leaders"): kept by this browser, as the alert
  * book is, until the engines can keep them (they need an Anyway Control and an Anyway Stream
- * release for it). `now(ranking)`: the leaders seen now, one per domain; `read(text)`: the
- * list kept, as a Set (anything else is empty).
+ * release for it). `read(text)`: the list kept, as a Set (anything else is empty); the
+ * leaders seen now are the core's (the Clocks tab's `leadersNow`).
  */
 export const trustedLeaders = Object.freeze({
-  now(ranking) {
-    return [...(ranking.leaders ?? new Map()).values()].map((l) => l.identity);
-  },
   read(text) {
     try {
       const v = JSON.parse(text ?? "[]");
@@ -948,108 +679,6 @@ export const trustedLeaders = Object.freeze({
     }
   },
 });
-
-/** Why a clock that serves, or that an engine follows, is a rival: words for its warning. */
-function rivalWarning(leader, domain) {
-  const followed = leader.followers.length ? `${leader.followers.join(", ")} follow${leader.followers.length === 1 ? "s" : ""} ${leader.name}` : `${leader.name} leads`;
-  const rank = leader.rank === undefined ? "" : ` (rank ${leader.rank})`;
-  return `A second master in domain ${domain}: ${followed}${rank}, the grandmaster, while this clock serves too, or is followed by another engine. Most often one of the two does not hear the other: a firewall that does not let PTP (UDP 319 and 320) in does this. During a handover it lasts a moment.`;
-}
-
-/**
- * An engine's clock role and rank, as rows to add under its clock: the role
- * kept (and the priority1 in force, if its clock has not taken the role
- * yet), its rank among the clocks the page knows of, its true quality, and
- * any warning (two pins of one role; another clock announcing a pin's
- * priority1).
- */
-export function clockRankRows(p, ranking) {
-  const c = p.clock;
-  if (!c || !p.reachable) return [];
-  const role = clockRole(c);
-  const ownKnown = (c.known & KNOWN.ownDataset) !== 0;
-  let roleText = ROLE_WORDS[role];
-  if (ownKnown && c.own.priority1 !== c.settings.priority1) {
-    roleText += `; its clock still announces priority1 ${c.own.priority1}: the role is taken once its clock has locked, or, on an engine that cannot change a running clock, when its clock next starts (when no send or stream holds it, or when the engine restarts)`;
-  }
-  const rank = ranking.byEngine.get(p.key);
-  const rows = [
-    { label: "Role", value: roleText },
-    {
-      label: "Rank",
-      value: rank === undefined ? "unknown (its clock only follows, or has not said its own)" : `${rank} of ${ranking.totals?.get(p.clock.domain) ?? ranking.total} clocks seen in domain ${p.clock.domain}`,
-    },
-    {
-      label: "Quality",
-      value: ownKnown
-        ? `class ${c.own.clockClass}, accuracy ${hex(c.own.accuracy, 2)}, variance ${hex(c.own.variance, 4)} (priority1 ${c.own.priority1}, priority2 ${c.own.priority2})`
-        : "unknown",
-    },
-  ];
-  for (const w of ranking.warnings.get(p.key) ?? []) rows.push({ label: "Warning", value: w });
-  const leader = ranking.leaders?.get(c.domain);
-  if (c.role === 1 && leader && (c.known & KNOWN.ownIdentity) !== 0 && leader.identity !== c.own.identity) {
-    rows.push({ label: "Warning", value: rivalWarning(leader, c.domain) });
-  }
-  return rows;
-}
-
-/** A clock the page sees but cannot set (no engine's), as an entry of the clock list. */
-export function otherClockItem(o, dante = "", leaders = new Map(), alarm = null) {
-  const q = o.quality;
-  // Each is here because an engine follows it: the leader, or a rival to it.
-  const leader = leaders.get(o.domain);
-  const state = o.leads === false && leader ? "Rival" : "Leader";
-  const warning = [alarm ? alarm.text : "", state === "Rival" ? rivalWarning(leader, o.domain) : ""].filter(Boolean).join(" ");
-  return {
-    key: `clock:${o.identity}`,
-    // A Dante device's clock is named by the device, as Dante Controller names it.
-    name: dante || `Other clock ${o.identity}`,
-    settable: false,
-    summary: {
-      state,
-      offset: NONE,
-      rank: o.total ? `${o.rank}/${o.total}` : `${o.rank}`,
-      warning,
-      ...(alarm ? { alarm: true } : {}),
-    },
-    rows: [
-      ...(alarm ? [{ label: "Alarm", value: alarm.text }] : []),
-      { label: "Rank", value: `${o.rank}` },
-      {
-        label: "Quality",
-        value: `class ${q.clockClass}, accuracy ${hex(q.accuracy, 2)}, variance ${hex(q.variance, 4)} (priority1 ${q.priority1})`,
-      },
-      { label: "Set by", value: o.hint },
-      ...(state === "Rival" ? [{ label: "Warning", value: rivalWarning(leader, o.domain) }] : []),
-    ],
-  };
-}
-
-/**
- * A computer's clock health (GetHealth), as rows to add under its clock:
- * the path delay now, the jitter's range over the last minute, and the
- * leader's changes since the engine started.
- */
-export function clockHealthRows(health, reachable = true, reported = true) {
-  const U = reported ? "unknown" : "unknown (not reported by this engine)";
-  if (!health || !reachable || !reported) {
-    return [
-      { label: "Path delay", value: U },
-      { label: "Jitter, last minute", value: U },
-      { label: "Leader changes", value: U },
-    ];
-  }
-  const has = (bit) => (health.known & bit) !== 0;
-  return [
-    { label: "Path delay", value: has(1) ? formatNs(health.pathDelayNs) : U },
-    {
-      label: "Jitter, last minute",
-      value: has(4) ? `${formatNs(health.jitterMinNs)} to ${formatNs(health.jitterMaxNs)}` : U,
-    },
-    { label: "Leader changes", value: String(health.leaderChanges) },
-  ];
-}
 
 /**
  * Whether a refusal says the device has no such member (BadMethod or
@@ -1110,55 +739,6 @@ export function linkHealth(peer) {
     if (h.grade === 0) detail = "not graded yet";
     out.push({ key: `${peer.key}#${h.id}`, id: h.id, name: displayName(state.name), ...g, detail });
   }
-  return out;
-}
-
-/** The alert kinds about the engine's patch file (7 to 10), which are not the clock's. */
-const PATCH_FILE_ALERTS = new Set([7, 8, 9, 10, 11]);
-
-/**
- * The alert kinds about the network: the engine's lists of it full (12, 13), its DNS-SD keys not
- * announced (14).
- */
-const NETWORK_ALERTS = new Set([12, 13, 14]);
-
-/** What an alert of the engine itself (endpoint 0) is about. */
-function engineAlertAbout(kind) {
-  if (PATCH_FILE_ALERTS.has(kind)) return "patch file";
-  return NETWORK_ALERTS.has(kind) ? "network" : "clock";
-}
-
-/** The alerts of every engine (`{key, engine, level, text, since, about}`), fail first, then newest. */
-export function alertList(peers) {
-  const out = [];
-  for (const p of peers) {
-    if (!p.reachable || !Array.isArray(p.alerts)) continue;
-    const states = new Map((p.states ?? []).map((s) => [s.id, s]));
-    const keeps = engineKeepsAlerts(p);
-    for (const a of p.alerts) {
-      const sub = a.id ? states.get(a.id) : null;
-      const eid = engineId(p);
-      out.push({
-        seq: a.seq,
-        // Kept by the engine (every controller agrees), else by this browser (the alert book).
-        engineKeeps: keeps,
-        acked: keeps && p.acknowledgedAlerts.some((x) => String(x.seq) === String(a.seq) && x.text === a.text),
-        key: `${p.key}#${a.seq}`,
-        // What this browser keeps of it (acknowledged, resolved) by: the engine's device ID, the
-        // alert's number and when it was raised (an engine that restarts numbers them again).
-        id: `${eid}#${a.seq}#${Number(a.since) || 0}`,
-        engineId: eid,
-        engineKey: p.key,
-        engine: engineName(p),
-        level: a.level === 2 ? "fail" : a.level === 0 ? "info" : "warn",
-        text: a.text,
-        since: Number(a.since) || 0,
-        about: a.id ? displayName(sub ? sub.name : "") : engineAlertAbout(a.kind),
-      });
-    }
-  }
-  const rank = { fail: 2, warn: 1, info: 0 };
-  out.sort((a, b) => rank[b.level] - rank[a.level] || b.since - a.since);
   return out;
 }
 
@@ -1302,43 +882,6 @@ export function shown(value) {
 }
 
 /**
- * A clock in one row: `{state, offset, rank, warning}`. State is one word (Leader, Rival,
- * Follower, Locking, Free-run, Idle) or a dash; rank is "n/total" in its domain. Leader is the
- * domain's grandmaster as the engines follow it (clockRanking's leaders): an engine that serves
- * while the others follow another clock is a Rival, a second master, with a warning.
- */
-export function clockSummary(p, ranking) {
-  const c = p.clock;
-  const none = { state: NONE, offset: NONE, rank: NONE, warning: "" };
-  if (!c || !p.reachable) return none;
-  const warnings = [...(ranking.warnings.get(p.key) ?? [])];
-  const rank = ranking.byEngine.get(p.key);
-  // Role 0: no PTP clock runs. An engine starts one for its first stream received or sent, or
-  // for a pinned role; until then GetClock truly has nothing to say, and the page says it idles.
-  let state =
-    c.role === 1 ? "Leader" : c.role === 2 ? (c.locked ? "Follower" : "Locking") : c.role === 3 ? "Free-run" : c.role === 0 ? "Idle" : NONE;
-  if (c.role === 1) {
-    const leader = ranking.leaders?.get(c.domain);
-    const own = (c.known & KNOWN.ownIdentity) !== 0 ? c.own.identity : null;
-    if (leader && own !== null && leader.identity !== own) {
-      state = "Rival";
-      warnings.push(rivalWarning(leader, c.domain));
-    } else if (rank !== undefined && rank !== 1) {
-      const best = (ranking.ranked ?? []).find((r) => r.domain === c.domain);
-      if (best) warnings.push(`It leads, but ${best.name} ranks above it (rank 1).`);
-    }
-  }
-  const offset = c.role === 2 && (c.known & KNOWN.offset) !== 0 ? formatNs(c.offsetNs, true) : NONE;
-  const total = ranking.totals?.get(c.domain) ?? ranking.total;
-  return {
-    state,
-    offset,
-    rank: rank === undefined ? NONE : `${rank}/${total}`,
-    warning: warnings.join(" "),
-  };
-}
-
-/**
  * The view, from the peers (each a device as the page knows it: `{key, url, served,
  * reachable, identity, isAnyway, hasEngine, ports, endpoints, statuses, states, sendStates,
  * streamsSeen, clock, pending, error}`; `isAnyway`: it has AnywayDevice; `hasEngine`: it has
@@ -1354,9 +897,11 @@ export function clockSummary(p, ranking) {
  * - `routes`: `Map(rowKey → Map(colKey → {kind, words, reason}))`, every route on: a
  *   subscription's map entries, of its state's kind (playing, dropouts, nosound, off,
  *   unknown).
- * - `clocks`: each engine's clock in one row (`summary`) and its rows of detail, then each
- *   clock an engine follows that is no engine's;
- * - `alerts`, `events` (those after `eventCutoffs`, see clearEvents), `others` (AES70 devices
+ * - `clocks`: the core's Clocks tab (view::clocks): each engine's clock in one row (`summary`)
+ *   and its rows of detail, then each clock an engine follows that is no engine's;
+ *   `leadersNow`, the leaders "Trust leaders" trusts;
+ * - `alerts`: the core's (view::alerts), the leader alarms first, each with what it `opens`;
+ * - `events` (those after `eventCutoffs`, see clearEvents), `others` (AES70 devices
  *   found that are not Anyway devices).
  */
 export function buildView(
@@ -1427,36 +972,16 @@ export function buildView(
   // The locations, in the core's order, with the devices at each (for the headers' spans).
   const locationsOf = (list) => list.map((l) => ({ key: l.key, name: l.name, devices: l.devices.map((d) => d.key) }));
   const routes = new Map(Object.entries(m.routes).map(([row, cols]) => [row, new Map(Object.entries(cols).map(([col, st]) => [col, heardSaid(st)]))]));
-  // The Dante device each clock identity is, for the clocks list.
-  const danteClocks = new Map();
-  for (const f of foundDevices(list, engines)) if (f.dante && f.clock && f.name) danteClocks.set(f.clock, f.name);
-
-  const ranking = clockRanking(engines);
-  const clocks = engines.map((p) => ({
-    key: p.key,
-    name: engineName(p),
-    settable: p.reachable && p.clock !== null && p.clock !== undefined && p.hasEngine !== false,
-    role: p.clock ? clockRole(p.clock) : "auto",
-    summary: clockSummary(p, ranking),
-    rows: [
-      ...clockRows(p.clock, p.reachable, !(p.unsupported ?? []).includes("clock")),
-      ...clockRankRows(p, ranking),
-      // The health is an engine's (AnywayEngine): a device without one shows none.
-      ...(p.hasEngine === false
-        ? []
-        : clockHealthRows(p.health, p.reachable, !(p.unsupported ?? []).includes("health"))),
-    ],
-  }));
-  clocks.sort((a, b) => nameOrder(a.name, b.name) || nameOrder(a.key, b.key));
-  // The clocks no engine is (a Dante unit, the grandmaster appliance), after the engines'.
-  const danteFound = new Set(foundDevices(list, engines).filter((f) => f.dante && f.clock).map((f) => f.clock));
-  const alarms = settledAlarms(leaderAlarms(engines, ranking, { known: knownLeaders, dante: danteFound }), now, alarmsSeen, settleMs);
-  const alarmOf = (o) => alarms.find((a) => a.domain === o.domain && a.identity === o.identity) ?? null;
-  clocks.push(...ranking.others.map((o) => otherClockItem(o, danteClocks.get(o.identity) ?? "", ranking.leaders, alarmOf(o))));
+  // The Clocks tab and the alerts are the core's (view::clocks, view::alerts): the leader alarms
+  // settle by when each was first seen, which the page keeps across draws (`alarmsSeen`).
+  const clockOptions = JSON.stringify({ known: [...knownLeaders], seen: [...alarmsSeen], now, settleMs });
+  const tab = JSON.parse(routeView.clocks(clockOptions));
+  alarmsSeen.clear();
+  for (const [id, t] of tab.seen) alarmsSeen.set(id, t);
   const others = list
     .filter((p) => p.isAnyway === false)
     .map((p) => ({ key: p.key, name: (p.identity && (p.identity.name || p.identity.model)) || p.key }));
-  const alerts = [...leaderAlerts(alarms, alarmsSeen), ...alertList(engines)];
+  const alerts = JSON.parse(routeView.alerts(clockOptions));
   const events = eventList(engines, EVENTS_SHOWN, eventCutoffs);
   return {
     sends,
@@ -1466,50 +991,14 @@ export function buildView(
     byLocation: m.byLocation,
     routes,
     core: routeView,
-    clocks,
-    leadersNow: trustedLeaders.now(ranking),
+    clocks: tab.items,
+    leadersNow: tab.leadersNow,
     others,
     alerts,
     events,
     alertsNote: listNote(alerts.length, notReported(engines, "alerts"), NONE, "Alerts"),
     eventsNote: listNote(events.length, notReported(engines, "events"), NONE, "Events"),
   };
-}
-
-/** A leader alarm's ID, as an engine's alert ID reads (engine#number#since), so that the alert book forgets it alike. */
-const alarmId = (a) => `clocks#${a.kind}-${a.domain}-${a.identity}#0`;
-
-/**
- * The leader alarms that have stood `settleMs` (the page gives 10 s): a leading engine out of
- * reach for a moment, whose followers still name it, is not called an unknown leader. `seen`
- * keeps when each was first seen (the page's, across draws); one no longer raised is forgotten.
- */
-export function settledAlarms(alarms, now, seen = new Map(), settleMs = 0) {
-  const live = new Set(alarms.map(alarmId));
-  for (const id of [...seen.keys()]) if (!live.has(id)) seen.delete(id);
-  for (const id of live) if (!seen.has(id)) seen.set(id, now);
-  return alarms.filter((a) => now - seen.get(alarmId(a)) >= settleMs);
-}
-
-/** The leader alarms as alerts the page raises itself (engine "Clocks"), kept by this browser; `since` is when each was first seen. */
-export function leaderAlerts(alarms, seen = new Map()) {
-  return alarms.map((a) => {
-    const id = alarmId(a);
-    return {
-      seq: 0,
-      engineKeeps: false,
-      acked: false,
-      key: id,
-      id,
-      engineId: "clocks",
-      engineKey: "",
-      engine: "Clocks",
-      level: "fail",
-      text: a.text,
-      since: seen.get(id) ?? 0,
-      about: `domain ${a.domain}`,
-    };
-  });
 }
 
 function engineName(p) {
@@ -1772,6 +1261,11 @@ const ROUTE_KINDS = ["engine", "host", "clock"];
 /** The page's address for a device opened: `#device=<kind>:<id>`. */
 export function deviceHash(kind, id) {
   return `#device=${encodeURIComponent(`${kind}:${id}`)}`;
+}
+
+/** A clock's view, by its Clocks tab key: an engine's device view, or `clock:{identity}`'s. */
+export function clockHash(key) {
+  return key.startsWith("clock:") ? deviceHash("clock", key.slice(6)) : deviceHash("engine", key);
 }
 
 /** The device a page address opens (`{kind, id}`), or null. */
@@ -2053,7 +1547,7 @@ export function saveAlertBook(book) {
 }
 
 /**
- * Takes the alerts standing now (alertList), of the engines read now (`read`, their engineId):
+ * Takes the alerts standing now (the core's, RouteView.alerts), of the engines read now (`read`, their engineId):
  * an alert seen before that one of them no longer raises is resolved (at `now`); an
  * acknowledgement of an alert gone is dropped. An engine not read now changes nothing.
  */
@@ -4124,13 +3618,20 @@ function start() {
 
   const tapOf = (target) => JSON.parse(view.core.tap(mode ?? "unlocked", JSON.stringify(target)));
 
-  /** What a tap's result opens: the trace of a send or receive, or a device. */
+  /**
+   * What a tap's result opens: the trace of a send or receive (on the Matrix tab, when opened
+   * from the Clocks or Alerts tab), a device, a clock's view, or the alert itself (the Alerts
+   * tab, where it is listed).
+   */
   function opens(open, opener) {
-    if (open.type === "trace") openTrace(open.from, opener);
-    else if (open.type === "device") openDevice(open.device, open.editable);
-    else if (open.type === "clock") openDevice(open.device, false);
-    // The alert view is Task 12's: until then the Alerts tab.
-    else if (open.type === "alert") location.hash = "#alerts";
+    if (open.type === "trace") {
+      if (["clocks", "alerts"].includes(tabOf(location.hash))) location.hash = "#";
+      openTrace(open.from, opener);
+    } else if (open.type === "device") openDevice(open.device, open.editable);
+    else if (open.type === "clock") {
+      if (open.device.startsWith("clock:")) location.hash = clockHash(open.device);
+      else openDevice(open.device, false);
+    } else if (open.type === "alert") location.hash = "#alerts";
   }
 
   function clickCell(b) {
@@ -4572,7 +4073,7 @@ function start() {
       const name = el("th", "name");
       name.scope = "row";
       const link = el("a", "dev", c.name);
-      link.href = c.key.startsWith("clock:") ? deviceHash("clock", c.key.slice(6)) : deviceHash("engine", c.key);
+      link.href = clockHash(c.key);
       name.append(link);
       const role = el("td", "role");
       if (c.settable) {
@@ -4583,7 +4084,7 @@ function start() {
         sel.dataset.key = c.key;
         role.append(sel);
       } else role.textContent = NONE;
-      const s = c.summary ?? { state: NONE, offset: NONE, rank: c.rows.find((r) => r.label === "Rank")?.value ?? NONE, warning: "" };
+      const s = c.summary;
       const state = el("td", "state", s.state);
       if (s.state === "Idle") state.title = `Idle: ${CLOCK_IDLE}`;
       if (s.warning) {
@@ -4649,11 +4150,22 @@ function start() {
 
   // --- alerts and events
 
+  /** An alert as listed: its text opens what the core says it opens (its trace, its clock, or itself). */
   function alertItem(a, ended) {
     const li = el("li", "alert");
     li.dataset.level = a.level;
     const when = ended ? `${formatHeard(a.since)}–${formatHeard(a.ended)}` : formatHeard(a.since);
-    li.append(el("span", "level", a.level.toUpperCase()), el("span", "who", `${a.engine} · ${a.about}`), el("span", "what", a.text), el("span", "when", when));
+    const what = el("span", "what");
+    if (a.opens) {
+      const link = el("a", "ctx", a.text);
+      link.href = "#";
+      link.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        tapSaid(a.opens, link);
+      });
+      what.append(link);
+    } else what.textContent = a.text;
+    li.append(el("span", "level", a.level.toUpperCase()), el("span", "who", `${a.engine} · ${a.about}`), what, el("span", "when", when));
     if (ended) li.title = `ended ${formatHeard(a.ended)}`;
     return li;
   }

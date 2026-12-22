@@ -370,35 +370,43 @@ export class RouteView {
         wasm.__wbg_routeview_free(ptr, 0);
     }
     /**
-     * Every engine's alerts, fail first, then newest (`[AlertItem]`).
+     * The leader alarms raised, then every engine's alerts, fail first, then newest
+     * (`[AlertItem]`); `options`: ClockOptions (`{known, seen, now, settleMs}`).
+     * @param {string} options
      * @returns {string}
      */
-    alerts() {
-        let deferred1_0;
-        let deferred1_1;
+    alerts(options) {
+        let deferred2_0;
+        let deferred2_1;
         try {
-            const ret = wasm.routeview_alerts(this.__wbg_ptr);
-            deferred1_0 = ret[0];
-            deferred1_1 = ret[1];
+            const ptr0 = passStringToWasm0(options, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.routeview_alerts(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
-            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
         }
     }
     /**
-     * The Clocks tab: each engine's clock, by name (`[ClockItem]`).
+     * The Clocks tab (`{items: [ClockItem], leadersNow, seen}`): each engine's clock by name,
+     * then the clocks no engine is; `options` as for `alerts`.
+     * @param {string} options
      * @returns {string}
      */
-    clocks() {
-        let deferred1_0;
-        let deferred1_1;
+    clocks(options) {
+        let deferred2_0;
+        let deferred2_1;
         try {
-            const ret = wasm.routeview_clocks(this.__wbg_ptr);
-            deferred1_0 = ret[0];
-            deferred1_1 = ret[1];
+            const ptr0 = passStringToWasm0(options, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.routeview_clocks(this.__wbg_ptr, ptr0, len0);
+            deferred2_0 = ret[0];
+            deferred2_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
-            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
         }
     }
     /**

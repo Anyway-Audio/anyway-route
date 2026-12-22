@@ -268,3 +268,44 @@ fn alerts_are_fail_first_then_newest_and_open_their_context() {
         }
     );
 }
+
+#[test]
+fn an_alert_about_the_clock_opens_the_clocks_view_one_about_the_patch_file_the_alert_itself() {
+    let list = alert_list(&[alerting(vec![
+        alert(1, 1, 2, 0, 3000, "PTP leader changed"),
+        alert(2, 7, 1, 0, 2000, "patch file not written"),
+    ])]);
+    let key = "ws://192.0.2.10:65001/";
+    assert_eq!(
+        (list[0].about.as_str(), &list[0].opens),
+        (
+            "clock",
+            &Target::Value {
+                of: ValueOf::Clock { device: key.into() }
+            }
+        )
+    );
+    assert_eq!(
+        (list[1].about.as_str(), &list[1].opens),
+        (
+            "patch file",
+            &Target::Value {
+                of: ValueOf::Alert {
+                    device: key.into(),
+                    id: format!("{key}#2"),
+                    subscription: None,
+                    send: None,
+                }
+            }
+        )
+    );
+    // The controller's own leader alarms come first (none here), then the engines'.
+    assert_eq!(
+        alerts(
+            &[alerting(vec![alert(1, 1, 2, 0, 3000, "x")])],
+            &ClockOptions::default()
+        )
+        .len(),
+        1
+    );
+}

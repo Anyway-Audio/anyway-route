@@ -551,7 +551,7 @@ fn alerts_and_a_device_page_from_json() {
         "access":{"role":2,"locked":false},"operational":"NormalOperation"},
         {"id":"192.0.2.30:65000","reachable":true,"engine":false,"name":"Other"}]"#;
     let v = route::RouteView::build(peers, "{}").unwrap();
-    let a = parse(&v.alerts_json());
+    let a = parse(&v.alerts_json("{}"));
     assert_eq!(a[0]["about"], "clock", "fail first");
     assert_eq!(a[0]["acked"], false);
     assert_eq!(a[1]["acked"], true);
@@ -561,7 +561,11 @@ fn alerts_and_a_device_page_from_json() {
         a[1]["id"],
         "0123456789abcdef0123456789abcdef#5#1766349666000"
     );
-    assert_eq!(a[1]["sinceMs"], 1766349666000u64);
+    assert_eq!(a[1]["since"], 1766349666000u64);
+    assert_eq!(
+        a[0]["opens"]["of"],
+        json!({"type": "clock", "device": "ws://192.0.2.10:65001/"})
+    );
     assert_eq!(a[1]["about"], "Console mix");
     assert_eq!(a[1]["opens"]["of"]["type"], "alert");
     assert_eq!(a[1]["opens"]["of"]["subscription"], 2);
@@ -596,7 +600,7 @@ fn alerts_and_a_device_page_from_json() {
         "{}",
     )
     .unwrap();
-    let a = parse(&old.alerts_json());
+    let a = parse(&old.alerts_json("{}"));
     assert_eq!(
         (a[0]["engineKeeps"].clone(), a[0]["acked"].clone()),
         (json!(false), json!(false))
@@ -1029,8 +1033,8 @@ fn the_clocks_tab_and_a_device_pages_clock_and_history_from_json() {
         {"id":"ws://192.0.2.12:65001/","reachable":true,"engine":true,"name":"Console","clock":null,
           "unsupported":["clock"]}]"#;
     let v = route::RouteView::build(peers, "{}").unwrap();
-    let c = parse(&v.clocks_json());
-    let c = c.as_array().unwrap();
+    let tab = parse(&v.clocks_json("{}"));
+    let c = tab["items"].as_array().unwrap();
     assert_eq!(c.len(), 2);
     assert_eq!(
         (
@@ -1052,7 +1056,7 @@ fn the_clocks_tab_and_a_device_pages_clock_and_history_from_json() {
     );
     assert_eq!(
         c[1]["summary"],
-        json!({"state": "Leader", "offset": "—", "rank": "1/1", "warning": ""})
+        json!({"state": "Leader", "offset": "—", "rank": "1/1", "warning": "", "alarm": false})
     );
     assert_eq!(c[1]["role"], "primary");
     assert_eq!(
@@ -1077,4 +1081,65 @@ fn the_clocks_tab_and_a_device_pages_clock_and_history_from_json() {
         p["history"],
         json!([{"seq": 3, "time": 4000, "about": "Stage", "text": "renamed", "who": "anonymous"}])
     );
+}
+
+#[test]
+fn the_clocks_options_are_read_and_a_leader_alarm_settles_from_json() {
+    use anyway_route_core::view::clocks::ClockOptions;
+    let read = |s: &str| crate::peer::read_with(s, crate::peer::record::<ClockOptions>);
+    assert_eq!(read("{}"), Ok(ClockOptions::default()));
+    assert_eq!(
+        read(r#"{"known":["x"],"seen":[["clocks#a#0",5]],"now":9,"settleMs":3}"#),
+        Ok(ClockOptions {
+            known: vec!["x".into()],
+            seen: vec![("clocks#a#0".into(), 5)],
+            now: 9,
+            settle_ms: 3,
+        })
+    );
+    assert!(read(r#"{"seen":[["a"]]}"#).is_err());
+    assert!(read(r#"{"now":"soon"}"#).is_err());
+    // Two engines follow a clock that is no engine's, at priority1 0: an unknown leader.
+    let follower = |id: &str, own: &str| {
+        format!(
+            r#"{{"id":"{id}","reachable":true,"engine":true,"name":"{id}","clock":{{"domain":0,"role":2,
+            "locked":true,"known":{k},"leader":{{"identity":"02-00-00-FF-FE-AA-BB-CC","priority1":0,
+            "clockClass":248,"accuracy":254,"variance":65535}},"own":{{"identity":"{own}"}},
+            "settings":{{"priority1":250,"priority2":128,"neverLead":false}}}}}}"#,
+            k = 1 | 2 | 4
+        )
+    };
+    let peers = format!(
+        "[{},{}]",
+        follower("ws://192.0.2.11/", "02-00-00-FF-FE-00-00-01"),
+        follower("ws://192.0.2.12/", "02-00-00-FF-FE-00-00-02")
+    );
+    let v = route::RouteView::build(&peers, "{}").unwrap();
+    let id = "clocks#unknown-0-02-00-00-FF-FE-AA-BB-CC#0";
+    let early = format!(r#"{{"now":2000,"settleMs":10000,"seen":[["{id}",1000]]}}"#);
+    assert_eq!(parse(&v.alerts_json(&early)), json!([]));
+    let tab = parse(&v.clocks_json(&early));
+    assert_eq!(tab["seen"], json!([[id, 1000]]));
+    assert_eq!(tab["leadersNow"], json!(["02-00-00-FF-FE-AA-BB-CC"]));
+    assert_eq!(tab["items"][2]["summary"]["alarm"], false, "not yet");
+    let late = format!(r#"{{"now":11000,"settleMs":10000,"seen":[["{id}",1000]]}}"#);
+    let a = parse(&v.alerts_json(&late));
+    assert_eq!(
+        (
+            &a[0]["id"],
+            &a[0]["since"],
+            &a[0]["engine"],
+            &a[0]["opens"]["of"]
+        ),
+        (
+            &json!(id),
+            &json!(1000),
+            &json!("Clocks"),
+            &json!({"type": "clock", "device": "clock:02-00-00-FF-FE-AA-BB-CC"})
+        )
+    );
+    let tab = parse(&v.clocks_json(&late));
+    assert_eq!(tab["items"][2]["key"], "clock:02-00-00-FF-FE-AA-BB-CC");
+    assert_eq!(tab["items"][2]["summary"]["alarm"], true);
+    assert!(v.clocks_json("7").contains("error"));
 }

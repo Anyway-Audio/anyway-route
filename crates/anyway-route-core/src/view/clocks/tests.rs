@@ -3,8 +3,9 @@
 
 //! view.test.mjs's clock cases (`clockRows`, `clockRanking`, `clockRankRows`, `clockSummary`,
 //! `clockHealthRows`, `formatNs`), discover.test.mjs's idle clock and device.test.mjs's
-//! `clockHistoryRows`, same fixtures, same words. The other clocks' items (`otherClockItem`)
-//! and the leader alarms stay in the page: they are not twinned here.
+//! `clockHistoryRows`, same fixtures, same words; and view.test.mjs's leader alarm cases
+//! (`leaderAlarms`, `settledAlarms`, `trustedLeaders.now`) and the other clocks' items
+//! (`otherClockItem`, as `buildView` gave them).
 
 use super::*;
 use crate::view::device_page::device_page;
@@ -289,6 +290,7 @@ fn the_leader_is_the_grandmaster_the_engines_follow_a_clock_that_serves_beside_i
             offset: NONE.into(),
             rank: NONE.into(),
             warning: String::new(),
+            alarm: false,
         }
     );
     // The Dante unit, which the engines follow, is the Leader, at rank 1 of 3 (its item is the
@@ -352,6 +354,7 @@ fn the_leader_is_the_grandmaster_the_engines_follow_a_clock_that_serves_beside_i
             offset: NONE.into(),
             rank: "1/1".into(),
             warning: String::new(),
+            alarm: false,
         }
     );
     // Two that serve and none followed: the better ranked leads, the other is a Rival.
@@ -575,6 +578,7 @@ fn a_clock_in_one_row_its_state_in_a_word_its_offset_its_rank_in_its_domain() {
         offset: offset.into(),
         rank: rank.into(),
         warning: warning.into(),
+        alarm: false,
     };
     assert_eq!(
         clock_summary(&p, &r),
@@ -710,6 +714,7 @@ fn a_clock_that_runs_no_ptp_says_it_idles_not_a_dash_and_not_unknown() {
             offset: NONE.into(),
             rank: NONE.into(),
             warning: String::new(),
+            alarm: false,
         }
     );
     let rows = clock_rows(Some(&idle.clock), true, true);
@@ -825,5 +830,357 @@ fn the_clocks_tab_is_each_engines_clock_by_name_its_settable_role_and_rows() {
     assert_eq!(
         by(&v[2].rows)["Path delay"],
         "unknown (not reported by this engine)"
+    );
+}
+
+// ER 1009 5.2, 5.14, 6.4 (F57): a leader that is not an engine, a Dante device found, or a clock
+// trusted on this page is an "unknown leader" (fail), saying why it won; a known leader that
+// wins on priority1 under 128 without being a pin is a "leader by priority" (fail).
+const STRANGER: Lead = ("02-00-00-FF-FE-AA-BB-CC", 0, 248, 0xfe, 0xffff);
+
+fn followers(leader: Lead) -> Vec<Device> {
+    vec![
+        clocked(
+            "ws://a/",
+            "A",
+            clock_of(
+                "02-00-00-FF-FE-00-00-01",
+                Some(COMPUTER),
+                250,
+                Some(leader),
+                0,
+            ),
+        ),
+        clocked(
+            "ws://b/",
+            "B",
+            clock_of("02-00-00-FF-FE-00-00-02", None, 250, Some(leader), 0),
+        ),
+    ]
+}
+
+fn alarms_of(ds: &[Device], known: &[&str], dante: &[&str]) -> Vec<LeaderAlarm> {
+    let list: Vec<&Device> = ds.iter().collect();
+    let k: Vec<String> = known.iter().map(|x| x.to_string()).collect();
+    let d: Vec<String> = dante.iter().map(|x| x.to_string()).collect();
+    leader_alarms(&list, &clock_ranking(&list), &k, &d)
+}
+
+fn texts(a: &[LeaderAlarm]) -> Vec<(&str, &str)> {
+    a.iter().map(|x| (x.kind, x.text.as_str())).collect()
+}
+
+#[test]
+fn an_unknown_leader_at_priority1_under_128_is_a_fail_saying_it_won_by_priority() {
+    let ds = followers(STRANGER);
+    let a = alarms_of(&ds, &[], &[]);
+    assert_eq!(
+        texts(&a),
+        [(
+            "unknown",
+            "unknown leader 02-00-00-FF-FE-AA-BB-CC: won by priority (priority1 0)"
+        )]
+    );
+    assert_eq!(a[0].clock, "clock:02-00-00-FF-FE-AA-BB-CC");
+    // As an alert of its own, and on its clock's item in the Clocks tab.
+    let o = ClockOptions {
+        now: 5_000,
+        ..ClockOptions::default()
+    };
+    let alert = &crate::view::alerts::alerts(&ds, &o)[0];
+    assert_eq!(
+        (
+            alert.level.as_str(),
+            alert.engine.as_str(),
+            alert.about.as_str(),
+            alert.since_ms
+        ),
+        ("fail", "Clocks", "domain 0", 5_000)
+    );
+    let tab = clocks_tab(&ds, &o);
+    let item = tab
+        .items
+        .iter()
+        .find(|c| c.key == "clock:02-00-00-FF-FE-AA-BB-CC")
+        .unwrap();
+    assert_eq!(item.summary.state, "Leader");
+    assert!(item.summary.alarm);
+    assert!(item.summary.warning.starts_with("unknown leader"));
+    assert!(item
+        .rows
+        .iter()
+        .any(|r| r.label == "Alarm" && r.value.contains("won by priority")));
+}
+
+#[test]
+fn an_unknown_leader_that_wins_on_quality_says_so() {
+    let gnss: Lead = (STRANGER.0, 128, 6, 0x21, 0x4e5d);
+    assert_eq!(
+        texts(&alarms_of(&followers(gnss), &[], &[])),
+        [(
+            "unknown",
+            "unknown leader 02-00-00-FF-FE-AA-BB-CC: won by quality (class 6, accuracy 0x21, priority1 128)"
+        )]
+    );
+}
+
+#[test]
+fn a_trusted_leader_is_known_at_priority1_under_128_and_no_pin_it_leads_by_priority() {
+    let known = [STRANGER.0];
+    assert_eq!(
+        texts(&alarms_of(&followers(STRANGER), &known, &[])),
+        [(
+            "priority",
+            "leader by priority 02-00-00-FF-FE-AA-BB-CC: priority1 0, not a pin"
+        )]
+    );
+    // Hand-set as a pin (priority1 1 or 2): no alarm.
+    let pinned = followers((STRANGER.0, 1, 248, 0xfe, 0xffff));
+    assert_eq!(alarms_of(&pinned, &known, &[]), []);
+    // But a stranger announcing a pin's priority1 is still unknown, and won by priority.
+    assert_eq!(
+        texts(&alarms_of(&pinned, &[], &[])),
+        [(
+            "unknown",
+            "unknown leader 02-00-00-FF-FE-AA-BB-CC: won by priority (priority1 1)"
+        )]
+    );
+}
+
+#[test]
+fn a_known_leader_that_wins_on_priority1_over_a_better_clock_leads_by_priority() {
+    let leader: Lead = (STRANGER.0, 128, 248, 0xfe, 0xffff);
+    let ds = vec![clocked(
+        "ws://a/",
+        "A",
+        clock_of(
+            "02-00-00-FF-FE-00-00-01",
+            Some([250, 6, 0x21, 0x4e5d, 128]),
+            250,
+            Some(leader),
+            0,
+        ),
+    )];
+    assert_eq!(
+        texts(&alarms_of(&ds, &[STRANGER.0], &[])),
+        [(
+            "priority",
+            "leader by priority 02-00-00-FF-FE-AA-BB-CC: priority1 128 over A, a better clock (class 6)"
+        )]
+    );
+}
+
+#[test]
+fn an_engine_or_a_dante_device_found_that_leads_raises_no_alarm() {
+    let pin = clocked(
+        "ws://p/",
+        "P",
+        clock_of(
+            "02-00-00-FF-FE-00-00-09",
+            Some([1, 248, 0xfe, 0xffff, 128]),
+            1,
+            None,
+            0,
+        ),
+    );
+    let f = clocked(
+        "ws://f/",
+        "F",
+        clock_of(
+            "02-00-00-FF-FE-00-00-03",
+            None,
+            250,
+            Some(("02-00-00-FF-FE-00-00-09", 1, 248, 0xfe, 0xffff)),
+            0,
+        ),
+    );
+    assert_eq!(alarms_of(&[pin, f], &[], &[]), []);
+    let mut dante = followers(DANTE);
+    assert_eq!(alarms_of(&dante, &[], &[DANTE.0]), []);
+    // Found by DNS-SD as a Dante device: the alerts have none of the controller's own, and its
+    // item is named by the device.
+    let mut aid = [0u8; 16];
+    aid[..8].copy_from_slice(&[0x00, 0x1d, 0xc1, 0xff, 0xfe, 0x12, 0x34, 0x56]);
+    dante[0].devices_found = vec![anyway_control_face::wire::FoundDeviceEntry {
+        name: "Stagebox".into(),
+        address: "192.0.2.40".into(),
+        aid,
+        caps: 1 << anyway_control_face::numbers::caps::DANTE_FOUND,
+        ..Default::default()
+    }];
+    let o = ClockOptions::default();
+    assert!(crate::view::alerts::alerts(&dante, &o)
+        .iter()
+        .all(|a| a.engine != "Clocks"));
+    let tab = clocks_tab(&dante, &o);
+    let item = tab.items.last().unwrap();
+    assert_eq!(
+        (item.key.as_str(), item.name.as_str(), item.summary.alarm),
+        ("clock:00-1D-C1-FF-FE-12-34-56", "Stagebox", false)
+    );
+}
+
+#[test]
+fn trusting_the_leaders_seen_now_lists_each_domains_leader() {
+    let tab = clocks_tab(&followers(STRANGER), &ClockOptions::default());
+    assert_eq!(tab.leaders_now, [STRANGER.0]);
+}
+
+#[test]
+fn a_leader_alarm_is_listed_once_it_has_stood_its_settling_time_with_a_steady_id_and_since() {
+    let ds = followers(STRANGER);
+    let mut seen: Vec<(String, u64)> = Vec::new();
+    let mut at = |now: u64| {
+        let o = ClockOptions {
+            seen: seen.clone(),
+            now,
+            settle_ms: 10_000,
+            ..ClockOptions::default()
+        };
+        seen = clocks_tab(&ds, &o).seen;
+        crate::view::alerts::alerts(&ds, &o)
+            .into_iter()
+            .filter(|a| a.engine == "Clocks")
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        at(1_000),
+        [],
+        "not yet: a leading engine may be out of reach a moment"
+    );
+    let a = at(11_000);
+    assert_eq!(
+        (a[0].id.as_str(), a[0].key.as_str(), a[0].since_ms),
+        (
+            "clocks#unknown-0-02-00-00-FF-FE-AA-BB-CC#0",
+            "clocks#unknown-0-02-00-00-FF-FE-AA-BB-CC#0",
+            1_000
+        )
+    );
+    assert_eq!(at(20_000)[0].since_ms, 1_000, "since holds across draws");
+    // It opens its clock's view.
+    assert_eq!(
+        a[0].opens,
+        crate::view::lock::Target::Value {
+            of: crate::view::lock::ValueOf::Clock {
+                device: "clock:02-00-00-FF-FE-AA-BB-CC".into()
+            }
+        }
+    );
+    // Gone (the leader trusted, say): forgotten, so a new one settles again.
+    let o = ClockOptions {
+        known: vec![STRANGER.0.into()],
+        seen: vec![("clocks#unknown-0-02-00-00-FF-FE-AA-BB-CC#0".into(), 1_000)],
+        now: 21_000,
+        settle_ms: 10_000,
+    };
+    // Now a leader by priority: another alarm, which settles anew.
+    let (_, now) = alarms(&ds, &o);
+    assert_eq!(now.raised, []);
+    assert_eq!(
+        now.seen,
+        [(
+            "clocks#priority-0-02-00-00-FF-FE-AA-BB-CC#0".to_string(),
+            21_000
+        )]
+    );
+}
+
+#[test]
+fn the_other_clocks_are_after_the_engines_each_leader_or_rival_with_how_to_set_it() {
+    let a = clocked(
+        "ws://a/",
+        "A",
+        clock_of(
+            "02-00-00-FF-FE-00-00-01",
+            Some(COMPUTER),
+            250,
+            Some(DANTE),
+            0,
+        ),
+    );
+    let b = clocked(
+        "ws://b/",
+        "B",
+        clock_of(
+            "02-00-00-FF-FE-00-00-09",
+            Some([1, 248, 0xfe, 0xffff, 128]),
+            1,
+            None,
+            0,
+        ),
+    );
+    let trusted = ClockOptions {
+        known: vec![DANTE.0.into()],
+        ..ClockOptions::default()
+    };
+    let tab = clocks_tab(&[a, b], &trusted);
+    assert_eq!(
+        tab.items
+            .iter()
+            .map(|x| (x.name.as_str(), x.settable))
+            .collect::<Vec<_>>(),
+        [
+            ("A", true),
+            ("B", true),
+            ("Other clock 00-1D-C1-FF-FE-12-34-56", false)
+        ]
+    );
+    // A follows the Dante unit while B serves at a pin: the Dante unit leads (most follow it).
+    let d = &tab.items[2];
+    assert_eq!(
+        by(&d.rows),
+        [
+            ("Rank", "2"),
+            (
+                "Quality",
+                "class 248, accuracy 0xFE, variance 0xFFFF (priority1 249)"
+            ),
+            ("Set by", "a Dante device: Anyway cannot set it. To pin it, make it Preferred Leader in Dante Controller."),
+        ]
+        .into_iter()
+        .collect()
+    );
+    assert_eq!(
+        (d.summary.state.as_str(), d.summary.rank.as_str()),
+        ("Leader", "2/3")
+    );
+    // A clock followed beside the leader is a Rival, with the second master's warning.
+    let laptop = clocked(
+        "ws://l/",
+        "Laptop",
+        clock_of("02-00-00-FF-FE-00-00-01", None, 250, Some(DANTE), 0),
+    );
+    let pi = |k: &str, n: &str, id: &str| {
+        clocked(
+            k,
+            n,
+            clock_of(id, None, 250, Some((STRANGER.0, 128, 248, 0xfe, 0xffff)), 0),
+        )
+    };
+    let tab = clocks_tab(
+        &[
+            laptop,
+            pi("ws://p/", "Pi A", "02-00-00-FF-FE-00-00-02"),
+            pi("ws://q/", "Pi B", "02-00-00-FF-FE-00-00-03"),
+        ],
+        &ClockOptions {
+            known: vec![DANTE.0.into(), STRANGER.0.into()],
+            ..ClockOptions::default()
+        },
+    );
+    let rival = tab
+        .items
+        .iter()
+        .find(|x| x.key == format!("clock:{}", DANTE.0))
+        .unwrap();
+    assert_eq!(rival.summary.state, "Rival");
+    assert!(rival
+        .summary
+        .warning
+        .starts_with("A second master in domain 0: Pi A, Pi B follow 02-00-00-FF-FE-AA-BB-CC"));
+    assert_eq!(
+        labelled(&rival.rows, "Warning"),
+        [rival.summary.warning.as_str()]
     );
 }

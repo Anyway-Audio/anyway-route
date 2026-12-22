@@ -5,17 +5,18 @@
 //! engines see (the best master clock algorithm's order), its health and its last minutes; the
 //! Clocks tab's rows, one an engine; and the device page's clock (page.mjs's `clockRows`,
 //! `clockRole`, `clockRanking`, `clockSummary`, `clockRankRows`, `clockHealthRows`,
-//! `clockHistoryRows`, `buildView`'s clocks and `engineDetail`'s clock, their words unchanged).
+//! `clockHistoryRows`, `otherClockItem`, `leaderAlarms`, `settledAlarms`, `buildView`'s clocks
+//! and `engineDetail`'s clock, their words unchanged).
 //!
-//! Still the page's: the items of the clocks no engine is (`otherClockItem`, which names a
-//! Dante device by what DNS-SD found) and the leader alarms (`leaderAlarms`, which read the
-//! leaders this browser trusts); both read [`ClockRanking`]'s `others` and `leaders`.
+//! Still the page's: what it keeps between draws (the leaders this browser trusts, when each
+//! leader alarm was first seen), given in [`ClockOptions`].
 
 use serde::Serialize;
 
 use anyway_control_face::numbers::{clock_known as known, clock_role as role};
 use anyway_control_face::wire::{ClockEntry, ClockPointEntry, DeviceClockEntry, HealthEntry};
 
+use super::matrix::found_devices;
 use super::{clock_role_word, clock_state_word, engines, Device};
 
 /// page.mjs `NONE`.
@@ -201,6 +202,9 @@ pub struct OtherClock {
     pub domain: u8,
     pub rank: usize,
     pub priority1: u8,
+    pub class: u8,
+    pub accuracy: u8,
+    pub variance: u16,
     pub hint: String,
     pub leads: bool,
     pub total: usize,
@@ -261,6 +265,9 @@ impl ClockRanking {
                     domain: x.domain,
                     rank: x.rank,
                     priority1: x.tuple[0] as u8,
+                    class: x.tuple[1] as u8,
+                    accuracy: x.tuple[2] as u8,
+                    variance: x.tuple[3],
                     hint: hand_set_hint(&x.identity),
                     leads: self
                         .leader(x.domain)
@@ -499,13 +506,14 @@ fn rival<'a>(c: &ClockEntry, r: &'a ClockRanking) -> Option<&'a Leader> {
 
 /// A clock in one row (page.mjs `clockSummary`): its state in one word (Leader, Rival,
 /// Follower, Locking, Free-run, Idle) or a dash, its offset, its rank "n/total" in its domain,
-/// and its warnings.
+/// and its warnings; `alarm` when a leader alarm stands on it (said in a row under it).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ClockSummary {
     pub state: String,
     pub offset: String,
     pub rank: String,
     pub warning: String,
+    pub alarm: bool,
 }
 
 /// Engine `d`'s clock in one row (page.mjs `clockSummary`). Leader is the domain's
@@ -518,6 +526,7 @@ pub fn clock_summary(d: &Device, r: &ClockRanking) -> ClockSummary {
             offset: NONE.into(),
             rank: NONE.into(),
             warning: String::new(),
+            alarm: false,
         };
     };
     let c = &dc.clock;
@@ -550,6 +559,7 @@ pub fn clock_summary(d: &Device, r: &ClockRanking) -> ClockSummary {
         offset,
         rank: rank.map_or(NONE.into(), |n| format!("{n}/{}", r.total_of(c.domain))),
         warning: warnings.join(" "),
+        alarm: false,
     }
 }
 
@@ -729,6 +739,260 @@ pub fn clocks(devices: &[Device]) -> Vec<ClockItem> {
         });
     }
     out
+}
+
+/// A leader alarm (ER 1009 5.2 Rogue Leader, 5.14 Change Leader Priority, 6.4; F57), one per
+/// domain at most, each a fail: detection only, the best clock still leads (page.mjs
+/// `leaderAlarms`). `kind`: "unknown" or "priority"; `clock`: the Clocks tab's key of the clock
+/// it is about (an engine's, else `clock:{identity}`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeaderAlarm {
+    pub domain: u8,
+    pub identity: String,
+    pub kind: &'static str,
+    pub text: String,
+    pub clock: String,
+}
+
+impl LeaderAlarm {
+    /// Its ID, as an engine's alert ID reads (engine#number#since), so that a controller's
+    /// alert book forgets it alike (page.mjs `alarmId`).
+    pub fn id(&self) -> String {
+        format!("clocks#{}-{}-{}#0", self.kind, self.domain, self.identity)
+    }
+}
+
+/// The Clocks tab's key of a clock that is no engine's.
+fn other_key(identity: &str) -> String {
+    format!("clock:{identity}")
+}
+
+/// The leader alarms of `engines`' domains (page.mjs `leaderAlarms`):
+/// - "unknown leader": the domain's leader is not an engine, a Dante device found (`dante`,
+///   their clock identities), or a clock trusted (`known`); it says why it won: by priority
+///   (priority1 under 128, or over a better clock) or by quality.
+/// - "leader by priority": a known leader that is no pin (an engine pinned primary or backup,
+///   or a clock at priority1 1 or 2, set by hand) and wins by priority1 under 128, or by
+///   priority1 over a clock of better quality (a better class, or accuracy; IEEE 1588-2019
+///   9.3.4).
+pub fn leader_alarms(
+    engines: &[&Device],
+    r: &ClockRanking,
+    known: &[String],
+    dante: &[String],
+) -> Vec<LeaderAlarm> {
+    let mut out = Vec::new();
+    for (domain, leader) in &r.leaders {
+        let (domain, id) = (*domain, leader.identity.as_str());
+        let x = r
+            .ranked
+            .iter()
+            .find(|x| x.domain == domain && x.identity == id);
+        let engine = engines.iter().find(|p| {
+            running(p).is_some_and(|c| {
+                c.clock.domain == domain
+                    && c.clock.known & known::OWN_IDENTITY != 0
+                    && c.clock.own_identity == id
+            })
+        });
+        let is_known =
+            engine.is_some() || dante.iter().any(|d| d == id) || known.iter().any(|k| k == id);
+        let alarm = |kind, text| LeaderAlarm {
+            domain,
+            identity: id.to_string(),
+            kind,
+            text,
+            clock: x
+                .and_then(|x| x.engine.clone())
+                .unwrap_or_else(|| other_key(id)),
+        };
+        let Some(x) = x else {
+            // Its quality is not known: only whether it is known can be said.
+            if !is_known {
+                out.push(alarm("unknown", format!("unknown leader {id}")));
+            }
+            continue;
+        };
+        let [p1, cls, acc, ..] = x.tuple;
+        // A clock it beats on priority1 alone: of a better class, or of the same class and a
+        // better accuracy. The variance is left out: it is measured, and clocks alike differ in
+        // it a little.
+        let better = r.ranked.iter().find(|y| {
+            y.domain == domain
+                && y.identity != id
+                && y.tuple[0] > p1
+                && (y.tuple[1] < cls || (y.tuple[1] == cls && y.tuple[2] < acc))
+        });
+        let by_priority = p1 < 128 || better.is_some();
+        if !is_known {
+            let why = if by_priority {
+                format!("won by priority (priority1 {p1})")
+            } else {
+                format!(
+                    "won by quality (class {cls}, accuracy {}, priority1 {p1})",
+                    hex(acc, 2)
+                )
+            };
+            out.push(alarm("unknown", format!("unknown leader {id}: {why}")));
+            continue;
+        }
+        let pin = match engine {
+            Some(p) => clock_role(p.clock.as_ref()) != "auto",
+            None => p1 == 1 || p1 == 2,
+        };
+        if !by_priority || pin {
+            continue;
+        }
+        let name = if x.engine.is_none() { id } else { &x.name };
+        let why = match better {
+            Some(b) => format!(
+                "priority1 {p1} over {}, a better clock (class {})",
+                b.name, b.tuple[1]
+            ),
+            None => format!("priority1 {p1}, not a pin"),
+        };
+        out.push(alarm(
+            "priority",
+            format!("leader by priority {name}: {why}"),
+        ));
+    }
+    out
+}
+
+/// What a controller keeps between draws for the Clocks tab and the leader alarms: the clocks
+/// it trusts (F61, "Trust leaders"), when each leader alarm was first seen (`seen`, by
+/// [`LeaderAlarm::id`]), the time now and how long an alarm stands before it is raised (ms).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClockOptions {
+    pub known: Vec<String>,
+    pub seen: Vec<(String, u64)>,
+    pub now: u64,
+    pub settle_ms: u64,
+}
+
+/// The leader alarms raised: those that have stood `settle_ms` (a leading engine out of reach
+/// for a moment, whose followers still name it, is not called an unknown leader), each with
+/// when it was first seen; and `seen` as it is to be kept (one no longer raised forgotten)
+/// (page.mjs `settledAlarms`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Alarms {
+    pub raised: Vec<(LeaderAlarm, u64)>,
+    pub seen: Vec<(String, u64)>,
+}
+
+/// The leader alarms of `devices`' engines, settled by `o`, with the ranking they come from.
+pub fn alarms(devices: &[Device], o: &ClockOptions) -> (ClockRanking, Alarms) {
+    let list = engines(devices);
+    let r = clock_ranking(&list);
+    let dante: Vec<String> = found_devices(devices, &list)
+        .into_iter()
+        .filter(|f| f.dante && !f.clock.is_empty())
+        .map(|f| f.clock)
+        .collect();
+    let mut out = Alarms::default();
+    for a in leader_alarms(&list, &r, &o.known, &dante) {
+        let id = a.id();
+        let first = o.seen.iter().find(|s| s.0 == id).map_or(o.now, |s| s.1);
+        if !out.seen.iter().any(|s| s.0 == id) {
+            out.seen.push((id, first));
+        }
+        if o.now as i128 - first as i128 >= o.settle_ms as i128 {
+            out.raised.push((a, first));
+        }
+    }
+    (r, out)
+}
+
+/// A clock the page sees but cannot set (no engine's), as an item of the Clocks tab (page.mjs
+/// `otherClockItem`): named by its Dante device (`dante`, as Dante Controller names it) or
+/// "Other clock {identity}"; the Leader, or a Rival to it (each is here because an engine
+/// follows it); and its alarm, if one stands.
+pub fn other_clock_item(
+    o: &OtherClock,
+    dante: &str,
+    r: &ClockRanking,
+    alarm: Option<&LeaderAlarm>,
+) -> ClockItem {
+    let rival = r.leader(o.domain).filter(|_| !o.leads);
+    let rival_words = rival.map(|l| rival_warning(l, o.domain));
+    let warning: Vec<&str> = [alarm.map(|a| a.text.as_str()), rival_words.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    let mut rows = Vec::new();
+    if let Some(a) = alarm {
+        rows.push(row("Alarm", a.text.as_str()));
+    }
+    rows.push(row("Rank", o.rank.to_string()));
+    rows.push(row(
+        "Quality",
+        format!(
+            "class {}, accuracy {}, variance {} (priority1 {})",
+            o.class,
+            hex(o.accuracy.into(), 2),
+            hex(o.variance, 4),
+            o.priority1
+        ),
+    ));
+    rows.push(row("Set by", o.hint.as_str()));
+    if let Some(w) = &rival_words {
+        rows.push(row("Warning", w.as_str()));
+    }
+    ClockItem {
+        key: other_key(&o.identity),
+        name: if dante.is_empty() {
+            format!("Other clock {}", o.identity)
+        } else {
+            dante.to_string()
+        },
+        settable: false,
+        role: "auto",
+        summary: ClockSummary {
+            state: if rival.is_some() { "Rival" } else { "Leader" }.into(),
+            offset: NONE.into(),
+            rank: format!("{}/{}", o.rank, o.total),
+            warning: warning.join(" "),
+            alarm: alarm.is_some(),
+        },
+        rows,
+    }
+}
+
+/// The Clocks tab (page.mjs `buildView`'s clocks): each engine's clock by name, then each clock
+/// an engine follows that is no engine's; the leaders seen now, one per domain (what "Trust
+/// leaders" trusts); and the leader alarms' first-seen times to keep.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClocksTab {
+    pub items: Vec<ClockItem>,
+    pub leaders_now: Vec<String>,
+    pub seen: Vec<(String, u64)>,
+}
+
+/// The Clocks tab of `devices`, with what the controller keeps (`o`).
+pub fn clocks_tab(devices: &[Device], o: &ClockOptions) -> ClocksTab {
+    let (r, a) = alarms(devices, o);
+    let found = found_devices(devices, &engines(devices));
+    let mut items = clocks(devices);
+    for x in r.others() {
+        // The last Dante device found with this clock, named.
+        let dante = found
+            .iter()
+            .rev()
+            .find(|f| f.dante && f.clock == x.identity && !f.name.is_empty())
+            .map_or("", |f| f.name.as_str());
+        let alarm = a
+            .raised
+            .iter()
+            .map(|(a, _)| a)
+            .find(|a| a.domain == x.domain && a.identity == x.identity);
+        items.push(other_clock_item(&x, dante, &r, alarm));
+    }
+    ClocksTab {
+        items,
+        leaders_now: r.leaders.iter().map(|l| l.1.identity.clone()).collect(),
+        seen: a.seen,
+    }
 }
 
 /// The device page's clock (page.mjs `engineDetail`'s `clock`): whether a person may set it

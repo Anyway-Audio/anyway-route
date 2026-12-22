@@ -7,12 +7,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  leaderAlarms,
   observeAlerts,
   loadAlertBook,
   alertSections,
-  settledAlarms,
-  leaderAlerts,
   trustedLeaders,
   Reader,
   DEVICE,
@@ -22,14 +19,9 @@ import {
   TAI_UTC_S,
   ROUTE_MODEL,
   buildView,
-  clockRows,
-  clockHealthRows,
-  clockRanking,
-  clockRankRows,
   clockRole,
   CLOCK_ROLE,
   linkHealth,
-  alertList,
   eventList,
   EVENTS_SHOWN,
   memberMissing,
@@ -45,7 +37,6 @@ import {
   sourceText,
   counterRises,
   windowRises,
-  formatNs,
   nameProblem,
   parseAdaptation,
   playerStatus,
@@ -63,7 +54,6 @@ import {
   routable,
   shown,
   NONE,
-  clockSummary,
   streamAdaptation,
 } from "../page.mjs";
 
@@ -728,67 +718,6 @@ test("a value the engine does not know is shown as a dash", () => {
 
 // --- clocks
 
-test("each clock field the engine does not know says unknown", () => {
-  const rows = clockRows({
-    domain: 0,
-    role: 2,
-    locked: false,
-    known: 0,
-    leader: { identity: "", priority1: 0, clockClass: 0, accuracy: 0, variance: 0 },
-    own: { identity: "", priority1: 0, priority2: 0, clockClass: 0, accuracy: 0, variance: 0 },
-    offsetNs: 0,
-    jitterNs: 0,
-    steadiness: 0,
-    timestamping: 0,
-  });
-  const by = Object.fromEntries(rows.map((r) => [r.label, r.value]));
-  assert.equal(by.Clock, "following, not locked yet, domain 0");
-  for (const k of ["Follows", "Offset", "Jitter", "Steadiness", "Timestamping"]) assert.equal(by[k], "unknown", k);
-});
-
-test("a following clock says who it follows, its jitter and its timestamping", () => {
-  const rows = clockRows({
-    domain: 0,
-    role: 2,
-    locked: true,
-    known: KNOWN.leaderIdentity | KNOWN.leaderQuality | KNOWN.jitter | KNOWN.timestamping | KNOWN.offset | KNOWN.steadiness,
-    leader: { identity: "00-1D-C1-FF-FE-12-34-56", priority1: 128, clockClass: 6, accuracy: 0x21, variance: 0x4e5d },
-    own: { identity: "", priority1: 0, priority2: 0, clockClass: 0, accuracy: 0, variance: 0 },
-    offsetNs: -1500,
-    jitterNs: 830,
-    steadiness: 0x4e5d,
-    timestamping: 2,
-  });
-  const by = Object.fromEntries(rows.map((r) => [r.label, r.value]));
-  assert.equal(by.Clock, "following, locked, domain 0");
-  assert.equal(by.Follows, "00-1D-C1-FF-FE-12-34-56 (priority1 128, class 6, accuracy 0x21, variance 0x4E5D)");
-  assert.equal(by.Offset, "−1.5 µs");
-  assert.equal(by.Jitter, "830 ns");
-  assert.equal(by.Steadiness, "0x4E5D (offsetScaledLogVariance)");
-  assert.equal(by.Timestamping, "hardware");
-});
-
-test("leading and alone are said; an engine not reached says unknown everywhere", () => {
-  const base = {
-    domain: 3,
-    locked: true,
-    known: 0,
-    leader: { identity: "", priority1: 0, clockClass: 0, accuracy: 0, variance: 0 },
-    own: { identity: "", priority1: 0, priority2: 0, clockClass: 0, accuracy: 0, variance: 0 },
-    offsetNs: 0,
-    jitterNs: 0,
-    steadiness: 0,
-    timestamping: 0,
-  };
-  const lead = Object.fromEntries(clockRows({ ...base, role: 1 }).map((r) => [r.label, r.value]));
-  assert.equal(lead.Clock, "leading: it serves as a PTP master, domain 3");
-  assert.equal(lead.Follows, "nobody: it leads");
-  const alone = Object.fromEntries(clockRows({ ...base, role: 3 }).map((r) => [r.label, r.value]));
-  assert.equal(alone.Clock, "alone: free-running (no leader), domain 3");
-  const lost = clockRows({ ...base, role: 2 }, false);
-  assert.ok(lost.every((r) => r.value.startsWith("unknown")));
-});
-
 /** A clock property as GetClock reads it: `own` serving with these, or null; `leader` followed. */
 function clockOf({ id, own = null, settings = 250, leader = null, domain = 0 }) {
   const known =
@@ -820,23 +749,9 @@ test("clocks are ranked as the best master clock algorithm ranks them, pins firs
   const c = engine("ws://c/", "C", {
     clock: clockOf({ id: "02-00-00-FF-FE-00-00-05", own: [2, 248, 0xfe, 0xffff, 128], settings: CLOCK_ROLE.backup }),
   });
-  const r = clockRanking([a, b, c]);
-  // B (pinned primary) beats C (backup), both beat the Dante unit (249), which beats A (250),
-  // whatever the identities.
-  assert.deepEqual(
-    r.ranked.map((x) => x.name),
-    ["B", "C", "00-1D-C1-FF-FE-12-34-56", "A"],
-  );
-  assert.equal(r.total, 4);
-  assert.equal(r.byEngine.get("ws://a/"), 4);
-  assert.equal(r.others.length, 1);
-  assert.match(r.others[0].hint, /Preferred Leader in Dante Controller/);
+  // The ranking is the core's (view::clocks, twinned there); the view draws it.
   assert.equal(clockRole(b.clock), "primary");
   assert.equal(clockRole(a.clock), "auto");
-  const rows = Object.fromEntries(clockRankRows(b, r).map((x) => [x.label, x.value]));
-  assert.equal(rows.Role, "pinned primary");
-  assert.equal(rows.Rank, "1 of 4 clocks seen in domain 0");
-  assert.equal(rows.Quality, "class 248, accuracy 0xFE, variance 0xFFFF (priority1 1, priority2 128)");
   // In the view: the engines' clocks, then the other clock, with how to set it by hand.
   const v = buildView([a, b, c]);
   assert.deepEqual(
@@ -844,7 +759,14 @@ test("clocks are ranked as the best master clock algorithm ranks them, pins firs
     ["A", "B", "C", "Other clock 00-1D-C1-FF-FE-12-34-56"],
   );
   assert.equal(v.clocks[3].settable, false);
+  assert.match(v.clocks[3].rows.find((x) => x.label === "Set by").value, /Preferred Leader in Dante Controller/);
   assert.equal(v.clocks[1].role, "primary");
+  const rows = Object.fromEntries(v.clocks[1].rows.map((x) => [x.label, x.value]));
+  assert.equal(rows.Rank, "1 of 4 clocks seen in domain 0");
+  assert.deepEqual(
+    v.clocks.map((x) => x.summary.rank),
+    ["4/4", "1/4", "2/4", "3/4"],
+  );
 });
 
 test("the Leader is the grandmaster the engines follow; a clock that serves beside it is a Rival", () => {
@@ -855,40 +777,19 @@ test("the Leader is the grandmaster the engines follow; a clock that serves besi
     clock: clockOf({ id: "02-00-00-FF-FE-00-00-02", own: [250, 248, 0xfe, 0x5fae, 128], leader: DANTE }),
   });
   const pi1 = engine("ws://pi1/", "Pi A", { clock: clockOf({ id: "02-00-00-FF-FE-00-00-03", leader: DANTE }) });
-  const r = clockRanking([laptop, pi2, pi1]);
-  assert.deepEqual(r.leaders.get(0), { identity: DANTE.identity, name: DANTE.identity, rank: 1, followers: ["Pi B", "Pi A"] });
-  const lap = clockSummary(laptop, r);
-  assert.equal(lap.state, "Rival");
-  assert.equal(lap.rank, "3/3");
-  assert.match(lap.warning, /^A second master in domain 0: Pi B, Pi A follow 00-1D-C1-FF-FE-12-34-56 \(rank 1\), the grandmaster/);
-  assert.match(lap.warning, /UDP 319 and 320/);
-  assert.equal(clockSummary(pi2, r).state, "Follower");
-  assert.equal(clockSummary(pi2, r).rank, "2/3");
-  // A clock that only follows has no dataset to rank.
-  assert.deepEqual(clockSummary(pi1, r), { state: "Follower", offset: NONE, rank: NONE, warning: "" });
+  // The rule is the core's (view::clocks, twinned there); the view draws what it says.
+  const v = buildView([laptop, pi2, pi1], { knownLeaders: new Set([DANTE.identity]) });
+  const of = (key) => v.clocks.find((c) => c.key === key).summary;
+  assert.equal(of("ws://laptop/").state, "Rival");
+  // buildView names the followers in the engines' order: by name.
+  assert.match(of("ws://laptop/").warning, /^A second master in domain 0: Pi A, Pi B follow 00-1D-C1-FF-FE-12-34-56 \(rank 1\), the grandmaster/);
+  assert.deepEqual(of("ws://pi1/"), { state: "Follower", offset: NONE, rank: NONE, warning: "", alarm: false });
   // The Dante unit, which the engines follow, is the Leader, at rank 1 of 3 (trusted here: not
   // found by DNS-SD, it would be an unknown leader).
-  const v = buildView([laptop, pi2, pi1], { knownLeaders: new Set([DANTE.identity]) });
   const dante = v.clocks.find((c) => c.key === `clock:${DANTE.identity}`);
-  assert.deepEqual(dante.summary, { state: "Leader", offset: NONE, rank: "1/3", warning: "" });
-  // In the laptop's view too.
-  assert.ok(clockRankRows(laptop, r).some((x) => x.label === "Warning" && /second master/.test(x.value)));
-  // Once the laptop hears the network it follows the Dante unit, and is no rival.
-  const heard = engine("ws://laptop/", "Laptop", { clock: clockOf({ id: "02-00-00-FF-FE-00-00-01", own: COMPUTER, leader: DANTE }) });
-  const r2 = clockRanking([heard, pi2, pi1]);
-  assert.equal(clockSummary(heard, r2).state, "Follower");
-  // An engine that serves and that the others follow is the Leader, at rank 1.
-  const lead = engine("ws://pi2/", "Pi B", { clock: clockOf({ id: "02-00-00-FF-FE-00-00-02", own: [128, 248, 0xfe, 0xffff, 128] }) });
-  const follow = (leader) => engine("ws://pi1/", "Pi A", { clock: clockOf({ id: "02-00-00-FF-FE-00-00-03", leader }) });
-  const r3 = clockRanking([lead, follow({ identity: "02-00-00-FF-FE-00-00-02", priority1: 128, clockClass: 248, accuracy: 0xfe, variance: 0xffff })]);
-  assert.deepEqual(clockSummary(lead, r3), { state: "Leader", offset: NONE, rank: "1/1", warning: "" });
-  // Two that serve and none followed: the better ranked leads, the other is a Rival.
-  const r4 = clockRanking([laptop, lead]);
-  assert.equal(clockSummary(lead, r4).state, "Leader");
-  assert.equal(clockSummary(laptop, r4).state, "Rival");
-  // A clock whose own identity is not known is not said to be a rival.
-  const unknown = { ...laptop, clock: { ...laptop.clock, known: laptop.clock.known & ~KNOWN.ownIdentity } };
-  assert.equal(clockSummary(unknown, r).state, "Leader");
+  assert.deepEqual(dante.summary, { state: "Leader", offset: NONE, rank: "1/3", warning: "", alarm: false });
+  // In the laptop's rows too.
+  assert.ok(v.clocks.find((c) => c.key === "ws://laptop/").rows.some((x) => x.label === "Warning" && /second master/.test(x.value)));
 });
 
 test("a clock's row has no details of its own: its name opens its view, which has them all", () => {
@@ -906,60 +807,6 @@ test("a clock's row has no details of its own: its name opens its view, which ha
     assert.ok(overview.length >= 5, overview.join("; "));
     for (const row of overview) assert.ok(detail.includes(row), `${p.key} ${row} is in its view`);
   }
-});
-
-test("among clocks alike the true quality decides, then the identity", () => {
-  const better = engine("ws://a/", "A", { clock: clockOf({ id: "02-00-00-FF-FE-00-00-09", own: [250, 248, 0xfe, 0x4000, 128] }) });
-  const worse = engine("ws://b/", "B", { clock: clockOf({ id: "02-00-00-FF-FE-00-00-01", own: COMPUTER }) });
-  assert.deepEqual(
-    clockRanking([worse, better]).ranked.map((x) => x.name),
-    ["A", "B"],
-  );
-  // An appliance at 128 that is no engine leads every automatic engine.
-  const appliance = { identity: "D8-3A-DD-FF-FE-00-00-01", priority1: 128, clockClass: 248, accuracy: 0xfe, variance: 0xffff };
-  const following = engine("ws://c/", "C", { clock: clockOf({ id: "02-00-00-FF-FE-00-00-03", own: COMPUTER, leader: appliance }) });
-  const r = clockRanking([following]);
-  assert.equal(r.ranked[0].identity, appliance.identity);
-  assert.match(r.others[0].hint, /PTP_PRIORITY1 in its site.env/);
-});
-
-test("a role kept but not yet in force, two primaries and a hand-set pin are said", () => {
-  // Kept as primary, still announcing 250 (its clock starts in the role next time).
-  const a = engine("ws://a/", "A", { clock: clockOf({ id: "02-00-00-FF-FE-00-00-01", own: COMPUTER, settings: 1 }) });
-  const b = engine("ws://b/", "B", {
-    clock: clockOf({ id: "02-00-00-FF-FE-00-00-02", own: [1, 248, 0xfe, 0xffff, 128], settings: 1 }),
-  });
-  const r = clockRanking([a, b]);
-  const rows = clockRankRows(a, r);
-  const role = rows.find((x) => x.label === "Role").value;
-  assert.match(role, /^pinned primary; its clock still announces priority1 250: the role is taken once its clock has locked/);
-  const warnings = rows.filter((x) => x.label === "Warning").map((x) => x.value);
-  assert.equal(warnings.length, 2);
-  assert.match(warnings[0], /A and B are both pinned primary/);
-  // Both serve, and B ranks first: A is a second master.
-  assert.match(warnings[1], /^A second master in domain 0: B leads \(rank 1\)/);
-  // A Dante unit set as Preferred Leader by hand, announcing 1 (UNVERIFIED value), beside a pin.
-  const dante = { ...DANTE, priority1: 1 };
-  const c = engine("ws://c/", "C", {
-    clock: clockOf({ id: "02-00-00-FF-FE-00-00-03", own: [2, 248, 0xfe, 0xffff, 128], settings: 2, leader: dante }),
-  });
-  const w = clockRankRows(c, clockRanking([c])).filter((x) => x.label === "Warning");
-  assert.equal(w.length, 1);
-  assert.match(w[0].value, /announces priority1 1, as a pinned clock does/);
-  // An engine that only follows has no rank of its own.
-  const follower = engine("ws://d/", "D", { clock: clockOf({ id: "02-00-00-FF-FE-00-00-04", leader: DANTE }) });
-  const fr = Object.fromEntries(clockRankRows(follower, clockRanking([follower])).map((x) => [x.label, x.value]));
-  assert.match(fr.Rank, /^unknown/);
-  assert.equal(fr.Quality, "unknown");
-});
-
-test("nanoseconds are said in a fitting unit", () => {
-  assert.equal(formatNs(0), "0 ns");
-  assert.equal(formatNs(999), "999 ns");
-  assert.equal(formatNs(1500), "1.5 µs");
-  assert.equal(formatNs(2_500_000, true), "+2.5 ms");
-  assert.equal(formatNs(-3_000_000_000, true), "−3.00 s");
-  assert.equal(formatNs(undefined), "unknown");
 });
 
 // --- routing, one channel at a time
@@ -1280,26 +1127,6 @@ test("a name holding markup is kept as text, and the page writes no markup from 
   assert.doesNotMatch(source, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|createContextualFragment/);
 });
 
-test("a clock in one row: its state in a word, its offset, its rank in its domain", () => {
-  const ranking = {
-    ranked: [{ domain: 0, name: "Best", identity: "02-00-00-FF-FE-00-00-0B", rank: 1 }],
-    byEngine: new Map([["ws://a/", 2]]),
-    totals: new Map([[0, 3]]),
-    total: 3,
-    warnings: new Map([["ws://a/", ["two pins"]]]),
-  };
-  const clock = { role: 2, locked: true, domain: 0, known: KNOWN.offset, offsetNs: 412 };
-  const p = { key: "ws://a/", reachable: true, clock };
-  assert.deepEqual(clockSummary(p, ranking), { state: "Follower", offset: "+412 ns", rank: "2/3", warning: "two pins" });
-  assert.equal(clockSummary({ ...p, clock: { ...clock, locked: false } }, ranking).state, "Locking");
-  // A leader's offset is no measure of anything: a dash.
-  assert.deepEqual(clockSummary({ ...p, clock: { ...clock, role: 1 } }, ranking).offset, NONE);
-  assert.equal(clockSummary({ ...p, clock: { ...clock, role: 3 } }, ranking).state, "Free-run");
-  assert.deepEqual(clockSummary({ ...p, reachable: false }, ranking), { state: NONE, offset: NONE, rank: NONE, warning: "" });
-  assert.equal(clockSummary({ ...p, key: "ws://b/", clock: { ...clock, known: 0 } }, ranking).offset, NONE);
-  assert.equal(clockSummary({ ...p, key: "ws://b/" }, ranking).rank, NONE);
-});
-
 test("subscriptions that play on no output are counted on their engine, and removed only when asked", () => {
   const p = engine("ws://a/", "A", {
     endpoints: [sub(2, "Old"), sub(5, "Stray", []), sub(6, "Stray 2", []), sub(7, "Zone 2", [toOutput(1, 3)])],
@@ -1438,20 +1265,6 @@ test("a device found and the device's facts are read, the device ID as 32 hex di
   assert.equal(d.historySize, 32);
 });
 
-test("the clock's health adds the path delay, the jitter's range and the leader's changes", () => {
-  const by = Object.fromEntries(
-    clockHealthRows({ known: 1 | 4, pathDelayNs: 31_000, jitterMinNs: 400, jitterMaxNs: 900, leaderChanges: 2 }).map((r) => [
-      r.label,
-      r.value,
-    ]),
-  );
-  assert.equal(by["Path delay"], "31.0 µs");
-  assert.equal(by["Jitter, last minute"], "400 ns to 900 ns");
-  assert.equal(by["Leader changes"], "2");
-  assert.ok(clockHealthRows(null).every((r) => r.value === "unknown"));
-  assert.ok(clockHealthRows({ known: 0 }, false).every((r) => r.value === "unknown"));
-});
-
 test("each enabled link is graded OK, WARN or FAIL in words", () => {
   const peer = {
     key: "ws://192.0.2.1:8080/",
@@ -1481,7 +1294,7 @@ test("each enabled link is graded OK, WARN or FAIL in words", () => {
   assert.deepEqual(v.receives[0].links.map((l) => l.words), ["OK", "FAIL"]);
 });
 
-test("alerts are listed fail first and events newest first across the engines", () => {
+test("events are listed newest first across the engines; the alerts are the core's", () => {
   const a = {
     key: "a",
     reachable: true,
@@ -1503,9 +1316,10 @@ test("alerts are listed fail first and events newest first across the engines", 
     alerts: [{ seq: 1, kind: 1, level: 2, id: 0, since: 2000, text: "the PTP clock is not locked" }],
     events: [{ seq: 1, time: 3000, source: "engine", text: "engine started" }],
   };
-  const alerts = alertList([a, b]);
+  // The alerts' order and words are the core's (view::alerts, twinned there); the view lists them.
+  const listed = (peers) => buildView(peers.map((p) => ({ ...p, isAnyway: true }))).alerts;
   assert.deepEqual(
-    alerts.map((x) => [x.engine, x.level, x.about]),
+    listed([a, b]).map((x) => [x.engine, x.level, x.about]),
     [
       ["Beta", "fail", "clock"],
       ["Alpha", "fail", "Stage"],
@@ -1522,42 +1336,12 @@ test("alerts are listed fail first and events newest first across the engines", 
     ],
   );
   assert.equal(eventList([a, b], 1).length, 1);
-  assert.deepEqual(alertList([{ ...a, reachable: false }]), []);
+  assert.deepEqual(listed([{ ...a, reachable: false }]), []);
 });
 
-test("an engine's alerts about its patch file say so, not the clock", () => {
-  const engine = (kind, level) => ({
-    key: `k${kind}`,
-    reachable: true,
-    identity: { name: "Alpha" },
-    alerts: [{ seq: 1, kind, level, id: 0, since: 1000, text: "about the patch file" }],
-  });
-  const alerts = alertList([engine(7, 1), engine(8, 2), engine(9, 1), engine(10, 0), engine(11, 1), engine(1, 2)]);
-  assert.deepEqual(
-    alerts.map((x) => [x.level, x.about]),
-    [
-      ["fail", "patch file"],
-      ["fail", "clock"],
-      ["warn", "patch file"],
-      ["warn", "patch file"],
-      ["warn", "patch file"],
-      ["info", "patch file"],
-    ],
-  );
+test("a refusal for a pinned patch says so", () => {
+  // The patch file alerts' words are the core's (view::alerts, twinned there).
   assert.equal(refusalText("the device answered Locked"), "the engine's patch is pinned, or another controller has locked it");
-});
-
-test("an engine's alerts that a list of the network is full say it is about the network", () => {
-  const engine = (kind) => ({
-    key: `k${kind}`,
-    reachable: true,
-    identity: { name: "Alpha" },
-    alerts: [{ seq: 1, kind, level: 1, id: 0, since: 1000, text: "more than it lists" }],
-  });
-  assert.deepEqual(
-    alertList([engine(12), engine(13), engine(14)]).map((x) => x.about),
-    ["network", "network", "network"],
-  );
 });
 
 test("a device's missing members are said, not taken for an empty list", () => {
@@ -1608,39 +1392,6 @@ test("a device with AnywayDevice and no AnywayEngine plays and sends; the engine
   assert.equal(v.eventsNote, "—");
 });
 
-test("each PTP domain is ranked on its own, and pins in two domains are not a collision", () => {
-  const pin = (key, name, id, domain, leader = null) =>
-    engine(key, name, {
-      clock: clockOf({ id, own: [1, 248, 0xfe, 0xffff, 128], settings: CLOCK_ROLE.primary, domain, leader }),
-    });
-  const a = pin("ws://a/", "A", "02-00-00-FF-FE-00-00-01", 0);
-  const b = pin("ws://b/", "B", "02-00-00-FF-FE-00-00-02", 110);
-  const c = engine("ws://c/", "C", { clock: clockOf({ id: "02-00-00-FF-FE-00-00-03", own: COMPUTER, domain: 110 }) });
-  // A hand-set clock at priority1 1 that an engine of domain 110 follows: domain 0's pin is not warned.
-  const d = engine("ws://d/", "D", {
-    clock: clockOf({ id: "02-00-00-FF-FE-00-00-04", leader: { ...DANTE, priority1: 1 }, domain: 110 }),
-  });
-  const r = clockRanking([a, b, c, d]);
-  assert.equal(r.byEngine.get("ws://a/"), 1);
-  assert.equal(r.byEngine.get("ws://b/"), 1);
-  assert.equal(r.byEngine.get("ws://c/"), 3);
-  assert.deepEqual([...r.totals], [[0, 1], [110, 3]]);
-  const rows = (p) => clockRankRows(p, r);
-  assert.equal(rows(a).find((x) => x.label === "Rank").value, "1 of 1 clocks seen in domain 0");
-  assert.equal(rows(c).find((x) => x.label === "Rank").value, "3 of 3 clocks seen in domain 110");
-  assert.equal(rows(a).filter((x) => x.label === "Warning").length, 0, "one primary per domain");
-  const bw = rows(b).filter((x) => x.label === "Warning").map((x) => x.value);
-  assert.equal(bw.length, 2);
-  assert.match(bw[0], /announces priority1 1, as a pinned clock does/);
-  // B serves while D follows the hand-set clock: B is a second master in domain 110.
-  assert.match(bw[1], /^A second master in domain 110: D follows 00-1D-C1-FF-FE-12-34-56 \(rank 2\)/);
-  // Two primaries in one domain are.
-  const e = pin("ws://e/", "E", "02-00-00-FF-FE-00-00-05", 110);
-  const r2 = clockRanking([a, b, e]);
-  assert.match(clockRankRows(e, r2).find((x) => x.label === "Warning").value, /B and E are both pinned primary in domain 110/);
-  assert.equal(clockRankRows(a, r2).filter((x) => x.label === "Warning").length, 0);
-});
-
 // ER 1009 5.2, 5.14, 6.4 (F57): a leader that is not an engine, a Dante device found, or a clock
 // trusted on this page is an "unknown leader" (fail), saying why it won; a known leader that
 // wins on priority1 under 128 without being a pin is a "leader by priority" (fail).
@@ -1651,13 +1402,11 @@ const followers = (leader) => [
 ];
 
 test("an unknown leader at priority1 under 128 is a fail saying it won by priority", () => {
+  // The alarms are the core's (view::clocks, twinned there); the view lists and draws them.
   const engines = followers(STRANGER);
-  const alarms = leaderAlarms(engines, clockRanking(engines));
-  assert.equal(alarms.length, 1);
-  assert.equal(alarms[0].kind, "unknown");
-  assert.equal(alarms[0].text, "unknown leader 02-00-00-FF-FE-AA-BB-CC: won by priority (priority1 0)");
   const v = buildView(engines, { now: 5_000 });
   const a = v.alerts.find((x) => x.text.startsWith("unknown leader"));
+  assert.equal(a.text, "unknown leader 02-00-00-FF-FE-AA-BB-CC: won by priority (priority1 0)");
   assert.equal(a.level, "fail");
   assert.equal(a.engine, "Clocks");
   assert.equal(a.about, "domain 0");
@@ -1668,35 +1417,13 @@ test("an unknown leader at priority1 under 128 is a fail saying it won by priori
   assert.ok(item.rows.some((r) => r.label === "Alarm" && /won by priority/.test(r.value)));
 });
 
-test("an unknown leader that wins on quality says so", () => {
-  const gnss = { ...STRANGER, priority1: 128, clockClass: 6, accuracy: 0x21, variance: 0x4e5d };
-  const engines = followers(gnss);
-  const [a] = leaderAlarms(engines, clockRanking(engines));
-  assert.equal(a.text, "unknown leader 02-00-00-FF-FE-AA-BB-CC: won by quality (class 6, accuracy 0x21, priority1 128)");
-});
-
 test("a trusted leader is known; at priority1 under 128 and no pin it leads by priority", () => {
   const engines = followers(STRANGER);
+  const clocksAlerts = (peers, known) => buildView(peers, { knownLeaders: known }).alerts.filter((a) => a.engine === "Clocks").map((a) => a.text);
   const known = new Set([STRANGER.identity]);
-  const [a, more] = leaderAlarms(engines, clockRanking(engines), { known });
-  assert.equal(more, undefined);
-  assert.equal(a.kind, "priority");
-  assert.equal(a.text, "leader by priority 02-00-00-FF-FE-AA-BB-CC: priority1 0, not a pin");
+  assert.deepEqual(clocksAlerts(engines, known), ["leader by priority 02-00-00-FF-FE-AA-BB-CC: priority1 0, not a pin"]);
   // Hand-set as a pin (priority1 1 or 2): no alarm.
-  const pinned = followers({ ...STRANGER, priority1: 1 });
-  assert.deepEqual(leaderAlarms(pinned, clockRanking(pinned), { known }), []);
-  // But a stranger announcing a pin's priority1 is still unknown, and won by priority.
-  const [u] = leaderAlarms(pinned, clockRanking(pinned));
-  assert.equal(u.text, "unknown leader 02-00-00-FF-FE-AA-BB-CC: won by priority (priority1 1)");
-});
-
-test("a known leader that wins on priority1 over a better clock leads by priority", () => {
-  const leader = { ...STRANGER, priority1: 128, clockClass: 248 };
-  const engines = [
-    engine("ws://a/", "A", { clock: clockOf({ id: "02-00-00-FF-FE-00-00-01", own: [250, 6, 0x21, 0x4e5d, 128], leader }) }),
-  ];
-  const [a] = leaderAlarms(engines, clockRanking(engines), { known: new Set([leader.identity]) });
-  assert.equal(a.text, "leader by priority 02-00-00-FF-FE-AA-BB-CC: priority1 128 over A, a better clock (class 6)");
+  assert.deepEqual(clocksAlerts(followers({ ...STRANGER, priority1: 1 }), known), []);
 });
 
 test("an engine or a Dante device found that leads raises no alarm", () => {
@@ -1706,16 +1433,18 @@ test("an engine or a Dante device found that leads raises no alarm", () => {
   const f = engine("ws://f/", "F", {
     clock: clockOf({ id: "02-00-00-FF-FE-00-00-03", leader: { identity: "02-00-00-FF-FE-00-00-09", priority1: 1, clockClass: 248, accuracy: 0xfe, variance: 0xffff } }),
   });
-  assert.deepEqual(leaderAlarms([pin, f], clockRanking([pin, f])), []);
+  assert.equal(buildView([pin, f]).alerts.filter((a) => a.engine === "Clocks").length, 0);
   const dante = followers(DANTE);
   dante[0].devicesFound = [{ name: "Stagebox", wsUrl: "", address: "192.0.2.40", aid: "001dc1fffe1234560000000000000000", caps: 1 << 16 }];
-  assert.deepEqual(leaderAlarms(dante, clockRanking(dante), { dante: new Set([DANTE.identity]) }), []);
-  assert.equal(buildView(dante).alerts.filter((a) => a.engine === "Clocks").length, 0);
+  const v = buildView(dante);
+  assert.equal(v.alerts.filter((a) => a.engine === "Clocks").length, 0);
+  // Its clock is named by the Dante device found.
+  assert.equal(v.clocks.find((c) => c.key === `clock:${DANTE.identity}`).name, "Stagebox");
 });
 
 test("trusting the leaders seen now lists each domain's leader, and reads back what was kept", () => {
   const engines = followers(STRANGER);
-  assert.deepEqual(trustedLeaders.now(clockRanking(engines)), [STRANGER.identity]);
+  assert.deepEqual(buildView(engines).leadersNow, [STRANGER.identity]);
   assert.deepEqual([...trustedLeaders.read(JSON.stringify(["02-00-00-FF-FE-AA-BB-CC", 7, "bad"]))], ["02-00-00-FF-FE-AA-BB-CC"]);
   assert.deepEqual([...trustedLeaders.read("not json")], []);
 });
@@ -1729,16 +1458,18 @@ test("a leader alarm is listed once it has stood its settling time, with a stead
   assert.equal(a.id, "clocks#unknown-0-02-00-00-FF-FE-AA-BB-CC#0");
   assert.equal(a.since, 1_000);
   assert.equal(at(20_000)[0].since, 1_000, "since holds across draws");
-  // Gone (the leader trusted, say): forgotten, so a new one settles again.
-  assert.deepEqual(settledAlarms([], 21_000, seen, 10_000), []);
+  assert.deepEqual([...seen], [[a.id, 1_000]], "the page keeps when it was first seen");
+  // Gone (no engine follows it now): forgotten, so a new one settles again.
+  buildView([], { now: 21_000, alarmsSeen: seen, settleMs: 10_000 });
   assert.equal(seen.size, 0);
+  // It opens its clock's view.
+  assert.deepEqual(a.opens, { type: "value", of: { type: "clock", device: `clock:${STRANGER.identity}` } });
   // In the alert book: acknowledged in this browser, resolved once it goes.
   const book = loadAlertBook(null);
   observeAlerts(book, [a], new Set(["clocks"]), 20_000);
   assert.equal(alertSections(book, [a]).standing.length, 1);
   observeAlerts(book, [], new Set(["clocks"]), 30_000);
   assert.equal(book.resolved[0].id, a.id);
-  assert.deepEqual(leaderAlerts([]), []);
 });
 
 test("a blank name reads (no name) everywhere, never a dash or a number", () => {

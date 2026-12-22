@@ -11,7 +11,7 @@ import {
   NONE,
   NO_AID,
   ROUTE_MODEL,
-  alertList,
+  buildView,
   readCutoffs,
   CUTOFFS_KEPT,
   subLabelPlan,
@@ -188,11 +188,13 @@ test("a rename is shown once the endpoints carry the new label", () => {
 // --- alerts: acknowledged, resolved, cleared
 
 const alerting = (alerts, more = {}) => engine({ alerts, ...more });
+/** The alerts the page lists: the core's (RouteView.alerts, through buildView). */
+const listed = (peers) => buildView(peers).alerts;
 const alert = (seq, text, level = 1, since = 1000) => ({ seq, kind: 3, level, id: 2, since, text });
 
 test("clear acknowledges the alerts that stand: they are kept, not dropped", () => {
   const book = loadAlertBook(null);
-  const now = alertList([alerting([alert(1, "silence: no packets", 2), alert(2, "resyncing")])]);
+  const now = listed([alerting([alert(1, "silence: no packets", 2), alert(2, "resyncing")])]);
   observeAlerts(book, now, new Set([AID]), 5000);
   let s = alertSections(book, now);
   assert.equal(s.standing.length, 2);
@@ -204,22 +206,22 @@ test("clear acknowledges the alerts that stand: they are kept, not dropped", () 
 
 test("an acknowledged alert comes back when its text changes or it is raised again", () => {
   const book = loadAlertBook(null);
-  let now = alertList([alerting([alert(1, "PTP leader changed: from A to B")])]);
+  let now = listed([alerting([alert(1, "PTP leader changed: from A to B")])]);
   observeAlerts(book, now, new Set([AID]), 1);
   clearAlerts(book, now);
-  now = alertList([alerting([alert(1, "PTP leader changed: from B to C")])]);
+  now = listed([alerting([alert(1, "PTP leader changed: from B to C")])]);
   observeAlerts(book, now, new Set([AID]), 2);
   assert.equal(alertSections(book, now).standing.length, 1, "the condition changed");
   clearAlerts(book, now);
-  now = alertList([alerting([alert(2, "PTP leader changed: from B to C", 1, 9000)])]);
+  now = listed([alerting([alert(2, "PTP leader changed: from B to C", 1, 9000)])]);
   observeAlerts(book, now, new Set([AID]), 3);
   assert.equal(alertSections(book, now).standing.length, 1, "raised again: a new alert");
 });
 
 test("an alert that goes is kept as resolved until cleared", () => {
   const book = loadAlertBook(null);
-  observeAlerts(book, alertList([alerting([alert(1, "silence: no packets", 2)])]), new Set([AID]), 1000);
-  const none = alertList([alerting([])]);
+  observeAlerts(book, listed([alerting([alert(1, "silence: no packets", 2)])]), new Set([AID]), 1000);
+  const none = listed([alerting([])]);
   observeAlerts(book, none, new Set([AID]), 2000);
   let s = alertSections(book, none);
   assert.equal(s.resolved.length, 1);
@@ -232,28 +234,20 @@ test("an alert that goes is kept as resolved until cleared", () => {
 
 test("an engine the page cannot read now resolves none of its alerts", () => {
   const book = loadAlertBook(null);
-  observeAlerts(book, alertList([alerting([alert(1, "x")])]), new Set([AID]), 1);
+  observeAlerts(book, listed([alerting([alert(1, "x")])]), new Set([AID]), 1);
   observeAlerts(book, [], new Set(), 2);
   assert.equal(alertSections(book, []).resolved.length, 0);
 });
 
 test("the book is kept as text and read back; a broken one starts empty", () => {
   const book = loadAlertBook(null);
-  const now = alertList([alerting([alert(1, "a")])]);
+  const now = listed([alerting([alert(1, "a")])]);
   observeAlerts(book, now, new Set([AID]), 1);
   clearAlerts(book, now);
   const again = loadAlertBook(saveAlertBook(book));
   assert.equal(alertSections(again, now).acknowledged.length, 1);
   assert.equal(alertSections(loadAlertBook("{broken"), now).standing.length, 1);
   assert.equal(alertSections(loadAlertBook('{"acked":5}'), now).standing.length, 1);
-});
-
-test("an alert is known by the engine's device ID, so another address of it agrees", () => {
-  const [a] = alertList([alerting([alert(4, "x")])]);
-  const [b] = alertList([alerting([alert(4, "x")], { key: "ws://192.0.2.10:65002/" })]);
-  assert.equal(a.id, b.id);
-  const [c] = alertList([alerting([alert(4, "x")], { deviceInfo: null })]);
-  assert.notEqual(c.id, a.id);
 });
 
 // --- events: clear is a cutoff
@@ -302,7 +296,7 @@ test("a kept book with a malformed ended alert drops it; standing alerts are not
   const good = { id: "a#1#1", engineId: "a", engine: "Desk", about: "clock", level: "warn", text: "x", since: 1, ended: 2 };
   const book = loadAlertBook(JSON.stringify({ acked: {}, resolved: [good, { ...good, level: 5 }, { id: "b", text: "y" }] }));
   assert.equal(book.resolved.length, 1);
-  observeAlerts(book, alertList([engine({ alerts: [alert(1, "z")] })]), new Set([AID]), 1);
+  observeAlerts(book, listed([engine({ alerts: [alert(1, "z")] })]), new Set([AID]), 1);
   assert.ok(!("standing" in JSON.parse(saveAlertBook(book))));
 });
 
@@ -443,7 +437,7 @@ test("alerts acknowledged on the engine are every browser's; an engine without t
   ];
   const kept = engine({ alerts, acknowledgedAlerts: [{ seq: 1, text: "silence" }] });
   assert.equal(engineKeepsAlerts(kept), true);
-  const list = alertList([kept]);
+  const list = listed([kept]);
   const book = loadAlertBook("");
   let s = alertSections(book, list);
   assert.deepEqual(s.acknowledged.map((a) => a.seq), [1]);
@@ -454,12 +448,12 @@ test("alerts acknowledged on the engine are every browser's; an engine without t
   assert.equal(book.acked.size, 0);
   // Another text than the one acknowledged: standing again.
   const changed = engine({ alerts: [{ ...alerts[0], text: "silence for 10 s" }], acknowledgedAlerts: [{ seq: 1, text: "silence" }] });
-  s = alertSections(book, alertList([changed]));
+  s = alertSections(book, listed([changed]));
   assert.equal(s.standing.length, 1);
   // An engine that answers BadMethod (version 1): the book, as before.
   const old = engine({ alerts, acknowledgedAlerts: null, unsupported: ["acknowledgedAlerts", "eventsCleared"] });
   assert.equal(engineKeepsAlerts(old), false);
-  const oldList = alertList([old]);
+  const oldList = listed([old]);
   assert.deepEqual(clearAlerts(book, oldList), []);
   assert.equal(alertSections(book, oldList).acknowledged.length, 2);
 });

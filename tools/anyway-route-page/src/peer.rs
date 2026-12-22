@@ -118,7 +118,7 @@ pub(crate) fn seq<T>(v: &Value, read: Read<T>) -> Result<Vec<T>, Error> {
 }
 
 /// `[a, b]`, as serde reads a pair.
-fn pair<A, B>(v: &Value, a: Read<A>, b: Read<B>) -> Result<(A, B), Error> {
+pub(crate) fn pair<A, B>(v: &Value, a: Read<A>, b: Read<B>) -> Result<(A, B), Error> {
     const PAIR: &str = "a tuple of size 2";
     let Value::Array(x) = v else {
         return Err(wrong(v, PAIR));

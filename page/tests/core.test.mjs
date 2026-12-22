@@ -58,7 +58,7 @@ test("the core lists the alerts and opens a device page from the page's snapshot
     operational: "NormalOperation",
   };
   const v = new glue.RouteView(JSON.stringify([peerSnapshot(p)]), "{}");
-  const [a] = JSON.parse(v.alerts());
+  const [a] = JSON.parse(v.alerts("{}"));
   assert.equal(a.acked, true);
   assert.equal(a.id, "0123456789abcdef0123456789abcdef#5#1000");
   const d = JSON.parse(v.devicePage(p.key));
@@ -70,7 +70,7 @@ test("the core lists the alerts and opens a device page from the page's snapshot
   assert.equal(v.devicePage("ws://elsewhere/"), "null");
   // An engine that does not keep its alerts: the book's, never acked by the engine.
   const old = new glue.RouteView(JSON.stringify([peerSnapshot({ ...p, unsupported: ["acknowledgedAlerts"] })]), "{}");
-  assert.equal(JSON.parse(old.alerts())[0].engineKeeps, false);
+  assert.equal(JSON.parse(old.alerts("{}"))[0].engineKeeps, false);
   v.free();
   old.free();
 });
@@ -112,13 +112,13 @@ test("the core gives the device page's clock and history and the Clocks tab from
   assert.equal(rows["Path delay"], "31.0 µs");
   assert.equal(rows["Path delay, last 1 s"], "12.0 µs to 12.0 µs");
   assert.deepEqual(d.history, [{ seq: 4, time: 9000, about: "engine", text: "engine started", who: "the device" }]);
-  const [c] = JSON.parse(v.clocks());
+  const [c] = JSON.parse(v.clocks("{}")).items;
   assert.deepEqual([c.key, c.name, c.settable, c.role], [p.key, "Stagebox A", true, "backup"]);
-  assert.deepEqual(c.summary, { state: "Leader", offset: "—", rank: "1/1", warning: "" });
+  assert.deepEqual(c.summary, { state: "Leader", offset: "—", rank: "1/1", warning: "", alarm: false });
   assert.equal(c.rows.find((r) => r.label === "Role").value, "pinned backup");
   // A member it does not have, from the Peer's Set: not reported.
   const old = new glue.RouteView(JSON.stringify([peerSnapshot({ ...p, unsupported: new Set(["clock"]) })]), "{}");
-  assert.equal(JSON.parse(old.clocks())[0].rows[0].value, "unknown (not reported by this device)");
+  assert.equal(JSON.parse(old.clocks("{}")).items[0].rows[0].value, "unknown (not reported by this device)");
   v.free();
   old.free();
 });

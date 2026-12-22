@@ -1413,6 +1413,29 @@ async function signalTree(browser) {
   // The send turned off is the first bad step (red, on the root); the receive after it is "after a problem", not red again.
   ok(bad.roots === 1 && bad.branches === 1 && bad.branch.includes("after a problem") && bad.leaf.includes("after a problem"), `tree: problems only keeps the bad path (${JSON.stringify(bad)})`);
   await browser.evaluate(`document.querySelector('#view-tree input[type=checkbox]').click()`);
+  // An alert about a receive opens its trace: TB's alert (Tree desk gone silent), its text
+  // clicked in the Alerts tab, shows the Matrix tab with the trace on TB's receive.
+  await browser.evaluate(`location.hash = '#alerts'`);
+  const alertText = await until(
+    "TB's alert, its text a link",
+    () =>
+      browser.evaluate(`(() => {
+        const li = [...document.querySelectorAll('#alerts li')].find((l) => (l.querySelector('.who')?.textContent ?? '').startsWith('Engine TB · '));
+        const a = li && li.querySelector('a.ctx');
+        if (!a) return null;
+        a.click();
+        return a.textContent;
+      })()`),
+    30000,
+  );
+  const fromAlert = await until("the trace the alert opens", async () => {
+    const t = await traceText();
+    const matrix = await browser.evaluate(`!document.getElementById('view-matrix').hidden && document.getElementById('view-alerts').hidden`);
+    return matrix && t && t.what === "Tree desk 1 → Engine TB Out 1" ? t : null;
+  });
+  ok(fromAlert, `an alert about a receive opens its trace: the Matrix tab, the trace on Engine TB's receive ("${alertText}", ${JSON.stringify(fromAlert)})`);
+  await closeTrace();
+  await browser.evaluate(`location.hash = '#tree'`);
   // From here: Engine TB, what feeds it and what it feeds.
   await browser.evaluate(`(() => { const c = [...document.querySelectorAll('#view-tree input[type=checkbox]')][1]; c.click(); })()`);
   await browser.evaluate(`(() => { const s = document.querySelector('#view-tree select'); s.value = [...s.options].find((o) => o.textContent === 'Engine TB').value; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
